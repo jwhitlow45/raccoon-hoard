@@ -547,6 +547,39 @@ describe("flows end to end", () => {
     }
   });
 
+  test("a confirmation's answer that lands after the account moved to a new address in the same tab leaves the new address on screen", async () => {
+    const account = await emailedAccount(server, MAIL_DIR, { email: newAddress("late-confirm"), displayName: "Bree" });
+    await db.query("update users set email_confirmed_at = null where email = $1", [account.email]);
+    const to = newAddress("late-moved");
+    const { context, page } = await open(PHONE, "/account", { account });
+    const sent = devMails(MAIL_DIR).length;
+    try {
+      await askChange(page, to);
+      await emailArea(page).getByText(`Check your email at ${to} to finish.`).waitFor();
+      const change = await nextLink(to, "/confirm", sent, "change");
+      await page.goto(`${server.origin}/confirm#token=${await storedLink("confirm", account.email)}`);
+      await page.getByText(account.email, { exact: true }).waitFor();
+      const held = await hold(page, "/api/email/confirm", { answered: true });
+      await page.getByRole("button", { name: "Confirm" }).tap();
+      await held.reached;
+      await openInTab(page, change.slice("/confirm".length));
+      await page.getByText(to, { exact: true }).waitFor();
+      const reloaded = page.waitForResponse((res) => new URL(res.url()).pathname === "/api/account" && res.request().method() === "GET");
+      await page.getByRole("button", { name: "Confirm" }).tap();
+      await page.getByText("Your account now uses this address.").waitFor();
+      await reloaded;
+      await held.release();
+      await settle(page);
+      await page.getByRole("link", { name: "Back to Home" }).tap();
+      await page.getByRole("button", { name: "Account: Bree" }).tap();
+      await page.getByRole("link", { name: "Account" }).tap();
+      await emailArea(page).getByText(to, { exact: true }).waitFor();
+      assert.equal(await emailArea(page).getByText(account.email, { exact: true }).count(), 0, "the address the account left stays off the screen");
+    } finally {
+      await context.close();
+    }
+  });
+
   test("a Send link answer that finds its session gone, arriving after another sign-in, signs nobody out", async () => {
     const account = await emailedAccount(server, MAIL_DIR, { email: newAddress("late-banner"), displayName: "Bree" });
     const next = await emailedAccount(server, MAIL_DIR, { email: newAddress("late-next"), displayName: "Corin" });

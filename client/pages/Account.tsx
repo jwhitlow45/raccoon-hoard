@@ -6,7 +6,7 @@ import { changeSent, changeWaiting, commonWords, emailChangeSlowed, PASSWORD_REA
 import { ApiError, changeEmail, changeName, changePassword, deleteAccount, endSession, getSessions, signOut, signOutOthers } from "../lib/api.ts";
 import { navigate } from "../lib/navigation.ts";
 import { outcomeReplacesControl } from "../lib/outcomeFocus.ts";
-import { accountChanged, sessionGeneration, signedOut, signOutFailed } from "../lib/session.ts";
+import { accountChanged, accountFieldsChanged, sessionGeneration, signedOut, signOutFailed } from "../lib/session.ts";
 import { color, font, leading, space, weight } from "../lib/theme.ts";
 
 /**
@@ -142,7 +142,7 @@ function EmailCard({ account, email, onChanged, passwordChanges }: { account: Ac
       setNext("");
       setPassword("");
       if (moved) {
-        accountChanged(moved, since);
+        accountFieldsChanged(moved.id, { email: moved.email, emailConfirmed: moved.emailConfirmed }, since);
         setDone(WORDS.emailChanged);
         onChanged();
       } else {
@@ -209,7 +209,7 @@ function NameCard({ account }: { account: AccountData }) {
     const since = sessionGeneration();
     try {
       const next = await changeName(name);
-      accountChanged(next, since);
+      accountFieldsChanged(next.id, { displayName: next.displayName }, since);
       setName(next.displayName);
       setSaved(true);
     } catch (err) {

@@ -7,7 +7,7 @@ import { Notice, NoticeActions } from "../components/Notice.tsx";
 import { commonWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, confirmEmail } from "../lib/api.ts";
 import { forgetLinkSecret, linkSecret, linkStillOpen, useLinkOutcome, useLinkSecret, type LinkSecret } from "../lib/linkFragment.ts";
-import { accountChanged, reloadAccount, sessionGeneration } from "../lib/session.ts";
+import { addressConfirmed, reloadAccount, sessionGeneration } from "../lib/session.ts";
 import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { refused, useLinkCheck, type LinkState } from "../lib/useLinkCheck.ts";
 
@@ -56,7 +56,7 @@ export function Confirm({ account }: { account: Account | null }) {
       );
     case "ok":
       // Keyed by the link's opening, so a link opened in the tab, the same one again included, gets a step of its own, not one still waiting for the last opening's answer.
-      return <ConfirmStep key={state.opened} token={state.token} info={state.info} change={change} account={account} settle={settle} onDone={setOutcome} />;
+      return <ConfirmStep key={state.opened} token={state.token} info={state.info} change={change} settle={settle} onDone={setOutcome} />;
     default:
       return <Notice title={TITLE} text={change ? WORDS.changeLinkGone : WORDS.confirmLinkGone} />;
   }
@@ -66,14 +66,12 @@ function ConfirmStep({
   token,
   info,
   change,
-  account,
   settle,
   onDone,
 }: {
   token: string;
   info: LinkInfo;
   change: boolean;
-  account: Account | null;
   settle: (next: LinkState) => void;
   onDone: (outcome: Outcome, from: LinkSecret | null) => void;
 }) {
@@ -97,7 +95,7 @@ function ConfirmStep({
       // Both are about the account, so they hold even when another link
       // has opened in the tab since.
       if (change) void reloadAccount(since);
-      else if (account && account.email === email) accountChanged({ ...account, emailConfirmed: true }, since);
+      else addressConfirmed(email, since);
       if (!linkStillOpen(link)) {
         setBusy(false);
         return;

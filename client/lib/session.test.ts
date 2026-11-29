@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import type { Account } from "#shared/accounts.ts";
 import { ApiError } from "./api.ts";
-import { accountChanged, loadSession, reloadAccount, sessionGeneration, sessionState as snapshot, signedIn, signedOut, signOutFailed } from "./session.ts";
+import { accountChanged, accountFieldsChanged, addressConfirmed, loadSession, reloadAccount, sessionGeneration, sessionState as snapshot, signedIn, signedOut, signOutFailed } from "./session.ts";
 
 /**
  * The session store and late answers (docs/design/m1-accounts.md,
@@ -65,6 +65,34 @@ test("a change that answers while the same sign-in holds applies", async () => {
   accountChanged({ ...BREE, displayName: "Bree of the Vale" }, since);
   const now = snapshot();
   assert.equal(now.status === "ready" && now.account?.displayName, "Bree of the Vale");
+});
+
+test("an answer about some of the account sets only those fields, on the account still on screen", async () => {
+  const accountNow = () => {
+    const now = snapshot();
+    return now.status === "ready" ? now.account : undefined;
+  };
+  const unconfirmed = { ...BREE, emailConfirmed: false };
+  await ready(unconfirmed);
+  const since = sessionGeneration();
+  addressConfirmed(unconfirmed.email, since);
+  assert.deepEqual(accountNow(), { ...unconfirmed, emailConfirmed: true }, "a confirmation marks the address on screen");
+
+  const moved = { ...BREE, email: "bree@new.example.com", emailConfirmed: false };
+  accountChanged(moved, since);
+  addressConfirmed(BREE.email, since);
+  assert.deepEqual(accountNow(), moved, "a confirmation of the address the account has left changes nothing");
+
+  accountFieldsChanged(BREE.id, { displayName: "Bree of the Vale" }, since);
+  assert.deepEqual(accountNow(), { ...moved, displayName: "Bree of the Vale" }, "a name change keeps the newer address");
+  accountFieldsChanged(CORIN.id, { displayName: "Corin" }, since);
+  assert.equal(accountNow()?.displayName, "Bree of the Vale", "an answer about another account changes nothing");
+
+  signedOut();
+  signedIn(unconfirmed);
+  addressConfirmed(unconfirmed.email, since);
+  accountFieldsChanged(BREE.id, { displayName: "Bree of the Vale" }, since);
+  assert.deepEqual(accountNow(), unconfirmed, "nor one begun before a sign-in since");
 });
 
 test("a late answer that its session ended signs out only the sign-in it began under", async () => {

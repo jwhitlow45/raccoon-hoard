@@ -106,6 +106,32 @@ export function accountChanged(account: Account, since: number): void {
 }
 
 /**
+ * Sets `fields` on the account on screen, from an answer to a request
+ * begun under `since` that changed only those fields, while the account
+ * on screen is still `id`. The rest of the answer's account is a copy from
+ * when the server answered, which another answer may have overtaken, such
+ * as a move to a new address that lands before a name change's late
+ * answer. Ignored once the device has signed in or out since.
+ */
+export function accountFieldsChanged(id: string, fields: Partial<Omit<Account, "id">>, since: number): void {
+  if (since !== generation || state.status !== "ready" || state.account?.id !== id) return;
+  set({ ...state, account: { ...state.account, ...fields } });
+}
+
+/**
+ * The account's address `email` is confirmed, from an answer to a request
+ * begun under `since`. Only that one mark changes, and only while the
+ * account on screen still has that address: an email change confirmed
+ * while the answer was on its way has moved the account since, and a copy
+ * of the account taken when the request began would put the old address
+ * back. Ignored once the device has signed in or out since.
+ */
+export function addressConfirmed(email: string, since: number): void {
+  if (since !== generation || state.status !== "ready" || state.account?.email !== email) return;
+  set({ ...state, account: { ...state.account, emailConfirmed: true } });
+}
+
+/**
  * Asks again who this device is, after a change that this page cannot see
  * the whole of, such as an email change confirmed from a link: the device
  * that asked for it is now at the new address, the account's other

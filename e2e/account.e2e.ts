@@ -378,6 +378,51 @@ describe("the keyboard alone", () => {
 });
 
 describe("answers that arrive late", () => {
+  test("a name change's late answer keeps the address the account moved to since, and a move's late answer keeps the newer name", async () => {
+    const account = await signedUpAccount(server, { displayName: "Bree" });
+    const { context, page } = await open(PHONE, "/account", account.cookie);
+    const ask = async (to: string) => {
+      await area(page, "Email").getByLabel("New email").fill(to);
+      await area(page, "Email").getByLabel("Current password").fill(PASSWORD);
+      await area(page, "Email").getByRole("button", { name: "Change email" }).click();
+    };
+    const rename = async (name: string) => {
+      await area(page, "Display name").getByLabel("Display name").fill(name);
+      await area(page, "Display name").getByRole("button", { name: "Save" }).tap();
+    };
+    try {
+      const lateName = holdAnswers(page, "**/api/account/name");
+      await lateName.start();
+      await rename("Bree of the Vale");
+      await lateName.next();
+      const to = newAddress("moved-late");
+      await ask(to);
+      await area(page, "Email").getByText("Email changed. Every other device is signed out.").waitFor();
+      await lateName.release();
+      await area(page, "Display name").getByText("Name saved.").waitFor();
+      await page.waitForTimeout(500);
+      await area(page, "Email").getByText(to, { exact: true }).waitFor();
+      assert.equal(await area(page, "Email").getByText(account.email, { exact: true }).count(), 0, "the address from before the move stays off the screen");
+      await page.getByRole("button", { name: "Account: Bree of the Vale" }).waitFor();
+
+      const lateMove = holdAnswers(page, "**/api/account/email");
+      await lateMove.start();
+      const again = newAddress("moved-again");
+      await ask(again);
+      await lateMove.next();
+      await rename("Bree Ashgrove");
+      await page.getByRole("button", { name: "Account: Bree Ashgrove" }).waitFor();
+      await lateMove.release();
+      await area(page, "Email").getByText("Email changed. Every other device is signed out.").waitFor();
+      await page.waitForTimeout(500);
+      await page.getByRole("button", { name: "Account: Bree Ashgrove" }).waitFor();
+      assert.equal(await page.getByRole("button", { name: "Account: Bree of the Vale" }).count(), 0, "the name from before the rename stays off the screen");
+      await area(page, "Email").getByText(again, { exact: true }).waitFor();
+    } finally {
+      await context.close();
+    }
+  });
+
   for (const after of ["sign-out", "deletion", "another sign-in"] as const) {
     test(`a name change that answers after a ${after} puts nothing back on the screen`, async () => {
       const account = await signedUpAccount(server, { displayName: "Bree" });
