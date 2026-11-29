@@ -45,10 +45,11 @@ sections below say how the design meets each one.
    and the audience of the row it touches, never trusted from the device. A
    member who is removed or whose role changes loses access at once.
 4. **Accounts are hard to take over.** Passwords are kept as argon2id
-   hashes, sign-in failures are limited per address and per account, and
-   sign-in, sign-up and password reset answer the same whether or not an
-   email address has an account. A password change or reset signs out
-   every other session.
+   hashes, sign-in attempts are limited per client address, an address
+   under attack asks for a challenge, and sign-in, sign-up and password
+   reset answer the same whether or not an email address has an account.
+   A password change signs out every other session, and a reset signs out
+   every session.
 5. **Secrets are stored safely.** Session tokens, email confirmation and
    reset tokens, invites, share links and API tokens are 256-bit random
    values, and the server keeps only their SHA-256 hashes. Invite codes
@@ -236,11 +237,14 @@ The app follows the classic principles of Saltzer and Schroeder:
   addresses together, needs a solved check for every sign-in to it. The
   failures are counted per typed address, as an HMAC of it, never per
   account, so an address with no account is challenged the same way and
-  the check tells nothing (D-261129-20). It is a challenge, never a
+  the check tells nothing ([D-261129-20](design/m1-accounts.md#14-decisions)). It is a challenge, never a
   lockout, since a lockout would let anyone who knows an address keep its
   owner out. Devices already signed in are never affected. Without
   Turnstile the per-address limits and the hashing queue are the only
   bound, and the operator docs must say so.
+- **Successful sign-ins** are limited to 30 an hour per client address and
+  every attempt to 100, and an account keeps at most 50 sessions, so a
+  new session cannot reset the request limits and sessions cannot pile up.
 - **No answer tells whether an address has an account.** Sign-in gives one
   error for an unknown address and a wrong password, and an unknown address
   still runs one argon2id verify against a fixed hash, so both take the
@@ -257,13 +261,16 @@ The app follows the classic principles of Saltzer and Schroeder:
   to 5 accounts a day per address and 50 a day across the server. With
   SMTP, sign-up starts from the address alone and the account is made from
   the emailed link, so sign-up never makes an unconfirmed account
-  (D-261129-12). An account must confirm its address before it can create
+  ([D-261129-12](design/m1-accounts.md#14-decisions)). An account must confirm its address before it can create
   a campaign, invite anyone, redeem an invite or make a share link.
   Accounts made before the server had SMTP are kept and asked to confirm,
-  never deleted for being unconfirmed (D-261129-21).
+  never deleted for being unconfirmed ([D-261129-21](design/m1-accounts.md#14-decisions)).
 - **Sensitive changes need the current password** in the same request:
   changing the password or email address, deleting the account, and
-  creating an API token.
+  creating an API token. The change, like a sign-in, is written only if
+  the password has not changed since it was checked, under a lock on the
+  account, so a check made with the old password cannot finish after a
+  change or reset.
 - **After sign-in**, the address the app returns to must be a path on the
   same origin, never a full URL, so a sign-in link cannot send a person to
   another site.
@@ -286,12 +293,14 @@ The app follows the classic principles of Saltzer and Schroeder:
   with it.
 - Every sign-in creates a new token, so a session planted before sign-in is
   useless.
-- Changing the password, completing a reset, changing the email address
-  and **Sign out all other devices** (D-261129-17) delete every other
-  session of the account and close their sockets at once. Suspending or
-  deleting the account deletes all of them.
-- A **Signed-in devices** list in account settings (D-261129-17) shows
-  each session's device label and last use, and signs any of them out.
+- Changing the password, changing the email address and **Sign out all
+  other devices** ([D-261129-17](design/m1-accounts.md#14-decisions)) delete every other session of the
+  account and close their sockets at once. Completing a reset, suspending
+  the account and deleting it delete all of them, and after a reset the
+  person signs in with the new password ([D-261129-24](design/m1-accounts.md#14-decisions)).
+- A **Signed-in devices** list in account settings ([D-261129-17](design/m1-accounts.md#14-decisions))
+  shows each session's device label and last use, and signs any of them
+  out.
 - Sign out deletes the session on the server, clears the cookie and sends
   `Clear-Site-Data: "cache", "storage"`.
 - Responses that carry campaign content or account data are
@@ -300,7 +309,7 @@ The app follows the classic principles of Saltzer and Schroeder:
 ### Rate limits
 
 - One function is the only source of a client address, as `clientIp()` is
-  in RaccoonVTT, and every limiter uses it.
+  in RaccoonVTT, and every limiter and the request log use it.
 - Everyday limits count per session: 600 requests a minute for a signed-in
   session, with static files exempt, and 120 a minute per address without
   one. Requests are classified by the route they reach, never the raw URL,
@@ -314,14 +323,18 @@ The app follows the classic principles of Saltzer and Schroeder:
 ### Email confirmation and reset tokens
 
 - Each token is 32 random bytes. Only its SHA-256 is stored, with the
-  account, its purpose and an expiry: 30 minutes for a reset, 24 hours for
-  confirming an address.
-- A token is single use: one statement marks it used only if it is unused,
-  unexpired and still current, and returns nothing otherwise.
-- A reset token is bound to the account's password epoch, so any password
-  change voids every reset outstanding, and a new reset request voids the
-  older ones. A confirmation token is bound to the address it confirms, so
-  it cannot confirm a later one.
+  account, its purpose and an expiry: 30 minutes for a reset (24 hours for
+  one the owner prints with the admin command, [D-261129-15](design/m1-accounts.md#14-decisions)), and 24
+  hours for finishing a sign-up, confirming an address or moving the
+  account to a new one.
+- A token is single use: one statement marks it used only if it is
+  unused, unexpired, of a purpose its route accepts and still current, and
+  returns nothing otherwise.
+- A reset token is bound to the account's password epoch and to the
+  address it went to, so any password change or change of address voids
+  every reset outstanding, and a new reset request voids the older ones. A
+  confirmation token is bound to the address it confirms, so it cannot
+  confirm a later one.
 - The token travels in the link's fragment (`/reset#token=...`). The page
   reads it, removes it from the address bar with `history.replaceState`
   before it renders and posts it in a request body, so it never reaches a
@@ -331,9 +344,15 @@ The app follows the classic principles of Saltzer and Schroeder:
   another site.
 - Emails are plain text. A display name or campaign name in one is bounded
   and carries no link, and no email holds a password or note text.
-- The app sends at most 3 emails an hour to one address, 20 an hour for one
-  client address and 200 an hour in all, so it cannot be used to flood a
-  mailbox.
+- The app sends at most 3 emails an hour to one address that requests
+  without a session can cause, takes 20 such requests an hour from one
+  client address and sends 200 such emails an hour in all, so it cannot be
+  used to flood a mailbox. Each email is counted when it is sent, so
+  requests that send nothing cannot spend the server's mail. Sign-ups on
+  an invite, the mail a member asks for themselves and security notices
+  have allowances of their own, so no stranger can use them up
+  ([D-261129-27](design/m1-accounts.md#14-decisions), and the accounts
+  design's [section 6](design/m1-accounts.md#6-rate-limits-and-turnstile)).
 - A completed reset or a password or email change sends a notice to the
   account's address, and an email change sends it to the old address.
 
@@ -701,6 +720,10 @@ network that the two stacks share.
   records each opening (when, which campaign and why) in a record the admin
   page itself cannot change or delete. Even then it never shows "only me"
   notes or journals.
+- The admin command can delete an account without its password, the one
+  exception to the rule in Personal data, so the owner of a server can
+  remove a spam or abandoned account before there is an admin page
+  ([D-261129-25](design/m1-accounts.md#14-decisions)).
 
 ### Personal data
 
@@ -714,9 +737,10 @@ network that the two stacks share.
   operator. Other members, DMs included, see display names.
 - A person can download their account data, and from each of their
   campaigns everything they can read plus all of their own notes, as a zip.
-- Deleting an account needs the current password. It deletes the account,
-  its sessions, tokens and unused invites, and its "only me" notes and
-  journal at once. Campaign content the person wrote stays for the
+- Deleting an account needs the current password, except by the owner's
+  admin command ([The owner's access](#the-owners-access)). It deletes the
+  account, its sessions, tokens and unused invites, and its "only me" notes
+  and journal at once. Campaign content the person wrote stays for the
   campaign's DMs to keep or delete, no longer linked to the account. A
   person who is the only DM of a campaign must hand it to another DM or
   delete it first.
@@ -749,7 +773,7 @@ network that the two stacks share.
   suspensions and admin page actions. The admin command runs in a process
   of its own, so each of its actions writes one scrubbed line to the
   command's stderr, and a lasting record of them waits for the admin page
-  (D-261129-22).
+  ([D-261129-22](design/m1-accounts.md#14-decisions)).
 - No log line ever holds a password, a token, an invite, share link or API
   token value, an email address, note or page text, a search, a file name,
   the SMTP credentials, or a Postgres error's `detail`, which can quote a
@@ -767,7 +791,7 @@ for a web app like this one, as RaccoonVTT's does.
 | --- | --- |
 | Broken access control (A01, CWE-639, CWE-862, CWE-863) | Authority comes only from the membership row for that account and campaign, read on every request ([Authorization on every row](#authorization-on-every-row)). One permission module decides every change, and one projection decides what each viewer receives. |
 | Exposure through side channels (CWE-200, CWE-203) | Links, search, backlinks, counts, timestamps, notifications, history, exports, presence, errors and rate limits all go through the projection, and property tests check each one ([The projection and its side channels](#the-projection-and-its-side-channels)). |
-| Cryptographic failures (A02) | Only published algorithms from Node's crypto and argon2: argon2id at OWASP's parameters, SHA-256 of 256-bit tokens with a timing-safe compare, and AES-256-GCM. No SHA-1, MD5 or CBC, apart from the SHA-1 prefix the optional breached-password check sends to the Pwned Passwords range API as its lookup key, never used for storage or integrity (D-261129-19). SMTP uses TLS. |
+| Cryptographic failures (A02) | Only published algorithms from Node's crypto and argon2: argon2id at OWASP's parameters, SHA-256 of 256-bit tokens with a timing-safe compare, and AES-256-GCM. No SHA-1, MD5 or CBC, apart from the SHA-1 prefix the optional breached-password check sends to the Pwned Passwords range API as its lookup key, never used for storage or integrity ([D-261129-19](design/m1-accounts.md#14-decisions)). SMTP uses TLS. |
 | Injection (A03, CWE-89, CWE-79) | Every SQL statement takes its values as parameters, search text included. Rich text is a schema-checked document, never HTML, links are `https:` or `mailto:` only, and the Content Security Policy allows scripts only from the site itself ([Rich text and links](#rich-text-and-links)). |
 | Insecure design (A04) | Features are designed in public notes that state their rules, the security ones included, and the cases the tests check. Property tests throw generated campaigns, documents and messages at the projection, the editor schema and the protocol. |
 | Security misconfiguration (A05) | Settings are validated once at boot, and a bad one stops the server. The shipped compose files set the container hardening, and every response carries the security headers. |
