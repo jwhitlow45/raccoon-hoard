@@ -42,7 +42,9 @@ terminal and not the server's log. Keep them if you want a record.
 `--no-schema` before the command leaves the database schema as it is,
 which the running server has already applied. A mistake in the command,
 such as a bad flag or an address no account uses, exits with 2 and says
-what was wrong. Any other failure exits with 1.
+what was wrong. Any other failure exits with 1. These messages go to
+stderr too, so they never repeat an address: "No account uses that
+address." or "That is not an email address."
 
 ## Email
 

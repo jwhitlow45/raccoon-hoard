@@ -419,10 +419,16 @@ describe("accounts and sign-out", () => {
   });
 
   test("sign-out refuses what is not an address, and an address no account uses", async () => {
-    for (const args of [[], ["bree"], ["a@b@example.com"], ["nobody-here@example.com"]]) {
-      const out = await admin(["sign-out", ...args]);
-      assert.equal(out.code, 2, JSON.stringify(args));
-      assert.equal(records(out.stderr).length, 0);
+    const words = new Map([
+      ["", "That command needs an email address."],
+      ["bree", "That is not an email address."],
+      ["a@b@example.com", "That is not an email address."],
+      ["nobody-here@example.com", "No account uses that address."],
+    ]);
+    for (const [arg, said] of words) {
+      const out = await admin(["sign-out", ...(arg === "" ? [] : [arg])]);
+      assert.equal(out.code, 2, arg);
+      assert.equal(out.stderr, `${said}\n`, `${arg}: the error names no address`);
     }
   });
 });
@@ -474,12 +480,14 @@ describe("delete-account", () => {
     }
     assert.equal(await count("select 1 from users where id = $1", [doomed.id]), 1);
     assert.equal(await count("select 1 from auth_sessions where user_id = $1", [doomed.id]), 2);
-    const unknown = await adminTyping(["delete-account", "nobody@example.com"], "nobody@example.com\n");
+    const nobody = `nobody-${randomUUID().slice(0, 8)}@example.com`;
+    canaries.push(nobody);
+    const unknown = await adminTyping(["delete-account", nobody], `${nobody}\n`);
     assert.equal(unknown.code, 2);
-    assert.match(unknown.stderr, /^No account uses nobody@example\.com\./);
-    const bad = await adminTyping(["delete-account", "not an address"], "");
+    assert.equal(unknown.stderr, "No account uses that address.\n", "the error names no address");
+    const bad = await adminTyping(["delete-account", "not-an-address@"], "");
     assert.equal(bad.code, 2);
-    assert.match(bad.stderr, /^Not an email address:/);
+    assert.equal(bad.stderr, "That is not an email address.\n", "nor repeats what was typed");
   });
 
   test("help lists it", async () => {
@@ -540,7 +548,8 @@ describe("test-email", () => {
     await withRelay({ refuseLogin: true }, (out, stub) => {
       assert.equal(out.code, 1);
       assert.equal(stub.messages.length, 0);
-      assert.match(out.stderr, /^No test email went to bree@example\.com\. The relay refused the login \(535\)\. Check SMTP_USER and SMTP_PASSWORD\.$/m);
+      assert.match(out.stderr, /^No test email went out\. The relay refused the login \(535\)\. Check SMTP_USER and SMTP_PASSWORD\.$/m);
+      assert.ok(!out.stderr.includes("@"), "the error names no address");
       assert.deepEqual(
         records(out.stderr).map(({ msg, kind, responseCode }) => ({ msg, kind, responseCode })),
         [{ msg: "email failed", kind: "test", responseCode: 535 }],
@@ -582,7 +591,7 @@ describe("test-email", () => {
     for (const args of [[], ["bree"], ["a@example.com, b@example.com"]]) {
       const out = await admin(["test-email", ...args], db.url, { DEV_MAIL_DIR: path.join(tmpdir(), `hoard-admin-mail-${randomUUID()}`) });
       assert.equal(out.code, 2, JSON.stringify(args));
-      assert.match(out.stderr, /^Not an email address/);
+      assert.match(out.stderr, /^(That is not an email address|That command needs an email address)\.\n$/);
       assert.equal(records(out.stderr).length, 0);
     }
   });
@@ -629,14 +638,18 @@ describe("reset-link", () => {
     }
   });
 
-  test("refuses what is not an address, and an address no account uses, making nothing", async () => {
+  test("refuses what is not an address, and an address no account uses, making nothing and naming no address", async () => {
     const before = await count("select 1 from email_tokens");
-    const unknown = await admin(["reset-link", "nobody@example.com"]);
-    assert.equal(unknown.code, 2);
-    assert.match(unknown.stderr, /^No account uses nobody@example\.com\./);
-    const bad = await admin(["reset-link", "not an address"]);
-    assert.equal(bad.code, 2);
-    assert.match(bad.stderr, /^Not an email address:/);
+    const words = new Map([
+      ["", "That command needs an email address."],
+      ["not an address", "That is not an email address."],
+      ["nobody@example.com", "No account uses that address."],
+    ]);
+    for (const [arg, said] of words) {
+      const out = await admin(["reset-link", ...(arg === "" ? [] : [arg])]);
+      assert.equal(out.code, 2, arg);
+      assert.equal(out.stderr, `${said}\n`, `${arg}: the error names no address`);
+    }
     assert.equal(await count("select 1 from email_tokens"), before);
   });
 

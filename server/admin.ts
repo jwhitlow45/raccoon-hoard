@@ -95,9 +95,18 @@ function idArg(value: string | undefined, what: string): string {
   return value.toLowerCase();
 }
 
+/** A refusal that, like every error message, names no address. */
+const NO_ACCOUNT = "No account uses that address.";
+
+/**
+ * An address argument in `normalizeEmail()`'s form. Its refusals never
+ * repeat what was typed, since error messages go to stderr, which the
+ * owner may keep as a record that holds no address (docs/operations.md).
+ */
 function emailArg(value: string | undefined): string {
-  const email = value === undefined ? null : normalizeEmail(value);
-  if (email === null) throw new UsageError(`Not an email address: ${printable(value ?? "(missing)")}`);
+  if (value === undefined) throw new UsageError("That command needs an email address.");
+  const email = normalizeEmail(value);
+  if (email === null) throw new UsageError("That is not an email address.");
   return email;
 }
 
@@ -259,9 +268,9 @@ async function main(argv: string[]): Promise<void> {
         const email = emailArg(rest[0]);
         const { rows } = await pool.query<{ id: string }>("select id from users where email = $1", [email]);
         const accountId = rows[0]?.id;
-        if (accountId === undefined) throw new UsageError(`No account uses ${email}.`);
+        if (accountId === undefined) throw new UsageError(NO_ACCOUNT);
         const minted = await withTx(pool, (tx) => mintResetLink(tx, accountId, ADMIN_RESET_MINUTES));
-        if (!minted) throw new UsageError(`No account uses ${email}.`);
+        if (!minted) throw new UsageError(NO_ACCOUNT);
         console.log(`A link that sets a new password for ${email}, for 24 hours. Every device is signed out when it is used:`);
         console.log(resetLink(config.publicOrigin, minted.token));
         console.log("The link is shown only now. Send it to the person it is for, and only to their own address or in person.");
@@ -272,7 +281,7 @@ async function main(argv: string[]): Promise<void> {
         const email = emailArg(rest[0]);
         const { rows } = await pool.query<{ id: string }>("select id from users where email = $1", [email]);
         const accountId = rows[0]?.id;
-        if (accountId === undefined) throw new UsageError(`No account uses ${email}.`);
+        if (accountId === undefined) throw new UsageError(NO_ACCOUNT);
         // endSessions() takes the account's row lock, as the server's own flows do, and writes the stderr line.
         const ended = await withTx(pool, (tx) => endSessions(tx, accountId, { all: true }, "admin", stderrLog));
         console.log(ended.length === 0 ? `${email} has no signed-in devices.` : `Signed out ${plural(ended.length, "device", "devices")} of ${email}.`);
@@ -286,13 +295,13 @@ async function main(argv: string[]): Promise<void> {
         const email = emailArg(rest[0]);
         const { rows } = await pool.query<{ id: string; display_name: string }>("select id, display_name from users where email = $1", [email]);
         const found = rows[0];
-        if (found === undefined) throw new UsageError(`No account uses ${email}.`);
+        if (found === undefined) throw new UsageError(NO_ACCOUNT);
         console.log(`This deletes the account of ${printable(found.display_name)}, ${email}, and signs out every device. It can't be undone.`);
         const again = normalizeEmail(await ask("Type the address again to delete it: "));
         if (again !== email) throw new UsageError("The addresses differ, so nothing was deleted.");
         // deleteAccount() takes the account's row lock, as the server's own flows do, and writes the stderr lines.
         const deleted = await withTx(pool, (tx) => deleteAccount(tx, found.id, { by: "owner", log: stderrLog }));
-        if (!deleted) throw new UsageError(`No account uses ${email}.`);
+        if (!deleted) throw new UsageError(NO_ACCOUNT);
         console.log(`Deleted the account that used ${email}.`);
         break;
       }
@@ -320,7 +329,7 @@ async function sendTestEmail(config: Config, args: string[]): Promise<void> {
     // The relay's code alone in the line, and words of the command's own on the terminal, since the relay's text can quote the login.
     const responseCode = responseCodeOf(err);
     record("email failed", { kind: "test", ...(responseCode !== undefined ? { responseCode } : {}) });
-    throw new CommandFailed(`No test email went to ${to}. ${describeSendFailure(err, config)}`);
+    throw new CommandFailed(`No test email went out. ${describeSendFailure(err, config)}`);
   } finally {
     transport.close();
   }

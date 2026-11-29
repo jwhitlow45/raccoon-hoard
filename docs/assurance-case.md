@@ -955,7 +955,8 @@ network that the two stacks share.
   container with the server's own settings, takes an account's row lock
   as the server's flows do, and prints display names and notes through
   [`printable()`](../server/printable.ts), so text someone typed cannot
-  send escape sequences to the owner's terminal.
+  send escape sequences to the owner's terminal. Its error messages go to
+  stderr with its record lines, so they never repeat an address either.
 - The admin command can delete an account without its password, the one
   exception to the rule in Personal data, so the owner of a server can
   remove a spam or abandoned account before there is an admin page
