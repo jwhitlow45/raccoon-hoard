@@ -420,6 +420,15 @@ Where the build departs from this note, commit by commit, and why.
 - **The hourly cleanup** is a timer in `server/app.ts`, where RaccoonVTT keeps its in `server/auth/plugin.ts`, a file Hoard has no other use for yet. In commit 2 it prunes `rate_events` only, and the commits that add sessions, links and invites add theirs to it.
 - **`ip-address`**, which `@fastify/rate-limit` needs, is pinned to 10.7.4 in the lockfile, RaccoonVTT's version, since the newest was days old.
 
+### Commit 3: password rules and the suggested passphrase
+
+- **Five different words.** `generatePassphrase()` redraws a word it already picked, where RaccoonVTT's allows repeats. Words of three or more letters joined by hyphens repeat with a period of 4 or less only when one three-letter word fills all five places, which the repeat rule refuses, so different words make every suggestion pass the rules. The cost is about 0.01 bits of the 51.
+- **Repeats include a cut-off group.** "One group of up to 4 characters repeated" is read as code points with a period of at most 4, so `abcabcabcabcabcab`, whose last group is cut short, answers `too_common` too. The check runs on the lowercased NFC password, so `AbAbAbAbAbAbAbAb` is a repeat.
+- **What "spaces and punctuation removed" removes.** Everything but letters, combining marks and digits (Unicode `L`, `M` and `N`), so symbols such as `@` and `+` drop out as well. A context word with nothing left, such as a display name of only punctuation, matches no password.
+- **The dictionary is compared in lowercase.** Appendix A does not say how case is compared. web2 capitalizes proper nouns, and a case-sensitive test cuts 42 words where Appendix A counts 32 (`cactus`, `camellia`, `cyclops`, `dahlia`, `limerick`, `odyssey`, `orca`, `petunia`, `sequoia` and `zinnia` are in web2 only capitalized). In lowercase the counts are Appendix A's: 362, then 32, leaving 1,201. `tr` runs with `LC_ALL=C`, so BSD and GNU `tr` split the same bytes.
+- **The cut list's check needs a RaccoonVTT checkout.** The SRD files are not in this repository, so `scripts/wordCut.test.ts` compares the committed list with the script's output only when web2 and a RaccoonVTT checkout holding `d2768be0258d` are both present (`RACCOON_VTT_DIR`, or `raccoon-vtt` beside this repository). With web2 alone it checks the dictionary's half: every kept word is in web2 and every word cut for it is not. Without web2 both are skipped, and `shared/words.test.ts` still checks the counts and that no cut word is listed.
+- **Hashing helpers.** `server/auth/passwords.ts` also exports `hashPassword()` and `verifyPassword()`, which pass the NFC form to core's `PasswordHasher`, so no route can hash a password in another form.
+
 ## Appendix A. Measured numbers
 
 - **The common-password list at 15 characters:** of its 10,001 entries, one has 15 or more characters (`films+pic+galeries`), counted with `awk 'length($0)>=15'` over `core/server/common-passwords.txt` without its header.

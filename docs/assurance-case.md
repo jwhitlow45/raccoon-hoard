@@ -221,11 +221,33 @@ The app follows the classic principles of Saltzer and Schroeder:
 
 ### Accounts and sign-in
 
-- **Passwords** must be 15 to 128 characters, counted as code points after
-  Unicode NFC normalization, and must not be on a bundled list of common
-  passwords (RaccoonVTT uses SecLists' 10,000 most common, MIT license).
-  There are no composition rules and no forced changes
-  ([Security decisions](#security-decisions), item 2).
+- **Passwords** are 15 to 128 characters, counted as code points after
+  Unicode NFC normalization, and are not on the bundled list of common
+  passwords (core's copy of RaccoonVTT's, SecLists' 10,000 most common, MIT
+  license). Since only one entry on that list has 15 or more characters, a
+  new password is also refused when, lowercased with spaces and punctuation
+  removed, it is the account's address, the part before its `@`, its
+  display name or `raccoonhoard`, and when it is one character or one group
+  of up to 4 repeated ([D-261129-16](design/m1-accounts.md#14-decisions)).
+  The hash is of the NFC form. There are no composition rules and no forced
+  changes ([Security decisions](#security-decisions), item 2). The rules are
+  `newPasswordProblem()` in
+  [server/auth/passwords.ts](../server/auth/passwords.ts), tested in
+  [passwords.test.ts](../server/auth/passwords.test.ts) and
+  [passwords.prop.test.ts](../server/auth/passwords.prop.test.ts). Sign-up,
+  reset and the password change must check every new password with them,
+  from the commits that build those flows.
+- **The suggested password** is five different words joined by hyphens,
+  drawn uniformly with the platform's cryptographic random source from a
+  list of 1,201, about 51 bits
+  ([shared/passphrase.ts](../shared/passphrase.ts)). The list is
+  RaccoonVTT's less every word in its SRD files or missing from Webster's
+  Second International, so it holds no SRD name
+  ([D-261129-18](design/m1-accounts.md#14-decisions),
+  [shared/words.ts](../shared/words.ts),
+  [shared/words-cut.txt](../shared/words-cut.txt)). A suggestion always
+  passes the password rules, which
+  [passwords.prop.test.ts](../server/auth/passwords.prop.test.ts) checks.
 - **Hashing** uses argon2id at OWASP's minimum (m=19456 KiB, t=2, p=1),
   behind a queue of 2 hashes at once and 8 waiting. Beyond the queue the
   answer is `429`, so a flood of sign-ins cannot starve the event loop or
