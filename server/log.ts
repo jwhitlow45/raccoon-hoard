@@ -115,16 +115,34 @@ function bigIntegerAsText(_key: string, value: unknown, context?: { source?: str
   return typeof value === "number" && !Number.isSafeInteger(value) && context?.source !== undefined && /^-?\d+$/.test(context.source) ? context.source : value;
 }
 
-/** A finished line, scrubbed again as a whole. A line that is not JSON gets the text patterns alone. */
+/** What is written in place of a line that cannot be scrubbed by field name. */
+export const DROPPED_LINE_MSG = "a log line could not be scrubbed, so it was dropped";
+
+/**
+ * A finished line, scrubbed again as a whole. It fails closed: a line that
+ * cannot be read as a JSON object is never written as it came.
+ */
 export function scrubLine(line: string): string {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(line, bigIntegerAsText as (key: string, value: unknown) => unknown);
-  } catch {
-    return scrubText(line);
-  }
-  if (parsed === null || typeof parsed !== "object") return scrubText(line);
+  const parsed = parseLine(line);
+  if (parsed === null) return `${JSON.stringify({ level: 40, time: Date.now(), msg: DROPPED_LINE_MSG })}\n`;
   return `${JSON.stringify(scrubValue(parsed))}\n`;
+}
+
+/**
+ * The line as an object, with big integers kept whole when possible. The
+ * reviver recurses, so very deep nesting throws in it, and the line is read
+ * again without it: rounded digits are better than unscrubbed fields.
+ */
+function parseLine(line: string): object | null {
+  for (const reviver of [bigIntegerAsText as (key: string, value: unknown) => unknown, undefined]) {
+    try {
+      const parsed: unknown = JSON.parse(line, reviver);
+      return parsed !== null && typeof parsed === "object" ? parsed : null;
+    } catch {
+      // Try the next way of reading it, then drop it.
+    }
+  }
+  return null;
 }
 
 /** An error's type, message, code, status and stack, scrubbed. A Postgres error's `detail`, `where` and the rest stay out. */

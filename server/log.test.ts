@@ -3,7 +3,7 @@ import { after, before, describe, test } from "node:test";
 import type { FastifyInstance } from "fastify";
 import type pg from "pg";
 import { buildApp } from "./app.ts";
-import { NO_ROUTE, REDACTED, scrubLine, scrubText, scrubValue, secretName, serializeError } from "./log.ts";
+import { DROPPED_LINE_MSG, NO_ROUTE, REDACTED, scrubLine, scrubText, scrubValue, secretName, serializeError } from "./log.ts";
 import { DEAD_DATABASE_PASSWORD, deadPool, LogCapture, testConfig } from "./testing.ts";
 
 /**
@@ -21,6 +21,7 @@ const CANARY = {
   childPassword: "canary-child-password-2c4a",
   childToken: "canary-child-token-8d13f5",
   boundPassword: "canary-bound-password-e590",
+  deepPassword: "canary-deep-password-4b0c",
 };
 
 describe("scrubbing", () => {
@@ -93,9 +94,21 @@ describe("scrubbing", () => {
     });
   });
 
-  test("a finished line is scrubbed again by field name, and a line that is not JSON by its text", () => {
+  test("a finished line is scrubbed again by field name, and a line that cannot be read is dropped", () => {
     assert.equal(scrubLine(`{"level":30,"password":"${CANARY.password}","user":{"sessionToken":"${CANARY.token}"},"msg":"hi"}\n`), `{"level":30,"password":"${REDACTED}","user":{"sessionToken":"${REDACTED}"},"msg":"hi"}\n`);
-    assert.equal(scrubLine(`not json ${CANARY.email}\n`), `not json ${REDACTED}\n`);
+    for (const line of [`not json ${CANARY.email}\n`, `"${CANARY.password}"\n`, "null\n"]) {
+      const out = JSON.parse(scrubLine(line)) as { level: number; msg: string };
+      assert.equal(out.msg, DROPPED_LINE_MSG);
+      assert.ok(!JSON.stringify(out).includes(CANARY.email) && !JSON.stringify(out).includes(CANARY.password));
+    }
+  });
+
+  test("a line nested too deep for the digit reader is still scrubbed by field name", () => {
+    let deep: unknown = [];
+    for (let i = 0; i < 3_000; i++) deep = [deep];
+    const out = scrubLine(`${JSON.stringify({ level: 30, password: CANARY.password, deep, msg: "deep" })}\n`);
+    assert.ok(!out.includes(CANARY.password));
+    assert.equal((JSON.parse(out) as { password: string }).password, REDACTED);
   });
 
   test("fields are replaced at any depth, cycles end, and buffers are never dumped", () => {
@@ -143,6 +156,9 @@ describe("the app's log", () => {
       bytes.info("buffer bound line");
       req.log.info({ big: 12345678901234567890n }, "big line");
       req.log.child({ bigBound: 12345678901234567891n }).info("big child line");
+      let deep: unknown = [];
+      for (let i = 0; i < 3_000; i++) deep = [deep];
+      req.log.child({ deep, password: CANARY.deepPassword }).info("deep child line");
       return { ok: true };
     });
     await app.ready();
@@ -205,5 +221,9 @@ describe("the app's log", () => {
   test("a BigInt keeps every digit, in a line's fields and in a child's bindings", () => {
     assert.equal(log.entries().find((e) => e.msg === "big line")?.big, "12345678901234567890");
     assert.equal(log.entries().find((e) => e.msg === "big child line")?.bigBound, "12345678901234567891");
+  });
+
+  test("a child's bindings nested too deep for the digit reader still lose their secret fields", () => {
+    assert.ok(log.entries().some((e) => e.msg === "deep child line"));
   });
 });
