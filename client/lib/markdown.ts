@@ -24,5 +24,11 @@ function render(node: Inline, key: number): ReactNode {
       return createElement("br", { key });
     case "link":
       return createElement("a", { key, href: node.href, rel: "noopener noreferrer", target: "_blank" }, ...node.children.map(render));
+    case "code":
+      return createElement("code", { key }, node.text);
+    default:
+      // A kind added by a later core tag fails the typecheck here, rather
+      // than rendering as nothing and dropping the reader's text.
+      return node satisfies never;
   }
 }
