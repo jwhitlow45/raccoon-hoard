@@ -24,6 +24,7 @@ export function Account({ account, narrow, email }: { account: AccountData; narr
   const [passwordChanges, setPasswordChanges] = useState(0);
   const passwordChanged = useCallback(() => {
     asked = null;
+    linksVoided++;
     setPasswordChanges((n) => n + 1);
     devicesChanged();
   }, [devicesChanged]);
@@ -86,6 +87,14 @@ function Card({ id, title, children }: { id: string; title: string; children: Re
  */
 let asked: { accountId: string; email: string; since: number } | null = null;
 
+/**
+ * Counts this device's password changes, each of which voids the email
+ * change links sent before it. An email change whose `202` lands after one
+ * asked for a link that already no longer works, so nothing waits on it.
+ * Kept beside `asked`, since that answer can land after the page has gone.
+ */
+let linksVoided = 0;
+
 /** The address a change of this account waits on, from this device, or null. A move that already happened, or a sign-in since, ends the wait. */
 function waitingFor(account: AccountData): string | null {
   return asked && asked.accountId === account.id && asked.since === sessionGeneration() && asked.email !== account.email ? asked.email : null;
@@ -135,6 +144,7 @@ function EmailCard({ account, email, onChanged, passwordChanges }: { account: Ac
     setError(null);
     setDone(null);
     const since = sessionGeneration();
+    const voided = linksVoided;
     try {
       const moved = await changeEmail(password, to);
       // The device signed out or in since it asked, so nothing here is about the screen's account any more.
@@ -145,7 +155,8 @@ function EmailCard({ account, email, onChanged, passwordChanges }: { account: Ac
         accountFieldsChanged(moved.id, { email: moved.email, emailConfirmed: moved.emailConfirmed }, since);
         setDone(WORDS.emailChanged);
         onChanged();
-      } else {
+      } else if (linksVoided === voided) {
+        // Otherwise a password change since voided the link this sent, so there is nothing to wait for or look for.
         asked = { accountId: account.id, email: to, since };
         setWaiting(to);
         setDone(changeSent(to));
