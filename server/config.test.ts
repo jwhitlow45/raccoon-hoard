@@ -97,7 +97,7 @@ describe("SECRET_KEY", () => {
     }
   });
 
-  test("the key's text is not kept in the config, so printing the config cannot print it", () => {
+  test("the key's text is not kept in the config", () => {
     const c = loadConfig({ ...base, SECRET_KEY: key });
     assert.ok(!("SECRET_KEY" in c));
     assert.ok(!JSON.stringify(c).includes(key));

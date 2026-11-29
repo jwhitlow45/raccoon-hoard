@@ -51,7 +51,7 @@ export const DEVELOPMENT_ORIGIN = "http://localhost:5180";
 
 const KEY_HINT = "32 random bytes in base64, made with: openssl rand -base64 32";
 
-/** Compose passes a variable it was given empty, or a bare `- NAME` that is unset, as an empty string, which means the same as leaving it out. */
+/** Compose passes `NAME: ${NAME}` with NAME unset as an empty string, which means the same as leaving it out. */
 function withoutEmpty(env: NodeJS.ProcessEnv): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) if (value !== undefined && value !== "") out[key] = value;
@@ -79,8 +79,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (production && !publicOrigin.startsWith("https://")) {
     throw new Error("Refusing to start in production with a PUBLIC_ORIGIN that is not https.");
   }
-  // The key's text is dropped once decoded, so nothing that prints the
-  // config can print it.
+  // The key's text is dropped once decoded. The decoded key and the
+  // database URL's password stay in the config, and only the logger hides
+  // them (log.ts), so never print the config outside the logger.
   const { SECRET_KEY: keyText, ...rest } = c;
   const secretKey = keyText === undefined ? DEVELOPMENT_SECRET_KEY : secretKeyOf(keyText);
   return { ...rest, production, publicOrigin, secretKey };
