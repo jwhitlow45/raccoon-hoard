@@ -169,7 +169,9 @@ The full survey, with sources, is in [research.md](research.md).
 
 ## 5. Features
 
-Sorted the way RaccoonVTT's `mvp.md` sorts them.
+The full list, sorted into MVP, v1, Later and Skip from all three surveys, is
+[mvp.md](mvp.md), and it replaces the tiers below where they differ. This
+section keeps the first sketch.
 
 ### First release
 
