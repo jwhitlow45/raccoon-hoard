@@ -12,6 +12,13 @@ The app ships no third-party art or game content yet. Each file added gets
 a section here, with a table of its files, author, license and source URL,
 in the same change that adds it.
 
+## Shared code
+
+`core/` is a copy of raccoon-core, the code Raccoon Hoard shares with
+RaccoonVTT, under the same license. Its own [CREDITS.md](core/CREDITS.md)
+lists the third-party files it carries, such as the common-password list
+from SecLists under the MIT License.
+
 ## Interface font
 
 The app draws its text in [Inter](https://rsms.me/inter/) by The Inter Project Authors, from the [rsms/inter](https://github.com/rsms/inter) repository's release 4.1, used under the [SIL Open Font License 1.1](https://openfontlicense.org/open-font-license-official-text/).

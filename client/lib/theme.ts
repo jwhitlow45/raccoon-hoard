@@ -1,3 +1,5 @@
+import { ACCENT, PALETTES, tokens } from "#core/client/theme.ts";
+
 /**
  * Design tokens. Components style themselves inline from these (the house
  * convention, as in RaccoonVTT), and globals.css carries only what an
@@ -7,26 +9,29 @@
  * section 10): charcoal surfaces, Inter, crest yellow for the one primary
  * action in an area and for the current selection, cream for links, amber
  * for what only the DM sees and blue for what is shared with chosen
- * players. The values are raccoon-vtt's client/lib/theme.ts at commit
- * d2768be0, until raccoon-core carries them.
+ * players. The shared tokens come from raccoon-core (core/client/theme.ts),
+ * so the two apps keep one palette. What only Raccoon Hoard draws (the
+ * audiences' blue, the page types' marks, the layout) is defined here.
  */
 
+const dark = PALETTES.dark;
+
 export const color = {
-  bg: "#16161a",
-  surface: "#1f1f25",
-  surfaceRaised: "#2a2a32",
+  bg: dark.bg,
+  surface: dark.surface,
+  surfaceRaised: dark.surfaceRaised,
   /** Card and section separators. Decoration only: it identifies no control. */
-  border: "#3a3a44",
-  text: "#f1efe9",
-  textMuted: "#a7a5ad",
+  border: dark.border,
+  text: dark.text,
+  textMuted: dark.textMuted,
   /** Filled primary buttons, the current step and the current selection. One per area (docs/design/ux-pass.md, rule 5). */
-  crest: "#f7df00",
+  crest: ACCENT.accent,
   /** Text and icons on crest yellow. */
-  ink: "#1a1206",
+  ink: ACCENT.onAccent,
   /** Links. */
-  link: "#ffe8a3",
+  link: dark.accentSoft,
   /** Saved, and other good news. */
-  success: "#30a46c",
+  success: dark.success,
 } as const;
 
 /**
@@ -35,7 +40,7 @@ export const color = {
  */
 export const audience = {
   /** Only you (the DM), or only me (a player): amber, dashed, with a lock. */
-  only: { text: "#f5a524", fill: "#24211a", border: "#6b5a2e", line: "dashed", icon: "lock" },
+  only: { text: dark.warning, fill: "#24211a", border: "#6b5a2e", line: "dashed", icon: "lock" },
   /** The party: no tint, with an eye. */
   party: { text: color.text, fill: color.bg, border: color.border, line: "solid", icon: "eye" },
   /** Shared with chosen players, named: blue, dashed, with an eye. */
@@ -44,27 +49,17 @@ export const audience = {
 
 export type Audience = keyof typeof audience;
 
-export const radius = { sm: 6, md: 10, lg: 16, pill: 999, round: "50%" } as const;
+export const radius = tokens.radius;
 
-export const space = (n: number) => n * 4;
+export const space = tokens.space;
 
 export const font = {
-  /** Inter, bundled (lib/interFont.ts). The system fonts after it draw until it loads, and any character it lacks. */
-  body: 'Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
-  /** Times, counts and modifiers. */
-  mono: 'ui-monospace, "SF Mono", Menlo, monospace',
-  /** Counts and badges only. Never a sentence. */
-  tiny: 11,
-  /** Help, details under a title, section labels. */
-  small: 13,
-  body14: 14,
-  /** Inputs, buttons, and the name of a thing. 16 px minimum on inputs, or iOS zooms the page when one is focused. */
-  input: 16,
-  heading: 18,
-  display: 32,
+  ...tokens.font,
+  /** A campaign's or a section's name at the top of the main column, as the design canvas draws it. */
+  pageTitle: 32,
 } as const;
 
-export const weight = { regular: 400, strong: 600, bold: 700 } as const;
+export const weight = tokens.weight;
 
 export const leading = { tight: 1.2, body: 1.5 } as const;
 

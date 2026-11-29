@@ -6,5 +6,5 @@
     "lib": ["es2024"],
     "types": ["node"]
   },
-  "include": ["server/**/*.ts", "shared/**/*.ts", "scripts/**/*.ts", "e2e/**/*.ts"]
+  "include": ["server/**/*.ts", "shared/**/*.ts", "scripts/**/*.ts", "e2e/**/*.ts", "core/*.ts", "core/rules/**/*.ts", "core/server/**/*.ts", "core/testing/**/*.ts"]
 }

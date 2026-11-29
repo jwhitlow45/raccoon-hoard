@@ -1,0 +1,28 @@
+import { createElement, Fragment, type ReactNode } from "react";
+import { parseInline, type Inline } from "#core/client/markdown.ts";
+
+/**
+ * Inline Markdown as React elements: `**bold**`, `*italic*`, and with the
+ * journal option line breaks and https links. raccoon-core's parser makes a
+ * tree, never HTML, and this turns the tree into elements, so nothing in
+ * the text can become markup. Written with createElement rather than JSX,
+ * so Node runs it, and its test, by stripping types alone.
+ */
+export function inlineMarkdown(text: string, options: { journal?: boolean } = {}): ReactNode {
+  return createElement(Fragment, null, ...parseInline(text, options).map(render));
+}
+
+function render(node: Inline, key: number): ReactNode {
+  switch (node.kind) {
+    case "text":
+      return node.text;
+    case "bold":
+      return createElement("strong", { key }, ...node.children.map(render));
+    case "italic":
+      return createElement("em", { key }, ...node.children.map(render));
+    case "break":
+      return createElement("br", { key });
+    case "link":
+      return createElement("a", { key, href: node.href, rel: "noopener noreferrer", target: "_blank" }, ...node.children.map(render));
+  }
+}

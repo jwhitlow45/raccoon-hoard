@@ -41,6 +41,7 @@ FROM deps AS build
 COPY vite.config.ts ./
 COPY client ./client
 COPY shared ./shared
+COPY core ./core
 COPY public ./public
 RUN pnpm build
 
@@ -92,6 +93,7 @@ COPY --from=prod-deps /app/node_modules ./node_modules
 COPY package.json ./
 COPY server ./server
 COPY shared ./shared
+COPY core ./core
 COPY db ./db
 COPY --from=build /app/dist ./dist
 

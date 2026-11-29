@@ -1,4 +1,5 @@
 import type { CSSProperties, ReactNode } from "react";
+import { inlineMarkdown } from "../lib/markdown.ts";
 import { color, font, leading, radius, space, weight } from "../lib/theme.ts";
 import { AudienceChip } from "./AudienceChip.tsx";
 import { Button } from "./Button.tsx";
@@ -24,7 +25,7 @@ export function DayOne({ campaign, narrow }: { campaign: string; narrow: boolean
     >
       <div style={{ flex: "999 1 480px", minWidth: 0, maxWidth: 760, display: "flex", flexDirection: "column", gap: space(4) }}>
         <div style={{ display: "flex", flexDirection: "column", gap: space(1.5) }}>
-          <h1 style={{ margin: 0, fontSize: font.display, fontWeight: weight.bold, letterSpacing: "-0.015em", lineHeight: leading.tight }}>{campaign}</h1>
+          <h1 style={{ margin: 0, fontSize: font.pageTitle, fontWeight: weight.bold, letterSpacing: "-0.015em", lineHeight: leading.tight }}>{campaign}</h1>
           <p style={{ margin: 0, color: color.textMuted }}>D&D 2024 rules · created today</p>
         </div>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: space(3), marginTop: space(2) }}>
@@ -88,9 +89,7 @@ export function DayOne({ campaign, narrow }: { campaign: string; narrow: boolean
             <Audience chip={<AudienceChip kind="party">The party</AudienceChip>}>What you share with everyone.</Audience>
             <Audience chip={<AudienceChip kind="chosen">One player</AudienceChip>}>What you reveal to someone alone.</Audience>
           </div>
-          <p style={{ margin: 0, lineHeight: leading.body }}>
-            Before you share, use <strong>Preview as</strong> on any page to see exactly what a player sees.
-          </p>
+          <p style={{ margin: 0, lineHeight: leading.body }}>{inlineMarkdown("Before you share, use **Preview as** on any page to see exactly what a player sees.")}</p>
         </section>
       </aside>
     </div>

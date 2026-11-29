@@ -1,0 +1,3 @@
+# sync.ts hashes every file here byte for byte, so git must never change
+# their line ends on checkout, as a Windows clone with core.autocrlf would.
+* -text
