@@ -1,0 +1,82 @@
+name: Bug report
+description: Report something that does not work as expected.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For vulnerabilities, use the Security tab's "Report a vulnerability" option instead of a public issue. Do not include passwords, email addresses, invite or share links, API tokens, note text or other private data.
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened?
+      description: Describe the problem. Include screenshots or errors if useful.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: List the steps that lead to the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      description: Copy the version from the About page, or provide the container image tag.
+    validations:
+      required: true
+  - type: dropdown
+    id: server
+    attributes:
+      label: Which server?
+      options:
+        - The public server
+        - A self-hosted server
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device and operating system
+      placeholder: Phone, tablet or computer, with its model and OS version
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and version
+    validations:
+      required: true
+  - type: input
+    id: screen-size
+    attributes:
+      label: Screen size
+      description: Give the browser's width and height in pixels if known, and portrait or landscape on a phone or tablet.
+    validations:
+      required: false
+  - type: input
+    id: zoom
+    attributes:
+      label: Zoom and text size
+      description: Give any browser zoom or operating system text scaling.
+    validations:
+      required: false
+  - type: dropdown
+    id: role
+    attributes:
+      label: Were you a DM, a player or a Viewer?
+      options:
+        - DM
+        - Player
+        - Viewer
+        - Opening a public share link
+        - Not in a campaign (signing in, account settings, admin page, self-hosting)
+    validations:
+      required: true
