@@ -144,7 +144,7 @@ async function askChange(page: Page, to: string, password = PASSWORD): Promise<v
  */
 async function clearLimits(): Promise<void> {
   await clearLoopbackLimits();
-  await db.query("delete from rate_events where key like '%:198.19.%' or key in ('signup:site', 'mail:open', 'mail:members', 'mail:invited')");
+  await db.query("delete from rate_events where key like '%:198.19.%' or key in ('signup:site', 'mail:open', 'mail:members', 'mail:invited', 'mail:changes')");
 }
 
 describe("flows end to end", () => {

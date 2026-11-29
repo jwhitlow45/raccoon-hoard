@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import { newPasswordTooShort, normalizeEmail, type Account as AccountData, type SessionInfo } from "#shared/accounts.ts";
 import { Button } from "../components/Button.tsx";
 import { breaksAnywhere, card, emailInput, muted, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
-import { changeSent, changeWaiting, commonWords, PASSWORD_REASONS, passwordWords, reauthSlowedWords, WORDS } from "../lib/accountWords.ts";
+import { changeSent, changeWaiting, commonWords, emailChangeSlowed, PASSWORD_REASONS, passwordWords, reauthSlowedWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, changeEmail, changeName, changePassword, deleteAccount, endSession, getSessions, signOut, signOutOthers } from "../lib/api.ts";
 import { navigate } from "../lib/navigation.ts";
 import { outcomeReplacesControl } from "../lib/outcomeFocus.ts";
@@ -163,7 +163,7 @@ function EmailCard({ account, email, onChanged }: { account: AccountData; email:
 
 /**
  * The words for a refused email change: the address's own refusals under
- * its field, the account's mail allowance in the banner's words, and the
+ * its field, a spent mail budget as emailChangeSlowed() places it, and the
  * rest as every sensitive change says them.
  */
 function emailChangeError(err: unknown, email: boolean): FormError {
@@ -171,7 +171,8 @@ function emailChangeError(err: unknown, email: boolean): FormError {
     if (err.code === "email_taken") return { field: "newEmail", text: WORDS.emailTaken };
     // The account moved to this address since the page last heard, such as from a link opened on another device.
     if (err.code === "invalid_body" && err.detail.field === "email") return { field: "newEmail", text: WORDS.sameEmail };
-    if (err.code === "rate_limited" && err.detail.limit === "mail:account") return { field: null, text: WORDS.linksSlowed };
+    const slowed = err.code === "rate_limited" ? emailChangeSlowed(err.detail.limit, err.retryAfter) : null;
+    if (slowed) return slowed;
   }
   return reauthError(err, "emailPassword", email);
 }

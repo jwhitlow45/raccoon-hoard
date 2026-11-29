@@ -52,7 +52,11 @@ export type Budget = { limit: number; seconds: number };
  * and keep strangers from using up the allowance for invitees.
  * `mail:account` is a member's own mail and `notice` the security notices,
  * both per account, so no stranger can reach them. Each invite also has
- * its own budget, `inviteMailBudget()`.
+ * its own budget, `inviteMailBudget()`. An email change sends to an
+ * address the member typed, so `mail:dest` counts that mail per
+ * recipient, apart from `mail:to` so no stranger can spend it, and
+ * `mail:changes` caps it server-wide, since many accounts could otherwise
+ * flood one mailbox (D-261129-43).
  */
 export const MAIL_BUDGETS = {
   to: { limit: 3, seconds: HOUR },
@@ -60,6 +64,8 @@ export const MAIL_BUDGETS = {
   members: { limit: 200, seconds: HOUR },
   invited: { limit: 100, seconds: HOUR },
   account: { limit: 5, seconds: HOUR },
+  dest: { limit: 3, seconds: HOUR },
+  changes: { limit: 100, seconds: HOUR },
   notice: { limit: 10, seconds: HOUR },
 } as const satisfies Record<string, Budget>;
 
@@ -116,6 +122,19 @@ const siteWide = (name: "open" | "members" | "invited") => charge(`mail:${name}`
 /** A member's own mail, by account: a route reads it before it answers, and the queue takes a slot when it sends. */
 export const mailAccountKey = (accountId: string) => `mail:account:${accountId}`;
 const memberMail = (accountId: string | null) => [charge("mail:account", mailAccountKey(needAccount(accountId)), MAIL_BUDGETS.account)];
+/** Mail to an address a member chose, by its HMAC: a route reads it before it answers, and the queue takes a slot when it sends. */
+export const mailDestKey = (toKey: string) => `mail:dest:${toKey}`;
+export const MAIL_CHANGES_KEY = "mail:changes";
+/**
+ * An email change's mail, the link and the "address taken" email alike,
+ * so the budgets it spends never tell the two apart: the account's own,
+ * the recipient's, then the server-wide cap.
+ */
+const chosenMail = (toKey: string, accountId: string | null) => [
+  ...memberMail(accountId),
+  charge("mail:dest", mailDestKey(toKey), MAIL_BUDGETS.dest),
+  charge("mail:changes", MAIL_CHANGES_KEY, MAIL_BUDGETS.changes),
+];
 /** An invited sign-up's own budgets: the invite's, then the invitees' server-wide one. */
 const invitedMail = (invite: InviteMail) => [charge("mail:invite", mailInviteKey(invite.id), inviteMailBudget(invite.maxUses)), siteWide("invited")];
 const notice = (accountId: string | null) => [charge("notice", `notice:${needAccount(accountId)}`, MAIL_BUDGETS.notice)];
@@ -129,8 +148,8 @@ export const KIND_RULES: Record<MailKind, KindRule> = {
   account_exists: { lane: signupLane, charges: (toKey, _account, invite) => [toAddress(toKey), ...(invite ? invitedMail(invite) : [siteWide("members")])], recheck: "address" },
   reset: { lane: always("anonymous"), charges: (toKey) => [toAddress(toKey), siteWide("members")], recheck: "address" },
   confirm: { lane: always("protected"), charges: (_toKey, account) => memberMail(account), recheck: "address" },
-  email_change: { lane: always("protected"), charges: (_toKey, account) => memberMail(account), recheck: "link" },
-  address_taken: { lane: always("protected"), charges: (_toKey, account) => memberMail(account), recheck: "exists" },
+  email_change: { lane: always("protected"), charges: chosenMail, recheck: "link" },
+  address_taken: { lane: always("protected"), charges: chosenMail, recheck: "exists" },
   password_changed: { lane: always("protected"), charges: (_toKey, account) => notice(account), recheck: "exists" },
   password_reset: { lane: always("protected"), charges: (_toKey, account) => notice(account), recheck: "exists" },
   email_changed: { lane: always("protected"), charges: (_toKey, account) => notice(account), recheck: "exists" },

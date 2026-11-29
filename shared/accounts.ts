@@ -220,9 +220,13 @@ export type SignupLimit = (typeof SIGNUP_LIMITS)[number];
  * email change's `mail:account`, the account's own mail allowance
  * (D-261129-27), so the Account page can tell it from too many tries of
  * the current password. Only the account's own session reaches that
- * budget, so its name says nothing about any other account.
+ * budget, so its name says nothing about any other account. An email
+ * change also names `mail:dest`, the mail its new address has had from
+ * email changes, and `mail:changes`, the server's, which both outcomes of
+ * a change spend alike, so neither says whether the address has an
+ * account (D-261129-43).
  */
-export type NamedLimit = SignupLimit | "mail:account";
+export type NamedLimit = SignupLimit | "mail:account" | "mail:dest" | "mail:changes";
 
 /** One of an account's live sessions, as **Signed-in devices** lists it (`GET /api/sessions`). */
 export type SessionInfo = {

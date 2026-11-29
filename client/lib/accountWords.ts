@@ -102,6 +102,19 @@ export function signUpSlowedWords(limit: unknown, seconds: number | null): strin
 }
 
 /**
+ * The words for an email change's `429` that names a mail budget, and
+ * where they go: the account's own allowance and the server's under the
+ * form, the new address's under its field. Null for any other `429`,
+ * which is too many tries of the current password.
+ */
+export function emailChangeSlowed(limit: unknown, seconds: number | null): { field: "newEmail" | null; text: string } | null {
+  if (limit === "mail:account") return { field: null, text: WORDS.linksSlowed };
+  if (limit === "mail:dest") return { field: "newEmail", text: `That address has had a lot of email from this server lately. Try again ${inMinutes(seconds)}.` };
+  if (limit === "mail:changes") return { field: null, text: `This server has sent all the email change links it can for now. Try again ${inMinutes(seconds)}.` };
+  return null;
+}
+
+/**
  * The slowed words for a sensitive change (Appendix F). Their way out is
  * Forgot password only on a server with email: without it, Sign in has no
  * such link and the owner resets the password.

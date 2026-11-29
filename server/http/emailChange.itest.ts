@@ -284,6 +284,52 @@ describe("with email", () => {
     assert.deepEqual(limitedSince(from), ["mail:account"]);
   });
 
+  test("one address gets at most 3 email change emails an hour from all accounts, taken or not, refused before the answer and skipped at the send", async () => {
+    const holder = await member();
+    for (const target of [address(), holder.email]) {
+      const askers = await Promise.all([0, 1, 2, 3, 4].map(async () => signIn((await member()).email)));
+      // Four requests wait while none is sent, so each passes the read before the answer, and only the send's charge holds the fourth back.
+      await holdQueue(transport, app);
+      for (const cookie of askers.slice(0, 4)) assert.equal((await change(cookie, target, { settle: false })).statusCode, 202);
+      const from = log.entries().length;
+      await releaseQueue(transport, app);
+      assert.equal(transport.sent.filter((m) => m.to === target).length, 3, target === holder.email ? "taken" : "free");
+      assert.ok(log.entries().slice(from).some((l) => l.msg === "email skipped" && l.limit === "mail:dest"));
+
+      const verifies = hasher.verifies;
+      const refused = log.entries().length;
+      const res = await change(askers[4]!, target);
+      assert.equal(res.statusCode, 429);
+      assert.deepEqual(res.json(), { error: "rate_limited", limit: "mail:dest" });
+      assert.ok(Number(res.headers["retry-after"]) > 0);
+      assert.equal(hasher.verifies, verifies, "refused before the verify");
+      assert.deepEqual(limitedSince(refused), ["mail:dest"]);
+      assert.equal(transport.sent.filter((m) => m.to === target).length, 3);
+    }
+  });
+
+  test("the server's 100 email change emails an hour hold for every address, refused before the answer and skipped at the send", async () => {
+    const m = await member();
+    const cookie = await signIn(m.email);
+    const queued = address();
+    await holdQueue(transport, app);
+    assert.equal((await change(cookie, queued, { settle: false })).statusCode, 202);
+    const spent = await count("select 1 from rate_events where key = 'mail:changes'");
+    await pool.query("insert into rate_events (key, at) select 'mail:changes', now() from generate_series(1, $1::int)", [100 - spent]);
+    try {
+      const from = log.entries().length;
+      await releaseQueue(transport, app);
+      assert.equal(lastTo(queued), undefined);
+      assert.ok(log.entries().slice(from).some((l) => l.msg === "email skipped" && l.accountId === m.id && l.limit === "mail:changes"));
+      const res = await change(cookie, address());
+      assert.equal(res.statusCode, 429);
+      assert.deepEqual(res.json(), { error: "rate_limited", limit: "mail:changes" });
+    } finally {
+      // Server-wide, so the tests after this one start with room.
+      await pool.query("delete from rate_events where key = 'mail:changes'");
+    }
+  });
+
   test("the answer comes before the job runs, and a job skipped at its send writes nothing, so the last link still works", async () => {
     const m = await member();
     const cookie = await signIn(m.email);

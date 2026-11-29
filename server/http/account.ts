@@ -3,13 +3,14 @@ import { DeleteAccountBody, EmailChangeBody, NameBody, PasswordChangeBody, type 
 import { emailInUse, readAccount, setDisplayName, setEmail } from "../accounts/account.ts";
 import { deleteAccount } from "../accounts/deleteAccount.ts";
 import { checkCurrentPassword, lockForChange } from "../accounts/reauth.ts";
+import { addressHmac } from "../auth/addressKey.ts";
 import { budgetSpent, limitIp, limitKey } from "../auth/budgets.ts";
 import { enforce, enforceNamed, HttpError, parseBody, requireSession } from "../auth/http.ts";
 import { hashPassword } from "../auth/passwords.ts";
 import { requireNewPassword } from "../auth/pwned.ts";
 import { endSessions } from "../auth/sessions.ts";
 import { afterCommit, withTx } from "../auth/tx.ts";
-import { mailAccountKey, MAIL_BUDGETS } from "../mail/budgets.ts";
+import { mailAccountKey, MAIL_BUDGETS, MAIL_CHANGES_KEY, mailDestKey } from "../mail/budgets.ts";
 import { answerThenQueue, emailChangeJob, noticeJob } from "../mail/jobs.ts";
 import type { AuthDeps } from "./deps.ts";
 
@@ -92,7 +93,14 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
       const body = parseBody(EmailChangeBody, req.body);
       const session = await requireSession(sessions, req);
       // Named in the answer, so the page can tell the account's own mail allowance from too many tries of its password.
-      if (mail) enforceNamed(await budgetSpent(limits, mailAccountKey(session.accountId), MAIL_BUDGETS.account), "mail:account", req.log);
+      if (mail) {
+        enforceNamed(await budgetSpent(limits, mailAccountKey(session.accountId), MAIL_BUDGETS.account), "mail:account", req.log);
+        // The new address's budget and the server-wide one are charged alike
+        // whether or not the address has an account, so a refusal here says
+        // nothing about it (D-261129-43).
+        enforceNamed(await budgetSpent(limits, mailDestKey(addressHmac(deps.addressKey, body.email)), MAIL_BUDGETS.dest), "mail:dest", req.log);
+        enforceNamed(await budgetSpent(limits, MAIL_CHANGES_KEY, MAIL_BUDGETS.changes), "mail:changes", req.log);
+      }
       const current = await readAccount(pool, session.accountId, deps.email);
       if (!current) throw new HttpError(401, "no_session");
       if (body.email === current.email) throw new HttpError(400, "invalid_body", { extra: { field: "email" } });

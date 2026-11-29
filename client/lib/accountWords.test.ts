@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { commonWords, reauthSlowedWords, signUpSlowedWords, WORDS } from "./accountWords.ts";
+import { commonWords, emailChangeSlowed, reauthSlowedWords, signUpSlowedWords, WORDS } from "./accountWords.ts";
 import { ApiError } from "./api.ts";
 
 /** The words a screen shows for a failure it has none of its own for (docs/design/m1-accounts.md, Appendix F). */
@@ -26,4 +26,11 @@ test("a sign-up's 429 says which budget refused it, an invite's own included", (
   assert.equal(signUpSlowedWords("mail:ip", 60), WORDS.mailSlowed);
   assert.equal(signUpSlowedWords("mail:invite", 60), "This invite has sent all the sign-up links it can today. Try again tomorrow, or ask the person who sent it.");
   assert.equal(signUpSlowedWords(undefined, 240), "Too many tries from your network. Try again in 4 minutes.");
+});
+
+test("an email change's 429 says which mail budget refused it, and puts the new address's under its field", () => {
+  assert.deepEqual(emailChangeSlowed("mail:account", 3600), { field: null, text: WORDS.linksSlowed });
+  assert.deepEqual(emailChangeSlowed("mail:dest", 2400), { field: "newEmail", text: "That address has had a lot of email from this server lately. Try again in 40 minutes." });
+  assert.deepEqual(emailChangeSlowed("mail:changes", 60), { field: null, text: "This server has sent all the email change links it can for now. Try again in 1 minute." });
+  for (const limit of [undefined, "reauth:try", "mail:to"]) assert.equal(emailChangeSlowed(limit, 60), null, String(limit));
 });

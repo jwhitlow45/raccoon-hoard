@@ -52,9 +52,10 @@ export function enforce(verdict: Verdict, limit: LimitFamily, log: Pick<FastifyB
  * The same, naming the budget that refused in the answer too, for the
  * sign-up, Forgot password and Account pages, which say a different thing
  * for each. Only for budgets of the client address or the whole server,
- * read before anything looks at the address typed, and for the account's
+ * read before anything looks at the address typed, for the account's
  * own mail allowance, which only its own session reaches, so the name
- * says nothing about another account.
+ * says nothing about another account, and for an email change's new
+ * address, whose budget both of the change's outcomes spend alike.
  */
 export function enforceNamed(verdict: Verdict, limit: NamedLimit, log: Pick<FastifyBaseLogger, "info">): void {
   if (verdict === null) return;
