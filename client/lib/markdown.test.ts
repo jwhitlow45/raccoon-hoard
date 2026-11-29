@@ -39,3 +39,13 @@ test("long text still renders as Markdown", () => {
   const long = "**a**" + " ".repeat(10_000);
   assert.equal(html(long), "<strong>a</strong>" + " ".repeat(10_000));
 });
+
+test("text whose tree is wider than a call's arguments still renders", () => {
+  // Each root and each emphasis holds more children than a function call can take as arguments.
+  const wide = "**x** ".repeat(70_000);
+  assert.equal(html(wide), "<strong>x</strong> ".repeat(70_000));
+  const lines = "x\n".repeat(140_000);
+  assert.equal(html(lines, true), "x<br/>".repeat(140_000));
+  const inside = "*" + "a **b** ".repeat(70_000) + "*";
+  assert.ok(html(inside).startsWith("<em>a <strong>b</strong> a <strong>b</strong>"));
+});
