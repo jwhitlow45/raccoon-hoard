@@ -207,7 +207,9 @@ each call to `challenges.cloudflare.com`.
 
 Each visitor shown the check loads Cloudflare's script and talks to
 Cloudflare, so Cloudflare sees them. Visitors who are never asked load
-nothing from Cloudflare.
+nothing from Cloudflare. The server's own check sends Cloudflare the
+visitor's address only with `TRUST_CF_CONNECTING_IP=1`. Without it the
+server sees only its front end's address, so it sends none.
 
 ## Breached passwords
 

@@ -5,11 +5,10 @@ import { lockSignupAddress, readLink, ROUTE_PURPOSES, spendSignupLink } from "..
 import { liveInviteByToken, spendInviteUse } from "../accounts/invites.ts";
 import { effectiveSignupMode, storedSignupMode } from "../accounts/signupMode.ts";
 import { budgetSpent, limitIp, limitKey, MAIL_IP, REDEEM_IP, signupBudgets } from "../auth/budgets.ts";
-import { clientIp } from "../auth/clientIp.ts";
 import { enforce, enforceNamed, HttpError, parseBody } from "../auth/http.ts";
 import { hashPassword } from "../auth/passwords.ts";
 import { requireNewPassword } from "../auth/pwned.ts";
-import { requireSolvedCheck } from "../auth/turnstile.ts";
+import { requireSolvedCheck, turnstileRemoteIp } from "../auth/turnstile.ts";
 import { withTx } from "../auth/tx.ts";
 import { inviteMailBudget, mailInviteKey, type InviteMail } from "../mail/budgets.ts";
 import { answerThenQueue, signupJob } from "../mail/jobs.ts";
@@ -71,7 +70,7 @@ export async function registerSignUpRoutes(app: FastifyInstance, deps: AuthDeps)
           // after the open sign-up limits, so a client they refuse never
           // costs a round trip to Cloudflare, before the mail budget, and
           // before anything reads the address. An invite needs none.
-          await requireSolvedCheck(config, deps.strict, body.turnstileToken, clientIp(req, config.TRUST_CF_CONNECTING_IP === "1"), req.log);
+          await requireSolvedCheck(config, deps.strict, body.turnstileToken, turnstileRemoteIp(req, config), req.log);
         }
         enforceNamed(await withTx(pool, (tx) => limits.reserve(tx, limitKey.mailIp(ip), MAIL_IP.seconds, MAIL_IP.limit)), "mail:ip", req.log);
         return answerThenQueue(reply, mail, signupJob(config.publicOrigin, body.email, invite), 202);

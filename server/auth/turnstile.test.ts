@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { MockAgent } from "undici";
 import { HttpError } from "./http.ts";
-import { requireSolvedCheck, turnstileEnabled, verifyTurnstile } from "./turnstile.ts";
+import { requireSolvedCheck, turnstileEnabled, turnstileRemoteIp, verifyTurnstile } from "./turnstile.ts";
 
 /**
  * Turnstile's siteverify call (docs/design/m1-accounts.md, sections 6 and
@@ -65,6 +65,12 @@ describe("verifyTurnstile", () => {
     assert.deepEqual(cf.seen.slice(before), [{ secret: "test-secret", response: "solved", remoteip: "2001:db8::7" }]);
   });
 
+  test("with no visitor's address known, the call carries no remoteip at all", async () => {
+    const before = cf.seen.length;
+    assert.equal(await verifyTurnstile(config(true), cf.agent, "solved", null), "ok");
+    assert.deepEqual(cf.seen.slice(before), [{ secret: "test-secret", response: "solved", remoteip: null }]);
+  });
+
   test("a token Cloudflare refuses fails, and so does an answer whose success is anything but true", async () => {
     assert.equal(await verifyTurnstile(config(false), cf.agent, "refused", "203.0.113.5"), "failed");
     assert.equal(await verifyTurnstile(config(false), cf.agent, "truthy", "203.0.113.5"), "failed");
@@ -111,6 +117,12 @@ describe("verifyTurnstile", () => {
     assert.equal(await verifyTurnstile(config(false, null), cf.agent, undefined, "203.0.113.5"), "ok");
     assert.equal(cf.seen.length, before);
   });
+});
+
+test("remoteip is the visitor's address from CF-Connecting-IP when that is trusted, and nothing otherwise", () => {
+  const req = { socket: { remoteAddress: "172.18.0.4" }, headers: { "cf-connecting-ip": "203.0.113.5" } } as unknown as Parameters<typeof turnstileRemoteIp>[0];
+  assert.equal(turnstileRemoteIp(req, { TRUST_CF_CONNECTING_IP: "1" }), "203.0.113.5");
+  assert.equal(turnstileRemoteIp(req, { TRUST_CF_CONNECTING_IP: "0" }), null, "never the front end's own address");
 });
 
 describe("requireSolvedCheck", () => {

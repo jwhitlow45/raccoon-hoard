@@ -5,10 +5,9 @@ import { credentialsByEmail, readAccount } from "../accounts/account.ts";
 import { effectiveSignupMode, storedSignupMode } from "../accounts/signupMode.ts";
 import { addressHmac } from "../auth/addressKey.ts";
 import { budgetSpent, limitIp, limitKey, SIGNIN_CHALLENGE, SIGNIN_OK, SIGNIN_TRY } from "../auth/budgets.ts";
-import { clientIp } from "../auth/clientIp.ts";
 import { enforce, HttpError, parseBody } from "../auth/http.ts";
 import { hashPassword, verifyPassword } from "../auth/passwords.ts";
-import { requireSolvedCheck, turnstileEnabled } from "../auth/turnstile.ts";
+import { requireSolvedCheck, turnstileEnabled, turnstileRemoteIp } from "../auth/turnstile.ts";
 import { withTx } from "../auth/tx.ts";
 import type { AuthDeps } from "./deps.ts";
 
@@ -57,7 +56,7 @@ export async function registerSignInRoutes(app: FastifyInstance, deps: AuthDeps)
       // the right password and a solved check always get through.
       if (turnstileEnabled(config) && (await limits.window(typed, SIGNIN_CHALLENGE.seconds)).n >= SIGNIN_CHALLENGE.limit) {
         try {
-          await requireSolvedCheck(config, deps.strict, turnstileToken, clientIp(req, config.TRUST_CF_CONNECTING_IP === "1"), req.log);
+          await requireSolvedCheck(config, deps.strict, turnstileToken, turnstileRemoteIp(req, config), req.log);
         } catch (err) {
           if (err instanceof HttpError) req.log.info({ reason: "challenge_failed" }, "sign-in failed");
           throw err;

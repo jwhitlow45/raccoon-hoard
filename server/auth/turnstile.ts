@@ -1,6 +1,7 @@
-import type { FastifyBaseLogger } from "fastify";
+import type { FastifyBaseLogger, FastifyRequest } from "fastify";
 import { type Dispatcher, fetch } from "undici";
 import type { Config } from "../config.ts";
+import { clientIp } from "./clientIp.ts";
 import { HttpError } from "./http.ts";
 
 /**
@@ -22,8 +23,9 @@ import { HttpError } from "./http.ts";
  * Copied from raccoon-vtt's server/auth/turnstile.ts at commit
  * d2768be0258d. The dispatcher is a parameter rather than one this module
  * builds and caches, so tests pass a stand-in for Cloudflare as they pass
- * the app its hasher, and `requireSolvedCheck()` is Hoard's: the refusals
- * RaccoonVTT's routes each write out.
+ * the app its hasher, `requireSolvedCheck()` is Hoard's: the refusals
+ * RaccoonVTT's routes each write out, and `remoteip` goes only when the
+ * visitor's address is known (`turnstileRemoteIp()`).
  */
 const SITEVERIFY = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 const TOKEN_MAX = 2048;
@@ -37,15 +39,22 @@ export function turnstileEnabled(config: Pick<Config, "TURNSTILE_SECRET">): bool
 }
 
 /**
- * `ip` is the visitor's own address from clientIp(), never the /64 that the
- * limits count by: Cloudflare compares it with the address that solved the
- * challenge.
+ * The visitor's own address for siteverify's `remoteip`, never the /64
+ * that the limits count by: Cloudflare compares it with the address that
+ * solved the challenge. Only when TRUST_CF_CONNECTING_IP=1. Without it the
+ * socket address is the tunnel's or proxy's in front, often a private one,
+ * which Cloudflare would compare with the visitor's, so none is sent.
  */
+export function turnstileRemoteIp(req: FastifyRequest, config: Pick<Config, "TRUST_CF_CONNECTING_IP">): string | null {
+  return config.TRUST_CF_CONNECTING_IP === "1" ? clientIp(req, true) : null;
+}
+
+/** `ip` is `turnstileRemoteIp()`'s, and null sends no `remoteip`. */
 export async function verifyTurnstile(
   config: Pick<Config, "TURNSTILE_SECRET" | "production" | "publicOrigin">,
   dispatcher: Dispatcher,
   token: string | undefined,
-  ip: string,
+  ip: string | null,
   timeoutMs: number = SITEVERIFY_MS,
 ): Promise<TurnstileResult> {
   const secret = config.TURNSTILE_SECRET;
@@ -54,7 +63,7 @@ export async function verifyTurnstile(
   try {
     const res = await fetch(SITEVERIFY, {
       method: "POST",
-      body: new URLSearchParams({ secret, response: token, remoteip: ip }),
+      body: new URLSearchParams({ secret, response: token, ...(ip !== null ? { remoteip: ip } : {}) }),
       dispatcher,
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -84,7 +93,7 @@ export async function requireSolvedCheck(
   config: Pick<Config, "TURNSTILE_SECRET" | "production" | "publicOrigin">,
   dispatcher: Dispatcher,
   token: string | undefined,
-  ip: string,
+  ip: string | null,
   log: Pick<FastifyBaseLogger, "warn">,
 ): Promise<void> {
   if (!turnstileEnabled(config)) return;

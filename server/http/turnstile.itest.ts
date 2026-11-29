@@ -40,6 +40,8 @@ let db: Awaited<ReturnType<typeof scratchDatabase>>;
 let pool: pg.Pool;
 let app: FastifyInstance;
 let plain: FastifyInstance;
+/** The same server behind a front end that sets CF-Connecting-IP, trusted. */
+let trusted: FastifyInstance;
 let cloudflare: MockAgent;
 let dist: string;
 const calls: Array<{ response: string | null; remoteip: string | null }> = [];
@@ -76,11 +78,13 @@ before(async () => {
   transport.auto = true;
   app = await buildApp({ config: emailConfig(db.url, KEYS), pool: recordingPool(pool, statements), log, dist, hasher, transport, strict: cloudflare });
   plain = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url }), pool, log, dist, hasher, strict: cloudflare });
+  trusted = await buildApp({ config: emailConfig(db.url, { ...KEYS, TRUST_CF_CONNECTING_IP: "1" }), pool, log, dist, hasher, transport, strict: cloudflare });
 });
 
 after(async () => {
   await app?.close();
   await plain?.close();
+  await trusted?.close();
   await cloudflare?.close();
   await pool?.end();
   await db?.drop();
@@ -205,16 +209,28 @@ describe("the sign-in challenge", () => {
     assert.deepEqual(res.json(), { error: "turnstile_required" });
   });
 
-  test("a solved check and the right password sign in, even after 1,000 failures, and the check carries the visitor's own address", async () => {
+  test("a solved check and the right password sign in, even after 1,000 failures, and the check carries the visitor's own address only from a trusted CF-Connecting-IP", async () => {
     const email = address();
     const id = await accountWithPassword(pool, hasher, { email, password: PASSWORD });
     await fail(email, 1_000);
     const solved = token("solved");
     const before = calls.length;
-    const res = await post("/api/sign-in", { email, password: PASSWORD, turnstileToken: solved }, { ip: "2001:db8:42:7::9" });
+    const res = await post("/api/sign-in", { email, password: PASSWORD, turnstileToken: solved }, { on: trusted, ip: "172.18.0.4", headers: { "cf-connecting-ip": "2001:db8:42:7::9" } });
     assert.equal(res.statusCode, 200);
     assert.equal((res.json() as { account: { id: string } }).account.id, id);
     assert.deepEqual(calls.slice(before), [{ response: solved, remoteip: "2001:db8:42:7::9" }]);
+
+    // Without the setting the socket address is the front end's, so none is sent.
+    const untrusted = token("solved");
+    const later = calls.length;
+    assert.equal((await post("/api/sign-in", { email, password: PASSWORD, turnstileToken: untrusted }, { ip: "172.18.0.4", headers: { "cf-connecting-ip": "2001:db8:42:7::9" } })).statusCode, 200);
+    const signUp = token("solved");
+    await setSignupMode(pool, "open");
+    assert.equal((await post("/api/sign-up", { email: address(), turnstileToken: signUp }, { ip: "172.18.0.4" })).statusCode, 202);
+    assert.deepEqual(calls.slice(later), [
+      { response: untrusted, remoteip: null },
+      { response: signUp, remoteip: null },
+    ]);
   });
 
   test("a solved check with a wrong password is still a wrong password, and counts", async () => {
