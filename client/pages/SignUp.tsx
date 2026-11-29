@@ -93,11 +93,11 @@ function EmailForm({ invite, siteKey, onGone, onSent }: { invite: string | null;
   const [waiting, setWaiting] = useState(false);
   // Moves focus to the check's words when the server refuses a token.
   const [asked, setAsked] = useState(0);
-  const turnstile = useTurnstile(siteKey);
+  const checkRef = useRef<HTMLParagraphElement>(null);
+  const turnstile = useTurnstile(siteKey, checkRef);
   const challenged = siteKey !== null;
   const emailRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
-  const checkRef = useRef<HTMLParagraphElement>(null);
   useFocusOnError(error, { email: emailRef }, statusRef);
   useOutcomeFocus(emailRef);
   useEffect(() => {
@@ -157,9 +157,12 @@ function EmailForm({ invite, siteKey, onGone, onSent }: { invite: string | null;
     }
   }
 
-  // A check that cannot load says so at once, rather than at the next press.
+  // A check that cannot load says so at once, rather than at the next
+  // press, and Try again, which draws a fresh check, takes the words away.
   useEffect(() => {
-    if (challenged && turnstile.failed) setError({ field: null, text: WORDS.checkUnavailable });
+    if (!challenged) return;
+    if (turnstile.failed) setError({ field: null, text: WORDS.checkUnavailable });
+    else setError((shown) => (shown?.text === WORDS.checkUnavailable ? null : shown));
   }, [turnstile.failed]);
 
   // The check usually solves itself within a second or two, so the

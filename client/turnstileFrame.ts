@@ -37,6 +37,8 @@ async function start(): Promise<void> {
       "expired-callback": () => post({ kind: "expired" }),
       "error-callback": () => post({ kind: "error" }),
     });
+    // From here the person has the challenge, which the framing page does not time.
+    post({ kind: "ready" });
   } catch {
     post({ kind: "failed" });
   }

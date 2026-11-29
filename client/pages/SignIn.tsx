@@ -41,11 +41,11 @@ export function SignIn({ next, config }: { next: string; config: ServerConfig })
   // Sign in was pressed, or the server asked, while the check had no
   // token, so the sign-in goes out as soon as one arrives.
   const [waiting, setWaiting] = useState(false);
-  const turnstile = useTurnstile(config.turnstileSiteKey);
+  const checkRef = useRef<HTMLParagraphElement>(null);
+  const turnstile = useTurnstile(config.turnstileSiteKey, checkRef);
   const emailRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
-  const checkRef = useRef<HTMLParagraphElement>(null);
   useFocusOnError(error, { email: emailRef, password: passwordRef }, statusRef);
   // After a reset, the words saying the password was saved.
   useOutcomeFocus(statusRef, hint !== null);
@@ -96,9 +96,12 @@ export function SignIn({ next, config }: { next: string; config: ServerConfig })
     }
   }
 
-  // A check that cannot load says so at once, rather than at the next press.
+  // A check that cannot load says so at once, rather than at the next
+  // press, and Try again, which draws a fresh check, takes the words away.
   useEffect(() => {
-    if (challenged && turnstile.failed) setError({ field: null, text: WORDS.checkUnavailable });
+    if (!challenged) return;
+    if (turnstile.failed) setError({ field: null, text: WORDS.checkUnavailable });
+    else setError((shown) => (shown?.text === WORDS.checkUnavailable ? null : shown));
   }, [turnstile.failed]);
 
   // The check usually solves itself within a second or two, so the person

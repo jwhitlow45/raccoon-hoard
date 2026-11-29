@@ -13,7 +13,7 @@ test("the widget is compact in a container under 300 px wide, as on a 320 px scr
 });
 
 test("a widget page's message reads back as it was posted", () => {
-  for (const message of [{ kind: "token", token: "a.b-c_d" }, { kind: "expired" }, { kind: "error" }, { kind: "failed" }] as const) {
+  for (const message of [{ kind: "ready" }, { kind: "token", token: "a.b-c_d" }, { kind: "expired" }, { kind: "error" }, { kind: "failed" }] as const) {
     assert.deepEqual(readFrameMessage(frameMessage(message)), message);
   }
 });

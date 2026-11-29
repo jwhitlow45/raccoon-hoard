@@ -53,23 +53,39 @@ export const WIDGET_HEIGHT: Record<WidgetSize, number> = { compact: 140, flexibl
 export const COMPACT_WIDTH = 150;
 
 /**
+ * How long Cloudflare's script may take to load, and the widget page to
+ * draw the widget, before the check counts as unavailable. The person's
+ * own time on the challenge comes after and has no limit.
+ */
+export const START_MS = 10_000;
+
+/**
  * Loads Cloudflare's script once per page. `src` is the URL as the page's
  * policy lets it be set: a Trusted Types script URL on the app's pages, the
- * plain string on the widget page. A failed load can be tried again.
+ * plain string on the widget page. A request that neither loads nor fails
+ * counts as failed after `timeoutMs`, so the form never waits on it for
+ * good. A failed load can be tried again.
  */
 let script: Promise<TurnstileApi> | undefined;
 
-export function loadTurnstile(src: () => string | TrustedScriptUrl): Promise<TurnstileApi> {
+export function loadTurnstile(src: () => string | TrustedScriptUrl, timeoutMs: number = START_MS): Promise<TurnstileApi> {
   script ??= new Promise<TurnstileApi>((resolve, reject) => {
     const el = document.createElement("script");
+    const fail = (why: string) => {
+      clearTimeout(deadline);
+      el.remove();
+      reject(new Error(why));
+    };
+    const deadline = setTimeout(() => fail("turnstile did not load in time"), timeoutMs);
     // The DOM's types take a string here, where a browser with Trusted Types takes the policy's value.
     el.src = src() as string;
     el.async = true;
-    el.onload = () => (window.turnstile ? resolve(window.turnstile) : reject(new Error("turnstile did not start")));
-    el.onerror = () => {
-      el.remove();
-      reject(new Error("turnstile did not load"));
+    el.onload = () => {
+      clearTimeout(deadline);
+      if (window.turnstile) resolve(window.turnstile);
+      else reject(new Error("turnstile did not start"));
     };
+    el.onerror = () => fail("turnstile did not load");
     document.head.appendChild(el);
   }).catch((err: unknown) => {
     script = undefined;
@@ -84,11 +100,11 @@ const SOURCE = "hoard-turnstile";
 const TOKEN_MAX = 2_048;
 
 /**
- * What the widget page tells the page that frames it: a solved check's
- * token, a token that expired or a widget that errored (no token now), and
- * a widget that could not load at all.
+ * What the widget page tells the page that frames it: the widget drawn, a
+ * solved check's token, a token that expired or a widget that errored (no
+ * token now), and a widget that could not load at all.
  */
-export type FrameMessage = { kind: "token"; token: string } | { kind: "expired" } | { kind: "error" } | { kind: "failed" };
+export type FrameMessage = { kind: "ready" } | { kind: "token"; token: string } | { kind: "expired" } | { kind: "error" } | { kind: "failed" };
 
 export function frameMessage(message: FrameMessage): Record<string, unknown> {
   return { source: SOURCE, ...message };
@@ -100,6 +116,6 @@ export function readFrameMessage(data: unknown): FrameMessage | null {
   const { source, kind, token } = data as { source?: unknown; kind?: unknown; token?: unknown };
   if (source !== SOURCE) return null;
   if (kind === "token") return typeof token === "string" && token.length > 0 && token.length <= TOKEN_MAX ? { kind, token } : null;
-  if (kind === "expired" || kind === "error" || kind === "failed") return { kind };
+  if (kind === "ready" || kind === "expired" || kind === "error" || kind === "failed") return { kind };
   return null;
 }

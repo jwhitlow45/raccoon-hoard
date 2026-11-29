@@ -85,9 +85,12 @@ type Stub = {
    * its own way: `breaks` sets innerHTML as it renders and throws,
    * `swallows` does too but catches the throw and draws anyway, `throws`
    * throws an error of its own as it renders, `unstarted` loads without
-   * defining `window.turnstile`, and `missing` never loads.
+   * defining `window.turnstile`, `missing` fails to load, `hangs` is a
+   * request that never answers, and `stalls` throws on the app's pages
+   * while the widget page itself never answers. A test may change the
+   * kind, and the next request for the script gets the new one.
    */
-  kind: "works" | "breaks" | "swallows" | "throws" | "unstarted" | "missing";
+  kind: "works" | "breaks" | "swallows" | "throws" | "unstarted" | "missing" | "hangs" | "stalls";
   /** What the stub's tokens start with, which decides the server stub's answer. */
   token: "solved" | "refused" | "down";
   /** Solve only when the test calls `__stubSolve()`, rather than at once. */
@@ -113,7 +116,7 @@ function stubScript(stub: Stub): string {
           document.createElement("div").innerHTML = "<b>caught</b>";
         } catch {}
       }
-      if (${stub.kind === "throws"} && !framed) throw new Error("the stub broke");
+      if (${stub.kind === "throws" || stub.kind === "stalls"} && !framed) throw new Error("the stub broke");
       const id = "stub-" + ++n;
       const compact = options.size === "compact";
       const box = document.createElement("div");
@@ -146,6 +149,8 @@ async function routeCloudflare(context: BrowserContext, stub: Stub, seen: string
     seen.push(url);
     if (url.startsWith("https://challenges.cloudflare.com/turnstile/v0/api.js")) {
       if (stub.kind === "missing") return route.abort();
+      // Never answered, as a network that drops the request would leave it.
+      if (stub.kind === "hangs") return new Promise<void>(() => {});
       return route.fulfill({ status: 200, contentType: "text/javascript", body: stubScript(stub) });
     }
     if (url === "https://challenges.cloudflare.com/stub-frame") return route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>stub</title><body></body>" });
@@ -159,6 +164,7 @@ async function open(size: Size, at: string, stub: Stub, opts: { watch?: ConsoleW
   const context = await browser.newContext({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: 2, isMobile: size.phone, hasTouch: size.phone, extraHTTPHeaders: { "cf-connecting-ip": ip } });
   const seen: string[] = [];
   await routeCloudflare(context, stub, seen);
+  await context.route(`${server.origin}/turnstile.html`, (route) => (stub.kind === "stalls" ? new Promise<void>(() => {}) : route.fallback()));
   const page = await context.newPage();
   const watch = opts.watch ?? new ConsoleWatch();
   watch.attach(page);
@@ -419,7 +425,7 @@ for (const size of WIDTHS) {
       const missing = await open(size, "/signup", { kind: "missing", token: "solved", manual: true }, { watch });
       try {
         await missing.page.getByText("The check that keeps out bots isn't answering. Try again in a minute.").waitFor();
-        await widgetFrame(missing.page);
+        await missing.page.getByRole("button", { name: "Try again" }).waitFor();
         await layoutOk(missing.page, size, "sign-up-check-missing");
         assert.deepEqual(watch.errors.filter((e) => !e.includes("Failed to load resource")), []);
       } finally {
@@ -428,6 +434,92 @@ for (const size of WIDTHS) {
     });
   });
 }
+
+describe("a check that cannot start", () => {
+  const UNAVAILABLE = "The check that keeps out bots isn't answering. Try again in a minute.";
+
+  for (const form of ["Sign up", "Sign in"] as const) {
+    test(`${form}: a script that failed to load offers Try again, which draws the check once Cloudflare answers, and the form goes through without a reload`, async () => {
+      const stub: Stub = { kind: "missing", token: "solved", manual: false };
+      const account = form === "Sign in" ? await emailedAccount(server, MAIL_DIR, { email: newAddress("retried") }) : null;
+      if (account) await underAttack(account.email);
+      // A watch of its own, since the failed loads are logged.
+      const { context, page } = await open(PHONE, form === "Sign in" ? "/signin" : "/signup", stub, { watch: new ConsoleWatch() });
+      try {
+        const bodies = posted(page, form === "Sign in" ? "/api/sign-in" : "/api/sign-up");
+        const email = account?.email ?? newAddress("retried");
+        await page.getByLabel("Email", { exact: true }).fill(email);
+        if (account) {
+          await page.getByLabel("Password", { exact: true }).fill(account.password);
+          await page.getByRole("button", { name: "Sign in" }).click();
+        }
+        await page.getByText(UNAVAILABLE).waitFor();
+        await layoutOk(page, PHONE, `${form === "Sign in" ? "sign-in" : "sign-up"}-check-try-again`);
+
+        stub.kind = "works";
+        await page.getByRole("button", { name: "Try again" }).tap();
+        assert.equal(await page.getByText(UNAVAILABLE).count(), 0, "the words go with the failure");
+        assert.match(String(await page.evaluate(() => (globalThis as unknown as { document: { activeElement: { textContent: string | null } | null } }).document.activeElement?.textContent)), /^Confirm you're a person/, "focus goes to the check's words");
+        await stubSize(page);
+        if (account) {
+          await page.getByRole("button", { name: "Sign in" }).click();
+          await page.waitForURL(`${server.origin}/`);
+        } else {
+          await page.getByRole("button", { name: "Send sign-up link" }).tap();
+          await page.getByText(`Check your email at ${email} for the next step.`).waitFor();
+        }
+        assert.match(String(bodies.at(-1)?.turnstileToken), /^solved-/);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
+  for (const kind of ["hangs", "stalls"] as const) {
+    test(`${kind === "hangs" ? "a script request that never answers" : "a widget page that never answers"} ends in the unavailable words within the deadline, and Try again recovers`, { timeout: 90_000 }, async () => {
+      const stub: Stub = { kind, token: "solved", manual: false };
+      const { context, page } = await open(PHONE, "/signup", stub, { watch: new ConsoleWatch() });
+      try {
+        const started = Date.now();
+        await page.getByText(UNAVAILABLE).waitFor({ timeout: 40_000 });
+        const waited = Date.now() - started;
+        // The script's 10 seconds, then the widget page's own, or the widget page's alone.
+        assert.ok(waited >= 8_000 && waited < 35_000, `${waited} ms`);
+        stub.kind = "works";
+        await page.getByRole("button", { name: "Try again" }).tap();
+        await stubSize(page);
+        await page.getByLabel("Email", { exact: true }).fill(newAddress("bounded"));
+        await page.getByRole("button", { name: "Send sign-up link" }).tap();
+        await page.getByText("for the next step.", { exact: false }).waitFor();
+      } finally {
+        await context.close();
+      }
+    });
+  }
+});
+
+describe("a window that changes width", () => {
+  for (const kind of ["works", "throws"] as const) {
+    test(`${kind === "works" ? "in the page" : "in the widget page"}: the check redraws at the size its container now needs, and nothing overflows`, async () => {
+      // The fallback logs the stub's failure, so that page has a watch of its own.
+      const { context, page } = await open(WIDTHS[3], "/signup", { kind, token: "solved", manual: true }, kind === "throws" ? { watch: new ConsoleWatch() } : {});
+      try {
+        const drawn = (want: string) => waitFor(`a ${want} widget`, async () => ((await stubSize(page)) === want ? want : null));
+        if (kind === "throws") await widgetFrame(page);
+        await drawn("flexible");
+        await page.setViewportSize({ width: WIDTHS[0].width, height: WIDTHS[0].height });
+        await drawn("compact");
+        assert.deepEqual(await checkSideways(page), [], "narrowed to 320 px");
+        await shots.take(page, `sign-up-check-narrowed-${kind}-320`);
+        await page.setViewportSize({ width: WIDTHS[3].width, height: WIDTHS[3].height });
+        await drawn("flexible");
+        assert.deepEqual(await checkSideways(page), [], "widened again");
+      } finally {
+        await context.close();
+      }
+    });
+  }
+});
 
 describe("the pages' console", () => {
   test("no page with a working check logged an error or a warning, a Trusted Types or CSP refusal included", () => {
