@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { commonWords, reauthSlowedWords, WORDS } from "./accountWords.ts";
+import { commonWords, reauthSlowedWords, signUpSlowedWords, WORDS } from "./accountWords.ts";
 import { ApiError } from "./api.ts";
 
 /** The words a screen shows for a failure it has none of its own for (docs/design/m1-accounts.md, Appendix F). */
@@ -18,4 +18,12 @@ test("only a request that got no answer reads as an unreachable server", () => {
 test("a sensitive change's slowed words offer Forgot password only on a server with email", () => {
   assert.equal(reauthSlowedWords(true), "Too many tries. If you don't recognize a device, sign it out from Signed-in devices, or use Forgot password.");
   assert.equal(reauthSlowedWords(false), "Too many tries. If you don't recognize a device, sign it out from Signed-in devices, or ask the person who runs this server to reset your password.");
+});
+
+test("a sign-up's 429 says which budget refused it, an invite's own included", () => {
+  assert.equal(signUpSlowedWords("signup:ip", 60), WORDS.signupsSlowed);
+  assert.equal(signUpSlowedWords("signup:site", 60), WORDS.serverFull);
+  assert.equal(signUpSlowedWords("mail:ip", 60), WORDS.mailSlowed);
+  assert.equal(signUpSlowedWords("mail:invite", 60), "This invite has sent all the sign-up links it can today. Try again tomorrow, or ask the person who sent it.");
+  assert.equal(signUpSlowedWords(undefined, 240), "Too many tries from your network. Try again in 4 minutes.");
 });

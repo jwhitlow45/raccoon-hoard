@@ -586,7 +586,10 @@ The app follows the classic principles of Saltzer and Schroeder:
   resets, though both still wait in one queue. Each email is counted when it
   is sent, so requests that send nothing cannot spend the server's mail.
   Sign-ups on an invite, the mail a member asks for themselves and security
-  notices have allowances of their own, so no stranger can use them up
+  notices have allowances of their own, so no stranger can use them up.
+  Each invite also has its own, 3 emails a day for each of its uses, and
+  its sign-ups hold at most half the protected lane, so a leaked invite can
+  neither mail strangers without end nor crowd out the notices
   ([D-261129-27](design/m1-accounts.md#14-decisions), and the accounts
   design's [section 6](design/m1-accounts.md#6-rate-limits-and-turnstile)).
   The mail queue does all of this: a stranger's mail and the protected
@@ -595,7 +598,8 @@ The app follows the classic principles of Saltzer and Schroeder:
   writes nothing ([budgets.ts](../server/mail/budgets.ts),
   [queue.ts](../server/mail/queue.ts),
   [tests](../server/mail/queue.itest.ts),
-  [random sequences](../server/mail/queue.prop.itest.ts)). Sign-up and
+  [random sequences](../server/mail/queue.prop.itest.ts),
+  [an invite's share](../server/http/signUpEmail.itest.ts)). Sign-up and
   Forgot password take one of the client address's 20 an hour before they
   answer, and a flood of Forgot password from 20 addresses still lets an
   invitee's link and a member's own link go first

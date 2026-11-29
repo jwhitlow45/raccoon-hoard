@@ -11,6 +11,7 @@ import { hashPassword } from "../auth/passwords.ts";
 import { requireNewPassword } from "../auth/pwned.ts";
 import { requireSolvedCheck } from "../auth/turnstile.ts";
 import { withTx } from "../auth/tx.ts";
+import { inviteMailBudget, mailInviteKey, type InviteMail } from "../mail/budgets.ts";
 import { answerThenQueue, signupJob } from "../mail/jobs.ts";
 import type { AuthDeps } from "./deps.ts";
 
@@ -51,12 +52,15 @@ export async function registerSignUpRoutes(app: FastifyInstance, deps: AuthDeps)
       r.post("/api/sign-up", async (req, reply) => {
         const body = parseBody(SignUpBody, req.body);
         const ip = limitIp(req, config);
-        let inviteId: string | null = null;
+        let invite: InviteMail | null = null;
         if (body.invite !== undefined) {
           // Checked, never spent: its ID rides on the link, and the finish spends a use.
-          const invite = await liveInviteByToken(pool, body.invite);
+          invite = await liveInviteByToken(pool, body.invite);
           if (!invite) throw new HttpError(410, "invite_gone");
-          inviteId = invite.id;
+          // The invite's own mail budget (D-261129-39), read here and taken
+          // when the link is sent. The answer names it, since it is about
+          // the invite the request carries, never about the address.
+          enforceNamed(await budgetSpent(limits, mailInviteKey(invite.id), inviteMailBudget(invite.maxUses)), "mail:invite", req.log);
         } else {
           if (effectiveSignupMode(await storedSignupMode(pool), true) !== "open") throw new HttpError(403, "signup_closed");
           // Read, not taken: the link takes them when it makes the account,
@@ -70,7 +74,7 @@ export async function registerSignUpRoutes(app: FastifyInstance, deps: AuthDeps)
           await requireSolvedCheck(config, deps.strict, body.turnstileToken, clientIp(req, config.TRUST_CF_CONNECTING_IP === "1"), req.log);
         }
         enforceNamed(await withTx(pool, (tx) => limits.reserve(tx, limitKey.mailIp(ip), MAIL_IP.seconds, MAIL_IP.limit)), "mail:ip", req.log);
-        return answerThenQueue(reply, mail, signupJob(config.publicOrigin, body.email, inviteId), 202);
+        return answerThenQueue(reply, mail, signupJob(config.publicOrigin, body.email, invite), 202);
       });
 
       r.post("/api/sign-up/finish", async (req, reply): Promise<{ account: Account }> => {

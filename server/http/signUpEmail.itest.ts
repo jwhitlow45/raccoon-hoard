@@ -210,6 +210,30 @@ describe("from a sign-up invite", () => {
     assert.equal(hasher.hashes, hashes);
   });
 
+  test("one invite's mail stops at 3 a day for each of its uses, answered 429 naming the invite before any email, and another invite's still goes (D-261129-39)", async () => {
+    const leaked = await invite(2);
+    for (let i = 0; i < 6; i++) {
+      const email = address();
+      assert.equal((await signUp({ email, invite: leaked.token })).statusCode, 202, String(i));
+      assert.ok(lastTo(email), `email ${i} went`);
+    }
+    assert.equal(await rows(`mail:invite:${leaked.id}`), 6);
+    const sent = transport.sent.length;
+    const from = log.entries().length;
+    const refused = await signUp({ email: address(), invite: leaked.token });
+    assert.equal(refused.statusCode, 429);
+    assert.deepEqual(refused.json(), { error: "rate_limited", limit: "mail:invite" });
+    assert.ok(Number(refused.headers["retry-after"]) > 0);
+    assert.deepEqual(limitedSince(from), ["mail:invite"]);
+    assert.equal(transport.sent.length, sent, "nothing was queued");
+    const ip = freshIp();
+    await signUp({ email: address(), invite: leaked.token }, { ip });
+    assert.equal(await rows(`mail:ip:${ip}`), 0, "a refused invite takes none of the client address's mail budget");
+    const kept = address();
+    assert.equal((await signUp({ email: kept, invite: (await invite()).token })).statusCode, 202);
+    assert.ok(lastTo(kept), "another invitee's link still goes");
+  });
+
   test("an invite that no longer works answers 410 invite_gone and queues nothing", async () => {
     const ended = await invite();
     await pool.query("update signup_invites set revoked_at = now() where id = $1", [ended.id]);

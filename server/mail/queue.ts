@@ -1,7 +1,7 @@
 import type pg from "pg";
 import type { SlowLimits } from "../auth/ratelimit.ts";
 import { withTx, type Queryable } from "../auth/tx.ts";
-import { KIND_RULES, LANE_SIZE, type Lane, type MailKind } from "./budgets.ts";
+import { INVITED_PLACES, KIND_RULES, LANE_SIZE, type InviteMail, type Lane, type MailKind } from "./budgets.ts";
 import type { EmailText } from "./texts.ts";
 import { responseCodeOf, type MailTransport } from "./transport.ts";
 
@@ -58,8 +58,8 @@ export type Charge = (kind: MailKind, to: string, accountId?: string) => Promise
 export type MailJob = {
   /** What the job sends. A sign-up can turn out to send `account_exists` instead, but its lane is set by what it was queued as. */
   kind: MailKind;
-  /** A sign-up that carries an invite: the protected lane and the invitees' own server-wide budget. */
-  invited?: boolean;
+  /** The invite a sign-up carries: the protected lane, the invite's own budget and the invitees' server-wide one. */
+  invite?: InviteMail;
   /** For mail bound to an account when it is queued: the account and its address then. */
   account?: BoundAccount;
   /**
@@ -128,8 +128,8 @@ export class MailQueue {
       this.#deps.log.info({ ...fields, reason: "closed" satisfies DropReason }, "email dropped");
       return false;
     }
-    const lane = this.#lanes[KIND_RULES[job.kind].lane(job.invited ?? false)];
-    if (lane.length >= LANE_SIZE) {
+    const lane = this.#lanes[KIND_RULES[job.kind].lane(job.invite !== undefined)];
+    if (lane.length >= LANE_SIZE || (job.invite && lane.filter((waiting) => waiting.invite).length >= INVITED_PLACES)) {
       this.#deps.log.warn({ ...fields, reason: "lane_full" satisfies DropReason }, "email dropped");
       return false;
     }
@@ -234,7 +234,7 @@ export class MailQueue {
     const charged = new Set<string>();
     const charge: Charge = async (kind, to, accountId) => {
       const toKey = this.#deps.addressKey(to);
-      for (const slot of KIND_RULES[kind].charges(toKey, accountId ?? null, job.invited ?? false)) {
+      for (const slot of KIND_RULES[kind].charges(toKey, accountId ?? null, job.invite ?? null)) {
         if ((await this.#deps.limits.reserve(tx, slot.key, slot.budget.seconds, slot.budget.limit)) !== null) throw new Skipped(slot.family);
       }
       charged.add(chargeId(kind, to, accountId));

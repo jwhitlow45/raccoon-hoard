@@ -8,7 +8,7 @@ import { runSchema } from "../db.ts";
 import { insertAccount, scratchDatabase } from "../itesting.ts";
 import { loggerOptions } from "../log.ts";
 import { LogCapture } from "../testing.ts";
-import { LANE_SIZE, MAIL_BUDGETS, type MailKind } from "./budgets.ts";
+import { INVITED_PLACES, inviteMailBudget, LANE_SIZE, MAIL_BUDGETS, type InviteMail, type MailKind } from "./budgets.ts";
 import { FakeTransport, RecordingLog } from "../fixtures/mailFakes.ts";
 import { MailQueue, type BoundAccount, type MailJob, type Prepared } from "./queue.ts";
 import { testEmail } from "./texts.ts";
@@ -67,13 +67,19 @@ afterEach(async () => {
   await queue.close();
 });
 
-type JobOptions = { to: string; account?: BoundAccount; invited?: boolean; linkLive?: boolean; marker?: string };
+type JobOptions = { to: string; account?: BoundAccount; invite?: InviteMail; linkLive?: boolean; marker?: string };
+
+/** A sign-up invite as its jobs carry it, which the queue charges by its ID and uses. */
+function anInvite(maxUses = 5): InviteMail {
+  return { id: randomUUID(), maxUses };
+}
+const INVITE = anInvite();
 
 /** A job of one kind that charges it, then sends a fixed text. `marker` names it in the subject, so a test can tell sends apart. */
 function job(kind: MailKind, opts: JobOptions): MailJob {
   return {
     kind,
-    ...(opts.invited ? { invited: true } : {}),
+    ...(opts.invite ? { invite: opts.invite } : {}),
     ...(opts.account ? { account: opts.account } : {}),
     async prepare(_tx, charge) {
       await charge(kind, opts.to, opts.account?.id);
@@ -114,7 +120,7 @@ describe("the worker", () => {
     await transport.started();
     assert.ok(queue.enqueue(job("signup", { to: "second@example.com", marker: "anonymous 2" })));
     assert.ok(queue.enqueue(job("password_changed", { to: a.email, account: a, marker: "notice" })));
-    assert.ok(queue.enqueue(job("signup", { to: "invitee@example.com", invited: true, marker: "invited" })));
+    assert.ok(queue.enqueue(job("signup", { to: "invitee@example.com", invite: INVITE, marker: "invited" })));
     assert.deepEqual(queue.waiting(), { protected: 2, anonymous: 1 });
     await drain();
     assert.deepEqual(
@@ -136,7 +142,7 @@ describe("the worker", () => {
     const a = await account();
     assert.ok(queue.enqueue(job("password_changed", { to: a.email, account: a })));
     assert.ok(queue.enqueue(job("confirm", { to: a.email, account: a })));
-    assert.ok(queue.enqueue(job("signup", { to: "invitee@example.com", invited: true })));
+    assert.ok(queue.enqueue(job("signup", { to: "invitee@example.com", invite: INVITE })));
     for (let i = 3; i < LANE_SIZE; i++) assert.ok(queue.enqueue(job("password_reset", { to: a.email, account: a })), String(i));
     assert.equal(queue.enqueue(job("password_reset", { to: a.email, account: a })), false);
     assert.deepEqual(queue.waiting(), { protected: LANE_SIZE, anonymous: LANE_SIZE });
@@ -328,9 +334,9 @@ describe("the charge, at send time", () => {
     const a = await account();
     const cases: Array<[MailJob, string[]]> = [
       [job("signup", { to: "open@example.com" }), [`mail:to:${addressKey("open@example.com")}`, "mail:open"]],
-      [job("signup", { to: "invited@example.com", invited: true }), [`mail:to:${addressKey("invited@example.com")}`, "mail:invited"]],
+      [job("signup", { to: "invited@example.com", invite: INVITE }), [`mail:to:${addressKey("invited@example.com")}`, `mail:invite:${INVITE.id}`, "mail:invited"]],
       [job("account_exists", { to: a.email, account: a }), [`mail:to:${addressKey(a.email)}`, "mail:members"]],
-      [job("account_exists", { to: a.email, account: a, invited: true }), [`mail:to:${addressKey(a.email)}`, "mail:invited"]],
+      [job("account_exists", { to: a.email, account: a, invite: INVITE }), [`mail:to:${addressKey(a.email)}`, `mail:invite:${INVITE.id}`, "mail:invited"]],
       [job("reset", { to: a.email, account: a }), [`mail:to:${addressKey(a.email)}`, "mail:members"]],
       [job("confirm", { to: a.email, account: a }), [`mail:account:${a.id}`]],
       [job("email_change", { to: "new@example.com", account: a }), [`mail:account:${a.id}`]],
@@ -381,7 +387,7 @@ describe("the charge, at send time", () => {
     await spend("mail:members", MAIL_BUDGETS.members.limit);
     for (let i = 0; i < LANE_SIZE; i++) queue.enqueue(job("reset", { to: `target${i}@example.com` }));
     assert.equal(queue.enqueue(job("reset", { to: "more@example.com" })), false);
-    queue.enqueue(job("signup", { to: "invitee@example.com", invited: true, marker: "invitee" }));
+    queue.enqueue(job("signup", { to: "invitee@example.com", invite: INVITE, marker: "invitee" }));
     queue.enqueue(job("confirm", { to: member.email, account: member, marker: "member" }));
     await drain();
     assert.deepEqual(
@@ -389,6 +395,66 @@ describe("the charge, at send time", () => {
       ["held", "invitee", "member"],
     );
     assert.equal(log.of("email skipped").length, LANE_SIZE);
+  });
+});
+
+describe("an invite's share", () => {
+  test("one invite causes at most 3 emails a day for each of its uses, and the other invitees' links still go", async () => {
+    const leaked = anInvite(2);
+    const kept = anInvite(1);
+    const limit = inviteMailBudget(leaked.maxUses).limit;
+    assert.equal(limit, 6);
+    for (let i = 0; i < limit + 3; i++) queue.enqueue(job("signup", { to: `stranger${i}@example.com`, invite: leaked, marker: "leaked" }));
+    for (let i = 0; i < 3; i++) queue.enqueue(job("signup", { to: `invitee${i}@example.com`, invite: kept, marker: "kept" }));
+    await drain();
+    assert.equal(transport.sent.filter((m) => m.email.subject === "leaked").length, limit);
+    assert.equal(transport.sent.filter((m) => m.email.subject === "kept").length, 3);
+    assert.deepEqual(
+      log.of("email skipped"),
+      Array.from({ length: 3 }, () => ({ kind: "signup", limit: "mail:invite" })),
+    );
+    assert.equal(await rows(`mail:invite:${leaked.id}`), limit);
+    assert.equal(await rows("mail:invited"), limit + 3);
+  });
+
+  test("an invite's skipped send writes nothing, its link included", async () => {
+    const inv = anInvite(1);
+    await spend(`mail:invite:${inv.id}`, inviteMailBudget(inv.maxUses).limit);
+    let ran = false;
+    const marked: MailJob = {
+      kind: "signup",
+      invite: inv,
+      async prepare(tx, charge) {
+        await charge("signup", "late@example.com");
+        ran = true;
+        await tx.query("insert into rate_events (key, at) values ('written-after-the-charge', now())");
+        return { kind: "signup", to: "late@example.com", email: testEmail(ORIGIN) };
+      },
+    };
+    queue.enqueue(marked);
+    await drain();
+    assert.equal(ran, false);
+    assert.equal(await rows("written-after-the-charge"), 0);
+    assert.equal(await rows("mail:invited"), 0, "the invitees' server-wide bucket is untouched");
+    assert.equal(transport.sent.length, 0);
+  });
+
+  test("with the transport blocked, one invite's sign-ups take at most half the protected lane, and a notice and a member's link still enqueue", async () => {
+    const member = await account();
+    const leaked = anInvite(50);
+    queue.enqueue(job("signup", { to: "held@example.com", marker: "held" }));
+    await transport.started();
+    for (let i = 0; i < INVITED_PLACES; i++) assert.ok(queue.enqueue(job("signup", { to: `stranger${i}@example.com`, invite: leaked })), String(i));
+    assert.equal(queue.enqueue(job("signup", { to: "one-more@example.com", invite: leaked })), false);
+    assert.equal(queue.enqueue(job("account_exists", { to: member.email, account: member, invite: anInvite() })), false, "nor another invite's");
+    assert.deepEqual(log.of("email dropped").at(-1), { kind: "account_exists", accountId: member.id, reason: "lane_full" });
+    assert.ok(queue.enqueue(job("password_changed", { to: member.email, account: member, marker: "notice" })));
+    assert.ok(queue.enqueue(job("confirm", { to: member.email, account: member, marker: "member" })));
+    for (let i = 2; i < LANE_SIZE - INVITED_PLACES; i++) assert.ok(queue.enqueue(job("password_reset", { to: member.email, account: member })), String(i));
+    assert.deepEqual(queue.waiting(), { protected: LANE_SIZE, anonymous: 0 });
+    await drain();
+    assert.ok(transport.sent.some((m) => m.email.subject === "notice"));
+    assert.ok(transport.sent.some((m) => m.email.subject === "member"));
   });
 });
 

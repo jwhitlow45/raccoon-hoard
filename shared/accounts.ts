@@ -208,11 +208,11 @@ export type LinkInfo = {
 
 /**
  * Which budget a `429 rate_limited` from sign-up or Forgot password spent,
- * so the page can say which. Each is the client address's or the server's
- * own count, read before anything looks at the address typed, so it says
- * nothing about an account.
+ * so the page can say which. Each is the client address's, the server's or
+ * the invite's own count, read before anything looks at the address typed,
+ * so it says nothing about an account.
  */
-export const SIGNUP_LIMITS = ["signup:ip", "signup:site", "mail:ip", "redeem:ip"] as const;
+export const SIGNUP_LIMITS = ["signup:ip", "signup:site", "mail:ip", "redeem:ip", "mail:invite"] as const;
 export type SignupLimit = (typeof SIGNUP_LIMITS)[number];
 
 /**

@@ -422,6 +422,22 @@ for (const size of WIDTHS) {
         await sign.context.close();
       }
       const link = await nextLink(email, "/welcome", sent);
+
+      // The invite's own mail budget, 3 a day for its 1 use, spent.
+      const { rows } = await db.query<{ id: string }>("select id from signup_invites order by created_at desc limit 1");
+      const key = `mail:invite:${rows[0]!.id}`;
+      await db.query("insert into rate_events (key, at) select $1, now() from generate_series(1, 3)", [key]);
+      const spent = await open(size, invite);
+      try {
+        await spent.page.getByLabel("Email", { exact: true }).fill(newAddress(LONG));
+        await spent.page.getByRole("button", { name: "Send sign-up link" }).click();
+        await spent.page.getByText("This invite has sent all the sign-up links it can today. Try again tomorrow, or ask the person who sent it.").waitFor();
+        await layoutOk(spent.page, size, "sign-up-email-invite-mail");
+      } finally {
+        await spent.context.close();
+        await db.query("delete from rate_events where key = $1", [key]);
+      }
+
       const { context, page } = await open(size, link);
       try {
         await page.getByRole("button", { name: "Create account" }).waitFor();

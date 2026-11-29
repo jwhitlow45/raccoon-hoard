@@ -8,7 +8,7 @@ import { SlowLimits } from "../auth/ratelimit.ts";
 import { runSchema } from "../db.ts";
 import { FakeTransport, RecordingLog } from "../fixtures/mailFakes.ts";
 import { insertAccount, scratchDatabase } from "../itesting.ts";
-import { KIND_RULES, type Lane, type MailKind } from "./budgets.ts";
+import { KIND_RULES, type InviteMail, type Lane, type MailKind } from "./budgets.ts";
 import { MailQueue, type MailJob, type Prepared } from "./queue.ts";
 import { testEmail } from "./texts.ts";
 
@@ -51,19 +51,25 @@ after(async () => {
 });
 
 type Event =
-  | { t: "enqueue"; kind: MailKind; account: number; invited: boolean; live: boolean; stranger: number }
+  | { t: "enqueue"; kind: MailKind; account: number; invite: number; live: boolean; stranger: number }
   | { t: "release"; ok: boolean }
   | { t: "change"; account: number }
   | { t: "delete"; account: number; here: boolean };
 
 const eventArb: fc.Arbitrary<Event> = fc.oneof(
-  { weight: 6, arbitrary: fc.record({ t: fc.constant("enqueue" as const), kind: fc.constantFrom(...KINDS), account: fc.nat(2), invited: fc.boolean(), live: fc.boolean(), stranger: fc.nat(1) }) },
+  { weight: 6, arbitrary: fc.record({ t: fc.constant("enqueue" as const), kind: fc.constantFrom(...KINDS), account: fc.nat(2), invite: fc.nat(2), live: fc.boolean(), stranger: fc.nat(1) }) },
   { weight: 4, arbitrary: fc.record({ t: fc.constant("release" as const), ok: fc.boolean() }) },
   { weight: 1, arbitrary: fc.record({ t: fc.constant("change" as const), account: fc.nat(2) }) },
   { weight: 1, arbitrary: fc.record({ t: fc.constant("delete" as const), account: fc.nat(2), here: fc.boolean() }) },
 );
 
-type ModelJob = { n: number; kind: MailKind; lane: Lane; invited: boolean; live: boolean; to: string; account: { id: string; email: string } | null };
+type ModelJob = { n: number; kind: MailKind; lane: Lane; invite: InviteMail | null; live: boolean; to: string; account: { id: string; email: string } | null };
+
+/** Two invites of one use each, so 3 sends a day spend one's own budget within a run. */
+const INVITES: InviteMail[] = [
+  { id: "00000000-0000-4000-8000-000000000001", maxUses: 1 },
+  { id: "00000000-0000-4000-8000-000000000002", maxUses: 1 },
+];
 type Line = { msg: string; fields: Record<string, unknown> };
 
 test("the queue does what its model says under random queues, sends, failures, address changes and deletions", { timeout: 300_000 }, async () => {
@@ -97,7 +103,7 @@ test("the queue does what its model says under random queues, sends, failures, a
           const job = lanes.protected.shift() ?? lanes.anonymous.shift();
           if (!job) return;
           const rule = KIND_RULES[job.kind];
-          const slots = rule.charges(addressKey(job.to), job.account?.id ?? null, job.invited);
+          const slots = rule.charges(addressKey(job.to), job.account?.id ?? null, job.invite);
           const spent = slots.find((s) => (counts.get(s.key) ?? 0) >= s.budget.limit);
           if (spent) {
             expected.push({ msg: "email skipped", fields: { kind: job.kind, ...ids(job), limit: spent.family } });
@@ -151,10 +157,11 @@ test("the queue does what its model says under random queues, sends, failures, a
             // A kind bound to an account is queued only for one that exists now, as a route would.
             if (e.kind !== "signup" && !bound) continue;
             const to = e.kind === "signup" ? (STRANGERS[e.stranger] ?? "new1@example.com") : e.kind === "email_change" || e.kind === "address_taken" ? `moved${n}@example.com` : (bound?.email ?? "");
-            const invited = (e.kind === "signup" || e.kind === "account_exists") && e.invited;
+            // Event 0 carries no invite, and 1 and 2 the two invites.
+            const invite = e.kind === "signup" || e.kind === "account_exists" ? (INVITES[e.invite - 1] ?? null) : null;
             const job: MailJob = {
               kind: e.kind,
-              ...(invited ? { invited: true } : {}),
+              ...(invite ? { invite } : {}),
               ...(bound ? { account: bound } : {}),
               async prepare(_tx, charge) {
                 await charge(e.kind, to, bound?.id);
@@ -164,7 +171,7 @@ test("the queue does what its model says under random queues, sends, failures, a
                 return prepared;
               },
             };
-            const modelJob: ModelJob = { n, kind: e.kind, lane: KIND_RULES[e.kind].lane(invited), invited, live: e.live, to, account: bound };
+            const modelJob: ModelJob = { n, kind: e.kind, lane: KIND_RULES[e.kind].lane(invite !== null), invite, live: e.live, to, account: bound };
             expected.push({ msg: "email queued", fields: { kind: e.kind, ...ids(modelJob) } });
             lanes[modelJob.lane].push(modelJob);
             runModel();

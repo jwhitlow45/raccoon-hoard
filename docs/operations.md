@@ -154,7 +154,9 @@ containers with `docker compose -f docker-compose.server.yml up -d`:
 | `SIGNUPS_PER_DAY` | accounts open sign-up makes in a day across the server, 1 to 100,000. 50 by default |
 
 Sign-ups from an invite never count against them, so strangers cannot
-keep the people you invite out. Open sign-up also sends at most 200
+keep the people you invite out. Each invite instead sends at most 3
+sign-up emails a day for each sign-up it was made for, so a link posted
+where strangers can see it cannot mail them without end. Open sign-up also sends at most 200
 sign-up links an hour across the server, and a stranger's requests for
 sign-up and reset emails are limited to 20 an hour from one client
 address and 3 emails an hour to one address. Behind a reverse proxy or

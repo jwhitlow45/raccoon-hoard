@@ -1,6 +1,7 @@
 import type { FastifyReply } from "fastify";
 import { LINK_MINUTES, mintConfirmLink, mintEmailChangeLink, mintResetLink, mintSignupLink, readLink, voidEmailChangeLinks, type ChangeRequest } from "../accounts/emailLinks.ts";
 import type { Queryable } from "../auth/tx.ts";
+import type { InviteMail } from "./budgets.ts";
 import type { BoundAccount, MailJob, MailQueue } from "./queue.ts";
 import {
   accountExistsEmail,
@@ -54,10 +55,11 @@ async function accountByEmail(tx: Queryable, email: string): Promise<string | nu
  * the job waits, and a link that carries an ended invite could never make
  * an account.
  */
-export function signupJob(origin: string, email: string, inviteId: string | null): MailJob {
+export function signupJob(origin: string, email: string, invite: InviteMail | null): MailJob {
+  const inviteId = invite?.id ?? null;
   return {
     kind: "signup",
-    ...(inviteId !== null ? { invited: true } : {}),
+    ...(invite !== null ? { invite } : {}),
     async prepare(tx, charge) {
       if (inviteId !== null) {
         const { rows } = await tx.query("select 1 from signup_invites where id = $1 and revoked_at is null and expires_at > now() and uses < max_uses", [inviteId]);

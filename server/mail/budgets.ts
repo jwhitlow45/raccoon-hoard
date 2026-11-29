@@ -30,7 +30,16 @@ export type Lane = "anonymous" | "protected";
 /** How many emails wait in each lane. One more past it is dropped. */
 export const LANE_SIZE = 100;
 
+/**
+ * How many of the protected lane's places invited sign-up mail may hold
+ * (D-261129-39). Anyone who holds an invite can ask for it, so a leaked
+ * invite could otherwise fill the lane, and the other half always keeps
+ * room for security notices and a member's own links.
+ */
+export const INVITED_PLACES = LANE_SIZE / 2;
+
 const HOUR = 3600;
+const DAY = 24 * HOUR;
 
 /** One budget: at most `limit` sends in a sliding window of `seconds`. */
 export type Budget = { limit: number; seconds: number };
@@ -42,7 +51,8 @@ export type Budget = { limit: number; seconds: number };
  * buckets keep open sign-up links from using up the allowance for resets,
  * and keep strangers from using up the allowance for invitees.
  * `mail:account` is a member's own mail and `notice` the security notices,
- * both per account, so no stranger can reach them.
+ * both per account, so no stranger can reach them. Each invite also has
+ * its own budget, `inviteMailBudget()`.
  */
 export const MAIL_BUDGETS = {
   to: { limit: 3, seconds: HOUR },
@@ -68,11 +78,27 @@ export type Recheck = "address" | "link" | "exists" | "none";
 /** One budget a send takes a slot of: its key, and its family for a log line, which never shows the key. */
 export type BudgetSlot = { family: string; key: string; budget: Budget };
 
+/** The invite a sign-up carries, as its mail is charged: its ID and how many accounts it makes. */
+export type InviteMail = { id: string; maxUses: number };
+
+/**
+ * Sign-up mail one invite can cause in a day, 3 for each account it makes
+ * (D-261129-39), so a mistyped address or a lost email still leaves room
+ * to ask again, and a leaked invite cannot mail strangers without end. A
+ * route reads it before it answers, and the queue takes a slot when it
+ * sends.
+ */
+export function inviteMailBudget(maxUses: number): Budget {
+  return { limit: 3 * maxUses, seconds: DAY };
+}
+
+export const mailInviteKey = (inviteId: string) => `mail:invite:${inviteId}`;
+
 type KindRule = {
   /** The lane, given whether the job came from a sign-up that carries an invite. */
   lane: (invited: boolean) => Lane;
   /** The budgets to reserve, specific before site-wide (section 4.9, rule 5). */
-  charges: (toKey: string, accountId: string | null, invited: boolean) => BudgetSlot[];
+  charges: (toKey: string, accountId: string | null, invite: InviteMail | null) => BudgetSlot[];
   recheck: Recheck;
 };
 
@@ -90,6 +116,8 @@ const siteWide = (name: "open" | "members" | "invited") => charge(`mail:${name}`
 /** A member's own mail, by account: a route reads it before it answers, and the queue takes a slot when it sends. */
 export const mailAccountKey = (accountId: string) => `mail:account:${accountId}`;
 const memberMail = (accountId: string | null) => [charge("mail:account", mailAccountKey(needAccount(accountId)), MAIL_BUDGETS.account)];
+/** An invited sign-up's own budgets: the invite's, then the invitees' server-wide one. */
+const invitedMail = (invite: InviteMail) => [charge("mail:invite", mailInviteKey(invite.id), inviteMailBudget(invite.maxUses)), siteWide("invited")];
 const notice = (accountId: string | null) => [charge("notice", `notice:${needAccount(accountId)}`, MAIL_BUDGETS.notice)];
 
 /**
@@ -97,8 +125,8 @@ const notice = (accountId: string | null) => [charge("notice", `notice:${needAcc
  * never the address itself, so `rate_events` never holds an address.
  */
 export const KIND_RULES: Record<MailKind, KindRule> = {
-  signup: { lane: signupLane, charges: (toKey, _account, invited) => [toAddress(toKey), siteWide(invited ? "invited" : "open")], recheck: "none" },
-  account_exists: { lane: signupLane, charges: (toKey, _account, invited) => [toAddress(toKey), siteWide(invited ? "invited" : "members")], recheck: "address" },
+  signup: { lane: signupLane, charges: (toKey, _account, invite) => [toAddress(toKey), ...(invite ? invitedMail(invite) : [siteWide("open")])], recheck: "none" },
+  account_exists: { lane: signupLane, charges: (toKey, _account, invite) => [toAddress(toKey), ...(invite ? invitedMail(invite) : [siteWide("members")])], recheck: "address" },
   reset: { lane: always("anonymous"), charges: (toKey) => [toAddress(toKey), siteWide("members")], recheck: "address" },
   confirm: { lane: always("protected"), charges: (_toKey, account) => memberMail(account), recheck: "address" },
   email_change: { lane: always("protected"), charges: (_toKey, account) => memberMail(account), recheck: "link" },

@@ -52,13 +52,14 @@ export async function liveInvites(q: Queryable): Promise<Invite[]> {
  * invite and never reaches the query, so it answers as an unknown one
  * does (section 4.1). Nothing is spent.
  */
-export async function liveInviteByToken(q: Queryable, token: string): Promise<{ id: string } | null> {
+export async function liveInviteByToken(q: Queryable, token: string): Promise<{ id: string; maxUses: number } | null> {
   if (!isToken(token)) return null;
-  const { rows } = await q.query<{ id: string }>(
-    "select id from signup_invites where token_hash = $1 and revoked_at is null and expires_at > now() and uses < max_uses",
+  const { rows } = await q.query<{ id: string; max_uses: number }>(
+    "select id, max_uses from signup_invites where token_hash = $1 and revoked_at is null and expires_at > now() and uses < max_uses",
     [sha256(token)],
   );
-  return rows[0] ?? null;
+  const row = rows[0];
+  return row ? { id: row.id, maxUses: row.max_uses } : null;
 }
 
 /**

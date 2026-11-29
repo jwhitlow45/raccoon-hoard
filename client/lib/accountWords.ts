@@ -32,6 +32,7 @@ export const WORDS = {
   signupsSlowed: "Too many sign-ups from your network today. Try again tomorrow.",
   serverFull: "This server has taken all the sign-ups it can today. Try again tomorrow.",
   mailSlowed: "Too many emails from your network. Try again in an hour.",
+  inviteMailSlowed: "This invite has sent all the sign-up links it can today. Try again tomorrow, or ask the person who sent it.",
   signupLinkGone: "This link no longer works. Each link works once, for 24 hours.",
   askInviter: "Ask the person who invited you for a new invite.",
   forgotSent: "If an account uses that address, we sent a link. It works for 30 minutes.",
@@ -76,6 +77,7 @@ export function signUpSlowedWords(limit: unknown, seconds: number | null): strin
   if (limit === "signup:ip") return WORDS.signupsSlowed;
   if (limit === "signup:site") return WORDS.serverFull;
   if (limit === "mail:ip") return WORDS.mailSlowed;
+  if (limit === "mail:invite") return WORDS.inviteMailSlowed;
   return slowedWords(seconds);
 }
 
