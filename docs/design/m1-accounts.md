@@ -1,14 +1,14 @@
 # Milestone 1: accounts
 
-Status: draft for review, 2026-11-29. Nothing here is built yet. It builds on milestone 0 (`main` at `21d05ca43d38`) and raccoon-core v0.2.0.
+Status: draft for review, 2026-11-29, with its owner decisions recorded (D-261129-12 to 22, section 14). Nothing here is built yet. It builds on milestone 0 (`main` at `21d05ca43d38`) and raccoon-core v0.2.0.
 
-[build-plan.md](build-plan.md) gives the milestone as "Sign-up (invite only by default, open or closed by setting), sign-in, sessions, the password rules, email when SMTP is set, confirmation and resets, the admin command, rate limits and optional Turnstile, account deletion". The features come from [mvp.md section 1](mvp.md#1-accounts-campaigns-and-security). The rules that bind them are the [assurance case](../assurance-case.md#requirements-for-hoards-own-features)'s sections Accounts and sign-in, Sessions, Rate limits, Email confirmation and reset tokens, the sign-up parts of Invites, The owner's access, Personal data and Logs. RaccoonVTT's access code at `d2768be0258d` is the model, and [Appendix D](#appendix-d-departures-from-raccoonvtt) lists every place this design departs from it. Section 14 holds the questions this note cannot settle, and everything above it follows each recommendation there.
+[build-plan.md](build-plan.md) gives the milestone as "Sign-up (invite only by default, open or closed by setting), sign-in, sessions, the password rules, email when SMTP is set, confirmation and resets, the admin command, rate limits and optional Turnstile, account deletion". The features come from [mvp.md section 1](mvp.md#1-accounts-campaigns-and-security). The rules that bind them are the [assurance case](../assurance-case.md#requirements-for-hoards-own-features)'s sections Accounts and sign-in, Sessions, Rate limits, Email confirmation and reset tokens, the sign-up parts of Invites, The owner's access, Personal data and Logs. RaccoonVTT's access code at `d2768be0258d` is the model, and [Appendix D](#appendix-d-departures-from-raccoonvtt) lists every place this design departs from it. Section 14 lists the decisions this note relies on, and the body cites each by its ID.
 
 ## Scope
 
-- **In:** accounts (an email address, a display name and a password), sign-up from a sign-up invite or by open sign-up, sign-in, sign-out, the list of signed-in devices, **Sign out everywhere**, password change, email change (question 3), display name change, **Delete account**, email confirmation, **Forgot password** and reset, SMTP through the egress proxy, the admin command, the request and slow limits, Turnstile and the optional breached-password check.
+- **In:** accounts (an email address, a display name and a password), sign-up from a sign-up invite or by open sign-up, sign-in, sign-out, **Signed-in devices**, **Sign out all other devices**, password change, email change (D-261129-14), display name change, **Delete account**, email confirmation, **Forgot password** and reset, SMTP through the egress proxy, the admin command, the request and slow limits, Turnstile and the optional breached-password check.
 - **Out**, each with the hook it needs in section 10: campaign invites, roles and row-level security (milestone 2), WebSockets closing when a session ends (milestone 5), **Download my data** (milestone 10), Sign in with Discord, passkeys and demo mode (v1), and the admin page with suspension (later).
-- **Fixed by J:** sign-up is invite only by default, and the owner can make it open, which needs SMTP, or closed. Passwords of 15 to 128 characters checked against the common-password list, with the breached-password check off by default. Hashed session tokens in `__Host-` cookies, and argon2id behind a bounded queue. Slow limits kept in Postgres, and Turnstile optional and failing closed. The same answer whether or not an address has an account, and a challenge, never a lockout, for an account under attack. The owner's first account from a sign-up invite made with the admin command. With SMTP, a confirmed address before the gated actions, and a reset link that works for 30 minutes. A list of signed-in devices that signs any of them out. **Sign out everywhere** and a password change sign out every other device. **Delete account** needs the current password.
+- **Fixed by J:** sign-up is invite only by default, and the owner can make it open, which needs SMTP, or closed. Passwords of 15 to 128 characters checked against the common-password list, with the breached-password check off by default. Hashed session tokens in `__Host-` cookies, and argon2id behind a bounded queue. Slow limits kept in Postgres, and Turnstile optional and failing closed. The same answer whether or not an address has an account, and a challenge, never a lockout, for an account under attack. The owner's first account from a sign-up invite made with the admin command. With SMTP, a confirmed address before the gated actions, and a reset link that works for 30 minutes. A list of signed-in devices that signs any of them out. **Sign out everywhere** (now **Sign out all other devices**, D-261129-17) and a password change sign out every other device. **Delete account** needs the current password.
 
 ## 1. Data model
 
@@ -74,7 +74,7 @@ create table if not exists rate_events (key text not null, at timestamptz not nu
 create index if not exists rate_events_key_at on rate_events (key, at);
 ```
 
-Only ASCII addresses are taken, so `unique` on the lowercased text needs no collation rules. IDs are UUID version 4 from `randomUUID()` (development.md, Random IDs). If question 3 drops email change, `'email_change'` leaves the check before the table ships, since a check on a created table cannot change through an edit to its create statement.
+Only ASCII addresses are taken, so `unique` on the lowercased text needs no collation rules. IDs are UUID version 4 from `randomUUID()` (development.md, Random IDs). The `'email_change'` purpose is there because email change is in this milestone (D-261129-14).
 
 Never stored: a session token, email link token or invite token in plain form, a password in any form but its argon2id hash, the user agent (the Personal data section lists a session as a device label and its last use), an email body or link (the mail queue is memory only, section 5), a Turnstile token, an email address inside `rate_events` (an HMAC stands in, section 6), and the SMTP password (environment only). Client addresses appear only in `rate_events` keys, which are deleted after a day, and in request logs.
 
@@ -151,7 +151,7 @@ Every token (session, email link, sign-up invite) is core's `randomToken()`: 32 
 | --- | --- | --- | --- |
 | `signup` | 24 hours | The address, and the invite when there is one | Use, a newer sign-up link to the same address, the invite ending |
 | `confirm` | 24 hours | The account and the address | Use, the account's address changing |
-| `reset` | 30 minutes (from the admin command, question 4) | The account and its password epoch | Use, any password change, a newer reset link |
+| `reset` | 30 minutes, or 24 hours from the admin command (D-261129-15) | The account and its password epoch | Use, any password change, a newer reset link |
 | `email_change` | 24 hours | The account, its password epoch and the new address | Use, a newer change request, any password change |
 
 A token is spent by one statement, which marks it used only while it is unused, unexpired and still current, and returns nothing otherwise. For `reset` and `email_change` that statement also requires `password_epoch` to equal the account's, so a password change or reset also kills a move to another address that someone else started with the old password. For `confirm` it requires the stored address to equal the account's.
@@ -162,9 +162,9 @@ A token is spent by one statement, which marks it used only while it is unused, 
 | --- | --- | --- | --- |
 | `invite` (the default) | Makes an account | Makes an account | `403 signup_closed` |
 | `open` (needs email) | Makes an account | Makes an account | Makes an account, with the open sign-up limits and Turnstile when configured |
-| `closed` | Makes an account (question 2) | Takes existing accounts only | `403 signup_closed` |
+| `closed` | Makes an account (D-261129-13) | Takes existing accounts only | `403 signup_closed` |
 
-**With email**, sign-up starts from the address alone, and the account is made only from the emailed link (question 1). `POST /api/sign-up`:
+**With email**, sign-up starts from the address alone, and the account is made only from the emailed link (D-261129-12). `POST /api/sign-up`:
 
 | Case | Answer | Then, from the mail queue |
 | --- | --- | --- |
@@ -183,7 +183,7 @@ The invite is checked here but never spent, and its ID rides on the sign-up link
 
 A signed-in device that opens a sign-up page is told who it is signed in as, and to sign out to make another account.
 
-### 4.3 Sign-in, sign-out and Sign out everywhere
+### 4.3 Sign-in, sign-out and Sign out all other devices
 
 `POST /api/sign-in` runs these steps in order:
 
@@ -197,11 +197,11 @@ A signed-in device that opens a sign-up page is told who it is signed in as, and
 
 The cookie is `__Host-hoard=<token>; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=15552000`, and `hoard` without `Secure` over plain `http://localhost`. A production server refuses to start with the development cookie. A session lasts 180 days after its last use: the row's expiry and the cookie's `Max-Age` slide at most once a day, and `last_seen_at` moves at most every 10 minutes, as in RaccoonVTT. A cookie that names no live session counts as none, and its miss is remembered for a minute, as RaccoonVTT does. That is safe here because a token becomes valid only when it is minted.
 
-**Sign out** deletes the session, clears the cookie and sends `Clear-Site-Data: "cache", "storage"`. **Sign out everywhere** deletes every other session of the account and keeps this one (question 6).
+**Sign out** deletes the session, clears the cookie and sends `Clear-Site-Data: "cache", "storage"`. **Sign out all other devices** deletes every other session of the account and keeps this one (D-261129-17).
 
 ### 4.4 Signed-in devices
 
-`GET /api/sessions` lists the account's live sessions, most recent use first: the label stored at sign-in (RaccoonVTT's `deviceLabel()`), when it began, its last use and whether it is this device. `DELETE /api/sessions/:id` deletes one of the caller's other sessions. Any other ID, another account's included, answers `404 not_found`, as a missing one does. Every way a session ends (sign out, a revoke, Sign out everywhere, a password change, a reset, an email change, deletion and the admin command) goes through one function, `endSessions(tx, accountId, {except, reason})`, which logs the count and the reason.
+`GET /api/sessions` lists the account's live sessions, most recent use first: the label stored at sign-in (RaccoonVTT's `deviceLabel()`), when it began, its last use and whether it is this device. `DELETE /api/sessions/:id` deletes one of the caller's other sessions. Any other ID, another account's included, answers `404 not_found`, as a missing one does. Every way a session ends (sign out, a revoke, Sign out all other devices, a password change, a reset, an email change, deletion and the admin command) goes through one function, `endSessions(tx, accountId, {except, reason})`, which logs the count and the reason.
 
 ### 4.5 Forgot password, reset and confirmation
 
@@ -209,7 +209,7 @@ The cookie is `__Host-hoard=<token>; Secure; HttpOnly; SameSite=Strict; Path=/; 
 
 **Reset** reads the token's account without spending it, checks the new password's rules with that account's address and name, and hashes it. Then one transaction spends the token at the current epoch, writes the hash, raises `password_epoch`, ends every session of the account and inserts one for this device. The answer signs this device in, since the link proved the mailbox and the person has set the password in the same request, and the queue sends a notice to the address.
 
-**Confirmation:** an account whose address is unconfirmed on a server with email gets a banner with **Send link** (`POST /api/email/confirm/send`). With question 1's sign-up, the only such accounts are those made before the server had SMTP. `POST /api/email/confirm` spends a `confirm` link and sets `email_confirmed_at`, or spends an `email_change` link (section 4.6). Opening a link confirms an address and never signs anyone in.
+**Confirmation:** an account whose address is unconfirmed on a server with email gets a banner with **Send link** (`POST /api/email/confirm/send`). With address-first sign-up, the only such accounts are those made before the server had SMTP, and they are kept, never deleted for being unconfirmed (D-261129-21). `POST /api/email/confirm` spends a `confirm` link and sets `email_confirmed_at`, or spends an `email_change` link (section 4.6). Opening a link confirms an address and never signs anyone in.
 
 The gated actions (creating a campaign, making or redeeming a campaign invite, making a share link) arrive in later milestones, each with the same check: a server with email needs `email_confirmed_at`. A sign-up invite is redeemed only at sign-up, where the link has already proved the address.
 
@@ -218,7 +218,7 @@ The gated actions (creating a campaign, making or redeeming a campaign invite, m
 Every sensitive change runs one check, `checkCurrentPassword()`. It reads the account's `reauth` verdict and the client address's `signin:ip` verdict, then verifies the password in the hashing queue. A wrong password adds a row to both and answers `403 wrong_password`. The account's own limit is there so a stolen session cookie cannot try passwords without end from many addresses.
 
 - **Password change:** the check, the new password's rules and its hash, then one transaction writes the hash, raises `password_epoch`, ends every other session and puts a new token in this session's row, as RaccoonVTT's `rotate()` does and as ASVS asks after re-authentication. The answer sets the new cookie, and with email the queue sends a notice.
-- **Email change (question 3)**, with email: the check, then `202 {}`. The queue sends an `email_change` link to the new address, or, when that address has an account, an email saying it cannot be used. The account keeps its address until the link is opened. Opening it writes the new address as confirmed, ends every other session of the account and sends a notice to the old address. Without email: the check, then the address changes at once, unconfirmed, and every other session ends. An address in use answers `409 email_taken` and counts in `signin:ip`.
+- **Email change (D-261129-14)**, with email: the check, then `202 {}`. The queue sends an `email_change` link to the new address, or, when that address has an account, an email saying it cannot be used. The account keeps its address until the link is opened. Opening it writes the new address as confirmed, ends every other session of the account and sends a notice to the old address. Without email: the check, then the address changes at once, unconfirmed, and every other session ends. An address in use answers `409 email_taken` and counts in `signin:ip`.
 - **Display name:** 1 to 40 code points after trimming and NFC, with no control or format characters. No session ends.
 - **Delete account:** the check, then one transaction runs `deleteAccount(tx, accountId)`. In this milestone that deletes the `users` row, and its sessions and email links go with it. The answer clears the cookie and sends `Clear-Site-Data`. It cannot be undone, because the assurance case asks that personal data go at once, so the screen says so instead of offering undo.
 
@@ -240,7 +240,7 @@ docker compose -f docker-compose.server.yml exec hoard node server/admin.ts <com
   test-email <address>                        send a test email with the SMTP settings
 ```
 
-An invite is 1 use for 7 days by default, with 1 to 50 uses and 1 to 30 days allowed. The link is `PUBLIC_ORIGIN/signup#invite=<token>`, shown once and never stored. `signup-mode open` refuses without email in the command's own environment, which is the server's. `reset-link` works with or without SMTP and voids older reset links. Names and notes print through RaccoonVTT's `printable()`, so a display name cannot send escape sequences to the owner's terminal. `--no-schema` skips the schema run, as in RaccoonVTT. The owner's first account: run `invite`, open the link, sign up.
+An invite is 1 use for 7 days by default, with 1 to 50 uses and 1 to 30 days allowed. The link is `PUBLIC_ORIGIN/signup#invite=<token>`, shown once and never stored. `signup-mode open` refuses without email in the command's own environment, which is the server's. `reset-link` works with or without SMTP, lasts 24 hours (D-261129-15) and voids older reset links. Names and notes print through RaccoonVTT's `printable()`, so a display name cannot send escape sequences to the owner's terminal. `--no-schema` skips the schema run, as in RaccoonVTT. The owner's first account: run `invite`, open the link, sign up.
 
 ### 4.8 Same answers, same time
 
@@ -254,7 +254,7 @@ An invite is 1 use for 7 days by default, with 1 to 50 uses and 1 to 30 days all
 | Mail to one address | Over its 3 an hour, the answer is unchanged and nothing is sent | In the queue |
 | Sign-up from an invite and email change, without email | Not hidden: `409 email_taken`, as the assurance case's Security decisions, item 3, accepts | Reaching it takes an invite or a session, and each answer counts in `signin:ip`, so probing slows after 20 |
 
-The assurance case counts the challenge per account. Counting per account would itself show which addresses have accounts, so this design counts per typed address, which covers every account and every address without one.
+The challenge counts per typed address, never per account, since counting per account would itself show which addresses have accounts (D-261129-20).
 
 ## 5. Email
 
@@ -276,7 +276,7 @@ One function, RaccoonVTT's `clientIp()`, gives the client address, and limits co
 | `s:<session>` (memory) | Requests with a live session, static files exempt | 600 a minute | `429` |
 | `ip:<ip>` (memory) | Requests without one | 120 a minute | `429` |
 | `signin:ip:<ip>` | Failed sign-ins, wrong current passwords, `email_taken` answers | 20 in 10 minutes free, then each retry waits 2^(n - 20) seconds after the latest, n counted over 15 minutes, up to 15 minutes | `429 rate_limited` |
-| `signin:addr:<hmac>` | Failed sign-ins to the typed address, from all client addresses | 10 in a sliding hour | A solved check for each sign-in to it, when Turnstile is configured. Never a refusal |
+| `signin:addr:<hmac>` | Failed sign-ins to the typed address, from all client addresses (D-261129-20) | 10 in a sliding hour | A solved check for each sign-in to it, when Turnstile is configured. Never a refusal |
 | `reauth:<account>` | Wrong current passwords | As `signin:ip` | `429 rate_limited` |
 | `signup:ip:<ip>`, `signup:site` | Accounts made by open sign-up | `SIGNUPS_PER_IP_PER_DAY` (5) and `SIGNUPS_PER_DAY` (50) a day | `429 rate_limited` |
 | `redeem:ip:<ip>` | Accounts made from sign-up invites | 30 an hour | `429 rate_limited` |
@@ -289,7 +289,7 @@ Sign-ups from invites never count against `signup:site`, so a stranger filling i
 
 The hashing queue is core's `PasswordHasher` at `DEFAULT_HASHING_QUEUE`: 2 hashes at once and 8 waiting, then `429 busy`. No transaction is held open across a hash.
 
-**Breached-password check** (`PWNED_PASSWORDS=1`): a new password's SHA-1 prefix, 5 hex characters, goes to `https://api.pwnedpasswords.com/range/<prefix>` with `Add-Padding: true` through the strict port, for 5 seconds. A match refuses it as `breached`. If the API does not answer, the password is taken and the failure logged, since the check is an extra on top of the length and list rules, and failing closed would stop every sign-up and reset while the API is down.
+**Breached-password check** (`PWNED_PASSWORDS=1`): a new password's SHA-1 prefix, 5 hex characters, goes to `https://api.pwnedpasswords.com/range/<prefix>` with `Add-Padding: true` through the strict port, for 5 seconds. A match refuses it as `breached`. SHA-1 is used only as this API's lookup key, never for storage or integrity (D-261129-19). If the API does not answer, the password is taken and the failure logged, since the check is an extra on top of the length and list rules, and failing closed would stop every sign-up and reset while the API is down.
 
 ## 7. Screens
 
@@ -303,15 +303,15 @@ They follow ux-pass.md section 2: one crest-yellow action per area, plain words,
 | Forgot password | `/forgot` | **Send reset link** | Sent ("If an account uses that address, we sent a link. It works for 30 minutes."), no email on this server |
 | Reset password | `/reset#token=` | **Save password** | Saved (signed in, "Password saved. Every other device is signed out."), link gone, with **Send a new link** |
 | Confirm email | `/confirm#token=` | None: it runs on open | Confirming, confirmed, link gone |
-| Account | `/account` | One per area: **Save** (name), **Change password**, **Change email**, **Delete account** | The email shows "Only you and the person who runs this server see this". The devices list has **Sign out** on each other row and **Sign out everywhere** below it, all secondary. Delete says "This deletes your account and signs out every device. It can't be undone." |
+| Account | `/account` | One per area: **Save** (name), **Change password**, **Change email**, **Delete account** | The email shows "Only you and the person who runs this server see this". The **Signed-in devices** list has **Sign out** on each other row and **Sign out all other devices** below it, all secondary. Delete says "This deletes your account and signs out every device. It can't be undone." |
 | Confirm banner | the shell | **Send link** | Sent |
 
-Every new password field has the hint "At least 15 characters. A few words in a row work well." and **Use a suggested password**, which fills the field with five words from RaccoonVTT's passphrase list (question 7) and shows it so it can be saved. The account screen opens from the header's menu, beside **Sign out**. The browser tests take each screen and state at 320, 360, 390 and 768 px and fail on any sideways overflow.
+Every new password field has the hint "At least 15 characters. A few words in a row work well." and **Use a suggested password**, which fills the field with five words from RaccoonVTT's passphrase list without its SRD names (D-261129-18) and shows it so it can be saved. The account screen opens from the header's menu, beside **Sign out**. The browser tests take each screen and state at 320, 360, 390 and 768 px and fail on any sideways overflow.
 
 | Say | Not |
 | --- | --- |
 | Sign in, Sign up, Sign out | Log in, login, register |
-| Signed-in devices (question 6) | Sessions, which the campaign index uses for play |
+| Signed-in devices, Sign out all other devices (D-261129-17) | Sessions, which the campaign index uses for play, and Sign out everywhere |
 | Invite | Invitation, code, token |
 | The person who runs this server | Admin, operator, owner |
 | Forgot password, Reset password | Recover account |
@@ -333,11 +333,11 @@ Request lines stay as log.ts writes them: method, route pattern, status, time an
 | `turnstile unavailable`, `breach check unavailable` | warn, with nothing else |
 | `sign-up mode` | at boot: the stored and the effective mode |
 
-No line holds a password, token, invite link, address, address HMAC, display name, SMTP setting or Turnstile token. log.ts's scrubbing of secret field names and of anything shaped like an address stays the backstop, not the defense. The admin command prints to its own terminal and writes one scrubbed line per action to stderr. Those lines never reach the server's log, so a lasting record of the owner's actions waits for the admin page.
+No line holds a password, token, invite link, address, address HMAC, display name, SMTP setting or Turnstile token. log.ts's scrubbing of secret field names and of anything shaped like an address stays the backstop, not the defense. The admin command prints to its own terminal and writes one scrubbed line per action to stderr (D-261129-22). Those lines never reach the server's log, so a lasting record of the owner's actions waits for the admin page.
 
 ## 9. Where the code comes from
 
-**From core v0.2.0, unchanged:** `core/server/tokens.ts` (`randomToken`, `sha256`, `isToken`) and `core/server/passwords.ts` with its list (`PasswordHasher`, `BusyError`, `DEFAULT_HASHING_QUEUE`, `passwordProblem`). Core's `PASSWORD_MIN` is 8 and its length count skips NFC, so Hoard's `server/auth/passwords.ts` normalizes to NFC, refuses under 15 code points, then calls `passwordProblem()` for the 128 cap and the list, then applies question 5's rule.
+**From core v0.2.0, unchanged:** `core/server/tokens.ts` (`randomToken`, `sha256`, `isToken`) and `core/server/passwords.ts` with its list (`PasswordHasher`, `BusyError`, `DEFAULT_HASHING_QUEUE`, `passwordProblem`). Core's `PASSWORD_MIN` is 8 and its length count skips NFC, so Hoard's `server/auth/passwords.ts` normalizes to NFC, refuses under 15 code points, then calls `passwordProblem()` for the 128 cap and the list, then refuses context words (D-261129-16): a password that, lowercased with spaces and punctuation removed, is the address, its part before the `@`, the display name or `raccoonhoard`, or one character or one group of up to 4 characters repeated, as `too_personal`.
 
 **Copied from RaccoonVTT at `d2768be0258d`**, each file's header naming that commit and its source path: `clientIp.ts`, `ipKey.ts`, `device.ts`, `tx.ts`, `ratelimit.ts`, `sessions.ts`, `http.ts` and `turnstile.ts` from `server/auth/`, the strict part of `server/assets/egress.ts`, `server/printable.ts`, the shape of `scripts/admin.ts`, `shared/passphrase.ts` and `shared/words.ts`, and `client/components/Turnstile.tsx`. [Appendix E](#appendix-e-files-copied-from-raccoonvtt) says what changes in each.
 
@@ -367,12 +367,12 @@ Unit tests are `*.test.ts`, integration tests on Postgres `*.itest.ts`, property
 | --- | --- | --- |
 | Schema | Applies twice to a fresh database and once to milestone 0's, the format stays 1, and the checks refuse bad rows | integration |
 | Settings | Each check of section 2 fails boot with its message, and production refuses `DEV_MAIL_DIR` and the development cookie | unit |
-| Password rules | Code points after NFC (an emoji counts once, a decomposed `é` once), 14, 15, 128 and 129, the list in any case, question 5's rule | unit, property |
+| Password rules | Code points after NFC (an emoji counts once, a decomposed `é` once), 14, 15, 128 and 129, the list in any case, the context words of D-261129-16 | unit, property |
 | Hashing queue | The eleventh sign-in at once answers `429 busy` before its lookup | integration |
 | Same answer | Sign-in, sign-up, forgot password and email change give identical status, body and headers (less `Date`) for a known and an unknown address, over generated addresses in mixed case, with and without spaces, for live, unconfirmed and deleted accounts | property, integration |
 | Same time | A counting hasher sees one verify for each sign-in, and a recording pool sees the same statements. The queued flows answer before their job runs (a latch holds the job). A coarse check: 40 interleaved real sign-ins, medians within 25 percent | integration |
 | Tokens | Model-based: random issues, uses, password changes, newer requests and expiries (set in SQL). A link works at most once, never after it expires or is voided, a confirm link never confirms a later address, and two uses at once let one through | property, integration |
-| Sessions | Model-based: random sign-ins on several devices, sign-outs, revokes, Sign out everywhere, password changes, resets, email changes and deletions leave exactly the model's sessions live. Only hashes are stored, a planted cookie is useless after sign-in, another account's session ID answers as a missing one, the expiry slides | property, integration |
+| Sessions | Model-based: random sign-ins on several devices, sign-outs, revokes, Sign out all other devices, password changes, resets, email changes and deletions leave exactly the model's sessions live. Only hashes are stored, a planted cookie is useless after sign-in, another account's session ID answers as a missing one, the expiry slides | property, integration |
 | Limits | `signin:ip`'s free 20 and growing delays, the challenge at 10 for known and unknown addresses alike, 1,000 failures then the right password and a solved check still sign in, the sign-up, redeem and mail limits, a skipped email with an unchanged answer, counts that survive a new app on the same database, and pruning | integration |
 | Request limiter | Counted by session or by address, classified by route so a percent-encoded path counts, static files exempt | integration |
 | Turnstile | A stub dispatcher: solved, refused, a 5xx, a timeout and a network error (`503`), a wrong host in production, an overlong token. The CSP adds its hosts only when configured | unit, integration |
@@ -399,30 +399,36 @@ One commit per creation point. Each carries its tests, and updates FEATURES.md, 
 7. `feat(account): account page with signed-in devices, password and name changes and delete account`
 8. `feat(email): smtp settings and mail through the strict egress port`, with the queue, the mail limits, squid's lines and `test-email`
 9. `feat(auth): sign-up by email, open sign-up, confirmation and password reset`, with `reset-link` and the screens
-10. `feat(account): email change` (question 3)
+10. `feat(account): email change` (D-261129-14)
 11. `feat(auth): turnstile on open sign-up and on accounts under attack`
 12. `feat(auth): optional breached-password check`
 
 ## 13. Choices the sources leave open
 
-Where the sources leave room, the design chooses in these places, each explained where it is made: every flow that sends email answers before its address-dependent work, which the assurance case asks only of reset (4.8), the challenge counts per typed address (4.8), the mail queue stays in memory with no outbox table (5), a session keeps a device label rather than the user agent (1), sign-in replaces the cookie's old session and a password change gives this device a new token (4.3, 4.6), reset signs the device in while a confirmation link does not (4.5), routes that need email are absent without it (3), emails carry no typed text (5), wrong current passwords have a limit per account (4.6), Forgot password asks for no Turnstile check (6), the breached-password check fails open (6), the email link that moves an account dies with a password change (4.1), and the SMTP host reaches squid from the same `.env` value (5).
+Where the sources leave room and no owner decision was needed, the design chooses in these places, each explained where it is made: every flow that sends email answers before its address-dependent work, which the assurance case asks only of reset (4.8), the mail queue stays in memory with no outbox table (5), a session keeps a device label rather than the user agent (1), sign-in replaces the cookie's old session and a password change gives this device a new token (4.3, 4.6), reset signs the device in while a confirmation link does not (4.5), routes that need email are absent without it (3), emails carry no typed text (5), wrong current passwords have a limit per account (4.6), Forgot password asks for no Turnstile check (6), the breached-password check fails open (6), the email link that moves an account dies with a password change (4.1), and the SMTP host reaches squid from the same `.env` value (5).
 
-## 14. Open questions
+## 14. Decisions
 
-1. **Sign-up with email: address first, or account first?** Recommended: address first. The form takes the address, and the account is made from the emailed link with its name and password, so nobody can make an account on someone else's address, and the answer is the same whether the address is new or taken. The other option makes the account at once, unconfirmed, and must still answer "Check your email" without signing in. That lets someone holding an invite, or anyone while sign-up is open, park an account on a stranger's address until a reset. Address first changes two things in the assurance case: no unconfirmed account is ever made while SMTP is set, so the 7-day deletion of unconfirmed accounts has nothing to delete, and accounts made before the server had SMTP are kept and asked to confirm, rather than deleted after 7 days.
-2. **What closed means.** Recommended: only the owner's sign-up invites make accounts, and campaign invites take existing accounts only, so the owner can still add a friend. The other option: no new accounts at all, and the owner switches to invite only first.
-3. **Email change in this milestone?** Recommended: yes. The mvp.md list leaves it out, but the assurance case gives its rules, and the links, notices and session ending it needs are built here anyway. Without it, a mistyped address on a server without SMTP can be fixed only in the database. The other option: leave it for later and drop commit 10.
-4. **How long the admin command's reset link works.** Recommended: 24 hours, since the owner passes it on by hand, and it still works once and dies with any password change. The other option: 30 minutes, as an emailed one does.
-5. **Personal words in passwords.** Only 1 of the list's 10,000 entries has 15 or more characters, so at 15 the list refuses almost nothing ([Appendix A](#appendix-a-measured-numbers)). NIST 800-63B rev 4 also asks for context words. Recommended: also refuse (`too_personal`) a password that, lowercased with spaces and punctuation removed, is the address, its part before the `@`, the display name, or `raccoonhoard`, or one character or one group of up to 4 characters repeated. The other option: the list alone, as decided.
-6. **The names "Sessions" and "Sign out everywhere".** The campaign index already has **Sessions** for play, and **Sign out everywhere** keeps this device signed in, while ux-pass rule 6 asks that a label say what happens. Recommended: **Signed-in devices** and **Sign out all other devices**. The other option: keep mvp.md's names, with a line under the button saying this device stays signed in.
-7. **The passphrase word list.** RaccoonVTT's list mixes SRD 5.2.1 names (CC BY 4.0) with common nouns. Shipping it now makes milestone 1 the first CC BY work, which per policies.md and CONTRIBUTING.md brings its credit and the About page forward from milestone 9. Recommended: copy the list without the SRD names and use five words. The other options: the whole list with its credit and the About page now, or random letters in groups, as RaccoonVTT's admin command makes its passwords.
+The owner's decisions on this note, logged on 2026-11-29. The body cites each by its ID.
+
+- **D-261129-12.** Sign-up with SMTP is address first: the account is made from the emailed link (section 4.2).
+- **D-261129-13.** Closed sign-up means only the owner's sign-up invites make accounts, and campaign invites take existing accounts only (section 4.2).
+- **D-261129-14.** Email change is in this milestone (sections 4.6 and 12).
+- **D-261129-15.** The admin command's reset link works for 24 hours (sections 4.1 and 4.7).
+- **D-261129-16.** Passwords also refuse context words and repeated characters (section 9), since only 1 of the common list's 10,000 entries has 15 or more characters ([Appendix A](#appendix-a-measured-numbers)).
+- **D-261129-17.** The labels are **Signed-in devices** and **Sign out all other devices**, in place of mvp.md's Sessions and Sign out everywhere (sections 4.3 and 7).
+- **D-261129-18.** The password suggestion is five words from RaccoonVTT's list without its SRD names, so milestone 1 ships no CC BY work (section 7).
+- **D-261129-19.** SHA-1 is allowed only as the Pwned Passwords range lookup key (section 6).
+- **D-261129-20.** The under-attack challenge counts failures per typed address, never per account (sections 4.8 and 6).
+- **D-261129-21.** There is no 7-day deletion of unconfirmed accounts. Accounts made before a server had SMTP are kept and asked to confirm (section 4.5).
+- **D-261129-22.** Admin command actions log one scrubbed line each to stderr, and a lasting record waits for the admin page (section 8).
 
 ## Appendix A. Measured numbers
 
 - **The common-password list at 15 characters:** of its 10,000 entries, one has 15 or more characters (`films+pic+galeries`), counted with `awk 'length($0)>=15'` over `core/server/common-passwords.txt` without its header.
 - **argon2id at m=19456, t=2, p=1:** 5.8 ms a verify one at a time, and 285 verifies a second two at a time, on an Apple M5 Pro with Node 26.12.1 (the repository pins 24) and `@node-rs/argon2` 2.2.2. The two-wide queue therefore bounds the whole server to about 1.0 million password checks an hour. A slower server allows fewer.
 - **One /64 under `signin:ip`:** a simulation of RaccoonVTT's growing delay, with a guesser that retries the moment it may, gives 88, 86, 62 and 87 guesses in its first four hours, about 80 an hour.
-- **Worked example without Turnstile:** a guesser holding 1,000 /64s reaches about 80,000 guesses an hour at one account, under the queue's million. If about 1,000 words remain once the SRD names are out, a five-word suggestion has about 2^50 choices, and even the queue's whole rate needs about 57,000 years to try half of them. A 15-character password made of one repeated letter falls in the first guesses, which is question 5's case. With Turnstile, each guess after the typed address's tenth in an hour needs a solved check.
+- **Worked example without Turnstile:** a guesser holding 1,000 /64s reaches about 80,000 guesses an hour at one account, under the queue's million. If about 1,000 words remain once the SRD names are out, a five-word suggestion has about 2^50 choices, and even the queue's whole rate needs about 57,000 years to try half of them. A 15-character password made of one repeated letter falls in the first guesses, which is the case D-261129-16 refuses. With Turnstile, each guess after the typed address's tenth in an hour needs a solved check.
 
 ## Appendix B. Email texts
 
@@ -460,8 +466,8 @@ http_access allow strict_port strict_hosts
 | Identity | A session holds grants per room, and a password per room | A session belongs to an account | Hoard has accounts with a role per campaign |
 | Session table | `sessions`, with `user_agent` and `purpose` | `auth_sessions`, with `user_id` and `device_label` | exploration.md's table name, play sessions get their own later, and the Personal data section lists a device label only |
 | Cookie | `__Host-rvtt`, `rvtt` | `__Host-hoard`, `hoard` | Cookies ignore ports, so both apps on `localhost` must not share a name |
-| Password rules | 8 characters, three-word suggestion | 15 after NFC, five-word suggestion, question 5's rule | NIST 800-63B rev 4 for a password as the only factor, and the assurance case's NFC count |
-| Under-attack challenge | Per room, at 20 wrong passwords an hour | Per typed address, at 10 an hour | The assurance case's number, and per account would show which addresses have accounts |
+| Password rules | 8 characters, three-word suggestion | 15 after NFC, five-word suggestion, context words (D-261129-16) | NIST 800-63B rev 4 for a password as the only factor, and the assurance case's NFC count |
+| Under-attack challenge | Per room, at 20 wrong passwords an hour | Per typed address, at 10 an hour | The assurance case's number, and per account would show which addresses have accounts (D-261129-20) |
 | Email | None | nodemailer through the strict port on 465 and 587 | Confirmation and resets |
 | Admin command | `scripts/admin.ts`, room commands | `server/admin.ts`, account commands | The image carries `server/` and leaves `scripts/` out |
 | Turnstile loader | No Trusted Types | A `hoard-turnstile` policy | Hoard's CSP requires Trusted Types |
@@ -484,4 +490,4 @@ Each comes from `d2768be0258d`, and its header names that commit and the source 
 | `server/egress.ts` | `server/assets/egress.ts` | `proxyAgent()` and the strict dispatcher only, until images by URL need the rest |
 | `server/printable.ts` | `server/printable.ts` | Nothing |
 | `server/admin.ts` | `scripts/admin.ts` | The shape (usage, flags, prompts, exit codes) only. The commands are Hoard's |
-| `shared/passphrase.ts`, `shared/words.ts` | the same paths | Five words, and the list per question 7 |
+| `shared/passphrase.ts`, `shared/words.ts` | the same paths | Five words, and the list without its SRD names (D-261129-18) |
