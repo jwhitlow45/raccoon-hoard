@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import net, { type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import type { FastifyInstance, InjectOptions } from "fastify";
 import type pg from "pg";
 import { buildApp } from "./app.ts";
@@ -165,6 +168,22 @@ describe("failures", () => {
     const res = await app.inject({ url: "/%zz-path-canary" });
     assert.equal(res.statusCode, 400);
     assert.deepEqual(res.json(), { error: "bad_request" });
+  });
+
+  test("a client that hangs up partway through its body is logged at info, never as a failure", async () => {
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const { port } = app.server.address() as AddressInfo;
+    const from = log.lines.length;
+    const socket = net.connect(port, "127.0.0.1");
+    await once(socket, "connect");
+    socket.write('POST /api/echo HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nSec-Fetch-Site: same-origin\r\nContent-Length: 100\r\n\r\n{"a":');
+    await delay(50);
+    socket.destroy();
+    const said = () => log.lines.slice(from).join("");
+    const deadline = Date.now() + 2_000;
+    while (Date.now() < deadline && !said().includes("the client closed the request")) await delay(20);
+    assert.ok(said().includes("the client closed the request before sending all of it"));
+    assert.ok(!said().includes('"msg":"request failed"'));
   });
 
   test("/healthz says when the database does not answer, and names neither its address nor its password", async () => {

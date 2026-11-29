@@ -56,6 +56,12 @@ export async function buildApp({ config, pool, log, dist }: AppDeps): Promise<Fa
   // it. A client's own mistake keeps its status. Anything else is logged
   // and answered 500, whatever status it carries.
   app.setErrorHandler((err: unknown, req, reply) => {
+    // A client that hung up partway through its body is no server failure,
+    // and anyone could write error lines at will by doing it.
+    if (req.raw.destroyed && !req.raw.complete) {
+      req.log.info("the client closed the request before sending all of it");
+      return reply.code(400).send({ error: "bad_request" satisfies ApiErrorCode });
+    }
     const status = clientErrorStatus(err);
     if (status !== null) return reply.code(status).send({ error: "bad_request" satisfies ApiErrorCode });
     req.log.error({ err }, "request failed");
@@ -84,18 +90,16 @@ export async function buildApp({ config, pool, log, dist }: AppDeps): Promise<Fa
 }
 
 /**
- * The status of a client's own mistake: one of Fastify's errors (a body too
- * large, a wrong content type) or a JSON body that does not parse, which
- * Fastify marks 400 with no code of its own. Null for anything else, such
- * as a library's error whose status describes some other request.
+ * The status of a client's own mistake: one of Fastify's errors, such as a
+ * body that is not JSON, too large or of a wrong content type, each with an
+ * `FST_` code. Null for anything else, such as a library's error whose
+ * status describes some other request.
  */
 function clientErrorStatus(err: unknown): number | null {
   if (typeof err !== "object" || err === null) return null;
   const { statusCode, code } = err as { statusCode?: unknown; code?: unknown };
   if (typeof statusCode !== "number" || statusCode < 400 || statusCode > 499) return null;
-  const fastifys = typeof code === "string" && code.startsWith("FST_");
-  const unparsedBody = err instanceof SyntaxError && statusCode === 400;
-  return fastifys || unparsedBody ? statusCode : null;
+  return typeof code === "string" && code.startsWith("FST_") ? statusCode : null;
 }
 
 async function databaseAnswers(pool: pg.Pool, log: FastifyInstance["log"]): Promise<boolean> {
