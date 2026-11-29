@@ -1,0 +1,290 @@
+import { randomUUID } from "node:crypto";
+import type { IncomingHttpHeaders } from "node:http";
+import type { FastifyReply } from "fastify";
+import type pg from "pg";
+import { isToken, randomToken, sha256 } from "#core/server/tokens.ts";
+import type { Config } from "../config.ts";
+import { deviceLabel } from "./device.ts";
+import { afterCommit, inTx, type Queryable } from "./tx.ts";
+
+/**
+ * Account sessions (docs/design/m1-accounts.md, sections 4.3 and 4.4). A
+ * session is an opaque token in a cookie. The database keeps only its hash,
+ * so a leaked table cannot be replayed as cookies.
+ *
+ * The expiry slides: 180 days after last use. Writing that on every request
+ * would turn every read into a write, so the row and the cookie's Max-Age are
+ * refreshed at most once a day, and `last_seen_at` (shown in the
+ * **Signed-in devices** list) at most every 10 minutes.
+ *
+ * Copied from raccoon-vtt's server/auth/sessions.ts at commit d2768be0258d.
+ * A session here belongs to an account and stores a device label, never the
+ * user agent. Ask tokens, display sessions, promotion and RaccoonVTT's
+ * `create()` and `ensure()` are gone: `startSession()` makes every session,
+ * and `endSessions()` ends every one.
+ */
+export const SESSION_DAYS = 180;
+export const SESSION_MAX_AGE_S = SESSION_DAYS * 24 * 60 * 60;
+
+/** The most sessions an account keeps. A new one past it ends the least recently used. */
+export const SESSION_CAP = 50;
+
+export type CookieSettings = { name: string; secure: boolean };
+
+/**
+ * Production uses the `__Host-` prefix, which browsers accept only with
+ * Secure, Path=/ and no Domain, so no subdomain or plain-http page can plant
+ * or overwrite the cookie. Development over http://localhost cannot set a
+ * Secure cookie, so it uses a plain name instead. Cookies ignore ports, so
+ * the name differs from RaccoonVTT's `rvtt` for both apps on one laptop.
+ */
+export function cookieSettings(config: Pick<Config, "production">): CookieSettings {
+  return config.production ? { name: "__Host-hoard", secure: true } : { name: "hoard", secure: false };
+}
+
+/** Refuses to boot a production server with the development cookie, which a browser would send over plain HTTP. */
+export function assertCookieSettings(config: Pick<Config, "production" | "publicOrigin">, cookie: CookieSettings): void {
+  if (!config.production) return;
+  if (cookie.name !== "__Host-hoard" || !cookie.secure) {
+    throw new Error("Refusing to start in production with the development session cookie.");
+  }
+  // A Secure cookie is never sent over plain http, so every sign-in would
+  // silently fail. config.ts refuses this first, and this keeps the cookie's
+  // own rule beside it.
+  if (!config.publicOrigin.startsWith("https://")) {
+    throw new Error("Refusing to start in production with a PUBLIC_ORIGIN that is not https.");
+  }
+}
+
+export type SessionRow = {
+  id: string;
+  accountId: string;
+  token: string;
+  /** The row's expiry is more than a day old, so slide it and re-send the cookie. */
+  slide: boolean;
+  /** `last_seen_at` is more than 10 minutes old. */
+  touch: boolean;
+};
+
+/** The request's live session, once its expiry has slid. */
+export type SessionContext = { sessionId: string; accountId: string };
+
+/** What a session needs from a request: its cookie, its user agent for the device label, and a logger. */
+export type SessionRequest = {
+  cookies: Record<string, string | undefined>;
+  headers: IncomingHttpHeaders;
+  log: SessionLog;
+};
+
+/** Where `sessions ended` lines go: a request's logger, or the admin command's stderr. */
+export type SessionLog = { info(fields: Record<string, unknown>, msg: string): void };
+
+/** Why sessions ended, as the `sessions ended` line gives it (section 4.4). */
+export type EndReason = "sign_out" | "revoked" | "sign_out_others" | "password_change" | "reset" | "email_change" | "deleted" | "admin" | "replaced" | "over_cap";
+
+/** Which of an account's sessions end: one by ID, all of them, or all but one. */
+export type EndTarget = { one: string } | { all: true } | { allBut: string };
+
+/** A session ID as Postgres writes a UUID. Anything else names no session. */
+const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** How long a cookie value that named no session is answered from memory. */
+const UNKNOWN_TTL_MS = 60_000;
+const UNKNOWN_MAX = 10_000;
+
+/**
+ * The only way a session ends. It locks the account's row first (section
+ * 4.9, rule 2), so it waits for any sign-in, password change or deletion of
+ * that account in flight, then deletes the target's rows of that account
+ * only. A session of another account, or an ID that is not a UUID, matches
+ * nothing, exactly as a missing one does. Returns the IDs it deleted, and
+ * once the transaction commits writes one `sessions ended` line with the
+ * account's ID, the count and the reason, and never a token.
+ */
+export async function endSessions(tx: Queryable, accountId: string, target: EndTarget, reason: EndReason, log: SessionLog): Promise<string[]> {
+  if (!inTx(tx)) throw new Error("endSessions needs a transaction from withTx");
+  await tx.query("select 1 from users where id = $1 for update", [accountId]);
+  let ids: string[];
+  if ("one" in target) {
+    ids = SESSION_ID.test(target.one) ? await deleted(tx, "delete from auth_sessions where user_id = $1 and id = $2 returning id", [accountId, target.one]) : [];
+  } else if ("allBut" in target) {
+    ids = await deleted(tx, "delete from auth_sessions where user_id = $1 and id <> $2 returning id", [accountId, target.allBut]);
+  } else {
+    ids = await deleted(tx, "delete from auth_sessions where user_id = $1 returning id", [accountId]);
+  }
+  afterCommit(tx, () => log.info({ accountId, count: ids.length, reason }, "sessions ended"));
+  return ids;
+}
+
+async function deleted(tx: Queryable, sql: string, values: unknown[]): Promise<string[]> {
+  const { rows } = await tx.query<{ id: string }>(sql, values);
+  return rows.map((row) => row.id);
+}
+
+export class SessionStore {
+  readonly cookie: CookieSettings;
+  #pool: Pick<pg.Pool, "query">;
+  #now: () => number;
+  // One lookup per request, shared by the rate limiter's key and every
+  // `session()` call the route makes.
+  #memo = new WeakMap<object, Promise<SessionRow | null>>();
+  /**
+   * Hashes of cookie values that named no live session a moment ago, keyed
+   * by the sha256 #find computes anyway. The rate limiter looks up every
+   * token-shaped cookie before it can count the request, so a client
+   * sending an invented one would otherwise cost a query on every request,
+   * even once its address is over the limit. Remembering the miss is safe
+   * because a token becomes valid only when `startSession()` mints it, and
+   * nobody can send a token before the answer that sets it.
+   */
+  #unknown = new Map<string, number>();
+
+  constructor(pool: Pick<pg.Pool, "query">, cookie: CookieSettings, now: () => number = Date.now) {
+    this.#pool = pool;
+    this.cookie = cookie;
+    this.#now = now;
+  }
+
+  /** The session the request's cookie names, without side effects. */
+  lookup(req: Pick<SessionRequest, "cookies">, q: Queryable = this.#pool): Promise<SessionRow | null> {
+    let found = this.#memo.get(req);
+    if (!found) {
+      found = this.#find(req.cookies[this.cookie.name], q);
+      this.#memo.set(req, found);
+    }
+    return found;
+  }
+
+  /** The lookup, plus the sliding expiry. Every route that acts for a session calls this. */
+  async session(req: Pick<SessionRequest, "cookies">, reply: FastifyReply, q: Queryable = this.#pool): Promise<SessionContext | null> {
+    const row = await this.lookup(req, q);
+    if (!row) return null;
+    if (row.slide || row.touch) {
+      const slide = row.slide;
+      // Clear the flags before the write, so concurrent calls in one request
+      // do it once.
+      row.slide = false;
+      row.touch = false;
+      await q.query(
+        `update auth_sessions set last_seen_at = now(),
+           expires_at = case when $2 then now() + make_interval(days => $3) else expires_at end
+         where id = $1`,
+        [row.id, slide, SESSION_DAYS],
+      );
+      if (slide) this.setCookie(reply, row.token);
+    }
+    return { sessionId: row.id, accountId: row.accountId };
+  }
+
+  /**
+   * Makes a session for `accountId`, the one way any flow signs a device in
+   * (section 4.3), and remembers it for the rest of the request. The caller
+   * sets the cookie once its transaction commits.
+   *
+   * It locks the account that owns the session the request's cookie names,
+   * and `accountId`'s, in ascending ID order (section 4.9, rule 5), so two
+   * devices swapping accounts at once cannot deadlock. With `epoch`, a
+   * password change, reset or email change that committed since the
+   * caller's check makes it return null and change nothing, as does an
+   * account deleted meanwhile. Then it ends the cookie's old session, so a
+   * session planted before sign-in is useless and a device holds one,
+   * inserts the new one and ends the account's least recently used
+   * sessions beyond 50.
+   */
+  async startSession(tx: Queryable, req: SessionRequest, accountId: string, epoch?: number): Promise<SessionRow | null> {
+    if (!inTx(tx)) throw new Error("startSession needs a transaction from withTx");
+    const cookie = req.cookies[this.cookie.name];
+    const planted = isToken(cookie)
+      ? (await tx.query<{ id: string; user_id: string }>("select id, user_id from auth_sessions where token_hash = $1", [sha256(cookie)])).rows[0]
+      : undefined;
+
+    // Postgres orders UUIDs by their bytes, which is the order of their lowercase text.
+    const owners = [...new Set([accountId, planted?.user_id].filter((id): id is string => id !== undefined))].sort();
+    let current: number | null = null;
+    for (const owner of owners) {
+      const { rows } = await tx.query<{ auth_epoch: number }>("select auth_epoch from users where id = $1 for update", [owner]);
+      if (owner === accountId) current = rows[0]?.auth_epoch ?? null;
+    }
+    if (current === null || (epoch !== undefined && current !== epoch)) return null;
+
+    if (planted) await endSessions(tx, planted.user_id, { one: planted.id }, "replaced", req.log);
+    const token = randomToken();
+    const id = randomUUID();
+    await tx.query(
+      `insert into auth_sessions (id, user_id, token_hash, device_label, expires_at)
+       values ($1, $2, $3, $4, now() + make_interval(days => $5))`,
+      [id, accountId, sha256(token), deviceLabel(userAgent(req.headers)), SESSION_DAYS],
+    );
+    // The new session is kept whatever the clocks say: `now()` is when this
+    // transaction began, so a session touched since could look more recent.
+    const { rows: over } = await tx.query<{ id: string }>(
+      `select id from auth_sessions where user_id = $1 and id <> $2
+       order by last_seen_at desc, created_at desc, id offset $3`,
+      [accountId, id, SESSION_CAP - 1],
+    );
+    for (const old of over) await endSessions(tx, accountId, { one: old.id }, "over_cap", req.log);
+
+    const row: SessionRow = { id, accountId, token, slide: false, touch: false };
+    this.#memo.set(req, Promise.resolve(row));
+    return row;
+  }
+
+  setCookie(reply: FastifyReply, token: string): void {
+    reply.setCookie(this.cookie.name, token, {
+      path: "/",
+      httpOnly: true,
+      secure: this.cookie.secure,
+      sameSite: "strict",
+      maxAge: SESSION_MAX_AGE_S,
+    });
+  }
+
+  clearCookie(reply: FastifyReply): void {
+    reply.clearCookie(this.cookie.name, { path: "/", httpOnly: true, secure: this.cookie.secure, sameSite: "strict" });
+  }
+
+  /** Deletes expired sessions. */
+  async cleanup(): Promise<number> {
+    const result = await this.#pool.query("delete from auth_sessions where expires_at < now()");
+    return result.rowCount ?? 0;
+  }
+
+  async #find(token: string | undefined, q: Queryable): Promise<SessionRow | null> {
+    if (!isToken(token)) return null;
+    const hash = sha256(token);
+    const key = hash.toString("hex");
+    const now = this.#now();
+    const until = this.#unknown.get(key);
+    if (until !== undefined) {
+      if (until > now) return null;
+      this.#unknown.delete(key);
+    }
+    const { rows } = await q.query<{ id: string; user_id: string; slide: boolean; touch: boolean }>(
+      `select id, user_id,
+         expires_at < now() + make_interval(days => $2) - interval '1 day' as slide,
+         last_seen_at < now() - interval '10 minutes' as touch
+       from auth_sessions where token_hash = $1 and expires_at > now()`,
+      [hash, SESSION_DAYS],
+    );
+    const row = rows[0];
+    if (!row) {
+      this.#rememberUnknown(key, now);
+      return null;
+    }
+    return { id: row.id, accountId: row.user_id, token, slide: row.slide, touch: row.touch };
+  }
+
+  #rememberUnknown(key: string, now: number): void {
+    // Oldest first, because a Map keeps insertion order.
+    for (const [old, until] of this.#unknown) {
+      if (this.#unknown.size < UNKNOWN_MAX && until > now) break;
+      this.#unknown.delete(old);
+    }
+    this.#unknown.set(key, now + UNKNOWN_TTL_MS);
+  }
+}
+
+function userAgent(headers: IncomingHttpHeaders): string | undefined {
+  const ua = headers["user-agent"];
+  return typeof ua === "string" && ua !== "" ? ua : undefined;
+}

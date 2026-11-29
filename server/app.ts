@@ -1,10 +1,14 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import fastifyCookie from "@fastify/cookie";
 import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import type pg from "pg";
 import type { ApiErrorCode } from "#shared/apiErrors.ts";
+import { HttpError, sendHttpError } from "./auth/http.ts";
 import { registerRequestLimits, RequestLimited, SlowLimits } from "./auth/ratelimit.ts";
+import { assertCookieSettings, cookieSettings, SessionStore } from "./auth/sessions.ts";
 import type { Config } from "./config.ts";
+import { registerAccountRoutes } from "./http/account.ts";
 import { registerSecurity, securityHeaders } from "./http/security.ts";
 import { registerStatic } from "./http/static.ts";
 import { loggerOptions, type LogDestination } from "./log.ts";
@@ -21,7 +25,7 @@ export type AppDeps = {
 /** How long /healthz waits for the database before it reports it unreachable. */
 export const HEALTH_DATABASE_MS = 2_000;
 
-/** How often the slow limits' old rows are deleted (docs/design/m1-accounts.md, section 6). */
+/** How often the slow limits' old rows and expired sessions are deleted (docs/design/m1-accounts.md, section 6). */
 export const CLEANUP_MS = 3_600_000;
 
 const DIST = fileURLToPath(new URL("../dist/", import.meta.url));
@@ -34,6 +38,10 @@ const DIST = fileURLToPath(new URL("../dist/", import.meta.url));
  * The shape of raccoon-vtt's server/app.ts at commit d2768be0.
  */
 export async function buildApp({ config, pool, log, dist }: AppDeps): Promise<FastifyInstance> {
+  const cookie = cookieSettings(config);
+  assertCookieSettings(config, cookie);
+  const sessions = new SessionStore(pool, cookie);
+
   const app = Fastify({
     logger:
       log !== undefined || config.NODE_ENV !== "test"
@@ -60,8 +68,9 @@ export async function buildApp({ config, pool, log, dist }: AppDeps): Promise<Fa
 
   // Every failure is answered with a bare code, never the error's message,
   // which can hold a database address or anything else a library put in
-  // it. A client's own mistake keeps its status. Anything else is logged
-  // and answered 500, whatever status it carries.
+  // it. A client's own mistake keeps its status, and a route's own refusal
+  // (server/auth/http.ts) its status and code. Anything else is logged and
+  // answered 500, whatever status it carries.
   app.setErrorHandler((err: unknown, req, reply) => {
     // A client that hung up partway through its body is no server failure,
     // and anyone could write error lines at will by doing it.
@@ -70,23 +79,34 @@ export async function buildApp({ config, pool, log, dist }: AppDeps): Promise<Fa
       return reply.code(400).send({ error: "bad_request" satisfies ApiErrorCode });
     }
     if (err instanceof RequestLimited) return reply.code(429).send({ error: "rate_limited" satisfies ApiErrorCode });
+    if (err instanceof HttpError) return sendHttpError(reply, err);
     const status = clientErrorStatus(err);
     if (status !== null) return reply.code(status).send({ error: "bad_request" satisfies ApiErrorCode });
     req.log.error({ err }, "request failed");
     return reply.code(500).send({ error: "internal" satisfies ApiErrorCode });
   });
 
+  // Every API answer can carry account data, so none is kept in a cache
+  // (docs/design/m1-accounts.md, section 3). Before the CSRF check, so its
+  // refusal is covered too. By the routed path, as the limiter classifies
+  // requests, so a percent-encoded one is covered too.
+  app.addHook("onRequest", async (req, reply) => {
+    if ((req.routeOptions.url ?? req.url).startsWith("/api/")) reply.header("cache-control", "no-store");
+  });
   // Headers and CSRF before anything else, so they cover every route, a
   // limited one's 429 included.
   registerSecurity(app, config);
+  // The cookie parser before the limiter, which counts a request by the
+  // session its cookie names.
+  await app.register(fastifyCookie);
   // Before every route, since the limiter covers only routes added after it.
-  await registerRequestLimits(app, { config });
+  await registerRequestLimits(app, { config, session: async (req) => (await sessions.lookup(req))?.id ?? null });
 
-  // Slow-limit rows older than every window, hourly. Unref'd so the timer
-  // never keeps a test process alive.
+  // Slow-limit rows older than every window and expired sessions, hourly.
+  // Unref'd so the timer never keeps a test process alive.
   const limits = new SlowLimits(pool);
   const cleanup = setInterval(() => {
-    void limits.prune().catch((err: unknown) => app.log.warn({ err }, "hourly cleanup failed"));
+    void Promise.all([limits.prune(), sessions.cleanup()]).catch((err: unknown) => app.log.warn({ err }, "hourly cleanup failed"));
   }, CLEANUP_MS);
   cleanup.unref();
   app.addHook("onClose", async () => clearInterval(cleanup));
@@ -97,6 +117,8 @@ export async function buildApp({ config, pool, log, dist }: AppDeps): Promise<Fa
     if (!database) reply.code(503);
     return database ? { status: "ok", database: "ok" } : { status: "unavailable", database: "unreachable" };
   });
+
+  await registerAccountRoutes(app, { pool, sessions });
 
   // The built SPA, when there is one. In development Vite serves it instead.
   const root = dist === undefined ? (existsSync(DIST) ? DIST : null) : dist;

@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import pg from "pg";
 
 /**
@@ -33,4 +33,19 @@ export async function scratchDatabase(): Promise<{ url: string; drop: () => Prom
       }
     },
   };
+}
+
+/**
+ * An account made straight in SQL, for tests of what an account can do
+ * before any route makes one. Its password hash is no hash at all, so it
+ * can never sign in.
+ */
+export async function insertAccount(q: { query(text: string, values?: unknown[]): Promise<unknown> }, opts: { email?: string; displayName?: string } = {}): Promise<string> {
+  const id = randomUUID();
+  await q.query("insert into users (id, email, display_name, password_hash) values ($1, $2, $3, 'not-a-hash')", [
+    id,
+    opts.email ?? `${id.slice(0, 8)}@example.com`,
+    opts.displayName ?? "Test account",
+  ]);
+  return id;
 }

@@ -30,7 +30,8 @@ async function hammer(app: FastifyInstance, inject: InjectOptions, n: number): P
 }
 
 describe("the request limiter on its own, with a stand-in for sessions", () => {
-  // An `x-test-session` header stands in for a cookie that names a live session, since sessions arrive in a later commit.
+  // An `x-test-session` header stands in for a cookie that names a live session, so no database is needed.
+  // sessions.itest.ts checks the real lookup.
   async function limitedApp(trust: "0" | "1" = "0"): Promise<FastifyInstance> {
     const app = Fastify();
     await registerRequestLimits(app, {

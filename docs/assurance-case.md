@@ -267,6 +267,10 @@ The app follows the classic principles of Saltzer and Schroeder:
 - **Successful sign-ins** are limited to 30 an hour per client address and
   every attempt to 100, and an account keeps at most 50 sessions, so a
   new session cannot reset the request limits and sessions cannot pile up.
+  A new session past the 50 ends the account's least recently used one
+  ([`startSession()`](../server/auth/sessions.ts),
+  [tests](../server/auth/sessions.itest.ts)). The sign-in limits arrive
+  with the sign-in route.
 - **No answer tells whether an address has an account.** Sign-in gives one
   error for an unknown address and a wrong password, and an unknown address
   still runs one argon2id verify against a fixed hash, so both take the
@@ -314,22 +318,41 @@ The app follows the classic principles of Saltzer and Schroeder:
   cookie is `__Host-hoard=<token>; Secure; HttpOnly; SameSite=Strict;
   Path=/`. Development over plain `http://localhost` uses a name without
   `__Host-` and without `Secure`, and a production server refuses to start
-  with it.
-- Every sign-in creates a new token, so a session planted before sign-in is
-  useless.
+  with it. The expiry and the cookie's `Max-Age` slide at most once a day,
+  and the last use is written at most every 10 minutes
+  ([sessions.ts](../server/auth/sessions.ts),
+  [tests](../server/auth/sessions.test.ts),
+  [integration tests](../server/auth/sessions.itest.ts)).
+- Every sign-in creates a new token and ends the session the device's
+  cookie named, whichever account it belonged to, so a session planted
+  before sign-in is useless. One function,
+  [`startSession()`](../server/auth/sessions.ts), makes every session, and
+  the routes that sign in arrive with sign-in and sign-up.
+- One function, [`endSessions()`](../server/auth/sessions.ts), ends every
+  session. It takes the account's row lock first and ends only that
+  account's sessions, so another account's session ID, or anything that
+  is not one, ends nothing. A model-based test checks that random
+  sign-ins on several devices, sign-outs and ends of one, all or all but
+  one session leave exactly the model's sessions live
+  ([sessions.prop.itest.ts](../server/auth/sessions.prop.itest.ts)).
 - Changing the password, changing the email address and **Sign out all other
   devices** ([D-261129-17](design/m1-accounts.md#14-decisions)) delete every
   other session of the account and close their sockets at once. Completing a
   reset, suspending the account and deleting it delete all of them, and
   after a reset the person signs in with the new password
-  ([D-261129-24](design/m1-accounts.md#14-decisions)).
+  ([D-261129-24](design/m1-accounts.md#14-decisions)). Each will do so
+  through `endSessions()`, from the commit that builds it.
 - A **Signed-in devices** list in account settings
   ([D-261129-17](design/m1-accounts.md#14-decisions)) shows each session's
   device label and last use, and signs any of them out.
 - Sign out deletes the session on the server, clears the cookie and sends
-  `Clear-Site-Data: "cache", "storage"`.
-- Responses that carry campaign content or account data are
-  `Cache-Control: no-store`.
+  `Clear-Site-Data: "cache", "storage"`. It answers the same for a device
+  whose session already ended, so that device still clears its data
+  ([account.ts](../server/http/account.ts),
+  [tests](../server/auth/sessions.itest.ts)).
+- Every `/api/` answer, a refusal included, is `Cache-Control: no-store`,
+  since any of them can carry campaign content or account data
+  ([app.ts](../server/app.ts), [tests](../server/auth/http.test.ts)).
 
 ### Rate limits
 
@@ -347,8 +370,10 @@ The app follows the classic principles of Saltzer and Schroeder:
   `429` with `Retry-After` and no `x-ratelimit-*` headers, so no header
   tells two answers apart. The limiter does all of this
   ([ratelimit.ts](../server/auth/ratelimit.ts),
-  [tests](../server/auth/ratelimit.test.ts)). Until sessions are built,
-  every request counts per address.
+  [tests](../server/auth/ratelimit.test.ts)). A request counts per session
+  only when its cookie names a live one, so an invented cookie counts
+  against its address like none at all
+  ([sessions.itest.ts](../server/auth/sessions.itest.ts)).
 - Every expensive action also has a limit per address and per campaign
   that a new session does not reset.
 - Slow limit state (sign-ups a day, failure counts and challenges, and
@@ -818,14 +843,23 @@ network that the two stacks share.
   suspensions and admin page actions. The admin command runs in a process
   of its own, so each of its actions writes one scrubbed line to the
   command's stderr, and a lasting record of them waits for the admin page
-  ([D-261129-22](design/m1-accounts.md#14-decisions)).
+  ([D-261129-22](design/m1-accounts.md#14-decisions)). Every end of
+  sessions writes `sessions ended` with the account's ID, the count and
+  the reason, and a sign-out also writes `signed out` with the account's
+  and the session's IDs, each once its transaction commits
+  ([sessions.ts](../server/auth/sessions.ts),
+  [tests](../server/auth/sessions.itest.ts)).
 - No log line ever holds a password, a token, an invite, share link or API
   token value, an email address, note or page text, a search, a file name,
   the SMTP credentials, or a Postgres error's `detail`, which can quote a
   row's values, such as an address in a unique-key error.
 - The logger's redaction list is a backstop, not the main defense.
 - Integration tests plant canary passwords, tokens, addresses and note
-  text, and fail if any of them appears in the captured logs.
+  text, and fail if any of them appears in the captured logs. The session
+  tests plant tokens, addresses and display names
+  ([sessions.itest.ts](../server/auth/sessions.itest.ts),
+  [sessions.prop.itest.ts](../server/auth/sessions.prop.itest.ts)), and
+  each later flow adds its own.
 
 ## Common weaknesses and how they are countered
 

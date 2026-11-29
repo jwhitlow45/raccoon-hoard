@@ -429,6 +429,21 @@ Where the build departs from this note, commit by commit, and why.
 - **The cut list's check needs a RaccoonVTT checkout.** The SRD files are not in this repository, so `scripts/wordCut.test.ts` compares the committed list with the script's output only when web2 and a RaccoonVTT checkout holding `d2768be0258d` are both present (`RACCOON_VTT_DIR`, or `raccoon-vtt` beside this repository). With web2 alone it checks the dictionary's half: every kept word is in web2 and every word cut for it is not. Without web2 both are skipped, and `shared/words.test.ts` still checks the counts and that no cut word is listed.
 - **Hashing helpers.** `server/auth/passwords.ts` also exports `hashPassword()` and `verifyPassword()`, which pass the NFC form to core's `PasswordHasher`, so no route can hash a password in another form.
 
+### Commit 4: sessions and sign-out
+
+- **`endSessions()` writes its own log line.** It takes the logger as a fifth argument and writes `sessions ended` once its transaction commits, one line per call, where section 4.4 has the route write it. So no flow can end sessions without the line. `startSession()` passes the request's logger for the `replaced` and `over_cap` ends, and the admin command passes its stderr line (commit 5).
+- **`endSessions()` locks the account's row itself** before it deletes, so rule 2 of section 4.9 holds for every caller. A caller that holds the lock already, as `startSession()` does, takes nothing new. It checks a `{one}` target's shape before the query, so an ID that is not a UUID matches nothing rather than reaching Postgres as an error.
+- **`startSession()` returns null** when `accountId`'s epoch moved and also when the account is gone, and then has written nothing. Its caller answers as section 4.3 says. It finds the cookie's session even when that has expired, so the row goes at once rather than at the hourly cleanup.
+- **Sign-out answers `204` without a live session too**, clearing the cookie and sending `Clear-Site-Data`, as RaccoonVTT's sign-outs do, where section 3's "Who" column could read as `401 no_session`. A device whose session ended elsewhere then still drops its cookie and its stored data. Only a sign-out that ended a session logs.
+- **One error handler.** `HttpError` is answered by the app's own handler through `sendHttpError()`, not by a handler per route module as RaccoonVTT's `accessErrors` is, so a refusal thrown from any route keeps its status and code, and everything else still answers milestone 0's bare codes. `BusyError` joins it with the first route that hashes (commit 6). `shared/apiErrors.ts` gains `no_session` and `invalid_body`, the codes this commit can answer. `parseBody()` has no caller until commit 6, and `http.test.ts` checks it through a test route.
+- **`rotate()` waits for commit 7**, whose password change is its only caller.
+- **`GET /api/config` waits for commit 6.** Two of its three fields, `email` and `turnstileSiteKey`, come from settings that commits 8 and 11 add, and commit 6's screens are its first reader.
+- **`emailConfirmed` is always null** in `GET /api/account` until commit 8 adds the SMTP settings, since until then every server is one without email.
+- **The routes live in `server/http/account.ts`**, as `server/app.ts` registers each area's routes from a module in `server/http/`. The account reads are in `server/accounts/account.ts`.
+- **`Cache-Control: no-store`** is set by one hook in `server/app.ts` for every request whose routed path, or raw path when no route matched, starts with `/api/`. It runs before the CSRF check, so that refusal carries it too.
+- **The hourly cleanup** also deletes expired sessions.
+- **Tests make accounts** with `insertAccount()` in `server/itesting.ts`, which writes a row whose password hash is no hash, since no route makes an account yet.
+
 ## Appendix A. Measured numbers
 
 - **The common-password list at 15 characters:** of its 10,001 entries, one has 15 or more characters (`films+pic+galeries`), counted with `awk 'length($0)>=15'` over `core/server/common-passwords.txt` without its header.

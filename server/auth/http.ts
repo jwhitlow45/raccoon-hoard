@@ -1,0 +1,68 @@
+import type { FastifyReply } from "fastify";
+import type { z } from "zod";
+import type { ApiErrorCode } from "#shared/apiErrors.ts";
+import type { Verdict } from "./ratelimit.ts";
+import type { SessionContext, SessionRequest, SessionStore } from "./sessions.ts";
+
+/**
+ * What the account routes share: the typed refusal and the checks every
+ * route repeats.
+ *
+ * Copied from raccoon-vtt's server/auth/http.ts at commit d2768be0258d,
+ * with `HttpError`, `enforce`, `parseBody`, `requireSession` and the error
+ * handler's part for `HttpError` only. RaccoonVTT gives each route module
+ * its own error handler, which hands anything else to the app's. Hoard has
+ * one handler for every route (server/app.ts), which calls
+ * `sendHttpError()`, so a route registered anywhere answers its refusals
+ * the same way, and every other error still answers the bare code that
+ * handler gives it.
+ */
+
+/** An expected refusal, sent as `{error: code, ...extra}` with its status. */
+export class HttpError extends Error {
+  readonly status: number;
+  readonly code: ApiErrorCode;
+  readonly retryAfter: number | undefined;
+  readonly extra: Record<string, unknown> | undefined;
+
+  constructor(status: number, code: ApiErrorCode, opts: { retryAfter?: number; extra?: Record<string, unknown> } = {}) {
+    super(code);
+    this.name = "HttpError";
+    this.status = status;
+    this.code = code;
+    this.retryAfter = opts.retryAfter;
+    this.extra = opts.extra;
+  }
+}
+
+/** Throws 429 with Retry-After when a slow limit refuses. */
+export function enforce(verdict: Verdict): void {
+  if (verdict !== null) throw new HttpError(429, "rate_limited", { retryAfter: verdict });
+}
+
+/** The answer to an HttpError. Its extra fields come from the server's own code, never from the request or a library. */
+export function sendHttpError(reply: FastifyReply, err: HttpError): FastifyReply {
+  if (err.retryAfter !== undefined) reply.header("retry-after", String(err.retryAfter));
+  return reply.code(err.status).send({ error: err.code, ...err.extra });
+}
+
+/** The request's live session, its expiry slid, or `401 no_session`. */
+export async function requireSession(sessions: SessionStore, req: Pick<SessionRequest, "cookies">, reply: FastifyReply): Promise<SessionContext> {
+  const session = await sessions.session(req, reply);
+  if (!session) throw new HttpError(401, "no_session");
+  return session;
+}
+
+/**
+ * The body, checked by its schema, or `400 invalid_body` naming the first
+ * field that failed. Only the field's path goes back, never zod's message,
+ * which can quote what was sent.
+ */
+export function parseBody<T>(schema: z.ZodType<T>, body: unknown): T {
+  const parsed = schema.safeParse(body ?? {});
+  if (!parsed.success) {
+    const first = parsed.error.issues[0];
+    throw new HttpError(400, "invalid_body", { extra: { field: first?.path.join(".") ?? "" } });
+  }
+  return parsed.data;
+}

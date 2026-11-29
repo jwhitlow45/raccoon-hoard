@@ -46,7 +46,7 @@ function isStatic(req: FastifyRequest): boolean {
   return (req.method === "GET" || req.method === "HEAD") && !path.startsWith("/api/") && !path.startsWith("/ws");
 }
 
-/** The live session a request carries, by its ID, or null for none. Sessions arrive in a later commit, and until then no request has one. */
+/** The live session a request carries, by its ID, or null for none (server/auth/sessions.ts, which server/app.ts passes in). */
 export type SessionLookup = (req: FastifyRequest) => Promise<string | null>;
 
 /**
