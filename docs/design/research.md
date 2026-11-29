@@ -1,6 +1,6 @@
 # Research: campaign tools, D&D Beyond and RaccoonVTT
 
-Gathered on 2026-11-28 for [exploration.md](exploration.md). Reddit could
+Gathered on 2026-11-28 for [exploration.md](exploration.md), the first of three surveys. The other two are [research-managers.md](research-managers.md) and [research-notes-vtt.md](research-notes-vtt.md). Reddit could
 not be read, and World Anvil's docs refused the request, so user sentiment
 comes from EN World, the D&D Beyond forums, vendor forums, review sites and
 competitors' blogs. A competitor's blog is marked as such where it is the
@@ -72,7 +72,7 @@ earlier". Several update notes fix data loss, for example 1.6.1:
 | Notion | Relational databases, a filtered view shared in two clicks | Page sharing only | No idea of sessions, sluggish as it grows ([rollsummary](https://rollsummary.com/dnd-note-taking-apps)), clunky on phones, unreliable offline |
 | Obsidian with TTRPG plugins | Fantasy Statblocks, Initiative Tracker, Dice Roller, Leaflet maps ([plugins](https://github.com/javalent/initiative-tracker)), linked and unlinked mentions | DMs keep two vaults or pay for Publish. The Player Facing Notes plugin filters blocks before upload, because hiding with CSS leaks secrets in the page source, and flattens links to DM notes to plain text "so the link target's existence doesn't leak" ([plugin](https://github.com/obsidian-ttrpg-community/player-facing-notes)) | Plugin stacks confuse newcomers |
 | [Foundry VTT journals](https://foundryvtt.com/article/journal/) | Show Players pushes a page to everyone or chosen players | Per-entry ownership (None, Limited, Observer, Owner), inline Secret blocks with a reveal button | No backlinks. Phone support is unofficial (unverified as current) |
-| [Dungeon Ledger](https://dungeonledger.co.uk/) | The closest analog: per-note visibility separate from edit rights, `[[` links, player notes, installable web app | The server filters, so "DM-only and secret notes never reach their browser" | Accounts are paused ("taking a Long Rest") |
+| [Dungeon Ledger](https://dungeonledger.co.uk/) | The closest analog: per-note visibility separate from edit rights, `[[` links, player notes, installable web app | The server filters, so "DM-only and secret notes never reach their browser" | Closed on 2026-11-15 and deleted every campaign, per its privacy page ([research-managers.md](research-managers.md)) |
 | [Saga20](https://saga20.com/help/share-your-campaign-with-players/), [Archivist](https://www.myarchivist.ai/) | AI recaps from session audio | Saga20: sessions start private, hidden pages and passages in GM notes never reach players | Paid plans. Saga20's phone app edits only online |
 | Others | Alkemion Studio (node-graph adventure design), Fantasia Archive (GPL, offline, two-way relationship fields), Campfire (novel-first), Shard Tabletop (an all-or-nothing journal), Quest Portal (notes private or campaign-wide only), Realm Works (cancelled 2019, per-snippet reveal and a reset, never per-player reveal) | | |
 
@@ -125,7 +125,8 @@ player dashboards ("NPCs You've Met", "Active Quests")
 - Heavy setup before the first note.
 - Too many visibility layers to reason about (Kanka has four).
 - Data loss.
-- Hosted services that churn or pause (Obsidian Portal, Dungeon Ledger).
+- Hosted services that churn or close (Obsidian Portal, and Dungeon Ledger,
+  which deleted every campaign when it closed).
 - A slow or desktop-only interface at the table.
 
 ## Gaps nobody fills well
@@ -139,6 +140,8 @@ player dashboards ("NPCs You've Met", "Active Quests")
 6. A self-hosted, open source, multi-user tool with fine-grained
    visibility. Kanka self-hosts under the Commons Clause, Fantasia Archive is
    single-user, and ScribesBlade and Obsidian have no player accounts.
+   hunter-read's Grimoire (GPL-3.0, Docker) may come close and needs a
+   closer look ([research-managers.md](research-managers.md)).
 
 ## D&D Beyond
 

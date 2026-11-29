@@ -27,9 +27,9 @@ one."
    factions, items and quests, a session log, and a tool for revealing
    secrets to players at the right moment. Every user has an account, and
    everything lives inside a campaign. ScribesBlade, the inspiration, is a
-   single-user desktop app with no sharing, and no surveyed tool is
-   self-hosted, open source and multi-user with per-player secrets, so that
-   is the gap Hoard fills.
+   single-user desktop app with no sharing, and among about 35 surveyed
+   tools none is clearly self-hosted, open source and multi-user with
+   per-player secrets, so that is the gap Hoard fills.
 2. **The core is one visibility model**, applied to every page, secret,
    field, note, pin and log entry, and enforced on the server. A player's
    device receives only what that player may read. RaccoonVTT's journal
@@ -74,10 +74,14 @@ The full survey, with sources, is in [research.md](research.md).
   creates elements, a session lane, a timeline, map pins and plain files the
   DM owns. Hoard keeps those and adds the multi-user half ScribesBlade does
   not have.
-- **The niche is open.** No surveyed tool is self-hosted, open source and
-  multi-user with per-block and per-player visibility. Kanka self-hosts
-  under the Commons Clause with no support, Fantasia Archive is single-user,
-  and Dungeon Ledger, the closest web analog, has paused new accounts.
+- **The niche is open, with one tool to check.** No surveyed tool is
+  clearly self-hosted, open source and multi-user with per-block and
+  per-player visibility. Kanka self-hosts under the Commons Clause with no
+  support, and Fantasia Archive is single-user. Dungeon Ledger, the closest
+  web analog, closed on 2026-11-15 and deleted every campaign. Hosted tools
+  now offer per-player secrets (Saga20, TTRPG Manager), and hunter-read's
+  Grimoire (GPL-3.0, Docker) needs a closer look before the project claims
+  to be the only open one ([research-managers.md](research-managers.md)).
 - **What others do well:** inline secret blocks with a reveal button
   (Foundry, LegendKeeper), reveals to chosen players (World Anvil, Obsidian
   Portal), View as a member (Kanka), creating a page from a mention (Kanka,
