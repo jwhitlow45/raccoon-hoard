@@ -38,6 +38,17 @@ export const LANE_SIZE = 100;
  */
 export const INVITED_PLACES = LANE_SIZE / 2;
 
+/**
+ * How many of the protected lane's places only security notices may take
+ * (D-261129-44). A member can cause the lane's other mail at will, their
+ * own links and an email change's, and a few accounts doing so while the
+ * relay stalls must not leave a notice no room.
+ */
+export const NOTICE_PLACES = 25;
+
+/** The security notices, which go to an account's own address after a change it should know of. */
+export const NOTICE_KINDS: ReadonlySet<MailKind> = new Set(["password_changed", "password_reset", "email_changed"]);
+
 const HOUR = 3600;
 const DAY = 24 * HOUR;
 

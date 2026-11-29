@@ -1,7 +1,7 @@
 import type pg from "pg";
 import type { SlowLimits } from "../auth/ratelimit.ts";
 import { withTx, type Queryable } from "../auth/tx.ts";
-import { INVITED_PLACES, KIND_RULES, LANE_SIZE, type InviteMail, type Lane, type MailKind } from "./budgets.ts";
+import { INVITED_PLACES, KIND_RULES, LANE_SIZE, NOTICE_KINDS, NOTICE_PLACES, type InviteMail, type Lane, type MailKind } from "./budgets.ts";
 import type { EmailText } from "./texts.ts";
 import { responseCodeOf, type MailTransport } from "./transport.ts";
 
@@ -107,6 +107,11 @@ class Dropped extends Error {
   }
 }
 
+/** How many jobs may wait in the lane when this one asks for a place: the protected lane's last places are the notices' alone. */
+function roomFor(job: MailJob, lane: Lane): number {
+  return lane === "protected" && !NOTICE_KINDS.has(job.kind) ? LANE_SIZE - NOTICE_PLACES : LANE_SIZE;
+}
+
 function chargeId(kind: MailKind, to: string, accountId: string | undefined): string {
   return `${kind}\0${to}\0${accountId ?? ""}`;
 }
@@ -128,8 +133,9 @@ export class MailQueue {
       this.#deps.log.info({ ...fields, reason: "closed" satisfies DropReason }, "email dropped");
       return false;
     }
-    const lane = this.#lanes[KIND_RULES[job.kind].lane(job.invite !== undefined)];
-    if (lane.length >= LANE_SIZE || (job.invite && lane.filter((waiting) => waiting.invite).length >= INVITED_PLACES)) {
+    const laneName = KIND_RULES[job.kind].lane(job.invite !== undefined);
+    const lane = this.#lanes[laneName];
+    if (lane.length >= roomFor(job, laneName) || (job.invite && lane.filter((waiting) => waiting.invite).length >= INVITED_PLACES)) {
       this.#deps.log.warn({ ...fields, reason: "lane_full" satisfies DropReason }, "email dropped");
       return false;
     }

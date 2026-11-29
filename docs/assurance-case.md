@@ -608,18 +608,20 @@ The app follows the classic principles of Saltzer and Schroeder:
   is sent, so requests that send nothing cannot spend the server's mail.
   Sign-ups on an invite, the mail a member asks for themselves and security
   notices have allowances of their own, so no stranger can use them up.
-  An email change mails an address the member typed, so its link and its
-  "address taken" email go at most 3 an hour to one address from all
-  accounts together, and at most 100 an hour server-wide. Both are read
-  before the answer and charged at the send, alike for both emails, so a
-  refusal never says whether the address has an account
-  ([D-261129-43](design/m1-accounts.md#14-decisions),
-  [account.ts](../server/http/account.ts),
-  [tests](../server/http/emailChange.itest.ts)).
   Each invite also has its own, 3 emails a day for each of its uses, and
   its sign-ups hold at most half the protected lane, so a leaked invite can
-  neither mail strangers without end nor crowd out the notices
-  ([D-261129-27](design/m1-accounts.md#14-decisions), and the accounts
+  neither mail strangers without end nor crowd out the notices. The
+  lane's last 25 places take only security notices, so members queueing
+  their own links and email changes while the relay stalls cannot crowd
+  one out either. An email change mails an address the member typed, so
+  its link and its "address taken" email go at most 3 an hour to one
+  address from all accounts together, and at most 100 an hour
+  server-wide. Both are read before the answer and charged at the send,
+  alike for both emails, so a refusal never says whether the address has
+  an account ([D-261129-27](design/m1-accounts.md#14-decisions),
+  [D-261129-43 and 44](design/m1-accounts.md#14-decisions),
+  [account.ts](../server/http/account.ts),
+  [email change tests](../server/http/emailChange.itest.ts), and the accounts
   design's [section 6](design/m1-accounts.md#6-rate-limits-and-turnstile)).
   The mail queue does all of this: a stranger's mail and the protected
   mail wait in lanes of their own, the protected lane goes first, each

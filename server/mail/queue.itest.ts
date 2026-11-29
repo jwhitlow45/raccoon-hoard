@@ -8,7 +8,7 @@ import { runSchema } from "../db.ts";
 import { insertAccount, scratchDatabase, testPool } from "../itesting.ts";
 import { loggerOptions } from "../log.ts";
 import { LogCapture } from "../testing.ts";
-import { INVITED_PLACES, inviteMailBudget, LANE_SIZE, MAIL_BUDGETS, type InviteMail, type MailKind } from "./budgets.ts";
+import { INVITED_PLACES, inviteMailBudget, LANE_SIZE, MAIL_BUDGETS, NOTICE_PLACES, type InviteMail, type MailKind } from "./budgets.ts";
 import { FakeTransport, RecordingLog } from "../fixtures/mailFakes.ts";
 import { MailQueue, type BoundAccount, type MailJob, type Prepared } from "./queue.ts";
 import { testEmail } from "./texts.ts";
@@ -455,6 +455,34 @@ describe("an invite's share", () => {
     await drain();
     assert.ok(transport.sent.some((m) => m.email.subject === "notice"));
     assert.ok(transport.sent.some((m) => m.email.subject === "member"));
+  });
+
+  test("with the transport blocked, members' own links and email changes take at most the protected lane's first 75 places, and the last 25 stay for notices", async () => {
+    const members = [await account(), await account(), await account()];
+    queue.enqueue(job("signup", { to: "held@example.com", marker: "held" }));
+    await transport.started();
+    const memberKinds = ["email_change", "address_taken", "confirm"] as const;
+    for (let i = 0; i < LANE_SIZE - NOTICE_PLACES; i++) {
+      const m = members[i % members.length]!;
+      const kind = memberKinds[i % memberKinds.length]!;
+      assert.ok(queue.enqueue(job(kind, { to: kind === "confirm" ? m.email : `change${i}@example.com`, account: m })), `${kind} ${i}`);
+    }
+    for (const kind of memberKinds) {
+      assert.equal(queue.enqueue(job(kind, { to: kind === "confirm" ? members[0]!.email : "one-more@example.com", account: members[0]! })), false, kind);
+      assert.deepEqual(log.of("email dropped").at(-1), { kind, accountId: members[0]!.id, reason: "lane_full" });
+    }
+    assert.equal(queue.enqueue(job("signup", { to: "invitee@example.com", invite: INVITE })), false, "nor an invited sign-up");
+    const notices = ["password_changed", "password_reset", "email_changed"] as const;
+    for (let i = 0; i < NOTICE_PLACES; i++) {
+      const kind = notices[i % notices.length]!;
+      // Spread over the accounts, so each stays inside its 10 notices an hour.
+      const m = members[i % members.length]!;
+      assert.ok(queue.enqueue(job(kind, { to: m.email, account: m, marker: `notice ${i}` })), `${kind} ${i}`);
+    }
+    assert.deepEqual(queue.waiting(), { protected: LANE_SIZE, anonymous: 0 });
+    assert.equal(queue.enqueue(job("password_changed", { to: members[1]!.email, account: members[1]! })), false, "a full lane is full for a notice too");
+    await drain();
+    for (let i = 0; i < NOTICE_PLACES; i++) assert.ok(transport.sent.some((m) => m.email.subject === `notice ${i}`), String(i));
   });
 });
 
