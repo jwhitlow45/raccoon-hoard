@@ -136,7 +136,7 @@ describe("the app's log", () => {
   before(async () => {
     pool = deadPool();
     app = await buildApp({ config: testConfig(), pool, log, dist: null });
-    app.post("/api/sign-in", async (req) => {
+    app.post("/api/careless-sign-in", async (req) => {
       const body = req.body as { email: string; password: string };
       // Everything a careless route might log.
       req.log.info({ email: body.email, password: body.password, user: { sessionToken: CANARY.token, headers: req.headers } }, `signed in ${body.email}`);
@@ -164,7 +164,7 @@ describe("the app's log", () => {
     await app.ready();
     await app.inject({
       method: "POST",
-      url: `/api/sign-in?token=${CANARY.queryToken}&email=${encodeURIComponent(CANARY.email)}`,
+      url: `/api/careless-sign-in?token=${CANARY.queryToken}&email=${encodeURIComponent(CANARY.email)}`,
       headers: {
         "content-type": "application/json",
         "sec-fetch-site": "same-origin",
@@ -192,8 +192,8 @@ describe("the app's log", () => {
 
   test("a request line carries the method, the route's pattern, the address, the status and the time, and no query", () => {
     const entries = log.entries();
-    const incoming = entries.find((e) => e.msg === "incoming request" && (e.req as { url?: string }).url === "/api/sign-in");
-    assert.deepEqual(incoming?.req, { method: "POST", url: "/api/sign-in", remoteAddress: "127.0.0.1" });
+    const incoming = entries.find((e) => e.msg === "incoming request" && (e.req as { url?: string }).url === "/api/careless-sign-in");
+    assert.deepEqual(incoming?.req, { method: "POST", url: "/api/careless-sign-in", remoteAddress: "127.0.0.1" });
     const done = entries.find((e) => e.msg === "request completed" && e.reqId === incoming?.reqId);
     assert.deepEqual(done?.res, { statusCode: 200 });
     assert.equal(typeof done?.responseTime, "number");

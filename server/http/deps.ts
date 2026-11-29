@@ -1,0 +1,19 @@
+import type pg from "pg";
+import type { PasswordHasher } from "#core/server/passwords.ts";
+import type { SlowLimits } from "../auth/ratelimit.ts";
+import type { SessionStore } from "../auth/sessions.ts";
+import type { Config } from "../config.ts";
+
+/** What the account and sign-in routes share, made once by `buildApp()` (server/app.ts). */
+export type AuthDeps = {
+  pool: pg.Pool;
+  config: Config;
+  sessions: SessionStore;
+  /** The bounded argon2id queue every password check and hash waits in (section 6). */
+  hasher: PasswordHasher;
+  limits: SlowLimits;
+  /** The key a typed address is counted under (server/auth/addressKey.ts). */
+  addressKey: Buffer;
+  /** Whether the server sends email (section 2). The routes that need it are registered only when it does. */
+  email: boolean;
+};

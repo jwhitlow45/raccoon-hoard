@@ -34,6 +34,8 @@ export const color = {
   link: dark.accentSoft,
   /** Saved, and other good news. */
   success: dark.success,
+  /** Red words: a field's error, and the label of a destructive button. 4.5:1 on every ground. */
+  dangerText: dark.dangerText,
 } as const;
 
 /**

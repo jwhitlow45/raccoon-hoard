@@ -3,14 +3,19 @@ import { fileURLToPath } from "node:url";
 import fastifyCookie from "@fastify/cookie";
 import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import type pg from "pg";
+import { BusyError, DEFAULT_HASHING_QUEUE, PasswordHasher } from "#core/server/passwords.ts";
 import type { ApiErrorCode } from "#shared/apiErrors.ts";
 import { pruneInvites } from "./accounts/invites.ts";
+import { addressKey } from "./auth/addressKey.ts";
 import { HttpError, sendHttpError } from "./auth/http.ts";
 import { registerRequestLimits, RequestLimited, SlowLimits } from "./auth/ratelimit.ts";
 import { assertCookieSettings, cookieSettings, SessionStore } from "./auth/sessions.ts";
 import type { Config } from "./config.ts";
 import { registerAccountRoutes } from "./http/account.ts";
+import type { AuthDeps } from "./http/deps.ts";
 import { registerSecurity, securityHeaders } from "./http/security.ts";
+import { registerSignInRoutes } from "./http/signIn.ts";
+import { registerSignUpRoutes } from "./http/signUp.ts";
 import { registerStatic } from "./http/static.ts";
 import { loggerOptions, type LogDestination } from "./log.ts";
 
@@ -21,6 +26,8 @@ export type AppDeps = {
   log?: LogDestination;
   /** The built client to serve. Unset, the repository's dist/ when it exists. Null serves none. */
   dist?: string | null;
+  /** The argon2id queue. Unset, one at core's sizes (section 6). Tests pass one that counts or holds its calls. */
+  hasher?: PasswordHasher;
 };
 
 /** How long /healthz waits for the database before it reports it unreachable. */
@@ -38,7 +45,7 @@ const DIST = fileURLToPath(new URL("../dist/", import.meta.url));
  *
  * The shape of raccoon-vtt's server/app.ts at commit d2768be0.
  */
-export async function buildApp({ config, pool, log, dist }: AppDeps): Promise<FastifyInstance> {
+export async function buildApp({ config, pool, log, dist, hasher = new PasswordHasher(DEFAULT_HASHING_QUEUE) }: AppDeps): Promise<FastifyInstance> {
   const cookie = cookieSettings(config);
   assertCookieSettings(config, cookie);
   const sessions = new SessionStore(pool, cookie);
@@ -81,6 +88,8 @@ export async function buildApp({ config, pool, log, dist }: AppDeps): Promise<Fa
     }
     if (err instanceof RequestLimited) return reply.code(429).send({ error: "rate_limited" satisfies ApiErrorCode });
     if (err instanceof HttpError) return sendHttpError(reply, err);
+    // The hashing queue is full: refused before any work, as RaccoonVTT does.
+    if (err instanceof BusyError) return reply.code(429).header("retry-after", "2").send({ error: "busy" satisfies ApiErrorCode });
     const status = clientErrorStatus(err);
     if (status !== null) return reply.code(status).send({ error: "bad_request" satisfies ApiErrorCode });
     req.log.error({ err }, "request failed");
@@ -120,7 +129,11 @@ export async function buildApp({ config, pool, log, dist }: AppDeps): Promise<Fa
     return database ? { status: "ok", database: "ok" } : { status: "unavailable", database: "unreachable" };
   });
 
-  await registerAccountRoutes(app, { pool, sessions });
+  // Every server is one without email until the SMTP settings exist (section 2).
+  const auth: AuthDeps = { pool, config, sessions, hasher, limits, addressKey: addressKey(config.secretKey), email: false };
+  await registerAccountRoutes(app, auth);
+  await registerSignInRoutes(app, auth);
+  await registerSignUpRoutes(app, auth);
 
   // The built SPA, when there is one. In development Vite serves it instead.
   const root = dist === undefined ? (existsSync(DIST) ? DIST : null) : dist;

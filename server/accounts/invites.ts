@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { randomToken, sha256 } from "#core/server/tokens.ts";
+import { isToken, randomToken, sha256 } from "#core/server/tokens.ts";
 import type { Queryable } from "../auth/tx.ts";
 
 /**
@@ -44,6 +44,36 @@ export async function liveInvites(q: Queryable): Promise<Invite[]> {
      order by created_at, id`,
   );
   return rows.map(inviteOf);
+}
+
+/**
+ * The invite a link's token names, while it still works: not revoked, not
+ * expired and not used up, or null. A token of the wrong shape names no
+ * invite and never reaches the query, so it answers as an unknown one
+ * does (section 4.1). Nothing is spent.
+ */
+export async function liveInviteByToken(q: Queryable, token: string): Promise<{ id: string } | null> {
+  if (!isToken(token)) return null;
+  const { rows } = await q.query<{ id: string }>(
+    "select id from signup_invites where token_hash = $1 and revoked_at is null and expires_at > now() and uses < max_uses",
+    [sha256(token)],
+  );
+  return rows[0] ?? null;
+}
+
+/**
+ * Spends one use of an invite, only while it still works, in the
+ * transaction that makes the account. The row's lock makes two sign-ups at
+ * its last use take turns, and the second then finds it used up, so an
+ * invite never makes more accounts than its uses. False when it no longer
+ * works.
+ */
+export async function spendInviteUse(tx: Queryable, id: string): Promise<boolean> {
+  const { rowCount } = await tx.query(
+    "update signup_invites set uses = uses + 1 where id = $1 and revoked_at is null and expires_at > now() and uses < max_uses",
+    [id],
+  );
+  return rowCount === 1;
 }
 
 /** Stops an invite at once. False when no invite has the ID. Revoking one twice keeps its first time. */

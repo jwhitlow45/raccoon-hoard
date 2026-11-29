@@ -1,5 +1,6 @@
 import { HOME, PAGE_TYPES, sectionPath, type Section } from "../lib/sections.ts";
 import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
+import { Link } from "./Link.tsx";
 
 /**
  * The campaign's index: who the campaign is, Home, and each page type with
@@ -38,7 +39,7 @@ export function Index({ campaign, current, rowHeight }: { campaign: string; curr
 function IndexRow({ section, current, height }: { section: Section; current: boolean; height: number }) {
   const home = section === HOME;
   return (
-    <a
+    <Link
       href={sectionPath(section)}
       aria-current={current ? "page" : undefined}
       style={{
@@ -60,7 +61,7 @@ function IndexRow({ section, current, height }: { section: Section; current: boo
           0<span style={visuallyHidden}> pages</span>
         </span>
       )}
-    </a>
+    </Link>
   );
 }
 

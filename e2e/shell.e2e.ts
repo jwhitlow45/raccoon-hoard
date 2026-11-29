@@ -2,13 +2,15 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, describe, test } from "node:test";
 import type { Browser, BrowserContext, Page } from "playwright-core";
+import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
 
 /**
  * The app's shell at the four widths docs/design/ux-pass.md names (rule 11),
  * 320 to 768 px, and at a 1280 px laptop this suite adds: the production
- * build served by the real server, as the image runs it. Each width takes a
+ * build served by the real server, as the image runs it, signed in to an
+ * account made from an invite. Each width takes a
  * screenshot and fails when anything overflows its container sideways.
  * Phones also need 44 px targets and 16 px fields (rule 10), and get the
  * index from a Menu button instead of at the side.
@@ -32,10 +34,13 @@ const WIDTHS = [
 const shots = new Shots(SHOT_DIR === "0" ? null : SHOT_DIR);
 let server: Server;
 let browser: Browser;
+let account: TestAccount;
 const consoles: ConsoleWatch[] = [];
 
 before(async () => {
   server = await startServer({ port: E2E_PORT, databaseUrl: DATABASE_URL });
+  await clearLoopbackLimits();
+  account = await signedUpAccount(server);
   browser = await launchChrome();
 });
 
@@ -46,6 +51,7 @@ after(async () => {
 
 async function open(size: (typeof WIDTHS)[number], path = "/"): Promise<{ context: BrowserContext; page: Page }> {
   const context = await browser.newContext({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: 2, isMobile: size.phone, hasTouch: size.phone });
+  await useSession(context, server, account);
   const page = await context.newPage();
   const watch = new ConsoleWatch();
   watch.attach(page);

@@ -1,13 +1,14 @@
+import type { ReactNode } from "react";
 import type { Section } from "../lib/sections.ts";
 import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
 import { Icon } from "./Icon.tsx";
 
 /**
  * The header over the main column: where you are, as a breadcrumb that ends
- * in an ellipsis when it does not fit, and on a phone the Menu button that
- * opens the index.
+ * in an ellipsis when it does not fit, on a phone the Menu button that
+ * opens the index, and at the end the account's menu.
  */
-export function Header({ campaign, section, narrow, onMenu }: { campaign: string; section: Section; narrow: boolean; onMenu: () => void }) {
+export function Header({ campaign, section, narrow, onMenu, account }: { campaign: string; section: Section; narrow: boolean; onMenu: () => void; account: ReactNode }) {
   return (
     <header
       style={{
@@ -49,8 +50,8 @@ export function Header({ campaign, section, narrow, onMenu }: { campaign: string
       )}
       <nav aria-label="Breadcrumb" style={{ flex: 1, minWidth: 0 }}>
         <ol style={{ listStyle: "none", margin: 0, padding: 0, color: color.textMuted, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-          <li style={{ display: "inline" }}>{campaign}</li>
-          <li style={{ display: "inline" }}>
+          <li style={{ display: "inline", whiteSpace: "nowrap" }}>{campaign}</li>
+          <li style={{ display: "inline", whiteSpace: "nowrap" }}>
             <span aria-hidden="true"> / </span>
             <span aria-current="page" style={{ color: color.text, fontWeight: weight.strong }}>
               {section.label}
@@ -58,6 +59,7 @@ export function Header({ campaign, section, narrow, onMenu }: { campaign: string
           </li>
         </ol>
       </nav>
+      {account}
     </header>
   );
 }

@@ -43,6 +43,10 @@ describe("the theme's contrast (WCAG 2.2 AA)", () => {
     }
   });
 
+  test("red words, a field's error among them, read at 4.5:1 on every ground", () => {
+    for (const [name, ground] of Object.entries(GROUNDS)) assert.ok(contrast(color.dangerText, ground) >= 4.5, `dangerText on ${name}: ${contrast(color.dangerText, ground).toFixed(2)}`);
+  });
+
   test("ink reads on crest yellow, the primary button", () => {
     assert.ok(contrast(color.ink, color.crest) >= 4.5);
   });

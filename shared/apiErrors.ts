@@ -4,6 +4,13 @@
  * code the server never sends fails the typecheck instead of quietly never
  * matching. Each milestone adds the codes its routes answer.
  */
-export const API_ERROR_CODES = ["bad_request", "cross_origin", "internal", "invalid_body", "no_session", "not_found", "password_rejected", "rate_limited"] as const;
+export const API_ERROR_CODES = ["bad_request", "busy", "cross_origin", "email_taken", "internal", "invalid_body", "invite_gone", "no_session", "not_found", "password_rejected", "rate_limited", "wrong_sign_in"] as const;
 
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
+
+const KNOWN: ReadonlySet<string> = new Set(API_ERROR_CODES);
+
+/** Whether a value is a code from the list, as the client reads an answer's `error`. */
+export function isApiErrorCode(value: unknown): value is ApiErrorCode {
+  return typeof value === "string" && KNOWN.has(value);
+}

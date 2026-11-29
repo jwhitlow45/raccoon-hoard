@@ -1,0 +1,37 @@
+import type { ReactNode } from "react";
+import { color, font, space, weight } from "../lib/theme.ts";
+
+/**
+ * The frame of every page a device sees before it signs in, and of sign-up
+ * (docs/design/m1-accounts.md, section 7): the app's name, then one
+ * column that fills a phone and stays at most 400 px wide on a wider
+ * screen.
+ */
+export function SignedOutShell({ children }: { children: ReactNode }) {
+  return (
+    <div
+      style={{
+        minHeight: "100dvh",
+        boxSizing: "border-box",
+        background: color.bg,
+        color: color.text,
+        display: "flex",
+        justifyContent: "center",
+        padding: `calc(${space(8)}px + env(safe-area-inset-top, 0px)) ${space(4)}px calc(${space(8)}px + env(safe-area-inset-bottom, 0px))`,
+      }}
+    >
+      <div style={{ width: "100%", maxWidth: 400, minWidth: 0, display: "flex", flexDirection: "column", gap: space(5) }}>
+        <div style={{ display: "flex", alignItems: "center", gap: space(2.5) }}>
+          <span
+            aria-hidden="true"
+            style={{ flex: "0 0 auto", width: 28, height: 28, borderRadius: 8, background: color.crest, color: color.ink, display: "inline-flex", alignItems: "center", justifyContent: "center", fontWeight: weight.bold, fontSize: 12 }}
+          >
+            RH
+          </span>
+          <span style={{ fontSize: font.input, fontWeight: weight.bold }}>Raccoon Hoard</span>
+        </div>
+        <main style={{ display: "flex", flexDirection: "column", gap: space(4), minWidth: 0 }}>{children}</main>
+      </div>
+    </div>
+  );
+}

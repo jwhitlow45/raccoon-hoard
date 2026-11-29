@@ -1,51 +1,94 @@
-import { useState } from "react";
+import { useEffect, useLayoutEffect } from "react";
+import { Button } from "./components/Button.tsx";
+import { CAMPAIGN, CampaignShell } from "./components/CampaignShell.tsx";
 import { DayOne } from "./components/DayOne.tsx";
 import { EmptySection } from "./components/EmptySection.tsx";
-import { Header } from "./components/Header.tsx";
-import { Index } from "./components/Index.tsx";
-import { MenuSheet } from "./components/MenuSheet.tsx";
-import { HOME, sectionAt } from "./lib/sections.ts";
-import { color, layout, space } from "./lib/theme.ts";
-import { useNarrow } from "./lib/useNarrow.ts";
-
-/** Until campaigns exist (milestone 2), the shell shows one new campaign. */
-const CAMPAIGN = "New campaign";
+import { card, muted, pageHeading } from "./components/Form.tsx";
+import { SignedOutShell } from "./components/SignedOutShell.tsx";
+import { WORDS } from "./lib/accountWords.ts";
+import { navigate, useLocation } from "./lib/navigation.ts";
+import { needsSession, parseRoute, signInPath } from "./lib/router.ts";
+import { HOME } from "./lib/sections.ts";
+import { loadSession, useSession } from "./lib/session.ts";
+import { SignIn } from "./pages/SignIn.tsx";
+import { SignUp } from "./pages/SignUp.tsx";
 
 /**
- * The app's shell: the index at the side, the header with the breadcrumb,
- * and the main column. Below 640 px the index moves into a menu the header
- * opens, so the main column keeps the whole width (docs/design/ux-pass.md,
- * rule 11). Each index entry is a link the server answers with this same
- * page, so the shell reads the section from the address once.
+ * The router (docs/design/m1-accounts.md, section 7). It first asks who
+ * this device is signed in as. Signed out, every path of the app shows
+ * **Sign in**, at `/signin` with the path to return to, and Sign up stays
+ * open. Signed in, Sign in goes on to where it was headed, and every other
+ * path is the campaign's shell.
  */
 export function App() {
-  const narrow = useNarrow();
-  const [menuOpen, setMenuOpen] = useState(false);
-  // The sheet unmounts when the screen widens, and it would open by itself
-  // on the next narrowing if it were still marked open.
-  if (!narrow && menuOpen) setMenuOpen(false);
-  const section = sectionAt(location.pathname);
-  const index = <Index campaign={CAMPAIGN} current={section} rowHeight={narrow ? 44 : 36} />;
+  const session = useSession();
+  const { pathname, search } = useLocation();
 
+  useEffect(() => {
+    void loadSession();
+  }, []);
+
+  const route = parseRoute(pathname, search);
+  const account = session.status === "ready" ? session.account : null;
+  // Where the page belongs, now that the device is known. The address
+  // changes before paint, so it never shows a page it is about to leave.
+  let redirect: string | null = null;
+  if (session.status === "ready") {
+    if (!account && needsSession(route)) redirect = signInPath(pathname + search);
+    else if (account && route.name === "signIn") redirect = route.next;
+  }
+  useLayoutEffect(() => {
+    if (redirect !== null) navigate(redirect, { replace: true });
+  }, [redirect]);
+
+  if (session.status === "loading") {
+    // Styled in globals.css as index.html's own message is, shown only after 300 ms so a quick load never flashes it.
+    return (
+      <p className="hoard-boot" role="status">
+        Loading Raccoon Hoard…
+      </p>
+    );
+  }
+  if (session.status === "failed") return <Unreachable />;
+  if (redirect !== null) return null;
+
+  if (route.name === "signIn") {
+    return (
+      <SignedOutShell>
+        <SignIn next={route.next} />
+      </SignedOutShell>
+    );
+  }
+  if (route.name === "signUp") {
+    return (
+      <SignedOutShell>
+        <SignUp config={session.config} account={account} />
+      </SignedOutShell>
+    );
+  }
+  if (!account) return null;
+  const { section } = route;
   return (
-    <div style={{ display: "flex", minHeight: "100dvh", background: color.bg, color: color.text }}>
-      {!narrow && (
-        // The column runs the page's full height with its ground, and the index inside it stays in view as the page scrolls.
-        <nav aria-label="Campaign" style={{ flex: `0 0 ${layout.sidebarWidth}px`, background: color.surface, borderRight: `1px solid ${color.border}` }}>
-          <div style={{ position: "sticky", top: 0, height: "100dvh", overflowY: "auto", boxSizing: "border-box", display: "flex", flexDirection: "column", padding: `${space(3.5)}px ${space(2.5)}px` }}>{index}</div>
-        </nav>
-      )}
-      <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
-        <Header campaign={CAMPAIGN} section={section} narrow={narrow} onMenu={() => setMenuOpen(true)} />
-        <main style={{ flex: 1, minWidth: 0 }}>{section === HOME ? <DayOne campaign={CAMPAIGN} narrow={narrow} /> : <EmptySection section={section} narrow={narrow} />}</main>
-      </div>
-      {narrow && (
-        <MenuSheet open={menuOpen} onClose={() => setMenuOpen(false)}>
-          <nav aria-label="Campaign" style={{ flex: 1, display: "flex", flexDirection: "column" }}>
-            {index}
-          </nav>
-        </MenuSheet>
-      )}
-    </div>
+    <CampaignShell account={account} section={section} pathname={pathname}>
+      {(narrow) => (section === HOME ? <DayOne campaign={CAMPAIGN} narrow={narrow} /> : <EmptySection section={section} narrow={narrow} />)}
+    </CampaignShell>
+  );
+}
+
+function Unreachable() {
+  return (
+    <SignedOutShell>
+      <section aria-labelledby="unreachable-title" style={card()}>
+        <h1 id="unreachable-title" style={pageHeading}>
+          Raccoon Hoard
+        </h1>
+        <p role="status" style={muted}>
+          {WORDS.network}
+        </p>
+        <Button kind="primary" onClick={() => void loadSession()} style={{ alignSelf: "flex-start" }}>
+          Try again
+        </Button>
+      </section>
+    </SignedOutShell>
   );
 }

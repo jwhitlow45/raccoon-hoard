@@ -1,5 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { verify } from "@node-rs/argon2";
 import pg from "pg";
+import { DEFAULT_HASHING_QUEUE, PasswordHasher } from "#core/server/passwords.ts";
+import { hashPassword } from "./auth/passwords.ts";
 
 /**
  * What the integration tests share: the development database of
@@ -48,4 +51,88 @@ export async function insertAccount(q: { query(text: string, values?: unknown[])
     opts.displayName ?? "Test account",
   ]);
   return id;
+}
+
+/**
+ * The real argon2id queue, counting each hash and verify as it starts, and
+ * holding every verify that starts while `hold` is set until it resolves.
+ * A test sees how much work reached the hasher, and can keep a check in
+ * flight while something else commits.
+ */
+export class TestHasher extends PasswordHasher {
+  verifies = 0;
+  hashes = 0;
+  hold: Promise<void> | null = null;
+
+  constructor() {
+    super(DEFAULT_HASHING_QUEUE);
+  }
+
+  override hash(password: string): Promise<string> {
+    this.hashes++;
+    return super.hash(password);
+  }
+
+  override verify(phc: string, password: string): Promise<boolean> {
+    return this.semaphore.run(async () => {
+      this.verifies++;
+      if (this.hold) await this.hold;
+      return verify(phc, password).catch(() => false);
+    });
+  }
+}
+
+/** A latch: `wait` resolves once `open()` is called. */
+export function latch(): { wait: Promise<void>; open: () => void } {
+  let open!: () => void;
+  const wait = new Promise<void>((resolve) => (open = resolve));
+  return { wait, open };
+}
+
+/** An account that can sign in: its password is hashed as a route hashes one, in its NFC form. */
+export async function accountWithPassword(pool: pg.Pool, hasher: PasswordHasher, opts: { email: string; password: string; displayName?: string }): Promise<string> {
+  const id = randomUUID();
+  await pool.query("insert into users (id, email, display_name, password_hash) values ($1, $2, $3, $4)", [id, opts.email, opts.displayName ?? "Test account", await hashPassword(hasher, opts.password)]);
+  return id;
+}
+
+let nextIp = 0;
+
+/**
+ * A client address no other test in the process has used, from the block
+ * kept for benchmarks (198.18.0.0/15), so each test's slow limits start
+ * empty.
+ */
+export function freshIp(): string {
+  nextIp++;
+  return `198.18.${Math.floor(nextIp / 250) % 250}.${(nextIp % 250) + 1}`;
+}
+
+/**
+ * The pool, recording every statement's text it or a client it lends runs,
+ * so a test can compare two requests' statements without their values.
+ */
+export function recordingPool(pool: pg.Pool, statements: string[]): pg.Pool {
+  const bind = <T extends object>(target: T, prop: string | symbol): unknown => {
+    const value = Reflect.get(target, prop, target) as unknown;
+    return typeof value === "function" ? value.bind(target) : value;
+  };
+  const recordQuery =
+    (target: { query: (text: string, values?: unknown[]) => Promise<unknown> }) =>
+    (text: string, values?: unknown[]) => {
+      statements.push(text);
+      return target.query(text, values);
+    };
+  return new Proxy(pool, {
+    get(target, prop) {
+      if (prop === "query") return recordQuery(target as never);
+      if (prop === "connect") {
+        return async () => {
+          const client = await target.connect();
+          return new Proxy(client, { get: (c, p) => (p === "query" ? recordQuery(c as never) : bind(c, p)) });
+        };
+      }
+      return bind(target, prop);
+    },
+  });
 }

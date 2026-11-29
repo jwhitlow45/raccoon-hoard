@@ -1,6 +1,10 @@
+import { z } from "zod";
+
 /**
  * What the server and the client agree on about accounts
- * (docs/design/m1-accounts.md, sections 1 and 3).
+ * (docs/design/m1-accounts.md, sections 1 and 3): the answers' shapes, the
+ * address rule and the request bodies, which the server checks and the
+ * client checks before it sends.
  */
 
 /** An account as its own sessions see it, from `GET /api/account`. */
@@ -62,3 +66,93 @@ function trimSpaces(text: string): string {
   while (end > start && (text[end - 1] === " " || text[end - 1] === "\t")) end--;
   return text.slice(start, end);
 }
+
+/** What `GET /api/config` tells every page before it draws. */
+export type ServerConfig = {
+  /** The sign-up mode that applies, so a server without email never says `open`. */
+  signup: SignupMode;
+  /** Whether the server sends email. */
+  email: boolean;
+  /** Turnstile's site key when the server asks for the check, else null. */
+  turnstileSiteKey: string | null;
+};
+
+/** The most bytes of UTF-8 a password field takes as sent, before anything else reads it (section 1). */
+export const PASSWORD_FIELD_BYTES = 4_096;
+/** The most code points a password has in its NFC form, the same for every password field. */
+export const PASSWORD_MAX_CODE_POINTS = 128;
+/** A display name's length in code points, once trimmed and normalized (section 4.6). */
+export const DISPLAY_NAME_MAX = 40;
+
+const utf8 = new TextEncoder();
+
+/** Code points, not UTF-16 units, so an emoji counts as one. */
+function codePoints(text: string): number {
+  return [...text].length;
+}
+
+// zod compiles its object checks with `new Function` unless told not to,
+// and tests first whether it may. The app's pages refuse eval under their
+// Content Security Policy and Trusted Types, so even that test is a
+// violation in the console. Set before the schemas below are made, since
+// each reads it once, when it is made.
+z.config({ jitless: true });
+
+/** An address in its one form (`normalizeEmail()`), or the field fails. */
+const Address = z
+  .string()
+  .max(1_024)
+  .transform((text, ctx) => {
+    const email = normalizeEmail(text);
+    if (email === null) {
+      ctx.addIssue({ code: "custom", message: "not an email address" });
+      return z.NEVER;
+    }
+    return email;
+  });
+
+/**
+ * Any password as sent, capped by its bytes so the NFC pass and the count
+ * never run over a huge text. The text stays as typed: the hasher and the
+ * rules normalize it themselves (server/auth/passwords.ts).
+ */
+const PasswordText = z.string().refine((text) => utf8.encode(text).length <= PASSWORD_FIELD_BYTES, "too many bytes");
+
+/**
+ * A password typed to prove who someone is, at sign-in or for a sensitive
+ * change: 1 to 128 code points once normalized. A new password must have
+ * 15 or more, so every password sign-up takes, sign-in takes too.
+ */
+const CurrentPassword = PasswordText.refine((text) => {
+  const n = codePoints(text.normalize("NFC"));
+  return n >= 1 && n <= PASSWORD_MAX_CODE_POINTS;
+}, "1 to 128 characters");
+
+/** A new password, whose rules answer with their own reason (`password_rejected`) rather than here. */
+const NewPassword = PasswordText;
+
+/** 1 to 40 code points once trimmed and normalized, with no control or format characters (section 4.6). */
+const DisplayName = z
+  .string()
+  .max(1_024)
+  .transform((text) => text.normalize("NFC").trim())
+  .refine((name) => {
+    const n = codePoints(name);
+    return n >= 1 && n <= DISPLAY_NAME_MAX && !/[\p{Cc}\p{Cf}]/u.test(name);
+  }, "1 to 40 characters");
+
+/**
+ * A sign-up invite as its link carries it. Its shape is checked by the
+ * route, which answers a malformed one as it does an unknown one
+ * (section 4.1), so here it is only bounded.
+ */
+const InviteToken = z.string().max(256);
+
+const TurnstileToken = z.string().max(2_048).optional();
+
+export const SignInBody = z.object({ email: Address, password: CurrentPassword, turnstileToken: TurnstileToken });
+export const InviteCheckBody = z.object({ invite: InviteToken });
+export const InviteSignUpBody = z.object({ invite: InviteToken, email: Address, displayName: DisplayName, password: NewPassword });
+
+export type SignInInput = z.input<typeof SignInBody>;
+export type InviteSignUpInput = z.input<typeof InviteSignUpBody>;

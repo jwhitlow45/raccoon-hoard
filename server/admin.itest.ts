@@ -6,10 +6,13 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import pg from "pg";
 import { sha256 } from "#core/server/tokens.ts";
+import { buildApp } from "./app.ts";
 import { SessionStore, type SessionRequest } from "./auth/sessions.ts";
 import { withTx } from "./auth/tx.ts";
+import { loadConfig } from "./config.ts";
 import { runSchema } from "./db.ts";
 import { insertAccount, scratchDatabase } from "./itesting.ts";
+import { LogCapture } from "./testing.ts";
 
 /**
  * The admin command (docs/design/m1-accounts.md, section 4.7), run as the
@@ -169,6 +172,33 @@ describe("invite", () => {
     }
     assert.equal(await count("select 1 from signup_invites"), before);
     assert.equal((await admin(["invite", "--note", "x".repeat(100)])).code, 0, "100 characters is the most");
+  });
+
+  test("an invite works for its uses at sign-up, then answers invite_gone", async () => {
+    const out = await admin(["invite", "--uses", "2"]);
+    const token = /#invite=([A-Za-z0-9_-]{43})$/m.exec(out.stdout)?.[1];
+    assert.ok(token, out.stdout);
+    canaries.push(token);
+    const app = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url }), pool, log: new LogCapture(), dist: null });
+    try {
+      const post = (url: string, body: unknown) =>
+        app.inject({ method: "POST", url, headers: { "content-type": "application/json", "sec-fetch-site": "same-origin" }, payload: JSON.stringify(body) });
+      const signUp = (n: number) => {
+        const email = `invited-${n}-${randomUUID().slice(0, 8)}@example.com`;
+        canaries.push(email);
+        return post("/api/sign-up/invite", { invite: token, email, displayName: `Invited ${n}`, password: "otter-lantern-maple-harbor-kettle" });
+      };
+      assert.equal((await post("/api/sign-up-invites/check", { invite: token })).statusCode, 204);
+      assert.equal((await signUp(1)).statusCode, 201);
+      assert.equal((await signUp(2)).statusCode, 201);
+      assert.equal((await post("/api/sign-up-invites/check", { invite: token })).statusCode, 410);
+      const third = await signUp(3);
+      assert.equal(third.statusCode, 410);
+      assert.deepEqual(third.json(), { error: "invite_gone" });
+      assert.equal((await admin(["invites"])).stdout.includes(" 2 of 2 uses"), false, "a used-up invite is no longer listed");
+    } finally {
+      await app.close();
+    }
   });
 });
 

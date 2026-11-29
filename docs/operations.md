@@ -1,7 +1,7 @@
 # Operations
 
-Running a Raccoon Hoard server day to day: the admin command and the
-owner's first account. The commands here are written for a server that
+Running a Raccoon Hoard server day to day: the admin command, the
+owner's first account and the sign-in limits. The commands here are written for a server that
 builds its own image, with `-f docker-compose.server.yml`.
 
 ## The admin command
@@ -56,3 +56,29 @@ invite you make yourself.
    display name and a password. Signing up signs you in.
 3. For each person you add, run `invite` again and send them its link, or
    make one link for a whole group with `--uses`.
+
+## Sign-in limits
+
+The limits count per client address, with an IPv6 /64 counted as one
+address, and they live in the database, so a restart resets nothing:
+
+- After 20 wrong passwords in 10 minutes from one address, each new try
+  waits longer than the last, up to 15 minutes. Wrong passwords never lock
+  an account, so nobody can keep its owner out by guessing.
+- One address can try to sign in 100 times an hour and sign in 30 times an
+  hour, and invites make at most 30 accounts an hour from one address.
+- The server checks at most 2 passwords at once, with 8 more waiting, and
+  answers the rest with "The server is busy".
+
+These limits and that queue are the only bound on someone guessing one
+account's password from many networks at once, about 80 guesses an hour
+from each. So a long password matters: every password has at least 15
+characters, and the suggested five words have about 51 bits of
+randomness.
+
+Behind a reverse proxy or tunnel, every request reaches the app from the
+proxy's own address, so all of your users would share one set of limits.
+Set `TRUST_CF_CONNECTING_IP=1` in `.env` when the front end overwrites
+`CF-Connecting-IP` with the visitor's address, as Cloudflare does, and
+leave it at `0` otherwise, since a front end that passes the header on
+lets anyone claim any address.

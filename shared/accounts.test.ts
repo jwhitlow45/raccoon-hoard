@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { EMAIL_MAX, normalizeEmail } from "./accounts.ts";
+import { EMAIL_MAX, InviteSignUpBody, normalizeEmail, SignInBody } from "./accounts.ts";
 
 /** The address rule of docs/design/m1-accounts.md, section 1. */
 
@@ -86,5 +86,50 @@ describe("normalizeEmail", () => {
     assert.equal(normalizeEmail(`a${" ".repeat(200_000)}b@example.com`), null);
     assert.equal(normalizeEmail(`${" ".repeat(200_000)}a@example.com${" ".repeat(200_000)}`), "a@example.com");
     assert.ok(performance.now() - started < 500);
+  });
+});
+
+/** The request bodies of section 3, as the server and the client both check them. */
+describe("the bodies", () => {
+  const field = (result: { success: boolean; error?: { issues: Array<{ path: PropertyKey[] }> } }) => (result.success ? null : (result.error?.issues[0]?.path.join(".") ?? ""));
+
+  test("an address takes its one form, and anything that is not one fails as the email field", () => {
+    const parsed = SignInBody.parse({ email: "  Bree@Example.COM ", password: "x" });
+    assert.equal(parsed.email, "bree@example.com");
+    for (const email of ["a@example.com,b@example.com", "a@example.com\r\n", '"a"@example.com', "a@example.com.", "x".repeat(1_025)]) {
+      assert.equal(field(SignInBody.safeParse({ email, password: "x" })), "email", JSON.stringify(email).slice(0, 40));
+    }
+  });
+
+  test("a password typed to sign in is 1 to 128 code points once composed, within 4,096 bytes as sent", () => {
+    const ok = (password: string) => SignInBody.safeParse({ email: "a@example.com", password }).success;
+    assert.equal(ok("x"), true);
+    assert.equal(ok("x".repeat(128)), true);
+    assert.equal(ok("\u{1F99D}".repeat(128)), true, "an emoji counts as one");
+    assert.equal(ok("e\u0301".repeat(128)), true, "256 as typed, 128 once composed");
+    assert.equal(ok(""), false);
+    assert.equal(ok("x".repeat(129)), false);
+    assert.equal(ok("e\u0301".repeat(129)), false);
+    // One e and 2,048 accents: 4,097 bytes as sent, refused before it is ever normalized.
+    assert.equal(ok(`e${"\u0301".repeat(2_048)}`), false);
+  });
+
+  test("a new password is held only to the byte cap here, so its rules can answer with their reason", () => {
+    const body = (password: string) => InviteSignUpBody.safeParse({ invite: "x", email: "a@example.com", displayName: "Bree", password });
+    assert.equal(body("").success, true);
+    assert.equal(body("x".repeat(4_096)).success, true);
+    assert.equal(field(body("x".repeat(4_097))), "password");
+    assert.equal(field(body("\u00e9".repeat(2_049))), "password", "4,098 bytes of 2,049 characters");
+  });
+
+  test("a display name is trimmed and composed, then 1 to 40 code points with no control or format character", () => {
+    const body = (displayName: string) => InviteSignUpBody.safeParse({ invite: "x", email: "a@example.com", displayName, password: "x" });
+    const parsed = body("  Bre\u0065\u0301 \t");
+    assert.equal(parsed.success && parsed.data.displayName, "Bre\u00e9");
+    assert.equal(body("x".repeat(40)).success, true);
+    assert.equal(body("\u{1F99D}".repeat(40)).success, true);
+    for (const name of ["", " \t ", "x".repeat(41), "Bree\u0000", "Bree\u001b[31m", "Bree\u200b", "Bree\u202e", "Bree\nVale"]) {
+      assert.equal(field(body(name)), "displayName", JSON.stringify(name));
+    }
   });
 });

@@ -234,9 +234,15 @@ The app follows the classic principles of Saltzer and Schroeder:
   `newPasswordProblem()` in
   [server/auth/passwords.ts](../server/auth/passwords.ts), tested in
   [passwords.test.ts](../server/auth/passwords.test.ts) and
-  [passwords.prop.test.ts](../server/auth/passwords.prop.test.ts). Sign-up,
-  reset and the password change must check every new password with them,
-  from the commits that build those flows.
+  [passwords.prop.test.ts](../server/auth/passwords.prop.test.ts). Sign-up
+  checks every new password with them
+  ([signUp.ts](../server/http/signUp.ts),
+  [tests](../server/http/signUp.itest.ts)), and reset and the password
+  change must, from the commits that build those flows. A password field
+  takes at most 4,096 bytes as sent, and a password typed to sign in is 1
+  to 128 code points after NFC, so every password sign-up takes, sign-in
+  takes too ([shared/accounts.ts](../shared/accounts.ts),
+  [tests](../shared/accounts.test.ts)).
 - **The suggested password** is five different words joined by hyphens,
   drawn uniformly with the platform's cryptographic random source from a
   list of 1,201, about 51 bits
@@ -250,8 +256,10 @@ The app follows the classic principles of Saltzer and Schroeder:
   [passwords.prop.test.ts](../server/auth/passwords.prop.test.ts) checks.
 - **Hashing** uses argon2id at OWASP's minimum (m=19456 KiB, t=2, p=1),
   behind a queue of 2 hashes at once and 8 waiting. Beyond the queue the
-  answer is `429`, so a flood of sign-ins cannot starve the event loop or
-  the thread pool that sharp shares.
+  answer is `429 busy`, before any work, so a flood of sign-ins cannot
+  starve the event loop or the thread pool that sharp shares
+  ([app.ts](../server/app.ts),
+  [tests](../server/http/signIn.itest.ts)).
 - **Sign-in failures** are limited per address, with an IPv6 /64 counted as
   one: 20 per 10 minutes, then delays that grow up to 15 minutes, as
   RaccoonVTT's join limits do. When Turnstile is configured, a typed address
@@ -262,19 +270,33 @@ The app follows the classic principles of Saltzer and Schroeder:
   nothing ([D-261129-20](design/m1-accounts.md#14-decisions)). It is a
   challenge, never a lockout, since a lockout would let anyone who knows an
   address keep its owner out. Devices already signed in are never affected.
-  Without Turnstile the per-address limits and the hashing queue are the
-  only bound, and the operator docs must say so.
+  The per-address limits and the failure count per typed address are in
+  place ([budgets.ts](../server/auth/budgets.ts),
+  [signIn.ts](../server/http/signIn.ts),
+  [tests](../server/http/signIn.itest.ts)), and the challenge arrives with
+  Turnstile. Without Turnstile the per-address limits and the hashing queue
+  are the only bound, and the operator docs say so
+  ([operations.md](operations.md#sign-in-limits)).
 - **Successful sign-ins** are limited to 30 an hour per client address and
   every attempt to 100, and an account keeps at most 50 sessions, so a
   new session cannot reset the request limits and sessions cannot pile up.
   A new session past the 50 ends the account's least recently used one
   ([`startSession()`](../server/auth/sessions.ts),
-  [tests](../server/auth/sessions.itest.ts)). The sign-in limits arrive
-  with the sign-in route.
+  [tests](../server/auth/sessions.itest.ts)). The success limit is read
+  before the hash and taken in the transaction that makes the session, so
+  two sign-ins at its last slot let one through
+  ([signIn.ts](../server/http/signIn.ts),
+  [tests](../server/http/signIn.itest.ts)).
 - **No answer tells whether an address has an account.** Sign-in gives one
   error for an unknown address and a wrong password, and an unknown address
   still runs one argon2id verify against a fixed hash, so both take the
-  same time. A reset request always answers "If an account uses that
+  same time. Both run the same statements and record the same two failure
+  rows, and a property test checks the same status, body and headers for
+  live, deleted and unknown addresses
+  ([signIn.ts](../server/http/signIn.ts),
+  [tests](../server/http/signIn.itest.ts),
+  [sameAnswer.prop.itest.ts](../server/http/sameAnswer.prop.itest.ts)). A
+  reset request always answers "If an account uses that
   address, we sent a link", and the email goes out from a queue after the
   answer. With SMTP, sign-up always answers "Check your email", and an
   address that already has an account gets an email saying so, with a
@@ -289,7 +311,15 @@ The app follows the classic principles of Saltzer and Schroeder:
   fragment, of which only the SHA-256 is stored, for 1 to 50 sign-ups over
   1 to 30 days, and the owner can revoke it at once
   ([invites.ts](../server/accounts/invites.ts),
-  [tests](../server/accounts/invites.itest.ts)).
+  [tests](../server/accounts/invites.itest.ts)). An invite that is
+  unknown, malformed, expired, used up or revoked answers one `410
+  invite_gone`, and a use is spent only in the transaction that makes the
+  account, so two sign-ups at an invite's last use make one account.
+  Without SMTP, sign-up from an invite makes the account and signs it in at
+  once, at most 30 an hour from one client address, and an address with an
+  account answers `409 email_taken`, which counts as a failed sign-in
+  ([signUp.ts](../server/http/signUp.ts),
+  [tests](../server/http/signUp.itest.ts)).
   Open sign-up asks for Turnstile when it is configured and is limited to 5
   accounts a day per address and 50 a day across the server. With SMTP,
   sign-up starts from the address alone and the account is made from the
@@ -306,9 +336,11 @@ The app follows the classic principles of Saltzer and Schroeder:
   has not moved since the check, under a lock on the account, so a check
   made before a change cannot finish after it. Each account may make 30 such
   password checks an hour, whatever their result.
-- **After sign-in**, the address the app returns to must be a path on the
-  same origin, never a full URL, so a sign-in link cannot send a person to
-  another site.
+- **After sign-in**, the address the app returns to is a path on the same
+  origin, never a full URL, so a sign-in link cannot send a person to
+  another site ([shared/safeNext.ts](../shared/safeNext.ts), with a
+  [property test](../shared/safeNext.prop.test.ts) that any text gives a
+  path resolving to the app's own origin).
 - **Sign in with Discord** (v1) will use OAuth 2 with the authorization
   code flow, PKCE and a single-use `state`. Its 10-minute state cookie is
   the only `SameSite=Lax` cookie, since the return from Discord is a
@@ -333,8 +365,11 @@ The app follows the classic principles of Saltzer and Schroeder:
 - Every sign-in creates a new token and ends the session the device's
   cookie named, whichever account it belonged to, so a session planted
   before sign-in is useless. One function,
-  [`startSession()`](../server/auth/sessions.ts), makes every session, and
-  the routes that sign in arrive with sign-in and sign-up.
+  [`startSession()`](../server/auth/sessions.ts), makes every session, for
+  sign-in and sign-up alike ([signIn.ts](../server/http/signIn.ts),
+  [signUp.ts](../server/http/signUp.ts)). A sign-in whose password check
+  was under way when the password changed makes no session
+  ([tests](../server/http/signIn.itest.ts)).
 - One function, [`endSessions()`](../server/auth/sessions.ts), ends every
   session. It takes the account's row lock first and ends only that
   account's sessions, so another account's session ID, or anything that
@@ -367,9 +402,10 @@ The app follows the classic principles of Saltzer and Schroeder:
   RaccoonVTT, is the only source of a client address. The request limiter
   and the request log use it
   ([ratelimit.test.ts](../server/auth/ratelimit.test.ts),
-  [log.test.ts](../server/log.test.ts)), and so must every slow limit that
-  counts per address, through [`ipKey()`](../server/auth/ipKey.ts), which
-  counts an IPv6 /64 as one address.
+  [log.test.ts](../server/log.test.ts)), and so do the sign-in and sign-up
+  limits, through [`limitIp()`](../server/auth/budgets.ts) and
+  [`ipKey()`](../server/auth/ipKey.ts), which counts an IPv6 /64 as one
+  address. Every later slow limit that counts per address must too.
 - Everyday limits count per session: 600 requests a minute for a signed-in
   session, with static files exempt, and 120 a minute per address without
   one. Requests are classified by the route they reach, never the raw URL,
@@ -686,7 +722,8 @@ first-release requirement.
 - Every request that changes anything must carry `Sec-Fetch-Site:
   same-origin`, or an exact `Origin` match when that header is absent. JSON
   bodies must be `application/json`, no GET changes state, and no CORS
-  headers are sent.
+  headers are sent. Sign-in and sign-up are held to it too, so another site
+  cannot sign a visitor in ([tests](../server/http/csrf.itest.ts)).
 
 ### API tokens for the RaccoonVTT bridge
 
@@ -859,7 +896,12 @@ network that the two stacks share.
   of its own, so each of its actions writes one scrubbed line to the
   command's stderr, and a lasting record of them waits for the admin page
   ([D-261129-22](design/m1-accounts.md#14-decisions),
-  [admin.itest.ts](../server/admin.itest.ts)). Every end of
+  [admin.itest.ts](../server/admin.itest.ts)). A sign-in writes `signed
+  in` with the account's and the session's IDs, a failed one `sign-in
+  failed` with its reason and the account's ID only when the address has
+  one, and a sign-up `account created` with the invite's ID
+  ([signIn.ts](../server/http/signIn.ts),
+  [signUp.ts](../server/http/signUp.ts)). Every end of
   sessions writes `sessions ended` with the account's ID, the count and
   the reason, and a sign-out also writes `signed out` with the account's
   and the session's IDs, each once its transaction commits
@@ -874,8 +916,12 @@ network that the two stacks share.
   text, and fail if any of them appears in the captured logs. The session
   tests plant tokens, addresses and display names
   ([sessions.itest.ts](../server/auth/sessions.itest.ts),
-  [sessions.prop.itest.ts](../server/auth/sessions.prop.itest.ts)), and
-  each later flow adds its own.
+  [sessions.prop.itest.ts](../server/auth/sessions.prop.itest.ts)). The
+  sign-in and sign-up tests plant passwords, invites, addresses, display
+  names, tokens and the addresses' HMACs
+  ([signIn.itest.ts](../server/http/signIn.itest.ts),
+  [signUp.itest.ts](../server/http/signUp.itest.ts)), and each later flow
+  adds its own.
 
 ## Common weaknesses and how they are countered
 
@@ -897,7 +943,7 @@ for a web app like this one, as RaccoonVTT's does.
 | Server-side request forgery (A10, CWE-918) | Outbound requests go only through the egress proxy, and images by URL pass the public-image port's checks ([Outbound requests](#outbound-requests)). |
 | Cross-site request forgery (CWE-352) and WebSocket hijacking (CWE-1385) | Every request that changes anything, sign-in and sign-up included, must come from the site itself, so another site cannot sign a visitor into an account it controls. The WebSocket upgrade needs an exact Origin match, and bearer-token routes take no cookies ([Browser protections](#browser-protections)). |
 | Clickjacking (CWE-1021) | `frame-ancestors 'none'`. |
-| Open redirect (CWE-601) | The address after sign-in must be a same-origin path. |
+| Open redirect (CWE-601) | The address after sign-in is a same-origin path ([safeNext.ts](../shared/safeNext.ts)). |
 | Unrestricted upload (CWE-434) | Images are recognized by their bytes, SVG is refused, and each is re-encoded and stored by its hash. PDFs never reach the server ([Uploads and quotas](#uploads-and-quotas)). |
 | Resource exhaustion (CWE-400) | Body limits on every route, quotas and bounds on every collection and document, bounded co-editing updates, a bounded hashing queue, email limits, socket caps, and counted entries and bytes when a zip is read. |
 | Input validation (CWE-20) | Every request body, message, setting, import and outside response is checked against a zod schema with explicit bounds before it is used. The same schemas type the client, so the two never drift apart. |

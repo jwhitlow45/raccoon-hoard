@@ -1,0 +1,61 @@
+import type { FastifyRequest } from "fastify";
+import type { Config } from "../config.ts";
+import { clientIp } from "./clientIp.ts";
+import { ipKey } from "./ipKey.ts";
+import type { SlowLimits, Verdict } from "./ratelimit.ts";
+import type { Queryable } from "./tx.ts";
+
+/**
+ * The slow limits of sign-in, sign-up and the sensitive changes
+ * (docs/design/m1-accounts.md, section 6): each key's name and each
+ * budget's window and size, in one place, so a route cannot count under a
+ * key another route spells differently.
+ */
+
+/** A budget: at most `limit` rows of a key in a sliding window of `seconds`. */
+export type Budget = { seconds: number; limit: number };
+
+const HOUR = 3_600;
+
+/** Every sign-in attempt from one client address, whatever its cookie or result. */
+export const SIGNIN_TRY: Budget = { seconds: HOUR, limit: 100 };
+/** Successful sign-ins from one client address, as RaccoonVTT limits successful joins. */
+export const SIGNIN_OK: Budget = { seconds: HOUR, limit: 30 };
+/** Accounts made from sign-up invites from one client address. */
+export const REDEEM_IP: Budget = { seconds: HOUR, limit: 30 };
+/** Current-password checks for one account, whatever their result. */
+export const REAUTH_TRY: Budget = { seconds: HOUR, limit: 30 };
+
+/**
+ * The limit keys. Failure keys (`signinIp`, `signinAddr`, `reauth`) only
+ * record and are read through `SlowLimits.growingDelay()`, and the rest
+ * are budgets taken with `SlowLimits.reserve()`.
+ */
+export const limitKey = {
+  signinTry: (ip: string) => `signin:try:ip:${ip}`,
+  signinOk: (ip: string) => `signin:ok:ip:${ip}`,
+  /** Failed sign-ins, wrong current passwords and `email_taken` answers, from one client address. */
+  signinIp: (ip: string) => `signin:ip:${ip}`,
+  /** Failed sign-ins to one typed address, from every client address, by the address's HMAC (server/auth/addressKey.ts). */
+  signinAddr: (addressHmac: string) => `signin:addr:${addressHmac}`,
+  redeemIp: (ip: string) => `redeem:ip:${ip}`,
+  reauthTry: (accountId: string) => `reauth:try:${accountId}`,
+  /** Wrong current passwords for one account. */
+  reauth: (accountId: string) => `reauth:${accountId}`,
+} as const;
+
+/** The client address as the slow limits count it: `clientIp()`, then an IPv6 /64 as one. */
+export function limitIp(req: FastifyRequest, config: Pick<Config, "TRUST_CF_CONNECTING_IP">): string {
+  return ipKey(clientIp(req, config.TRUST_CF_CONNECTING_IP === "1"));
+}
+
+/**
+ * Whether a budget is spent, read without taking a slot: the seconds until
+ * its oldest row leaves the window, or null. A route reads it before work
+ * the budget would refuse anyway, such as a hash, and reserves the slot
+ * later in the transaction that acts.
+ */
+export async function budgetSpent(limits: SlowLimits, key: string, budget: Budget, q?: Queryable): Promise<Verdict> {
+  const state = await limits.window(key, budget.seconds, q);
+  return state.n >= budget.limit ? Math.max(1, Math.ceil(state.oldestExpiresIn)) : null;
+}

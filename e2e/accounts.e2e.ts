@@ -1,0 +1,300 @@
+import assert from "node:assert/strict";
+import { after, before, describe, test } from "node:test";
+import pg from "pg";
+import type { Browser, BrowserContext, Page } from "playwright-core";
+import { admin, clearLoopbackLimits, makeInvite, newAddress, PASSWORD, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
+import { checkSideways, checkTargets } from "./layout.ts";
+
+/**
+ * Sign-up from an invite, sign-in and sign-out in the browser
+ * (docs/design/m1-accounts.md, sections 7 and 11, Flows end to end and
+ * Narrow screens): the owner's invite from the admin command, the
+ * suggested password, the link's fragment gone before the first render,
+ * keyboard-only sign-in, and every state of Sign in and Sign up at 320,
+ * 360, 390 and 768 px with nothing overflowing sideways and 44 px targets
+ * on phones.
+ */
+
+const WIDTHS = [
+  { width: 320, height: 640, phone: true },
+  { width: 360, height: 740, phone: true },
+  { width: 390, height: 844, phone: true },
+  { width: 768, height: 1024, phone: false },
+] as const;
+type Size = (typeof WIDTHS)[number];
+const PHONE = WIDTHS[2];
+
+const shots = new Shots(SHOT_DIR === "0" ? null : SHOT_DIR);
+let server: Server;
+let browser: Browser;
+let db: pg.Pool;
+/** An account in its own right, for the taken address and the signed-in notice. The long local part is the longest an address may have. */
+let existing: TestAccount;
+const consoles: ConsoleWatch[] = [];
+
+before(async () => {
+  server = await startServer({ port: E2E_PORT, databaseUrl: DATABASE_URL });
+  db = new pg.Pool({ connectionString: DATABASE_URL });
+  await clearLoopbackLimits();
+  existing = await signedUpAccount(server, { email: newAddress("a".repeat(55)), displayName: "Corin Ashgrove of the Long Name Guild" });
+  browser = await launchChrome();
+});
+
+after(async () => {
+  await browser?.close();
+  await db?.end();
+  await server?.stop();
+});
+
+/**
+ * A page in a fresh context. Its init script records the address each time
+ * the app draws into the page, so a test can tell what the address bar held
+ * at the first render.
+ */
+async function open(size: Size, path: string, opts: { account?: TestAccount } = {}): Promise<{ context: BrowserContext; page: Page }> {
+  const context = await browser.newContext({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: 2, isMobile: size.phone, hasTouch: size.phone });
+  if (opts.account) await useSession(context, server, opts.account);
+  const page = await context.newPage();
+  await page.addInitScript(() => {
+    const g = globalThis as unknown as {
+      __renders: string[];
+      location: { href: string };
+      document: { getElementById(id: string): { querySelector(s: string): unknown } | null };
+      MutationObserver: new (cb: () => void) => { observe(target: unknown, opts: unknown): void };
+    };
+    g.__renders = [];
+    new g.MutationObserver(() => {
+      if (g.document.getElementById("root")?.querySelector("section, header")) g.__renders.push(g.location.href);
+    }).observe(g.document, { childList: true, subtree: true });
+  });
+  const watch = new ConsoleWatch();
+  watch.attach(page);
+  consoles.push(watch);
+  await page.goto(server.origin + path);
+  await page.locator("section, header").first().waitFor();
+  await page.evaluate(() => (globalThis as unknown as { document: { fonts: { ready: Promise<unknown> } } }).document.fonts.ready);
+  return { context, page };
+}
+
+/** The address bar at the app's first render. */
+function firstRender(page: Page): Promise<string | undefined> {
+  return page.evaluate(() => (globalThis as unknown as { __renders: string[] }).__renders[0]);
+}
+
+async function layoutOk(page: Page, size: Size, name: string): Promise<void> {
+  await page.evaluate(() => (globalThis as unknown as { document: { fonts: { ready: Promise<unknown> } } }).document.fonts.ready);
+  if (size.width === 320 || size.width === 390) await shots.take(page, `${name}-${size.width}`);
+  assert.deepEqual(await checkSideways(page), [], `${name} at ${size.width} px`);
+  if (size.phone) assert.deepEqual(await checkTargets(page), [], `${name} at ${size.width} px`);
+}
+
+async function focusedId(page: Page): Promise<string | undefined> {
+  return page.evaluate(() => (globalThis as unknown as { document: { activeElement: { id: string } | null } }).document.activeElement?.id);
+}
+
+async function fill(page: Page, fields: Record<string, string>): Promise<void> {
+  for (const [label, value] of Object.entries(fields)) await page.getByLabel(label, { exact: true }).fill(value);
+}
+
+describe("the owner's invite to a signed-in account", () => {
+  test("sign up from the invite with a suggested password, sign out, a wrong password, then sign in", async () => {
+    const link = await makeInvite(server);
+    const path = link.slice(server.origin.length);
+    const { context, page } = await open(PHONE, path);
+    try {
+      assert.equal(new URL((await firstRender(page)) ?? "").hash, "", "the invite left the address bar before the first render");
+      assert.equal(new URL(page.url()).hash, "");
+      await page.getByRole("heading", { name: "Sign up" }).waitFor();
+      const email = newAddress("bree");
+      await fill(page, { Email: email, "Display name": "Bree" });
+      await page.getByRole("button", { name: "Use a suggested password" }).tap();
+      const suggested = await page.getByLabel("Password", { exact: true }).inputValue();
+      assert.match(suggested, /^[a-z]+(-[a-z]+){4}$/, "five words");
+      await page.getByText(suggested, { exact: true }).waitFor();
+      await layoutOk(page, PHONE, "flow-sign-up-suggested");
+      await page.getByRole("button", { name: "Create account" }).tap();
+      await page.waitForURL(`${server.origin}/`);
+      await page.getByRole("heading", { level: 1, name: "New campaign" }).waitFor();
+
+      await page.getByRole("button", { name: "Account: Bree" }).tap();
+      await page.getByText(email, { exact: true }).waitFor();
+      await layoutOk(page, PHONE, "flow-account-menu");
+      await page.getByRole("button", { name: "Sign out" }).tap();
+      await page.waitForURL(`${server.origin}/signin`);
+      await page.getByRole("heading", { name: "Sign in" }).waitFor();
+
+      await fill(page, { Email: email, Password: "not-the-password-at-all" });
+      await page.getByRole("button", { name: "Sign in" }).tap();
+      await page.getByText("That email and password don't match. Check both and try again.").first().waitFor();
+      assert.equal(await focusedId(page), "password", "focus moves to the field with the error");
+      await page.getByLabel("Password", { exact: true }).fill(suggested);
+      await page.getByRole("button", { name: "Sign in" }).tap();
+      await page.waitForURL(`${server.origin}/`);
+      await page.getByRole("heading", { level: 1, name: "New campaign" }).waitFor();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a signed-out device that opens an app path signs in, then returns to it", async () => {
+    const { context, page } = await open(PHONE, "/people");
+    try {
+      await page.waitForURL(`${server.origin}/signin?next=%2Fpeople`);
+      await fill(page, { Email: existing.email, Password: PASSWORD });
+      await page.getByRole("button", { name: "Sign in" }).tap();
+      await page.waitForURL(`${server.origin}/people`);
+      await page.getByRole("heading", { level: 1, name: "People" }).waitFor();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a return path to another site goes Home instead", async () => {
+    const { context, page } = await open(PHONE, "/signin?next=%2F%2Fevil.example%2F");
+    try {
+      await fill(page, { Email: existing.email, Password: PASSWORD });
+      await page.getByRole("button", { name: "Sign in" }).tap();
+      await page.waitForURL(`${server.origin}/`);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("sign in with the keyboard alone", async () => {
+    const { context, page } = await open(WIDTHS[3], "/signin");
+    try {
+      await page.keyboard.press("Tab");
+      assert.equal(await focusedId(page), "email");
+      await page.keyboard.type(existing.email);
+      await page.keyboard.press("Tab");
+      assert.equal(await focusedId(page), "password");
+      await page.keyboard.type(PASSWORD);
+      await page.keyboard.press("Enter");
+      await page.waitForURL(`${server.origin}/`);
+      await page.getByRole("heading", { level: 1, name: "New campaign" }).waitFor();
+    } finally {
+      await context.close();
+    }
+  });
+});
+
+for (const size of WIDTHS) {
+  describe(`Sign in and Sign up at ${size.width} px`, () => {
+    test("Sign in: empty, wrong, slowed and offline", async () => {
+      const { context, page } = await open(size, "/signin");
+      try {
+        await layoutOk(page, size, "sign-in");
+        await fill(page, { Email: existing.email, Password: "not-the-password-at-all" });
+        await page.getByRole("button", { name: "Sign in" }).click();
+        await page.getByText("That email and password don't match. Check both and try again.").first().waitFor();
+        await layoutOk(page, size, "sign-in-wrong");
+
+        // 28 failures or more in the last 15 minutes: each retry waits minutes.
+        await db.query("insert into rate_events (key, at) select 'signin:ip:127.0.0.1', now() from generate_series(1, 28)");
+        try {
+          await page.getByRole("button", { name: "Sign in" }).click();
+          await page.getByText(/^Too many tries from your network\. Try again in \d+ minutes\.$/).waitFor();
+          await layoutOk(page, size, "sign-in-slowed");
+        } finally {
+          await db.query("delete from rate_events where key = 'signin:ip:127.0.0.1'");
+        }
+
+        await context.setOffline(true);
+        await page.getByRole("button", { name: "Sign in" }).click();
+        await page.getByText("Can't reach the server. Check your connection and try again.").waitFor();
+        await layoutOk(page, size, "sign-in-offline");
+        await context.setOffline(false);
+      } finally {
+        await context.close();
+      }
+    });
+
+    test("Sign up: the form, a suggestion, a taken address and a refused password", async () => {
+      const path = (await makeInvite(server)).slice(server.origin.length);
+      const { context, page } = await open(size, path);
+      try {
+        await page.getByRole("button", { name: "Create account" }).waitFor();
+        await layoutOk(page, size, "sign-up");
+        await fill(page, { Email: existing.email, "Display name": "Corin Ashgrove of the Long Name Guild" });
+        await page.getByRole("button", { name: "Use a suggested password" }).click();
+        await page.getByRole("button", { name: "Create account" }).click();
+        await page.getByText("That email already has an account.").first().waitFor();
+        assert.equal(await focusedId(page), "email");
+        await page.getByRole("link", { name: "Sign in" }).waitFor();
+        await layoutOk(page, size, "sign-up-taken");
+
+        await fill(page, { Email: newAddress("a".repeat(55)), Password: "short" });
+        await page.getByRole("button", { name: "Create account" }).click();
+        await page.getByText("Use at least 15 characters.").first().waitFor();
+        assert.equal(await focusedId(page), "password");
+        await layoutOk(page, size, "sign-up-short");
+      } finally {
+        await context.close();
+      }
+    });
+
+    test("Sign up: no invite, a closed server, an invite that no longer works, and a device already signed in", async () => {
+      const none = await open(size, "/signup");
+      try {
+        await none.page.getByText("You need an invite to sign up here.").waitFor();
+        await layoutOk(none.page, size, "sign-up-no-invite");
+      } finally {
+        await none.context.close();
+      }
+
+      await admin(server, ["signup-mode", "closed"]);
+      try {
+        const closed = await open(size, "/signup");
+        try {
+          await closed.page.getByText("This server isn't taking new accounts.").waitFor();
+        } finally {
+          await closed.context.close();
+        }
+      } finally {
+        await admin(server, ["signup-mode", "invite"]);
+      }
+
+      const gone = await open(size, `/signup#invite=${"A".repeat(43)}`);
+      try {
+        await gone.page.getByText("This invite no longer works. Ask the person who sent it for a new one.").waitFor();
+        assert.equal(new URL((await firstRender(gone.page)) ?? "").hash, "");
+        await layoutOk(gone.page, size, "sign-up-invite-gone");
+      } finally {
+        await gone.context.close();
+      }
+
+      const signedIn = await open(size, "/signup", { account: existing });
+      try {
+        await signedIn.page.getByText(/^You're signed in as Corin Ashgrove of the Long Name Guild \(a{55}-/).waitFor();
+        await layoutOk(signedIn.page, size, "sign-up-signed-in");
+      } finally {
+        await signedIn.context.close();
+      }
+    });
+
+    test("the header's menu with a long name and the longest local part an address may have", async () => {
+      const { context, page } = await open(size, "/", { account: existing });
+      try {
+        await page.getByRole("button", { name: `Account: ${existing.displayName}` }).click();
+        await page.getByText(existing.email, { exact: true }).waitFor();
+        await layoutOk(page, size, "account-menu-long");
+        await page.keyboard.press("Escape");
+        await page.getByText(existing.email, { exact: true }).waitFor({ state: "detached" });
+      } finally {
+        await context.close();
+      }
+    });
+  });
+}
+
+describe("the pages' console", () => {
+  test("no page logged an error or a warning, a Trusted Types or CSP refusal included", () => {
+    // Chrome logs every answer of 400 or more as a failed resource, such as
+    // the 401 of a signed-out device's account read, which these pages expect.
+    for (const watch of consoles) {
+      assert.deepEqual(watch.errors.filter((e) => !e.includes("Failed to load resource")), []);
+      assert.deepEqual(watch.warnings, []);
+    }
+  });
+});

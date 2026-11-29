@@ -61,7 +61,9 @@ export function sidewaysOverflow(): string[] {
     const box = el.getBoundingClientRect();
     const sideways = el.hasAttribute("data-scrolls-sideways");
 
-    if (el instanceof w.HTMLElement && style.display !== "inline" && !sideways && !truncates(style) && el.scrollWidth > el.clientWidth + 1) {
+    // A text field scrolls its own text, so a long address in one is no overflow.
+    const field = el.tagName === "INPUT" || el.tagName === "TEXTAREA";
+    if (el instanceof w.HTMLElement && style.display !== "inline" && !sideways && !field && !truncates(style) && el.scrollWidth > el.clientWidth + 1) {
       problems.push(`${name(el)} holds ${el.scrollWidth} px of content in ${el.clientWidth} px`);
     }
 
