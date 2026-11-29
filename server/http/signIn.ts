@@ -4,9 +4,11 @@ import { SignInBody, type Account, type ServerConfig } from "#shared/accounts.ts
 import { credentialsByEmail, readAccount } from "../accounts/account.ts";
 import { effectiveSignupMode, storedSignupMode } from "../accounts/signupMode.ts";
 import { addressHmac } from "../auth/addressKey.ts";
-import { budgetSpent, limitIp, limitKey, SIGNIN_OK, SIGNIN_TRY } from "../auth/budgets.ts";
+import { budgetSpent, limitIp, limitKey, SIGNIN_CHALLENGE, SIGNIN_OK, SIGNIN_TRY } from "../auth/budgets.ts";
+import { clientIp } from "../auth/clientIp.ts";
 import { enforce, HttpError, parseBody } from "../auth/http.ts";
 import { hashPassword, verifyPassword } from "../auth/passwords.ts";
+import { requireSolvedCheck, turnstileEnabled } from "../auth/turnstile.ts";
 import { withTx } from "../auth/tx.ts";
 import type { AuthDeps } from "./deps.ts";
 
@@ -31,12 +33,14 @@ export async function registerSignInRoutes(app: FastifyInstance, deps: AuthDeps)
     r.get("/api/config", async (): Promise<ServerConfig> => {
       // Read on each request, since the admin command sets the mode while the server runs.
       const signup = effectiveSignupMode(await storedSignupMode(pool), deps.email);
-      return { signup, email: deps.email, turnstileSiteKey: null };
+      // The site key is public by design: the page needs it to show the check.
+      return { signup, email: deps.email, turnstileSiteKey: turnstileEnabled(config) ? (config.TURNSTILE_SITE_KEY ?? null) : null };
     });
 
     r.post("/api/sign-in", async (req, reply): Promise<{ account: Account }> => {
-      const { email, password } = parseBody(SignInBody, req.body);
+      const { email, password, turnstileToken } = parseBody(SignInBody, req.body);
       const ip = limitIp(req, config);
+      const typed = limitKey.signinAddr(addressHmac(addressKey, email));
 
       // Every attempt takes a slot, whatever its result, before anything
       // reads the account. Then the failure delay, and the success budget
@@ -45,10 +49,20 @@ export async function registerSignInRoutes(app: FastifyInstance, deps: AuthDeps)
       enforce(await limits.growingDelay(limitKey.signinIp(ip)), "signin:ip", req.log);
       enforce(await budgetSpent(limits, limitKey.signinOk(ip), SIGNIN_OK), "signin:ok", req.log);
 
-      // The Turnstile challenge for a typed address with 10 or more failures
-      // in the last hour (section 6) goes here: before the lookup, so it
-      // asks the same of an address with no account, and before the hash,
-      // so a challenged guess never takes a place in the queue.
+      // A typed address with 10 or more failures in the last hour, from
+      // every client address, needs a solved check for each sign-in to it
+      // (section 6). Before the lookup, so an address with no account is
+      // asked the same, and before the hash, so a challenged guess never
+      // takes a place in the queue. It is a challenge, never a refusal, so
+      // the right password and a solved check always get through.
+      if (turnstileEnabled(config) && (await limits.window(typed, SIGNIN_CHALLENGE.seconds)).n >= SIGNIN_CHALLENGE.limit) {
+        try {
+          await requireSolvedCheck(config, deps.strict, turnstileToken, clientIp(req, config.TRUST_CF_CONNECTING_IP === "1"), req.log);
+        } catch (err) {
+          if (err instanceof HttpError) req.log.info({ reason: "challenge_failed" }, "sign-in failed");
+          throw err;
+        }
+      }
 
       // One query and one verify whether or not the address has an account,
       // so neither the statements nor the time tell the two apart. The
@@ -57,7 +71,7 @@ export async function registerSignInRoutes(app: FastifyInstance, deps: AuthDeps)
       const found = await credentialsByEmail(pool, email);
       const matches = await verifyPassword(hasher, found?.passwordHash ?? unknownHash, password);
       if (!found || !matches) {
-        await limits.record(pool, [limitKey.signinIp(ip), limitKey.signinAddr(addressHmac(addressKey, email))]);
+        await limits.record(pool, [limitKey.signinIp(ip), typed]);
         req.log.info(found ? { accountId: found.id, reason: "wrong_password" } : { reason: "no_account" }, "sign-in failed");
         throw new HttpError(401, "wrong_sign_in");
       }

@@ -1,4 +1,5 @@
 import type pg from "pg";
+import type { Dispatcher } from "undici";
 import type { PasswordHasher } from "#core/server/passwords.ts";
 import type { SlowLimits } from "../auth/ratelimit.ts";
 import type { SessionStore } from "../auth/sessions.ts";
@@ -19,4 +20,6 @@ export type AuthDeps = {
   email: boolean;
   /** The mail queue, on a server with email, else null. */
   mail: MailQueue | null;
+  /** The strict egress port's dispatcher (server/egress.ts), for Turnstile and the breached-password check. */
+  strict: Dispatcher;
 };

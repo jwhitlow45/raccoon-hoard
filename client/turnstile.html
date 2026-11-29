@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- The parent page's scheme, so the frame stays transparent over it. -->
+    <meta name="color-scheme" content="dark" />
+    <title>Turnstile check</title>
+  </head>
+  <body>
+    <!-- Where the widget draws. The page's script takes away the body's
+         margin, since its policy refuses style attributes in the page. -->
+    <div id="widget"></div>
+    <script type="module" src="./turnstileFrame.ts"></script>
+  </body>
+</html>

@@ -21,6 +21,12 @@ const HOUR = 3_600;
 export const SIGNIN_TRY: Budget = { seconds: HOUR, limit: 100 };
 /** Successful sign-ins from one client address, as RaccoonVTT limits successful joins. */
 export const SIGNIN_OK: Budget = { seconds: HOUR, limit: 30 };
+/**
+ * Failed sign-ins to one typed address in a sliding hour, from every client
+ * address, at which each sign-in to it needs a solved Turnstile check
+ * (D-261129-20). Never a refusal.
+ */
+export const SIGNIN_CHALLENGE: Budget = { seconds: HOUR, limit: 10 };
 /** Accounts made from sign-up invites from one client address. */
 export const REDEEM_IP: Budget = { seconds: HOUR, limit: 30 };
 /** Current-password checks for one account, whatever their result. */

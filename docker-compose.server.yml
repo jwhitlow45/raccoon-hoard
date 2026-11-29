@@ -100,6 +100,12 @@ services:
       - SMTP_USER=${SMTP_USER:-}
       - SMTP_PASSWORD=${SMTP_PASSWORD:-}
       - SMTP_FROM=${SMTP_FROM:-}
+      # Cloudflare Turnstile, both or neither (docs/operations.md, Turnstile).
+      # Set, open sign-up and sign-in to an address under attack ask for the
+      # check, and TURNSTILE_SITE_KEY also reaches `egress`, which then
+      # allows challenges.cloudflare.com.
+      - TURNSTILE_SITE_KEY=${TURNSTILE_SITE_KEY:-}
+      - TURNSTILE_SECRET=${TURNSTILE_SECRET:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -202,15 +208,17 @@ services:
       - ./docker/squid.conf:/etc/squid/squid.conf:ro
       - ./docker/egress-entrypoint.sh:/etc/squid/egress-entrypoint.sh:ro
     # Checks SMTP_HOST as the app does and writes the strict port's host
-    # lists on /run, then runs the image's own entrypoint. Through sh, so the
-    # script needs no execute bit in the checkout.
+    # lists on /run, Cloudflare's among them when TURNSTILE_SITE_KEY is set,
+    # then runs the image's own entrypoint. Through sh, so the script needs
+    # no execute bit in the checkout.
     entrypoint: ["/bin/sh", "/etc/squid/egress-entrypoint.sh"]
     # The image's own command, which setting an entrypoint clears.
     command: ["-f", "/etc/squid/squid.conf", "-NYC"]
     environment:
-      # The same value the app reads, so the relay is named in one place.
-      # No secret reaches this container.
+      # The same values the app reads, so each host is named in one place.
+      # No secret reaches this container: the site key is public.
       - SMTP_HOST=${SMTP_HOST:-}
+      - TURNSTILE_SITE_KEY=${TURNSTILE_SITE_KEY:-}
     restart: unless-stopped
     init: true
     security_opt:

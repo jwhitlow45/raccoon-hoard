@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite";
 
@@ -41,6 +42,14 @@ export default defineConfig({
     outDir: "../dist",
     emptyOutDir: true,
     sourcemap: true,
+    // The app, and the widget page that Turnstile moves to if Cloudflare's
+    // script fails under the app's Trusted Types (client/turnstileFrame.ts).
+    rolldownOptions: {
+      input: {
+        index: fileURLToPath(new URL("./client/index.html", import.meta.url)),
+        turnstile: fileURLToPath(new URL("./client/turnstile.html", import.meta.url)),
+      },
+    },
     // The licenses of every package bundled into the client, such as
     // React's MIT notice, which minifying drops from the code itself.
     license: { fileName: "LICENSES.md" },

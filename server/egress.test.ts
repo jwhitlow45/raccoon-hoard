@@ -115,13 +115,13 @@ describe("the egress service", () => {
     assert.ok(egress.includes("      - /run:mode=1777,size=8m\n"), "the lists' tmpfs");
   });
 
-  test("gets SMTP_HOST, the same value the app gets, and no secret", () => {
+  test("gets SMTP_HOST and TURNSTILE_SITE_KEY, the same values the app gets, and no secret", () => {
     const env = egress.slice(egress.indexOf("    environment:\n"), egress.indexOf("    restart:"));
     assert.deepEqual(
       env.split("\n").filter((l) => l.startsWith("      - ")),
-      ["      - SMTP_HOST=${SMTP_HOST:-}"],
+      ["      - SMTP_HOST=${SMTP_HOST:-}", "      - TURNSTILE_SITE_KEY=${TURNSTILE_SITE_KEY:-}"],
     );
-    for (const name of ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM"]) assert.ok(hoard.includes(`      - ${name}=\${${name}:-}\n`), name);
+    for (const name of ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM", "TURNSTILE_SITE_KEY", "TURNSTILE_SECRET"]) assert.ok(hoard.includes(`      - ${name}=\${${name}:-}\n`), name);
     assert.ok(!hoard.includes("DEV_MAIL_DIR"), "production refuses it");
   });
 });
@@ -182,6 +182,18 @@ describe("docker/egress-entrypoint.sh", () => {
       assert.equal(out.smtpHost, null, JSON.stringify(host));
       assert.equal(out.exec, null, JSON.stringify(host));
     }
+  });
+
+  test("allows Cloudflare's host when TURNSTILE_SITE_KEY is set, and nothing more", () => {
+    const on = runEntrypoint({ SMTP_HOST: "smtp.example.com", TURNSTILE_SITE_KEY: "1x00000000000000000000AA" });
+    assert.equal(on.status, 0, on.stderr);
+    assert.equal(on.strictHosts, "challenges.cloudflare.com\n");
+    assert.equal(on.smtpHost, "smtp.example.com\n");
+    for (const env of [{}, { TURNSTILE_SITE_KEY: "" }] as Array<Record<string, string>>) assert.equal(runEntrypoint(env).strictHosts, "", JSON.stringify(env));
+    // The list holds the fixed name, whatever the key holds.
+    const odd = runEntrypoint({ TURNSTILE_SITE_KEY: "x\nevil.example.com" });
+    assert.equal(odd.status, 0, odd.stderr);
+    assert.equal(odd.strictHosts, "challenges.cloudflare.com\n");
   });
 
   test("refuses to run without squid's arguments, which compose passes as the command", () => {

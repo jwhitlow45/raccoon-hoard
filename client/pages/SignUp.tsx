@@ -1,16 +1,18 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { InviteSignUpBody, SignUpBody, type Account, type ServerConfig } from "#shared/accounts.ts";
 import { Button } from "../components/Button.tsx";
-import { card, emailInput, linkTarget, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
+import { card, emailInput, linkTarget, muted, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
 import { Notice, SignedInAlready } from "../components/Notice.tsx";
+import { useTurnstile } from "../components/Turnstile.tsx";
 import { commonWords, passwordWords, PASSWORD_REASONS, signUpSent, signUpSlowedWords, slowedWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, inviteWorks, signUpByEmail, signUpWithInvite } from "../lib/api.ts";
+import { checkRefusal, checkSend } from "../lib/challenge.ts";
 import { forgetLinkSecret, useLinkSecret } from "../lib/linkFragment.ts";
 import { navigate } from "../lib/navigation.ts";
 import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { signedIn } from "../lib/session.ts";
-import { space } from "../lib/theme.ts";
+import { color, space } from "../lib/theme.ts";
 
 /**
  * Sign up (docs/design/m1-accounts.md, sections 4.2 and 7, Appendix F).
@@ -21,7 +23,8 @@ import { space } from "../lib/theme.ts";
  * (D-261129-12), from an invite or, when sign-up is open, without one. On
  * a server without email it takes an invite only, and makes the account
  * and signs in from one form. A device that is signed in is told who it
- * is, and to sign out to make another account.
+ * is, and to sign out to make another account. Open sign-up without an
+ * invite shows the Turnstile check when the server has it (section 6).
  */
 export function SignUp({ config, account }: { config: ServerConfig; account: Account | null }) {
   const secret = useLinkSecret();
@@ -51,7 +54,7 @@ export function SignUp({ config, account }: { config: ServerConfig; account: Acc
   if (account) return <SignedInAlready title="Sign up" account={account} />;
   if (sentTo !== null) return <Notice title="Sign up" text={signUpSent(sentTo)} tone="info" />;
   if (invite === null) {
-    if (config.email && config.signup === "open") return <EmailForm invite={null} onGone={() => setWorks(false)} onSent={setSentTo} />;
+    if (config.email && config.signup === "open") return <EmailForm invite={null} siteKey={config.turnstileSiteKey} onGone={() => setWorks(false)} onSent={setSentTo} />;
     return <Notice title="Sign up" text={config.signup === "closed" ? WORDS.closed : WORDS.needsInvite} />;
   }
   if (checkFailed) {
@@ -71,48 +74,95 @@ export function SignUp({ config, account }: { config: ServerConfig; account: Acc
   }
   if (works === false) return <Notice title="Sign up" text={WORDS.inviteGone} />;
   if (works === null) return <Notice title="Sign up" text="Checking your invite…" waiting />;
-  if (config.email) return <EmailForm invite={invite} onGone={() => setWorks(false)} onSent={setSentTo} />;
+  if (config.email) return <EmailForm invite={invite} siteKey={null} onGone={() => setWorks(false)} onSent={setSentTo} />;
   return <InviteForm invite={invite} onGone={() => setWorks(false)} />;
 }
 
 /**
  * Sign-up on a server with email: the address alone. The answer is the
  * same whether or not the address has an account, so the page says the
- * same too, and the email says the rest.
+ * same too, and the email says the rest. `siteKey` is Turnstile's, for
+ * open sign-up without an invite on a server that has it, else null.
  */
-function EmailForm({ invite, onGone, onSent }: { invite: string | null; onGone: () => void; onSent: (email: string) => void }) {
+function EmailForm({ invite, siteKey, onGone, onSent }: { invite: string | null; siteKey: string | null; onGone: () => void; onSent: (email: string) => void }) {
   const [email, setEmail] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<FormError | null>(null);
+  // Send was pressed while the check had no token, so the address goes out as soon as one arrives.
+  const [waiting, setWaiting] = useState(false);
+  // Moves focus to the check's words when the server refuses a token.
+  const [asked, setAsked] = useState(0);
+  const turnstile = useTurnstile(siteKey);
+  const challenged = siteKey !== null;
   const emailRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
+  const checkRef = useRef<HTMLParagraphElement>(null);
   useFocusOnError(error, { email: emailRef }, statusRef);
   useOutcomeFocus(emailRef);
+  useEffect(() => {
+    if (asked > 0) checkRef.current?.focus();
+  }, [asked]);
 
-  async function submit(e: FormEvent) {
+  function submit(e: FormEvent) {
     e.preventDefault();
     if (busy) return;
-    const body = invite === null ? { email } : { email, invite };
-    const checked = SignUpBody.safeParse(body);
+    const checked = SignUpBody.safeParse(invite === null ? { email } : { email, invite });
     if (!checked.success) {
+      setWaiting(false);
       setError({ field: "email", text: WORDS.badEmail });
       return;
     }
+    go();
+  }
+
+  function go() {
+    const action = checkSend(challenged, turnstile);
+    setWaiting(false);
+    if (action.kind === "send") void send(action.turnstileToken);
+    else if (action.kind === "wait") {
+      setError(null);
+      setWaiting(true);
+    } else setError({ field: null, text: WORDS.checkUnavailable });
+  }
+
+  async function send(turnstileToken: string | undefined) {
+    const body = { email, ...(invite === null ? {} : { invite }), ...(turnstileToken ? { turnstileToken } : {}) };
     setBusy(true);
     setError(null);
     try {
       await signUpByEmail(body);
       outcomeReplacesControl();
-      onSent(checked.data.email);
+      // The address as the server read it, trimmed and in lowercase.
+      onSent(SignUpBody.safeParse(body).data?.email ?? email);
       forgetLinkSecret();
     } catch (err) {
       setBusy(false);
+      const refusal = checkRefusal(err);
       if (err instanceof ApiError && err.code === "invite_gone") {
         outcomeReplacesControl();
         onGone();
+      } else if (refusal) {
+        setWaiting(refusal.resend);
+        if (refusal.error) setError({ field: null, text: refusal.error });
+        else setAsked((n) => n + 1);
       } else setError(emailError(err));
+    } finally {
+      // A token works once, so every answer gets a fresh check.
+      if (turnstileToken) turnstile.reset();
     }
   }
+
+  // A check that cannot load says so at once, rather than at the next press.
+  useEffect(() => {
+    if (challenged && turnstile.failed) setError({ field: null, text: WORDS.checkUnavailable });
+  }, [turnstile.failed]);
+
+  // The check usually solves itself within a second or two, so the
+  // address goes out without a second press, and a wait that can never
+  // end, for a check that could not load, settles.
+  useEffect(() => {
+    if (waiting && !busy && checkSend(challenged, turnstile).kind !== "wait") go();
+  }, [waiting, busy, turnstile.token, turnstile.failed]);
 
   return (
     <section aria-labelledby="sign-up-title" style={card()}>
@@ -121,8 +171,17 @@ function EmailForm({ invite, onGone, onSent }: { invite: string | null; onGone: 
       </h1>
       <form noValidate onSubmit={submit} style={{ display: "flex", flexDirection: "column", gap: space(4) }}>
         <TextField id="email" label="Email" autoComplete="email" {...emailInput} value={email} onChange={(e) => setEmail(e.target.value)} error={error} inputRef={emailRef} />
+        {challenged && (
+          <div style={{ display: "flex", flexDirection: "column", gap: space(2), minWidth: 0 }}>
+            <p ref={checkRef} tabIndex={-1} style={{ ...muted, color: color.text, outline: "none" }}>
+              {WORDS.checkSignUp}
+            </p>
+            {turnstile.widget}
+          </div>
+        )}
         <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
-        <Button kind="primary" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
+        {/* Not disabled while waiting: a check that errors out must not leave the person stuck. */}
+        <Button kind="primary" type="submit" aria-busy={busy || waiting || undefined} style={{ alignSelf: "flex-start" }}>
           Send sign-up link
         </Button>
       </form>

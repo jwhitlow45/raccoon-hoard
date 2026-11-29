@@ -276,13 +276,16 @@ The app follows the classic principles of Saltzer and Schroeder:
   nothing ([D-261129-20](design/m1-accounts.md#14-decisions)). It is a
   challenge, never a lockout, since a lockout would let anyone who knows an
   address keep its owner out. Devices already signed in are never affected.
-  The per-address limits and the failure count per typed address are in
-  place ([budgets.ts](../server/auth/budgets.ts),
+  The challenge comes before the account lookup and the hash, so a
+  challenged guess never takes a place in the hashing queue, and the right
+  password with a solved check signs in after any number of failures
+  ([budgets.ts](../server/auth/budgets.ts),
   [signIn.ts](../server/http/signIn.ts),
-  [tests](../server/http/signIn.itest.ts)), and the challenge arrives with
-  Turnstile. Without Turnstile the per-address limits and the hashing queue
-  are the only bound, and the operator docs say so
-  ([operations.md](operations.md#sign-in-limits)).
+  [turnstile.ts](../server/auth/turnstile.ts),
+  [tests](../server/http/signIn.itest.ts),
+  [Turnstile tests](../server/http/turnstile.itest.ts)). Without Turnstile
+  the per-address limits and the hashing queue are the only bound, and the
+  operator docs say so ([operations.md](operations.md#sign-in-limits)).
 - **Successful sign-ins** are limited to 30 an hour per client address and
   every attempt to 100, and an account keeps at most 50 sessions, so a
   new session cannot reset the request limits and sessions cannot pile up.
@@ -351,12 +354,14 @@ The app follows the classic principles of Saltzer and Schroeder:
   [tests](../server/http/signUp.itest.ts)).
   Open sign-up asks for Turnstile when it is configured and is limited to 5
   accounts a day per address and 50 a day across the server
-  (`SIGNUPS_PER_IP_PER_DAY` and `SIGNUPS_PER_DAY`). The limits are in place,
-  read before a sign-up link is sent and taken in the transaction that
-  makes the account, and sign-ups from an invite never count against them
+  (`SIGNUPS_PER_IP_PER_DAY` and `SIGNUPS_PER_DAY`). The limits are read
+  before a sign-up link is sent and taken in the transaction that makes the
+  account, and sign-ups from an invite never count against them
   ([signUp.ts](../server/http/signUp.ts),
-  [tests](../server/http/signUpEmail.itest.ts)). The Turnstile check arrives
-  with Turnstile. With SMTP, sign-up starts from the address alone and the
+  [tests](../server/http/signUpEmail.itest.ts)). The check comes after the
+  limits and before the mail budget and anything that reads the address,
+  and a sign-up from an invite needs none
+  ([Turnstile tests](../server/http/turnstile.itest.ts)). With SMTP, sign-up starts from the address alone and the
   account is made from the emailed link, already confirmed, so sign-up
   never makes an unconfirmed account
   ([D-261129-12](design/m1-accounts.md#14-decisions),
@@ -851,7 +856,21 @@ first-release requirement.
   'none'; base-uri 'none'; form-action 'self'`. Turnstile adds
   `https://challenges.cloudflare.com` to `script-src` and `frame-src` when
   it is configured. The scaffold tries `require-trusted-types-for 'script'`
-  as well and keeps it if the editor works under it.
+  as well and keeps it if the editor works under it. With Turnstile the
+  pages keep it and name one policy in `trusted-types`, `hoard-turnstile`,
+  which makes Cloudflare's script URL and nothing else, and add `'self'` to
+  `frame-src` for the widget page, where the widget moves if Cloudflare's
+  script ever fails under Trusted Types
+  ([D-261129-26](design/m1-accounts.md#14-decisions)). That page alone has
+  its own policy, with Cloudflare's script and frame, no Trusted Types and
+  `frame-ancestors 'self'`. It posts its token to the app's own origin
+  only, and a page takes a message only from that origin and from the
+  frame it made ([security.ts](../server/http/security.ts),
+  [Turnstile.tsx](../client/components/Turnstile.tsx),
+  [turnstileFrame.ts](../client/turnstileFrame.ts),
+  [tests](../server/http/security.test.ts),
+  [integration tests](../server/http/turnstile.itest.ts),
+  [browser tests](../e2e/turnstile.e2e.ts)).
 - `Strict-Transport-Security: max-age=31536000`, `Referrer-Policy:
   no-referrer`, `X-Content-Type-Options: nosniff` and `Permissions-Policy:
   camera=(), microphone=(), geolocation=()`.
@@ -915,9 +934,12 @@ network that the two stacks share.
   checks the relay's certificate against its name, from the start on port
   465 and with STARTTLS required on 587
   ([transport.ts](../server/mail/transport.ts),
-  [tests](../server/mail/transport.test.ts)), and the strict dispatcher
-  that later calls use is an explicit one
-  ([egress.ts](../server/egress.ts), [tests](../server/egress.test.ts)).
+  [tests](../server/mail/transport.test.ts)), and Turnstile's check goes
+  through the strict port's explicit dispatcher, for 10 seconds, failing
+  closed when Cloudflare does not answer
+  ([egress.ts](../server/egress.ts), [turnstile.ts](../server/auth/turnstile.ts),
+  [tests](../server/egress.test.ts),
+  [Turnstile tests](../server/auth/turnstile.test.ts)).
 - The strict port allows only the SMTP relay named in the settings (ports
   465 and 587), `challenges.cloudflare.com` when Turnstile is configured,
   the Pwned Passwords range API when the owner turns on the breached-password
@@ -929,8 +951,9 @@ network that the two stacks share.
   allows the relay, so a relay on the LAN or on the host is refused
   ([squid.conf](../docker/squid.conf),
   [egress-entrypoint.sh](../docker/egress-entrypoint.sh),
-  [tests](../server/egress.test.ts), and one email through the pinned
-  squid image in [egress.itest.ts](../server/egress.itest.ts)).
+  [tests](../server/egress.test.ts), and one email and Cloudflare's host
+  through the pinned squid image in
+  [egress.itest.ts](../server/egress.itest.ts)).
 - The public-image port allows any host on port 443, for images fetched by
   URL, and refuses every private, loopback, link-local, CGNAT, multicast
   and reserved range. Each fetch must be `https:` on port 443, with no
@@ -1008,8 +1031,10 @@ network that the two stacks share.
   sessions (a device label and the last use). Client addresses are kept
   only in rate-limit rows, deleted after a day, and in the request logs,
   which rotate. The app loads no analytics and no third-party script except
-  Turnstile where the owner turns it on, and the operator docs say that
-  Cloudflare sees those visitors.
+  Turnstile where the owner turns it on, and then only on a page that asks
+  for the check, and the operator docs say that Cloudflare sees those
+  visitors ([operations.md](operations.md#turnstile),
+  [browser tests](../e2e/turnstile.e2e.ts)).
 - An email address is shown only to its account and to the server's
   operator. Other members, DMs included, see display names.
 - A person can download their account data, and from each of their
@@ -1118,7 +1143,11 @@ network that the two stacks share.
   ([signUpEmail.itest.ts](../server/http/signUpEmail.itest.ts),
   [emailLinks.itest.ts](../server/http/emailLinks.itest.ts),
   [emailLinks.prop.itest.ts](../server/accounts/emailLinks.prop.itest.ts)).
-  Each later flow adds its own.
+  The Turnstile tests plant check tokens, passwords, addresses and their
+  HMACs, and a check Cloudflare cannot answer writes `turnstile
+  unavailable` with nothing else
+  ([turnstile.itest.ts](../server/http/turnstile.itest.ts)). Each later
+  flow adds its own.
 
 ## Common weaknesses and how they are countered
 

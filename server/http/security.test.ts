@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { contentSecurityPolicy, csrfAllowed, securityHeaders } from "./security.ts";
+import { contentSecurityPolicy, csrfAllowed, securityHeaders, widgetPagePolicy } from "./security.ts";
 
 const ORIGIN = "https://hoard.example.com";
 
@@ -40,6 +40,26 @@ describe("security headers", () => {
   test("HSTS only in production", () => {
     assert.equal(securityHeaders({ production: true })["strict-transport-security"], "max-age=31536000");
     assert.equal(securityHeaders({ production: false })["strict-transport-security"], undefined);
+  });
+
+  test("Turnstile adds Cloudflare's script and frame, the widget page's frame and its one Trusted Types policy, and only when it is configured", () => {
+    assert.equal(
+      contentSecurityPolicy(true),
+      "default-src 'self'; img-src 'self' blob: data:; connect-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self'; frame-src 'self' https://challenges.cloudflare.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; require-trusted-types-for 'script'; trusted-types hoard-turnstile",
+    );
+    assert.equal(securityHeaders({ production: true, TURNSTILE_SECRET: "test-secret" })["content-security-policy"], contentSecurityPolicy(true));
+    for (const config of [{ production: true }, { production: false, TURNSTILE_SECRET: undefined }]) {
+      const csp = securityHeaders(config)["content-security-policy"] ?? "";
+      assert.equal(csp, contentSecurityPolicy());
+      assert.ok(!csp.includes("cloudflare") && !csp.includes("frame-src") && !csp.includes("trusted-types hoard"), csp);
+    }
+  });
+
+  test("the widget page runs Cloudflare's script without Trusted Types, framed only by this origin", () => {
+    assert.equal(
+      widgetPagePolicy(),
+      "default-src 'self'; img-src 'self'; connect-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self'; frame-src https://challenges.cloudflare.com; frame-ancestors 'self'; base-uri 'none'; form-action 'none'",
+    );
   });
 
   test("the rest are always sent", () => {

@@ -9,6 +9,10 @@ export const WORDS = {
   busy: "The server is busy. Try again in a moment.",
   network: "Can't reach the server. Check your connection and try again.",
   wrongSignIn: "That email and password don't match. Check both and try again.",
+  // The Turnstile check, on Sign in and on open Sign up.
+  checkSignIn: "Confirm you're a person to sign in with this address.",
+  checkSignUp: "Confirm you're a person to sign up.",
+  checkUnavailable: "The check that keeps out bots isn't answering. Try again in a minute.",
   inviteGone: "This invite no longer works. Ask the person who sent it for a new one.",
   needsInvite: "You need an invite to sign up here.",
   closed: "This server isn't taking new accounts.",

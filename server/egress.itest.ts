@@ -88,15 +88,21 @@ while (my $c = $l->accept) {
 
 type Squid = { name: string; strict: number; public: number };
 
-/** squid as compose runs it, with `conf` as its squid.conf and the checkout's entrypoint. */
-async function startSquid(conf: string, smtpHost: string | null): Promise<Squid> {
+/**
+ * squid as compose runs it, with `conf` as its squid.conf and the
+ * checkout's entrypoint. `env` adds the egress service's other settings,
+ * and `hosts` more names that resolve to a relay.
+ */
+async function startSquid(conf: string, smtpHost: string | null, opts: { env?: Record<string, string>; hosts?: Record<string, string> } = {}): Promise<Squid> {
   const n = name("squid");
   await docker([
     "run", "-d", "--name", n, "--init", "--read-only",
     "--tmpfs", "/var/log/squid:mode=1777,size=32m", "--tmpfs", "/var/spool/squid:mode=1777,size=32m", "--tmpfs", "/run:mode=1777,size=8m", "--tmpfs", "/tmp:mode=1777,size=16m",
     "--cap-drop", "ALL", "--cap-add", "SETGID", "--cap-add", "SETUID", "--cap-add", "DAC_OVERRIDE", "--security-opt", "no-new-privileges:true",
     "--add-host", `${HOST}:${relayIp}`, "--add-host", `${OTHER}:${relayIp}`,
+    ...Object.entries(opts.hosts ?? {}).flatMap(([host, ip]) => ["--add-host", `${host}:${ip}`]),
     "-e", `SMTP_HOST=${smtpHost ?? ""}`,
+    ...Object.entries(opts.env ?? {}).flatMap(([k, v]) => ["-e", `${k}=${v}`]),
     "-v", `${conf}:/etc/squid/squid.conf:ro`, "-v", `${path.join(ROOT, "docker/egress-entrypoint.sh")}:/etc/squid/egress-entrypoint.sh:ro`,
     "-p", "127.0.0.1::3128", "-p", "127.0.0.1::3129",
     "--entrypoint", "/bin/sh", IMAGE, "/etc/squid/egress-entrypoint.sh", "-f", "/etc/squid/squid.conf", "-NYC",
@@ -227,6 +233,24 @@ describe("squid's strict port", () => {
     const squid = await startSquid(withoutPrivateDenies(), null);
     assert.equal(await docker(["exec", squid.name, "cat", "/run/hoard-egress/smtp-host"]), "");
     for (const target of [`${HOST}:587`, `${HOST}:465`, `${HOST}:443`]) assert.match(await connect(squid.strict, target), /^HTTP\/1\.1 403 /, target);
+  });
+
+  test("allows Cloudflare's host on port 443 when TURNSTILE_SITE_KEY is set, and not without it", async () => {
+    // A relay on 443, so squid's CONNECT to the allowed name connects and answers 200.
+    const relay443 = name("relay443");
+    await docker(["run", "-d", "--name", relay443, "--add-host", "stub:host-gateway", "--entrypoint", "perl", IMAGE, "-e", RELAY, "443", "stub", String(stub.port)]);
+    const ip = (await docker(["inspect", relay443, "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}"])).trim();
+    const hosts = { "challenges.cloudflare.com": ip, "api.pwnedpasswords.com": ip };
+    const on = await startSquid(withoutPrivateDenies(), null, { env: { TURNSTILE_SITE_KEY: "1x00000000000000000000AA" }, hosts });
+    assert.equal(await docker(["exec", on.name, "cat", "/run/hoard-egress/strict-hosts"]), "challenges.cloudflare.com\n");
+    assert.match(await connect(on.strict, "challenges.cloudflare.com:443"), /^HTTP\/1\.1 200 /);
+    for (const target of ["challenges.cloudflare.com:587", "challenges.cloudflare.com:80", "api.pwnedpasswords.com:443", `${OTHER}:443`, `${ip}:443`]) {
+      assert.match(await connect(on.strict, target), /^HTTP\/1\.1 403 /, target);
+    }
+    assert.match(await connect(on.public, "challenges.cloudflare.com:443"), /^HTTP\/1\.1 403 /, "the public port");
+    const off = await startSquid(withoutPrivateDenies(), null, { hosts });
+    assert.equal(await docker(["exec", off.name, "cat", "/run/hoard-egress/strict-hosts"]), "");
+    assert.match(await connect(off.strict, "challenges.cloudflare.com:443"), /^HTTP\/1\.1 403 /);
   });
 
   test("one email goes through to the relay by its allowed name, and nothing else does", async () => {

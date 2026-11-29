@@ -1,8 +1,8 @@
 # Operations
 
 Running a Raccoon Hoard server day to day: the admin command, email, the
-owner's first account, open sign-up, password resets and the sign-in
-limits. The commands here are written for a server that
+owner's first account, open sign-up, Turnstile, password resets and the
+sign-in limits. The commands here are written for a server that
 builds its own image, with `-f docker-compose.server.yml`.
 
 ## The admin command
@@ -159,7 +159,53 @@ sign-up links an hour across the server, and a stranger's requests for
 sign-up and reset emails are limited to 20 an hour from one client
 address and 3 emails an hour to one address. Behind a reverse proxy or
 tunnel these count per visitor only with `TRUST_CF_CONNECTING_IP=1` (see
-[Sign-in limits](#sign-in-limits)).
+[Sign-in limits](#sign-in-limits)). Set up [Turnstile](#turnstile) before
+opening sign-up, so each sign-up without an invite also needs a solved
+check.
+
+## Turnstile
+
+With Cloudflare Turnstile keys, the server asks for Cloudflare's check
+that a visitor is a person in two places: open sign-up without an invite,
+and each sign-in to an email address that 10 sign-ins have failed for in
+the last hour, from any client address. An address with no account is
+asked the same way, so the check tells nobody which addresses have
+accounts, and it never locks an account: the right password and a solved
+check always sign in. Devices already signed in never see it, and
+**Forgot password** and sign-ups from an invite never ask.
+
+1. In Cloudflare's dashboard, add a Turnstile widget for the host of
+   `PUBLIC_ORIGIN`, such as `hoard.example.com`. A production server counts
+   a check only when Cloudflare reports it solved on that host.
+2. Set both keys in `.env`:
+
+   ```bash
+   TURNSTILE_SITE_KEY=<the widget's site key>
+   TURNSTILE_SECRET=<the widget's secret key>
+   ```
+
+   Set both or neither: the server refuses to start with one alone.
+3. Recreate the containers, which also lets the egress proxy reach
+   `challenges.cloudflare.com`:
+
+   ```bash
+   docker compose -f docker-compose.server.yml up -d
+   ```
+
+   With sign-up open, **Sign up** now shows the check under its email
+   field.
+
+The check fails closed. When the server cannot reach Cloudflare, a sign-up
+or sign-in that needs it is refused with "The check that keeps out bots
+isn't answering. Try again in a minute.", and the server's log writes
+`turnstile unavailable` at warn. The log notes a refused sign-in check as
+`sign-in failed` with `reason: "challenge_failed"`, and never the check's
+token. `docker compose -f docker-compose.server.yml logs egress` lists
+each call to `challenges.cloudflare.com`.
+
+Each visitor shown the check loads Cloudflare's script and talks to
+Cloudflare, so Cloudflare sees them. Visitors who are never asked load
+nothing from Cloudflare.
 
 ## Password resets
 
@@ -221,11 +267,13 @@ address, and they live in the database, so a restart resets nothing:
 - The server checks at most 2 passwords at once, with 8 more waiting, and
   answers the rest with "The server is busy".
 
-These limits and that queue are the only bound on someone guessing one
-account's password from many networks at once, about 80 guesses an hour
-from each. So a long password matters: every password has at least 15
-characters, and the suggested five words have about 51 bits of
-randomness.
+Without Turnstile, these limits and that queue are the only bound on
+someone guessing one account's password from many networks at once, about
+80 guesses an hour from each. So a long password matters: every password
+has at least 15 characters, and the suggested five words have about 51
+bits of randomness. With Turnstile (see [Turnstile](#turnstile)), every
+guess after an address's tenth failure in an hour also needs a solved
+check.
 
 **People who share an address share its limits.** Everyone behind one
 address counts as one client: a household, an office, a phone network

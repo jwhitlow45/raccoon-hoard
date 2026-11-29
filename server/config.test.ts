@@ -256,3 +256,40 @@ describe("email settings", () => {
     assert.equal(hasEmail(c), true);
   });
 });
+
+describe("Turnstile settings", () => {
+  // Cloudflare's published test keys, which always pass and hold nothing secret.
+  const SITE_KEY = "1x00000000000000000000AA";
+  const SECRET = ["1x", "0".repeat(31), "AA"].join("");
+
+  test("unset, there is no check, and both together turn it on", () => {
+    const off = loadConfig(base);
+    assert.equal(off.TURNSTILE_SITE_KEY, undefined);
+    assert.equal(off.TURNSTILE_SECRET, undefined);
+    const on = loadConfig({ ...base, TURNSTILE_SITE_KEY: SITE_KEY, TURNSTILE_SECRET: SECRET });
+    assert.equal(on.TURNSTILE_SITE_KEY, SITE_KEY);
+    assert.equal(on.TURNSTILE_SECRET, SECRET);
+    assert.equal(loadConfig({ ...production, TURNSTILE_SITE_KEY: SITE_KEY, TURNSTILE_SECRET: SECRET }).TURNSTILE_SECRET, SECRET);
+  });
+
+  test("the two keys go together, and an empty one means unset", () => {
+    for (const env of [{ TURNSTILE_SITE_KEY: SITE_KEY }, { TURNSTILE_SECRET: SECRET }, { TURNSTILE_SITE_KEY: SITE_KEY, TURNSTILE_SECRET: "" }]) {
+      assert.throws(() => loadConfig({ ...base, ...env }), /TURNSTILE_SITE_KEY and TURNSTILE_SECRET go together/, JSON.stringify(env));
+    }
+  });
+
+  test("a key with a space, a line break or a quote, or over 256 characters, stops the boot, naming the setting and never the value", () => {
+    const bad = ["hunter2 secret", "hunter2\nsecret", "hunter2\tsecret", "hunter2é", "x".repeat(257)];
+    for (const value of bad) {
+      for (const name of ["TURNSTILE_SITE_KEY", "TURNSTILE_SECRET"]) {
+        const other = name === "TURNSTILE_SITE_KEY" ? { TURNSTILE_SECRET: SECRET } : { TURNSTILE_SITE_KEY: SITE_KEY };
+        assert.throws(
+          () => loadConfig({ ...base, ...other, [name]: value }),
+          (err: Error) => err.message.includes(name) && !err.message.includes(value),
+          `${name}=${JSON.stringify(value)}`,
+        );
+      }
+    }
+    assert.equal(loadConfig({ ...base, TURNSTILE_SITE_KEY: "x".repeat(256), TURNSTILE_SECRET: "!~".repeat(128) }).TURNSTILE_SECRET, "!~".repeat(128));
+  });
+});

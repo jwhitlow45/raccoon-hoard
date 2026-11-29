@@ -48,6 +48,17 @@ const proxyUrl = z
   .url()
   .refine((value) => /^https?:\/\//.test(value), "must be an http:// or https:// URL");
 
+/**
+ * A Turnstile key as Cloudflare's dashboard shows it, such as
+ * `0x4AAAAAAA...`: printable ASCII with no space, so a key pasted with a
+ * line break or a quote stops the boot rather than failing every check.
+ * The messages name no value, since one of the two keys is a secret.
+ */
+const turnstileKey = z
+  .string()
+  .max(256, "must be at most 256 characters")
+  .regex(/^[\x21-\x7e]+$/, "must be the key as Cloudflare shows it, with no spaces or line breaks");
+
 const Env = z.object({
   NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
   /** 3010 rather than RaccoonVTT's 3000, so both run side by side in development. The image sets 3000. */
@@ -85,6 +96,13 @@ const Env = z.object({
     .optional(),
   /** Development and tests: each email becomes a file in this folder instead of being sent. */
   DEV_MAIL_DIR: z.string().max(4_096).optional(),
+  /**
+   * Cloudflare Turnstile's keys (docs/design/m1-accounts.md, section 6):
+   * the site key goes to every page, and the secret only to Cloudflare.
+   * Both or neither, checked below.
+   */
+  TURNSTILE_SITE_KEY: turnstileKey.optional(),
+  TURNSTILE_SECRET: turnstileKey.optional(),
 });
 
 export type Config = Omit<z.infer<typeof Env>, "SECRET_KEY"> & {
@@ -130,6 +148,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const c = parsed.data;
   const production = c.NODE_ENV === "production";
   checkMail(c, production);
+  // The page needs the site key to show the check and the server the
+  // secret to verify it, so either one alone would refuse every challenged
+  // sign-in and every open sign-up.
+  if ((c.TURNSTILE_SITE_KEY === undefined) !== (c.TURNSTILE_SECRET === undefined)) {
+    throw new Error("TURNSTILE_SITE_KEY and TURNSTILE_SECRET go together: set both, or neither.");
+  }
   if (production) {
     const missing = (["PUBLIC_ORIGIN", "EGRESS_STRICT_PROXY", "EGRESS_PUBLIC_PROXY", "SECRET_KEY"] as const).filter((k) => c[k] === undefined);
     if (missing.length > 0) {

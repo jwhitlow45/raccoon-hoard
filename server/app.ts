@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import fastifyCookie from "@fastify/cookie";
 import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import type pg from "pg";
+import type { Dispatcher } from "undici";
 import { BusyError, DEFAULT_HASHING_QUEUE, PasswordHasher } from "#core/server/passwords.ts";
 import type { ApiErrorCode } from "#shared/apiErrors.ts";
 import { pruneEmailLinks } from "./accounts/emailLinks.ts";
@@ -12,6 +13,7 @@ import { HttpError, sendHttpError } from "./auth/http.ts";
 import { registerRequestLimits, RequestLimited, SlowLimits } from "./auth/ratelimit.ts";
 import { assertCookieSettings, cookieSettings, SessionStore } from "./auth/sessions.ts";
 import { hasEmail, type Config } from "./config.ts";
+import { createStrictEgress } from "./egress.ts";
 import { registerAccountRoutes } from "./http/account.ts";
 import type { AuthDeps } from "./http/deps.ts";
 import { registerEmailLinkRoutes } from "./http/emailLinks.ts";
@@ -39,6 +41,12 @@ export type AppDeps = {
    * drive, with DEV_MAIL_DIR set so the server has email.
    */
   transport?: MailTransport;
+  /**
+   * The strict egress port's dispatcher, which Turnstile and the
+   * breached-password check call out through. Unset, the one the settings
+   * call for (server/egress.ts). Tests pass a stand-in for the services.
+   */
+  strict?: Dispatcher;
 };
 
 /** How long /healthz waits for the database before it reports it unreachable. */
@@ -63,7 +71,7 @@ export function mailQueueOf(app: FastifyInstance): MailQueue | null {
  *
  * The shape of raccoon-vtt's server/app.ts at commit d2768be0.
  */
-export async function buildApp({ config, pool, log, dist, hasher = new PasswordHasher(DEFAULT_HASHING_QUEUE), transport }: AppDeps): Promise<FastifyInstance> {
+export async function buildApp({ config, pool, log, dist, hasher = new PasswordHasher(DEFAULT_HASHING_QUEUE), transport, strict }: AppDeps): Promise<FastifyInstance> {
   const cookie = cookieSettings(config);
   assertCookieSettings(config, cookie);
   const sessions = new SessionStore(pool, cookie);
@@ -162,7 +170,16 @@ export async function buildApp({ config, pool, log, dist, hasher = new PasswordH
     });
   }
 
-  const auth: AuthDeps = { pool, config, sessions, hasher, limits, addressKey: key, email, mail };
+  // One strict dispatcher for every call through that port, closed with
+  // the app. One a test passes is the test's to close.
+  let egress = strict;
+  if (!egress) {
+    const made = createStrictEgress(config);
+    egress = made.strict;
+    app.addHook("onClose", () => made.close());
+  }
+
+  const auth: AuthDeps = { pool, config, sessions, hasher, limits, addressKey: key, email, mail, strict: egress };
   await registerAccountRoutes(app, auth);
   await registerSignInRoutes(app, auth);
   await registerSignUpRoutes(app, auth);

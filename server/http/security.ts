@@ -1,5 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { ApiErrorCode } from "#shared/apiErrors.ts";
+import { TURNSTILE_POLICY, TURNSTILE_WIDGET_PAGE } from "#shared/turnstile.ts";
+import { turnstileEnabled } from "../auth/turnstile.ts";
 import type { Config } from "../config.ts";
 
 /**
@@ -7,9 +9,11 @@ import type { Config } from "../config.ts";
  * JSON-only bodies, and the security headers. Register it before any route.
  *
  * Copied from raccoon-vtt's server/http/security.ts at commit d2768be0,
- * without what serves RaccoonVTT alone: its image search hosts, its media,
- * Turnstile (which a later milestone adds) and the desktop app's local mode.
+ * without what serves RaccoonVTT alone: its image search hosts, its media
+ * and the desktop app's local mode.
  */
+
+const TURNSTILE_ORIGIN = "https://challenges.cloudflare.com";
 
 /**
  * The Content-Security-Policy, exactly as the assurance case gives it. React
@@ -20,24 +24,57 @@ import type { Config } from "../config.ts";
  * handed to an HTML or script sink (innerHTML, a script's src), so text can
  * never become markup by accident. The scaffold's shell runs under it, and
  * the editor's milestone keeps it if the editor does too.
+ *
+ * With Turnstile configured, Cloudflare's script and its iframe come in, as
+ * RaccoonVTT lets them in, and nothing else: the widget's own requests run
+ * inside that iframe, under Cloudflare's policy. The loader sets the
+ * script's URL through the one Trusted Types policy `trusted-types` names,
+ * which allows that URL alone (client/components/Turnstile.tsx). `'self'`
+ * in `frame-src` is for the widget page, where the widget moves if
+ * Cloudflare's script ever fails under Trusted Types (D-261129-26). Frames
+ * otherwise fall back to `default-src 'self'`, so the two are listed
+ * together.
  */
-export function contentSecurityPolicy(): string {
+export function contentSecurityPolicy(turnstile = false): string {
   return [
     "default-src 'self'",
     "img-src 'self' blob: data:",
     "connect-src 'self'",
-    "script-src 'self'",
+    turnstile ? `script-src 'self' ${TURNSTILE_ORIGIN}` : "script-src 'self'",
     "style-src 'self'",
+    ...(turnstile ? [`frame-src 'self' ${TURNSTILE_ORIGIN}`] : []),
     "frame-ancestors 'none'",
     "base-uri 'none'",
     "form-action 'self'",
     "require-trusted-types-for 'script'",
+    ...(turnstile ? [`trusted-types ${TURNSTILE_POLICY}`] : []),
   ].join("; ");
 }
 
-export function securityHeaders(config: Pick<Config, "production">): Record<string, string> {
+/**
+ * The widget page's own policy (D-261129-26): Cloudflare's script and
+ * frame, without Trusted Types, which is the reason the page exists, and
+ * framed only by this origin's own pages. It holds no account data and
+ * runs only its own script, which reads the site key and posts the
+ * widget's token to this origin alone (client/turnstileFrame.ts).
+ */
+export function widgetPagePolicy(): string {
+  return [
+    "default-src 'self'",
+    "img-src 'self'",
+    "connect-src 'self'",
+    `script-src 'self' ${TURNSTILE_ORIGIN}`,
+    "style-src 'self'",
+    `frame-src ${TURNSTILE_ORIGIN}`,
+    "frame-ancestors 'self'",
+    "base-uri 'none'",
+    "form-action 'none'",
+  ].join("; ");
+}
+
+export function securityHeaders(config: Pick<Config, "production" | "TURNSTILE_SECRET">): Record<string, string> {
   return {
-    "content-security-policy": contentSecurityPolicy(),
+    "content-security-policy": contentSecurityPolicy(turnstileEnabled(config)),
     "referrer-policy": "no-referrer",
     "x-content-type-options": "nosniff",
     "permissions-policy": "camera=(), microphone=(), geolocation=()",
@@ -64,12 +101,17 @@ export function csrfAllowed(req: Pick<FastifyRequest, "method" | "headers">, ori
   return req.headers.origin === origin;
 }
 
-export function registerSecurity(app: FastifyInstance, config: Pick<Config, "production" | "publicOrigin">): void {
+export function registerSecurity(app: FastifyInstance, config: Pick<Config, "production" | "publicOrigin" | "TURNSTILE_SECRET">): void {
   const headers = securityHeaders(config);
+  // Without Turnstile the widget page gets the app's own policy, under
+  // which it can load nothing from Cloudflare.
+  const widgetHeaders = turnstileEnabled(config) ? { ...headers, "content-security-policy": widgetPagePolicy() } : headers;
 
   // Set first, so any route can still override one for its own response.
+  // The widget page is told apart by its route, a file of the build, so
+  // no query or encoding of its path reaches its policy.
   app.addHook("onRequest", async (req, reply) => {
-    reply.headers(headers);
+    reply.headers(req.routeOptions.url === TURNSTILE_WIDGET_PAGE ? widgetHeaders : headers);
     if (!csrfAllowed(req, config.publicOrigin)) {
       return reply.code(403).send({ error: "cross_origin" satisfies ApiErrorCode });
     }

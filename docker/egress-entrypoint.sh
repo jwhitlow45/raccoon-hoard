@@ -6,7 +6,9 @@
 # runs the image's own entrypoint with the command compose passes. So the
 # relay's name is set once, in .env, and a value that could add a line to
 # squid's list (a newline) or widen one (a leading dot) stops the proxy from
-# starting instead.
+# starting instead. The other strict hosts are fixed names this script
+# writes itself, each only when the setting that needs it is on:
+# challenges.cloudflare.com with TURNSTILE_SITE_KEY.
 #
 # POSIX sh, since the image's /bin/sh is dash.
 #
@@ -51,9 +53,11 @@ umask 022
 mkdir -p "$dir"
 # Without SMTP the list is empty, and an empty list matches nothing.
 if [ -n "$smtp_host" ]; then printf '%s\n' "$smtp_host"; fi > "$dir/smtp-host"
-# Turnstile and the breached-password check add their hosts here when they
-# arrive. Until then the strict port allows the relay alone.
-: > "$dir/strict-hosts"
+# Fixed names, never a value from the environment, so no setting can add
+# a host. With none of them on, the list is empty and matches nothing.
+{
+  if [ -n "${TURNSTILE_SITE_KEY:-}" ]; then printf '%s\n' challenges.cloudflare.com; fi
+} > "$dir/strict-hosts"
 
 # By name, as the image's ENTRYPOINT names it, so the same file runs.
 exec entrypoint.sh "$@"

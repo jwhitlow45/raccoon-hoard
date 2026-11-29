@@ -5,8 +5,10 @@ import { lockSignupAddress, readLink, ROUTE_PURPOSES, spendSignupLink } from "..
 import { liveInviteByToken, spendInviteUse } from "../accounts/invites.ts";
 import { effectiveSignupMode, storedSignupMode } from "../accounts/signupMode.ts";
 import { budgetSpent, limitIp, limitKey, MAIL_IP, REDEEM_IP, signupBudgets } from "../auth/budgets.ts";
+import { clientIp } from "../auth/clientIp.ts";
 import { enforce, enforceNamed, HttpError, parseBody } from "../auth/http.ts";
 import { hashPassword, newPasswordProblem } from "../auth/passwords.ts";
+import { requireSolvedCheck } from "../auth/turnstile.ts";
 import { withTx } from "../auth/tx.ts";
 import { answerThenQueue, signupJob } from "../mail/jobs.ts";
 import type { AuthDeps } from "./deps.ts";
@@ -15,12 +17,12 @@ import type { AuthDeps } from "./deps.ts";
  * Sign-up (docs/design/m1-accounts.md, sections 3, 4.2 and 4.9).
  *
  * With email, sign-up starts from the address alone (D-261129-12):
- * `POST /api/sign-up` answers `202 {}` once the invite or the open mode
- * and the client address's budgets pass, and only then queues the job
- * that looks the address up and mails a sign-up link, or "you already
- * have an account" to an address with one. So the answer and its time are
- * the same either way. The link's page makes the account, already
- * confirmed, through `POST /api/sign-up/finish`.
+ * `POST /api/sign-up` answers `202 {}` once the invite, or the open mode
+ * with its Turnstile check, and the client address's budgets pass, and
+ * only then queues the job that looks the address up and mails a sign-up
+ * link, or "you already have an account" to an address with one. So the
+ * answer and its time are the same either way. The link's page makes the
+ * account, already confirmed, through `POST /api/sign-up/finish`.
  *
  * Without email, the invite, the address, the name and the password come
  * in one form and the account is made at once, signed in, with its address
@@ -60,9 +62,11 @@ export async function registerSignUpRoutes(app: FastifyInstance, deps: AuthDeps)
           // and a request they would refuse there never costs an email.
           enforceNamed(await budgetSpent(limits, limitKey.signupIp(ip), signups.ip), "signup:ip", req.log);
           enforceNamed(await budgetSpent(limits, limitKey.signupSite(), signups.site), "signup:site", req.log);
-          // The Turnstile check for open sign-up (section 6) goes here, with
-          // commit 11: after the open sign-up limits, before the mail budget,
-          // and before anything reads the address.
+          // A solved Turnstile check when it is configured (section 6):
+          // after the open sign-up limits, so a client they refuse never
+          // costs a round trip to Cloudflare, before the mail budget, and
+          // before anything reads the address. An invite needs none.
+          await requireSolvedCheck(config, deps.strict, body.turnstileToken, clientIp(req, config.TRUST_CF_CONNECTING_IP === "1"), req.log);
         }
         enforceNamed(await withTx(pool, (tx) => limits.reserve(tx, limitKey.mailIp(ip), MAIL_IP.seconds, MAIL_IP.limit)), "mail:ip", req.log);
         return answerThenQueue(reply, mail, signupJob(config.publicOrigin, body.email, inviteId), 202);

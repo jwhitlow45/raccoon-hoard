@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { SignInBody, type ServerConfig } from "#shared/accounts.ts";
 import { Button } from "../components/Button.tsx";
-import { card, emailInput, linkTarget, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
+import { card, emailInput, linkTarget, muted, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
+import { useTurnstile } from "../components/Turnstile.tsx";
 import { commonWords, PASSWORD_REASONS, slowedWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, signIn } from "../lib/api.ts";
+import { checkRefusal, checkSend } from "../lib/challenge.ts";
 import { navigate } from "../lib/navigation.ts";
 import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { signedIn } from "../lib/session.ts";
 import { clearSignInHint, signInHint } from "../lib/signInHint.ts";
-import { space } from "../lib/theme.ts";
+import { color, space } from "../lib/theme.ts";
 
 /**
  * Sign in (docs/design/m1-accounts.md, section 7 and Appendix F). Every
@@ -18,6 +20,10 @@ import { space } from "../lib/theme.ts";
  * this origin. After a reset it opens with the address filled in and says
  * the password was saved (D-261129-24). It links to Forgot password, and
  * to Sign up when sign-up is open.
+ *
+ * When the server asks for the Turnstile check for the typed address
+ * (section 4.3, step 3), the page shows it, says why and sends the sign-in
+ * again once the check gives a token (lib/challenge.ts).
  */
 export function SignIn({ next, config }: { next: string; config: ServerConfig }) {
   // Read in the first render and dropped after it, so a later visit starts plain.
@@ -27,31 +33,80 @@ export function SignIn({ next, config }: { next: string; config: ServerConfig })
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<FormError | null>(null);
+  // Set once the server asks for the check. It stays: the address keeps
+  // asking for as long as the failures keep coming.
+  const [challenged, setChallenged] = useState(false);
+  // Moves focus to the check's words each time the server asks again.
+  const [asked, setAsked] = useState(0);
+  // Sign in was pressed, or the server asked, while the check had no
+  // token, so the sign-in goes out as soon as one arrives.
+  const [waiting, setWaiting] = useState(false);
+  const turnstile = useTurnstile(config.turnstileSiteKey);
   const emailRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
+  const checkRef = useRef<HTMLParagraphElement>(null);
   useFocusOnError(error, { email: emailRef, password: passwordRef }, statusRef);
   // After a reset, the words saying the password was saved.
   useOutcomeFocus(statusRef, hint !== null);
+  useEffect(() => {
+    if (asked > 0) checkRef.current?.focus();
+  }, [asked]);
 
-  async function submit(e: FormEvent) {
+  function submit(e: FormEvent) {
     e.preventDefault();
     if (busy) return;
     const checked = SignInBody.safeParse({ email, password });
     if (!checked.success) {
+      setWaiting(false);
       setError(checked.error.issues[0]?.path[0] === "email" ? { field: "email", text: WORDS.badEmail } : { field: "password", text: password === "" ? WORDS.noPassword : PASSWORD_REASONS.too_long });
       return;
     }
+    go();
+  }
+
+  function go() {
+    const action = checkSend(challenged, turnstile);
+    setWaiting(false);
+    if (action.kind === "send") void send(action.turnstileToken);
+    else if (action.kind === "wait") {
+      setError(null);
+      setWaiting(true);
+    } else setError({ field: null, text: WORDS.checkUnavailable });
+  }
+
+  async function send(turnstileToken: string | undefined) {
     setBusy(true);
     setError(null);
     try {
-      signedIn(await signIn({ email, password }));
+      signedIn(await signIn({ email, password, ...(turnstileToken ? { turnstileToken } : {}) }));
       navigate(next, { replace: true });
     } catch (err) {
       setBusy(false);
-      setError(signInError(err));
+      const refusal = checkRefusal(err);
+      if (refusal) {
+        setChallenged(true);
+        setWaiting(refusal.resend);
+        if (refusal.error) setError({ field: null, text: refusal.error });
+        else setAsked((n) => n + 1);
+      } else setError(signInError(err));
+    } finally {
+      // A token works once, so every answer gets a fresh check.
+      if (turnstileToken) turnstile.reset();
     }
   }
+
+  // A check that cannot load says so at once, rather than at the next press.
+  useEffect(() => {
+    if (challenged && turnstile.failed) setError({ field: null, text: WORDS.checkUnavailable });
+  }, [turnstile.failed]);
+
+  // The check usually solves itself within a second or two, so the person
+  // does not press Sign in a second time. It also settles a wait that can
+  // never end, when the check could not load or the page has no site key.
+  useEffect(() => {
+    if (waiting && !busy && checkSend(challenged, turnstile).kind !== "wait") go();
+  }, [waiting, busy, challenged, turnstile.token, turnstile.failed, turnstile.required]);
 
   return (
     <section aria-labelledby="sign-in-title" style={card()}>
@@ -61,8 +116,17 @@ export function SignIn({ next, config }: { next: string; config: ServerConfig })
       <form noValidate onSubmit={submit} style={{ display: "flex", flexDirection: "column", gap: space(4) }}>
         <TextField id="email" label="Email" autoComplete="email" {...emailInput} value={email} onChange={(e) => setEmail(e.target.value)} error={error} inputRef={emailRef} />
         <TextField id="password" label="Password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} error={error} inputRef={passwordRef} />
+        {challenged && (
+          <div style={{ display: "flex", flexDirection: "column", gap: space(2), minWidth: 0 }}>
+            <p ref={checkRef} role="status" tabIndex={-1} style={{ ...muted, color: color.text, outline: "none" }}>
+              {WORDS.checkSignIn}
+            </p>
+            {turnstile.widget}
+          </div>
+        )}
         <StatusLine message={error?.text ?? hint?.notice ?? null} drawn={error ? error.field === null : hint !== null} tone={error ? "error" : "info"} statusRef={statusRef} />
-        <Button kind="primary" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
+        {/* Not disabled while waiting: a check that errors out must not leave the person stuck. */}
+        <Button kind="primary" type="submit" aria-busy={busy || waiting || undefined} style={{ alignSelf: "flex-start" }}>
           Sign in
         </Button>
       </form>
