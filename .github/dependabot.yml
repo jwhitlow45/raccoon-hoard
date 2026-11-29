@@ -1,0 +1,58 @@
+version: 2
+# Modeled on raccoon-vtt's .github/dependabot.yml at commit d2768be0.
+#
+# The Node image is updated by hand in Dockerfile's ARG NODE_IMAGE, since
+# Dependabot's Docker parser does not expand ARG references in FROM lines.
+# CI's PostgreSQL service digests follow docker-compose.server.yml's pin by
+# hand too, in the same change.
+updates:
+  - package-ecosystem: npm
+    directory: /
+    cooldown:
+      default-days: 14
+    schedule:
+      interval: weekly
+      day: monday
+      time: "02:00"
+      timezone: Etc/UTC
+    # The runtime is Node 24, so @types/node follows the Node major and never jumps ahead of it.
+    ignore:
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+    open-pull-requests-limit: 2
+    groups:
+      npm-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+      npm-major:
+        patterns: ["*"]
+        update-types: [major]
+  - package-ecosystem: github-actions
+    directory: /
+    cooldown:
+      default-days: 14
+    schedule:
+      interval: weekly
+      day: tuesday
+      time: "02:00"
+      timezone: Etc/UTC
+    open-pull-requests-limit: 2
+    groups:
+      github-actions:
+        patterns: ["*"]
+  - package-ecosystem: docker-compose
+    directory: /
+    cooldown:
+      default-days: 14
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    schedule:
+      interval: weekly
+      day: thursday
+      time: "02:00"
+      timezone: Etc/UTC
+    open-pull-requests-limit: 2
+    groups:
+      docker-compose:
+        patterns: ["*"]

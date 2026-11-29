@@ -1,0 +1,249 @@
+# Every check on pushes to main or ci/ branches, on pull requests to main,
+# and by hand: the typecheck, the unit tests, the integration tests on
+# Postgres, the client build, the browser tests on the build, and a secret
+# scan of the whole history. The CI passed job is the one check main's
+# ruleset requires: it fails unless every other job passed.
+#
+# Modeled on raccoon-vtt's .github/workflows/ci.yml at commit d2768be0, with
+# the same pinned actions, Node and Chrome for Testing build.
+#
+# It needs no secrets and deploys nothing. No workflow here runs on
+# pull_request_target, and every action is pinned by its full commit SHA
+# (scripts/workflows.test.ts).
+name: CI
+
+on:
+  push:
+    branches: [main, "ci/**"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to a ci/ branch replaces that branch's run in progress. On
+# main every push is tested: each run there has a group of its own.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  # The Node of the production image (the Dockerfile's NODE_IMAGE). pnpm
+  # comes from package.json's packageManager field.
+  NODE_VERSION: 24.21.0
+  # The browser the e2e job runs: one Chrome for Testing build, downloaded
+  # from Google's store and checked against this checksum, so a runner image
+  # update cannot change it under a run. To move to a new version, change
+  # CHROME_VERSION and the checksum (the sha256 of chrome-linux64.zip under
+  # https://storage.googleapis.com/chrome-for-testing-public/<version>/).
+  CHROME_VERSION: 158.0.8127.36
+  CHROME_LINUX64_SHA256: dba9cc838e1ce269c33ea68170881127bd15d078fc3ca5891c90802819a4d7c7
+  # The secret scanner: gitleaks from its GitHub release, checked against
+  # the sha256 its release lists for this file. To move to a new version,
+  # change both, from gitleaks_<version>_checksums.txt.
+  GITLEAKS_VERSION: 8.30.1
+  GITLEAKS_LINUX_X64_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+
+jobs:
+  typecheck:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -s typecheck
+
+  # --test-timeout fails a test that never ends by name after 3 minutes, and
+  # --test-force-exit ends a file whose test hung on a live handle. The
+  # patterns are package.json's `test` script's (scripts/workflows.test.ts).
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Unit tests
+        run: node --test --test-timeout=180000 --test-force-exit "shared/**/*.test.ts" "server/**/*.test.ts" "client/**/*.test.ts" "scripts/**/*.test.ts" "e2e/**/*.test.ts" "core/**/*.test.ts"
+
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      # The development database of docker-compose.yml: postgres 17 on
+      # Alpine, by the digest docker-compose.server.yml pins, with the same
+      # user, password, database and port. The server applies db/schema.sql
+      # itself.
+      postgres:
+        image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+        env:
+          POSTGRES_USER: hoard
+          POSTGRES_PASSWORD: hoard
+          POSTGRES_DB: hoard
+        ports:
+          - 5436:5432
+        options: >-
+          --health-cmd "pg_isready -U hoard -d hoard"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://hoard:hoard@localhost:5436/hoard
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -s test:int
+
+  # The client is built once, and the e2e job downloads it.
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 3
+
+  # The browser tests on the built client and the real server. The app
+  # draws its text in Inter, which it serves itself, and the tests wait for
+  # it to load before they measure, so a page lays out on Linux as on any
+  # device. The screenshots are kept for two weeks.
+  e2e:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      # The same database as the integration job's.
+      postgres:
+        image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+        env:
+          POSTGRES_USER: hoard
+          POSTGRES_PASSWORD: hoard
+          POSTGRES_DB: hoard
+        ports:
+          - 5436:5432
+        options: >-
+          --health-cmd "pg_isready -U hoard -d hoard"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://hoard:hoard@localhost:5436/hoard
+      E2E_SCREENSHOT_DIR: test-results/e2e-screenshots
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      # The harness launches Chrome from E2E_CHROME_PATH when it is set,
+      # which here is the pinned Chrome for Testing, and logs its version.
+      - name: Chrome for Testing
+        run: |
+          zip=chrome-linux64.zip
+          curl -fsS --retry 3 --max-time 120 -o "$RUNNER_TEMP/$zip" "https://storage.googleapis.com/chrome-for-testing-public/$CHROME_VERSION/linux64/$zip"
+          echo "$CHROME_LINUX64_SHA256  $RUNNER_TEMP/$zip" | sha256sum -c --quiet -
+          unzip -q "$RUNNER_TEMP/$zip" -d "$RUNNER_TEMP/chrome"
+          echo "E2E_CHROME_PATH=$RUNNER_TEMP/chrome/chrome-linux64/chrome" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/chrome/chrome-linux64/chrome" --version
+      - name: Browser tests
+        id: e2e
+        run: node --test --test-concurrency=1 --test-timeout=300000 --test-force-exit "e2e/**/*.e2e.ts"
+      - name: Keep the screenshots
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-screenshots
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # GitHub's own secret scanning is not available while the repository is
+  # private, so every run scans the whole history with gitleaks. --redact
+  # keeps any value it finds out of the log.
+  secret-scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: gitleaks
+        run: |
+          tgz="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL --retry 3 --max-time 120 -o "$RUNNER_TEMP/$tgz" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$tgz"
+          echo "$GITLEAKS_LINUX_X64_SHA256  $RUNNER_TEMP/$tgz" | sha256sum -c --quiet -
+          mkdir -p "$RUNNER_TEMP/gitleaks"
+          tar -xzf "$RUNNER_TEMP/$tgz" -C "$RUNNER_TEMP/gitleaks" gitleaks
+          "$RUNNER_TEMP/gitleaks/gitleaks" version
+          "$RUNNER_TEMP/gitleaks/gitleaks" git --redact --no-banner --verbose --exit-code 1 .
+
+  # The one check main's ruleset requires, by the name CI passed. It runs
+  # however the other jobs ended, cancelled included, since a required job
+  # that is skipped counts as passed (GitHub's "Handling skipped but required
+  # checks"). It fails unless each job passed.
+  ci-passed:
+    name: CI passed
+    needs: [typecheck, unit, integration, build, e2e, secret-scan]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every job passed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          failed=$(echo "$RESULTS" | jq -r 'to_entries[] | select(.value.result != "success") | "\(.key) (\(.value.result))"' | paste -sd ' ' -)
+          if [ -n "$failed" ]; then
+            echo "::error::Not every job passed: $failed."
+            exit 1
+          fi
+          echo "Every job passed."
