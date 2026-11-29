@@ -18,8 +18,8 @@ against. Most of it carries over from
 whose practices are built and tested there.
 [Requirements for Hoard's own features](#requirements-for-hoards-own-features)
 adds what user accounts, live co-editing and sharing outside a campaign
-need, and [The public server](#the-public-server) separates what the
-software guarantees from what the maintainer's own server promises. The
+need, and [Running a server on the internet](#running-a-server-on-the-internet)
+says what an operator adds to put a server online. The
 product design is in [exploration.md](design/exploration.md), and
 [SECURITY.md](../SECURITY.md) explains how to report a vulnerability.
 
@@ -131,7 +131,7 @@ the integrity of the releases people install.
 
 | Actor | Can do | Trusted with |
 | --- | --- | --- |
-| Anyone on the internet | Reach the site, sign up where sign-up is open, try passwords and addresses, file reports, send any request they like | Nothing |
+| Anyone on the internet | Reach the site, sign up where sign-up is open, try passwords and addresses, send any request they like | Nothing |
 | A signed-in account | Everything an account may do outside a campaign: its own settings, the campaigns it creates, the invites it holds | Its own account |
 | A former or suspended member | Keep what their device received, retry old IDs, links and tokens | Nothing in that campaign |
 | A Viewer | Read what the party reads, and inspect and replay their own traffic | What the party reads |
@@ -151,8 +151,8 @@ links, SQL injection, reading or writing another campaign's rows by ID,
 leaks of hidden content through side channels and the co-editing protocol,
 server-side request forgery, path tricks in file names, decompression bombs
 and oversized inputs, resource exhaustion, spam and mailbox flooding
-through the app's own emails, report flooding, and leaks of personal data
-through logs, backups and exports.
+through the app's own emails, and leaks of personal data through logs,
+backups and exports.
 
 ## Trust boundaries
 
@@ -165,7 +165,7 @@ through logs, backups and exports.
 | One campaign to another, one role to another, one audience to another | HTTP actions, WebSocket messages and co-editing updates | The caller's membership row read on every request, one permission module for every action, and one projection per viewer for every read |
 | A share link to its campaign | Reads of the public view | A projection of its own, read only, with no session |
 | An API token to its campaign | Reads of stat blocks and portraits | Routes of its own that take only a bearer token, and that every other route refuses |
-| The admin page | Accounts, campaigns, reports and storage | A separate password hash, a separate session cookie and its own login limits, as in RaccoonVTT, and a record of every private campaign it opens |
+| The admin page | Accounts, campaigns and storage | A separate password hash, a separate session cookie and its own login limits, as in RaccoonVTT, and a record of every private campaign it opens |
 | Source to release | Code, dependencies and signatures | Pinned dependencies and actions, read-only workflow tokens by default, an approval before an image is published, and builds anyone can repeat |
 
 Every Docker network in the stack will be internal except the egress
@@ -301,8 +301,8 @@ The app follows the classic principles of Saltzer and Schroeder:
   so a percent-encoded path cannot skip a limit.
 - Every expensive action also has a limit per address and per campaign
   that a new session does not reset.
-- Slow limit state (sign-ups a day, failure counts and challenges, emails
-  sent, reports) is kept in Postgres, so a restart resets nothing, and rows
+- Slow limit state (sign-ups a day, failure counts and challenges, and
+  emails sent) is kept in Postgres, so a restart resets nothing, and rows
   older than a day are deleted hourly.
 
 ### Email confirmation and reset tokens
@@ -406,7 +406,7 @@ it. Beside the content itself, these must not leak:
 - **View as**, which uses the same server path as the player's own device,
   minus that player's "only me" notes and journal.
 - **Exports and printouts.** A member's export is their own projection. A
-  full campaign backup is for DMs only and carries no "only me" note, and
+  DM's campaign export carries nothing a player marked "only me", and
   no member's email address, password hash, session, invite or token.
 - **Images**, served only to a viewer who can read a page or block that
   uses them, under random IDs. Uploading an image the campaign already
@@ -421,9 +421,95 @@ it. Beside the content itself, these must not leak:
   secret exists there, and how many there are. So each secret keeps its
   place as a Yjs relative position on its own row
   ([Security decisions](#security-decisions), item 1).
+- **Views built from other content.** Both homes, "New for you", "What
+  you missed", recap drafts, Who knows what, appearances, the quest board,
+  calendars, timelines, live list blocks, digests and printouts must each
+  be built from the viewer's projection, never from the rows beneath it.
+  None of them may show a secret, a DM-only log entry or a session the
+  viewer could not open on its own (Saga20's campaign journal showed
+  players every session, private ones included).
+- **Groupings.** A type, tag, parent page, pinned list or sidebar section
+  must never stand in for an audience. Each item keeps its own audience, a
+  page filed under a hidden one is exactly as visible as its own audience
+  says, and a grouping shows a viewer only the items they can read
+  (Chronica's secret folders left their contents in search).
+- **Labels around hidden content.** A tab, section heading, field label,
+  column or empty state whose contents a viewer cannot read must not reach
+  that viewer, so an empty Stat block tab or a Secrets heading never tells
+  a player that something is kept from them (World Anvil's Secrets tab
+  shows to everyone).
+- **Things that point at a page.** A map pin, calendar event, timeline
+  entry, quest card, checklist item, notification or live list row that
+  points at a page must reach a viewer only when they can read both the
+  item and the page, as RaccoonVTT's map pins do (Kanka hides a reminder
+  whose target is hidden). A calendar shows a player only the in-world
+  dates and events revealed to them. A link's marks, such as a Dead mark
+  beside a name, come only from the field values its reader can read.
+- **Copies kept on a device.** Anything a device stores, such as edits
+  kept while it is offline or pages kept for reading without a connection,
+  must hold only what that device was sent. It must be deleted at sign
+  out, and when the device next connects after its access narrowed or its
+  membership ended (LegendKeeper warns that a member can "datamine" its
+  offline copy).
 
 The property tests in [development.md](development.md#property-tests)
 check every item on this list.
+
+### Edits, copies and audiences
+
+These come from leaks found in other campaign tools
+([research-managers.md section 11](design/research-managers.md#11-new-leak-lessons)).
+
+- **A player's edit cannot delete a secret.** A secret is its own row,
+  anchored in the page by a Yjs relative position stored on that row, so a
+  player who deletes or rewrites the text around a secret they cannot see
+  changes only the body. The secret row must stay, its anchor falls back to
+  the nearest position left in the body, and the DM sees the secret there.
+  Deleting a secret is an action of its own, open only to those who may
+  edit that secret, and restoring an older version of a page body must
+  never delete or move a secret (LegendKeeper refuses such edits, and
+  Obsidian Portal's developer asked how an inline DM note would survive a
+  player's edit and never built one).
+- **Only a note's author changes its audiences.** Who reads a note and who
+  edits it are set by its author alone. Nobody else who reads or edits the
+  note, a DM included, may add or remove a reader or an editor, so a DM can
+  never widen a player's note and a player shown a note can never take the
+  DM or anyone else off it (Obsidian Portal lets any reader of a player
+  secret change its readers).
+- **Copies start narrow.** A duplicated page, a page made from a
+  template and any later copy of a campaign must start every copied page,
+  secret and field value as DM only, with no reveals, notes or reveal
+  history (Chronica's duplicates carried their reveal state). Two copies
+  keep their reveals on purpose, since those reveals point only at
+  placeholders that are not accounts: a copy of the demo campaign keeps
+  them for its sample players, and an import keeps them for the
+  placeholder members it creates. A real member gains a placeholder's
+  reveals only by redeeming an invite a DM made for that placeholder.
+- **A spoiler check before an audience widens** (v1). A link renders as
+  plain text for a reader who cannot open its page, so the name in it still
+  shows. Before a page, block or field value reaches a wider audience, the
+  DM must be shown every link in it to a page the new audience cannot read,
+  every real name of an aliased page that appears in it as plain text, and
+  the title the new audience will see (Grimoire hides such a block
+  instead, and TTRPG Manager warns that titles spoil).
+
+### Safety tools
+
+Lines and veils and the X-card (v1) must not reveal who said what.
+
+- **Lines and veils answers stay anonymous.** Each member's answers are
+  readable only by that member. The merged list comes only from the
+  strictest answer for each topic, shows nothing until at least 3 members
+  have answered, and takes in a changed answer only at the next session's
+  start, so a change cannot be tied to whoever edited last. A topic a
+  member adds carries no author for anyone else. A member's answers are
+  deleted when they leave the campaign or delete their account (TiltTek's
+  table-safety).
+- **The X-card stores nothing about a tap.** A tap travels over the
+  WebSocket, whose messages are never logged, and reaches every device in
+  the campaign. It must not write any row, update the sender's last-use
+  time or appear in any log. A proxy or tunnel in front of the server may
+  still log each request's address, and the operator docs must say so.
 
 ### Rich text and links
 
@@ -546,8 +632,6 @@ network that the two stacks share.
   no-referrer` and `Cache-Control: no-store`.
 - Views are limited per address and per link, and wrong links count per
   address.
-- Every share link view has a **Report** button
-  ([Reports and the owner's access](#reports-and-the-owners-access)).
 
 ### Outbound requests
 
@@ -557,8 +641,9 @@ network that the two stacks share.
   never turned off.
 - The strict port allows only the SMTP relay named in the settings (ports
   465 and 587), `challenges.cloudflare.com` when Turnstile is configured,
-  and from v1 the D&D Beyond character service, until the operator removes
-  it.
+  the Pwned Passwords range API when the owner turns on the breached-password
+  check, and from v1 the D&D Beyond character service, until the operator
+  removes it.
 - The public-image port allows any host on port 443, for images fetched by
   URL, and refuses every private, loopback, link-local, CGNAT, multicast
   and reserved range. Each fetch must be `https:` on port 443, with no
@@ -590,16 +675,22 @@ network that the two stacks share.
 - Every collection (pages, secrets, notes, log entries, pins, members) has
   a bound, and every document a size limit, set by the design note that
   adds it.
+- **An import is untrusted input**, whether a Hoard export or a Markdown
+  folder or Obsidian vault, as RaccoonVTT's room import treats it. The file
+  has a size cap. The reader counts entries and their inflated bytes while
+  it reads, since a zip's own size fields can lie, and refuses any entry
+  path that is absolute, holds a `..` segment or is a link, so nothing can
+  land outside the import (zip slip). The JSON is validated by its zod
+  schema, with explicit bounds, after any migration step. Every image goes
+  through the upload pipeline again and is re-encoded. Members arrive as
+  placeholders, never as accounts or roles. Nothing is written until every
+  check has passed.
 
-### Reports and the owner's access
+### The owner's access
 
-- A **Report** button on every public share link and every upload sends
-  the item's ID and a reason chosen from a list, with an optional note of
-  at most 1,000 characters. Reports are limited per address and site-wide,
-  and ask for Turnstile when it is configured.
-- The admin page lists reports, hides an item, suspends an account and
-  records a copyright takedown. A suspended account's sessions end at once,
-  it cannot sign in, and its share links and API tokens stop working.
+- The admin page lists accounts, campaigns and storage, and suspends an
+  account. A suspended account's sessions end at once, it cannot sign in,
+  and its share links and API tokens stop working.
 - The admin page opens a private campaign only with a reason typed in, and
   records each opening (when, which campaign and why) in a record the admin
   page itself cannot change or delete. Even then it never shows "only me"
@@ -615,18 +706,15 @@ network that the two stacks share.
   Cloudflare sees those visitors.
 - An email address is shown only to its account and to the server's
   operator. Other members, DMs included, see display names.
-- A person can download their account data and everything they wrote, as a
-  zip.
+- A person can download their account data, and from each of their
+  campaigns everything they can read plus all of their own notes, as a zip.
 - Deleting an account needs the current password. It deletes the account,
   its sessions, tokens and unused invites, and its "only me" notes and
   journal at once. Campaign content the person wrote stays for the
   campaign's DMs to keep or delete, no longer linked to the account. A
   person who is the only DM of a campaign must hand it to another DM or
   delete it first.
-- Data stays until its owner deletes it. The one exception is a cleanup the
-  server's owner may turn on: an account idle for longer than the owner
-  sets gets several emailed warnings, and only then is deleted, exactly as
-  if its owner had deleted it. It is off by default.
+- Data stays until its owner deletes it.
 
 ### Backups
 
@@ -652,7 +740,7 @@ network that the two stacks share.
   account ID when the address matches one, never the address typed),
   password and email changes, resets, session revocations, invites, role
   changes and removals, API tokens and share links made, used and revoked,
-  reports, suspensions and admin actions.
+  suspensions and admin actions.
 - No log line ever holds a password, a token, an invite, share link or API
   token value, an email address, note or page text, a search, a file name,
   the SMTP credentials, or a Postgres error's `detail`, which can quote a
@@ -683,44 +771,52 @@ for a web app like this one, as RaccoonVTT's does.
 | Clickjacking (CWE-1021) | `frame-ancestors 'none'`. |
 | Open redirect (CWE-601) | The address after sign-in must be a same-origin path. |
 | Unrestricted upload (CWE-434) | Images are recognized by their bytes, SVG is refused, and each is re-encoded and stored by its hash. PDFs never reach the server ([Uploads and quotas](#uploads-and-quotas)). |
-| Resource exhaustion (CWE-400) | Body limits on every route, quotas and bounds on every collection and document, bounded co-editing updates, a bounded hashing queue, email and report limits, socket caps, and counted entries and bytes when a zip is read. |
+| Resource exhaustion (CWE-400) | Body limits on every route, quotas and bounds on every collection and document, bounded co-editing updates, a bounded hashing queue, email limits, socket caps, and counted entries and bytes when a zip is read. |
 | Input validation (CWE-20) | Every request body, message, setting, import and outside response is checked against a zod schema with explicit bounds before it is used. The same schemas type the client, so the two never drift apart. |
 
-## The public server
+## Running a server on the internet
 
-Everything above is what the software guarantees, on any server. The
-maintainer also runs one public server so people can try the app
-([exploration.md section 14](design/exploration.md#14-js-public-server)).
+Everything above is what the software guarantees, on any server. Raccoon
+Hoard is self-hosted software, built the way RaccoonVTT is, and every
+server is run by someone for the people they invite, the maintainer's own
+included. A server that the internet can reach needs these from its
+operator:
 
-**What the software provides for a server open to the public:** open
-sign-up behind Turnstile and slow limits, email confirmation before an
-account can invite anyone or make a share link, quotas per account and per
-campaign, email through an SMTP provider for confirmation, resets and
-invites, account export and deletion, the cleanup of long-idle accounts
-after emailed warnings, report buttons, and an admin page that hides
-content, suspends accounts and records each private campaign it opens. Each
-is described above.
+- **TLS in front of the app**, from a reverse proxy or tunnel, and an
+  `https://` `PUBLIC_ORIGIN`, without which a production server will not
+  start.
+- **Sign-up left invite only**, the default. A server opened to sign-up
+  needs SMTP, and Turnstile is worth setting up first, since it adds a
+  check to sign-up and to accounts under attack. The sign-in, sign-up,
+  invite and email limits and the hashing queue are always on.
+- **SMTP** for confirmation, resets and invites. Without it, the operator
+  resets passwords with the admin command and no address is ever
+  confirmed.
+- **The egress proxy** as the app's only way out, with its strict port's
+  list kept to the hosts the server uses.
+- **Quotas** set for the server's disk.
+- **Backups**, with every copy that leaves the server encrypted, and a
+  restore tested.
+- **The latest release**, since only it receives security fixes.
+- **The database, the backups and the environment's encryption key** kept
+  private.
 
-**What the maintainer's public server promises** goes in that server's
-terms of use and privacy policy, written before it launches, never on this
-page: who runs it, what it stores and why, which outside services see what
-(the email provider, the tunnel or proxy, Turnstile), how long it keeps
-data, the minimum age, how to report content and reach its owner, and when
-its owner opens a private campaign (only to handle a report or a legal
-demand). It is a lasting free host, not a demo that resets, so data stays
-until its owner deletes it. The only exception its terms may set is
-removing long-idle accounts after several emailed warnings, to keep storage
-bounded. Being free, it leans on its quotas and capacity limits, and they
-are set as real limits, not only as a guard against abuse. Its backups are
-encrypted and kept off the server, and its restores are tested.
+Account export and deletion work on every server with nothing to set up.
+Nothing in the software is built for strangers: it has no report flow,
+terms of use or minimum-age check, so a server opened to the public would
+need its operator to add those first.
 
-**What a self-hoster does themselves:** put TLS in front of the app, keep
-it on the latest release, back it up and encrypt copies that leave the
-server, keep the database, the backups and the environment's encryption key
-private, choose a sign-up mode, set up SMTP and Turnstile before opening
-sign-up to the internet, set quotas, read the admin page's reports, and
-write their own terms and privacy policy if they open their server to the
-public.
+**Demo mode** (v1) is a setting of the normal server, for the demo server
+the maintainer will run for each app
+([exploration.md section 14](design/exploration.md#14-demo-servers)). It
+keeps nothing personal: sign-up, email and invites are off, and a visitor
+gets a temporary demo account with no email address or password, held only
+by a session cookie. Share links, the RaccoonVTT link, outbound fetches
+such as the D&D Beyond import, and uploads beyond a small size are off
+too. Everything resets on a schedule, nightly by default, back to the demo
+campaign. Every protection on this page stays on: rate limits, the egress
+proxy, the Content Security Policy and the rest, and logs keep no note
+text.
 
 ## How this is checked
 
@@ -756,22 +852,19 @@ J asked for security best practice and left these to the recommendation on
    character classes. The form suggests a generated passphrase, as
    RaccoonVTT does, and refuses passwords on the bundled common-password
    list. A breached-password check through the Pwned Passwords range API
-   (only a hash prefix leaves the server, on the strict egress port) is on
-   for J's server and off by default for self-hosters. Passkeys come later
-   as a second factor or a replacement.
+   (only a hash prefix leaves the server, on the strict egress port) is off
+   by default, and a server's owner can turn it on. Passkeys come later as a
+   second factor or a replacement.
 3. **A server without SMTP is invite only or closed**, never open, since it
    cannot hide whether an address has an account.
-4. **Self-hosted servers default to invite only.** J's server sets open.
+4. **Servers default to invite only.**
 5. **Share links can be shown again.** The server keeps an AES-256-GCM copy
    under its secret key, as RaccoonVTT does for its player link, and a DM
    revokes a link by making a new one.
 6. **Postgres row-level security** backs the per-request actor on every
    campaign-scoped table, set per transaction, so a missed check in a route
    still cannot return another campaign's rows.
-7. **Minimum age on J's server:** 13, or the age of digital consent in the
-   user's country where that is higher. Sign-up asks the user to confirm
-   it.
-8. **A secret scanner runs in CI while the repository is private**, pinned
+7. **A secret scanner runs in CI while the repository is private**, pinned
    by commit, since GitHub's secret scanning, code scanning, private
    vulnerability reporting and Scorecard need a public repository or a paid
    plan. They turn on when the repository goes public.
