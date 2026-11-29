@@ -5,7 +5,7 @@ import Fastify from "fastify";
 import pg from "pg";
 import { SlowLimits } from "../auth/ratelimit.ts";
 import { runSchema } from "../db.ts";
-import { insertAccount, scratchDatabase } from "../itesting.ts";
+import { insertAccount, scratchDatabase, testPool } from "../itesting.ts";
 import { loggerOptions } from "../log.ts";
 import { LogCapture } from "../testing.ts";
 import { INVITED_PLACES, inviteMailBudget, LANE_SIZE, MAIL_BUDGETS, type InviteMail, type MailKind } from "./budgets.ts";
@@ -33,8 +33,8 @@ let other: pg.Pool;
 
 before(async () => {
   db = await scratchDatabase();
-  pool = new pg.Pool({ connectionString: db.url });
-  other = new pg.Pool({ connectionString: db.url });
+  pool = testPool({ connectionString: db.url });
+  other = testPool({ connectionString: db.url });
   await runSchema(pool);
 });
 

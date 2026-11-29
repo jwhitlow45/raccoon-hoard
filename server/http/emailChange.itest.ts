@@ -13,7 +13,7 @@ import { withTx } from "../auth/tx.ts";
 import { loadConfig } from "../config.ts";
 import { runSchema } from "../db.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
-import { accountWithPassword, EMAIL_ORIGIN, emailConfig, freshIp, latch, linkToken, mailSettled, scratchDatabase, TestHasher } from "../itesting.ts";
+import { accountWithPassword, EMAIL_ORIGIN, emailConfig, freshIp, latch, linkToken, mailSettled, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
@@ -49,7 +49,7 @@ const canaries: string[] = [PASSWORD, NEW_PASSWORD];
 
 before(async () => {
   db = await scratchDatabase();
-  pool = new pg.Pool({ connectionString: db.url });
+  pool = testPool({ connectionString: db.url });
   await runSchema(pool);
   transport = new FakeTransport();
   otherTransport = new FakeTransport();

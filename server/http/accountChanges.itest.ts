@@ -11,7 +11,7 @@ import { limitKey } from "../auth/budgets.ts";
 import { withTx } from "../auth/tx.ts";
 import { loadConfig } from "../config.ts";
 import { runSchema } from "../db.ts";
-import { accountWithPassword, freshIp, latch, scratchDatabase, TestHasher } from "../itesting.ts";
+import { accountWithPassword, freshIp, latch, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 import { CLEAR_SITE_DATA } from "./account.ts";
 
@@ -37,7 +37,7 @@ const canaries: string[] = [PASSWORD, NEW_PASSWORD];
 
 before(async () => {
   db = await scratchDatabase();
-  pool = new pg.Pool({ connectionString: db.url });
+  pool = testPool({ connectionString: db.url });
   await runSchema(pool);
   app = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url }), pool, log, dist: null, hasher });
 });

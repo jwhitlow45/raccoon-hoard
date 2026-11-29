@@ -7,7 +7,7 @@ import { buildApp, CLEANUP_MS } from "../app.ts";
 import { withTx } from "../auth/tx.ts";
 import { loadConfig } from "../config.ts";
 import { runSchema } from "../db.ts";
-import { insertAccount, scratchDatabase } from "../itesting.ts";
+import { insertAccount, scratchDatabase, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 import { ADMIN_RESET_MINUTES, mintConfirmLink, mintResetLink, mintSignupLink, pruneEmailLinks, readLink, ROUTE_PURPOSES } from "./emailLinks.ts";
 
@@ -24,7 +24,7 @@ let pool: pg.Pool;
 
 before(async () => {
   db = await scratchDatabase();
-  pool = new pg.Pool({ connectionString: db.url });
+  pool = testPool({ connectionString: db.url });
   await runSchema(pool);
 });
 

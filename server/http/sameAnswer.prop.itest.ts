@@ -10,7 +10,7 @@ import { buildApp } from "../app.ts";
 import { loadConfig } from "../config.ts";
 import { runSchema } from "../db.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
-import { accountWithPassword, emailConfig, freshIp, mailSettled, recordingPool, scratchDatabase, TestHasher } from "../itesting.ts";
+import { accountWithPassword, emailConfig, freshIp, mailSettled, recordingPool, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
@@ -47,7 +47,7 @@ const hasher = new TestHasher();
 
 before(async () => {
   db = await scratchDatabase();
-  pool = new pg.Pool({ connectionString: db.url });
+  pool = testPool({ connectionString: db.url });
   await runSchema(pool);
   app = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url }), pool, log: new LogCapture(), dist: null, hasher });
   const transport = new FakeTransport();

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
-import { scratchDatabase } from "../itesting.ts";
+import { scratchDatabase, testPool } from "../itesting.ts";
 import { afterCommit, CheckoutTimeout, CommitOutcomeUnknown, inTx, withTx } from "./tx.ts";
 
 /** What the transactions of every flow lean on (docs/design/m1-accounts.md, section 4.9). */
@@ -12,7 +12,7 @@ let pool: pg.Pool;
 
 before(async () => {
   db = await scratchDatabase();
-  pool = new pg.Pool({ connectionString: db.url, max: 2 });
+  pool = testPool({ connectionString: db.url, max: 2 });
   await pool.query("create table probe (n int)");
 });
 

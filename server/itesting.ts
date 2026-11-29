@@ -34,12 +34,49 @@ export async function scratchDatabase(): Promise<{ url: string; drop: () => Prom
       const client = new pg.Client({ connectionString: DATABASE_URL });
       await client.connect();
       try {
-        await client.query(`drop database if exists ${name} with (force)`);
+        // pg-pool's end() resolves before its clients have closed, so a
+        // test's pool can still hold backends here. A forced drop would end
+        // them with a FATAL the pool reports as an error after the test.
+        // Waiting lets them close, and a plain drop then fails where a
+        // connection was truly left open. Postgres's own drop waits a few
+        // seconds for other sessions too, but its documentation does not
+        // promise that, so the wait is here.
+        const deadline = Date.now() + DROP_WAIT_MS;
+        while (Date.now() < deadline) {
+          const { rows } = await client.query<{ n: number }>("select count(*)::int as n from pg_stat_activity where datname = $1", [name]);
+          if (rows[0]?.n === 0) break;
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        await client.query(`drop database if exists ${name}`);
       } finally {
         await client.end();
       }
     },
   };
+}
+
+/** How long drop() waits for a database's connections to close. */
+const DROP_WAIT_MS = 5_000;
+
+/** The SQLSTATE of a backend another session ended (admin_shutdown). */
+const TERMINATED = "57P01";
+
+/**
+ * A pool's `error` listener for tests. A backend ended from outside, as a
+ * dropped database or a restart test ends one, reaches an idle client as
+ * 57P01, and without a listener that error would crash the run and be
+ * blamed on whichever test opened the socket. Any other error is thrown,
+ * so it still fails the run as it would with no listener.
+ */
+export function ignoreTerminated(err: Error): void {
+  if ((err as { code?: unknown }).code !== TERMINATED) throw err;
+}
+
+/** A pool for a test, with the listener above. Every integration test makes its pools here. */
+export function testPool(config: pg.PoolConfig): pg.Pool {
+  const pool = new pg.Pool(config);
+  pool.on("error", ignoreTerminated);
+  return pool;
 }
 
 /**

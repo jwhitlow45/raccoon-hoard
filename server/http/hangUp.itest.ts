@@ -12,7 +12,7 @@ import { buildApp } from "../app.ts";
 import { withTx } from "../auth/tx.ts";
 import { runSchema } from "../db.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
-import { accountWithPassword, emailConfig, linkToken, mailSettled, scratchDatabase, TestHasher } from "../itesting.ts";
+import { accountWithPassword, emailConfig, linkToken, mailSettled, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
@@ -42,7 +42,7 @@ let reached: (() => void) | null = null;
 
 before(async () => {
   db = await scratchDatabase();
-  pool = new pg.Pool({ connectionString: db.url });
+  pool = testPool({ connectionString: db.url });
   await runSchema(pool);
   transport = new FakeTransport();
   transport.auto = true;

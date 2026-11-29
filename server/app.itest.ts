@@ -7,7 +7,7 @@ import { buildApp } from "./app.ts";
 import { loadConfig } from "./config.ts";
 import { applySchema } from "./db.ts";
 import { contentSecurityPolicy } from "./http/security.ts";
-import { DATABASE_URL } from "./itesting.ts";
+import { DATABASE_URL, testPool } from "./itesting.ts";
 import { LogCapture } from "./testing.ts";
 
 describe("the app on the development database", () => {
@@ -17,7 +17,7 @@ describe("the app on the development database", () => {
   const log = new LogCapture();
 
   before(async () => {
-    pool = new pg.Pool({ connectionString: DATABASE_URL });
+    pool = testPool({ connectionString: DATABASE_URL });
     await applySchema(pool);
     app = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL }), pool, log, dist: null });
     await app.listen({ port: 0, host: "127.0.0.1" });

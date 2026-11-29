@@ -11,7 +11,7 @@ import { buildApp } from "../app.ts";
 import { withTx } from "../auth/tx.ts";
 import { runSchema } from "../db.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
-import { accountWithPassword, emailConfig, linkToken, mailSettled, scratchDatabase, TestHasher } from "../itesting.ts";
+import { accountWithPassword, emailConfig, linkToken, mailSettled, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 import { mintConfirmLink } from "./emailLinks.ts";
 import { setSignupMode } from "./signupMode.ts";
@@ -51,7 +51,7 @@ const log = new LogCapture();
 
 before(async () => {
   db = await scratchDatabase();
-  pool = new pg.Pool({ connectionString: db.url });
+  pool = testPool({ connectionString: db.url });
   await runSchema(pool);
   await setSignupMode(pool, "open");
   transports = [new FakeTransport(), new FakeTransport()];

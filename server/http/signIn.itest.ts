@@ -9,7 +9,7 @@ import { addressHmac, addressKey } from "../auth/addressKey.ts";
 import { limitKey } from "../auth/budgets.ts";
 import { loadConfig, type Config } from "../config.ts";
 import { runSchema } from "../db.ts";
-import { accountWithPassword, freshIp, latch, recordingPool, scratchDatabase, TestHasher } from "../itesting.ts";
+import { accountWithPassword, freshIp, latch, recordingPool, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
@@ -34,7 +34,7 @@ const canaries: string[] = [PASSWORD];
 
 before(async () => {
   db = await scratchDatabase();
-  pool = new pg.Pool({ connectionString: db.url });
+  pool = testPool({ connectionString: db.url });
   await runSchema(pool);
   config = loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url });
   app = await buildApp({ config, pool, log, dist: null, hasher });

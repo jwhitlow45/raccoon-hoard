@@ -7,7 +7,7 @@ import { sha256 } from "#core/server/tokens.ts";
 import { buildApp, CLEANUP_MS } from "../app.ts";
 import { loadConfig } from "../config.ts";
 import { runSchema } from "../db.ts";
-import { scratchDatabase } from "../itesting.ts";
+import { scratchDatabase, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 import { inviteLink, liveInvites, mintInvite, pruneInvites, revokeInvite } from "./invites.ts";
 
@@ -18,7 +18,7 @@ let pool: pg.Pool;
 
 before(async () => {
   db = await scratchDatabase();
-  pool = new pg.Pool({ connectionString: db.url });
+  pool = testPool({ connectionString: db.url });
   await runSchema(pool);
 });
 

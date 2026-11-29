@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { after, before, describe, test } from "node:test";
 import pg from "pg";
 import { applySchema, runSchema } from "./db.ts";
-import { scratchDatabase } from "./itesting.ts";
+import { scratchDatabase, testPool } from "./itesting.ts";
 
 /** Milestone 0's db/schema.sql, word for word: the file a database of format 1 was first set up with. */
 async function milestone0Schema(): Promise<string> {
@@ -87,7 +87,7 @@ describe("db/schema.sql on a fresh database", () => {
 
   before(async () => {
     db = await scratchDatabase();
-    pool = new pg.Pool({ connectionString: db.url });
+    pool = testPool({ connectionString: db.url });
   });
 
   after(async () => {
@@ -118,7 +118,7 @@ describe("db/schema.sql on milestone 0's database", () => {
 
   before(async () => {
     db = await scratchDatabase();
-    pool = new pg.Pool({ connectionString: db.url });
+    pool = testPool({ connectionString: db.url });
   });
 
   after(async () => {
@@ -158,7 +158,7 @@ describe("the account tables refuse rows that break their rules", () => {
 
   before(async () => {
     db = await scratchDatabase();
-    pool = new pg.Pool({ connectionString: db.url });
+    pool = testPool({ connectionString: db.url });
     await runSchema(pool);
   });
 
@@ -270,7 +270,7 @@ describe("the account tables refuse rows that break their rules", () => {
 describe("two servers booting at once", () => {
   test("both apply the schema to one fresh database, one after the other, through the lock", async () => {
     const db = await scratchDatabase();
-    const pools = [new pg.Pool({ connectionString: db.url }), new pg.Pool({ connectionString: db.url })];
+    const pools = [testPool({ connectionString: db.url }), testPool({ connectionString: db.url })];
     try {
       await Promise.all(pools.map((p) => applySchema(p)));
       const facts = await pools[0]!.query<{ n: string }>("select count(*) as n from server_facts");

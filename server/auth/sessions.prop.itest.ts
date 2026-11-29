@@ -11,7 +11,7 @@ import { mintEmailChangeLink, mintResetLink } from "../accounts/emailLinks.ts";
 import { buildApp } from "../app.ts";
 import { loadConfig } from "../config.ts";
 import { runSchema } from "../db.ts";
-import { accountWithPassword, scratchDatabase } from "../itesting.ts";
+import { accountWithPassword, scratchDatabase, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 import { endSessions, SessionStore, type SessionRequest } from "./sessions.ts";
 import { withTx } from "./tx.ts";
@@ -55,7 +55,7 @@ const PASSWORDS = ["otter-lantern-maple-harbor-kettle", "harbor-kettle-otter-lan
 
 before(async () => {
   db = await scratchDatabase();
-  pools = [new pg.Pool({ connectionString: db.url }), new pg.Pool({ connectionString: db.url })];
+  pools = [testPool({ connectionString: db.url }), testPool({ connectionString: db.url })];
   await runSchema(pools[0]!);
   const config = loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url });
   apps = await Promise.all(pools.map((pool) => buildApp({ config, pool, log, dist: null })));

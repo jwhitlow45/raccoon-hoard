@@ -15,7 +15,7 @@ import { limitKey } from "../auth/budgets.ts";
 import { DEVELOPMENT_SECRET_KEY, loadConfig } from "../config.ts";
 import { runSchema } from "../db.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
-import { accountWithPassword, EMAIL_ORIGIN, emailConfig, freshIp, mailSettled, recordingPool, scratchDatabase, TestHasher } from "../itesting.ts";
+import { accountWithPassword, EMAIL_ORIGIN, emailConfig, freshIp, mailSettled, recordingPool, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 import { contentSecurityPolicy, widgetPagePolicy } from "./security.ts";
 
@@ -53,7 +53,7 @@ const canaries: string[] = [PASSWORD];
 
 before(async () => {
   db = await scratchDatabase();
-  pool = new pg.Pool({ connectionString: db.url });
+  pool = testPool({ connectionString: db.url });
   await runSchema(pool);
   cloudflare = new MockAgent();
   cloudflare.disableNetConnect();

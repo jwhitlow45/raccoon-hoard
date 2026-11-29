@@ -10,7 +10,7 @@ import { after, before, test } from "node:test";
 import pg from "pg";
 import { setSignupMode } from "./accounts/signupMode.ts";
 import { runSchema } from "./db.ts";
-import { scratchDatabase } from "./itesting.ts";
+import { scratchDatabase, testPool } from "./itesting.ts";
 
 /**
  * The boot line `sign-up mode` (docs/design/m1-accounts.md, section 2 and
@@ -25,7 +25,7 @@ let mailDir: string;
 
 before(async () => {
   db = await scratchDatabase();
-  pool = new pg.Pool({ connectionString: db.url });
+  pool = testPool({ connectionString: db.url });
   await runSchema(pool);
   mailDir = mkdtempSync(path.join(tmpdir(), "hoard-boot-mail-"));
 });

@@ -15,7 +15,7 @@ import { withTx } from "./auth/tx.ts";
 import { loadConfig } from "./config.ts";
 import { runSchema } from "./db.ts";
 import { makeCertificate, startConnectProxy, startSmtpStub, type Certificate, type ConnectProxy, type SmtpStub } from "./fixtures/smtpStub.ts";
-import { insertAccount, scratchDatabase } from "./itesting.ts";
+import { insertAccount, scratchDatabase, testPool } from "./itesting.ts";
 import { LogCapture } from "./testing.ts";
 
 /**
@@ -36,7 +36,7 @@ let allStderr = "";
 
 before(async () => {
   db = await scratchDatabase();
-  pool = new pg.Pool({ connectionString: db.url });
+  pool = testPool({ connectionString: db.url });
   await runSchema(pool);
 });
 

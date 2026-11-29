@@ -11,7 +11,7 @@ import { addressHmac, addressKey } from "../auth/addressKey.ts";
 import { DEVELOPMENT_SECRET_KEY } from "../config.ts";
 import { runSchema } from "../db.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
-import { accountWithPassword, EMAIL_ORIGIN, emailConfig, freshIp, linkToken, mailSettled, scratchDatabase, TestHasher } from "../itesting.ts";
+import { accountWithPassword, EMAIL_ORIGIN, emailConfig, freshIp, linkToken, mailSettled, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
@@ -40,7 +40,7 @@ const key = addressKey(DEVELOPMENT_SECRET_KEY);
 
 before(async () => {
   db = await scratchDatabase();
-  pool = new pg.Pool({ connectionString: db.url });
+  pool = testPool({ connectionString: db.url });
   await runSchema(pool);
   transport = new FakeTransport();
   otherTransport = new FakeTransport();

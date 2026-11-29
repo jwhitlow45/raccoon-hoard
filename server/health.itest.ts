@@ -5,7 +5,7 @@ import type { FastifyInstance } from "fastify";
 import pg from "pg";
 import { buildApp, HEALTH_DATABASE_MS } from "./app.ts";
 import { loadConfig } from "./config.ts";
-import { DATABASE_URL } from "./itesting.ts";
+import { DATABASE_URL, testPool } from "./itesting.ts";
 import { LogCapture } from "./testing.ts";
 
 /**
@@ -55,7 +55,7 @@ before(async () => {
   through.port = String((hop.server.address() as AddressInfo).port);
   // The pool's size and connection wait, as server/db.ts sets them, so the
   // stalled checks can fill it.
-  pool = new pg.Pool({ connectionString: through.toString(), max: 10, connectionTimeoutMillis: 5_000 });
+  pool = testPool({ connectionString: through.toString(), max: 10, connectionTimeoutMillis: 5_000 });
   app = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL }), pool, log: new LogCapture(), dist: null });
 });
 

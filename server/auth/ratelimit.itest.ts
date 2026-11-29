@@ -6,7 +6,7 @@ import pg from "pg";
 import { buildApp, CLEANUP_MS } from "../app.ts";
 import { loadConfig } from "../config.ts";
 import { runSchema } from "../db.ts";
-import { scratchDatabase } from "../itesting.ts";
+import { scratchDatabase, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 import { SlowLimits, type Verdict } from "./ratelimit.ts";
 import { withTx } from "./tx.ts";
@@ -22,7 +22,7 @@ let limits: SlowLimits;
 
 before(async () => {
   db = await scratchDatabase();
-  pool = new pg.Pool({ connectionString: db.url });
+  pool = testPool({ connectionString: db.url });
   await runSchema(pool);
   limits = new SlowLimits(pool);
 });
@@ -90,7 +90,7 @@ describe("reserve()", () => {
 
   test("two app instances at a budget's last slot let one through", async () => {
     // A second pool is a second app instance: its own connections, the same database.
-    const other = new pg.Pool({ connectionString: db.url });
+    const other = testPool({ connectionString: db.url });
     const otherLimits = new SlowLimits(other);
     try {
       const key = testKey();
@@ -177,14 +177,14 @@ describe("counts in Postgres", () => {
   test("survive a new app on the same database", async () => {
     const budget = testKey();
     const failures = testKey();
-    const before = new pg.Pool({ connectionString: db.url });
+    const before = testPool({ connectionString: db.url });
     const old = new SlowLimits(before);
     for (let i = 0; i < 2; i++) assert.equal(await reserve(budget, HOUR, 2, before, old), null);
     await old.record(before, Array.from({ length: 25 }, () => failures));
     await before.end();
 
     // Another process: a new pool and a new SlowLimits, nothing carried over in memory.
-    const restarted = new pg.Pool({ connectionString: db.url });
+    const restarted = testPool({ connectionString: db.url });
     try {
       const fresh = new SlowLimits(restarted);
       assert.notEqual(await reserve(budget, HOUR, 2, restarted, fresh), null);

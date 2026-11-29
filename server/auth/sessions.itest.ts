@@ -9,7 +9,7 @@ import { buildApp, CLEANUP_MS } from "../app.ts";
 import { loadConfig, type Config } from "../config.ts";
 import { runSchema } from "../db.ts";
 import { CLEAR_SITE_DATA } from "../http/account.ts";
-import { accountWithPassword, insertAccount, scratchDatabase, TestHasher } from "../itesting.ts";
+import { accountWithPassword, insertAccount, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 import { COOKIE_MAX_AGE_S, endSessions, PREVIOUS_TOKEN_SIGN_OUT_S, SESSION_CAP, SessionStore, type EndTarget, type SessionRequest, type SessionRow } from "./sessions.ts";
 import { withTx, type Queryable } from "./tx.ts";
@@ -40,7 +40,7 @@ const canaries: string[] = [];
 
 before(async () => {
   db = await scratchDatabase();
-  pool = new pg.Pool({ connectionString: db.url });
+  pool = testPool({ connectionString: db.url });
   await runSchema(pool);
   config = loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url });
   app = await buildApp({ config, pool, log, dist: null });
@@ -651,7 +651,7 @@ describe("two app instances", () => {
   }
 
   test("sign-ins that swap two devices between two accounts at once both finish", async () => {
-    const other = new pg.Pool({ connectionString: db.url });
+    const other = testPool({ connectionString: db.url });
     const otherStore = new SessionStore(other, { name: "hoard", secure: false });
     try {
       for (let round = 0; round < 4; round++) {

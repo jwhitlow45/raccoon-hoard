@@ -7,7 +7,7 @@ import { runSettings } from "#core/testing/property.ts";
 import { SlowLimits } from "../auth/ratelimit.ts";
 import { runSchema } from "../db.ts";
 import { FakeTransport, RecordingLog } from "../fixtures/mailFakes.ts";
-import { insertAccount, scratchDatabase } from "../itesting.ts";
+import { insertAccount, scratchDatabase, testPool } from "../itesting.ts";
 import { KIND_RULES, type InviteMail, type Lane, type MailKind } from "./budgets.ts";
 import { MailQueue, type MailJob, type Prepared } from "./queue.ts";
 import { testEmail } from "./texts.ts";
@@ -39,8 +39,8 @@ let other: pg.Pool;
 
 before(async () => {
   db = await scratchDatabase();
-  pool = new pg.Pool({ connectionString: db.url });
-  other = new pg.Pool({ connectionString: db.url });
+  pool = testPool({ connectionString: db.url });
+  other = testPool({ connectionString: db.url });
   await runSchema(pool);
 });
 

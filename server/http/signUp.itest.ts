@@ -10,7 +10,7 @@ import { buildApp } from "../app.ts";
 import { limitKey } from "../auth/budgets.ts";
 import { loadConfig, type Config } from "../config.ts";
 import { runSchema } from "../db.ts";
-import { freshIp, scratchDatabase, TestHasher } from "../itesting.ts";
+import { freshIp, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
@@ -33,7 +33,7 @@ const canaries: string[] = [PASSWORD];
 
 before(async () => {
   db = await scratchDatabase();
-  pool = new pg.Pool({ connectionString: db.url });
+  pool = testPool({ connectionString: db.url });
   await runSchema(pool);
   config = loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url });
   app = await buildApp({ config, pool, log, dist: null, hasher });
@@ -316,7 +316,7 @@ describe("signing up from an invite", () => {
 
 describe("races between app instances", () => {
   test("two sign-ups for one address at once make one account and one 409, and spend one use", async () => {
-    const otherPool = new pg.Pool({ connectionString: db.url });
+    const otherPool = testPool({ connectionString: db.url });
     const other = await buildApp({ config, pool: otherPool, log, dist: null, hasher });
     try {
       for (let round = 0; round < 4; round++) {
@@ -336,7 +336,7 @@ describe("races between app instances", () => {
   });
 
   test("a burst probing taken addresses from one client address, across two instances, records exactly the free 20 before the delay answers", async () => {
-    const otherPool = new pg.Pool({ connectionString: db.url });
+    const otherPool = testPool({ connectionString: db.url });
     const other = await buildApp({ config, pool: otherPool, log, dist: null, hasher });
     try {
       const taken: string[] = [];
@@ -366,7 +366,7 @@ describe("races between app instances", () => {
   });
 
   test("two sign-ups at an invite's last use make one account and one 410", async () => {
-    const otherPool = new pg.Pool({ connectionString: db.url });
+    const otherPool = testPool({ connectionString: db.url });
     const other = await buildApp({ config, pool: otherPool, log, dist: null, hasher });
     try {
       for (let round = 0; round < 4; round++) {
