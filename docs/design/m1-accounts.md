@@ -307,7 +307,7 @@ An account keeps at most 50 sessions (section 4.3). Sign-ups from invites never 
 
 The hashing queue is core's `PasswordHasher` at `DEFAULT_HASHING_QUEUE`: 2 hashes at once and 8 waiting, then `429 busy`. No transaction is held open across a hash.
 
-**Breached-password check** (`PWNED_PASSWORDS=1`): a new password's SHA-1 prefix, 5 hex characters, goes to `https://api.pwnedpasswords.com/range/<prefix>` with `Add-Padding: true` through the strict port, for 5 seconds. A match refuses it as `breached`. SHA-1 is used only as this API's lookup key, never for storage or integrity (D-261129-19). If the API does not answer, the password is taken and the failure logged, since the check is an extra on top of the length and list rules, and failing closed would stop every sign-up and reset while the API is down.
+**Breached-password check** (`PWNED_PASSWORDS=1`): a new password's SHA-1 prefix, 5 hex characters, goes to `https://api.pwnedpasswords.com/range/<prefix>` with `Add-Padding: true` through the strict port, for 5 seconds. A match refuses it as `breached`. SHA-1 is used only as this API's lookup key, never for storage or integrity (D-261129-19). If the API does not answer, or its answer is not well-formed range rows, the password is taken and the failure logged, since the check is an extra on top of the length and list rules, and failing closed would stop every sign-up and reset while the API is down.
 
 ## 7. Screens
 

@@ -253,7 +253,8 @@ The app follows the classic principles of Saltzer and Schroeder:
   Passwords range API reports, as `breached`, before the hash. Only the
   first 5 hex characters of the SHA-1 of its NFC form leave the server,
   asking for a padded answer, and an API that does not answer within 5
-  seconds lets the password through with a log line, since the check is
+  seconds, or answers with anything but well-formed range rows, lets the
+  password through with a log line, never as clear without one, since the check is
   an extra on top of the rules above ([Security decisions](#security-decisions),
   item 2, [pwned.ts](../server/auth/pwned.ts),
   [tests](../server/auth/pwned.test.ts),

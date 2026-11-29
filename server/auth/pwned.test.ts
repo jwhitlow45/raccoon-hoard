@@ -21,6 +21,9 @@ const DOWN = "harbor-kettle-otter-lantern-maple-down";
 const SLOW = "harbor-kettle-otter-lantern-maple-slow";
 const HUGE = "harbor-kettle-otter-lantern-maple-huge";
 const LOWER = "harbor-kettle-otter-lantern-maple-lower";
+const HTML = "harbor-kettle-otter-lantern-maple-html";
+const EMPTY = "harbor-kettle-otter-lantern-maple-empty";
+const MANGLED = "harbor-kettle-otter-lantern-maple-mangled";
 
 function sha1(text: string): string {
   return createHash("sha1").update(text, "utf8").digest("hex").toUpperCase();
@@ -54,6 +57,10 @@ function rangeApi(): { agent: MockAgent; seen: Seen[] } {
       if (asked === prefix(BREACHED)) return { statusCode: 200, data: padded([`${suffix(BREACHED)}:3861493`]) };
       if (asked === prefix(PADDED)) return { statusCode: 200, data: padded([`${suffix(PADDED)}:0`]) };
       if (asked === prefix(LOWER)) return { statusCode: 200, data: padded([`${suffix(LOWER).toLowerCase()}:2`]) };
+      if (asked === prefix(HTML)) return { statusCode: 200, data: "<!doctype html><title>Down for maintenance</title>" };
+      if (asked === prefix(EMPTY)) return { statusCode: 200, data: "" };
+      // Rows of the right shape around one that is cut short, as a proxy might leave an answer.
+      if (asked === prefix(MANGLED)) return { statusCode: 200, data: padded([suffix(MANGLED).slice(0, 20)]) };
       return { statusCode: 200, data: padded([]) };
     })
     .persist();
@@ -91,6 +98,10 @@ describe("breachedPassword", () => {
     const [a, b] = api.seen.slice(before);
     assert.equal(a?.path, `/range/${prefix("café-harbor-kettle-otter-lantern")}`);
     assert.equal(a?.path, b?.path);
+  });
+
+  test("a 200 that is not range rows is unavailable, never clear: a page, an empty answer and a row cut short", async () => {
+    for (const password of [HTML, EMPTY, MANGLED]) assert.equal(await breachedPassword(api.agent, password), "unavailable", password);
   });
 
   test("an error status, a timeout, an answer far too long for a range and a network error are unavailable", async () => {

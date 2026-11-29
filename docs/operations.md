@@ -233,8 +233,8 @@ the server looked for. It is off by default.
    ```
 
 The check is an extra on top of the length, common-password and personal
-rules. When the API does not answer within 5 seconds, the password is
-taken and the server's log writes `breach check unavailable` at warn, so
+rules. When the API does not answer within 5 seconds, or answers with
+anything but its range rows, the password is taken and the server's log writes `breach check unavailable` at warn, so
 an outage never stops sign-ups, resets or password changes. Neither the
 password nor its hash reaches the log.
 

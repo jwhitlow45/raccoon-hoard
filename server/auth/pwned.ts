@@ -58,15 +58,33 @@ export async function breachedPassword(dispatcher: Dispatcher, password: string,
       text += decoder.decode(chunk, { stream: true });
       if (text.length > ANSWER_MAX) return "unavailable";
     }
-    // Each line is `SUFFIX:COUNT`. A padding line has a count of 0.
-    for (const line of text.split("\n")) {
-      const [found, count] = line.trim().split(":");
-      if (found?.toUpperCase() === suffix && Number(count) > 0) return "breached";
-    }
-    return "clear";
+    return rangeVerdict(text, suffix);
   } catch {
     return "unavailable";
   }
+}
+
+/** One line of a range answer: the hash's other 35 hex characters, a colon and how many times it was seen. A padding line counts 0. */
+const RANGE_ROW = /^([0-9A-F]{35}):(\d+)$/i;
+
+/**
+ * What a range answer says of `suffix`. Only well-formed rows count: an
+ * empty answer, or one with any other line, such as an error page sent
+ * with a 200, is unavailable, never clear, so the warning is logged.
+ */
+function rangeVerdict(text: string, suffix: string): BreachResult {
+  let rows = 0;
+  let breached = false;
+  for (const line of text.split("\n")) {
+    const trimmed = line.trim();
+    if (trimmed === "") continue;
+    const row = RANGE_ROW.exec(trimmed);
+    if (!row) return "unavailable";
+    rows++;
+    if (row[1]!.toUpperCase() === suffix && Number(row[2]) > 0) breached = true;
+  }
+  if (rows === 0) return "unavailable";
+  return breached ? "breached" : "clear";
 }
 
 /**
