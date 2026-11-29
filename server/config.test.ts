@@ -59,6 +59,16 @@ describe("loadConfig", () => {
     }
   });
 
+  test("TRUST_CF_CONNECTING_IP is 0 unless set to 1, and anything else stops the boot", () => {
+    assert.equal(loadConfig(base).TRUST_CF_CONNECTING_IP, "0");
+    assert.equal(loadConfig({ ...base, TRUST_CF_CONNECTING_IP: "" }).TRUST_CF_CONNECTING_IP, "0");
+    assert.equal(loadConfig({ ...base, TRUST_CF_CONNECTING_IP: "1" }).TRUST_CF_CONNECTING_IP, "1");
+    assert.equal(loadConfig({ ...production, TRUST_CF_CONNECTING_IP: "1" }).TRUST_CF_CONNECTING_IP, "1");
+    for (const value of ["true", "yes", "2", " 1"]) {
+      assert.throws(() => loadConfig({ ...base, TRUST_CF_CONNECTING_IP: value }), /TRUST_CF_CONNECTING_IP/, value);
+    }
+  });
+
   test("an egress proxy must be an http or https URL", () => {
     assert.throws(() => loadConfig({ ...base, EGRESS_STRICT_PROXY: "egress:3128" }), /EGRESS_STRICT_PROXY/);
     assert.throws(() => loadConfig({ ...base, EGRESS_PUBLIC_PROXY: "socks5://egress:1080" }), /EGRESS_PUBLIC_PROXY/);

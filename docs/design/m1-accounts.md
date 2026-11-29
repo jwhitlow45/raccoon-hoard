@@ -405,6 +405,21 @@ The owner's decisions on this note, logged on 2026-11-29. The body cites each by
 - **D-261129-26.** Trusted Types never gives way on the app's pages. If Cloudflare's script fails under it, the widget moves to a same-origin iframe page (section 6).
 - **D-261129-27.** Mail a signed-in account asks for itself has its own allowance keyed by account (sections 4.5, 4.6 and 6).
 
+## As built
+
+Where the build departs from this note, commit by commit, and why.
+
+### Commits 1 and 2: the tables, the client address and the limits
+
+- **Settings.** Commit 2 adds `TRUST_CF_CONNECTING_IP` only. `SIGNUPS_PER_IP_PER_DAY` and `SIGNUPS_PER_DAY` arrive with open sign-up in commit 9, which reads them, so no build documents a setting that does nothing. Section 12 names commit 2, not commit 9, among the commits that add variables, so commit 9 joins that list.
+- **`TRUST_CF_CONNECTING_IP` in compose** is `${TRUST_CF_CONNECTING_IP:-0}`, set in `.env`, where RaccoonVTT's compose fixes it at `1`. This file names a reverse proxy as well as a tunnel for the front end, and a proxy that passes the header on would let anyone claim any address, so trusting it is the operator's choice, as section 2's default says.
+- **The request limiter's 429** is `{error: "rate_limited"}`, which the app's error handler sends for the limiter's own error, with the `Retry-After` the limiter set. RaccoonVTT leaves that answer to Fastify's default handler, which Hoard's handler would turn into a `500`. Each refusal logs `rate limited` with `limit` set to the key's family, `ip` or `s` (Appendix I).
+- **The request limiter takes a session lookup**, which commit 4 passes. Until then every request counts per address.
+- **`SlowLimits`** keeps RaccoonVTT's window, record and growing delay as public methods, since the keys that use them arrive with their routes. A window longer than the day of rows the prune keeps is refused, since it would count short.
+- **`reserve()`'s lock** is `pg_advisory_xact_lock` on 64 bits of a SHA-256 of the key, so two budgets share a lock only by a collision too rare to plan for. It is taken in its own statement before the count, which under read committed then sees the slot that the lock's last holder took.
+- **The hourly cleanup** is a timer in `server/app.ts`, where RaccoonVTT keeps its in `server/auth/plugin.ts`, a file Hoard has no other use for yet. In commit 2 it prunes `rate_events` only, and the commits that add sessions, links and invites add theirs to it.
+- **`ip-address`**, which `@fastify/rate-limit` needs, is pinned to 10.7.4 in the lockfile, RaccoonVTT's version, since the newest was days old.
+
 ## Appendix A. Measured numbers
 
 - **The common-password list at 15 characters:** of its 10,001 entries, one has 15 or more characters (`films+pic+galeries`), counted with `awk 'length($0)>=15'` over `core/server/common-passwords.txt` without its header.

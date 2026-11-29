@@ -29,6 +29,12 @@ const Env = z.object({
   EGRESS_STRICT_PROXY: proxyUrl.optional(),
   EGRESS_PUBLIC_PROXY: proxyUrl.optional(),
   SECRET_KEY: z.string().optional(),
+  /**
+   * `1` takes the client address from CF-Connecting-IP, for a front end that
+   * overwrites that header with the real address, as Cloudflare does. Left
+   * at `0`, the socket's address (server/auth/clientIp.ts).
+   */
+  TRUST_CF_CONNECTING_IP: z.enum(["0", "1"]).default("0"),
 });
 
 export type Config = Omit<z.infer<typeof Env>, "SECRET_KEY"> & {

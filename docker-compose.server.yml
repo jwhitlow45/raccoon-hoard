@@ -79,6 +79,13 @@ services:
       # reads HTTPS_PROXY.
       - EGRESS_STRICT_PROXY=http://egress:3128
       - EGRESS_PUBLIC_PROXY=http://egress:3129
+      # Set TRUST_CF_CONNECTING_IP=1 in .env when the front end overwrites
+      # CF-Connecting-IP with each visitor's real address, as Cloudflare
+      # does, so the rate limits count each visitor. Left at 0, every request
+      # counts as the front end's own address, and the whole site shares one
+      # set of limits. Never set it behind a proxy that passes the header on
+      # from the visitor, who could then claim any address.
+      - TRUST_CF_CONNECTING_IP=${TRUST_CF_CONNECTING_IP:-0}
     depends_on:
       postgres:
         condition: service_healthy

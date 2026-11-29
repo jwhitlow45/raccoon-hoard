@@ -160,7 +160,7 @@ backups and exports.
 | Boundary | What crosses it | How it is guarded |
 | --- | --- | --- |
 | The internet to the front end | Every request and WebSocket message | TLS at the front end, then every check below |
-| The front end to the app | Requests and the client's address | The app believes a forwarded client address only when `TRUST_CF_CONNECTING_IP=1` says the front end overwrites it, as in RaccoonVTT |
+| The front end to the app | Requests and the client's address | The app believes a forwarded client address only when `TRUST_CF_CONNECTING_IP=1` says the front end overwrites it, as in RaccoonVTT ([clientIp.ts](../server/auth/clientIp.ts)) |
 | The app to Postgres | Queries | An internal network with nothing else on it, parameterized SQL, and a database role that owns only the app's schema |
 | The app to the internet | Email, Turnstile checks, images by URL, D&D Beyond characters | An egress proxy with a strict port for named hosts and a public-image port that refuses private addresses, and every response treated as hostile |
 | One campaign to another, one role to another, one audience to another | HTTP actions, WebSocket messages and co-editing updates | The caller's membership row read on every request, one permission module for every action, and one projection per viewer for every read |
@@ -311,17 +311,32 @@ The app follows the classic principles of Saltzer and Schroeder:
 
 ### Rate limits
 
-- One function is the only source of a client address, as `clientIp()` is
-  in RaccoonVTT, and every limiter and the request log use it.
+- One function, [`clientIp()`](../server/auth/clientIp.ts) as in
+  RaccoonVTT, is the only source of a client address. The request limiter
+  and the request log use it
+  ([ratelimit.test.ts](../server/auth/ratelimit.test.ts),
+  [log.test.ts](../server/log.test.ts)), and so must every slow limit that
+  counts per address, through [`ipKey()`](../server/auth/ipKey.ts), which
+  counts an IPv6 /64 as one address.
 - Everyday limits count per session: 600 requests a minute for a signed-in
   session, with static files exempt, and 120 a minute per address without
   one. Requests are classified by the route they reach, never the raw URL,
-  so a percent-encoded path cannot skip a limit.
+  so a percent-encoded path cannot skip a limit. A limited request answers
+  `429` with `Retry-After` and no `x-ratelimit-*` headers, so no header
+  tells two answers apart. The limiter does all of this
+  ([ratelimit.ts](../server/auth/ratelimit.ts),
+  [tests](../server/auth/ratelimit.test.ts)). Until sessions are built,
+  every request counts per address.
 - Every expensive action also has a limit per address and per campaign
   that a new session does not reset.
 - Slow limit state (sign-ups a day, failure counts and challenges, and
   emails sent) is kept in Postgres, so a restart resets nothing, and rows
-  older than a day are deleted hourly.
+  older than a day are deleted hourly
+  ([ratelimit.ts](../server/auth/ratelimit.ts),
+  [tests](../server/auth/ratelimit.itest.ts)). When two requests reach a
+  budget's last slot at once, on one app instance or several, a lock on the
+  budget's key lets only one of them take it
+  ([race tests](../server/auth/ratelimit.prop.itest.ts)).
 
 ### Email confirmation and reset tokens
 
@@ -769,9 +784,11 @@ network that the two stacks share.
 ### Logs
 
 - Request logs carry the method, the route's pattern, the status, the time
-  taken and the client address. They never carry headers, cookies, bodies
-  or query strings, since a query string can hold search text. Tokens
-  travel in fragments, bodies and headers, so they stay out of the logs.
+  taken and the client address, the one the rate limits count
+  ([log.ts](../server/log.ts), [log.test.ts](../server/log.test.ts)). They
+  never carry headers, cookies, bodies or query strings, since a query
+  string can hold search text. Tokens travel in fragments, bodies and
+  headers, so they stay out of the logs.
 - Security events are logged by ID: sign-ins and failed sign-ins (with the
   account ID when the address matches one, never the address typed),
   password and email changes, resets, session revocations, invites, role

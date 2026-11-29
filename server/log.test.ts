@@ -227,3 +227,29 @@ describe("the app's log", () => {
     assert.ok(log.entries().some((e) => e.msg === "deep child line"));
   });
 });
+
+describe("the request line's client address", () => {
+  /** The address the incoming line of one request names. */
+  async function loggedAddress(trust: "0" | "1", headers: Record<string, string>): Promise<unknown> {
+    const log = new LogCapture();
+    const pool = deadPool();
+    const app = await buildApp({ config: testConfig({ TRUST_CF_CONNECTING_IP: trust }), pool, log, dist: null });
+    try {
+      await app.inject({ url: "/api/missing", remoteAddress: "10.0.0.2", headers });
+      const incoming = log.entries().find((e) => e.msg === "incoming request");
+      return (incoming?.req as { remoteAddress?: unknown } | undefined)?.remoteAddress;
+    } finally {
+      await app.close();
+      await pool.end();
+    }
+  }
+
+  test("is CF-Connecting-IP's with TRUST_CF_CONNECTING_IP=1, as the limits count it", async () => {
+    assert.equal(await loggedAddress("1", { "cf-connecting-ip": "198.51.100.7" }), "198.51.100.7");
+    assert.equal(await loggedAddress("1", {}), "10.0.0.2", "the socket's when the header is missing");
+  });
+
+  test("is the socket's otherwise, whatever the header says", async () => {
+    assert.equal(await loggedAddress("0", { "cf-connecting-ip": "198.51.100.7" }), "10.0.0.2");
+  });
+});

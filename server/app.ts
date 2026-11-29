@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import type pg from "pg";
 import type { ApiErrorCode } from "#shared/apiErrors.ts";
+import { registerRequestLimits, RequestLimited, SlowLimits } from "./auth/ratelimit.ts";
 import type { Config } from "./config.ts";
 import { registerSecurity, securityHeaders } from "./http/security.ts";
 import { registerStatic } from "./http/static.ts";
@@ -20,6 +21,9 @@ export type AppDeps = {
 /** How long /healthz waits for the database before it reports it unreachable. */
 export const HEALTH_DATABASE_MS = 2_000;
 
+/** How often the slow limits' old rows are deleted (docs/design/m1-accounts.md, section 6). */
+export const CLEANUP_MS = 3_600_000;
+
 const DIST = fileURLToPath(new URL("../dist/", import.meta.url));
 
 /**
@@ -31,7 +35,10 @@ const DIST = fileURLToPath(new URL("../dist/", import.meta.url));
  */
 export async function buildApp({ config, pool, log, dist }: AppDeps): Promise<FastifyInstance> {
   const app = Fastify({
-    logger: log !== undefined || config.NODE_ENV !== "test" ? loggerOptions({ level: config.production ? "info" : "debug", destination: log }) : false,
+    logger:
+      log !== undefined || config.NODE_ENV !== "test"
+        ? loggerOptions({ level: config.production ? "info" : "debug", destination: log, trustCfConnectingIp: config.TRUST_CF_CONNECTING_IP === "1" })
+        : false,
     // cloudflared keeps idle origin connections for 90 s. A shorter Node
     // keep-alive makes it reuse sockets Node already closed, which shows up
     // as sporadic 502s (as RaccoonVTT found).
@@ -62,14 +69,27 @@ export async function buildApp({ config, pool, log, dist }: AppDeps): Promise<Fa
       req.log.info("the client closed the request before sending all of it");
       return reply.code(400).send({ error: "bad_request" satisfies ApiErrorCode });
     }
+    if (err instanceof RequestLimited) return reply.code(429).send({ error: "rate_limited" satisfies ApiErrorCode });
     const status = clientErrorStatus(err);
     if (status !== null) return reply.code(status).send({ error: "bad_request" satisfies ApiErrorCode });
     req.log.error({ err }, "request failed");
     return reply.code(500).send({ error: "internal" satisfies ApiErrorCode });
   });
 
-  // Headers and CSRF before anything else, so they cover every route.
+  // Headers and CSRF before anything else, so they cover every route, a
+  // limited one's 429 included.
   registerSecurity(app, config);
+  // Before every route, since the limiter covers only routes added after it.
+  await registerRequestLimits(app, { config });
+
+  // Slow-limit rows older than every window, hourly. Unref'd so the timer
+  // never keeps a test process alive.
+  const limits = new SlowLimits(pool);
+  const cleanup = setInterval(() => {
+    void limits.prune().catch((err: unknown) => app.log.warn({ err }, "hourly cleanup failed"));
+  }, CLEANUP_MS);
+  cleanup.unref();
+  app.addHook("onClose", async () => clearInterval(cleanup));
 
   // The database's state only, never its address or error (the log has the error).
   app.get("/healthz", async (req, reply) => {

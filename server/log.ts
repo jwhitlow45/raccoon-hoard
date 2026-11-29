@@ -1,11 +1,14 @@
 import type { FastifyReply, FastifyRequest, FastifyServerOptions } from "fastify";
+import { clientIp } from "./auth/clientIp.ts";
 
 /**
  * The server's logger: Fastify's pino with what a log line may carry cut
  * down to what docs/assurance-case.md ("Logs") allows. A request line holds
  * the method, the route's pattern, the client address, and when it ends the
  * status and the time taken. It never holds headers, cookies, bodies or the
- * query string.
+ * query string. The client address is the one the rate limits count
+ * (server/auth/clientIp.ts), not Fastify's `req.ip`, which behind the front
+ * end is always the front end's own.
  *
  * Beyond that, three layers scrub what code logs by mistake, as a backstop
  * and never the main defense: a field whose name says it holds a secret
@@ -159,8 +162,8 @@ export function serializeError(err: unknown): Record<string, unknown> {
 }
 
 /** The request as a line may show it: the route's pattern, or a fixed marker when no route matched. */
-export function serializeRequest(req: FastifyRequest): Record<string, unknown> {
-  return { method: req.method, url: req.routeOptions?.url ?? NO_ROUTE, remoteAddress: req.ip };
+export function serializeRequest(req: FastifyRequest, trustCfConnectingIp: boolean): Record<string, unknown> {
+  return { method: req.method, url: req.routeOptions?.url ?? NO_ROUTE, remoteAddress: clientIp(req, trustCfConnectingIp) };
 }
 
 export function serializeResponse(reply: Pick<FastifyReply, "statusCode">): Record<string, unknown> {
@@ -175,14 +178,14 @@ export type LogDestination = { write(line: string): unknown };
 
 type LoggerOptions = Exclude<NonNullable<FastifyServerOptions["logger"]>, boolean>;
 
-export function loggerOptions(opts: { level: string; destination?: LogDestination }): LoggerOptions {
+export function loggerOptions(opts: { level: string; destination?: LogDestination; trustCfConnectingIp: boolean }): LoggerOptions {
   const destination = opts.destination ?? process.stdout;
   return {
     level: opts.level,
     // The last layer: whatever reached the line, including a child logger's bindings.
     stream: { write: (line: string) => void destination.write(scrubLine(line)) },
     serializers: {
-      req: serializeRequest as never,
+      req: ((req: FastifyRequest) => serializeRequest(req, opts.trustCfConnectingIp)) as never,
       res: serializeResponse as never,
       err: serializeError as never,
     },
