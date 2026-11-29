@@ -81,13 +81,26 @@ export function forgetLinkSecret(): void {
 }
 
 /**
- * An outcome a link's page reached, such as "Email confirmed." or the
- * address a sign-up link went to, bound to the link it came from. It stays
- * when the page drops that link's spent secret, and goes when another link
- * opens in the same tab, which changes only the hash, so the page shows
- * the new link rather than the last one's outcome.
+ * Whether `link`, the secret a page read as it sent a request, is still
+ * the one this tab holds. A link opened in the same tab since then
+ * replaced it, and the earlier request's answer must then leave the page
+ * alone: no clearing, no outcome, no error words and no navigation, so the
+ * newer link is not wiped by the older one's answer. A secret is a new
+ * object for each link opened, so identity says which link it was.
  */
-export function useLinkOutcome<T>(): [T | null, (outcome: T) => void] {
+export function linkStillOpen(link: LinkSecret | null): boolean {
+  return taken === link;
+}
+
+/**
+ * An outcome a link's page reached, such as "Email confirmed." or the
+ * address a sign-up link went to, bound to `from`, the link it came from
+ * as its request read it. It stays when the page drops that link's spent
+ * secret, and goes when another link opens in the same tab, which changes
+ * only the hash, so the page shows the new link rather than the last
+ * one's outcome.
+ */
+export function useLinkOutcome<T>(): [T | null, (outcome: T, from: LinkSecret | null) => void] {
   const secret = useLinkSecret();
   const [held, setHeld] = useState<{ outcome: T; from: LinkSecret | null } | null>(null);
   // A secret is a new object for each link opened, so any other one is a new link.
@@ -95,6 +108,6 @@ export function useLinkOutcome<T>(): [T | null, (outcome: T) => void] {
   useEffect(() => {
     if (stale) setHeld(null);
   }, [stale]);
-  const set = useCallback((outcome: T) => setHeld({ outcome, from: linkSecret() }), []);
+  const set = useCallback((outcome: T, from: LinkSecret | null) => setHeld({ outcome, from }), []);
   return [held === null || stale ? null : held.outcome, set];
 }

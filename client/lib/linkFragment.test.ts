@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { captureLinkFragment, forgetLinkSecret, linkSecret, parseLinkFragment } from "./linkFragment.ts";
+import { captureLinkFragment, forgetLinkSecret, linkSecret, linkStillOpen, parseLinkFragment } from "./linkFragment.ts";
 
 /** A sign-up invite's link and an email link (docs/design/m1-accounts.md, section 4.1). */
 
@@ -101,4 +101,19 @@ test("a path that starts with // stays on this origin, so the app still starts, 
       forgetLinkSecret();
     }
   }
+});
+
+test("a request's link is still open only until another link opens, even one with the same token, or the page drops it", () => {
+  const token = "zyx987_-zyx987_-zyx987_-zyx987_-zyx987_-zyx";
+  const first = liveLocation(`https://hoard.example.com/confirm#token=${token}`);
+  captureLinkFragment(first.loc, first.replace);
+  const asked = linkSecret();
+  assert.equal(linkStillOpen(asked), true);
+  const again = liveLocation(`https://hoard.example.com/confirm#token=${token}`);
+  captureLinkFragment(again.loc, again.replace);
+  assert.equal(linkStillOpen(asked), false, "the same link opened again is a new one");
+  const current = linkSecret();
+  forgetLinkSecret();
+  assert.equal(linkStillOpen(current), false);
+  assert.equal(linkStillOpen(null), true, "with no link, a request made without one still holds");
 });

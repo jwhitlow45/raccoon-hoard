@@ -8,7 +8,7 @@ import { useTurnstile } from "../components/Turnstile.tsx";
 import { commonWords, passwordWords, PASSWORD_REASONS, signUpSent, signUpSlowedWords, slowedWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, inviteWorks, signUpByEmail, signUpWithInvite } from "../lib/api.ts";
 import { checkRefusal, checkSend } from "../lib/challenge.ts";
-import { forgetLinkSecret, useLinkOutcome, useLinkSecret } from "../lib/linkFragment.ts";
+import { forgetLinkSecret, linkSecret, linkStillOpen, useLinkOutcome, useLinkSecret, type LinkSecret } from "../lib/linkFragment.ts";
 import { navigate } from "../lib/navigation.ts";
 import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { signedIn } from "../lib/session.ts";
@@ -74,8 +74,9 @@ export function SignUp({ config, account }: { config: ServerConfig; account: Acc
   }
   if (works === false) return <Notice title="Sign up" text={WORDS.inviteGone} />;
   if (works === null) return <Notice title="Sign up" text="Checking your invite…" waiting />;
-  if (config.email) return <EmailForm invite={invite} siteKey={null} onGone={() => setWorks(false)} onSent={setSentTo} />;
-  return <InviteForm invite={invite} onGone={() => setWorks(false)} />;
+  // Keyed by the invite, so an invite opened in the tab gets a form of its own, not one still waiting for the last invite's answer.
+  if (config.email) return <EmailForm key={invite} invite={invite} siteKey={null} onGone={() => setWorks(false)} onSent={setSentTo} />;
+  return <InviteForm key={invite} invite={invite} onGone={() => setWorks(false)} />;
 }
 
 /**
@@ -84,7 +85,7 @@ export function SignUp({ config, account }: { config: ServerConfig; account: Acc
  * same too, and the email says the rest. `siteKey` is Turnstile's, for
  * open sign-up without an invite on a server that has it, else null.
  */
-function EmailForm({ invite, siteKey, onGone, onSent }: { invite: string | null; siteKey: string | null; onGone: () => void; onSent: (email: string) => void }) {
+function EmailForm({ invite, siteKey, onGone, onSent }: { invite: string | null; siteKey: string | null; onGone: () => void; onSent: (email: string, from: LinkSecret | null) => void }) {
   const [email, setEmail] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<FormError | null>(null);
@@ -129,14 +130,18 @@ function EmailForm({ invite, siteKey, onGone, onSent }: { invite: string | null;
     const body = { email, ...(invite === null ? {} : { invite }), ...(turnstileToken ? { turnstileToken } : {}) };
     setBusy(true);
     setError(null);
+    // The invite's link, or none for open sign-up, so an answer that comes after another link opened leaves the page alone.
+    const link = linkSecret();
     try {
       await signUpByEmail(body);
+      if (!linkStillOpen(link)) return;
       outcomeReplacesControl();
       // The address as the server read it, trimmed and in lowercase.
-      onSent(SignUpBody.safeParse(body).data?.email ?? email);
+      onSent(SignUpBody.safeParse(body).data?.email ?? email, link);
       forgetLinkSecret();
     } catch (err) {
       setBusy(false);
+      if (!linkStillOpen(link)) return;
       const refusal = checkRefusal(err);
       if (err instanceof ApiError && err.code === "invite_gone") {
         outcomeReplacesControl();
@@ -227,13 +232,17 @@ function InviteForm({ invite, onGone }: { invite: string; onGone: () => void }) 
     }
     setBusy(true);
     setError(null);
+    const link = linkSecret();
     try {
       const made = await signUpWithInvite(body);
-      forgetLinkSecret();
+      // The answer signed this device in, whatever link is open now.
       signedIn(made);
+      if (!linkStillOpen(link)) return;
+      forgetLinkSecret();
       navigate("/", { replace: true });
     } catch (err) {
       setBusy(false);
+      if (!linkStillOpen(link)) return;
       if (err instanceof ApiError && err.code === "invite_gone") {
         outcomeReplacesControl();
         onGone();

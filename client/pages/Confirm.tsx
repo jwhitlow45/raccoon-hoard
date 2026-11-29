@@ -6,7 +6,7 @@ import { Link } from "../components/Link.tsx";
 import { Notice, NoticeActions } from "../components/Notice.tsx";
 import { commonWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, confirmEmail } from "../lib/api.ts";
-import { forgetLinkSecret, useLinkOutcome, useLinkSecret } from "../lib/linkFragment.ts";
+import { forgetLinkSecret, linkSecret, linkStillOpen, useLinkOutcome, useLinkSecret, type LinkSecret } from "../lib/linkFragment.ts";
 import { accountChanged, reloadAccount, sessionGeneration } from "../lib/session.ts";
 import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { refused, useLinkCheck, type LinkState } from "../lib/useLinkCheck.ts";
@@ -55,13 +55,28 @@ export function Confirm({ account }: { account: Account | null }) {
         </Notice>
       );
     case "ok":
-      return <ConfirmStep token={state.token} info={state.info} change={change} account={account} settle={settle} onDone={setOutcome} />;
+      // Keyed by the link, so a link opened in the tab gets a step of its own, not one still waiting for the last link's answer.
+      return <ConfirmStep key={state.token} token={state.token} info={state.info} change={change} account={account} settle={settle} onDone={setOutcome} />;
     default:
       return <Notice title={TITLE} text={change ? WORDS.changeLinkGone : WORDS.confirmLinkGone} />;
   }
 }
 
-function ConfirmStep({ token, info, change, account, settle, onDone }: { token: string; info: LinkInfo; change: boolean; account: Account | null; settle: (next: LinkState) => void; onDone: (outcome: Outcome) => void }) {
+function ConfirmStep({
+  token,
+  info,
+  change,
+  account,
+  settle,
+  onDone,
+}: {
+  token: string;
+  info: LinkInfo;
+  change: boolean;
+  account: Account | null;
+  settle: (next: LinkState) => void;
+  onDone: (outcome: Outcome, from: LinkSecret | null) => void;
+}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
@@ -73,23 +88,28 @@ function ConfirmStep({ token, info, change, account, settle, onDone }: { token: 
     setBusy(true);
     setError(null);
     const since = sessionGeneration();
+    const link = linkSecret();
     try {
       const email = await confirmEmail(token);
-      forgetLinkSecret();
       // A move signs out every device of the account but the one that
       // asked, which may or may not be this one, so the server says who
       // this device is now. A confirmation only takes the banner away.
+      // Both are about the account, so they hold even when another link
+      // has opened in the tab since.
       if (change) void reloadAccount(since);
       else if (account && account.email === email) accountChanged({ ...account, emailConfirmed: true }, since);
+      if (!linkStillOpen(link)) return;
+      forgetLinkSecret();
       outcomeReplacesControl();
-      onDone(change ? "moved" : "confirmed");
+      onDone(change ? "moved" : "confirmed", link);
     } catch (err) {
       setBusy(false);
+      if (!linkStillOpen(link)) return;
       if (err instanceof ApiError && err.code === "link_gone") settle(refused(err, false));
       else if (err instanceof ApiError && err.code === "email_taken") {
         forgetLinkSecret();
         outcomeReplacesControl();
-        onDone("taken");
+        onDone("taken", link);
       } else {
         setError(commonWords(err));
         statusRef.current?.focus();

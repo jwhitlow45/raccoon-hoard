@@ -6,7 +6,7 @@ import { Link } from "../components/Link.tsx";
 import { Notice, NoticeActions, SignedInAlready } from "../components/Notice.tsx";
 import { commonWords, passwordWords, PASSWORD_REASONS, signUpSlowedWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, finishSignUp } from "../lib/api.ts";
-import { forgetLinkSecret } from "../lib/linkFragment.ts";
+import { forgetLinkSecret, linkSecret, linkStillOpen } from "../lib/linkFragment.ts";
 import { navigate } from "../lib/navigation.ts";
 import { signedIn } from "../lib/session.ts";
 import { space } from "../lib/theme.ts";
@@ -44,7 +44,8 @@ function LinkPage({ state, retry, settle }: { state: LinkState; retry: () => voi
     case "inviteGone":
       return <Notice title={TITLE} text={WORDS.inviteGone} />;
     case "ok":
-      return <FinishForm token={state.token} info={state.info} settle={settle} />;
+      // Keyed by the link, so a link opened in the tab gets a form of its own, not one still waiting for the last link's answer.
+      return <FinishForm key={state.token} token={state.token} info={state.info} settle={settle} />;
     case "none":
     case "gone":
       // A link known to carry an invite cannot start again without one.
@@ -85,13 +86,17 @@ function FinishForm({ token, info, settle }: { token: string; info: LinkInfo; se
     }
     setBusy(true);
     setError(null);
+    const link = linkSecret();
     try {
       const made = await finishSignUp(body);
-      forgetLinkSecret();
+      // The answer signed this device in, whatever link is open now.
       signedIn(made);
+      if (!linkStillOpen(link)) return;
+      forgetLinkSecret();
       navigate("/", { replace: true });
     } catch (err) {
       setBusy(false);
+      if (!linkStillOpen(link)) return;
       if (err instanceof ApiError && (err.code === "link_gone" || err.code === "invite_gone")) settle(refused(err, info.invite));
       else setError(finishError(err));
     }

@@ -293,6 +293,130 @@ describe("flows end to end", () => {
     }
   });
 
+  test("a link's answer that arrives after another link opened in the tab leaves the newer link on screen, at Confirm, Reset, Finish signing up and Sign up", async () => {
+    /** Opens a link in the tab that is already showing, as a mail app hands a link to a browser: only the hash changes. */
+    const openInTab = (page: Page, hash: string) => page.evaluate((h) => ((globalThis as unknown as { location: { hash: string } }).location.hash = h), hash);
+    /** A link of `purpose` for `email`, stored as the routes store one. */
+    const link = async (purpose: "confirm" | "reset" | "signup", email: string): Promise<string> => {
+      const token = randomBytes(32).toString("base64url");
+      if (purpose === "signup") await db.query("insert into email_tokens (token_hash, purpose, email, expires_at) values ($1, 'signup', $2, now() + interval '1 day')", [sha256(token), email]);
+      else if (purpose === "confirm") await db.query("insert into email_tokens (token_hash, purpose, email, user_id, expires_at) select $1, 'confirm', email, id, now() + interval '1 day' from users where email = $2", [sha256(token), email]);
+      else await db.query("insert into email_tokens (token_hash, purpose, email, user_id, auth_epoch, expires_at) select $1, 'reset', email, id, auth_epoch, now() + interval '1 day' from users where email = $2", [sha256(token), email]);
+      return token;
+    };
+    /** Holds the next request to `path` until released, then lets it through to the server. `release` resolves once its answer has reached the page. */
+    const hold = async (page: Page, path: string) => {
+      let release = () => {};
+      let arrived = () => {};
+      const reached = new Promise<void>((resolve) => (arrived = resolve));
+      await page.route(`**${path}`, async (route) => {
+        arrived();
+        await new Promise<void>((resolve) => (release = resolve));
+        await route.continue();
+      });
+      return {
+        reached,
+        release: async () => {
+          const answered = page.waitForResponse((res) => new URL(res.url()).pathname === path);
+          release();
+          await answered;
+        },
+      };
+    };
+    // Long enough for a late answer to land and for anything it caused to run.
+    const settle = (page: Page) => page.waitForTimeout(500);
+
+    const [a, b] = [await emailedAccount(server, MAIL_DIR, { email: newAddress("stale-a") }), await emailedAccount(server, MAIL_DIR, { email: newAddress("stale-b") })];
+    await db.query("update users set email_confirmed_at = null where email = any($1)", [[a.email, b.email]]);
+    const confirm = await open(PHONE, `/confirm#token=${await link("confirm", a.email)}`);
+    try {
+      const held = await hold(confirm.page, "/api/email/confirm");
+      await confirm.page.getByRole("button", { name: "Confirm" }).tap();
+      await held.reached;
+      await openInTab(confirm.page, `token=${await link("confirm", b.email)}`);
+      await confirm.page.getByText(b.email, { exact: true }).waitFor();
+      await held.release();
+      await settle(confirm.page);
+      assert.equal(await confirm.page.getByText("Email confirmed.").count(), 0, "the earlier link's outcome stays off the screen");
+      await confirm.page.getByText(b.email, { exact: true }).waitFor();
+      await confirm.page.unroute("**/api/email/confirm");
+      await confirm.page.getByRole("button", { name: "Confirm" }).tap();
+      await confirm.page.getByText("Email confirmed.").waitFor();
+      const { rows } = await db.query<{ n: number }>("select count(*)::int as n from users where email = any($1) and email_confirmed_at is not null", [[a.email, b.email]]);
+      assert.equal(rows[0]?.n, 2, "both links were used, each once");
+    } finally {
+      await confirm.context.close();
+    }
+
+    const [c, d] = [await emailedAccount(server, MAIL_DIR, { email: newAddress("stale-c") }), await emailedAccount(server, MAIL_DIR, { email: newAddress("stale-d") })];
+    const reset = await open(PHONE, `/reset#token=${await link("reset", c.email)}`);
+    try {
+      await reset.page.getByLabel("New password", { exact: true }).fill(NEW_PASSWORD);
+      const held = await hold(reset.page, "/api/password/reset");
+      await reset.page.getByRole("button", { name: "Save password" }).tap();
+      await held.reached;
+      await openInTab(reset.page, `token=${await link("reset", d.email)}`);
+      await reset.page.getByText(d.email, { exact: true }).waitFor();
+      await held.release();
+      await settle(reset.page);
+      assert.equal(new URL(reset.page.url()).pathname, "/reset", "the earlier link's answer goes nowhere");
+      await reset.page.getByText(d.email, { exact: true }).waitFor();
+      assert.equal(await reset.page.getByLabel("New password", { exact: true }).inputValue(), "", "a fresh form for the newer link");
+      await reset.page.unroute("**/api/password/reset");
+      await reset.page.getByLabel("New password", { exact: true }).fill(NEW_PASSWORD);
+      await reset.page.getByRole("button", { name: "Save password" }).tap();
+      await reset.page.waitForURL(`${server.origin}/signin`);
+      assert.equal(await reset.page.getByLabel("Email", { exact: true }).inputValue(), d.email);
+    } finally {
+      await reset.context.close();
+    }
+
+    const [e, f] = [newAddress("stale-e"), newAddress("stale-f")];
+    // A sign-up link with no invite makes an account only while sign-up is open.
+    await admin(server, ["signup-mode", "open"], { DEV_MAIL_DIR: MAIL_DIR });
+    const finish = await open(PHONE, `/welcome#token=${await link("signup", e)}`);
+    try {
+      await finish.page.getByLabel("Display name", { exact: true }).fill("Bree");
+      await finish.page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+      const held = await hold(finish.page, "/api/sign-up/finish");
+      await finish.page.getByRole("button", { name: "Create account" }).tap();
+      await held.reached;
+      await openInTab(finish.page, `token=${await link("signup", f)}`);
+      await finish.page.getByText(f, { exact: true }).waitFor();
+      await held.release();
+      await settle(finish.page);
+      // The earlier link's answer signed this device in, so the page says so, and stays.
+      assert.equal(new URL(finish.page.url()).pathname, "/welcome");
+      await finish.page.getByText(`You're signed in as Bree (${e}).`, { exact: false }).waitFor();
+      await finish.page.getByRole("button", { name: "Sign out" }).tap();
+      await finish.page.getByText(f, { exact: true }).waitFor();
+      await finish.page.getByRole("button", { name: "Create account" }).waitFor();
+    } finally {
+      await finish.context.close();
+      await admin(server, ["signup-mode", "invite"]);
+    }
+
+    const first = (await makeInvite(server)).slice(server.origin.length);
+    const second = (await makeInvite(server)).slice(server.origin.length + "/signup".length);
+    const signUp = await open(PHONE, first);
+    try {
+      const email = newAddress("stale-g");
+      await signUp.page.getByLabel("Email", { exact: true }).fill(email);
+      const held = await hold(signUp.page, "/api/sign-up");
+      await signUp.page.getByRole("button", { name: "Send sign-up link" }).click();
+      await held.reached;
+      await openInTab(signUp.page, second);
+      await signUp.page.waitForFunction(() => (globalThis as unknown as { document: { querySelector(s: string): { value: string } | null } }).document.querySelector("#email")?.value === "");
+      await held.release();
+      await settle(signUp.page);
+      assert.equal(await signUp.page.getByText(`Check your email at ${email} for the next step.`).count(), 0, "the earlier invite's answer shows nothing");
+      await signUp.page.getByRole("button", { name: "Send sign-up link" }).waitFor();
+      assert.equal(await signUp.page.getByLabel("Email", { exact: true }).inputValue(), "");
+    } finally {
+      await signUp.context.close();
+    }
+  });
+
   test("a Send link answer that finds its session gone, arriving after another sign-in, signs nobody out", async () => {
     const account = await emailedAccount(server, MAIL_DIR, { email: newAddress("late-banner"), displayName: "Bree" });
     const next = await emailedAccount(server, MAIL_DIR, { email: newAddress("late-next"), displayName: "Corin" });

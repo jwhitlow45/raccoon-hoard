@@ -6,7 +6,7 @@ import { Link } from "../components/Link.tsx";
 import { Notice, NoticeActions, SignedInAlready } from "../components/Notice.tsx";
 import { commonWords, passwordSavedElsewhere, passwordWords, PASSWORD_REASONS, WORDS } from "../lib/accountWords.ts";
 import { ApiError, resetPassword } from "../lib/api.ts";
-import { forgetLinkSecret, useLinkOutcome } from "../lib/linkFragment.ts";
+import { forgetLinkSecret, linkSecret, linkStillOpen, useLinkOutcome, type LinkSecret } from "../lib/linkFragment.ts";
 import { navigate } from "../lib/navigation.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
 import { leaveSignInHint } from "../lib/signInHint.ts";
@@ -55,7 +55,8 @@ export function Reset({ account }: { account: Account | null }) {
         </Notice>
       );
     case "ok":
-      return <ResetForm token={state.token} info={state.info} account={account} settle={settle} onSavedElsewhere={setSavedFor} />;
+      // Keyed by the link, so a link opened in the tab gets a form of its own, not one still waiting for the last link's answer.
+      return <ResetForm key={state.token} token={state.token} info={state.info} account={account} settle={settle} onSavedElsewhere={setSavedFor} />;
     default:
       return (
         <Notice title={TITLE} text={WORDS.resetLinkGone}>
@@ -69,7 +70,19 @@ export function Reset({ account }: { account: Account | null }) {
   }
 }
 
-function ResetForm({ token, info, account, settle, onSavedElsewhere }: { token: string; info: LinkInfo; account: Account | null; settle: (next: LinkState) => void; onSavedElsewhere: (email: string) => void }) {
+function ResetForm({
+  token,
+  info,
+  account,
+  settle,
+  onSavedElsewhere,
+}: {
+  token: string;
+  info: LinkInfo;
+  account: Account | null;
+  settle: (next: LinkState) => void;
+  onSavedElsewhere: (email: string, from: LinkSecret | null) => void;
+}) {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<FormError | null>(null);
@@ -88,24 +101,28 @@ function ResetForm({ token, info, account, settle, onSavedElsewhere }: { token: 
     setBusy(true);
     setError(null);
     const since = sessionGeneration();
+    const link = linkSecret();
     try {
       await resetPassword(token, password);
+      // Every session of the account ended, this device's too when it was
+      // signed in to it, whether or not another link has opened since.
+      if (account?.email === info.email) signedOut(since);
+      if (!linkStillOpen(link)) return;
       if (account && account.email !== info.email) {
         // This device stays signed in to its own account, so Sign in would send it straight Home.
-        onSavedElsewhere(info.email);
+        onSavedElsewhere(info.email, link);
         forgetLinkSecret();
         outcomeReplacesControl();
         return;
       }
       forgetLinkSecret();
       leaveSignInHint({ email: info.email, notice: WORDS.passwordSaved });
-      // Every session of the account ended, this device's too when it was signed in to it.
-      if (account?.email === info.email) signedOut(since);
       // Sign in's words say the password was saved, in place of this form.
       outcomeReplacesControl();
       navigate("/signin", { replace: true });
     } catch (err) {
       setBusy(false);
+      if (!linkStillOpen(link)) return;
       if (!(err instanceof ApiError)) setError({ field: null, text: commonWords(err) });
       else if (err.code === "link_gone") settle(refused(err, false));
       else if (err.code === "password_rejected") setError({ field: "password", text: passwordWords(err.detail.reason) });
