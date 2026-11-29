@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { after, before, describe, test } from "node:test";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
@@ -170,6 +171,16 @@ describe("the checks themselves", () => {
     } finally {
       await context.close();
     }
+  });
+});
+
+describe("the build's notices", () => {
+  test("the built app serves CREDITS.md as the repository has it, the icons' license included", async () => {
+    const res = await fetch(`${server.origin}/CREDITS.md`);
+    assert.equal(res.status, 200);
+    const served = await res.text();
+    assert.equal(served, readFileSync(new URL("../CREDITS.md", import.meta.url), "utf8"));
+    assert.match(served, /## Interface icons[\s\S]*ISC License/);
   });
 });
 

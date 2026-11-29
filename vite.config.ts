@@ -1,5 +1,20 @@
+import { readFileSync } from "node:fs";
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
+
+/**
+ * CREDITS.md in the build, beside the code it credits. The icons' ISC
+ * license asks for its notice in every copy, as the fonts' OFL does, and
+ * dist/ is the copy the image ships and the server serves.
+ */
+function credits(): Plugin {
+  return {
+    name: "hoard-credits",
+    generateBundle() {
+      this.emitFile({ type: "asset", fileName: "CREDITS.md", source: readFileSync(new URL("./CREDITS.md", import.meta.url), "utf8") });
+    },
+  };
+}
 
 /**
  * The SPA lives in client/, but public/ and the build output sit at the repo
@@ -21,7 +36,7 @@ const api = `127.0.0.1:${process.env.PORT ?? 3010}`;
 export default defineConfig({
   root: "client",
   publicDir: "../public",
-  plugins: [react()],
+  plugins: [react(), credits()],
   build: {
     outDir: "../dist",
     emptyOutDir: true,
