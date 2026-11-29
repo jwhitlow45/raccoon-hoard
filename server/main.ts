@@ -1,6 +1,7 @@
 import { buildApp } from "./app.ts";
 import { loadConfig } from "./config.ts";
 import { applySchema, closePool, getPool } from "./db.ts";
+import { serializeError } from "./log.ts";
 import { shutDown } from "./shutdown.ts";
 
 /**
@@ -8,10 +9,24 @@ import { shutDown } from "./shutdown.ts";
  * (server/shutdown.ts). A bad setting or an unreachable database stops the
  * boot here, before anything listens.
  */
-const config = loadConfig();
-const pool = getPool(config.DATABASE_URL);
-await applySchema(pool);
-const app = await buildApp({ config, pool });
+async function boot() {
+  const config = loadConfig();
+  const pool = getPool(config.DATABASE_URL);
+  await applySchema(pool);
+  return { config, app: await buildApp({ config, pool }) };
+}
+
+/**
+ * One scrubbed line, as the logger would write it. Left to Node, an
+ * uncaught error prints with every property, and a Postgres error's
+ * `detail` can quote a row.
+ */
+function bootFailed(err: unknown): never {
+  console.error(JSON.stringify({ level: 60, time: Date.now(), msg: "boot failed", err: serializeError(err) }));
+  process.exit(1);
+}
+
+const { config, app } = await boot().catch(bootFailed);
 
 let closing = false;
 let listening: Promise<unknown> = Promise.resolve();
@@ -26,4 +41,4 @@ process.on("SIGTERM", () => onSignal("SIGTERM"));
 process.on("SIGINT", () => onSignal("SIGINT"));
 
 listening = app.listen({ port: config.PORT, host: config.HOST });
-await listening;
+await listening.catch(bootFailed);
