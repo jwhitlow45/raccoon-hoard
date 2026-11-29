@@ -1,0 +1,55 @@
+{
+  "name": "raccoon-hoard",
+  "license": "AGPL-3.0-only",
+  "version": "0.0.0",
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jwhitlow45/raccoon-hoard.git"
+  },
+  "bugs": {
+    "url": "https://github.com/jwhitlow45/raccoon-hoard/issues"
+  },
+  "type": "module",
+  "imports": {
+    "#shared/*": "./shared/*",
+    "#server/*": "./server/*",
+    "#core/*": "./core/*"
+  },
+  "engines": {
+    "node": ">=24.7.0"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.ts",
+    "build": "vite build",
+    "start": "node server/main.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.server.json && tsc --noEmit -p tsconfig.client.json",
+    "test": "node --test \"shared/**/*.test.ts\" \"server/**/*.test.ts\" \"client/**/*.test.ts\" \"scripts/**/*.test.ts\" \"e2e/**/*.test.ts\" \"core/**/*.test.ts\"",
+    "test:int": "node --test --test-concurrency=1 \"server/**/*.itest.ts\"",
+    "test:e2e": "pnpm build && node --test --test-concurrency=1 \"e2e/**/*.e2e.ts\"",
+    "db:up": "docker compose up -d --wait postgres",
+    "db:down": "docker compose down",
+    "db:psql": "docker compose exec postgres psql -U hoard -d hoard",
+    "db:reset": "docker compose down -v && docker compose up -d --wait postgres",
+    "core:sync": "node core/sync.ts"
+  },
+  "dependencies": {
+    "@fastify/static": "10.1.11",
+    "fastify": "5.12.8",
+    "pg": "8.23.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "@types/pg": "8.23.1",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.0",
+    "playwright-core": "1.65.1",
+    "typescript": "7.0.2",
+    "vite": "8.3.8"
+  },
+  "packageManager": "pnpm@11.23.0"
+}

@@ -1,0 +1,24 @@
+# dependencies
+node_modules/
+.pnpm-store/
+pnpm-debug.log*
+# pnpm-lock.yaml is intentionally NOT ignored. It is committed.
+
+# build output
+dist/
+*.tsbuildinfo
+
+# env
+.env
+.env.local
+.env.*.local
+
+# test and tool output, the browser tests' screenshots included
+test-results/
+*.log
+.DS_Store
+
+# Left in the root by a raccoon-core sync (core/sync.ts) that was killed
+# partway.
+.core-sync-*/
+.core-old-*/
