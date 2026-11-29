@@ -18,11 +18,14 @@ export type LinkState =
   | { status: "gone"; invite: boolean }
   | { status: "inviteGone" }
   | { status: "failed"; text: string }
-  | { status: "ok"; token: string; info: LinkInfo };
+  | { status: "ok"; token: string; opened: number; info: LinkInfo };
 
 /**
  * Checks the link the page was opened from, without spending it, once
- * `ready` is true, and again on `retry`. A refusal later, when the page
+ * `ready` is true, again on `retry`, and again when a link opens in the
+ * tab, the same link opened twice included, since its first opening's
+ * answer may still be on its way. `opened` in the `ok` state names the
+ * opening it checked, which keys the page's form. A refusal later, when the page
  * acts, is told to `settle`, so the page shows it the same way. Both
  * replace the control that asked, so what shows next takes focus. Confirm
  * email takes an email change link as well as a confirmation link, as its
@@ -30,12 +33,14 @@ export type LinkState =
  */
 export function useLinkCheck(purpose: LinkKind, ready: boolean): { state: LinkState; retry: () => void; settle: (next: LinkState) => void } {
   const secret = useLinkSecret();
-  const token = secret && (secret.kind === "token" || (purpose === "confirm" && secret.kind === "change")) ? secret.token : null;
+  const link = secret && (secret.kind === "token" || (purpose === "confirm" && secret.kind === "change")) ? secret : null;
+  const token = link?.token ?? null;
+  const opened = link?.opened ?? null;
   const [state, setState] = useState<LinkState>(token === null ? { status: "none" } : { status: "checking" });
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    if (token === null) {
+    if (token === null || opened === null) {
       setState({ status: "none" });
       return;
     }
@@ -43,13 +48,13 @@ export function useLinkCheck(purpose: LinkKind, ready: boolean): { state: LinkSt
     let current = true;
     setState({ status: "checking" });
     checkLink(token, purpose).then(
-      (info) => current && setState({ status: "ok", token, info }),
+      (info) => current && setState({ status: "ok", token, opened, info }),
       (err: unknown) => current && setState(refused(err, false)),
     );
     return () => {
       current = false;
     };
-  }, [token, purpose, ready, attempt]);
+  }, [token, opened, purpose, ready, attempt]);
 
   return {
     state,

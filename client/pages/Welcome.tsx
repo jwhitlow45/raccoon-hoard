@@ -44,8 +44,8 @@ function LinkPage({ state, retry, settle }: { state: LinkState; retry: () => voi
     case "inviteGone":
       return <Notice title={TITLE} text={WORDS.inviteGone} />;
     case "ok":
-      // Keyed by the link, so a link opened in the tab gets a form of its own, not one still waiting for the last link's answer.
-      return <FinishForm key={state.token} token={state.token} info={state.info} settle={settle} />;
+      // Keyed by the link's opening, so a link opened in the tab, the same one again included, gets a form of its own, not one still waiting for the last opening's answer.
+      return <FinishForm key={state.opened} token={state.token} info={state.info} settle={settle} />;
     case "none":
     case "gone":
       // A link known to carry an invite cannot start again without one.
@@ -91,7 +91,10 @@ function FinishForm({ token, info, settle }: { token: string; info: LinkInfo; se
       const made = await finishSignUp(body);
       // The answer signed this device in, whatever link is open now.
       signedIn(made);
-      if (!linkStillOpen(link)) return;
+      if (!linkStillOpen(link)) {
+        setBusy(false);
+        return;
+      }
       forgetLinkSecret();
       navigate("/", { replace: true });
     } catch (err) {

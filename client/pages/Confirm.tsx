@@ -55,8 +55,8 @@ export function Confirm({ account }: { account: Account | null }) {
         </Notice>
       );
     case "ok":
-      // Keyed by the link, so a link opened in the tab gets a step of its own, not one still waiting for the last link's answer.
-      return <ConfirmStep key={state.token} token={state.token} info={state.info} change={change} account={account} settle={settle} onDone={setOutcome} />;
+      // Keyed by the link's opening, so a link opened in the tab, the same one again included, gets a step of its own, not one still waiting for the last opening's answer.
+      return <ConfirmStep key={state.opened} token={state.token} info={state.info} change={change} account={account} settle={settle} onDone={setOutcome} />;
     default:
       return <Notice title={TITLE} text={change ? WORDS.changeLinkGone : WORDS.confirmLinkGone} />;
   }
@@ -98,7 +98,10 @@ function ConfirmStep({
       // has opened in the tab since.
       if (change) void reloadAccount(since);
       else if (account && account.email === email) accountChanged({ ...account, emailConfirmed: true }, since);
-      if (!linkStillOpen(link)) return;
+      if (!linkStillOpen(link)) {
+        setBusy(false);
+        return;
+      }
       forgetLinkSecret();
       outcomeReplacesControl();
       onDone(change ? "moved" : "confirmed", link);

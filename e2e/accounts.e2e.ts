@@ -138,6 +138,36 @@ describe("the owner's invite to a signed-in account", () => {
     }
   });
 
+  test("the same invite opened again while its sign-up is on its way gets a fresh check and form", async () => {
+    const path = (await makeInvite(server)).slice(server.origin.length);
+    const { context, page } = await open(PHONE, path);
+    try {
+      const email = newAddress("again");
+      await fill(page, { Email: email, "Display name": "Bree", Password: PASSWORD });
+      let release = () => {};
+      let arrived = () => {};
+      const reached = new Promise<void>((resolve) => (arrived = resolve));
+      await page.route("**/api/sign-up/invite", async (route) => {
+        arrived();
+        await new Promise<void>((resolve) => (release = resolve));
+        await route.continue();
+      });
+      await page.getByRole("button", { name: "Create account" }).tap();
+      await reached;
+      const checked = page.waitForResponse((res) => new URL(res.url()).pathname === "/api/sign-up-invites/check");
+      await page.evaluate((h) => ((globalThis as unknown as { location: { hash: string } }).location.hash = h), path.slice("/signup".length));
+      await checked;
+      await page.waitForFunction(() => (globalThis as unknown as { document: { getElementById(s: string): { value: string } | null } }).document.getElementById("email")?.value === "", undefined, { timeout: 5000 });
+      const answered = page.waitForResponse((res) => new URL(res.url()).pathname === "/api/sign-up/invite");
+      release();
+      await answered;
+      // The first opening's answer signed this device in, so the page says so.
+      await page.getByText(`You're signed in as Bree (${email}).`, { exact: false }).waitFor();
+    } finally {
+      await context.close();
+    }
+  });
+
   test("the owner's reset-link opens Reset password, which ends on Sign in with the address filled in", async () => {
     const account = await signedUpAccount(server, { email: newAddress("forgetful") });
     const link = (await admin(server, ["reset-link", account.email])).split("\n").find((line) => line.includes("/reset#token="))!.trim();

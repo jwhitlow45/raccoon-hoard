@@ -55,8 +55,8 @@ export function Reset({ account }: { account: Account | null }) {
         </Notice>
       );
     case "ok":
-      // Keyed by the link, so a link opened in the tab gets a form of its own, not one still waiting for the last link's answer.
-      return <ResetForm key={state.token} token={state.token} info={state.info} account={account} settle={settle} onSavedElsewhere={setSavedFor} />;
+      // Keyed by the link's opening, so a link opened in the tab, the same one again included, gets a form of its own, not one still waiting for the last opening's answer.
+      return <ResetForm key={state.opened} token={state.token} info={state.info} account={account} settle={settle} onSavedElsewhere={setSavedFor} />;
     default:
       return (
         <Notice title={TITLE} text={WORDS.resetLinkGone}>
@@ -107,7 +107,10 @@ function ResetForm({
       // Every session of the account ended, this device's too when it was
       // signed in to it, whether or not another link has opened since.
       if (account?.email === info.email) signedOut(since);
-      if (!linkStillOpen(link)) return;
+      if (!linkStillOpen(link)) {
+        setBusy(false);
+        return;
+      }
       if (account && account.email !== info.email) {
         // This device stays signed in to its own account, so Sign in would send it straight Home.
         onSavedElsewhere(info.email, link);

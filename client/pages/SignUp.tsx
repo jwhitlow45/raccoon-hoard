@@ -29,6 +29,8 @@ import { color, space } from "../lib/theme.ts";
 export function SignUp({ config, account }: { config: ServerConfig; account: Account | null }) {
   const secret = useLinkSecret();
   const invite = secret?.kind === "invite" ? secret.token : null;
+  // Which opening of the invite's link this is: the same invite opened again is checked again and gets a fresh form.
+  const opened = secret?.kind === "invite" ? secret.opened : null;
   // null while the check runs, then whether the invite works.
   const [works, setWorks] = useState<boolean | null>(null);
   // Why the check failed, or null while it has not.
@@ -49,7 +51,7 @@ export function SignUp({ config, account }: { config: ServerConfig; account: Acc
     return () => {
       current = false;
     };
-  }, [invite, account, attempt]);
+  }, [invite, opened, account, attempt]);
 
   if (account) return <SignedInAlready title="Sign up" account={account} />;
   if (sentTo !== null) return <Notice title="Sign up" text={signUpSent(sentTo)} tone="info" />;
@@ -74,9 +76,9 @@ export function SignUp({ config, account }: { config: ServerConfig; account: Acc
   }
   if (works === false) return <Notice title="Sign up" text={WORDS.inviteGone} />;
   if (works === null) return <Notice title="Sign up" text="Checking your invite…" waiting />;
-  // Keyed by the invite, so an invite opened in the tab gets a form of its own, not one still waiting for the last invite's answer.
-  if (config.email) return <EmailForm key={invite} invite={invite} siteKey={null} onGone={() => setWorks(false)} onSent={setSentTo} />;
-  return <InviteForm key={invite} invite={invite} onGone={() => setWorks(false)} />;
+  // Keyed by the invite link's opening, so an invite opened in the tab, the same one again included, gets a form of its own, not one still waiting for the last opening's answer.
+  if (config.email) return <EmailForm key={opened} invite={invite} siteKey={null} onGone={() => setWorks(false)} onSent={setSentTo} />;
+  return <InviteForm key={opened} invite={invite} onGone={() => setWorks(false)} />;
 }
 
 /**
@@ -134,7 +136,11 @@ function EmailForm({ invite, siteKey, onGone, onSent }: { invite: string | null;
     const link = linkSecret();
     try {
       await signUpByEmail(body);
-      if (!linkStillOpen(link)) return;
+      // Open sign-up's form stays on screen when a link of another kind opens, so its busy state must clear.
+      if (!linkStillOpen(link)) {
+        setBusy(false);
+        return;
+      }
       outcomeReplacesControl();
       // The address as the server read it, trimmed and in lowercase.
       onSent(SignUpBody.safeParse(body).data?.email ?? email, link);
@@ -240,7 +246,10 @@ function InviteForm({ invite, onGone }: { invite: string; onGone: () => void }) 
       const made = await signUpWithInvite(body);
       // The answer signed this device in, whatever link is open now.
       signedIn(made);
-      if (!linkStillOpen(link)) return;
+      if (!linkStillOpen(link)) {
+        setBusy(false);
+        return;
+      }
       forgetLinkSecret();
       navigate("/", { replace: true });
     } catch (err) {

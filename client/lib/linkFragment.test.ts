@@ -34,6 +34,12 @@ function liveLocation(href: string) {
   return { loc, replace, replaced };
 }
 
+/** The held secret's kind and token, without the opening's number. */
+function held() {
+  const secret = linkSecret();
+  return secret && { kind: secret.kind, token: secret.token };
+}
+
 test("takes the invite out of the address and keeps it, read before the address changes", () => {
   // Built from pieces so the secret scan does not read a made-up token as a key.
   const token = "abcDEF123_-".repeat(3) + "abcDEF1234";
@@ -41,7 +47,7 @@ test("takes the invite out of the address and keeps it, read before the address 
   captureLinkFragment(loc, replace);
   assert.deepEqual(replaced, ["https://hoard.example.com/signup?x=1"]);
   assert.equal(loc.hash, "");
-  assert.deepEqual(linkSecret(), { kind: "invite", token });
+  assert.deepEqual(held(), { kind: "invite", token });
   forgetLinkSecret();
   assert.equal(linkSecret(), null);
 });
@@ -63,7 +69,7 @@ test("takes an email link's token out of the address the same way, on every page
     captureLinkFragment(loc, replace);
     assert.deepEqual(replaced, [`https://hoard.example.com${path}`]);
     assert.equal(loc.hash, "");
-    assert.deepEqual(linkSecret(), { kind: "token", token });
+    assert.deepEqual(held(), { kind: "token", token });
   }
   forgetLinkSecret();
 });
@@ -74,7 +80,7 @@ test("takes an email change link's token out of the address, keeping its kind fo
   captureLinkFragment(loc, replace);
   assert.deepEqual(replaced, ["https://hoard.example.com/confirm"]);
   assert.equal(loc.hash, "");
-  assert.deepEqual(linkSecret(), { kind: "change", token });
+  assert.deepEqual(held(), { kind: "change", token });
   const empty = liveLocation("https://hoard.example.com/confirm#change=");
   captureLinkFragment(empty.loc, empty.replace);
   assert.deepEqual(empty.replaced, ["https://hoard.example.com/confirm"], "an empty one leaves the address bar too");
@@ -97,7 +103,7 @@ test("a path that starts with // stays on this origin, so the app still starts, 
       assert.equal(new URL(replaced[0]!).origin, "https://hoard.example.com", path);
       assert.equal(loc.hash, "");
       assert.ok(replaced[0]!.endsWith("?y=2"), replaced[0]);
-      assert.deepEqual(linkSecret(), { kind: fragment.slice(1, fragment.indexOf("=")), token: "abc" });
+      assert.deepEqual(held(), { kind: fragment.slice(1, fragment.indexOf("=")), token: "abc" });
       forgetLinkSecret();
     }
   }
@@ -113,6 +119,8 @@ test("a request's link is still open only until another link opens, even one wit
   captureLinkFragment(again.loc, again.replace);
   assert.equal(linkStillOpen(asked), false, "the same link opened again is a new one");
   const current = linkSecret();
+  assert.equal(current?.token, asked?.token);
+  assert.ok(current && asked && current.opened > asked.opened, "and its opening has a number of its own, which keys its check and its form");
   forgetLinkSecret();
   assert.equal(linkStillOpen(current), false);
   assert.equal(linkStillOpen(null), true, "with no link, a request made without one still holds");

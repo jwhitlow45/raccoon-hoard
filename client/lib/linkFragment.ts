@@ -20,10 +20,17 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
  * page it opens on reads as its own kind of link. A change link names its
  * kind so that Confirm email can say why one no longer works, which the
  * server, answering every refused link alike, never says.
+ *
+ * `opened` counts the links this tab has opened, so the same link opened
+ * twice is two links: the second gets a fresh check and a fresh form, and
+ * the first one's answer leaves it alone. A page guards answers, reruns
+ * its check and keys its form by that one number, never by the token,
+ * which a link opened again does not change.
  */
-export type LinkSecret = { kind: "invite" | "token" | "change"; token: string };
+export type LinkSecret = { kind: "invite" | "token" | "change"; token: string; opened: number };
 
 let taken: LinkSecret | null = null;
+let opened = 0;
 const listeners = new Set<() => void>();
 
 /**
@@ -32,7 +39,7 @@ const listeners = new Set<() => void>();
  * its way answers as one that no longer works: only the server decides
  * what a token is (section 4.1).
  */
-export function parseLinkFragment(hash: string): LinkSecret | null {
+export function parseLinkFragment(hash: string): Omit<LinkSecret, "opened"> | null {
   const params = new URLSearchParams(hash.replace(/^#/, ""));
   for (const kind of ["invite", "token", "change"] as const) {
     const value = params.get(kind)?.trim();
@@ -49,7 +56,8 @@ export function captureLinkFragment(loc: Pick<Location, "href" | "hash">, replac
   const hash = loc.hash;
   if (!CARRIES_SECRET.test(hash)) return;
   // Read before the address changes, since `loc` is usually the live location.
-  taken = parseLinkFragment(hash);
+  const parsed = parseLinkFragment(hash);
+  taken = parsed && { ...parsed, opened: ++opened };
   // The whole address, not the path: a path such as `//evil.example/x`
   // would resolve to another origin, which `replaceState` refuses by
   // throwing before the app first renders.
@@ -85,11 +93,12 @@ export function forgetLinkSecret(): void {
  * the one this tab holds. A link opened in the same tab since then
  * replaced it, and the earlier request's answer must then leave the page
  * alone: no clearing, no outcome, no error words and no navigation, so the
- * newer link is not wiped by the older one's answer. A secret is a new
- * object for each link opened, so identity says which link it was.
+ * newer link is not wiped by the older one's answer. The page still
+ * clears its own busy state, since the form can outlive the link, such as
+ * open sign-up's form, which a link of another kind leaves in place.
  */
 export function linkStillOpen(link: LinkSecret | null): boolean {
-  return taken === link;
+  return taken?.opened === link?.opened;
 }
 
 /**
@@ -103,8 +112,7 @@ export function linkStillOpen(link: LinkSecret | null): boolean {
 export function useLinkOutcome<T>(): [T | null, (outcome: T, from: LinkSecret | null) => void] {
   const secret = useLinkSecret();
   const [held, setHeld] = useState<{ outcome: T; from: LinkSecret | null } | null>(null);
-  // A secret is a new object for each link opened, so any other one is a new link.
-  const stale = held !== null && secret !== null && secret !== held.from;
+  const stale = held !== null && secret !== null && secret.opened !== held.from?.opened;
   useEffect(() => {
     if (stale) setHeld(null);
   }, [stale]);
