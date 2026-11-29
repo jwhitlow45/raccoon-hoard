@@ -1,0 +1,38 @@
+# Build plan
+
+Status: started November 2026, after J's go-ahead. The feature list is in
+[mvp.md](mvp.md), the plan and decisions in [exploration.md](exploration.md),
+the security target in [the assurance case](../assurance-case.md) and the
+UX rules in [ux-pass.md](ux-pass.md).
+
+## How the work runs
+
+- Each milestone is one branch and one pull request. A milestone that adds
+  a larger feature starts with its design note in `docs/design/`, as
+  GOVERNANCE.md asks.
+- A pull request opens as a draft. It leaves draft or merges only after J's
+  review routine reaches agreement on every commit it carries, or J skips
+  review. J is asked before any review starts.
+- Every change adds tests that fail without it. CI must pass, from the first
+  milestone that adds CI.
+- Shared code comes from raccoon-core's `core/` folder at a pinned tag, never
+  edited in place.
+
+## Milestones to the first release
+
+| # | Milestone | What it delivers |
+| --- | --- | --- |
+| 0 | Scaffold | The repository's tooling, the Fastify server with its config check, security headers, health check and self-applying schema, the React client's shell in the chosen look, the test suites, CI, Docker and compose with the egress proxy, and core vendored at its first tag |
+| 1 | Accounts | Sign-up (invite only by default, open or closed by setting), sign-in, sessions, the password rules, email when SMTP is set, confirmation and resets, the admin command, rate limits and optional Turnstile, account deletion |
+| 2 | Campaigns | Campaigns, invites with a role, joining, roles, leaving and removal, handing a campaign to another DM, row-level security |
+| 3 | Pages | Page types and fields, the editor for one person at a time, `@` and `[[` links with stub pages, Linked from, the sidebar index, autosave and the trash |
+| 4 | Who sees what | Audiences, secrets stored apart from the body, alias names, DM-only field values, the per-viewer projection, Preview as, reveals and their history, Who knows what, and the property tests |
+| 5 | Live co-editing | Yjs documents for page bodies and secrets, sync over the WebSocket with a permission check on every message, presence, and storage |
+| 6 | Players | Player notes and their audiences, the journal, party pages, and the DM's and players' homes |
+| 7 | Sessions | The session lane, plan, live log with its audience switch, reveals that roll forward, the recap drafted from the log, Start session and Complete session |
+| 8 | Search | Full text search per audience and the `⌘K` jump box |
+| 9 | Bestiary | The SRD 5.2.1 monsters with their notice, stat blocks, and the paste parser, from core |
+| 10 | First release | Export and import, the demo campaign, backups, the self-hosting guide, and release signing |
+
+v1 starts after the first release has run real sessions. Demo mode is in
+v1 ([exploration.md section 14](exploration.md#14-demo-servers)).

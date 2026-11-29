@@ -524,9 +524,9 @@ from CREDITS.md.
 
 J's answers on 2026-11-29:
 
-1. **Hosting.** Self-hosted software only. J runs an ordinary instance on
-   J's own domain for friends, invite only, with a demo campaign
-   ([section 14](#14-js-server)). It is not a public service.
+1. **Hosting.** Self-hosted software, built the way RaccoonVTT is, with no
+   hosted service. J will later run a demo server for each app on the
+   project's domain ([section 14](#14-demo-servers)).
 2. **Player privacy.** "Only me" means the player alone, never the DM. "Me
    and the DM" is the shared choice.
 3. **No AI text features**, such as a recap written from the log, on top of
@@ -550,30 +550,38 @@ The other names considered were Raccoon Scribe (the working name), Raccoon
 Trove, Raccoon Ledger (close to Dungeon Ledger, a similar tool) and Raccoon
 Codex (now also suggests OpenAI's coding tool).
 
-## 14. J's server
+## 14. Demo servers
 
-J: "the free host site will likely be just a normal instance that is open to
-the internet that I'll have a demo running on at a bespoke domain so don't
-consider it public actually it'll just be for friends".
+J: "build this intending it to be self hosted as raccoon vtt is built, but
+I'm going to eventually want demo's for both". Earlier: the demo runs "at a
+bespoke domain", and it is not a public service.
 
-So J's server is an ordinary self-hosted instance, and nothing in the app is
-built for strangers. It is still on the internet, so it gets everything any
-internet-facing server gets:
+Hoard is built as self-hosted software, the same way RaccoonVTT is. Every
+server is invite only by default, and nothing in the app is built for
+strangers. A demo is a server started in a **demo mode**, run by J for
+each app on the project's domain:
 
-- **Invite only.** Sign-up is invite only, the default for every server.
-  J invites friends by link, and the sign-up and sign-in limits, optional
-  Turnstile and argon2 queue from RaccoonVTT stay on.
-- **Email** for confirmation, resets and invites when SMTP is set.
-  Without SMTP the owner resets passwords with the admin command.
-- **A demo campaign.** The app ships a sample campaign of invented content
-  and SRD material, with no third-party art, that any user can open or copy
-  to see every feature filled in. J's friends start there.
-- **Account deletion and export**, as on every server.
-- **Backups** are encrypted and kept off the server, since they hold emails
-  and private notes. Restores are tested, as RaccoonVTT's backups are.
-- **Logs** hold no passwords, tokens, emails or note text, as in RaccoonVTT.
+- **Nothing personal is kept.** Demo mode turns sign-up, email and invites
+  off. A visitor gets a temporary demo account with no email or password,
+  held by a session cookie, and chooses to look around as the DM or as a
+  player of the demo campaign.
+- **Everything resets on a schedule**, nightly by default, back to the demo
+  campaign: invented content and SRD material, with no third-party art. A
+  banner says when the next reset is.
+- **Risky features are off**: uploads beyond a small size, outbound fetches
+  such as the D&D Beyond import, share links and the RaccoonVTT link.
+- **The usual protections stay on**: rate limits, the egress proxy, CSP and
+  the rest of the assurance case. Logs keep no note text.
 
-Left out, since there are no strangers: terms of use and a privacy policy
-for the public, a report and takedown flow, a minimum-age gate, quotas aimed
-at strangers, and the idle-account cleanup. Each comes back only if the
-server is ever opened to the public.
+The same demo campaign ships with every server, so any user can open or
+copy it to see the features filled in. Demo mode is a setting of the normal
+server, not a second build, so the demo always runs the release people
+install.
+
+RaccoonVTT will want the same mode. The banner, the reset schedule and the
+temporary demo accounts are candidates for raccoon-core, and the
+RaccoonVTT agent decides how its side looks.
+
+The demo needs no terms of use or privacy policy beyond a short note on the
+banner's page about the session cookie and IP-based rate limits, since it
+keeps nothing personal. That changes if a demo ever keeps accounts.

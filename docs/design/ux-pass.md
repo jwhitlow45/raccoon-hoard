@@ -53,6 +53,21 @@ second page.
    laptop.
 10. **Thumbs and keys.** 44 px targets and 16 px inputs on phones, `⌘K`,
     `/` and `@` on a keyboard, and every action reachable both ways.
+11. **Text stays tidy on narrow screens.** J: "we should just be cognizant
+    of text wrapping in narrow screens and becoming ugly".
+    - Tab rows, the session lane and chip rows scroll sideways instead of
+      wrapping onto a second line.
+    - Buttons and tabs never wrap. A label that does not fit gets a shorter
+      word from the glossary, never a second line.
+    - Headings balance their lines (`text-wrap: balance`), and paragraphs
+      avoid a lone last word (`text-wrap: pretty`).
+    - A long title ends with an ellipsis in breadcrumbs and lists. The page
+      heading and the accessible name keep it whole.
+    - Secondary words (such as "Corin is reading" beside an avatar) hide
+      below 640 px, and the avatar keeps the name as its label.
+    - The browser tests check every screen at 320, 360, 390 and 768 px wide,
+      take a screenshot at each, and fail when an element overflows its
+      container sideways.
 
 ## 3. Glossary for labels
 
