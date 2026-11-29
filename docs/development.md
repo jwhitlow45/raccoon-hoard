@@ -201,11 +201,13 @@ GitHub Actions runs the CI workflow on every push to `main` or to a
 branch under `ci/`, on pull requests to `main`, and by hand. It needs no
 secrets and deploys nothing.
 
-- **CI passed** is the one status check `main`'s ruleset requires. It runs
-  after every other job, however they ended, and fails unless each one
-  passed, so a skipped or cancelled job fails it too. Every change to
-  `main`, the maintainer's own included, must pass it first. The ruleset
-  allows no exceptions and lists no one who may bypass it.
+- **CI passed** runs after every other job, however they ended, and fails
+  unless each one passed, so a skipped or cancelled job fails it too. Every
+  change to `main`, the maintainer's own included, must pass it first. When
+  the repository goes public, a ruleset on `main` starts to require it, with
+  no exceptions and no one who may bypass it. GitHub refuses rulesets on a
+  private repository on the Free plan, so until then nothing enforces the
+  check.
 - **CodeQL** scans the code on pushes to `main`, on pull requests and
   weekly, with the tests and the browser suite left out of the analysis.
   **OpenSSF Scorecard** checks the repository's practices on `main` and

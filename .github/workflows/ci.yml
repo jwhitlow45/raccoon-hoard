@@ -1,8 +1,9 @@
 # Every check on pushes to main or ci/ branches, on pull requests to main,
 # and by hand: the typecheck, the unit tests, the integration tests on
 # Postgres, the client build, the browser tests on the build, and a secret
-# scan of the whole history. The CI passed job is the one check main's
-# ruleset requires: it fails unless every other job passed.
+# scan of the whole history. The CI passed job fails unless every other job
+# passed. A ruleset on main will require it once the repository is public,
+# since GitHub refuses rulesets on a private repository on the Free plan.
 #
 # Modeled on raccoon-vtt's .github/workflows/ci.yml at commit d2768be0, with
 # the same pinned actions, Node and Chrome for Testing build.
@@ -224,10 +225,11 @@ jobs:
           "$RUNNER_TEMP/gitleaks/gitleaks" version
           "$RUNNER_TEMP/gitleaks/gitleaks" git --redact --no-banner --verbose --exit-code 1 .
 
-  # The one check main's ruleset requires, by the name CI passed. It runs
-  # however the other jobs ended, cancelled included, since a required job
-  # that is skipped counts as passed (GitHub's "Handling skipped but required
-  # checks"). It fails unless each job passed.
+  # The one check main's ruleset will require, by the name CI passed, once
+  # the repository is public. It runs however the other jobs ended,
+  # cancelled included, since a required job that is skipped counts as
+  # passed (GitHub's "Handling skipped but required checks"). It fails
+  # unless each job passed.
   ci-passed:
     name: CI passed
     needs: [typecheck, unit, integration, build, e2e, secret-scan]
