@@ -1,11 +1,11 @@
-// From raccoon-vtt d2768be0258d client/components/markdown.test.ts. The SRD
+// From raccoon-vtt 3b699273d0c4 client/components/markdown.test.ts. The SRD
 // data is not in core yet, so an invented stat block in the SRD's layout
 // stands in for the goblin, the dragon and the SRD's texts. Paths in its
 // comments are RaccoonVTT's.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { headingSlug, inlineText, keyChord, parseInline, parseMarkdown, safeLinkHref, type Block, type MarkdownOptions } from "./markdown.ts";
+import { MAX_EMPHASIS_DEPTH, headingSlug, inlineText, keyChord, parseInline, parseMarkdown, safeLinkHref, type Block, type Inline, type MarkdownOptions } from "./markdown.ts";
 
 /** Written for these tests, in the layout of the SRD's stat blocks in shared/srd/monsters.json. */
 const STAT_BLOCK = `## Lantern Raccoon
@@ -76,6 +76,111 @@ describe("inline Markdown", () => {
     assert.equal(inlineText(parseInline("a *b")), "a *b");
     assert.equal(inlineText(parseInline("**a")), "**a");
     assert.equal(inlineText(parseInline("x ** y")), "x ** y");
+  });
+});
+
+/** The most bold and italic nodes on any one path from the top of the tree to a leaf. */
+function emphasisDepth(nodes: Inline[]): number {
+  let deepest = 0;
+  // A stack, not recursion: this is what checks the depth, so it cannot be what overflows.
+  const todo: { node: Inline; depth: number }[] = nodes.map((node) => ({ node, depth: 0 }));
+  while (todo.length > 0) {
+    const { node, depth } = todo.pop()!;
+    if (node.kind !== "bold" && node.kind !== "italic" && node.kind !== "link") continue;
+    const here = node.kind === "link" ? depth : depth + 1;
+    deepest = Math.max(deepest, here);
+    for (const child of node.children) todo.push({ node: child, depth: here });
+  }
+  return deepest;
+}
+
+/**
+ * `depth` emphasis levels around `inner`. The same marker closes the open
+ * level instead of opening another, so a tower has to alternate between
+ * italic and bold.
+ */
+function tower(depth: number, inner: string): string {
+  const markers = Array.from({ length: depth }, (_, i) => (i % 2 === 0 ? "*" : "**"));
+  return `${markers.map((m) => `${m}a `).join("")}${inner}${markers.reverse().map((m) => ` a${m}`).join("")}`;
+}
+
+describe("deeply nested emphasis", () => {
+  const OPTIONS: MarkdownOptions[] = [{}, { journal: true }, { guide: true }];
+
+  test("a tower of thousands of markers stops at the cap and loses no text", () => {
+    const texts = [
+      // Four thousand characters is the longest note, so these go well past what a note can hold.
+      tower(1300, "x"),
+      tower(5000, "x"),
+      tower(MAX_EMPHASIS_DEPTH + 1, "x"),
+      // Openers that never close, and closers that never opened.
+      `${"* ** ".repeat(4000)}x`,
+      `${"** * ".repeat(4000)}x`,
+      `x${" * **".repeat(4000)}`,
+      "*".repeat(8001),
+      "**".repeat(4001),
+      "_".repeat(8000),
+      // Underscores are not markers, and may sit between real ones.
+      tower(40, "_".repeat(500)),
+      `${"*_ ".repeat(3000)}x`,
+      `${"**_*".repeat(3000)}x`,
+      // A half-open tower, with a few closers.
+      `${tower(3000, "x").slice(0, 9000)}`,
+    ];
+    for (const opts of OPTIONS) {
+      for (const text of texts) {
+        const tree = parseInline(text, opts);
+        assert.ok(emphasisDepth(tree) <= MAX_EMPHASIS_DEPTH, `${text.slice(0, 12)} nests ${emphasisDepth(tree)} deep`);
+        // Asterisks are the only thing a marker can lose, so every other character must come back in order.
+        assert.equal(inlineText(tree).replace(/\*/g, ""), text.replace(/\*/g, ""));
+      }
+    }
+  });
+
+  test("a tower of exactly the cap nests fully, and one more level stays literal", () => {
+    const at = parseInline(tower(MAX_EMPHASIS_DEPTH, "x"));
+    assert.equal(emphasisDepth(at), MAX_EMPHASIS_DEPTH);
+    assert.equal(inlineText(at).includes("*"), false, "every marker at the cap is read");
+    const past = parseInline(tower(MAX_EMPHASIS_DEPTH + 1, "x"));
+    assert.equal(emphasisDepth(past), MAX_EMPHASIS_DEPTH);
+    // The opener past the cap and its closer both stay as asterisks, and no word is lost.
+    assert.equal(inlineText(past).replace(/[^*]/g, ""), "**");
+    assert.equal(inlineText(past).replace(/\*/g, ""), tower(MAX_EMPHASIS_DEPTH + 1, "x").replace(/\*/g, ""));
+  });
+
+  test("text after a tower still reads as emphasis once the tower closes", () => {
+    const tree = parseInline(`${tower(40, "x")} then **bold**`);
+    assert.deepEqual(tree.at(-1), { kind: "bold", children: [{ kind: "text", text: "bold" }] });
+  });
+
+  test("a link inside a tower nests no deeper than the cap either", () => {
+    for (const opts of [{ journal: true }, { guide: true }]) {
+      assert.ok(emphasisDepth(parseInline(tower(40, "[**x*y*z**](https://example.com)"), opts)) <= MAX_EMPHASIS_DEPTH);
+      // At the cap, the link's own markers have no level left to open.
+      const full = parseInline(tower(MAX_EMPHASIS_DEPTH, "[**x**](https://example.com)"), opts);
+      assert.equal(emphasisDepth(full), MAX_EMPHASIS_DEPTH);
+      assert.match(inlineText(full), /\*\*x\*\*/);
+      // One level short of the cap, the link's text has exactly one level to use.
+      const short = parseInline(tower(MAX_EMPHASIS_DEPTH - 1, "[*x **y** z*](https://example.com)"), opts);
+      assert.equal(emphasisDepth(short), MAX_EMPHASIS_DEPTH);
+      assert.match(inlineText(short), /x \*\*y\*\* z/);
+    }
+  });
+
+  test("a whole page of a tower parses, and a guide heading of one still gets an id", () => {
+    const text = tower(1500, "x");
+    for (const opts of OPTIONS) assert.ok(parseMarkdown(`## ${text}\n\n${text}\n\n- ${text}\n\n| ${text} |`, opts).length > 0);
+    const [heading] = parseMarkdown(`## ${text}`, { guide: true });
+    assert.equal(heading?.kind, "heading");
+  });
+
+  test("inlineText reads a tree of any depth, so it never depends on the cap", () => {
+    // Built by hand, since the parser no longer makes one this deep.
+    let node: Inline = { kind: "text", text: "core" };
+    for (let i = 0; i < 200_000; i++) node = i % 2 === 0 ? { kind: "bold", children: [{ kind: "text", text: "a" }, node] } : { kind: "italic", children: [node, { kind: "text", text: "b" }] };
+    const text = inlineText([node]);
+    assert.equal(text.length, 200_000 + 4);
+    assert.equal(text.indexOf("core"), 100_000);
   });
 });
 

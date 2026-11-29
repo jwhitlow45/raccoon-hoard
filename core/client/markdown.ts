@@ -1,4 +1,4 @@
-// From raccoon-vtt d2768be0258d client/components/markdown.ts. Paths in its
+// From raccoon-vtt 3b699273d0c4 client/components/markdown.ts. Paths in its
 // comments are RaccoonVTT's.
 
 /**
@@ -73,6 +73,15 @@ const JOURNAL_ESCAPABLE = new Set([...ESCAPABLE, "[", "]", "#", ">", "-", "."]);
 
 /** Quotes inside quotes stop nesting here, so a page of `>` cannot build a tower of boxes. */
 const MAX_QUOTE_DEPTH = 3;
+
+/**
+ * Bold and italic stop nesting here, and a marker past it stays as its
+ * literal asterisks. Notes are capped at 4,000 characters, so a tower of
+ * about 2,000 levels is possible, and every walk over the tree (the
+ * renderer, the guide's outline) would then recurse that deep. Real text
+ * never nests more than two or three.
+ */
+export const MAX_EMPHASIS_DEPTH = 16;
 
 /**
  * `[text](https://…)` at the start of a string. The text holds no
@@ -215,10 +224,11 @@ function pushText(list: Inline[], text: string): void {
 export function parseInline(s: string, options: MarkdownOptions = {}): Inline[] {
   const guide = options.guide === true;
   const journal = options.journal === true || guide;
-  return parseTokens(tokenize(s, journal, journal, guide), journal, guide);
+  return parseTokens(tokenize(s, journal, journal, guide), journal, guide, 0);
 }
 
-function parseTokens(tokens: Token[], journal: boolean, guide: boolean): Inline[] {
+/** `outer` is how many emphasis levels already enclose these tokens, which is nonzero for a link's text. */
+function parseTokens(tokens: Token[], journal: boolean, guide: boolean, outer: number): Inline[] {
   type Frame = { marker: "*" | "**" | null; children: Inline[] };
   const stack: Frame[] = [{ marker: null, children: [] }];
   for (const token of tokens) {
@@ -231,7 +241,10 @@ function parseTokens(tokens: Token[], journal: boolean, guide: boolean): Inline[
       top.children.push({ kind: "code", text: token.text });
     } else if (token.kind === "link") {
       // A link's own text is parsed for emphasis, never for another link.
-      top.children.push({ kind: "link", href: token.href, children: parseTokens(tokenize(token.text, journal, false, guide), journal, guide) });
+      top.children.push({ kind: "link", href: token.href, children: parseTokens(tokenize(token.text, journal, false, guide), journal, guide, outer + stack.length - 1) });
+    } else if (top.marker !== token.marker && outer + stack.length - 1 >= MAX_EMPHASIS_DEPTH) {
+      // Too deep to open another level. Closing the open one still works, so the text after it nests no deeper.
+      pushText(top.children, token.marker);
     } else if (top.marker === token.marker) {
       stack.pop();
       const parent = stack[stack.length - 1]!;
@@ -382,7 +395,19 @@ function isKey(s: string): boolean {
   return ([...s].length === 1 && s.trim() !== "") || NAMED_KEYS.has(s);
 }
 
-/** The plain text of inline content, for labels and tests. A break reads as a space. */
+/**
+ * The plain text of inline content, for labels and tests. A break reads as
+ * a space. It walks with its own stack, not recursion, so a tree of any
+ * depth reads without overflowing the call stack.
+ */
 export function inlineText(content: Inline[]): string {
-  return content.map((n) => (n.kind === "text" || n.kind === "code" ? n.text : n.kind === "break" ? " " : inlineText(n.children))).join("");
+  let out = "";
+  const todo = [...content].reverse();
+  while (todo.length > 0) {
+    const n = todo.pop()!;
+    if (n.kind === "text" || n.kind === "code") out += n.text;
+    else if (n.kind === "break") out += " ";
+    else for (let i = n.children.length - 1; i >= 0; i--) todo.push(n.children[i]!);
+  }
+  return out;
 }

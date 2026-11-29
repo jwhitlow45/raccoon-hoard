@@ -1,4 +1,4 @@
-// From raccoon-vtt d2768be0258d client/components/markdown.prop.test.ts,
+// From raccoon-vtt 3b699273d0c4 client/components/markdown.prop.test.ts,
 // with core's path to the property test helpers. Paths in its comments are
 // RaccoonVTT's.
 
@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import fc from "fast-check";
 import { holds } from "../testing/property.ts";
-import { inlineText, parseInline, parseMarkdown, safeLinkHref, type Block, type Inline, type MarkdownOptions } from "./markdown.ts";
+import { MAX_EMPHASIS_DEPTH, inlineText, parseInline, parseMarkdown, safeLinkHref, type Block, type Inline, type MarkdownOptions } from "./markdown.ts";
 
 /**
  * Property tests of the Markdown subset (markdown.ts). Journal pages are
@@ -180,6 +180,82 @@ describe("the Markdown subset, over any text (property)", () => {
       ),
       5_000,
     );
+  });
+
+  describe("emphasis nesting", () => {
+    /** Bold and italic nodes along the deepest path, and in all, anywhere in a tree of blocks or inlines. Depth is small by the cap, so recursion is safe here. */
+    function measure(node: unknown): { depth: number; bold: number; italic: number } {
+      const total = { depth: 0, bold: 0, italic: 0 };
+      if (Array.isArray(node)) {
+        for (const child of node) {
+          const m = measure(child);
+          total.depth = Math.max(total.depth, m.depth);
+          total.bold += m.bold;
+          total.italic += m.italic;
+        }
+        return total;
+      }
+      if (typeof node !== "object" || node === null) return total;
+      const own = (node as { kind?: string }).kind;
+      for (const value of Object.values(node)) {
+        const m = measure(value);
+        total.depth = Math.max(total.depth, m.depth);
+        total.bold += m.bold;
+        total.italic += m.italic;
+      }
+      if (own === "bold" || own === "italic") {
+        total.depth += 1;
+        total[own] += 1;
+      }
+      return total;
+    }
+
+    const pieces = fc.constantFrom("*", "**", "*", "**", "a", " ", "word", "_", "_*", "**_");
+    /** Emphasis markers in runs, well past the cap, and balanced towers of every depth. */
+    const emphasisText = fc.oneof(
+      fc.array(pieces, { maxLength: 400, size: "large" }).map((p) => p.join("")),
+      fc.tuple(fc.integer({ min: 0, max: 80 }), fc.constantFrom("x", "x y", ""), fc.integer({ min: 0, max: 5 })).map(([depth, inner, unclosed]) => {
+        const markers = Array.from({ length: depth }, (_, i) => (i % 2 === 0 ? "*" : "**"));
+        return markers.map((m) => `${m}a `).join("") + inner + markers.reverse().slice(unclosed).map((m) => ` a${m}`).join("");
+      }),
+    );
+
+    test("a tree never nests bold and italic deeper than the cap, in any text or option set", () => {
+      holds(
+        fc.property(fc.oneof(emphasisText, markdownText), options, (text, opts) => {
+          assert.ok(measure(parseInline(text, opts)).depth <= MAX_EMPHASIS_DEPTH);
+          assert.ok(measure(parseMarkdown(text, opts)).depth <= MAX_EMPHASIS_DEPTH);
+        }),
+        5_000,
+      );
+    });
+
+    test("the text of the tree is the input minus the markers it read, one pair of asterisks per level", () => {
+      holds(
+        fc.property(emphasisText, options, (text, opts) => {
+          const tree = parseInline(text, opts);
+          const out = inlineText(tree);
+          const m = measure(tree);
+          // Every other character survives, in order. A bold level read four asterisks, an italic one two, and the rest show as typed.
+          assert.equal(out.replace(/\*/g, ""), text.replace(/\*/g, ""));
+          assert.equal(out.split("*").length - 1 + 4 * m.bold + 2 * m.italic, text.split("*").length - 1);
+        }),
+        5_000,
+      );
+    });
+
+    test("a tower within the cap reads in full, so the cap costs nothing short of it", () => {
+      holds(
+        fc.property(fc.integer({ min: 1, max: MAX_EMPHASIS_DEPTH }), (depth) => {
+          const markers = Array.from({ length: depth }, (_, i) => (i % 2 === 0 ? "*" : "**"));
+          const text = markers.map((m) => `${m}a `).join("") + "x" + markers.reverse().map((m) => ` a${m}`).join("");
+          const tree = parseInline(text);
+          assert.equal(measure(tree).depth, depth);
+          assert.ok(!inlineText(tree).includes("*"));
+        }),
+        200,
+      );
+    });
   });
 
   test("a guide page's heading ids are all different, so every link reaches its own heading", () => {
