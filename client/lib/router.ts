@@ -11,6 +11,11 @@ export type Route =
   /** Sign in, and the same-origin path to return to after it. */
   | { name: "signIn"; next: string }
   | { name: "signUp" }
+  /** The pages an email link opens: Finish signing up, Reset password and Confirm email. */
+  | { name: "welcome" }
+  | { name: "reset" }
+  | { name: "confirm" }
+  | { name: "forgot" }
   | { name: "account" }
   | { name: "campaign"; section: Section };
 
@@ -18,6 +23,10 @@ export function parseRoute(pathname: string, search: string): Route {
   const path = pathname.replace(/\/+$/, "") || "/";
   if (path === "/signin") return { name: "signIn", next: safeNext(new URLSearchParams(search).get("next")) };
   if (path === "/signup") return { name: "signUp" };
+  if (path === "/welcome") return { name: "welcome" };
+  if (path === "/forgot") return { name: "forgot" };
+  if (path === "/reset") return { name: "reset" };
+  if (path === "/confirm") return { name: "confirm" };
   if (path === "/account") return { name: "account" };
   return { name: "campaign", section: sectionAt(pathname) };
 }

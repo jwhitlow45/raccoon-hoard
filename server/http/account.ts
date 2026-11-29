@@ -7,6 +7,7 @@ import { HttpError, parseBody, requireSession } from "../auth/http.ts";
 import { hashPassword, newPasswordProblem } from "../auth/passwords.ts";
 import { endSessions } from "../auth/sessions.ts";
 import { afterCommit, withTx } from "../auth/tx.ts";
+import { answerThenQueue, noticeJob } from "../mail/jobs.ts";
 import type { AuthDeps } from "./deps.ts";
 
 /** Sent with every sign-out, so the browser drops what it cached and stored for the account. */
@@ -30,7 +31,7 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
   await app.register(async (r) => {
     r.get("/api/account", async (req, reply): Promise<{ account: Account }> => {
       const session = await requireSession(sessions, req, reply);
-      const account = await readAccount(pool, session.accountId);
+      const account = await readAccount(pool, session.accountId, deps.email);
       // Deleting an account deletes its sessions, so this is only a deletion committed since the lookup.
       if (!account) throw new HttpError(401, "no_session");
       return { account };
@@ -39,17 +40,17 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
     r.post("/api/account/name", async (req, reply): Promise<{ account: Account }> => {
       const { displayName } = parseBody(NameBody, req.body);
       const session = await requireSession(sessions, req, reply);
-      const account = await setDisplayName(pool, session.accountId, displayName);
+      const account = await setDisplayName(pool, session.accountId, displayName, deps.email);
       if (!account) throw new HttpError(401, "no_session");
       req.log.info({ accountId: account.id }, "name changed");
       return { account };
     });
 
-    r.post("/api/account/password", async (req, reply): Promise<{ account: Account }> => {
+    r.post("/api/account/password", async (req, reply) => {
       const body = parseBody(PasswordChangeBody, req.body);
       const session = await requireSession(sessions, req, reply);
       const { epoch } = await checkCurrentPassword(deps, req, session.accountId, body.password);
-      const current = await readAccount(pool, session.accountId);
+      const current = await readAccount(pool, session.accountId, deps.email);
       if (!current) throw new HttpError(401, "no_session");
       const problem = newPasswordProblem(body.newPassword, { email: current.email, displayName: current.displayName });
       if (problem !== null) throw new HttpError(400, "password_rejected", { extra: { reason: problem } });
@@ -62,14 +63,16 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
         await tx.query("delete from email_tokens where user_id = $1 and purpose in ('reset', 'email_change') and used_at is null", [session.accountId]);
         await endSessions(tx, session.accountId, { allBut: session.sessionId }, "password_change", req.log);
         const row = await sessions.rotate(tx, req, session);
-        const account = await readAccount(tx, session.accountId);
+        const account = await readAccount(tx, session.accountId, deps.email);
         // The row is locked by this transaction, so it is there.
         if (!account) throw new Error("a locked account was not there");
         afterCommit(tx, () => req.log.info({ accountId: session.accountId }, "password changed"));
         return { row, account };
       });
       sessions.setCookie(reply, changed.row.token);
-      return { account: changed.account };
+      const { account } = changed;
+      if (deps.mail) return answerThenQueue(reply, deps.mail, noticeJob(deps.config.publicOrigin, "password_changed", { id: account.id, email: account.email }), 200, { account });
+      return { account };
     });
 
     // It can't be undone: the account's personal data goes at once, as the
@@ -82,6 +85,9 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
         await lockForChange(tx, session, epoch);
         await deleteAccount(tx, session.accountId, { by: "self", log: req.log });
       });
+      // This process's waiting mail for the account goes now. Another
+      // instance's worker finds the account gone before it sends.
+      deps.mail?.dropAccount(session.accountId);
       sessions.clearCookie(reply);
       reply.header("clear-site-data", CLEAR_SITE_DATA);
       return reply.code(204).send();

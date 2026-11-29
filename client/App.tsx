@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect } from "react";
 import { Button } from "./components/Button.tsx";
 import { CAMPAIGN, CampaignShell } from "./components/CampaignShell.tsx";
+import { ConfirmBanner } from "./components/ConfirmBanner.tsx";
 import { DayOne } from "./components/DayOne.tsx";
 import { EmptySection } from "./components/EmptySection.tsx";
 import { card, muted, pageHeading } from "./components/Form.tsx";
@@ -11,15 +12,21 @@ import { needsSession, parseRoute, signInPath } from "./lib/router.ts";
 import { HOME, type Section } from "./lib/sections.ts";
 import { loadSession, useSession } from "./lib/session.ts";
 import { Account } from "./pages/Account.tsx";
+import { Confirm } from "./pages/Confirm.tsx";
+import { Forgot } from "./pages/Forgot.tsx";
+import { Reset } from "./pages/Reset.tsx";
 import { SignIn } from "./pages/SignIn.tsx";
 import { SignUp } from "./pages/SignUp.tsx";
+import { Welcome } from "./pages/Welcome.tsx";
 
 /**
  * The router (docs/design/m1-accounts.md, section 7). It first asks who
  * this device is signed in as. Signed out, every path of the app shows
- * **Sign in**, at `/signin` with the path to return to, and Sign up stays
- * open. Signed in, Sign in goes on to where it was headed, and every other
- * path is the campaign's shell.
+ * **Sign in**, at `/signin` with the path to return to, and Sign up,
+ * Forgot password and the pages email links open stay open. Signed in,
+ * Sign in goes on to where it was headed, and every other path is the
+ * campaign's shell, with the confirm banner above it while the address
+ * waits to be confirmed.
  */
 export function App() {
   const session = useSession();
@@ -56,29 +63,47 @@ export function App() {
   if (route.name === "signIn") {
     return (
       <SignedOutShell>
-        <SignIn next={route.next} />
+        <SignIn next={route.next} config={session.config} />
       </SignedOutShell>
     );
   }
-  if (route.name === "signUp") {
-    return (
-      <SignedOutShell>
-        <SignUp config={session.config} account={account} />
-      </SignedOutShell>
-    );
-  }
-  if (!account) return null;
+  const signedOutPage =
+    route.name === "signUp" ? (
+      <SignUp config={session.config} account={account} />
+    ) : route.name === "welcome" ? (
+      <Welcome account={account} />
+    ) : route.name === "forgot" ? (
+      <Forgot config={session.config} />
+    ) : route.name === "reset" ? (
+      <Reset account={account} />
+    ) : route.name === "confirm" ? (
+      <Confirm account={account} />
+    ) : null;
+  if (signedOutPage) return <SignedOutShell>{signedOutPage}</SignedOutShell>;
+  if (!account || (route.name !== "account" && route.name !== "campaign")) return null;
+  // Only a server with email confirms an address, so only there does an unconfirmed one ask.
+  const banner = (narrow: boolean) => (session.config.email && account.emailConfirmed === false ? <ConfirmBanner account={account} narrow={narrow} /> : null);
   if (route.name === "account") {
     return (
       <CampaignShell account={account} section={ACCOUNT} pathname={pathname}>
-        {(narrow) => <Account account={account} narrow={narrow} />}
+        {(narrow) => (
+          <>
+            {banner(narrow)}
+            <Account account={account} narrow={narrow} />
+          </>
+        )}
       </CampaignShell>
     );
   }
   const { section } = route;
   return (
     <CampaignShell account={account} section={section} pathname={pathname}>
-      {(narrow) => (section === HOME ? <DayOne campaign={CAMPAIGN} narrow={narrow} /> : <EmptySection section={section} narrow={narrow} />)}
+      {(narrow) => (
+        <>
+          {banner(narrow)}
+          {section === HOME ? <DayOne campaign={CAMPAIGN} narrow={narrow} /> : <EmptySection section={section} narrow={narrow} />}
+        </>
+      )}
     </CampaignShell>
   );
 }

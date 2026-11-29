@@ -1,0 +1,434 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { rmSync } from "node:fs";
+import path from "node:path";
+import { after, before, beforeEach, describe, test } from "node:test";
+import pg from "pg";
+import type { Browser, BrowserContext, Page } from "playwright-core";
+import { admin, clearLoopbackLimits, devMails, emailedAccount, linkInMail, makeInvite, newAddress, PASSWORD, useSession, visitorIp, type TestAccount } from "./accounts.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, ROOT, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
+import { checkSideways, checkTargets } from "./layout.ts";
+
+/**
+ * The flows of a server with email in the browser
+ * (docs/design/m1-accounts.md, sections 4.2, 4.5, 7 and 11, Flows end to
+ * end and Narrow screens), with DEV_MAIL_DIR standing in for the relay:
+ * open sign-up from the address to the finished account, Forgot password
+ * and the reset ending on **Sign in** with the address filled in
+ * (D-261129-24), and confirmation from the banner. Each link's fragment is
+ * gone from the address bar before the app's first render. Every state of
+ * Sign up by email, Finish signing up, Forgot password, Reset password,
+ * Confirm email and the banner at 320, 360, 390 and 768 px, with nothing
+ * overflowing sideways and 44 px targets on phones.
+ *
+ * The server trusts CF-Connecting-IP, and each page sends an address of
+ * its own in it, so each counts as its own visitor, under the slow limits
+ * and the request limiter alike.
+ */
+
+const WIDTHS = [
+  { width: 320, height: 640, phone: true },
+  { width: 360, height: 740, phone: true },
+  { width: 390, height: 844, phone: true },
+  { width: 768, height: 1024, phone: false },
+] as const;
+type Size = (typeof WIDTHS)[number];
+const PHONE = WIDTHS[2];
+const NEW_PASSWORD = "harbor-kettle-otter-lantern-maple";
+/** The longest local part an address may have, so every state shows it at its widest. */
+const LONG = "a".repeat(55);
+
+const MAIL_DIR = path.join(ROOT, "test-results", "e2e-mail", randomUUID());
+const shots = new Shots(SHOT_DIR === "0" ? null : SHOT_DIR);
+let server: Server;
+let browser: Browser;
+let db: pg.Pool;
+const consoles: ConsoleWatch[] = [];
+
+before(async () => {
+  server = await startServer({ port: E2E_PORT, databaseUrl: DATABASE_URL, env: { DEV_MAIL_DIR: MAIL_DIR, TRUST_CF_CONNECTING_IP: "1" } });
+  db = new pg.Pool({ connectionString: DATABASE_URL });
+  await clearLoopbackLimits();
+  browser = await launchChrome();
+});
+
+// Every test here signs up, asks for mail and signs in from the browser's
+// one address, so each starts with that address's slow limits unspent.
+beforeEach(async () => {
+  await clearLimits();
+});
+
+after(async () => {
+  await browser?.close();
+  await admin(server, ["signup-mode", "invite"]).catch(() => undefined);
+  await db?.end();
+  await server?.stop();
+  rmSync(MAIL_DIR, { recursive: true, force: true });
+});
+
+/**
+ * A page in a fresh context, as a visitor at a client address of its own,
+ * recording the address bar at each of the app's renders, as
+ * accounts.e2e.ts does.
+ */
+async function open(size: Size, at: string, opts: { account?: TestAccount } = {}): Promise<{ context: BrowserContext; page: Page; ip: string }> {
+  const ip = visitorIp();
+  const context = await browser.newContext({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: 2, isMobile: size.phone, hasTouch: size.phone, extraHTTPHeaders: { "cf-connecting-ip": ip } });
+  if (opts.account) await useSession(context, server, opts.account);
+  const page = await context.newPage();
+  await page.addInitScript(() => {
+    const g = globalThis as unknown as {
+      __renders: string[];
+      location: { href: string };
+      document: { getElementById(id: string): { querySelector(s: string): unknown } | null };
+      MutationObserver: new (cb: () => void) => { observe(target: unknown, opts: unknown): void };
+    };
+    g.__renders = [];
+    new g.MutationObserver(() => {
+      if (g.document.getElementById("root")?.querySelector("section, header")) g.__renders.push(g.location.href);
+    }).observe(g.document, { childList: true, subtree: true });
+  });
+  const watch = new ConsoleWatch();
+  watch.attach(page);
+  consoles.push(watch);
+  await page.goto(server.origin + at);
+  await page.locator("section, header").first().waitFor();
+  return { context, page, ip };
+}
+
+function firstRender(page: Page): Promise<string | undefined> {
+  return page.evaluate(() => (globalThis as unknown as { __renders: string[] }).__renders[0]);
+}
+
+async function layoutOk(page: Page, size: Size, name: string): Promise<void> {
+  await page.evaluate(() => (globalThis as unknown as { document: { fonts: { ready: Promise<unknown> } } }).document.fonts.ready);
+  if (size.width === 320 || size.width === 390) await shots.take(page, `${name}-${size.width}`);
+  assert.deepEqual(await checkSideways(page), [], `${name} at ${size.width} px`);
+  if (size.phone) assert.deepEqual(await checkTargets(page), [], `${name} at ${size.width} px`);
+}
+
+async function focusedId(page: Page): Promise<string | undefined> {
+  return page.evaluate(() => (globalThis as unknown as { document: { activeElement: { id: string } | null } }).document.activeElement?.id);
+}
+
+/** The next email to `to` with a link to `page`, sent after `after` emails were in the folder. */
+function nextLink(to: string, page: string, after: number): Promise<string> {
+  return linkInMail(MAIL_DIR, to, page, after);
+}
+
+/**
+ * The slow limits that earlier runs on this database spent: the loopback
+ * address's, the visitors' (whose addresses each run hands out again) and
+ * the server-wide sign-up and mail counts, which every visitor shares.
+ */
+async function clearLimits(): Promise<void> {
+  await clearLoopbackLimits();
+  await db.query("delete from rate_events where key like '%:198.19.%' or key in ('signup:site', 'mail:open', 'mail:members', 'mail:invited')");
+}
+
+describe("flows end to end", () => {
+  test("open sign-up: the address, the emailed link, then Finish signing up makes a confirmed account", async () => {
+    await admin(server, ["signup-mode", "open"], { DEV_MAIL_DIR: MAIL_DIR });
+    try {
+      const sign = await open(PHONE, "/signup");
+      const email = newAddress("open");
+      const sent = devMails(MAIL_DIR).length;
+      try {
+        await sign.page.getByLabel("Email", { exact: true }).fill(email);
+        await sign.page.getByRole("button", { name: "Send sign-up link" }).tap();
+        await sign.page.getByText(`Check your email at ${email} for the next step.`).waitFor();
+      } finally {
+        await sign.context.close();
+      }
+      const link = await nextLink(email, "/welcome", sent);
+      const { context, page } = await open(PHONE, link);
+      try {
+        assert.equal(new URL((await firstRender(page)) ?? "").hash, "", "the token left the address bar before the first render");
+        assert.equal(new URL(page.url()).hash, "");
+        await page.getByRole("heading", { name: "Finish signing up" }).waitFor();
+        assert.equal(await page.getByLabel("Email", { exact: true }).inputValue(), email);
+        assert.equal(await page.getByLabel("Email", { exact: true }).getAttribute("autocomplete"), "username");
+        await page.getByLabel("Display name", { exact: true }).fill("Wren");
+        await page.getByRole("button", { name: "Use a suggested password" }).tap();
+        await page.getByRole("button", { name: "Create account" }).tap();
+        await page.waitForURL(`${server.origin}/`);
+        await page.getByRole("heading", { level: 1, name: "New campaign" }).waitFor();
+        assert.equal(await page.getByRole("button", { name: "Send link" }).count(), 0, "the link confirmed the address, so no banner");
+      } finally {
+        await context.close();
+      }
+    } finally {
+      await admin(server, ["signup-mode", "invite"]);
+    }
+  });
+
+  test("Forgot password, the emailed link and Reset password end on Sign in with the address filled in", async () => {
+    const account = await emailedAccount(server, MAIL_DIR, { email: newAddress("forgetful") });
+    const start = await open(PHONE, "/signin");
+    const sent = devMails(MAIL_DIR).length;
+    try {
+      await start.page.getByRole("link", { name: "Forgot password?" }).tap();
+      await start.page.waitForURL(`${server.origin}/forgot`);
+      await start.page.getByLabel("Email", { exact: true }).fill(account.email.toUpperCase());
+      await start.page.getByRole("button", { name: "Send reset link" }).tap();
+      await start.page.getByText("If an account uses that address, we sent a link. It works for 30 minutes.").waitFor();
+    } finally {
+      await start.context.close();
+    }
+    const link = await nextLink(account.email, "/reset", sent);
+    const { context, page } = await open(PHONE, link);
+    try {
+      assert.equal(new URL((await firstRender(page)) ?? "").hash, "", "the token left the address bar before the first render");
+      await page.getByRole("heading", { name: "Reset password" }).waitFor();
+      assert.equal(await page.getByLabel("Email", { exact: true }).inputValue(), account.email);
+      await page.getByLabel("New password", { exact: true }).fill(NEW_PASSWORD);
+      await page.getByRole("button", { name: "Save password" }).tap();
+      await page.waitForURL(`${server.origin}/signin`);
+      await page.getByText("Password saved. Every device is signed out. Sign in with your new password.").waitFor();
+      assert.equal(await page.getByLabel("Email", { exact: true }).inputValue(), account.email, "the address is filled in");
+      await layoutOk(page, PHONE, "flow-sign-in-after-reset");
+      await page.getByLabel("Password", { exact: true }).fill(NEW_PASSWORD);
+      await page.getByRole("button", { name: "Sign in" }).tap();
+      await page.waitForURL(`${server.origin}/`);
+      assert.equal((await fetch(`${server.origin}/api/account`, { headers: { cookie: `hoard=${account.cookie}` } })).status, 401, "the reset signed out the device that signed up");
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("an account made before the server had email confirms its address from the banner", async () => {
+    const account = await emailedAccount(server, MAIL_DIR, { email: newAddress("unconfirmed") });
+    await db.query("update users set email_confirmed_at = null where email = $1", [account.email]);
+    const home = await open(PHONE, "/", { account });
+    const sent = devMails(MAIL_DIR).length;
+    try {
+      await home.page.getByText(`Your email address isn't confirmed yet. We'll send a link to ${account.email}.`).waitFor();
+      await home.page.getByRole("button", { name: "Send link" }).tap();
+      await home.page.getByText("Check your email for the link.").waitFor();
+      const link = await nextLink(account.email, "/confirm", sent);
+      await home.page.goto(server.origin + link);
+      await home.page.getByRole("heading", { name: "Confirm email" }).waitFor();
+      assert.equal(new URL(home.page.url()).hash, "");
+      await home.page.getByText(account.email, { exact: true }).waitFor();
+      await home.page.getByRole("button", { name: "Confirm" }).tap();
+      await home.page.getByText("Email confirmed.").waitFor();
+      await home.page.getByRole("link", { name: "Back to Home" }).tap();
+      await home.page.getByRole("heading", { level: 1, name: "New campaign" }).waitFor();
+      assert.equal(await home.page.getByRole("button", { name: "Send link" }).count(), 0, "the banner is gone");
+    } finally {
+      await home.context.close();
+    }
+  });
+});
+
+for (const size of WIDTHS) {
+  describe(`the email screens at ${size.width} px`, () => {
+    test("Sign up by email: the form, the address sent, a bad address and each limit", async () => {
+      await admin(server, ["signup-mode", "open"], { DEV_MAIL_DIR: MAIL_DIR });
+      const { context, page, ip } = await open(size, "/signup");
+      try {
+        await page.getByRole("button", { name: "Send sign-up link" }).waitFor();
+        await layoutOk(page, size, "sign-up-email");
+        await page.getByLabel("Email", { exact: true }).fill("not an address");
+        await page.getByRole("button", { name: "Send sign-up link" }).click();
+        await page.getByText("Enter an email address, such as bree@example.com.").first().waitFor();
+        assert.equal(await focusedId(page), "email");
+        await layoutOk(page, size, "sign-up-email-bad");
+
+        for (const [key, rows, words, name] of [
+          [`signup:ip:${ip}`, 5, "Too many sign-ups from your network today. Try again tomorrow.", "sign-up-email-slowed"],
+          ["signup:site", 50, "This server has taken all the sign-ups it can today. Try again tomorrow.", "sign-up-email-full"],
+          [`mail:ip:${ip}`, 20, "Too many emails from your network. Try again in an hour.", "sign-up-email-mail"],
+        ] as const) {
+          await db.query("insert into rate_events (key, at) select $1, now() from generate_series(1, $2::int)", [key, rows]);
+          try {
+            await page.getByLabel("Email", { exact: true }).fill(newAddress(LONG));
+            await page.getByRole("button", { name: "Send sign-up link" }).click();
+            await page.getByText(words).waitFor();
+            await layoutOk(page, size, name);
+          } finally {
+            await db.query("delete from rate_events where key = $1", [key]);
+          }
+        }
+
+        const email = newAddress(LONG);
+        await page.getByLabel("Email", { exact: true }).fill(email);
+        await page.getByRole("button", { name: "Send sign-up link" }).click();
+        await page.getByText(`Check your email at ${email} for the next step.`).waitFor();
+        await layoutOk(page, size, "sign-up-email-sent");
+      } finally {
+        await context.close();
+        await admin(server, ["signup-mode", "invite"]);
+      }
+    });
+
+    test("Sign up by email from an invite, and the invite's link at Finish signing up", async () => {
+      const invite = (await makeInvite(server)).slice(server.origin.length);
+      const email = newAddress(LONG);
+      const sent = devMails(MAIL_DIR).length;
+      const sign = await open(size, invite);
+      try {
+        await sign.page.getByRole("button", { name: "Send sign-up link" }).waitFor();
+        assert.equal(new URL((await firstRender(sign.page)) ?? "").hash, "");
+        await sign.page.getByLabel("Email", { exact: true }).fill(email);
+        await sign.page.getByRole("button", { name: "Send sign-up link" }).click();
+        await sign.page.getByText(`Check your email at ${email} for the next step.`).waitFor();
+      } finally {
+        await sign.context.close();
+      }
+      const link = await nextLink(email, "/welcome", sent);
+      const { context, page } = await open(size, link);
+      try {
+        await page.getByRole("button", { name: "Create account" }).waitFor();
+        await layoutOk(page, size, "welcome");
+        await page.getByLabel("Display name", { exact: true }).fill("Corin Ashgrove of the Long Name Guild");
+        await page.getByLabel("Password", { exact: true }).fill("short");
+        await page.getByRole("button", { name: "Create account" }).click();
+        await page.getByText("Use at least 15 characters.").first().waitFor();
+        assert.equal(await focusedId(page), "password");
+        await layoutOk(page, size, "welcome-short");
+
+        // Someone made an account at the address since the link went out.
+        await db.query("insert into users (id, email, display_name, password_hash) values (gen_random_uuid(), $1, 'Someone', 'not-a-hash')", [email]);
+        await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+        await page.getByRole("button", { name: "Create account" }).click();
+        await page.getByText("That email already has an account.").first().waitFor();
+        await page.getByRole("link", { name: "Sign in" }).waitFor();
+        await layoutOk(page, size, "welcome-taken");
+      } finally {
+        await context.close();
+      }
+    });
+
+    test("Finish signing up: a link that no longer works, and a device already signed in", async () => {
+      const gone = await open(size, `/welcome#token=${"A".repeat(43)}`);
+      try {
+        await gone.page.getByText("This link no longer works. Each link works once, for 24 hours.").waitFor();
+        assert.equal(new URL((await firstRender(gone.page)) ?? "").hash, "");
+        await gone.page.getByRole("link", { name: "Start again" }).waitFor();
+        await layoutOk(gone.page, size, "welcome-gone");
+      } finally {
+        await gone.context.close();
+      }
+      const account = await emailedAccount(server, MAIL_DIR, { email: newAddress(LONG), displayName: "Corin Ashgrove of the Long Name Guild" });
+      const signedIn = await open(size, `/welcome#token=${"B".repeat(43)}`, { account });
+      try {
+        await signedIn.page.getByText(/^You're signed in as Corin Ashgrove of the Long Name Guild \(a{55}-/).waitFor();
+        await layoutOk(signedIn.page, size, "welcome-signed-in");
+      } finally {
+        await signedIn.context.close();
+      }
+    });
+
+    test("Forgot password: the form, sent and slowed", async () => {
+      const { context, page, ip } = await open(size, "/forgot");
+      try {
+        await page.getByRole("button", { name: "Send reset link" }).waitFor();
+        await layoutOk(page, size, "forgot");
+        await db.query("insert into rate_events (key, at) select $1, now() from generate_series(1, 20)", [`mail:ip:${ip}`]);
+        try {
+          await page.getByLabel("Email", { exact: true }).fill(newAddress(LONG));
+          await page.getByRole("button", { name: "Send reset link" }).click();
+          await page.getByText("Too many emails from your network. Try again in an hour.").waitFor();
+          await layoutOk(page, size, "forgot-slowed");
+        } finally {
+          await db.query("delete from rate_events where key = $1", [`mail:ip:${ip}`]);
+        }
+        await page.getByRole("button", { name: "Send reset link" }).click();
+        await page.getByText("If an account uses that address, we sent a link. It works for 30 minutes.").waitFor();
+        await layoutOk(page, size, "forgot-sent");
+      } finally {
+        await context.close();
+      }
+    });
+
+    test("Reset password: the form, a refused password and a link that no longer works", async () => {
+      const account = await emailedAccount(server, MAIL_DIR, { email: newAddress(LONG) });
+      const sent = devMails(MAIL_DIR).length;
+      await fetch(`${server.origin}/api/password/forgot`, { method: "POST", headers: { "content-type": "application/json", origin: server.origin, "cf-connecting-ip": visitorIp() }, body: JSON.stringify({ email: account.email }) });
+      const link = await nextLink(account.email, "/reset", sent);
+      const { context, page } = await open(size, link);
+      try {
+        await page.getByRole("button", { name: "Save password" }).waitFor();
+        await layoutOk(page, size, "reset");
+        await page.getByLabel("New password", { exact: true }).fill(account.email);
+        await page.getByRole("button", { name: "Save password" }).click();
+        await page.getByText("Don't use your email address or your name in your password.").first().waitFor();
+        assert.equal(await focusedId(page), "password");
+        await layoutOk(page, size, "reset-personal");
+      } finally {
+        await context.close();
+      }
+      const gone = await open(size, `/reset#token=${"A".repeat(43)}`);
+      try {
+        await gone.page.getByText("This link no longer works. Links work once, for 30 minutes.").waitFor();
+        await gone.page.getByRole("link", { name: "Send a new link" }).waitFor();
+        await layoutOk(gone.page, size, "reset-gone");
+      } finally {
+        await gone.context.close();
+      }
+    });
+
+    test("Confirm email and the banner: sent, slowed, the Confirm step, confirmed and a link that no longer works", async () => {
+      const account = await emailedAccount(server, MAIL_DIR, { email: newAddress(LONG) });
+      await db.query("update users set email_confirmed_at = null where email = $1", [account.email]);
+      const home = await open(size, "/", { account });
+      const sent = devMails(MAIL_DIR).length;
+      try {
+        await home.page.getByRole("button", { name: "Send link" }).waitFor();
+        await layoutOk(home.page, size, "banner");
+        await home.page.getByRole("button", { name: "Send link" }).click();
+        await home.page.getByText("Check your email for the link.").waitFor();
+        await layoutOk(home.page, size, "banner-sent");
+        const { rows } = await db.query<{ id: string }>("select id from users where email = $1", [account.email]);
+        await db.query("insert into rate_events (key, at) select $1, now() from generate_series(1, 5)", [`mail:account:${rows[0]!.id}`]);
+        await home.page.getByRole("button", { name: "Send link" }).click();
+        await home.page.getByText("You've asked for a lot of links. Try again in an hour.").waitFor();
+        await layoutOk(home.page, size, "banner-slowed");
+      } finally {
+        await home.context.close();
+      }
+      const link = await nextLink(account.email, "/confirm", sent);
+      const { context, page } = await open(size, link);
+      try {
+        await page.getByRole("button", { name: "Confirm" }).waitFor();
+        await layoutOk(page, size, "confirm");
+        await page.getByRole("button", { name: "Confirm" }).click();
+        await page.getByText("Email confirmed.").waitFor();
+        await layoutOk(page, size, "confirm-done");
+      } finally {
+        await context.close();
+      }
+      const gone = await open(size, link);
+      try {
+        await gone.page.getByText("This link no longer works. Each link works once, for 24 hours.").waitFor();
+        await layoutOk(gone.page, size, "confirm-gone");
+      } finally {
+        await gone.context.close();
+      }
+    });
+  });
+}
+
+describe("the server's log", () => {
+  test("its boot line names the stored and the effective sign-up mode", () => {
+    const line = server
+      .output()
+      .split("\n")
+      .filter((l) => l.startsWith("{"))
+      .map((l) => JSON.parse(l) as Record<string, unknown>)
+      .find((l) => l.msg === "sign-up mode");
+    assert.ok(line, "a sign-up mode line at boot");
+    assert.ok(typeof line.stored === "string" && line.effective === line.stored, "a server with email takes the stored mode as it is");
+  });
+});
+
+describe("the pages' console", () => {
+  test("no page logged an error or a warning, a Trusted Types or CSP refusal included", () => {
+    // Chrome logs every answer of 400 or more as a failed resource, such as the 410 of a link that no longer works.
+    for (const watch of consoles) {
+      assert.deepEqual(watch.errors.filter((e) => !e.includes("Failed to load resource")), []);
+      assert.deepEqual(watch.warnings, []);
+    }
+  });
+});

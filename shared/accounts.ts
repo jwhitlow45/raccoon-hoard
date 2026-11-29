@@ -158,8 +158,49 @@ export const NameBody = z.object({ displayName: DisplayName });
 export const PasswordChangeBody = z.object({ password: CurrentPassword, newPassword: NewPassword });
 export const DeleteAccountBody = z.object({ password: CurrentPassword });
 
+/**
+ * An email link's token as its link carries it. As with an invite, the
+ * route checks its shape and answers a malformed one as it does an unknown
+ * one (section 4.1), so here it is only bounded.
+ */
+const LinkToken = z.string().max(256);
+
+/**
+ * Which kind of link a page holds, as the check route reads it: each is
+ * the purposes of the route that spends it (section 4.1), so a link passes
+ * the check only on the page whose route would take it.
+ */
+export const LINK_KINDS = ["signup", "reset", "confirm"] as const;
+export type LinkKind = (typeof LINK_KINDS)[number];
+
+export const SignUpBody = z.object({ email: Address, invite: InviteToken.optional(), turnstileToken: TurnstileToken });
+export const FinishSignUpBody = z.object({ token: LinkToken, displayName: DisplayName, password: NewPassword });
+export const LinkCheckBody = z.object({ token: LinkToken, purpose: z.enum(LINK_KINDS) });
+export const ForgotBody = z.object({ email: Address });
+export const ResetBody = z.object({ token: LinkToken, password: NewPassword });
+export const ConfirmBody = z.object({ token: LinkToken });
+
 export type SignInInput = z.input<typeof SignInBody>;
 export type InviteSignUpInput = z.input<typeof InviteSignUpBody>;
+export type SignUpInput = z.input<typeof SignUpBody>;
+export type FinishSignUpInput = z.input<typeof FinishSignUpBody>;
+
+/** What `POST /api/email-links/check` answers for a link that still works. */
+export type LinkInfo = {
+  /** The address the link went to, which it proves. */
+  email: string;
+  /** Whether a sign-up link carries a sign-up invite. Always false for the other kinds. */
+  invite: boolean;
+};
+
+/**
+ * Which budget a `429 rate_limited` from sign-up or Forgot password spent,
+ * so the page can say which. Each is the client address's or the server's
+ * own count, read before anything looks at the address typed, so it says
+ * nothing about an account.
+ */
+export const SIGNUP_LIMITS = ["signup:ip", "signup:site", "mail:ip", "redeem:ip"] as const;
+export type SignupLimit = (typeof SIGNUP_LIMITS)[number];
 
 /** One of an account's live sessions, as **Signed-in devices** lists it (`GET /api/sessions`). */
 export type SessionInfo = {

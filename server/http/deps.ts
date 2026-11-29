@@ -3,6 +3,7 @@ import type { PasswordHasher } from "#core/server/passwords.ts";
 import type { SlowLimits } from "../auth/ratelimit.ts";
 import type { SessionStore } from "../auth/sessions.ts";
 import type { Config } from "../config.ts";
+import type { MailQueue } from "../mail/queue.ts";
 
 /** What the account and sign-in routes share, made once by `buildApp()` (server/app.ts). */
 export type AuthDeps = {
@@ -16,4 +17,6 @@ export type AuthDeps = {
   addressKey: Buffer;
   /** Whether the server sends email (section 2). The routes that need it are registered only when it does. */
   email: boolean;
+  /** The mail queue, on a server with email, else null. */
+  mail: MailQueue | null;
 };

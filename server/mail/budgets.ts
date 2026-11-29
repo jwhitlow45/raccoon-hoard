@@ -87,7 +87,9 @@ function needAccount(accountId: string | null): string {
 const charge = (family: string, key: string, budget: Budget): BudgetSlot => ({ family, key, budget });
 const toAddress = (toKey: string) => charge("mail:to", `mail:to:${toKey}`, MAIL_BUDGETS.to);
 const siteWide = (name: "open" | "members" | "invited") => charge(`mail:${name}`, `mail:${name}`, MAIL_BUDGETS[name]);
-const memberMail = (accountId: string | null) => [charge("mail:account", `mail:account:${needAccount(accountId)}`, MAIL_BUDGETS.account)];
+/** A member's own mail, by account: a route reads it before it answers, and the queue takes a slot when it sends. */
+export const mailAccountKey = (accountId: string) => `mail:account:${accountId}`;
+const memberMail = (accountId: string | null) => [charge("mail:account", mailAccountKey(needAccount(accountId)), MAIL_BUDGETS.account)];
 const notice = (accountId: string | null) => [charge("notice", `notice:${needAccount(accountId)}`, MAIL_BUDGETS.notice)];
 
 /**

@@ -1,9 +1,11 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { promisify } from "node:util";
 import pg from "pg";
 import type { BrowserContext } from "playwright-core";
-import { DATABASE_URL, ROOT, type Server } from "./harness.ts";
+import { DATABASE_URL, ROOT, waitFor, type Server } from "./harness.ts";
 
 /**
  * Accounts for the browser tests: invites from the admin command, as the
@@ -29,9 +31,9 @@ export async function makeInvite(server: Server, uses = 1): Promise<string> {
   return link.trim();
 }
 
-/** The admin command's other commands, such as `signup-mode closed`. */
-export async function admin(server: Server, args: string[]): Promise<string> {
-  const env = { PATH: process.env.PATH ?? "", NODE_ENV: "development", DATABASE_URL, PUBLIC_ORIGIN: server.origin };
+/** The admin command's other commands, such as `signup-mode closed`, with the server's own settings in `env`, such as DEV_MAIL_DIR. */
+export async function admin(server: Server, args: string[], extra: Record<string, string> = {}): Promise<string> {
+  const env = { PATH: process.env.PATH ?? "", NODE_ENV: "development", DATABASE_URL, PUBLIC_ORIGIN: server.origin, ...extra };
   const { stdout } = await run(process.execPath, ["server/admin.ts", "--no-schema", ...args], { cwd: ROOT, env });
   return stdout;
 }
@@ -91,4 +93,70 @@ export async function signInCookie(server: Server, account: Pick<TestAccount, "e
 /** Whether a cookie still names a live session, as the server answers it. */
 export async function stillSignedIn(server: Server, cookie: string): Promise<boolean> {
   return (await fetch(`${server.origin}/api/account`, { headers: { cookie: `hoard=${cookie}` } })).status === 200;
+}
+
+/** One email the server wrote into DEV_MAIL_DIR, as nodemailer's message fields. */
+export type DevMail = { to: string; subject: string; text: string };
+
+/** Every email in a DEV_MAIL_DIR, oldest first. */
+export function devMails(dir: string): DevMail[] {
+  let names: string[];
+  try {
+    names = readdirSync(dir).filter((n) => n.endsWith(".json")).sort();
+  } catch {
+    return [];
+  }
+  return names.map((name) => {
+    const fields = JSON.parse(readFileSync(path.join(dir, name), "utf8")) as { to?: Array<{ address: string }> | { address: string }; subject: string; text: string };
+    const to = Array.isArray(fields.to) ? fields.to[0]?.address : fields.to?.address;
+    return { to: to ?? "", subject: fields.subject, text: fields.text };
+  });
+}
+
+/** The link to `page` in the newest email to `to` that has one, once it arrives: the path and its fragment. */
+export async function linkInMail(dir: string, to: string, page: string, after = 0): Promise<string> {
+  return waitFor(`an email to ${to} with a ${page} link`, () => {
+    const mail = devMails(dir)
+      .slice(after)
+      .filter((m) => m.to === to && m.text.includes(`${page}#token=`))
+      .at(-1);
+    const match = mail ? new RegExp(`https?://[^/\\s]+(${page}#token=[A-Za-z0-9_-]+)`).exec(mail.text) : null;
+    return match?.[1];
+  });
+}
+
+/**
+ * An account on a server with email, made as a person makes one: an invite
+ * from the admin command, the address, then the emailed link's finish,
+ * through the routes. Its address is confirmed, since the link proved it.
+ */
+export async function emailedAccount(server: Server, mailDir: string, opts: { email?: string; displayName?: string; password?: string } = {}): Promise<TestAccount> {
+  const invite = new URL(await makeInvite(server)).hash.replace("#invite=", "");
+  const email = opts.email ?? newAddress();
+  const displayName = opts.displayName ?? "Bree";
+  const password = opts.password ?? PASSWORD;
+  // A visitor of its own, for a server that takes the client address from the header.
+  const headers = { "content-type": "application/json", origin: server.origin, "cf-connecting-ip": visitorIp() };
+  const asked = await fetch(`${server.origin}/api/sign-up`, { method: "POST", headers, body: JSON.stringify({ email, invite }) });
+  if (asked.status !== 202) throw new Error(`sign-up answered ${asked.status}: ${await asked.text()}`);
+  const token = (await linkInMail(mailDir, email, "/welcome")).split("#token=")[1];
+  const res = await fetch(`${server.origin}/api/sign-up/finish`, { method: "POST", headers, body: JSON.stringify({ token, displayName, password }) });
+  if (res.status !== 201) throw new Error(`the finish answered ${res.status}: ${await res.text()}`);
+  const cookie = /(?:^|;\s*)hoard=([^;]+)/.exec(res.headers.get("set-cookie") ?? "")?.[1];
+  if (!cookie) throw new Error("the finish set no session cookie");
+  return { email, displayName, password, cookie };
+}
+
+let visitors = 0;
+
+/**
+ * A client address of its own, from the block kept for benchmarks
+ * (198.18.0.0/15), for a server that trusts CF-Connecting-IP: each browser
+ * context or helper request counts as another visitor, so one test file's
+ * requests never meet the request limiter's 120 a minute for one address,
+ * and a test that fills one visitor's slow limits leaves the others alone.
+ */
+export function visitorIp(): string {
+  visitors++;
+  return `198.19.${Math.floor(visitors / 250) % 250}.${(visitors % 250) + 1}`;
 }

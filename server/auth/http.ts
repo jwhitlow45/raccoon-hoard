@@ -1,5 +1,6 @@
 import type { FastifyReply } from "fastify";
 import type { z } from "zod";
+import type { SignupLimit } from "#shared/accounts.ts";
 import type { ApiErrorCode } from "#shared/apiErrors.ts";
 import type { Verdict } from "./ratelimit.ts";
 import type { SessionContext, SessionRequest, SessionStore } from "./sessions.ts";
@@ -38,6 +39,16 @@ export class HttpError extends Error {
 /** Throws 429 with Retry-After when a slow limit refuses. */
 export function enforce(verdict: Verdict): void {
   if (verdict !== null) throw new HttpError(429, "rate_limited", { retryAfter: verdict });
+}
+
+/**
+ * The same, naming the budget that refused, for the sign-up and Forgot
+ * password pages, which say a different thing for each. Only for budgets
+ * of the client address or the whole server, read before anything looks
+ * at the address typed, so the name says nothing about an account.
+ */
+export function enforceNamed(verdict: Verdict, limit: SignupLimit): void {
+  if (verdict !== null) throw new HttpError(429, "rate_limited", { retryAfter: verdict, extra: { limit } });
 }
 
 /** The answer to an HttpError. Its extra fields come from the server's own code, never from the request or a library. */

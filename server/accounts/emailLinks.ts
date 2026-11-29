@@ -1,0 +1,194 @@
+import { createHash } from "node:crypto";
+import { isToken, randomToken, sha256 } from "#core/server/tokens.ts";
+import type { LinkKind } from "#shared/accounts.ts";
+import { inTx, type Queryable } from "../auth/tx.ts";
+
+/**
+ * Email links (docs/design/m1-accounts.md, section 4.1): a sign-up link, a
+ * reset link and a confirmation link, each a random token in the link's
+ * fragment, of which only the SHA-256 is stored, bound to what it may act
+ * on. The read that the check route and each route's first step use, and
+ * the one statement that spends a link, share their rules, so a link the
+ * check shows as working is exactly one the route would take.
+ */
+
+export type Purpose = "signup" | "confirm" | "reset" | "email_change";
+
+/** The purposes each route takes, by the kind of page that holds the link. Email change links join `confirm` with commit 10. */
+export const ROUTE_PURPOSES: Record<LinkKind, readonly Purpose[]> = { signup: ["signup"], reset: ["reset"], confirm: ["confirm"] };
+
+/** How long each link works, in minutes (section 4.1). */
+export const LINK_MINUTES = { signup: 24 * 60, confirm: 24 * 60, reset: 30 } as const;
+/** A reset link the owner prints with the admin command (D-261129-15). */
+export const ADMIN_RESET_MINUTES = 24 * 60;
+
+/** The reset page's link, with the token in its fragment, as the admin command prints it and the reset email carries it. */
+export function resetLink(publicOrigin: string, token: string): string {
+  return `${publicOrigin}/reset#token=${token}`;
+}
+
+/**
+ * What still has to hold for a link bound to an account, beside being
+ * unused and unexpired: the account exists, a reset or confirmation link
+ * names the account's address now, a reset or email change link its auth
+ * epoch now, and an email change link's asking session is still one of
+ * the account's. `t` is the link's row and `u` the account's.
+ */
+const STILL_CURRENT = `
+  (t.purpose not in ('confirm', 'reset') or t.email = u.email)
+  and (t.purpose not in ('reset', 'email_change') or t.auth_epoch = u.auth_epoch)
+  and (t.purpose <> 'email_change' or exists (
+    select 1 from auth_sessions s where s.id = t.session_id and s.user_id = t.user_id and s.expires_at > now()))`;
+
+/** A link that still works, as its route's first step reads it. */
+export type LiveLink = {
+  purpose: Purpose;
+  /** The address the link went to. For every purpose but `email_change` it is the address the link proves. */
+  email: string;
+  /** The account a link other than a sign-up link is bound to. */
+  userId: string | null;
+  /** The invite a sign-up link carries, and whether it still works. */
+  invite: { id: string; live: boolean } | null;
+};
+
+/**
+ * The link a token names, while it works for one of `purposes`, read
+ * without spending it, or null. A token of the wrong shape names no link
+ * and never reaches the query, so it answers as an unknown one does.
+ */
+export async function readLink(q: Queryable, token: string, purposes: readonly Purpose[]): Promise<LiveLink | null> {
+  if (!isToken(token)) return null;
+  const { rows } = await q.query<{ purpose: Purpose; email: string; user_id: string | null; signup_invite_id: string | null; invite_live: boolean | null }>(
+    `select t.purpose, t.email, t.user_id, t.signup_invite_id,
+       i.revoked_at is null and i.expires_at > now() and i.uses < i.max_uses as invite_live
+     from email_tokens t
+     left join users u on u.id = t.user_id
+     left join signup_invites i on i.id = t.signup_invite_id
+     where t.token_hash = $1 and t.purpose = any($2) and t.used_at is null and t.expires_at > now()
+       and (t.purpose = 'signup' or (u.id is not null and ${STILL_CURRENT}))`,
+    [sha256(token), purposes],
+  );
+  const row = rows[0];
+  if (!row) return null;
+  return {
+    purpose: row.purpose,
+    email: row.email,
+    userId: row.user_id,
+    invite: row.signup_invite_id === null ? null : { id: row.signup_invite_id, live: row.invite_live === true },
+  };
+}
+
+/**
+ * Spends a sign-up link: deletes its row, since the row holds an address
+ * no account owns (section 1), only while it is unused and unexpired.
+ * Returns what it carried, or null. The caller holds the sign-up lock on
+ * the address (`lockSignupAddress()`).
+ */
+export async function spendSignupLink(tx: Queryable, token: string): Promise<{ email: string; inviteId: string | null } | null> {
+  if (!isToken(token)) return null;
+  const { rows } = await tx.query<{ email: string; signup_invite_id: string | null }>(
+    "delete from email_tokens where token_hash = $1 and purpose = 'signup' and used_at is null and expires_at > now() returning email, signup_invite_id",
+    [sha256(token)],
+  );
+  const row = rows[0];
+  return row ? { email: row.email, inviteId: row.signup_invite_id } : null;
+}
+
+/**
+ * Spends a link bound to `accountId`, in one statement, only while it
+ * works for one of `purposes` (section 4.1). The caller holds the
+ * account's row lock (section 4.9, rule 2), so nothing can change the
+ * address, the epoch or the sessions between this and the caller's own
+ * writes. Returns the purpose and address it carried, or null.
+ */
+export async function spendAccountLink(tx: Queryable, token: string, purposes: readonly Purpose[], accountId: string): Promise<{ purpose: Purpose; email: string } | null> {
+  if (!isToken(token)) return null;
+  const { rows } = await tx.query<{ purpose: Purpose; email: string }>(
+    `update email_tokens t set used_at = now()
+     from users u
+     where t.token_hash = $1 and t.purpose = any($2) and t.user_id = $3 and u.id = t.user_id
+       and t.used_at is null and t.expires_at > now() and ${STILL_CURRENT}
+     returning t.purpose, t.email`,
+    [sha256(token), purposes, accountId],
+  );
+  return rows[0] ?? null;
+}
+
+/**
+ * The lock every transaction that writes an address's sign-up links or
+ * makes its account takes (section 4.9, rule 2), since a sign-up link has
+ * no account row to lock. 64 bits of a hash of the address, as the budget
+ * locks take theirs, with a prefix of its own.
+ */
+export async function lockSignupAddress(tx: Queryable, email: string): Promise<void> {
+  if (!inTx(tx)) throw new Error("lockSignupAddress needs a transaction from withTx");
+  const key = createHash("sha256").update(`raccoon-hoard signup\0${email}`).digest().readBigInt64BE(0).toString();
+  await tx.query("select pg_advisory_xact_lock($1::bigint)", [key]);
+}
+
+/**
+ * Makes a sign-up link to `email`, carrying the invite when there is one,
+ * and deletes every older sign-up link to the address, so only the newest
+ * works. Takes the address's sign-up lock first.
+ */
+export async function mintSignupLink(tx: Queryable, email: string, inviteId: string | null): Promise<string> {
+  await lockSignupAddress(tx, email);
+  await tx.query("delete from email_tokens where email = $1 and purpose = 'signup'", [email]);
+  const token = randomToken();
+  await tx.query(
+    `insert into email_tokens (token_hash, purpose, email, signup_invite_id, expires_at)
+     values ($1, 'signup', $2, $3, now() + make_interval(mins => $4))`,
+    [sha256(token), email, inviteId, LINK_MINUTES.signup],
+  );
+  return token;
+}
+
+/**
+ * `mintResetLink()` (section 4.5): under the account's row lock, deletes
+ * its unused reset links and stores a new one bound to the account, its
+ * auth epoch and its address, for `minutes`. Null when the account is
+ * gone. It spends no mail budget itself: a queued email charges its
+ * budgets first in the same transaction (server/mail/queue.ts), so a skip
+ * writes nothing and never voids the last good link, and the admin
+ * command's `reset-link` prints the link instead.
+ */
+export async function mintResetLink(tx: Queryable, accountId: string, minutes: number): Promise<{ token: string; account: { id: string; email: string } } | null> {
+  if (!inTx(tx)) throw new Error("mintResetLink needs a transaction from withTx");
+  const { rows } = await tx.query<{ email: string; auth_epoch: number }>("select email, auth_epoch from users where id = $1 for update", [accountId]);
+  const row = rows[0];
+  if (!row) return null;
+  await tx.query("delete from email_tokens where user_id = $1 and purpose = 'reset' and used_at is null", [accountId]);
+  const token = randomToken();
+  await tx.query(
+    `insert into email_tokens (token_hash, purpose, email, user_id, auth_epoch, expires_at)
+     values ($1, 'reset', $2, $3, $4, now() + make_interval(mins => $5))`,
+    [sha256(token), row.email, accountId, row.auth_epoch, minutes],
+  );
+  return { token, account: { id: accountId, email: row.email } };
+}
+
+/**
+ * Makes a confirmation link for the account's address, under its row
+ * lock, while the address is still `email` and unconfirmed. Null
+ * otherwise, and then it wrote nothing. Older confirmation links keep
+ * working: only use and an address change void one (section 4.1).
+ */
+export async function mintConfirmLink(tx: Queryable, accountId: string, email: string): Promise<string | null> {
+  if (!inTx(tx)) throw new Error("mintConfirmLink needs a transaction from withTx");
+  const { rows } = await tx.query<{ email: string; email_confirmed_at: Date | null }>("select email, email_confirmed_at from users where id = $1 for update", [accountId]);
+  const row = rows[0];
+  if (!row || row.email !== email || row.email_confirmed_at !== null) return null;
+  const token = randomToken();
+  await tx.query(
+    `insert into email_tokens (token_hash, purpose, email, user_id, expires_at)
+     values ($1, 'confirm', $2, $3, now() + make_interval(mins => $4))`,
+    [sha256(token), email, accountId, LINK_MINUTES.confirm],
+  );
+  return token;
+}
+
+/** Spent and expired links, for the hourly cleanup (section 6). A spent sign-up link is already gone. */
+export async function pruneEmailLinks(q: Queryable): Promise<number> {
+  const { rowCount } = await q.query("delete from email_tokens where used_at is not null or expires_at < now()");
+  return rowCount ?? 0;
+}

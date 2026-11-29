@@ -26,3 +26,15 @@ test("the path to return to after sign-in stays on this origin", () => {
   assert.equal(signInPath("/people?x=1"), "/signin?next=%2Fpeople%3Fx%3D1");
   assert.equal(signInPath("//evil.example"), "/signin");
 });
+
+test("the pages an email link opens, and Forgot password, have paths of their own and show signed out", () => {
+  for (const [path, name] of [
+    ["/welcome", "welcome"],
+    ["/forgot", "forgot"],
+    ["/reset/", "reset"],
+    ["/confirm", "confirm"],
+  ] as const) {
+    assert.deepEqual(parseRoute(path, ""), { name });
+    assert.equal(needsSession(parseRoute(path, "")), false, path);
+  }
+});

@@ -588,6 +588,63 @@ describe("test-email", () => {
   });
 });
 
+describe("reset-link", () => {
+  test("prints a link that works once for 24 hours, voids the account's older links and spends no mail budget", async () => {
+    const email = `forgetful-${randomUUID().slice(0, 8)}@example.com`;
+    canaries.push(email);
+    const id = await insertAccount(pool, { email });
+    const store = new SessionStore(pool, { name: "hoard", secure: false });
+    const session = await withTx(pool, (tx) => store.startSession(tx, { cookies: {}, headers: {}, log: { info: () => undefined } }, id));
+    canaries.push(session!.token);
+    const token = (out: Run) => {
+      const found = new RegExp(`^${ORIGIN.replace(/\./g, "\\.")}/reset#token=([A-Za-z0-9_-]{43})$`, "m").exec(out.stdout)?.[1];
+      assert.ok(found, out.stdout);
+      canaries.push(found);
+      return found;
+    };
+    const first = await admin(["reset-link", email.toUpperCase()]);
+    assert.equal(first.code, 0, first.stderr);
+    const older = token(first);
+    const second = await admin(["reset-link", ` ${email} `]);
+    const newer = token(second);
+    assert.match(second.stdout, /for 24 hours/);
+    assert.deepEqual(
+      records(second.stderr).map(({ msg, accountId }) => ({ msg, accountId })),
+      [{ msg: "reset link made", accountId: id }],
+    );
+    const { rows } = await pool.query<{ hours: number }>("select extract(epoch from expires_at - created_at) / 3600 as hours from email_tokens where token_hash = $1", [sha256(newer)]);
+    assert.equal(Math.round(rows[0]!.hours), 24, "D-261129-15");
+    assert.equal(await count("select 1 from rate_events where key like 'mail:%' or key like 'notice:%'"), 0, "printed, not mailed, so no mail budget");
+
+    const app = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url }), pool, log: new LogCapture(), dist: null });
+    try {
+      const reset = (t: string) =>
+        app.inject({ method: "POST", url: "/api/password/reset", headers: { "content-type": "application/json", "sec-fetch-site": "same-origin" }, payload: JSON.stringify({ token: t, password: "otter-lantern-maple-harbor-kettle" }) });
+      assert.equal((await reset(older)).statusCode, 410, "the newer link voided the older");
+      assert.equal((await reset(newer)).statusCode, 204);
+      assert.equal((await reset(newer)).statusCode, 410, "once");
+      assert.equal(await count("select 1 from auth_sessions where user_id = $1", [id]), 0, "every device signed out");
+    } finally {
+      await app.close();
+    }
+  });
+
+  test("refuses what is not an address, and an address no account uses, making nothing", async () => {
+    const before = await count("select 1 from email_tokens");
+    const unknown = await admin(["reset-link", "nobody@example.com"]);
+    assert.equal(unknown.code, 2);
+    assert.match(unknown.stderr, /^No account uses nobody@example\.com\./);
+    const bad = await admin(["reset-link", "not an address"]);
+    assert.equal(bad.code, 2);
+    assert.match(bad.stderr, /^Not an email address:/);
+    assert.equal(await count("select 1 from email_tokens"), before);
+  });
+
+  test("help lists it", async () => {
+    assert.ok((await admin(["help"])).stdout.includes("  reset-link <email>  "));
+  });
+});
+
 describe("the command's stderr", () => {
   test("holds no token or address from any run above", () => {
     assert.ok(canaries.length > 5);

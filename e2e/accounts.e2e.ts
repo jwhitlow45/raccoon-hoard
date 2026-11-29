@@ -137,6 +137,23 @@ describe("the owner's invite to a signed-in account", () => {
     }
   });
 
+  test("the owner's reset-link opens Reset password, which ends on Sign in with the address filled in", async () => {
+    const account = await signedUpAccount(server, { email: newAddress("forgetful") });
+    const link = (await admin(server, ["reset-link", account.email])).split("\n").find((line) => line.includes("/reset#token="))!.trim();
+    const { context, page } = await open(PHONE, link.slice(server.origin.length));
+    try {
+      assert.equal(new URL((await firstRender(page)) ?? "").hash, "", "the token left the address bar before the first render");
+      await page.getByRole("heading", { name: "Reset password" }).waitFor();
+      await page.getByLabel("New password", { exact: true }).fill("harbor-kettle-otter-lantern-maple");
+      await page.getByRole("button", { name: "Save password" }).tap();
+      await page.waitForURL(`${server.origin}/signin`);
+      await page.getByText("Password saved. Every device is signed out. Sign in with your new password.").waitFor();
+      assert.equal(await page.getByLabel("Email", { exact: true }).inputValue(), account.email);
+    } finally {
+      await context.close();
+    }
+  });
+
   test("a signed-out device that opens an app path signs in, then returns to it", async () => {
     const { context, page } = await open(PHONE, "/people");
     try {
@@ -270,6 +287,18 @@ for (const size of WIDTHS) {
         await layoutOk(signedIn.page, size, "sign-up-signed-in");
       } finally {
         await signedIn.context.close();
+      }
+    });
+
+    test("Forgot password on a server without email says to ask the person who runs it", async () => {
+      const { context, page } = await open(size, "/signin");
+      try {
+        await page.getByRole("link", { name: "Forgot password?" }).click();
+        await page.waitForURL(`${server.origin}/forgot`);
+        await page.getByText("This server can't send email. Ask the person who runs it to reset your password.").waitFor();
+        await layoutOk(page, size, "forgot-no-email");
+      } finally {
+        await context.close();
       }
     });
 

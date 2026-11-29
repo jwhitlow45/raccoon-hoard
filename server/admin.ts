@@ -1,6 +1,7 @@
 import { createInterface } from "node:readline/promises";
 import { SIGNUP_MODES, normalizeEmail, type SignupMode } from "#shared/accounts.ts";
 import { deleteAccount } from "./accounts/deleteAccount.ts";
+import { ADMIN_RESET_MINUTES, mintResetLink, resetLink } from "./accounts/emailLinks.ts";
 import { INVITE_DAYS, INVITE_NOTE_MAX, INVITE_USES, inviteLink, liveInvites, mintInvite, revokeInvite } from "./accounts/invites.ts";
 import { effectiveSignupMode, setSignupMode, storedSignupMode } from "./accounts/signupMode.ts";
 import { endSessions, type SessionLog } from "./auth/sessions.ts";
@@ -43,6 +44,7 @@ const USAGE = `Usage: node server/admin.ts [--no-schema] <command>
   revoke-invite <id>                          stop an invite at once
   signup-mode [open|invite|closed]            show or set who can sign up
   accounts                                    every account: id, email, name, made, confirmed, devices, last use
+  reset-link <email>                          print a link that sets a new password
   sign-out <email>                            sign out every device of an account
   delete-account <email>                      delete an account, after typing its address again
   test-email <address>                        send a test email with the SMTP settings`;
@@ -163,7 +165,7 @@ async function main(argv: string[]): Promise<void> {
     console.log(USAGE);
     return;
   }
-  const known = ["invite", "invites", "revoke-invite", "signup-mode", "accounts", "sign-out", "delete-account", "test-email"];
+  const known = ["invite", "invites", "revoke-invite", "signup-mode", "accounts", "reset-link", "sign-out", "delete-account", "test-email"];
   if (!known.includes(command)) throw new UsageError(`Unknown command: ${printable(command)}\n\n${USAGE}`);
 
   try {
@@ -247,6 +249,23 @@ async function main(argv: string[]): Promise<void> {
           // Names come from anyone who signs up, so they are printed escaped, and so are addresses, for the same terminal.
           console.log([r.id, printable(r.email), printable(r.display_name), when(r.created_at), confirmed, String(r.devices), lastUse].join("\t"));
         }
+        break;
+      }
+      case "reset-link": {
+        // Through mintResetLink(), as Forgot password is, so it takes the
+        // account's row lock and voids the account's older reset links. It
+        // is printed rather than mailed, so it spends no mail budget, and it
+        // works for 24 hours (D-261129-15).
+        const email = emailArg(rest[0]);
+        const { rows } = await pool.query<{ id: string }>("select id from users where email = $1", [email]);
+        const accountId = rows[0]?.id;
+        if (accountId === undefined) throw new UsageError(`No account uses ${email}.`);
+        const minted = await withTx(pool, (tx) => mintResetLink(tx, accountId, ADMIN_RESET_MINUTES));
+        if (!minted) throw new UsageError(`No account uses ${email}.`);
+        console.log(`A link that sets a new password for ${email}, for 24 hours. Every device is signed out when it is used:`);
+        console.log(resetLink(config.publicOrigin, minted.token));
+        console.log("The link is shown only now. Send it to the person it is for, and only to their own address or in person.");
+        record("reset link made", { accountId });
         break;
       }
       case "sign-out": {

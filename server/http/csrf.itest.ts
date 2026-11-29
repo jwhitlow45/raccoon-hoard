@@ -4,11 +4,14 @@ import { after, before, describe, test } from "node:test";
 import type { FastifyInstance, InjectOptions } from "fastify";
 import pg from "pg";
 import { sha256 } from "#core/server/tokens.ts";
+import { mintConfirmLink, mintResetLink, mintSignupLink } from "../accounts/emailLinks.ts";
 import { mintInvite } from "../accounts/invites.ts";
 import { buildApp } from "../app.ts";
+import { withTx } from "../auth/tx.ts";
 import { DEVELOPMENT_ORIGIN, loadConfig } from "../config.ts";
 import { runSchema } from "../db.ts";
-import { accountWithPassword, freshIp, scratchDatabase, TestHasher } from "../itesting.ts";
+import { FakeTransport } from "../fixtures/mailFakes.ts";
+import { accountWithPassword, EMAIL_ORIGIN, emailConfig, freshIp, mailSettled, scratchDatabase, TestHasher } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
@@ -24,6 +27,8 @@ const PASSWORD = "otter-lantern-maple-harbor-kettle";
 let db: Awaited<ReturnType<typeof scratchDatabase>>;
 let pool: pg.Pool;
 let app: FastifyInstance;
+/** A server with email, for the routes only such a server has. Its origin is the one its CSRF check compares. */
+let mailApp: FastifyInstance;
 const hasher = new TestHasher();
 
 before(async () => {
@@ -31,21 +36,33 @@ before(async () => {
   pool = new pg.Pool({ connectionString: db.url });
   await runSchema(pool);
   app = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url }), pool, log: new LogCapture(), dist: null, hasher });
+  const transport = new FakeTransport();
+  transport.auto = true;
+  mailApp = await buildApp({ config: emailConfig(db.url), pool, log: new LogCapture(), dist: null, hasher, transport });
 });
 
 after(async () => {
   await app?.close();
+  await mailApp?.close();
   await pool?.end();
   await db?.drop();
 });
 
 /** A route, and a request that would act if it got through, made fresh for each try: its body, and a device's cookie when it needs a session. */
 type Attempt = { body: unknown; cookie?: string; url?: string };
-type Route = { method: "POST" | "DELETE"; url: string; body: () => Promise<Attempt | Record<string, unknown>> };
+type Route = { method: "POST" | "DELETE"; url: string; body: () => Promise<Attempt | Record<string, unknown>>; email?: true };
+
+const newAddress = () => `csrf-${randomUUID().slice(0, 8)}@example.com`;
+
+/** An account that can sign in, by its ID and address. */
+async function member(): Promise<{ id: string; email: string }> {
+  const email = newAddress();
+  return { id: await accountWithPassword(pool, hasher, { email, password: PASSWORD }), email };
+}
 
 /** A signed-in device of a fresh account, and a second device of the same account. */
 async function devices(): Promise<{ cookie: string; other: string }> {
-  const email = `csrf-${randomUUID().slice(0, 8)}@example.com`;
+  const email = newAddress();
   await accountWithPassword(pool, hasher, { email, password: PASSWORD });
   const signIn = async () => {
     const res = await app.inject({ method: "POST", url: "/api/sign-in", remoteAddress: freshIp(), headers: { "content-type": "application/json", "sec-fetch-site": "same-origin" }, payload: JSON.stringify({ email, password: PASSWORD }) });
@@ -87,6 +104,28 @@ const ROUTES: Route[] = [
     },
   },
   { method: "POST", url: "/api/sessions/sign-out-others", body: async () => ({ body: {}, cookie: (await devices()).cookie }) },
+  { method: "POST", url: "/api/sign-up", email: true, body: async () => ({ email: newAddress(), invite: (await mintInvite(pool, { uses: 1, days: 1, note: null })).token }) },
+  {
+    method: "POST",
+    url: "/api/sign-up/finish",
+    email: true,
+    body: async () => {
+      const { invite } = await mintInvite(pool, { uses: 1, days: 1, note: null });
+      return { token: await withTx(pool, (tx) => mintSignupLink(tx, newAddress(), invite.id)), displayName: "Cross Site", password: PASSWORD };
+    },
+  },
+  { method: "POST", url: "/api/email-links/check", body: async () => ({ token: (await withTx(pool, async (tx) => mintResetLink(tx, (await member()).id, 30)))!.token, purpose: "reset" }) },
+  { method: "POST", url: "/api/password/forgot", email: true, body: async () => ({ email: (await member()).email }) },
+  { method: "POST", url: "/api/password/reset", body: async () => ({ token: (await withTx(pool, async (tx) => mintResetLink(tx, (await member()).id, 30)))!.token, password: "harbor-kettle-otter-lantern-maple" }) },
+  {
+    method: "POST",
+    url: "/api/email/confirm",
+    body: async () => {
+      const m = await member();
+      return { token: await withTx(pool, (tx) => mintConfirmLink(tx, m.id, m.email)) };
+    },
+  },
+  { method: "POST", url: "/api/email/confirm/send", email: true, body: async () => ({ body: {}, cookie: (await devices()).cookie }) },
 ];
 
 /** The request a route's attempt makes, with the headers a test adds. */
@@ -102,35 +141,48 @@ async function attempt(route: Route, headers: Record<string, string>): Promise<I
   };
 }
 
-const REFUSED: Array<[string, Record<string, string>]> = [
-  ["Sec-Fetch-Site: cross-site", { "sec-fetch-site": "cross-site" }],
-  ["Sec-Fetch-Site: same-site", { "sec-fetch-site": "same-site" }],
-  ["Sec-Fetch-Site: none", { "sec-fetch-site": "none" }],
-  ["a wrong Origin", { origin: "https://evil.example" }],
-  ["Origin: null", { origin: "null" }],
-  ["no Origin and no Sec-Fetch-Site", {}],
-  ["Sec-Fetch-Site: cross-site beside the app's own Origin", { "sec-fetch-site": "cross-site", origin: DEVELOPMENT_ORIGIN }],
-];
+/** The headers each refused request carries, for a server at `own`. */
+function refused(own: string): Array<[string, Record<string, string>]> {
+  return [
+    ["Sec-Fetch-Site: cross-site", { "sec-fetch-site": "cross-site" }],
+    ["Sec-Fetch-Site: same-site", { "sec-fetch-site": "same-site" }],
+    ["Sec-Fetch-Site: none", { "sec-fetch-site": "none" }],
+    ["a wrong Origin", { origin: "https://evil.example" }],
+    ["Origin: null", { origin: "null" }],
+    ["no Origin and no Sec-Fetch-Site", {}],
+    ["Sec-Fetch-Site: cross-site beside the app's own Origin", { "sec-fetch-site": "cross-site", origin: own }],
+  ];
+}
 
-/** Everything these routes could change: sessions and their tokens, accounts, their names, passwords and epochs, and invite uses. */
+/**
+ * Everything these routes could change: sessions and their tokens,
+ * accounts, their names, passwords, epochs and confirmations, invite uses,
+ * and email links, made, spent or deleted. Read once the mail queue has
+ * run whatever a request queued.
+ */
 async function counts(): Promise<Record<string, unknown>> {
+  await mailSettled(mailApp);
   const { rows } = await pool.query(
     `select (select count(*)::int from auth_sessions) as sessions,
        (select string_agg(encode(token_hash, 'hex'), ',' order by id) from auth_sessions) as tokens,
        (select count(*)::int from users) as users,
-       (select string_agg(display_name || password_hash || auth_epoch, ',' order by id) from users) as accounts,
-       (select coalesce(sum(uses), 0)::int from signup_invites) as uses`,
+       (select string_agg(display_name || password_hash || auth_epoch || coalesce(email_confirmed_at::text, '-'), ',' order by id) from users) as accounts,
+       (select coalesce(sum(uses), 0)::int from signup_invites) as uses,
+       (select string_agg(encode(token_hash, 'hex') || coalesce(used_at::text, '-'), ',' order by token_hash) from email_tokens) as links`,
   );
   return rows[0]!;
 }
 
 for (const route of ROUTES) {
+  // A route only a server with email has is tried on one, at its own origin.
+  const own = route.email ? EMAIL_ORIGIN : DEVELOPMENT_ORIGIN;
+  const on = () => (route.email ? mailApp : app);
   describe(`${route.method} ${route.url}`, () => {
-    for (const [what, headers] of REFUSED) {
+    for (const [what, headers] of refused(own)) {
       test(`refuses ${what}, changing nothing`, async () => {
         const request = await attempt(route, headers);
         const before = await counts();
-        const res = await app.inject(request);
+        const res = await on().inject(request);
         assert.equal(res.statusCode, 403);
         assert.deepEqual(res.json(), { error: "cross_origin" });
         assert.equal(res.headers["set-cookie"], undefined);
@@ -141,14 +193,18 @@ for (const route of ROUTES) {
     test("refuses text/plain, the body a cross-site form can send without a preflight", async () => {
       const request = await attempt(route, { "sec-fetch-site": "same-origin" });
       const before = await counts();
-      const res = await app.inject({ ...request, headers: { ...request.headers, "content-type": "text/plain" }, payload: request.payload ?? "{}" });
+      const res = await on().inject({ ...request, headers: { ...request.headers, "content-type": "text/plain" }, payload: request.payload ?? "{}" });
       assert.equal(res.statusCode, 415);
       assert.deepEqual(await counts(), before);
     });
 
     test("takes the app's own origin when the browser sends no Sec-Fetch-Site, as over plain http", async () => {
-      const res = await app.inject(await attempt(route, { origin: DEVELOPMENT_ORIGIN }));
+      const request = await attempt(route, { origin: own });
+      const before = await counts();
+      const res = await on().inject(request);
       assert.ok(res.statusCode < 300, `${res.statusCode} ${res.body}`);
+      // The two checks only read, so only they change nothing.
+      if (!route.url.endsWith("/check")) assert.notDeepEqual(await counts(), before, "the same request from the app's own page acts");
     });
   });
 }

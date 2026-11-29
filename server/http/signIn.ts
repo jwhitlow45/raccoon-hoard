@@ -69,7 +69,7 @@ export async function registerSignInRoutes(app: FastifyInstance, deps: AuthDeps)
           // Null when a password change, reset or email change committed
           // during the verify, or the account was deleted meanwhile.
           const session = await sessions.startSession(tx, req, found.id, found.authEpoch);
-          const account = session ? await readAccount(tx, found.id) : null;
+          const account = session ? await readAccount(tx, found.id, deps.email) : null;
           if (!session || !account) throw new EpochMoved();
           return { session, account };
         });

@@ -34,6 +34,15 @@ export function isSmtpHost(value: string): boolean {
   return value.length <= HOST_MAX && HOST_NAME.test(value) && /[a-z]/.test(value.slice(value.lastIndexOf(".") + 1));
 }
 
+/** Digits only, so `1e3`, `0x10` and `5.0`, which a number coercion takes, stop the boot. */
+function wholeNumber(min: number, max: number) {
+  return z
+    .string()
+    .regex(/^\d{1,7}$/, `must be a whole number from ${min} to ${max}`)
+    .transform(Number)
+    .pipe(z.number().int().min(min, `must be a whole number from ${min} to ${max}`).max(max, `must be a whole number from ${min} to ${max}`));
+}
+
 const proxyUrl = z
   .string()
   .url()
@@ -55,6 +64,10 @@ const Env = z.object({
    * at `0`, the socket's address (server/auth/clientIp.ts).
    */
   TRUST_CF_CONNECTING_IP: z.enum(["0", "1"]).default("0"),
+  /** Accounts open sign-up makes in a day from one client address (docs/design/m1-accounts.md, section 6). */
+  SIGNUPS_PER_IP_PER_DAY: wholeNumber(1, 1_000).default(5),
+  /** Accounts open sign-up makes in a day across the server. */
+  SIGNUPS_PER_DAY: wholeNumber(1, 100_000).default(50),
   /** The SMTP relay. Set, the server has email (docs/design/m1-accounts.md, section 2). */
   SMTP_HOST: z.string().refine(isSmtpHost, "must be a lowercase DNS name such as smtp.example.com, with no IP address, port, scheme or leading dot").optional(),
   /** 465 for TLS from the start, 587 for STARTTLS, which the transport then requires. */

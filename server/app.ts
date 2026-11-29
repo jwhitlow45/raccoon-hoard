@@ -5,20 +5,24 @@ import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import type pg from "pg";
 import { BusyError, DEFAULT_HASHING_QUEUE, PasswordHasher } from "#core/server/passwords.ts";
 import type { ApiErrorCode } from "#shared/apiErrors.ts";
+import { pruneEmailLinks } from "./accounts/emailLinks.ts";
 import { pruneInvites } from "./accounts/invites.ts";
-import { addressKey } from "./auth/addressKey.ts";
+import { addressHmac, addressKey } from "./auth/addressKey.ts";
 import { HttpError, sendHttpError } from "./auth/http.ts";
 import { registerRequestLimits, RequestLimited, SlowLimits } from "./auth/ratelimit.ts";
 import { assertCookieSettings, cookieSettings, SessionStore } from "./auth/sessions.ts";
-import type { Config } from "./config.ts";
+import { hasEmail, type Config } from "./config.ts";
 import { registerAccountRoutes } from "./http/account.ts";
 import type { AuthDeps } from "./http/deps.ts";
+import { registerEmailLinkRoutes } from "./http/emailLinks.ts";
 import { registerSecurity, securityHeaders } from "./http/security.ts";
 import { registerSessionRoutes } from "./http/sessions.ts";
 import { registerSignInRoutes } from "./http/signIn.ts";
 import { registerSignUpRoutes } from "./http/signUp.ts";
 import { registerStatic } from "./http/static.ts";
 import { loggerOptions, type LogDestination } from "./log.ts";
+import { MailQueue } from "./mail/queue.ts";
+import { createMailTransport, type MailTransport } from "./mail/transport.ts";
 
 export type AppDeps = {
   config: Config;
@@ -29,15 +33,28 @@ export type AppDeps = {
   dist?: string | null;
   /** The argon2id queue. Unset, one at core's sizes (section 6). Tests pass one that counts or holds its calls. */
   hasher?: PasswordHasher;
+  /**
+   * Where email goes on a server with email. Unset, the transport the
+   * settings call for (server/mail/transport.ts). Tests pass one they
+   * drive, with DEV_MAIL_DIR set so the server has email.
+   */
+  transport?: MailTransport;
 };
 
 /** How long /healthz waits for the database before it reports it unreachable. */
 export const HEALTH_DATABASE_MS = 2_000;
 
-/** How often the slow limits' old rows, expired sessions and ended invites are deleted (docs/design/m1-accounts.md, section 6). */
+/** How often the slow limits' old rows, expired sessions, spent or expired email links and ended invites are deleted (docs/design/m1-accounts.md, section 6). */
 export const CLEANUP_MS = 3_600_000;
 
 const DIST = fileURLToPath(new URL("../dist/", import.meta.url));
+
+const queues = new WeakMap<FastifyInstance, MailQueue>();
+
+/** The app's mail queue, or null on a server without email. Tests wait on it and look at what waits. */
+export function mailQueueOf(app: FastifyInstance): MailQueue | null {
+  return queues.get(app) ?? null;
+}
 
 /**
  * Builds the HTTP server without listening, so tests can drive it with
@@ -46,7 +63,7 @@ const DIST = fileURLToPath(new URL("../dist/", import.meta.url));
  *
  * The shape of raccoon-vtt's server/app.ts at commit d2768be0.
  */
-export async function buildApp({ config, pool, log, dist, hasher = new PasswordHasher(DEFAULT_HASHING_QUEUE) }: AppDeps): Promise<FastifyInstance> {
+export async function buildApp({ config, pool, log, dist, hasher = new PasswordHasher(DEFAULT_HASHING_QUEUE), transport }: AppDeps): Promise<FastifyInstance> {
   const cookie = cookieSettings(config);
   assertCookieSettings(config, cookie);
   const sessions = new SessionStore(pool, cookie);
@@ -113,12 +130,12 @@ export async function buildApp({ config, pool, log, dist, hasher = new PasswordH
   // Before every route, since the limiter covers only routes added after it.
   await registerRequestLimits(app, { config, session: async (req) => (await sessions.lookup(req))?.id ?? null });
 
-  // Slow-limit rows older than every window, expired sessions and sign-up
-  // invites that ended over a week ago, hourly. Unref'd so the timer never
-  // keeps a test process alive.
+  // Slow-limit rows older than every window, expired sessions, spent or
+  // expired email links and sign-up invites that ended over a week ago,
+  // hourly. Unref'd so the timer never keeps a test process alive.
   const limits = new SlowLimits(pool);
   const cleanup = setInterval(() => {
-    void Promise.all([limits.prune(), sessions.cleanup(), pruneInvites(pool)]).catch((err: unknown) => app.log.warn({ err }, "hourly cleanup failed"));
+    void Promise.all([limits.prune(), sessions.cleanup(), pruneEmailLinks(pool), pruneInvites(pool)]).catch((err: unknown) => app.log.warn({ err }, "hourly cleanup failed"));
   }, CLEANUP_MS);
   cleanup.unref();
   app.addHook("onClose", async () => clearInterval(cleanup));
@@ -130,11 +147,26 @@ export async function buildApp({ config, pool, log, dist, hasher = new PasswordH
     return database ? { status: "ok", database: "ok" } : { status: "unavailable", database: "unreachable" };
   });
 
-  // Every server is one without email until the SMTP settings exist (section 2).
-  const auth: AuthDeps = { pool, config, sessions, hasher, limits, addressKey: addressKey(config.secretKey), email: false };
+  // The mail queue, on a server with email (section 5). It counts an
+  // address under the same HMAC as the sign-in limits, and on close drops
+  // what waits and lets the send in flight finish, before the pool ends.
+  const key = addressKey(config.secretKey);
+  const email = hasEmail(config);
+  const mailTransport = email ? (transport ?? createMailTransport(config)) : null;
+  const mail = mailTransport ? new MailQueue({ pool, limits, transport: mailTransport, addressKey: (to) => addressHmac(key, to), log: app.log }) : null;
+  if (mail) {
+    queues.set(app, mail);
+    app.addHook("onClose", async () => {
+      await mail.close();
+      mailTransport?.close();
+    });
+  }
+
+  const auth: AuthDeps = { pool, config, sessions, hasher, limits, addressKey: key, email, mail };
   await registerAccountRoutes(app, auth);
   await registerSignInRoutes(app, auth);
   await registerSignUpRoutes(app, auth);
+  await registerEmailLinkRoutes(app, auth);
   await registerSessionRoutes(app, auth);
 
   // The built SPA, when there is one. In development Vite serves it instead.

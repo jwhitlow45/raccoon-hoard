@@ -1,8 +1,12 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { verify } from "@node-rs/argon2";
+import type { FastifyInstance } from "fastify";
 import pg from "pg";
 import { DEFAULT_HASHING_QUEUE, PasswordHasher } from "#core/server/passwords.ts";
+import { mailQueueOf } from "./app.ts";
 import { hashPassword } from "./auth/passwords.ts";
+import { loadConfig, type Config } from "./config.ts";
+import type { OutgoingMail } from "./mail/transport.ts";
 
 /**
  * What the integration tests share: the development database of
@@ -135,4 +139,33 @@ export function recordingPool(pool: pg.Pool, statements: string[]): pg.Pool {
       return bind(target, prop);
     },
   });
+}
+
+/** The origin the email tests' servers run at, which every link must use. */
+export const EMAIL_ORIGIN = "https://hoard.example.com";
+
+/**
+ * A development config for a server with email. DEV_MAIL_DIR gives it
+ * email, and the tests pass buildApp() a transport of their own, so no file
+ * is written there.
+ */
+export function emailConfig(databaseUrl: string, env: Record<string, string> = {}): Config {
+  return loadConfig({ NODE_ENV: "development", DATABASE_URL: databaseUrl, PUBLIC_ORIGIN: EMAIL_ORIGIN, DEV_MAIL_DIR: "unused-with-a-test-transport", ...env });
+}
+
+/** The token of the link to `path` in an email, such as `/reset`, or a failure that names the subject. */
+export function linkToken(mail: OutgoingMail | undefined, path: string): string {
+  const match = new RegExp(`${EMAIL_ORIGIN.replace(/\./g, "\\.")}${path}#token=([A-Za-z0-9_-]{43})\\n`).exec(mail?.email.text ?? "");
+  if (!match?.[1]) throw new Error(`no ${path} link in ${mail ? `"${mail.email.subject}"` : "no email"}`);
+  return match[1];
+}
+
+/**
+ * Resolves once every job the app queued has run: a route queues its job
+ * once its answer is written (server/mail/jobs.ts), which an injected
+ * request reports on the next turn of the event loop.
+ */
+export async function mailSettled(app: FastifyInstance): Promise<void> {
+  await new Promise((resolve) => setImmediate(resolve));
+  await mailQueueOf(app)?.idle();
 }

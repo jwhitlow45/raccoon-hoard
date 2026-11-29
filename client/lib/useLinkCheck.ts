@@ -1,0 +1,58 @@
+import { useEffect, useState } from "react";
+import type { LinkInfo, LinkKind } from "#shared/accounts.ts";
+import { commonWords, WORDS } from "./accountWords.ts";
+import { ApiError, checkLink } from "./api.ts";
+import { useLinkSecret } from "./linkFragment.ts";
+
+/**
+ * What an email link's page knows of its link (docs/design/m1-accounts.md,
+ * section 4.1). A page holds no link after a reload, since the token waits
+ * in memory only. Otherwise the check is in flight, or it found the link
+ * no longer works, or its invite no longer does, or it could not be made,
+ * or the link works, with the address it went to.
+ */
+export type LinkState =
+  | { status: "none" }
+  | { status: "checking" }
+  | { status: "gone"; invite: boolean }
+  | { status: "inviteGone" }
+  | { status: "failed"; text: string }
+  | { status: "ok"; token: string; info: LinkInfo };
+
+/**
+ * Checks the link the page was opened from, without spending it, once
+ * `ready` is true, and again on `retry`. A refusal later, when the page
+ * acts, is told to `settle`, so the page shows it the same way.
+ */
+export function useLinkCheck(purpose: LinkKind, ready: boolean): { state: LinkState; retry: () => void; settle: (next: LinkState) => void } {
+  const secret = useLinkSecret();
+  const token = secret?.kind === "token" ? secret.token : null;
+  const [state, setState] = useState<LinkState>(token === null ? { status: "none" } : { status: "checking" });
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    if (token === null) {
+      setState({ status: "none" });
+      return;
+    }
+    if (!ready) return;
+    let current = true;
+    setState({ status: "checking" });
+    checkLink(token, purpose).then(
+      (info) => current && setState({ status: "ok", token, info }),
+      (err: unknown) => current && setState(refused(err, false)),
+    );
+    return () => {
+      current = false;
+    };
+  }, [token, purpose, ready, attempt]);
+
+  return { state, retry: () => setAttempt((n) => n + 1), settle: setState };
+}
+
+/** The state an answer that refused the link, or reached no server, leaves the page in. `invite` says the link was known to carry one. */
+export function refused(err: unknown, invite: boolean): LinkState {
+  if (err instanceof ApiError && err.code === "link_gone") return { status: "gone", invite };
+  if (err instanceof ApiError && err.code === "invite_gone") return { status: "inviteGone" };
+  return { status: "failed", text: err instanceof ApiError ? commonWords(err) : WORDS.network };
+}

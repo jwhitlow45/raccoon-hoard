@@ -5,19 +5,26 @@ import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import pg from "pg";
 import { runSettings } from "#core/testing/property.ts";
 import { normalizeEmail } from "#shared/accounts.ts";
+import { setSignupMode } from "../accounts/signupMode.ts";
 import { buildApp } from "../app.ts";
 import { loadConfig } from "../config.ts";
 import { runSchema } from "../db.ts";
-import { accountWithPassword, freshIp, scratchDatabase, TestHasher } from "../itesting.ts";
+import { FakeTransport } from "../fixtures/mailFakes.ts";
+import { accountWithPassword, emailConfig, freshIp, mailSettled, recordingPool, scratchDatabase, TestHasher } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
  * The same answer for every address (docs/design/m1-accounts.md, sections
- * 4.8 and 11, Same answer), over generated addresses in generated case and
- * spacing: a wrong password to a live account, to a deleted one and to an
- * address that never had one answers the same status, body and headers,
- * the date aside, after exactly one verify each. On a server without email
- * every account is unconfirmed, so the live accounts are unconfirmed ones.
+ * 4.8 and 11, Same answer and Same time), over generated addresses in
+ * generated case and spacing: a wrong password to a live account, to a
+ * deleted one and to an address that never had one answers the same
+ * status, body and headers, the date aside, after exactly one verify each.
+ * On a server without email every account is unconfirmed, so the live
+ * accounts are unconfirmed ones. On a server with email, sign-up and
+ * Forgot password answer a confirmed, an unconfirmed, a deleted and an
+ * unknown address alike, after the same statements, since everything that
+ * reads the address runs in the mail queue after the answer. Email change
+ * joins them with commit 10.
  */
 
 const { seed, runs } = runSettings(process.env);
@@ -34,6 +41,8 @@ const typed = fc.tuple(address, fc.array(fc.boolean(), { minLength: 8, maxLength
 let db: Awaited<ReturnType<typeof scratchDatabase>>;
 let pool: pg.Pool;
 let app: FastifyInstance;
+let mailApp: FastifyInstance;
+const statements: string[] = [];
 const hasher = new TestHasher();
 
 before(async () => {
@@ -41,10 +50,15 @@ before(async () => {
   pool = new pg.Pool({ connectionString: db.url });
   await runSchema(pool);
   app = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url }), pool, log: new LogCapture(), dist: null, hasher });
+  const transport = new FakeTransport();
+  transport.auto = true;
+  mailApp = await buildApp({ config: emailConfig(db.url), pool: recordingPool(pool, statements), log: new LogCapture(), dist: null, hasher, transport });
+  await setSignupMode(pool, "open");
 });
 
 after(async () => {
   await app?.close();
+  await mailApp?.close();
   await pool?.end();
   await db?.drop();
 });
@@ -85,5 +99,42 @@ test("a live, a deleted and an unknown address answer a wrong password alike, af
       assert.deepEqual(answers[2], answers[0]);
     }),
     { seed, numRuns: runs ?? 25 },
+  );
+});
+
+/** One request to a route that queues mail, and the statements it ran before its answer. */
+async function queued(url: string, email: string): Promise<{ answer: ReturnType<typeof answer>; statements: string[] }> {
+  statements.length = 0;
+  const res = await mailApp.inject({ method: "POST", url, remoteAddress: freshIp(), headers: { "content-type": "application/json", "sec-fetch-site": "same-origin" }, payload: JSON.stringify({ email }) });
+  const ran = [...statements];
+  await mailSettled(mailApp);
+  return { answer: answer(res), statements: ran };
+}
+
+test("sign-up and Forgot password answer a confirmed, an unconfirmed, a deleted and an unknown address alike, after the same statements", { timeout: 120_000 }, async () => {
+  await fc.assert(
+    fc.asyncProperty(typed, typed, typed, typed, async (confirmed, unconfirmed, deleted, unknown) => {
+      const emails = [confirmed, unconfirmed, deleted, unknown].map((t) => normalizeEmail(t) ?? "");
+      fc.pre(new Set([...emails, ""]).size === 5);
+      await pool.query("delete from users where email = any($1)", [emails]);
+      // Every address starts with its mail budgets unspent, so no answer can differ by a skip either.
+      await pool.query("delete from rate_events");
+      const confirmedId = await accountWithPassword(pool, hasher, { email: emails[0]!, password: "otter-lantern-maple-harbor-kettle" });
+      await pool.query("update users set email_confirmed_at = now() where id = $1", [confirmedId]);
+      await accountWithPassword(pool, hasher, { email: emails[1]!, password: "otter-lantern-maple-harbor-kettle" });
+      const gone = await accountWithPassword(pool, hasher, { email: emails[2]!, password: "otter-lantern-maple-harbor-kettle" });
+      await pool.query("delete from users where id = $1", [gone]);
+
+      for (const url of ["/api/sign-up", "/api/password/forgot"]) {
+        const answers = [];
+        for (const email of [confirmed, unconfirmed, deleted, unknown]) answers.push(await queued(url, email));
+        assert.equal(answers[0]?.answer.status, 202, url);
+        for (const other of answers.slice(1)) {
+          assert.deepEqual(other.answer, answers[0]?.answer, url);
+          assert.deepEqual(other.statements, answers[0]?.statements, `${url}: the same statements before the answer`);
+        }
+      }
+    }),
+    { seed, numRuns: runs ?? 15 },
   );
 });

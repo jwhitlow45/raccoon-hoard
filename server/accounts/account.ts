@@ -5,26 +5,31 @@ import type { Queryable } from "../auth/tx.ts";
 
 /** Accounts (docs/design/m1-accounts.md, section 1). */
 
-type AccountRow = { id: string; email: string; display_name: string };
+type AccountRow = { id: string; email: string; display_name: string; email_confirmed_at: Date | null };
 
-function accountOf(row: AccountRow): Account {
-  // A server without email never confirms an address, so it says nothing
-  // either way, and every server is one until the SMTP settings exist.
-  return { id: row.id, email: row.email, displayName: row.display_name, emailConfirmed: null };
+const ACCOUNT_COLUMNS = "id, email, display_name, email_confirmed_at";
+
+/**
+ * An account as its own sessions see it. `email` is whether the server
+ * sends email: a server without it never confirms an address, so it says
+ * nothing either way, even for an address confirmed while it had SMTP.
+ */
+function accountOf(row: AccountRow, email: boolean): Account {
+  return { id: row.id, email: row.email, displayName: row.display_name, emailConfirmed: email ? row.email_confirmed_at !== null : null };
 }
 
-/** The account with this ID, as its own sessions see it, or null when there is none. */
-export async function readAccount(q: Queryable, id: string): Promise<Account | null> {
-  const { rows } = await q.query<AccountRow>("select id, email, display_name from users where id = $1", [id]);
+/** The account with this ID, as its own sessions see it on a server with or without email, or null when there is none. */
+export async function readAccount(q: Queryable, id: string, email: boolean): Promise<Account | null> {
+  const { rows } = await q.query<AccountRow>(`select ${ACCOUNT_COLUMNS} from users where id = $1`, [id]);
   const row = rows[0];
-  return row ? accountOf(row) : null;
+  return row ? accountOf(row, email) : null;
 }
 
 /** Sets the display name, which the caller has checked. Null when the account is gone. No session ends for it (section 4.6). */
-export async function setDisplayName(q: Queryable, id: string, displayName: string): Promise<Account | null> {
-  const { rows } = await q.query<AccountRow>("update users set display_name = $2 where id = $1 returning id, email, display_name", [id, displayName]);
+export async function setDisplayName(q: Queryable, id: string, displayName: string, email: boolean): Promise<Account | null> {
+  const { rows } = await q.query<AccountRow>(`update users set display_name = $2 where id = $1 returning ${ACCOUNT_COLUMNS}`, [id, displayName]);
   const row = rows[0];
-  return row ? accountOf(row) : null;
+  return row ? accountOf(row, email) : null;
 }
 
 /** What a sign-in checks a password against: the hash, and the auth epoch read with it (section 4.9, rule 1). */
@@ -43,15 +48,22 @@ export async function emailInUse(q: Queryable, email: string): Promise<boolean> 
 }
 
 /**
- * Makes an account. An address that another account took first, such as
+ * Makes an account, with its address confirmed when an emailed link made
+ * it (section 4.2). An address that another account took first, such as
  * by a second tab racing this one, meets the unique key, which answers
  * `409 email_taken` (section 4.9, rule 4) and aborts the caller's
  * transaction, never a 500.
  */
-export async function createAccount(tx: Queryable, opts: { email: string; displayName: string; passwordHash: string }): Promise<string> {
+export async function createAccount(tx: Queryable, opts: { email: string; displayName: string; passwordHash: string; confirmed?: boolean }): Promise<string> {
   const id = randomUUID();
   try {
-    await tx.query("insert into users (id, email, display_name, password_hash) values ($1, $2, $3, $4)", [id, opts.email, opts.displayName, opts.passwordHash]);
+    await tx.query("insert into users (id, email, display_name, password_hash, email_confirmed_at) values ($1, $2, $3, $4, case when $5 then now() end)", [
+      id,
+      opts.email,
+      opts.displayName,
+      opts.passwordHash,
+      opts.confirmed === true,
+    ]);
   } catch (err) {
     throw emailTakenOr(err);
   }

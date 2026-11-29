@@ -25,7 +25,37 @@ export const WORDS = {
   // Outcomes Appendix F leaves out.
   nameSaved: "Name saved.",
   othersSignedOut: "Every other device is signed out.",
+  // Sign-up by email, Forgot password, Reset password, Confirm email and the confirm banner.
+  signupsSlowed: "Too many sign-ups from your network today. Try again tomorrow.",
+  serverFull: "This server has taken all the sign-ups it can today. Try again tomorrow.",
+  mailSlowed: "Too many emails from your network. Try again in an hour.",
+  signupLinkGone: "This link no longer works. Each link works once, for 24 hours.",
+  askInviter: "Ask the person who invited you for a new invite.",
+  forgotSent: "If an account uses that address, we sent a link. It works for 30 minutes.",
+  noEmail: "This server can't send email. Ask the person who runs it to reset your password.",
+  passwordSaved: "Password saved. Every device is signed out. Sign in with your new password.",
+  resetLinkGone: "This link no longer works. Links work once, for 30 minutes.",
+  emailConfirmed: "Email confirmed.",
+  confirmLinkGone: "This link no longer works. Each link works once, for 24 hours.",
+  linkSent: "Check your email for the link.",
+  linksSlowed: "You've asked for a lot of links. Try again in an hour.",
+  // Words Appendix F leaves out.
+  checkingLink: "Checking your link…",
+  unconfirmed: "Your email address isn't confirmed yet.",
 } as const;
+
+/** "Check your email at bree@example.com for the next step." */
+export function signUpSent(email: string): string {
+  return `Check your email at ${email} for the next step.`;
+}
+
+/** The words for a 429 from sign-up or Forgot password, by the budget it names. */
+export function signUpSlowedWords(limit: unknown, seconds: number | null): string {
+  if (limit === "signup:ip") return WORDS.signupsSlowed;
+  if (limit === "signup:site") return WORDS.serverFull;
+  if (limit === "mail:ip") return WORDS.mailSlowed;
+  return slowedWords(seconds);
+}
 
 /** What a refused new password's reason says (Appendix F). */
 export const PASSWORD_REASONS = {

@@ -1,4 +1,4 @@
-import type { Account, InviteSignUpInput, ServerConfig, SessionInfo, SignInInput } from "#shared/accounts.ts";
+import type { Account, FinishSignUpInput, InviteSignUpInput, LinkInfo, LinkKind, ServerConfig, SessionInfo, SignInInput, SignUpInput } from "#shared/accounts.ts";
 import { isApiErrorCode, type ApiErrorCode } from "#shared/apiErrors.ts";
 
 /**
@@ -108,6 +108,41 @@ export async function inviteWorks(invite: string): Promise<boolean> {
 
 export async function signUpWithInvite(body: InviteSignUpInput): Promise<Account> {
   return (await request<{ account: Account }>("POST", "/api/sign-up/invite", body)).account;
+}
+
+/** Sign-up on a server with email: the address, and the invite when there is one. The answer is the same whether or not the address has an account. */
+export function signUpByEmail(body: SignUpInput): Promise<void> {
+  return request("POST", "/api/sign-up", body);
+}
+
+/** Makes the account from a sign-up link, and signs this device in. */
+export async function finishSignUp(body: FinishSignUpInput): Promise<Account> {
+  return (await request<{ account: Account }>("POST", "/api/sign-up/finish", body)).account;
+}
+
+/** Whether an email link still works for its page, without spending it: its address, or the refusal as an ApiError. */
+export function checkLink(token: string, purpose: LinkKind): Promise<LinkInfo> {
+  return request("POST", "/api/email-links/check", { token, purpose });
+}
+
+/** **Forgot password**. The answer is the same whether or not an account uses the address. */
+export function forgotPassword(email: string): Promise<void> {
+  return request("POST", "/api/password/forgot", { email });
+}
+
+/** Sets a new password from a reset link. Every device is signed out, this one included. */
+export function resetPassword(token: string, password: string): Promise<void> {
+  return request("POST", "/api/password/reset", { token, password });
+}
+
+/** Confirms the address a confirmation link went to. */
+export async function confirmEmail(token: string): Promise<string> {
+  return (await request<{ email: string }>("POST", "/api/email/confirm", { token })).email;
+}
+
+/** The confirm banner's **Send link**. */
+export function sendConfirmLink(): Promise<void> {
+  return request("POST", "/api/email/confirm/send", {});
 }
 
 export async function changeName(displayName: string): Promise<Account> {

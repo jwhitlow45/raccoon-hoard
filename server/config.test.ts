@@ -69,6 +69,20 @@ describe("loadConfig", () => {
     }
   });
 
+  test("SIGNUPS_PER_IP_PER_DAY is 1 to 1,000 and SIGNUPS_PER_DAY 1 to 100,000, 5 and 50 by default, and anything else stops the boot", () => {
+    const c = loadConfig({ ...base, SIGNUPS_PER_IP_PER_DAY: "", SIGNUPS_PER_DAY: "" });
+    assert.equal(c.SIGNUPS_PER_IP_PER_DAY, 5);
+    assert.equal(c.SIGNUPS_PER_DAY, 50);
+    assert.equal(loadConfig({ ...base, SIGNUPS_PER_IP_PER_DAY: "1000", SIGNUPS_PER_DAY: "100000" }).SIGNUPS_PER_DAY, 100_000);
+    assert.equal(loadConfig({ ...base, SIGNUPS_PER_IP_PER_DAY: "1", SIGNUPS_PER_DAY: "1" }).SIGNUPS_PER_IP_PER_DAY, 1);
+    for (const [name, values] of [
+      ["SIGNUPS_PER_IP_PER_DAY", ["0", "1001", "-1", "5.0", "1e2", "0x10", "five", " 5"]],
+      ["SIGNUPS_PER_DAY", ["0", "100001", "50.5", "1e3", "lots"]],
+    ] as const) {
+      for (const value of values) assert.throws(() => loadConfig({ ...base, [name]: value }), (err: Error) => err.message.includes(name), `${name}=${value}`);
+    }
+  });
+
   test("an egress proxy must be an http or https URL", () => {
     assert.throws(() => loadConfig({ ...base, EGRESS_STRICT_PROXY: "egress:3128" }), /EGRESS_STRICT_PROXY/);
     assert.throws(() => loadConfig({ ...base, EGRESS_PUBLIC_PROXY: "socks5://egress:1080" }), /EGRESS_PUBLIC_PROXY/);

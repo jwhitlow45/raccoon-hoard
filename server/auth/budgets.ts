@@ -25,6 +25,15 @@ export const SIGNIN_OK: Budget = { seconds: HOUR, limit: 30 };
 export const REDEEM_IP: Budget = { seconds: HOUR, limit: 30 };
 /** Current-password checks for one account, whatever their result. */
 export const REAUTH_TRY: Budget = { seconds: HOUR, limit: 30 };
+/** Anonymous requests that may queue an email, sign-up and Forgot password, from one client address. */
+export const MAIL_IP: Budget = { seconds: HOUR, limit: 20 };
+
+const DAY = 24 * HOUR;
+
+/** Accounts open sign-up makes from one client address, and across the server, each a day (SIGNUPS_PER_IP_PER_DAY and SIGNUPS_PER_DAY). */
+export function signupBudgets(config: Pick<Config, "SIGNUPS_PER_IP_PER_DAY" | "SIGNUPS_PER_DAY">): { ip: Budget; site: Budget } {
+  return { ip: { seconds: DAY, limit: config.SIGNUPS_PER_IP_PER_DAY }, site: { seconds: DAY, limit: config.SIGNUPS_PER_DAY } };
+}
 
 /**
  * The limit keys. Failure keys (`signinIp`, `signinAddr`, `reauth`) only
@@ -42,6 +51,10 @@ export const limitKey = {
   reauthTry: (accountId: string) => `reauth:try:${accountId}`,
   /** Wrong current passwords for one account. */
   reauth: (accountId: string) => `reauth:${accountId}`,
+  mailIp: (ip: string) => `mail:ip:${ip}`,
+  /** Accounts made by open sign-up, from one client address and across the server. */
+  signupIp: (ip: string) => `signup:ip:${ip}`,
+  signupSite: () => "signup:site",
 } as const;
 
 /** The client address as the slow limits count it: `clientIp()`, then an IPv6 /64 as one. */

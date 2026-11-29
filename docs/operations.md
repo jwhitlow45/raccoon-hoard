@@ -1,7 +1,8 @@
 # Operations
 
 Running a Raccoon Hoard server day to day: the admin command, email, the
-owner's first account and the sign-in limits. The commands here are written for a server that
+owner's first account, open sign-up, password resets and the sign-in
+limits. The commands here are written for a server that
 builds its own image, with `-f docker-compose.server.yml`.
 
 ## The admin command
@@ -21,8 +22,9 @@ docker compose -f docker-compose.server.yml exec hoard node server/admin.ts help
 | `signup-mode` | shows who can sign up |
 | `signup-mode invite` | only someone with an invite can make an account. This is the default |
 | `signup-mode closed` | only a sign-up invite from this command makes an account. Campaign invites, which arrive with campaigns, will take existing accounts only, so until then `closed` works as `invite` does |
-| `signup-mode open` | anyone who reaches the site can make an account. It needs email, so a server without SMTP settings refuses it |
+| `signup-mode open` | anyone who reaches the site can make an account, within the limits in [Open sign-up](#open-sign-up). It needs email, so a server without SMTP settings refuses it |
 | `accounts` | every account, one per line: its ID, email address, display name, when it was made, when its address was confirmed, its signed-in devices and its last use |
+| `reset-link <email>` | prints a link that sets a new password for the account that uses that address, `https://hoard.example.com/reset#token=...`. It works once, for 24 hours, and voids the account's older reset links. Using it signs out every device. It is printed, not mailed, so it works on a server without SMTP settings too. Send it to the person only at their own address or in person, since anyone who has it can set the password |
 | `sign-out <email>` | signs out every device of the account that uses that address |
 | `delete-account <email>` | deletes the account that uses that address, with its signed-in devices, once you type the address again. It can't be undone, and it needs no password, so it is how you remove a spam or abandoned account |
 | `test-email <address>` | sends one test email to that address with the server's SMTP settings, through the egress proxy, and says why when it fails. It needs no database (see [Email](#email)) |
@@ -95,9 +97,10 @@ be reached even by its name. `test-email` then says the egress proxy
 refused the connection. Use a relay on the internet instead, such as your
 mail provider's submission server or a transactional email service.
 
-The server's log notes each email by kind and account ID (`email sent`,
-`email skipped`, `email failed`), with the relay's three-digit code for a
-failure and never an address, and
+The server's log notes each email by kind and account ID (`email queued`,
+`email sent`, `email skipped`, `email dropped`, `email failed`), with the
+budget that was spent for a skip, the reason for a drop and the relay's
+three-digit code for a failure, and never an address, and
 `docker compose -f docker-compose.server.yml logs egress` lists each
 connection to the relay.
 
@@ -114,10 +117,55 @@ first (see [Email](#email)).
    ```
 
    It prints the invite's ID, then its link.
-2. Open the link in your browser and sign up with your email address, a
-   display name and a password. Signing up signs you in.
+2. Open the link in your browser. Without SMTP settings, sign up with your
+   email address, a display name and a password, and signing up signs you
+   in. With SMTP settings, **Sign up** asks for your email address and
+   sends a link to it. The link opens **Finish signing up**, where a
+   display name and a password make the account and sign you in. If the
+   email doesn't come, look in its spam folder and the relay's log, and
+   run `test-email` again.
 3. For each person you add, run `invite` again and send them its link, or
    make one link for a whole group with `--uses`.
+
+## Open sign-up
+
+`signup-mode open` lets anyone who reaches the site sign up without an
+invite. It needs SMTP settings, since an account is then made only from a
+link emailed to its address. Set the limits in `.env`, then recreate the
+containers with `docker compose -f docker-compose.server.yml up -d`:
+
+| Setting | Value |
+| --- | --- |
+| `SIGNUPS_PER_IP_PER_DAY` | accounts open sign-up makes in a day from one client address, 1 to 1,000. 5 by default |
+| `SIGNUPS_PER_DAY` | accounts open sign-up makes in a day across the server, 1 to 100,000. 50 by default |
+
+Sign-ups from an invite never count against them, so strangers cannot
+keep the people you invite out. Open sign-up also sends at most 200
+sign-up links an hour across the server, and a stranger's requests for
+sign-up and reset emails are limited to 20 an hour from one client
+address and 3 emails an hour to one address. Behind a reverse proxy or
+tunnel these count per visitor only with `TRUST_CF_CONNECTING_IP=1` (see
+[Sign-in limits](#sign-in-limits)).
+
+## Password resets
+
+On a server with SMTP settings, **Forgot password** emails a link that
+works for 30 minutes to an address with an account, and nothing to one
+without. Completing a reset signs out every device, and the account's
+address gets an email saying so.
+
+Without SMTP settings, **Forgot password** says to ask you. Print a link
+with `reset-link` (see [The admin command](#the-admin-command)) and give
+it to the person:
+
+```bash
+docker compose -f docker-compose.server.yml exec hoard node server/admin.ts reset-link bree@example.com
+```
+
+It prints `A link that sets a new password for bree@example.com, for 24
+hours. Every device is signed out when it is used:`, then the link. A server that gains SMTP settings later keeps its
+accounts, and each one is asked to confirm its address with a banner
+until it does.
 
 ## Sign-in limits
 

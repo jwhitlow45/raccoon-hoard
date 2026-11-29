@@ -1,0 +1,103 @@
+import type { FastifyReply } from "fastify";
+import { LINK_MINUTES, mintConfirmLink, mintResetLink, mintSignupLink } from "../accounts/emailLinks.ts";
+import type { Queryable } from "../auth/tx.ts";
+import type { BoundAccount, MailJob, MailQueue } from "./queue.ts";
+import { accountExistsEmail, confirmEmail, passwordChangedEmail, passwordResetEmail, resetEmail, signupEmail } from "./texts.ts";
+
+/**
+ * The jobs the account routes queue (docs/design/m1-accounts.md, sections
+ * 4.2, 4.5, 4.6 and 5). Each one does its address-dependent work when its
+ * turn comes, in the worker's transaction: it looks the address up,
+ * charges what it will send, stores its link and returns the email. So a
+ * route answers the same whether or not the address has an account, and a
+ * budget that is spent writes nothing (server/mail/queue.ts).
+ */
+
+/**
+ * Sends the answer, then queues the job once the answer is written or the
+ * connection is gone, so nothing the job does runs before the answer or
+ * can shape it (section 4.8).
+ */
+export function answerThenQueue(reply: FastifyReply, queue: MailQueue, job: MailJob, status: number, body: unknown = {}): FastifyReply {
+  reply.raw.once("close", () => queue.enqueue(job));
+  return status === 204 ? reply.code(204).send() : reply.code(status).send(body);
+}
+
+/** The account that uses an address, read without a lock: the job's charge comes before any row lock (section 4.9, rule 5). */
+async function accountByEmail(tx: Queryable, email: string): Promise<string | null> {
+  const { rows } = await tx.query<{ id: string }>("select id from users where email = $1", [email]);
+  return rows[0]?.id ?? null;
+}
+
+/**
+ * A sign-up by email (section 4.2): a sign-up link to an address with no
+ * account, carrying the invite when there is one, or to an address with
+ * one, "you already have an account" with a reset link. The invite was
+ * checked by the route, and is checked again here, since it can end while
+ * the job waits, and a link that carries an ended invite could never make
+ * an account.
+ */
+export function signupJob(origin: string, email: string, inviteId: string | null): MailJob {
+  return {
+    kind: "signup",
+    ...(inviteId !== null ? { invited: true } : {}),
+    async prepare(tx, charge) {
+      if (inviteId !== null) {
+        const { rows } = await tx.query("select 1 from signup_invites where id = $1 and revoked_at is null and expires_at > now() and uses < max_uses", [inviteId]);
+        if (rows.length === 0) return null;
+      }
+      const accountId = await accountByEmail(tx, email);
+      if (accountId !== null) {
+        await charge("account_exists", email, accountId);
+        const minted = await mintResetLink(tx, accountId, LINK_MINUTES.reset);
+        // The account was deleted since the read, or moved to another address: nothing about it goes to this one.
+        if (!minted || minted.account.email !== email) return null;
+        return { kind: "account_exists", to: email, email: accountExistsEmail(origin, minted.token), account: minted.account };
+      }
+      await charge("signup", email);
+      const token = await mintSignupLink(tx, email, inviteId);
+      return { kind: "signup", to: email, email: signupEmail(origin, token) };
+    },
+  };
+}
+
+/** **Forgot password** (section 4.5): a reset link to an address with an account, and nothing at all to one without. */
+export function resetJob(origin: string, email: string): MailJob {
+  return {
+    kind: "reset",
+    async prepare(tx, charge) {
+      const accountId = await accountByEmail(tx, email);
+      if (accountId === null) return null;
+      await charge("reset", email, accountId);
+      const minted = await mintResetLink(tx, accountId, LINK_MINUTES.reset);
+      if (!minted || minted.account.email !== email) return null;
+      return { kind: "reset", to: email, email: resetEmail(origin, minted.token), account: minted.account };
+    },
+  };
+}
+
+/** **Send link** on the confirm banner (section 4.5), on the account's own allowance (D-261129-27). */
+export function confirmJob(origin: string, account: BoundAccount): MailJob {
+  return {
+    kind: "confirm",
+    account,
+    async prepare(tx, charge) {
+      await charge("confirm", account.email, account.id);
+      const token = await mintConfirmLink(tx, account.id, account.email);
+      return token === null ? null : { kind: "confirm", to: account.email, email: confirmEmail(origin, token), account };
+    },
+  };
+}
+
+/** A security notice to the account's address: a password change or a completed reset. */
+export function noticeJob(origin: string, kind: "password_changed" | "password_reset", account: BoundAccount): MailJob {
+  const email = kind === "password_changed" ? passwordChangedEmail(origin) : passwordResetEmail(origin);
+  return {
+    kind,
+    account,
+    async prepare(_tx, charge) {
+      await charge(kind, account.email, account.id);
+      return { kind, to: account.email, email, account };
+    },
+  };
+}
