@@ -1,0 +1,107 @@
+/**
+ * What each queued email is, which lane it waits in, which budgets its send
+ * is charged to and which rule the worker checks right before the send
+ * (docs/design/m1-accounts.md, sections 5 and 6).
+ *
+ * Kept as data in one place so that no caller picks its own lane or
+ * budget: a route says what it queues, and the queue does the rest.
+ */
+
+export type MailKind =
+  | "signup"
+  | "account_exists"
+  | "reset"
+  | "confirm"
+  | "email_change"
+  | "address_taken"
+  | "password_changed"
+  | "password_reset"
+  | "email_changed";
+
+/**
+ * Anonymous mail comes from a request without a session: a sign-up without
+ * an invite, and Forgot password. Protected mail is everything a stranger
+ * cannot cause at will: security notices, a member's own links and mail
+ * for a sign-up that carries an invite. Each lane has room of its own, and
+ * the protected one goes first.
+ */
+export type Lane = "anonymous" | "protected";
+
+/** How many emails wait in each lane. One more past it is dropped. */
+export const LANE_SIZE = 100;
+
+const HOUR = 3600;
+
+/** One budget: at most `limit` sends in a sliding window of `seconds`. */
+export type Budget = { limit: number; seconds: number };
+
+/**
+ * The budgets the queue charges, each when an email is sent and never when
+ * it is asked for. `mail:to` counts per address, as an HMAC of it, the
+ * mail a request without a session can cause. The three server-wide
+ * buckets keep open sign-up links from using up the allowance for resets,
+ * and keep strangers from using up the allowance for invitees.
+ * `mail:account` is a member's own mail and `notice` the security notices,
+ * both per account, so no stranger can reach them.
+ */
+export const MAIL_BUDGETS = {
+  to: { limit: 3, seconds: HOUR },
+  open: { limit: 200, seconds: HOUR },
+  members: { limit: 200, seconds: HOUR },
+  invited: { limit: 100, seconds: HOUR },
+  account: { limit: 5, seconds: HOUR },
+  notice: { limit: 10, seconds: HOUR },
+} as const satisfies Record<string, Budget>;
+
+/**
+ * What must still hold right before a send, read in the send's own
+ * transaction. `address`: the account exists and still has the address the
+ * job recorded, for mail whose link proves or acts on that address.
+ * `link`: the email change link the job made still works, which covers the
+ * account's auth epoch, a newer request and the session that asked.
+ * `exists`: the account exists, for mail whose recipient is fixed, such as
+ * a notice to an old address. `none`: a sign-up link to an address with no
+ * account, which no account's change can stale.
+ */
+export type Recheck = "address" | "link" | "exists" | "none";
+
+/** One budget a send takes a slot of: its key, and its family for a log line, which never shows the key. */
+export type BudgetSlot = { family: string; key: string; budget: Budget };
+
+type KindRule = {
+  /** The lane, given whether the job came from a sign-up that carries an invite. */
+  lane: (invited: boolean) => Lane;
+  /** The budgets to reserve, specific before site-wide (section 4.9, rule 5). */
+  charges: (toKey: string, accountId: string | null, invited: boolean) => BudgetSlot[];
+  recheck: Recheck;
+};
+
+const signupLane = (invited: boolean): Lane => (invited ? "protected" : "anonymous");
+const always = (lane: Lane) => (): Lane => lane;
+
+function needAccount(accountId: string | null): string {
+  if (accountId === null) throw new Error("this email is charged to an account");
+  return accountId;
+}
+
+const charge = (family: string, key: string, budget: Budget): BudgetSlot => ({ family, key, budget });
+const toAddress = (toKey: string) => charge("mail:to", `mail:to:${toKey}`, MAIL_BUDGETS.to);
+const siteWide = (name: "open" | "members" | "invited") => charge(`mail:${name}`, `mail:${name}`, MAIL_BUDGETS[name]);
+const memberMail = (accountId: string | null) => [charge("mail:account", `mail:account:${needAccount(accountId)}`, MAIL_BUDGETS.account)];
+const notice = (accountId: string | null) => [charge("notice", `notice:${needAccount(accountId)}`, MAIL_BUDGETS.notice)];
+
+/**
+ * Each kind's rule. `toKey` is the recipient's HMAC (server/mail/queue.ts),
+ * never the address itself, so `rate_events` never holds an address.
+ */
+export const KIND_RULES: Record<MailKind, KindRule> = {
+  signup: { lane: signupLane, charges: (toKey, _account, invited) => [toAddress(toKey), siteWide(invited ? "invited" : "open")], recheck: "none" },
+  account_exists: { lane: signupLane, charges: (toKey, _account, invited) => [toAddress(toKey), siteWide(invited ? "invited" : "members")], recheck: "address" },
+  reset: { lane: always("anonymous"), charges: (toKey) => [toAddress(toKey), siteWide("members")], recheck: "address" },
+  confirm: { lane: always("protected"), charges: (_toKey, account) => memberMail(account), recheck: "address" },
+  email_change: { lane: always("protected"), charges: (_toKey, account) => memberMail(account), recheck: "link" },
+  address_taken: { lane: always("protected"), charges: (_toKey, account) => memberMail(account), recheck: "exists" },
+  password_changed: { lane: always("protected"), charges: (_toKey, account) => notice(account), recheck: "exists" },
+  password_reset: { lane: always("protected"), charges: (_toKey, account) => notice(account), recheck: "exists" },
+  email_changed: { lane: always("protected"), charges: (_toKey, account) => notice(account), recheck: "exists" },
+};

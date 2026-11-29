@@ -56,7 +56,7 @@ changes and why.
 | Workflow hardening: actions pinned by commit SHA, `permissions: {}` with per-job grants, `persist-credentials: false`, a timeout on every job, no secrets in CI | `.github/workflows/*.yml`, `docs/development.md` | **Now**: development.md. **At scaffold**: the workflows and a test that checks them. **Differs**: Hoard also forbids `pull_request_target` and writing pull request values into scripts. |
 | A pinned toolchain: Node by version, pnpm by `packageManager` and lockfile, frozen installs, images by digest, downloaded tools by checksum, one Chrome for Testing build | `package.json`, `.node-version`, `.github/pnpm/`, `Dockerfile`, `.github/workflows/ci.yml` | **Now**: development.md. **At scaffold**. |
 | Dependabot weekly, grouped, after a 14-day cooldown, at most 2 open pull requests, and overrides that name their advisories | `.github/dependabot.yml`, `pnpm-workspace.yaml`, `docs/development.md` | **Now**: development.md. **At scaffold**: dependabot.yml, which needs a package.json to point at. |
-| Few dependencies and no ORM | `docs/assurance-case.md` (Economy of mechanism) | **Now**: the assurance case. **Differs**: Hoard adds TipTap, Yjs and nodemailer, all MIT (exploration.md section 7). |
+| Few dependencies and no ORM | `docs/assurance-case.md` (Economy of mechanism) | **Now**: the assurance case. **Differs**: Hoard adds TipTap and Yjs (MIT) and nodemailer (MIT-0), per exploration.md section 7. |
 
 ## Releases
 

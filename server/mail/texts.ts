@@ -1,0 +1,121 @@
+import { isToken } from "#core/server/tokens.ts";
+
+/**
+ * Every email the server sends, in the words of docs/design/m1-accounts.md,
+ * Appendix B. Each is plain text, builds its links from PUBLIC_ORIGIN and
+ * never from a request's `Host` header, names the server's host and ends
+ * by naming it again.
+ *
+ * None of them takes text a person typed, such as a display name or an
+ * invite's note: a plain-text mail client turns anything shaped like a URL
+ * into a link, so a name could otherwise become one. The only values that
+ * reach an email are the origin and a token, and a token is checked to be
+ * one.
+ *
+ * Each link sits on a line of its own, so a mail client that links URLs
+ * never takes the punctuation after it into the link.
+ */
+export type EmailText = { subject: string; text: string };
+
+/** A link to a page of the app, with a token in its fragment, which never reaches a server log or a Referer. */
+function link(origin: string, path: string, fragment?: { name: string; token: string }): string {
+  if (fragment && !isToken(fragment.token)) throw new Error("an email link takes a token from randomToken()");
+  return `${origin}${path}${fragment ? `#${fragment.name}=${fragment.token}` : ""}`;
+}
+
+/** The host a reader knows the server by, with its port when the origin names one. */
+function hostOf(origin: string): string {
+  return new URL(origin).host;
+}
+
+/** Paragraphs, then the signature that names the server. */
+function body(origin: string, paragraphs: string[]): string {
+  return `${[...paragraphs, `Raccoon Hoard at ${hostOf(origin)}`].join("\n\n")}\n`;
+}
+
+export function signupEmail(origin: string, token: string): EmailText {
+  return {
+    subject: "Finish signing up for Raccoon Hoard",
+    text: body(origin, [
+      `Someone asked to sign up at ${hostOf(origin)} with this address. To finish, open this link within 24 hours:`,
+      link(origin, "/welcome", { name: "token", token }),
+      "If it wasn't you, ignore this email. No account is made until the link is opened.",
+    ]),
+  };
+}
+
+export function accountExistsEmail(origin: string, resetToken: string): EmailText {
+  return {
+    subject: "You already have a Raccoon Hoard account",
+    text: body(origin, [
+      `Someone asked to sign up at ${hostOf(origin)} with this address, which already has an account. Sign in:`,
+      link(origin, "/signin"),
+      "Forgot your password? This link sets a new one within 30 minutes:",
+      link(origin, "/reset", { name: "token", token: resetToken }),
+      "If it wasn't you, ignore this email. Your account is unchanged.",
+    ]),
+  };
+}
+
+export function resetEmail(origin: string, token: string): EmailText {
+  return {
+    subject: "Reset your Raccoon Hoard password",
+    text: body(origin, [
+      "Open this link within 30 minutes to set a new password:",
+      link(origin, "/reset", { name: "token", token }),
+      "Every device is signed out when you do, and you then sign in with the new password. If you didn't ask, ignore this email.",
+    ]),
+  };
+}
+
+export function confirmEmail(origin: string, token: string): EmailText {
+  return {
+    subject: "Confirm your email for Raccoon Hoard",
+    text: body(origin, ["Open this link within 24 hours and tap Confirm to confirm this address:", link(origin, "/confirm", { name: "token", token })]),
+  };
+}
+
+export function emailChangeEmail(origin: string, token: string): EmailText {
+  return {
+    subject: "Confirm your new email for Raccoon Hoard",
+    text: body(origin, [
+      `Someone asked to move a Raccoon Hoard account at ${hostOf(origin)} to this address. Open this link and tap Confirm:`,
+      link(origin, "/confirm", { name: "token", token }),
+      "It works for 24 hours, while you stay signed in on the device that asked. If it wasn't you, ignore this email and nothing changes.",
+    ]),
+  };
+}
+
+export function addressTakenEmail(origin: string): EmailText {
+  return {
+    subject: "This address already has a Raccoon Hoard account",
+    text: body(origin, [`Someone asked to move another account at ${hostOf(origin)} to this address, but it already has one, so nothing changed.`]),
+  };
+}
+
+export function passwordChangedEmail(origin: string): EmailText {
+  return {
+    subject: "Your Raccoon Hoard password was changed",
+    text: body(origin, ["Every other device was signed out. If this wasn't you, reset your password:", link(origin, "/forgot")]),
+  };
+}
+
+export function passwordResetEmail(origin: string): EmailText {
+  return {
+    subject: "Your Raccoon Hoard password was reset",
+    text: body(origin, ["Every device was signed out. If this wasn't you, reset it again:", link(origin, "/forgot")]),
+  };
+}
+
+export function emailChangedEmail(origin: string): EmailText {
+  return {
+    subject: "Your Raccoon Hoard email was changed",
+    text: body(origin, [
+      `The account that used this address now uses another one, and every other device was signed out. If this wasn't you, contact the person who runs ${hostOf(origin)}.`,
+    ]),
+  };
+}
+
+export function testEmail(origin: string): EmailText {
+  return { subject: "Test email from Raccoon Hoard", text: body(origin, [`The SMTP settings on ${hostOf(origin)} work.`]) };
+}

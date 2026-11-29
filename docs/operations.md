@@ -1,6 +1,6 @@
 # Operations
 
-Running a Raccoon Hoard server day to day: the admin command, the
+Running a Raccoon Hoard server day to day: the admin command, email, the
 owner's first account and the sign-in limits. The commands here are written for a server that
 builds its own image, with `-f docker-compose.server.yml`.
 
@@ -25,6 +25,7 @@ docker compose -f docker-compose.server.yml exec hoard node server/admin.ts help
 | `accounts` | every account, one per line: its ID, email address, display name, when it was made, when its address was confirmed, its signed-in devices and its last use |
 | `sign-out <email>` | signs out every device of the account that uses that address |
 | `delete-account <email>` | deletes the account that uses that address, with its signed-in devices, once you type the address again. It can't be undone, and it needs no password, so it is how you remove a spam or abandoned account |
+| `test-email <address>` | sends one test email to that address with the server's SMTP settings, through the egress proxy, and says why when it fails. It needs no database (see [Email](#email)) |
 
 A display name or note that holds control characters prints them as
 escapes such as `\u{1b}`, so text someone typed cannot change your
@@ -41,10 +42,70 @@ which the running server has already applied. A mistake in the command,
 such as a bad flag or an address no account uses, exits with 2 and says
 what was wrong. Any other failure exits with 1.
 
+## Email
+
+The server sends email only when it has SMTP settings, and only through
+the egress proxy's strict port, which allows the relay you name and nothing
+else. Set them in the `.env` beside `docker-compose.server.yml`:
+
+| Setting | Value |
+| --- | --- |
+| `SMTP_HOST` | the relay's DNS name, such as `smtp.example.com`, in lowercase. Never an IP address, a port or a name with a leading dot. The server and the egress proxy both refuse to start on anything else |
+| `SMTP_PORT` | `587` (the default), where the relay must offer STARTTLS, or `465`, TLS from the start |
+| `SMTP_USER`, `SMTP_PASSWORD` | the relay's login. Set both, or neither for a relay that takes none |
+| `SMTP_FROM` | the address emails come from, such as `hoard@example.com`. Required with `SMTP_HOST`. The relay must accept mail from it |
+
+Every connection uses TLS, and the relay's certificate must be valid for
+`SMTP_HOST`. The emails are plain text and carry links and notices only.
+`SMTP_PASSWORD` reaches the app's container and no other, and no log line
+holds it.
+
+1. Add the settings to `.env`, then recreate the containers, which picks
+   up the new values in both the app and the egress proxy:
+
+   ```bash
+   docker compose -f docker-compose.server.yml up -d
+   ```
+
+   `hoard`, `postgres` and `egress` should show `(healthy)` in
+   `docker compose -f docker-compose.server.yml ps` within about 30
+   seconds. If `egress` keeps restarting,
+   `docker compose -f docker-compose.server.yml logs egress` starts with
+   `egress: SMTP_HOST must be a lowercase DNS name`.
+2. Send a test email to an address you can read:
+
+   ```bash
+   docker compose -f docker-compose.server.yml exec hoard node server/admin.ts test-email you@example.com
+   ```
+
+   It prints `Sent a test email to you@example.com through ...` once the
+   relay takes it, and the email reads "The SMTP settings on
+   hoard.example.com work." A refusal prints what failed and the relay's
+   three-digit code, such as `The relay refused the login (535). Check
+   SMTP_USER and SMTP_PASSWORD.`, and exits with 1.
+
+Run `test-email` before the first sign-up. On a server with SMTP, an
+account is made from a link in an email, so sign-up works only once email
+does.
+
+**A relay on your network or on this host is refused.** The egress proxy
+refuses every private, loopback and link-local address before it allows the
+relay, so a mail server on the LAN, or Postfix on the host itself, cannot
+be reached even by its name. `test-email` then says the egress proxy
+refused the connection. Use a relay on the internet instead, such as your
+mail provider's submission server or a transactional email service.
+
+The server's log notes each email by kind and account ID (`email sent`,
+`email skipped`, `email failed`), with the relay's three-digit code for a
+failure and never an address, and
+`docker compose -f docker-compose.server.yml logs egress` lists each
+connection to the relay.
+
 ## The owner's first account
 
 Sign-up is invite only on a new server, so the first account comes from an
-invite you make yourself.
+invite you make yourself. On a server with SMTP settings, run `test-email`
+first (see [Email](#email)).
 
 1. Make the invite:
 

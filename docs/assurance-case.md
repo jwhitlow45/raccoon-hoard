@@ -468,9 +468,15 @@ The app follows the classic principles of Saltzer and Schroeder:
   request line, a `Referer` or a log.
 - Every link in an email is built from `PUBLIC_ORIGIN`, never from the
   request's `Host` header, so a forged header cannot point a reset link at
-  another site.
+  another site. Each email's text takes the origin and a token and nothing
+  else ([texts.ts](../server/mail/texts.ts),
+  [tests](../server/mail/texts.test.ts)).
 - Emails are plain text. A display name or campaign name in one is bounded
-  and carries no link, and no email holds a password or note text.
+  and carries no link, and no email holds a password or note text. The
+  account emails hold no text a person typed at all, and each goes to one
+  address, passed to the mailer as an address object so it can never be
+  read as a list ([transport.ts](../server/mail/transport.ts),
+  [tests](../server/mail/transport.test.ts)).
 - The app sends at most 3 emails an hour to one address that requests
   without a session can cause, and takes 20 such requests an hour from one
   client address, so it cannot be used to flood a mailbox. Server-wide it
@@ -482,6 +488,22 @@ The app follows the classic principles of Saltzer and Schroeder:
   notices have allowances of their own, so no stranger can use them up
   ([D-261129-27](design/m1-accounts.md#14-decisions), and the accounts
   design's [section 6](design/m1-accounts.md#6-rate-limits-and-turnstile)).
+  The mail queue does all of this but the limit per client address, which
+  comes with the routes that queue mail: a stranger's mail and the
+  protected mail wait in lanes of their own, the protected lane goes
+  first, each email is charged in the transaction that sends it, and a
+  spent budget writes nothing ([budgets.ts](../server/mail/budgets.ts),
+  [queue.ts](../server/mail/queue.ts),
+  [tests](../server/mail/queue.itest.ts),
+  [random sequences](../server/mail/queue.prop.itest.ts)).
+- Right before each send, the queue reads the account in the send's own
+  transaction and drops the email when the account is gone, when the
+  address a reset link, a confirmation link or a "you already have an
+  account" email was made for has changed, or when an email change link no
+  longer works, so a deletion or a change through any app instance
+  or the admin command stops mail still waiting
+  ([queue.ts](../server/mail/queue.ts),
+  [tests](../server/mail/queue.itest.ts)).
 - A completed reset or a password or email change sends a notice to the
   account's address, and an email change sends it to the old address.
 
@@ -793,12 +815,26 @@ network that the two stacks share.
 - The app container has no route to the internet. It reaches out only
   through the egress proxy, with an explicit proxy agent at each call site
   and never through environment proxy variables, and TLS verification is
-  never turned off.
+  never turned off. Email tunnels through the strict port with TLS that
+  checks the relay's certificate against its name, from the start on port
+  465 and with STARTTLS required on 587
+  ([transport.ts](../server/mail/transport.ts),
+  [tests](../server/mail/transport.test.ts)), and the strict dispatcher
+  that later calls use is an explicit one
+  ([egress.ts](../server/egress.ts), [tests](../server/egress.test.ts)).
 - The strict port allows only the SMTP relay named in the settings (ports
   465 and 587), `challenges.cloudflare.com` when Turnstile is configured,
   the Pwned Passwords range API when the owner turns on the breached-password
   check, and from v1 the D&D Beyond character service, until the operator
-  removes it.
+  removes it. The relay's name comes from the same setting the app reads,
+  checked by the proxy's entrypoint as the app checks it, so it is always
+  one exact DNS name, and the proxy matches names only, never an IP
+  address by its reverse lookup. It refuses private addresses before it
+  allows the relay, so a relay on the LAN or on the host is refused
+  ([squid.conf](../docker/squid.conf),
+  [egress-entrypoint.sh](../docker/egress-entrypoint.sh),
+  [tests](../server/egress.test.ts), and one email through the pinned
+  squid image in [egress.itest.ts](../server/egress.itest.ts)).
 - The public-image port allows any host on port 443, for images fetched by
   URL, and refuses every private, loopback, link-local, CGNAT, multicast
   and reserved range. Each fetch must be `https:` on port 443, with no
@@ -952,8 +988,13 @@ network that the two stacks share.
   ([signIn.itest.ts](../server/http/signIn.itest.ts),
   [signUp.itest.ts](../server/http/signUp.itest.ts)), and so do the
   account's changes
-  ([accountChanges.itest.ts](../server/http/accountChanges.itest.ts)). Each
-  later flow adds its own.
+  ([accountChanges.itest.ts](../server/http/accountChanges.itest.ts)). The
+  mail tests plant addresses, an SMTP password and a relay's refusal that
+  quotes an address, and nodemailer's own logger, whose debug output holds
+  the SMTP login, is off
+  ([queue.itest.ts](../server/mail/queue.itest.ts),
+  [transport.test.ts](../server/mail/transport.test.ts),
+  [admin.itest.ts](../server/admin.itest.ts)). Each later flow adds its own.
 
 ## Common weaknesses and how they are countered
 
@@ -964,7 +1005,7 @@ for a web app like this one, as RaccoonVTT's does.
 | --- | --- |
 | Broken access control (A01, CWE-639, CWE-862, CWE-863) | Authority comes only from the membership row for that account and campaign, read on every request ([Authorization on every row](#authorization-on-every-row)). One permission module decides every change, and one projection decides what each viewer receives. |
 | Exposure through side channels (CWE-200, CWE-203) | Links, search, backlinks, counts, timestamps, notifications, history, exports, presence, errors and rate limits all go through the projection, and property tests check each one ([The projection and its side channels](#the-projection-and-its-side-channels)). |
-| Cryptographic failures (A02) | Only published algorithms from Node's crypto and argon2: argon2id at OWASP's parameters, SHA-256 of 256-bit tokens with a timing-safe compare, and AES-256-GCM. No SHA-1, MD5 or CBC, apart from the SHA-1 prefix the optional breached-password check sends to the Pwned Passwords range API as its lookup key, never used for storage or integrity ([D-261129-19](design/m1-accounts.md#14-decisions)). SMTP uses TLS. |
+| Cryptographic failures (A02) | Only published algorithms from Node's crypto and argon2: argon2id at OWASP's parameters, SHA-256 of 256-bit tokens with a timing-safe compare, and AES-256-GCM. No SHA-1, MD5 or CBC, apart from the SHA-1 prefix the optional breached-password check sends to the Pwned Passwords range API as its lookup key, never used for storage or integrity ([D-261129-19](design/m1-accounts.md#14-decisions)). SMTP uses TLS with the relay's certificate checked ([transport.ts](../server/mail/transport.ts)). |
 | Injection (A03, CWE-89, CWE-79) | Every SQL statement takes its values as parameters, search text included. Rich text is a schema-checked document, never HTML, links are `https:` or `mailto:` only, and the Content Security Policy allows scripts only from the site itself ([Rich text and links](#rich-text-and-links)). |
 | Insecure design (A04) | Features are designed in public notes that state their rules, the security ones included, and the cases the tests check. Property tests throw generated campaigns, documents and messages at the projection, the editor schema and the protocol. |
 | Security misconfiguration (A05) | Settings are validated once at boot, and a bad one stops the server. The shipped compose files set the container hardening, and every response carries the security headers. |
@@ -995,7 +1036,8 @@ operator:
   needs SMTP, and Turnstile is worth setting up first, since it adds a
   check to sign-up and to accounts under attack. The sign-in, sign-up,
   invite and email limits and the hashing queue are always on.
-- **SMTP** for confirmation, resets and invites. Without it, the operator
+- **SMTP** for confirmation, resets and invites, through a relay on the
+  internet ([operations.md](operations.md#email)). Without it, the operator
   resets passwords with the admin command and no address is ever
   confirmed.
 - **The egress proxy** as the app's only way out, with its strict port's

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { normalizeEmail } from "#shared/accounts.ts";
 
 /**
  * Every environment variable the server reads, validated once at boot.
@@ -13,6 +14,25 @@ import { z } from "zod";
  *
  * Shaped after raccoon-vtt's server/config.ts at commit d2768be0.
  */
+
+/** The longest DNS name, without the trailing dot. */
+const HOST_MAX = 253;
+const HOST_LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
+const HOST_NAME = new RegExp(`^(?:${HOST_LABEL}\\.)+${HOST_LABEL}$`);
+
+/**
+ * Whether `value` can be SMTP_HOST: a lowercase DNS name by the host rule
+ * of an address (shared/accounts.ts), two or more labels of 1 to 63
+ * letters, digits and hyphens, no hyphen at either end of a label, a letter
+ * in the last one, and 253 characters at most. So never an IP address,
+ * which TLS could not check against a name and squid's name list could not
+ * match, never a port or a scheme, and never a leading dot, which squid
+ * reads as every subdomain. docker/egress-entrypoint.sh checks the same
+ * rule before it writes the name into squid's list.
+ */
+export function isSmtpHost(value: string): boolean {
+  return value.length <= HOST_MAX && HOST_NAME.test(value) && /[a-z]/.test(value.slice(value.lastIndexOf(".") + 1));
+}
 
 const proxyUrl = z
   .string()
@@ -35,6 +55,23 @@ const Env = z.object({
    * at `0`, the socket's address (server/auth/clientIp.ts).
    */
   TRUST_CF_CONNECTING_IP: z.enum(["0", "1"]).default("0"),
+  /** The SMTP relay. Set, the server has email (docs/design/m1-accounts.md, section 2). */
+  SMTP_HOST: z.string().refine(isSmtpHost, "must be a lowercase DNS name such as smtp.example.com, with no IP address, port, scheme or leading dot").optional(),
+  /** 465 for TLS from the start, 587 for STARTTLS, which the transport then requires. */
+  SMTP_PORT: z
+    .enum(["465", "587"])
+    .transform((port) => (port === "465" ? 465 : 587))
+    .default(587),
+  SMTP_USER: z.string().max(1_000).optional(),
+  SMTP_PASSWORD: z.string().max(1_000).optional(),
+  /** The address every email comes from, in normalizeEmail()'s form. */
+  SMTP_FROM: z
+    .string()
+    .refine((text) => normalizeEmail(text) !== null, "must be one email address, such as hoard@example.com")
+    .transform((text) => normalizeEmail(text) ?? text)
+    .optional(),
+  /** Development and tests: each email becomes a file in this folder instead of being sent. */
+  DEV_MAIL_DIR: z.string().max(4_096).optional(),
 });
 
 export type Config = Omit<z.infer<typeof Env>, "SECRET_KEY"> & {
@@ -64,6 +101,14 @@ function withoutEmpty(env: NodeJS.ProcessEnv): Record<string, string> {
   return out;
 }
 
+/** What emails come from with DEV_MAIL_DIR and no SMTP_FROM: a reserved domain, since the files go nowhere. */
+export const DEVELOPMENT_MAIL_FROM = "hoard@example.com";
+
+/** Whether this server sends email: through the SMTP relay, or into DEV_MAIL_DIR's files. */
+export function hasEmail(config: Pick<Config, "SMTP_HOST" | "DEV_MAIL_DIR">): boolean {
+  return config.SMTP_HOST !== undefined || config.DEV_MAIL_DIR !== undefined;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const parsed = Env.safeParse(withoutEmpty(env));
   if (!parsed.success) {
@@ -71,6 +116,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   const c = parsed.data;
   const production = c.NODE_ENV === "production";
+  checkMail(c, production);
   if (production) {
     const missing = (["PUBLIC_ORIGIN", "EGRESS_STRICT_PROXY", "EGRESS_PUBLIC_PROXY", "SECRET_KEY"] as const).filter((k) => c[k] === undefined);
     if (missing.length > 0) {
@@ -91,6 +137,25 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const { SECRET_KEY: keyText, ...rest } = c;
   const secretKey = keyText === undefined ? DEVELOPMENT_SECRET_KEY : secretKeyOf(keyText);
   return { ...rest, production, publicOrigin, secretKey };
+}
+
+/**
+ * The email settings that only make sense together. Each message names
+ * settings and never a value, since one of them is a password.
+ */
+function checkMail(c: z.infer<typeof Env>, production: boolean): void {
+  if ((c.SMTP_USER === undefined) !== (c.SMTP_PASSWORD === undefined)) {
+    throw new Error("SMTP_USER and SMTP_PASSWORD go together: set both, or neither for a relay that takes no login.");
+  }
+  if (c.SMTP_HOST !== undefined && c.SMTP_FROM === undefined) {
+    throw new Error("SMTP_HOST needs SMTP_FROM, the address emails come from, such as hoard@example.com.");
+  }
+  if (c.DEV_MAIL_DIR !== undefined && production) {
+    throw new Error("Refusing to start in production with DEV_MAIL_DIR, which is for development and tests. Set SMTP_HOST to send email.");
+  }
+  if (c.DEV_MAIL_DIR !== undefined && c.SMTP_HOST !== undefined) {
+    throw new Error("Set SMTP_HOST or DEV_MAIL_DIR, not both: DEV_MAIL_DIR writes each email to a file instead of sending it.");
+  }
 }
 
 /**

@@ -86,6 +86,15 @@ services:
       # set of limits. Never set it behind a proxy that passes the header on
       # from the visitor, who could then claim any address.
       - TRUST_CF_CONNECTING_IP=${TRUST_CF_CONNECTING_IP:-0}
+      # Email, through the strict egress port (docs/operations.md, Email).
+      # Unset, the server sends none. SMTP_HOST also reaches `egress`, which
+      # allows that name alone on the SMTP ports. SMTP_PORT is 465 or 587,
+      # and 587 by default.
+      - SMTP_HOST=${SMTP_HOST:-}
+      - SMTP_PORT=${SMTP_PORT:-}
+      - SMTP_USER=${SMTP_USER:-}
+      - SMTP_PASSWORD=${SMTP_PASSWORD:-}
+      - SMTP_FROM=${SMTP_FROM:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -186,6 +195,17 @@ services:
       - hoard-egress
     volumes:
       - ./docker/squid.conf:/etc/squid/squid.conf:ro
+      - ./docker/egress-entrypoint.sh:/etc/squid/egress-entrypoint.sh:ro
+    # Checks SMTP_HOST as the app does and writes the strict port's host
+    # lists on /run, then runs the image's own entrypoint. Through sh, so the
+    # script needs no execute bit in the checkout.
+    entrypoint: ["/bin/sh", "/etc/squid/egress-entrypoint.sh"]
+    # The image's own command, which setting an entrypoint clears.
+    command: ["-f", "/etc/squid/squid.conf", "-NYC"]
+    environment:
+      # The same value the app reads, so the relay is named in one place.
+      # No secret reaches this container.
+      - SMTP_HOST=${SMTP_HOST:-}
     restart: unless-stopped
     init: true
     security_opt:
@@ -204,6 +224,7 @@ services:
       # app asked for. In memory, so nothing accumulates on disk.
       - /var/log/squid:mode=1777,size=32m
       - /var/spool/squid:mode=1777,size=32m
+      # The host lists docker/egress-entrypoint.sh writes.
       - /run:mode=1777,size=8m
       - /tmp:mode=1777,size=16m
     healthcheck:

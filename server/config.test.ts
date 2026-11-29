@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { DEVELOPMENT_ORIGIN, DEVELOPMENT_SECRET_KEY, loadConfig } from "./config.ts";
+import { DEVELOPMENT_ORIGIN, DEVELOPMENT_SECRET_KEY, hasEmail, isSmtpHost, loadConfig } from "./config.ts";
 
 const base = { NODE_ENV: "test", DATABASE_URL: "postgres://x@localhost/x" };
 const key = Buffer.alloc(32, 7).toString("base64");
@@ -112,5 +112,133 @@ describe("SECRET_KEY", () => {
     assert.ok(!("SECRET_KEY" in c));
     assert.ok(!JSON.stringify(c).includes(key));
     assert.deepEqual(c.secretKey, Buffer.alloc(32, 7));
+  });
+});
+
+describe("email settings", () => {
+  const smtp = { ...base, SMTP_HOST: "smtp.example.com", SMTP_FROM: "hoard@example.com" };
+  const PASSWORD = "canary-smtp-password-8c41";
+
+  test("unset, the server has no email, and the port defaults to 587", () => {
+    const c = loadConfig(base);
+    assert.equal(hasEmail(c), false);
+    assert.equal(c.SMTP_HOST, undefined);
+    assert.equal(c.SMTP_PORT, 587);
+    const empty = loadConfig({ ...base, SMTP_HOST: "", SMTP_PORT: "", SMTP_USER: "", SMTP_PASSWORD: "", SMTP_FROM: "", DEV_MAIL_DIR: "" });
+    assert.equal(hasEmail(empty), false, "compose's empty values mean unset");
+  });
+
+  test("an SMTP relay gives the server email, with its port, login and From address", () => {
+    const c = loadConfig({ ...smtp, SMTP_PORT: "465", SMTP_USER: "hoard", SMTP_PASSWORD: PASSWORD });
+    assert.equal(hasEmail(c), true);
+    assert.equal(c.SMTP_HOST, "smtp.example.com");
+    assert.equal(c.SMTP_PORT, 465);
+    assert.equal(c.SMTP_USER, "hoard");
+    assert.equal(c.SMTP_PASSWORD, PASSWORD);
+    assert.equal(loadConfig({ ...smtp, SMTP_PORT: "587" }).SMTP_PORT, 587);
+    assert.equal(loadConfig(smtp).SMTP_USER, undefined, "a relay may take no login");
+  });
+
+  test("SMTP_HOST takes a lowercase DNS name of two or more labels", () => {
+    const label63 = "a".repeat(63);
+    const longest = `${label63}.${label63}.${label63}.${"b".repeat(58)}.io`;
+    assert.equal(longest.length, 253);
+    for (const host of ["smtp.example.com", "mail-1.relay.example.co.uk", "x.io", "123.example.com", `${label63}.example.com`, longest, "xn--bcher-kva.example", "smtp.example.c0m"]) {
+      assert.equal(isSmtpHost(host), true, host);
+      assert.equal(loadConfig({ ...smtp, SMTP_HOST: host }).SMTP_HOST, host, host);
+    }
+  });
+
+  test("SMTP_HOST refuses an IP address, a port, a scheme, a leading dot, a bad label and anything else, naming the setting", () => {
+    const refused = [
+      "192.0.2.1",
+      "10.0.0.25",
+      "::1",
+      "[2001:db8::1]",
+      "smtp.example.com:587",
+      "smtps://smtp.example.com",
+      "smtp.example.com/",
+      ".example.com",
+      ".smtp.example.com",
+      "smtp.example.com.",
+      "smtp..example.com",
+      "smtp",
+      "localhost",
+      "SMTP.Example.com",
+      "-smtp.example.com",
+      "smtp-.example.com",
+      "smtp.-example.com",
+      "smtp.example.123",
+      "smtp.example.-com",
+      "smtp_relay.example.com",
+      "smtp.ex\u00e4mple.com",
+      " smtp.example.com",
+      "smtp.example.com ",
+      "smtp example.com",
+      "smtp.example.com\nsmtp.evil.com",
+      "smtp.example.com\r",
+      "smtp.example.com\tx",
+      "smtp\u0000.example.com",
+      "user@smtp.example.com",
+      `${"a".repeat(64)}.example.com`,
+      `${"a".repeat(63)}.${"a".repeat(63)}.${"a".repeat(63)}.${"b".repeat(59)}.io`,
+    ];
+    for (const host of refused) {
+      assert.equal(isSmtpHost(host), false, JSON.stringify(host));
+      assert.throws(() => loadConfig({ ...smtp, SMTP_HOST: host }), /SMTP_HOST/, JSON.stringify(host));
+    }
+  });
+
+  test("SMTP_PORT is 465 or 587 and nothing else", () => {
+    for (const port of ["25", "2525", "465 ", "0587", "smtp", "-587"]) assert.throws(() => loadConfig({ ...smtp, SMTP_PORT: port }), /SMTP_PORT/, port);
+  });
+
+  test("SMTP_USER and SMTP_PASSWORD go together, and no message repeats the password", () => {
+    const messages: string[] = [];
+    for (const env of [{ ...smtp, SMTP_PASSWORD: PASSWORD }, { ...smtp, SMTP_USER: "hoard" }]) {
+      assert.throws(
+        () => loadConfig(env),
+        (err: Error) => {
+          messages.push(err.message);
+          return /SMTP_USER and SMTP_PASSWORD go together/.test(err.message);
+        },
+      );
+    }
+    assert.throws(
+      () => loadConfig({ ...smtp, SMTP_USER: "hoard", SMTP_PASSWORD: "x".repeat(1_001) }),
+      (err: Error) => {
+        messages.push(err.message);
+        return /SMTP_PASSWORD/.test(err.message);
+      },
+    );
+    assert.throws(
+      () => loadConfig({ ...smtp, SMTP_HOST: "bad host", SMTP_USER: "hoard", SMTP_PASSWORD: PASSWORD }),
+      (err: Error) => {
+        messages.push(err.message);
+        return /SMTP_HOST/.test(err.message);
+      },
+    );
+    for (const message of messages) assert.ok(!message.includes(PASSWORD) && !message.includes("xxxxxxxx"), message);
+  });
+
+  test("SMTP_HOST needs SMTP_FROM, one address, kept in normalizeEmail()'s form", () => {
+    assert.throws(() => loadConfig({ ...base, SMTP_HOST: "smtp.example.com" }), /SMTP_HOST needs SMTP_FROM/);
+    assert.equal(loadConfig({ ...smtp, SMTP_FROM: "  Hoard@Example.COM " }).SMTP_FROM, "hoard@example.com");
+    for (const from of ["Raccoon Hoard <hoard@example.com>", "a@example.com, b@example.com", "hoard", "hoard@example.com\r\nBcc: x@example.com", '"h"@example.com']) {
+      assert.throws(() => loadConfig({ ...smtp, SMTP_FROM: from }), /SMTP_FROM/, JSON.stringify(from));
+    }
+  });
+
+  test("DEV_MAIL_DIR gives a development server email, and is refused in production and beside SMTP_HOST", () => {
+    const c = loadConfig({ ...base, DEV_MAIL_DIR: "tmp/mail" });
+    assert.equal(hasEmail(c), true);
+    assert.equal(c.DEV_MAIL_DIR, "tmp/mail");
+    assert.throws(() => loadConfig({ ...production, DEV_MAIL_DIR: "/tmp/mail" }), /Refusing to start in production with DEV_MAIL_DIR/);
+    assert.throws(() => loadConfig({ ...smtp, DEV_MAIL_DIR: "tmp/mail" }), /Set SMTP_HOST or DEV_MAIL_DIR, not both/);
+  });
+
+  test("production starts with an SMTP relay", () => {
+    const c = loadConfig({ ...production, SMTP_HOST: "smtp.example.com", SMTP_FROM: "hoard@example.com", SMTP_USER: "hoard", SMTP_PASSWORD: PASSWORD });
+    assert.equal(hasEmail(c), true);
   });
 });

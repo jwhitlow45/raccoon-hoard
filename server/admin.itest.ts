@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -11,6 +14,7 @@ import { SessionStore, type SessionRequest } from "./auth/sessions.ts";
 import { withTx } from "./auth/tx.ts";
 import { loadConfig } from "./config.ts";
 import { runSchema } from "./db.ts";
+import { makeCertificate, startConnectProxy, startSmtpStub, type Certificate, type ConnectProxy, type SmtpStub } from "./fixtures/smtpStub.ts";
 import { insertAccount, scratchDatabase } from "./itesting.ts";
 import { LogCapture } from "./testing.ts";
 
@@ -43,8 +47,8 @@ after(async () => {
 
 type Run = { stdout: string; stderr: string; code: number };
 
-async function admin(args: string[], databaseUrl = db.url): Promise<Run> {
-  const env = { PATH: process.env.PATH ?? "", NODE_ENV: "development", DATABASE_URL: databaseUrl, PUBLIC_ORIGIN: ORIGIN };
+async function admin(args: string[], databaseUrl = db.url, extra: Record<string, string> = {}): Promise<Run> {
+  const env = { PATH: process.env.PATH ?? "", NODE_ENV: "development", DATABASE_URL: databaseUrl, PUBLIC_ORIGIN: ORIGIN, ...extra };
   let out: Run;
   try {
     const { stdout, stderr } = await run(process.execPath, ["server/admin.ts", ...args], { cwd: ROOT, env });
@@ -90,7 +94,7 @@ describe("usage", () => {
       const out = await admin(args);
       assert.equal(out.code, 0);
       assert.match(out.stdout, /^Usage: node server\/admin\.ts \[--no-schema\] <command>/);
-      for (const command of ["invite ", "invites ", "revoke-invite ", "signup-mode ", "accounts ", "sign-out "]) assert.ok(out.stdout.includes(`  ${command}`), command);
+      for (const command of ["invite ", "invites ", "revoke-invite ", "signup-mode ", "accounts ", "sign-out ", "test-email "]) assert.ok(out.stdout.includes(`  ${command}`), command);
     }
   });
 
@@ -285,6 +289,22 @@ describe("signup-mode", () => {
     assert.match((await admin(["signup-mode", "open"])).stderr, /^Open sign-up needs email, and this server has no SMTP settings/);
   });
 
+  test("sets open on a server with email, and a stored open then shows as open", async () => {
+    const mailDir = path.join(tmpdir(), `hoard-admin-mail-${randomUUID()}`);
+    try {
+      const out = await admin(["signup-mode", "open"], db.url, { DEV_MAIL_DIR: mailDir });
+      assert.equal(out.code, 0, out.stderr);
+      assert.equal(await stored(), "open");
+      assert.deepEqual(
+        records(out.stderr).map(({ msg, mode }) => ({ msg, mode })),
+        [{ msg: "sign-up mode set", mode: "open" }],
+      );
+      assert.match((await admin(["signup-mode"], db.url, { DEV_MAIL_DIR: mailDir })).stdout, /^Sign-up is open: anyone who reaches the site/);
+    } finally {
+      await pool.query("update server_settings set signup_mode = 'invite'");
+    }
+  });
+
   test("a stored open on a server without email shows as invite only, and says why", async () => {
     await pool.query("update server_settings set signup_mode = 'open'");
     try {
@@ -464,6 +484,107 @@ describe("delete-account", () => {
 
   test("help lists it", async () => {
     assert.ok((await admin(["help"])).stdout.includes("  delete-account <email>  "));
+  });
+});
+
+describe("test-email", () => {
+  const HOST = "smtp.hoard.test";
+  const PASSWORD = "canary-smtp-password-61d0";
+  let cert: Certificate;
+
+  before(() => {
+    cert = makeCertificate(HOST);
+  });
+
+  after(() => cert?.drop());
+
+  /** The command with SMTP settings, its CONNECT going to a proxy of the test's own that tunnels it to a stub relay, whose certificate the command's Node trusts. */
+  async function withRelay(stubOptions: { refuseLogin?: boolean; refuseRecipient?: boolean }, check: (out: Run, stub: SmtpStub, proxy: ConnectProxy) => Promise<void> | void) {
+    const stub = await startSmtpStub({ certificate: cert, tlsMode: "starttls", ...stubOptions });
+    const proxy = await startConnectProxy({ host: "127.0.0.1", port: stub.port });
+    try {
+      const out = await admin(["test-email", "Bree@Example.com"], "postgres://hoard:x@127.0.0.1:1/none", {
+        SMTP_HOST: HOST,
+        SMTP_FROM: "hoard@example.com",
+        SMTP_USER: "hoard",
+        SMTP_PASSWORD: PASSWORD,
+        EGRESS_STRICT_PROXY: proxy.url,
+        NODE_EXTRA_CA_CERTS: cert.certPath,
+      });
+      await check(out, stub, proxy);
+      for (const text of [out.stdout, out.stderr]) assert.ok(!text.includes(PASSWORD) && !text.includes(Buffer.from(`\0hoard\0${PASSWORD}`).toString("base64")), text);
+    } finally {
+      await proxy.close();
+      await stub.close();
+    }
+  }
+
+  test("sends one email through the strict proxy with the SMTP settings, needing no database", async () => {
+    await withRelay({}, (out, stub, proxy) => {
+      assert.equal(out.code, 0, out.stderr);
+      assert.equal(out.stdout, `Sent a test email to bree@example.com through ${HOST} on port 587. If it doesn't arrive, look in its spam folder and the relay's own log.\n`);
+      assert.deepEqual(proxy.connects, [`CONNECT ${HOST}:587 HTTP/1.1`]);
+      assert.deepEqual(stub.logins, [{ user: "hoard", pass: PASSWORD }]);
+      assert.equal(stub.messages.length, 1);
+      assert.deepEqual(stub.messages[0]?.to, ["bree@example.com"]);
+      assert.match(stub.messages[0]?.data ?? "", /^Subject: Test email from Raccoon Hoard$/m);
+      assert.match(stub.messages[0]?.data ?? "", /The SMTP settings on hoard\.example\.com work\./);
+      assert.deepEqual(
+        records(out.stderr).map(({ msg, kind }) => ({ msg, kind })),
+        [{ msg: "email sent", kind: "test" }],
+      );
+    });
+  });
+
+  test("reports a refused login in its own words, with the relay's code and never the password", async () => {
+    await withRelay({ refuseLogin: true }, (out, stub) => {
+      assert.equal(out.code, 1);
+      assert.equal(stub.messages.length, 0);
+      assert.match(out.stderr, /^No test email went to bree@example\.com\. The relay refused the login \(535\)\. Check SMTP_USER and SMTP_PASSWORD\.$/m);
+      assert.deepEqual(
+        records(out.stderr).map(({ msg, kind, responseCode }) => ({ msg, kind, responseCode })),
+        [{ msg: "email failed", kind: "test", responseCode: 535 }],
+      );
+    });
+  });
+
+  test("reports a refused recipient, and its stderr line holds the code and not the address the relay quoted", async () => {
+    await withRelay({ refuseRecipient: true }, (out) => {
+      assert.equal(out.code, 1);
+      assert.match(out.stderr, /The relay refused the sender or the recipient \(550\)\./);
+      const lines = out.stderr.split("\n").filter((l) => l.startsWith("{"));
+      assert.equal(lines.length, 1);
+      assert.ok(!lines[0]?.includes("bree"), lines[0]);
+      assert.ok(!out.stderr.includes("Recipient address rejected"), "never the relay's text");
+    });
+  });
+
+  test("with DEV_MAIL_DIR, writes the email to a file there", async () => {
+    const mailDir = path.join(tmpdir(), `hoard-admin-mail-${randomUUID()}`);
+    try {
+      const out = await admin(["test-email", "bree@example.com"], "postgres://hoard:x@127.0.0.1:1/none", { DEV_MAIL_DIR: mailDir });
+      assert.equal(out.code, 0, out.stderr);
+      assert.equal(out.stdout, `Wrote a test email for bree@example.com to ${mailDir}, since DEV_MAIL_DIR is set.\n`);
+      const files = readdirSync(mailDir);
+      assert.equal(files.length, 1);
+      const mail = JSON.parse(readFileSync(path.join(mailDir, files[0] ?? ""), "utf8")) as { subject: string; to: unknown };
+      assert.equal(mail.subject, "Test email from Raccoon Hoard");
+      assert.deepEqual(mail.to, [{ name: "", address: "bree@example.com" }]);
+    } finally {
+      rmSync(mailDir, { recursive: true, force: true });
+    }
+  });
+
+  test("refuses on a server without email, and an argument that is not one address", async () => {
+    const none = await admin(["test-email", "bree@example.com"]);
+    assert.equal(none.code, 2);
+    assert.match(none.stderr, /^This server has no SMTP settings, so it sends no email\./);
+    for (const args of [[], ["bree"], ["a@example.com, b@example.com"]]) {
+      const out = await admin(["test-email", ...args], db.url, { DEV_MAIL_DIR: path.join(tmpdir(), `hoard-admin-mail-${randomUUID()}`) });
+      assert.equal(out.code, 2, JSON.stringify(args));
+      assert.match(out.stderr, /^Not an email address/);
+      assert.equal(records(out.stderr).length, 0);
+    }
   });
 });
 

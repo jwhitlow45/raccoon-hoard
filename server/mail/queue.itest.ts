@@ -1,0 +1,590 @@
+import assert from "node:assert/strict";
+import { createHmac, randomUUID } from "node:crypto";
+import { after, afterEach, before, beforeEach, describe, test } from "node:test";
+import Fastify from "fastify";
+import pg from "pg";
+import { SlowLimits } from "../auth/ratelimit.ts";
+import { runSchema } from "../db.ts";
+import { insertAccount, scratchDatabase } from "../itesting.ts";
+import { loggerOptions } from "../log.ts";
+import { LogCapture } from "../testing.ts";
+import { LANE_SIZE, MAIL_BUDGETS, type MailKind } from "./budgets.ts";
+import { FakeTransport, RecordingLog } from "../fixtures/mailFakes.ts";
+import { MailQueue, type BoundAccount, type MailJob, type Prepared } from "./queue.ts";
+import { testEmail } from "./texts.ts";
+
+/**
+ * The mail queue on Postgres (docs/design/m1-accounts.md, sections 5 and
+ * 6, and section 11's Limits, Deletion and Email rows). The jobs here are
+ * the tests' own, one per kind, since the routes that queue the real ones
+ * arrive later in milestone 1: each charges its kind and sends a fixed
+ * text, so what is checked is the queue's part, the lanes, the charge, the
+ * rule before the send and the log.
+ */
+
+const ORIGIN = "https://hoard.example.com";
+const ADDRESS_KEY = Buffer.alloc(32, 9);
+const addressKey = (email: string) => createHmac("sha256", ADDRESS_KEY).update(email).digest("hex");
+
+let db: Awaited<ReturnType<typeof scratchDatabase>>;
+let pool: pg.Pool;
+/** A second pool on the same database: another app instance, or the admin command. */
+let other: pg.Pool;
+
+before(async () => {
+  db = await scratchDatabase();
+  pool = new pg.Pool({ connectionString: db.url });
+  other = new pg.Pool({ connectionString: db.url });
+  await runSchema(pool);
+});
+
+after(async () => {
+  await pool?.end();
+  await other?.end();
+  await db?.drop();
+});
+
+beforeEach(async () => {
+  await pool.query("delete from rate_events");
+  await pool.query("delete from users");
+});
+
+let log: RecordingLog;
+let transport: FakeTransport;
+let queue: MailQueue;
+
+beforeEach(() => {
+  log = new RecordingLog();
+  transport = new FakeTransport();
+  queue = new MailQueue({ pool, limits: new SlowLimits(pool), transport, addressKey, log });
+});
+
+afterEach(async () => {
+  transport.auto = true;
+  while (transport.release()) {
+    // Let every held send go, so the worker can finish.
+  }
+  await queue.close();
+});
+
+type JobOptions = { to: string; account?: BoundAccount; invited?: boolean; linkLive?: boolean; marker?: string };
+
+/** A job of one kind that charges it, then sends a fixed text. `marker` names it in the subject, so a test can tell sends apart. */
+function job(kind: MailKind, opts: JobOptions): MailJob {
+  return {
+    kind,
+    ...(opts.invited ? { invited: true } : {}),
+    ...(opts.account ? { account: opts.account } : {}),
+    async prepare(_tx, charge) {
+      await charge(kind, opts.to, opts.account?.id);
+      const prepared: Prepared = { kind, to: opts.to, email: { ...testEmail(ORIGIN), subject: opts.marker ?? kind } };
+      if (opts.account) prepared.account = opts.account;
+      if (kind === "email_change") prepared.linkLive = async () => opts.linkLive ?? true;
+      return prepared;
+    },
+  };
+}
+
+async function account(email = `${randomUUID().slice(0, 8)}@example.com`): Promise<BoundAccount> {
+  return { id: await insertAccount(pool, { email }), email };
+}
+
+async function rows(key: string): Promise<number> {
+  const { rows: r } = await pool.query<{ n: number }>("select count(*)::int as n from rate_events where key = $1", [key]);
+  return r[0]?.n ?? 0;
+}
+
+/** Fills a budget's window as if earlier sends had taken it. */
+async function spend(key: string, n: number): Promise<void> {
+  await pool.query("insert into rate_events (key, at) select $1, now() from generate_series(1, $2)", [key, n]);
+}
+
+async function drain(): Promise<void> {
+  transport.auto = true;
+  while (transport.release()) {
+    // Everything held goes now.
+  }
+  await queue.idle();
+}
+
+describe("the worker", () => {
+  test("sends one email at a time, and protected mail before anonymous mail queued earlier", async () => {
+    const a = await account();
+    assert.ok(queue.enqueue(job("signup", { to: "first@example.com", marker: "anonymous 1" })));
+    await transport.started();
+    assert.ok(queue.enqueue(job("signup", { to: "second@example.com", marker: "anonymous 2" })));
+    assert.ok(queue.enqueue(job("password_changed", { to: a.email, account: a, marker: "notice" })));
+    assert.ok(queue.enqueue(job("signup", { to: "invitee@example.com", invited: true, marker: "invited" })));
+    assert.deepEqual(queue.waiting(), { protected: 2, anonymous: 1 });
+    await drain();
+    assert.deepEqual(
+      transport.sent.map((m) => m.email.subject),
+      ["anonymous 1", "notice", "invited", "anonymous 2"],
+    );
+    assert.equal(transport.maxInFlight, 1);
+    assert.equal(log.of("email sent").length, 4);
+  });
+
+  test("a full lane drops the email and logs it, and the other lane keeps its own room", async () => {
+    queue.enqueue(job("signup", { to: "held@example.com" }));
+    await transport.started();
+    for (let i = 0; i < LANE_SIZE; i++) assert.ok(queue.enqueue(job("signup", { to: `r${i}@example.com` })), String(i));
+    assert.equal(queue.enqueue(job("signup", { to: "one-more@example.com" })), false);
+    assert.deepEqual(log.of("email dropped").at(-1), { kind: "signup", reason: "lane_full" });
+    assert.equal(log.lines.find((l) => l.msg === "email dropped")?.level, "warn");
+    // With the transport blocked and the anonymous lane full, a notice, a member's link and an invited sign-up still enqueue.
+    const a = await account();
+    assert.ok(queue.enqueue(job("password_changed", { to: a.email, account: a })));
+    assert.ok(queue.enqueue(job("confirm", { to: a.email, account: a })));
+    assert.ok(queue.enqueue(job("signup", { to: "invitee@example.com", invited: true })));
+    for (let i = 3; i < LANE_SIZE; i++) assert.ok(queue.enqueue(job("password_reset", { to: a.email, account: a })), String(i));
+    assert.equal(queue.enqueue(job("password_reset", { to: a.email, account: a })), false);
+    assert.deepEqual(queue.waiting(), { protected: LANE_SIZE, anonymous: LANE_SIZE });
+  });
+
+  test("a job that fails or breaks its rules is logged, and the next one still runs", async () => {
+    const a = await account();
+    const b = await account();
+    const broken: MailJob[] = [
+      { kind: "reset", prepare: async () => ({ kind: "reset", to: a.email, email: testEmail(ORIGIN), account: a }) },
+      {
+        kind: "confirm",
+        account: a,
+        prepare: async (_tx, charge) => {
+          await charge("confirm", b.email, b.id);
+          return { kind: "confirm", to: b.email, email: testEmail(ORIGIN), account: b };
+        },
+      },
+      {
+        kind: "reset",
+        prepare: async (tx) => {
+          await tx.query("select * from no_such_table");
+          return null;
+        },
+      },
+      { kind: "reset", prepare: async () => null },
+    ];
+    for (const j of broken) queue.enqueue(j);
+    queue.enqueue(job("reset", { to: a.email, account: a, marker: "after" }));
+    await drain();
+    assert.deepEqual(
+      transport.sent.map((m) => m.email.subject),
+      ["after"],
+    );
+    const failed = log.lines.filter((l) => l.msg === "email failed");
+    assert.equal(failed.length, 3);
+    assert.ok(failed.every((l) => l.level === "error"));
+    assert.match(String((failed[0]?.fields.err as Error).message), /was not charged/);
+    assert.match(String((failed[1]?.fields.err as Error).message), /must name that account/);
+    assert.deepEqual(log.of("email dropped"), [{ kind: "reset", reason: "nothing_to_send" }]);
+  });
+
+  test("a job queued while the worker finishes its last one is still sent", async () => {
+    // Each depth queues the job a few microtasks after the last send's line, so one of them lands after the worker's loop has
+    // found nothing left and before it has marked itself stopped, the moment a lost wake-up would strand the job.
+    for (let depth = 0; depth < 8; depth++) {
+      const lines = new RecordingLog();
+      const later = (n: number, fn: () => void): void => (n === 0 ? fn() : queueMicrotask(() => later(n - 1, fn)));
+      let queued = false;
+      const log = {
+        info: (fields: Record<string, unknown>, msg: string) => {
+          lines.info(fields, msg);
+          if (msg === "email sent" && !queued) {
+            queued = true;
+            later(depth, () => q.enqueue(job("signup", { to: "late@example.com", marker: "late" })));
+          }
+        },
+        warn: lines.warn.bind(lines),
+        error: lines.error.bind(lines),
+      };
+      const sent = new FakeTransport();
+      sent.auto = true;
+      const q: MailQueue = new MailQueue({ pool, limits: new SlowLimits(pool), transport: sent, addressKey, log });
+      q.enqueue(job("signup", { to: "first@example.com", marker: "first" }));
+      await q.idle();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await q.idle();
+      assert.deepEqual(
+        sent.sent.map((m) => m.email.subject),
+        ["first", "late"],
+        `depth ${depth}`,
+      );
+      await q.close();
+      await pool.query("delete from rate_events");
+    }
+  });
+
+  test("a logger that throws inside the worker stops neither it nor the jobs after", async () => {
+    let thrown = 0;
+    const lines = new RecordingLog();
+    const log = {
+      info: (fields: Record<string, unknown>, msg: string) => {
+        if (msg === "email sent" && thrown++ === 0) throw new Error("the log is full");
+        lines.info(fields, msg);
+      },
+      warn: lines.warn.bind(lines),
+      error: lines.error.bind(lines),
+    };
+    const sent = new FakeTransport();
+    sent.auto = true;
+    const q = new MailQueue({ pool, limits: new SlowLimits(pool), transport: sent, addressKey, log });
+    try {
+      q.enqueue(job("signup", { to: "first@example.com", marker: "first" }));
+      q.enqueue(job("signup", { to: "second@example.com", marker: "second" }));
+      await q.idle();
+      assert.deepEqual(
+        sent.sent.map((m) => m.email.subject),
+        ["first", "second"],
+      );
+    } finally {
+      await q.close();
+    }
+  });
+
+  test("close drops what waits and logs each, waits for the send in flight, and takes nothing after", async () => {
+    queue.enqueue(job("signup", { to: "held@example.com" }));
+    await transport.started();
+    queue.enqueue(job("signup", { to: "waiting@example.com" }));
+    const closed = queue.close();
+    transport.release();
+    await closed;
+    assert.equal(transport.sent.length, 1);
+    assert.deepEqual(log.of("email dropped"), [{ kind: "signup", reason: "closed" }]);
+    assert.equal(queue.enqueue(job("signup", { to: "late@example.com" })), false);
+    assert.equal(log.of("email dropped").length, 2);
+  });
+});
+
+describe("the charge, at send time", () => {
+  test("is taken when the email is sent, never when it is queued", async () => {
+    const to = "bree@example.com";
+    for (let i = 0; i < 5; i++) queue.enqueue(job("signup", { to, marker: `r${i}` }));
+    await transport.started();
+    assert.equal(await rows(`mail:to:${addressKey(to)}`), 1, "only the email being sent is charged");
+    await drain();
+    assert.deepEqual(
+      transport.sent.map((m) => m.email.subject),
+      ["r0", "r1", "r2"],
+    );
+    assert.equal(await rows(`mail:to:${addressKey(to)}`), MAIL_BUDGETS.to.limit);
+    assert.deepEqual(log.of("email skipped"), [
+      { kind: "signup", limit: "mail:to" },
+      { kind: "signup", limit: "mail:to" },
+    ]);
+  });
+
+  test("a budget's count survives a restart: a new queue on another pool sees the sends before it", async () => {
+    const to = "bree@example.com";
+    for (let i = 0; i < MAIL_BUDGETS.to.limit; i++) queue.enqueue(job("signup", { to }));
+    await drain();
+    await queue.close();
+    const restarted = new MailQueue({ pool: other, limits: new SlowLimits(other), transport, addressKey, log });
+    try {
+      restarted.enqueue(job("signup", { to, marker: "after the restart" }));
+      await restarted.idle();
+      assert.equal(transport.sent.length, MAIL_BUDGETS.to.limit);
+      assert.deepEqual(log.of("email skipped"), [{ kind: "signup", limit: "mail:to" }]);
+    } finally {
+      await restarted.close();
+    }
+  });
+
+  test("a skip at a later budget writes nothing, not even the address's slot", async () => {
+    const to = "bree@example.com";
+    await spend("mail:members", MAIL_BUDGETS.members.limit);
+    queue.enqueue(job("reset", { to }));
+    await drain();
+    assert.equal(transport.sent.length, 0);
+    assert.equal(await rows(`mail:to:${addressKey(to)}`), 0);
+    assert.deepEqual(log.of("email skipped"), [{ kind: "reset", limit: "mail:members" }]);
+  });
+
+  test("a job's own writes go only with its send: a skip leaves them unwritten", async () => {
+    const to = "bree@example.com";
+    await spend(`mail:to:${addressKey(to)}`, MAIL_BUDGETS.to.limit);
+    queue.enqueue({
+      kind: "reset",
+      async prepare(tx, charge) {
+        await charge("reset", to);
+        await tx.query("insert into rate_events (key, at) values ('marker', now())");
+        return { kind: "reset", to, email: testEmail(ORIGIN) };
+      },
+    });
+    await drain();
+    assert.equal(await rows("marker"), 0);
+  });
+
+  test("mail:to counts by the key the caller passes, so rate_events never holds an address", async () => {
+    const a = await account("otter@example.com");
+    queue.enqueue(job("reset", { to: a.email, account: a }));
+    queue.enqueue(job("signup", { to: "new@example.com" }));
+    await drain();
+    const { rows: keys } = await pool.query<{ key: string }>("select key from rate_events order by key");
+    assert.deepEqual(keys.map((k) => k.key).sort(), [`mail:to:${addressKey("new@example.com")}`, `mail:to:${addressKey(a.email)}`, "mail:members", "mail:open"].sort());
+    assert.ok(keys.every((k) => !k.key.includes("@")));
+  });
+
+  test("each kind takes its own budgets", async () => {
+    const a = await account();
+    const cases: Array<[MailJob, string[]]> = [
+      [job("signup", { to: "open@example.com" }), [`mail:to:${addressKey("open@example.com")}`, "mail:open"]],
+      [job("signup", { to: "invited@example.com", invited: true }), [`mail:to:${addressKey("invited@example.com")}`, "mail:invited"]],
+      [job("account_exists", { to: a.email, account: a }), [`mail:to:${addressKey(a.email)}`, "mail:members"]],
+      [job("account_exists", { to: a.email, account: a, invited: true }), [`mail:to:${addressKey(a.email)}`, "mail:invited"]],
+      [job("reset", { to: a.email, account: a }), [`mail:to:${addressKey(a.email)}`, "mail:members"]],
+      [job("confirm", { to: a.email, account: a }), [`mail:account:${a.id}`]],
+      [job("email_change", { to: "new@example.com", account: a }), [`mail:account:${a.id}`]],
+      [job("address_taken", { to: "taken@example.com", account: a }), [`mail:account:${a.id}`]],
+      [job("password_changed", { to: a.email, account: a }), [`notice:${a.id}`]],
+      [job("password_reset", { to: a.email, account: a }), [`notice:${a.id}`]],
+      [job("email_changed", { to: a.email, account: a }), [`notice:${a.id}`]],
+    ];
+    for (const [j, keys] of cases) {
+      await pool.query("delete from rate_events");
+      queue.enqueue(j);
+      await drain();
+      const { rows: got } = await pool.query<{ key: string }>("select key from rate_events");
+      assert.deepEqual(got.map((r) => r.key).sort(), keys.sort(), j.kind);
+    }
+    assert.equal(transport.sent.length, cases.length);
+  });
+
+  test("a notice still goes when mail:to is spent, and the notices have a budget of their own", async () => {
+    const a = await account();
+    await spend(`mail:to:${addressKey(a.email)}`, MAIL_BUDGETS.to.limit);
+    await spend("mail:members", MAIL_BUDGETS.members.limit);
+    queue.enqueue(job("reset", { to: a.email, account: a, marker: "reset" }));
+    for (let i = 0; i <= MAIL_BUDGETS.notice.limit; i++) queue.enqueue(job("password_changed", { to: a.email, account: a, marker: `notice ${i}` }));
+    await drain();
+    assert.equal(transport.sent.length, MAIL_BUDGETS.notice.limit);
+    assert.ok(transport.sent.every((m) => m.email.subject.startsWith("notice")));
+    assert.deepEqual(log.of("email skipped"), [
+      { kind: "reset", accountId: a.id, limit: "mail:to" },
+      { kind: "password_changed", accountId: a.id, limit: "notice" },
+    ]);
+  });
+
+  test("a member's own mail has its allowance per account", async () => {
+    const a = await account();
+    const b = await account();
+    for (let i = 0; i <= MAIL_BUDGETS.account.limit; i++) queue.enqueue(job("confirm", { to: a.email, account: a }));
+    queue.enqueue(job("confirm", { to: b.email, account: b, marker: "b" }));
+    await drain();
+    assert.equal(transport.sent.length, MAIL_BUDGETS.account.limit + 1);
+    assert.deepEqual(log.of("email skipped"), [{ kind: "confirm", accountId: a.id, limit: "mail:account" }]);
+  });
+
+  test("a flood of anonymous mail spends the members' bucket and fills its lane, and an invitee's link and a member's own link still go first", async () => {
+    const member = await account();
+    queue.enqueue(job("signup", { to: "held@example.com", marker: "held" }));
+    await transport.started();
+    await spend("mail:members", MAIL_BUDGETS.members.limit);
+    for (let i = 0; i < LANE_SIZE; i++) queue.enqueue(job("reset", { to: `target${i}@example.com` }));
+    assert.equal(queue.enqueue(job("reset", { to: "more@example.com" })), false);
+    queue.enqueue(job("signup", { to: "invitee@example.com", invited: true, marker: "invitee" }));
+    queue.enqueue(job("confirm", { to: member.email, account: member, marker: "member" }));
+    await drain();
+    assert.deepEqual(
+      transport.sent.map((m) => m.email.subject),
+      ["held", "invitee", "member"],
+    );
+    assert.equal(log.of("email skipped").length, LANE_SIZE);
+  });
+});
+
+describe("the rule before each send", () => {
+  /** Holds the worker on a first send, so the jobs after it wait while the test changes accounts. */
+  async function holdWorker(): Promise<void> {
+    queue.enqueue(job("signup", { to: "held@example.com", marker: "held" }));
+    await transport.started();
+  }
+
+  test("reset, confirm and you-already-have-an-account mail drop once the address changes, through another instance", async () => {
+    const a = await account("old@example.com");
+    await holdWorker();
+    queue.enqueue(job("reset", { to: a.email, account: a }));
+    queue.enqueue(job("confirm", { to: a.email, account: a }));
+    queue.enqueue(job("account_exists", { to: a.email, account: a }));
+    await other.query("update users set email = 'new@example.com' where id = $1", [a.id]);
+    await drain();
+    assert.deepEqual(
+      transport.sent.map((m) => m.email.subject),
+      ["held"],
+    );
+    assert.deepEqual(log.of("email dropped"), [
+      { kind: "confirm", accountId: a.id, reason: "address_changed" },
+      { kind: "reset", accountId: a.id, reason: "address_changed" },
+      { kind: "account_exists", accountId: a.id, reason: "address_changed" },
+    ]);
+  });
+
+  test("a change notice to the old address and the address-taken email still go after an address change", async () => {
+    const a = await account("old@example.com");
+    await holdWorker();
+    queue.enqueue(job("email_changed", { to: a.email, account: a, marker: "notice" }));
+    queue.enqueue(job("address_taken", { to: "taken@example.com", account: a, marker: "taken" }));
+    queue.enqueue(job("email_change", { to: "new@example.com", account: a, marker: "link" }));
+    await other.query("update users set email = 'new@example.com' where id = $1", [a.id]);
+    await drain();
+    assert.deepEqual(
+      transport.sent.map((m) => [m.email.subject, m.to]),
+      [
+        ["held", "held@example.com"],
+        ["notice", "old@example.com"],
+        ["taken", "taken@example.com"],
+        ["link", "new@example.com"],
+      ],
+    );
+  });
+
+  test("an email change link goes only while its link works", async () => {
+    const a = await account();
+    queue.enqueue(job("email_change", { to: "new@example.com", account: a, linkLive: false }));
+    queue.enqueue(job("email_change", { to: "new@example.com", account: a, linkLive: true, marker: "live" }));
+    await drain();
+    assert.deepEqual(
+      transport.sent.map((m) => m.email.subject),
+      ["live"],
+    );
+    assert.deepEqual(log.of("email dropped"), [{ kind: "email_change", accountId: a.id, reason: "link_dead" }]);
+    assert.equal(await rows(`mail:account:${a.id}`), 1, "the dropped link's charge was rolled back");
+  });
+
+  test("nothing waiting for an account goes after it is deleted through another instance", async () => {
+    const a = await account();
+    const b = await account();
+    await holdWorker();
+    for (const kind of ["reset", "confirm", "account_exists", "email_change", "address_taken", "password_changed", "password_reset", "email_changed"] as const) {
+      queue.enqueue(job(kind, { to: kind === "address_taken" || kind === "email_change" ? "elsewhere@example.com" : a.email, account: a }));
+    }
+    queue.enqueue(job("password_changed", { to: b.email, account: b, marker: "b" }));
+    await other.query("delete from users where id = $1", [a.id]);
+    await drain();
+    assert.deepEqual(
+      transport.sent.map((m) => m.email.subject),
+      ["held", "b"],
+    );
+    assert.equal(log.of("email dropped").length, 8);
+    assert.ok(log.of("email dropped").every((f) => f.reason === "account_gone" && f.accountId === a.id));
+    assert.equal(await rows(`notice:${a.id}`), 0, "a dropped email is charged nothing");
+  });
+
+  test("the rule's read locks the account, so a deletion through another instance waits for the send's commit", async () => {
+    const a = await account();
+    let reached!: () => void;
+    let resume!: () => void;
+    const atRule = new Promise<void>((resolve) => (reached = resolve));
+    const held = new Promise<void>((resolve) => (resume = resolve));
+    transport.auto = true;
+    queue.enqueue({
+      kind: "email_change",
+      account: a,
+      async prepare(_tx, charge) {
+        await charge("email_change", "new@example.com", a.id);
+        // The link's check runs after the rule's read, so holding it here holds the transaction with the row read.
+        return { kind: "email_change", to: "new@example.com", email: testEmail(ORIGIN), account: a, linkLive: async () => (reached(), await held, true) };
+      },
+    });
+    await atRule;
+    let deleted = false;
+    const deletion = other.query("delete from users where id = $1", [a.id]).then(() => {
+      deleted = true;
+    });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      assert.equal(deleted, false, "the deletion waits for the job's transaction");
+    } finally {
+      resume();
+    }
+    await deletion;
+    await queue.idle();
+    assert.equal(transport.sent.length, 1, "the email committed first, so it goes");
+  });
+
+  test("dropAccount takes this process's waiting jobs for an account out at once, and leaves the rest", async () => {
+    const a = await account();
+    const b = await account();
+    await holdWorker();
+    queue.enqueue(job("password_changed", { to: a.email, account: a }));
+    queue.enqueue(job("reset", { to: a.email, account: a }));
+    queue.enqueue(job("password_changed", { to: b.email, account: b, marker: "b" }));
+    assert.equal(queue.dropAccount(a.id), 2);
+    assert.deepEqual(queue.waiting(), { protected: 1, anonymous: 0 });
+    assert.deepEqual(log.of("email dropped"), [
+      { kind: "password_changed", accountId: a.id, reason: "account_deleted" },
+      { kind: "reset", accountId: a.id, reason: "account_deleted" },
+    ]);
+    await drain();
+    assert.deepEqual(
+      transport.sent.map((m) => m.email.subject),
+      ["held", "b"],
+    );
+  });
+
+  test("a change link and the old-address notice queued on one instance send from its worker after an address change on another", async () => {
+    const a = await account("old@example.com");
+    const elsewhere = new MailQueue({ pool: other, limits: new SlowLimits(other), transport, addressKey, log });
+    try {
+      await holdWorker();
+      elsewhere.enqueue(job("email_change", { to: "new@example.com", account: a, marker: "link" }));
+      await transport.started();
+      queue.enqueue(job("email_changed", { to: a.email, account: a, marker: "notice" }));
+      await pool.query("update users set email = 'new@example.com' where id = $1", [a.id]);
+      await drain();
+      await elsewhere.idle();
+      assert.deepEqual(transport.sent.map((m) => m.email.subject).sort(), ["held", "link", "notice"]);
+    } finally {
+      await elsewhere.close();
+    }
+  });
+});
+
+describe("the log", () => {
+  test("a refused send logs its kind, account and the relay's code, never the relay's text with the address", async () => {
+    const a = await account("canary.bree@example.com");
+    queue.enqueue(job("password_changed", { to: a.email, account: a }));
+    await transport.started();
+    transport.release(Object.assign(new Error(`Can't send mail - all recipients were rejected: 550 5.1.1 <${a.email}>: rejected`), { code: "EENVELOPE", responseCode: 550 }));
+    await queue.idle();
+    assert.deepEqual(log.of("email failed"), [{ kind: "password_changed", accountId: a.id, responseCode: 550 }]);
+    assert.equal(log.lines.find((l) => l.msg === "email failed")?.level, "warn");
+    assert.ok(!log.text.includes("canary.bree"), log.text);
+  });
+
+  test("through the server's logger, a relay's error that quotes the address and the login leaves neither in the log", async () => {
+    const capture = new LogCapture();
+    const app = Fastify({ logger: loggerOptions({ level: "debug", destination: capture, trustCfConnectingIp: false }) });
+    const held = new FakeTransport();
+    const logged = new MailQueue({ pool, limits: new SlowLimits(pool), transport: held, addressKey, log: app.log });
+    try {
+      const a = await account("canary.lark@example.com");
+      logged.enqueue(job("password_reset", { to: a.email, account: a }));
+      await held.started();
+      held.release(Object.assign(new Error(`535 5.7.8 login hoard:canary-smtp-password-0b2f refused for <${a.email}>`), { code: "EAUTH", responseCode: 535 }));
+      await logged.idle();
+      const failed = capture.entries().find((e) => e.msg === "email failed");
+      assert.deepEqual(
+        failed && { kind: failed.kind, accountId: failed.accountId, responseCode: failed.responseCode },
+        { kind: "password_reset", accountId: a.id, responseCode: 535 },
+      );
+      for (const canary of ["canary.lark", "canary-smtp-password", "535 5.7.8"]) assert.ok(!capture.text.includes(canary), canary);
+    } finally {
+      await logged.close();
+      await app.close();
+    }
+  });
+
+  test("no line holds an address or anything an email carries", async () => {
+    const a = await account("canary.otter@example.com");
+    queue.enqueue(job("reset", { to: a.email, account: a }));
+    queue.enqueue(job("signup", { to: "canary.new@example.com" }));
+    queue.enqueue(job("confirm", { to: a.email, account: a }));
+    await drain();
+    assert.equal(transport.sent.length, 3);
+    for (const canary of ["canary.", "@example.com", "SMTP settings", ORIGIN]) assert.ok(!log.text.includes(canary), canary);
+    assert.deepEqual(
+      log.lines.map((l) => l.msg),
+      ["email queued", "email queued", "email queued", "email sent", "email sent", "email sent"],
+    );
+  });
+});

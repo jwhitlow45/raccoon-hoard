@@ -5,9 +5,11 @@ import { INVITE_DAYS, INVITE_NOTE_MAX, INVITE_USES, inviteLink, liveInvites, min
 import { effectiveSignupMode, setSignupMode, storedSignupMode } from "./accounts/signupMode.ts";
 import { endSessions, type SessionLog } from "./auth/sessions.ts";
 import { withTx } from "./auth/tx.ts";
-import { loadConfig, type Config } from "./config.ts";
+import { hasEmail, loadConfig, type Config } from "./config.ts";
 import { applySchema, closePool, getPool } from "./db.ts";
 import { scrubLine, scrubText, serializeError } from "./log.ts";
+import { testEmail } from "./mail/texts.ts";
+import { createMailTransport, describeSendFailure, responseCodeOf } from "./mail/transport.ts";
 import { printable } from "./printable.ts";
 
 /**
@@ -42,17 +44,13 @@ const USAGE = `Usage: node server/admin.ts [--no-schema] <command>
   signup-mode [open|invite|closed]            show or set who can sign up
   accounts                                    every account: id, email, name, made, confirmed, devices, last use
   sign-out <email>                            sign out every device of an account
-  delete-account <email>                      delete an account, after typing its address again`;
+  delete-account <email>                      delete an account, after typing its address again
+  test-email <address>                        send a test email with the SMTP settings`;
 
 class UsageError extends Error {}
 
-/**
- * Whether this server sends email. Every server is one without email until
- * the SMTP settings exist, so open sign-up, which needs email, is refused.
- */
-function hasEmail(_config: Config): boolean {
-  return false;
-}
+/** A failure the command explains itself, in words that are safe to print, exit 1. */
+class CommandFailed extends Error {}
 
 /** One line for stderr, scrubbed as the server's log lines are. */
 function record(msg: string, fields: Record<string, unknown>): void {
@@ -165,7 +163,7 @@ async function main(argv: string[]): Promise<void> {
     console.log(USAGE);
     return;
   }
-  const known = ["invite", "invites", "revoke-invite", "signup-mode", "accounts", "sign-out", "delete-account"];
+  const known = ["invite", "invites", "revoke-invite", "signup-mode", "accounts", "sign-out", "delete-account", "test-email"];
   if (!known.includes(command)) throw new UsageError(`Unknown command: ${printable(command)}\n\n${USAGE}`);
 
   try {
@@ -180,6 +178,8 @@ async function main(argv: string[]): Promise<void> {
     // The checks' own messages, which name settings and never their values.
     throw new UsageError(scrubText(err instanceof Error ? err.message : String(err)));
   }
+  // The only command that needs no database.
+  if (command === "test-email") return sendTestEmail(config, rest);
   const pool = getPool(config.DATABASE_URL);
   try {
     if (!noSchema) await applySchema(pool);
@@ -283,12 +283,42 @@ async function main(argv: string[]): Promise<void> {
   }
 }
 
+/**
+ * `test-email`: one email to the address given, through the same transport
+ * the server uses (server/mail/transport.ts), so through the egress proxy,
+ * and charged to no budget. Run it before the first sign-up on a server
+ * with SMTP, since sign-up then needs an email to arrive.
+ */
+async function sendTestEmail(config: Config, args: string[]): Promise<void> {
+  const to = emailArg(args[0]);
+  const transport = createMailTransport(config);
+  if (transport === null) {
+    throw new UsageError("This server has no SMTP settings, so it sends no email. Set SMTP_HOST and SMTP_FROM, as docs/operations.md says.");
+  }
+  try {
+    await transport.send({ to, email: testEmail(config.publicOrigin) });
+  } catch (err) {
+    // The relay's code alone in the line, and words of the command's own on the terminal, since the relay's text can quote the login.
+    const responseCode = responseCodeOf(err);
+    record("email failed", { kind: "test", ...(responseCode !== undefined ? { responseCode } : {}) });
+    throw new CommandFailed(`No test email went to ${to}. ${describeSendFailure(err, config)}`);
+  } finally {
+    transport.close();
+  }
+  if (config.DEV_MAIL_DIR !== undefined) console.log(`Wrote a test email for ${to} to ${printable(config.DEV_MAIL_DIR)}, since DEV_MAIL_DIR is set.`);
+  else console.log(`Sent a test email to ${to} through ${config.SMTP_HOST} on port ${config.SMTP_PORT}. If it doesn't arrive, look in its spam folder and the relay's own log.`);
+  record("email sent", { kind: "test" });
+}
+
 try {
   await main(process.argv.slice(2));
 } catch (err) {
   if (err instanceof UsageError) {
     console.error(err.message);
     process.exitCode = 2;
+  } else if (err instanceof CommandFailed) {
+    console.error(err.message);
+    process.exitCode = 1;
   } else {
     // Scrubbed, since a Postgres error's detail can quote a row.
     process.stderr.write(scrubLine(JSON.stringify({ level: 50, time: Date.now(), msg: "admin command failed", err: serializeError(err) })));
