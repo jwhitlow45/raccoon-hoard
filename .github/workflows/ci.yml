@@ -1,9 +1,10 @@
 # Every check on pushes to main or ci/ branches, on pull requests to main,
 # and by hand: the typecheck, the unit tests, the integration tests on
-# Postgres, the client build, the browser tests on the build, and a secret
-# scan of the whole history. The CI passed job fails unless every other job
-# passed. A ruleset on main will require it once the repository is public,
-# since GitHub refuses rulesets on a private repository on the Free plan.
+# Postgres, the client build, the browser tests on the build, a build of the
+# production image, and a secret scan of the whole history. The CI passed
+# job fails unless every other job passed. A ruleset on main will require it
+# once the repository is public, since GitHub refuses rulesets on a private
+# repository on the Free plan.
 #
 # Modeled on raccoon-vtt's .github/workflows/ci.yml at commit d2768be0, with
 # the same pinned actions, Node and Chrome for Testing build.
@@ -45,6 +46,11 @@ env:
   # change both, from gitleaks_<version>_checksums.txt.
   GITLEAKS_VERSION: 8.30.1
   GITLEAKS_LINUX_X64_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+  # The builder the image job runs: moby/buildkit v0.33.1 by digest, as
+  # raccoon-vtt's image.yml pins it, so a runner image update cannot change
+  # how the image builds. Refresh deliberately with
+  # `docker buildx imagetools inspect moby/buildkit:buildx-stable-1`.
+  BUILDKIT_IMAGE: moby/buildkit:v0.33.1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
 
 jobs:
   typecheck:
@@ -204,6 +210,27 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # The production image from the Dockerfile, for linux/amd64, loaded into
+  # the runner's Docker and pushed nowhere. As raccoon-vtt's image.yml does,
+  # it dates the image and every file the build wrote at the commit's time
+  # (SOURCE_DATE_EPOCH, with rewrite-timestamp) rather than when it ran, so
+  # two runs on one commit make the same image.
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: A buildx builder
+        run: docker buildx create --name hoard --driver docker-container --driver-opt "image=$BUILDKIT_IMAGE" --bootstrap --use
+      - name: Build for linux/amd64
+        run: |
+          epoch=$(git log -1 --format=%ct HEAD)
+          docker buildx build --platform linux/amd64 --build-arg "SOURCE_DATE_EPOCH=$epoch" \
+            --output type=docker,name=raccoon-hoard:ci,rewrite-timestamp=true .
+          docker image inspect raccoon-hoard:ci --format '{{json .Config.Labels}}' | jq .
+
   # GitHub's own secret scanning is not available while the repository is
   # private, so every run scans the whole history with gitleaks. --redact
   # keeps any value it finds out of the log.
@@ -232,7 +259,7 @@ jobs:
   # unless each job passed.
   ci-passed:
     name: CI passed
-    needs: [typecheck, unit, integration, build, e2e, secret-scan]
+    needs: [typecheck, unit, integration, build, e2e, image, secret-scan]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

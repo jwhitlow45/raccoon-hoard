@@ -74,7 +74,8 @@ These are the typecheck (`tsc --noEmit` with TypeScript 7, for the server
 and the client), the unit tests (`*.test.ts`, property tests included), the
 client build, the integration tests against a development Postgres
 (`*.itest.ts`) and the browser tests (`e2e/*.e2e.ts`), under the same names
-RaccoonVTT gives them. CI runs all of them on every change. The backup
+RaccoonVTT gives them. CI runs all of them on every change, and builds
+the production image from the Dockerfile without pushing it. The backup
 check, `pnpm test:backup`, arrives with the backups in milestone 10, and
 from then on a change to the containers or the backups also runs it.
 
