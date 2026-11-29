@@ -103,8 +103,13 @@ async function databaseAnswers(pool: pg.Pool, log: FastifyInstance["log"]): Prom
   const late = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => reject(new Error(`no answer in ${HEALTH_DATABASE_MS} ms`)), HEALTH_DATABASE_MS);
   });
+  // The query's own timeout fails a check the database took but never
+  // answers, and the pool then drops that connection, so stalled checks
+  // cannot fill the pool. The timer bounds the wait for a free connection.
+  // @types/pg leaves query_timeout off QueryConfig, though pg's Client.query reads it.
+  const check: pg.QueryConfig & { query_timeout: number } = { text: "select 1", query_timeout: HEALTH_DATABASE_MS };
   try {
-    await Promise.race([pool.query("select 1"), late]);
+    await Promise.race([pool.query(check), late]);
     return true;
   } catch (err) {
     log.warn({ err }, "health check: the database did not answer");

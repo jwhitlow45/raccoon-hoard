@@ -33,9 +33,13 @@ export function getPool(databaseUrl: string, log: PoolErrorLog = logToStderr): p
       // server and more would only cost memory.
       max: 10,
       idleTimeoutMillis: 30_000,
-      // A database that never answers fails the request that waited, and
-      // the health check, rather than holding them forever.
+      // A request waiting for a free connection gives up after this.
       connectionTimeoutMillis: 5_000,
+      // A query on an open connection whose database stopped answering
+      // fails after this, and the pool drops that connection, so a stalled
+      // database cannot hold every connection forever. Slow statements are
+      // Postgres's to stop, with a statement_timeout per transaction.
+      query_timeout: 30_000,
     });
     watchPoolErrors(pool, log);
   }
