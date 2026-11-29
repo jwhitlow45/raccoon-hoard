@@ -7,10 +7,56 @@ first commit of code, and most come from
 
 ## Local development
 
-The setup commands, the scripts and the test runners come with the
-scaffold, and this section gains them then. They will follow RaccoonVTT's:
-Node 24.7 or later, Docker for the development Postgres, and pnpm through
-corepack.
+You need Node 24.7 or later, Docker, and pnpm through corepack
+(`corepack enable` once). `package.json` pins the pnpm version.
+
+```bash
+pnpm install
+pnpm db:up                  # postgres in docker, on 127.0.0.1:5436
+cp .env.example .env.local
+pnpm dev                    # http://localhost:5180
+```
+
+`pnpm dev` runs the API server with `--watch` and Vite in one terminal. Vite
+proxies `/api` and `/healthz` to the server, so the browser sees one origin,
+as it does in production. The schema applies itself on the first
+connection, so there is no migration step.
+
+The ports differ from RaccoonVTT's, so both apps can run on one machine.
+Postgres listens on 5436, not the usual 5432 or RaccoonVTT's 5434, and
+`HOARD_DB_PORT` overrides it. The API server listens on 3010 and Vite on
+5180. `PORT` in `.env.local` moves the API server, and Vite's proxy follows
+it.
+
+| Command | What it does |
+| --- | --- |
+| `pnpm dev` | API server and Vite, with reload |
+| `pnpm typecheck` | `tsc --noEmit` for the server and the client |
+| `pnpm test` | unit tests (`*.test.ts`), core's included |
+| `pnpm test:int` | integration tests against the dev postgres (`*.itest.ts`). Run `pnpm db:up` first |
+| `pnpm test:e2e` | builds the client, then runs the browser tests (`e2e/*.e2e.ts`) one file at a time against a server on port 3200 (`E2E_PORT`) and the dev postgres. Needs Google Chrome installed, or a Chrome for Testing build named in `E2E_CHROME_PATH`. Screenshots go to `test-results/e2e-screenshots` (gitignored), or to the folder in `E2E_SCREENSHOT_DIR`, and `E2E_SCREENSHOT_DIR=0` takes none |
+| `pnpm build` | the client into `dist/` |
+| `pnpm start` | the server alone, serving `dist/`, as the image runs it |
+| `pnpm db:up` | start the dev postgres and wait until it answers |
+| `pnpm db:psql` | a psql shell in the dev postgres |
+| `pnpm db:down` | stop the dev postgres, keeping its data |
+| `pnpm db:reset` | drop the dev database volume and start fresh |
+| `pnpm core:sync <clone> <tag>` | replace `core/` with raccoon-core's `core/` folder at a release tag, from a local clone of raccoon-core. See [Shared code](#shared-code) |
+
+`docker compose up --build hoard` builds the production image from this
+checkout and runs it against the dev postgres, on http://127.0.0.1:9190.
+Open exactly that address, not `localhost`, because the CSRF check compares
+the browser's Origin with it exactly. It is how to try a build before it
+goes to a server.
+
+### Shared code
+
+`core/` is a pinned copy of raccoon-core's `core/` folder, the code Raccoon
+Hoard shares with RaccoonVTT, imported as `#core/*`. `core/VERSION` names
+its tag, its commit and a hash of its files, and `core/integrity.test.ts`
+fails when any file in `core/` differs from that hash. So a change to shared
+code goes to raccoon-core first and arrives here with a new tag, through
+`pnpm core:sync`.
 
 ## Checks
 
