@@ -160,7 +160,7 @@ backups and exports.
 | Boundary | What crosses it | How it is guarded |
 | --- | --- | --- |
 | The internet to the front end | Every request and WebSocket message | TLS at the front end, then every check below |
-| The front end to the app | Requests and the client's address | The app believes a forwarded client address only when `TRUST_CF_CONNECTING_IP=1` says the front end overwrites it, as in RaccoonVTT ([clientIp.ts](../server/auth/clientIp.ts)) |
+| The front end to the app | Requests and the client's address | The app believes a forwarded client address only when `TRUST_CF_CONNECTING_IP=1` says the front end overwrites it, as in RaccoonVTT ([clientIp.ts](../server/auth/clientIp.ts)). At `0`, the first request that carries `CF-Connecting-IP` writes one warn line naming the setting, since every visitor then shares the front end's limits ([ratelimit.ts](../server/auth/ratelimit.ts)) |
 | The app to Postgres | Queries | An internal network with nothing else on it, parameterized SQL, and a database role that owns only the app's schema |
 | The app to the internet | Email, Turnstile checks, images by URL, D&D Beyond characters | An egress proxy with a strict port for named hosts and a public-image port that refuses private addresses, and every response treated as hostile |
 | One campaign to another, one role to another, one audience to another | HTTP actions, WebSocket messages and co-editing updates | The caller's membership row read on every request, one permission module for every action, and one projection per viewer for every read |
@@ -332,7 +332,10 @@ The app follows the classic principles of Saltzer and Schroeder:
   account, so two sign-ups at an invite's last use make one account.
   Without SMTP, sign-up from an invite makes the account and signs it in at
   once, at most 30 an hour from one client address, and an address with an
-  account answers `409 email_taken`, which counts as a failed sign-in
+  account answers `409 email_taken`, which counts as a failed sign-in. The
+  address check and its failure row run under that count's own lock, so a
+  burst of probes from one address, on any number of app instances, meets
+  the delay after exactly 20, as hashed sign-ins do
   ([signUp.ts](../server/http/signUp.ts),
   [tests](../server/http/signUp.itest.ts)).
   Open sign-up asks for Turnstile when it is configured and is limited to 5
@@ -391,7 +394,10 @@ The app follows the classic principles of Saltzer and Schroeder:
   Path=/`. Development over plain `http://localhost` uses a name without
   `__Host-` and without `Secure`, and a production server refuses to start
   with it. The expiry and the cookie's `Max-Age` slide at most once a day,
-  and the last use is written at most every 10 minutes
+  and the last use is written at most every 10 minutes. That write names
+  the token the request was looked up by and a live expiry, so a request
+  whose session was rotated or ended meanwhile acts for nobody and sends
+  no cookie that could overwrite the rotated one
   ([sessions.ts](../server/auth/sessions.ts),
   [tests](../server/auth/sessions.test.ts),
   [integration tests](../server/auth/sessions.itest.ts)).
@@ -455,9 +461,11 @@ The app follows the classic principles of Saltzer and Schroeder:
   [`ipKey()`](../server/auth/ipKey.ts), which counts an IPv6 /64 as one
   address. Every later slow limit that counts per address must too.
 - Everyday limits count per session: 600 requests a minute for a signed-in
-  session, with static files exempt, and 120 a minute per address without
-  one. Requests are classified by the route they reach, never the raw URL,
-  so a percent-encoded path cannot skip a limit. A limited request answers
+  session, and 120 a minute per address without one. Only the build's own
+  files are exempt, marked by their routes, so `/healthz`, which queries
+  the database, counts like any other request. Requests are classified by
+  the route they reach, never the raw URL, so a percent-encoded path cannot
+  skip a limit. A limited request answers
   `429` with `Retry-After` and no `x-ratelimit-*` headers, so no header
   tells two answers apart. The limiter does all of this
   ([ratelimit.ts](../server/auth/ratelimit.ts),
@@ -1040,7 +1048,17 @@ network that the two stacks share.
   the reason, and a sign-out also writes `signed out` with the account's
   and the session's IDs, each once its transaction commits
   ([sessions.ts](../server/auth/sessions.ts),
-  [tests](../server/auth/sessions.itest.ts)).
+  [tests](../server/auth/sessions.itest.ts)). A call that ends no session
+  writes no line. Every refusal by a limit writes `rate limited` with the
+  limit's family, such as `signin:ip`, and never its key, which holds an
+  address or an account, and a wrong current password writes `reauth
+  failed` with the account's ID
+  ([http.ts](../server/auth/http.ts),
+  [reauth.ts](../server/accounts/reauth.ts),
+  [tests](../server/http/accountChanges.itest.ts),
+  [sign-up and mail tests](../server/http/signUpEmail.itest.ts)). At boot the server
+  writes `sign-up mode` with the stored and the effective mode
+  ([main.ts](../server/main.ts), [tests](../server/main.itest.ts)).
 - No log line ever holds a password, a token, an invite, share link or API
   token value, an email address, note or page text, a search, a file name,
   the SMTP credentials, or a Postgres error's `detail`, which can quote a

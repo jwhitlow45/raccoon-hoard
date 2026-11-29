@@ -112,21 +112,33 @@ Sign-up is invite only on a new server, so the first account comes from an
 invite you make yourself. On a server with SMTP settings, run `test-email`
 first (see [Email](#email)).
 
-1. Make the invite:
+1. Behind a Cloudflare tunnel or Cloudflare's proxy, set
+   `TRUST_CF_CONNECTING_IP=1` in `.env`, then recreate the containers:
+
+   ```bash
+   docker compose -f docker-compose.server.yml up -d
+   ```
+
+   Without it, every visitor shares one set of limits (see
+   [Sign-in limits](#sign-in-limits)), and the server's log says so once
+   with `CF-Connecting-IP ignored`. Leave it at `0` behind any other front
+   end, unless that front end overwrites the header with the visitor's
+   address as Cloudflare does.
+2. Make the invite:
 
    ```bash
    docker compose -f docker-compose.server.yml exec hoard node server/admin.ts invite --note "my account"
    ```
 
    It prints the invite's ID, then its link.
-2. Open the link in your browser. Without SMTP settings, sign up with your
+3. Open the link in your browser. Without SMTP settings, sign up with your
    email address, a display name and a password, and signing up signs you
    in. With SMTP settings, **Sign up** asks for your email address and
    sends a link to it. The link opens **Finish signing up**, where a
    display name and a password make the account and sign you in. If the
    email doesn't come, look in its spam folder and the relay's log, and
    run `test-email` again.
-3. For each person you add, run `invite` again and send them its link, or
+4. For each person you add, run `invite` again and send them its link, or
    make one link for a whole group with `--uses`.
 
 ## Open sign-up
@@ -175,8 +187,9 @@ The limits count per client address, with an IPv6 /64 counted as one
 address, and they live in the database, so a restart resets nothing:
 
 - After 20 wrong passwords in 10 minutes from one address, each new try
-  waits longer than the last, up to 15 minutes. Wrong passwords never lock
-  an account, so nobody can keep its owner out by guessing.
+  from that address waits longer than the last, up to 15 minutes. The
+  delay belongs to the address, not the account, so a stranger guessing
+  from their own address never locks anyone else out.
 - One address can try to sign in 100 times an hour and sign in 30 times an
   hour, and invites make at most 30 accounts an hour from one address.
 - The server checks at most 2 passwords at once, with 8 more waiting, and
@@ -188,9 +201,22 @@ from each. So a long password matters: every password has at least 15
 characters, and the suggested five words have about 51 bits of
 randomness.
 
-Behind a reverse proxy or tunnel, every request reaches the app from the
-proxy's own address, so all of your users would share one set of limits.
-Set `TRUST_CF_CONNECTING_IP=1` in `.env` when the front end overwrites
+**People who share an address share its limits.** Everyone behind one
+address counts as one client: a household, an office, a phone network
+that puts many customers behind one address, and, behind a reverse proxy
+or tunnel with `TRUST_CF_CONNECTING_IP=0`, every visitor to the site, since
+every request then reaches the app from the proxy's own address. For them,
+20 wrong passwords from any one of them in 10 minutes slow sign-in for all
+of them, and with it every password change and **Delete account**, which
+check the current password under the same count. Someone who keeps
+guessing keeps them waiting, up to 15 minutes at a time. Their signed-out
+page loads share 120 requests a minute too. Devices already signed in
+stay signed in.
+
+So set `TRUST_CF_CONNECTING_IP=1` in `.env` when the front end overwrites
 `CF-Connecting-IP` with the visitor's address, as Cloudflare does, and
 leave it at `0` otherwise, since a front end that passes the header on
-lets anyone claim any address.
+lets anyone claim any address. At `0`, the first request that carries the
+header writes one warn line to the server's log, `CF-Connecting-IP
+ignored`, with `setting: "TRUST_CF_CONNECTING_IP"`. Behind Cloudflare
+every request carries it, so that line means the setting should be `1`.
