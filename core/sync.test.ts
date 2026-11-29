@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { readTree, readVersion, sync, treeHash, type TreeFile } from "./sync.ts";
+import { readTree, readVersion, sync, treeHash, VERSION_FILE, type TreeFile } from "./sync.ts";
 
 const file = (p: string, content: string): TreeFile => ({ path: p, content: Buffer.from(content, "utf8") });
 
@@ -31,6 +31,11 @@ describe("the tree hash", () => {
     assert.doesNotThrow(() => treeHash([file("rules/VERSION", "")]));
     assert.throws(() => treeHash([file("a", "1"), file("a", "2")]), /appears twice/);
     for (const bad of ["", "/a", "a//b", "../a", "a/./b", "a\nb"]) assert.throws(() => treeHash([file(bad, "")]), /is not a path inside core/, JSON.stringify(bad));
+  });
+
+  test("refuses a \\ or :, which Windows reads as a folder break or a drive, and a .git part in any case", () => {
+    for (const bad of ["a\\b", "..\\..\\x", "c:x", "a/b:c", ".git", "a/.git/config", ".GIT", "a/.Git"]) assert.throws(() => treeHash([file(bad, "")]), /is not a path inside core/, JSON.stringify(bad));
+    for (const good of [".gitattributes", "a/.gitignore", "a.git", ".github/x"]) assert.doesNotThrow(() => treeHash([file(good, "")]), good);
   });
 });
 
@@ -143,6 +148,16 @@ describe("sync from a clone into an app", () => {
     assert.equal(read("core/c.ts"), "export const c = 3;\n");
   });
 
+  test("treats a VERSION it cannot read as an edit: refused with what to do, replaced when forced", () => {
+    for (const corrupt of ["not json\n", "{}\n"]) {
+      write(app, "core/VERSION", corrupt);
+      assert.throws(() => sync({ clone, tag: "v0.2.0", app }), /core[/\\]VERSION is not the tag, commit and sha256 that sync\.ts writes.* or pass --force/, JSON.stringify(corrupt));
+      assert.equal(read("core/VERSION"), corrupt);
+      const version = sync({ clone, tag: "v0.2.0", app, force: true });
+      assert.deepEqual(readVersion(path.join(app, "core")), version);
+    }
+  });
+
   test("refuses to replace a core/ that no sync made, raccoon-core's own source included", () => {
     write(clone, "package.json", "{}\n");
     assert.throws(() => sync({ clone, tag: "v0.2.0", app: clone }), /has no VERSION, so it is not a copy this script made/);
@@ -154,6 +169,31 @@ describe("sync from a clone into an app", () => {
     assert.throws(() => sync({ clone, tag: "v9.9.9", app }), /has no tag v9\.9\.9/);
     assert.throws(() => sync({ clone, tag: "v0.2.0", app: root }), /has no package\.json/);
     assert.throws(() => sync({ clone: root, tag: "v0.2.0", app }), /not a git repository/);
+  });
+
+  test("takes a tag's plain name, so revision syntax cannot sync another commit under it", () => {
+    for (const tag of ["v0.2.0~1", "v0.2.0^", "v0.2.0^{commit}", "v0.2.0@{0}", "v0.2.0:core", "../heads/main", "v0.2.0 "]) {
+      assert.throws(() => sync({ clone, tag, app }), /is not a plain tag name/, JSON.stringify(tag));
+    }
+    // A plain name can still miss: rev-parse finds refs/tags/v0.3.0 as this branch, refs/heads/refs/tags/v0.3.0.
+    run(clone, "update-ref", "refs/heads/refs/tags/v0.3.0", "HEAD");
+    assert.throws(() => sync({ clone, tag: "v0.3.0", app }), /has no tag v0\.3\.0/);
+    assert.equal(readVersion(path.join(app, "core"))?.tag, "v0.2.0");
+  });
+
+  test("refuses a tag whose core/ holds a path with a \\ or :, or a .git in any case", () => {
+    const git = (input: string, ...args: string[]) => execFileSync("git", args, { cwd: clone, input }).toString("utf8").trim();
+    // Built from objects, since git add refuses a .git and a Windows checkout cannot hold the other names.
+    const tree = (name: string, entry: string) => git(`${entry}\t${name}\0`, "mktree", "-z");
+    const blob = `100644 blob ${git("x\n", "hash-object", "-w", "--stdin")}`;
+    const crafted = [["a\\b.ts", blob], ["..\\..\\x.ts", blob], ["c:x.ts", blob], [".git", blob], [".GIT", `040000 tree ${tree("config", blob)}`]] as const;
+    for (const [i, [name, entry]] of crafted.entries()) {
+      const commit = git("", "commit-tree", tree("core", `040000 tree ${tree(name, entry)}`), "-m", "crafted");
+      run(clone, "tag", `crafted-${i}`, commit);
+      assert.throws(() => sync({ clone, tag: `crafted-${i}`, app }), /is not a path inside core/, JSON.stringify(name));
+    }
+    assert.equal(readVersion(path.join(app, "core"))?.tag, "v0.2.0");
+    assert.ok(!existsSync(path.join(app, "core", ".git")));
   });
 
   test("the copy's own integrity test passes, and fails on an edit with what to do instead", () => {
@@ -196,4 +236,12 @@ describe("sync from a clone into an app", () => {
     assert.equal(missing.status, 1);
     assert.match(missing.stderr, /has no tag v9\.9\.9/);
   });
+});
+
+// In an app, the .gitignore beside core/ is the app's own, which sync.ts's header asks to list the same folders.
+const inApp = existsSync(fileURLToPath(new URL(`./${VERSION_FILE}`, import.meta.url)));
+
+test("raccoon-core's .gitignore lists the folders a killed sync can leave, as every app's must", { skip: inApp ? "in an app's copy, whose .gitignore is the app's" : false }, () => {
+  const lines = readFileSync(fileURLToPath(new URL("../.gitignore", import.meta.url)), "utf8").split("\n");
+  for (const pattern of [".core-sync-*/", ".core-old-*/"]) assert.ok(lines.includes(pattern), `.gitignore does not list ${pattern}`);
 });

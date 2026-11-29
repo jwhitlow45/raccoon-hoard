@@ -11,6 +11,11 @@
  * files come from git's objects at the tag, never from the clone's working
  * copy, so a sync cannot carry uncommitted work. Paths are arguments only,
  * and VERSION records none, since an app's history may be public.
+ *
+ * A run killed partway can leave a `.core-sync-*` or `.core-old-*` folder in
+ * the app's root, which `git add -A` would commit. So every app's .gitignore
+ * lists both as folder patterns: `.core-sync-*` and `.core-old-*`, each
+ * followed by a `/`.
  */
 
 import { execFileSync } from "node:child_process";
@@ -39,6 +44,20 @@ function sha256(data: string | Buffer): string {
 }
 
 /**
+ * Refuses a path that could land outside the copy, or as something other
+ * than a file of it, on any system an app builds on. Windows reads `\` as a
+ * folder break and `:` as a drive or a stream, so path.join would let
+ * `..\..\x` leave the folder it writes in. A .git part would plant a
+ * repository in the app, and its case cannot matter, since Windows and macOS
+ * fold case.
+ */
+function assertCorePath(file: string): void {
+  if (file === "" || file.includes("\n") || file.startsWith("/") || /[\\:]/.test(file) || file.split("/").some((part) => part === "" || part === "." || part === ".." || part.toLowerCase() === ".git")) {
+    throw new Error(`${JSON.stringify(file)} is not a path inside core/`);
+  }
+}
+
+/**
  * The hash of a copy: SHA-256 over one line per file, its contents' SHA-256,
  * two spaces and its path, sorted by path in byte order. Those lines are what
  * `shasum -a 256` prints for the sorted files, so the hash can be checked by
@@ -49,9 +68,7 @@ export function treeHash(files: readonly TreeFile[]): string {
   const sorted = [...files].sort((a, b) => Buffer.compare(bytes(a), bytes(b)));
   for (let i = 0; i < sorted.length; i++) {
     const file = sorted[i]!;
-    if (file.path === "" || file.path.includes("\n") || file.path.startsWith("/") || file.path.split("/").some((part) => part === "" || part === "." || part === "..")) {
-      throw new Error(`${JSON.stringify(file.path)} is not a path inside core/`);
-    }
+    assertCorePath(file.path);
     if (file.path === VERSION_FILE) throw new Error(`core/${VERSION_FILE} holds the hash, so it cannot be part of it`);
     if (i > 0 && sorted[i - 1]!.path === file.path) throw new Error(`core/${file.path} appears twice`);
   }
@@ -78,11 +95,20 @@ export function readTree(dir: string): TreeFile[] {
   return files;
 }
 
+/** A VERSION that is there but not what sync.ts writes, told apart so a sync can count it as an edit to the copy. */
+class CorruptVersionError extends Error {}
+
 /** The VERSION in `coreDir`, or null when there is none, as inside raccoon-core itself. */
 export function readVersion(coreDir: string): Version | null {
   const file = path.join(coreDir, VERSION_FILE);
   if (!existsSync(file)) return null;
-  const value: unknown = JSON.parse(readFileSync(file, "utf8"));
+  const text = readFileSync(file, "utf8");
+  let value: unknown = null;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    // Left null, so text that is not JSON fails the check below and names the file, as JSON of another shape does.
+  }
   const v = value as Partial<Record<keyof Version, unknown>> | null;
   if (
     typeof v !== "object" ||
@@ -94,7 +120,7 @@ export function readVersion(coreDir: string): Version | null {
     typeof v.sha256 !== "string" ||
     !/^[0-9a-f]{64}$/.test(v.sha256)
   ) {
-    throw new Error(`${file} is not the tag, commit and sha256 that sync.ts writes`);
+    throw new CorruptVersionError(`${file} is not the tag, commit and sha256 that sync.ts writes`);
   }
   return { tag: v.tag, commit: v.commit, sha256: v.sha256 };
 }
@@ -111,9 +137,13 @@ function git(repo: string, args: string[]): Buffer {
 
 /** The commit a tag names. Only a tag, since a branch moves and VERSION must name a fixed version. */
 export function tagCommit(clone: string, tag: string): string {
+  // Revision syntax such as `v0.1.0~1` names another commit, which VERSION would then record under this name as the tag.
+  if (!/^[A-Za-z0-9._-]+$/.test(tag)) throw new Error(`${JSON.stringify(tag)} is not a plain tag name, which holds only letters, digits, ".", "_" and "-"`);
   // Fails with git's own words when `clone` is no repository, so the error below means only a missing tag.
   git(clone, ["rev-parse", "--git-dir"]);
   try {
+    // rev-parse alone also finds refs/heads/refs/tags/<tag>, a branch, so the exact ref must exist first.
+    git(clone, ["show-ref", "--verify", "--quiet", `refs/tags/${tag}`]);
     return git(clone, ["rev-parse", "--verify", "--quiet", `refs/tags/${tag}^{commit}`]).toString("utf8").trim();
   } catch {
     throw new Error(`${clone} has no tag ${tag}`);
@@ -142,7 +172,7 @@ export type SyncOptions = {
   clone: string;
   tag: string;
   app: string;
-  /** Replace a copy even when its files no longer match its VERSION, discarding the edits. */
+  /** Replace a copy even when its files no longer match its VERSION, or its VERSION is not one sync.ts wrote, discarding the edits. */
   force?: boolean;
 };
 
@@ -151,10 +181,19 @@ export function sync(options: SyncOptions): Version {
   const target = path.join(app, "core");
   if (!existsSync(path.join(app, "package.json"))) throw new Error(`${app} has no package.json, so it is not an app's root`);
   if (existsSync(target)) {
+    let current: Version | null | CorruptVersionError;
+    try {
+      current = readVersion(target);
+    } catch (error) {
+      if (!(error instanceof CorruptVersionError)) throw error;
+      current = error;
+    }
     // A core/ without VERSION is raccoon-core's own source, or a folder no sync made. Either is someone's work.
-    const current = readVersion(target);
     if (current === null) throw new Error(`${target} has no ${VERSION_FILE}, so it is not a copy this script made. Move it away first if it should be replaced.`);
-    if (treeHash(readTree(target)) !== current.sha256 && options.force !== true) {
+    if (current instanceof CorruptVersionError) {
+      // With no hash to check the files against, the copy counts as edited, which only --force discards.
+      if (options.force !== true) throw new Error(`${current.message}, so the copy cannot be checked for edits. Delete ${target}, or pass --force to replace it and discard any edits.`);
+    } else if (treeHash(readTree(target)) !== current.sha256 && options.force !== true) {
       throw new Error(`${target} was edited after its sync to ${current.tag}. Make those changes in raccoon-core instead, or pass --force to discard them.`);
     }
   }
@@ -168,6 +207,8 @@ export function sync(options: SyncOptions): Version {
   const old = path.join(app, `.core-old-${suffix}`);
   try {
     for (const file of files) {
+      // Checked again where it counts, so the write never rests on the hash above having run first.
+      assertCorePath(file.path);
       const out = path.join(staging, ...file.path.split("/"));
       mkdirSync(path.dirname(out), { recursive: true });
       writeFileSync(out, file.content, { flag: "wx" });

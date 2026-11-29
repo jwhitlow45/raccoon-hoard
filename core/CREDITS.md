@@ -2,6 +2,8 @@
 
 Each third-party file inside `core/` is listed here with its author, source and license. Everything else in `core/` is under the GNU Affero General Public License v3.0 only, in [LICENSE](LICENSE).
 
+No SRD material ships in `core/` yet. `NOTICE.md`, with the notice the SRD's license asks for, arrives in the tag that first moves SRD material.
+
 ## Common-password list
 
 `server/common-passwords.txt` holds the 10,000 most common passwords from [SecLists](https://github.com/danielmiessler/SecLists), by Daniel Miessler and the SecLists contributors (`Passwords/Common-Credentials/10k-most-common.txt` at commit `913b327317496d062bcc7cace524aaad8a693be2`), with a header of comment lines added and the entries unmodified. `server/passwords.ts` refuses a new password found on it. It is used under the MIT License:
