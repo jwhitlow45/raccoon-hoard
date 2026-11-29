@@ -43,6 +43,8 @@ COPY client ./client
 COPY shared ./shared
 COPY core ./core
 COPY public ./public
+# vite.config.ts puts CREDITS.md in dist/, so the image carries the notices.
+COPY CREDITS.md ./
 RUN pnpm build
 
 # ----------------------------------------------------------- prod-deps

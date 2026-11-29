@@ -230,6 +230,9 @@ jobs:
           docker buildx build --platform linux/amd64 --build-arg "SOURCE_DATE_EPOCH=$epoch" \
             --output type=docker,name=raccoon-hoard:ci,rewrite-timestamp=true .
           docker image inspect raccoon-hoard:ci --format '{{json .Config.Labels}}' | jq .
+      # The notices the build writes must reach the image, not only a laptop's dist/.
+      - name: The image carries the notices
+        run: docker run --rm raccoon-hoard:ci node -e "for (const f of ['dist/CREDITS.md', 'dist/LICENSES.md']) if (!require('node:fs').readFileSync(f, 'utf8').includes('MIT')) process.exit(1)"
 
   # GitHub's own secret scanning is not available while the repository is
   # private, so every run scans the whole history with gitleaks. --redact
