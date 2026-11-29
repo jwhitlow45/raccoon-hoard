@@ -113,7 +113,9 @@ export function smtpTransport(config: Pick<Config, "SMTP_FROM">, options: SMTPTr
  * Each email as a JSON file of nodemailer's message fields, named so the
  * files sort in the order they were written. Development and tests read
  * the links from them, which the quoted-printable encoding of a real
- * message would break across lines.
+ * message would break across lines. The files hold live links, so the
+ * folder it makes and every file are its user's alone, whatever the
+ * umask, as a folder under a shared `/tmp` needs.
  */
 function devMailDir(config: Config, dir: string): MailTransport {
   const transport = nodemailer.createTransport({ jsonTransport: true, disableFileAccess: true, disableUrlAccess: true });
@@ -121,9 +123,9 @@ function devMailDir(config: Config, dir: string): MailTransport {
   return {
     async send(mail) {
       const info = await transport.sendMail(messageOf(config, mail));
-      await mkdir(dir, { recursive: true });
+      await mkdir(dir, { recursive: true, mode: 0o700 });
       const name = `${Date.now()}-${String(++written).padStart(6, "0")}-${randomUUID()}.json`;
-      await writeFile(path.join(dir, name), `${info.message}\n`, { flag: "wx" });
+      await writeFile(path.join(dir, name), `${info.message}\n`, { flag: "wx", mode: 0o600 });
     },
     close: () => transport.close(),
   };

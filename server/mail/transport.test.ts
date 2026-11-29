@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -307,8 +307,10 @@ describe("createMailTransport", () => {
     assert.equal(createMailTransport(loadConfig({ NODE_ENV: "test", DATABASE_URL: "postgres://x@localhost/x" })), null);
   });
 
-  test("with DEV_MAIL_DIR, each email becomes a JSON file of its fields, in the order sent", async () => {
+  test("with DEV_MAIL_DIR, each email becomes a JSON file of its fields, in the order sent, which only its user can read", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "hoard-dev-mail-"));
+    // No umask to narrow what the transport asks for, so the modes below are its own.
+    const umask = process.umask(0);
     try {
       const mailDir = path.join(dir, "mail");
       const config = loadConfig({ NODE_ENV: "test", DATABASE_URL: "postgres://x@localhost/x", DEV_MAIL_DIR: mailDir });
@@ -325,8 +327,11 @@ describe("createMailTransport", () => {
       assert.equal(first?.subject, "first");
       assert.equal(first?.text, "one");
       assert.equal(second?.subject, "second");
+      assert.equal(statSync(mailDir).mode & 0o777, 0o700, "the folder");
+      for (const f of files) assert.equal(statSync(path.join(mailDir, f)).mode & 0o777, 0o600, f);
       await assert.rejects(transport.send({ to: "a@example.com, b@example.com", email: { subject: "s", text: "t" } }), /one address/);
     } finally {
+      process.umask(umask);
       rmSync(dir, { recursive: true, force: true });
     }
   });
