@@ -22,6 +22,8 @@ export const color = {
   surfaceRaised: dark.surfaceRaised,
   /** Card and section separators. Decoration only: it identifies no control. */
   border: dark.border,
+  /** The outline of a field, the edge that shows where it is. At least 3:1 on every ground, as WCAG 1.4.11 asks. */
+  controlBorder: dark.controlBorder,
   text: dark.text,
   textMuted: dark.textMuted,
   /** Filled primary buttons, the current step and the current selection. One per area (docs/design/ux-pass.md, rule 5). */

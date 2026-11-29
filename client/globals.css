@@ -95,8 +95,10 @@ a:hover {
   outline-offset: 2px;
 }
 
+/* theme.ts textMuted, 7.4:1 on a field's bg fill. RaccoonVTT's #7c7a84
+   reads at only 4.3:1, and it keeps that gray for a field that is off. */
 ::placeholder {
-  color: #7c7a84;
+  color: #a7a5ad;
   opacity: 1;
 }
 

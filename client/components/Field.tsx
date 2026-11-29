@@ -1,7 +1,12 @@
 import type { CSSProperties, ReactNode } from "react";
 import { color, font, radius, space, touch } from "../lib/theme.ts";
 
-/** Every text field and select: 44 px tall and 16 px text, so iOS never zooms the page when one takes focus. */
+/**
+ * Every text field and select: 44 px tall and 16 px text, so iOS never zooms
+ * the page when one takes focus. The outline is controlBorder, because a
+ * field's edge is all that shows where it is, and the decorative border
+ * shows it at only 1.5:1 on a card.
+ */
 export const fieldStyle: CSSProperties = {
   minHeight: touch,
   boxSizing: "border-box",
@@ -9,7 +14,7 @@ export const fieldStyle: CSSProperties = {
   width: "100%",
   padding: `0 ${space(3)}px`,
   borderRadius: radius.md,
-  border: `1px solid ${color.border}`,
+  border: `1px solid ${color.controlBorder}`,
   background: color.bg,
   color: color.text,
   fontSize: font.input,
