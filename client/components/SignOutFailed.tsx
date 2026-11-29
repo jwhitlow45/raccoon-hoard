@@ -15,9 +15,11 @@ import { breaksAnywhere, StatusLine } from "./Form.tsx";
  * after this device signed out put there (docs/design/m1-accounts.md, As
  * built, review round 2 fixes). The device is signed in, so the page says
  * so, with why the sign-out failed, and **Sign out** tries again. Its
- * words take focus, since the screen it replaced was Sign in.
+ * words take focus, since the screen it replaced looked signed out.
+ * `place` is the frame it sits in: the signed-out pages' one column, or
+ * the campaign shell, narrow or wide, whose gutters it keeps.
  */
-export function SignOutFailed({ account, words, narrow }: { account: Account; words: string; narrow: boolean }) {
+export function SignOutFailed({ account, words, place }: { account: Account; words: string; place: "column" | "narrow" | "wide" }) {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const textRef = useRef<HTMLParagraphElement>(null);
@@ -45,7 +47,7 @@ export function SignOutFailed({ account, words, narrow }: { account: Account; wo
     <section
       aria-label="Still signed in"
       style={{
-        margin: narrow ? `${space(4)}px ${space(4)}px 0` : `${space(6)}px ${space(9)}px 0`,
+        margin: place === "column" ? 0 : place === "narrow" ? `${space(4)}px ${space(4)}px 0` : `${space(6)}px ${space(9)}px 0`,
         maxWidth: 400,
         padding: space(4),
         borderRadius: radius.lg,

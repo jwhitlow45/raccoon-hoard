@@ -80,12 +80,24 @@ export function App() {
     ) : route.name === "confirm" ? (
       <Confirm account={account} />
     ) : null;
-  if (signedOutPage) return <SignedOutShell>{signedOutPage}</SignedOutShell>;
+  // A failed sign-out shows on every page, Sign up's and the link pages'
+  // too, since a live session behind a screen that looks signed out is
+  // what it must never leave on a shared device.
+  const failedSignOut = (place: "column" | "narrow" | "wide") =>
+    account && session.signOutFailed !== undefined ? <SignOutFailed account={account} words={session.signOutFailed} place={place} /> : null;
+  if (signedOutPage) {
+    return (
+      <SignedOutShell>
+        {failedSignOut("column")}
+        {signedOutPage}
+      </SignedOutShell>
+    );
+  }
   if (!account || (route.name !== "account" && route.name !== "campaign")) return null;
   // Only a server with email confirms an address, so only there does an unconfirmed one ask.
   const banner = (narrow: boolean) => (
     <>
-      {session.signOutFailed !== undefined && <SignOutFailed account={account} words={session.signOutFailed} narrow={narrow} />}
+      {failedSignOut(narrow ? "narrow" : "wide")}
       {session.config.email && account.emailConfirmed === false && <ConfirmBanner account={account} narrow={narrow} />}
     </>
   );
