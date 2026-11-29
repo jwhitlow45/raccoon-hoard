@@ -134,10 +134,13 @@ The full survey, with sources, is in [research.md](research.md).
    RaccoonVTT. Nothing a viewer may not read leaves the server, so the
    browser's developer tools show nothing extra.
 2. **Secrets are stored apart from the page body.** A secret block is its own
-   row with its own audience, and the body holds only a reference to it. A
-   page shared with players can then be co-edited live without its document
-   ever carrying the secret, and a reveal is one row update rather than a
-   rewrite of the page.
+   row with its own audience, and it keeps its place in the page as a Yjs
+   relative position on that row. The co-edited body carries no marker at
+   all, so a reader's device cannot tell that a secret exists, where it sits
+   or how many there are. Devices that may read the secret place it in the
+   page from that position. A reveal is one row update rather than a rewrite
+   of the page, and a DM's cursor inside a secret is shared only with its
+   readers.
 3. **Alias names and true values.** A page can show players a different
    title, and a field can show players one value and the DM another. A
    reveal swaps them in for its audience.
@@ -176,6 +179,11 @@ Sorted the way RaccoonVTT's `mvp.md` sorts them.
 - **Pages.** Types and fields, a rich text editor (headings, lists, quotes,
   checklists, tables, links, images), a slash menu, `@` mentions and `[[`
   links, backlinks, and a preview on hover. Pin and favorite pages.
+- **Safe defaults for who sees what.** A DM's new page starts as "only
+  you", and a player's new note as "only me", so nothing is shared by
+  accident. The audience picker remembers each person's last choice for
+  notes, and every block and note shows its audience in words beside its
+  color.
 - **Linking that keeps up with play.** Typing `@` and a name that has no
   page yet creates a stub page of the right type. Names match regardless of
   case, accents and apostrophes, a rename updates every link, and a page
@@ -316,7 +324,7 @@ would add a second server model with nothing to share.
 | Database | Postgres 17 with `pg` and a self-applying `db/schema.sql` | Relational tables, not RaccoonVTT's one jsonb snapshot per room, because Hoard filters rows per viewer, searches and builds backlinks across thousands of pages |
 | Search | Postgres full text search and `pg_trgm` | Indexed per audience, so a search never matches text the viewer cannot read |
 | Editor | TipTap 3 (MIT) on ProseMirror (MIT) | Custom nodes for secret blocks, mentions, dice and stat blocks. TipTap's paid extensions are not used |
-| Co-editing | Yjs (MIT) with `y-prosemirror` | One document per page body and one per secret block, so a connection only syncs documents its viewer may read |
+| Co-editing | Yjs (MIT) with `y-prosemirror` | One document per page body and one per secret block, so a connection only syncs documents its viewer may read. The body holds no marker of a secret ([section 4](#4-the-visibility-model), rule 2) |
 | Auth | RaccoonVTT's `tokens.ts`, `passwords.ts`, `SlowLimits`, `security.ts` plus a `users` table | Hashed session tokens in a `__Host-` cookie, argon2id, CSRF by Sec-Fetch-Site and Origin, strict CSP. SMTP through nodemailer (MIT) when configured |
 | Images | RaccoonVTT's `sharp` and `file-type` pipeline | Content-addressed WebP variants |
 | Icons | Lucide (ISC) path data, as RaccoonVTT does, and game-icons.net for game concepts | Credited in CREDITS.md |
