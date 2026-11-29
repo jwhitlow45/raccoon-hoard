@@ -238,6 +238,15 @@ describe("endSessions()", () => {
     assert.deepEqual(linesSince(from), [{ level: 30, msg: "sessions ended", accountId: a, count: 1, reason: "revoked" }]);
   });
 
+  test("a call that ends nothing writes no line, so the line always means a session ended", async () => {
+    const a = await account();
+    const s = await signIn(a);
+    const from = log.lines.length;
+    assert.deepEqual(await end(a, { allBut: s.id }), []);
+    assert.deepEqual(await end(a, { one: randomUUID() }), []);
+    assert.deepEqual(linesSince(from), []);
+  });
+
   test("refuses to run outside a transaction", async () => {
     await assert.rejects(endSessions(pool, randomUUID(), { all: true }, "revoked", request().log), /needs a transaction/);
   });
@@ -319,6 +328,49 @@ describe("the request's session", () => {
     assert.equal(res.headers["set-cookie"], `hoard=${s.token}; Max-Age=${SESSION_MAX_AGE_S}; Path=/; HttpOnly; SameSite=Strict`);
     now = await state();
     assert.ok(Math.abs(now.expires_in_days - 180) < 0.01, `slid to ${now.expires_in_days} days`);
+  });
+
+  test("a slide or touch after another request rotated or ended the session acts for nobody and sends no cookie", async () => {
+    for (const change of ["rotate", "end", "expire"] as const) {
+      const a = await account();
+      const s = await signIn(a);
+      // Due both a slide and a touch, so the refresh writes and would send the cookie.
+      await pool.query("update auth_sessions set expires_at = now() + interval '178 days', last_seen_at = now() - interval '11 minutes' where id = $1", [s.id]);
+      // The request limiter looks the session up before the route runs.
+      const req = { cookies: { hoard: s.token } };
+      assert.ok(await store.lookup(req), change);
+
+      if (change === "rotate") {
+        const rotated = await withTx(pool, (tx) => store.rotate(tx, { cookies: {} }, { sessionId: s.id, accountId: a }));
+        canaries.push(rotated.token);
+      } else if (change === "end") {
+        await end(a, { one: s.id });
+      } else {
+        await pool.query("update auth_sessions set expires_at = now() - interval '1 second' where id = $1", [s.id]);
+      }
+      const before = (await pool.query<{ expires_at: Date; last_seen_at: Date }>("select expires_at, last_seen_at from auth_sessions where id = $1", [s.id])).rows[0];
+
+      const setCookie = mock.fn();
+      const reply = { setCookie } as unknown as Parameters<SessionStore["session"]>[1];
+      assert.equal(await store.session(req, reply), null, change);
+      assert.equal(await store.session(req, reply), null, `${change}, asked again`);
+      assert.equal(setCookie.mock.callCount(), 0, `${change}: no cookie`);
+      assert.equal(await store.lookup(req), null, `${change}: the request holds no session`);
+      const after = (await pool.query<{ expires_at: Date; last_seen_at: Date }>("select expires_at, last_seen_at from auth_sessions where id = $1", [s.id])).rows[0];
+      assert.deepEqual(after, before, `${change}: the row is unchanged`);
+    }
+  });
+
+  test("concurrent calls in one request refresh once and all see the session", async () => {
+    const a = await account();
+    const s = await signIn(a);
+    await pool.query("update auth_sessions set expires_at = now() + interval '178 days' where id = $1", [s.id]);
+    const req = { cookies: { hoard: s.token } };
+    const setCookie = mock.fn();
+    const reply = { setCookie } as unknown as Parameters<SessionStore["session"]>[1];
+    const answers = await Promise.all([store.session(req, reply), store.session(req, reply), store.session(req, reply)]);
+    assert.deepEqual(answers, [0, 1, 2].map(() => ({ sessionId: s.id, accountId: a })));
+    assert.equal(setCookie.mock.callCount(), 1);
   });
 
   test("a deleted account's session is gone with it", async () => {

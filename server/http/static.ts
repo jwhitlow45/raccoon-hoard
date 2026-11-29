@@ -29,6 +29,14 @@ const BUILD_FILE = /[/\\]assets[/\\][^/\\]+-[A-Za-z0-9_-]{8}\.[A-Za-z0-9.]+$/;
 const NOT_PAGES = ["/api/", "/assets/", "/fonts/"];
 
 export async function registerStatic(app: FastifyInstance, dist: string): Promise<void> {
+  // @fastify/static adds its routes at the app's own level, so the hook
+  // cannot be scoped to them. It marks only the routes added while the
+  // plugin registers, one per file of the build, which the request limiter
+  // exempts (server/auth/ratelimit.ts).
+  let registering = true;
+  app.addHook("onRoute", (route) => {
+    if (registering) route.config = { ...route.config, staticFile: true };
+  });
   await app.register(fastifyStatic, {
     root: dist,
     wildcard: false,
@@ -36,6 +44,7 @@ export async function registerStatic(app: FastifyInstance, dist: string): Promis
       if (FONT_FILE.test(path) || BUILD_FILE.test(path)) reply.header("cache-control", IMMUTABLE);
     },
   });
+  registering = false;
   app.setNotFoundHandler((req, reply) => {
     if ((req.method === "GET" || req.method === "HEAD") && !NOT_PAGES.some((prefix) => req.url.startsWith(prefix))) {
       return reply.sendFile("index.html");

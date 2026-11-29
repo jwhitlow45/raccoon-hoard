@@ -100,7 +100,8 @@ const UNKNOWN_MAX = 10_000;
  * only. A session of another account, or an ID that is not a UUID, matches
  * nothing, exactly as a missing one does. Returns the IDs it deleted, and
  * once the transaction commits writes one `sessions ended` line with the
- * account's ID, the count and the reason, and never a token.
+ * account's ID, the count and the reason, and never a token, when it
+ * deleted any.
  */
 export async function endSessions(tx: Queryable, accountId: string, target: EndTarget, reason: EndReason, log: SessionLog): Promise<string[]> {
   if (!inTx(tx)) throw new Error("endSessions needs a transaction from withTx");
@@ -113,7 +114,10 @@ export async function endSessions(tx: Queryable, accountId: string, target: EndT
   } else {
     ids = await deleted(tx, "delete from auth_sessions where user_id = $1 returning id", [accountId]);
   }
-  afterCommit(tx, () => log.info({ accountId, count: ids.length, reason }, "sessions ended"));
+  // A call that ended nothing, such as a sign-out that lost a race or
+  // "Sign out all other devices" with no other devices, writes no line, so
+  // the line always means a session ended.
+  if (ids.length > 0) afterCommit(tx, () => log.info({ accountId, count: ids.length, reason }, "sessions ended"));
   return ids;
 }
 
@@ -139,6 +143,8 @@ export class SessionStore {
    * nobody can send a token before the answer that sets it.
    */
   #unknown = new Map<string, number>();
+  /** Each looked-up row's one refresh, and whether its session was still there. */
+  #refreshes = new WeakMap<SessionRow, Promise<boolean>>();
 
   constructor(pool: Pick<pg.Pool, "query">, cookie: CookieSettings, now: () => number = Date.now) {
     this.#pool = pool;
@@ -160,21 +166,38 @@ export class SessionStore {
   async session(req: Pick<SessionRequest, "cookies">, reply: FastifyReply, q: Queryable = this.#pool): Promise<SessionContext | null> {
     const row = await this.lookup(req, q);
     if (!row) return null;
-    if (row.slide || row.touch) {
-      const slide = row.slide;
-      // Clear the flags before the write, so concurrent calls in one request
-      // do it once.
-      row.slide = false;
-      row.touch = false;
-      await q.query(
-        `update auth_sessions set last_seen_at = now(),
-           expires_at = case when $2 then now() + make_interval(days => $3) else expires_at end
-         where id = $1`,
-        [row.id, slide, SESSION_DAYS],
-      );
-      if (slide) this.setCookie(reply, row.token);
+    let refresh = this.#refreshes.get(row);
+    if (!refresh && (row.slide || row.touch)) {
+      // Kept per row, so concurrent calls in one request write once and all
+      // wait for its answer.
+      refresh = this.#refresh(req, row, reply, q);
+      this.#refreshes.set(row, refresh);
     }
+    if (refresh && !(await refresh)) return null;
     return { sessionId: row.id, accountId: row.accountId };
+  }
+
+  /**
+   * Slides the expiry or moves the last use. The lookup ran before the
+   * route, so meanwhile another request may have rotated this session's
+   * token or ended it. The write therefore names the token it was looked up
+   * by and a live expiry: a session that changed is left alone, sends no
+   * cookie that could overwrite the rotated one, and acts for nobody.
+   */
+  async #refresh(req: Pick<SessionRequest, "cookies">, row: SessionRow, reply: FastifyReply, q: Queryable): Promise<boolean> {
+    const { rows } = await q.query(
+      `update auth_sessions set last_seen_at = now(),
+         expires_at = case when $2 then now() + make_interval(days => $3) else expires_at end
+       where id = $1 and token_hash = $4 and expires_at > now()
+       returning id`,
+      [row.id, row.slide, SESSION_DAYS, sha256(row.token)],
+    );
+    if (rows.length === 0) {
+      this.#memo.set(req, Promise.resolve(null));
+      return false;
+    }
+    if (row.slide) this.setCookie(reply, row.token);
+    return true;
   }
 
   /**

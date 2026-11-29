@@ -145,6 +145,13 @@ function linesSince(from: number): Record<string, unknown>[] {
   return log.entries().slice(from);
 }
 
+/** The families of the `rate limited` lines written since `from`. */
+function limitedSince(from: number): unknown[] {
+  return linesSince(from)
+    .filter((l) => l.msg === "rate limited")
+    .map((l) => l.limit);
+}
+
 describe("from a sign-up invite", () => {
   test("the address alone answers 202, and the emailed link makes a confirmed account and signs this device in", async () => {
     const { id, token } = await invite();
@@ -187,6 +194,20 @@ describe("from a sign-up invite", () => {
       assert.equal(await rows(`signup:ip:${ip}`), 0);
       assert.equal(await rows(`redeem:ip:${ip}`), 1);
     }
+  });
+
+  test("an invite's finish from an address whose redeem:ip budget is spent answers 429 naming it, before the hash", async () => {
+    const ip = freshIp();
+    const email = address();
+    assert.equal((await signUp({ email, invite: (await invite()).token }, { ip })).statusCode, 202);
+    await pool.query("insert into rate_events (key, at) select $1, now() from generate_series(1, 30)", [`redeem:ip:${ip}`]);
+    const hashes = hasher.hashes;
+    const from = log.entries().length;
+    const limited = await finish(tokenFrom(email, "/welcome"), { ip });
+    assert.equal(limited.statusCode, 429);
+    assert.deepEqual(limited.json(), { error: "rate_limited", limit: "redeem:ip" });
+    assert.deepEqual(limitedSince(from), ["redeem:ip"]);
+    assert.equal(hasher.hashes, hashes);
   });
 
   test("an invite that no longer works answers 410 invite_gone and queues nothing", async () => {
@@ -290,6 +311,7 @@ describe("open sign-up", () => {
     // This server's limits are 3 a day per address and 40 across the server.
     await pool.query("insert into rate_events (key, at) select $1, now() from generate_series(1, 3)", [`signup:ip:${ip}`]);
     const sent = transport.sent.length;
+    const from = log.entries().length;
     const perIp = await signUp({ email: address() }, { ip });
     assert.equal(perIp.statusCode, 429);
     assert.deepEqual(perIp.json(), { error: "rate_limited", limit: "signup:ip" });
@@ -301,6 +323,7 @@ describe("open sign-up", () => {
       const full = await signUp({ email: address() });
       assert.equal(full.statusCode, 429);
       assert.deepEqual(full.json(), { error: "rate_limited", limit: "signup:site" });
+      assert.deepEqual(limitedSince(from), ["signup:ip", "signup:site"]);
       assert.equal(transport.sent.length, sent);
       // A sign-up that carries an invite never counts against them.
       const invited = address();
@@ -324,9 +347,11 @@ describe("open sign-up", () => {
     const ip = freshIp();
     await pool.query("insert into rate_events (key, at) select $1, now() from generate_series(1, 3)", [`signup:ip:${ip}`]);
     const hashes = hasher.hashes;
+    const from = log.entries().length;
     const limited = await finish(link, { ip });
     assert.equal(limited.statusCode, 429);
     assert.deepEqual(limited.json(), { error: "rate_limited", limit: "signup:ip" });
+    assert.deepEqual(limitedSince(from), ["signup:ip"]);
     assert.equal(hasher.hashes, hashes, "a finish the limits refuse never costs a hash");
     assert.equal(await signupLinks(email), 1, "the link still works");
     assert.equal((await finish(link)).statusCode, 201);
@@ -517,6 +542,7 @@ describe("addresses and the mail budgets", () => {
     }
     await mailSettled(app);
     const sent = transport.sent.length;
+    const from = log.entries().length;
     for (const url of ["/api/sign-up", "/api/password/forgot"]) {
       const res = await post(url, { email: address() }, { ip });
       assert.equal(res.statusCode, 429, url);
@@ -525,6 +551,7 @@ describe("addresses and the mail budgets", () => {
     }
     await mailSettled(app);
     assert.equal(transport.sent.length, sent);
+    assert.deepEqual(limitedSince(from), ["mail:ip", "mail:ip"]);
     assert.equal(await rows(`mail:ip:${ip}`), 20);
   });
 

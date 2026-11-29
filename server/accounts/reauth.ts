@@ -19,21 +19,25 @@ import type { AuthDeps } from "../http/deps.ts";
  * Checks the current password: one `reauth:try` slot for the account
  * whatever the result, then the account's and the client address's
  * failure delays, then one verify in the hashing queue. A wrong password
- * adds a failure to both and answers `403 wrong_password`. Returns the
- * auth epoch read with the hash, which the change must find unmoved.
+ * adds a failure to both, logs `reauth failed` and answers `403
+ * wrong_password`. Returns the auth epoch read with the hash, which the
+ * change must find unmoved.
  */
 export async function checkCurrentPassword(deps: Pick<AuthDeps, "pool" | "config" | "hasher" | "limits">, req: FastifyRequest, accountId: string, password: string): Promise<{ epoch: number }> {
   const { pool, hasher, limits } = deps;
   const ip = limitIp(req, deps.config);
-  enforce(await withTx(pool, (tx) => limits.reserve(tx, limitKey.reauthTry(accountId), REAUTH_TRY.seconds, REAUTH_TRY.limit)));
-  enforce(await limits.growingDelay(limitKey.reauth(accountId)));
-  enforce(await limits.growingDelay(limitKey.signinIp(ip)));
+  enforce(await withTx(pool, (tx) => limits.reserve(tx, limitKey.reauthTry(accountId), REAUTH_TRY.seconds, REAUTH_TRY.limit)), "reauth:try", req.log);
+  enforce(await limits.growingDelay(limitKey.reauth(accountId)), "reauth", req.log);
+  enforce(await limits.growingDelay(limitKey.signinIp(ip)), "signin:ip", req.log);
   const { rows } = await pool.query<{ password_hash: string; auth_epoch: number }>("select password_hash, auth_epoch from users where id = $1", [accountId]);
   const row = rows[0];
   // Deleting an account deletes its sessions, so this is a deletion committed since the session was read.
   if (!row) throw new HttpError(401, "no_session");
   if (!(await verifyPassword(hasher, row.password_hash, password))) {
     await limits.record(pool, [limitKey.reauth(accountId), limitKey.signinIp(ip)]);
+    // A wrong current password on a live session is the plainest sign of a
+    // stolen cookie, so it leaves a line as a failed sign-in does.
+    req.log.info({ accountId, reason: "wrong_password" }, "reauth failed");
     throw new HttpError(403, "wrong_password");
   }
   return { epoch: row.auth_epoch };

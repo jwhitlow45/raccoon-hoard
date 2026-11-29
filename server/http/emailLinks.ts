@@ -90,7 +90,7 @@ export async function registerEmailLinkRoutes(app: FastifyInstance, deps: AuthDe
     r.post("/api/password/forgot", async (req, reply) => {
       const { email } = parseBody(ForgotBody, req.body);
       const ip = limitIp(req, config);
-      enforceNamed(await withTx(pool, (tx) => limits.reserve(tx, limitKey.mailIp(ip), MAIL_IP.seconds, MAIL_IP.limit)), "mail:ip");
+      enforceNamed(await withTx(pool, (tx) => limits.reserve(tx, limitKey.mailIp(ip), MAIL_IP.seconds, MAIL_IP.limit)), "mail:ip", req.log);
       return answerThenQueue(reply, mail, resetJob(config.publicOrigin, email), 202);
     });
 
@@ -101,7 +101,7 @@ export async function registerEmailLinkRoutes(app: FastifyInstance, deps: AuthDe
       const session = await requireSession(sessions, req, reply);
       const account = await readAccount(pool, session.accountId, deps.email);
       if (!account) throw new HttpError(401, "no_session");
-      enforce(await budgetSpent(limits, mailAccountKey(account.id), MAIL_BUDGETS.account));
+      enforce(await budgetSpent(limits, mailAccountKey(account.id), MAIL_BUDGETS.account), "mail:account", req.log);
       return answerThenQueue(reply, mail, confirmJob(config.publicOrigin, { id: account.id, email: account.email }), 202);
     });
   });

@@ -98,6 +98,13 @@ function linesSince(from: number): Record<string, unknown>[] {
     .map((line) => JSON.parse(line) as Record<string, unknown>);
 }
 
+/** The families of the `rate limited` lines written since `from`. */
+function limitedSince(from: number): unknown[] {
+  return linesSince(from)
+    .filter((l) => l.msg === "rate limited")
+    .map((l) => l.limit);
+}
+
 describe("signing in", () => {
   test("the right password answers the account and a session cookie, and logs the sign-in by ID", async () => {
     const a = await account();
@@ -334,8 +341,10 @@ describe("the sign-in limits", () => {
     await fill(limitKey.signinTry(ip), 99);
     assert.equal((await signIn({ email: a.email, password: PASSWORD }, { ip })).statusCode, 200);
     const before = hasher.verifies;
+    const from = log.lines.length;
     const res = await signIn({ email: a.email, password: PASSWORD }, { ip });
     assert.equal(res.statusCode, 429);
+    assert.deepEqual(limitedSince(from), ["signin:try"]);
     assert.deepEqual(res.json(), { error: "rate_limited" });
     assert.ok(Number(res.headers["retry-after"]) > 3_500, `Retry-After ${res.headers["retry-after"]}`);
     assert.equal(hasher.verifies, before);
@@ -347,8 +356,10 @@ describe("the sign-in limits", () => {
     const ip = freshIp();
     await fill(limitKey.signinOk(ip), 30);
     const before = hasher.verifies;
+    const from = log.lines.length;
     const res = await signIn({ email: a.email, password: PASSWORD }, { ip });
     assert.equal(res.statusCode, 429);
+    assert.deepEqual(limitedSince(from), ["signin:ok"]);
     assert.deepEqual(res.json(), { error: "rate_limited" });
     assert.equal(hasher.verifies, before);
   });
@@ -357,8 +368,10 @@ describe("the sign-in limits", () => {
     const a = await account();
     const ip = freshIp();
     await fill(limitKey.signinOk(ip), 29);
+    const from = log.lines.length;
     const answers = await Promise.all([signIn({ email: a.email, password: PASSWORD }, { ip }), signIn({ email: a.email, password: PASSWORD }, { ip })]);
     assert.deepEqual(answers.map((r) => r.statusCode).sort(), [200, 429]);
+    assert.deepEqual(limitedSince(from), ["signin:ok"], "the refusal in the success transaction logs too");
     assert.equal(await rows(limitKey.signinOk(ip)), 30);
     const { rows: sessions } = await pool.query("select 1 from auth_sessions where user_id = $1", [a.id]);
     assert.equal(sessions.length, 1);
@@ -369,8 +382,10 @@ describe("the sign-in limits", () => {
     const ip = freshIp();
     for (let i = 0; i < 20; i++) assert.equal((await signIn({ email: a.email, password: "not-the-password-at-all" }, { ip })).statusCode, 401, `failure ${i + 1}`);
     const before = hasher.verifies;
+    const from = log.lines.length;
     const slowed = await signIn({ email: a.email, password: PASSWORD }, { ip });
     assert.equal(slowed.statusCode, 429);
+    assert.deepEqual(limitedSince(from), ["signin:ip"]);
     assert.equal(slowed.headers["retry-after"], "1");
     assert.equal(hasher.verifies, before, "a slowed sign-in never reaches the hasher");
 

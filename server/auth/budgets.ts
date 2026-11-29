@@ -57,6 +57,12 @@ export const limitKey = {
   signupSite: () => "signup:site",
 } as const;
 
+/**
+ * A key's family, as the `rate limited` line names it (Appendix I): the
+ * key without its address, account or HMAC, which never reach the log.
+ */
+export type LimitFamily = "signin:try" | "signin:ok" | "signin:ip" | "redeem:ip" | "reauth:try" | "reauth" | "signup:ip" | "signup:site" | "mail:ip" | "mail:account";
+
 /** The client address as the slow limits count it: `clientIp()`, then an IPv6 /64 as one. */
 export function limitIp(req: FastifyRequest, config: Pick<Config, "TRUST_CF_CONNECTING_IP">): string {
   return ipKey(clientIp(req, config.TRUST_CF_CONNECTING_IP === "1"));

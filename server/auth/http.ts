@@ -1,7 +1,8 @@
-import type { FastifyReply } from "fastify";
+import type { FastifyBaseLogger, FastifyReply } from "fastify";
 import type { z } from "zod";
 import type { SignupLimit } from "#shared/accounts.ts";
 import type { ApiErrorCode } from "#shared/apiErrors.ts";
+import type { LimitFamily } from "./budgets.ts";
 import type { Verdict } from "./ratelimit.ts";
 import type { SessionContext, SessionRequest, SessionStore } from "./sessions.ts";
 
@@ -36,19 +37,28 @@ export class HttpError extends Error {
   }
 }
 
-/** Throws 429 with Retry-After when a slow limit refuses. */
-export function enforce(verdict: Verdict): void {
-  if (verdict !== null) throw new HttpError(429, "rate_limited", { retryAfter: verdict });
+/**
+ * Throws 429 with Retry-After when a slow limit refuses, after one
+ * `rate limited` line naming the limit's family, as the request limiter's
+ * refusals do, so the log shows guessing and not only bare 429s.
+ */
+export function enforce(verdict: Verdict, limit: LimitFamily, log: Pick<FastifyBaseLogger, "info">): void {
+  if (verdict === null) return;
+  log.info({ limit }, "rate limited");
+  throw new HttpError(429, "rate_limited", { retryAfter: verdict });
 }
 
 /**
- * The same, naming the budget that refused, for the sign-up and Forgot
- * password pages, which say a different thing for each. Only for budgets
- * of the client address or the whole server, read before anything looks
- * at the address typed, so the name says nothing about an account.
+ * The same, naming the budget that refused in the answer too, for the
+ * sign-up and Forgot password pages, which say a different thing for
+ * each. Only for budgets of the client address or the whole server, read
+ * before anything looks at the address typed, so the name says nothing
+ * about an account.
  */
-export function enforceNamed(verdict: Verdict, limit: SignupLimit): void {
-  if (verdict !== null) throw new HttpError(429, "rate_limited", { retryAfter: verdict, extra: { limit } });
+export function enforceNamed(verdict: Verdict, limit: SignupLimit, log: Pick<FastifyBaseLogger, "info">): void {
+  if (verdict === null) return;
+  log.info({ limit }, "rate limited");
+  throw new HttpError(429, "rate_limited", { retryAfter: verdict, extra: { limit } });
 }
 
 /** The answer to an HttpError. Its extra fields come from the server's own code, never from the request or a library. */

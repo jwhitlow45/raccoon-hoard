@@ -365,9 +365,11 @@ describe("confirmation", () => {
       assert.equal((await post("/api/email/confirm/send", {}, { cookie })).statusCode, 202);
       await mailSettled(app);
     }
+    const from = log.entries().length;
     const res = await post("/api/email/confirm/send", {}, { cookie });
     assert.equal(res.statusCode, 429);
     assert.equal(res.json<{ error: string }>().error, "rate_limited");
+    assert.deepEqual(limitedSince(from), ["mail:account"], "one rate limited line naming the family, never the account");
     assert.equal((await post("/api/email/confirm/send", {})).statusCode, 401);
   });
 
@@ -490,3 +492,12 @@ describe("the log", () => {
     assert.ok(log.text.includes('"msg":"password reset"'));
   });
 });
+
+/** The families of the `rate limited` lines written since `from`. */
+function limitedSince(from: number): unknown[] {
+  return log
+    .entries()
+    .slice(from)
+    .filter((l) => l.msg === "rate limited")
+    .map((l) => l.limit);
+}

@@ -125,6 +125,13 @@ function linesSince(from: number): Record<string, unknown>[] {
     .map((line) => JSON.parse(line) as Record<string, unknown>);
 }
 
+/** The families of the `rate limited` lines written since `from`. */
+function limitedSince(from: number): unknown[] {
+  return linesSince(from)
+    .filter((l) => l.msg === "rate limited")
+    .map((l) => l.limit);
+}
+
 describe("the display name", () => {
   test("changes, trimmed and composed, ends no session, and logs by ID", async () => {
     const who = await account();
@@ -195,9 +202,17 @@ describe("the password change", () => {
     const who = await account();
     const here = await device(who);
     const ip = freshIp();
+    const from = log.lines.length;
     const res = await call("POST", "/api/account/password", here, { password: "not-the-password-at-all", newPassword: NEW_PASSWORD }, ip);
     assert.equal(res.statusCode, 403);
     assert.deepEqual(res.json(), { error: "wrong_password" });
+    assert.deepEqual(
+      linesSince(from)
+        .filter((l) => l.msg === "reauth failed")
+        .map(({ accountId, reason }) => ({ accountId, reason })),
+      [{ accountId: who.id, reason: "wrong_password" }],
+      "a wrong current password leaves a line by ID",
+    );
     assert.equal(await rows(limitKey.reauth(who.id)), 1);
     assert.equal(await rows(limitKey.signinIp(ip)), 1);
     assert.equal(await rows(limitKey.reauthTry(who.id)), 1);
@@ -325,6 +340,7 @@ describe("the current-password check's limits", () => {
     const here = await device(who);
     await pool.query("insert into rate_events (key, at) select $1, now() from generate_series(1, 30)", [limitKey.reauthTry(who.id)]);
     const before = hasher.verifies;
+    const from = log.lines.length;
     for (const [method, url, body] of [
       ["POST", "/api/account/password", { password: PASSWORD, newPassword: NEW_PASSWORD }],
       ["DELETE", "/api/account", { password: PASSWORD }],
@@ -336,6 +352,7 @@ describe("the current-password check's limits", () => {
     }
     assert.equal(hasher.verifies, before);
     assert.equal(await signedIn(here), true);
+    assert.deepEqual(limitedSince(from), ["reauth:try", "reauth:try"]);
   });
 
   test("wrong current passwords slow the account from every address, as failed sign-ins slow one address", async () => {
@@ -343,15 +360,19 @@ describe("the current-password check's limits", () => {
     const here = await device(who);
     await pool.query("insert into rate_events (key, at) select $1, now() from generate_series(1, 20)", [limitKey.reauth(who.id)]);
     const before = hasher.verifies;
+    let from = log.lines.length;
     const res = await call("POST", "/api/account/password", here, { password: PASSWORD, newPassword: NEW_PASSWORD });
     assert.equal(res.statusCode, 429);
     assert.equal(hasher.verifies, before);
+    assert.deepEqual(limitedSince(from), ["reauth"]);
 
     const other = await account();
     const there = await device(other);
     const slowed = freshIp();
     await pool.query("insert into rate_events (key, at) select $1, now() from generate_series(1, 20)", [limitKey.signinIp(slowed)]);
+    from = log.lines.length;
     assert.equal((await call("DELETE", "/api/account", there, { password: PASSWORD }, slowed)).statusCode, 429, "an address slowed by failed sign-ins is slowed here too");
+    assert.deepEqual(limitedSince(from), ["signin:ip"]);
   });
 });
 

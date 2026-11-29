@@ -43,9 +43,11 @@ describe("the request limiter on its own, with a stand-in for sessions", () => {
     });
     app.get("/api/thing", async () => ({ ok: true }));
     app.post("/api/thing", async () => ({ ok: true }));
-    app.get("/index.html", async () => "page");
+    // A stand-in for one of the build's files, marked as server/http/static.ts marks them.
+    app.get("/index.html", { config: { staticFile: true } }, async () => "page");
     app.post("/index.html", async () => "page");
     app.get("/ws", async () => ({ ok: true }));
+    app.get("/healthz", async () => ({ status: "ok" }));
     await app.ready();
     return app;
   }
@@ -56,6 +58,7 @@ describe("the request limiter on its own, with a stand-in for sessions", () => {
     // Every method and the socket's path count against the same address.
     assert.equal(await hammer(app, { method: "POST", url: "/api/thing" }, 1), 1);
     assert.equal(await hammer(app, { url: "/ws" }, 1), 1);
+    assert.equal(await hammer(app, { url: "/healthz" }, 1), 1);
     // Another address has its own.
     assert.equal(await hammer(app, { url: "/api/thing", remoteAddress: "203.0.113.10" }, 10), 0);
     await app.close();
@@ -105,6 +108,30 @@ describe("the request limiter on its own, with a stand-in for sessions", () => {
     }
     assert.equal(limited, 5, "a forged header changes nothing");
     await ignoring.close();
+  });
+
+  test("with TRUST_CF_CONNECTING_IP at 0, the first request that carries the header writes one warn line naming the setting, never the header's value", async () => {
+    for (const trust of ["0", "1"] as const) {
+      const log = new LogCapture();
+      const app = Fastify({ logger: { level: "info", stream: log } });
+      await registerRequestLimits(app, { config: { TRUST_CF_CONNECTING_IP: trust } });
+      app.get("/api/thing", async () => ({ ok: true }));
+      await app.ready();
+      await app.inject({ url: "/api/thing", remoteAddress: "10.0.0.2" });
+      assert.deepEqual(log.entries().filter((e) => e.level === 40), [], `${trust}: no header, no line`);
+      for (let i = 0; i < 3; i++) await app.inject({ url: "/api/thing", remoteAddress: "10.0.0.2", headers: { "cf-connecting-ip": `198.51.100.${70 + i}` } });
+      const warns = log.entries().filter((e) => e.level === 40);
+      if (trust === "0") {
+        assert.deepEqual(
+          warns.map(({ msg, setting }) => ({ msg, setting })),
+          [{ msg: "CF-Connecting-IP ignored", setting: "TRUST_CF_CONNECTING_IP" }],
+        );
+      } else {
+        assert.deepEqual(warns, [], "a server that trusts the header has nothing to warn of");
+      }
+      assert.ok(!log.text.includes("198.51.100."), "the header's value is never logged");
+      await app.close();
+    }
   });
 });
 
@@ -156,11 +183,16 @@ describe("the request limiter in the app", () => {
     assert.equal(limited, 10);
   });
 
-  test("the app's page and /healthz are exempt", async () => {
+  test("the build's files and the app's page are exempt, and /healthz counts per address", async () => {
     const ip = "198.51.100.22";
     assert.equal(await hammer(app, { url: "/", remoteAddress: ip }, 130), 0);
+    assert.equal(await hammer(app, { url: "/index.html", remoteAddress: ip }, 130), 0);
     assert.equal(await hammer(app, { url: "/campaigns/somewhere", remoteAddress: ip }, 10), 0);
-    assert.equal(await hammer(app, { url: "/healthz", remoteAddress: ip }, 10), 0);
+    // /healthz queries the database, so once the address is over its limit
+    // it is refused before the query, as every API route is.
+    assert.equal(await hammer(app, { url: "/api/thing", remoteAddress: ip }, 121), 1);
+    assert.equal(await hammer(app, { url: "/healthz", remoteAddress: ip }, 1), 1);
+    assert.equal(await hammer(app, { url: "/", remoteAddress: ip }, 1), 0);
   });
 
   test("each refusal logs its key's family, never the key or the address", () => {

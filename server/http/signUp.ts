@@ -28,7 +28,7 @@ import type { AuthDeps } from "./deps.ts";
  * accounts, since it has no other way to say one is taken, so it is never
  * open (the assurance case's Security decisions, item 3). Reaching the
  * answer takes an invite, and each `email_taken` counts as a failure from
- * the client's address.
+ * the client's address, under that count's lock.
  */
 export async function registerSignUpRoutes(app: FastifyInstance, deps: AuthDeps): Promise<void> {
   const { pool, config, sessions, hasher, limits, mail } = deps;
@@ -58,13 +58,13 @@ export async function registerSignUpRoutes(app: FastifyInstance, deps: AuthDeps)
           if (effectiveSignupMode(await storedSignupMode(pool), true) !== "open") throw new HttpError(403, "signup_closed");
           // Read, not taken: the link takes them when it makes the account,
           // and a request they would refuse there never costs an email.
-          enforceNamed(await budgetSpent(limits, limitKey.signupIp(ip), signups.ip), "signup:ip");
-          enforceNamed(await budgetSpent(limits, limitKey.signupSite(), signups.site), "signup:site");
+          enforceNamed(await budgetSpent(limits, limitKey.signupIp(ip), signups.ip), "signup:ip", req.log);
+          enforceNamed(await budgetSpent(limits, limitKey.signupSite(), signups.site), "signup:site", req.log);
           // The Turnstile check for open sign-up (section 6) goes here, with
           // commit 11: after the open sign-up limits, before the mail budget,
           // and before anything reads the address.
         }
-        enforceNamed(await withTx(pool, (tx) => limits.reserve(tx, limitKey.mailIp(ip), MAIL_IP.seconds, MAIL_IP.limit)), "mail:ip");
+        enforceNamed(await withTx(pool, (tx) => limits.reserve(tx, limitKey.mailIp(ip), MAIL_IP.seconds, MAIL_IP.limit)), "mail:ip", req.log);
         return answerThenQueue(reply, mail, signupJob(config.publicOrigin, body.email, inviteId), 202);
       });
 
@@ -78,11 +78,11 @@ export async function registerSignUpRoutes(app: FastifyInstance, deps: AuthDeps)
         const inviteId = link.invite?.id ?? null;
         const ip = limitIp(req, config);
         if (inviteId !== null) {
-          enforceNamed(await budgetSpent(limits, limitKey.redeemIp(ip), REDEEM_IP), "redeem:ip");
+          enforceNamed(await budgetSpent(limits, limitKey.redeemIp(ip), REDEEM_IP), "redeem:ip", req.log);
         } else {
           if (effectiveSignupMode(await storedSignupMode(pool), true) !== "open") throw new HttpError(403, "signup_closed");
-          enforceNamed(await budgetSpent(limits, limitKey.signupIp(ip), signups.ip), "signup:ip");
-          enforceNamed(await budgetSpent(limits, limitKey.signupSite(), signups.site), "signup:site");
+          enforceNamed(await budgetSpent(limits, limitKey.signupIp(ip), signups.ip), "signup:ip", req.log);
+          enforceNamed(await budgetSpent(limits, limitKey.signupSite(), signups.site), "signup:site", req.log);
         }
         const problem = newPasswordProblem(body.password, { email: link.email, displayName: body.displayName });
         if (problem !== null) throw new HttpError(400, "password_rejected", { extra: { reason: problem } });
@@ -92,11 +92,11 @@ export async function registerSignUpRoutes(app: FastifyInstance, deps: AuthDeps)
           // Budgets first, the specific before the site-wide, then the
           // address's sign-up lock (section 4.9, rule 5).
           if (inviteId !== null) {
-            enforceNamed(await limits.reserve(tx, limitKey.redeemIp(ip), REDEEM_IP.seconds, REDEEM_IP.limit), "redeem:ip");
+            enforceNamed(await limits.reserve(tx, limitKey.redeemIp(ip), REDEEM_IP.seconds, REDEEM_IP.limit), "redeem:ip", req.log);
           } else {
             if (effectiveSignupMode(await storedSignupMode(tx), true) !== "open") throw new HttpError(403, "signup_closed");
-            enforceNamed(await limits.reserve(tx, limitKey.signupIp(ip), signups.ip.seconds, signups.ip.limit), "signup:ip");
-            enforceNamed(await limits.reserve(tx, limitKey.signupSite(), signups.site.seconds, signups.site.limit), "signup:site");
+            enforceNamed(await limits.reserve(tx, limitKey.signupIp(ip), signups.ip.seconds, signups.ip.limit), "signup:ip", req.log);
+            enforceNamed(await limits.reserve(tx, limitKey.signupSite(), signups.site.seconds, signups.site.limit), "signup:site", req.log);
           }
           await lockSignupAddress(tx, link.email);
           const spent = await spendSignupLink(tx, body.token);
@@ -126,17 +126,26 @@ export async function registerSignUpRoutes(app: FastifyInstance, deps: AuthDeps)
       const invite = await liveInviteByToken(pool, body.invite);
       if (!invite) throw new HttpError(410, "invite_gone");
       const ip = limitIp(req, config);
-      enforce(await budgetSpent(limits, limitKey.redeemIp(ip), REDEEM_IP));
-      enforce(await limits.growingDelay(limitKey.signinIp(ip)));
+      enforce(await budgetSpent(limits, limitKey.redeemIp(ip), REDEEM_IP), "redeem:ip", req.log);
+      enforce(await limits.growingDelay(limitKey.signinIp(ip)), "signin:ip", req.log);
       const problem = newPasswordProblem(body.password, { email: body.email, displayName: body.displayName });
       if (problem !== null) throw new HttpError(400, "password_rejected", { extra: { reason: problem } });
-      if (await emailInUse(pool, body.email)) await emailTaken(ip);
+      // The check and its failure row under the key's lock, so a burst
+      // probing addresses at once meets the delay after exactly 20 taken
+      // answers, as a hashed sign-in does (section 4.8).
+      const taken = await withTx(pool, async (tx) => {
+        enforce(await limits.lockedDelay(tx, limitKey.signinIp(ip)), "signin:ip", req.log);
+        if (!(await emailInUse(tx, body.email))) return false;
+        await limits.record(tx, [limitKey.signinIp(ip)]);
+        return true;
+      });
+      if (taken) throw new HttpError(409, "email_taken");
 
       const passwordHash = await hashPassword(hasher, body.password);
       let made;
       try {
         made = await withTx(pool, async (tx) => {
-          enforce(await limits.reserve(tx, limitKey.redeemIp(ip), REDEEM_IP.seconds, REDEEM_IP.limit));
+          enforce(await limits.reserve(tx, limitKey.redeemIp(ip), REDEEM_IP.seconds, REDEEM_IP.limit), "redeem:ip", req.log);
           if (!(await spendInviteUse(tx, invite.id))) throw new HttpError(410, "invite_gone");
           const id = await createAccount(tx, { email: body.email, displayName: body.displayName, passwordHash });
           const session = await sessions.startSession(tx, req, id);
@@ -147,7 +156,9 @@ export async function registerSignUpRoutes(app: FastifyInstance, deps: AuthDeps)
         });
       } catch (err) {
         // Two tabs racing to one address: the second meets the unique key.
-        if (err instanceof HttpError && err.code === "email_taken") await emailTaken(ip);
+        // It passed the locked check and a hash, so the hashing queue
+        // bounds these as it bounds sign-in failures.
+        if (err instanceof HttpError && err.code === "email_taken") await limits.record(pool, [limitKey.signinIp(ip)]);
         throw err;
       }
       sessions.setCookie(reply, made.session.token);
@@ -157,10 +168,4 @@ export async function registerSignUpRoutes(app: FastifyInstance, deps: AuthDeps)
       return { account: made.account };
     });
   });
-
-  /** An address with an account, counted as a failure from the client's address, so probing for accounts slows after 20. */
-  async function emailTaken(ip: string): Promise<never> {
-    await limits.record(pool, [limitKey.signinIp(ip)]);
-    throw new HttpError(409, "email_taken");
-  }
 }

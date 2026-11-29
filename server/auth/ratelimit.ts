@@ -29,21 +29,21 @@ import { inTx, type Queryable } from "./tx.ts";
 const SESSION_PER_MINUTE = 600;
 const IP_PER_MINUTE = 120;
 
-/**
- * The path a request was routed to. The router decodes percent-escapes
- * before it matches, so `/%61pi/config` reaches `/api/config` while its raw
- * URL does not start with `/api/`. Classifying by the raw URL would let any
- * API route skip the limiter. A request that matched no route falls back to
- * its raw URL: only the SPA fallback or a 404 answers it.
- */
-function routedPath(req: FastifyRequest): string {
-  return req.routeOptions.url ?? req.url;
+declare module "fastify" {
+  interface FastifyContextConfig {
+    /** Set on the routes of the build's files alone (server/http/static.ts), the only reads the request limiter exempts. */
+    staticFile?: boolean;
+  }
 }
 
-/** Static files: every GET outside the API and the socket, which milestone 5 adds. */
+/**
+ * A read of one of the build's files. Marked by the route rather than
+ * guessed from the path, so a route such as /healthz, which queries the
+ * database, counts like any other, and a percent-encoded path counts as the
+ * route it reaches.
+ */
 function isStatic(req: FastifyRequest): boolean {
-  const path = routedPath(req);
-  return (req.method === "GET" || req.method === "HEAD") && !path.startsWith("/api/") && !path.startsWith("/ws");
+  return (req.method === "GET" || req.method === "HEAD") && req.routeOptions.config.staticFile === true;
 }
 
 /** The live session a request carries, by its ID, or null for none (server/auth/sessions.ts, which server/app.ts passes in). */
@@ -73,6 +73,7 @@ export class RequestLimited extends Error {
 export async function registerRequestLimits(app: FastifyInstance, deps: { config: Pick<Config, "TRUST_CF_CONNECTING_IP">; session?: SessionLookup }): Promise<void> {
   const trust = deps.config.TRUST_CF_CONNECTING_IP === "1";
   const session = deps.session ?? (async () => null);
+  if (!trust) warnOnceOfCfHeader(app);
   await app.register(rateLimit, {
     global: true,
     timeWindow: 60_000,
@@ -88,6 +89,22 @@ export async function registerRequestLimits(app: FastifyInstance, deps: { config
     // The key's family only, never the key, which holds an address or a session ID.
     onExceeded: (req, key) => req.log.info({ limit: key.split(":")[0] }, "rate limited"),
     errorResponseBuilder: () => new RequestLimited(),
+  });
+}
+
+/**
+ * Behind Cloudflare every request carries CF-Connecting-IP. With the
+ * setting at 0 every request then counts as the front end's one address,
+ * so one stranger's wrong passwords slow sign-in for everyone. One line
+ * the first time says so, naming the setting and never the header's value,
+ * which is an address.
+ */
+function warnOnceOfCfHeader(app: FastifyInstance): void {
+  let warned = false;
+  app.addHook("onRequest", async (req) => {
+    if (warned || req.headers["cf-connecting-ip"] === undefined) return;
+    warned = true;
+    req.log.warn({ setting: "TRUST_CF_CONNECTING_IP" }, "CF-Connecting-IP ignored");
   });
 }
 
@@ -162,6 +179,21 @@ export class SlowLimits {
     return null;
   }
 
+  /**
+   * The growing delay of a failure key, read under the key's advisory lock,
+   * which is held until `tx` ends. For a failure with no hash in front of
+   * it, such as an `email_taken` answer: the hashing queue bounds how many
+   * sign-in failures can be in flight past the read, and nothing bounds
+   * these, so the caller records its failure in `tx` and the next request
+   * reads it. The free 20 and each delay are then exact, on one app
+   * instance or several.
+   */
+  async lockedDelay(tx: Queryable, key: string): Promise<Verdict> {
+    if (!inTx(tx)) throw new Error("lockedDelay needs a transaction from withTx");
+    await tx.query("select pg_advisory_xact_lock($1::bigint)", [budgetLock(key)]);
+    return this.growingDelay(key, tx);
+  }
+
   /** Every window is at most a day long, so older rows count for nothing. */
   async prune(): Promise<number> {
     const result = await this.#pool.query("delete from rate_events where at < now() - interval '1 day'");
@@ -191,7 +223,11 @@ export class SlowLimits {
     };
   }
 
-  /** One row for each key, stamped now. A failure count only records, and may overshoot by the requests in flight. */
+  /**
+   * One row for each key, stamped now. A failure count only records, and
+   * may overshoot by the requests in flight, unless the caller read it with
+   * `lockedDelay()` in the same transaction.
+   */
   async record(q: Queryable, keys: readonly string[]): Promise<void> {
     await q.query("insert into rate_events (key, at) select unnest($1::text[]), now()", [keys]);
   }

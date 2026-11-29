@@ -30,7 +30,7 @@ before(async () => {
   });
   app.get("/api/enforce/:wait", async (req) => {
     const wait = Number((req.params as { wait: string }).wait);
-    enforce(wait === 0 ? null : wait);
+    enforce(wait === 0 ? null : wait, "signin:ip", req.log);
     return { allowed: true };
   });
   app.post("/api/body", async (req) => parseBody(Body, req.body));
@@ -62,12 +62,20 @@ describe("route refusals", () => {
   });
 
   test("enforce passes a null verdict and turns a wait into 429 with Retry-After", async () => {
+    const from = log.lines.length;
     const allowed = await app.inject({ url: "/api/enforce/0" });
     assert.equal(allowed.statusCode, 200);
+    assert.ok(!log.lines.slice(from).some((l) => l.includes('"rate limited"')), "an allowed request writes no line");
     const limited = await app.inject({ url: "/api/enforce/42" });
     assert.equal(limited.statusCode, 429);
     assert.deepEqual(limited.json(), { error: "rate_limited" });
     assert.equal(limited.headers["retry-after"], "42");
+    const lines = log.entries().filter((e) => e.msg === "rate limited");
+    assert.deepEqual(
+      lines.map(({ limit }) => limit),
+      ["signin:ip"],
+      "one line naming the family",
+    );
   });
 
   test("parseBody answers invalid_body with the first failing field's path and never zod's message", async () => {

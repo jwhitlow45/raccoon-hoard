@@ -108,6 +108,13 @@ function linesSince(from: number): Record<string, unknown>[] {
     .map((line) => JSON.parse(line) as Record<string, unknown>);
 }
 
+/** The families of the `rate limited` lines written since `from`. */
+function limitedSince(from: number): unknown[] {
+  return linesSince(from)
+    .filter((l) => l.msg === "rate limited")
+    .map((l) => l.limit);
+}
+
 describe("GET /api/config", () => {
   test("says who can sign up, that the server has no email and needs no Turnstile check", async () => {
     const read = async () => (await app.inject({ url: "/api/config" })).json();
@@ -279,9 +286,11 @@ describe("signing up from an invite", () => {
     assert.equal((await signUp({ invite: (await invite()).token }, { ip })).statusCode, 201);
     const inv = await invite();
     const before = hasher.hashes;
+    const from = log.lines.length;
     const res = await signUp({ invite: inv.token }, { ip });
     assert.equal(res.statusCode, 429);
     assert.deepEqual(res.json(), { error: "rate_limited" });
+    assert.deepEqual(limitedSince(from), ["redeem:ip"]);
     assert.ok(Number(res.headers["retry-after"]) > 3_500);
     assert.equal(hasher.hashes, before);
     assert.equal(await uses(inv.id), 0);
@@ -290,8 +299,10 @@ describe("signing up from an invite", () => {
   test("a client address slowed by failed sign-ins is slowed here too", async () => {
     const ip = freshIp();
     await pool.query("insert into rate_events (key, at) select $1, now() from generate_series(1, 20)", [limitKey.signinIp(ip)]);
+    const from = log.lines.length;
     const res = await signUp({ invite: (await invite()).token }, { ip });
     assert.equal(res.statusCode, 429);
+    assert.deepEqual(limitedSince(from), ["signin:ip"]);
   });
 
   test("signing up ends the session the device's cookie named", async () => {
@@ -318,6 +329,36 @@ describe("races between app instances", () => {
         assert.equal(await uses(inv.id), 1);
         assert.equal(await rows(limitKey.signinIp(ip)), 1);
       }
+    } finally {
+      await other.close();
+      await otherPool.end();
+    }
+  });
+
+  test("a burst probing taken addresses from one client address, across two instances, records exactly the free 20 before the delay answers", async () => {
+    const otherPool = new pg.Pool({ connectionString: db.url });
+    const other = await buildApp({ config, pool: otherPool, log, dist: null, hasher });
+    try {
+      const taken: string[] = [];
+      for (let i = 0; i < 8; i++) {
+        const email = address();
+        assert.equal((await signUp({ invite: (await invite()).token, email })).statusCode, 201);
+        taken.push(email);
+      }
+      const inv = await invite({ uses: 50 });
+      const ip = freshIp();
+      const before = hasher.hashes;
+      const from = log.lines.length;
+      const answers = await Promise.all(
+        Array.from({ length: 40 }, (_, i) => signUp({ invite: inv.token, email: taken[i % taken.length] }, { ip, on: i % 2 === 0 ? app : other })),
+      );
+      const counts = new Map<number, number>();
+      for (const res of answers) counts.set(res.statusCode, (counts.get(res.statusCode) ?? 0) + 1);
+      assert.deepEqual(Object.fromEntries(counts), { 409: 20, 429: 20 });
+      assert.equal(await rows(limitKey.signinIp(ip)), 20);
+      assert.equal(hasher.hashes, before, "no answer reached the hash");
+      assert.deepEqual(limitedSince(from), Array.from({ length: 20 }, () => "signin:ip"));
+      assert.equal(await uses(inv.id), 0);
     } finally {
       await other.close();
       await otherPool.end();

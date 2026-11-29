@@ -41,9 +41,9 @@ export async function registerSignInRoutes(app: FastifyInstance, deps: AuthDeps)
       // Every attempt takes a slot, whatever its result, before anything
       // reads the account. Then the failure delay, and the success budget
       // read now so a sign-in it would refuse never costs a hash.
-      enforce(await withTx(pool, (tx) => limits.reserve(tx, limitKey.signinTry(ip), SIGNIN_TRY.seconds, SIGNIN_TRY.limit)));
-      enforce(await limits.growingDelay(limitKey.signinIp(ip)));
-      enforce(await budgetSpent(limits, limitKey.signinOk(ip), SIGNIN_OK));
+      enforce(await withTx(pool, (tx) => limits.reserve(tx, limitKey.signinTry(ip), SIGNIN_TRY.seconds, SIGNIN_TRY.limit)), "signin:try", req.log);
+      enforce(await limits.growingDelay(limitKey.signinIp(ip)), "signin:ip", req.log);
+      enforce(await budgetSpent(limits, limitKey.signinOk(ip), SIGNIN_OK), "signin:ok", req.log);
 
       // The Turnstile challenge for a typed address with 10 or more failures
       // in the last hour (section 6) goes here: before the lookup, so it
@@ -65,7 +65,7 @@ export async function registerSignInRoutes(app: FastifyInstance, deps: AuthDeps)
       let signedIn;
       try {
         signedIn = await withTx(pool, async (tx) => {
-          enforce(await limits.reserve(tx, limitKey.signinOk(ip), SIGNIN_OK.seconds, SIGNIN_OK.limit));
+          enforce(await limits.reserve(tx, limitKey.signinOk(ip), SIGNIN_OK.seconds, SIGNIN_OK.limit), "signin:ok", req.log);
           // Null when a password change, reset or email change committed
           // during the verify, or the account was deleted meanwhile.
           const session = await sessions.startSession(tx, req, found.id, found.authEpoch);
