@@ -27,23 +27,23 @@ export const REDACTED = "[redacted]";
 /**
  * Anything shaped like an email address. The top-level domain must be
  * letters, so a package path in a stack trace (`pg-pool@3.11.0_pg@8.23.1`)
- * reads whole. Each part has a length cap, so a long run with no `@`
- * costs a bounded scan from each start instead of a backtrack to its end.
+ * reads whole. The local part and each label have a length cap, so a long
+ * run with no `@` costs a bounded scan from each start instead of a
+ * backtrack to its end. The labels need no count cap: a dot ends each one,
+ * so they cannot trade characters while backtracking.
  */
-const EMAIL = /[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.){1,8}[A-Za-z]{2,63}/g;
+const EMAIL = /[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.)+[A-Za-z]{2,63}/g;
 
 /** The user and password in a URL such as `postgres://hoard:pw@postgres:5432/hoard`, whose host need not look like an email's. */
 const URL_USERINFO = /:\/\/[^\s/?#@]+@/g;
 
-/** The credential after a scheme such as `Bearer` or `Basic`. */
-const CREDENTIAL = /\b(Bearer|Basic|Token)\s+([A-Za-z0-9._~+/=-]+)/gi;
-
 /**
- * A short run of lowercase letters after "token" or "basic" is a word in a
- * sentence ("the token was revoked"), not a credential. Real ones carry
- * digits, capitals or symbols, or run long.
+ * The credential after a scheme such as `Bearer` or `Basic`. A word after
+ * "token" or "basic" in a sentence is replaced too: `Basic ajoo` is a real
+ * credential, so no rule can tell the two apart, and a log message can be
+ * worded around it.
  */
-const PROSE_WORD = /^[a-z]{1,19}$/;
+const CREDENTIAL = /\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]+/gi;
 
 /** What an unmatched request logs in place of its path, which can hold anything, a token in a link included. */
 export const NO_ROUTE = "(no route)";
@@ -62,7 +62,13 @@ export function scrubText(text: string): string {
   return text
     .replace(URL_USERINFO, `://${REDACTED}@`)
     .replace(EMAIL, REDACTED)
-    .replace(CREDENTIAL, (match, scheme: string, credential: string) => (PROSE_WORD.test(credential) ? match : `${scheme} ${REDACTED}`));
+    .replace(CREDENTIAL, (_match, scheme: string) => `${scheme} ${REDACTED}`);
+}
+
+/** A Buffer as JSON writes it, which is how one in a child logger's bindings reaches the finished line. */
+function serializedBuffer(value: object): number | null {
+  const { type, data } = value as { type?: unknown; data?: unknown };
+  return type === "Buffer" && Array.isArray(data) && Object.keys(value).length === 2 ? data.length : null;
 }
 
 export function secretName(name: string): boolean {
@@ -81,6 +87,8 @@ export function scrubValue(value: unknown, depth = 0, ancestors = new WeakSet<ob
   if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return `[${value.byteLength} bytes]`;
   if (value instanceof Date) return Number.isNaN(value.getTime()) ? "Invalid Date" : value.toISOString();
   if (value instanceof URL) return scrubText(value.href);
+  const bufferBytes = serializedBuffer(value);
+  if (bufferBytes !== null) return `[${bufferBytes} bytes]`;
   if (ancestors.has(value) || depth >= MAX_DEPTH) return "[omitted]";
   ancestors.add(value);
   try {

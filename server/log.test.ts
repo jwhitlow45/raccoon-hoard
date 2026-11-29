@@ -44,17 +44,22 @@ describe("scrubbing", () => {
     assert.equal(scrubText("https://example.com/a?b=c"), "https://example.com/a?b=c");
   });
 
-  test("a credential after its scheme is replaced, a word in a sentence is not", () => {
-    assert.equal(scrubText("the token was revoked, basic auth failed"), "the token was revoked, basic auth failed");
-    assert.equal(scrubText("Authorization: Basic dTpw"), `Authorization: Basic ${REDACTED}`);
-    assert.equal(scrubText("bearer 4f81d0aa"), `bearer ${REDACTED}`);
-    assert.equal(scrubText(`Token ${"a".repeat(32)}`), `Token ${REDACTED}`);
+  test("a credential after its scheme is replaced, however it is spelled", () => {
+    // `ajoo` is Basic for `j:(`, and a lowercase hex token is common, so
+    // lowercase words are credentials too.
+    for (const credential of ["dTpw", "ajoo", "deadbeef", "4f81d0aa", "a".repeat(32)]) {
+      for (const scheme of ["Basic", "Bearer", "bearer", "Token"]) assert.equal(scrubText(`Authorization: ${scheme} ${credential}`), `Authorization: ${scheme} ${REDACTED}`);
+    }
+  });
+
+  test("an email address is replaced whole, however many labels its domain has", () => {
+    assert.equal(scrubText("from reader@a.b.c.d.e.f.g.h.i.example.com today"), `from ${REDACTED} today`);
   });
 
   test("scrubbing stays fast on long text that holds nothing to replace", () => {
     // Text a request can carry. The email pattern used to backtrack to the
     // end of the run from every start: 64 KB took over a second.
-    for (const text of ["a".repeat(65_536), "a.".repeat(32_768), `x@${"a.".repeat(32_768)}`, `://${"a".repeat(65_536)}`, `Token ${" ".repeat(65_536)}`]) {
+    for (const text of ["a".repeat(65_536), "a.".repeat(32_768), `x@${"a.".repeat(32_768)}`, `${"a".repeat(64)}@${"a.".repeat(32_768)}`, `${`${"a".repeat(64)}@${"a.".repeat(512)}`.repeat(60)}`, `://${"a".repeat(65_536)}`, `Token ${" ".repeat(65_536)}`]) {
       const started = performance.now();
       scrubText(text);
       const took = performance.now() - started;
@@ -129,6 +134,11 @@ describe("the app's log", () => {
       // pino has setBindings, though Fastify's logger type leaves it out.
       (child as unknown as { setBindings(bindings: object): void }).setBindings({ password: CANARY.boundPassword });
       child.child({}).info("grandchild line");
+      // A Buffer in bindings is already JSON's `{type, data}` when the line is scrubbed.
+      const bytes = req.log.child({ raw: Buffer.from(CANARY.cookie) });
+      bytes.info("buffer child line");
+      (bytes as unknown as { setBindings(bindings: object): void }).setBindings({ raw: Buffer.from(CANARY.cookie) });
+      bytes.info("buffer bound line");
       return { ok: true };
     });
     await app.ready();
@@ -179,5 +189,12 @@ describe("the app's log", () => {
   test("a child logger's lines are written", () => {
     assert.ok(log.entries().some((e) => e.msg === "child line"));
     assert.ok(log.entries().some((e) => e.msg === "grandchild line"));
+  });
+
+  test("a Buffer in a child logger's bindings is written as its size, never its bytes", () => {
+    for (const msg of ["buffer child line", "buffer bound line"]) {
+      const entry = log.entries().find((e) => e.msg === msg);
+      assert.equal(entry?.raw, `[${CANARY.cookie.length} bytes]`, msg);
+    }
   });
 });
