@@ -20,10 +20,9 @@ beyond their role. The limits listed under "What you cannot expect" are not
 vulnerabilities, but a report that one of them reaches further than the
 assurance case says is.
 
-This policy covers the software, on any server. Abuse, unwanted content or
-a problem with an account on the public server that the maintainer runs
-goes through that server's report button or the contact in its terms of
-use, unless the cause is a flaw in the software.
+This policy covers the software, on any server. A problem with an account
+on a particular server goes to whoever runs that server, unless the cause
+is a flaw in the software.
 
 ## Report a vulnerability
 

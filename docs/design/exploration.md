@@ -524,9 +524,9 @@ from CREDITS.md.
 
 J's answers on 2026-11-29:
 
-1. **Hosting.** Self-hosted software, and J also runs a public server as a
-   lasting free host, not a demo that resets
-   ([section 14](#14-js-public-server)).
+1. **Hosting.** Self-hosted software only. J runs an ordinary instance on
+   J's own domain for friends, invite only, with a demo campaign
+   ([section 14](#14-js-server)). It is not a public service.
 2. **Player privacy.** "Only me" means the player alone, never the DM. "Me
    and the DM" is the shared choice.
 3. **No AI text features**, such as a recap written from the log, on top of
@@ -537,11 +537,6 @@ J's answers on 2026-11-29:
 6. **Name: Raccoon Hoard** ([section 13](#13-names)).
 7. **Game systems.** D&D 2024 first, with 2014 and other common RPGs
    planned ([Other editions and game systems](#other-editions-and-game-systems)).
-8. **Minimum age** on J's server: 13, or the age of digital consent in the
-   user's country where that is higher (up to 16 in parts of the EU), the
-   rule Discord uses. J left the choice to the recommendation. Sign-up asks
-   the user to confirm it, and the terms state it. Younger teen players
-   stay in, and parental consent is never needed.
 
 ## 13. Names
 
@@ -549,52 +544,36 @@ J chose **Raccoon Hoard**: raccoons hoard shiny things, DMs hoard lore, and
 dragons hoard treasure. The repository is `raccoon-hoard`. In prose the app
 is "Raccoon Hoard", beside "RaccoonVTT". A web search on 2026-11-28 found
 no product by that name, which is not a trademark search, so a trademark
-check is worth doing before the public server launches.
+check is worth doing before the repository goes public.
 
 The other names considered were Raccoon Scribe (the working name), Raccoon
 Trove, Raccoon Ledger (close to Dungeon Ledger, a similar tool) and Raccoon
 Codex (now also suggests OpenAI's coding tool).
 
-## 14. J's public server
+## 14. J's server
 
-The software stays self-hosted, and J runs one public server so people can
-try it. Everything here applies to that server, and a self-hoster turns on
-only what they need. The software's guarantees are in the assurance case,
-and the server's promises go in its own terms and privacy policy.
+J: "the free host site will likely be just a normal instance that is open to
+the internet that I'll have a demo running on at a bespoke domain so don't
+consider it public actually it'll just be for friends".
 
-- **Sign-up** stays open, behind Turnstile and slow rate limits per IP and
-  site-wide, as RaccoonVTT limits room creation. An account must confirm
-  its email before it can invite anyone or make a share link.
-- **Email** goes through an SMTP provider for confirmation, password resets
-  and invites. Messages carry links, never passwords or note text.
-- **Quotas** per account and per campaign for storage, campaigns, members
-  and uploads, set by the server's owner.
-- **Terms of use and a privacy policy** for J's server, written before
-  launch. They say who runs it, what is stored and why, which outside
-  services see what (email provider, the tunnel or proxy, Turnstile), how
-  long data is kept, the minimum age, and how to reach the owner.
-- **Account deletion and export.** A user downloads their campaigns and
-  notes, and deletes their account. Deleting removes their private notes at
-  once, and leaves campaign content they wrote for the campaign's DMs to
-  keep or delete.
-- **Reports and takedowns.** A report button on every public share link and
-  upload, an owner's admin page to hide content and suspend accounts, and a
-  copyright takedown address. Groups paste text from books they own, which
-  is fine in a private campaign but not on a public share link, so the
-  terms say that.
-- **The owner's access.** The server's owner can read the database, as on
-  any host. The privacy policy says the owner opens a private campaign only
-  to handle a report or a legal demand, and the admin page records each such
-  access.
-- **Retention.** The server is a lasting free host, so a campaign stays
-  until its DMs delete it and an account until its owner deletes it. Long
-  idle accounts are the one exception the terms may set: after a long
-  quiet stretch (two years, say) and several emailed warnings, an account
-  with no campaign activity is removed, which keeps storage bounded on a
-  free server.
-- **Capacity.** Quotas, the sign-up limits and storage alerts protect a
-  free server from one account filling it, and the terms say the service
-  comes with no uptime promise.
+So J's server is an ordinary self-hosted instance, and nothing in the app is
+built for strangers. It is still on the internet, so it gets everything any
+internet-facing server gets:
+
+- **Invite only.** Sign-up is invite only, the default for every server.
+  J invites friends by link, and the sign-up and sign-in limits, optional
+  Turnstile and argon2 queue from RaccoonVTT stay on.
+- **Email** for confirmation, resets and invites when SMTP is set.
+  Without SMTP the owner resets passwords with the admin command.
+- **A demo campaign.** The app ships a sample campaign of invented content
+  and SRD material, with no third-party art, that any user can open or copy
+  to see every feature filled in. J's friends start there.
+- **Account deletion and export**, as on every server.
 - **Backups** are encrypted and kept off the server, since they hold emails
   and private notes. Restores are tested, as RaccoonVTT's backups are.
 - **Logs** hold no passwords, tokens, emails or note text, as in RaccoonVTT.
+
+Left out, since there are no strangers: terms of use and a privacy policy
+for the public, a report and takedown flow, a minimum-age gate, quotas aimed
+at strangers, and the idle-account cleanup. Each comes back only if the
+server is ever opened to the public.
