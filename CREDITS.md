@@ -1,16 +1,17 @@
 # Credits
 
-Every image Raccoon Hoard ships is existing art published under an open
-license, and none of it is AI generated. Changes to these files are
-mechanical only, such as format conversion, resizing and cropping.
+Every image, icon and font Raccoon Hoard ships is existing work published
+under an open license, and none of it is AI generated. Changes are
+mechanical only, such as format conversion, subsetting, resizing and
+cropping.
 
 Raccoon Hoard's own code is under the GNU Affero General Public License
 v3.0 (see [LICENSE](LICENSE)). Everything listed here keeps its own license,
 named with it.
 
-The app ships no third-party art or game content yet. Each file added gets
-a section here, with a table of its files, author, license and source URL,
-in the same change that adds it.
+Apart from the interface icons below, the app ships no third-party art or
+game content yet. Each file added gets a section here, with a table of its
+files, author, license and source URL, in the same change that adds it.
 
 ## Shared code
 
@@ -124,4 +125,28 @@ INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
 DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
+```
+
+## Interface icons
+
+The icons in `client/components/Icon.tsx` are path data copied from [Lucide](https://github.com/lucide-icons/lucide) ([lucide.dev](https://lucide.dev)), version 0.525.0, used under the ISC License. The app does not ship the Lucide package. Portions of Lucide come from Feather by Cole Bemis, under the MIT License, as the copyright line below says. The icons copied, by Lucide's names:
+
+`eye`, `lock`, `menu`, `x`.
+
+```
+ISC License
+
+Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2022.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```

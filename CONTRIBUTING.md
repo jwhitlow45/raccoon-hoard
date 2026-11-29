@@ -46,6 +46,7 @@ published under one of these licenses, stated by its rights holder:
 - CC BY 3.0 or 4.0
 - CC BY-SA 3.0 or 4.0
 - the SIL Open Font License, for fonts
+- the ISC or MIT License, for interface icon path data such as Lucide's
 
 Never NC, ND, custom terms, personal-use terms or a paid pack. A work whose
 page and license file disagree is out. Reject a pack with an explicit AI
