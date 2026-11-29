@@ -1,10 +1,10 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import type pg from "pg";
 import type { ApiErrorCode } from "#shared/apiErrors.ts";
 import type { Config } from "./config.ts";
-import { registerSecurity } from "./http/security.ts";
+import { registerSecurity, securityHeaders } from "./http/security.ts";
 import { registerStatic } from "./http/static.ts";
 import { loggerOptions, type LogDestination } from "./log.ts";
 
@@ -40,18 +40,26 @@ export async function buildApp({ config, pool, log, dist }: AppDeps): Promise<Fa
     // so a stop never waits out a client's keep-alive.
     forceCloseConnections: true,
     bodyLimit: 64 * 1024,
+    // A URL Fastify cannot decode is refused before any hook runs, so this
+    // answer sets the security headers itself and never echoes the path.
+    frameworkErrors: (_err, _req, reply: FastifyReply) => {
+      void reply
+        .code(400)
+        .headers(securityHeaders(config))
+        .send({ error: "bad_request" satisfies ApiErrorCode });
+    },
   });
   app.server.headersTimeout = 96_000;
 
-  // An unexpected failure is logged and answered with a bare code: Fastify's
-  // default would send the error's own message and code, such as a database
-  // address, to anyone who can trigger it. Client errors from Fastify itself
-  // (a malformed body, a wrong content type) keep their default answers.
-  app.setErrorHandler((err: FastifyError, req, reply) => {
-    const status = err.statusCode ?? 500;
-    if (status < 500) throw err;
+  // Every failure is answered with a bare code, never the error's message,
+  // which can hold a database address or anything else a library put in
+  // it. A client's own mistake keeps its status. Anything else is logged
+  // and answered 500, whatever status it carries.
+  app.setErrorHandler((err: unknown, req, reply) => {
+    const status = clientErrorStatus(err);
+    if (status !== null) return reply.code(status).send({ error: "bad_request" satisfies ApiErrorCode });
     req.log.error({ err }, "request failed");
-    return reply.code(status).send({ error: "internal" satisfies ApiErrorCode });
+    return reply.code(500).send({ error: "internal" satisfies ApiErrorCode });
   });
 
   // Headers and CSRF before anything else, so they cover every route.
@@ -73,6 +81,21 @@ export async function buildApp({ config, pool, log, dist }: AppDeps): Promise<Fa
   }
 
   return app;
+}
+
+/**
+ * The status of a client's own mistake: one of Fastify's errors (a body too
+ * large, a wrong content type) or a JSON body that does not parse, which
+ * Fastify marks 400 with no code of its own. Null for anything else, such
+ * as a library's error whose status describes some other request.
+ */
+function clientErrorStatus(err: unknown): number | null {
+  if (typeof err !== "object" || err === null) return null;
+  const { statusCode, code } = err as { statusCode?: unknown; code?: unknown };
+  if (typeof statusCode !== "number" || statusCode < 400 || statusCode > 499) return null;
+  const fastifys = typeof code === "string" && code.startsWith("FST_");
+  const unparsedBody = err instanceof SyntaxError && statusCode === 400;
+  return fastifys || unparsedBody ? statusCode : null;
 }
 
 async function databaseAnswers(pool: pg.Pool, log: FastifyInstance["log"]): Promise<boolean> {

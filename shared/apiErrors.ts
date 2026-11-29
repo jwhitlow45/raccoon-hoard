@@ -4,6 +4,6 @@
  * code the server never sends fails the typecheck instead of quietly never
  * matching. Each milestone adds the codes its routes answer.
  */
-export const API_ERROR_CODES = ["cross_origin", "internal", "not_found"] as const;
+export const API_ERROR_CODES = ["bad_request", "cross_origin", "internal", "not_found"] as const;
 
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];

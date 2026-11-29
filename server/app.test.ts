@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, InjectOptions } from "fastify";
 import type pg from "pg";
 import { buildApp } from "./app.ts";
 import { contentSecurityPolicy } from "./http/security.ts";
@@ -28,6 +28,16 @@ before(async () => {
   app.get("/api/boom", async () => {
     throw new Error("connect to postgres://hoard:hunter2@db/hoard failed");
   });
+  // Errors whose status is not the client's doing, as a library can throw them.
+  app.get("/api/redirect-error", async () => {
+    throw Object.assign(new Error("upstream said: internal-address 10.0.0.5"), { statusCode: 302 });
+  });
+  app.get("/api/library-400", async () => {
+    throw Object.assign(new Error("upstream said: internal-address 10.0.0.6"), { statusCode: 400 });
+  });
+  app.get("/api/throw-null", async () => {
+    throw null;
+  });
   await app.ready();
 });
 
@@ -38,9 +48,16 @@ after(async () => {
 });
 
 describe("every response carries the security headers", () => {
-  for (const url of ["/healthz", "/", "/campaigns/somewhere", "/api/missing", `/${ASSET}`]) {
-    test(url, async () => {
-      const res = await app.inject({ url });
+  const requests: { name: string; inject: InjectOptions }[] = [
+    ...["/healthz", "/", "/campaigns/somewhere", "/api/missing", `/${ASSET}`].map((url) => ({ name: url, inject: { url } })),
+    { name: "a URL that does not decode", inject: { url: "/%zz" } },
+    { name: "a cross-site POST", inject: { method: "POST" as const, url: "/api/echo", headers: { "content-type": "application/json", "sec-fetch-site": "cross-site" }, payload: "{}" } },
+    { name: "a wrong content type", inject: { method: "POST" as const, url: "/api/echo", headers: { "content-type": "text/plain", "sec-fetch-site": "same-origin" }, payload: "{}" } },
+    { name: "an unexpected error", inject: { url: "/api/boom" } },
+  ];
+  for (const { name, inject } of requests) {
+    test(name, async () => {
+      const res = await app.inject(inject);
       assert.equal(res.headers["content-security-policy"], contentSecurityPolicy());
       assert.equal(res.headers["referrer-policy"], "no-referrer");
       assert.equal(res.headers["x-content-type-options"], "nosniff");
@@ -87,6 +104,7 @@ describe("cross-site requests", () => {
   test("a text/plain body, the one a cross-site form sends without a preflight, is refused", async () => {
     const res = await app.inject({ method: "POST", url: "/api/echo", headers: { "content-type": "text/plain", "sec-fetch-site": "same-origin" }, payload: '{"a":1}' });
     assert.equal(res.statusCode, 415);
+    assert.deepEqual(res.json(), { error: "bad_request" });
   });
 });
 
@@ -123,6 +141,30 @@ describe("failures", () => {
     assert.deepEqual(res.json(), { error: "internal" });
     assert.ok(!res.body.includes("hunter2"));
     assert.ok(log.text.includes("request failed"));
+    assert.ok(!log.text.includes("hunter2"), "the URL's password stays out of the log too");
+  });
+
+  test("a client's own mistake keeps its status, with a bare code and never the error's message", async () => {
+    const same = { "content-type": "application/json", "sec-fetch-site": "same-origin" };
+    for (const [payload, status] of [["{not json", 400], ["", 400], [`{"a":"${"x".repeat(70 * 1024)}"}`, 413]] as const) {
+      const res = await app.inject({ method: "POST", url: "/api/echo", headers: same, payload });
+      assert.equal(res.statusCode, status, payload.slice(0, 12));
+      assert.deepEqual(res.json(), { error: "bad_request" });
+    }
+  });
+
+  test("an error whose status is not the client's doing is a 500 with a bare code", async () => {
+    for (const url of ["/api/redirect-error", "/api/library-400", "/api/throw-null"]) {
+      const res = await app.inject({ url });
+      assert.equal(res.statusCode, 500, url);
+      assert.deepEqual(res.json(), { error: "internal" }, url);
+    }
+  });
+
+  test("a URL that does not decode is refused with a bare code and never echoed", async () => {
+    const res = await app.inject({ url: "/%zz-path-canary" });
+    assert.equal(res.statusCode, 400);
+    assert.deepEqual(res.json(), { error: "bad_request" });
   });
 
   test("/healthz says when the database does not answer, and names neither its address nor its password", async () => {
