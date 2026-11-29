@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import type { Account } from "#shared/accounts.ts";
 import { ApiError } from "./api.ts";
-import { accountChanged, loadSession, reloadAccount, sessionGeneration, sessionState as snapshot, signedIn, signedOut } from "./session.ts";
+import { accountChanged, loadSession, reloadAccount, sessionGeneration, sessionState as snapshot, signedIn, signedOut, signOutFailed } from "./session.ts";
 
 /**
  * The session store and late answers (docs/design/m1-accounts.md,
@@ -146,4 +146,26 @@ test("asking again after a change made from a link follows the server: the new a
   globalThis.fetch = (() => Promise.reject(new TypeError("offline"))) as typeof fetch;
   await reloadAccount(sessionGeneration());
   assert.deepEqual(accountNow(), BREE, "a failed ask leaves the store as it is");
+});
+
+test("a sign-out that fails with a live session in the browser shows that account signed in, with the words, until a sign-in or sign-out", async () => {
+  await ready(CORIN);
+  const since = sessionGeneration();
+  signOutFailed(BREE, "Can't reach the server.", since);
+  let now = snapshot();
+  assert.deepEqual(now.status === "ready" && { account: now.account, failed: now.signOutFailed }, { account: BREE, failed: "Can't reach the server." });
+  assert.notEqual(sessionGeneration(), since, "a new sign-in, so answers begun before it change nothing");
+  accountChanged({ ...BREE, displayName: "Bree of the Vale" }, sessionGeneration());
+  now = snapshot();
+  assert.equal(now.status === "ready" && now.signOutFailed, "Can't reach the server.", "an account change keeps the words");
+  signedOut();
+  now = snapshot();
+  assert.deepEqual(now.status === "ready" && { account: now.account, failed: now.signOutFailed }, { account: null, failed: undefined });
+  signOutFailed(BREE, "late", sessionGeneration() - 1);
+  now = snapshot();
+  assert.equal(now.status === "ready" && now.account, null, "a failure begun before a sign-out since changes nothing");
+  signOutFailed(BREE, "again", sessionGeneration());
+  signedIn(CORIN);
+  now = snapshot();
+  assert.deepEqual(now.status === "ready" && { account: now.account, failed: now.signOutFailed }, { account: CORIN, failed: undefined });
 });

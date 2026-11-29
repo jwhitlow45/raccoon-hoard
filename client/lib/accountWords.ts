@@ -67,6 +67,15 @@ export function changeSent(email: string): string {
   return `Check your email at ${email} to finish.`;
 }
 
+/**
+ * "Signing out didn't finish, so this device is still signed in as
+ * bree@example.com.", above a signed-in page when a sign-out failed with
+ * a live session in the browser, which Appendix F leaves out.
+ */
+export function stillSignedIn(email: string): string {
+  return `Signing out didn't finish, so this device is still signed in as ${email}.`;
+}
+
 /** "Waiting for you to confirm new@example.com.", under the address while a change waits for its link. */
 export function changeWaiting(email: string): string {
   return `Waiting for you to confirm ${email}.`;

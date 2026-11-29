@@ -6,6 +6,7 @@ import { DayOne } from "./components/DayOne.tsx";
 import { EmptySection } from "./components/EmptySection.tsx";
 import { card, muted, pageHeading } from "./components/Form.tsx";
 import { SignedOutShell } from "./components/SignedOutShell.tsx";
+import { SignOutFailed } from "./components/SignOutFailed.tsx";
 import { commonWords } from "./lib/accountWords.ts";
 import { navigate, useLocation } from "./lib/navigation.ts";
 import { needsSession, parseRoute, signInPath } from "./lib/router.ts";
@@ -82,7 +83,12 @@ export function App() {
   if (signedOutPage) return <SignedOutShell>{signedOutPage}</SignedOutShell>;
   if (!account || (route.name !== "account" && route.name !== "campaign")) return null;
   // Only a server with email confirms an address, so only there does an unconfirmed one ask.
-  const banner = (narrow: boolean) => (session.config.email && account.emailConfirmed === false ? <ConfirmBanner account={account} narrow={narrow} /> : null);
+  const banner = (narrow: boolean) => (
+    <>
+      {session.signOutFailed !== undefined && <SignOutFailed account={account} words={session.signOutFailed} narrow={narrow} />}
+      {session.config.email && account.emailConfirmed === false && <ConfirmBanner account={account} narrow={narrow} />}
+    </>
+  );
   if (route.name === "account") {
     return (
       <CampaignShell account={account} section={ACCOUNT} pathname={pathname}>

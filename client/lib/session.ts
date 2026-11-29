@@ -17,7 +17,12 @@ export type SessionState =
   | { status: "loading" }
   /** Neither answer arrived, so the page says why, with a way to try again. */
   | { status: "failed"; error: unknown }
-  | { status: "ready"; config: ServerConfig; account: Account | null };
+  /**
+   * `signOutFailed` holds the words for a sign-out that failed after a
+   * late password change put a live session back in the browser, which
+   * the signed-in pages show with **Sign out** again.
+   */
+  | { status: "ready"; config: ServerConfig; account: Account | null; signOutFailed?: string };
 
 let state: SessionState = { status: "loading" };
 let generation = 0;
@@ -66,7 +71,7 @@ export async function loadSession(): Promise<void> {
 /** This device just signed in or signed up as `account`. */
 export function signedIn(account: Account): void {
   generation++;
-  if (state.status === "ready") set({ ...state, account });
+  if (state.status === "ready") set({ status: "ready", config: state.config, account });
 }
 
 /**
@@ -78,7 +83,20 @@ export function signedIn(account: Account): void {
 export function signedOut(since: number = generation): void {
   if (since !== generation) return;
   generation++;
-  if (state.status === "ready") set({ ...state, account: null });
+  if (state.status === "ready") set({ status: "ready", config: state.config, account: null });
+}
+
+/**
+ * A sign-out begun under `since` failed while the browser holds a live
+ * session of `account`, which a late password change's answer put there
+ * (D-261129-38). The device is signed in as that account again, so the
+ * screen says so, with `words` for why, rather than show it signed out.
+ * A sign-in or sign-out since then wins, as for `signedOut()`.
+ */
+export function signOutFailed(account: Account, words: string, since: number): void {
+  if (since !== generation) return;
+  generation++;
+  if (state.status === "ready") set({ status: "ready", config: state.config, account, signOutFailed: words });
 }
 
 /** A change to the account, from an answer to a request begun under `since`. Ignored once the device has signed in or out since. */

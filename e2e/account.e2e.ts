@@ -471,6 +471,49 @@ describe("answers that arrive late", () => {
   }
 });
 
+describe("a sign-out that fails after a late password change", () => {
+  test("keeps the device signed in on screen, says why, and Sign out again signs it out", async () => {
+    const account = await signedUpAccount(server, { displayName: "Bree" });
+    const { context, page } = await open(PHONE, "/account", account.cookie);
+    try {
+      const late = holdAnswers(page, "**/api/account/password");
+      await late.start();
+      await area(page, "Password").getByLabel("Current password").fill(PASSWORD);
+      await area(page, "Password").getByLabel("New password").fill(NEW_PASSWORD);
+      await area(page, "Password").getByRole("button", { name: "Change password" }).tap();
+      await late.next();
+      // Late enough that the token the change replaced no longer signs the session out (D-261129-40).
+      await db.query("update auth_sessions s set rotated_at = now() - interval '3 minutes' from users u where u.id = s.user_id and u.email = $1", [account.email]);
+      await page.getByRole("button", { name: "Account: Bree" }).tap();
+      await page.getByRole("button", { name: "Sign out" }).tap();
+      await page.waitForURL(`${server.origin}/signin`);
+      assert.equal(await liveSessions(account.email), 1);
+
+      // The second sign-out, sent with the cookie the late answer sets, gets no answer.
+      const refuse = (route: Route) => (route.request().method() === "DELETE" ? route.abort("internetdisconnected") : route.fallback());
+      await page.route("**/api/session", refuse);
+      await late.release();
+      const banner = page.getByRole("region", { name: "Still signed in" });
+      await banner.getByText(`Signing out didn't finish, so this device is still signed in as ${account.email}. Can't reach the server. Check your connection and try again.`).waitFor();
+      await page.getByRole("button", { name: "Account: Bree" }).waitFor();
+      assert.match(await focused(page), /^p: Signing out didn't finish/, "its words take focus");
+      assert.equal(await liveSessions(account.email), 1, "the rotated session is still live, as the screen says");
+      await layoutOk(page, PHONE, "sign-out-failed");
+
+      await banner.getByRole("button", { name: "Sign out" }).tap();
+      await banner.getByText("Can't reach the server. Check your connection and try again.", { exact: true }).waitFor();
+      await page.unroute("**/api/session", refuse);
+      await banner.getByRole("button", { name: "Sign out" }).tap();
+      await page.waitForURL(`${server.origin}/signin`);
+      await page.getByRole("heading", { name: "Sign in" }).waitFor();
+      assert.equal(await liveSessions(account.email), 0);
+      assert.equal(await page.getByRole("region", { name: "Still signed in" }).count(), 0);
+    } finally {
+      await context.close();
+    }
+  });
+});
+
 describe("two tabs", () => {
   test("a sign-out in one tab while another tab's password change is in flight ends the rotated session (D-261129-40)", async () => {
     const account = await signedUpAccount(server, { displayName: "Bree" });

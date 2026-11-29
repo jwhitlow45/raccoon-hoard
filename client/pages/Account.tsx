@@ -5,7 +5,8 @@ import { breaksAnywhere, card, emailInput, muted, NewPasswordField, pageHeading,
 import { changeSent, changeWaiting, commonWords, PASSWORD_REASONS, passwordWords, reauthSlowedWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, changeEmail, changeName, changePassword, deleteAccount, endSession, getSessions, signOut, signOutOthers } from "../lib/api.ts";
 import { navigate } from "../lib/navigation.ts";
-import { accountChanged, sessionGeneration, signedOut } from "../lib/session.ts";
+import { outcomeReplacesControl } from "../lib/outcomeFocus.ts";
+import { accountChanged, sessionGeneration, signedOut, signOutFailed } from "../lib/session.ts";
 import { color, font, leading, space, weight } from "../lib/theme.ts";
 
 /**
@@ -220,19 +221,24 @@ function NameCard({ account }: { account: AccountData }) {
 /**
  * A password change rotates this device's session, and its answer sets the
  * new token's cookie. When that answer comes after this device signed out
- * or in again, the sign-out went with the old token, so it ended nothing,
- * and the cookie the answer just set holds a live session the screen does
- * not show. Sign out once more with it (D-261129-38). The cookie that was
- * there before the answer is gone either way, so the screen shows this
- * device signed out.
+ * or in again, the cookie the answer just set can hold a live session the
+ * screen does not show: the sign-out went with the old token, which ends
+ * the session only within 2 minutes of the change (D-261129-40). Sign out
+ * once more with it (D-261129-38). The cookie that was there before the
+ * answer is gone either way, so the screen shows this device signed out.
+ * If that sign-out fails, the browser still holds `changed`'s session, so
+ * the screen shows that account signed in, with the failure and **Sign
+ * out** again.
  */
-async function signOutRotated(): Promise<void> {
+async function signOutRotated(changed: AccountData): Promise<void> {
   const since = sessionGeneration();
   try {
     await signOut();
-  } catch {
-    // The page can do no more for a sign-out that fails here: the session
-    // ends at its expiry, or at Signed-in devices on another device.
+  } catch (err) {
+    // The screen it shows next is a new one, whose words take focus.
+    outcomeReplacesControl();
+    signOutFailed(changed, commonWords(err), since);
+    return;
   }
   signedOut(since);
 }
@@ -269,7 +275,7 @@ function PasswordCard({ onChanged, email }: { onChanged: () => void; email: bool
     try {
       const changed = await changePassword(current, next);
       if (sessionGeneration() !== since) {
-        await signOutRotated();
+        await signOutRotated(changed);
         return;
       }
       accountChanged(changed, since);
