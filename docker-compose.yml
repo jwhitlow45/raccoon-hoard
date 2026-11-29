@@ -1,6 +1,10 @@
 # Development. `pnpm db:up` starts postgres only, which is all `pnpm dev`
 # and the tests need. The production deployment is docker-compose.server.yml.
 #
+# `docker compose up --build hoard` also runs the production image against
+# the same postgres, on http://127.0.0.1:9190, to try a build before it goes
+# to a server.
+#
 # Postgres publishes on 127.0.0.1:5436. Not 5432 or 5433, which a native
 # postgres often holds and which then wins `localhost` (it shows up as
 # `role "hoard" does not exist` against a container that looks healthy),
@@ -25,6 +29,34 @@ services:
       timeout: 5s
       retries: 10
     restart: unless-stopped
+
+  # The image docker-compose.server.yml runs, with the same read-only root,
+  # tmpfs and dropped capabilities, but published on this machine.
+  #
+  # It runs with NODE_ENV=development, because production refuses to start
+  # with a PUBLIC_ORIGIN that is not https. Open exactly
+  # http://127.0.0.1:9190, not localhost: the CSRF check compares Origin
+  # with PUBLIC_ORIGIN character for character.
+  hoard:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: development
+      DATABASE_URL: postgres://hoard:${POSTGRES_PASSWORD:-hoard}@postgres:5432/hoard
+      PUBLIC_ORIGIN: http://127.0.0.1:9190
+    ports:
+      - "127.0.0.1:9190:3000"
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=64m
+    init: true
+    stop_grace_period: 30s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
 
 volumes:
   hoard-dev-db:

@@ -31,6 +31,8 @@ dist
 # production.
 **/*.test.ts
 **/*.itest.ts
+server/testing.ts
+server/itesting.ts
 e2e
 test-results
 

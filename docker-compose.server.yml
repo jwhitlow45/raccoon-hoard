@@ -1,0 +1,289 @@
+# Production, behind an HTTPS front end such as a Cloudflare tunnel or a
+# reverse proxy.
+#
+#   docker compose -f docker-compose.server.yml up -d --build
+#   docker compose -f docker-compose.server.yml restart egress
+#
+# The restart is for updates: squid reads docker/squid.conf only at start,
+# and a changed bind-mounted file does not make Compose recreate `egress`.
+#
+# Modeled on raccoon-vtt's docker-compose.server.yml at commit d2768be0. The
+# nightly backup service arrives with the backups milestone.
+#
+# The shape, drawn with a tunnel as the front end:
+#
+#                 internet
+#                    |          (cloudflared dials out to Cloudflare, so no
+#             [ cloudflared ]    port on this host is open to anyone)
+#                    |
+#               hoard-edge       internal
+#                    |
+#                [ hoard ] ---- hoard-data (internal) ---- [ postgres ]
+#                    |
+#               hoard-proxy      internal
+#                    |
+#               [ egress ] ---- hoard-egress ---- the hosts docker/squid.conf allows
+#
+# There is no `ports:` key anywhere in this file, on purpose. The only way in
+# is the front end on hoard-edge.
+#
+# The three internal networks also set `gateway_mode_ipv4: isolated`, which
+# needs Docker Engine 28 or later. `internal: true` alone removes the route
+# off the subnet but leaves the bridge's gateway address, which is an address
+# on this host, so a container could still reach anything the host listens on.
+# `isolated` gives the bridge no gateway address at all.
+#
+# Two steps outside this file put the site on the internet:
+#
+#   1. The HTTPS front end (a reverse proxy or tunnel container) joins
+#      hoard-edge as an external network.
+#   2. It sends the site's hostname to http://hoard:3000.
+#
+# Secrets come from `.env` beside this file, which compose reads for the
+# ${...} substitutions below. It is gitignored and never committed. The
+# required ones use `:?`, so compose refuses to start without them instead of
+# booting half configured.
+
+name: hoard
+
+services:
+  # ----------------------------------------------------------------- app
+  hoard:
+    build: .
+    networks:
+      # One network per thing it talks to. `hoard-edge` is how the front end
+      # reaches it, `hoard-data` how it reaches postgres, `hoard-proxy` its
+      # one way out. The proxy is kept off the edge network so the front end
+      # cannot use it as an open way out.
+      hoard-edge:
+        # The front end points at http://hoard:3000. A shared proxy or tunnel
+        # may join other projects' edge networks too, where a service named
+        # `app` is common, so this name is specific to this site.
+        aliases:
+          - hoard
+      hoard-data: {}
+      hoard-proxy: {}
+    environment:
+      - NODE_ENV=production
+      - DATABASE_URL=postgres://hoard:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/hoard
+      # The exact origin, https, no trailing slash. The CSRF check compares
+      # against it character for character.
+      - PUBLIC_ORIGIN=${PUBLIC_ORIGIN:?set PUBLIC_ORIGIN in .env, for example https://hoard.example.com}
+      # Encrypts the secrets the app must be able to show again. Changing it
+      # later makes those unreadable.
+      - SECRET_KEY=${SECRET_KEY:?set SECRET_KEY in .env, made with openssl rand -base64 32}
+      # Every outbound call goes through squid, on the port that matches its
+      # trust. The app will pass these to an explicit proxy agent and never
+      # reads HTTPS_PROXY.
+      - EGRESS_STRICT_PROXY=http://egress:3128
+      - EGRESS_PUBLIC_PROXY=http://egress:3129
+    depends_on:
+      postgres:
+        condition: service_healthy
+      # Healthy, not started: squid has bound its ports by then.
+      egress:
+        condition: service_healthy
+    restart: unless-stopped
+    init: true
+    # The server's stop takes at most 25 s (server/shutdown.ts). This leaves
+    # room for it before Docker kills the process.
+    stop_grace_period: 30s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=64m
+    logging:
+      driver: local
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 768m
+          # The cap stops a runaway, nothing more.
+          pids: 256
+
+  # ------------------------------------------------------------------ db
+  postgres:
+    # Pinned by digest, as RaccoonVTT pins it.
+    image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+    networks:
+      # Only the app shares this network, and it is internal, so the database
+      # is unreachable from the host, the front end and every other
+      # container. For psql: `docker compose -f docker-compose.server.yml
+      # exec postgres psql -U hoard -d hoard`.
+      - hoard-data
+    environment:
+      POSTGRES_USER: hoard
+      # No default here, unlike the development file. Postgres reads this
+      # only when it initializes an empty data directory, so changing it later
+      # does nothing on its own. It is interpolated into DATABASE_URL, so it
+      # must be URL safe.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: hoard
+    volumes:
+      - hoard-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hoard -d hoard"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      # The official entrypoint starts as root to fix ownership of the data
+      # directory, then drops to the postgres user. These five are what that
+      # takes, and nothing else.
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    read_only: true
+    tmpfs:
+      # The unix socket and lock file, and scratch space. The data itself is
+      # on the volume.
+      - /var/run/postgresql:mode=3777,size=8m
+      - /tmp:mode=1777,size=64m
+    logging:
+      driver: local
+    deploy:
+      resources:
+        limits:
+          # The app's pool opens at most 10 connections, and postgres runs a
+          # process per connection.
+          cpus: "1.0"
+          memory: 512m
+          pids: 128
+
+  # -------------------------------------------------------------- egress
+  # The only container here that can reach the internet. Its rules and the
+  # reasoning behind them are in docker/squid.conf.
+  egress:
+    # Pinned by digest, the image RaccoonVTT tested its squid.conf against.
+    # Refresh deliberately with
+    # `docker buildx imagetools inspect ubuntu/squid:latest`.
+    image: ubuntu/squid@sha256:6a097f68bae708cedbabd6188d68c7e2e7a38cedd05a176e1cc0ba29e3bbe029
+    networks:
+      # The only container on both sides of the boundary. `hoard-proxy` is
+      # internal and carries the app. `hoard-egress` is an ordinary bridge
+      # and carries nothing else.
+      - hoard-proxy
+      - hoard-egress
+    volumes:
+      - ./docker/squid.conf:/etc/squid/squid.conf:ro
+    restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      # squid starts as root, binds its ports and drops to the `proxy` user.
+      - SETGID
+      - SETUID
+      - DAC_OVERRIDE
+    read_only: true
+    tmpfs:
+      # The image's entrypoint tails /var/log/squid to the container's
+      # output, so `docker compose logs egress` lists every destination the
+      # app asked for. In memory, so nothing accumulates on disk.
+      - /var/log/squid:mode=1777,size=32m
+      - /var/spool/squid:mode=1777,size=32m
+      - /run:mode=1777,size=8m
+      - /tmp:mode=1777,size=16m
+    healthcheck:
+      # bash's /dev/tcp, because the image has no curl, wget, nc or
+      # squidclient. Named explicitly, because /bin/sh here is dash, which has
+      # no /dev/tcp. Opening both ports proves squid is accepting.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/3128 && exec 4<>/dev/tcp/127.0.0.1/3129"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: local
+    deploy:
+      resources:
+        limits:
+          # It shuffles bytes between two sockets and caches nothing.
+          cpus: "0.5"
+          memory: 256m
+          pids: 128
+
+networks:
+  # The front end's way in. Created here and joined by the proxy or tunnel
+  # project as `external: true`. Internal, so joining it gives the front end
+  # a route to the app and nothing else, in particular not to postgres, which
+  # is on another network.
+  #
+  # All three internal networks have pinned subnets, so host firewall rules
+  # can name them and a recreate never moves them. They differ from
+  # RaccoonVTT's (192.168.206.0/24 to 192.168.208.0/24 and 172.31.243.0/28),
+  # so both stacks can run on one host. Change them if they clash with
+  # networks on your host.
+  hoard-edge:
+    name: hoard-edge
+    ipam:
+      config:
+        - subnet: 192.168.216.0/24
+    internal: true
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: br-hoard-edge
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      # Inert while the daemon gives this bridge no IPv6, but a daemon with
+      # IPv6 enabled would otherwise hand it a v6 gateway on the host.
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
+
+  # The app and the database, alone together.
+  hoard-data:
+    name: hoard-data
+    ipam:
+      config:
+        - subnet: 192.168.217.0/24
+    internal: true
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: br-hoard-data
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
+
+  # The app and the proxy, alone together.
+  hoard-proxy:
+    name: hoard-proxy
+    ipam:
+      config:
+        - subnet: 192.168.218.0/24
+    internal: true
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: br-hoard-proxy
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
+
+  # The one bridge with a route off the machine, so the one that keeps a real
+  # gateway, and squid alone could address this host through it. squid's own
+  # rules refuse every private range. The fixed bridge name keeps host
+  # firewall rules valid when the network is recreated.
+  hoard-egress:
+    name: hoard-egress
+    driver: bridge
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: br-hoard-egress
+      # No container-to-container traffic on this network. There is only one
+      # container on it, and this keeps that true.
+      com.docker.network.bridge.enable_icc: "false"
+    ipam:
+      config:
+        # Tiny, since only the egress proxy sits on it.
+        - subnet: 172.31.244.0/28
+
+volumes:
+  hoard-db:
