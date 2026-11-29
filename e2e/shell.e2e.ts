@@ -126,6 +126,33 @@ for (const size of WIDTHS) {
   });
 }
 
+describe("the menu across a resize", () => {
+  test("a menu open as the screen widens is closed when it narrows again, and opens from Menu", async () => {
+    const phone = WIDTHS[2];
+    const { context, page } = await open(phone);
+    try {
+      const sheet = page.locator("dialog[data-hoard-sheet]");
+      const menuButton = page.getByRole("button", { name: "Menu" });
+      await menuButton.tap();
+      await page.getByRole("dialog", { name: "Index" }).waitFor();
+      await page.setViewportSize({ width: WIDTHS[3].width, height: phone.height });
+      await menuButton.waitFor({ state: "detached" });
+      await page.setViewportSize({ width: phone.width, height: phone.height });
+      await menuButton.waitFor();
+      // Two frames, so the sheet's own effect, which opens it, has run before the check.
+      await page.evaluate(async () => {
+        const win = globalThis as unknown as { requestAnimationFrame(f: () => void): void };
+        for (let i = 0; i < 2; i++) await new Promise<void>((resolve) => win.requestAnimationFrame(resolve));
+      });
+      assert.equal(await sheet.evaluate((el) => (el as unknown as { open: boolean }).open), false, "the menu stays closed");
+      await menuButton.tap();
+      await page.getByRole("dialog", { name: "Index" }).waitFor();
+    } finally {
+      await context.close();
+    }
+  });
+});
+
 describe("the checks themselves", () => {
   test("a row too wide for its card fails the sideways check", async () => {
     const { context, page } = await open(WIDTHS[0]);

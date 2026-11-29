@@ -21,6 +21,9 @@ const CAMPAIGN = "New campaign";
 export function App() {
   const narrow = useNarrow();
   const [menuOpen, setMenuOpen] = useState(false);
+  // The sheet unmounts when the screen widens, and it would open by itself
+  // on the next narrowing if it were still marked open.
+  if (!narrow && menuOpen) setMenuOpen(false);
   const section = sectionAt(location.pathname);
   const index = <Index campaign={CAMPAIGN} current={section} rowHeight={narrow ? 44 : 36} />;
 
