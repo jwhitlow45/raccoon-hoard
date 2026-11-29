@@ -46,6 +46,17 @@ export const INVITED_PLACES = LANE_SIZE / 2;
  */
 export const NOTICE_PLACES = 25;
 
+/**
+ * How many security notices for one account may wait at once. A member
+ * can cause their own notices at will, a password change each, so without
+ * this one account could fill the notices' places while the relay stalls.
+ * The job being sent does not count, and one more past the cap is
+ * dropped as `lane_full`.
+ * Three waiting already tell the account's owner to look, so a fourth
+ * adds nothing they need.
+ */
+export const ACCOUNT_NOTICE_PLACES = 3;
+
 /** The security notices, which go to an account's own address after a change it should know of. */
 export const NOTICE_KINDS: ReadonlySet<MailKind> = new Set(["password_changed", "password_reset", "email_changed"]);
 

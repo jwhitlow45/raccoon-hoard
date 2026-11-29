@@ -1,7 +1,7 @@
 import type pg from "pg";
 import type { SlowLimits } from "../auth/ratelimit.ts";
 import { withTx, type Queryable } from "../auth/tx.ts";
-import { INVITED_PLACES, KIND_RULES, LANE_SIZE, NOTICE_KINDS, NOTICE_PLACES, type InviteMail, type Lane, type MailKind } from "./budgets.ts";
+import { ACCOUNT_NOTICE_PLACES, INVITED_PLACES, KIND_RULES, LANE_SIZE, NOTICE_KINDS, NOTICE_PLACES, type InviteMail, type Lane, type MailKind } from "./budgets.ts";
 import type { EmailText } from "./texts.ts";
 import { responseCodeOf, type MailTransport } from "./transport.ts";
 
@@ -112,6 +112,18 @@ function roomFor(job: MailJob, lane: Lane): number {
   return lane === "protected" && !NOTICE_KINDS.has(job.kind) ? LANE_SIZE - NOTICE_PLACES : LANE_SIZE;
 }
 
+/** Whether a job is a security notice for `accountId`, which counts against that account's waiting notices. */
+function noticeFor(job: MailJob, accountId: string): boolean {
+  return NOTICE_KINDS.has(job.kind) && job.account?.id === accountId;
+}
+
+/** Whether one more job would pass a cap on the jobs like it already waiting: invited sign-ups, or one account's notices. */
+function overCap(job: MailJob, lane: MailJob[]): boolean {
+  if (job.invite && lane.filter((waiting) => waiting.invite).length >= INVITED_PLACES) return true;
+  const accountId = job.account?.id;
+  return accountId !== undefined && NOTICE_KINDS.has(job.kind) && lane.filter((waiting) => noticeFor(waiting, accountId)).length >= ACCOUNT_NOTICE_PLACES;
+}
+
 function chargeId(kind: MailKind, to: string, accountId: string | undefined): string {
   return `${kind}\0${to}\0${accountId ?? ""}`;
 }
@@ -135,7 +147,7 @@ export class MailQueue {
     }
     const laneName = KIND_RULES[job.kind].lane(job.invite !== undefined);
     const lane = this.#lanes[laneName];
-    if (lane.length >= roomFor(job, laneName) || (job.invite && lane.filter((waiting) => waiting.invite).length >= INVITED_PLACES)) {
+    if (lane.length >= roomFor(job, laneName) || overCap(job, lane)) {
       this.#deps.log.warn({ ...fields, reason: "lane_full" satisfies DropReason }, "email dropped");
       return false;
     }

@@ -8,7 +8,7 @@ import { runSchema } from "../db.ts";
 import { insertAccount, scratchDatabase, testPool } from "../itesting.ts";
 import { loggerOptions } from "../log.ts";
 import { LogCapture } from "../testing.ts";
-import { INVITED_PLACES, inviteMailBudget, LANE_SIZE, MAIL_BUDGETS, NOTICE_PLACES, type InviteMail, type MailKind } from "./budgets.ts";
+import { ACCOUNT_NOTICE_PLACES, INVITED_PLACES, inviteMailBudget, LANE_SIZE, MAIL_BUDGETS, NOTICE_PLACES, type InviteMail, type MailKind } from "./budgets.ts";
 import { FakeTransport, RecordingLog } from "../fixtures/mailFakes.ts";
 import { MailQueue, type BoundAccount, type MailJob, type Prepared } from "./queue.ts";
 import { testEmail } from "./texts.ts";
@@ -143,7 +143,12 @@ describe("the worker", () => {
     assert.ok(queue.enqueue(job("password_changed", { to: a.email, account: a })));
     assert.ok(queue.enqueue(job("confirm", { to: a.email, account: a })));
     assert.ok(queue.enqueue(job("signup", { to: "invitee@example.com", invite: INVITE })));
-    for (let i = 3; i < LANE_SIZE; i++) assert.ok(queue.enqueue(job("password_reset", { to: a.email, account: a })), String(i));
+    // Spread over accounts, so none passes its 3 waiting notices.
+    const others = await Promise.all(Array.from({ length: Math.ceil((LANE_SIZE - 3) / ACCOUNT_NOTICE_PLACES) }, () => account()));
+    for (let i = 3; i < LANE_SIZE; i++) {
+      const m = others[i % others.length]!;
+      assert.ok(queue.enqueue(job("password_reset", { to: m.email, account: m })), String(i));
+    }
     assert.equal(queue.enqueue(job("password_reset", { to: a.email, account: a })), false);
     assert.deepEqual(queue.waiting(), { protected: LANE_SIZE, anonymous: LANE_SIZE });
   });
@@ -360,8 +365,11 @@ describe("the charge, at send time", () => {
     await spend(`mail:to:${addressKey(a.email)}`, MAIL_BUDGETS.to.limit);
     await spend("mail:members", MAIL_BUDGETS.members.limit);
     queue.enqueue(job("reset", { to: a.email, account: a, marker: "reset" }));
-    for (let i = 0; i <= MAIL_BUDGETS.notice.limit; i++) queue.enqueue(job("password_changed", { to: a.email, account: a, marker: `notice ${i}` }));
-    await drain();
+    // One at a time, so the account never has more than 3 notices waiting.
+    for (let i = 0; i <= MAIL_BUDGETS.notice.limit; i++) {
+      queue.enqueue(job("password_changed", { to: a.email, account: a, marker: `notice ${i}` }));
+      await drain();
+    }
     assert.equal(transport.sent.length, MAIL_BUDGETS.notice.limit);
     assert.ok(transport.sent.every((m) => m.email.subject.startsWith("notice")));
     assert.deepEqual(log.of("email skipped"), [
@@ -450,7 +458,12 @@ describe("an invite's share", () => {
     assert.deepEqual(log.of("email dropped").at(-1), { kind: "account_exists", accountId: member.id, reason: "lane_full" });
     assert.ok(queue.enqueue(job("password_changed", { to: member.email, account: member, marker: "notice" })));
     assert.ok(queue.enqueue(job("confirm", { to: member.email, account: member, marker: "member" })));
-    for (let i = 2; i < LANE_SIZE - INVITED_PLACES; i++) assert.ok(queue.enqueue(job("password_reset", { to: member.email, account: member })), String(i));
+    // Spread over accounts, so none passes its 3 waiting notices.
+    const others = await Promise.all(Array.from({ length: (LANE_SIZE - INVITED_PLACES - 2) / ACCOUNT_NOTICE_PLACES }, () => account()));
+    for (let i = 2; i < LANE_SIZE - INVITED_PLACES; i++) {
+      const m = others[i % others.length]!;
+      assert.ok(queue.enqueue(job("password_reset", { to: m.email, account: m })), String(i));
+    }
     assert.deepEqual(queue.waiting(), { protected: LANE_SIZE, anonymous: 0 });
     await drain();
     assert.ok(transport.sent.some((m) => m.email.subject === "notice"));
@@ -473,16 +486,37 @@ describe("an invite's share", () => {
     }
     assert.equal(queue.enqueue(job("signup", { to: "invitee@example.com", invite: INVITE })), false, "nor an invited sign-up");
     const notices = ["password_changed", "password_reset", "email_changed"] as const;
+    // Spread over accounts of their own, so none passes its 3 waiting notices.
+    const noticed = await Promise.all(Array.from({ length: Math.ceil(NOTICE_PLACES / ACCOUNT_NOTICE_PLACES) }, () => account()));
     for (let i = 0; i < NOTICE_PLACES; i++) {
       const kind = notices[i % notices.length]!;
-      // Spread over the accounts, so each stays inside its 10 notices an hour.
-      const m = members[i % members.length]!;
+      const m = noticed[i % noticed.length]!;
       assert.ok(queue.enqueue(job(kind, { to: m.email, account: m, marker: `notice ${i}` })), `${kind} ${i}`);
     }
     assert.deepEqual(queue.waiting(), { protected: LANE_SIZE, anonymous: 0 });
     assert.equal(queue.enqueue(job("password_changed", { to: members[1]!.email, account: members[1]! })), false, "a full lane is full for a notice too");
     await drain();
     for (let i = 0; i < NOTICE_PLACES; i++) assert.ok(transport.sent.some((m) => m.email.subject === `notice ${i}`), String(i));
+  });
+
+  test("with the transport blocked, one account's security notices wait in at most 3 places, the next dropped and logged, while its links and another account's notices still enqueue", async () => {
+    const [member, other] = [await account(), await account()];
+    queue.enqueue(job("signup", { to: "held@example.com", marker: "held" }));
+    await transport.started();
+    const notices = ["password_changed", "password_reset", "email_changed"] as const;
+    for (let i = 0; i < ACCOUNT_NOTICE_PLACES; i++) assert.ok(queue.enqueue(job(notices[i % notices.length]!, { to: member.email, account: member, marker: `notice ${i}` })), String(i));
+    for (const kind of notices) {
+      assert.equal(queue.enqueue(job(kind, { to: member.email, account: member })), false, kind);
+      assert.deepEqual(log.of("email dropped").at(-1), { kind, accountId: member.id, reason: "lane_full" });
+    }
+    assert.ok(queue.enqueue(job("confirm", { to: member.email, account: member, marker: "link" })), "the account's own link is not a notice");
+    assert.ok(queue.enqueue(job("password_changed", { to: other.email, account: other, marker: "other" })), "another account's notice");
+    await drain();
+    assert.ok(queue.enqueue(job("password_changed", { to: member.email, account: member, marker: "after" })), "a sent notice frees its place");
+    await drain();
+    const subjects = transport.sent.map((m) => m.email.subject);
+    for (const subject of ["notice 0", "notice 1", "notice 2", "link", "other", "after"]) assert.ok(subjects.includes(subject), subject);
+    assert.equal(subjects.length, 7, "the held send and those six, none of the dropped");
   });
 });
 

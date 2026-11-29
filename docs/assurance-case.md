@@ -614,7 +614,8 @@ The app follows the classic principles of Saltzer and Schroeder:
   neither mail strangers without end nor crowd out the notices. The
   lane's last 25 places take only security notices, so members queueing
   their own links and email changes while the relay stalls cannot crowd
-  one out either. An email change mails an address the member typed, so
+  one out either, and one account's notices wait in at most 3 places at
+  once, so one member cannot take those 25 with notices of their own. An email change mails an address the member typed, so
   its link and its "address taken" email go at most 3 an hour to one
   address from all accounts together, and at most 100 an hour
   server-wide. Both are read before the answer and charged at the send,
