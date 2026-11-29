@@ -73,10 +73,10 @@ pnpm test:e2e
 These are the typecheck (`tsc --noEmit` with TypeScript 7, for the server
 and the client), the unit tests (`*.test.ts`, property tests included), the
 client build, the integration tests against a development Postgres
-(`*.itest.ts`) and the browser tests (`e2e/*.e2e.ts`). The scaffold brings
-them under these names, as RaccoonVTT has them. A change to the containers
-or the backups also runs the backup check, `pnpm test:backup`. CI runs all
-of them on every change.
+(`*.itest.ts`) and the browser tests (`e2e/*.e2e.ts`), under the same names
+RaccoonVTT gives them. CI runs all of them on every change. The backup
+check, `pnpm test:backup`, arrives with the backups in milestone 10, and
+from then on a change to the containers or the backups also runs it.
 
 ## Tests
 
@@ -134,8 +134,9 @@ Integration tests must cover:
 
 ### Coverage
 
-The scaffold brings RaccoonVTT's `pnpm coverage`, which reports the share of
-lines the tests run in the shipped code, with no new dependency.
+RaccoonVTT's `pnpm coverage`, which reports the share of lines the tests
+run in the shipped code with no new dependency, comes in a later milestone.
+The scaffold does not have it yet.
 
 ## Coding standards
 
