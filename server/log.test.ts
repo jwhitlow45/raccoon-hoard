@@ -3,7 +3,7 @@ import { after, before, describe, test } from "node:test";
 import type { FastifyInstance } from "fastify";
 import type pg from "pg";
 import { buildApp } from "./app.ts";
-import { REDACTED, scrubText, scrubValue, secretName, serializeError } from "./log.ts";
+import { NO_ROUTE, REDACTED, scrubLine, scrubText, scrubValue, secretName, serializeError } from "./log.ts";
 import { DEAD_DATABASE_PASSWORD, deadPool, LogCapture, testConfig } from "./testing.ts";
 
 /**
@@ -17,6 +17,10 @@ const CANARY = {
   cookie: "canary-cookie-93ce1b",
   email: "canary.reader@example.org",
   queryToken: "canary-query-61a0e7",
+  pathToken: "canary-path-0b77e1",
+  childPassword: "canary-child-password-2c4a",
+  childToken: "canary-child-token-8d13f5",
+  boundPassword: "canary-bound-password-e590",
 };
 
 describe("scrubbing", () => {
@@ -31,6 +35,60 @@ describe("scrubbing", () => {
     assert.equal(scrubText(`mail to ${CANARY.email}, then stop`), `mail to ${REDACTED}, then stop`);
     assert.equal(scrubText(`Authorization: Bearer ${CANARY.token}`), `Authorization: Bearer ${REDACTED}`);
     assert.equal(scrubText("Key (email)=(someone@example.com) already exists."), `Key (email)=(${REDACTED}) already exists.`);
+  });
+
+  test("a URL's password is replaced whatever its host looks like", () => {
+    assert.equal(scrubText("connect to postgres://hoard:hunter2@db/hoard failed"), `connect to postgres://${REDACTED}@db/hoard failed`);
+    assert.equal(scrubText("postgres://hoard:hunter2@postgres:5432/hoard"), `postgres://${REDACTED}@postgres:5432/hoard`);
+    assert.equal(scrubText("smtp://mailer:hunter2@smtp.example.com:587"), `smtp://${REDACTED}@smtp.example.com:587`);
+    assert.equal(scrubText("https://example.com/a?b=c"), "https://example.com/a?b=c");
+  });
+
+  test("a credential after its scheme is replaced, a word in a sentence is not", () => {
+    assert.equal(scrubText("the token was revoked, basic auth failed"), "the token was revoked, basic auth failed");
+    assert.equal(scrubText("Authorization: Basic dTpw"), `Authorization: Basic ${REDACTED}`);
+    assert.equal(scrubText("bearer 4f81d0aa"), `bearer ${REDACTED}`);
+    assert.equal(scrubText(`Token ${"a".repeat(32)}`), `Token ${REDACTED}`);
+  });
+
+  test("scrubbing stays fast on long text that holds nothing to replace", () => {
+    // Text a request can carry. The email pattern used to backtrack to the
+    // end of the run from every start: 64 KB took over a second.
+    for (const text of ["a".repeat(65_536), "a.".repeat(32_768), `x@${"a.".repeat(32_768)}`, `://${"a".repeat(65_536)}`, `Token ${" ".repeat(65_536)}`]) {
+      const started = performance.now();
+      scrubText(text);
+      const took = performance.now() - started;
+      assert.ok(took < 250, `${took.toFixed(0)} ms for ${text.slice(0, 8)}...`);
+    }
+  });
+
+  test("bytes, dates, URLs, maps and sets read as their values, and an object two fields share shows in both", () => {
+    const shared = { campaignId: 7 };
+    const out = scrubValue({
+      bytes: new Uint8Array([1, 2, 3]),
+      when: new Date(0),
+      never: new Date(Number.NaN),
+      link: new URL("postgres://hoard:hunter2@db/hoard"),
+      facts: new Map<unknown, unknown>([["password", CANARY.password], ["count", 2]]),
+      tags: new Set(["a", CANARY.email]),
+      first: shared,
+      second: shared,
+    });
+    assert.deepEqual(out, {
+      bytes: "[3 bytes]",
+      when: "1970-01-01T00:00:00.000Z",
+      never: "Invalid Date",
+      link: `postgres://${REDACTED}@db/hoard`,
+      facts: { password: REDACTED, count: 2 },
+      tags: ["a", REDACTED],
+      first: { campaignId: 7 },
+      second: { campaignId: 7 },
+    });
+  });
+
+  test("a finished line is scrubbed again by field name, and a line that is not JSON by its text", () => {
+    assert.equal(scrubLine(`{"level":30,"password":"${CANARY.password}","user":{"sessionToken":"${CANARY.token}"},"msg":"hi"}\n`), `{"level":30,"password":"${REDACTED}","user":{"sessionToken":"${REDACTED}"},"msg":"hi"}\n`);
+    assert.equal(scrubLine(`not json ${CANARY.email}\n`), `not json ${REDACTED}\n`);
   });
 
   test("fields are replaced at any depth, cycles end, and buffers are never dumped", () => {
@@ -65,6 +123,12 @@ describe("the app's log", () => {
       req.log.info("headers were %s and %j", req.headers.authorization, req.headers);
       req.log.warn({ body, query: req.query, cookies: req.headers.cookie }, "raw request parts");
       req.log.error({ err: Object.assign(new Error("insert failed"), { detail: `Key (email)=(${body.email}) already exists.` }) }, "insert failed");
+      // A child's bindings never pass through the formatters, only the finished line.
+      const child = req.log.child({ password: CANARY.childPassword, user: { sessionToken: CANARY.childToken } });
+      child.info("child line");
+      // pino has setBindings, though Fastify's logger type leaves it out.
+      (child as unknown as { setBindings(bindings: object): void }).setBindings({ password: CANARY.boundPassword });
+      child.child({}).info("grandchild line");
       return { ok: true };
     });
     await app.ready();
@@ -80,6 +144,8 @@ describe("the app's log", () => {
       payload: JSON.stringify({ email: CANARY.email, password: CANARY.password }),
     });
     await app.inject({ url: "/healthz" });
+    // A page's link can hold a token in its path, and no route matches a page.
+    await app.inject({ url: `/reset/${CANARY.pathToken}?x=1` });
   });
 
   after(async () => {
@@ -102,5 +168,16 @@ describe("the app's log", () => {
     assert.deepEqual(done?.res, { statusCode: 200 });
     assert.equal(typeof done?.responseTime, "number");
     assert.ok(!log.text.includes("token="), "the query string stays out");
+  });
+
+  test("a request no route matched logs a fixed marker, never its path", () => {
+    const unmatched = log.entries().filter((e) => e.msg === "incoming request" && (e.req as { url?: string }).url === NO_ROUTE);
+    assert.equal(unmatched.length, 1);
+    assert.ok(!log.text.includes("/reset/"));
+  });
+
+  test("a child logger's lines are written", () => {
+    assert.ok(log.entries().some((e) => e.msg === "child line"));
+    assert.ok(log.entries().some((e) => e.msg === "grandchild line"));
   });
 });

@@ -12,8 +12,14 @@ import type { FastifyReply, FastifyRequest, FastifyServerOptions } from "fastify
  * (a password, token, cookie, authorization header, key or email address)
  * is replaced at any depth, an error keeps only its type, message, code and
  * stack (never a Postgres error's `detail`, which can quote a row), and
- * every finished line has any email address or bearer credential replaced
- * before it is written.
+ * every finished line is scrubbed again by field name and for email
+ * addresses, URL passwords and bearer credentials before it is written.
+ * The finished line is the only place a child logger's bindings can be
+ * caught: pino resets the bindings formatter on every `child()`.
+ *
+ * Every pattern runs in time linear in its text, since that text can come
+ * from anyone who sends a request: each either starts at a fixed literal
+ * or caps the length of each part.
  */
 
 export const REDACTED = "[redacted]";
@@ -21,12 +27,26 @@ export const REDACTED = "[redacted]";
 /**
  * Anything shaped like an email address. The top-level domain must be
  * letters, so a package path in a stack trace (`pg-pool@3.11.0_pg@8.23.1`)
- * reads whole.
+ * reads whole. Each part has a length cap, so a long run with no `@`
+ * costs a bounded scan from each start instead of a backtrack to its end.
  */
-const EMAIL = /[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}/g;
+const EMAIL = /[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.){1,8}[A-Za-z]{2,63}/g;
+
+/** The user and password in a URL such as `postgres://hoard:pw@postgres:5432/hoard`, whose host need not look like an email's. */
+const URL_USERINFO = /:\/\/[^\s/?#@]+@/g;
 
 /** The credential after a scheme such as `Bearer` or `Basic`. */
-const CREDENTIAL = /\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]+/gi;
+const CREDENTIAL = /\b(Bearer|Basic|Token)\s+([A-Za-z0-9._~+/=-]+)/gi;
+
+/**
+ * A short run of lowercase letters after "token" or "basic" is a word in a
+ * sentence ("the token was revoked"), not a credential. Real ones carry
+ * digits, capitals or symbols, or run long.
+ */
+const PROSE_WORD = /^[a-z]{1,19}$/;
+
+/** What an unmatched request logs in place of its path, which can hold anything, a token in a link included. */
+export const NO_ROUTE = "(no route)";
 
 /**
  * Field names whose values never reach a line, matched on the name with
@@ -39,25 +59,51 @@ const SECRET_NAME = /(password|passwd|passphrase|secret|secretkey|token|cookie|c
 const MAX_DEPTH = 8;
 
 export function scrubText(text: string): string {
-  return text.replace(EMAIL, REDACTED).replace(CREDENTIAL, (_match, scheme: string) => `${scheme} ${REDACTED}`);
+  return text
+    .replace(URL_USERINFO, `://${REDACTED}@`)
+    .replace(EMAIL, REDACTED)
+    .replace(CREDENTIAL, (match, scheme: string, credential: string) => (PROSE_WORD.test(credential) ? match : `${scheme} ${REDACTED}`));
 }
 
 export function secretName(name: string): boolean {
   return SECRET_NAME.test(name.replace(/[-_]/g, ""));
 }
 
-/** A copy of `value` with every secret field, email address and credential replaced. */
-export function scrubValue(value: unknown, depth = 0, seen = new WeakSet<object>()): unknown {
+/**
+ * A copy of `value` with every secret field, email address and credential
+ * replaced. `ancestors` holds the objects above this one, so a cycle ends
+ * while an object that two fields share is shown in both.
+ */
+export function scrubValue(value: unknown, depth = 0, ancestors = new WeakSet<object>()): unknown {
   if (typeof value === "string") return scrubText(value);
   if (value === null || typeof value !== "object") return value;
   if (value instanceof Error) return serializeError(value);
-  if (Buffer.isBuffer(value)) return `[${value.length} bytes]`;
-  if (seen.has(value) || depth >= MAX_DEPTH) return "[omitted]";
-  seen.add(value);
-  if (Array.isArray(value)) return value.map((item) => scrubValue(item, depth + 1, seen));
-  const out: Record<string, unknown> = {};
-  for (const [key, item] of Object.entries(value)) out[key] = secretName(key) ? REDACTED : scrubValue(item, depth + 1, seen);
-  return out;
+  if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return `[${value.byteLength} bytes]`;
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? "Invalid Date" : value.toISOString();
+  if (value instanceof URL) return scrubText(value.href);
+  if (ancestors.has(value) || depth >= MAX_DEPTH) return "[omitted]";
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value) || value instanceof Set) return [...value].map((item: unknown) => scrubValue(item, depth + 1, ancestors));
+    const entries = value instanceof Map ? [...value].map(([key, item]: [unknown, unknown]) => [String(key), item] as const) : Object.entries(value);
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of entries) out[key] = secretName(key) ? REDACTED : scrubValue(item, depth + 1, ancestors);
+    return out;
+  } finally {
+    ancestors.delete(value);
+  }
+}
+
+/** A finished line, scrubbed again as a whole. A line that is not JSON gets the text patterns alone. */
+export function scrubLine(line: string): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(line);
+  } catch {
+    return scrubText(line);
+  }
+  if (parsed === null || typeof parsed !== "object") return scrubText(line);
+  return `${JSON.stringify(scrubValue(parsed))}\n`;
 }
 
 /** An error's type, message, code, status and stack, scrubbed. A Postgres error's `detail`, `where` and the rest stay out. */
@@ -73,10 +119,9 @@ export function serializeError(err: unknown): Record<string, unknown> {
   };
 }
 
-/** The request as a line may show it: the route's pattern, or the path without its query when no route matched. */
+/** The request as a line may show it: the route's pattern, or a fixed marker when no route matched. */
 export function serializeRequest(req: FastifyRequest): Record<string, unknown> {
-  const route = req.routeOptions?.url;
-  return { method: req.method, url: scrubText(route ?? req.url.split("?")[0] ?? ""), remoteAddress: req.ip };
+  return { method: req.method, url: req.routeOptions?.url ?? NO_ROUTE, remoteAddress: req.ip };
 }
 
 export function serializeResponse(reply: Pick<FastifyReply, "statusCode">): Record<string, unknown> {
@@ -96,7 +141,7 @@ export function loggerOptions(opts: { level: string; destination?: LogDestinatio
   return {
     level: opts.level,
     // The last layer: whatever reached the line, including a child logger's bindings.
-    stream: { write: (line: string) => void destination.write(scrubText(line)) },
+    stream: { write: (line: string) => void destination.write(scrubLine(line)) },
     serializers: {
       req: serializeRequest as never,
       res: serializeResponse as never,
