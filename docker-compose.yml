@@ -1,0 +1,30 @@
+# Development. `pnpm db:up` starts postgres only, which is all `pnpm dev`
+# and the tests need. The production deployment is docker-compose.server.yml.
+#
+# Postgres publishes on 127.0.0.1:5436. Not 5432 or 5433, which a native
+# postgres often holds and which then wins `localhost` (it shows up as
+# `role "hoard" does not exist` against a container that looks healthy),
+# and not 5434, RaccoonVTT's. HOARD_DB_PORT overrides it.
+
+name: hoard-dev
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: hoard
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hoard}
+      POSTGRES_DB: hoard
+    volumes:
+      - hoard-dev-db:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:${HOARD_DB_PORT:-5436}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hoard -d hoard"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  hoard-dev-db:
