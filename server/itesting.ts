@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { verify } from "@node-rs/argon2";
 import type { FastifyInstance } from "fastify";
 import pg from "pg";
-import { DEFAULT_HASHING_QUEUE, PasswordHasher } from "#core/server/passwords.ts";
+import { DEFAULT_HASHING_QUEUE, PasswordHasher, type HashingQueue } from "#core/server/passwords.ts";
 import { mailQueueOf } from "./app.ts";
 import { hashPassword } from "./auth/passwords.ts";
 import { loadConfig, type Config } from "./config.ts";
@@ -61,15 +61,18 @@ export async function insertAccount(q: { query(text: string, values?: unknown[])
  * The real argon2id queue, counting each hash and verify as it starts, and
  * holding every verify that starts while `hold` is set until it resolves.
  * A test sees how much work reached the hasher, and can keep a check in
- * flight while something else commits.
+ * flight while something else commits. `holdAnswers` instead holds each
+ * verify's answer once it is known, so a burst of checks can all finish at
+ * once, and `queue` widens the queue for such a burst.
  */
 export class TestHasher extends PasswordHasher {
   verifies = 0;
   hashes = 0;
   hold: Promise<void> | null = null;
+  holdAnswers: Promise<void> | null = null;
 
-  constructor() {
-    super(DEFAULT_HASHING_QUEUE);
+  constructor(queue: Readonly<HashingQueue> = DEFAULT_HASHING_QUEUE) {
+    super(queue);
   }
 
   override hash(password: string): Promise<string> {
@@ -81,7 +84,9 @@ export class TestHasher extends PasswordHasher {
     return this.semaphore.run(async () => {
       this.verifies++;
       if (this.hold) await this.hold;
-      return verify(phc, password).catch(() => false);
+      const ok = await verify(phc, password).catch(() => false);
+      if (this.holdAnswers) await this.holdAnswers;
+      return ok;
     });
   }
 }
@@ -153,9 +158,9 @@ export function emailConfig(databaseUrl: string, env: Record<string, string> = {
   return loadConfig({ NODE_ENV: "development", DATABASE_URL: databaseUrl, PUBLIC_ORIGIN: EMAIL_ORIGIN, DEV_MAIL_DIR: "unused-with-a-test-transport", ...env });
 }
 
-/** The token of the link to `path` in an email, such as `/reset`, or a failure that names the subject. */
-export function linkToken(mail: OutgoingMail | undefined, path: string): string {
-  const match = new RegExp(`${EMAIL_ORIGIN.replace(/\./g, "\\.")}${path}#token=([A-Za-z0-9_-]{43})\\n`).exec(mail?.email.text ?? "");
+/** The token of the link to `path` in an email, such as `/reset`, under its fragment's `name` (`change` for an email change link), or a failure that names the subject. */
+export function linkToken(mail: OutgoingMail | undefined, path: string, name = "token"): string {
+  const match = new RegExp(`${EMAIL_ORIGIN.replace(/\./g, "\\.")}${path}#${name}=([A-Za-z0-9_-]{43})\\n`).exec(mail?.email.text ?? "");
   if (!match?.[1]) throw new Error(`no ${path} link in ${mail ? `"${mail.email.subject}"` : "no email"}`);
   return match[1];
 }

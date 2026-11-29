@@ -1,19 +1,20 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { newPasswordTooShort, type Account as AccountData, type SessionInfo } from "#shared/accounts.ts";
+import { newPasswordTooShort, normalizeEmail, type Account as AccountData, type SessionInfo } from "#shared/accounts.ts";
 import { Button } from "../components/Button.tsx";
-import { breaksAnywhere, card, muted, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
-import { commonWords, PASSWORD_REASONS, passwordWords, reauthSlowedWords, WORDS } from "../lib/accountWords.ts";
-import { ApiError, changeName, changePassword, deleteAccount, endSession, getSessions, signOut, signOutOthers } from "../lib/api.ts";
+import { breaksAnywhere, card, emailInput, muted, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
+import { changeSent, changeWaiting, commonWords, PASSWORD_REASONS, passwordWords, reauthSlowedWords, WORDS } from "../lib/accountWords.ts";
+import { ApiError, changeEmail, changeName, changePassword, deleteAccount, endSession, getSessions, signOut, signOutOthers } from "../lib/api.ts";
 import { navigate } from "../lib/navigation.ts";
 import { accountChanged, sessionGeneration, signedOut } from "../lib/session.ts";
 import { color, font, leading, space, weight } from "../lib/theme.ts";
 
 /**
  * The Account page, `/account` (docs/design/m1-accounts.md, sections 4.4,
- * 4.6 and 7, Appendix F): the address, the display name, the password,
- * **Signed-in devices** and **Delete account**, one card each, each with
- * its own primary action. A session that ended elsewhere while the page
- * was open signs this device out, so the next screen is Sign in.
+ * 4.6 and 7, Appendix F): the address and **Change email**, the display
+ * name, the password, **Signed-in devices** and **Delete account**, one
+ * card each, each with its own primary action. A session that ended
+ * elsewhere while the page was open signs this device out, so the next
+ * screen is Sign in.
  */
 export function Account({ account, narrow, email }: { account: AccountData; narrow: boolean; email: boolean }) {
   const [devicesVersion, setDevicesVersion] = useState(0);
@@ -22,7 +23,7 @@ export function Account({ account, narrow, email }: { account: AccountData; narr
     <div style={{ boxSizing: "border-box", padding: narrow ? `${space(6)}px ${space(4)}px ${space(8)}px` : `${space(8)}px ${space(9)}px ${space(10)}px` }}>
       <div style={{ maxWidth: 400, display: "flex", flexDirection: "column", gap: space(4) }}>
         <h1 style={{ ...pageHeading, fontSize: font.pageTitle, letterSpacing: "-0.015em" }}>Account</h1>
-        <EmailCard account={account} />
+        <EmailCard account={account} email={email} onChanged={devicesChanged} />
         <NameCard account={account} />
         <PasswordCard onChanged={devicesChanged} email={email} />
         <DevicesCard version={devicesVersion} />
@@ -67,13 +68,111 @@ function Card({ id, title, children }: { id: string; title: string; children: Re
   );
 }
 
-function EmailCard({ account }: { account: AccountData }) {
+/**
+ * The email change this device last asked for, while its link may still
+ * be on its way. It is kept in memory only, as links are, so "Waiting for
+ * you to confirm" outlasts a visit to another page but not a reload. The
+ * server cannot say whether a change waits: with email its answer is the
+ * same whether or not the address has an account, and only a link to a
+ * free address is stored (section 4.8).
+ */
+let asked: { accountId: string; email: string; since: number } | null = null;
+
+/** The address a change of this account waits on, from this device, or null. A move that already happened, or a sign-in since, ends the wait. */
+function waitingFor(account: AccountData): string | null {
+  return asked && asked.accountId === account.id && asked.since === sessionGeneration() && asked.email !== account.email ? asked.email : null;
+}
+
+/**
+ * The address, and **Change email**. With email the account keeps its
+ * address until the link sent to the new one is confirmed, and every other
+ * device is signed out then. Without email the change is made at once, and
+ * every other device is signed out now.
+ */
+function EmailCard({ account, email, onChanged }: { account: AccountData; email: boolean; onChanged: () => void }) {
+  const [next, setNext] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<FormError | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+  const [waiting, setWaiting] = useState(() => waitingFor(account));
+  const nextRef = useRef<HTMLInputElement>(null);
+  const passwordRef = useRef<HTMLInputElement>(null);
+  const statusRef = useRef<HTMLParagraphElement>(null);
+  useFocusOnError(error, { newEmail: nextRef, emailPassword: passwordRef }, statusRef);
+  const pending = waiting !== null && waiting !== account.email ? waiting : null;
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (busy) return;
+    const to = normalizeEmail(next);
+    // Checked here first, since the server checks the current password
+    // before it can answer, which would spend one of the account's checks.
+    if (to === null || to === account.email) {
+      setError({ field: "newEmail", text: to === null ? WORDS.badEmail : WORDS.sameEmail });
+      return;
+    }
+    if (password === "") {
+      setError({ field: "emailPassword", text: WORDS.noPassword });
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setDone(null);
+    const since = sessionGeneration();
+    try {
+      const moved = await changeEmail(password, to);
+      // The device signed out or in since it asked, so nothing here is about the screen's account any more.
+      if (sessionGeneration() !== since) return;
+      setNext("");
+      setPassword("");
+      if (moved) {
+        accountChanged(moved, since);
+        setDone(WORDS.emailChanged);
+        onChanged();
+      } else {
+        asked = { accountId: account.id, email: to, since };
+        setWaiting(to);
+        setDone(changeSent(to));
+      }
+    } catch (err) {
+      if (signedOutHere(err, since)) return;
+      setError(emailChangeError(err, email));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <Card id="account-email" title="Email">
       <p style={{ margin: 0, ...breaksAnywhere }}>{account.email}</p>
       <p style={muted}>{WORDS.emailPrivate}</p>
+      {pending && <p style={{ ...muted, ...breaksAnywhere }}>{changeWaiting(pending)}</p>}
+      <form noValidate onSubmit={submit} style={{ display: "flex", flexDirection: "column", gap: space(3) }}>
+        <TextField id="newEmail" label="New email" autoComplete="email" {...emailInput} value={next} onChange={(e) => setNext(e.target.value)} error={error} inputRef={nextRef} />
+        <TextField id="emailPassword" label="Current password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} error={error} inputRef={passwordRef} />
+        <StatusLine message={error?.text ?? done} drawn={error ? error.field === null : done !== null} tone={error ? "error" : "info"} statusRef={statusRef} />
+        <Button kind="primary" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
+          Change email
+        </Button>
+      </form>
     </Card>
   );
+}
+
+/**
+ * The words for a refused email change: the address's own refusals under
+ * its field, the account's mail allowance in the banner's words, and the
+ * rest as every sensitive change says them.
+ */
+function emailChangeError(err: unknown, email: boolean): FormError {
+  if (err instanceof ApiError) {
+    if (err.code === "email_taken") return { field: "newEmail", text: WORDS.emailTaken };
+    // The account moved to this address since the page last heard, such as from a link opened on another device.
+    if (err.code === "invalid_body" && err.detail.field === "email") return { field: "newEmail", text: WORDS.sameEmail };
+    if (err.code === "rate_limited" && err.detail.limit === "mail:account") return { field: null, text: WORDS.linksSlowed };
+  }
+  return reauthError(err, "emailPassword", email);
 }
 
 function NameCard({ account }: { account: AccountData }) {

@@ -75,12 +75,19 @@ export function confirmEmail(origin: string, token: string): EmailText {
   };
 }
 
+/**
+ * The email change link names its kind in its fragment, `#change=` where a
+ * confirmation link has `#token=`, so Confirm email can say why a change
+ * link no longer works before anything asks the server, which answers
+ * every refused link alike (docs/design/m1-accounts.md, As built, commit
+ * 10).
+ */
 export function emailChangeEmail(origin: string, token: string): EmailText {
   return {
     subject: "Confirm your new email for Raccoon Hoard",
     text: body(origin, [
       `Someone asked to move a Raccoon Hoard account at ${hostOf(origin)} to this address. Open this link and tap Confirm:`,
-      link(origin, "/confirm", { name: "token", token }),
+      link(origin, "/confirm", { name: "change", token }),
       "It works for 24 hours, while you stay signed in on the device that asked. If it wasn't you, ignore this email and nothing changes.",
     ]),
   };

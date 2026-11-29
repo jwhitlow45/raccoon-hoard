@@ -154,6 +154,15 @@ export async function changePassword(password: string, newPassword: string): Pro
   return (await request<{ account: Account }>("POST", "/api/account/password", { password, newPassword })).account;
 }
 
+/**
+ * A new address. On a server with email the answer is the same whether or
+ * not the address has an account, and a link goes to it, so this answers
+ * null. Without email the account moves at once, and this answers it.
+ */
+export async function changeEmail(password: string, email: string): Promise<Account | null> {
+  return (await request<{ account?: Account }>("POST", "/api/account/email", { password, email })).account ?? null;
+}
+
 export function deleteAccount(password: string): Promise<void> {
   return request("DELETE", "/api/account", { password });
 }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import type { Account } from "#shared/accounts.ts";
 import { ApiError } from "./api.ts";
-import { accountChanged, loadSession, sessionGeneration, sessionState as snapshot, signedIn, signedOut } from "./session.ts";
+import { accountChanged, loadSession, reloadAccount, sessionGeneration, sessionState as snapshot, signedIn, signedOut } from "./session.ts";
 
 /**
  * The session store and late answers (docs/design/m1-accounts.md,
@@ -109,4 +109,41 @@ test("a failed boot keeps the error, so the page can say whether the server answ
   const now = snapshot();
   assert.equal(now.status, "failed");
   assert.ok(now.status === "failed" && now.error instanceof ApiError && now.error.status === 429);
+});
+
+test("asking again after a change made from a link follows the server: the new address, a sign-out, or nothing once the device moved on or the ask failed", async () => {
+  const accountNow = () => {
+    const now = snapshot();
+    return now.status === "ready" ? now.account : undefined;
+  };
+  const moved = { ...BREE, email: "bree@new.example.com", emailConfirmed: true };
+  await ready(BREE);
+  let releases = heldFetch({ "/api/account": json({ account: moved }) });
+  let asking = reloadAccount(sessionGeneration());
+  await Promise.resolve();
+  releases.get("/api/account")!();
+  await asking;
+  assert.deepEqual(accountNow(), moved, "the device that asked, at its new address");
+
+  releases = heldFetch({ "/api/account": json({ error: "no_session" }, 401) });
+  asking = reloadAccount(sessionGeneration());
+  await Promise.resolve();
+  releases.get("/api/account")!();
+  await asking;
+  assert.equal(accountNow(), null, "another device of the account, signed out");
+
+  signedIn(CORIN);
+  const since = sessionGeneration();
+  releases = heldFetch({ "/api/account": json({ error: "no_session" }, 401) });
+  asking = reloadAccount(since);
+  await Promise.resolve();
+  signedOut();
+  signedIn(BREE);
+  releases.get("/api/account")!();
+  await asking;
+  assert.deepEqual(accountNow(), BREE, "an answer about a sign-in that has ended changes nothing");
+
+  globalThis.fetch = (() => Promise.reject(new TypeError("offline"))) as typeof fetch;
+  await reloadAccount(sessionGeneration());
+  assert.deepEqual(accountNow(), BREE, "a failed ask leaves the store as it is");
 });

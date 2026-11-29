@@ -2,33 +2,39 @@ import { useSyncExternalStore } from "react";
 
 /**
  * The secret a link carries in its fragment: a sign-up invite's
- * `/signup#invite=<token>`, or an email link's `/welcome#token=`,
- * `/reset#token=` or `/confirm#token=` (docs/design/m1-accounts.md,
- * section 4.1). A
- * fragment never reaches the server in a request line, a Referer or a log,
- * and main.tsx takes it out of the address bar with `replaceState` before
- * the app first renders, so it stays out of the history, a screenshot and
- * a copied address too. It then waits here, in memory only, for its page.
+ * `/signup#invite=<token>`, an email link's `/welcome#token=`,
+ * `/reset#token=` or `/confirm#token=`, or an email change link's
+ * `/confirm#change=` (docs/design/m1-accounts.md, section 4.1, and As
+ * built, commit 10). A fragment never reaches the server in a request
+ * line, a Referer or a log, and main.tsx takes it out of the address bar
+ * with `replaceState` before the app first renders, so it stays out of the
+ * history, a screenshot and a copied address too. It then waits here, in
+ * memory only, for its page.
  *
  * The shape of raccoon-vtt's client/lib/playerLink.ts at commit
  * d2768be0258d, which holds a player link's password the same way.
  */
 
-/** An invite, or an email link's token, which the page it opens on reads as its own kind of link. */
-export type LinkSecret = { kind: "invite" | "token"; token: string };
+/**
+ * An invite, an email link's token, or an email change link's, which the
+ * page it opens on reads as its own kind of link. A change link names its
+ * kind so that Confirm email can say why one no longer works, which the
+ * server, answering every refused link alike, never says.
+ */
+export type LinkSecret = { kind: "invite" | "token" | "change"; token: string };
 
 let taken: LinkSecret | null = null;
 const listeners = new Set<() => void>();
 
 /**
- * Reads `#invite=` or `#token=` from a location hash, or null for neither.
+ * Reads `#invite=`, `#token=` or `#change=` from a location hash, or null for none.
  * Any value up to the body's bound is kept as it is, so a link mangled on
  * its way answers as one that no longer works: only the server decides
  * what a token is (section 4.1).
  */
 export function parseLinkFragment(hash: string): LinkSecret | null {
   const params = new URLSearchParams(hash.replace(/^#/, ""));
-  for (const kind of ["invite", "token"] as const) {
+  for (const kind of ["invite", "token", "change"] as const) {
     const value = params.get(kind)?.trim();
     if (value) return { kind, token: value.slice(0, 256) };
   }
@@ -36,7 +42,7 @@ export function parseLinkFragment(hash: string): LinkSecret | null {
 }
 
 /** Whether a hash carries a link's secret, even an empty one, which still leaves the address bar. */
-const CARRIES_SECRET = /(^#|&)(invite|token)=/;
+const CARRIES_SECRET = /(^#|&)(invite|token|change)=/;
 
 /** Takes the link's secret out of the address, keeping it for its page. */
 export function captureLinkFragment(loc: Pick<Location, "href" | "hash">, replace: (url: string) => void): void {

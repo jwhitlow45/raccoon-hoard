@@ -23,8 +23,8 @@ import { LogCapture } from "../testing.ts";
  * accounts are unconfirmed ones. On a server with email, sign-up and
  * Forgot password answer a confirmed, an unconfirmed, a deleted and an
  * unknown address alike, after the same statements, since everything that
- * reads the address runs in the mail queue after the answer. Email change
- * joins them with commit 10.
+ * reads the address runs in the mail queue after the answer, and so does
+ * an email change asked for by a signed-in account.
  */
 
 const { seed, runs } = runSettings(process.env);
@@ -103,9 +103,11 @@ test("a live, a deleted and an unknown address answer a wrong password alike, af
 });
 
 /** One request to a route that queues mail, and the statements it ran before its answer. */
-async function queued(url: string, email: string): Promise<{ answer: ReturnType<typeof answer>; statements: string[] }> {
+async function queued(url: string, email: string, opts: { cookie?: string; password?: string } = {}): Promise<{ answer: ReturnType<typeof answer>; statements: string[] }> {
   statements.length = 0;
-  const res = await mailApp.inject({ method: "POST", url, remoteAddress: freshIp(), headers: { "content-type": "application/json", "sec-fetch-site": "same-origin" }, payload: JSON.stringify({ email }) });
+  const headers = { "content-type": "application/json", "sec-fetch-site": "same-origin", ...(opts.cookie ? { cookie: `hoard=${opts.cookie}` } : {}) };
+  const body = opts.password === undefined ? { email } : { email, password: opts.password };
+  const res = await mailApp.inject({ method: "POST", url, remoteAddress: freshIp(), headers, payload: JSON.stringify(body) });
   const ran = [...statements];
   await mailSettled(mailApp);
   return { answer: answer(res), statements: ran };
@@ -133,6 +135,36 @@ test("sign-up and Forgot password answer a confirmed, an unconfirmed, a deleted 
           assert.deepEqual(other.answer, answers[0]?.answer, url);
           assert.deepEqual(other.statements, answers[0]?.statements, `${url}: the same statements before the answer`);
         }
+      }
+    }),
+    { seed, numRuns: runs ?? 15 },
+  );
+});
+
+test("an email change answers a confirmed, an unconfirmed, a deleted and an unknown new address alike, after the same statements", { timeout: 120_000 }, async () => {
+  const password = "otter-lantern-maple-harbor-kettle";
+  await fc.assert(
+    fc.asyncProperty(typed, typed, typed, typed, typed, async (own, confirmed, unconfirmed, deleted, unknown) => {
+      const emails = [own, confirmed, unconfirmed, deleted, unknown].map((t) => normalizeEmail(t) ?? "");
+      fc.pre(new Set([...emails, ""]).size === 6);
+      await pool.query("delete from users where email = any($1)", [emails]);
+      // The asking account's own mail allowance starts unspent, so no answer can differ by a skip either.
+      await pool.query("delete from rate_events");
+      await accountWithPassword(pool, hasher, { email: emails[0]!, password });
+      const confirmedId = await accountWithPassword(pool, hasher, { email: emails[1]!, password });
+      await pool.query("update users set email_confirmed_at = now() where id = $1", [confirmedId]);
+      await accountWithPassword(pool, hasher, { email: emails[2]!, password });
+      const gone = await accountWithPassword(pool, hasher, { email: emails[3]!, password });
+      await pool.query("delete from users where id = $1", [gone]);
+      const signIn = await app.inject({ method: "POST", url: "/api/sign-in", remoteAddress: freshIp(), headers: { "content-type": "application/json", "sec-fetch-site": "same-origin" }, payload: JSON.stringify({ email: own, password }) });
+      const cookie = signIn.cookies.find((c) => c.name === "hoard")!.value;
+
+      const answers = [];
+      for (const email of [confirmed, unconfirmed, deleted, unknown]) answers.push(await queued("/api/account/email", email, { cookie, password }));
+      assert.equal(answers[0]?.answer.status, 202, answers[0]?.answer.body);
+      for (const other of answers.slice(1)) {
+        assert.deepEqual(other.answer, answers[0]?.answer);
+        assert.deepEqual(other.statements, answers[0]?.statements, "the same statements before the answer");
       }
     }),
     { seed, numRuns: runs ?? 15 },

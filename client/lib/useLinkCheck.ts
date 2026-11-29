@@ -24,11 +24,13 @@ export type LinkState =
  * Checks the link the page was opened from, without spending it, once
  * `ready` is true, and again on `retry`. A refusal later, when the page
  * acts, is told to `settle`, so the page shows it the same way. Both
- * replace the control that asked, so what shows next takes focus.
+ * replace the control that asked, so what shows next takes focus. Confirm
+ * email takes an email change link as well as a confirmation link, as its
+ * route does.
  */
 export function useLinkCheck(purpose: LinkKind, ready: boolean): { state: LinkState; retry: () => void; settle: (next: LinkState) => void } {
   const secret = useLinkSecret();
-  const token = secret?.kind === "token" ? secret.token : null;
+  const token = secret && (secret.kind === "token" || (purpose === "confirm" && secret.kind === "change")) ? secret.token : null;
   const [state, setState] = useState<LinkState>(token === null ? { status: "none" } : { status: "checking" });
   const [attempt, setAttempt] = useState(0);
 

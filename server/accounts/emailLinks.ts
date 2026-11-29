@@ -5,20 +5,20 @@ import { inTx, type Queryable } from "../auth/tx.ts";
 
 /**
  * Email links (docs/design/m1-accounts.md, section 4.1): a sign-up link, a
- * reset link and a confirmation link, each a random token in the link's
- * fragment, of which only the SHA-256 is stored, bound to what it may act
- * on. The read that the check route and each route's first step use, and
+ * reset link, a confirmation link and an email change link, each a random
+ * token in the link's fragment, of which only the SHA-256 is stored, bound
+ * to what it may act on. The read that the check route and each route's first step use, and
  * the one statement that spends a link, share their rules, so a link the
  * check shows as working is exactly one the route would take.
  */
 
 export type Purpose = "signup" | "confirm" | "reset" | "email_change";
 
-/** The purposes each route takes, by the kind of page that holds the link. Email change links join `confirm` with commit 10. */
-export const ROUTE_PURPOSES: Record<LinkKind, readonly Purpose[]> = { signup: ["signup"], reset: ["reset"], confirm: ["confirm"] };
+/** The purposes each route takes, by the kind of page that holds the link. Confirm email takes confirmation and email change links alike. */
+export const ROUTE_PURPOSES: Record<LinkKind, readonly Purpose[]> = { signup: ["signup"], reset: ["reset"], confirm: ["confirm", "email_change"] };
 
 /** How long each link works, in minutes (section 4.1). */
-export const LINK_MINUTES = { signup: 24 * 60, confirm: 24 * 60, reset: 30 } as const;
+export const LINK_MINUTES = { signup: 24 * 60, confirm: 24 * 60, reset: 30, email_change: 24 * 60 } as const;
 /** A reset link the owner prints with the admin command (D-261129-15). */
 export const ADMIN_RESET_MINUTES = 24 * 60;
 
@@ -94,24 +94,29 @@ export async function spendSignupLink(tx: Queryable, token: string): Promise<{ e
   return row ? { email: row.email, inviteId: row.signup_invite_id } : null;
 }
 
+/** A spent link bound to an account: its purpose, its address, and for an email change link the session that asked. */
+export type SpentLink = { purpose: Purpose; email: string; sessionId: string | null };
+
 /**
  * Spends a link bound to `accountId`, in one statement, only while it
  * works for one of `purposes` (section 4.1). The caller holds the
  * account's row lock (section 4.9, rule 2), so nothing can change the
  * address, the epoch or the sessions between this and the caller's own
- * writes. Returns the purpose and address it carried, or null.
+ * writes. Returns what it carried, or null. An email change link's asking
+ * session is live, or the link would not have been spent.
  */
-export async function spendAccountLink(tx: Queryable, token: string, purposes: readonly Purpose[], accountId: string): Promise<{ purpose: Purpose; email: string } | null> {
+export async function spendAccountLink(tx: Queryable, token: string, purposes: readonly Purpose[], accountId: string): Promise<SpentLink | null> {
   if (!isToken(token)) return null;
-  const { rows } = await tx.query<{ purpose: Purpose; email: string }>(
+  const { rows } = await tx.query<{ purpose: Purpose; email: string; session_id: string | null }>(
     `update email_tokens t set used_at = now()
      from users u
      where t.token_hash = $1 and t.purpose = any($2) and t.user_id = $3 and u.id = t.user_id
        and t.used_at is null and t.expires_at > now() and ${STILL_CURRENT}
-     returning t.purpose, t.email`,
+     returning t.purpose, t.email, t.session_id`,
     [sha256(token), purposes, accountId],
   );
-  return rows[0] ?? null;
+  const row = rows[0];
+  return row ? { purpose: row.purpose, email: row.email, sessionId: row.session_id } : null;
 }
 
 /**
@@ -185,6 +190,50 @@ export async function mintConfirmLink(tx: Queryable, accountId: string, email: s
     [sha256(token), email, accountId, LINK_MINUTES.confirm],
   );
   return token;
+}
+
+/**
+ * An email change request as its password check left it (section 4.6):
+ * the account, the auth epoch the check read, and the session that asked.
+ */
+export type ChangeRequest = { accountId: string; epoch: number; sessionId: string };
+
+/**
+ * The first step of an email change request's job: under the account's
+ * row lock, and only while its auth epoch is still the one the request's
+ * check read, deletes the account's unused email change links, since a
+ * newer request voids them (section 4.1). False when the account is gone
+ * or the epoch moved, and then it has written nothing, so a request
+ * checked before a password, reset or address change never acts after it.
+ */
+export async function voidEmailChangeLinks(tx: Queryable, change: ChangeRequest): Promise<boolean> {
+  if (!inTx(tx)) throw new Error("voidEmailChangeLinks needs a transaction from withTx");
+  const { rows } = await tx.query<{ auth_epoch: number }>("select auth_epoch from users where id = $1 for update", [change.accountId]);
+  if (rows[0]?.auth_epoch !== change.epoch) return false;
+  await tx.query("delete from email_tokens where user_id = $1 and purpose = 'email_change' and used_at is null", [change.accountId]);
+  return true;
+}
+
+/**
+ * `voidEmailChangeLinks()`, then a new email change link to `to`, bound to
+ * the account, the epoch and the session that asked, while that session
+ * is still live. Its address is where the account moves when the link is
+ * used, never one the account has. Null when the account is gone, the
+ * epoch moved or the session ended, and then the caller's transaction must
+ * roll back, since the older links are already deleted. The account's row
+ * lock keeps the session from ending before the commit, since every end
+ * of a session takes it (section 4.9, rule 2).
+ */
+export async function mintEmailChangeLink(tx: Queryable, change: ChangeRequest, to: string): Promise<string | null> {
+  if (!(await voidEmailChangeLinks(tx, change))) return null;
+  const token = randomToken();
+  const { rowCount } = await tx.query(
+    `insert into email_tokens (token_hash, purpose, email, user_id, auth_epoch, session_id, expires_at)
+     select $1, 'email_change', $2, $3, $4, s.id, now() + make_interval(mins => $6)
+     from auth_sessions s where s.id = $5 and s.user_id = $3 and s.expires_at > now()`,
+    [sha256(token), to, change.accountId, change.epoch, change.sessionId, LINK_MINUTES.email_change],
+  );
+  return rowCount === 1 ? token : null;
 }
 
 /** Spent and expired links, for the hourly cleanup (section 6). A spent sign-up link is already gone. */

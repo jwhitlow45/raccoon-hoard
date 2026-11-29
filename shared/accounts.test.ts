@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { EMAIL_MAX, InviteSignUpBody, normalizeEmail, SignInBody } from "./accounts.ts";
+import { EMAIL_MAX, EmailChangeBody, InviteSignUpBody, normalizeEmail, SignInBody } from "./accounts.ts";
 
 /** The address rule of docs/design/m1-accounts.md, section 1. */
 
@@ -120,6 +120,14 @@ describe("the bodies", () => {
     assert.equal(body("x".repeat(4_096)).success, true);
     assert.equal(field(body("x".repeat(4_097))), "password");
     assert.equal(field(body("\u00e9".repeat(2_049))), "password", "4,098 bytes of 2,049 characters");
+  });
+
+  test("an email change takes the new address in its one form and the current password as sign-in does", () => {
+    const parsed = EmailChangeBody.parse({ password: "x", email: " New@Example.COM\t" });
+    assert.equal(parsed.email, "new@example.com");
+    assert.equal(field(EmailChangeBody.safeParse({ password: "x", email: "a@example.com,b@example.com" })), "email");
+    assert.equal(field(EmailChangeBody.safeParse({ password: "", email: "a@example.com" })), "password");
+    assert.equal(field(EmailChangeBody.safeParse({ password: "x".repeat(129), email: "a@example.com" })), "password");
   });
 
   test("a display name is trimmed and composed, then 1 to 40 code points with no control or format character", () => {

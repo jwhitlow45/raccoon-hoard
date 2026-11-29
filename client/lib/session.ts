@@ -86,3 +86,21 @@ export function accountChanged(account: Account, since: number): void {
   if (since !== generation || state.status !== "ready") return;
   set({ ...state, account });
 }
+
+/**
+ * Asks again who this device is, after a change that this page cannot see
+ * the whole of, such as an email change confirmed from a link: the device
+ * that asked for it is now at the new address, the account's other
+ * devices are signed out, and any other device is as it was. A failed ask
+ * leaves the store as it is.
+ */
+export async function reloadAccount(since: number): Promise<void> {
+  let account: Account | null;
+  try {
+    account = await getAccount();
+  } catch {
+    return;
+  }
+  if (account === null) signedOut(since);
+  else accountChanged(account, since);
+}

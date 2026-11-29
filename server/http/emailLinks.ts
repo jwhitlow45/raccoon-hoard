@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { ConfirmBody, ForgotBody, LinkCheckBody, ResetBody, type LinkInfo } from "#shared/accounts.ts";
-import { readAccount } from "../accounts/account.ts";
+import { readAccount, setEmail } from "../accounts/account.ts";
 import { readLink, ROUTE_PURPOSES, spendAccountLink } from "../accounts/emailLinks.ts";
 import { budgetSpent, limitIp, limitKey, MAIL_IP } from "../auth/budgets.ts";
 import { enforce, enforceNamed, HttpError, parseBody, requireSession } from "../auth/http.ts";
@@ -13,9 +13,10 @@ import type { AuthDeps } from "./deps.ts";
 
 /**
  * Email links and the flows they finish (docs/design/m1-accounts.md,
- * sections 3, 4.1 and 4.5): the check every link's page makes before it
- * asks for anything, **Forgot password**, the reset itself, confirmation
- * and the confirm banner's **Send link**.
+ * sections 3, 4.1, 4.5 and 4.6): the check every link's page makes before
+ * it asks for anything, **Forgot password**, the reset itself,
+ * confirmation, the email change a change link finishes, and the confirm
+ * banner's **Send link**.
  *
  * A link's page acts only on a tap, and the check spends nothing, so a
  * mail scanner that opens a link changes nothing. A token of any wrong
@@ -65,20 +66,39 @@ export async function registerEmailLinkRoutes(app: FastifyInstance, deps: AuthDe
 
     // A tap on **Confirm** spends the link under the account's lock. It
     // signs nobody in, so the page works on any device, signed in or not.
-    r.post("/api/email/confirm", async (req): Promise<{ email: string }> => {
+    // A confirmation link confirms the address it went to. An email change
+    // link moves the account there, confirmed, with a new epoch, and ends
+    // every session but the one that asked, so a device signed in with a
+    // stolen cookie loses the account with the old address. An address
+    // another account took since the link went out answers `409
+    // email_taken` and changes nothing: only that address's mailbox holds
+    // the link, so the answer tells nobody else anything.
+    r.post("/api/email/confirm", async (req, reply) => {
       const { token } = parseBody(ConfirmBody, req.body);
       const link = await readLink(pool, token, ROUTE_PURPOSES.confirm);
       const accountId = link?.userId;
       if (!accountId) throw new HttpError(410, "link_gone");
-      const email = await withTx(pool, async (tx) => {
-        await tx.query("select 1 from users where id = $1 for update", [accountId]);
+      const done = await withTx(pool, async (tx) => {
+        const { rows } = await tx.query<{ email: string }>("select email from users where id = $1 for update", [accountId]);
         const spent = await spendAccountLink(tx, token, ROUTE_PURPOSES.confirm, accountId);
-        if (!spent) throw new HttpError(410, "link_gone");
-        await tx.query("update users set email_confirmed_at = coalesce(email_confirmed_at, now()) where id = $1", [accountId]);
-        afterCommit(tx, () => req.log.info({ accountId }, "email confirmed"));
-        return spent.email;
+        const from = rows[0]?.email;
+        if (!spent || from === undefined) throw new HttpError(410, "link_gone");
+        if (spent.purpose === "confirm") {
+          await tx.query("update users set email_confirmed_at = coalesce(email_confirmed_at, now()) where id = $1", [accountId]);
+          afterCommit(tx, () => req.log.info({ accountId }, "email confirmed"));
+          return { email: spent.email, movedFrom: null };
+        }
+        // The spend found the asking session live, so it is there.
+        if (spent.sessionId === null) throw new Error("a spent email change link has no asking session");
+        await setEmail(tx, accountId, spent.email, { confirmed: true });
+        await tx.query("delete from email_tokens where user_id = $1 and purpose in ('reset', 'confirm', 'email_change') and used_at is null", [accountId]);
+        await endSessions(tx, accountId, { allBut: spent.sessionId }, "email_change", req.log);
+        afterCommit(tx, () => req.log.info({ accountId }, "email changed"));
+        return { email: spent.email, movedFrom: from };
       });
-      return { email };
+      // The notice goes to the address the account left, which its owner may still read.
+      if (done.movedFrom !== null && mail) return answerThenQueue(reply, mail, noticeJob(config.publicOrigin, "email_changed", { id: accountId, email: done.movedFrom }), 200, { email: done.email });
+      return { email: done.email };
     });
 
     if (!mail) return;

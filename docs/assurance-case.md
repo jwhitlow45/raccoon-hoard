@@ -315,10 +315,21 @@ The app follows the classic principles of Saltzer and Schroeder:
   [emailLinks.ts](../server/http/emailLinks.ts),
   [jobs.ts](../server/mail/jobs.ts),
   [sameAnswer.prop.itest.ts](../server/http/sameAnswer.prop.itest.ts),
-  [tests](../server/http/signUpEmail.itest.ts)). An email invite answers the
+  [tests](../server/http/signUpEmail.itest.ts)). An email change with
+  SMTP answers `202 {}` once the account's own mail allowance and its
+  current password pass, and its job then mails a link to the new address,
+  or to an address that already has an account an email saying it cannot
+  be used, so the same property test sees one answer and the same
+  statements for every new address ([account.ts](../server/http/account.ts),
+  [jobs.ts](../server/mail/jobs.ts),
+  [tests](../server/http/emailChange.itest.ts)). An email invite answers the
   same whether or not the address has an account. Without SMTP, sign-up
-  cannot hide this, so such a server is invite only or closed
-  ([Security decisions](#security-decisions), item 3).
+  and the email change cannot hide this, so such a server is invite only
+  or closed ([Security decisions](#security-decisions), item 3), and its
+  email change answers `409 email_taken` only after the current password,
+  counted as a failed sign-in under that count's own lock, as sign-up from
+  an invite is below ([account.ts](../server/http/account.ts),
+  [tests](../server/http/emailChange.itest.ts)).
 - **Sign-up** is open, invite only or closed, as the server's owner sets it
   with the admin command, which refuses open on a server without email
   ([admin.ts](../server/admin.ts), [tests](../server/admin.itest.ts)). A
@@ -366,12 +377,17 @@ The app follows the classic principles of Saltzer and Schroeder:
   has not moved since the check, under a lock on the account, so a check
   made before a change cannot finish after it. Each account may make 30 such
   password checks an hour, whatever their result, and wrong ones slow the
-  account as failed sign-ins slow an address. The password change and
-  **Delete account** do all of this through
+  account as failed sign-ins slow an address. The password change, the
+  email change and **Delete account** do all of this through
   [`checkCurrentPassword()`](../server/accounts/reauth.ts) and
   `lockForChange()` ([account.ts](../server/http/account.ts),
-  [tests](../server/http/accountChanges.itest.ts)), and the email change
-  and API tokens must, from the commits that build them.
+  [tests](../server/http/accountChanges.itest.ts),
+  [email change tests](../server/http/emailChange.itest.ts)). With SMTP the
+  email change writes only in its mail job, which takes the account's lock
+  and sends nothing once the epoch its check read has moved
+  ([jobs.ts](../server/mail/jobs.ts),
+  [emailLinks.ts](../server/accounts/emailLinks.ts)). API tokens must,
+  from the commit that builds them.
 - **After sign-in**, the address the app returns to is a path on the same
   origin, never a full URL, so a sign-in link cannot send a person to
   another site ([shared/safeNext.ts](../shared/safeNext.ts), with a
@@ -432,9 +448,16 @@ The app follows the classic principles of Saltzer and Schroeder:
   that reset included, and a sign-in whose password check was under way
   when the reset committed makes no session
   ([emailLinks.ts](../server/http/emailLinks.ts),
-  [tests](../server/http/emailLinks.itest.ts), and the model test). The
-  email change and suspension will, from the commits that build them, and
-  closing sockets arrives with them in milestone 5.
+  [tests](../server/http/emailLinks.itest.ts), and the model test). An
+  email change ends every session but the one that asked, when its link's
+  **Confirm** moves the account, or, without SMTP, every other session at
+  once, through `endSessions()`, and a sign-in whose password check was
+  under way when it committed makes no session
+  ([emailLinks.ts](../server/http/emailLinks.ts),
+  [account.ts](../server/http/account.ts),
+  [tests](../server/http/emailChange.itest.ts), and the model test).
+  Suspension will, from the commit that builds it, and closing sockets
+  arrives with it in milestone 5.
 - A **Signed-in devices** list in account settings
   ([D-261129-17](design/m1-accounts.md#14-decisions)) shows each session's
   device label and last use, and signs any of them out. Any ID that is not
@@ -505,17 +528,24 @@ The app follows the classic principles of Saltzer and Schroeder:
   any of those voids every reset outstanding, and a new reset request voids
   the older ones. A confirmation token is bound to the address it confirms,
   so it cannot confirm a later one. A sign-up token is bound to its address
-  and its invite, and a newer sign-up link to the address voids it. A
-  model-based test issues, uses, races and voids random links and posts
+  and its invite, and a newer sign-up link to the address voids it. An
+  email change token is bound to the account's auth epoch when its
+  password check ran, to the session that asked and to the new address,
+  so a newer change request, any password, reset or address change, and
+  that session ending void it, and its use moves the account only while
+  no other account has the address. A model-based test issues, uses,
+  races and voids random links, email change links among them, and posts
   every token to every link route, and only the model's live links work,
   each once and only at its own route
   ([emailLinks.prop.itest.ts](../server/accounts/emailLinks.prop.itest.ts),
   [route tests](../server/http/emailLinks.itest.ts),
-  [sign-up tests](../server/http/signUpEmail.itest.ts)).
-- The token travels in the link's fragment (`/reset#token=...`). The page
-  reads it, removes it from the address bar with `history.replaceState`
-  before it renders and posts it in a request body, so it never reaches a
-  request line, a `Referer` or a log
+  [sign-up tests](../server/http/signUpEmail.itest.ts),
+  [email change tests](../server/http/emailChange.itest.ts)).
+- The token travels in the link's fragment (`/reset#token=...`, and
+  `/confirm#change=...` for an email change). The page reads it, removes
+  it from the address bar with `history.replaceState` before it renders
+  and posts it in a request body, so it never reaches a request line, a
+  `Referer` or a log
   ([client/lib/linkFragment.ts](../client/lib/linkFragment.ts),
   [tests](../client/lib/linkFragment.test.ts), and the browser tests,
   [email.e2e.ts](../e2e/email.e2e.ts)). A link's page acts only on a tap,
@@ -566,13 +596,12 @@ The app follows the classic principles of Saltzer and Schroeder:
   ([queue.ts](../server/mail/queue.ts),
   [tests](../server/mail/queue.itest.ts)).
 - A completed reset or a password or email change sends a notice to the
-  account's address, and an email change sends it to the old address. The
-  reset and the password change do, on their own budget per account, so a
-  spent `mail:to` never stops one
+  account's address, and an email change sends it to the old address. They
+  do, on their own budget per account, so a spent `mail:to` never stops one
   ([emailLinks.ts](../server/http/emailLinks.ts),
   [account.ts](../server/http/account.ts),
-  [tests](../server/http/emailLinks.itest.ts)), and the email change will,
-  from the commit that builds it.
+  [tests](../server/http/emailLinks.itest.ts),
+  [email change tests](../server/http/emailChange.itest.ts)).
 
 ### Invites
 
@@ -988,12 +1017,15 @@ network that the two stacks share.
 - Deleting an account needs the current password, except by the owner's
   admin command ([The owner's access](#the-owners-access)). It deletes the
   account, its sessions, tokens and unused invites, and its "only me" notes
-  and journal at once. Today that is the account, its sessions and every
-  email link sent to its address, sign-up links included, in one
-  transaction ([deleteAccount.ts](../server/accounts/deleteAccount.ts),
-  [tests](../server/http/accountChanges.itest.ts)), and mail still waiting
-  for the account is never sent, whichever app instance, or the admin
-  command, deleted it ([tests](../server/http/emailLinks.itest.ts)). The
+  and journal at once. Today that is the account, its sessions, every
+  email link sent to its address, sign-up links included, and every email
+  change link it asked for, in one transaction
+  ([deleteAccount.ts](../server/accounts/deleteAccount.ts),
+  [tests](../server/http/accountChanges.itest.ts),
+  [email change tests](../server/http/emailChange.itest.ts)), and mail
+  still waiting for the account, an email change link or the notice to an
+  old address among it, is never sent, whichever app instance, or the
+  admin command, deleted it ([tests](../server/http/emailLinks.itest.ts)). The
   campaign parts join it with campaigns. Campaign content the person wrote stays for the
   campaign's DMs to keep or delete, no longer linked to the account. A
   person who is the only DM of a campaign must hand it to another DM or

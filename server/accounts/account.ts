@@ -70,6 +70,22 @@ export async function createAccount(tx: Queryable, opts: { email: string; displa
   return id;
 }
 
+/**
+ * Moves the account to `email`, which the caller has normalized and holds
+ * the account's row lock for, and raises its auth epoch, which voids every
+ * link and every password check made before it (section 4.1). The address
+ * is confirmed when a link to it proved it, and unconfirmed otherwise. An
+ * address another account uses meets the unique key, which answers `409
+ * email_taken` and aborts the caller's transaction (section 4.9, rule 4).
+ */
+export async function setEmail(tx: Queryable, id: string, email: string, opts: { confirmed: boolean }): Promise<void> {
+  try {
+    await tx.query("update users set email = $2, email_confirmed_at = case when $3 then now() end, auth_epoch = auth_epoch + 1 where id = $1", [id, email, opts.confirmed]);
+  } catch (err) {
+    throw emailTakenOr(err);
+  }
+}
+
 /** The unique key on `users.email`, which every write of an address can meet. */
 const EMAIL_KEY = "users_email_key";
 

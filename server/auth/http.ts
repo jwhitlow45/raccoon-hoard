@@ -1,6 +1,6 @@
 import type { FastifyBaseLogger, FastifyReply } from "fastify";
 import type { z } from "zod";
-import type { SignupLimit } from "#shared/accounts.ts";
+import type { NamedLimit } from "#shared/accounts.ts";
 import type { ApiErrorCode } from "#shared/apiErrors.ts";
 import type { LimitFamily } from "./budgets.ts";
 import type { Verdict } from "./ratelimit.ts";
@@ -50,12 +50,13 @@ export function enforce(verdict: Verdict, limit: LimitFamily, log: Pick<FastifyB
 
 /**
  * The same, naming the budget that refused in the answer too, for the
- * sign-up and Forgot password pages, which say a different thing for
- * each. Only for budgets of the client address or the whole server, read
- * before anything looks at the address typed, so the name says nothing
- * about an account.
+ * sign-up, Forgot password and Account pages, which say a different thing
+ * for each. Only for budgets of the client address or the whole server,
+ * read before anything looks at the address typed, and for the account's
+ * own mail allowance, which only its own session reaches, so the name
+ * says nothing about another account.
  */
-export function enforceNamed(verdict: Verdict, limit: SignupLimit, log: Pick<FastifyBaseLogger, "info">): void {
+export function enforceNamed(verdict: Verdict, limit: NamedLimit, log: Pick<FastifyBaseLogger, "info">): void {
   if (verdict === null) return;
   log.info({ limit }, "rate limited");
   throw new HttpError(429, "rate_limited", { retryAfter: verdict, extra: { limit } });

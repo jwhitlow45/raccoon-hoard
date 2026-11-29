@@ -5,7 +5,7 @@ import path from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Page } from "playwright-core";
-import { admin, clearLoopbackLimits, devMails, emailedAccount, linkInMail, makeInvite, newAddress, PASSWORD, useSession, visitorIp, type TestAccount } from "./accounts.ts";
+import { admin, clearLoopbackLimits, devMails, emailedAccount, linkInMail, makeInvite, newAddress, PASSWORD, signInCookie, stillSignedIn, useSession, visitorIp, type TestAccount } from "./accounts.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, ROOT, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
 
@@ -15,11 +15,13 @@ import { checkSideways, checkTargets } from "./layout.ts";
  * end and Narrow screens), with DEV_MAIL_DIR standing in for the relay:
  * open sign-up from the address to the finished account, Forgot password
  * and the reset ending on **Sign in** with the address filled in
- * (D-261129-24), and confirmation from the banner. Each link's fragment is
- * gone from the address bar before the app's first render. Every state of
- * Sign up by email, Finish signing up, Forgot password, Reset password,
- * Confirm email and the banner at 320, 360, 390 and 768 px, with nothing
- * overflowing sideways and 44 px targets on phones.
+ * (D-261129-24), confirmation from the banner, and an email change from
+ * the Account page through its link's Confirm (D-261129-14). Each link's
+ * fragment is gone from the address bar before the app's first render.
+ * Every state of Sign up by email, Finish signing up, Forgot password,
+ * Reset password, Confirm email, the banner and the Account page's
+ * **Change email** at 320, 360, 390 and 768 px, with nothing overflowing
+ * sideways and 44 px targets on phones.
  *
  * The server trusts CF-Connecting-IP, and each page sends an address of
  * its own in it, so each counts as its own visitor, under the slow limits
@@ -117,9 +119,21 @@ async function focusedText(page: Page): Promise<string | null | undefined> {
   return page.evaluate(() => (globalThis as unknown as { document: { activeElement: { textContent: string | null } | null } }).document.activeElement?.textContent);
 }
 
-/** The next email to `to` with a link to `page`, sent after `after` emails were in the folder. */
-function nextLink(to: string, page: string, after: number): Promise<string> {
-  return linkInMail(MAIL_DIR, to, page, after);
+/** The next email to `to` with a link to `page`, sent after `after` emails were in the folder, `#change=` for an email change link. */
+function nextLink(to: string, page: string, after: number, name = "token"): Promise<string> {
+  return linkInMail(MAIL_DIR, to, page, after, name);
+}
+
+/** The Account page's Email area. */
+function emailArea(page: Page) {
+  return page.getByRole("region", { name: "Email", exact: true });
+}
+
+/** Asks for an email change on the Account page. */
+async function askChange(page: Page, to: string, password = PASSWORD): Promise<void> {
+  await emailArea(page).getByLabel("New email").fill(to);
+  await emailArea(page).getByLabel("Current password").fill(password);
+  await emailArea(page).getByRole("button", { name: "Change email" }).click();
 }
 
 /**
@@ -258,6 +272,43 @@ describe("flows end to end", () => {
       await page.waitForTimeout(500);
       assert.notEqual(new URL(page.url()).pathname, "/signin");
       await page.getByRole("button", { name: "Account: Corin" }).waitFor();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("Change email: the emailed link's Confirm moves the account, keeps the device that asked, signs the other out and tells the old address", async () => {
+    const account = await emailedAccount(server, MAIL_DIR, { email: newAddress("mover") });
+    const elsewhere = await signInCookie(server, account);
+    const to = newAddress("moved");
+    const { context, page } = await open(PHONE, "/account", { account });
+    const sent = devMails(MAIL_DIR).length;
+    try {
+      await askChange(page, to);
+      await emailArea(page).getByText(`Check your email at ${to} to finish.`).waitFor();
+      await emailArea(page).getByText(`Waiting for you to confirm ${to}.`).waitFor();
+      await emailArea(page).getByText(account.email, { exact: true }).waitFor();
+      assert.equal(await stillSignedIn(server, elsewhere), true, "nothing changes before Confirm");
+
+      const link = await nextLink(to, "/confirm", sent, "change");
+      await page.goto(server.origin + link);
+      await page.getByRole("heading", { name: "Confirm email" }).waitFor();
+      assert.equal(new URL((await firstRender(page)) ?? "").hash, "", "the token left the address bar before the first render");
+      await page.getByText(to, { exact: true }).waitFor();
+      await page.getByRole("button", { name: "Confirm" }).tap();
+      await page.getByText("Your account now uses this address.").waitFor();
+      assert.equal(await focusedText(page), "Your account now uses this address.");
+      await page.getByRole("link", { name: "Back to Home" }).tap();
+      await page.getByRole("button", { name: "Account: Bree" }).tap();
+      await page.getByRole("link", { name: "Account" }).tap();
+      await emailArea(page).getByText(to, { exact: true }).waitFor();
+      assert.equal(await emailArea(page).getByText(/^Waiting for you to confirm/).count(), 0, "the wait is over");
+      assert.equal(await stillSignedIn(server, account.cookie), true, "the device that asked keeps its session");
+      assert.equal(await stillSignedIn(server, elsewhere), false, "every other device is signed out");
+      const notice = devMails(MAIL_DIR)
+        .slice(sent)
+        .find((m) => m.to === account.email);
+      assert.equal(notice?.subject, "Your Raccoon Hoard email was changed", "the old address hears of it");
     } finally {
       await context.close();
     }
@@ -499,6 +550,98 @@ for (const size of WIDTHS) {
         await layoutOk(gone.page, size, "confirm-gone");
       } finally {
         await gone.context.close();
+      }
+    });
+  });
+}
+
+for (const size of WIDTHS) {
+  describe(`Change email with email at ${size.width} px`, () => {
+    test("the Account page's refusals, sent and waiting, then Confirm email for a change link: its step, moved, taken and a link that no longer works", async () => {
+      const account = await emailedAccount(server, MAIL_DIR, { email: newAddress(LONG), displayName: "Corin Ashgrove of the Long Name Guild" });
+      const { rows } = await db.query<{ id: string }>("select id from users where email = $1", [account.email]);
+      const id = rows[0]!.id;
+      const { context, page } = await open(size, "/account", { account });
+      let link: string;
+      let second: string;
+      const taken = newAddress(LONG);
+      try {
+        await emailArea(page).getByRole("button", { name: "Change email" }).waitFor();
+        await layoutOk(page, size, "account-email");
+
+        await askChange(page, account.email.toUpperCase());
+        await emailArea(page).getByText("That's already your email address.").first().waitFor();
+        assert.equal(await focusedId(page), "newEmail");
+        await layoutOk(page, size, "account-email-same");
+
+        await askChange(page, newAddress(LONG), "not-the-password-at-all");
+        await emailArea(page).getByText("That isn't your current password.").first().waitFor();
+        assert.equal(await focusedId(page), "emailPassword");
+        await layoutOk(page, size, "account-email-wrong-password");
+
+        for (const [key, n, words, name] of [
+          [`reauth:try:${id}`, 30, "Too many tries. If you don't recognize a device, sign it out from Signed-in devices, or use Forgot password.", "account-email-slowed"],
+          [`mail:account:${id}`, 5, "You've asked for a lot of links. Try again in an hour.", "account-email-links-slowed"],
+        ] as const) {
+          await db.query("insert into rate_events (key, at) select $1, now() from generate_series(1, $2::int)", [key, n]);
+          try {
+            await askChange(page, newAddress(LONG));
+            await emailArea(page).getByText(words).waitFor();
+            await layoutOk(page, size, name);
+          } finally {
+            await db.query("delete from rate_events where key = $1", [key]);
+          }
+        }
+
+        const to = newAddress(LONG);
+        const sent = devMails(MAIL_DIR).length;
+        await askChange(page, to);
+        await emailArea(page).getByText(`Check your email at ${to} to finish.`).waitFor();
+        await emailArea(page).getByText(`Waiting for you to confirm ${to}.`).waitFor();
+        await layoutOk(page, size, "account-email-sent");
+        link = await nextLink(to, "/confirm", sent, "change");
+        // A second link to an address someone else takes before its Confirm.
+        const before = devMails(MAIL_DIR).length;
+        await askChange(page, taken);
+        await emailArea(page).getByText(`Check your email at ${taken} to finish.`).waitFor();
+        second = await nextLink(taken, "/confirm", before, "change");
+        assert.equal(await page.getByText(`Waiting for you to confirm ${taken}.`).count(), 1, "only the newest change waits");
+      } finally {
+        await context.close();
+      }
+
+      // The newer request voided the first link.
+      const gone = await open(size, link);
+      try {
+        await gone.page.getByText("This link no longer works. Each link works for 24 hours, while you stay signed in on the device that asked.").waitFor();
+        await layoutOk(gone.page, size, "confirm-change-gone");
+      } finally {
+        await gone.context.close();
+      }
+
+      await db.query("insert into users (id, email, display_name, password_hash) values (gen_random_uuid(), $1, 'Someone', 'not-a-hash')", [taken]);
+      const tap = await open(size, second);
+      try {
+        await tap.page.getByRole("button", { name: "Confirm" }).waitFor();
+        await tap.page.getByText(taken, { exact: true }).waitFor();
+        await layoutOk(tap.page, size, "confirm-change");
+        await tap.page.getByRole("button", { name: "Confirm" }).click();
+        await tap.page.getByText("This address already has an account, so it can't be added to yours.").waitFor();
+        await layoutOk(tap.page, size, "confirm-taken");
+      } finally {
+        await tap.context.close();
+      }
+      await db.query("delete from users where email = $1", [taken]);
+
+      // The same link, once the address is free again, moves the account from a device that is not signed in.
+      const moved = await open(size, second);
+      try {
+        await moved.page.getByRole("button", { name: "Confirm" }).click();
+        await moved.page.getByText("Your account now uses this address.").waitFor();
+        await moved.page.getByRole("link", { name: "Sign in" }).waitFor();
+        await layoutOk(moved.page, size, "confirm-moved");
+      } finally {
+        await moved.context.close();
       }
     });
   });

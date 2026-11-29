@@ -55,7 +55,7 @@ describe("the email texts", () => {
       },
       {
         subject: "Confirm your new email for Raccoon Hoard",
-        text: `Someone asked to move a Raccoon Hoard account at hoard.example.com to this address. Open this link and tap Confirm:\n\nhttps://hoard.example.com/confirm#token=${T}\n\nIt works for 24 hours, while you stay signed in on the device that asked. If it wasn't you, ignore this email and nothing changes.${sign}`,
+        text: `Someone asked to move a Raccoon Hoard account at hoard.example.com to this address. Open this link and tap Confirm:\n\nhttps://hoard.example.com/confirm#change=${T}\n\nIt works for 24 hours, while you stay signed in on the device that asked. If it wasn't you, ignore this email and nothing changes.${sign}`,
       },
       {
         subject: "This address already has a Raccoon Hoard account",
@@ -85,7 +85,7 @@ describe("the email texts", () => {
         const links = text.match(/https?:\/\/\S+/g) ?? [];
         for (const link of links) {
           assert.ok(link.startsWith(`${origin}/`), link);
-          assert.match(link.slice(origin.length), new RegExp(`^/(signin|forgot|(welcome|reset|confirm)#token=${token})$`), link);
+          assert.match(link.slice(origin.length), new RegExp(`^/(signin|forgot|(welcome|reset|confirm)#token=${token}|confirm#change=${token})$`), link);
         }
         assert.ok(text.endsWith(`\n\nRaccoon Hoard at ${host}\n`), subject);
         assert.ok(text.includes(host), subject);

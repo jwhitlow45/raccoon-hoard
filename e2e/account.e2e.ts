@@ -15,7 +15,8 @@ import { checkSideways, checkTargets } from "./layout.ts";
  * **Sign out all other devices**, and **Delete account**, then every state
  * of the page at 320, 360, 390 and 768 px with nothing overflowing
  * sideways and 44 px targets on phones, a long device label and the
- * longest local part an address may have among them.
+ * longest local part an address may have among them. This server has no
+ * email, so **Change email** moves the account at once.
  */
 
 const WIDTHS = [
@@ -514,6 +515,42 @@ for (const size of WIDTHS) {
         await layoutOk(page, size, "account-delete-confirm");
         await area(page, "Delete account").getByRole("button", { name: "Cancel" }).click();
         await area(page, "Delete account").getByRole("button", { name: "Delete account" }).waitFor();
+      } finally {
+        await context.close();
+      }
+    });
+
+    test("Change email without email: the same address, a taken one, then the change made at once, signing the other device out", async () => {
+      const holder = await signedUpAccount(server, { email: newAddress("a".repeat(55)) });
+      const account = await signedUpAccount(server, { email: newAddress("a".repeat(55)), displayName: "Corin Ashgrove of the Long Name Guild" });
+      const elsewhere = await signInCookie(server, account);
+      const { context, page } = await open(size, "/account", account.cookie);
+      const emailArea = area(page, "Email");
+      const ask = async (to: string) => {
+        await emailArea.getByLabel("New email").fill(to);
+        await emailArea.getByLabel("Current password").fill(PASSWORD);
+        await emailArea.getByRole("button", { name: "Change email" }).click();
+      };
+      try {
+        assert.equal(await devicesListed(page), 2);
+        await ask(` ${account.email.toUpperCase()}`);
+        await emailArea.getByText("That's already your email address.").first().waitFor();
+        await layoutOk(page, size, "account-email-same-no-email");
+
+        await ask(holder.email);
+        await emailArea.getByText("That email already has an account.").first().waitFor();
+        assert.equal(await focusedId(page), "newEmail");
+        await layoutOk(page, size, "account-email-taken");
+
+        const to = newAddress("a".repeat(55));
+        await ask(to);
+        await emailArea.getByText("Email changed. Every other device is signed out.").waitFor();
+        await emailArea.getByText(to, { exact: true }).waitFor();
+        assert.equal(await page.getByText(/^Waiting for you to confirm/).count(), 0, "nothing waits on a server without email");
+        await waitForDevices(page, 1);
+        await layoutOk(page, size, "account-email-changed");
+        assert.equal(await stillSignedIn(server, elsewhere), false);
+        assert.equal(await stillSignedIn(server, account.cookie), true);
       } finally {
         await context.close();
       }

@@ -1,8 +1,18 @@
 import type { FastifyReply } from "fastify";
-import { LINK_MINUTES, mintConfirmLink, mintResetLink, mintSignupLink } from "../accounts/emailLinks.ts";
+import { LINK_MINUTES, mintConfirmLink, mintEmailChangeLink, mintResetLink, mintSignupLink, readLink, voidEmailChangeLinks, type ChangeRequest } from "../accounts/emailLinks.ts";
 import type { Queryable } from "../auth/tx.ts";
 import type { BoundAccount, MailJob, MailQueue } from "./queue.ts";
-import { accountExistsEmail, confirmEmail, passwordChangedEmail, passwordResetEmail, resetEmail, signupEmail } from "./texts.ts";
+import {
+  accountExistsEmail,
+  addressTakenEmail,
+  confirmEmail,
+  emailChangedEmail,
+  emailChangeEmail,
+  passwordChangedEmail,
+  passwordResetEmail,
+  resetEmail,
+  signupEmail,
+} from "./texts.ts";
 
 /**
  * The jobs the account routes queue (docs/design/m1-accounts.md, sections
@@ -89,9 +99,40 @@ export function confirmJob(origin: string, account: BoundAccount): MailJob {
   };
 }
 
-/** A security notice to the account's address: a password change or a completed reset. */
-export function noticeJob(origin: string, kind: "password_changed" | "password_reset", account: BoundAccount): MailJob {
-  const email = kind === "password_changed" ? passwordChangedEmail(origin) : passwordResetEmail(origin);
+/**
+ * An email change request (section 4.6), once its answer is out: a link to
+ * the new address, or to an address that already has an account an email
+ * saying it cannot be used. The account's own allowance is charged first,
+ * so a skip writes nothing, then the account's row is locked, and the job
+ * sends nothing when the epoch its password check read has moved, since a
+ * password, reset or address change since then voids the request. Either
+ * email voids the account's older change links, so the answer to an
+ * address with an account changes what a person can see exactly as the
+ * answer to one without does. `account` is the account with the address it
+ * had when it asked.
+ */
+export function emailChangeJob(origin: string, account: BoundAccount, change: ChangeRequest, to: string): MailJob {
+  return {
+    kind: "email_change",
+    account,
+    async prepare(tx, charge) {
+      // Read before the charge, without a lock, so the charge is for what is sent (section 4.9, rule 5).
+      const taken = (await accountByEmail(tx, to)) !== null;
+      await charge(taken ? "address_taken" : "email_change", to, account.id);
+      if (taken) return (await voidEmailChangeLinks(tx, change)) ? { kind: "address_taken", to, email: addressTakenEmail(origin), account } : null;
+      // Null rolls the job back, the older links it voided included.
+      const token = await mintEmailChangeLink(tx, change, to);
+      if (token === null) return null;
+      // The worker reads it back before the send, by the `link` rule of server/mail/budgets.ts.
+      const linkLive = async (q: Queryable) => (await readLink(q, token, ["email_change"])) !== null;
+      return { kind: "email_change", to, email: emailChangeEmail(origin, token), account, linkLive };
+    },
+  };
+}
+
+/** A security notice to the account's address: a password change, a completed reset, or an email change, which goes to the address the account left. */
+export function noticeJob(origin: string, kind: "password_changed" | "password_reset" | "email_changed", account: BoundAccount): MailJob {
+  const email = kind === "password_changed" ? passwordChangedEmail(origin) : kind === "password_reset" ? passwordResetEmail(origin) : emailChangedEmail(origin);
   return {
     kind,
     account,

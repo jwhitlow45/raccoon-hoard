@@ -113,14 +113,14 @@ export function devMails(dir: string): DevMail[] {
   });
 }
 
-/** The link to `page` in the newest email to `to` that has one, once it arrives: the path and its fragment. */
-export async function linkInMail(dir: string, to: string, page: string, after = 0): Promise<string> {
+/** The link to `page` in the newest email to `to` that has one, once it arrives: the path and its fragment, `#token=` or, for an email change link, `#change=`. */
+export async function linkInMail(dir: string, to: string, page: string, after = 0, name = "token"): Promise<string> {
   return waitFor(`an email to ${to} with a ${page} link`, () => {
     const mail = devMails(dir)
       .slice(after)
-      .filter((m) => m.to === to && m.text.includes(`${page}#token=`))
+      .filter((m) => m.to === to && m.text.includes(`${page}#${name}=`))
       .at(-1);
-    const match = mail ? new RegExp(`https?://[^/\\s]+(${page}#token=[A-Za-z0-9_-]+)`).exec(mail.text) : null;
+    const match = mail ? new RegExp(`https?://[^/\\s]+(${page}#${name}=[A-Za-z0-9_-]+)`).exec(mail.text) : null;
     return match?.[1];
   });
 }

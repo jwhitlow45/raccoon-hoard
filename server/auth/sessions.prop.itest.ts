@@ -7,7 +7,7 @@ import pg from "pg";
 import { DEFAULT_HASHING_QUEUE, PasswordHasher } from "#core/server/passwords.ts";
 import { runSettings } from "#core/testing/property.ts";
 import { sha256 } from "#core/server/tokens.ts";
-import { mintResetLink } from "../accounts/emailLinks.ts";
+import { mintEmailChangeLink, mintResetLink } from "../accounts/emailLinks.ts";
 import { buildApp } from "../app.ts";
 import { loadConfig } from "../config.ts";
 import { runSchema } from "../db.ts";
@@ -21,8 +21,9 @@ import { withTx } from "./tx.ts";
  * Sessions): random sign-ins on four devices to three accounts, sign-outs,
  * revokes of any session ID by any account, directly and through
  * **Signed-in devices**, Sign out all other devices, every session of an
- * account ending, password changes, resets through a reset link,
- * deletions and expiries set in SQL.
+ * account ending, password changes, resets through a reset link, email
+ * changes, made at once as on a server without email or through a change
+ * link's Confirm, deletions and expiries set in SQL.
  * Sign-ins go through startSession() directly, so the model holds the
  * session each makes, on either of two app instances, and the rest through
  * their routes where they have one. Its invariants, checked after every
@@ -37,9 +38,6 @@ import { withTx } from "./tx.ts";
  * - **Only hashes:** each live row's `token_hash` is the SHA-256 of the
  *   device's token, and no row holds a token in plain form.
  * - **Nothing reaches the log** but IDs: no token, address or name.
- *
- * The clause for email changes joins this model with commit 10, which
- * builds that flow.
  */
 
 const { seed, runs } = runSettings(process.env);
@@ -79,6 +77,7 @@ type Step =
   | { kind: "signOutOthers"; device: number; route: boolean }
   | { kind: "changePassword"; device: number }
   | { kind: "reset"; account: number; instance: number }
+  | { kind: "changeEmail"; device: number; link: boolean; instance: number }
   | { kind: "deleteAccount"; device: number }
   | { kind: "endAll"; account: number }
   | { kind: "expire"; device: number };
@@ -95,6 +94,7 @@ const step: fc.Arbitrary<Step> = fc.oneof(
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("signOutOthers" as const), device, route: fc.boolean() }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("changePassword" as const), device }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("reset" as const), account: accountIndex, instance }) },
+  { weight: 2, arbitrary: fc.record({ kind: fc.constant("changeEmail" as const), device, link: fc.boolean(), instance }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("deleteAccount" as const), device }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("endAll" as const), account: accountIndex }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("expire" as const), device }) },
@@ -102,7 +102,7 @@ const step: fc.Arbitrary<Step> = fc.oneof(
 
 type Session = { id: string; account: string; token: string };
 
-test("random sign-ins, sign-outs, revokes, password changes, resets, deletions and expiries leave exactly the model's sessions live", { timeout: 300_000 }, async () => {
+test("random sign-ins, sign-outs, revokes, password changes, resets, email changes, deletions and expiries leave exactly the model's sessions live", { timeout: 300_000 }, async () => {
   const canaries: string[] = [];
   await fc.assert(
     fc.asyncProperty(fc.array(step, { minLength: 1, maxLength: 25 }), async (steps) => {
@@ -230,6 +230,36 @@ test("random sign-ins, sign-outs, revokes, password changes, resets, deletions a
             assert.equal(res.statusCode, 204, res.body);
             passwordOf.set(which, next);
             for (const other of [...live.values()]) if (other.account === which) live.delete(other.id);
+            break;
+          }
+          case "changeEmail": {
+            // Either way, every other session of the account ends and this one stays, with its token.
+            const here = sessionOf(s.device);
+            if (!here) break;
+            // A session of the account on no device of the model's, so every change has another session to end.
+            const spare = await withTx(pools[1]!, (tx) => stores[1]!.startSession(tx, request(), here.account));
+            canaries.push(spare!.token);
+            live.set(spare!.id, { id: spare!.id, account: here.account, token: spare!.token });
+            const to = `canary-${randomUUID().slice(0, 8)}@example.com`;
+            canaries.push(to);
+            let res;
+            if (s.link) {
+              const { rows } = await pools[0]!.query<{ auth_epoch: number }>("select auth_epoch from users where id = $1", [here.account]);
+              const token = await withTx(pools[0]!, (tx) => mintEmailChangeLink(tx, { accountId: here.account, epoch: rows[0]!.auth_epoch, sessionId: here.id }, to));
+              canaries.push(token!);
+              res = await apps[s.instance]!.inject({ method: "POST", url: "/api/email/confirm", remoteAddress: anyAddress(), headers: { "sec-fetch-site": "same-origin", "content-type": "application/json" }, payload: JSON.stringify({ token }) });
+            } else {
+              res = await apps[s.instance]!.inject({
+                method: "POST",
+                url: "/api/account/email",
+                remoteAddress: anyAddress(),
+                headers: { "sec-fetch-site": "same-origin", "content-type": "application/json", cookie: `hoard=${here.token}` },
+                payload: JSON.stringify({ password: PASSWORDS[passwordOf.get(here.account)!], email: to }),
+              });
+            }
+            assert.equal(res.statusCode, 200, res.body);
+            assert.equal(res.headers["set-cookie"], undefined, "this device keeps its token");
+            for (const other of [...live.values()]) if (other.account === here.account && other.id !== here.id) live.delete(other.id);
             break;
           }
           case "deleteAccount": {

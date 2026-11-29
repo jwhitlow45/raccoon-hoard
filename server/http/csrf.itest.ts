@@ -4,7 +4,7 @@ import { after, before, describe, test } from "node:test";
 import type { FastifyInstance, InjectOptions } from "fastify";
 import pg from "pg";
 import { sha256 } from "#core/server/tokens.ts";
-import { mintConfirmLink, mintResetLink, mintSignupLink } from "../accounts/emailLinks.ts";
+import { mintConfirmLink, mintEmailChangeLink, mintResetLink, mintSignupLink } from "../accounts/emailLinks.ts";
 import { mintInvite } from "../accounts/invites.ts";
 import { buildApp } from "../app.ts";
 import { withTx } from "../auth/tx.ts";
@@ -50,7 +50,7 @@ after(async () => {
 
 /** A route, and a request that would act if it got through, made fresh for each try: its body, and a device's cookie when it needs a session. */
 type Attempt = { body: unknown; cookie?: string; url?: string };
-type Route = { method: "POST" | "DELETE"; url: string; body: () => Promise<Attempt | Record<string, unknown>>; email?: true };
+type Route = { method: "POST" | "DELETE"; url: string; body: () => Promise<Attempt | Record<string, unknown>>; email?: true; what?: string };
 
 const newAddress = () => `csrf-${randomUUID().slice(0, 8)}@example.com`;
 
@@ -94,6 +94,8 @@ const ROUTES: Route[] = [
   },
   { method: "POST", url: "/api/account/name", body: async () => ({ body: { displayName: "Cross Site" }, cookie: (await devices()).cookie }) },
   { method: "POST", url: "/api/account/password", body: async () => ({ body: { password: PASSWORD, newPassword: "harbor-kettle-otter-lantern-maple" }, cookie: (await devices()).cookie }) },
+  { method: "POST", url: "/api/account/email", what: "without email", body: async () => ({ body: { password: PASSWORD, email: newAddress() }, cookie: (await devices()).cookie }) },
+  { method: "POST", url: "/api/account/email", what: "with email", email: true, body: async () => ({ body: { password: PASSWORD, email: newAddress() }, cookie: (await devices()).cookie }) },
   { method: "DELETE", url: "/api/account", body: async () => ({ body: { password: PASSWORD }, cookie: (await devices()).cookie }) },
   {
     method: "DELETE",
@@ -123,6 +125,17 @@ const ROUTES: Route[] = [
     body: async () => {
       const m = await member();
       return { token: await withTx(pool, (tx) => mintConfirmLink(tx, m.id, m.email)) };
+    },
+  },
+  {
+    method: "POST",
+    url: "/api/email/confirm",
+    what: "with an email change link",
+    body: async () => {
+      const { cookie } = await devices();
+      const sessionId = await sessionIdOf(cookie);
+      const { rows } = await pool.query<{ user_id: string }>("select user_id from auth_sessions where id = $1", [sessionId]);
+      return { token: await withTx(pool, (tx) => mintEmailChangeLink(tx, { accountId: rows[0]!.user_id, epoch: 1, sessionId }, newAddress())) };
     },
   },
   { method: "POST", url: "/api/email/confirm/send", email: true, body: async () => ({ body: {}, cookie: (await devices()).cookie }) },
@@ -156,9 +169,9 @@ function refused(own: string): Array<[string, Record<string, string>]> {
 
 /**
  * Everything these routes could change: sessions and their tokens,
- * accounts, their names, passwords, epochs and confirmations, invite uses,
- * and email links, made, spent or deleted. Read once the mail queue has
- * run whatever a request queued.
+ * accounts, their addresses, names, passwords, epochs and confirmations,
+ * invite uses, and email links, made, spent or deleted. Read once the mail
+ * queue has run whatever a request queued.
  */
 async function counts(): Promise<Record<string, unknown>> {
   await mailSettled(mailApp);
@@ -166,7 +179,7 @@ async function counts(): Promise<Record<string, unknown>> {
     `select (select count(*)::int from auth_sessions) as sessions,
        (select string_agg(encode(token_hash, 'hex'), ',' order by id) from auth_sessions) as tokens,
        (select count(*)::int from users) as users,
-       (select string_agg(display_name || password_hash || auth_epoch || coalesce(email_confirmed_at::text, '-'), ',' order by id) from users) as accounts,
+       (select string_agg(email || display_name || password_hash || auth_epoch || coalesce(email_confirmed_at::text, '-'), ',' order by id) from users) as accounts,
        (select coalesce(sum(uses), 0)::int from signup_invites) as uses,
        (select string_agg(encode(token_hash, 'hex') || coalesce(used_at::text, '-'), ',' order by token_hash) from email_tokens) as links`,
   );
@@ -177,7 +190,7 @@ for (const route of ROUTES) {
   // A route only a server with email has is tried on one, at its own origin.
   const own = route.email ? EMAIL_ORIGIN : DEVELOPMENT_ORIGIN;
   const on = () => (route.email ? mailApp : app);
-  describe(`${route.method} ${route.url}`, () => {
+  describe(`${route.method} ${route.url}${route.what ? `, ${route.what}` : ""}`, () => {
     for (const [what, headers] of refused(own)) {
       test(`refuses ${what}, changing nothing`, async () => {
         const request = await attempt(route, headers);

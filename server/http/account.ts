@@ -1,13 +1,15 @@
 import type { FastifyInstance } from "fastify";
-import { DeleteAccountBody, NameBody, PasswordChangeBody, type Account } from "#shared/accounts.ts";
-import { readAccount, setDisplayName } from "../accounts/account.ts";
+import { DeleteAccountBody, EmailChangeBody, NameBody, PasswordChangeBody, type Account } from "#shared/accounts.ts";
+import { emailInUse, readAccount, setDisplayName, setEmail } from "../accounts/account.ts";
 import { deleteAccount } from "../accounts/deleteAccount.ts";
 import { checkCurrentPassword, lockForChange } from "../accounts/reauth.ts";
-import { HttpError, parseBody, requireSession } from "../auth/http.ts";
+import { budgetSpent, limitIp, limitKey } from "../auth/budgets.ts";
+import { enforce, enforceNamed, HttpError, parseBody, requireSession } from "../auth/http.ts";
 import { hashPassword, newPasswordProblem } from "../auth/passwords.ts";
 import { endSessions } from "../auth/sessions.ts";
 import { afterCommit, withTx } from "../auth/tx.ts";
-import { answerThenQueue, noticeJob } from "../mail/jobs.ts";
+import { mailAccountKey, MAIL_BUDGETS } from "../mail/budgets.ts";
+import { answerThenQueue, emailChangeJob, noticeJob } from "../mail/jobs.ts";
 import type { AuthDeps } from "./deps.ts";
 
 /** Sent with every sign-out, so the browser drops what it cached and stored for the account. */
@@ -19,14 +21,16 @@ export const CLEAR_SITE_DATA = '"cache", "storage"';
  * RaccoonVTT's route modules do, so CodeQL's rate limiting check can
  * follow them to the request limiter.
  *
- * A password change and **Delete account** need the current password
- * (`checkCurrentPassword()`), and each writes only under the account's row
- * lock, with the epoch that check read still current and this session
- * still there (`lockForChange()`), so a check made before another change
- * cannot finish after it.
+ * A password change, an email change and **Delete account** need the
+ * current password (`checkCurrentPassword()`), and each writes only under
+ * the account's row lock, with the epoch that check read still current
+ * and this session still there (`lockForChange()`), so a check made before
+ * another change cannot finish after it. With email, an email change
+ * writes only in its mail job, which checks the epoch under the same lock
+ * and binds its link to this session.
  */
 export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps): Promise<void> {
-  const { pool, sessions, hasher } = deps;
+  const { pool, config, sessions, hasher, limits, mail } = deps;
 
   await app.register(async (r) => {
     r.get("/api/account", async (req, reply): Promise<{ account: Account }> => {
@@ -73,6 +77,64 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
       const { account } = changed;
       if (deps.mail) return answerThenQueue(reply, deps.mail, noticeJob(deps.config.publicOrigin, "password_changed", { id: account.id, email: account.email }), 200, { account });
       return { account };
+    });
+
+    // With email, the answer is the same `202 {}` whether or not the new
+    // address has an account (section 4.8): everything that reads it runs
+    // in the mail job after the answer, and the account keeps its address
+    // until the link's Confirm is tapped (server/http/emailLinks.ts).
+    // Without email the change is made at once, and an address in use
+    // answers `409 email_taken`, which such a server cannot hide. Reaching
+    // that answer takes a session and its current password, and each one
+    // counts as a failure from the client's address, under that count's
+    // lock, as sign-up from an invite counts it.
+    r.post("/api/account/email", async (req, reply) => {
+      const body = parseBody(EmailChangeBody, req.body);
+      const session = await requireSession(sessions, req, reply);
+      // Named in the answer, so the page can tell the account's own mail allowance from too many tries of its password.
+      if (mail) enforceNamed(await budgetSpent(limits, mailAccountKey(session.accountId), MAIL_BUDGETS.account), "mail:account", req.log);
+      const current = await readAccount(pool, session.accountId, deps.email);
+      if (!current) throw new HttpError(401, "no_session");
+      if (body.email === current.email) throw new HttpError(400, "invalid_body", { extra: { field: "email" } });
+      const { epoch } = await checkCurrentPassword(deps, req, session.accountId, body.password);
+
+      if (mail) {
+        req.log.info({ accountId: session.accountId }, "email change requested");
+        const job = emailChangeJob(config.publicOrigin, { id: current.id, email: current.email }, { accountId: current.id, epoch, sessionId: session.sessionId }, body.email);
+        return answerThenQueue(reply, mail, job, 202);
+      }
+
+      const ip = limitIp(req, config);
+      // Null when the address is taken: the failure row is written with the answer's commit, under the count's lock.
+      let changed: Account | null;
+      try {
+        changed = await withTx(pool, async (tx) => {
+          // The failure count's lock before the account's row (section 4.9, rule 5).
+          enforce(await limits.lockedDelay(tx, limitKey.signinIp(ip)), "signin:ip", req.log);
+          await lockForChange(tx, session, epoch);
+          if (await emailInUse(tx, body.email)) {
+            await limits.record(tx, [limitKey.signinIp(ip)]);
+            return null;
+          }
+          // A new epoch voids every link and every check made before this one (section 4.1).
+          await setEmail(tx, session.accountId, body.email, { confirmed: false });
+          await tx.query("delete from email_tokens where user_id = $1 and used_at is null", [session.accountId]);
+          await endSessions(tx, session.accountId, { allBut: session.sessionId }, "email_change", req.log);
+          const account = await readAccount(tx, session.accountId, deps.email);
+          // The row is locked by this transaction, so it is there.
+          if (!account) throw new Error("a locked account was not there");
+          afterCommit(tx, () => req.log.info({ accountId: session.accountId }, "email changed"));
+          return account;
+        });
+      } catch (err) {
+        // Another account took the address since the check above. It
+        // passed the locked check and a hash, so the hashing queue bounds
+        // these as it bounds sign-in failures.
+        if (err instanceof HttpError && err.code === "email_taken") await limits.record(pool, [limitKey.signinIp(ip)]);
+        throw err;
+      }
+      if (!changed) throw new HttpError(409, "email_taken");
+      return { account: changed };
     });
 
     // It can't be undone: the account's personal data goes at once, as the

@@ -181,6 +181,32 @@ hours. Every device is signed out when it is used:`, then the link. A server tha
 accounts, and each one is asked to confirm its address with a banner
 until it does.
 
+## Email changes
+
+A person changes their account's address on the Account page, with
+their current password. On a server with SMTP settings, the new address
+gets a link, and the account moves only when **Confirm** on that link is
+tapped. The link works for 24 hours while the device that asked stays
+signed in, and a newer request, a password change or a reset stops it.
+Once the account moves, every device but the one that asked is signed
+out, and the old address gets an email saying the address changed. An
+address that already has an account gets an email saying it cannot be
+used instead, and the page answers the same either way. Each account can
+ask for 5 emails an hour of its own, confirmation links and email changes
+together.
+
+Without SMTP settings, the change is made at once, the new address is
+unconfirmed, and every other device is signed out. Such a server cannot
+hide whether an address already has an account, so the page says so,
+only after the current password, and each such answer counts against the
+address's sign-in limits as a wrong password does (see
+[Sign-in limits](#sign-in-limits)).
+
+The admin command has no command that changes an address: `accounts`
+shows the address an account uses now, and `reset-link`, `sign-out` and
+`delete-account` take it. The server's log notes `email change requested`
+and `email changed` with the account's ID, never an address.
+
 ## Sign-in limits
 
 The limits count per client address, with an IPv6 /64 counted as one
@@ -207,8 +233,8 @@ that puts many customers behind one address, and, behind a reverse proxy
 or tunnel with `TRUST_CF_CONNECTING_IP=0`, every visitor to the site, since
 every request then reaches the app from the proxy's own address. For them,
 20 wrong passwords from any one of them in 10 minutes slow sign-in for all
-of them, and with it every password change and **Delete account**, which
-check the current password under the same count. Someone who keeps
+of them, and with it every password change, email change and **Delete
+account**, which check the current password under the same count. Someone who keeps
 guessing keeps them waiting, up to 15 minutes at a time. Their signed-out
 page loads share 120 requests a minute too. Devices already signed in
 stay signed in.

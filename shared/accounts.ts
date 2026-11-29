@@ -168,6 +168,7 @@ export const InviteSignUpBody = z.object({ invite: InviteToken, email: Address, 
 
 export const NameBody = z.object({ displayName: DisplayName });
 export const PasswordChangeBody = z.object({ password: CurrentPassword, newPassword: NewPassword });
+export const EmailChangeBody = z.object({ password: CurrentPassword, email: Address });
 export const DeleteAccountBody = z.object({ password: CurrentPassword });
 
 /**
@@ -213,6 +214,15 @@ export type LinkInfo = {
  */
 export const SIGNUP_LIMITS = ["signup:ip", "signup:site", "mail:ip", "redeem:ip"] as const;
 export type SignupLimit = (typeof SIGNUP_LIMITS)[number];
+
+/**
+ * The budgets a `429 rate_limited` names: the sign-up ones above, and an
+ * email change's `mail:account`, the account's own mail allowance
+ * (D-261129-27), so the Account page can tell it from too many tries of
+ * the current password. Only the account's own session reaches that
+ * budget, so its name says nothing about any other account.
+ */
+export type NamedLimit = SignupLimit | "mail:account";
 
 /** One of an account's live sessions, as **Signed-in devices** lists it (`GET /api/sessions`). */
 export type SessionInfo = {

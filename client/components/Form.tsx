@@ -116,11 +116,12 @@ export function NewPasswordField({ id, label, value, onChange, error, inputRef }
 /**
  * What screen readers announce: every error and every outcome. An error
  * that also shows under its field is read here, and drawn there only. It
- * can take focus, for an error that belongs to no field.
+ * can take focus, for an error that belongs to no field. An outcome can
+ * name an address, such as an email change's, so it breaks anywhere.
  */
 export function StatusLine({ message, drawn, tone = "error", statusRef }: { message: string | null; drawn: boolean; tone?: "error" | "info"; statusRef?: Ref<HTMLParagraphElement> }) {
   return (
-    <p ref={statusRef} role="status" tabIndex={-1} style={{ margin: 0, lineHeight: leading.body, outline: "none", color: tone === "error" ? color.dangerText : color.text, ...(drawn && message ? {} : visuallyHidden) }}>
+    <p ref={statusRef} role="status" tabIndex={-1} style={{ margin: 0, lineHeight: leading.body, outline: "none", color: tone === "error" ? color.dangerText : color.text, ...breaksAnywhere, ...(drawn && message ? {} : visuallyHidden) }}>
       {message}
     </p>
   );

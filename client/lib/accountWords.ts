@@ -38,6 +38,13 @@ export const WORDS = {
   confirmLinkGone: "This link no longer works. Each link works once, for 24 hours.",
   linkSent: "Check your email for the link.",
   linksSlowed: "You've asked for a lot of links. Try again in an hour.",
+  // Email change, on the Account page and at Confirm email.
+  sameEmail: "That's already your email address.",
+  emailMoved: "Your account now uses this address.",
+  moveTaken: "This address already has an account, so it can't be added to yours.",
+  changeLinkGone: "This link no longer works. Each link works for 24 hours, while you stay signed in on the device that asked.",
+  // An email change on a server without email, made at once, which Appendix F leaves out.
+  emailChanged: "Email changed. Every other device is signed out.",
   // Words Appendix F leaves out.
   checkingLink: "Checking your link…",
   unconfirmed: "Your email address isn't confirmed yet.",
@@ -48,6 +55,16 @@ export const WORDS = {
 /** "Check your email at bree@example.com for the next step." */
 export function signUpSent(email: string): string {
   return `Check your email at ${email} for the next step.`;
+}
+
+/** "Check your email at new@example.com to finish.", once an email change's link is on its way. */
+export function changeSent(email: string): string {
+  return `Check your email at ${email} to finish.`;
+}
+
+/** "Waiting for you to confirm new@example.com.", under the address while a change waits for its link. */
+export function changeWaiting(email: string): string {
+  return `Waiting for you to confirm ${email}.`;
 }
 
 /** The words for a 429 from sign-up or Forgot password, by the budget it names. */

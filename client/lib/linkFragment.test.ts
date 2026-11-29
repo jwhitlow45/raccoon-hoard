@@ -68,6 +68,19 @@ test("takes an email link's token out of the address the same way, on every page
   forgetLinkSecret();
 });
 
+test("takes an email change link's token out of the address, keeping its kind for Confirm email", () => {
+  const token = "zyx987_-zyx987_-zyx987_-zyx987_-zyx987_-zyx";
+  const { loc, replace, replaced } = liveLocation(`https://hoard.example.com/confirm#change=${token}`);
+  captureLinkFragment(loc, replace);
+  assert.deepEqual(replaced, ["https://hoard.example.com/confirm"]);
+  assert.equal(loc.hash, "");
+  assert.deepEqual(linkSecret(), { kind: "change", token });
+  const empty = liveLocation("https://hoard.example.com/confirm#change=");
+  captureLinkFragment(empty.loc, empty.replace);
+  assert.deepEqual(empty.replaced, ["https://hoard.example.com/confirm"], "an empty one leaves the address bar too");
+  forgetLinkSecret();
+});
+
 test("an empty token still leaves the address bar, and holds nothing", () => {
   const { loc, replace, replaced } = liveLocation("https://hoard.example.com/reset#token=");
   captureLinkFragment(loc, replace);
@@ -76,7 +89,7 @@ test("an empty token still leaves the address bar, and holds nothing", () => {
 });
 
 test("a path that starts with // stays on this origin, so the app still starts, for an invite and an email link alike", () => {
-  for (const fragment of ["#invite=abc", "#token=abc"]) {
+  for (const fragment of ["#invite=abc", "#token=abc", "#change=abc"]) {
     for (const path of ["//evil.example/x", "/\\evil.example/x", "//evil.example"]) {
       const { loc, replace, replaced } = liveLocation(`https://hoard.example.com${path}?y=2${fragment}`);
       captureLinkFragment(loc, replace);
@@ -84,7 +97,7 @@ test("a path that starts with // stays on this origin, so the app still starts, 
       assert.equal(new URL(replaced[0]!).origin, "https://hoard.example.com", path);
       assert.equal(loc.hash, "");
       assert.ok(replaced[0]!.endsWith("?y=2"), replaced[0]);
-      assert.deepEqual(linkSecret(), { kind: fragment.startsWith("#invite") ? "invite" : "token", token: "abc" });
+      assert.deepEqual(linkSecret(), { kind: fragment.slice(1, fragment.indexOf("=")), token: "abc" });
       forgetLinkSecret();
     }
   }
