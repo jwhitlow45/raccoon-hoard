@@ -16,15 +16,16 @@ Tiers:
 **MVP**
 
 - An account is an email address, a display name and a password. One account can be the DM of one campaign and a player in another. Other members see the display name, never the address.
-- Sign up, sign in, sign out and change the password.
+- Sign up, sign in, sign out, and change the password or the email address (D-261129-14).
   - A password is 15 to 128 characters, with no rules about character classes. The form suggests a generated passphrase, and a password on the bundled common-password list is refused.
   - Sign-in, sign-up and **Forgot password** answer the same whether or not an address has an account.
   - Sign-in failures are limited per address. An account under attack asks for a Turnstile check when the server has Turnstile, and is never locked.
 - Sign-up is invite only by default. A person signs up from a campaign invite, or from a sign-up invite that the server's owner makes with an admin command. The owner can switch sign-up to open, which needs SMTP, or to closed.
+  - Closed means only the owner's sign-up invites make accounts, and campaign invites take existing accounts only (D-261129-13).
   - The owner's own first account comes from a sign-up invite, and so does a friend's who wants to run a campaign of their own.
 - With SMTP set, an account confirms its email address before it creates a campaign, makes or redeems an invite, or makes a share link. **Forgot password** sends a link that works for 30 minutes.
 - Without SMTP, the owner resets a forgotten password with an admin command.
-- **Sessions** in account settings lists each signed-in device with its last use and signs any of them out. **Sign out everywhere** and a password change sign out every other device at once.
+- **Signed-in devices** in account settings lists each signed-in device with its last use and signs any of them out. **Sign out all other devices** and a password change sign out every other device at once (D-261129-17).
 - **Download my data** gives a zip of the account and of every campaign it belongs to (section 17).
 - **Delete account** needs the current password.
   - It deletes the person's "only me" notes and Journal at once.

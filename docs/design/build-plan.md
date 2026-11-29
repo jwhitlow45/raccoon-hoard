@@ -12,7 +12,8 @@ UX rules in [ux-pass.md](ux-pass.md).
   GOVERNANCE.md asks.
 - A pull request opens as a draft. It leaves draft or merges only after J's
   review routine reaches agreement on every commit it carries, or J skips
-  review. J is asked before any review starts.
+  review. Since 2026-11-29 a review starts without asking J first, and
+  owner questions are decided and logged with a decision ID.
 - Every change adds tests that fail without it. CI must pass, from the first
   milestone that adds CI.
 - Shared code comes from raccoon-core's `core/` folder at a pinned tag, never

@@ -84,6 +84,8 @@ second page.
 | Mentioned without a link | Unlinked mentions |
 | Start session / End session | Go live, End |
 | Journal | My notes, personal pages |
+| Signed-in devices | Sessions (for devices) |
+| Sign out all other devices | Sign out everywhere |
 
 ## 4. Checks before the first release
 

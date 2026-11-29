@@ -231,9 +231,12 @@ The app follows the classic principles of Saltzer and Schroeder:
   the thread pool that sharp shares.
 - **Sign-in failures** are limited per address, with an IPv6 /64 counted
   as one: 20 per 10 minutes, then delays that grow up to 15 minutes, as
-  RaccoonVTT's join limits do. When Turnstile is configured, an account
-  with 10 or more failures in a sliding hour, from all addresses together,
-  needs a solved check for every sign-in to it. It is a challenge, never a
+  RaccoonVTT's join limits do. When Turnstile is configured, a typed
+  address with 10 or more failures in a sliding hour, from all client
+  addresses together, needs a solved check for every sign-in to it. The
+  failures are counted per typed address, as an HMAC of it, never per
+  account, so an address with no account is challenged the same way and
+  the check tells nothing (D-261129-20). It is a challenge, never a
   lockout, since a lockout would let anyone who knows an address keep its
   owner out. Devices already signed in are never affected. Without
   Turnstile the per-address limits and the hashing queue are the only
@@ -252,9 +255,12 @@ The app follows the classic principles of Saltzer and Schroeder:
 - **Sign-up** is open, invite only or closed, as the server's owner sets
   it. Open sign-up asks for Turnstile when it is configured and is limited
   to 5 accounts a day per address and 50 a day across the server. With
-  SMTP, an account must confirm its address before it can create a
-  campaign, invite anyone, redeem an invite or make a share link, and an
-  unconfirmed account is deleted after 7 days.
+  SMTP, sign-up starts from the address alone and the account is made from
+  the emailed link, so sign-up never makes an unconfirmed account
+  (D-261129-12). An account must confirm its address before it can create
+  a campaign, invite anyone, redeem an invite or make a share link.
+  Accounts made before the server had SMTP are kept and asked to confirm,
+  never deleted for being unconfirmed (D-261129-21).
 - **Sensitive changes need the current password** in the same request:
   changing the password or email address, deleting the account, and
   creating an API token.
@@ -281,11 +287,11 @@ The app follows the classic principles of Saltzer and Schroeder:
 - Every sign-in creates a new token, so a session planted before sign-in is
   useless.
 - Changing the password, completing a reset, changing the email address
-  and **Sign out everywhere** delete every other session of the account and
-  close their sockets at once. Suspending or deleting the account deletes
-  all of them.
-- A **Sessions** list in account settings shows each session's device
-  label and last use, and signs any of them out.
+  and **Sign out all other devices** (D-261129-17) delete every other
+  session of the account and close their sockets at once. Suspending or
+  deleting the account deletes all of them.
+- A **Signed-in devices** list in account settings (D-261129-17) shows
+  each session's device label and last use, and signs any of them out.
 - Sign out deletes the session on the server, clears the cookie and sends
   `Clear-Site-Data: "cache", "storage"`.
 - Responses that carry campaign content or account data are
@@ -740,7 +746,10 @@ network that the two stacks share.
   account ID when the address matches one, never the address typed),
   password and email changes, resets, session revocations, invites, role
   changes and removals, API tokens and share links made, used and revoked,
-  suspensions and admin actions.
+  suspensions and admin page actions. The admin command runs in a process
+  of its own, so each of its actions writes one scrubbed line to the
+  command's stderr, and a lasting record of them waits for the admin page
+  (D-261129-22).
 - No log line ever holds a password, a token, an invite, share link or API
   token value, an email address, note or page text, a search, a file name,
   the SMTP credentials, or a Postgres error's `detail`, which can quote a
@@ -758,7 +767,7 @@ for a web app like this one, as RaccoonVTT's does.
 | --- | --- |
 | Broken access control (A01, CWE-639, CWE-862, CWE-863) | Authority comes only from the membership row for that account and campaign, read on every request ([Authorization on every row](#authorization-on-every-row)). One permission module decides every change, and one projection decides what each viewer receives. |
 | Exposure through side channels (CWE-200, CWE-203) | Links, search, backlinks, counts, timestamps, notifications, history, exports, presence, errors and rate limits all go through the projection, and property tests check each one ([The projection and its side channels](#the-projection-and-its-side-channels)). |
-| Cryptographic failures (A02) | Only published algorithms from Node's crypto and argon2: argon2id at OWASP's parameters, SHA-256 of 256-bit tokens with a timing-safe compare, and AES-256-GCM. No SHA-1, MD5 or CBC. SMTP uses TLS. |
+| Cryptographic failures (A02) | Only published algorithms from Node's crypto and argon2: argon2id at OWASP's parameters, SHA-256 of 256-bit tokens with a timing-safe compare, and AES-256-GCM. No SHA-1, MD5 or CBC, apart from the SHA-1 prefix the optional breached-password check sends to the Pwned Passwords range API as its lookup key, never used for storage or integrity (D-261129-19). SMTP uses TLS. |
 | Injection (A03, CWE-89, CWE-79) | Every SQL statement takes its values as parameters, search text included. Rich text is a schema-checked document, never HTML, links are `https:` or `mailto:` only, and the Content Security Policy allows scripts only from the site itself ([Rich text and links](#rich-text-and-links)). |
 | Insecure design (A04) | Features are designed in public notes that state their rules, the security ones included, and the cases the tests check. Property tests throw generated campaigns, documents and messages at the projection, the editor schema and the protocol. |
 | Security misconfiguration (A05) | Settings are validated once at boot, and a bad one stops the server. The shipped compose files set the container hardening, and every response carries the security headers. |
