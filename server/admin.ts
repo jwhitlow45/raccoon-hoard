@@ -1,0 +1,258 @@
+import { SIGNUP_MODES, normalizeEmail, type SignupMode } from "#shared/accounts.ts";
+import { INVITE_DAYS, INVITE_NOTE_MAX, INVITE_USES, inviteLink, liveInvites, mintInvite, revokeInvite } from "./accounts/invites.ts";
+import { effectiveSignupMode, setSignupMode, storedSignupMode } from "./accounts/signupMode.ts";
+import { endSessions, type SessionLog } from "./auth/sessions.ts";
+import { withTx } from "./auth/tx.ts";
+import { loadConfig, type Config } from "./config.ts";
+import { applySchema, closePool, getPool } from "./db.ts";
+import { scrubLine, scrubText, serializeError } from "./log.ts";
+import { printable } from "./printable.ts";
+
+/**
+ * The admin command (docs/design/m1-accounts.md, section 4.7). It runs in
+ * the app's container, since the image carries `server/` whole:
+ *
+ *   docker compose -f docker-compose.server.yml exec hoard node server/admin.ts <command>
+ *
+ * It reads the server's own environment, so its links use PUBLIC_ORIGIN
+ * and it knows what the server knows, such as whether the server has
+ * email. In development it also reads .env.local.
+ *
+ * Its output is for the owner's terminal. Each action that changes
+ * something also writes one scrubbed line to stderr, as the server's log
+ * would hold it (D-261129-22), and that line never holds a token, an
+ * address or a name. Text other people typed, such as display names, is
+ * printed through printable(), so it cannot send escape sequences to the
+ * terminal.
+ *
+ * The shape of raccoon-vtt's scripts/admin.ts at commit d2768be0258d: its
+ * usage, its leading flags, its exit codes (2 for a mistake in the command,
+ * 1 for anything else) and closing the pool on every path. The commands
+ * are Hoard's.
+ */
+const USAGE = `Usage: node server/admin.ts [--no-schema] <command>
+
+  --no-schema                                 leave the schema as it is, for a server already running it
+
+  invite [--uses N] [--days N] [--note TEXT]  make a sign-up invite and print its link
+  invites                                     list sign-up invites that still work
+  revoke-invite <id>                          stop an invite at once
+  signup-mode [open|invite|closed]            show or set who can sign up
+  accounts                                    every account: id, email, name, made, confirmed, devices, last use
+  sign-out <email>                            sign out every device of an account`;
+
+class UsageError extends Error {}
+
+/**
+ * Whether this server sends email. Every server is one without email until
+ * the SMTP settings exist, so open sign-up, which needs email, is refused.
+ */
+function hasEmail(_config: Config): boolean {
+  return false;
+}
+
+/** One line for stderr, scrubbed as the server's log lines are. */
+function record(msg: string, fields: Record<string, unknown>): void {
+  process.stderr.write(scrubLine(JSON.stringify({ level: 30, time: Date.now(), msg, ...fields })));
+}
+
+const stderrLog: SessionLog = { info: (fields, msg) => record(msg, fields) };
+
+/** A time as the owner reads it: the date and the minute, in UTC. */
+function when(date: Date): string {
+  return `${date.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
+function plural(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function idArg(value: string | undefined, what: string): string {
+  if (value === undefined || !UUID.test(value)) throw new UsageError(`Not ${what} ID: ${printable(value ?? "(missing)")}`);
+  return value.toLowerCase();
+}
+
+function emailArg(value: string | undefined): string {
+  const email = value === undefined ? null : normalizeEmail(value);
+  if (email === null) throw new UsageError(`Not an email address: ${printable(value ?? "(missing)")}`);
+  return email;
+}
+
+function wholeNumber(flag: string, value: string | undefined, range: { min: number; max: number }): number {
+  const n = value !== undefined && /^\d{1,3}$/.test(value) ? Number(value) : Number.NaN;
+  if (!(n >= range.min && n <= range.max)) throw new UsageError(`${flag} takes a whole number from ${range.min} to ${range.max}.`);
+  return n;
+}
+
+/** The invite's own label: 1 to 100 characters once trimmed, with no control or format characters, as a display name. */
+function noteArg(value: string | undefined): string {
+  const note = (value ?? "").normalize("NFC").trim();
+  const length = [...note].length;
+  if (length === 0 || length > INVITE_NOTE_MAX || /[\p{Cc}\p{Cf}]/u.test(note)) {
+    throw new UsageError(`--note takes 1 to ${INVITE_NOTE_MAX} characters, with no control or format characters.`);
+  }
+  return note;
+}
+
+function inviteOptions(args: string[]): { uses: number; days: number; note: string | null } {
+  let uses: number = INVITE_USES.default;
+  let days: number = INVITE_DAYS.default;
+  let note: string | null = null;
+  for (let i = 0; i < args.length; i += 2) {
+    const flag = args[i];
+    const value = args[i + 1];
+    if (flag === "--uses") uses = wholeNumber(flag, value, INVITE_USES);
+    else if (flag === "--days") days = wholeNumber(flag, value, INVITE_DAYS);
+    else if (flag === "--note") note = noteArg(value);
+    else throw new UsageError(`invite takes --uses, --days and --note, not ${printable(flag ?? "")}.`);
+  }
+  return { uses, days, note };
+}
+
+/** What each mode means, in the words the command prints. */
+function modeSentence(mode: SignupMode): string {
+  switch (mode) {
+    case "open":
+      return "Sign-up is open: anyone who reaches the site can make an account, within the open sign-up limits.";
+    case "invite":
+      return "Sign-up is invite only: only someone with an invite can make an account.";
+    case "closed":
+      return "Sign-up is closed: only a sign-up invite from this command makes an account, and campaign invites will take existing accounts only. Until campaigns have invites, closed works as invite only does.";
+  }
+}
+
+/**
+ * Leading flags. `--no-schema` skips applySchema, as RaccoonVTT's does: the
+ * running server has applied it already.
+ */
+function splitFlags(args: string[]): { noSchema: boolean; rest: string[] } {
+  let i = 0;
+  let noSchema = false;
+  for (; i < args.length; i++) {
+    if (args[i] === "--no-schema") noSchema = true;
+    else break;
+  }
+  return { noSchema, rest: args.slice(i) };
+}
+
+async function main(argv: string[]): Promise<void> {
+  const { noSchema, rest: args } = splitFlags(argv);
+  const [command, ...rest] = args;
+  if (!command || command === "help" || command === "--help") {
+    console.log(USAGE);
+    return;
+  }
+  const known = ["invite", "invites", "revoke-invite", "signup-mode", "accounts", "sign-out"];
+  if (!known.includes(command)) throw new UsageError(`Unknown command: ${printable(command)}\n\n${USAGE}`);
+
+  try {
+    process.loadEnvFile(".env.local");
+  } catch {
+    // Production passes the environment directly.
+  }
+  let config: Config;
+  try {
+    config = loadConfig();
+  } catch (err) {
+    // The checks' own messages, which name settings and never their values.
+    throw new UsageError(scrubText(err instanceof Error ? err.message : String(err)));
+  }
+  const pool = getPool(config.DATABASE_URL);
+  try {
+    if (!noSchema) await applySchema(pool);
+    switch (command) {
+      case "invite": {
+        const opts = inviteOptions(rest);
+        const { invite, token } = await mintInvite(pool, opts);
+        console.log(`Sign-up invite ${invite.id}: ${plural(invite.maxUses, "use", "uses")}, until ${when(invite.expiresAt)}.`);
+        console.log(inviteLink(config.publicOrigin, token));
+        console.log("The link is shown only now. Send it to the person it is for.");
+        record("invite made", { inviteId: invite.id, uses: invite.maxUses, days: opts.days });
+        break;
+      }
+      case "invites": {
+        const invites = await liveInvites(pool);
+        if (invites.length === 0) console.log("No sign-up invites work now.");
+        for (const invite of invites) {
+          const note = invite.note === null ? "" : `  ${printable(invite.note)}`;
+          console.log(`${invite.id}  ${invite.uses} of ${plural(invite.maxUses, "use", "uses")} taken  until ${when(invite.expiresAt)}${note}`);
+        }
+        break;
+      }
+      case "revoke-invite": {
+        const id = idArg(rest[0], "an invite");
+        if (!(await revokeInvite(pool, id))) throw new UsageError(`No sign-up invite has the ID ${id}.`);
+        console.log(`Invite ${id} is revoked. Its link no longer works.`);
+        record("invite revoked", { inviteId: id });
+        break;
+      }
+      case "signup-mode": {
+        const [wanted] = rest;
+        const email = hasEmail(config);
+        if (wanted === undefined) {
+          const stored = await storedSignupMode(pool);
+          const mode = effectiveSignupMode(stored, email);
+          console.log(modeSentence(mode));
+          if (mode !== stored) console.log(`The stored mode is ${stored}, which needs email, and this server has none.`);
+          break;
+        }
+        const mode = SIGNUP_MODES.find((m) => m === wanted);
+        if (mode === undefined) throw new UsageError(`signup-mode takes open, invite or closed, not ${printable(wanted)}.`);
+        if (mode === "open" && !email) {
+          throw new UsageError("Open sign-up needs email, and this server has no SMTP settings, so the mode is unchanged.");
+        }
+        await setSignupMode(pool, mode);
+        console.log(modeSentence(mode));
+        record("sign-up mode set", { mode });
+        break;
+      }
+      case "accounts": {
+        const { rows } = await pool.query<{ id: string; email: string; display_name: string; created_at: Date; email_confirmed_at: Date | null; devices: number; last_use: Date | null }>(
+          `select u.id, u.email, u.display_name, u.created_at, u.email_confirmed_at,
+             count(s.id)::int as devices, max(s.last_seen_at) as last_use
+           from users u left join auth_sessions s on s.user_id = u.id and s.expires_at > now()
+           group by u.id order by u.created_at, u.id`,
+        );
+        if (rows.length === 0) {
+          console.log("No accounts.");
+          break;
+        }
+        console.log(["id", "email", "name", "made", "confirmed", "devices", "last use"].join("\t"));
+        for (const r of rows) {
+          const confirmed = r.email_confirmed_at === null ? "no" : when(r.email_confirmed_at);
+          const lastUse = r.last_use === null ? "never" : when(r.last_use);
+          // Names come from anyone who signs up, so they are printed escaped, and so are addresses, for the same terminal.
+          console.log([r.id, printable(r.email), printable(r.display_name), when(r.created_at), confirmed, String(r.devices), lastUse].join("\t"));
+        }
+        break;
+      }
+      case "sign-out": {
+        const email = emailArg(rest[0]);
+        const { rows } = await pool.query<{ id: string }>("select id from users where email = $1", [email]);
+        const accountId = rows[0]?.id;
+        if (accountId === undefined) throw new UsageError(`No account uses ${email}.`);
+        // endSessions() takes the account's row lock, as the server's own flows do, and writes the stderr line.
+        const ended = await withTx(pool, (tx) => endSessions(tx, accountId, { all: true }, "admin", stderrLog));
+        console.log(ended.length === 0 ? `${email} has no signed-in devices.` : `Signed out ${plural(ended.length, "device", "devices")} of ${email}.`);
+        break;
+      }
+    }
+  } finally {
+    await closePool();
+  }
+}
+
+try {
+  await main(process.argv.slice(2));
+} catch (err) {
+  if (err instanceof UsageError) {
+    console.error(err.message);
+    process.exitCode = 2;
+  } else {
+    // Scrubbed, since a Postgres error's detail can quote a row.
+    process.stderr.write(scrubLine(JSON.stringify({ level: 50, time: Date.now(), msg: "admin command failed", err: serializeError(err) })));
+    process.exitCode = 1;
+  }
+}

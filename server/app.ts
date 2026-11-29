@@ -4,6 +4,7 @@ import fastifyCookie from "@fastify/cookie";
 import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import type pg from "pg";
 import type { ApiErrorCode } from "#shared/apiErrors.ts";
+import { pruneInvites } from "./accounts/invites.ts";
 import { HttpError, sendHttpError } from "./auth/http.ts";
 import { registerRequestLimits, RequestLimited, SlowLimits } from "./auth/ratelimit.ts";
 import { assertCookieSettings, cookieSettings, SessionStore } from "./auth/sessions.ts";
@@ -25,7 +26,7 @@ export type AppDeps = {
 /** How long /healthz waits for the database before it reports it unreachable. */
 export const HEALTH_DATABASE_MS = 2_000;
 
-/** How often the slow limits' old rows and expired sessions are deleted (docs/design/m1-accounts.md, section 6). */
+/** How often the slow limits' old rows, expired sessions and ended invites are deleted (docs/design/m1-accounts.md, section 6). */
 export const CLEANUP_MS = 3_600_000;
 
 const DIST = fileURLToPath(new URL("../dist/", import.meta.url));
@@ -102,11 +103,12 @@ export async function buildApp({ config, pool, log, dist }: AppDeps): Promise<Fa
   // Before every route, since the limiter covers only routes added after it.
   await registerRequestLimits(app, { config, session: async (req) => (await sessions.lookup(req))?.id ?? null });
 
-  // Slow-limit rows older than every window and expired sessions, hourly.
-  // Unref'd so the timer never keeps a test process alive.
+  // Slow-limit rows older than every window, expired sessions and sign-up
+  // invites that ended over a week ago, hourly. Unref'd so the timer never
+  // keeps a test process alive.
   const limits = new SlowLimits(pool);
   const cleanup = setInterval(() => {
-    void Promise.all([limits.prune(), sessions.cleanup()]).catch((err: unknown) => app.log.warn({ err }, "hourly cleanup failed"));
+    void Promise.all([limits.prune(), sessions.cleanup(), pruneInvites(pool)]).catch((err: unknown) => app.log.warn({ err }, "hourly cleanup failed"));
   }, CLEANUP_MS);
   cleanup.unref();
   app.addHook("onClose", async () => clearInterval(cleanup));

@@ -1,0 +1,371 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { after, before, describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import pg from "pg";
+import { sha256 } from "#core/server/tokens.ts";
+import { SessionStore, type SessionRequest } from "./auth/sessions.ts";
+import { withTx } from "./auth/tx.ts";
+import { runSchema } from "./db.ts";
+import { insertAccount, scratchDatabase } from "./itesting.ts";
+
+/**
+ * The admin command (docs/design/m1-accounts.md, section 4.7), run as the
+ * owner runs it: a process of its own, with the server's environment, on
+ * a database of the test's own.
+ */
+
+const run = promisify(execFile);
+const ROOT = fileURLToPath(new URL("../", import.meta.url));
+const ORIGIN = "https://hoard.example.com";
+
+let db: Awaited<ReturnType<typeof scratchDatabase>>;
+let pool: pg.Pool;
+// Everything the command's stderr must never hold.
+const canaries: string[] = [];
+let allStderr = "";
+
+before(async () => {
+  db = await scratchDatabase();
+  pool = new pg.Pool({ connectionString: db.url });
+  await runSchema(pool);
+});
+
+after(async () => {
+  await pool?.end();
+  await db?.drop();
+});
+
+type Run = { stdout: string; stderr: string; code: number };
+
+async function admin(args: string[], databaseUrl = db.url): Promise<Run> {
+  const env = { PATH: process.env.PATH ?? "", NODE_ENV: "development", DATABASE_URL: databaseUrl, PUBLIC_ORIGIN: ORIGIN };
+  let out: Run;
+  try {
+    const { stdout, stderr } = await run(process.execPath, ["server/admin.ts", ...args], { cwd: ROOT, env });
+    out = { stdout, stderr, code: 0 };
+  } catch (err) {
+    const e = err as { stdout: string; stderr: string; code: number };
+    out = { stdout: e.stdout, stderr: e.stderr, code: e.code };
+  }
+  allStderr += out.stderr;
+  return out;
+}
+
+/** The stderr lines that are JSON, as the server's log writes them. */
+function records(stderr: string): Record<string, unknown>[] {
+  return stderr
+    .split("\n")
+    .filter((line) => line.startsWith("{"))
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
+async function count(sql: string, values: unknown[] = []): Promise<number> {
+  const { rows } = await pool.query<{ n: number }>(`select count(*)::int as n from (${sql}) as q`, values);
+  return rows[0]?.n ?? 0;
+}
+
+describe("usage", () => {
+  test("help and no command print the usage", async () => {
+    for (const args of [[], ["help"], ["--help"]]) {
+      const out = await admin(args);
+      assert.equal(out.code, 0);
+      assert.match(out.stdout, /^Usage: node server\/admin\.ts \[--no-schema\] <command>/);
+      for (const command of ["invite ", "invites ", "revoke-invite ", "signup-mode ", "accounts ", "sign-out "]) assert.ok(out.stdout.includes(`  ${command}`), command);
+    }
+  });
+
+  test("an unknown command is a mistake in the command, exit 2", async () => {
+    const out = await admin(["make-admin"]);
+    assert.equal(out.code, 2);
+    assert.match(out.stderr, /^Unknown command: make-admin/);
+  });
+
+  test("a setting that fails its check is a mistake in the command, with the check's own message", async () => {
+    const out = await admin(["invites"], "");
+    assert.equal(out.code, 2);
+    assert.match(out.stderr, /^Invalid environment:/);
+    assert.match(out.stderr, /DATABASE_URL/);
+    assert.equal(records(out.stderr).length, 0);
+  });
+
+  test("--no-schema leaves the schema as it is", async () => {
+    const empty = await scratchDatabase();
+    try {
+      const skipped = await admin(["--no-schema", "invites"], empty.url);
+      assert.equal(skipped.code, 1, "no tables, since nothing applied them");
+      assert.ok(records(skipped.stderr).some((r) => r.msg === "admin command failed"));
+      const applied = await admin(["invites"], empty.url);
+      assert.equal(applied.code, 0, applied.stderr);
+      assert.equal(applied.stdout, "No sign-up invites work now.\n");
+    } finally {
+      await empty.drop();
+    }
+  });
+});
+
+describe("invite", () => {
+  test("makes a 1-use, 7-day invite by default and prints its link once", async () => {
+    const out = await admin(["invite"]);
+    assert.equal(out.code, 0, out.stderr);
+    const [summary, link, note] = out.stdout.trimEnd().split("\n");
+    const id = /^Sign-up invite ([0-9a-f-]{36}): 1 use, until \d{4}-\d\d-\d\d \d\d:\d\d UTC\.$/.exec(summary ?? "")?.[1];
+    assert.ok(id, summary);
+    const token = /^https:\/\/hoard\.example\.com\/signup#invite=([A-Za-z0-9_-]{43})$/.exec(link ?? "")?.[1];
+    assert.ok(token, link);
+    canaries.push(token);
+    assert.equal(note, "The link is shown only now. Send it to the person it is for.");
+
+    const { rows } = await pool.query<{ token_hash: Buffer; max_uses: number; days: number; note: string | null }>(
+      "select token_hash, max_uses, (extract(epoch from expires_at - created_at) / 86400)::float8 as days, note from signup_invites where id = $1",
+      [id],
+    );
+    assert.deepEqual(rows[0], { token_hash: sha256(token), max_uses: 1, days: 7, note: null });
+    assert.deepEqual(
+      records(out.stderr).map(({ msg, inviteId, uses, days }) => ({ msg, inviteId, uses, days })),
+      [{ msg: "invite made", inviteId: id, uses: 1, days: 7 }],
+    );
+    assert.ok(!out.stderr.includes(token));
+  });
+
+  test("takes its uses, days and note within their bounds", async () => {
+    const out = await admin(["invite", "--uses", "50", "--days", "30", "--note", "  Bree's table  "]);
+    assert.equal(out.code, 0, out.stderr);
+    const id = /^Sign-up invite ([0-9a-f-]{36}): 50 uses, /.exec(out.stdout)?.[1];
+    const { rows } = await pool.query<{ max_uses: number; days: number; note: string }>(
+      "select max_uses, (extract(epoch from expires_at - created_at) / 86400)::float8 as days, note from signup_invites where id = $1",
+      [id],
+    );
+    assert.deepEqual(rows[0], { max_uses: 50, days: 30, note: "Bree's table" });
+    assert.ok(!out.stderr.includes("Bree"), "the note stays out of the stderr line");
+  });
+
+  test("refuses uses, days and notes out of bounds, and any other flag, making nothing", async () => {
+    const before = await count("select 1 from signup_invites");
+    for (const args of [
+      ["--uses", "0"],
+      ["--uses", "51"],
+      ["--uses", "1.5"],
+      ["--uses", "two"],
+      ["--uses", "-1"],
+      ["--uses"],
+      ["--days", "0"],
+      ["--days", "31"],
+      ["--days", "1e1"],
+      ["--note", ""],
+      ["--note", "   "],
+      ["--note", "x".repeat(101)],
+      ["--note", "bell\u0007"],
+      ["--note", "rtl\u202eoverride"],
+      ["--note"],
+      ["--forever"],
+      ["extra"],
+    ]) {
+      const out = await admin(["invite", ...args]);
+      assert.equal(out.code, 2, JSON.stringify(args));
+      assert.equal(out.stdout, "", JSON.stringify(args));
+    }
+    assert.equal(await count("select 1 from signup_invites"), before);
+    assert.equal((await admin(["invite", "--note", "x".repeat(100)])).code, 0, "100 characters is the most");
+  });
+});
+
+describe("invites and revoke-invite", () => {
+  test("lists the invites that still work, with notes printed safely, and revoking stops one at once", async () => {
+    const made = await admin(["invite", "--uses", "3", "--note", "Table one"]);
+    const id = /^Sign-up invite ([0-9a-f-]{36})/.exec(made.stdout)?.[1] ?? "";
+    // A note can only arrive by this command's rules, but a row written some other way still prints escaped.
+    const odd = randomUUID();
+    await pool.query("insert into signup_invites (id, token_hash, note, max_uses, expires_at) values ($1, $2, $3, 1, now() + interval '1 day')", [odd, sha256(odd), "\u001b]0;pwned\u0007"]);
+
+    let out = await admin(["invites"]);
+    assert.equal(out.code, 0, out.stderr);
+    const line = out.stdout.split("\n").find((l) => l.startsWith(id));
+    assert.match(line ?? "", new RegExp(`^${id}  0 of 3 uses taken  until \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d UTC  Table one$`));
+    assert.ok(out.stdout.includes("\\u{1b}]0;pwned\\u{7}"));
+    assert.ok(!out.stdout.includes("\u001b"));
+
+    out = await admin(["revoke-invite", id.toUpperCase()]);
+    assert.equal(out.code, 0, out.stderr);
+    assert.equal(out.stdout, `Invite ${id} is revoked. Its link no longer works.\n`);
+    assert.deepEqual(
+      records(out.stderr).map(({ msg, inviteId }) => ({ msg, inviteId })),
+      [{ msg: "invite revoked", inviteId: id }],
+    );
+    assert.equal(await count("select 1 from signup_invites where id = $1 and revoked_at is not null", [id]), 1);
+    assert.ok(!(await admin(["invites"])).stdout.includes(id));
+  });
+
+  test("refuses an ID that is not one, or names no invite", async () => {
+    for (const args of [[], ["nope"], ["1 or 1=1"], [randomUUID()]]) {
+      const out = await admin(["revoke-invite", ...args]);
+      assert.equal(out.code, 2, JSON.stringify(args));
+      assert.equal(records(out.stderr).length, 0);
+    }
+  });
+});
+
+describe("signup-mode", () => {
+  const stored = async () => (await pool.query<{ signup_mode: string }>("select signup_mode from server_settings")).rows[0]?.signup_mode;
+
+  test("shows invite only by default, and sets closed and invite", async () => {
+    let out = await admin(["signup-mode"]);
+    assert.equal(out.code, 0, out.stderr);
+    assert.equal(out.stdout, "Sign-up is invite only: only someone with an invite can make an account.\n");
+
+    out = await admin(["signup-mode", "closed"]);
+    assert.equal(out.code, 0, out.stderr);
+    assert.match(out.stdout, /^Sign-up is closed: only a sign-up invite from this command makes an account/);
+    assert.match(out.stdout, /Until campaigns have invites, closed works as invite only does\.\n$/);
+    assert.equal(await stored(), "closed");
+    assert.deepEqual(
+      records(out.stderr).map(({ msg, mode }) => ({ msg, mode })),
+      [{ msg: "sign-up mode set", mode: "closed" }],
+    );
+    assert.match((await admin(["signup-mode"])).stdout, /^Sign-up is closed/);
+
+    out = await admin(["signup-mode", "invite"]);
+    assert.equal(out.code, 0, out.stderr);
+    assert.equal(await stored(), "invite");
+  });
+
+  test("refuses open on a server without email, and any other word, leaving the mode as it was", async () => {
+    for (const mode of ["open", "Open", "everyone"]) {
+      const out = await admin(["signup-mode", mode]);
+      assert.equal(out.code, 2, mode);
+      assert.equal(await stored(), "invite");
+      assert.equal(records(out.stderr).length, 0);
+    }
+    assert.match((await admin(["signup-mode", "open"])).stderr, /^Open sign-up needs email, and this server has no SMTP settings/);
+  });
+
+  test("a stored open on a server without email shows as invite only, and says why", async () => {
+    await pool.query("update server_settings set signup_mode = 'open'");
+    try {
+      const out = await admin(["signup-mode"]);
+      assert.equal(out.stdout, "Sign-up is invite only: only someone with an invite can make an account.\nThe stored mode is open, which needs email, and this server has none.\n");
+    } finally {
+      await pool.query("update server_settings set signup_mode = 'invite'");
+    }
+  });
+});
+
+describe("accounts and sign-out", () => {
+  const request = (): SessionRequest => ({ cookies: {}, headers: { "user-agent": "curl/8.7.1" }, log: { info: () => undefined } });
+  async function signIn(accountId: string): Promise<void> {
+    const store = new SessionStore(pool, { name: "hoard", secure: false });
+    const row = await withTx(pool, (tx) => store.startSession(tx, request(), accountId));
+    assert.ok(row);
+    canaries.push(row.token);
+  }
+
+  test("accounts lists every account with its devices and last use, a name with control characters printed safely", async () => {
+    const empty = await scratchDatabase();
+    try {
+      assert.equal((await admin(["accounts"], empty.url)).stdout, "No accounts.\n");
+    } finally {
+      await empty.drop();
+    }
+    const email = `canary-${randomUUID().slice(0, 8)}@example.com`;
+    const name = "Bree\u001b[2J\u001b]0;owned\u0007\u202eUnderhill";
+    canaries.push(email);
+    const a = await insertAccount(pool, { email, displayName: name });
+    const b = await insertAccount(pool, { email: `canary-${randomUUID().slice(0, 8)}@example.com` });
+    await signIn(a);
+    await signIn(a);
+    // An expired session is no device, and its use is no last use.
+    await signIn(b);
+    await pool.query("update auth_sessions set expires_at = now() - interval '1 second' where user_id = $1", [b]);
+    await pool.query("update users set email_confirmed_at = '2026-11-02 10:30:00+00' where id = $1", [b]);
+
+    const out = await admin(["accounts"]);
+    assert.equal(out.code, 0, out.stderr);
+    const lines = out.stdout.trimEnd().split("\n");
+    assert.equal(lines[0], "id\temail\tname\tmade\tconfirmed\tdevices\tlast use");
+    const mine = lines.find((l) => l.startsWith(a))?.split("\t");
+    assert.equal(mine?.[1], email);
+    assert.equal(mine?.[2], "Bree\\u{1b}[2J\\u{1b}]0;owned\\u{7}\\u{202e}Underhill");
+    assert.match(mine?.[3] ?? "", /^\d{4}-\d\d-\d\d \d\d:\d\d UTC$/);
+    assert.equal(mine?.[4], "no");
+    assert.equal(mine?.[5], "2");
+    assert.match(mine?.[6] ?? "", /^\d{4}-\d\d-\d\d \d\d:\d\d UTC$/);
+    const theirs = lines.find((l) => l.startsWith(b))?.split("\t");
+    assert.deepEqual(theirs?.slice(4), ["2026-11-02 10:30 UTC", "0", "never"]);
+    assert.ok(!out.stdout.includes("\u001b") && !out.stdout.includes("\u202e"));
+  });
+
+  test("sign-out ends every session of the account, found by any case or spacing of its address, and no other", async () => {
+    const email = `canary-${randomUUID().slice(0, 8)}@example.com`;
+    canaries.push(email);
+    const a = await insertAccount(pool, { email });
+    const other = await insertAccount(pool, { email: `canary-${randomUUID().slice(0, 8)}@example.com` });
+    for (let i = 0; i < 3; i++) await signIn(a);
+    await signIn(other);
+
+    let out = await admin(["sign-out", `  ${email.toUpperCase()} `]);
+    assert.equal(out.code, 0, out.stderr);
+    assert.equal(out.stdout, `Signed out 3 devices of ${email}.\n`);
+    assert.equal(await count("select 1 from auth_sessions where user_id = $1", [a]), 0);
+    assert.equal(await count("select 1 from auth_sessions where user_id = $1", [other]), 1);
+    assert.deepEqual(
+      records(out.stderr).map(({ msg, accountId, count: n, reason }) => ({ msg, accountId, count: n, reason })),
+      [{ msg: "sessions ended", accountId: a, count: 3, reason: "admin" }],
+    );
+
+    out = await admin(["sign-out", email]);
+    assert.equal(out.code, 0, out.stderr);
+    assert.equal(out.stdout, `${email} has no signed-in devices.\n`);
+  });
+
+  test("sign-out waits for the account's row lock, as the server's flows do", async () => {
+    const email = `canary-${randomUUID().slice(0, 8)}@example.com`;
+    canaries.push(email);
+    const a = await insertAccount(pool, { email });
+    await signIn(a);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let locked = () => {};
+    const hasLock = new Promise<void>((resolve) => (locked = resolve));
+    const change = withTx(pool, async (tx) => {
+      await tx.query("select 1 from users where id = $1 for update", [a]);
+      locked();
+      await held;
+    });
+    await hasLock;
+    let done = false;
+    const signingOut = admin(["sign-out", email]).finally(() => (done = true));
+    // Long enough for the command to start, connect and reach the lock.
+    const deadline = Date.now() + 5_000;
+    let waiting = false;
+    while (Date.now() < deadline && !waiting && !done) {
+      const { rows } = await pool.query<{ n: number }>("select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'");
+      waiting = (rows[0]?.n ?? 0) > 0;
+      if (!waiting) await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(done, false, "the command waits");
+    assert.ok(waiting, "on the account's row");
+    assert.equal(await count("select 1 from auth_sessions where user_id = $1", [a]), 1);
+    release();
+    await change;
+    const out = await signingOut;
+    assert.equal(out.code, 0, out.stderr);
+    assert.equal(await count("select 1 from auth_sessions where user_id = $1", [a]), 0);
+  });
+
+  test("sign-out refuses what is not an address, and an address no account uses", async () => {
+    for (const args of [[], ["bree"], ["a@b@example.com"], ["nobody-here@example.com"]]) {
+      const out = await admin(["sign-out", ...args]);
+      assert.equal(out.code, 2, JSON.stringify(args));
+      assert.equal(records(out.stderr).length, 0);
+    }
+  });
+});
+
+describe("the command's stderr", () => {
+  test("holds no token or address from any run above", () => {
+    assert.ok(canaries.length > 5);
+    for (const canary of canaries) assert.ok(!allStderr.includes(canary), `stderr holds ${canary.slice(0, 12)}...`);
+  });
+});

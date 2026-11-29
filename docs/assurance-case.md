@@ -282,7 +282,14 @@ The app follows the classic principles of Saltzer and Schroeder:
   same whether or not the address has an account. Without SMTP, sign-up
   cannot hide this, so such a server is invite only or closed
   ([Security decisions](#security-decisions), item 3).
-- **Sign-up** is open, invite only or closed, as the server's owner sets it.
+- **Sign-up** is open, invite only or closed, as the server's owner sets it
+  with the admin command, which refuses open on a server without email
+  ([admin.ts](../server/admin.ts), [tests](../server/admin.itest.ts)). A
+  sign-up invite the owner makes is a link with 32 random bytes in its
+  fragment, of which only the SHA-256 is stored, for 1 to 50 sign-ups over
+  1 to 30 days, and the owner can revoke it at once
+  ([invites.ts](../server/accounts/invites.ts),
+  [tests](../server/accounts/invites.itest.ts)).
   Open sign-up asks for Turnstile when it is configured and is limited to 5
   accounts a day per address and 50 a day across the server. With SMTP,
   sign-up starts from the address alone and the account is made from the
@@ -788,6 +795,14 @@ network that the two stacks share.
   records each opening (when, which campaign and why) in a record the admin
   page itself cannot change or delete. Even then it never shows "only me"
   notes or journals.
+- The admin command makes, lists and revokes sign-up invites, sets the
+  sign-up mode, lists accounts and signs out every device of one
+  ([admin.ts](../server/admin.ts), [tests](../server/admin.itest.ts),
+  [operations.md](operations.md#the-admin-command)). It runs in the app's
+  container with the server's own settings, takes an account's row lock
+  as the server's flows do, and prints display names and notes through
+  [`printable()`](../server/printable.ts), so text someone typed cannot
+  send escape sequences to the owner's terminal.
 - The admin command can delete an account without its password, the one
   exception to the rule in Personal data, so the owner of a server can
   remove a spam or abandoned account before there is an admin page
@@ -843,7 +858,8 @@ network that the two stacks share.
   suspensions and admin page actions. The admin command runs in a process
   of its own, so each of its actions writes one scrubbed line to the
   command's stderr, and a lasting record of them waits for the admin page
-  ([D-261129-22](design/m1-accounts.md#14-decisions)). Every end of
+  ([D-261129-22](design/m1-accounts.md#14-decisions),
+  [admin.itest.ts](../server/admin.itest.ts)). Every end of
   sessions writes `sessions ended` with the account's ID, the count and
   the reason, and a sign-out also writes `signed out` with the account's
   and the session's IDs, each once its transaction commits

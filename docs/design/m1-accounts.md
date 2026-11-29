@@ -444,6 +444,18 @@ Where the build departs from this note, commit by commit, and why.
 - **The hourly cleanup** also deletes expired sessions.
 - **Tests make accounts** with `insertAccount()` in `server/itesting.ts`, which writes a row whose password hash is no hash, since no route makes an account yet.
 
+### Commit 5: the admin command
+
+- **`normalizeEmail()` arrives here**, since `sign-out` is its first caller. "Trims" is read as spaces and tabs only, so a line break never passes, even at either end, and "lowercases" as A to Z only, since JavaScript's own lowercasing turns a few other characters, such as the Kelvin sign, into ASCII letters, and two texts would then pass as one address. `shared/accounts.ts` also holds `SIGNUP_MODES`.
+- **An invite's note** is 1 to 100 characters after trimming and NFC, with no control or format characters, the rule section 4.6 sets for a display name. Section 1 gives the column no limit.
+- **Only changes write a stderr line**: `invite made` (its ID, uses and days), `invite revoked`, `sign-up mode set` and, through `endSessions()`, `sessions ended` with reason `admin`. `invites`, `accounts` and `signup-mode` with no mode only read, and write none. D-261129-22's "each action" is read as each change.
+- **`signup-mode open` is always refused** in this commit, since every server is one without email until commit 8 adds the SMTP settings. `hasEmail()` in `server/admin.ts` answers false until then. With no mode it shows the mode that applies, and says so when a stored `open` reads as `invite`.
+- **`revoke-invite`** takes an ID in any case. Revoking an invite twice keeps the first time, and an ID that is not a UUID or names no invite exits 2.
+- **`accounts`** prints a header line and tab-separated columns, addresses through `printable()` as well as names. Its devices are live sessions, and its last use the latest of theirs.
+- **The hourly cleanup** deletes sign-up invites that ended over 7 days ago. An invite ends when it is revoked or expires. No row records an invite's last use, so a used-up invite goes 7 days after it expires, at most 37 days after it was made.
+- **A failure** that is no mistake in the command prints one scrubbed line, as `server/main.ts` does at boot, where RaccoonVTT's command prints the error whole, since a Postgres error's `detail` can quote a row. A setting that fails its check exits 2 with the check's own message. The command has no `--json`, which RaccoonVTT keeps for its desktop app.
+- **`invite` working for its uses and then answering `invite_gone`** (section 11, Admin command) needs commit 6's sign-up and check routes, so it is tested there. This commit checks what the command stores and lists.
+
 ## Appendix A. Measured numbers
 
 - **The common-password list at 15 characters:** of its 10,001 entries, one has 15 or more characters (`films+pic+galeries`), counted with `awk 'length($0)>=15'` over `core/server/common-passwords.txt` without its header.
