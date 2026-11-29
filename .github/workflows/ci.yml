@@ -193,7 +193,6 @@ jobs:
           echo "E2E_CHROME_PATH=$RUNNER_TEMP/chrome/chrome-linux64/chrome" >> "$GITHUB_ENV"
           "$RUNNER_TEMP/chrome/chrome-linux64/chrome" --version
       - name: Browser tests
-        id: e2e
         run: node --test --test-concurrency=1 --test-timeout=300000 --test-force-exit "e2e/**/*.e2e.ts"
       - name: Keep the screenshots
         if: ${{ always() }}

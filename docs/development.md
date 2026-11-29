@@ -154,7 +154,7 @@ by CodeQL, so a change that breaks one fails CI:
   code, no parameter properties and no decorators. `erasableSyntaxOnly`
   turns each of these into a type error.
 - **Explicit imports.** A relative import names its file with its
-  extension, or uses the `#shared/` and `#server/` paths from
+  extension, or uses the `#shared/`, `#server/` and `#core/` paths from
   `package.json`. A type-only import is written `import type`
   (`verbatimModuleSyntax`).
 - **Parameterized SQL.** Queries take their values as parameters (`$1`,
@@ -197,13 +197,13 @@ These are conventions that review looks for:
 
 ## Continuous integration
 
-GitHub Actions will run the CI workflow on every push to `main` or to a
+GitHub Actions runs the CI workflow on every push to `main` or to a
 branch under `ci/`, on pull requests to `main`, and by hand. It needs no
 secrets and deploys nothing.
 
 - **CI passed** is the one status check `main`'s ruleset requires. It runs
   after every other job, however they ended, and fails unless each one
-  passed or was skipped by the workflow's own design. Every change to
+  passed, so a skipped or cancelled job fails it too. Every change to
   `main`, the maintainer's own included, must pass it first. The ruleset
   allows no exceptions and lists no one who may bypass it.
 - **CodeQL** scans the code on pushes to `main`, on pull requests and
@@ -233,9 +233,8 @@ secrets and deploys nothing.
   `engines` and CI, pnpm by `packageManager`, installs with
   `--frozen-lockfile`, and container images by digest.
 - **The browser tests** run one exact Chrome for Testing build, checked by
-  its checksum, so a runner image update cannot turn a run red overnight. A
-  failing browser test file runs once more, and a file that passes only on
-  its rerun shows as a warning.
+  its checksum, so a runner image update cannot turn a run red overnight.
+  Each test file runs once, and any failure fails the job.
 - **Releases** are built, signed and published only by workflows, from a
   signed `vX.Y.Z` tag on a commit of `main` that passed CI, never on a
   personal computer. The publishing secrets live in a GitHub environment
