@@ -293,3 +293,13 @@ describe("Turnstile settings", () => {
     assert.equal(loadConfig({ ...base, TURNSTILE_SITE_KEY: "x".repeat(256), TURNSTILE_SECRET: "!~".repeat(128) }).TURNSTILE_SECRET, "!~".repeat(128));
   });
 });
+
+describe("PWNED_PASSWORDS", () => {
+  test("is 0 unless set to 1, and anything else stops the boot, naming the setting", () => {
+    assert.equal(loadConfig(base).PWNED_PASSWORDS, "0");
+    assert.equal(loadConfig({ ...base, PWNED_PASSWORDS: "" }).PWNED_PASSWORDS, "0");
+    assert.equal(loadConfig({ ...base, PWNED_PASSWORDS: "1" }).PWNED_PASSWORDS, "1");
+    assert.equal(loadConfig({ ...production, PWNED_PASSWORDS: "1" }).PWNED_PASSWORDS, "1");
+    for (const value of ["true", "yes", "2", " 1", "01"]) assert.throws(() => loadConfig({ ...base, PWNED_PASSWORDS: value }), /PWNED_PASSWORDS/, value);
+  });
+});

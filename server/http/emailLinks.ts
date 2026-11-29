@@ -4,7 +4,8 @@ import { readAccount, setEmail } from "../accounts/account.ts";
 import { readLink, ROUTE_PURPOSES, spendAccountLink } from "../accounts/emailLinks.ts";
 import { budgetSpent, limitIp, limitKey, MAIL_IP } from "../auth/budgets.ts";
 import { enforce, enforceNamed, HttpError, parseBody, requireSession } from "../auth/http.ts";
-import { hashPassword, newPasswordProblem } from "../auth/passwords.ts";
+import { hashPassword } from "../auth/passwords.ts";
+import { requireNewPassword } from "../auth/pwned.ts";
 import { endSessions } from "../auth/sessions.ts";
 import { afterCommit, withTx } from "../auth/tx.ts";
 import { mailAccountKey, MAIL_BUDGETS } from "../mail/budgets.ts";
@@ -45,8 +46,7 @@ export async function registerEmailLinkRoutes(app: FastifyInstance, deps: AuthDe
       const link = await readLink(pool, token, ROUTE_PURPOSES.reset);
       const account = link?.userId ? await readAccount(pool, link.userId, deps.email) : null;
       if (!link || !account) throw new HttpError(410, "link_gone");
-      const problem = newPasswordProblem(password, { email: account.email, displayName: account.displayName });
-      if (problem !== null) throw new HttpError(400, "password_rejected", { extra: { reason: problem } });
+      await requireNewPassword(deps, password, { email: account.email, displayName: account.displayName }, req.log);
       const passwordHash = await hashPassword(hasher, password);
 
       const reset = await withTx(pool, async (tx) => {

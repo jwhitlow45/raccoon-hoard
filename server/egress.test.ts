@@ -115,13 +115,13 @@ describe("the egress service", () => {
     assert.ok(egress.includes("      - /run:mode=1777,size=8m\n"), "the lists' tmpfs");
   });
 
-  test("gets SMTP_HOST and TURNSTILE_SITE_KEY, the same values the app gets, and no secret", () => {
+  test("gets SMTP_HOST, TURNSTILE_SITE_KEY and PWNED_PASSWORDS, the same values the app gets, and no secret", () => {
     const env = egress.slice(egress.indexOf("    environment:\n"), egress.indexOf("    restart:"));
     assert.deepEqual(
       env.split("\n").filter((l) => l.startsWith("      - ")),
-      ["      - SMTP_HOST=${SMTP_HOST:-}", "      - TURNSTILE_SITE_KEY=${TURNSTILE_SITE_KEY:-}"],
+      ["      - SMTP_HOST=${SMTP_HOST:-}", "      - TURNSTILE_SITE_KEY=${TURNSTILE_SITE_KEY:-}", "      - PWNED_PASSWORDS=${PWNED_PASSWORDS:-}"],
     );
-    for (const name of ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM", "TURNSTILE_SITE_KEY", "TURNSTILE_SECRET"]) assert.ok(hoard.includes(`      - ${name}=\${${name}:-}\n`), name);
+    for (const name of ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM", "TURNSTILE_SITE_KEY", "TURNSTILE_SECRET", "PWNED_PASSWORDS"]) assert.ok(hoard.includes(`      - ${name}=\${${name}:-}\n`), name);
     assert.ok(!hoard.includes("DEV_MAIL_DIR"), "production refuses it");
   });
 });
@@ -194,6 +194,23 @@ describe("docker/egress-entrypoint.sh", () => {
     const odd = runEntrypoint({ TURNSTILE_SITE_KEY: "x\nevil.example.com" });
     assert.equal(odd.status, 0, odd.stderr);
     assert.equal(odd.strictHosts, "challenges.cloudflare.com\n");
+  });
+
+  test("allows the Pwned Passwords API when PWNED_PASSWORDS=1, after Cloudflare's host when both are on, and refuses any other value", () => {
+    assert.equal(runEntrypoint({ PWNED_PASSWORDS: "1" }).strictHosts, "api.pwnedpasswords.com\n");
+    assert.equal(runEntrypoint({ PWNED_PASSWORDS: "1", TURNSTILE_SITE_KEY: "1x00000000000000000000AA" }).strictHosts, "challenges.cloudflare.com\napi.pwnedpasswords.com\n");
+    for (const env of [{}, { PWNED_PASSWORDS: "" }, { PWNED_PASSWORDS: "0" }] as Array<Record<string, string>>) {
+      const out = runEntrypoint(env);
+      assert.equal(out.status, 0, out.stderr);
+      assert.equal(out.strictHosts, "", JSON.stringify(env));
+    }
+    for (const value of ["true", "2", " 1", "1\napi.example.com"]) {
+      const out = runEntrypoint({ PWNED_PASSWORDS: value });
+      assert.equal(out.status, 2, JSON.stringify(value));
+      assert.match(out.stderr, /^egress: PWNED_PASSWORDS must be 0 or 1\./);
+      assert.equal(out.strictHosts, null, "nothing written");
+      assert.equal(out.exec, null);
+    }
   });
 
   test("refuses to run without squid's arguments, which compose passes as the command", () => {

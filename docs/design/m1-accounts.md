@@ -588,6 +588,16 @@ The build's first review adopted every finding but one, which waits for mileston
 - **Test helpers.** The browser tests route Cloudflare's script to a stub of the widget's sizes that draws an iframe from Cloudflare's host. A stub that sets `innerHTML` forces the fallback. The server's siteverify call goes through a CONNECT proxy, as the strict port's would, to an HTTPS stub on the machine whose certificate the server trusts through `NODE_EXTRA_CA_CERTS`. `server/egress.itest.ts` shows squid allowing `challenges.cloudflare.com` on 443 only with the key set.
 - **Files outside this commit's own**: `shared/apiErrors.ts` gains the three `turnstile_*` codes, `shared/turnstile.ts` (new) holds the policy's name and the widget page's path that the server and the client share, `server/http/deps.ts` gains `strict`, `server/auth/budgets.ts` gains `SIGNIN_CHALLENGE`, and `vite.config.ts` builds the widget page.
 
+### Commit 12: the breached-password check
+
+- **One check for every route that sets a password.** `requireNewPassword()` in `server/auth/pwned.ts` runs `newPasswordProblem()` first, so a password the length, list or context rules refuse is never looked up, then, with `PWNED_PASSWORDS=1`, the range lookup, and answers `400 password_rejected` with the reason. Finish signing up, sign-up from an invite, Reset password and the password change call it where they called the rules, before the hash: the password change after the current password's check, and sign-up from an invite before the address check.
+- **The lookup key is the SHA-1 of the NFC form**, the form every password is counted, hashed and verified in, so a decomposed and a composed typing are one password at the API too. The suffix is compared in either case, and a line counted 0, which `Add-Padding: true` adds, is no match. An error status, a timeout of 5 seconds, a network failure and an answer over 256 KiB, far beyond a padded range's 1,000 lines, are all "did not answer", and the password is taken.
+- **The dispatcher is the app's strict one**, as Turnstile's is (commit 11), so tests pass a stand-in for the API through `buildApp()`'s `strict`.
+- **Log lines.** A lookup the API does not answer writes `breach check unavailable` at warn with nothing else (Appendix I). A refusal as `breached` writes no line, as the other password reasons write none.
+- **Settings.** `PWNED_PASSWORDS` takes `0` or `1` and nothing else, as `TRUST_CF_CONNECTING_IP` does, and the egress entrypoint refuses anything else too, since it reads the same value to allow `api.pwnedpasswords.com`.
+- **Test helpers.** `e2e/services.ts` serves the range API beside siteverify: every prefix answers with padding, and a password the test names answers with its suffix counted. The browser test shows Reset password's `breached` words at the four widths.
+- **Files outside this commit's own**: `server/auth/passwords.ts`, whose `PasswordRejection` gains `breached`.
+
 ## Appendix A. Measured numbers
 
 - **The common-password list at 15 characters:** of its 10,001 entries, one has 15 or more characters (`films+pic+galeries`), counted with `awk 'length($0)>=15'` over `core/server/common-passwords.txt` without its header.

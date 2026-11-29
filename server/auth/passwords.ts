@@ -16,8 +16,8 @@ import { NEW_PASSWORD_MIN } from "#shared/accounts.ts";
 // The minimum lives in shared/accounts.ts, so the pages refuse a short password by the same count.
 export { NEW_PASSWORD_MIN, PASSWORD_MAX };
 
-/** Why a new password is refused. The breached-password check adds `breached` in a later commit. */
-export type PasswordRejection = PasswordProblem | "too_personal";
+/** Why a new password is refused. `breached` comes from the optional check of server/auth/pwned.ts. */
+export type PasswordRejection = PasswordProblem | "too_personal" | "breached";
 
 /** What the person is known by, which their password must not be. */
 export type PasswordContext = { email: string; displayName: string };

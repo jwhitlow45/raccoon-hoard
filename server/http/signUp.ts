@@ -7,7 +7,8 @@ import { effectiveSignupMode, storedSignupMode } from "../accounts/signupMode.ts
 import { budgetSpent, limitIp, limitKey, MAIL_IP, REDEEM_IP, signupBudgets } from "../auth/budgets.ts";
 import { clientIp } from "../auth/clientIp.ts";
 import { enforce, enforceNamed, HttpError, parseBody } from "../auth/http.ts";
-import { hashPassword, newPasswordProblem } from "../auth/passwords.ts";
+import { hashPassword } from "../auth/passwords.ts";
+import { requireNewPassword } from "../auth/pwned.ts";
 import { requireSolvedCheck } from "../auth/turnstile.ts";
 import { withTx } from "../auth/tx.ts";
 import { answerThenQueue, signupJob } from "../mail/jobs.ts";
@@ -88,8 +89,7 @@ export async function registerSignUpRoutes(app: FastifyInstance, deps: AuthDeps)
           enforceNamed(await budgetSpent(limits, limitKey.signupIp(ip), signups.ip), "signup:ip", req.log);
           enforceNamed(await budgetSpent(limits, limitKey.signupSite(), signups.site), "signup:site", req.log);
         }
-        const problem = newPasswordProblem(body.password, { email: link.email, displayName: body.displayName });
-        if (problem !== null) throw new HttpError(400, "password_rejected", { extra: { reason: problem } });
+        await requireNewPassword(deps, body.password, { email: link.email, displayName: body.displayName }, req.log);
         const passwordHash = await hashPassword(hasher, body.password);
 
         const made = await withTx(pool, async (tx) => {
@@ -132,8 +132,7 @@ export async function registerSignUpRoutes(app: FastifyInstance, deps: AuthDeps)
       const ip = limitIp(req, config);
       enforce(await budgetSpent(limits, limitKey.redeemIp(ip), REDEEM_IP), "redeem:ip", req.log);
       enforce(await limits.growingDelay(limitKey.signinIp(ip)), "signin:ip", req.log);
-      const problem = newPasswordProblem(body.password, { email: body.email, displayName: body.displayName });
-      if (problem !== null) throw new HttpError(400, "password_rejected", { extra: { reason: problem } });
+      await requireNewPassword(deps, body.password, { email: body.email, displayName: body.displayName }, req.log);
       // The check and its failure row under the key's lock, so a burst
       // probing addresses at once meets the delay after exactly 20 taken
       // answers, as a hashed sign-in does (section 4.8).

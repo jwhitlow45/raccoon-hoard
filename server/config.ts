@@ -103,6 +103,8 @@ const Env = z.object({
    */
   TURNSTILE_SITE_KEY: turnstileKey.optional(),
   TURNSTILE_SECRET: turnstileKey.optional(),
+  /** `1` turns on the breached-password check through the Pwned Passwords range API (docs/design/m1-accounts.md, section 6). */
+  PWNED_PASSWORDS: z.enum(["0", "1"]).default("0"),
 });
 
 export type Config = Omit<z.infer<typeof Env>, "SECRET_KEY"> & {

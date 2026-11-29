@@ -5,7 +5,8 @@ import { deleteAccount } from "../accounts/deleteAccount.ts";
 import { checkCurrentPassword, lockForChange } from "../accounts/reauth.ts";
 import { budgetSpent, limitIp, limitKey } from "../auth/budgets.ts";
 import { enforce, enforceNamed, HttpError, parseBody, requireSession } from "../auth/http.ts";
-import { hashPassword, newPasswordProblem } from "../auth/passwords.ts";
+import { hashPassword } from "../auth/passwords.ts";
+import { requireNewPassword } from "../auth/pwned.ts";
 import { endSessions } from "../auth/sessions.ts";
 import { afterCommit, withTx } from "../auth/tx.ts";
 import { mailAccountKey, MAIL_BUDGETS } from "../mail/budgets.ts";
@@ -56,8 +57,7 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
       const { epoch } = await checkCurrentPassword(deps, req, session.accountId, body.password);
       const current = await readAccount(pool, session.accountId, deps.email);
       if (!current) throw new HttpError(401, "no_session");
-      const problem = newPasswordProblem(body.newPassword, { email: current.email, displayName: current.displayName });
-      if (problem !== null) throw new HttpError(400, "password_rejected", { extra: { reason: problem } });
+      await requireNewPassword(deps, body.newPassword, { email: current.email, displayName: current.displayName }, req.log);
       const passwordHash = await hashPassword(hasher, body.newPassword);
 
       const changed = await withTx(pool, async (tx) => {

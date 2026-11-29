@@ -1,8 +1,8 @@
 # Operations
 
 Running a Raccoon Hoard server day to day: the admin command, email, the
-owner's first account, open sign-up, Turnstile, password resets and the
-sign-in limits. The commands here are written for a server that
+owner's first account, open sign-up, Turnstile, breached passwords,
+password resets and the sign-in limits. The commands here are written for a server that
 builds its own image, with `-f docker-compose.server.yml`.
 
 ## The admin command
@@ -206,6 +206,35 @@ each call to `challenges.cloudflare.com`.
 Each visitor shown the check loads Cloudflare's script and talks to
 Cloudflare, so Cloudflare sees them. Visitors who are never asked load
 nothing from Cloudflare.
+
+## Breached passwords
+
+With `PWNED_PASSWORDS=1`, every new password, at sign-up, a reset or a
+password change, is also checked against the Pwned Passwords range API,
+and one that has appeared in a known data breach is refused with "That
+password has turned up in a data breach. Pick another." Only the first 5
+characters of the password's SHA-1 hash leave the server, and the API
+pads its answer, so it never learns the password or which of its hashes
+the server looked for. It is off by default.
+
+1. Set it in `.env`:
+
+   ```bash
+   PWNED_PASSWORDS=1
+   ```
+
+2. Recreate the containers, which also lets the egress proxy reach
+   `api.pwnedpasswords.com`:
+
+   ```bash
+   docker compose -f docker-compose.server.yml up -d
+   ```
+
+The check is an extra on top of the length, common-password and personal
+rules. When the API does not answer within 5 seconds, the password is
+taken and the server's log writes `breach check unavailable` at warn, so
+an outage never stops sign-ups, resets or password changes. Neither the
+password nor its hash reaches the log.
 
 ## Password resets
 

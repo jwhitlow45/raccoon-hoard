@@ -235,22 +235,29 @@ describe("squid's strict port", () => {
     for (const target of [`${HOST}:587`, `${HOST}:465`, `${HOST}:443`]) assert.match(await connect(squid.strict, target), /^HTTP\/1\.1 403 /, target);
   });
 
-  test("allows Cloudflare's host on port 443 when TURNSTILE_SITE_KEY is set, and not without it", async () => {
-    // A relay on 443, so squid's CONNECT to the allowed name connects and answers 200.
+  test("allows Cloudflare's host and the Pwned Passwords API on port 443 each when its setting is on, and neither without", async () => {
+    // A relay on 443, so squid's CONNECT to an allowed name connects and answers 200.
     const relay443 = name("relay443");
     await docker(["run", "-d", "--name", relay443, "--add-host", "stub:host-gateway", "--entrypoint", "perl", IMAGE, "-e", RELAY, "443", "stub", String(stub.port)]);
     const ip = (await docker(["inspect", relay443, "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}"])).trim();
     const hosts = { "challenges.cloudflare.com": ip, "api.pwnedpasswords.com": ip };
-    const on = await startSquid(withoutPrivateDenies(), null, { env: { TURNSTILE_SITE_KEY: "1x00000000000000000000AA" }, hosts });
-    assert.equal(await docker(["exec", on.name, "cat", "/run/hoard-egress/strict-hosts"]), "challenges.cloudflare.com\n");
-    assert.match(await connect(on.strict, "challenges.cloudflare.com:443"), /^HTTP\/1\.1 200 /);
-    for (const target of ["challenges.cloudflare.com:587", "challenges.cloudflare.com:80", "api.pwnedpasswords.com:443", `${OTHER}:443`, `${ip}:443`]) {
-      assert.match(await connect(on.strict, target), /^HTTP\/1\.1 403 /, target);
+    const cases: Array<{ env: Record<string, string>; list: string; allowed: string[] }> = [
+      { env: { TURNSTILE_SITE_KEY: "1x00000000000000000000AA" }, list: "challenges.cloudflare.com\n", allowed: ["challenges.cloudflare.com"] },
+      { env: { PWNED_PASSWORDS: "1" }, list: "api.pwnedpasswords.com\n", allowed: ["api.pwnedpasswords.com"] },
+      { env: { TURNSTILE_SITE_KEY: "1x00000000000000000000AA", PWNED_PASSWORDS: "1" }, list: "challenges.cloudflare.com\napi.pwnedpasswords.com\n", allowed: ["challenges.cloudflare.com", "api.pwnedpasswords.com"] },
+      { env: {}, list: "", allowed: [] },
+    ];
+    for (const { env, list, allowed } of cases) {
+      const squid = await startSquid(withoutPrivateDenies(), null, { env, hosts });
+      assert.equal(await docker(["exec", squid.name, "cat", "/run/hoard-egress/strict-hosts"]), list, JSON.stringify(env));
+      for (const host of Object.keys(hosts)) {
+        assert.match(await connect(squid.strict, `${host}:443`), allowed.includes(host) ? /^HTTP\/1\.1 200 / : /^HTTP\/1\.1 403 /, `${host} with ${JSON.stringify(env)}`);
+        for (const port of [587, 80]) assert.match(await connect(squid.strict, `${host}:${port}`), /^HTTP\/1\.1 403 /, `${host}:${port}`);
+        assert.match(await connect(squid.public, `${host}:443`), /^HTTP\/1\.1 403 /, "the public port");
+      }
+      for (const target of [`${OTHER}:443`, `${ip}:443`]) assert.match(await connect(squid.strict, target), /^HTTP\/1\.1 403 /, target);
+      await docker(["rm", "-f", squid.name]);
     }
-    assert.match(await connect(on.public, "challenges.cloudflare.com:443"), /^HTTP\/1\.1 403 /, "the public port");
-    const off = await startSquid(withoutPrivateDenies(), null, { hosts });
-    assert.equal(await docker(["exec", off.name, "cat", "/run/hoard-egress/strict-hosts"]), "");
-    assert.match(await connect(off.strict, "challenges.cloudflare.com:443"), /^HTTP\/1\.1 403 /);
   });
 
   test("one email goes through to the relay by its allowed name, and nothing else does", async () => {

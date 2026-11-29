@@ -106,6 +106,10 @@ services:
       # allows challenges.cloudflare.com.
       - TURNSTILE_SITE_KEY=${TURNSTILE_SITE_KEY:-}
       - TURNSTILE_SECRET=${TURNSTILE_SECRET:-}
+      # 1 checks each new password against the Pwned Passwords range API
+      # (docs/operations.md, Breached passwords). 0, the default, does not.
+      # It also reaches `egress`, which then allows api.pwnedpasswords.com.
+      - PWNED_PASSWORDS=${PWNED_PASSWORDS:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -208,8 +212,9 @@ services:
       - ./docker/squid.conf:/etc/squid/squid.conf:ro
       - ./docker/egress-entrypoint.sh:/etc/squid/egress-entrypoint.sh:ro
     # Checks SMTP_HOST as the app does and writes the strict port's host
-    # lists on /run, Cloudflare's among them when TURNSTILE_SITE_KEY is set,
-    # then runs the image's own entrypoint. Through sh, so the script needs
+    # lists on /run, Cloudflare's when TURNSTILE_SITE_KEY is set and the
+    # Pwned Passwords API's when PWNED_PASSWORDS=1, then runs the image's
+    # own entrypoint. Through sh, so the script needs
     # no execute bit in the checkout.
     entrypoint: ["/bin/sh", "/etc/squid/egress-entrypoint.sh"]
     # The image's own command, which setting an entrypoint clears.
@@ -219,6 +224,7 @@ services:
       # No secret reaches this container: the site key is public.
       - SMTP_HOST=${SMTP_HOST:-}
       - TURNSTILE_SITE_KEY=${TURNSTILE_SITE_KEY:-}
+      - PWNED_PASSWORDS=${PWNED_PASSWORDS:-}
     restart: unless-stopped
     init: true
     security_opt:

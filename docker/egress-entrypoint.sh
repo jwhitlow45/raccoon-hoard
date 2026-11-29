@@ -8,7 +8,9 @@
 # squid's list (a newline) or widen one (a leading dot) stops the proxy from
 # starting instead. The other strict hosts are fixed names this script
 # writes itself, each only when the setting that needs it is on:
-# challenges.cloudflare.com with TURNSTILE_SITE_KEY.
+# challenges.cloudflare.com with TURNSTILE_SITE_KEY, and
+# api.pwnedpasswords.com with PWNED_PASSWORDS=1, which is refused unless 0
+# or 1, as server/config.ts refuses it.
 #
 # POSIX sh, since the image's /bin/sh is dash.
 #
@@ -45,6 +47,12 @@ if [ -n "$smtp_host" ]; then
   esac
 fi
 
+pwned=${PWNED_PASSWORDS:-0}
+case $pwned in
+  0 | 1) ;;
+  *) refuse "PWNED_PASSWORDS must be 0 or 1." ;;
+esac
+
 # Without squid's arguments the image's entrypoint would start squid as a
 # daemon, and the container would exit at once.
 [ "$#" -gt 0 ] || refuse "compose passes squid's arguments as the service's command."
@@ -57,6 +65,7 @@ if [ -n "$smtp_host" ]; then printf '%s\n' "$smtp_host"; fi > "$dir/smtp-host"
 # a host. With none of them on, the list is empty and matches nothing.
 {
   if [ -n "${TURNSTILE_SITE_KEY:-}" ]; then printf '%s\n' challenges.cloudflare.com; fi
+  if [ "$pwned" = 1 ]; then printf '%s\n' api.pwnedpasswords.com; fi
 } > "$dir/strict-hosts"
 
 # By name, as the image's ENTRYPOINT names it, so the same file runs.

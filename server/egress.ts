@@ -13,9 +13,8 @@ import type { Config } from "./config.ts";
  *
  * Email does not use this dispatcher: nodemailer opens its own CONNECT
  * tunnel to the same port (server/mail/transport.ts). Turnstile
- * (server/auth/turnstile.ts) calls out through the one `buildApp()` makes,
- * and the breached-password check, which arrives later in milestone 1,
- * will too.
+ * (server/auth/turnstile.ts) and the breached-password check
+ * (server/auth/pwned.ts) call out through the one `buildApp()` makes.
  *
  * A production server always goes through squid, and config.ts refuses to
  * boot without the proxy's address. In development without squid, the

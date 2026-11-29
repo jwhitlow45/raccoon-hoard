@@ -248,7 +248,17 @@ The app follows the classic principles of Saltzer and Schroeder:
   takes at most 4,096 bytes as sent, and a password typed to sign in is 1
   to 128 code points after NFC, so every password sign-up takes, sign-in
   takes too ([shared/accounts.ts](../shared/accounts.ts),
-  [tests](../shared/accounts.test.ts)).
+  [tests](../shared/accounts.test.ts)). With the owner's breached-password
+  check on, each of those routes also refuses a new password the Pwned
+  Passwords range API reports, as `breached`, before the hash. Only the
+  first 5 hex characters of the SHA-1 of its NFC form leave the server,
+  asking for a padded answer, and an API that does not answer within 5
+  seconds lets the password through with a log line, since the check is
+  an extra on top of the rules above ([Security decisions](#security-decisions),
+  item 2, [pwned.ts](../server/auth/pwned.ts),
+  [tests](../server/auth/pwned.test.ts),
+  [property test](../server/auth/pwned.prop.test.ts),
+  [route tests](../server/http/pwned.itest.ts)).
 - **The suggested password** is five different words joined by hyphens,
   drawn uniformly with the platform's cryptographic random source from a
   list of 1,201, about 51 bits
@@ -934,12 +944,15 @@ network that the two stacks share.
   checks the relay's certificate against its name, from the start on port
   465 and with STARTTLS required on 587
   ([transport.ts](../server/mail/transport.ts),
-  [tests](../server/mail/transport.test.ts)), and Turnstile's check goes
-  through the strict port's explicit dispatcher, for 10 seconds, failing
-  closed when Cloudflare does not answer
+  [tests](../server/mail/transport.test.ts)), and Turnstile's check and
+  the breached-password lookup go through the strict port's explicit
+  dispatcher, for 10 and 5 seconds, the first failing closed when
+  Cloudflare does not answer
   ([egress.ts](../server/egress.ts), [turnstile.ts](../server/auth/turnstile.ts),
+  [pwned.ts](../server/auth/pwned.ts),
   [tests](../server/egress.test.ts),
-  [Turnstile tests](../server/auth/turnstile.test.ts)).
+  [Turnstile tests](../server/auth/turnstile.test.ts),
+  [lookup tests](../server/auth/pwned.test.ts)).
 - The strict port allows only the SMTP relay named in the settings (ports
   465 and 587), `challenges.cloudflare.com` when Turnstile is configured,
   the Pwned Passwords range API when the owner turns on the breached-password
@@ -951,8 +964,8 @@ network that the two stacks share.
   allows the relay, so a relay on the LAN or on the host is refused
   ([squid.conf](../docker/squid.conf),
   [egress-entrypoint.sh](../docker/egress-entrypoint.sh),
-  [tests](../server/egress.test.ts), and one email and Cloudflare's host
-  through the pinned squid image in
+  [tests](../server/egress.test.ts), and one email, Cloudflare's host and
+  the range API's through the pinned squid image in
   [egress.itest.ts](../server/egress.itest.ts)).
 - The public-image port allows any host on port 443, for images fetched by
   URL, and refuses every private, loopback, link-local, CGNAT, multicast
@@ -1146,8 +1159,12 @@ network that the two stacks share.
   The Turnstile tests plant check tokens, passwords, addresses and their
   HMACs, and a check Cloudflare cannot answer writes `turnstile
   unavailable` with nothing else
-  ([turnstile.itest.ts](../server/http/turnstile.itest.ts)). Each later
-  flow adds its own.
+  ([turnstile.itest.ts](../server/http/turnstile.itest.ts)). The
+  breached-password tests plant new passwords, their SHA-1 hashes and the
+  prefixes sent, and an API that does not answer writes `breach check
+  unavailable` with nothing else
+  ([pwned.itest.ts](../server/http/pwned.itest.ts)). Each later flow adds
+  its own.
 
 ## Common weaknesses and how they are countered
 
@@ -1254,7 +1271,8 @@ J asked for security best practice and left these to the recommendation on
    RaccoonVTT does, and refuses passwords on the bundled common-password
    list. A breached-password check through the Pwned Passwords range API
    (only a hash prefix leaves the server, on the strict egress port) is off
-   by default, and a server's owner can turn it on. Passkeys come later as a
+   by default, and a server's owner can turn it on with `PWNED_PASSWORDS=1`
+   ([operations.md](operations.md#breached-passwords)). Passkeys come later as a
    second factor or a replacement.
 3. **A server without SMTP is invite only or closed**, never open, since it
    cannot hide whether an address has an account.
