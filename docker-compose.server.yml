@@ -10,19 +10,21 @@
 # Modeled on raccoon-vtt's docker-compose.server.yml at commit d2768be0. The
 # nightly backup service arrives with the backups milestone.
 #
-# The shape, drawn with a tunnel as the front end:
+# Which service reaches which, with a tunnel such as cloudflared as the front
+# end:
 #
-#                 internet
-#                    |          (cloudflared dials out to Cloudflare, so no
-#             [ cloudflared ]    port on this host is open to anyone)
-#                    |
-#               hoard-edge       internal
-#                    |
-#                [ hoard ] ---- hoard-data (internal) ---- [ postgres ]
-#                    |
-#               hoard-proxy      internal
-#                    |
-#               [ egress ] ---- hoard-egress ---- the hosts docker/squid.conf allows
+# - The front end reaches `hoard` on port 3000 over hoard-edge, an internal
+#   network. cloudflared dials out to Cloudflare, so no port on this host is
+#   open to anyone.
+# - `hoard` reaches `postgres` on port 5432 over hoard-data, an internal
+#   network.
+# - `hoard` reaches `egress` on ports 3128 (strict) and 3129 (public) over
+#   hoard-proxy, an internal network.
+# - `egress` reaches the hosts docker/squid.conf allows over hoard-egress, an
+#   ordinary bridge.
+#
+# An Excalidraw diagram of this comes with the self-hosting guide in
+# milestone 10.
 #
 # There is no `ports:` key anywhere in this file, on purpose. The only way in
 # is the front end on hoard-edge.
