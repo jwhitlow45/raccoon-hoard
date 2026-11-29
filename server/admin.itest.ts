@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -55,6 +55,20 @@ async function admin(args: string[], databaseUrl = db.url): Promise<Run> {
   }
   allStderr += out.stderr;
   return out;
+}
+
+/** The command with `input` on its stdin, as the owner types an answer at its prompt. */
+async function adminTyping(args: string[], input: string): Promise<Run> {
+  const env = { PATH: process.env.PATH ?? "", NODE_ENV: "development", DATABASE_URL: db.url, PUBLIC_ORIGIN: ORIGIN };
+  const child = spawn(process.execPath, ["server/admin.ts", ...args], { cwd: ROOT, env, stdio: ["pipe", "pipe", "pipe"] });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (b: Buffer) => (stdout += b.toString("utf8")));
+  child.stderr.on("data", (b: Buffer) => (stderr += b.toString("utf8")));
+  child.stdin.end(input);
+  const code = await new Promise<number>((resolve) => child.on("close", (c) => resolve(c ?? -1)));
+  allStderr += stderr;
+  return { stdout, stderr, code };
 }
 
 /** The stderr lines that are JSON, as the server's log writes them. */
@@ -390,6 +404,66 @@ describe("accounts and sign-out", () => {
       assert.equal(out.code, 2, JSON.stringify(args));
       assert.equal(records(out.stderr).length, 0);
     }
+  });
+});
+
+describe("delete-account", () => {
+  async function plantedAccount(): Promise<{ id: string; email: string }> {
+    const email = `doomed-${randomUUID().slice(0, 8)}@example.com`;
+    canaries.push(email);
+    const id = await insertAccount(pool, { email, displayName: "Doomed\u001b]0;owned\u0007" });
+    const store = new SessionStore(pool, { name: "hoard", secure: false });
+    for (let i = 0; i < 2; i++) {
+      const row = await withTx(pool, (tx) => store.startSession(tx, { cookies: {}, headers: {}, log: { info: () => undefined } }, id));
+      canaries.push(row!.token);
+    }
+    // A sign-up link to the address names no account, and goes too.
+    await pool.query("insert into email_tokens (token_hash, purpose, email, expires_at) values ($1, 'signup', $2, now() + interval '1 day')", [sha256(randomUUID()), email]);
+    await pool.query("insert into email_tokens (token_hash, purpose, email, user_id, expires_at) values ($1, 'confirm', $2, $3, now() + interval '1 day')", [sha256(randomUUID()), email, id]);
+    return { id, email };
+  }
+
+  test("deletes the account, its sessions and every link sent to its address once the address is typed again", async () => {
+    const doomed = await plantedAccount();
+    const kept = await plantedAccount();
+    const out = await adminTyping(["delete-account", doomed.email.toUpperCase()], ` ${doomed.email.toUpperCase()} \n`);
+    assert.equal(out.code, 0, out.stderr);
+    assert.match(out.stdout, /^This deletes the account of Doomed\\u\{1b\}\]0;owned\\u\{7\}, doomed-/, "the name prints escaped");
+    assert.match(out.stdout, /Type the address again to delete it: \nDeleted the account that used doomed-[0-9a-f]{8}@example\.com\.\n$/);
+    assert.equal(await count("select 1 from users where id = $1", [doomed.id]), 0);
+    assert.equal(await count("select 1 from auth_sessions where user_id = $1", [doomed.id]), 0);
+    assert.equal(await count("select 1 from email_tokens where email = $1", [doomed.email]), 0, "the sign-up link went too");
+    assert.equal(await count("select 1 from users where id = $1", [kept.id]), 1);
+    assert.equal(await count("select 1 from email_tokens where email = $1", [kept.email]), 2);
+    assert.deepEqual(
+      records(out.stderr).map(({ msg, accountId, count: n, reason, by }) => ({ msg, accountId, count: n, reason, by })),
+      [
+        { msg: "sessions ended", accountId: doomed.id, count: 2, reason: "deleted", by: undefined },
+        { msg: "account deleted", accountId: doomed.id, count: undefined, reason: undefined, by: "owner" },
+      ],
+    );
+  });
+
+  test("a mistyped address, no answer, or an address no account uses deletes nothing", async () => {
+    const doomed = await plantedAccount();
+    for (const input of ["someone-else@example.com\n", "\n", ""]) {
+      const out = await adminTyping(["delete-account", doomed.email], input);
+      assert.equal(out.code, 2, JSON.stringify(input));
+      assert.match(out.stderr, /^The addresses differ, so nothing was deleted\.$/m);
+      assert.equal(records(out.stderr).length, 0);
+    }
+    assert.equal(await count("select 1 from users where id = $1", [doomed.id]), 1);
+    assert.equal(await count("select 1 from auth_sessions where user_id = $1", [doomed.id]), 2);
+    const unknown = await adminTyping(["delete-account", "nobody@example.com"], "nobody@example.com\n");
+    assert.equal(unknown.code, 2);
+    assert.match(unknown.stderr, /^No account uses nobody@example\.com\./);
+    const bad = await adminTyping(["delete-account", "not an address"], "");
+    assert.equal(bad.code, 2);
+    assert.match(bad.stderr, /^Not an email address:/);
+  });
+
+  test("help lists it", async () => {
+    assert.ok((await admin(["help"])).stdout.includes("  delete-account <email>  "));
   });
 });
 

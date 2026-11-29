@@ -21,7 +21,8 @@ import { afterCommit, inTx, type Queryable } from "./tx.ts";
  * A session here belongs to an account and stores a device label, never the
  * user agent. Ask tokens, display sessions, promotion and RaccoonVTT's
  * `create()` and `ensure()` are gone: `startSession()` makes every session,
- * and `endSessions()` ends every one.
+ * `endSessions()` ends every one, and `rotate()` is kept for the password
+ * change.
  */
 export const SESSION_DAYS = 180;
 export const SESSION_MAX_AGE_S = SESSION_DAYS * 24 * 60 * 60;
@@ -225,6 +226,28 @@ export class SessionStore {
     for (const old of over) await endSessions(tx, accountId, { one: old.id }, "over_cap", req.log);
 
     const row: SessionRow = { id, accountId, token, slide: false, touch: false };
+    this.#memo.set(req, Promise.resolve(row));
+    return row;
+  }
+
+  /**
+   * Gives a session a new token, as RaccoonVTT's `rotate()` does, for the
+   * device that just changed its password (section 4.6), so a copy of its
+   * old cookie stops working with every other session. The caller holds
+   * the account's row lock and has checked the session is still there, so
+   * nothing can end it in between. The caller sets the new cookie once its
+   * transaction commits.
+   */
+  async rotate(tx: Queryable, req: Pick<SessionRequest, "cookies">, session: SessionContext): Promise<SessionRow> {
+    if (!inTx(tx)) throw new Error("rotate needs a transaction from withTx");
+    const token = randomToken();
+    const { rowCount } = await tx.query(
+      `update auth_sessions set token_hash = $3, last_seen_at = now(), expires_at = now() + make_interval(days => $4)
+       where id = $1 and user_id = $2`,
+      [session.sessionId, session.accountId, sha256(token), SESSION_DAYS],
+    );
+    if (rowCount !== 1) throw new Error("the session vanished while its account was locked");
+    const row: SessionRow = { id: session.sessionId, accountId: session.accountId, token, slide: false, touch: false };
     this.#memo.set(req, Promise.resolve(row));
     return row;
   }

@@ -8,8 +8,9 @@ import { SignedOutShell } from "./components/SignedOutShell.tsx";
 import { WORDS } from "./lib/accountWords.ts";
 import { navigate, useLocation } from "./lib/navigation.ts";
 import { needsSession, parseRoute, signInPath } from "./lib/router.ts";
-import { HOME } from "./lib/sections.ts";
+import { HOME, type Section } from "./lib/sections.ts";
 import { loadSession, useSession } from "./lib/session.ts";
+import { Account } from "./pages/Account.tsx";
 import { SignIn } from "./pages/SignIn.tsx";
 import { SignUp } from "./pages/SignUp.tsx";
 
@@ -67,6 +68,13 @@ export function App() {
     );
   }
   if (!account) return null;
+  if (route.name === "account") {
+    return (
+      <CampaignShell account={account} section={ACCOUNT} pathname={pathname}>
+        {(narrow) => <Account account={account} narrow={narrow} />}
+      </CampaignShell>
+    );
+  }
   const { section } = route;
   return (
     <CampaignShell account={account} section={section} pathname={pathname}>
@@ -74,6 +82,9 @@ export function App() {
     </CampaignShell>
   );
 }
+
+/** The Account page in the shell's breadcrumb. It is no section of the campaign, so no index row is current on it. */
+const ACCOUNT: Section = { slug: "account", label: "Account", mark: HOME.mark, empty: "" };
 
 function Unreachable() {
   return (

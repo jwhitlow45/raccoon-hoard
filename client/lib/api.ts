@@ -1,4 +1,4 @@
-import type { Account, InviteSignUpInput, ServerConfig, SignInInput } from "#shared/accounts.ts";
+import type { Account, InviteSignUpInput, ServerConfig, SessionInfo, SignInInput } from "#shared/accounts.ts";
 import { isApiErrorCode, type ApiErrorCode } from "#shared/apiErrors.ts";
 
 /**
@@ -110,3 +110,28 @@ export async function signUpWithInvite(body: InviteSignUpInput): Promise<Account
   return (await request<{ account: Account }>("POST", "/api/sign-up/invite", body)).account;
 }
 
+export async function changeName(displayName: string): Promise<Account> {
+  return (await request<{ account: Account }>("POST", "/api/account/name", { displayName })).account;
+}
+
+/** A new password. This device gets a new session token with it, and every other device is signed out. */
+export async function changePassword(password: string, newPassword: string): Promise<Account> {
+  return (await request<{ account: Account }>("POST", "/api/account/password", { password, newPassword })).account;
+}
+
+export function deleteAccount(password: string): Promise<void> {
+  return request("DELETE", "/api/account", { password });
+}
+
+export async function getSessions(): Promise<SessionInfo[]> {
+  return (await request<{ sessions: SessionInfo[] }>("GET", "/api/sessions")).sessions;
+}
+
+/** Signs out one of this account's other devices. */
+export function endSession(id: string): Promise<void> {
+  return request("DELETE", `/api/sessions/${encodeURIComponent(id)}`);
+}
+
+export function signOutOthers(): Promise<void> {
+  return request("POST", "/api/sessions/sign-out-others", {});
+}

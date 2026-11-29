@@ -235,10 +235,12 @@ The app follows the classic principles of Saltzer and Schroeder:
   [server/auth/passwords.ts](../server/auth/passwords.ts), tested in
   [passwords.test.ts](../server/auth/passwords.test.ts) and
   [passwords.prop.test.ts](../server/auth/passwords.prop.test.ts). Sign-up
-  checks every new password with them
+  and the password change check every new password with them
   ([signUp.ts](../server/http/signUp.ts),
-  [tests](../server/http/signUp.itest.ts)), and reset and the password
-  change must, from the commits that build those flows. A password field
+  [account.ts](../server/http/account.ts),
+  [tests](../server/http/signUp.itest.ts),
+  [password change tests](../server/http/accountChanges.itest.ts)), and
+  reset must, from the commit that builds it. A password field
   takes at most 4,096 bytes as sent, and a password typed to sign in is 1
   to 128 code points after NFC, so every password sign-up takes, sign-in
   takes too ([shared/accounts.ts](../shared/accounts.ts),
@@ -335,7 +337,13 @@ The app follows the classic principles of Saltzer and Schroeder:
   auth epoch, which every password change, reset and email change advances,
   has not moved since the check, under a lock on the account, so a check
   made before a change cannot finish after it. Each account may make 30 such
-  password checks an hour, whatever their result.
+  password checks an hour, whatever their result, and wrong ones slow the
+  account as failed sign-ins slow an address. The password change and
+  **Delete account** do all of this through
+  [`checkCurrentPassword()`](../server/accounts/reauth.ts) and
+  `lockForChange()` ([account.ts](../server/http/account.ts),
+  [tests](../server/http/accountChanges.itest.ts)), and the email change
+  and API tokens must, from the commits that build them.
 - **After sign-in**, the address the app returns to is a path on the same
   origin, never a full URL, so a sign-in link cannot send a person to
   another site ([shared/safeNext.ts](../shared/safeNext.ts), with a
@@ -382,11 +390,21 @@ The app follows the classic principles of Saltzer and Schroeder:
   other session of the account and close their sockets at once. Completing a
   reset, suspending the account and deleting it delete all of them, and
   after a reset the person signs in with the new password
-  ([D-261129-24](design/m1-accounts.md#14-decisions)). Each will do so
-  through `endSessions()`, from the commit that builds it.
+  ([D-261129-24](design/m1-accounts.md#14-decisions)). The password change
+  does so and gives this device's session a new token, and **Sign out all
+  other devices** and deleting the account do so, each through
+  `endSessions()` ([account.ts](../server/http/account.ts),
+  [sessions.ts](../server/http/sessions.ts),
+  [tests](../server/http/accountChanges.itest.ts), and the model test,
+  [sessions.prop.itest.ts](../server/auth/sessions.prop.itest.ts)). The
+  email change, the reset and suspension will, from the commits that build
+  them, and closing sockets arrives with them in milestone 5.
 - A **Signed-in devices** list in account settings
   ([D-261129-17](design/m1-accounts.md#14-decisions)) shows each session's
-  device label and last use, and signs any of them out.
+  device label and last use, and signs any of them out. Any ID that is not
+  one of the caller's other sessions answers as a missing one
+  ([sessions.ts](../server/http/sessions.ts),
+  [tests](../server/http/accountChanges.itest.ts)).
 - Sign out deletes the session on the server, clears the cookie and sends
   `Clear-Site-Data: "cache", "storage"`. It answers the same for a device
   whose session already ended, so that device still clears its data
@@ -833,7 +851,8 @@ network that the two stacks share.
   page itself cannot change or delete. Even then it never shows "only me"
   notes or journals.
 - The admin command makes, lists and revokes sign-up invites, sets the
-  sign-up mode, lists accounts and signs out every device of one
+  sign-up mode, lists accounts, signs out every device of one and deletes
+  one
   ([admin.ts](../server/admin.ts), [tests](../server/admin.itest.ts),
   [operations.md](operations.md#the-admin-command)). It runs in the app's
   container with the server's own settings, takes an account's row lock
@@ -843,7 +862,10 @@ network that the two stacks share.
 - The admin command can delete an account without its password, the one
   exception to the rule in Personal data, so the owner of a server can
   remove a spam or abandoned account before there is an admin page
-  ([D-261129-25](design/m1-accounts.md#14-decisions)).
+  ([D-261129-25](design/m1-accounts.md#14-decisions)). It asks for the
+  address to be typed again first, and deletes through the same
+  `deleteAccount()` as the account's own **Delete account**
+  ([admin.ts](../server/admin.ts), [tests](../server/admin.itest.ts)).
 
 ### Personal data
 
@@ -860,7 +882,11 @@ network that the two stacks share.
 - Deleting an account needs the current password, except by the owner's
   admin command ([The owner's access](#the-owners-access)). It deletes the
   account, its sessions, tokens and unused invites, and its "only me" notes
-  and journal at once. Campaign content the person wrote stays for the
+  and journal at once. Today that is the account, its sessions and every
+  email link sent to its address, sign-up links included, in one
+  transaction ([deleteAccount.ts](../server/accounts/deleteAccount.ts),
+  [tests](../server/http/accountChanges.itest.ts)), and the campaign parts
+  join it with campaigns. Campaign content the person wrote stays for the
   campaign's DMs to keep or delete, no longer linked to the account. A
   person who is the only DM of a campaign must hand it to another DM or
   delete it first.
@@ -901,7 +927,11 @@ network that the two stacks share.
   failed` with its reason and the account's ID only when the address has
   one, and a sign-up `account created` with the invite's ID
   ([signIn.ts](../server/http/signIn.ts),
-  [signUp.ts](../server/http/signUp.ts)). Every end of
+  [signUp.ts](../server/http/signUp.ts)). The account's own changes write
+  `password changed`, `name changed` and `account deleted`, the last with
+  who deleted it, `self` or `owner`
+  ([account.ts](../server/http/account.ts),
+  [deleteAccount.ts](../server/accounts/deleteAccount.ts)). Every end of
   sessions writes `sessions ended` with the account's ID, the count and
   the reason, and a sign-out also writes `signed out` with the account's
   and the session's IDs, each once its transaction commits
@@ -920,8 +950,10 @@ network that the two stacks share.
   sign-in and sign-up tests plant passwords, invites, addresses, display
   names, tokens and the addresses' HMACs
   ([signIn.itest.ts](../server/http/signIn.itest.ts),
-  [signUp.itest.ts](../server/http/signUp.itest.ts)), and each later flow
-  adds its own.
+  [signUp.itest.ts](../server/http/signUp.itest.ts)), and so do the
+  account's changes
+  ([accountChanges.itest.ts](../server/http/accountChanges.itest.ts)). Each
+  later flow adds its own.
 
 ## Common weaknesses and how they are countered
 

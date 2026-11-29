@@ -7,10 +7,11 @@ import { navigate } from "../lib/navigation.ts";
 import { setAccount } from "../lib/session.ts";
 import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
 import { breaksAnywhere } from "./Form.tsx";
+import { Link } from "./Link.tsx";
 
 /**
- * The header's menu for the signed-in account: who is signed in, and
- * **Sign out** (docs/design/m1-accounts.md, section 7). It opens below its
+ * The header's menu for the signed-in account: who is signed in,
+ * **Account** and **Sign out** (docs/design/m1-accounts.md, section 7). It opens below its
  * button, kept inside the window on a phone, and closes on Escape, on a
  * tap outside it, and when the window's width changes. It hangs from the
  * page itself rather than the header, so it scrolls with the page and is
@@ -130,6 +131,9 @@ export function AccountMenu({ account }: { account: Account }) {
               <span style={{ fontWeight: weight.strong }}>{account.displayName}</span>
               <span style={{ color: color.textMuted, fontSize: font.small }}>{account.email}</span>
             </div>
+            <Link href="/account" onClick={() => setOpen(false)} style={menuItem}>
+              Account
+            </Link>
             <button type="button" onClick={signOutNow} aria-busy={busy || undefined} style={menuItem}>
               Sign out
             </button>

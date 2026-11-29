@@ -4,12 +4,13 @@ import { after, before, test } from "node:test";
 import type { FastifyInstance } from "fastify";
 import fc from "fast-check";
 import pg from "pg";
+import { DEFAULT_HASHING_QUEUE, PasswordHasher } from "#core/server/passwords.ts";
 import { runSettings } from "#core/testing/property.ts";
 import { sha256 } from "#core/server/tokens.ts";
 import { buildApp } from "../app.ts";
 import { loadConfig } from "../config.ts";
 import { runSchema } from "../db.ts";
-import { insertAccount, scratchDatabase } from "../itesting.ts";
+import { accountWithPassword, scratchDatabase } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 import { endSessions, SessionStore, type SessionRequest } from "./sessions.ts";
 import { withTx } from "./tx.ts";
@@ -17,10 +18,13 @@ import { withTx } from "./tx.ts";
 /**
  * Sessions against a model (docs/design/m1-accounts.md, section 11,
  * Sessions): random sign-ins on four devices to three accounts, sign-outs,
- * revokes of any session ID by any account, Sign out all other devices,
- * every session of an account ending, and expiries set in SQL. Sign-ins go
- * through startSession() directly, since no route signs in yet, and on
- * either of two app instances. Its invariants, checked after every step:
+ * revokes of any session ID by any account, directly and through
+ * **Signed-in devices**, Sign out all other devices, every session of an
+ * account ending, password changes, deletions and expiries set in SQL.
+ * Sign-ins go through startSession() directly, so the model holds the
+ * session each makes, on either of two app instances, and the rest through
+ * their routes where they have one. Its invariants, checked after every
+ * step:
  *
  * - **Exactly the model's sessions live:** the database holds a live row
  *   for each session the model holds, and no other, for these accounts.
@@ -32,8 +36,8 @@ import { withTx } from "./tx.ts";
  *   device's token, and no row holds a token in plain form.
  * - **Nothing reaches the log** but IDs: no token, address or name.
  *
- * The clauses for password changes, resets, email changes and deletions
- * join this model with the commits that build those flows.
+ * The clauses for resets and email changes join this model with the
+ * commits that build those flows.
  */
 
 const { seed, runs } = runSettings(process.env);
@@ -45,6 +49,9 @@ let pools: pg.Pool[];
 let apps: FastifyInstance[];
 let stores: SessionStore[];
 const log = new LogCapture();
+const hasher = new PasswordHasher(DEFAULT_HASHING_QUEUE);
+/** Two passwords an account swaps between. */
+const PASSWORDS = ["otter-lantern-maple-harbor-kettle", "harbor-kettle-otter-lantern-maple"] as const;
 
 before(async () => {
   db = await scratchDatabase();
@@ -66,7 +73,10 @@ type Step =
   | { kind: "signOut"; device: number; instance: number }
   | { kind: "revoke"; by: number; device: number }
   | { kind: "revokeJunk"; by: number; id: "random" | "not-a-uuid" }
-  | { kind: "signOutOthers"; device: number }
+  | { kind: "revokeRoute"; device: number; target: number }
+  | { kind: "signOutOthers"; device: number; route: boolean }
+  | { kind: "changePassword"; device: number }
+  | { kind: "deleteAccount"; device: number }
   | { kind: "endAll"; account: number }
   | { kind: "expire"; device: number };
 
@@ -78,23 +88,31 @@ const step: fc.Arbitrary<Step> = fc.oneof(
   { weight: 2, arbitrary: fc.record({ kind: fc.constant("signOut" as const), device, instance }) },
   { weight: 2, arbitrary: fc.record({ kind: fc.constant("revoke" as const), by: accountIndex, device }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("revokeJunk" as const), by: accountIndex, id: fc.constantFrom("random" as const, "not-a-uuid" as const) }) },
-  { weight: 1, arbitrary: fc.record({ kind: fc.constant("signOutOthers" as const), device }) },
+  { weight: 1, arbitrary: fc.record({ kind: fc.constant("revokeRoute" as const), device, target: device }) },
+  { weight: 1, arbitrary: fc.record({ kind: fc.constant("signOutOthers" as const), device, route: fc.boolean() }) },
+  { weight: 1, arbitrary: fc.record({ kind: fc.constant("changePassword" as const), device }) },
+  { weight: 1, arbitrary: fc.record({ kind: fc.constant("deleteAccount" as const), device }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("endAll" as const), account: accountIndex }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("expire" as const), device }) },
 );
 
 type Session = { id: string; account: string; token: string };
 
-test("random sign-ins, sign-outs, revokes and expiries leave exactly the model's sessions live", { timeout: 300_000 }, async () => {
+test("random sign-ins, sign-outs, revokes, password changes, deletions and expiries leave exactly the model's sessions live", { timeout: 300_000 }, async () => {
   const canaries: string[] = [];
   await fc.assert(
     fc.asyncProperty(fc.array(step, { minLength: 1, maxLength: 25 }), async (steps) => {
       const accounts: string[] = [];
+      // Each account's current password, by its index in PASSWORDS, and the accounts deleted so far.
+      const passwordOf = new Map<string, 0 | 1>();
+      const deleted = new Set<string>();
       for (let i = 0; i < ACCOUNTS; i++) {
         const email = `canary-${randomUUID().slice(0, 8)}@example.com`;
         const displayName = `Canary ${randomUUID().slice(0, 8)}`;
         canaries.push(email, displayName);
-        accounts.push(await insertAccount(pools[0]!, { email, displayName }));
+        const id = await accountWithPassword(pools[0]!, hasher, { email, password: PASSWORDS[0], displayName });
+        accounts.push(id);
+        passwordOf.set(id, 0);
       }
       // What each device's cookie holds, and the sessions the model says are live, by ID.
       const cookies: Array<string | undefined> = Array.from({ length: DEVICES }, () => undefined);
@@ -107,6 +125,10 @@ test("random sign-ins, sign-outs, revokes and expiries leave exactly the model's
             const to = accounts[s.account]!;
             const req = request(cookies[s.device]);
             const row = await withTx(pools[s.instance]!, (tx) => stores[s.instance]!.startSession(tx, req, to));
+            if (deleted.has(to)) {
+              assert.equal(row, null, "a deleted account signs nobody in, and the device keeps what it had");
+              break;
+            }
             assert.ok(row);
             const old = sessionOf(s.device);
             if (old) live.delete(old.id);
@@ -139,11 +161,65 @@ test("random sign-ins, sign-outs, revokes and expiries leave exactly the model's
             assert.deepEqual(await withTx(pools[1]!, (tx) => endSessions(tx, accounts[s.by]!, { one: id }, "revoked", request().log)), []);
             break;
           }
+          case "revokeRoute": {
+            const here = sessionOf(s.device);
+            if (!here) break;
+            const target = sessionOf(s.target);
+            const id = target?.id ?? randomUUID();
+            const res = await apps[s.device % 2]!.inject({ method: "DELETE", url: `/api/sessions/${id}`, remoteAddress: anyAddress(), headers: { "sec-fetch-site": "same-origin", cookie: `hoard=${here.token}` } });
+            const ends = target !== undefined && target.account === here.account && target.id !== here.id;
+            assert.equal(res.statusCode, ends ? 204 : 404, "only another of the caller's own sessions ends");
+            if (ends) live.delete(id);
+            break;
+          }
           case "signOutOthers": {
             const here = sessionOf(s.device);
             if (!here) break;
-            await withTx(pools[1]!, (tx) => endSessions(tx, here.account, { allBut: here.id }, "sign_out_others", request().log));
+            if (s.route) {
+              const res = await apps[1]!.inject({ method: "POST", url: "/api/sessions/sign-out-others", remoteAddress: anyAddress(), headers: { "sec-fetch-site": "same-origin", "content-type": "application/json", cookie: `hoard=${here.token}` }, payload: "{}" });
+              assert.equal(res.statusCode, 204);
+            } else {
+              await withTx(pools[1]!, (tx) => endSessions(tx, here.account, { allBut: here.id }, "sign_out_others", request().log));
+            }
             for (const other of [...live.values()]) if (other.account === here.account && other.id !== here.id) live.delete(other.id);
+            break;
+          }
+          case "changePassword": {
+            const here = sessionOf(s.device);
+            if (!here) break;
+            const now = passwordOf.get(here.account)!;
+            const next = now === 0 ? 1 : 0;
+            const res = await apps[s.device % 2]!.inject({
+              method: "POST",
+              url: "/api/account/password",
+              remoteAddress: anyAddress(),
+              headers: { "sec-fetch-site": "same-origin", "content-type": "application/json", cookie: `hoard=${here.token}` },
+              payload: JSON.stringify({ password: PASSWORDS[now], newPassword: PASSWORDS[next] }),
+            });
+            assert.equal(res.statusCode, 200, res.body);
+            passwordOf.set(here.account, next);
+            for (const other of [...live.values()]) if (other.account === here.account && other.id !== here.id) live.delete(other.id);
+            // The same session, with a new token in a new cookie.
+            const token = res.cookies.find((c) => c.name === "hoard")!.value;
+            canaries.push(token);
+            live.set(here.id, { ...here, token });
+            cookies[s.device] = token;
+            break;
+          }
+          case "deleteAccount": {
+            const here = sessionOf(s.device);
+            if (!here) break;
+            const res = await apps[s.device % 2]!.inject({
+              method: "DELETE",
+              url: "/api/account",
+              remoteAddress: anyAddress(),
+              headers: { "sec-fetch-site": "same-origin", "content-type": "application/json", cookie: `hoard=${here.token}` },
+              payload: JSON.stringify({ password: PASSWORDS[passwordOf.get(here.account)!] }),
+            });
+            assert.equal(res.statusCode, 204, res.body);
+            deleted.add(here.account);
+            for (const other of [...live.values()]) if (other.account === here.account) live.delete(other.id);
+            cookies[s.device] = undefined;
             break;
           }
           case "endAll": {

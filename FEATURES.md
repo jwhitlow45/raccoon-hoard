@@ -22,7 +22,13 @@ This page lists what Raccoon Hoard does today, grouped by area. [docs/design/bui
   - A device stays signed in for 180 days after it was last used.
   - After 20 wrong passwords in 10 minutes from one network, each new try waits a little longer, up to 15 minutes, and **Sign in** says "Too many tries from your network. Try again in 4 minutes." with the wait. Wrong passwords never lock an account, so nobody can keep its owner out by guessing.
 - **Sign out** is in the account's menu, the button with the display name at the right of the header. It signs this device out and clears what the browser kept for the app.
-- Layout: Sign in and Sign up are one column that fills a phone and stays at most 400 px wide on a wider screen. A long address or display name wraps rather than running off the screen.
+- **Account**, also in that menu, shows the account's email address, with "Only you and the person who runs this server see this", and changes the rest:
+  - **Display name**: **Save** changes it at once, everywhere it shows. Names have 1 to 40 characters.
+  - **Password**: the current password, then a new one by the same rules as at sign-up, with **Use a suggested password**. **Change password** signs out every other device and says "Password changed. Every other device is signed out." This device stays signed in.
+  - **Signed-in devices** lists each device signed in to the account, such as "Safari on iPhone", with when it was last used, and "This device" for the one in hand. **Sign out** beside a device signs it out, and **Sign out all other devices** signs out all but this one.
+  - **Delete account** asks for the current password, then **Delete my account** deletes the account at once and signs out every device. It can't be undone. The person who runs the server can also delete an account, with the admin command.
+  - A wrong current password says "That isn't your current password." Each account can have its current password checked 30 times an hour, after which the page says "Too many tries. If you don't recognize a device, sign it out from Signed-in devices, or use Forgot password."
+- Layout: Sign in, Sign up and Account are one column that fills a phone and stays at most 400 px wide on a wider screen. A long address, display name or device name wraps rather than running off the screen, and on Signed-in devices each device's **Sign out** sits to the right of its name, with the last use on the line below.
 
 ## The campaign
 

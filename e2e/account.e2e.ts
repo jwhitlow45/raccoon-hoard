@@ -1,0 +1,242 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { after, before, describe, test } from "node:test";
+import pg from "pg";
+import type { Browser, BrowserContext, Page } from "playwright-core";
+import { sha256 } from "#core/server/tokens.ts";
+import { clearLoopbackLimits, newAddress, PASSWORD, signedUpAccount, signInCookie, stillSignedIn, useSession, type TestAccount } from "./accounts.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
+import { checkSideways, checkTargets } from "./layout.ts";
+
+/**
+ * The Account page in the browser (docs/design/m1-accounts.md, sections 7
+ * and 11, Flows end to end and Narrow screens): two devices and signing one
+ * out from **Signed-in devices**, a password change ending the other,
+ * **Sign out all other devices**, and **Delete account**, then every state
+ * of the page at 320, 360, 390 and 768 px with nothing overflowing
+ * sideways and 44 px targets on phones, a long device label and the
+ * longest local part an address may have among them.
+ */
+
+const WIDTHS = [
+  { width: 320, height: 640, phone: true },
+  { width: 360, height: 740, phone: true },
+  { width: 390, height: 844, phone: true },
+  { width: 768, height: 1024, phone: false },
+] as const;
+type Size = (typeof WIDTHS)[number];
+const PHONE = WIDTHS[2];
+const NEW_PASSWORD = "harbor-kettle-otter-lantern-maple";
+
+const shots = new Shots(SHOT_DIR === "0" ? null : SHOT_DIR);
+let server: Server;
+let browser: Browser;
+let db: pg.Pool;
+const consoles: ConsoleWatch[] = [];
+
+before(async () => {
+  server = await startServer({ port: E2E_PORT, databaseUrl: DATABASE_URL });
+  db = new pg.Pool({ connectionString: DATABASE_URL });
+  await clearLoopbackLimits();
+  browser = await launchChrome();
+});
+
+after(async () => {
+  await browser?.close();
+  await db?.end();
+  await server?.stop();
+});
+
+async function open(size: Size, path: string, cookie: string): Promise<{ context: BrowserContext; page: Page }> {
+  const context = await browser.newContext({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: 2, isMobile: size.phone, hasTouch: size.phone });
+  await useSession(context, server, { cookie });
+  const page = await context.newPage();
+  const watch = new ConsoleWatch();
+  watch.attach(page);
+  consoles.push(watch);
+  await page.goto(server.origin + path);
+  await page.locator("section, header").first().waitFor();
+  return { context, page };
+}
+
+async function layoutOk(page: Page, size: Size, name: string): Promise<void> {
+  await page.evaluate(() => (globalThis as unknown as { document: { fonts: { ready: Promise<unknown> } } }).document.fonts.ready);
+  if (size.width === 320 || size.width === 390) await shots.take(page, `${name}-${size.width}`);
+  assert.deepEqual(await checkSideways(page), [], `${name} at ${size.width} px`);
+  if (size.phone) assert.deepEqual(await checkTargets(page), [], `${name} at ${size.width} px`);
+}
+
+/** The card of one area of the page, by its heading. */
+function area(page: Page, title: string) {
+  return page.getByRole("region", { name: title, exact: true });
+}
+
+async function devicesListed(page: Page): Promise<number> {
+  const list = area(page, "Signed-in devices").getByRole("listitem");
+  await list.first().waitFor();
+  return list.count();
+}
+
+/** A session row as another device of the account would leave it, with a label longer than any browser's. */
+async function longLabelDevice(account: TestAccount): Promise<void> {
+  const { rows } = await db.query<{ id: string }>("select id from users where email = $1", [account.email]);
+  await db.query("insert into auth_sessions (id, user_id, token_hash, device_label, last_seen_at, expires_at) values ($1, $2, $3, $4, now() - interval '3 hours', now() + interval '180 days')", [
+    randomUUID(),
+    rows[0]!.id,
+    sha256(randomUUID()),
+    "Firefox Developer Edition on a Framework Laptop Running Linux",
+  ]);
+}
+
+describe("two devices and the account's changes", () => {
+  test("sign out one device, change the password, sign out the rest, then delete the account", async () => {
+    const account = await signedUpAccount(server, { displayName: "Bree" });
+    const other = await signInCookie(server, account);
+    const { context, page } = await open(PHONE, "/account", account.cookie);
+    try {
+      await page.getByRole("heading", { level: 1, name: "Account" }).waitFor();
+      await area(page, "Email").getByText(account.email, { exact: true }).waitFor();
+      await area(page, "Email").getByText("Only you and the person who runs this server see this").waitFor();
+      assert.equal(await devicesListed(page), 2);
+      await area(page, "Signed-in devices").getByText("This device").waitFor();
+      await layoutOk(page, PHONE, "flow-account");
+
+      await area(page, "Signed-in devices").getByRole("button", { name: /^Sign out Safari on Mac/ }).tap();
+      await area(page, "Signed-in devices").getByRole("button", { name: /^Sign out Safari on Mac/ }).waitFor({ state: "detached" });
+      assert.equal(await devicesListed(page), 1);
+      assert.equal(await stillSignedIn(server, other), false, "the other device is signed out");
+
+      const again = await signInCookie(server, account);
+      await page.reload();
+      assert.equal(await devicesListed(page), 2);
+      const passwordArea = area(page, "Password");
+      await passwordArea.getByLabel("Current password").fill("not-the-password-at-all");
+      await passwordArea.getByRole("button", { name: "Use a suggested password" }).tap();
+      await passwordArea.getByRole("button", { name: "Change password" }).tap();
+      await passwordArea.getByText("That isn't your current password.").first().waitFor();
+      await passwordArea.getByLabel("Current password").fill(PASSWORD);
+      await passwordArea.getByLabel("New password").fill(NEW_PASSWORD);
+      await passwordArea.getByRole("button", { name: "Change password" }).tap();
+      await passwordArea.getByText("Password changed. Every other device is signed out.").waitFor();
+      await layoutOk(page, PHONE, "flow-password-changed");
+      assert.equal(await stillSignedIn(server, again), false, "a password change signs the other device out");
+      assert.equal(await stillSignedIn(server, account.cookie), false, "and gives this one a new token");
+      await page.reload();
+      await page.getByRole("heading", { level: 1, name: "Account" }).waitFor();
+      assert.equal(await devicesListed(page), 1, "this device stays signed in, with its new cookie");
+
+      const changed = { ...account, password: NEW_PASSWORD };
+      const third = await signInCookie(server, changed);
+      const fourth = await signInCookie(server, changed);
+      await page.reload();
+      assert.equal(await devicesListed(page), 3);
+      await area(page, "Signed-in devices").getByRole("button", { name: "Sign out all other devices" }).tap();
+      await area(page, "Signed-in devices").getByText("Every other device is signed out.").waitFor();
+      assert.equal(await devicesListed(page), 1);
+      assert.equal(await stillSignedIn(server, third), false);
+      assert.equal(await stillSignedIn(server, fourth), false);
+
+      const deleteArea = area(page, "Delete account");
+      await deleteArea.getByText("This deletes your account and signs out every device. It can't be undone.").waitFor();
+      await deleteArea.getByRole("button", { name: "Delete account" }).tap();
+      await deleteArea.getByLabel("Current password").fill(PASSWORD);
+      await deleteArea.getByRole("button", { name: "Delete my account" }).tap();
+      await deleteArea.getByText("That isn't your current password.").first().waitFor();
+      await layoutOk(page, PHONE, "flow-delete-wrong");
+      await deleteArea.getByLabel("Current password").fill(NEW_PASSWORD);
+      await deleteArea.getByRole("button", { name: "Delete my account" }).tap();
+      await page.waitForURL(`${server.origin}/signin`);
+      await page.getByLabel("Email", { exact: true }).fill(account.email);
+      await page.getByLabel("Password", { exact: true }).fill(NEW_PASSWORD);
+      await page.getByRole("button", { name: "Sign in" }).tap();
+      await page.getByText("That email and password don't match. Check both and try again.").first().waitFor();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("the header's menu opens the Account page, and its name follows a change at once", async () => {
+    const account = await signedUpAccount(server, { displayName: "Bree" });
+    const { context, page } = await open(PHONE, "/", account.cookie);
+    try {
+      await page.getByRole("button", { name: "Account: Bree" }).tap();
+      await page.getByRole("link", { name: "Account" }).tap();
+      await page.waitForURL(`${server.origin}/account`);
+      const nameArea = area(page, "Display name");
+      await nameArea.getByLabel("Display name").fill("Bree of the Vale");
+      await nameArea.getByRole("button", { name: "Save" }).tap();
+      await nameArea.getByText("Name saved.").waitFor();
+      await page.getByRole("button", { name: "Account: Bree of the Vale" }).waitFor();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a device signed out elsewhere goes to Sign in on its next change", async () => {
+    const account = await signedUpAccount(server, { displayName: "Bree" });
+    const { context, page } = await open(PHONE, "/account", account.cookie);
+    try {
+      await page.getByRole("heading", { level: 1, name: "Account" }).waitFor();
+      await db.query("delete from auth_sessions where token_hash = $1", [sha256(account.cookie)]);
+      await area(page, "Display name").getByRole("button", { name: "Save" }).tap();
+      await page.waitForURL(`${server.origin}/signin?next=%2Faccount`);
+    } finally {
+      await context.close();
+    }
+  });
+});
+
+for (const size of WIDTHS) {
+  describe(`the Account page at ${size.width} px`, () => {
+    test("its areas, a long device label and the longest local part, its refusals, and Delete account's confirm step", async () => {
+      const account = await signedUpAccount(server, { email: newAddress("a".repeat(55)), displayName: "Corin Ashgrove of the Long Name Guild" });
+      await longLabelDevice(account);
+      const { context, page } = await open(size, "/account", account.cookie);
+      try {
+        assert.equal(await devicesListed(page), 2);
+        await layoutOk(page, size, "account");
+
+        const passwordArea = area(page, "Password");
+        await passwordArea.getByLabel("Current password").fill("not-the-password-at-all");
+        await passwordArea.getByLabel("New password").fill(NEW_PASSWORD);
+        await passwordArea.getByRole("button", { name: "Change password" }).click();
+        await passwordArea.getByText("That isn't your current password.").first().waitFor();
+        await layoutOk(page, size, "account-wrong-password");
+
+        await passwordArea.getByLabel("Current password").fill(PASSWORD);
+        await passwordArea.getByLabel("New password").fill("short");
+        await passwordArea.getByRole("button", { name: "Change password" }).click();
+        await passwordArea.getByText("Use at least 15 characters.").first().waitFor();
+
+        const { rows } = await db.query<{ id: string }>("select id from users where email = $1", [account.email]);
+        await db.query("insert into rate_events (key, at) select $1, now() from generate_series(1, 30)", [`reauth:try:${rows[0]!.id}`]);
+        await passwordArea.getByLabel("New password").fill(NEW_PASSWORD);
+        await passwordArea.getByRole("button", { name: "Change password" }).click();
+        await passwordArea.getByText("Too many tries. If you don't recognize a device, sign it out from Signed-in devices, or use Forgot password.").waitFor();
+        await layoutOk(page, size, "account-slowed");
+
+        await area(page, "Display name").getByLabel("Display name").fill("");
+        await area(page, "Display name").getByRole("button", { name: "Save" }).click();
+        await area(page, "Display name").getByText("Use 1 to 40 characters.").first().waitFor();
+
+        await area(page, "Delete account").getByRole("button", { name: "Delete account" }).click();
+        await area(page, "Delete account").getByRole("button", { name: "Delete my account" }).waitFor();
+        await layoutOk(page, size, "account-delete-confirm");
+        await area(page, "Delete account").getByRole("button", { name: "Cancel" }).click();
+        await area(page, "Delete account").getByRole("button", { name: "Delete account" }).waitFor();
+      } finally {
+        await context.close();
+      }
+    });
+  });
+}
+
+describe("the pages' console", () => {
+  test("no page logged an error or a warning, a Trusted Types or CSP refusal included", () => {
+    // Chrome logs every answer of 400 or more as a failed resource, such as a refused password, which these pages expect.
+    for (const watch of consoles) {
+      assert.deepEqual(watch.errors.filter((e) => !e.includes("Failed to load resource")), []);
+      assert.deepEqual(watch.warnings, []);
+    }
+  });
+});

@@ -8,6 +8,8 @@ test("Sign in and Sign up have paths of their own, and every other path is the c
   assert.deepEqual(parseRoute("/signin", ""), { name: "signIn", next: "/" });
   assert.deepEqual(parseRoute("/signin/", "?next=%2Fpeople"), { name: "signIn", next: "/people" });
   assert.deepEqual(parseRoute("/signup", ""), { name: "signUp" });
+  assert.deepEqual(parseRoute("/account/", ""), { name: "account" });
+  assert.equal(needsSession(parseRoute("/account", "")), true);
   const people = parseRoute("/people", "");
   assert.equal(people.name === "campaign" && people.section.label, "People");
   const unknown = parseRoute("/nowhere", "");

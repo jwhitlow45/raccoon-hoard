@@ -20,6 +20,13 @@ export async function readAccount(q: Queryable, id: string): Promise<Account | n
   return row ? accountOf(row) : null;
 }
 
+/** Sets the display name, which the caller has checked. Null when the account is gone. No session ends for it (section 4.6). */
+export async function setDisplayName(q: Queryable, id: string, displayName: string): Promise<Account | null> {
+  const { rows } = await q.query<AccountRow>("update users set display_name = $2 where id = $1 returning id, email, display_name", [id, displayName]);
+  const row = rows[0];
+  return row ? accountOf(row) : null;
+}
+
 /** What a sign-in checks a password against: the hash, and the auth epoch read with it (section 4.9, rule 1). */
 export type Credentials = { id: string; passwordHash: string; authEpoch: number };
 

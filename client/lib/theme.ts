@@ -36,6 +36,10 @@ export const color = {
   success: dark.success,
   /** Red words: a field's error, and the label of a destructive button. 4.5:1 on every ground. */
   dangerText: dark.dangerText,
+  /** The outline of a destructive button waiting for its second step. Never text. */
+  danger: dark.danger,
+  /** Behind that button, over a card. */
+  dangerTint: dark.dangerTint,
 } as const;
 
 /**

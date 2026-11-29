@@ -3,15 +3,21 @@ import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
 
 /**
  * A button. `primary` is crest yellow and there is one per area
- * (docs/design/ux-pass.md, rule 5). Every other button is `secondary`.
- * Labels never wrap: a label that does not fit gets a shorter word, never a
- * second line (rule 11).
+ * (docs/design/ux-pass.md, rule 5). `danger` is for what cannot be undone,
+ * such as **Delete account**: red words on the raised ground at rest, and
+ * with `armed`, the step that acts, a red outline and tint as well, so the
+ * tap that acts never looks like the tap that asks, as RaccoonVTT's
+ * `dangerLook` does. Every other button is `secondary`. Labels never wrap:
+ * a label that does not fit gets a shorter word, never a second line
+ * (rule 11).
  */
-export function Button({ kind = "secondary", style, ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { kind?: "primary" | "secondary" }) {
+export function Button({ kind = "secondary", armed = false, style, ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { kind?: "primary" | "secondary" | "danger"; armed?: boolean }) {
   const look: CSSProperties =
     kind === "primary"
       ? { background: color.crest, color: color.ink, border: 0, fontWeight: weight.bold }
-      : { background: color.surfaceRaised, color: color.text, border: `1px solid ${color.border}`, fontWeight: weight.strong };
+      : kind === "danger"
+        ? { background: armed ? color.dangerTint : color.surfaceRaised, color: color.dangerText, border: `1px solid ${armed ? color.danger : color.border}`, fontWeight: weight.strong }
+        : { background: color.surfaceRaised, color: color.text, border: `1px solid ${color.border}`, fontWeight: weight.strong };
   return (
     <button
       type="button"

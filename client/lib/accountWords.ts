@@ -17,6 +17,14 @@ export const WORDS = {
   badEmail: "Enter an email address, such as bree@example.com.",
   badName: "Use 1 to 40 characters.",
   noPassword: "Enter your password.",
+  emailPrivate: "Only you and the person who runs this server see this",
+  wrongPassword: "That isn't your current password.",
+  reauthSlowed: "Too many tries. If you don't recognize a device, sign it out from Signed-in devices, or use Forgot password.",
+  passwordChanged: "Password changed. Every other device is signed out.",
+  deleteWarning: "This deletes your account and signs out every device. It can't be undone.",
+  // Outcomes Appendix F leaves out.
+  nameSaved: "Name saved.",
+  othersSignedOut: "Every other device is signed out.",
 } as const;
 
 /** What a refused new password's reason says (Appendix F). */

@@ -14,6 +14,7 @@ import type { Config } from "./config.ts";
 import { registerAccountRoutes } from "./http/account.ts";
 import type { AuthDeps } from "./http/deps.ts";
 import { registerSecurity, securityHeaders } from "./http/security.ts";
+import { registerSessionRoutes } from "./http/sessions.ts";
 import { registerSignInRoutes } from "./http/signIn.ts";
 import { registerSignUpRoutes } from "./http/signUp.ts";
 import { registerStatic } from "./http/static.ts";
@@ -134,6 +135,7 @@ export async function buildApp({ config, pool, log, dist, hasher = new PasswordH
   await registerAccountRoutes(app, auth);
   await registerSignInRoutes(app, auth);
   await registerSignUpRoutes(app, auth);
+  await registerSessionRoutes(app, auth);
 
   // The built SPA, when there is one. In development Vite serves it instead.
   const root = dist === undefined ? (existsSync(DIST) ? DIST : null) : dist;

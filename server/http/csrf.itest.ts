@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 import type { FastifyInstance, InjectOptions } from "fastify";
 import pg from "pg";
+import { sha256 } from "#core/server/tokens.ts";
 import { mintInvite } from "../accounts/invites.ts";
 import { buildApp } from "../app.ts";
 import { DEVELOPMENT_ORIGIN, loadConfig } from "../config.ts";
@@ -38,8 +39,25 @@ after(async () => {
   await db?.drop();
 });
 
-/** A route, and a body that would act if the request got through, made fresh for each try. */
-type Route = { method: "POST" | "DELETE"; url: string; body: () => Promise<unknown> };
+/** A route, and a request that would act if it got through, made fresh for each try: its body, and a device's cookie when it needs a session. */
+type Attempt = { body: unknown; cookie?: string; url?: string };
+type Route = { method: "POST" | "DELETE"; url: string; body: () => Promise<Attempt | Record<string, unknown>> };
+
+/** A signed-in device of a fresh account, and a second device of the same account. */
+async function devices(): Promise<{ cookie: string; other: string }> {
+  const email = `csrf-${randomUUID().slice(0, 8)}@example.com`;
+  await accountWithPassword(pool, hasher, { email, password: PASSWORD });
+  const signIn = async () => {
+    const res = await app.inject({ method: "POST", url: "/api/sign-in", remoteAddress: freshIp(), headers: { "content-type": "application/json", "sec-fetch-site": "same-origin" }, payload: JSON.stringify({ email, password: PASSWORD }) });
+    return res.cookies.find((c) => c.name === "hoard")!.value;
+  };
+  return { cookie: await signIn(), other: await signIn() };
+}
+
+async function sessionIdOf(cookie: string): Promise<string> {
+  const { rows } = await pool.query<{ id: string }>("select id from auth_sessions where token_hash = $1", [sha256(cookie)]);
+  return rows[0]!.id;
+}
 
 const ROUTES: Route[] = [
   {
@@ -57,7 +75,32 @@ const ROUTES: Route[] = [
     url: "/api/sign-up/invite",
     body: async () => ({ invite: (await mintInvite(pool, { uses: 1, days: 1, note: null })).token, email: `csrf-${randomUUID().slice(0, 8)}@example.com`, displayName: "Cross Site", password: PASSWORD }),
   },
+  { method: "POST", url: "/api/account/name", body: async () => ({ body: { displayName: "Cross Site" }, cookie: (await devices()).cookie }) },
+  { method: "POST", url: "/api/account/password", body: async () => ({ body: { password: PASSWORD, newPassword: "harbor-kettle-otter-lantern-maple" }, cookie: (await devices()).cookie }) },
+  { method: "DELETE", url: "/api/account", body: async () => ({ body: { password: PASSWORD }, cookie: (await devices()).cookie }) },
+  {
+    method: "DELETE",
+    url: "/api/sessions/:id",
+    body: async () => {
+      const { cookie, other } = await devices();
+      return { body: undefined, cookie, url: `/api/sessions/${await sessionIdOf(other)}` };
+    },
+  },
+  { method: "POST", url: "/api/sessions/sign-out-others", body: async () => ({ body: {}, cookie: (await devices()).cookie }) },
 ];
+
+/** The request a route's attempt makes, with the headers a test adds. */
+async function attempt(route: Route, headers: Record<string, string>): Promise<InjectOptions> {
+  const made = await route.body();
+  const { body, cookie, url } = "body" in made ? (made as Attempt) : { body: made, cookie: undefined, url: undefined };
+  return {
+    method: route.method,
+    url: url ?? route.url,
+    remoteAddress: freshIp(),
+    headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...(cookie ? { cookie: `hoard=${cookie}` } : {}), ...headers },
+    ...(body === undefined ? {} : { payload: JSON.stringify(body) }),
+  };
+}
 
 const REFUSED: Array<[string, Record<string, string>]> = [
   ["Sec-Fetch-Site: cross-site", { "sec-fetch-site": "cross-site" }],
@@ -69,9 +112,14 @@ const REFUSED: Array<[string, Record<string, string>]> = [
   ["Sec-Fetch-Site: cross-site beside the app's own Origin", { "sec-fetch-site": "cross-site", origin: DEVELOPMENT_ORIGIN }],
 ];
 
-async function counts(): Promise<{ sessions: number; users: number; uses: number }> {
-  const { rows } = await pool.query<{ sessions: number; users: number; uses: number }>(
-    "select (select count(*)::int from auth_sessions) as sessions, (select count(*)::int from users) as users, (select coalesce(sum(uses), 0)::int from signup_invites) as uses",
+/** Everything these routes could change: sessions and their tokens, accounts, their names, passwords and epochs, and invite uses. */
+async function counts(): Promise<Record<string, unknown>> {
+  const { rows } = await pool.query(
+    `select (select count(*)::int from auth_sessions) as sessions,
+       (select string_agg(encode(token_hash, 'hex'), ',' order by id) from auth_sessions) as tokens,
+       (select count(*)::int from users) as users,
+       (select string_agg(display_name || password_hash || auth_epoch, ',' order by id) from users) as accounts,
+       (select coalesce(sum(uses), 0)::int from signup_invites) as uses`,
   );
   return rows[0]!;
 }
@@ -80,9 +128,9 @@ for (const route of ROUTES) {
   describe(`${route.method} ${route.url}`, () => {
     for (const [what, headers] of REFUSED) {
       test(`refuses ${what}, changing nothing`, async () => {
-        const body = await route.body();
+        const request = await attempt(route, headers);
         const before = await counts();
-        const res = await app.inject({ method: route.method, url: route.url, remoteAddress: freshIp(), headers: { "content-type": "application/json", ...headers }, payload: JSON.stringify(body) } as InjectOptions);
+        const res = await app.inject(request);
         assert.equal(res.statusCode, 403);
         assert.deepEqual(res.json(), { error: "cross_origin" });
         assert.equal(res.headers["set-cookie"], undefined);
@@ -91,16 +139,15 @@ for (const route of ROUTES) {
     }
 
     test("refuses text/plain, the body a cross-site form can send without a preflight", async () => {
-      const body = await route.body();
+      const request = await attempt(route, { "sec-fetch-site": "same-origin" });
       const before = await counts();
-      const res = await app.inject({ method: route.method, url: route.url, remoteAddress: freshIp(), headers: { "content-type": "text/plain", "sec-fetch-site": "same-origin" }, payload: JSON.stringify(body) } as InjectOptions);
+      const res = await app.inject({ ...request, headers: { ...request.headers, "content-type": "text/plain" }, payload: request.payload ?? "{}" });
       assert.equal(res.statusCode, 415);
       assert.deepEqual(await counts(), before);
     });
 
     test("takes the app's own origin when the browser sends no Sec-Fetch-Site, as over plain http", async () => {
-      const body = await route.body();
-      const res = await app.inject({ method: route.method, url: route.url, remoteAddress: freshIp(), headers: { "content-type": "application/json", origin: DEVELOPMENT_ORIGIN }, payload: JSON.stringify(body) } as InjectOptions);
+      const res = await app.inject(await attempt(route, { origin: DEVELOPMENT_ORIGIN }));
       assert.ok(res.statusCode < 300, `${res.statusCode} ${res.body}`);
     });
   });

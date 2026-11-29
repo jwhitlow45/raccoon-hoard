@@ -24,6 +24,7 @@ docker compose -f docker-compose.server.yml exec hoard node server/admin.ts help
 | `signup-mode open` | anyone who reaches the site can make an account. It needs email, so a server without SMTP settings refuses it |
 | `accounts` | every account, one per line: its ID, email address, display name, when it was made, when its address was confirmed, its signed-in devices and its last use |
 | `sign-out <email>` | signs out every device of the account that uses that address |
+| `delete-account <email>` | deletes the account that uses that address, with its signed-in devices, once you type the address again. It can't be undone, and it needs no password, so it is how you remove a spam or abandoned account |
 
 A display name or note that holds control characters prints them as
 escapes such as `\u{1b}`, so text someone typed cannot change your

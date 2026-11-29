@@ -154,5 +154,20 @@ export const SignInBody = z.object({ email: Address, password: CurrentPassword, 
 export const InviteCheckBody = z.object({ invite: InviteToken });
 export const InviteSignUpBody = z.object({ invite: InviteToken, email: Address, displayName: DisplayName, password: NewPassword });
 
+export const NameBody = z.object({ displayName: DisplayName });
+export const PasswordChangeBody = z.object({ password: CurrentPassword, newPassword: NewPassword });
+export const DeleteAccountBody = z.object({ password: CurrentPassword });
+
 export type SignInInput = z.input<typeof SignInBody>;
 export type InviteSignUpInput = z.input<typeof InviteSignUpBody>;
+
+/** One of an account's live sessions, as **Signed-in devices** lists it (`GET /api/sessions`). */
+export type SessionInfo = {
+  id: string;
+  /** A label such as "Safari on iPhone", never the user agent itself. */
+  device: string;
+  createdAt: string;
+  lastUsedAt: string;
+  /** Whether this is the session of the device asking. */
+  current: boolean;
+};

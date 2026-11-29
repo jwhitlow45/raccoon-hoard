@@ -1,4 +1,6 @@
+import { createInterface } from "node:readline/promises";
 import { SIGNUP_MODES, normalizeEmail, type SignupMode } from "#shared/accounts.ts";
+import { deleteAccount } from "./accounts/deleteAccount.ts";
 import { INVITE_DAYS, INVITE_NOTE_MAX, INVITE_USES, inviteLink, liveInvites, mintInvite, revokeInvite } from "./accounts/invites.ts";
 import { effectiveSignupMode, setSignupMode, storedSignupMode } from "./accounts/signupMode.ts";
 import { endSessions, type SessionLog } from "./auth/sessions.ts";
@@ -39,7 +41,8 @@ const USAGE = `Usage: node server/admin.ts [--no-schema] <command>
   revoke-invite <id>                          stop an invite at once
   signup-mode [open|invite|closed]            show or set who can sign up
   accounts                                    every account: id, email, name, made, confirmed, devices, last use
-  sign-out <email>                            sign out every device of an account`;
+  sign-out <email>                            sign out every device of an account
+  delete-account <email>                      delete an account, after typing its address again`;
 
 class UsageError extends Error {}
 
@@ -57,6 +60,24 @@ function record(msg: string, fields: Record<string, unknown>): void {
 }
 
 const stderrLog: SessionLog = { info: (fields, msg) => record(msg, fields) };
+
+/**
+ * One answer from the terminal, as RaccoonVTT's prompts read them. A piped
+ * stdin, as in a script or a test, is read line by line, and an address is
+ * no secret, so the answer is echoed.
+ */
+async function ask(question: string): Promise<string> {
+  const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: Boolean(process.stdin.isTTY) });
+  try {
+    if (process.stdin.isTTY) return await rl.question(question);
+    process.stdout.write(question);
+    const next = await rl[Symbol.asyncIterator]().next();
+    process.stdout.write("\n");
+    return next.done ? "" : String(next.value);
+  } finally {
+    rl.close();
+  }
+}
 
 /** A time as the owner reads it: the date and the minute, in UTC. */
 function when(date: Date): string {
@@ -144,7 +165,7 @@ async function main(argv: string[]): Promise<void> {
     console.log(USAGE);
     return;
   }
-  const known = ["invite", "invites", "revoke-invite", "signup-mode", "accounts", "sign-out"];
+  const known = ["invite", "invites", "revoke-invite", "signup-mode", "accounts", "sign-out", "delete-account"];
   if (!known.includes(command)) throw new UsageError(`Unknown command: ${printable(command)}\n\n${USAGE}`);
 
   try {
@@ -236,6 +257,24 @@ async function main(argv: string[]): Promise<void> {
         // endSessions() takes the account's row lock, as the server's own flows do, and writes the stderr line.
         const ended = await withTx(pool, (tx) => endSessions(tx, accountId, { all: true }, "admin", stderrLog));
         console.log(ended.length === 0 ? `${email} has no signed-in devices.` : `Signed out ${plural(ended.length, "device", "devices")} of ${email}.`);
+        break;
+      }
+      case "delete-account": {
+        // The owner's exception to the current password (D-261129-25), so
+        // typing the address a second time stands in for it, against a slip
+        // of the hand rather than an attacker, who would already have the
+        // server's shell.
+        const email = emailArg(rest[0]);
+        const { rows } = await pool.query<{ id: string; display_name: string }>("select id, display_name from users where email = $1", [email]);
+        const found = rows[0];
+        if (found === undefined) throw new UsageError(`No account uses ${email}.`);
+        console.log(`This deletes the account of ${printable(found.display_name)}, ${email}, and signs out every device. It can't be undone.`);
+        const again = normalizeEmail(await ask("Type the address again to delete it: "));
+        if (again !== email) throw new UsageError("The addresses differ, so nothing was deleted.");
+        // deleteAccount() takes the account's row lock, as the server's own flows do, and writes the stderr lines.
+        const deleted = await withTx(pool, (tx) => deleteAccount(tx, found.id, { by: "owner", log: stderrLog }));
+        if (!deleted) throw new UsageError(`No account uses ${email}.`);
+        console.log(`Deleted the account that used ${email}.`);
         break;
       }
     }

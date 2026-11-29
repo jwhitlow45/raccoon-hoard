@@ -74,3 +74,21 @@ export async function clearLoopbackLimits(): Promise<void> {
     await client.end();
   }
 }
+
+/** A new device signed in to the account through the sign-in route, by its cookie. */
+export async function signInCookie(server: Server, account: Pick<TestAccount, "email" | "password">): Promise<string> {
+  const res = await fetch(`${server.origin}/api/sign-in`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: server.origin, "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15" },
+    body: JSON.stringify({ email: account.email, password: account.password }),
+  });
+  if (res.status !== 200) throw new Error(`sign-in answered ${res.status}: ${await res.text()}`);
+  const cookie = /(?:^|;\s*)hoard=([^;]+)/.exec(res.headers.get("set-cookie") ?? "")?.[1];
+  if (!cookie) throw new Error("sign-in set no session cookie");
+  return cookie;
+}
+
+/** Whether a cookie still names a live session, as the server answers it. */
+export async function stillSignedIn(server: Server, cookie: string): Promise<boolean> {
+  return (await fetch(`${server.origin}/api/account`, { headers: { cookie: `hoard=${cookie}` } })).status === 200;
+}

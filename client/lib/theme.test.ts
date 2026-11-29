@@ -47,6 +47,16 @@ describe("the theme's contrast (WCAG 2.2 AA)", () => {
     for (const [name, ground] of Object.entries(GROUNDS)) assert.ok(contrast(color.dangerText, ground) >= 4.5, `dangerText on ${name}: ${contrast(color.dangerText, ground).toFixed(2)}`);
   });
 
+  test("a destructive button's red label reads at 4.5:1 on its armed tint, over every ground", () => {
+    const [r, g, b, a] = color.dangerTint.match(/[\d.]+/g)!.map(Number) as [number, number, number, number];
+    const over = (ground: string) =>
+      `#${[r, g, b]
+        .map((c, i) => Math.round(c * a + Number.parseInt(ground.slice(1 + 2 * i, 3 + 2 * i), 16) * (1 - a)))
+        .map((c) => c.toString(16).padStart(2, "0"))
+        .join("")}`;
+    for (const [name, ground] of Object.entries(GROUNDS)) assert.ok(contrast(color.dangerText, over(ground)) >= 4.5, `dangerText on the tint over ${name}: ${contrast(color.dangerText, over(ground)).toFixed(2)}`);
+  });
+
   test("ink reads on crest yellow, the primary button", () => {
     assert.ok(contrast(color.ink, color.crest) >= 4.5);
   });
