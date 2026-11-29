@@ -1,12 +1,11 @@
-// From raccoon-vtt d2768be0258d client/components/markdown.test.ts, without
-// the DM guide's tests, which stay in RaccoonVTT with its dialect. The SRD
+// From raccoon-vtt d2768be0258d client/components/markdown.test.ts. The SRD
 // data is not in core yet, so an invented stat block in the SRD's layout
-// stands in for the goblin and the dragon, and the test over every SRD text
-// waits for that data. Paths in its comments are RaccoonVTT's.
+// stands in for the goblin, the dragon and the SRD's texts. Paths in its
+// comments are RaccoonVTT's.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { inlineText, parseInline, parseMarkdown, safeLinkHref, type Block } from "./markdown.ts";
+import { headingSlug, inlineText, keyChord, parseInline, parseMarkdown, safeLinkHref, type Block, type MarkdownOptions } from "./markdown.ts";
 
 /** Written for these tests, in the layout of the SRD's stat blocks in shared/srd/monsters.json. */
 const STAT_BLOCK = `## Lantern Raccoon
@@ -110,11 +109,23 @@ describe("block Markdown", () => {
   });
 
   test("a stat block parses without losing a word", () => {
-    const rendered = parseMarkdown(STAT_BLOCK)
-      .flatMap((b) => (b.kind === "table" ? [...b.header, ...b.rows.flat()].map(inlineText) : b.kind === "list" ? b.items.map(inlineText) : b.kind === "quote" ? [] : [inlineText(b.content)]))
-      .join(" ");
-    const words = (s: string) => s.replace(/[*|#\-\\]/g, " ").split(/\s+/).filter(Boolean);
-    assert.deepEqual(words(rendered), words(STAT_BLOCK));
+    // The SRD's stat blocks and rules texts join this list when its data moves to core.
+    const texts = [STAT_BLOCK];
+    for (const text of texts) {
+      const rendered = parseMarkdown(text)
+        .flatMap((b) =>
+          b.kind === "table"
+            ? [...b.header, ...b.rows.flat()].map(inlineText)
+            : b.kind === "list"
+              ? b.items.map(inlineText)
+              : b.kind === "quote" || b.kind === "image"
+                ? []
+                : [inlineText(b.content)],
+        )
+        .join(" ");
+      const words = (s: string) => s.replace(/[*|#\-\\]/g, " ").split(/\s+/).filter(Boolean);
+      assert.deepEqual(words(rendered), words(text));
+    }
   });
 });
 
@@ -183,16 +194,6 @@ describe("journal Markdown", () => {
     }
   });
 
-  // These were the journal's halves of the DM guide's tests, which RaccoonVTT keeps.
-  test("a backtick, a link to a heading and an image line stay as their text", () => {
-    assert.deepEqual(parseInline("`x`", journal), [{ kind: "text", text: "`x`" }]);
-    assert.deepEqual(parseInline("[Areas](#areas)", journal), [{ kind: "text", text: "[Areas](#areas)" }]);
-    assert.equal(parseMarkdown("![x](dm-guide/a.webp)", journal)[0]!.kind, "paragraph");
-    const [q] = parseMarkdown("> [!TIP]\n> Text.", journal);
-    assert.ok(q?.kind === "quote" && !("alert" in q), "a journal page never has alerts");
-    assert.deepEqual(text(q.blocks), ["[!TIP] Text."]);
-  });
-
   test("the address must be a valid https URL with a host", () => {
     assert.equal(safeLinkHref("https://example.com/a b"), "https://example.com/a%20b");
     assert.equal(safeLinkHref("https://"), null);
@@ -204,5 +205,151 @@ describe("journal Markdown", () => {
     assert.deepEqual(parseInline("\\[not](https://example.com/)", journal), [{ kind: "text", text: "[not](https://example.com/)" }]);
     assert.deepEqual(parseInline("\\[not\\](https://example.com/)", journal), [{ kind: "text", text: "[not](https://example.com/)" }]);
     assert.deepEqual(parseMarkdown("\\# not a heading", journal).map((b) => b.kind === "paragraph" && inlineText(b.content)), ["# not a heading"]);
+  });
+});
+
+describe("the DM guide's Markdown (docs/dm-guide.md)", () => {
+  const guide = { guide: true };
+
+  test("headings get GitHub's ids, numbered when one repeats", () => {
+    const blocks = parseMarkdown("# Running fights\n## HP, damage and conditions\n### Ping, Look here and pins\n## Areas\n## Areas", guide);
+    assert.deepEqual(
+      blocks.map((b) => b.kind === "heading" && b.id),
+      ["running-fights", "hp-damage-and-conditions", "ping-look-here-and-pins", "areas", "areas-1"],
+    );
+    assert.equal(headingSlug("What you can ignore at first", new Map()), "what-you-can-ignore-at-first");
+    assert.equal(headingSlug("Map phases, imports and exports", new Map()), "map-phases-imports-and-exports");
+  });
+
+  test("a repeated heading's number passes over an id the page already has, as GitHub's slugger does", () => {
+    const ids = (text: string) => parseMarkdown(text, guide).map((b) => b.kind === "heading" && b.id);
+    assert.deepEqual(ids("## Areas\n## Areas\n## Areas-1"), ["areas", "areas-1", "areas-1-1"]);
+    assert.deepEqual(ids("## Areas 1\n## Areas\n## Areas"), ["areas-1", "areas", "areas-2"]);
+  });
+
+  test("the journal and the stat blocks keep headings without ids", () => {
+    const [journalHeading] = parseMarkdown("## Areas", { journal: true });
+    const [srdHeading] = parseMarkdown("## Areas");
+    assert.deepEqual(journalHeading, { kind: "heading", level: 2, content: [{ kind: "text", text: "Areas" }] });
+    assert.deepEqual(srdHeading, { kind: "heading", level: 2, content: [{ kind: "text", text: "Areas" }] });
+  });
+
+  test("code spans keep what they hold, and a lone backtick stays", () => {
+    assert.deepEqual(parseInline("Press `Ctrl+Shift+Z` or `?`.", guide), [
+      { kind: "text", text: "Press " },
+      { kind: "code", text: "Ctrl+Shift+Z" },
+      { kind: "text", text: " or " },
+      { kind: "code", text: "?" },
+      { kind: "text", text: "." },
+    ]);
+    assert.deepEqual(parseInline("`8d6 *fire*`", guide), [{ kind: "code", text: "8d6 *fire*" }]);
+    assert.deepEqual(parseInline("a ` b", guide), [{ kind: "text", text: "a ` b" }]);
+    assert.deepEqual(parseInline("``", guide), [{ kind: "text", text: "``" }]);
+    // Outside the guide a backtick is text, as before.
+    assert.deepEqual(parseInline("`x`", { journal: true }), [{ kind: "text", text: "`x`" }]);
+  });
+
+  test("a link to a heading stays a link, and a link to a file keeps only its text", () => {
+    assert.deepEqual(parseInline("See [Areas](#areas) and [FEATURES.md](../FEATURES.md).", guide), [
+      { kind: "text", text: "See " },
+      { kind: "link", href: "#areas", children: [{ kind: "text", text: "Areas" }] },
+      { kind: "text", text: " and FEATURES.md." },
+    ]);
+    assert.deepEqual(parseInline("[the SRD](https://example.com/srd)", guide), [{ kind: "link", href: "https://example.com/srd", children: [{ kind: "text", text: "the SRD" }] }]);
+    assert.ok(!JSON.stringify(parseInline("[click](javascript:alert(1))", guide)).includes('"link"'));
+    // The journal still takes only https.
+    assert.deepEqual(parseInline("[Areas](#areas)", { journal: true }), [{ kind: "text", text: "[Areas](#areas)" }]);
+  });
+
+  test("an image alone on its line is an image, with its path as written", () => {
+    assert.deepEqual(parseMarkdown("Text.\n![The fog tool.](dm-guide/fog.webp)\nMore.", guide), [
+      { kind: "paragraph", content: [{ kind: "text", text: "Text." }] },
+      { kind: "image", src: "dm-guide/fog.webp", alt: "The fog tool." },
+      { kind: "paragraph", content: [{ kind: "text", text: "More." }] },
+    ]);
+    // A scheme, a query or text around it leave the line as text.
+    for (const line of ["![x](https://example.com/a.webp)", "![x](dm-guide/a.webp?v=1)", "see ![x](dm-guide/a.webp)"]) {
+      assert.equal(parseMarkdown(line, guide)[0]!.kind, "paragraph", line);
+    }
+    assert.equal(parseMarkdown("![x](dm-guide/a.webp)", { journal: true })[0]!.kind, "paragraph");
+  });
+
+  test("bullets indented under an item belong to it", () => {
+    assert.deepEqual(parseMarkdown("- [Quick start](#quick-start)\n- Making maps\n  - [Scenes](#scenes)\n  - [Fog](#fog)\n- Last", guide), [
+      {
+        kind: "list",
+        items: [
+          [{ kind: "link", href: "#quick-start", children: [{ kind: "text", text: "Quick start" }] }],
+          [{ kind: "text", text: "Making maps" }],
+          [{ kind: "text", text: "Last" }],
+        ],
+        sub: [[], [[{ kind: "link", href: "#scenes", children: [{ kind: "text", text: "Scenes" }] }], [{ kind: "link", href: "#fog", children: [{ kind: "text", text: "Fog" }] }]], []],
+      },
+    ]);
+    // A list with none has no `sub`, as the journal's lists have none.
+    assert.deepEqual(parseMarkdown("- a\n- b", guide), [{ kind: "list", items: [[{ kind: "text", text: "a" }], [{ kind: "text", text: "b" }]] }]);
+  });
+
+  test("a quote that opens with [!TIP] or [!NOTE] alone is an alert of that kind, holding the rest", () => {
+    assert.deepEqual(parseMarkdown("> [!TIP]\n> Undo takes it **all** back.", guide), [
+      { kind: "quote", alert: "tip", blocks: [{ kind: "paragraph", content: [{ kind: "text", text: "Undo takes it " }, { kind: "bold", children: [{ kind: "text", text: "all" }] }, { kind: "text", text: " back." }] }] },
+    ]);
+    // GitHub reads the marker in any case, and a blank quote line still splits the alert's paragraphs.
+    const [note] = parseMarkdown(">  [!note]\n> One.\n>\n> - a list", guide);
+    assert.equal(note?.kind === "quote" && note.alert, "note");
+    assert.deepEqual(
+      note?.kind === "quote" ? note.blocks.map((b) => b.kind) : [],
+      ["paragraph", "list"],
+    );
+  });
+
+  test("anything else stays a plain quote that shows its marker", () => {
+    const plain = (md: string, options: MarkdownOptions = guide) => {
+      const [q] = parseMarkdown(md, options);
+      assert.equal(q?.kind, "quote", md);
+      assert.equal(q?.kind === "quote" ? q.alert : "none", undefined, md);
+      return q?.kind === "quote" ? q.blocks.map((b) => (b.kind === "paragraph" ? inlineText(b.content) : b.kind)) : [];
+    };
+    // GitHub's other kinds, which the guide does not use.
+    assert.deepEqual(plain("> [!WARNING]\n> Careful."), ["[!WARNING] Careful."]);
+    // The marker with text on its line, or with nothing after it.
+    assert.deepEqual(plain("> [!TIP] Inline."), ["[!TIP] Inline."]);
+    assert.deepEqual(plain("> [!TIP]\n>"), ["[!TIP]"]);
+    // A journal page never has alerts.
+    assert.deepEqual(plain("> [!TIP]\n> Text.", { journal: true }), ["[!TIP] Text."]);
+    // Nor does a quote inside a quote, as on GitHub.
+    const [outer] = parseMarkdown("> > [!NOTE]\n> > Inner.", guide);
+    const inner = outer?.kind === "quote" ? outer.blocks[0] : undefined;
+    assert.equal(outer?.kind === "quote" && outer.alert, undefined);
+    assert.equal(inner?.kind, "quote");
+    assert.equal(inner?.kind === "quote" ? inner.alert : "none", undefined);
+  });
+
+  test("the stat blocks read no quotes at all, alerts included", () => {
+    assert.deepEqual(parseMarkdown("> [!TIP]\n> Text."), [{ kind: "paragraph", content: [{ kind: "text", text: "> [!TIP] > Text." }] }]);
+  });
+
+  test("a code span names keys when it is one character, a key's name or a chord", () => {
+    for (const [code, keys] of [
+      ["N", ["N"]],
+      ["?", ["?"]],
+      ["/", ["/"]],
+      ["0", ["0"]],
+      ["+", ["+"]],
+      ["-", ["-"]],
+      ["Escape", ["Escape"]],
+      ["Page Up", ["Page Up"]],
+      ["Ctrl+Z", ["Ctrl", "Z"]],
+      ["Ctrl+Shift+Z", ["Ctrl", "Shift", "Z"]],
+      ["Cmd+Delete", ["Cmd", "Delete"]],
+    ] as const) {
+      assert.deepEqual(keyChord(code), keys, code);
+    }
+  });
+
+  test("anything else in a code span stays code: searches, entries, formulas and file names", () => {
+    for (const code of ["goblin", "-7", "+3", "8d6 fire", "cr 1-3", "crypt_30x20.jpg", "Ctrl++", "Z+Ctrl", "Ctrl+", "Ctrl+Zz", " ", "ab"]) {
+      assert.equal(keyChord(code), null, code);
+    }
   });
 });
