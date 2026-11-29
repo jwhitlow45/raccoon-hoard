@@ -658,6 +658,82 @@ describe("reset-link", () => {
   });
 });
 
+describe("an account that moves while a command waits for its lock", () => {
+  /**
+   * Runs a command against an account whose row another transaction holds,
+   * as the server's email change does, and moves the account to another
+   * address under that lock once the command waits on it: the command
+   * found the account by the address typed before the move, and must not
+   * act on it after.
+   */
+  async function movedUnderLock(accountId: string, run: () => Promise<Run>): Promise<Run> {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let locked = () => {};
+    const hasLock = new Promise<void>((resolve) => (locked = resolve));
+    const moved = `moved-${randomUUID().slice(0, 8)}@example.com`;
+    canaries.push(moved);
+    const change = withTx(pool, async (tx) => {
+      await tx.query("select 1 from users where id = $1 for update", [accountId]);
+      locked();
+      await held;
+      await tx.query("update users set email = $2 where id = $1", [accountId, moved]);
+    });
+    await hasLock;
+    let done = false;
+    const running = run().finally(() => (done = true));
+    const deadline = Date.now() + 5_000;
+    let waiting = false;
+    while (Date.now() < deadline && !waiting && !done) {
+      const { rows } = await pool.query<{ n: number }>("select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'");
+      waiting = (rows[0]?.n ?? 0) > 0;
+      if (!waiting) await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.ok(waiting && !done, "the command waits on the account's row");
+    release();
+    await change;
+    return running;
+  }
+
+  async function signedInAccount(): Promise<{ id: string; email: string }> {
+    const email = `mover-${randomUUID().slice(0, 8)}@example.com`;
+    canaries.push(email);
+    const id = await insertAccount(pool, { email });
+    const store = new SessionStore(pool, { name: "hoard", secure: false });
+    const row = await withTx(pool, (tx) => store.startSession(tx, { cookies: {}, headers: {}, log: { info: () => undefined } }, id));
+    canaries.push(row!.token);
+    return { id, email };
+  }
+
+  test("reset-link prints nothing and leaves the account's links as they were", async () => {
+    const a = await signedInAccount();
+    await pool.query("insert into email_tokens (token_hash, purpose, email, user_id, auth_epoch, expires_at) values ($1, 'reset', $2, $3, 0, now() + interval '30 minutes')", [sha256(randomUUID()), a.email, a.id]);
+    const out = await movedUnderLock(a.id, () => admin(["reset-link", a.email]));
+    assert.equal(out.code, 2);
+    assert.equal(out.stderr, "No account uses that address.\n");
+    assert.doesNotMatch(out.stdout, /reset#token=/);
+    assert.equal(await count("select 1 from email_tokens where user_id = $1 and purpose = 'reset'", [a.id]), 1, "the older link was not voided");
+  });
+
+  test("sign-out ends no session", async () => {
+    const a = await signedInAccount();
+    const out = await movedUnderLock(a.id, () => admin(["sign-out", a.email]));
+    assert.equal(out.code, 2);
+    assert.equal(out.stderr, "No account uses that address.\n");
+    assert.equal(await count("select 1 from auth_sessions where user_id = $1", [a.id]), 1);
+  });
+
+  test("delete-account deletes nothing", async () => {
+    const a = await signedInAccount();
+    const out = await movedUnderLock(a.id, () => adminTyping(["delete-account", a.email], `${a.email}\n`));
+    assert.equal(out.code, 2);
+    assert.match(out.stderr, /^No account uses that address\.$/m);
+    assert.equal(records(out.stderr).length, 0);
+    assert.equal(await count("select 1 from users where id = $1", [a.id]), 1);
+    assert.equal(await count("select 1 from auth_sessions where user_id = $1", [a.id]), 1);
+  });
+});
+
 describe("the command's stderr", () => {
   test("holds no token or address from any run above", () => {
     assert.ok(canaries.length > 5);

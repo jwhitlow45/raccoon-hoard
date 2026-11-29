@@ -1046,7 +1046,9 @@ network that the two stacks share.
   ([admin.ts](../server/admin.ts), [tests](../server/admin.itest.ts),
   [operations.md](operations.md#the-admin-command)). It runs in the app's
   container with the server's own settings, takes an account's row lock
-  as the server's flows do, and prints display names and notes through
+  as the server's flows do, and acts only while the account still uses
+  the address typed, so an email change that lands meanwhile stops it,
+  and prints display names and notes through
   [`printable()`](../server/printable.ts), so text someone typed cannot
   send escape sequences to the owner's terminal. Its error messages go to
   stderr with its record lines, so they never repeat an address either.

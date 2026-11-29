@@ -5,7 +5,7 @@ import { ADMIN_RESET_MINUTES, mintResetLink, resetLink } from "./accounts/emailL
 import { INVITE_DAYS, INVITE_NOTE_MAX, INVITE_USES, inviteLink, liveInvites, mintInvite, revokeInvite } from "./accounts/invites.ts";
 import { effectiveSignupMode, setSignupMode, storedSignupMode } from "./accounts/signupMode.ts";
 import { endSessions, type SessionLog } from "./auth/sessions.ts";
-import { withTx } from "./auth/tx.ts";
+import { withTx, type Queryable } from "./auth/tx.ts";
 import { hasEmail, loadConfig, type Config } from "./config.ts";
 import { applySchema, closePool, getPool } from "./db.ts";
 import { scrubLine, scrubText, serializeError } from "./log.ts";
@@ -269,8 +269,14 @@ async function main(argv: string[]): Promise<void> {
         const { rows } = await pool.query<{ id: string }>("select id from users where email = $1", [email]);
         const accountId = rows[0]?.id;
         if (accountId === undefined) throw new UsageError(NO_ACCOUNT);
-        const minted = await withTx(pool, (tx) => mintResetLink(tx, accountId, ADMIN_RESET_MINUTES));
-        if (!minted) throw new UsageError(NO_ACCOUNT);
+        const minted = await withTx(pool, async (tx) => {
+          const made = await mintResetLink(tx, accountId, ADMIN_RESET_MINUTES);
+          // An account that moved since the lookup would get a link the
+          // words below send to its old address, so the link and the
+          // replacement of its older ones roll back.
+          if (!made || made.account.email !== email) throw new UsageError(NO_ACCOUNT);
+          return made;
+        });
         console.log(`A link that sets a new password for ${email}, for 24 hours. Every device is signed out when it is used:`);
         console.log(resetLink(config.publicOrigin, minted.token));
         console.log("The link is shown only now. Send it to the person it is for, and only to their own address or in person.");
@@ -282,8 +288,11 @@ async function main(argv: string[]): Promise<void> {
         const { rows } = await pool.query<{ id: string }>("select id from users where email = $1", [email]);
         const accountId = rows[0]?.id;
         if (accountId === undefined) throw new UsageError(NO_ACCOUNT);
-        // endSessions() takes the account's row lock, as the server's own flows do, and writes the stderr line.
-        const ended = await withTx(pool, (tx) => endSessions(tx, accountId, { all: true }, "admin", stderrLog));
+        // endSessions() writes the stderr line once this commits.
+        const ended = await withTx(pool, async (tx) => {
+          await lockAtAddress(tx, accountId, email);
+          return endSessions(tx, accountId, { all: true }, "admin", stderrLog);
+        });
         console.log(ended.length === 0 ? `${email} has no signed-in devices.` : `Signed out ${plural(ended.length, "device", "devices")} of ${email}.`);
         break;
       }
@@ -299,8 +308,11 @@ async function main(argv: string[]): Promise<void> {
         console.log(`This deletes the account of ${printable(found.display_name)}, ${email}, and signs out every device. It can't be undone.`);
         const again = normalizeEmail(await ask("Type the address again to delete it: "));
         if (again !== email) throw new UsageError("The addresses differ, so nothing was deleted.");
-        // deleteAccount() takes the account's row lock, as the server's own flows do, and writes the stderr lines.
-        const deleted = await withTx(pool, (tx) => deleteAccount(tx, found.id, { by: "owner", log: stderrLog }));
+        // deleteAccount() writes the stderr lines once this commits.
+        const deleted = await withTx(pool, async (tx) => {
+          await lockAtAddress(tx, found.id, email);
+          return deleteAccount(tx, found.id, { by: "owner", log: stderrLog });
+        });
         if (!deleted) throw new UsageError(NO_ACCOUNT);
         console.log(`Deleted the account that used ${email}.`);
         break;
@@ -309,6 +321,19 @@ async function main(argv: string[]): Promise<void> {
   } finally {
     await closePool();
   }
+}
+
+/**
+ * Takes the account's row lock, as the server's own flows do, and checks
+ * that it still uses the address the owner typed. The command found it by
+ * that address outside the transaction, and an email change may have
+ * moved it since, so a command that goes on by ID would act on an account
+ * the owner never named. Throws, which rolls the transaction back, when
+ * it no longer does.
+ */
+async function lockAtAddress(tx: Queryable, accountId: string, email: string): Promise<void> {
+  const { rows } = await tx.query<{ email: string }>("select email from users where id = $1 for update", [accountId]);
+  if (rows[0]?.email !== email) throw new UsageError(NO_ACCOUNT);
 }
 
 /**
