@@ -5,12 +5,12 @@ import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, st
 import { checkSideways, checkTargets } from "./layout.ts";
 
 /**
- * The app's shell at the five widths docs/design/ux-pass.md names (rule 11),
- * from a 320 px phone to a 1280 px laptop: the production build served by
- * the real server, as the image runs it. Each width takes a screenshot and
- * fails when anything overflows its container sideways. Phones also need
- * 44 px targets and 16 px fields (rule 10), and get the index from a Menu
- * button instead of at the side.
+ * The app's shell at the four widths docs/design/ux-pass.md names (rule 11),
+ * 320 to 768 px, and at a 1280 px laptop this suite adds: the production
+ * build served by the real server, as the image runs it. Each width takes a
+ * screenshot and fails when anything overflows its container sideways.
+ * Phones also need 44 px targets and 16 px fields (rule 10), and get the
+ * index from a Menu button instead of at the side.
  *
  * `pnpm test:e2e` builds first, then starts and stops the server itself on
  * E2E_PORT (3200 by default). It needs the dev Postgres (DATABASE_URL,
