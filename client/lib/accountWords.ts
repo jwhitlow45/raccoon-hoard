@@ -1,4 +1,4 @@
-import type { ApiError } from "./api.ts";
+import { ApiError } from "./api.ts";
 
 /**
  * The words of the account screens, from docs/design/m1-accounts.md,
@@ -19,7 +19,6 @@ export const WORDS = {
   noPassword: "Enter your password.",
   emailPrivate: "Only you and the person who runs this server see this",
   wrongPassword: "That isn't your current password.",
-  reauthSlowed: "Too many tries. If you don't recognize a device, sign it out from Signed-in devices, or use Forgot password.",
   passwordChanged: "Password changed. Every other device is signed out.",
   deleteWarning: "This deletes your account and signs out every device. It can't be undone.",
   // Outcomes Appendix F leaves out.
@@ -42,6 +41,8 @@ export const WORDS = {
   // Words Appendix F leaves out.
   checkingLink: "Checking your link…",
   unconfirmed: "Your email address isn't confirmed yet.",
+  // An answer the screen has no words of its own for, which Appendix F leaves out.
+  failed: "Something went wrong. Try again in a moment.",
 } as const;
 
 /** "Check your email at bree@example.com for the next step." */
@@ -55,6 +56,16 @@ export function signUpSlowedWords(limit: unknown, seconds: number | null): strin
   if (limit === "signup:site") return WORDS.serverFull;
   if (limit === "mail:ip") return WORDS.mailSlowed;
   return slowedWords(seconds);
+}
+
+/**
+ * The slowed words for a sensitive change (Appendix F). Their way out is
+ * Forgot password only on a server with email: without it, Sign in has no
+ * such link and the owner resets the password.
+ */
+export function reauthSlowedWords(email: boolean): string {
+  const way = email ? "use Forgot password" : "ask the person who runs this server to reset your password";
+  return `Too many tries. If you don't recognize a device, sign it out from Signed-in devices, or ${way}.`;
 }
 
 /** What a refused new password's reason says (Appendix F). */
@@ -82,9 +93,16 @@ export function slowedWords(seconds: number | null): string {
   return `Too many tries from your network. Try again ${inMinutes(seconds)}.`;
 }
 
-/** The words every screen shares: a full hashing queue, a lost connection, and anything else the server did not explain. */
-export function commonWords(err: ApiError): string {
-  if (err.code === "busy") return WORDS.busy;
+/**
+ * The words every screen shares, for any failure it has none of its own
+ * for: a full hashing queue, a limit, and anything else. "Can't reach the
+ * server" is only for a request that got no answer, since any answer, a
+ * 429 or a 500 among them, means the server was reached.
+ */
+export function commonWords(err: unknown): string {
+  if (!(err instanceof ApiError)) return WORDS.failed;
   if (err.code === "network") return WORDS.network;
-  return "Something went wrong. Try again in a moment.";
+  if (err.code === "busy") return WORDS.busy;
+  if (err.status === 429) return slowedWords(err.retryAfter);
+  return WORDS.failed;
 }

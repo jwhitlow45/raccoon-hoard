@@ -73,7 +73,7 @@ export const emailInput = { type: "email", inputMode: "email", autoCapitalize: "
  * A new password, with **Use a suggested password**, which fills the field
  * with five words and also shows them under it as text that wraps, so the
  * whole suggestion can be read and kept (section 7). The words stay shown
- * while the field still holds them.
+ * while the field still holds them, and a screen reader announces them.
  */
 export function NewPasswordField({ id, label, value, onChange, error, inputRef }: { id: string; label: string; value: string; onChange: (value: string) => void; error?: FormError | null; inputRef?: Ref<HTMLInputElement> }) {
   const [suggested, setSuggested] = useState<string | null>(null);
@@ -99,11 +99,14 @@ export function NewPasswordField({ id, label, value, onChange, error, inputRef }
           >
             Use a suggested password
           </Button>
-          {showing && (
-            <p style={{ ...muted, ...breaksAnywhere }}>
-              Your password: <span style={{ color: color.text, fontFamily: font.mono }}>{suggested}</span>
-            </p>
-          )}
+          {/* A live region from the first render, so a screen reader reads the words out as they appear, while focus stays on the button. */}
+          <p role="status" style={showing ? { ...muted, ...breaksAnywhere } : visuallyHidden}>
+            {showing && (
+              <>
+                Your password: <span style={{ color: color.text, fontFamily: font.mono }}>{suggested}</span>
+              </>
+            )}
+          </p>
         </div>
       }
     />

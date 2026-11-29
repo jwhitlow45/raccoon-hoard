@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 import pg from "pg";
-import type { Browser, BrowserContext, Page } from "playwright-core";
+import type { Browser, BrowserContext, Page, Route } from "playwright-core";
 import { sha256 } from "#core/server/tokens.ts";
 import { clearLoopbackLimits, newAddress, PASSWORD, signedUpAccount, signInCookie, stillSignedIn, useSession, type TestAccount } from "./accounts.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
@@ -66,9 +66,73 @@ async function layoutOk(page: Page, size: Size, name: string): Promise<void> {
   if (size.phone) assert.deepEqual(await checkTargets(page), [], `${name} at ${size.width} px`);
 }
 
+async function focusedRole(page: Page): Promise<string | null> {
+  return page.evaluate(() => (globalThis as unknown as { document: { activeElement: { getAttribute(n: string): string | null } | null } }).document.activeElement?.getAttribute("role") ?? null);
+}
+
+async function waitForDevices(page: Page, n: number): Promise<void> {
+  const list = area(page, "Signed-in devices").getByRole("listitem");
+  for (let i = 0; i < 100 && (await list.count()) !== n; i++) await page.waitForTimeout(50);
+  assert.equal(await list.count(), n);
+}
+
 /** The card of one area of the page, by its heading. */
 function area(page: Page, title: string) {
   return page.getByRole("region", { name: title, exact: true });
+}
+
+async function focusedId(page: Page): Promise<string | undefined> {
+  return page.evaluate(() => (globalThis as unknown as { document: { activeElement: { id: string } | null } }).document.activeElement?.id);
+}
+
+/** What has focus, as a screen reader would name it: its label, or its text. */
+async function focused(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const el = (globalThis as unknown as { document: { activeElement: { tagName: string; id: string; getAttribute(n: string): string | null; textContent: string | null; labels?: { textContent: string | null }[] } | null } }).document.activeElement;
+    if (!el || el.tagName === "BODY") return "(the page)";
+    const label = el.getAttribute("aria-label") ?? el.labels?.[0]?.textContent ?? el.textContent ?? "";
+    return `${el.tagName.toLowerCase()}: ${label.trim()}`;
+  });
+}
+
+/** Presses Tab until `want` has focus, at most `limit` times, and returns every stop on the way. */
+async function tabTo(page: Page, want: RegExp, limit = 60): Promise<string[]> {
+  const stops: string[] = [];
+  for (let i = 0; i < limit; i++) {
+    await page.keyboard.press("Tab");
+    const now = await focused(page);
+    stops.push(now);
+    if (want.test(now)) return stops;
+  }
+  throw new Error(`Tab never reached ${want}: ${stops.join(" | ")}`);
+}
+
+/**
+ * Holds the answers to one route: each request reaches the server at once,
+ * and its answer reaches the page only when released, so a test can act
+ * while an answer is late.
+ */
+function holdAnswers(page: Page, url: string) {
+  const held: Array<() => Promise<void>> = [];
+  let arrived = () => {};
+  const handler = async (route: Route) => {
+    const response = await route.fetch();
+    held.push(() => route.fulfill({ response }));
+    arrived();
+  };
+  return {
+    async start(): Promise<void> {
+      await page.route(url, handler);
+    },
+    /** Resolves once a request has reached the server and its answer is held. */
+    next(): Promise<void> {
+      return held.length > 0 ? Promise.resolve() : new Promise((resolve) => (arrived = resolve));
+    },
+    async release(): Promise<void> {
+      for (const fulfill of held.splice(0)) await fulfill();
+      await page.unroute(url, handler);
+    },
+  };
 }
 
 async function devicesListed(page: Page): Promise<number> {
@@ -186,6 +250,183 @@ describe("two devices and the account's changes", () => {
   });
 });
 
+describe("the keyboard alone", () => {
+  test("the header's menu: Enter on its button, Tab to Account then Sign out, Escape back, and Tab out of either end", async () => {
+    const account = await signedUpAccount(server, { displayName: "Bree" });
+    const { context, page } = await open(WIDTHS[3], "/", account.cookie);
+    try {
+      await page.getByRole("heading", { level: 1, name: "New campaign" }).waitFor();
+      await tabTo(page, /^button: Account: Bree$/);
+      const menu = page.getByRole("link", { name: "Account", exact: true });
+
+      await page.keyboard.press("Enter");
+      await menu.waitFor();
+      assert.equal(await focused(page), "a: Account", "opening moves focus to the first item");
+      await page.keyboard.press("Tab");
+      assert.equal(await focused(page), "button: Sign out");
+      await page.keyboard.press("Escape");
+      await menu.waitFor({ state: "detached" });
+      assert.equal(await focused(page), "button: Account: Bree", "Escape returns focus to the button");
+
+      // Shift+Tab from the first item goes back to the button and closes the menu.
+      await page.keyboard.press("Enter");
+      await menu.waitFor();
+      await page.keyboard.press("Shift+Tab");
+      await menu.waitFor({ state: "detached" });
+      assert.equal(await focused(page), "button: Account: Bree");
+
+      // Tab from the last item goes on to what follows the button in the page, and closes the menu.
+      const marked = await page.evaluate(() => {
+        type El = { getAttribute(n: string): string | null; setAttribute(n: string, v: string): void; tabIndex: number };
+        const doc = (globalThis as unknown as { document: { querySelectorAll(s: string): ArrayLike<El> } }).document;
+        const all = Array.from(doc.querySelectorAll('a[href], button, input, [tabindex]')).filter((el) => el.tabIndex >= 0);
+        const next = all[all.findIndex((el) => el.getAttribute("aria-label") === "Account: Bree") + 1];
+        next?.setAttribute("data-after-menu", "");
+        return next !== undefined;
+      });
+      assert.ok(marked, "something follows the button");
+      await page.keyboard.press("Enter");
+      await menu.waitFor();
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Tab");
+      await menu.waitFor({ state: "detached" });
+      const onNext = await page.evaluate(() => (globalThis as unknown as { document: { activeElement: { hasAttribute(n: string): boolean } | null } }).document.activeElement?.hasAttribute("data-after-menu") ?? false);
+      assert.equal(onNext, true, `focus went on to what follows the button, not ${await focused(page)}`);
+
+      // Focus that moves anywhere else, such as a screen reader's jump to a heading or a field, closes the menu where it went.
+      await tabTo(page, /^button: Account: Bree$/);
+      await page.keyboard.press("Enter");
+      await menu.waitFor();
+      await page.locator("[data-after-menu]").focus();
+      await menu.waitFor({ state: "detached" });
+
+      // Account by the keyboard: the page changes and focus waits on the button.
+      await tabTo(page, /^button: Account: Bree$/);
+      await page.keyboard.press("Enter");
+      await menu.waitFor();
+      await page.keyboard.press("Enter");
+      await page.waitForURL(`${server.origin}/account`);
+      assert.equal(await focused(page), "button: Account: Bree");
+      await menu.waitFor({ state: "detached" });
+
+      // Sign out by the keyboard.
+      await page.keyboard.press("Enter");
+      await menu.waitFor();
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Enter");
+      await page.waitForURL(`${server.origin}/signin`);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("the Account page in tab order, Cancel back to Delete account, and focus on the status line after a device action", async () => {
+    const account = await signedUpAccount(server, { displayName: "Bree" });
+    await signInCookie(server, account);
+    await signInCookie(server, account);
+    const { context, page } = await open(WIDTHS[3], "/account", account.cookie);
+    try {
+      assert.equal(await devicesListed(page), 3);
+      const stops = await tabTo(page, /^button: Delete account$/);
+      const wanted = [/^input: Display name$/, /^button: Save$/, /^input: Current password$/, /^input: New password$/, /^button: Use a suggested password$/, /^button: Change password$/, /^button: Sign out Safari on Mac/, /^button: Sign out Safari on Mac/, /^button: Sign out all other devices$/, /^button: Delete account$/];
+      let at = 0;
+      for (const stop of stops) if (at < wanted.length && wanted[at]!.test(stop)) at++;
+      assert.equal(at, wanted.length, `every control in order: ${stops.join(" | ")}`);
+
+      await page.keyboard.press("Enter");
+      assert.equal(await focusedId(page), "deletePassword", "the confirm step opens on its password");
+      await tabTo(page, /^button: Cancel$/, 3);
+      await page.keyboard.press("Enter");
+      await area(page, "Delete account").getByRole("button", { name: "Delete my account" }).waitFor({ state: "detached" });
+      assert.equal(await focused(page), "button: Delete account", "Cancel returns focus to Delete account");
+
+      const devices = area(page, "Signed-in devices");
+      await devices.getByRole("button", { name: /^Sign out Safari on Mac/ }).first().focus();
+      await page.keyboard.press("Enter");
+      await waitForDevices(page, 2);
+      assert.equal(await focusedRole(page), "status", "focus waits on the card's status line, not the page");
+
+      await devices.getByRole("button", { name: "Sign out all other devices" }).focus();
+      await page.keyboard.press("Enter");
+      await devices.getByText("Every other device is signed out.").waitFor();
+      await devices.getByRole("button", { name: "Sign out all other devices" }).waitFor({ state: "detached" });
+      assert.equal(await focusedRole(page), "status");
+      assert.equal(await focused(page), "p: Every other device is signed out.");
+    } finally {
+      await context.close();
+    }
+  });
+});
+
+describe("answers that arrive late", () => {
+  for (const after of ["sign-out", "deletion", "another sign-in"] as const) {
+    test(`a name change that answers after a ${after} puts nothing back on the screen`, async () => {
+      const account = await signedUpAccount(server, { displayName: "Bree" });
+      const next = after === "another sign-in" ? await signedUpAccount(server, { displayName: "Corin" }) : null;
+      const { context, page } = await open(PHONE, "/account", account.cookie);
+      try {
+        const late = holdAnswers(page, "**/api/account/name");
+        await late.start();
+        await area(page, "Display name").getByLabel("Display name").fill("Bree of the Vale");
+        await area(page, "Display name").getByRole("button", { name: "Save" }).tap();
+        await late.next();
+
+        if (after === "deletion") {
+          await area(page, "Delete account").getByRole("button", { name: "Delete account" }).tap();
+          await area(page, "Delete account").getByLabel("Current password").fill(PASSWORD);
+          await area(page, "Delete account").getByRole("button", { name: "Delete my account" }).tap();
+        } else {
+          await page.getByRole("button", { name: "Account: Bree" }).tap();
+          await page.getByRole("button", { name: "Sign out" }).tap();
+        }
+        await page.waitForURL(`${server.origin}/signin`);
+        if (next) {
+          await page.getByLabel("Email", { exact: true }).fill(next.email);
+          await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+          await page.getByRole("button", { name: "Sign in" }).tap();
+          await page.getByRole("button", { name: "Account: Corin" }).waitFor();
+        }
+
+        await late.release();
+        // Long enough for the late answer to land and for a redirect it caused to run.
+        await page.waitForTimeout(500);
+        if (next) {
+          await page.getByRole("button", { name: "Account: Corin" }).waitFor();
+          assert.equal(await page.getByRole("button", { name: /^Account: Bree/ }).count(), 0, "the earlier account stays off the screen");
+        } else {
+          assert.equal(new URL(page.url()).pathname, "/signin");
+          await page.getByRole("heading", { name: "Sign in" }).waitFor();
+          assert.equal(await page.getByRole("button", { name: /^Account:/ }).count(), 0, "no account is back on the screen");
+        }
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
+  test("a password change that answers after a sign-out puts nothing back on the screen", async () => {
+    const account = await signedUpAccount(server, { displayName: "Bree" });
+    const { context, page } = await open(PHONE, "/account", account.cookie);
+    try {
+      const late = holdAnswers(page, "**/api/account/password");
+      await late.start();
+      await area(page, "Password").getByLabel("Current password").fill(PASSWORD);
+      await area(page, "Password").getByLabel("New password").fill(NEW_PASSWORD);
+      await area(page, "Password").getByRole("button", { name: "Change password" }).tap();
+      await late.next();
+      await page.getByRole("button", { name: "Account: Bree" }).tap();
+      await page.getByRole("button", { name: "Sign out" }).tap();
+      await page.waitForURL(`${server.origin}/signin`);
+      await late.release();
+      await page.waitForTimeout(500);
+      assert.equal(new URL(page.url()).pathname, "/signin");
+      assert.equal(await page.getByRole("button", { name: /^Account:/ }).count(), 0);
+    } finally {
+      await context.close();
+    }
+  });
+});
+
 for (const size of WIDTHS) {
   describe(`the Account page at ${size.width} px`, () => {
     test("its areas, a long device label and the longest local part, its refusals, and Delete account's confirm step", async () => {
@@ -203,16 +444,24 @@ for (const size of WIDTHS) {
         await passwordArea.getByText("That isn't your current password.").first().waitFor();
         await layoutOk(page, size, "account-wrong-password");
 
-        await passwordArea.getByLabel("Current password").fill(PASSWORD);
-        await passwordArea.getByLabel("New password").fill("short");
-        await passwordArea.getByRole("button", { name: "Change password" }).click();
-        await passwordArea.getByText("Use at least 15 characters.").first().waitFor();
-
         const { rows } = await db.query<{ id: string }>("select id from users where email = $1", [account.email]);
+        const checks = async () => (await db.query<{ n: number }>("select count(*)::int as n from rate_events where key = $1", [`reauth:try:${rows[0]!.id}`])).rows[0]!.n;
+        assert.equal(await checks(), 1, "the wrong password took one check");
+        await passwordArea.getByLabel("Current password").fill(PASSWORD);
+        // 14 letters, and 15 code points as typed that NFC makes 14: refused in the page, so no check is spent.
+        for (const short of ["short", "otter-lantern-", "e\u0301" + "abcdefghijklm"]) {
+          await passwordArea.getByLabel("New password").fill(short);
+          await passwordArea.getByRole("button", { name: "Change password" }).click();
+          await passwordArea.getByText("Use at least 15 characters.").first().waitFor();
+          assert.equal(await focusedId(page), "newPassword");
+        }
+        assert.equal(await checks(), 1, "a short new password spends no check of the current one");
+
         await db.query("insert into rate_events (key, at) select $1, now() from generate_series(1, 30)", [`reauth:try:${rows[0]!.id}`]);
         await passwordArea.getByLabel("New password").fill(NEW_PASSWORD);
         await passwordArea.getByRole("button", { name: "Change password" }).click();
-        await passwordArea.getByText("Too many tries. If you don't recognize a device, sign it out from Signed-in devices, or use Forgot password.").waitFor();
+        // This server has no email, so its way out is the person who runs it, never Forgot password.
+        await passwordArea.getByText("Too many tries. If you don't recognize a device, sign it out from Signed-in devices, or ask the person who runs this server to reset your password.").waitFor();
         await layoutOk(page, size, "account-slowed");
 
         await area(page, "Display name").getByLabel("Display name").fill("");

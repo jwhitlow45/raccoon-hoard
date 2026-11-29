@@ -8,7 +8,8 @@ import { commonWords, passwordWords, PASSWORD_REASONS, signUpSent, signUpSlowedW
 import { ApiError, inviteWorks, signUpByEmail, signUpWithInvite } from "../lib/api.ts";
 import { forgetLinkSecret, useLinkSecret } from "../lib/linkFragment.ts";
 import { navigate } from "../lib/navigation.ts";
-import { setAccount } from "../lib/session.ts";
+import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
+import { signedIn } from "../lib/session.ts";
 import { space } from "../lib/theme.ts";
 
 /**
@@ -27,7 +28,8 @@ export function SignUp({ config, account }: { config: ServerConfig; account: Acc
   const invite = secret?.kind === "invite" ? secret.token : null;
   // null while the check runs, then whether the invite works.
   const [works, setWorks] = useState<boolean | null>(null);
-  const [checkFailed, setCheckFailed] = useState(false);
+  // Why the check failed, or null while it has not.
+  const [checkFailed, setCheckFailed] = useState<{ error: unknown } | null>(null);
   const [attempt, setAttempt] = useState(0);
   // Kept here, since sending drops the invite, which would show the page without one.
   const [sentTo, setSentTo] = useState<string | null>(null);
@@ -36,10 +38,10 @@ export function SignUp({ config, account }: { config: ServerConfig; account: Acc
     if (invite === null || account) return;
     let current = true;
     setWorks(null);
-    setCheckFailed(false);
+    setCheckFailed(null);
     inviteWorks(invite).then(
       (ok) => current && setWorks(ok),
-      () => current && setCheckFailed(true),
+      (error: unknown) => current && setCheckFailed({ error }),
     );
     return () => {
       current = false;
@@ -54,15 +56,21 @@ export function SignUp({ config, account }: { config: ServerConfig; account: Acc
   }
   if (checkFailed) {
     return (
-      <Notice title="Sign up" text={WORDS.network}>
-        <Button onClick={() => setAttempt((n) => n + 1)} style={{ alignSelf: "flex-start" }}>
+      <Notice title="Sign up" text={commonWords(checkFailed.error)}>
+        <Button
+          onClick={() => {
+            outcomeReplacesControl();
+            setAttempt((n) => n + 1);
+          }}
+          style={{ alignSelf: "flex-start" }}
+        >
           Try again
         </Button>
       </Notice>
     );
   }
   if (works === false) return <Notice title="Sign up" text={WORDS.inviteGone} />;
-  if (works === null) return <Notice title="Sign up" text="Checking your invite…" />;
+  if (works === null) return <Notice title="Sign up" text="Checking your invite…" waiting />;
   if (config.email) return <EmailForm invite={invite} onGone={() => setWorks(false)} onSent={setSentTo} />;
   return <InviteForm invite={invite} onGone={() => setWorks(false)} />;
 }
@@ -79,6 +87,7 @@ function EmailForm({ invite, onGone, onSent }: { invite: string | null; onGone: 
   const emailRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
   useFocusOnError(error, { email: emailRef }, statusRef);
+  useOutcomeFocus(emailRef);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -93,12 +102,15 @@ function EmailForm({ invite, onGone, onSent }: { invite: string | null; onGone: 
     setError(null);
     try {
       await signUpByEmail(body);
+      outcomeReplacesControl();
       onSent(checked.data.email);
       forgetLinkSecret();
     } catch (err) {
       setBusy(false);
-      if (err instanceof ApiError && err.code === "invite_gone") onGone();
-      else setError(emailError(err));
+      if (err instanceof ApiError && err.code === "invite_gone") {
+        outcomeReplacesControl();
+        onGone();
+      } else setError(emailError(err));
     }
   }
 
@@ -119,7 +131,7 @@ function EmailForm({ invite, onGone, onSent }: { invite: string | null; onGone: 
 }
 
 function emailError(err: unknown): FormError {
-  if (!(err instanceof ApiError)) return { field: null, text: WORDS.network };
+  if (!(err instanceof ApiError)) return { field: null, text: commonWords(err) };
   switch (err.code) {
     case "signup_closed":
       return { field: null, text: WORDS.closed };
@@ -143,6 +155,7 @@ function InviteForm({ invite, onGone }: { invite: string; onGone: () => void }) 
   const passwordRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
   useFocusOnError(error, { email: emailRef, displayName: nameRef, password: passwordRef }, statusRef);
+  useOutcomeFocus(emailRef);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -158,12 +171,14 @@ function InviteForm({ invite, onGone }: { invite: string; onGone: () => void }) 
     try {
       const made = await signUpWithInvite(body);
       forgetLinkSecret();
-      setAccount(made);
+      signedIn(made);
       navigate("/", { replace: true });
     } catch (err) {
       setBusy(false);
-      if (err instanceof ApiError && err.code === "invite_gone") onGone();
-      else setError(signUpError(err));
+      if (err instanceof ApiError && err.code === "invite_gone") {
+        outcomeReplacesControl();
+        onGone();
+      } else setError(signUpError(err));
     }
   }
 
@@ -193,7 +208,7 @@ function fieldError(field: string): FormError {
 }
 
 function signUpError(err: unknown): FormError {
-  if (!(err instanceof ApiError)) return { field: null, text: WORDS.network };
+  if (!(err instanceof ApiError)) return { field: null, text: commonWords(err) };
   switch (err.code) {
     case "email_taken":
       return {

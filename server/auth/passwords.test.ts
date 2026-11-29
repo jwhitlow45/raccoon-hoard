@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { DEFAULT_HASHING_QUEUE, PasswordHasher } from "#core/server/passwords.ts";
+import { newPasswordTooShort } from "#shared/accounts.ts";
 import { hashPassword, newPasswordProblem, normalizePassword, verifyPassword } from "./passwords.ts";
 
 const context = { email: "bree.underhill@example.com", displayName: "Bree of the Blackwood" };
@@ -29,6 +30,11 @@ describe("new password length", () => {
     const long = DECOMPOSED_E.repeat(64) + "x";
     assert.equal([...long].length, 129);
     assert.equal(check(long), null);
+  });
+
+  test("the pages' early check refuses exactly what too_short refuses", () => {
+    const samples = ["", "a", "otter-lantern-", "otter-lantern-m", "🐉🦝".repeat(7), "🐉🦝".repeat(7) + "🌙", DECOMPOSED_E.repeat(7) + "1", DECOMPOSED_E.repeat(15), "aaaa", "x".repeat(200)];
+    for (const password of samples) assert.equal(newPasswordTooShort(password), check(password) === "too_short", JSON.stringify(password));
   });
 });
 

@@ -8,8 +8,9 @@ import { commonWords, passwordWords, PASSWORD_REASONS, signUpSlowedWords, WORDS 
 import { ApiError, finishSignUp } from "../lib/api.ts";
 import { forgetLinkSecret } from "../lib/linkFragment.ts";
 import { navigate } from "../lib/navigation.ts";
-import { setAccount } from "../lib/session.ts";
+import { signedIn } from "../lib/session.ts";
 import { space } from "../lib/theme.ts";
+import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { refused, useLinkCheck, type LinkState } from "../lib/useLinkCheck.ts";
 
 const TITLE = "Finish signing up";
@@ -31,7 +32,7 @@ export function Welcome({ account }: { account: Account | null }) {
 function LinkPage({ state, retry, settle }: { state: LinkState; retry: () => void; settle: (next: LinkState) => void }) {
   switch (state.status) {
     case "checking":
-      return <Notice title={TITLE} text={WORDS.checkingLink} />;
+      return <Notice title={TITLE} text={WORDS.checkingLink} waiting />;
     case "failed":
       return (
         <Notice title={TITLE} text={state.text}>
@@ -71,6 +72,7 @@ function FinishForm({ token, info, settle }: { token: string; info: LinkInfo; se
   const passwordRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
   useFocusOnError(error, { email: emailRef, displayName: nameRef, password: passwordRef }, statusRef);
+  useOutcomeFocus(nameRef);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -86,7 +88,7 @@ function FinishForm({ token, info, settle }: { token: string; info: LinkInfo; se
     try {
       const made = await finishSignUp(body);
       forgetLinkSecret();
-      setAccount(made);
+      signedIn(made);
       navigate("/", { replace: true });
     } catch (err) {
       setBusy(false);
@@ -119,7 +121,7 @@ function fieldError(field: string): FormError {
 }
 
 function finishError(err: unknown): FormError {
-  if (!(err instanceof ApiError)) return { field: null, text: WORDS.network };
+  if (!(err instanceof ApiError)) return { field: null, text: commonWords(err) };
   switch (err.code) {
     case "email_taken":
       return {

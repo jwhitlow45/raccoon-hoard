@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import type { Account as AccountData, SessionInfo } from "#shared/accounts.ts";
+import { newPasswordTooShort, type Account as AccountData, type SessionInfo } from "#shared/accounts.ts";
 import { Button } from "../components/Button.tsx";
 import { breaksAnywhere, card, muted, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
-import { commonWords, PASSWORD_REASONS, passwordWords, WORDS } from "../lib/accountWords.ts";
+import { commonWords, PASSWORD_REASONS, passwordWords, reauthSlowedWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, changeName, changePassword, deleteAccount, endSession, getSessions, signOutOthers } from "../lib/api.ts";
 import { navigate } from "../lib/navigation.ts";
-import { setAccount } from "../lib/session.ts";
+import { accountChanged, sessionGeneration, signedOut } from "../lib/session.ts";
 import { color, font, leading, space, weight } from "../lib/theme.ts";
 
 /**
@@ -15,7 +15,7 @@ import { color, font, leading, space, weight } from "../lib/theme.ts";
  * its own primary action. A session that ended elsewhere while the page
  * was open signs this device out, so the next screen is Sign in.
  */
-export function Account({ account, narrow }: { account: AccountData; narrow: boolean }) {
+export function Account({ account, narrow, email }: { account: AccountData; narrow: boolean; email: boolean }) {
   const [devicesVersion, setDevicesVersion] = useState(0);
   const devicesChanged = useCallback(() => setDevicesVersion((n) => n + 1), []);
   return (
@@ -24,31 +24,31 @@ export function Account({ account, narrow }: { account: AccountData; narrow: boo
         <h1 style={{ ...pageHeading, fontSize: font.pageTitle, letterSpacing: "-0.015em" }}>Account</h1>
         <EmailCard account={account} />
         <NameCard account={account} />
-        <PasswordCard onChanged={devicesChanged} />
+        <PasswordCard onChanged={devicesChanged} email={email} />
         <DevicesCard version={devicesVersion} />
-        <DeleteCard />
+        <DeleteCard email={email} />
       </div>
     </div>
   );
 }
 
-/** A session that ended while the page was open: this device is signed out now. */
-function signedOutHere(err: unknown): boolean {
+/** A session that ended while the page was open, as an answer to a request begun under `since` found: this device is signed out now. */
+function signedOutHere(err: unknown, since: number): boolean {
   if (err instanceof ApiError && err.code === "no_session") {
-    setAccount(null);
+    signedOut(since);
     return true;
   }
   return false;
 }
 
 /** The words for a refusal every sensitive change can meet: a wrong current password, the limits, a full queue, no connection. */
-function reauthError(err: unknown, passwordField: string): FormError {
-  if (!(err instanceof ApiError)) return { field: null, text: WORDS.network };
+function reauthError(err: unknown, passwordField: string, email: boolean): FormError {
+  if (!(err instanceof ApiError)) return { field: null, text: commonWords(err) };
   switch (err.code) {
     case "wrong_password":
       return { field: passwordField, text: WORDS.wrongPassword };
     case "rate_limited":
-      return { field: null, text: WORDS.reauthSlowed };
+      return { field: null, text: reauthSlowedWords(email) };
     case "invalid_body":
       return { field: passwordField, text: PASSWORD_REASONS.too_long };
     default:
@@ -91,14 +91,15 @@ function NameCard({ account }: { account: AccountData }) {
     setBusy(true);
     setError(null);
     setSaved(false);
+    const since = sessionGeneration();
     try {
       const next = await changeName(name);
-      setAccount(next);
+      accountChanged(next, since);
       setName(next.displayName);
       setSaved(true);
     } catch (err) {
-      if (signedOutHere(err)) return;
-      setError(err instanceof ApiError && err.code === "invalid_body" ? { field: "displayName", text: WORDS.badName } : { field: null, text: err instanceof ApiError ? commonWords(err) : WORDS.network });
+      if (signedOutHere(err, since)) return;
+      setError(err instanceof ApiError && err.code === "invalid_body" ? { field: "displayName", text: WORDS.badName } : { field: null, text: commonWords(err) });
     } finally {
       setBusy(false);
     }
@@ -117,7 +118,7 @@ function NameCard({ account }: { account: AccountData }) {
   );
 }
 
-function PasswordCard({ onChanged }: { onChanged: () => void }) {
+function PasswordCard({ onChanged, email }: { onChanged: () => void; email: boolean }) {
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [busy, setBusy] = useState(false);
@@ -135,20 +136,28 @@ function PasswordCard({ onChanged }: { onChanged: () => void }) {
       setError({ field: "currentPassword", text: WORDS.noPassword });
       return;
     }
+    // A short new password is refused here, since the server checks the
+    // current one first, which would spend one of the account's 30 checks
+    // an hour and a hash on a change that cannot pass.
+    if (newPasswordTooShort(next)) {
+      setError({ field: "newPassword", text: PASSWORD_REASONS.too_short });
+      return;
+    }
     setBusy(true);
     setError(null);
     setChanged(false);
+    const since = sessionGeneration();
     try {
-      setAccount(await changePassword(current, next));
+      accountChanged(await changePassword(current, next), since);
       setCurrent("");
       setNext("");
       setChanged(true);
       onChanged();
     } catch (err) {
-      if (signedOutHere(err)) return;
+      if (signedOutHere(err, since)) return;
       if (err instanceof ApiError && err.code === "password_rejected") setError({ field: "newPassword", text: passwordWords(err.detail.reason) });
       else if (err instanceof ApiError && err.code === "invalid_body" && err.detail.field === "newPassword") setError({ field: "newPassword", text: PASSWORD_REASONS.too_long });
-      else setError(reauthError(err, "currentPassword"));
+      else setError(reauthError(err, "currentPassword", email));
     } finally {
       setBusy(false);
     }
@@ -175,14 +184,16 @@ function DevicesCard({ version }: { version: number }) {
   const [message, setMessage] = useState<{ text: string; tone: "error" | "info" } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
+  const statusRef = useRef<HTMLParagraphElement>(null);
 
   useEffect(() => {
     let current = true;
+    const since = sessionGeneration();
     getSessions().then(
       (list) => current && setDevices(list),
       (err: unknown) => {
-        if (!current || signedOutHere(err)) return;
-        setMessage({ text: err instanceof ApiError ? commonWords(err) : WORDS.network, tone: "error" });
+        if (!current || signedOutHere(err, since)) return;
+        setMessage({ text: commonWords(err), tone: "error" });
       },
     );
     return () => {
@@ -194,15 +205,20 @@ function DevicesCard({ version }: { version: number }) {
     if (busy) return;
     setBusy(key);
     setMessage(null);
+    const since = sessionGeneration();
     try {
       await action();
       if (done) setMessage({ text: done, tone: "info" });
     } catch (err) {
-      if (signedOutHere(err)) return;
+      if (signedOutHere(err, since)) return;
       // A device another page signed out first is gone either way, so the fresh list says enough.
-      if (!(err instanceof ApiError && err.code === "not_found")) setMessage({ text: err instanceof ApiError ? commonWords(err) : WORDS.network, tone: "error" });
+      if (!(err instanceof ApiError && err.code === "not_found")) setMessage({ text: commonWords(err), tone: "error" });
     } finally {
       setBusy(null);
+      // The button that acted goes with its row, or with the last other
+      // device, once the list reloads, so focus waits on the status line
+      // rather than dropping to the page.
+      statusRef.current?.focus();
       setReload((n) => n + 1);
     }
   }
@@ -233,22 +249,28 @@ function DevicesCard({ version }: { version: number }) {
           Sign out all other devices
         </Button>
       )}
-      <StatusLine message={message?.text ?? null} drawn tone={message?.tone ?? "info"} />
+      <StatusLine message={message?.text ?? null} drawn tone={message?.tone ?? "info"} statusRef={statusRef} />
     </Card>
   );
 }
 
-function DeleteCard() {
+function DeleteCard({ email }: { email: boolean }) {
   const [confirming, setConfirming] = useState(false);
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<FormError | null>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
+  const openRef = useRef<HTMLButtonElement>(null);
+  // Set by Cancel only, so the first render leaves focus where it is.
+  const cancelled = useRef(false);
   useFocusOnError(error, { deletePassword: passwordRef }, statusRef);
 
   useEffect(() => {
     if (confirming) passwordRef.current?.focus();
+    // Cancel unmounts the form that holds focus, so focus goes back to the button that opened it.
+    else if (cancelled.current) openRef.current?.focus();
+    cancelled.current = false;
   }, [confirming]);
 
   async function submit(e: FormEvent) {
@@ -260,14 +282,15 @@ function DeleteCard() {
     }
     setBusy(true);
     setError(null);
+    const since = sessionGeneration();
     try {
       await deleteAccount(password);
-      setAccount(null);
+      signedOut(since);
       navigate("/signin", { replace: true });
     } catch (err) {
       setBusy(false);
-      if (signedOutHere(err)) return;
-      setError(reauthError(err, "deletePassword"));
+      if (signedOutHere(err, since)) return;
+      setError(reauthError(err, "deletePassword", email));
     }
   }
 
@@ -275,7 +298,7 @@ function DeleteCard() {
     <Card id="account-delete" title="Delete account">
       <p style={muted}>{WORDS.deleteWarning}</p>
       {!confirming ? (
-        <Button kind="danger" onClick={() => setConfirming(true)} style={{ alignSelf: "flex-start" }}>
+        <Button ref={openRef} kind="danger" onClick={() => setConfirming(true)} style={{ alignSelf: "flex-start" }}>
           Delete account
         </Button>
       ) : (
@@ -288,6 +311,7 @@ function DeleteCard() {
             </Button>
             <Button
               onClick={() => {
+                cancelled.current = true;
                 setConfirming(false);
                 setPassword("");
                 setError(null);

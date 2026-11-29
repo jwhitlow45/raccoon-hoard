@@ -91,6 +91,18 @@ function codePoints(text: string): number {
   return [...text].length;
 }
 
+/** The fewest code points a new password has in its NFC form, the first of the rules in server/auth/passwords.ts. */
+export const NEW_PASSWORD_MIN = 15;
+
+/**
+ * Whether a new password is too short by that rule, so a page can refuse
+ * it before it sends anything, such as a password change, which checks the
+ * current password first.
+ */
+export function newPasswordTooShort(text: string): boolean {
+  return codePoints(text.normalize("NFC")) < NEW_PASSWORD_MIN;
+}
+
 // zod compiles its object checks with `new Function` unless told not to,
 // and tests first whether it may. The app's pages refuse eval under their
 // Content Security Policy and Trusted Types, so even that test is a

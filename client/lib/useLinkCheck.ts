@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import type { LinkInfo, LinkKind } from "#shared/accounts.ts";
-import { commonWords, WORDS } from "./accountWords.ts";
+import { commonWords } from "./accountWords.ts";
 import { ApiError, checkLink } from "./api.ts";
 import { useLinkSecret } from "./linkFragment.ts";
+import { outcomeReplacesControl } from "./outcomeFocus.ts";
 
 /**
  * What an email link's page knows of its link (docs/design/m1-accounts.md,
@@ -22,7 +23,8 @@ export type LinkState =
 /**
  * Checks the link the page was opened from, without spending it, once
  * `ready` is true, and again on `retry`. A refusal later, when the page
- * acts, is told to `settle`, so the page shows it the same way.
+ * acts, is told to `settle`, so the page shows it the same way. Both
+ * replace the control that asked, so what shows next takes focus.
  */
 export function useLinkCheck(purpose: LinkKind, ready: boolean): { state: LinkState; retry: () => void; settle: (next: LinkState) => void } {
   const secret = useLinkSecret();
@@ -47,12 +49,22 @@ export function useLinkCheck(purpose: LinkKind, ready: boolean): { state: LinkSt
     };
   }, [token, purpose, ready, attempt]);
 
-  return { state, retry: () => setAttempt((n) => n + 1), settle: setState };
+  return {
+    state,
+    retry: () => {
+      outcomeReplacesControl();
+      setAttempt((n) => n + 1);
+    },
+    settle: (next) => {
+      outcomeReplacesControl();
+      setState(next);
+    },
+  };
 }
 
 /** The state an answer that refused the link, or reached no server, leaves the page in. `invite` says the link was known to carry one. */
 export function refused(err: unknown, invite: boolean): LinkState {
   if (err instanceof ApiError && err.code === "link_gone") return { status: "gone", invite };
   if (err instanceof ApiError && err.code === "invite_gone") return { status: "inviteGone" };
-  return { status: "failed", text: err instanceof ApiError ? commonWords(err) : WORDS.network };
+  return { status: "failed", text: commonWords(err) };
 }

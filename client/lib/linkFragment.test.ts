@@ -8,6 +8,9 @@ import { captureLinkFragment, forgetLinkSecret, linkSecret, parseLinkFragment } 
 function liveLocation(href: string) {
   const url = new URL(href);
   const loc = {
+    get href() {
+      return url.href;
+    },
     get pathname() {
       return url.pathname;
     },
@@ -22,6 +25,8 @@ function liveLocation(href: string) {
   const replace = (to: string) => {
     replaced.push(to);
     const next = new URL(to, url);
+    // As history.replaceState does, refuse a URL of another origin.
+    if (next.origin !== url.origin) throw new Error(`SecurityError: ${next.origin} is another origin`);
     url.hash = next.hash;
     url.pathname = next.pathname;
     url.search = next.search;
@@ -34,7 +39,7 @@ test("takes the invite out of the address and keeps it, read before the address 
   const token = "abcDEF123_-".repeat(3) + "abcDEF1234";
   const { loc, replace, replaced } = liveLocation(`https://hoard.example.com/signup?x=1#invite=${token}`);
   captureLinkFragment(loc, replace);
-  assert.deepEqual(replaced, ["/signup?x=1"]);
+  assert.deepEqual(replaced, ["https://hoard.example.com/signup?x=1"]);
   assert.equal(loc.hash, "");
   assert.deepEqual(linkSecret(), { kind: "invite", token });
   forgetLinkSecret();
@@ -56,7 +61,7 @@ test("takes an email link's token out of the address the same way, on every page
   for (const path of ["/welcome", "/reset", "/confirm"]) {
     const { loc, replace, replaced } = liveLocation(`https://hoard.example.com${path}#token=${token}`);
     captureLinkFragment(loc, replace);
-    assert.deepEqual(replaced, [path]);
+    assert.deepEqual(replaced, [`https://hoard.example.com${path}`]);
     assert.equal(loc.hash, "");
     assert.deepEqual(linkSecret(), { kind: "token", token });
   }
@@ -66,6 +71,21 @@ test("takes an email link's token out of the address the same way, on every page
 test("an empty token still leaves the address bar, and holds nothing", () => {
   const { loc, replace, replaced } = liveLocation("https://hoard.example.com/reset#token=");
   captureLinkFragment(loc, replace);
-  assert.deepEqual(replaced, ["/reset"]);
+  assert.deepEqual(replaced, ["https://hoard.example.com/reset"]);
   assert.equal(linkSecret(), null);
+});
+
+test("a path that starts with // stays on this origin, so the app still starts, for an invite and an email link alike", () => {
+  for (const fragment of ["#invite=abc", "#token=abc"]) {
+    for (const path of ["//evil.example/x", "/\\evil.example/x", "//evil.example"]) {
+      const { loc, replace, replaced } = liveLocation(`https://hoard.example.com${path}?y=2${fragment}`);
+      captureLinkFragment(loc, replace);
+      assert.equal(replaced.length, 1, path);
+      assert.equal(new URL(replaced[0]!).origin, "https://hoard.example.com", path);
+      assert.equal(loc.hash, "");
+      assert.ok(replaced[0]!.endsWith("?y=2"), replaced[0]);
+      assert.deepEqual(linkSecret(), { kind: fragment.startsWith("#invite") ? "invite" : "token", token: "abc" });
+      forgetLinkSecret();
+    }
+  }
 });

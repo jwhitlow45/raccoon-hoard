@@ -1,21 +1,28 @@
-import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import type { Account } from "#shared/accounts.ts";
-import { commonWords, WORDS } from "../lib/accountWords.ts";
-import { ApiError, signOut } from "../lib/api.ts";
+import { commonWords } from "../lib/accountWords.ts";
+import { signOut } from "../lib/api.ts";
 import { navigate } from "../lib/navigation.ts";
-import { setAccount } from "../lib/session.ts";
+import { sessionGeneration, signedOut } from "../lib/session.ts";
 import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
 import { breaksAnywhere } from "./Form.tsx";
 import { Link } from "./Link.tsx";
 
 /**
  * The header's menu for the signed-in account: who is signed in,
- * **Account** and **Sign out** (docs/design/m1-accounts.md, section 7). It opens below its
- * button, kept inside the window on a phone, and closes on Escape, on a
- * tap outside it, and when the window's width changes. It hangs from the
- * page itself rather than the header, so it scrolls with the page and is
- * never cut off by the header's box.
+ * **Account** and **Sign out** (docs/design/m1-accounts.md, section 7). It
+ * opens below its button, kept inside the window on a phone. It hangs from
+ * the page itself rather than the header, so it scrolls with the page and
+ * is never cut off by the header's box.
+ *
+ * Hanging from the page puts it last in the page's tab order, so the menu
+ * keeps the keyboard where a menu should: opening it moves focus to its
+ * first item, and Tab and Shift+Tab leave it as if it sat right after its
+ * button. It closes on Escape, on a tap outside it and when focus moves
+ * outside it, and closing it from inside returns focus to the button. A
+ * new window width moves it with its button rather than closing it, so a
+ * screenshot that resizes the page leaves it open.
  */
 export function AccountMenu({ account }: { account: Account }) {
   const [open, setOpen] = useState(false);
@@ -26,50 +33,91 @@ export function AccountMenu({ account }: { account: Account }) {
   const panel = useRef<HTMLDivElement>(null);
   const id = useId();
 
+  /** Closes the menu. Focus inside it would drop to the page as it goes, so it returns to the button, as it does when asked. */
+  function close(returnFocus = false) {
+    const inside = panel.current?.contains(document.activeElement) ?? false;
+    setOpen(false);
+    if (returnFocus || inside) button.current?.focus();
+  }
+
+  /** Below the button, its right edge on the button's, at least 12 px inside the window. */
+  function placeUnderButton() {
+    const box = button.current?.getBoundingClientRect();
+    if (box) setPlace({ top: box.bottom + window.scrollY + space(1.5), right: Math.max(space(3), document.documentElement.clientWidth - box.right) });
+  }
+
   useEffect(() => {
     if (!open) return;
-    const close = () => setOpen(false);
-    const width = window.innerWidth;
-    // A phone resizes the window when its keyboard or address bar moves, which leaves the button where it was.
+    panel.current?.querySelector<HTMLElement>("a, button")?.focus();
+    let width = window.innerWidth;
+    // A phone resizes the window when its keyboard or address bar moves,
+    // which leaves the button where it was, so only a new width moves it.
     const resized = () => {
-      if (window.innerWidth !== width) close();
+      if (window.innerWidth === width) return;
+      width = window.innerWidth;
+      placeUnderButton();
     };
+    const elsewhere = (target: EventTarget | null) => !panel.current?.contains(target as Node) && !button.current?.contains(target as Node);
+    // A tap elsewhere puts focus where it landed, so it closes without taking focus back.
     const outside = (e: PointerEvent) => {
-      const target = e.target as Node;
-      if (!panel.current?.contains(target) && !button.current?.contains(target)) close();
+      if (elsewhere(e.target)) setOpen(false);
+    };
+    const focusMoved = (e: FocusEvent) => {
+      if (elsewhere(e.target)) setOpen(false);
     };
     const escape = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      close();
-      button.current?.focus();
+      if (e.key === "Escape") close(true);
     };
     document.addEventListener("pointerdown", outside);
+    document.addEventListener("focusin", focusMoved);
     document.addEventListener("keydown", escape);
     window.addEventListener("resize", resized);
     return () => {
       document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("focusin", focusMoved);
       document.removeEventListener("keydown", escape);
       window.removeEventListener("resize", resized);
     };
   }, [open]);
 
   function toggle() {
-    const box = button.current?.getBoundingClientRect();
-    if (!open && box) setPlace({ top: box.bottom + window.scrollY + space(1.5), right: Math.max(space(3), document.documentElement.clientWidth - box.right) });
+    if (open) {
+      close(true);
+      return;
+    }
+    placeUnderButton();
     setFailed(null);
-    setOpen(!open);
+    setOpen(true);
+  }
+
+  /** Tab past either end of the menu goes on from its button, where the menu would sit in the page's own order. */
+  function tabOut(e: ReactKeyboardEvent<HTMLDivElement>) {
+    if (e.key !== "Tab" || !panel.current || !button.current) return;
+    const items = [...panel.current.querySelectorAll<HTMLElement>("a, button")];
+    const first = items[0];
+    const last = items.at(-1);
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      close(true);
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      const next = focusableAfter(button.current, panel.current);
+      setOpen(false);
+      (next ?? button.current).focus();
+    }
   }
 
   async function signOutNow() {
     if (busy) return;
     setBusy(true);
+    const since = sessionGeneration();
     try {
       await signOut();
       setOpen(false);
-      setAccount(null);
+      signedOut(since);
       navigate("/signin", { replace: true });
     } catch (err) {
-      setFailed(err instanceof ApiError ? commonWords(err) : WORDS.network);
+      setFailed(commonWords(err));
     } finally {
       setBusy(false);
     }
@@ -110,6 +158,7 @@ export function AccountMenu({ account }: { account: Account }) {
           <div
             ref={panel}
             id={id}
+            onKeyDown={tabOut}
             style={{
               position: "absolute",
               top: place.top,
@@ -131,7 +180,7 @@ export function AccountMenu({ account }: { account: Account }) {
               <span style={{ fontWeight: weight.strong }}>{account.displayName}</span>
               <span style={{ color: color.textMuted, fontSize: font.small }}>{account.email}</span>
             </div>
-            <Link href="/account" onClick={() => setOpen(false)} style={menuItem}>
+            <Link href="/account" onClick={() => close(true)} style={menuItem}>
               Account
             </Link>
             <button type="button" onClick={signOutNow} aria-busy={busy || undefined} style={menuItem}>
@@ -147,6 +196,14 @@ export function AccountMenu({ account }: { account: Account }) {
         )}
     </>
   );
+}
+
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/** The first element after `from` in the page's tab order, leaving out `skip` and what it holds. */
+function focusableAfter(from: HTMLElement, skip: HTMLElement): HTMLElement | undefined {
+  const all = [...document.querySelectorAll<HTMLElement>(FOCUSABLE)];
+  return all.slice(all.indexOf(from) + 1).find((el) => !skip.contains(el) && el.tabIndex >= 0);
 }
 
 const menuItem: CSSProperties = {

@@ -1,8 +1,9 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import type { Account } from "#shared/accounts.ts";
-import { commonWords, WORDS } from "../lib/accountWords.ts";
-import { ApiError, signOut } from "../lib/api.ts";
-import { setAccount } from "../lib/session.ts";
+import { commonWords } from "../lib/accountWords.ts";
+import { signOut } from "../lib/api.ts";
+import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
+import { sessionGeneration, signedOut } from "../lib/session.ts";
 import { color, space } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { breaksAnywhere, card, linkTarget, muted, pageHeading, StatusLine } from "./Form.tsx";
@@ -11,15 +12,20 @@ import { Link } from "./Link.tsx";
 /**
  * A page that only says something, such as a link that no longer works,
  * with whatever it offers next below the words. The words are a status
- * line, so a screen reader announces them when they change.
+ * line, so a screen reader announces them when they change. When they are
+ * the outcome of an action that took away the focused control, they take
+ * focus. `waiting` marks words that are not an outcome yet, such as
+ * "Checking your link…".
  */
-export function Notice({ title, text, tone = "muted", children }: { title: string; text: string; tone?: "muted" | "info"; children?: ReactNode }) {
+export function Notice({ title, text, tone = "muted", waiting = false, children }: { title: string; text: string; tone?: "muted" | "info"; waiting?: boolean; children?: ReactNode }) {
+  const statusRef = useRef<HTMLParagraphElement>(null);
+  useOutcomeFocus(statusRef, !waiting, text);
   return (
     <section aria-labelledby="notice-title" style={card()}>
       <h1 id="notice-title" style={pageHeading}>
         {title}
       </h1>
-      <p role="status" style={{ ...muted, ...(tone === "info" ? { color: color.text } : {}), ...breaksAnywhere }}>
+      <p ref={statusRef} role="status" tabIndex={-1} style={{ ...muted, ...(tone === "info" ? { color: color.text } : {}), ...breaksAnywhere, outline: "none" }}>
         {text}
       </p>
       {children}
@@ -49,11 +55,14 @@ export function SignedInAlready({ title, account }: { title: string; account: Ac
           onClick={async () => {
             if (busy) return;
             setBusy(true);
+            const since = sessionGeneration();
             try {
               await signOut();
-              setAccount(null);
+              // The page this notice stood in for shows itself now.
+              outcomeReplacesControl();
+              signedOut(since);
             } catch (err) {
-              setFailed(err instanceof ApiError ? commonWords(err) : WORDS.network);
+              setFailed(commonWords(err));
             } finally {
               setBusy(false);
             }

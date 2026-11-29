@@ -6,14 +6,21 @@ import { getAccount, getConfig } from "./api.ts";
  * What every page needs before it draws: the server's config and who this
  * device is signed in as, or no one. One store, so a sign-in, a sign-out
  * or a name change shows everywhere at once.
+ *
+ * Answers can arrive late, such as a name change that lands after its
+ * page signed out. So the store counts sign-ins: each sign-in, sign-out
+ * and deletion starts a new one, and an answer to a request begun under
+ * an earlier one changes nothing. Otherwise a late answer would put a
+ * signed-out account back on a shared device's screen.
  */
 export type SessionState =
   | { status: "loading" }
-  /** Neither answer arrived, so the page says the server can't be reached. */
-  | { status: "failed" }
+  /** Neither answer arrived, so the page says why, with a way to try again. */
+  | { status: "failed"; error: unknown }
   | { status: "ready"; config: ServerConfig; account: Account | null };
 
 let state: SessionState = { status: "loading" };
+let generation = 0;
 const listeners = new Set<() => void>();
 
 function set(next: SessionState): void {
@@ -26,22 +33,56 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
+/** The state now, as the hook reads it. */
+export function sessionState(): SessionState {
+  return state;
+}
+
 export function useSession(): SessionState {
-  return useSyncExternalStore(subscribe, () => state);
+  return useSyncExternalStore(subscribe, sessionState);
+}
+
+/** The sign-in this device is on now. A request takes it when it starts and hands it back with its answer. */
+export function sessionGeneration(): number {
+  return generation;
 }
 
 /** Asks the server for both. A failure of either shows the page that says so, with a way to try again. */
 export async function loadSession(): Promise<void> {
+  const since = generation;
   set({ status: "loading" });
+  let next: SessionState;
   try {
     const [config, account] = await Promise.all([getConfig(), getAccount()]);
-    set({ status: "ready", config, account });
-  } catch {
-    set({ status: "failed" });
+    next = { status: "ready", config, account };
+  } catch (error) {
+    next = { status: "failed", error };
   }
+  if (since === generation) set(next);
+  // The answer is about a sign-in that has ended, so ask again rather than wait in loading.
+  else if (state.status === "loading") await loadSession();
 }
 
-/** The account this device now uses: after a sign-in or sign-up, or a change to it. */
-export function setAccount(account: Account | null): void {
+/** This device just signed in or signed up as `account`. */
+export function signedIn(account: Account): void {
+  generation++;
   if (state.status === "ready") set({ ...state, account });
+}
+
+/**
+ * This device is signed out: by its own sign-out or deletion, or because
+ * an answer to a request begun under `since` found its session gone. A
+ * sign-in or sign-out since then wins, so a late answer cannot sign out
+ * the account that came after.
+ */
+export function signedOut(since: number = generation): void {
+  if (since !== generation) return;
+  generation++;
+  if (state.status === "ready") set({ ...state, account: null });
+}
+
+/** A change to the account, from an answer to a request begun under `since`. Ignored once the device has signed in or out since. */
+export function accountChanged(account: Account, since: number): void {
+  if (since !== generation || state.status !== "ready") return;
+  set({ ...state, account });
 }

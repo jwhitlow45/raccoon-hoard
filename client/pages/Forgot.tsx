@@ -6,6 +6,7 @@ import { Link } from "../components/Link.tsx";
 import { Notice, NoticeActions } from "../components/Notice.tsx";
 import { commonWords, signUpSlowedWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, forgotPassword } from "../lib/api.ts";
+import { outcomeReplacesControl } from "../lib/outcomeFocus.ts";
 import { space } from "../lib/theme.ts";
 
 const TITLE = "Forgot password";
@@ -54,10 +55,11 @@ function ForgotForm({ onSent }: { onSent: () => void }) {
     setError(null);
     try {
       await forgotPassword(email);
+      outcomeReplacesControl();
       onSent();
     } catch (err) {
       setBusy(false);
-      if (!(err instanceof ApiError)) setError({ field: null, text: WORDS.network });
+      if (!(err instanceof ApiError)) setError({ field: null, text: commonWords(err) });
       else if (err.code === "rate_limited") setError({ field: null, text: signUpSlowedWords(err.detail.limit, err.retryAfter) });
       else if (err.code === "invalid_body") setError({ field: "email", text: WORDS.badEmail });
       else setError({ field: null, text: commonWords(err) });

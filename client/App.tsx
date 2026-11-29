@@ -6,7 +6,7 @@ import { DayOne } from "./components/DayOne.tsx";
 import { EmptySection } from "./components/EmptySection.tsx";
 import { card, muted, pageHeading } from "./components/Form.tsx";
 import { SignedOutShell } from "./components/SignedOutShell.tsx";
-import { WORDS } from "./lib/accountWords.ts";
+import { commonWords } from "./lib/accountWords.ts";
 import { navigate, useLocation } from "./lib/navigation.ts";
 import { needsSession, parseRoute, signInPath } from "./lib/router.ts";
 import { HOME, type Section } from "./lib/sections.ts";
@@ -57,7 +57,7 @@ export function App() {
       </p>
     );
   }
-  if (session.status === "failed") return <Unreachable />;
+  if (session.status === "failed") return <Unreachable error={session.error} />;
   if (redirect !== null) return null;
 
   if (route.name === "signIn") {
@@ -89,7 +89,7 @@ export function App() {
         {(narrow) => (
           <>
             {banner(narrow)}
-            <Account account={account} narrow={narrow} />
+            <Account account={account} narrow={narrow} email={session.config.email} />
           </>
         )}
       </CampaignShell>
@@ -111,7 +111,8 @@ export function App() {
 /** The Account page in the shell's breadcrumb. It is no section of the campaign, so no index row is current on it. */
 const ACCOUNT: Section = { slug: "account", label: "Account", mark: HOME.mark, empty: "" };
 
-function Unreachable() {
+/** The boot's own failure: unreachable only when no answer came, and otherwise what the answer said, such as a limit. */
+function Unreachable({ error }: { error: unknown }) {
   return (
     <SignedOutShell>
       <section aria-labelledby="unreachable-title" style={card()}>
@@ -119,7 +120,7 @@ function Unreachable() {
           Raccoon Hoard
         </h1>
         <p role="status" style={muted}>
-          {WORDS.network}
+          {commonWords(error)}
         </p>
         <Button kind="primary" onClick={() => void loadSession()} style={{ alignSelf: "flex-start" }}>
           Try again

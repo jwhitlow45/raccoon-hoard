@@ -7,7 +7,8 @@ import { Notice, NoticeActions } from "../components/Notice.tsx";
 import { commonWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, confirmEmail } from "../lib/api.ts";
 import { forgetLinkSecret } from "../lib/linkFragment.ts";
-import { setAccount } from "../lib/session.ts";
+import { accountChanged, sessionGeneration } from "../lib/session.ts";
+import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { refused, useLinkCheck, type LinkState } from "../lib/useLinkCheck.ts";
 
 const TITLE = "Confirm email";
@@ -34,7 +35,7 @@ export function Confirm({ account }: { account: Account | null }) {
   }
   switch (state.status) {
     case "checking":
-      return <Notice title={TITLE} text={WORDS.checkingLink} />;
+      return <Notice title={TITLE} text={WORDS.checkingLink} waiting />;
     case "failed":
       return (
         <Notice title={TITLE} text={state.text}>
@@ -54,22 +55,26 @@ function ConfirmStep({ token, info, account, settle, onConfirmed }: { token: str
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
+  const confirmRef = useRef<HTMLButtonElement>(null);
+  useOutcomeFocus(confirmRef);
 
   async function confirm() {
     if (busy) return;
     setBusy(true);
     setError(null);
+    const since = sessionGeneration();
     try {
       const email = await confirmEmail(token);
       forgetLinkSecret();
       // The banner on this device goes too, when it is signed in to the account.
-      if (account && account.email === email) setAccount({ ...account, emailConfirmed: true });
+      if (account && account.email === email) accountChanged({ ...account, emailConfirmed: true }, since);
+      outcomeReplacesControl();
       onConfirmed();
     } catch (err) {
       setBusy(false);
       if (err instanceof ApiError && err.code === "link_gone") settle(refused(err, false));
       else {
-        setError(err instanceof ApiError ? commonWords(err) : WORDS.network);
+        setError(commonWords(err));
         statusRef.current?.focus();
       }
     }
@@ -82,7 +87,7 @@ function ConfirmStep({ token, info, account, settle, onConfirmed }: { token: str
       </h1>
       <p style={{ margin: 0, ...breaksAnywhere }}>{info.email}</p>
       <StatusLine message={error} drawn statusRef={statusRef} />
-      <Button kind="primary" aria-busy={busy || undefined} onClick={() => void confirm()} style={{ alignSelf: "flex-start" }}>
+      <Button ref={confirmRef} kind="primary" aria-busy={busy || undefined} onClick={() => void confirm()} style={{ alignSelf: "flex-start" }}>
         Confirm
       </Button>
     </section>

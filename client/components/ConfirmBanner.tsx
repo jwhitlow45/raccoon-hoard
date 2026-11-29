@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import type { Account } from "#shared/accounts.ts";
 import { commonWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, sendConfirmLink } from "../lib/api.ts";
-import { setAccount } from "../lib/session.ts";
+import { sessionGeneration, signedOut } from "../lib/session.ts";
 import { color, leading, radius, space } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { breaksAnywhere, StatusLine } from "./Form.tsx";
@@ -24,15 +24,16 @@ export function ConfirmBanner({ account, narrow }: { account: Account; narrow: b
     if (busy) return;
     setBusy(true);
     setMessage(null);
+    const since = sessionGeneration();
     try {
       await sendConfirmLink();
       setMessage({ text: WORDS.linkSent, tone: "info" });
     } catch (err) {
       if (err instanceof ApiError && err.code === "no_session") {
-        setAccount(null);
+        signedOut(since);
         return;
       }
-      const text = !(err instanceof ApiError) ? WORDS.network : err.code === "rate_limited" ? WORDS.linksSlowed : commonWords(err);
+      const text = err instanceof ApiError && err.code === "rate_limited" ? WORDS.linksSlowed : commonWords(err);
       setMessage({ text, tone: "error" });
       statusRef.current?.focus();
     } finally {

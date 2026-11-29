@@ -111,7 +111,8 @@ describe("the owner's invite to a signed-in account", () => {
       await page.getByRole("button", { name: "Use a suggested password" }).tap();
       const suggested = await page.getByLabel("Password", { exact: true }).inputValue();
       assert.match(suggested, /^[a-z]+(-[a-z]+){4}$/, "five words");
-      await page.getByText(suggested, { exact: true }).waitFor();
+      // In a live region, so a screen reader reads the words out while focus stays on the button.
+      await page.getByRole("status").filter({ hasText: `Your password: ${suggested}` }).waitFor();
       await layoutOk(page, PHONE, "flow-sign-up-suggested");
       await page.getByRole("button", { name: "Create account" }).tap();
       await page.waitForURL(`${server.origin}/`);
@@ -173,6 +174,19 @@ describe("the owner's invite to a signed-in account", () => {
       await fill(page, { Email: existing.email, Password: PASSWORD });
       await page.getByRole("button", { name: "Sign in" }).tap();
       await page.waitForURL(`${server.origin}/`);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("an invite link whose path starts with // still opens the app, on this origin", async () => {
+    const { context, page } = await open(PHONE, `//evil.example/x#invite=${"A".repeat(43)}`);
+    try {
+      await page.getByRole("heading", { name: "Sign in" }).waitFor();
+      const url = new URL(page.url());
+      assert.equal(url.origin, server.origin);
+      assert.equal(url.hash, "");
+      assert.equal(new URL((await firstRender(page)) ?? "").hash, "", "the invite left the address bar before the first render");
     } finally {
       await context.close();
     }
@@ -265,6 +279,7 @@ for (const size of WIDTHS) {
         const closed = await open(size, "/signup");
         try {
           await closed.page.getByText("This server isn't taking new accounts.").waitFor();
+          await layoutOk(closed.page, size, "sign-up-closed");
         } finally {
           await closed.context.close();
         }
@@ -299,6 +314,59 @@ for (const size of WIDTHS) {
         await layoutOk(page, size, "forgot-no-email");
       } finally {
         await context.close();
+      }
+    });
+
+    test("Sign up: slowed and busy, and a server that answers with a limit or a failure rather than not at all", async () => {
+      const path = (await makeInvite(server)).slice(server.origin.length);
+      const { context, page } = await open(size, path);
+      try {
+        await page.getByRole("button", { name: "Create account" }).waitFor();
+        await fill(page, { Email: newAddress("slowed"), "Display name": "Bree", Password: PASSWORD });
+        // 28 failures or more in the last 15 minutes: each retry waits minutes.
+        await db.query("insert into rate_events (key, at) select 'signin:ip:127.0.0.1', now() from generate_series(1, 28)");
+        try {
+          await page.getByRole("button", { name: "Create account" }).click();
+          await page.getByText(/^Too many tries from your network\. Try again in \d+ minutes\.$/).waitFor();
+          await layoutOk(page, size, "sign-up-slowed");
+        } finally {
+          await db.query("delete from rate_events where key = 'signin:ip:127.0.0.1'");
+        }
+
+        // A full hashing queue cannot be made on demand, so its answer is.
+        await page.route("**/api/sign-up/invite", (route) => route.fulfill({ status: 429, headers: { "retry-after": "2" }, json: { error: "busy" } }));
+        await page.getByRole("button", { name: "Create account" }).click();
+        await page.getByText("The server is busy. Try again in a moment.").waitFor();
+        await layoutOk(page, size, "sign-up-busy");
+      } finally {
+        await context.close();
+      }
+
+      // The invite check and the boot, each answered with a limit and then a failure: neither reads as an unreachable server.
+      for (const [url, name] of [
+        ["**/api/sign-up-invites/check", "invite-check"],
+        ["**/api/config", "boot"],
+      ] as const) {
+        for (const [answer, words] of [
+          [{ status: 429, headers: { "retry-after": "240" }, json: { error: "rate_limited" } }, "Too many tries from your network. Try again in 4 minutes."],
+          [{ status: 500, json: { error: "internal" } }, "Something went wrong. Try again in a moment."],
+        ] as const) {
+          const context = await browser.newContext({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: 2, isMobile: size.phone, hasTouch: size.phone });
+          try {
+            const page = await context.newPage();
+            // Every API read is answered here, so these loads spend none of the address's 120 requests a minute that the other tests share.
+            await page.route("**/api/config", (route) => route.fulfill({ json: { signup: "invite", email: false, turnstileSiteKey: null } }));
+            await page.route("**/api/account", (route) => route.fulfill({ status: 401, json: { error: "no_session" } }));
+            await page.route(url, (route) => route.fulfill(answer));
+            await page.goto(`${server.origin}/signup#invite=${"A".repeat(43)}`);
+            await page.getByText(words).waitFor();
+            assert.equal(await page.getByText("Can't reach the server. Check your connection and try again.").count(), 0);
+            await page.getByRole("button", { name: "Try again" }).waitFor();
+            await layoutOk(page, size, `sign-up-${name}-${answer.status}`);
+          } finally {
+            await context.close();
+          }
+        }
       }
     });
 

@@ -8,9 +8,10 @@ import { commonWords, passwordWords, PASSWORD_REASONS, WORDS } from "../lib/acco
 import { ApiError, resetPassword } from "../lib/api.ts";
 import { forgetLinkSecret } from "../lib/linkFragment.ts";
 import { navigate } from "../lib/navigation.ts";
-import { setAccount } from "../lib/session.ts";
+import { sessionGeneration, signedOut } from "../lib/session.ts";
 import { leaveSignInHint } from "../lib/signInHint.ts";
 import { space } from "../lib/theme.ts";
+import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { refused, useLinkCheck, type LinkState } from "../lib/useLinkCheck.ts";
 
 const TITLE = "Reset password";
@@ -27,7 +28,7 @@ export function Reset({ account }: { account: Account | null }) {
   const { state, retry, settle } = useLinkCheck("reset", true);
   switch (state.status) {
     case "checking":
-      return <Notice title={TITLE} text={WORDS.checkingLink} />;
+      return <Notice title={TITLE} text={WORDS.checkingLink} waiting />;
     case "failed":
       return (
         <Notice title={TITLE} text={state.text}>
@@ -58,6 +59,7 @@ function ResetForm({ token, info, account, settle }: { token: string; info: Link
   const passwordRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
   useFocusOnError(error, { password: passwordRef }, statusRef);
+  useOutcomeFocus(passwordRef);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -68,16 +70,19 @@ function ResetForm({ token, info, account, settle }: { token: string; info: Link
     }
     setBusy(true);
     setError(null);
+    const since = sessionGeneration();
     try {
       await resetPassword(token, password);
       forgetLinkSecret();
       leaveSignInHint({ email: info.email, notice: WORDS.passwordSaved });
       // Every session of the account ended, this device's too when it was signed in to it.
-      if (account?.email === info.email) setAccount(null);
+      if (account?.email === info.email) signedOut(since);
+      // Sign in's words say the password was saved, in place of this form.
+      outcomeReplacesControl();
       navigate("/signin", { replace: true });
     } catch (err) {
       setBusy(false);
-      if (!(err instanceof ApiError)) setError({ field: null, text: WORDS.network });
+      if (!(err instanceof ApiError)) setError({ field: null, text: commonWords(err) });
       else if (err.code === "link_gone") settle(refused(err, false));
       else if (err.code === "password_rejected") setError({ field: "password", text: passwordWords(err.detail.reason) });
       else if (err.code === "invalid_body") setError({ field: "password", text: PASSWORD_REASONS.too_long });

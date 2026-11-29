@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, CSSProperties } from "react";
+import type { ButtonHTMLAttributes, CSSProperties, Ref } from "react";
 import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
 
 /**
@@ -11,7 +11,12 @@ import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
  * a label that does not fit gets a shorter word, never a second line
  * (rule 11).
  */
-export function Button({ kind = "secondary", armed = false, style, ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { kind?: "primary" | "secondary" | "danger"; armed?: boolean }) {
+export function Button({
+  kind = "secondary",
+  armed = false,
+  style,
+  ...rest
+}: ButtonHTMLAttributes<HTMLButtonElement> & { kind?: "primary" | "secondary" | "danger"; armed?: boolean; ref?: Ref<HTMLButtonElement> }) {
   const look: CSSProperties =
     kind === "primary"
       ? { background: color.crest, color: color.ink, border: 0, fontWeight: weight.bold }

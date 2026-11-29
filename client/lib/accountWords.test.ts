@@ -1,0 +1,21 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { commonWords, reauthSlowedWords, WORDS } from "./accountWords.ts";
+import { ApiError } from "./api.ts";
+
+/** The words a screen shows for a failure it has none of its own for (docs/design/m1-accounts.md, Appendix F). */
+
+test("only a request that got no answer reads as an unreachable server", () => {
+  assert.equal(commonWords(new ApiError(0, "network", null)), WORDS.network);
+  assert.equal(commonWords(new ApiError(429, "busy", 2)), WORDS.busy);
+  assert.equal(commonWords(new ApiError(429, "rate_limited", 240)), "Too many tries from your network. Try again in 4 minutes.");
+  assert.equal(commonWords(new ApiError(429, undefined, null)), "Too many tries from your network. Try again in 1 minute.");
+  for (const err of [new ApiError(500, "internal", null), new ApiError(503, undefined, null), new ApiError(404, "not_found", null), new TypeError("not JSON"), "thrown text"]) {
+    assert.equal(commonWords(err), WORDS.failed, String(err));
+  }
+});
+
+test("a sensitive change's slowed words offer Forgot password only on a server with email", () => {
+  assert.equal(reauthSlowedWords(true), "Too many tries. If you don't recognize a device, sign it out from Signed-in devices, or use Forgot password.");
+  assert.equal(reauthSlowedWords(false), "Too many tries. If you don't recognize a device, sign it out from Signed-in devices, or ask the person who runs this server to reset your password.");
+});

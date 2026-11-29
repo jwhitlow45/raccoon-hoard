@@ -6,7 +6,8 @@ import { Link } from "../components/Link.tsx";
 import { commonWords, PASSWORD_REASONS, slowedWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, signIn } from "../lib/api.ts";
 import { navigate } from "../lib/navigation.ts";
-import { setAccount } from "../lib/session.ts";
+import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
+import { signedIn } from "../lib/session.ts";
 import { clearSignInHint, signInHint } from "../lib/signInHint.ts";
 import { space } from "../lib/theme.ts";
 
@@ -30,6 +31,8 @@ export function SignIn({ next, config }: { next: string; config: ServerConfig })
   const passwordRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
   useFocusOnError(error, { email: emailRef, password: passwordRef }, statusRef);
+  // After a reset, the words saying the password was saved.
+  useOutcomeFocus(statusRef, hint !== null);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -42,7 +45,7 @@ export function SignIn({ next, config }: { next: string; config: ServerConfig })
     setBusy(true);
     setError(null);
     try {
-      setAccount(await signIn({ email, password }));
+      signedIn(await signIn({ email, password }));
       navigate(next, { replace: true });
     } catch (err) {
       setBusy(false);
@@ -78,7 +81,7 @@ export function SignIn({ next, config }: { next: string; config: ServerConfig })
 }
 
 function signInError(err: unknown): FormError {
-  if (!(err instanceof ApiError)) return { field: null, text: WORDS.network };
+  if (!(err instanceof ApiError)) return { field: null, text: commonWords(err) };
   switch (err.code) {
     case "wrong_sign_in":
       return { field: "password", text: WORDS.wrongSignIn };

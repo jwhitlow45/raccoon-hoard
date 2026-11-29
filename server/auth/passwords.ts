@@ -1,4 +1,5 @@
 import { PASSWORD_MAX, passwordProblem, type PasswordHasher, type PasswordProblem } from "#core/server/passwords.ts";
+import { NEW_PASSWORD_MIN } from "#shared/accounts.ts";
 
 /**
  * Account passwords: Hoard's rules for a new password, and hashing of the
@@ -12,8 +13,8 @@ import { PASSWORD_MAX, passwordProblem, type PasswordHasher, type PasswordProble
  * minimum a parameter of core's check is a candidate for raccoon-core later.
  */
 
-export { PASSWORD_MAX };
-export const NEW_PASSWORD_MIN = 15;
+// The minimum lives in shared/accounts.ts, so the pages refuse a short password by the same count.
+export { NEW_PASSWORD_MIN, PASSWORD_MAX };
 
 /** Why a new password is refused. The breached-password check adds `breached` in a later commit. */
 export type PasswordRejection = PasswordProblem | "too_personal";

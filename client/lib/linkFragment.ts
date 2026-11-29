@@ -39,12 +39,17 @@ export function parseLinkFragment(hash: string): LinkSecret | null {
 const CARRIES_SECRET = /(^#|&)(invite|token)=/;
 
 /** Takes the link's secret out of the address, keeping it for its page. */
-export function captureLinkFragment(loc: Pick<Location, "pathname" | "search" | "hash">, replace: (url: string) => void): void {
+export function captureLinkFragment(loc: Pick<Location, "href" | "hash">, replace: (url: string) => void): void {
   const hash = loc.hash;
   if (!CARRIES_SECRET.test(hash)) return;
   // Read before the address changes, since `loc` is usually the live location.
   taken = parseLinkFragment(hash);
-  replace(loc.pathname + loc.search);
+  // The whole address, not the path: a path such as `//evil.example/x`
+  // would resolve to another origin, which `replaceState` refuses by
+  // throwing before the app first renders.
+  const url = new URL(loc.href);
+  url.hash = "";
+  replace(url.href);
   for (const listener of listeners) listener();
 }
 

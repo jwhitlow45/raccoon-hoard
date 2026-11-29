@@ -71,7 +71,7 @@ after(async () => {
  * recording the address bar at each of the app's renders, as
  * accounts.e2e.ts does.
  */
-async function open(size: Size, at: string, opts: { account?: TestAccount } = {}): Promise<{ context: BrowserContext; page: Page; ip: string }> {
+async function open(size: Size, at: string, opts: { account?: TestAccount; prepare?: (page: Page) => Promise<void> } = {}): Promise<{ context: BrowserContext; page: Page; ip: string }> {
   const ip = visitorIp();
   const context = await browser.newContext({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: 2, isMobile: size.phone, hasTouch: size.phone, extraHTTPHeaders: { "cf-connecting-ip": ip } });
   if (opts.account) await useSession(context, server, opts.account);
@@ -91,6 +91,7 @@ async function open(size: Size, at: string, opts: { account?: TestAccount } = {}
   const watch = new ConsoleWatch();
   watch.attach(page);
   consoles.push(watch);
+  await opts.prepare?.(page);
   await page.goto(server.origin + at);
   await page.locator("section, header").first().waitFor();
   return { context, page, ip };
@@ -109,6 +110,11 @@ async function layoutOk(page: Page, size: Size, name: string): Promise<void> {
 
 async function focusedId(page: Page): Promise<string | undefined> {
   return page.evaluate(() => (globalThis as unknown as { document: { activeElement: { id: string } | null } }).document.activeElement?.id);
+}
+
+/** The words of the element that has focus. */
+async function focusedText(page: Page): Promise<string | null | undefined> {
+  return page.evaluate(() => (globalThis as unknown as { document: { activeElement: { textContent: string | null } | null } }).document.activeElement?.textContent);
 }
 
 /** The next email to `to` with a link to `page`, sent after `after` emails were in the folder. */
@@ -137,6 +143,7 @@ describe("flows end to end", () => {
         await sign.page.getByLabel("Email", { exact: true }).fill(email);
         await sign.page.getByRole("button", { name: "Send sign-up link" }).tap();
         await sign.page.getByText(`Check your email at ${email} for the next step.`).waitFor();
+        assert.equal(await focusedText(sign.page), `Check your email at ${email} for the next step.`, "the words that took the form's place take focus");
       } finally {
         await sign.context.close();
       }
@@ -172,6 +179,7 @@ describe("flows end to end", () => {
       await start.page.getByLabel("Email", { exact: true }).fill(account.email.toUpperCase());
       await start.page.getByRole("button", { name: "Send reset link" }).tap();
       await start.page.getByText("If an account uses that address, we sent a link. It works for 30 minutes.").waitFor();
+      assert.equal(await focusedText(start.page), "If an account uses that address, we sent a link. It works for 30 minutes.");
     } finally {
       await start.context.close();
     }
@@ -185,6 +193,7 @@ describe("flows end to end", () => {
       await page.getByRole("button", { name: "Save password" }).tap();
       await page.waitForURL(`${server.origin}/signin`);
       await page.getByText("Password saved. Every device is signed out. Sign in with your new password.").waitFor();
+      assert.equal(await focusedText(page), "Password saved. Every device is signed out. Sign in with your new password.", "Sign in's words take the form's focus");
       assert.equal(await page.getByLabel("Email", { exact: true }).inputValue(), account.email, "the address is filled in");
       await layoutOk(page, PHONE, "flow-sign-in-after-reset");
       await page.getByLabel("Password", { exact: true }).fill(NEW_PASSWORD);
@@ -212,11 +221,96 @@ describe("flows end to end", () => {
       await home.page.getByText(account.email, { exact: true }).waitFor();
       await home.page.getByRole("button", { name: "Confirm" }).tap();
       await home.page.getByText("Email confirmed.").waitFor();
+      assert.equal(await focusedText(home.page), "Email confirmed.");
       await home.page.getByRole("link", { name: "Back to Home" }).tap();
       await home.page.getByRole("heading", { level: 1, name: "New campaign" }).waitFor();
       assert.equal(await home.page.getByRole("button", { name: "Send link" }).count(), 0, "the banner is gone");
     } finally {
       await home.context.close();
+    }
+  });
+
+  test("a Send link answer that finds its session gone, arriving after another sign-in, signs nobody out", async () => {
+    const account = await emailedAccount(server, MAIL_DIR, { email: newAddress("late-banner"), displayName: "Bree" });
+    const next = await emailedAccount(server, MAIL_DIR, { email: newAddress("late-next"), displayName: "Corin" });
+    await db.query("update users set email_confirmed_at = null where email = $1", [account.email]);
+    const { context, page } = await open(PHONE, "/", { account });
+    try {
+      let release = () => {};
+      let arrived = () => {};
+      const reached = new Promise<void>((resolve) => (arrived = resolve));
+      await page.route("**/api/email/confirm/send", async (route) => {
+        arrived();
+        await new Promise<void>((resolve) => (release = resolve));
+        await route.fulfill({ status: 401, json: { error: "no_session" } });
+      });
+      await page.getByRole("button", { name: "Send link" }).tap();
+      await reached;
+      await page.getByRole("button", { name: "Account: Bree" }).tap();
+      await page.getByRole("button", { name: "Sign out" }).tap();
+      await page.waitForURL(`${server.origin}/signin`);
+      await page.getByLabel("Email", { exact: true }).fill(next.email);
+      await page.getByLabel("Password", { exact: true }).fill(next.password);
+      await page.getByRole("button", { name: "Sign in" }).tap();
+      await page.getByRole("button", { name: "Account: Corin" }).waitFor();
+      release();
+      // Long enough for the late answer to land and for a redirect it caused to run.
+      await page.waitForTimeout(500);
+      assert.notEqual(new URL(page.url()).pathname, "/signin");
+      await page.getByRole("button", { name: "Account: Corin" }).waitFor();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("Try again, a link refused at its step and signing out from a sign-up page each leave focus on what took the control's place", async () => {
+    const size = WIDTHS[3]!;
+    const account = await emailedAccount(server, MAIL_DIR, { email: newAddress("focus") });
+    const sent = devMails(MAIL_DIR).length;
+    await fetch(`${server.origin}/api/password/forgot`, { method: "POST", headers: { "content-type": "application/json", origin: server.origin, "cf-connecting-ip": visitorIp() }, body: JSON.stringify({ email: account.email }) });
+    const link = await nextLink(account.email, "/reset", sent);
+
+    // The first check fails, so Try again is pressed, and the form that
+    // replaces it gets focus once its own check passes.
+    let checks = 0;
+    const failOnce = async (page: Page) => {
+      await page.route("**/api/email-links/check", (route) => (checks++ === 0 ? route.fulfill({ status: 500, json: { error: "internal" } }) : route.continue()));
+    };
+    const retried = await open(size, link, { prepare: failOnce });
+    try {
+      await retried.page.getByRole("button", { name: "Try again" }).focus();
+      await retried.page.keyboard.press("Enter");
+      await retried.page.getByRole("button", { name: "Save password" }).waitFor();
+      assert.equal(await focusedId(retried.page), "password");
+
+      // Refused at Save password, the link's notice takes focus from the form.
+      await retried.page.route("**/api/password/reset", (route) => route.fulfill({ status: 410, json: { error: "link_gone" } }));
+      await retried.page.getByLabel("New password", { exact: true }).fill(NEW_PASSWORD);
+      await retried.page.keyboard.press("Enter");
+      await retried.page.getByText("This link no longer works. Links work once, for 30 minutes.").waitFor();
+      assert.equal(await focusedText(retried.page), "This link no longer works. Links work once, for 30 minutes.");
+    } finally {
+      await retried.context.close();
+    }
+
+    // Sign out on Finish signing up shows the page itself, whose first field takes focus once the link is checked.
+    await admin(server, ["signup-mode", "open"], { DEV_MAIL_DIR: MAIL_DIR });
+    try {
+      const email = newAddress("focus-new");
+      const before = devMails(MAIL_DIR).length;
+      await fetch(`${server.origin}/api/sign-up`, { method: "POST", headers: { "content-type": "application/json", origin: server.origin, "cf-connecting-ip": visitorIp() }, body: JSON.stringify({ email }) });
+      const welcome = await nextLink(email, "/welcome", before);
+      const { context, page } = await open(size, welcome, { account });
+      try {
+        await page.getByRole("button", { name: "Sign out" }).focus();
+        await page.keyboard.press("Enter");
+        await page.getByRole("button", { name: "Create account" }).waitFor();
+        assert.equal(await focusedId(page), "displayName");
+      } finally {
+        await context.close();
+      }
+    } finally {
+      await admin(server, ["signup-mode", "invite"]);
     }
   });
 });
