@@ -221,9 +221,27 @@ Sorted the way RaccoonVTT's `mvp.md` sorts them.
   read a page receives updates but cannot send them.
 - **Bestiary.** The SRD 5.2.1 monsters built in, custom stat blocks, and the
   paste-a-stat-block parser from RaccoonVTT.
-- **Export and import.** A campaign as a zip of Markdown files with images,
-  readable in Obsidian, and a full backup zip that imports into another
-  server.
+- **Your data is yours, on any server.** J: "each campaign should support a
+  data export so people own their data even if on an instance they don't
+  run themselves". Every campaign exports, and the export imports into any
+  other Hoard server, so nobody depends on whoever runs their server.
+  - **A DM's export** holds the whole campaign: pages, fields, secrets with
+    their audiences and reveal history, sessions and logs, notes the DM may
+    read, stat blocks and images. Players' "only me" notes are never in it.
+  - **A player's export** holds what that player can read, plus all of
+    their own notes, "only me" included. An account's export gathers every
+    campaign it belongs to.
+  - **The format** is a zip with a versioned, documented JSON file, a
+    Markdown copy of every page readable in Obsidian, and the images. Older
+    exports keep importing after the format changes, through migration steps
+    as RaccoonVTT's room format has.
+  - **Import** creates a new campaign owned by the person importing. Members
+    come across as placeholders with their names, and the DM invites each
+    real person to take over their placeholder, so reveals and authorship
+    survive the move. Imported images are processed again as untrusted
+    uploads. A Markdown folder or Obsidian vault imports too, as pages.
+  - Round-trip tests check that export, then import, then export again gives
+    the same campaign.
 - **Phones first.** The same layout rules as RaccoonVTT: 44 px touch
   targets, 16 px inputs, installable web app, light and dark themes, the
   OS's reduced motion setting respected.
@@ -537,6 +555,8 @@ J's answers on 2026-11-29:
 6. **Name: Raccoon Hoard** ([section 13](#13-names)).
 7. **Game systems.** D&D 2024 first, with 2014 and other common RPGs
    planned ([Other editions and game systems](#other-editions-and-game-systems)).
+8. **Data ownership.** Every campaign exports and imports, for DMs and for
+   players, on any server ([section 5](#5-features)).
 
 ## 13. Names
 
