@@ -41,6 +41,9 @@ export default defineConfig({
     outDir: "../dist",
     emptyOutDir: true,
     sourcemap: true,
+    // The licenses of every package bundled into the client, such as
+    // React's MIT notice, which minifying drops from the code itself.
+    license: { fileName: "LICENSES.md" },
   },
   server: {
     port: 5180,

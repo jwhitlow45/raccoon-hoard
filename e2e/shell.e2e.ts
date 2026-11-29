@@ -180,7 +180,15 @@ describe("the build's notices", () => {
     assert.equal(res.status, 200);
     const served = await res.text();
     assert.equal(served, readFileSync(new URL("../CREDITS.md", import.meta.url), "utf8"));
-    assert.match(served, /## Interface icons[\s\S]*ISC License/);
+    assert.match(served, /## Interface icons[\s\S]*ISC License[\s\S]*Cole Bemis/);
+  });
+
+  test("the built app serves the licenses of the packages bundled into it", async () => {
+    const res = await fetch(`${server.origin}/LICENSES.md`);
+    assert.equal(res.status, 200);
+    const served = await res.text();
+    for (const name of ["react", "react-dom", "scheduler"]) assert.match(served, new RegExp(`## ${name} - .*\\(MIT\\)`), name);
+    assert.match(served, /Permission is hereby granted, free of charge/);
   });
 });
 

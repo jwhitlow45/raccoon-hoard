@@ -7,7 +7,9 @@ cropping.
 
 Raccoon Hoard's own code is under the GNU Affero General Public License
 v3.0 (see [LICENSE](LICENSE)). Everything listed here keeps its own license,
-named with it.
+named with it. The build carries this file, and beside it `LICENSES.md`,
+which the build writes with the license of every package bundled into the
+client, such as React's.
 
 Apart from the interface icons below, the app ships no third-party art or
 game content yet. Each file added gets a section here, with a table of its
