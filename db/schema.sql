@@ -33,3 +33,71 @@ begin
     raise exception 'This database was set up by a newer Raccoon Hoard (database format %). Run that version or a later one.', stored;
   end if;
 end $$;
+
+-- Accounts (docs/design/m1-accounts.md, section 1). Every table here is new,
+-- so an older build of format 1 ignores them and the format stays 1. The
+-- tables a later step of that milestone first uses are here too, so this
+-- part of the file lands once.
+
+create table if not exists server_settings (
+  one boolean primary key default true check (one),  -- a single row
+  signup_mode text not null default 'invite' check (signup_mode in ('open', 'invite', 'closed')),
+  updated_at timestamptz not null default now()
+);
+insert into server_settings (one) values (true) on conflict (one) do nothing;
+
+create table if not exists users (
+  id uuid primary key,
+  email text not null unique check (email = lower(btrim(email))),  -- normalizeEmail()'s form
+  email_confirmed_at timestamptz,         -- set only by a link, so always null on a server without SMTP
+  display_name text not null,
+  password_hash text not null,            -- argon2id PHC string of the password's NFC form
+  auth_epoch int not null default 1,      -- raised by every password change, reset and email change, which voids every
+                                          -- reset and email change link and every sign-in or change checked before it
+  created_at timestamptz not null default now()
+);
+
+create table if not exists auth_sessions (
+  id uuid primary key,
+  user_id uuid not null references users on delete cascade,
+  token_hash bytea not null unique,       -- sha256 of the cookie's 32 random bytes
+  device_label text not null,             -- "Safari on iPhone", never the user agent itself
+  created_at timestamptz not null default now(),
+  last_seen_at timestamptz not null default now(),
+  expires_at timestamptz not null         -- 180 days after last use
+);
+create index if not exists auth_sessions_user on auth_sessions (user_id, last_seen_at);
+
+create table if not exists signup_invites (
+  id uuid primary key,
+  token_hash bytea not null unique,
+  note text,                              -- the owner's own label, shown only by the admin command
+  max_uses int not null check (max_uses between 1 and 50),
+  uses int not null default 0,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null,
+  revoked_at timestamptz,
+  check (uses between 0 and max_uses)
+);
+
+create table if not exists email_tokens (
+  token_hash bytea primary key,
+  purpose text not null check (purpose in ('signup', 'confirm', 'reset', 'email_change')),
+  email text not null,                    -- where the link went, and the only address it can prove
+  user_id uuid references users on delete cascade,
+  auth_epoch int,
+  signup_invite_id uuid references signup_invites on delete cascade,
+  session_id uuid references auth_sessions on delete set null,  -- 'email_change' only: the session that asked
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null,
+  used_at timestamptz,
+  check ((purpose = 'signup') = (user_id is null)),
+  check ((purpose in ('reset', 'email_change')) = (auth_epoch is not null))
+);
+create index if not exists email_tokens_user on email_tokens (user_id, purpose);
+create index if not exists email_tokens_email on email_tokens (email, purpose);
+
+-- The slow limits' counts (section 6 of the same note). A key never holds
+-- an email address: an HMAC stands in for one.
+create table if not exists rate_events (key text not null, at timestamptz not null);
+create index if not exists rate_events_key_at on rate_events (key, at);

@@ -33,6 +33,7 @@ dist
 **/*.itest.ts
 server/testing.ts
 server/itesting.ts
+server/fixtures
 core/testing
 # The sync script runs from a checkout, never in the image. core/'s license,
 # credits and VERSION stay, since they travel with the code.
