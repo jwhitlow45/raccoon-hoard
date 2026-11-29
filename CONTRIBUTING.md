@@ -1,15 +1,22 @@
 # Contributing
 
-Raccoon Hoard is a self-hosted campaign notebook for D&D groups playing the
-2024 rules. It is a sibling of [RaccoonVTT](https://github.com/jwhitlow45/raccoon-vtt)
-and follows the same rules for licensing, art and game content.
+Raccoon Hoard is a self-hosted campaign notebook for D&D groups, starting
+with the 2024 rules. It is a sibling of [RaccoonVTT](https://github.com/jwhitlow45/raccoon-vtt)
+and follows the same rules for licensing, art, game content and security.
 
 Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).
-[GOVERNANCE.md](GOVERNANCE.md) explains how decisions are made.
+[GOVERNANCE.md](GOVERNANCE.md) explains how decisions are made, and
+[docs/design/policies.md](docs/design/policies.md) lists every project
+policy and where it comes from.
 
 Every new feature and every bug fix must add tests to the automated suite:
 at least one that fails without the change. A pull request without them is
-not merged.
+not merged. Every change must pass the required **CI passed** check.
+
+Code follows the [coding standards](docs/development.md#coding-standards), and docs follow
+[Writing the docs](docs/writing.md). Update the docs in the same change
+that adds, changes or removes what they describe. Security reports go
+through [SECURITY.md](SECURITY.md), never a public issue.
 
 Use Conventional Commits: one line, lowercase after the colon, with an
 optional lowercase scope. For example, `fix(notes): keep a secret hidden
