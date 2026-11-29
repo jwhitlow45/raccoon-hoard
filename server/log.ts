@@ -34,8 +34,12 @@ export const REDACTED = "[redacted]";
  */
 const EMAIL = /[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.)+[A-Za-z]{2,63}/g;
 
-/** The user and password in a URL such as `postgres://hoard:pw@postgres:5432/hoard`, whose host need not look like an email's. */
-const URL_USERINFO = /:\/\/[^\s/?#@]+@/g;
+/**
+ * The user and password in a URL such as `postgres://hoard:pw@postgres:5432/hoard`,
+ * whose host need not look like an email's. The match runs to the last `@`
+ * before the path, since pg takes a raw `@` inside the password.
+ */
+const URL_USERINFO = /:\/\/[^\s/?#]+@/g;
 
 /**
  * The credential after a scheme such as `Bearer` or `Basic`. A word after
@@ -102,11 +106,20 @@ export function scrubValue(value: unknown, depth = 0, ancestors = new WeakSet<ob
   }
 }
 
+/**
+ * An integer too big for a double, kept as the digits pino wrote. A BigInt
+ * reaches the line as bare digits (a child logger's bindings included), and
+ * JSON.parse would round it.
+ */
+function bigIntegerAsText(_key: string, value: unknown, context?: { source?: string }): unknown {
+  return typeof value === "number" && !Number.isSafeInteger(value) && context?.source !== undefined && /^-?\d+$/.test(context.source) ? context.source : value;
+}
+
 /** A finished line, scrubbed again as a whole. A line that is not JSON gets the text patterns alone. */
 export function scrubLine(line: string): string {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(line);
+    parsed = JSON.parse(line, bigIntegerAsText as (key: string, value: unknown) => unknown);
   } catch {
     return scrubText(line);
   }

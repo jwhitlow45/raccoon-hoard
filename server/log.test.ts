@@ -42,6 +42,8 @@ describe("scrubbing", () => {
     assert.equal(scrubText("postgres://hoard:hunter2@postgres:5432/hoard"), `postgres://${REDACTED}@postgres:5432/hoard`);
     assert.equal(scrubText("smtp://mailer:hunter2@smtp.example.com:587"), `smtp://${REDACTED}@smtp.example.com:587`);
     assert.equal(scrubText("https://example.com/a?b=c"), "https://example.com/a?b=c");
+    assert.equal(scrubText("connect to postgres://hoard:p@ss-tail@postgres:5432/hoard failed"), `connect to postgres://${REDACTED}@postgres:5432/hoard failed`);
+    assert.equal(scrubText("https://example.com/a@b"), "https://example.com/a@b");
   });
 
   test("a credential after its scheme is replaced, however it is spelled", () => {
@@ -139,6 +141,8 @@ describe("the app's log", () => {
       bytes.info("buffer child line");
       (bytes as unknown as { setBindings(bindings: object): void }).setBindings({ raw: Buffer.from(CANARY.cookie) });
       bytes.info("buffer bound line");
+      req.log.info({ big: 12345678901234567890n }, "big line");
+      req.log.child({ bigBound: 12345678901234567891n }).info("big child line");
       return { ok: true };
     });
     await app.ready();
@@ -196,5 +200,10 @@ describe("the app's log", () => {
       const entry = log.entries().find((e) => e.msg === msg);
       assert.equal(entry?.raw, `[${CANARY.cookie.length} bytes]`, msg);
     }
+  });
+
+  test("a BigInt keeps every digit, in a line's fields and in a child's bindings", () => {
+    assert.equal(log.entries().find((e) => e.msg === "big line")?.big, "12345678901234567890");
+    assert.equal(log.entries().find((e) => e.msg === "big child line")?.bigBound, "12345678901234567891");
   });
 });
