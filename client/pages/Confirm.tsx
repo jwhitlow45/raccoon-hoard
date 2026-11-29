@@ -6,7 +6,7 @@ import { Link } from "../components/Link.tsx";
 import { Notice, NoticeActions } from "../components/Notice.tsx";
 import { commonWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, confirmEmail } from "../lib/api.ts";
-import { forgetLinkSecret, useLinkSecret } from "../lib/linkFragment.ts";
+import { forgetLinkSecret, useLinkOutcome, useLinkSecret } from "../lib/linkFragment.ts";
 import { accountChanged, reloadAccount, sessionGeneration } from "../lib/session.ts";
 import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { refused, useLinkCheck, type LinkState } from "../lib/useLinkCheck.ts";
@@ -31,7 +31,7 @@ const OUTCOME_WORDS: Record<Outcome, string> = { confirmed: WORDS.emailConfirmed
 export function Confirm({ account }: { account: Account | null }) {
   const { state, retry, settle } = useLinkCheck("confirm", true);
   const change = useLinkSecret()?.kind === "change";
-  const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const [outcome, setOutcome] = useLinkOutcome<Outcome>();
   if (outcome) {
     return (
       <Notice title={TITLE} text={OUTCOME_WORDS[outcome]} tone={outcome === "taken" ? "muted" : "info"}>

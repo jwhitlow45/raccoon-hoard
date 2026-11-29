@@ -8,7 +8,7 @@ import { useTurnstile } from "../components/Turnstile.tsx";
 import { commonWords, passwordWords, PASSWORD_REASONS, signUpSent, signUpSlowedWords, slowedWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, inviteWorks, signUpByEmail, signUpWithInvite } from "../lib/api.ts";
 import { checkRefusal, checkSend } from "../lib/challenge.ts";
-import { forgetLinkSecret, useLinkSecret } from "../lib/linkFragment.ts";
+import { forgetLinkSecret, useLinkOutcome, useLinkSecret } from "../lib/linkFragment.ts";
 import { navigate } from "../lib/navigation.ts";
 import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { signedIn } from "../lib/session.ts";
@@ -35,7 +35,7 @@ export function SignUp({ config, account }: { config: ServerConfig; account: Acc
   const [checkFailed, setCheckFailed] = useState<{ error: unknown } | null>(null);
   const [attempt, setAttempt] = useState(0);
   // Kept here, since sending drops the invite, which would show the page without one.
-  const [sentTo, setSentTo] = useState<string | null>(null);
+  const [sentTo, setSentTo] = useLinkOutcome<string>();
 
   useEffect(() => {
     if (invite === null || account) return;

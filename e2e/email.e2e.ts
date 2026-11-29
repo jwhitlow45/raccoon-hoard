@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import path from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Page } from "playwright-core";
+import { sha256 } from "#core/server/tokens.ts";
 import { admin, clearLoopbackLimits, devMails, emailedAccount, linkInMail, makeInvite, newAddress, PASSWORD, signInCookie, stillSignedIn, useSession, visitorIp, type TestAccount } from "./accounts.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, ROOT, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
@@ -241,6 +242,54 @@ describe("flows end to end", () => {
       assert.equal(await home.page.getByRole("button", { name: "Send link" }).count(), 0, "the banner is gone");
     } finally {
       await home.context.close();
+    }
+  });
+
+  test("a new link opened in the same tab after Confirm or Send sign-up link shows that link, not the last one's outcome", async () => {
+    /** A confirmation link to an account's address, made as the banner's Send link makes one. */
+    const confirmLink = async (email: string): Promise<string> => {
+      const token = randomBytes(32).toString("base64url");
+      await db.query("insert into email_tokens (token_hash, purpose, email, user_id, expires_at) select $1, 'confirm', email, id, now() + interval '1 day' from users where email = $2", [sha256(token), email]);
+      return token;
+    };
+    /** Opens a link in the tab that is already showing, as a mail app hands a link to a browser: only the hash changes. */
+    const openInTab = (page: Page, hash: string) => page.evaluate((h) => ((globalThis as unknown as { location: { hash: string } }).location.hash = h), hash);
+    const first = await emailedAccount(server, MAIL_DIR, { email: newAddress("relink-a") });
+    const second = await emailedAccount(server, MAIL_DIR, { email: newAddress("relink-b") });
+    await db.query("update users set email_confirmed_at = null where email = any($1)", [[first.email, second.email]]);
+    const confirm = await open(PHONE, `/confirm#token=${await confirmLink(first.email)}`);
+    try {
+      await confirm.page.getByRole("button", { name: "Confirm" }).tap();
+      await confirm.page.getByText("Email confirmed.").waitFor();
+      await openInTab(confirm.page, `token=${await confirmLink(second.email)}`);
+      await confirm.page.getByText(second.email, { exact: true }).waitFor();
+      assert.equal(await confirm.page.getByText("Email confirmed.").count(), 0, "the last link's outcome is gone");
+      await confirm.page.getByRole("button", { name: "Confirm" }).tap();
+      await confirm.page.getByText("Email confirmed.").waitFor();
+      const { rows } = await db.query<{ n: number }>("select count(*)::int as n from users where email = any($1) and email_confirmed_at is not null", [[first.email, second.email]]);
+      assert.equal(rows[0]?.n, 2);
+      // An email change link that no longer works, opened after that outcome, says so.
+      await openInTab(confirm.page, `change=${"A".repeat(43)}`);
+      await confirm.page.getByText("This link no longer works.", { exact: false }).waitFor();
+      assert.equal(await confirm.page.getByText("Email confirmed.").count(), 0);
+    } finally {
+      await confirm.context.close();
+    }
+
+    const invite = (await makeInvite(server)).slice(server.origin.length);
+    const another = (await makeInvite(server)).slice(server.origin.length + "/signup".length);
+    const signUp = await open(PHONE, invite);
+    try {
+      const email = newAddress("relink-c");
+      await signUp.page.getByLabel("Email", { exact: true }).fill(email);
+      await signUp.page.getByRole("button", { name: "Send sign-up link" }).click();
+      await signUp.page.getByText(`Check your email at ${email} for the next step.`).waitFor();
+      await openInTab(signUp.page, another);
+      await signUp.page.getByRole("button", { name: "Send sign-up link" }).waitFor();
+      assert.equal(await signUp.page.getByLabel("Email", { exact: true }).inputValue(), "", "a fresh form for the new invite");
+      assert.equal(await signUp.page.getByText(`Check your email at ${email} for the next step.`).count(), 0);
+    } finally {
+      await signUp.context.close();
     }
   });
 

@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 /**
  * The secret a link carries in its fragment: a sign-up invite's
@@ -78,4 +78,23 @@ export function useLinkSecret(): LinkSecret | null {
 export function forgetLinkSecret(): void {
   taken = null;
   for (const listener of listeners) listener();
+}
+
+/**
+ * An outcome a link's page reached, such as "Email confirmed." or the
+ * address a sign-up link went to, bound to the link it came from. It stays
+ * when the page drops that link's spent secret, and goes when another link
+ * opens in the same tab, which changes only the hash, so the page shows
+ * the new link rather than the last one's outcome.
+ */
+export function useLinkOutcome<T>(): [T | null, (outcome: T) => void] {
+  const secret = useLinkSecret();
+  const [held, setHeld] = useState<{ outcome: T; from: LinkSecret | null } | null>(null);
+  // A secret is a new object for each link opened, so any other one is a new link.
+  const stale = held !== null && secret !== null && secret !== held.from;
+  useEffect(() => {
+    if (stale) setHeld(null);
+  }, [stale]);
+  const set = useCallback((outcome: T) => setHeld({ outcome, from: linkSecret() }), []);
+  return [held === null || stale ? null : held.outcome, set];
 }
