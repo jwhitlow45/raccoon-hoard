@@ -439,6 +439,31 @@ describe("with email", () => {
     assert.ok(log.entries().slice(from).some((l) => l.msg === "email dropped" && l.kind === "email_change" && l.accountId === m.id), "dropped, not failed");
   });
 
+  test("a job whose asking session ended voids no older link, for a taken address as for a free one", async () => {
+    const holder = await member();
+    const outcomes: Record<string, unknown> = {};
+    for (const [name, target] of [["free", address()], ["taken", holder.email]] as const) {
+      const m = await member();
+      const keeper = await signIn(m.email);
+      const first = address();
+      assert.equal((await change(keeper, first)).statusCode, 202);
+      const older = changeToken(first);
+      const asker = await signIn(m.email);
+      await holdQueue(transport, app);
+      assert.equal((await change(asker, target, { settle: false })).statusCode, 202);
+      await app.inject({ method: "DELETE", url: "/api/session", remoteAddress: freshIp(), headers: { "sec-fetch-site": "same-origin", cookie: `hoard=${asker}` } });
+      const sentTo = transport.sent.filter((mail) => mail.to === target).length;
+      await releaseQueue(transport, app);
+      outcomes[name] = {
+        older: (await check(older, "confirm")).statusCode,
+        links: await changeLinks(m.id),
+        sent: transport.sent.filter((mail) => mail.to === target).length - sentTo,
+      };
+    }
+    assert.deepEqual(outcomes.free, { older: 200, links: 1, sent: 0 });
+    assert.deepEqual(outcomes.taken, outcomes.free, "the older link of another live session tells nothing about the address");
+  });
+
   test("a taken address at the tap answers 409 email_taken and changes nothing", async () => {
     const m = await member();
     const cookie = await signIn(m.email);

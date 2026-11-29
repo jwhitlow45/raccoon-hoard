@@ -201,15 +201,22 @@ export type ChangeRequest = { accountId: string; epoch: number; sessionId: strin
 /**
  * The first step of an email change request's job: under the account's
  * row lock, and only while its auth epoch is still the one the request's
- * check read, deletes the account's unused email change links, since a
- * newer request voids them (section 4.1). False when the account is gone
- * or the epoch moved, and then it has written nothing, so a request
- * checked before a password, reset or address change never acts after it.
+ * check read and the session that asked is still live, deletes the
+ * account's unused email change links, since a newer request voids them
+ * (section 4.1). False when the account is gone, the epoch moved or the
+ * session ended, and then it has written nothing, so a request checked
+ * before a password, reset or address change never acts after it. The
+ * session is read here, before anything is voided, so a request whose
+ * session ended leaves the older links alike whether or not its new
+ * address has an account, and they cannot tell the two apart.
  */
 export async function voidEmailChangeLinks(tx: Queryable, change: ChangeRequest): Promise<boolean> {
   if (!inTx(tx)) throw new Error("voidEmailChangeLinks needs a transaction from withTx");
   const { rows } = await tx.query<{ auth_epoch: number }>("select auth_epoch from users where id = $1 for update", [change.accountId]);
   if (rows[0]?.auth_epoch !== change.epoch) return false;
+  // Every end of a session takes the row lock held here (section 4.9, rule 2), so the session stays live until the commit.
+  const asker = await tx.query("select 1 from auth_sessions where id = $1 and user_id = $2 and expires_at > now()", [change.sessionId, change.accountId]);
+  if (asker.rowCount !== 1) return false;
   await tx.query("delete from email_tokens where user_id = $1 and purpose = 'email_change' and used_at is null", [change.accountId]);
   return true;
 }
@@ -220,9 +227,8 @@ export async function voidEmailChangeLinks(tx: Queryable, change: ChangeRequest)
  * is still live. Its address is where the account moves when the link is
  * used, never one the account has. Null when the account is gone, the
  * epoch moved or the session ended, and then the caller's transaction must
- * roll back, since the older links are already deleted. The account's row
- * lock keeps the session from ending before the commit, since every end
- * of a session takes it (section 4.9, rule 2).
+ * roll back. The insert checks the session again, though the row lock
+ * `voidEmailChangeLinks()` took keeps it live until the commit.
  */
 export async function mintEmailChangeLink(tx: Queryable, change: ChangeRequest, to: string): Promise<string | null> {
   if (!(await voidEmailChangeLinks(tx, change))) return null;

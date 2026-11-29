@@ -333,7 +333,10 @@ The app follows the classic principles of Saltzer and Schroeder:
   current password pass, and its job then mails a link to the new address,
   or to an address that already has an account an email saying it cannot
   be used, so the same property test sees one answer and the same
-  statements for every new address ([account.ts](../server/http/account.ts),
+  statements for every new address. Either job voids the account's older
+  change links only while the session that asked is still live, so an
+  older link left working tells nothing about the address either
+  ([account.ts](../server/http/account.ts),
   [jobs.ts](../server/mail/jobs.ts),
   [tests](../server/http/emailChange.itest.ts)). An email invite answers the
   same whether or not the address has an account. Without SMTP, sign-up
