@@ -177,10 +177,12 @@ describe("failures", () => {
     const socket = net.connect(port, "127.0.0.1");
     await once(socket, "connect");
     socket.write('POST /api/echo HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nSec-Fetch-Site: same-origin\r\nContent-Length: 100\r\n\r\n{"a":');
-    await delay(50);
-    socket.destroy();
     const said = () => log.lines.slice(from).join("");
-    const deadline = Date.now() + 2_000;
+    // Hang up only once the server has taken the request, so a slow runner still reaches the handler.
+    let deadline = Date.now() + 2_000;
+    while (Date.now() < deadline && !said().includes('"msg":"incoming request"')) await delay(10);
+    socket.destroy();
+    deadline = Date.now() + 2_000;
     while (Date.now() < deadline && !said().includes("the client closed the request")) await delay(20);
     assert.ok(said().includes("the client closed the request before sending all of it"));
     assert.ok(!said().includes('"msg":"request failed"'));
