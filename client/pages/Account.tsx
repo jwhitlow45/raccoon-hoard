@@ -366,7 +366,7 @@ function DevicesCard({ version }: { version: number }) {
                 <span style={{ color: color.textMuted, fontSize: font.small }}>{d.current ? "This device" : `Last used ${WHEN.format(new Date(d.lastUsedAt))}`}</span>
               </div>
               {!d.current && (
-                <Button aria-label={`Sign out ${d.device}, last used ${WHEN.format(new Date(d.lastUsedAt))}`} aria-busy={busy === d.id || undefined} onClick={() => void act(d.id, () => endSession(d.id), null)}>
+                <Button aria-label={`Sign out ${d.device}, last used ${WHEN.format(new Date(d.lastUsedAt))}`} aria-busy={busy === d.id || undefined} onClick={() => void act(d.id, () => endSession(d.id), WORDS.deviceSignedOut)}>
                   Sign out
                 </Button>
               )}

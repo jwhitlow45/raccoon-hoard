@@ -28,6 +28,7 @@ export const WORDS = {
   // Outcomes Appendix F leaves out.
   nameSaved: "Name saved.",
   othersSignedOut: "Every other device is signed out.",
+  deviceSignedOut: "That device is signed out.",
   // Sign-up by email, Forgot password, Reset password, Confirm email and the confirm banner.
   signupsSlowed: "Too many sign-ups from your network today. Try again tomorrow.",
   serverFull: "This server has taken all the sign-ups it can today. Try again tomorrow.",
@@ -38,7 +39,8 @@ export const WORDS = {
   forgotSent: "If an account uses that address, we sent a link. It works for 30 minutes.",
   noEmail: "This server can't send email. Ask the person who runs it to reset your password.",
   passwordSaved: "Password saved. Every device is signed out. Sign in with your new password.",
-  resetLinkGone: "This link no longer works. Links work once, for 30 minutes.",
+  // No lifetime, since the page cannot tell an emailed link from the admin command's, which lasts 24 hours.
+  resetLinkGone: "This link no longer works. Each link works once, until it expires.",
   emailConfirmed: "Email confirmed.",
   confirmLinkGone: "This link no longer works. Each link works once, for 24 hours.",
   linkSent: "Check your email for the link.",
@@ -47,7 +49,7 @@ export const WORDS = {
   sameEmail: "That's already your email address.",
   emailMoved: "Your account now uses this address.",
   moveTaken: "This address already has an account, so it can't be added to yours.",
-  changeLinkGone: "This link no longer works. Each link works for 24 hours, while you stay signed in on the device that asked.",
+  changeLinkGone: "This link no longer works. Each link works once, until it expires, and only while you stay signed in on the device that asked.",
   // An email change on a server without email, made at once, which Appendix F leaves out.
   emailChanged: "Email changed. Every other device is signed out.",
   // Words Appendix F leaves out.
@@ -74,6 +76,15 @@ export function changeSent(email: string): string {
  */
 export function stillSignedIn(email: string): string {
   return `Signing out didn't finish, so this device is still signed in as ${email}.`;
+}
+
+/**
+ * What Reset password says in place when the device that saved it is
+ * signed in to another account, which stays signed in, so no Sign in page
+ * follows. Appendix F leaves it out.
+ */
+export function passwordSavedElsewhere(saved: string, account: { displayName: string; email: string }): string {
+  return `Password saved. Every device signed in as ${saved} is signed out. This device is still signed in as ${account.displayName} (${account.email}). To sign in as ${saved}, sign out first.`;
 }
 
 /** "Waiting for you to confirm new@example.com.", under the address while a change waits for its link. */

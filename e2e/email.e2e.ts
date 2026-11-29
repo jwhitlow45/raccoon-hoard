@@ -387,8 +387,8 @@ describe("flows end to end", () => {
       await retried.page.route("**/api/password/reset", (route) => route.fulfill({ status: 410, json: { error: "link_gone" } }));
       await retried.page.getByLabel("New password", { exact: true }).fill(NEW_PASSWORD);
       await retried.page.keyboard.press("Enter");
-      await retried.page.getByText("This link no longer works. Links work once, for 30 minutes.").waitFor();
-      assert.equal(await focusedText(retried.page), "This link no longer works. Links work once, for 30 minutes.");
+      await retried.page.getByText("This link no longer works. Each link works once, until it expires.").waitFor();
+      assert.equal(await focusedText(retried.page), "This link no longer works. Each link works once, until it expires.");
     } finally {
       await retried.context.close();
     }
@@ -490,6 +490,7 @@ for (const size of WIDTHS) {
       const { context, page } = await open(size, link);
       try {
         await page.getByRole("button", { name: "Create account" }).waitFor();
+        await page.getByText(email, { exact: true }).waitFor();
         await layoutOk(page, size, "welcome");
         await page.getByLabel("Display name", { exact: true }).fill("Corin Ashgrove of the Long Name Guild");
         await page.getByLabel("Password", { exact: true }).fill("short");
@@ -571,7 +572,7 @@ for (const size of WIDTHS) {
       }
       const gone = await open(size, `/reset#token=${"A".repeat(43)}`);
       try {
-        await gone.page.getByText("This link no longer works. Links work once, for 30 minutes.").waitFor();
+        await gone.page.getByText("This link no longer works. Each link works once, until it expires.").waitFor();
         await gone.page.getByRole("link", { name: "Send a new link" }).waitFor();
         await layoutOk(gone.page, size, "reset-gone");
       } finally {
@@ -678,7 +679,7 @@ for (const size of WIDTHS) {
       // The newer request voided the first link.
       const gone = await open(size, link);
       try {
-        await gone.page.getByText("This link no longer works. Each link works for 24 hours, while you stay signed in on the device that asked.").waitFor();
+        await gone.page.getByText("This link no longer works. Each link works once, until it expires, and only while you stay signed in on the device that asked.").waitFor();
         await layoutOk(gone.page, size, "confirm-change-gone");
       } finally {
         await gone.context.close();

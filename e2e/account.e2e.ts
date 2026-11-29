@@ -363,6 +363,7 @@ describe("the keyboard alone", () => {
       await page.keyboard.press("Enter");
       await waitForDevices(page, 2);
       assert.equal(await focusedRole(page), "status", "focus waits on the card's status line, not the page");
+      assert.equal(await focused(page), "p: That device is signed out.", "with words in it");
 
       await devices.getByRole("button", { name: "Sign out all other devices" }).focus();
       await page.keyboard.press("Enter");

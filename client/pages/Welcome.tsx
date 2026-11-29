@@ -1,7 +1,7 @@
 import { useRef, useState, type FormEvent } from "react";
 import { FinishSignUpBody, type Account, type LinkInfo } from "#shared/accounts.ts";
 import { Button } from "../components/Button.tsx";
-import { card, linkTarget, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
+import { breaksAnywhere, card, linkTarget, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
 import { Notice, NoticeActions, SignedInAlready } from "../components/Notice.tsx";
 import { commonWords, passwordWords, PASSWORD_REASONS, signUpSlowedWords, WORDS } from "../lib/accountWords.ts";
@@ -102,6 +102,8 @@ function FinishForm({ token, info, settle }: { token: string; info: LinkInfo; se
       <h1 id="welcome-title" style={pageHeading}>
         {TITLE}
       </h1>
+      {/* The field below cannot wrap a long address, so it shows here in full too. */}
+      <p style={{ margin: 0, ...breaksAnywhere }}>{info.email}</p>
       <form noValidate onSubmit={submit} style={{ display: "flex", flexDirection: "column", gap: space(4) }}>
         <TextField id="email" label="Email" type="email" autoComplete="username" readOnly value={info.email} error={error} inputRef={emailRef} />
         <TextField id="displayName" label="Display name" autoComplete="nickname" value={displayName} onChange={(e) => setDisplayName(e.target.value)} error={error} inputRef={nameRef} />

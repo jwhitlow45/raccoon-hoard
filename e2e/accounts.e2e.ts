@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Page } from "playwright-core";
-import { admin, clearLoopbackLimits, makeInvite, newAddress, PASSWORD, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
+import { admin, clearLoopbackLimits, makeInvite, newAddress, PASSWORD, signedUpAccount, signInCookie, stillSignedIn, useSession, type TestAccount } from "./accounts.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
 
@@ -150,6 +150,46 @@ describe("the owner's invite to a signed-in account", () => {
       await page.waitForURL(`${server.origin}/signin`);
       await page.getByText("Password saved. Every device is signed out. Sign in with your new password.").waitFor();
       assert.equal(await page.getByLabel("Email", { exact: true }).inputValue(), account.email);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a device signed in to another account that resets a password says so in place, and leaves Sign in nothing until it signs out", async () => {
+    const forgetful = await signedUpAccount(server, { email: newAddress("forgetful"), displayName: "Bree" });
+    const here = await signedUpAccount(server, { email: newAddress("here"), displayName: "Corin" });
+    const resetLink = async () => (await admin(server, ["reset-link", forgetful.email])).split("\n").find((line) => line.includes("/reset#token="))!.trim().slice(server.origin.length);
+    const saved = `Password saved. Every device signed in as ${forgetful.email} is signed out. This device is still signed in as Corin (${here.email}). To sign in as ${forgetful.email}, sign out first.`;
+    const { context, page } = await open(PHONE, await resetLink(), { account: here });
+    try {
+      await page.getByRole("heading", { name: "Reset password" }).waitFor();
+      await page.getByText(forgetful.email, { exact: true }).waitFor();
+      await page.getByLabel("New password", { exact: true }).fill("harbor-kettle-otter-lantern-maple");
+      await page.getByRole("button", { name: "Save password" }).tap();
+      await page.getByText(saved).waitFor();
+      assert.equal(new URL(page.url()).pathname, "/reset", "no Sign in page, which would send this device Home");
+      assert.equal(await stillSignedIn(server, here.cookie), true);
+      await layoutOk(page, PHONE, "reset-saved-elsewhere");
+
+      // Home, then a sign-out from the menu: Sign in shows no trace of the reset.
+      await page.getByRole("link", { name: "Back to Home" }).tap();
+      await page.getByRole("button", { name: "Account: Corin" }).tap();
+      await page.getByRole("button", { name: "Sign out" }).tap();
+      await page.waitForURL(`${server.origin}/signin`);
+      assert.equal(await page.getByLabel("Email", { exact: true }).inputValue(), "");
+      assert.equal(await page.getByText("Password saved.", { exact: false }).count(), 0);
+
+      // Signed in again, the page's own Sign out goes on to Sign in with the address filled in.
+      const again = await signInCookie(server, here);
+      await context.addCookies([{ name: "hoard", value: again, url: server.origin, httpOnly: true, sameSite: "Strict" }]);
+      await page.goto(server.origin + (await resetLink()));
+      await page.getByLabel("New password", { exact: true }).fill("kettle-otter-lantern-maple-harbor");
+      await page.getByRole("button", { name: "Save password" }).tap();
+      await page.getByText(saved).waitFor();
+      await page.getByRole("button", { name: "Sign out" }).tap();
+      await page.waitForURL(`${server.origin}/signin`);
+      await page.getByText("Password saved. Every device is signed out. Sign in with your new password.").waitFor();
+      assert.equal(await page.getByLabel("Email", { exact: true }).inputValue(), forgetful.email);
     } finally {
       await context.close();
     }

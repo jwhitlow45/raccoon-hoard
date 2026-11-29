@@ -1,12 +1,12 @@
 import { useRef, useState, type FormEvent } from "react";
 import { ResetBody, type Account, type LinkInfo } from "#shared/accounts.ts";
 import { Button } from "../components/Button.tsx";
-import { card, linkTarget, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
+import { breaksAnywhere, card, linkTarget, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
-import { Notice, NoticeActions } from "../components/Notice.tsx";
-import { commonWords, passwordWords, PASSWORD_REASONS, WORDS } from "../lib/accountWords.ts";
+import { Notice, NoticeActions, SignedInAlready } from "../components/Notice.tsx";
+import { commonWords, passwordSavedElsewhere, passwordWords, PASSWORD_REASONS, WORDS } from "../lib/accountWords.ts";
 import { ApiError, resetPassword } from "../lib/api.ts";
-import { forgetLinkSecret } from "../lib/linkFragment.ts";
+import { forgetLinkSecret, useLinkOutcome } from "../lib/linkFragment.ts";
 import { navigate } from "../lib/navigation.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
 import { leaveSignInHint } from "../lib/signInHint.ts";
@@ -22,10 +22,27 @@ const TITLE = "Reset password";
  * from the admin command's `reset-link`. It checks the link first, then
  * **Save password** sets the new one, which signs out every device, and
  * the page goes on to **Sign in** with the address filled in
- * (D-261129-24).
+ * (D-261129-24). A device signed in to another account stays signed in,
+ * so the page says the password was saved in place, with **Sign out** to
+ * go on to Sign in, and leaves nothing for a later Sign in until then.
  */
 export function Reset({ account }: { account: Account | null }) {
   const { state, retry, settle } = useLinkCheck("reset", true);
+  // The address whose password this device saved while signed in to another account.
+  const [savedFor, setSavedFor] = useLinkOutcome<string>();
+  if (savedFor !== null && account && account.email !== savedFor) {
+    return (
+      <SignedInAlready
+        title={TITLE}
+        account={account}
+        text={passwordSavedElsewhere(savedFor, account)}
+        afterSignOut={() => {
+          leaveSignInHint({ email: savedFor, notice: WORDS.passwordSaved });
+          navigate("/signin", { replace: true });
+        }}
+      />
+    );
+  }
   switch (state.status) {
     case "checking":
       return <Notice title={TITLE} text={WORDS.checkingLink} waiting />;
@@ -38,7 +55,7 @@ export function Reset({ account }: { account: Account | null }) {
         </Notice>
       );
     case "ok":
-      return <ResetForm token={state.token} info={state.info} account={account} settle={settle} />;
+      return <ResetForm token={state.token} info={state.info} account={account} settle={settle} onSavedElsewhere={setSavedFor} />;
     default:
       return (
         <Notice title={TITLE} text={WORDS.resetLinkGone}>
@@ -52,7 +69,7 @@ export function Reset({ account }: { account: Account | null }) {
   }
 }
 
-function ResetForm({ token, info, account, settle }: { token: string; info: LinkInfo; account: Account | null; settle: (next: LinkState) => void }) {
+function ResetForm({ token, info, account, settle, onSavedElsewhere }: { token: string; info: LinkInfo; account: Account | null; settle: (next: LinkState) => void; onSavedElsewhere: (email: string) => void }) {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<FormError | null>(null);
@@ -73,6 +90,13 @@ function ResetForm({ token, info, account, settle }: { token: string; info: Link
     const since = sessionGeneration();
     try {
       await resetPassword(token, password);
+      if (account && account.email !== info.email) {
+        // This device stays signed in to its own account, so Sign in would send it straight Home.
+        onSavedElsewhere(info.email);
+        forgetLinkSecret();
+        outcomeReplacesControl();
+        return;
+      }
       forgetLinkSecret();
       leaveSignInHint({ email: info.email, notice: WORDS.passwordSaved });
       // Every session of the account ended, this device's too when it was signed in to it.
@@ -95,6 +119,8 @@ function ResetForm({ token, info, account, settle }: { token: string; info: Link
       <h1 id="reset-title" style={pageHeading}>
         {TITLE}
       </h1>
+      {/* The field below cannot wrap a long address, so it shows here in full too. */}
+      <p style={{ margin: 0, ...breaksAnywhere }}>{info.email}</p>
       <form noValidate onSubmit={submit} style={{ display: "flex", flexDirection: "column", gap: space(4) }}>
         <TextField id="email" label="Email" type="email" autoComplete="username" readOnly value={info.email} />
         <NewPasswordField id="password" label="New password" value={password} onChange={setPassword} error={error} inputRef={passwordRef} />

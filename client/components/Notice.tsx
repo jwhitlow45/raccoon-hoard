@@ -42,13 +42,14 @@ export function NoticeActions({ children }: { children: ReactNode }) {
  * What a sign-up page shows a device that is already signed in
  * (docs/design/m1-accounts.md, section 4.2): who it is, and to sign out to
  * make another account. Once it signs out, the page it is on shows itself,
- * with any link it was opened from still in hand.
+ * with any link it was opened from still in hand. Reset password uses it
+ * too, with its own `text`, and `afterSignOut` to go on to Sign in.
  */
-export function SignedInAlready({ title, account }: { title: string; account: Account }) {
+export function SignedInAlready({ title, account, text, afterSignOut }: { title: string; account: Account; text?: string; afterSignOut?: () => void }) {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   return (
-    <Notice title={title} text={`You're signed in as ${account.displayName} (${account.email}). To make another account, sign out first.`}>
+    <Notice title={title} text={text ?? `You're signed in as ${account.displayName} (${account.email}). To make another account, sign out first.`}>
       <NoticeActions>
         <Button
           aria-busy={busy || undefined}
@@ -61,6 +62,7 @@ export function SignedInAlready({ title, account }: { title: string; account: Ac
               // The page this notice stood in for shows itself now.
               outcomeReplacesControl();
               signedOut(since);
+              afterSignOut?.();
             } catch (err) {
               setFailed(commonWords(err));
             } finally {
