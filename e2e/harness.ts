@@ -1,0 +1,157 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium, type Page } from "playwright-core";
+
+/**
+ * Plumbing for the browser tests: the real server as a child process, the
+ * way the Docker image runs it, numbered screenshots and each page's
+ * console.
+ *
+ * The shape of raccoon-vtt's e2e/harness.ts at commit d2768be0: startServer,
+ * Shots, ConsoleWatch and the pinned Chrome are its own, cut down to what
+ * the shell needs.
+ */
+
+export const ROOT = fileURLToPath(new URL("..", import.meta.url));
+
+export const DATABASE_URL = process.env.DATABASE_URL ?? "postgres://hoard:hoard@localhost:5436/hoard";
+/** 3200 rather than RaccoonVTT's 3100, so the two suites can run at once. */
+export const E2E_PORT = Number(process.env.E2E_PORT ?? 3200);
+export const SHOT_DIR = process.env.E2E_SCREENSHOT_DIR ?? "test-results/e2e-screenshots";
+
+export type Server = {
+  origin: string;
+  /** Everything the process printed, for a failure message. */
+  output(): string;
+  /** SIGTERM, then wait for the graceful shutdown to exit. */
+  stop(): Promise<number | null>;
+};
+
+/**
+ * Starts `node server/main.ts` serving dist/, as the image does, and waits
+ * for /healthz. It runs in development so the server takes a plain HTTP
+ * origin, the address the browser opens.
+ */
+export async function startServer(opts: { port: number; databaseUrl: string }): Promise<Server> {
+  if (!existsSync(path.join(ROOT, "dist", "index.html"))) throw new Error("dist/ has no build: run `pnpm build` first (`pnpm test:e2e` does)");
+  const origin = `http://localhost:${opts.port}`;
+  const child: ChildProcess = spawn(process.execPath, ["server/main.ts"], {
+    cwd: ROOT,
+    env: { ...process.env, NODE_ENV: "development", PORT: String(opts.port), HOST: "127.0.0.1", PUBLIC_ORIGIN: origin, DATABASE_URL: opts.databaseUrl },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let out = "";
+  child.stdout?.on("data", (b: Buffer) => (out += b.toString("utf8")));
+  child.stderr?.on("data", (b: Buffer) => (out += b.toString("utf8")));
+  const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
+  let alive = true;
+  void exited.then(() => (alive = false));
+
+  const deadline = Date.now() + 20_000;
+  for (;;) {
+    if (!alive) throw new Error(`The server exited during startup:\n${out}`);
+    try {
+      const res = await fetch(`http://127.0.0.1:${opts.port}/healthz`);
+      if (res.ok) break;
+    } catch {
+      // Not listening yet.
+    }
+    if (Date.now() > deadline) {
+      child.kill("SIGKILL");
+      throw new Error(`The server did not answer /healthz within 20 s:\n${out}`);
+    }
+    await sleep(100);
+  }
+
+  return {
+    origin,
+    output: () => out,
+    async stop() {
+      if (!alive) return exited;
+      child.kill("SIGTERM");
+      const timer = setTimeout(() => child.kill("SIGKILL"), 30_000);
+      const code = await exited;
+      clearTimeout(timer);
+      return code;
+    },
+  };
+}
+
+export function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Polls until `check` returns something truthy, or fails with `what`. */
+export async function waitFor<T>(what: string, check: () => T | Promise<T>, timeoutMs = 15_000): Promise<NonNullable<T>> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const last = await check();
+    if (last) return last as NonNullable<T>;
+    if (Date.now() > deadline) throw new Error(`Timed out after ${timeoutMs} ms waiting for ${what}`);
+    await sleep(50);
+  }
+}
+
+/**
+ * Set, every launch that asks for the system Google Chrome (`channel:
+ * "chrome"`) runs this executable instead. CI sets it to a pinned Chrome for
+ * Testing, so a runner image update cannot change the browser under a run.
+ * Unset, the system Chrome runs, as on a developer's machine.
+ */
+const CHROME_PATH = process.env.E2E_CHROME_PATH;
+
+export async function launchChrome() {
+  const browser = await chromium.launch(CHROME_PATH ? { executablePath: CHROME_PATH, headless: process.env.E2E_HEADED !== "1" } : { channel: "chrome", headless: process.env.E2E_HEADED !== "1" });
+  console.error(`e2e browser: Chrome ${browser.version()}${CHROME_PATH ? " (E2E_CHROME_PATH)" : " (system)"}`);
+  return browser;
+}
+
+/** Numbered screenshots that never overwrite an earlier run's. `dir` null takes none. */
+export class Shots {
+  private next: number | null = null;
+  readonly taken: string[] = [];
+  readonly dir: string | null;
+
+  constructor(dir: string | null) {
+    this.dir = dir;
+  }
+
+  /** The whole page by default, the window alone for what covers it, such as a dialog. */
+  async take(page: Page, name: string, opts: { fullPage?: boolean } = {}): Promise<void> {
+    if (!this.dir) return;
+    if (this.next === null) {
+      mkdirSync(this.dir, { recursive: true });
+      const used = readdirSync(this.dir)
+        .map((f) => /^(\d+)-/.exec(f)?.[1])
+        .filter((n): n is string => n !== undefined)
+        .map(Number);
+      this.next = used.length > 0 ? Math.max(...used) + 1 : 1;
+    }
+    let file: string;
+    do file = path.join(this.dir, `${String(this.next++).padStart(3, "0")}-${name}.png`);
+    while (existsSync(file));
+    await page.screenshot({ path: file, fullPage: opts.fullPage ?? true });
+    this.taken.push(file);
+  }
+}
+
+/**
+ * Console errors, warnings and uncaught exceptions. A Content Security
+ * Policy or Trusted Types refusal arrives here as an error, so a page that
+ * logs none ran within the policy.
+ */
+export class ConsoleWatch {
+  readonly errors: string[] = [];
+  readonly warnings: string[] = [];
+
+  attach(page: Page): void {
+    page.on("console", (msg) => {
+      const type = msg.type();
+      if (type !== "error" && type !== "warning") return;
+      (type === "error" ? this.errors : this.warnings).push(`${msg.text()} (${msg.location().url})`);
+    });
+    page.on("pageerror", (err) => this.errors.push(`uncaught: ${err.stack || err.message || String(err)}`));
+  }
+}
