@@ -239,7 +239,11 @@ Sorted the way RaccoonVTT's `mvp.md` sorts them.
     come across as placeholders with their names, and the DM invites each
     real person to take over their placeholder, so reveals and authorship
     survive the move. Imported images are processed again as untrusted
-    uploads. A Markdown folder or Obsidian vault imports too, as pages.
+    uploads. As in RaccoonVTT's room import (`server/rooms/importRoom.ts`),
+    the reader counts entries and their inflated bytes while it reads them,
+    since a zip's own size fields can lie, and checks every limit before
+    anything is written. A Markdown folder or Obsidian vault imports too, as
+    pages.
   - Round-trip tests check that export, then import, then export again gives
     the same campaign.
 - **Phones first.** The same layout rules as RaccoonVTT: 44 px touch
