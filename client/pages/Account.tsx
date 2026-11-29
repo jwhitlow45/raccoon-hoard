@@ -20,13 +20,20 @@ import { color, font, leading, space, weight } from "../lib/theme.ts";
 export function Account({ account, narrow, email }: { account: AccountData; narrow: boolean; email: boolean }) {
   const [devicesVersion, setDevicesVersion] = useState(0);
   const devicesChanged = useCallback(() => setDevicesVersion((n) => n + 1), []);
+  // A password change voids the account's email change links, so no change waits any more.
+  const [passwordChanges, setPasswordChanges] = useState(0);
+  const passwordChanged = useCallback(() => {
+    asked = null;
+    setPasswordChanges((n) => n + 1);
+    devicesChanged();
+  }, [devicesChanged]);
   return (
     <div style={{ boxSizing: "border-box", padding: narrow ? `${space(6)}px ${space(4)}px ${space(8)}px` : `${space(8)}px ${space(9)}px ${space(10)}px` }}>
       <div style={{ maxWidth: 400, display: "flex", flexDirection: "column", gap: space(4) }}>
         <h1 style={{ ...pageHeading, fontSize: font.pageTitle, letterSpacing: "-0.015em" }}>Account</h1>
-        <EmailCard account={account} email={email} onChanged={devicesChanged} />
+        <EmailCard account={account} email={email} onChanged={devicesChanged} passwordChanges={passwordChanges} />
         <NameCard account={account} />
-        <PasswordCard onChanged={devicesChanged} email={email} />
+        <PasswordCard onChanged={passwordChanged} email={email} />
         <DevicesCard version={devicesVersion} />
         <DeleteCard email={email} />
       </div>
@@ -88,9 +95,10 @@ function waitingFor(account: AccountData): string | null {
  * The address, and **Change email**. With email the account keeps its
  * address until the link sent to the new one is confirmed, and every other
  * device is signed out then. Without email the change is made at once, and
- * every other device is signed out now.
+ * every other device is signed out now. `passwordChanges` counts this
+ * page's password changes, each of which voids a change still waiting.
  */
-function EmailCard({ account, email, onChanged }: { account: AccountData; email: boolean; onChanged: () => void }) {
+function EmailCard({ account, email, onChanged, passwordChanges }: { account: AccountData; email: boolean; onChanged: () => void; passwordChanges: number }) {
   const [next, setNext] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -102,6 +110,12 @@ function EmailCard({ account, email, onChanged }: { account: AccountData; email:
   const statusRef = useRef<HTMLParagraphElement>(null);
   useFocusOnError(error, { newEmail: nextRef, emailPassword: passwordRef }, statusRef);
   const pending = waiting !== null && waiting !== account.email ? waiting : null;
+  useEffect(() => {
+    if (passwordChanges === 0) return;
+    setWaiting(null);
+    // "Check your email" too, since the link it sent no longer works.
+    setDone((shown) => (shown === WORDS.emailChanged ? shown : null));
+  }, [passwordChanges]);
 
   async function submit(e: FormEvent) {
     e.preventDefault();

@@ -450,6 +450,33 @@ describe("flows end to end", () => {
     }
   });
 
+  test("a password change on the Account page ends the wait for an email change it voided, there and after a visit elsewhere", async () => {
+    const account = await emailedAccount(server, MAIL_DIR, { email: newAddress("waiter") });
+    const to = newAddress("voided");
+    // Wide enough for the campaign's index at the side, for a visit to another page without a reload.
+    const { context, page } = await open(WIDTHS[3], "/account", { account });
+    try {
+      await askChange(page, to);
+      await emailArea(page).getByText(`Waiting for you to confirm ${to}.`).waitFor();
+      await emailArea(page).getByText(`Check your email at ${to} to finish.`).waitFor();
+      const password = page.getByRole("region", { name: "Password", exact: true });
+      await password.getByLabel("Current password").fill(account.password);
+      await password.getByLabel("New password", { exact: true }).fill(NEW_PASSWORD);
+      await password.getByRole("button", { name: "Change password" }).click();
+      await password.getByText("Password changed. Every other device is signed out.").waitFor();
+      assert.equal(await emailArea(page).getByText(/^Waiting for you to confirm/).count(), 0, "the change it voided waits no more");
+      assert.equal(await emailArea(page).getByText(/^Check your email at/).count(), 0, "and its link is not to be looked for");
+      await page.getByRole("navigation", { name: "Campaign" }).getByRole("link", { name: /^Quests/ }).click();
+      await page.getByRole("heading", { level: 1, name: "Quests" }).waitFor();
+      await page.getByRole("button", { name: "Account: Bree" }).click();
+      await page.getByRole("link", { name: "Account" }).click();
+      await emailArea(page).getByText(account.email, { exact: true }).waitFor();
+      assert.equal(await emailArea(page).getByText(/^Waiting for you to confirm/).count(), 0, "nor after a visit to another page");
+    } finally {
+      await context.close();
+    }
+  });
+
   test("Change email: the emailed link's Confirm moves the account, keeps the device that asked, signs the other out and tells the old address", async () => {
     const account = await emailedAccount(server, MAIL_DIR, { email: newAddress("mover") });
     const elsewhere = await signInCookie(server, account);
