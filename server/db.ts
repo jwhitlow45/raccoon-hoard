@@ -62,10 +62,19 @@ export function watchPoolErrors(p: pg.Pool, log: PoolErrorLog): void {
   });
 }
 
+/**
+ * How long the schema run may take: longer than the pool's 30 s, since it
+ * can wait on the advisory lock behind another server's run, and a later
+ * migration in it may be slow. Boot fails if it runs out.
+ */
+export const SCHEMA_QUERY_MS = 10 * 60_000;
+
 /** db/schema.sql, run once. The file runs as one multi-statement query, which Postgres runs as one transaction. */
 export async function runSchema(p: pg.Pool): Promise<void> {
   const sql = await readFile(new URL("../db/schema.sql", import.meta.url), "utf8");
-  await p.query(sql);
+  // @types/pg leaves query_timeout off QueryConfig, though pg's Client.query reads it.
+  const run: pg.QueryConfig & { query_timeout: number } = { text: sql, query_timeout: SCHEMA_QUERY_MS };
+  await p.query(run);
 }
 
 /** The schema, applied once per pool however many callers ask. */

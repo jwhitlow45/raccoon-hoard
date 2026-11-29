@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import type pg from "pg";
-import { applySchema } from "./db.ts";
+import { applySchema, runSchema, SCHEMA_QUERY_MS } from "./db.ts";
 
 /** A pool that only counts the queries it is given, failing the first `failures` of them. */
 function countingPool(failures = 0): pg.Pool & { calls: number } {
@@ -33,6 +33,16 @@ describe("applySchema", () => {
     await assert.rejects(applySchema(pool), /database down/);
     await applySchema(pool);
     assert.equal(pool.calls, 2);
+  });
+});
+
+describe("runSchema", () => {
+  test("runs the whole file under its own timeout, not the pool's 30 s", async () => {
+    let asked: unknown;
+    const pool = { query: async (config: unknown) => ((asked = config), { rows: [] }) } as unknown as pg.Pool;
+    await runSchema(pool);
+    assert.deepEqual(asked, { text: readFileSync(new URL("../db/schema.sql", import.meta.url), "utf8"), query_timeout: SCHEMA_QUERY_MS });
+    assert.ok(SCHEMA_QUERY_MS > 30_000);
   });
 });
 
