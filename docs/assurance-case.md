@@ -342,7 +342,14 @@ The app follows the classic principles of Saltzer and Schroeder:
   email change answers `409 email_taken` only after the current password,
   counted as a failed sign-in under that count's own lock, as sign-up from
   an invite is below ([account.ts](../server/http/account.ts),
-  [tests](../server/http/emailChange.itest.ts)).
+  [tests](../server/http/emailChange.itest.ts)). Two slow channels are
+  accepted, each with its cost: an email arriving one send later when the
+  target has an account, and the split between the server-wide mail
+  buckets, which someone can read by filling one with their own mailboxes,
+  dozens of them, then asking for the target and for their own mailbox,
+  at the price of an hour-long outage of that bucket that everyone notices
+  ([D-261129-42](design/m1-accounts.md#14-decisions), the accounts design's
+  [section 4.8](design/m1-accounts.md#48-same-answers-same-time)).
 - **Sign-up** is open, invite only or closed, as the server's owner sets it
   with the admin command, which refuses open on a server without email
   ([admin.ts](../server/admin.ts), [tests](../server/admin.itest.ts)). A
