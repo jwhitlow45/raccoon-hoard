@@ -423,7 +423,7 @@ describe("answers that arrive late", () => {
   }
 
   for (const after of ["sign-out", "another sign-in"] as const) {
-    test(`a password change that answers after a ${after} signs the rotated session out, leaving the device signed out`, async () => {
+    test(`a password change that answers over 2 minutes after a ${after} signs the rotated session out, leaving the device signed out`, async () => {
       const account = await signedUpAccount(server, { displayName: "Bree" });
       const next = after === "another sign-in" ? await signedUpAccount(server, { displayName: "Corin" }) : null;
       const { context, page } = await open(PHONE, "/account", account.cookie);
@@ -434,6 +434,8 @@ describe("answers that arrive late", () => {
         await area(page, "Password").getByLabel("New password").fill(NEW_PASSWORD);
         await area(page, "Password").getByRole("button", { name: "Change password" }).tap();
         await late.next();
+        // The answer is so late that the token the change replaced no longer signs the session out (D-261129-40).
+        await db.query("update auth_sessions s set rotated_at = now() - interval '3 minutes' from users u where u.id = s.user_id and u.email = $1", [account.email]);
         await page.getByRole("button", { name: "Account: Bree" }).tap();
         await page.getByRole("button", { name: "Sign out" }).tap();
         await page.waitForURL(`${server.origin}/signin`);
@@ -467,6 +469,39 @@ describe("answers that arrive late", () => {
       }
     });
   }
+});
+
+describe("two tabs", () => {
+  test("a sign-out in one tab while another tab's password change is in flight ends the rotated session (D-261129-40)", async () => {
+    const account = await signedUpAccount(server, { displayName: "Bree" });
+    const { context, page: changing } = await open(PHONE, "/account", account.cookie);
+    try {
+      const other = await context.newPage();
+      await other.goto(`${server.origin}/account`);
+      await other.getByRole("heading", { level: 1, name: "Account" }).waitFor();
+      const late = holdAnswers(changing, "**/api/account/password");
+      await late.start();
+      await area(changing, "Password").getByLabel("Current password").fill(PASSWORD);
+      await area(changing, "Password").getByLabel("New password").fill(NEW_PASSWORD);
+      await area(changing, "Password").getByRole("button", { name: "Change password" }).tap();
+      await late.next();
+
+      // The other tab still holds the cookie the change replaced.
+      await other.getByRole("button", { name: "Account: Bree" }).tap();
+      await other.getByRole("button", { name: "Sign out" }).tap();
+      await other.waitForURL(`${server.origin}/signin`);
+      assert.equal(await liveSessions(account.email), 0, "the sign-out ended the session the change rotated");
+
+      await late.release();
+      // Its answer's cookie names no live session, so the tab's next ask, for the device list, finds it signed out.
+      await changing.waitForURL(`${server.origin}/signin?next=%2Faccount`);
+      assert.equal(await liveSessions(account.email), 0);
+      await other.reload();
+      await other.getByRole("heading", { name: "Sign in" }).waitFor();
+    } finally {
+      await context.close();
+    }
+  });
 });
 
 for (const size of WIDTHS) {

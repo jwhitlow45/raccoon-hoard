@@ -120,7 +120,7 @@ export async function registerEmailLinkRoutes(app: FastifyInstance, deps: AuthDe
     // the account's own session can reach it, and taken when the link is
     // sent (D-261129-27).
     r.post("/api/email/confirm/send", async (req, reply) => {
-      const session = await requireSession(sessions, req, reply);
+      const session = await requireSession(sessions, req);
       const account = await readAccount(pool, session.accountId, deps.email);
       if (!account) throw new HttpError(401, "no_session");
       enforce(await budgetSpent(limits, mailAccountKey(account.id), MAIL_BUDGETS.account), "mail:account", req.log);

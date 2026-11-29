@@ -67,6 +67,11 @@ create table if not exists auth_sessions (
   expires_at timestamptz not null         -- 180 days after last use
 );
 create index if not exists auth_sessions_user on auth_sessions (user_id, last_seen_at);
+-- A password change's rotation keeps the token it replaced, which can sign
+-- the session out for 2 minutes and do nothing else (D-261129-40).
+alter table auth_sessions add column if not exists previous_token_hash bytea;
+alter table auth_sessions add column if not exists rotated_at timestamptz;
+create index if not exists auth_sessions_previous on auth_sessions (previous_token_hash) where previous_token_hash is not null;
 
 create table if not exists signup_invites (
   id uuid primary key,

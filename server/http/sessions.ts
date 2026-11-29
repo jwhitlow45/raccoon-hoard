@@ -18,7 +18,7 @@ export async function registerSessionRoutes(app: FastifyInstance, deps: AuthDeps
 
   await app.register(async (r) => {
     r.get("/api/sessions", async (req, reply): Promise<{ sessions: SessionInfo[] }> => {
-      const session = await requireSession(sessions, req, reply);
+      const session = await requireSession(sessions, req);
       const { rows } = await pool.query<{ id: string; device_label: string; created_at: Date; last_seen_at: Date }>(
         `select id, device_label, created_at, last_seen_at from auth_sessions
          where user_id = $1 and expires_at > now()
@@ -40,7 +40,7 @@ export async function registerSessionRoutes(app: FastifyInstance, deps: AuthDeps
     // clears its cookie and stored data, so its own ID here is not one of
     // the sessions this route ends.
     r.delete("/api/sessions/:id", async (req, reply) => {
-      const session = await requireSession(sessions, req, reply);
+      const session = await requireSession(sessions, req);
       const raw = (req.params as { id?: unknown }).id;
       const id = typeof raw === "string" ? raw.toLowerCase() : "";
       if (id === session.sessionId) throw new HttpError(404, "not_found");
@@ -54,7 +54,7 @@ export async function registerSessionRoutes(app: FastifyInstance, deps: AuthDeps
     });
 
     r.post("/api/sessions/sign-out-others", async (req, reply) => {
-      const session = await requireSession(sessions, req, reply);
+      const session = await requireSession(sessions, req);
       await withTx(pool, async (tx) => {
         // A device whose own session ended meanwhile must not end the rest.
         await lockForChange(tx, session);

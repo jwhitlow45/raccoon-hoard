@@ -9,10 +9,10 @@ import { buildApp, CLEANUP_MS } from "../app.ts";
 import { loadConfig, type Config } from "../config.ts";
 import { runSchema } from "../db.ts";
 import { CLEAR_SITE_DATA } from "../http/account.ts";
-import { insertAccount, scratchDatabase } from "../itesting.ts";
+import { accountWithPassword, insertAccount, scratchDatabase, TestHasher } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
-import { endSessions, SESSION_CAP, SESSION_MAX_AGE_S, SessionStore, type EndTarget, type SessionRequest, type SessionRow } from "./sessions.ts";
-import { withTx } from "./tx.ts";
+import { COOKIE_MAX_AGE_S, endSessions, PREVIOUS_TOKEN_SIGN_OUT_S, SESSION_CAP, SessionStore, type EndTarget, type SessionRequest, type SessionRow } from "./sessions.ts";
+import { withTx, type Queryable } from "./tx.ts";
 
 /**
  * Sessions on Postgres (docs/design/m1-accounts.md, sections 4.3, 4.4 and
@@ -24,6 +24,10 @@ import { withTx } from "./tx.ts";
 
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
 const SAME_ORIGIN = { "sec-fetch-site": "same-origin" };
+const JSON_SAME_ORIGIN = { ...SAME_ORIGIN, "content-type": "application/json" };
+const PASSWORD = "otter-lantern-maple-harbor-kettle";
+const NEW_PASSWORD = "harbor-kettle-otter-lantern-maple";
+const hasher = new TestHasher();
 
 let db: Awaited<ReturnType<typeof scratchDatabase>>;
 let pool: pg.Pool;
@@ -297,7 +301,7 @@ describe("the request's session", () => {
     assert.equal((await getAccount(s.token)).statusCode, 401);
   });
 
-  test("the expiry and the cookie slide at most once a day, and the last use moves at most every 10 minutes", async () => {
+  test("the expiry slides at most once a day with no cookie, and the last use moves at most every 10 minutes", async () => {
     const s = await signIn(await account());
     const state = async () =>
       (
@@ -321,16 +325,16 @@ describe("the request's session", () => {
     assert.ok(now.seen_ago_s < 5, `the last use moved, ${now.seen_ago_s} s ago`);
     assert.ok(Math.abs(now.expires_in_days - 179.5) < 0.01, "the expiry stays");
 
-    // An expiry over a day old slides back to 180 days, and the cookie is sent again with it.
+    // An expiry over a day old slides back to 180 days. The cookie, set for longer than that when it was minted, is not sent again (D-261129-41).
     await pool.query("update auth_sessions set expires_at = now() + interval '178 days' where id = $1", [s.id]);
     res = await getAccount(s.token);
     assert.equal(res.statusCode, 200);
-    assert.equal(res.headers["set-cookie"], `hoard=${s.token}; Max-Age=${SESSION_MAX_AGE_S}; Path=/; HttpOnly; SameSite=Strict`);
+    assert.equal(res.headers["set-cookie"], undefined);
     now = await state();
     assert.ok(Math.abs(now.expires_in_days - 180) < 0.01, `slid to ${now.expires_in_days} days`);
   });
 
-  test("a slide or touch after another request rotated or ended the session acts for nobody and sends no cookie", async () => {
+  test("a slide or touch after another request rotated or ended the session acts for nobody", async () => {
     for (const change of ["rotate", "end", "expire"] as const) {
       const a = await account();
       const s = await signIn(a);
@@ -350,11 +354,8 @@ describe("the request's session", () => {
       }
       const before = (await pool.query<{ expires_at: Date; last_seen_at: Date }>("select expires_at, last_seen_at from auth_sessions where id = $1", [s.id])).rows[0];
 
-      const setCookie = mock.fn();
-      const reply = { setCookie } as unknown as Parameters<SessionStore["session"]>[1];
-      assert.equal(await store.session(req, reply), null, change);
-      assert.equal(await store.session(req, reply), null, `${change}, asked again`);
-      assert.equal(setCookie.mock.callCount(), 0, `${change}: no cookie`);
+      assert.equal(await store.session(req), null, change);
+      assert.equal(await store.session(req), null, `${change}, asked again`);
       assert.equal(await store.lookup(req), null, `${change}: the request holds no session`);
       const after = (await pool.query<{ expires_at: Date; last_seen_at: Date }>("select expires_at, last_seen_at from auth_sessions where id = $1", [s.id])).rows[0];
       assert.deepEqual(after, before, `${change}: the row is unchanged`);
@@ -366,11 +367,16 @@ describe("the request's session", () => {
     const s = await signIn(a);
     await pool.query("update auth_sessions set expires_at = now() + interval '178 days' where id = $1", [s.id]);
     const req = { cookies: { hoard: s.token } };
-    const setCookie = mock.fn();
-    const reply = { setCookie } as unknown as Parameters<SessionStore["session"]>[1];
-    const answers = await Promise.all([store.session(req, reply), store.session(req, reply), store.session(req, reply)]);
+    const writes: string[] = [];
+    const counting: Queryable = {
+      query: (text, values) => {
+        if (text.trimStart().startsWith("update")) writes.push(text);
+        return pool.query(text, values);
+      },
+    };
+    const answers = await Promise.all([store.session(req, counting), store.session(req, counting), store.session(req, counting)]);
     assert.deepEqual(answers, [0, 1, 2].map(() => ({ sessionId: s.id, accountId: a })));
-    assert.equal(setCookie.mock.callCount(), 1);
+    assert.equal(writes.length, 1);
   });
 
   test("a deleted account's session is gone with it", async () => {
@@ -437,6 +443,100 @@ describe("sign-out", () => {
   });
 });
 
+describe("the cookie (D-261129-41)", () => {
+  test("is set only when a token is minted, for 400 days: at sign-in and at a password change, and by no read, slide or touch", async () => {
+    const email = `canary-${randomUUID().slice(0, 8)}@example.com`;
+    canaries.push(email);
+    const id = await accountWithPassword(pool, hasher, { email, password: PASSWORD });
+    const signedIn = await app.inject({ method: "POST", url: "/api/sign-in", headers: JSON_SAME_ORIGIN, payload: JSON.stringify({ email, password: PASSWORD }) });
+    assert.equal(signedIn.statusCode, 200, signedIn.body);
+    const token = signedIn.cookies.find((c) => c.name === "hoard")!.value;
+    canaries.push(token);
+    assert.equal(signedIn.headers["set-cookie"], `hoard=${token}; Max-Age=${COOKIE_MAX_AGE_S}; Path=/; HttpOnly; SameSite=Strict`);
+    assert.equal(COOKIE_MAX_AGE_S, 34_560_000);
+
+    // Due a slide and a touch, on every read a signed-in page makes.
+    await pool.query("update auth_sessions set expires_at = now() + interval '170 days', last_seen_at = now() - interval '1 hour' where user_id = $1", [id]);
+    for (const url of ["/api/account", "/api/sessions"]) {
+      const res = await app.inject({ url, headers: { cookie: `hoard=${token}` } });
+      assert.equal(res.statusCode, 200, url);
+      assert.equal(res.headers["set-cookie"], undefined, url);
+    }
+    const { rows } = await pool.query<{ days: number }>("select extract(epoch from expires_at - now()) / 86400 as days from auth_sessions where user_id = $1", [id]);
+    assert.ok(Math.abs((rows[0]?.days ?? 0) - 180) < 0.01, "the row slid, and decides");
+
+    const changed = await app.inject({
+      method: "POST",
+      url: "/api/account/password",
+      headers: { ...JSON_SAME_ORIGIN, cookie: `hoard=${token}` },
+      payload: JSON.stringify({ password: PASSWORD, newPassword: NEW_PASSWORD }),
+    });
+    assert.equal(changed.statusCode, 200, changed.body);
+    const rotated = changed.cookies.find((c) => c.name === "hoard")!.value;
+    canaries.push(rotated);
+    assert.notEqual(rotated, token);
+    assert.equal(changed.headers["set-cookie"], `hoard=${rotated}; Max-Age=${COOKIE_MAX_AGE_S}; Path=/; HttpOnly; SameSite=Strict`);
+  });
+});
+
+describe("a rotated session's previous token (D-261129-40)", () => {
+  async function rotated(): Promise<{ accountId: string; old: SessionRow; token: string }> {
+    const accountId = await account();
+    const old = await signIn(accountId);
+    const row = await withTx(pool, (tx) => store.rotate(tx, { cookies: {} }, { sessionId: old.id, accountId }));
+    canaries.push(row.token);
+    return { accountId, old, token: row.token };
+  }
+
+  test("for 2 minutes it signs the session out, and is a session for nothing else", async () => {
+    const { accountId, old, token } = await rotated();
+    // Asked first, so the request limiter's memory of unknown tokens holds it too.
+    assert.equal((await getAccount(old.token)).statusCode, 401);
+    assert.equal((await app.inject({ url: "/api/sessions", headers: { cookie: `hoard=${old.token}` } })).statusCode, 401);
+    const named = await app.inject({ method: "POST", url: "/api/account/name", headers: { ...JSON_SAME_ORIGIN, cookie: `hoard=${old.token}` }, payload: JSON.stringify({ displayName: "Taken over" }) });
+    assert.equal(named.statusCode, 401);
+    assert.equal((await getAccount(token)).statusCode, 200, "the rotated token still works");
+
+    const from = log.lines.length;
+    const out = await signOut(old.token);
+    assert.equal(out.statusCode, 204);
+    assert.match(String(out.headers["set-cookie"]), /^hoard=;/);
+    assert.deepEqual(await sessionIds(accountId), []);
+    assert.equal((await getAccount(token)).statusCode, 401, "the session it ended is the rotated one");
+    assert.deepEqual(
+      linesSince(from)
+        .filter((l) => l.msg === "signed out")
+        .map((l) => l.sessionId),
+      [old.id],
+    );
+  });
+
+  test("after 2 minutes, or once the session is rotated again, it ends nothing", async () => {
+    const late = await rotated();
+    await pool.query("update auth_sessions set rotated_at = now() - make_interval(secs => $2) where id = $1", [late.old.id, PREVIOUS_TOKEN_SIGN_OUT_S + 1]);
+    assert.equal((await signOut(late.old.token)).statusCode, 204);
+    assert.deepEqual(await sessionIds(late.accountId), [late.old.id]);
+    assert.equal((await getAccount(late.token)).statusCode, 200);
+
+    const twice = await rotated();
+    const again = await withTx(pool, (tx) => store.rotate(tx, { cookies: {} }, { sessionId: twice.old.id, accountId: twice.accountId }));
+    canaries.push(again.token);
+    assert.equal((await signOut(twice.old.token)).statusCode, 204);
+    assert.deepEqual(await sessionIds(twice.accountId), [twice.old.id], "the first token is two rotations old");
+    assert.equal((await signOut(twice.token)).statusCode, 204);
+    assert.deepEqual(await sessionIds(twice.accountId), [], "the token the second rotation replaced signs it out");
+  });
+
+  test("an expired session is not ended by it, and the sign-out still clears the cookie", async () => {
+    const { accountId, old } = await rotated();
+    await pool.query("update auth_sessions set expires_at = now() - interval '1 second' where user_id = $1", [accountId]);
+    const out = await signOut(old.token);
+    assert.equal(out.statusCode, 204);
+    assert.match(String(out.headers["set-cookie"]), /^hoard=;/);
+    assert.deepEqual(await sessionIds(accountId), [old.id], "left for the hourly cleanup");
+  });
+});
+
 describe("the request limiter", () => {
   test("counts a live session apart from its address, and an invented cookie against the address", async () => {
     const limited = await buildApp({ config, pool, log, dist: null });
@@ -481,7 +581,7 @@ describe("the hourly cleanup", () => {
 });
 
 describe("the production cookie", () => {
-  test("is __Host-hoard with Secure, sent again when the expiry slides and cleared on sign-out", async () => {
+  test("is __Host-hoard with Secure, set for 400 days at sign-in, never by a slide, and cleared on sign-out", async () => {
     const prodConfig = loadConfig({
       NODE_ENV: "production",
       DATABASE_URL: db.url,
@@ -498,7 +598,15 @@ describe("the production cookie", () => {
       await pool.query("update auth_sessions set expires_at = now() + interval '170 days' where id = $1", [s.id]);
       const res = await getAccount(s.token, prod, "__Host-hoard");
       assert.equal(res.statusCode, 200);
-      assert.equal(res.headers["set-cookie"], `__Host-hoard=${s.token}; Max-Age=${SESSION_MAX_AGE_S}; Path=/; HttpOnly; Secure; SameSite=Strict`);
+      assert.equal(res.headers["set-cookie"], undefined);
+      const email = `canary-${randomUUID().slice(0, 8)}@example.com`;
+      canaries.push(email);
+      await accountWithPassword(pool, hasher, { email, password: PASSWORD });
+      const signedIn = await prod.inject({ method: "POST", url: "/api/sign-in", headers: { ...SAME_ORIGIN, "content-type": "application/json" }, payload: JSON.stringify({ email, password: PASSWORD }) });
+      assert.equal(signedIn.statusCode, 200, signedIn.body);
+      const minted = signedIn.cookies.find((c) => c.name === "__Host-hoard")!.value;
+      canaries.push(minted);
+      assert.equal(signedIn.headers["set-cookie"], `__Host-hoard=${minted}; Max-Age=${COOKIE_MAX_AGE_S}; Path=/; HttpOnly; Secure; SameSite=Strict`);
       const out = await prod.inject({ method: "DELETE", url: "/api/session", headers: { ...SAME_ORIGIN, cookie: `__Host-hoard=${s.token}` } });
       assert.equal(out.statusCode, 204);
       assert.equal(out.headers["set-cookie"], "__Host-hoard=; Max-Age=0; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; Secure; SameSite=Strict");

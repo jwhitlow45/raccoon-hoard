@@ -69,8 +69,8 @@ export function sendHttpError(reply: FastifyReply, err: HttpError): FastifyReply
 }
 
 /** The request's live session, its expiry slid, or `401 no_session`. */
-export async function requireSession(sessions: SessionStore, req: Pick<SessionRequest, "cookies">, reply: FastifyReply): Promise<SessionContext> {
-  const session = await sessions.session(req, reply);
+export async function requireSession(sessions: SessionStore, req: Pick<SessionRequest, "cookies">): Promise<SessionContext> {
+  const session = await sessions.session(req);
   if (!session) throw new HttpError(401, "no_session");
   return session;
 }

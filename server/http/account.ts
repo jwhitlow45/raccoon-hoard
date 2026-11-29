@@ -35,7 +35,7 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
 
   await app.register(async (r) => {
     r.get("/api/account", async (req, reply): Promise<{ account: Account }> => {
-      const session = await requireSession(sessions, req, reply);
+      const session = await requireSession(sessions, req);
       const account = await readAccount(pool, session.accountId, deps.email);
       // Deleting an account deletes its sessions, so this is only a deletion committed since the lookup.
       if (!account) throw new HttpError(401, "no_session");
@@ -44,7 +44,7 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
 
     r.post("/api/account/name", async (req, reply): Promise<{ account: Account }> => {
       const { displayName } = parseBody(NameBody, req.body);
-      const session = await requireSession(sessions, req, reply);
+      const session = await requireSession(sessions, req);
       const account = await setDisplayName(pool, session.accountId, displayName, deps.email);
       if (!account) throw new HttpError(401, "no_session");
       req.log.info({ accountId: account.id }, "name changed");
@@ -53,7 +53,7 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
 
     r.post("/api/account/password", async (req, reply) => {
       const body = parseBody(PasswordChangeBody, req.body);
-      const session = await requireSession(sessions, req, reply);
+      const session = await requireSession(sessions, req);
       const { epoch } = await checkCurrentPassword(deps, req, session.accountId, body.password);
       const current = await readAccount(pool, session.accountId, deps.email);
       if (!current) throw new HttpError(401, "no_session");
@@ -90,7 +90,7 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
     // lock, as sign-up from an invite counts it.
     r.post("/api/account/email", async (req, reply) => {
       const body = parseBody(EmailChangeBody, req.body);
-      const session = await requireSession(sessions, req, reply);
+      const session = await requireSession(sessions, req);
       // Named in the answer, so the page can tell the account's own mail allowance from too many tries of its password.
       if (mail) enforceNamed(await budgetSpent(limits, mailAccountKey(session.accountId), MAIL_BUDGETS.account), "mail:account", req.log);
       const current = await readAccount(pool, session.accountId, deps.email);
@@ -141,7 +141,7 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
     // assurance case asks, so the page warns instead of offering an undo.
     r.delete("/api/account", async (req, reply) => {
       const { password } = parseBody(DeleteAccountBody, req.body);
-      const session = await requireSession(sessions, req, reply);
+      const session = await requireSession(sessions, req);
       const { epoch } = await checkCurrentPassword(deps, req, session.accountId, password);
       await withTx(pool, async (tx) => {
         await lockForChange(tx, session, epoch);
@@ -157,9 +157,12 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
 
     // Sign out answers the same with or without a live session, as
     // RaccoonVTT's sign-outs do, so a device whose session already ended
-    // elsewhere still clears its cookie and its stored data.
+    // elsewhere still clears its cookie and its stored data. A token a
+    // password change replaced in the last 2 minutes still ends its
+    // session here, and only here (D-261129-40), for a tab that read the
+    // cookie before another tab's change answered.
     r.delete("/api/session", async (req, reply) => {
-      const row = await sessions.lookup(req);
+      const row = await sessions.signOutTarget(req);
       if (row) {
         await withTx(pool, async (tx) => {
           const ended = await endSessions(tx, row.accountId, { one: row.id }, "sign_out", req.log);

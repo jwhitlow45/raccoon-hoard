@@ -31,6 +31,8 @@ const ACCOUNT_COLUMNS: Record<string, Record<string, "null" | "not null">> = {
     created_at: "not null",
     last_seen_at: "not null",
     expires_at: "not null",
+    previous_token_hash: "null",
+    rotated_at: "null",
   },
   signup_invites: {
     id: "not null",
@@ -57,7 +59,7 @@ const ACCOUNT_COLUMNS: Record<string, Record<string, "null" | "not null">> = {
   rate_events: { key: "not null", at: "not null" },
 };
 
-const ACCOUNT_INDEXES = ["auth_sessions_user", "email_tokens_user", "email_tokens_email", "rate_events_key_at"];
+const ACCOUNT_INDEXES = ["auth_sessions_user", "auth_sessions_previous", "email_tokens_user", "email_tokens_email", "rate_events_key_at"];
 
 async function columnsOf(pool: pg.Pool, table: string): Promise<Record<string, "null" | "not null">> {
   const { rows } = await pool.query<{ column_name: string; is_nullable: string }>(

@@ -3,7 +3,7 @@ import { describe, test } from "node:test";
 import { randomToken } from "#core/server/tokens.ts";
 import { loadConfig } from "../config.ts";
 import { testConfig } from "../testing.ts";
-import { assertCookieSettings, cookieSettings, SESSION_MAX_AGE_S, SessionStore } from "./sessions.ts";
+import { assertCookieSettings, cookieSettings, COOKIE_MAX_AGE_S, SESSION_MAX_AGE_S, SessionStore } from "./sessions.ts";
 
 /**
  * The session cookie's settings and the lookup's memory of misses
@@ -31,8 +31,10 @@ describe("session cookie settings", () => {
     assert.deepEqual(cookieSettings(testConfig()), { name: "hoard", secure: false });
   });
 
-  test("Max-Age is 180 days", () => {
+  test("a session lasts 180 days after its last use, and its cookie 400, so the session's row ends it first", () => {
     assert.equal(SESSION_MAX_AGE_S, 15_552_000);
+    assert.equal(COOKIE_MAX_AGE_S, 34_560_000);
+    assert.ok(COOKIE_MAX_AGE_S > SESSION_MAX_AGE_S);
   });
 
   test("production refuses the development cookie", () => {

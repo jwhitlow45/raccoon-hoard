@@ -13,19 +13,32 @@ import { afterCommit, inTx, type Queryable } from "./tx.ts";
  * so a leaked table cannot be replayed as cookies.
  *
  * The expiry slides: 180 days after last use. Writing that on every request
- * would turn every read into a write, so the row and the cookie's Max-Age are
- * refreshed at most once a day, and `last_seen_at` (shown in the
- * **Signed-in devices** list) at most every 10 minutes.
+ * would turn every read into a write, so the row's expiry is refreshed at
+ * most once a day, and `last_seen_at` (shown in the **Signed-in devices**
+ * list) at most every 10 minutes. The row decides: the cookie is set only
+ * when a token is minted, and for longer than any session lasts
+ * (D-261129-41), so no other answer carries a cookie, and none that
+ * arrives late can put back a token a rotation replaced.
  *
  * Copied from raccoon-vtt's server/auth/sessions.ts at commit d2768be0258d.
  * A session here belongs to an account and stores a device label, never the
  * user agent. Ask tokens, display sessions, promotion and RaccoonVTT's
  * `create()` and `ensure()` are gone: `startSession()` makes every session,
  * `endSessions()` ends every one, and `rotate()` is kept for the password
- * change.
+ * change. RaccoonVTT's cookie slides with the row, which Hoard's does not.
  */
 export const SESSION_DAYS = 180;
 export const SESSION_MAX_AGE_S = SESSION_DAYS * 24 * 60 * 60;
+
+/** The cookie's Max-Age: 400 days, the most browsers keep, so the session's row ends it first. */
+export const COOKIE_MAX_AGE_S = 400 * 24 * 60 * 60;
+
+/**
+ * How long a rotated session's previous token can still sign it out, and
+ * do nothing else (D-261129-40): long enough for a sign-out sent from
+ * another tab with the cookie it read before the rotation's answer.
+ */
+export const PREVIOUS_TOKEN_SIGN_OUT_S = 120;
 
 /** The most sessions an account keeps. A new one past it ends the least recently used. */
 export const SESSION_CAP = 50;
@@ -61,7 +74,7 @@ export type SessionRow = {
   id: string;
   accountId: string;
   token: string;
-  /** The row's expiry is more than a day old, so slide it and re-send the cookie. */
+  /** The row's expiry is more than a day old, so slide it. */
   slide: boolean;
   /** `last_seen_at` is more than 10 minutes old. */
   touch: boolean;
@@ -163,14 +176,14 @@ export class SessionStore {
   }
 
   /** The lookup, plus the sliding expiry. Every route that acts for a session calls this. */
-  async session(req: Pick<SessionRequest, "cookies">, reply: FastifyReply, q: Queryable = this.#pool): Promise<SessionContext | null> {
+  async session(req: Pick<SessionRequest, "cookies">, q: Queryable = this.#pool): Promise<SessionContext | null> {
     const row = await this.lookup(req, q);
     if (!row) return null;
     let refresh = this.#refreshes.get(row);
     if (!refresh && (row.slide || row.touch)) {
       // Kept per row, so concurrent calls in one request write once and all
       // wait for its answer.
-      refresh = this.#refresh(req, row, reply, q);
+      refresh = this.#refresh(req, row, q);
       this.#refreshes.set(row, refresh);
     }
     if (refresh && !(await refresh)) return null;
@@ -181,10 +194,10 @@ export class SessionStore {
    * Slides the expiry or moves the last use. The lookup ran before the
    * route, so meanwhile another request may have rotated this session's
    * token or ended it. The write therefore names the token it was looked up
-   * by and a live expiry: a session that changed is left alone, sends no
-   * cookie that could overwrite the rotated one, and acts for nobody.
+   * by and a live expiry: a session that changed is left alone and acts
+   * for nobody.
    */
-  async #refresh(req: Pick<SessionRequest, "cookies">, row: SessionRow, reply: FastifyReply, q: Queryable): Promise<boolean> {
+  async #refresh(req: Pick<SessionRequest, "cookies">, row: SessionRow, q: Queryable): Promise<boolean> {
     const { rows } = await q.query(
       `update auth_sessions set last_seen_at = now(),
          expires_at = case when $2 then now() + make_interval(days => $3) else expires_at end
@@ -196,8 +209,30 @@ export class SessionStore {
       this.#memo.set(req, Promise.resolve(null));
       return false;
     }
-    if (row.slide) this.setCookie(reply, row.token);
     return true;
+  }
+
+  /**
+   * The session a sign-out ends: the one the cookie names, or one rotated
+   * in the last 2 minutes whose previous token the cookie holds
+   * (D-261129-40). A tab that read the cookie before another tab's
+   * password change answered sends the token the change replaced, and its
+   * sign-out must still end the session. No other route takes the
+   * previous token, and this read skips the memory of unknown tokens, which
+   * holds any cookie the request limiter found no session for.
+   */
+  async signOutTarget(req: Pick<SessionRequest, "cookies">): Promise<{ id: string; accountId: string } | null> {
+    const row = await this.lookup(req);
+    if (row) return { id: row.id, accountId: row.accountId };
+    const token = req.cookies[this.cookie.name];
+    if (!isToken(token)) return null;
+    const { rows } = await this.#pool.query<{ id: string; user_id: string }>(
+      `select id, user_id from auth_sessions
+       where previous_token_hash = $1 and rotated_at > now() - make_interval(secs => $2) and expires_at > now()`,
+      [sha256(token), PREVIOUS_TOKEN_SIGN_OUT_S],
+    );
+    const found = rows[0];
+    return found ? { id: found.id, accountId: found.user_id } : null;
   }
 
   /**
@@ -259,13 +294,15 @@ export class SessionStore {
    * old cookie stops working with every other session. The caller holds
    * the account's row lock and has checked the session is still there, so
    * nothing can end it in between. The caller sets the new cookie once its
-   * transaction commits.
+   * transaction commits. The old token's hash is kept with the time it was
+   * replaced, for `signOutTarget()` alone.
    */
   async rotate(tx: Queryable, req: Pick<SessionRequest, "cookies">, session: SessionContext): Promise<SessionRow> {
     if (!inTx(tx)) throw new Error("rotate needs a transaction from withTx");
     const token = randomToken();
     const { rowCount } = await tx.query(
-      `update auth_sessions set token_hash = $3, last_seen_at = now(), expires_at = now() + make_interval(days => $4)
+      `update auth_sessions set previous_token_hash = token_hash, rotated_at = now(),
+         token_hash = $3, last_seen_at = now(), expires_at = now() + make_interval(days => $4)
        where id = $1 and user_id = $2`,
       [session.sessionId, session.accountId, sha256(token), SESSION_DAYS],
     );
@@ -275,13 +312,14 @@ export class SessionStore {
     return row;
   }
 
+  /** For a token just minted, and only then: a sign-in, either sign-up, or a rotation. */
   setCookie(reply: FastifyReply, token: string): void {
     reply.setCookie(this.cookie.name, token, {
       path: "/",
       httpOnly: true,
       secure: this.cookie.secure,
       sameSite: "strict",
-      maxAge: SESSION_MAX_AGE_S,
+      maxAge: COOKIE_MAX_AGE_S,
     });
   }
 

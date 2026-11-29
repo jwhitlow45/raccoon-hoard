@@ -424,12 +424,15 @@ The app follows the classic principles of Saltzer and Schroeder:
   cookie is `__Host-hoard=<token>; Secure; HttpOnly; SameSite=Strict;
   Path=/`. Development over plain `http://localhost` uses a name without
   `__Host-` and without `Secure`, and a production server refuses to start
-  with it. The expiry and the cookie's `Max-Age` slide at most once a day,
-  and the last use is written at most every 10 minutes. That write names
-  the token the request was looked up by and a live expiry, so a request
-  whose session was rotated or ended meanwhile acts for nobody and sends
-  no cookie that could overwrite the rotated one
-  ([sessions.ts](../server/auth/sessions.ts),
+  with it. The expiry slides at most once a day, and the last use is
+  written at most every 10 minutes. That write names the token the request
+  was looked up by and a live expiry, so a request whose session was
+  rotated or ended meanwhile acts for nobody. The cookie is set only when a
+  token is minted, at sign-in, sign-up and a password change's rotation,
+  for 400 days, and the stored expiry decides, so no other answer carries
+  a cookie that could arrive late and overwrite a rotated one
+  ([D-261129-41](design/m1-accounts.md#14-decisions),
+  [sessions.ts](../server/auth/sessions.ts),
   [tests](../server/auth/sessions.test.ts),
   [integration tests](../server/auth/sessions.itest.ts)).
 - Every sign-in creates a new token and ends the session the device's
@@ -440,6 +443,14 @@ The app follows the classic principles of Saltzer and Schroeder:
   [signUp.ts](../server/http/signUp.ts)). A sign-in whose password check
   was under way when the password changed makes no session
   ([tests](../server/http/signIn.itest.ts)).
+- A password change's rotation keeps the token it replaced for 2 minutes,
+  and only sign-out takes it, so a sign-out sent from another tab with the
+  cookie it read before the change answered still ends the session. No
+  other route counts it as a session
+  ([D-261129-40](design/m1-accounts.md#14-decisions),
+  [sessions.ts](../server/auth/sessions.ts),
+  [tests](../server/auth/sessions.itest.ts),
+  [browser tests](../e2e/account.e2e.ts)).
 - One function, [`endSessions()`](../server/auth/sessions.ts), ends every
   session. It takes the account's row lock first and ends only that
   account's sessions, so another account's session ID, or anything that
