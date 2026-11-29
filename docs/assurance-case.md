@@ -230,18 +230,18 @@ The app follows the classic principles of Saltzer and Schroeder:
   behind a queue of 2 hashes at once and 8 waiting. Beyond the queue the
   answer is `429`, so a flood of sign-ins cannot starve the event loop or
   the thread pool that sharp shares.
-- **Sign-in failures** are limited per address, with an IPv6 /64 counted
-  as one: 20 per 10 minutes, then delays that grow up to 15 minutes, as
-  RaccoonVTT's join limits do. When Turnstile is configured, a typed
-  address with 10 or more failures in a sliding hour, from all client
-  addresses together, needs a solved check for every sign-in to it. The
-  failures are counted per typed address, as an HMAC of it, never per
-  account, so an address with no account is challenged the same way and
-  the check tells nothing ([D-261129-20](design/m1-accounts.md#14-decisions)). It is a challenge, never a
-  lockout, since a lockout would let anyone who knows an address keep its
-  owner out. Devices already signed in are never affected. Without
-  Turnstile the per-address limits and the hashing queue are the only
-  bound, and the operator docs must say so.
+- **Sign-in failures** are limited per address, with an IPv6 /64 counted as
+  one: 20 per 10 minutes, then delays that grow up to 15 minutes, as
+  RaccoonVTT's join limits do. When Turnstile is configured, a typed address
+  with 10 or more failures in a sliding hour, from all client addresses
+  together, needs a solved check for every sign-in to it. The failures are
+  counted per typed address, as an HMAC of it, never per account, so an
+  address with no account is challenged the same way and the check tells
+  nothing ([D-261129-20](design/m1-accounts.md#14-decisions)). It is a
+  challenge, never a lockout, since a lockout would let anyone who knows an
+  address keep its owner out. Devices already signed in are never affected.
+  Without Turnstile the per-address limits and the hashing queue are the
+  only bound, and the operator docs must say so.
 - **Successful sign-ins** are limited to 30 an hour per client address and
   every attempt to 100, and an account keeps at most 50 sessions, so a
   new session cannot reset the request limits and sessions cannot pile up.
@@ -256,21 +256,23 @@ The app follows the classic principles of Saltzer and Schroeder:
   same whether or not the address has an account. Without SMTP, sign-up
   cannot hide this, so such a server is invite only or closed
   ([Security decisions](#security-decisions), item 3).
-- **Sign-up** is open, invite only or closed, as the server's owner sets
-  it. Open sign-up asks for Turnstile when it is configured and is limited
-  to 5 accounts a day per address and 50 a day across the server. With
-  SMTP, sign-up starts from the address alone and the account is made from
-  the emailed link, so sign-up never makes an unconfirmed account
-  ([D-261129-12](design/m1-accounts.md#14-decisions)). An account must confirm its address before it can create
-  a campaign, invite anyone, redeem an invite or make a share link.
-  Accounts made before the server had SMTP are kept and asked to confirm,
-  never deleted for being unconfirmed ([D-261129-21](design/m1-accounts.md#14-decisions)).
+- **Sign-up** is open, invite only or closed, as the server's owner sets it.
+  Open sign-up asks for Turnstile when it is configured and is limited to 5
+  accounts a day per address and 50 a day across the server. With SMTP,
+  sign-up starts from the address alone and the account is made from the
+  emailed link, so sign-up never makes an unconfirmed account
+  ([D-261129-12](design/m1-accounts.md#14-decisions)). An account must
+  confirm its address before it can create a campaign, invite anyone, redeem
+  an invite or make a share link. Accounts made before the server had SMTP
+  are kept and asked to confirm, never deleted for being unconfirmed
+  ([D-261129-21](design/m1-accounts.md#14-decisions)).
 - **Sensitive changes need the current password** in the same request:
-  changing the password or email address, deleting the account, and
-  creating an API token. The change, like a sign-in, is written only if
-  the password has not changed since it was checked, under a lock on the
-  account, so a check made with the old password cannot finish after a
-  change or reset.
+  changing the password or email address, deleting the account, and creating
+  an API token. The change, like a sign-in, is written only if the account's
+  auth epoch, which every password change, reset and email change advances,
+  has not moved since the check, under a lock on the account, so a check
+  made before a change cannot finish after it. Each account may make 30 such
+  password checks an hour, whatever their result.
 - **After sign-in**, the address the app returns to must be a path on the
   same origin, never a full URL, so a sign-in link cannot send a person to
   another site.
@@ -293,14 +295,15 @@ The app follows the classic principles of Saltzer and Schroeder:
   with it.
 - Every sign-in creates a new token, so a session planted before sign-in is
   useless.
-- Changing the password, changing the email address and **Sign out all
-  other devices** ([D-261129-17](design/m1-accounts.md#14-decisions)) delete every other session of the
-  account and close their sockets at once. Completing a reset, suspending
-  the account and deleting it delete all of them, and after a reset the
-  person signs in with the new password ([D-261129-24](design/m1-accounts.md#14-decisions)).
-- A **Signed-in devices** list in account settings ([D-261129-17](design/m1-accounts.md#14-decisions))
-  shows each session's device label and last use, and signs any of them
-  out.
+- Changing the password, changing the email address and **Sign out all other
+  devices** ([D-261129-17](design/m1-accounts.md#14-decisions)) delete every
+  other session of the account and close their sockets at once. Completing a
+  reset, suspending the account and deleting it delete all of them, and
+  after a reset the person signs in with the new password
+  ([D-261129-24](design/m1-accounts.md#14-decisions)).
+- A **Signed-in devices** list in account settings
+  ([D-261129-17](design/m1-accounts.md#14-decisions)) shows each session's
+  device label and last use, and signs any of them out.
 - Sign out deletes the session on the server, clears the cookie and sends
   `Clear-Site-Data: "cache", "storage"`.
 - Responses that carry campaign content or account data are
@@ -324,17 +327,18 @@ The app follows the classic principles of Saltzer and Schroeder:
 
 - Each token is 32 random bytes. Only its SHA-256 is stored, with the
   account, its purpose and an expiry: 30 minutes for a reset (24 hours for
-  one the owner prints with the admin command, [D-261129-15](design/m1-accounts.md#14-decisions)), and 24
-  hours for finishing a sign-up, confirming an address or moving the
-  account to a new one.
+  one the owner prints with the admin command,
+  [D-261129-15](design/m1-accounts.md#14-decisions)), and 24 hours for
+  finishing a sign-up, confirming an address or moving the account to a new
+  one.
 - A token is single use: one statement marks it used only if it is
   unused, unexpired, of a purpose its route accepts and still current, and
   returns nothing otherwise.
-- A reset token is bound to the account's password epoch and to the
-  address it went to, so any password change or change of address voids
-  every reset outstanding, and a new reset request voids the older ones. A
-  confirmation token is bound to the address it confirms, so it cannot
-  confirm a later one.
+- A reset token is bound to the account's auth epoch, which every password
+  change, reset and email change advances, and to the address it went to, so
+  any of those voids every reset outstanding, and a new reset request voids
+  the older ones. A confirmation token is bound to the address it confirms,
+  so it cannot confirm a later one.
 - The token travels in the link's fragment (`/reset#token=...`). The page
   reads it, removes it from the address bar with `history.replaceState`
   before it renders and posts it in a request body, so it never reaches a
@@ -345,12 +349,14 @@ The app follows the classic principles of Saltzer and Schroeder:
 - Emails are plain text. A display name or campaign name in one is bounded
   and carries no link, and no email holds a password or note text.
 - The app sends at most 3 emails an hour to one address that requests
-  without a session can cause, takes 20 such requests an hour from one
-  client address and sends 200 such emails an hour in all, so it cannot be
-  used to flood a mailbox. Each email is counted when it is sent, so
-  requests that send nothing cannot spend the server's mail. Sign-ups on
-  an invite, the mail a member asks for themselves and security notices
-  have allowances of their own, so no stranger can use them up
+  without a session can cause, and takes 20 such requests an hour from one
+  client address, so it cannot be used to flood a mailbox. Server-wide it
+  sends at most 200 open sign-up links and 200 emails to addresses with
+  accounts an hour, so open sign-up cannot starve members' resets. Each
+  email is counted when it is sent, so requests that send nothing cannot
+  spend the server's mail. Sign-ups on an invite, the mail a member asks for
+  themselves and security notices have allowances of their own, so no
+  stranger can use them up
   ([D-261129-27](design/m1-accounts.md#14-decisions), and the accounts
   design's [section 6](design/m1-accounts.md#6-rate-limits-and-turnstile)).
 - A completed reset or a password or email change sends a notice to the
