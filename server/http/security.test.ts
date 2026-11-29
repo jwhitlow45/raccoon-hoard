@@ -33,7 +33,7 @@ describe("security headers", () => {
   test("the CSP is exactly the assurance case's, with Trusted Types required", () => {
     assert.equal(
       contentSecurityPolicy(),
-      "default-src 'self'; img-src 'self' blob: data:; connect-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; require-trusted-types-for 'script'",
+      "default-src 'self'; img-src 'self' blob: data:; connect-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; require-trusted-types-for 'script'; trusted-types 'none'",
     );
   });
 

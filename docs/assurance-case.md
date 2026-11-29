@@ -907,7 +907,9 @@ first-release requirement.
   'none'; base-uri 'none'; form-action 'self'`. Turnstile adds
   `https://challenges.cloudflare.com` to `script-src` and `frame-src` when
   it is configured. The scaffold tries `require-trusted-types-for 'script'`
-  as well and keeps it if the editor works under it. With Turnstile the
+  as well and keeps it if the editor works under it. Without Turnstile,
+  `trusted-types 'none'` lets no script make a policy, not even a
+  permissive `default` one. With Turnstile the
   pages keep it and name one policy in `trusted-types`, `hoard-turnstile`,
   which makes Cloudflare's script URL and nothing else, and add `'self'` to
   `frame-src` for the widget page, where the widget moves if Cloudflare's
@@ -921,7 +923,7 @@ first-release requirement.
   [turnstileFrame.ts](../client/turnstileFrame.ts),
   [tests](../server/http/security.test.ts),
   [integration tests](../server/http/turnstile.itest.ts),
-  [browser tests](../e2e/turnstile.e2e.ts)).
+  [browser tests](../e2e/turnstile.e2e.ts), [shell.e2e.ts](../e2e/shell.e2e.ts)).
 - `Strict-Transport-Security: max-age=31536000`, `Referrer-Policy:
   no-referrer`, `X-Content-Type-Options: nosniff` and `Permissions-Policy:
   camera=(), microphone=(), geolocation=()`.

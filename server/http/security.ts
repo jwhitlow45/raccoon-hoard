@@ -47,7 +47,9 @@ export function contentSecurityPolicy(turnstile = false): string {
     "base-uri 'none'",
     "form-action 'self'",
     "require-trusted-types-for 'script'",
-    ...(turnstile ? [`trusted-types ${TURNSTILE_POLICY}`] : []),
+    // Without Turnstile the app makes no policy, so none may be made, not
+    // even a permissive `default` one by a script that got in.
+    turnstile ? `trusted-types ${TURNSTILE_POLICY}` : "trusted-types 'none'",
   ].join("; ");
 }
 

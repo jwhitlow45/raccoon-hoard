@@ -199,9 +199,32 @@ describe("the build's notices", () => {
 });
 
 describe("the page's protections", () => {
+  test("without Turnstile no script can make a Trusted Types policy, not even a permissive default", async () => {
+    // A context of its own, unwatched, since the refusal is reported as a console error.
+    const context = await browser.newContext();
+    try {
+      const page = await context.newPage();
+      await page.goto(server.origin);
+      const made = await page.evaluate(() => {
+        const factory = (globalThis as unknown as { trustedTypes: { createPolicy(name: string, rules: object): unknown } }).trustedTypes;
+        return ["default", "hoard-turnstile"].map((name) => {
+          try {
+            factory.createPolicy(name, { createHTML: (text: string) => text });
+            return `${name} made`;
+          } catch {
+            return `${name} refused`;
+          }
+        });
+      });
+      assert.deepEqual(made, ["default refused", "hoard-turnstile refused"]);
+    } finally {
+      await context.close();
+    }
+  });
+
   test("the page arrives with the Content Security Policy, and no page logged an error or a warning", async () => {
     const res = await fetch(server.origin);
-    assert.match(res.headers.get("content-security-policy") ?? "", /script-src 'self';.*require-trusted-types-for 'script'/);
+    assert.match(res.headers.get("content-security-policy") ?? "", /script-src 'self';.*require-trusted-types-for 'script'; trusted-types 'none'/);
     for (const watch of consoles) {
       assert.deepEqual(watch.errors, []);
       assert.deepEqual(watch.warnings, []);
