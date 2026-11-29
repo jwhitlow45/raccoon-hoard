@@ -116,8 +116,19 @@ function holdAnswers(page: Page, url: string) {
   const held: Array<() => Promise<void>> = [];
   let arrived = () => {};
   const handler = async (route: Route) => {
-    const response = await route.fetch();
-    held.push(() => route.fulfill({ response }));
+    // Sent from here, not with route.fetch(), which stores the answer's
+    // cookies in the browser at once, so a held answer that sets one would
+    // not be late at all.
+    const request = route.request();
+    const headers = Object.fromEntries(Object.entries(await request.allHeaders()).filter(([name]) => !name.startsWith(":") && name !== "host" && name !== "content-length"));
+    const res = await fetch(request.url(), { method: request.method(), headers, body: request.postDataBuffer() ?? undefined });
+    const body = Buffer.from(await res.arrayBuffer());
+    const answer: Record<string, string> = {};
+    // fetch() has already undone any compression, so the body goes as it is.
+    res.headers.forEach((value, name) => {
+      if (name !== "content-encoding" && name !== "content-length" && name !== "transfer-encoding") answer[name] = value;
+    });
+    held.push(() => route.fulfill({ status: res.status, headers: answer, body }));
     arrived();
   };
   return {
@@ -133,6 +144,12 @@ function holdAnswers(page: Page, url: string) {
       await page.unroute(url, handler);
     },
   };
+}
+
+/** The account's sessions that have not expired. */
+async function liveSessions(email: string): Promise<number> {
+  const { rows } = await db.query<{ n: number }>("select count(*)::int as n from auth_sessions s join users u on u.id = s.user_id where u.email = $1 and s.expires_at > now()", [email]);
+  return rows[0]?.n ?? 0;
 }
 
 async function devicesListed(page: Page): Promise<number> {
@@ -404,27 +421,51 @@ describe("answers that arrive late", () => {
     });
   }
 
-  test("a password change that answers after a sign-out puts nothing back on the screen", async () => {
-    const account = await signedUpAccount(server, { displayName: "Bree" });
-    const { context, page } = await open(PHONE, "/account", account.cookie);
-    try {
-      const late = holdAnswers(page, "**/api/account/password");
-      await late.start();
-      await area(page, "Password").getByLabel("Current password").fill(PASSWORD);
-      await area(page, "Password").getByLabel("New password").fill(NEW_PASSWORD);
-      await area(page, "Password").getByRole("button", { name: "Change password" }).tap();
-      await late.next();
-      await page.getByRole("button", { name: "Account: Bree" }).tap();
-      await page.getByRole("button", { name: "Sign out" }).tap();
-      await page.waitForURL(`${server.origin}/signin`);
-      await late.release();
-      await page.waitForTimeout(500);
-      assert.equal(new URL(page.url()).pathname, "/signin");
-      assert.equal(await page.getByRole("button", { name: /^Account:/ }).count(), 0);
-    } finally {
-      await context.close();
-    }
-  });
+  for (const after of ["sign-out", "another sign-in"] as const) {
+    test(`a password change that answers after a ${after} signs the rotated session out, leaving the device signed out`, async () => {
+      const account = await signedUpAccount(server, { displayName: "Bree" });
+      const next = after === "another sign-in" ? await signedUpAccount(server, { displayName: "Corin" }) : null;
+      const { context, page } = await open(PHONE, "/account", account.cookie);
+      try {
+        const late = holdAnswers(page, "**/api/account/password");
+        await late.start();
+        await area(page, "Password").getByLabel("Current password").fill(PASSWORD);
+        await area(page, "Password").getByLabel("New password").fill(NEW_PASSWORD);
+        await area(page, "Password").getByRole("button", { name: "Change password" }).tap();
+        await late.next();
+        await page.getByRole("button", { name: "Account: Bree" }).tap();
+        await page.getByRole("button", { name: "Sign out" }).tap();
+        await page.waitForURL(`${server.origin}/signin`);
+        if (next) {
+          await page.getByLabel("Email", { exact: true }).fill(next.email);
+          await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+          await page.getByRole("button", { name: "Sign in" }).tap();
+          await page.getByRole("button", { name: "Account: Corin" }).waitFor();
+        }
+        // The sign-out went with the token the change replaced, so the rotated session is still live here.
+        assert.equal(await liveSessions(account.email), 1);
+        const signOuts: string[] = [];
+        page.on("request", (req) => {
+          if (req.method() === "DELETE" && new URL(req.url()).pathname === "/api/session") signOuts.push(req.url());
+        });
+
+        await late.release();
+        await page.waitForURL(`${server.origin}/signin`);
+        await page.getByRole("heading", { name: "Sign in" }).waitFor();
+        await page.waitForTimeout(500);
+        assert.equal(signOuts.length, 1, "Sign out goes once more, and only once");
+        assert.equal(await liveSessions(account.email), 0, "the session the late answer's cookie held is ended");
+        assert.equal(await page.getByRole("button", { name: /^Account:/ }).count(), 0, "no account is on the screen");
+        assert.deepEqual(
+          (await context.cookies()).filter((c) => c.name.includes("hoard")).map((c) => c.name),
+          [],
+          "the browser holds no session cookie",
+        );
+      } finally {
+        await context.close();
+      }
+    });
+  }
 });
 
 for (const size of WIDTHS) {
