@@ -612,11 +612,16 @@ The app follows the classic principles of Saltzer and Schroeder:
   [tests](../server/mail/queue.itest.ts)).
 - A completed reset or a password or email change sends a notice to the
   account's address, and an email change sends it to the old address. They
-  do, on their own budget per account, so a spent `mail:to` never stops one
+  do, on their own budget per account, so a spent `mail:to` never stops one.
+  Each is queued as its change commits, so a client that hangs up before
+  the answer cannot stop it either, and every other email is queued at
+  once when its client has already gone
   ([emailLinks.ts](../server/http/emailLinks.ts),
   [account.ts](../server/http/account.ts),
+  [jobs.ts](../server/mail/jobs.ts),
   [tests](../server/http/emailLinks.itest.ts),
-  [email change tests](../server/http/emailChange.itest.ts)).
+  [email change tests](../server/http/emailChange.itest.ts),
+  [hang-up tests](../server/http/hangUp.itest.ts)).
 
 ### Invites
 

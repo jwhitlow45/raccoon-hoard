@@ -26,10 +26,17 @@ import {
 /**
  * Sends the answer, then queues the job once the answer is written or the
  * connection is gone, so nothing the job does runs before the answer or
- * can shape it (section 4.8).
+ * can shape it (section 4.8). A client that hung up during the route's
+ * awaits has already closed the response, whose `close` event will not
+ * come again, and nobody hears this answer, so the job is queued at once.
+ *
+ * Only for mail whose answer must not depend on the address. A security
+ * notice hides nothing, so it is queued at its change's commit instead
+ * (`afterCommit()`), where no hang-up can lose it.
  */
 export function answerThenQueue(reply: FastifyReply, queue: MailQueue, job: MailJob, status: number, body: unknown = {}): FastifyReply {
-  reply.raw.once("close", () => queue.enqueue(job));
+  if (reply.raw.destroyed) queue.enqueue(job);
+  else reply.raw.once("close", () => queue.enqueue(job));
   return status === 204 ? reply.code(204).send() : reply.code(status).send(body);
 }
 

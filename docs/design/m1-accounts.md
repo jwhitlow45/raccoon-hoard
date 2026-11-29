@@ -598,6 +598,12 @@ The build's first review adopted every finding but one, which waits for mileston
 - **Test helpers.** `e2e/services.ts` serves the range API beside siteverify: every prefix answers with padding, and a password the test names answers with its suffix counted. The browser test shows Reset password's `breached` words at the four widths.
 - **Files outside this commit's own**: `server/auth/passwords.ts`, whose `PasswordRejection` gains `breached`.
 
+### Review round 2 fixes
+
+The build's second review adopted every finding (D-261129-39 to 42). Where the fixes depart from what that review asked for, or add to it:
+
+- **Security notices are queued at the change's commit**, through `afterCommit()`, for a password change, a reset and an email change's **Confirm**, whose notice goes to the address the account left. `afterCommit()` also runs when the commit's answer was lost, so such a change can send its notice without having committed. That costs a notice saying a change was made when it may not have been, and it beats losing one for a change that did commit. Every other email still goes through `answerThenQueue()`, which queues at once when the response is already closed: the anonymous flows, the confirm banner's **Send link** and the email change request. The tests (`server/http/hangUp.itest.ts`) send each request over a real socket and hold the route in a `preHandler` hook until that socket has closed, so the whole route runs after the hang-up, as it does when a client closes during a hash.
+
 ## Appendix A. Measured numbers
 
 - **The common-password list at 15 characters:** of its 10,001 entries, one has 15 or more characters (`films+pic+galeries`), counted with `awk 'length($0)>=15'` over `core/server/common-passwords.txt` without its header.

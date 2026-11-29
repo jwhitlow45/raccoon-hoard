@@ -71,12 +71,12 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
         // The row is locked by this transaction, so it is there.
         if (!account) throw new Error("a locked account was not there");
         afterCommit(tx, () => req.log.info({ accountId: session.accountId }, "password changed"));
+        // At the commit, not after the answer, so a client that hangs up cannot keep the notice from going (section 5).
+        if (mail) afterCommit(tx, () => mail.enqueue(noticeJob(config.publicOrigin, "password_changed", { id: account.id, email: account.email })));
         return { row, account };
       });
       sessions.setCookie(reply, changed.row.token);
-      const { account } = changed;
-      if (deps.mail) return answerThenQueue(reply, deps.mail, noticeJob(deps.config.publicOrigin, "password_changed", { id: account.id, email: account.email }), 200, { account });
-      return { account };
+      return { account: changed.account };
     });
 
     // With email, the answer is the same `202 {}` whether or not the new

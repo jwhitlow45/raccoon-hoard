@@ -49,7 +49,7 @@ export async function registerEmailLinkRoutes(app: FastifyInstance, deps: AuthDe
       await requireNewPassword(deps, password, { email: account.email, displayName: account.displayName }, req.log);
       const passwordHash = await hashPassword(hasher, password);
 
-      const reset = await withTx(pool, async (tx) => {
+      await withTx(pool, async (tx) => {
         const { rows } = await tx.query<{ email: string }>("select email from users where id = $1 for update", [account.id]);
         const locked = rows[0];
         if (!locked || !(await spendAccountLink(tx, token, ROUTE_PURPOSES.reset, account.id))) throw new HttpError(410, "link_gone");
@@ -58,9 +58,9 @@ export async function registerEmailLinkRoutes(app: FastifyInstance, deps: AuthDe
         await tx.query("delete from email_tokens where user_id = $1 and purpose in ('reset', 'email_change') and used_at is null", [account.id]);
         await endSessions(tx, account.id, { all: true }, "reset", req.log);
         afterCommit(tx, () => req.log.info({ accountId: account.id }, "password reset"));
-        return { id: account.id, email: locked.email };
+        // At the commit, not after the answer, so a client that hangs up cannot keep the notice from going (section 5).
+        if (mail) afterCommit(tx, () => mail.enqueue(noticeJob(config.publicOrigin, "password_reset", { id: account.id, email: locked.email })));
       });
-      if (mail) return answerThenQueue(reply, mail, noticeJob(config.publicOrigin, "password_reset", reset), 204);
       return reply.code(204).send();
     });
 
@@ -73,7 +73,7 @@ export async function registerEmailLinkRoutes(app: FastifyInstance, deps: AuthDe
     // another account took since the link went out answers `409
     // email_taken` and changes nothing: only that address's mailbox holds
     // the link, so the answer tells nobody else anything.
-    r.post("/api/email/confirm", async (req, reply) => {
+    r.post("/api/email/confirm", async (req) => {
       const { token } = parseBody(ConfirmBody, req.body);
       const link = await readLink(pool, token, ROUTE_PURPOSES.confirm);
       const accountId = link?.userId;
@@ -86,7 +86,7 @@ export async function registerEmailLinkRoutes(app: FastifyInstance, deps: AuthDe
         if (spent.purpose === "confirm") {
           await tx.query("update users set email_confirmed_at = coalesce(email_confirmed_at, now()) where id = $1", [accountId]);
           afterCommit(tx, () => req.log.info({ accountId }, "email confirmed"));
-          return { email: spent.email, movedFrom: null };
+          return spent.email;
         }
         // The spend found the asking session live, so it is there.
         if (spent.sessionId === null) throw new Error("a spent email change link has no asking session");
@@ -94,11 +94,13 @@ export async function registerEmailLinkRoutes(app: FastifyInstance, deps: AuthDe
         await tx.query("delete from email_tokens where user_id = $1 and purpose in ('reset', 'confirm', 'email_change') and used_at is null", [accountId]);
         await endSessions(tx, accountId, { allBut: spent.sessionId }, "email_change", req.log);
         afterCommit(tx, () => req.log.info({ accountId }, "email changed"));
-        return { email: spent.email, movedFrom: from };
+        // The notice goes to the address the account left, which its owner
+        // may still read, at the commit, so a client that hangs up cannot
+        // keep it from going (section 5).
+        if (mail) afterCommit(tx, () => mail.enqueue(noticeJob(config.publicOrigin, "email_changed", { id: accountId, email: from })));
+        return spent.email;
       });
-      // The notice goes to the address the account left, which its owner may still read.
-      if (done.movedFrom !== null && mail) return answerThenQueue(reply, mail, noticeJob(config.publicOrigin, "email_changed", { id: accountId, email: done.movedFrom }), 200, { email: done.email });
-      return { email: done.email };
+      return { email: done };
     });
 
     if (!mail) return;
