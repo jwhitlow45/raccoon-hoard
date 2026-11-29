@@ -25,9 +25,9 @@ describe("db/schema.sql on a fresh database", () => {
     assert.deepEqual(facts.rows, [{ database_format: 1 }]);
   });
 
-  test("never lowers the database format a newer build set", async () => {
+  test("refuses a database a newer build set up, and never lowers its format", async () => {
     await pool.query("update server_facts set database_format = 99");
-    await runSchema(pool);
+    await assert.rejects(runSchema(pool), /set up by a newer Raccoon Hoard \(database format 99\)/);
     const facts = await pool.query<{ database_format: number }>("select database_format from server_facts");
     assert.deepEqual(facts.rows, [{ database_format: 99 }]);
   });

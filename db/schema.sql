@@ -20,3 +20,16 @@ create table if not exists server_facts (
 insert into server_facts (one, database_format) values (true, 1)
   on conflict (one) do update set database_format = excluded.database_format
   where server_facts.database_format < excluded.database_format;
+
+-- An older build refuses a database a newer one set up, since it cannot
+-- know what the newer format changed. The refusal has to ship before the
+-- first format change: only a build that holds it can refuse. Raise the 1
+-- here with the 1 above.
+do $$
+declare
+  stored int := (select database_format from server_facts);
+begin
+  if stored > 1 then
+    raise exception 'This database was set up by a newer Raccoon Hoard (database format %). Run that version or a later one.', stored;
+  end if;
+end $$;
