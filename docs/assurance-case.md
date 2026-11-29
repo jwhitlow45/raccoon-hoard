@@ -352,11 +352,11 @@ The app follows the classic principles of Saltzer and Schroeder:
   without a session can cause, and takes 20 such requests an hour from one
   client address, so it cannot be used to flood a mailbox. Server-wide it
   sends at most 200 open sign-up links and 200 emails to addresses with
-  accounts an hour, so open sign-up cannot starve members' resets. Each
-  email is counted when it is sent, so requests that send nothing cannot
-  spend the server's mail. Sign-ups on an invite, the mail a member asks for
-  themselves and security notices have allowances of their own, so no
-  stranger can use them up
+  accounts an hour, so open sign-up links cannot use up the allowance for
+  resets, though both still wait in one queue. Each email is counted when it
+  is sent, so requests that send nothing cannot spend the server's mail.
+  Sign-ups on an invite, the mail a member asks for themselves and security
+  notices have allowances of their own, so no stranger can use them up
   ([D-261129-27](design/m1-accounts.md#14-decisions), and the accounts
   design's [section 6](design/m1-accounts.md#6-rate-limits-and-turnstile)).
 - A completed reset or a password or email change sends a notice to the
