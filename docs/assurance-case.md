@@ -161,7 +161,7 @@ backups and exports.
 | --- | --- | --- |
 | The internet to the front end | Every request and WebSocket message | TLS at the front end, then every check below |
 | The front end to the app | Requests and the client's address | The app believes a forwarded client address only when `TRUST_CF_CONNECTING_IP=1` says the front end overwrites it, as in RaccoonVTT ([clientIp.ts](../server/auth/clientIp.ts)). At `0`, the first request that carries `CF-Connecting-IP` writes one warn line naming the setting, since every visitor then shares the front end's limits ([ratelimit.ts](../server/auth/ratelimit.ts)) |
-| The app to Postgres | Queries | An internal network with nothing else on it and parameterized SQL. The app's runtime connections log in as a role of their own (`DATABASE_APP_ROLE`) that owns nothing, belongs to no role and cannot become the owner, under row-level security, and only the schema run at boot and the admin command use the owner's login, a superuser in the compose files ([m2-campaigns.md](design/m2-campaigns.md#2-row-level-security)) |
+| The app to Postgres | Queries | An internal network with nothing else on it, and parameterized SQL, the defense against injected SQL. The app's runtime connections log in as a role of their own (`DATABASE_APP_ROLE`) that owns nothing, belongs to no role and cannot become the owner, under row-level security, which bounds a check the app's own code misses. Only the schema run at boot and the admin command use the owner's login, a superuser in the compose files ([m2-campaigns.md](design/m2-campaigns.md#2-row-level-security)) |
 | The app to the internet | Email, Turnstile checks, images by URL, D&D Beyond characters | An egress proxy with a strict port for named hosts and a public-image port that refuses private addresses, and every response treated as hostile |
 | One campaign to another, one role to another, one audience to another | HTTP actions, WebSocket messages and co-editing updates | The caller's membership row read on every request, one permission module for every action, and one projection per viewer for every read |
 | A share link to its campaign | Reads of the public view | A projection of its own, read only, with no session |
@@ -697,10 +697,13 @@ The app follows the classic principles of Saltzer and Schroeder:
   campaign, unexpired, not used up and not revoked. An account that is
   already a member keeps its role.
 - Any DM can revoke an invite at once. Removing a DM, or taking DM away,
-  deletes the unused invites they minted. A removed member cannot come
-  back with an invite made before the removal, such as a group link still
-  in the group's chat
-  ([D-261201-95](design/m2-campaigns.md#15-decisions)).
+  deletes the unused invites they minted. Removing a member also ends,
+  unless the DM unticks the box, every live invite of the campaign for
+  more than one person, so a group link still in the group's chat lets
+  neither the removed person nor a new account of theirs back. Unticked,
+  the confirm step says plainly that the removed person can come back
+  through a shared invite that still works
+  ([D-261201-101](design/m2-campaigns.md#15-decisions)).
 - Successful redemptions are limited to 30 an hour per address and 60 per
   campaign. Wrong codes count in a failure bucket per address, 20 per 10
   minutes with growing delays, and in one for the whole server, 1,000 an
@@ -1354,12 +1357,18 @@ J asked for security best practice and left these to the recommendation on
 6. **Postgres row-level security** backs the per-request actor on every
    campaign-scoped table, set per transaction, so a missed check in a route
    still cannot return another campaign's rows. The app's connections log
-   in as a role of their own that owns nothing and cannot become the
-   owner, so a query with no actor set, outside `withScope()`, reads no
-   campaign row at all, and the policies hold against injected SQL in
-   those connections too. Code running inside the app's process is still
-   trusted, since the owner's login stays in its environment for the
-   schema run at boot
+   in as a role of their own that owns nothing, so a query with no actor
+   set, outside `withScope()`, reads no campaign row at all. Injected SQL
+   in those connections cannot become the owner, change the schema, turn
+   the policies off, run programs or reach another database's grants. It
+   can still name any account as the actor and read the account tables,
+   so the policies bound a missed check in the app's own code, not
+   injected SQL, and parameterized SQL stays the defense against
+   injection. It can also change the role's own password, which locks
+   new connections out, or store settings for the role that break them,
+   until the next boot puts both right. Code running inside the app's
+   process is still trusted, since the owner's login stays in its
+   environment for the schema run at boot
    ([D-261201-94](design/m2-campaigns.md#15-decisions),
    [m2-campaigns.md](design/m2-campaigns.md#2-row-level-security)).
 7. **A secret scanner runs in CI while the repository is private**, pinned
