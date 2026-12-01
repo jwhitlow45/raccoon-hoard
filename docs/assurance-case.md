@@ -702,7 +702,9 @@ The app follows the classic principles of Saltzer and Schroeder:
   more than one person, so a group link still in the group's chat lets
   neither the removed person nor a new account of theirs back. Unticked,
   the confirm step says plainly that the removed person can come back
-  through a shared invite that still works
+  through a shared invite that still works. An invite for one person
+  that still works, such as an unused email invite, still lets its
+  holder in, and the confirm step says so
   ([D-261201-101](design/m2-campaigns.md#15-decisions)).
 - Successful redemptions are limited to 30 an hour per address and 60 per
   campaign. Wrong codes count in a failure bucket per address, 20 per 10
@@ -1365,11 +1367,14 @@ J asked for security best practice and left these to the recommendation on
    so the policies bound a missed check in the app's own code, not
    injected SQL, and parameterized SQL stays the defense against
    injection. It can also change the role's own password, which locks
-   new connections out, or store settings for the role that break them,
-   until the next boot puts both right. Code running inside the app's
-   process is still trusted, since the owner's login stays in its
-   environment for the schema run at boot
+   new connections out until the server restarts and its boot sets it
+   again. Settings it stores on the role never reach the app's
+   connections, which pin each such setting when they open, and the next
+   boot removes them. Code running inside the app's process is still
+   trusted, since the owner's login stays in its environment for the
+   schema run at boot
    ([D-261201-94](design/m2-campaigns.md#15-decisions),
+   [D-261201-106](design/m2-campaigns.md#15-decisions),
    [m2-campaigns.md](design/m2-campaigns.md#2-row-level-security)).
 7. **A secret scanner runs in CI while the repository is private**, pinned
    by commit, since GitHub's secret scanning, code scanning, private
