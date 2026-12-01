@@ -10,8 +10,9 @@ import { breaksAnywhere } from "./Form.tsx";
 import { Link } from "./Link.tsx";
 
 /**
- * The header's menu for the signed-in account: who is signed in,
- * **Account** and **Sign out** (docs/design/m1-accounts.md, section 7). It
+ * The header's menu for the signed-in account: who is signed in, **Your
+ * campaigns**, **Account** and **Sign out** (docs/design/m1-accounts.md,
+ * section 7, and docs/design/m2-campaigns.md, section 8). It
  * opens below its button, kept inside the window on a phone. It hangs from
  * the page itself rather than the header, so it scrolls with the page and
  * is never cut off by the header's box.
@@ -180,6 +181,9 @@ export function AccountMenu({ account }: { account: Account }) {
               <span style={{ fontWeight: weight.strong }}>{account.displayName}</span>
               <span style={{ color: color.textMuted, fontSize: font.small }}>{account.email}</span>
             </div>
+            <Link href="/campaigns" onClick={() => close(true)} style={menuItem}>
+              Your campaigns
+            </Link>
             <Link href="/account" onClick={() => close(true)} style={menuItem}>
               Account
             </Link>

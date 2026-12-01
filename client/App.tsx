@@ -1,6 +1,8 @@
-import { useEffect, useLayoutEffect } from "react";
+import { useEffect, useLayoutEffect, type ReactNode } from "react";
+import type { Account as AccountData } from "#shared/accounts.ts";
 import { Button } from "./components/Button.tsx";
-import { CAMPAIGN, CampaignShell } from "./components/CampaignShell.tsx";
+import { CampaignGone, CampaignLoading, MemberHome } from "./components/CampaignHome.tsx";
+import { CampaignShell } from "./components/CampaignShell.tsx";
 import { ConfirmBanner } from "./components/ConfirmBanner.tsx";
 import { DayOne } from "./components/DayOne.tsx";
 import { EmptySection } from "./components/EmptySection.tsx";
@@ -8,26 +10,33 @@ import { card, muted, pageHeading } from "./components/Form.tsx";
 import { SignedOutShell } from "./components/SignedOutShell.tsx";
 import { SignOutFailed } from "./components/SignOutFailed.tsx";
 import { commonWords } from "./lib/accountWords.ts";
+import { ApiError, getCampaign } from "./lib/api.ts";
+import { forgetCampaign, lastCampaign } from "./lib/lastCampaign.ts";
 import { navigate, useLocation } from "./lib/navigation.ts";
 import { needsSession, parseRoute, signInPath } from "./lib/router.ts";
 import { HOME, type Section } from "./lib/sections.ts";
-import { loadSession, useSession } from "./lib/session.ts";
+import { loadSession, sessionGeneration, signedOut, useSession } from "./lib/session.ts";
+import { useCampaign } from "./lib/useCampaign.ts";
 import { Account } from "./pages/Account.tsx";
+import { Campaigns } from "./pages/Campaigns.tsx";
 import { Confirm } from "./pages/Confirm.tsx";
 import { Forgot } from "./pages/Forgot.tsx";
+import { NewCampaign } from "./pages/NewCampaign.tsx";
 import { Reset } from "./pages/Reset.tsx";
 import { SignIn } from "./pages/SignIn.tsx";
 import { SignUp } from "./pages/SignUp.tsx";
 import { Welcome } from "./pages/Welcome.tsx";
 
 /**
- * The router (docs/design/m1-accounts.md, section 7). It first asks who
+ * The router (docs/design/m1-accounts.md, section 7, and
+ * docs/design/m2-campaigns.md, sections 5.1 and 8). It first asks who
  * this device is signed in as. Signed out, every path of the app shows
  * **Sign in**, at `/signin` with the path to return to, and Sign up,
  * Forgot password and the pages email links open stay open. Signed in,
- * Sign in goes on to where it was headed, and every other path is the
- * campaign's shell, with the confirm banner above it while the address
- * waits to be confirmed.
+ * Sign in goes on to where it was headed, `/` opens the campaign this
+ * device opened last or Your campaigns, and every other page is in the
+ * shell, with the confirm banner above it while the address waits to be
+ * confirmed.
  */
 export function App() {
   const session = useSession();
@@ -45,6 +54,7 @@ export function App() {
   if (session.status === "ready") {
     if (!account && needsSession(route)) redirect = signInPath(pathname + search);
     else if (account && route.name === "signIn") redirect = route.next;
+    else if (account && route.name === "unknown") redirect = "/";
   }
   useLayoutEffect(() => {
     if (redirect !== null) navigate(redirect, { replace: true });
@@ -93,7 +103,7 @@ export function App() {
       </SignedOutShell>
     );
   }
-  if (!account || (route.name !== "account" && route.name !== "campaign")) return null;
+  if (!account) return null;
   // Only a server with email confirms an address, so only there does an unconfirmed one ask.
   const banner = (narrow: boolean) => (
     <>
@@ -101,33 +111,107 @@ export function App() {
       {session.config.email && account.emailConfirmed === false && <ConfirmBanner account={account} narrow={narrow} />}
     </>
   );
-  if (route.name === "account") {
+  const outside = (crumbs: readonly string[], page: (narrow: boolean) => ReactNode) => (
+    <CampaignShell account={account} campaign={null} crumbs={crumbs} pathname={pathname}>
+      {(narrow) => (
+        <>
+          {banner(narrow)}
+          {page(narrow)}
+        </>
+      )}
+    </CampaignShell>
+  );
+  switch (route.name) {
+    case "home":
+      return <OpenLast />;
+    case "campaigns":
+      return outside(["Your campaigns"], (narrow) => <Campaigns narrow={narrow} />);
+    case "newCampaign":
+      return outside(["Your campaigns", "New campaign"], (narrow) => <NewCampaign narrow={narrow} />);
+    case "account":
+      return outside(["Account"], (narrow) => <Account account={account} narrow={narrow} email={session.config.email} />);
+    case "campaign":
+      // Keyed by the campaign, so another campaign starts from its own load.
+      return <CampaignPage key={route.id} account={account} id={route.id} section={route.section} pathname={pathname} banner={banner} />;
+    default:
+      return null;
+  }
+}
+
+/**
+ * `/`: the campaign this device opened last while the account is still a
+ * member of it, else Your campaigns (D-261201-22). The server is asked
+ * first, so a campaign the account has left, or was removed from, never
+ * opens, and one it answers `404` for is forgotten.
+ */
+function OpenLast() {
+  useEffect(() => {
+    const id = lastCampaign();
+    if (id === null) {
+      navigate("/campaigns", { replace: true });
+      return;
+    }
+    let live = true;
+    const since = sessionGeneration();
+    getCampaign(id).then(
+      () => {
+        if (live) navigate(`/c/${id}`, { replace: true });
+      },
+      (err: unknown) => {
+        if (!live) return;
+        if (err instanceof ApiError && err.code === "no_session") {
+          signedOut(since);
+          return;
+        }
+        if (err instanceof ApiError && err.code === "not_found") forgetCampaign(id);
+        navigate("/campaigns", { replace: true });
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+  return null;
+}
+
+/**
+ * A campaign's page in its shell (docs/design/m2-campaigns.md, section 8):
+ * Day one for a DM's Home, a Player's or Viewer's own Home words, or a
+ * section. The campaign is asked for again on each move and when the tab
+ * is shown again (section 5.5), so a removal shows at the next tap.
+ */
+function CampaignPage({ account, id, section, pathname, banner }: { account: AccountData; id: string; section: Section; pathname: string; banner: (narrow: boolean) => ReactNode }) {
+  const { view, retry } = useCampaign(id, pathname);
+  if (view.status !== "ready") {
     return (
-      <CampaignShell account={account} section={ACCOUNT} pathname={pathname}>
+      <CampaignShell account={account} campaign={null} crumbs={[]} pathname={pathname}>
         {(narrow) => (
           <>
             {banner(narrow)}
-            <Account account={account} narrow={narrow} email={session.config.email} />
+            {view.status === "gone" ? <CampaignGone narrow={narrow} /> : <CampaignLoading narrow={narrow} error={view.status === "failed" ? view.error : undefined} retry={retry} />}
           </>
         )}
       </CampaignShell>
     );
   }
-  const { section } = route;
+  const { campaign, role } = view.membership;
   return (
-    <CampaignShell account={account} section={section} pathname={pathname}>
+    <CampaignShell account={account} campaign={campaign} section={section} pathname={pathname}>
       {(narrow) => (
         <>
           {banner(narrow)}
-          {section === HOME ? <DayOne campaign={CAMPAIGN} narrow={narrow} /> : <EmptySection section={section} narrow={narrow} />}
+          {section !== HOME ? (
+            <EmptySection section={section} narrow={narrow} />
+          ) : role === "dm" ? (
+            <DayOne campaign={campaign} narrow={narrow} />
+          ) : (
+            <MemberHome campaign={campaign} role={role} narrow={narrow} />
+          )}
         </>
       )}
     </CampaignShell>
   );
 }
-
-/** The Account page in the shell's breadcrumb. It is no section of the campaign, so no index row is current on it. */
-const ACCOUNT: Section = { slug: "account", label: "Account", mark: HOME.mark, empty: "" };
 
 /** The boot's own failure: unreachable only when no answer came, and otherwise what the answer said, such as a limit. */
 function Unreachable({ error }: { error: unknown }) {

@@ -1,0 +1,108 @@
+import type { CampaignNameProblem, OnlyDmCampaign, Role } from "#shared/campaigns.ts";
+import { ApiError } from "./api.ts";
+
+/**
+ * The words of the campaign screens, from docs/design/m2-campaigns.md,
+ * Appendix F, in one place so each screen says a state the same way.
+ */
+
+export const CAMPAIGN_WORDS = {
+  empty: "You're not in a campaign yet. Start one, or open the invite link your DM sent you.",
+  archived: "Archived",
+  nameHint: "You can change it later.",
+  gone: "This campaign isn't available to you. A DM may have removed you, or deleted it.",
+  nothingShared: "Nothing is shared yet.",
+  unconfirmed: "Confirm your email address before you start a campaign.",
+  // Words Appendix F leaves out.
+  loadingCampaigns: "Loading your campaigns…",
+  loadingCampaign: "Loading the campaign…",
+} as const;
+
+/** "DM", "Player" or "Viewer", as a row of Your campaigns shows a role. */
+export function roleWord(role: Role): string {
+  return role === "dm" ? "DM" : role === "player" ? "Player" : "Viewer";
+}
+
+/** What a Player's or Viewer's Home says their role reads, until milestone 6 builds the homes. */
+export function memberHomeWords(role: Exclude<Role, "dm">): string {
+  return role === "player" ? "You're a Player. What your DM shares with the party shows here." : "You're a Viewer, so you read what the party reads.";
+}
+
+/** What New campaign says of a name it refuses before sending it. */
+export function nameProblemWords(problem: CampaignNameProblem): string {
+  switch (problem) {
+    case "empty":
+      return "Give your campaign a name.";
+    case "long":
+      return "Use at most 80 characters.";
+    case "blank":
+      return "Use at least one letter, number or symbol.";
+    // Appendix F leaves out a name with a control or zero-width character beside visible ones.
+    case "characters":
+      return "Use letters, numbers, spaces, punctuation and symbols only.";
+  }
+}
+
+/** The server's number from a refusal's `max`, or `fallback`, the setting's default, when an answer carries none. */
+function maxOf(err: ApiError, fallback: number): number {
+  const max = err.detail.max;
+  return typeof max === "number" && Number.isSafeInteger(max) && max > 0 ? max : fallback;
+}
+
+/** "You're a DM of 20 campaigns, the most this server allows. Delete one you no longer need first." */
+export function campaignLimitWords(err: ApiError): string {
+  return `You're a DM of ${maxOf(err, 20)} campaigns, the most this server allows. Delete one you no longer need first.`;
+}
+
+/** "You've started 5 campaigns today, the most this server allows. Try again tomorrow." */
+export function newCampaignsSpentWords(err: ApiError): string {
+  return `You've started ${maxOf(err, 5)} campaigns today, the most this server allows. Try again tomorrow.`;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * The campaigns a `409 only_dm` names, which **Delete account**'s words
+ * link to, or null for any other refusal. Only well formed entries are
+ * kept, since they become links, and a refusal that names none is no list
+ * at all, so the page shows the shared words rather than a sentence with
+ * no campaign in it.
+ */
+export function onlyDmCampaignsOf(err: unknown): OnlyDmCampaign[] | null {
+  if (!(err instanceof ApiError) || err.code !== "only_dm" || !Array.isArray(err.detail.campaigns)) return null;
+  const campaigns = err.detail.campaigns.filter((c: unknown): c is OnlyDmCampaign => {
+    const entry = c as Partial<Record<keyof OnlyDmCampaign, unknown>> | null;
+    return typeof entry?.id === "string" && UUID.test(entry.id) && typeof entry.name === "string";
+  });
+  return campaigns.length > 0 ? campaigns : null;
+}
+
+/**
+ * When a campaign was made, after "D&D 2024 rules ·": "created today",
+ * or the day, with the year when it is not this year's, in the browser's
+ * own language.
+ */
+export function createdWords(createdAt: string, now: Date = new Date(), locale?: string): string {
+  const made = new Date(createdAt);
+  if (Number.isNaN(made.getTime())) return "created";
+  if (made.toDateString() === now.toDateString()) return "created today";
+  const sameYear = made.getFullYear() === now.getFullYear();
+  return `created ${made.toLocaleDateString(locale, sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" })}`;
+}
+
+/** "Just you so far" or "4 members", under the campaign's name in the index. */
+export function memberCountWords(n: number): string {
+  return n <= 1 ? "Just you so far" : `${n.toLocaleString("en-US")} members`;
+}
+
+/**
+ * A campaign's crest: up to two initials from its name's words, leaving
+ * out "the", "a", "an" and "of". A word may start with any letter or
+ * digit, so a name in another script has initials too, and a name with no
+ * such word takes its first character.
+ */
+export function initials(name: string): string {
+  const words = name.split(/\s+/).filter((w) => /^[\p{L}\p{N}]/u.test(w) && !/^(the|a|an|of)$/i.test(w));
+  const first = (w: string) => [...w][0]?.toUpperCase() ?? "";
+  return words.length > 0 ? words.slice(0, 2).map(first).join("") : first(name.trim());
+}

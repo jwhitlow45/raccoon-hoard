@@ -1,4 +1,6 @@
 import type { CSSProperties, ReactNode } from "react";
+import type { Campaign } from "#shared/campaigns.ts";
+import { createdWords } from "../lib/campaignWords.ts";
 import { inlineMarkdown } from "../lib/markdown.ts";
 import { color, font, leading, radius, space, weight } from "../lib/theme.ts";
 import { AudienceChip } from "./AudienceChip.tsx";
@@ -6,12 +8,13 @@ import { Button } from "./Button.tsx";
 import { Field, fieldStyle } from "./Field.tsx";
 
 /**
- * A new campaign's home, "Day one" on the design canvas
- * (docs/design/ux-pass.md, section 1): three numbered steps to the first
- * session, and a card that teaches the three audiences. Static until the
- * milestones that build invites, pages and sessions wire each step.
+ * A DM's Home, "Day one" on the design canvas (docs/design/ux-pass.md,
+ * section 1, and docs/design/m2-campaigns.md, section 8): the campaign's
+ * name and when it was made, three numbered steps to the first session,
+ * and a card that teaches the three audiences. The steps stay static
+ * until the milestones that build invites, pages and sessions wire each.
  */
-export function DayOne({ campaign, narrow }: { campaign: string; narrow: boolean }) {
+export function DayOne({ campaign, narrow }: { campaign: Pick<Campaign, "name" | "createdAt">; narrow: boolean }) {
   return (
     <div
       style={{
@@ -25,8 +28,8 @@ export function DayOne({ campaign, narrow }: { campaign: string; narrow: boolean
     >
       <div style={{ flex: "999 1 480px", minWidth: 0, maxWidth: 760, display: "flex", flexDirection: "column", gap: space(4) }}>
         <div style={{ display: "flex", flexDirection: "column", gap: space(1.5) }}>
-          <h1 style={{ margin: 0, fontSize: font.pageTitle, fontWeight: weight.bold, letterSpacing: "-0.015em", lineHeight: leading.tight }}>{campaign}</h1>
-          <p style={{ margin: 0, color: color.textMuted }}>D&D 2024 rules · created today</p>
+          <h1 style={campaignHeading}>{campaign.name}</h1>
+          <p style={{ margin: 0, color: color.textMuted }}>D&D 2024 rules · {createdWords(campaign.createdAt)}</p>
         </div>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: space(3), marginTop: space(2) }}>
           <h2 style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, minWidth: 0 }}>Three steps to your first session</h2>
@@ -95,6 +98,18 @@ export function DayOne({ campaign, narrow }: { campaign: string; narrow: boolean
     </div>
   );
 }
+
+/** A campaign's name at the top of its Home, whole, with its lines balanced, breaking anywhere rather than running off a phone (section 8). */
+export const campaignHeading: CSSProperties = {
+  margin: 0,
+  fontSize: font.pageTitle,
+  fontWeight: weight.bold,
+  letterSpacing: "-0.015em",
+  lineHeight: leading.tight,
+  textWrap: "balance",
+  overflowWrap: "anywhere",
+  minWidth: 0,
+};
 
 function card(current = false): CSSProperties {
   return {

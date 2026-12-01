@@ -2,6 +2,7 @@ import type { FastifyBaseLogger, FastifyReply } from "fastify";
 import type { z } from "zod";
 import type { NamedLimit } from "#shared/accounts.ts";
 import type { ApiErrorCode } from "#shared/apiErrors.ts";
+import type { CampaignLimit } from "#shared/campaigns.ts";
 import type { LimitFamily } from "./budgets.ts";
 import type { Verdict } from "./ratelimit.ts";
 import type { SessionContext, SessionRequest, SessionStore } from "./sessions.ts";
@@ -54,13 +55,15 @@ export function enforce(verdict: Verdict, limit: LimitFamily, log: Pick<FastifyB
  * for each. Only for budgets of the client address or the whole server,
  * read before anything looks at the address typed, for the account's
  * own mail allowance, which only its own session reaches, so the name
- * says nothing about another account, and for an email change's new
- * address, whose budget both of the change's outcomes spend alike.
+ * says nothing about another account, for an email change's new
+ * address, whose budget both of the change's outcomes spend alike, and
+ * for the account's own new campaigns, with the server's number for them
+ * in `extra`, so the page can say it.
  */
-export function enforceNamed(verdict: Verdict, limit: NamedLimit, log: Pick<FastifyBaseLogger, "info">): void {
+export function enforceNamed(verdict: Verdict, limit: NamedLimit | CampaignLimit, log: Pick<FastifyBaseLogger, "info">, extra: Record<string, unknown> = {}): void {
   if (verdict === null) return;
   log.info({ limit }, "rate limited");
-  throw new HttpError(429, "rate_limited", { retryAfter: verdict, extra: { limit } });
+  throw new HttpError(429, "rate_limited", { retryAfter: verdict, extra: { ...extra, limit } });
 }
 
 /** The answer to an HttpError. Its extra fields come from the server's own code, never from the request or a library. */

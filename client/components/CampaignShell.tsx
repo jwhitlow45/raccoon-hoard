@@ -5,19 +5,35 @@ import { color, layout, space } from "../lib/theme.ts";
 import { useNarrow } from "../lib/useNarrow.ts";
 import { AccountMenu } from "./AccountMenu.tsx";
 import { Header } from "./Header.tsx";
-import { Index } from "./Index.tsx";
+import { Index, type IndexCampaign } from "./Index.tsx";
 import { MenuSheet } from "./MenuSheet.tsx";
 
-/** Until campaigns exist (milestone 2), the shell shows one new campaign. */
-export const CAMPAIGN = "New campaign";
-
 /**
- * The signed-in app's shell: the index at the side, the header with the
- * breadcrumb and the account's menu, and the main column. Below 640 px
- * the index moves into a menu the header opens, so the main column keeps
- * the whole width (docs/design/ux-pass.md, rule 11).
+ * The signed-in app's shell: in a campaign, the index at the side, then
+ * the header with the breadcrumb and the account's menu, and the main
+ * column. Below 640 px the index moves into a menu the header opens, so
+ * the main column keeps the whole width (docs/design/ux-pass.md, rule 11).
+ * Outside a campaign, on Your campaigns, New campaign and Account, there
+ * is no index, and the breadcrumb is `crumbs`.
  */
-export function CampaignShell({ account, section, pathname, children }: { account: Account; section: Section; pathname: string; children: (narrow: boolean) => ReactNode }) {
+export function CampaignShell({
+  account,
+  campaign,
+  section,
+  crumbs,
+  pathname,
+  children,
+}: {
+  account: Account;
+  /** The campaign shown, or null outside a campaign. */
+  campaign: IndexCampaign | null;
+  /** The campaign's section shown. */
+  section?: Section;
+  /** The breadcrumb outside a campaign. In one, it is the campaign's name and the section's. */
+  crumbs?: readonly string[];
+  pathname: string;
+  children: (narrow: boolean) => ReactNode;
+}) {
   const narrow = useNarrow();
   const [menuOpen, setMenuOpen] = useState(false);
   const [openedAt, setOpenedAt] = useState(pathname);
@@ -26,21 +42,22 @@ export function CampaignShell({ account, section, pathname, children }: { accoun
   // from it changes the path without loading the page, so that closes it too.
   if (menuOpen && (!narrow || openedAt !== pathname)) setMenuOpen(false);
   if (openedAt !== pathname) setOpenedAt(pathname);
-  const index = <Index campaign={CAMPAIGN} current={section} rowHeight={narrow ? 44 : 36} />;
+  const index = campaign && section ? <Index campaign={campaign} current={section} rowHeight={narrow ? 44 : 36} /> : null;
+  const trail = campaign && section ? [campaign.name, section.label] : (crumbs ?? []);
 
   return (
     <div style={{ display: "flex", minHeight: "100dvh", background: color.bg, color: color.text }}>
-      {!narrow && (
+      {!narrow && index && (
         // The column runs the page's full height with its ground, and the index inside it stays in view as the page scrolls.
-        <nav aria-label="Campaign" style={{ flex: `0 0 ${layout.sidebarWidth}px`, background: color.surface, borderRight: `1px solid ${color.border}` }}>
+        <nav aria-label="Campaign" style={{ flex: `0 0 ${layout.sidebarWidth}px`, minWidth: 0, background: color.surface, borderRight: `1px solid ${color.border}` }}>
           <div style={{ position: "sticky", top: 0, height: "100dvh", overflowY: "auto", boxSizing: "border-box", display: "flex", flexDirection: "column", padding: `${space(3.5)}px ${space(2.5)}px` }}>{index}</div>
         </nav>
       )}
       <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
-        <Header campaign={CAMPAIGN} section={section} narrow={narrow} onMenu={() => setMenuOpen(true)} account={<AccountMenu account={account} />} />
+        <Header crumbs={trail} narrow={narrow} onMenu={index ? () => setMenuOpen(true) : null} account={<AccountMenu account={account} />} />
         <main style={{ flex: 1, minWidth: 0 }}>{children(narrow)}</main>
       </div>
-      {narrow && (
+      {narrow && index && (
         <MenuSheet open={menuOpen} onClose={() => setMenuOpen(false)}>
           <nav aria-label="Campaign" style={{ flex: 1, display: "flex", flexDirection: "column" }}>
             {index}

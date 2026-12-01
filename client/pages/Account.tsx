@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode, type Ref } from "react";
 import { newPasswordTooShort, normalizeEmail, type Account as AccountData, type SessionInfo } from "#shared/accounts.ts";
+import type { OnlyDmCampaign } from "#shared/campaigns.ts";
 import { Button } from "../components/Button.tsx";
+import { Link } from "../components/Link.tsx";
 import { breaksAnywhere, card, emailInput, muted, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
 import { changeSent, changeWaiting, commonWords, emailChangeSlowed, PASSWORD_REASONS, passwordWords, reauthSlowedWords, WORDS } from "../lib/accountWords.ts";
+import { onlyDmCampaignsOf } from "../lib/campaignWords.ts";
 import { ApiError, changeEmail, changeName, changePassword, deleteAccount, endSession, getSessions, signOut, signOutOthers } from "../lib/api.ts";
 import { navigate } from "../lib/navigation.ts";
 import { outcomeReplacesControl } from "../lib/outcomeFocus.ts";
@@ -415,12 +418,18 @@ function DeleteCard({ email }: { email: boolean }) {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<FormError | null>(null);
+  // The campaigns this account is the only DM of, from a refusal, which names each with a link to its Settings.
+  const [onlyDm, setOnlyDm] = useState<OnlyDmCampaign[] | null>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
+  const onlyDmRef = useRef<HTMLParagraphElement>(null);
   const openRef = useRef<HTMLButtonElement>(null);
   // Set by Cancel only, so the first render leaves focus where it is.
   const cancelled = useRef(false);
   useFocusOnError(error, { deletePassword: passwordRef }, statusRef);
+  useEffect(() => {
+    if (onlyDm) onlyDmRef.current?.focus();
+  }, [onlyDm]);
 
   useEffect(() => {
     if (confirming) passwordRef.current?.focus();
@@ -438,6 +447,7 @@ function DeleteCard({ email }: { email: boolean }) {
     }
     setBusy(true);
     setError(null);
+    setOnlyDm(null);
     const since = sessionGeneration();
     try {
       await deleteAccount(password);
@@ -446,7 +456,9 @@ function DeleteCard({ email }: { email: boolean }) {
     } catch (err) {
       setBusy(false);
       if (signedOutHere(err, since)) return;
-      setError(reauthError(err, "deletePassword", email));
+      const campaigns = onlyDmCampaignsOf(err);
+      if (campaigns) setOnlyDm(campaigns);
+      else setError(reauthError(err, "deletePassword", email));
     }
   }
 
@@ -461,6 +473,7 @@ function DeleteCard({ email }: { email: boolean }) {
         <form noValidate onSubmit={submit} style={{ display: "flex", flexDirection: "column", gap: space(3) }}>
           <TextField id="deletePassword" label="Current password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} error={error} inputRef={passwordRef} />
           <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
+          {onlyDm && <OnlyDmWords campaigns={onlyDm} wordsRef={onlyDmRef} />}
           <div style={{ display: "flex", flexWrap: "wrap", gap: space(2) }}>
             <Button kind="danger" armed type="submit" aria-busy={busy || undefined}>
               Delete my account
@@ -471,6 +484,7 @@ function DeleteCard({ email }: { email: boolean }) {
                 setConfirming(false);
                 setPassword("");
                 setError(null);
+                setOnlyDm(null);
               }}
             >
               Cancel
@@ -481,3 +495,31 @@ function DeleteCard({ email }: { email: boolean }) {
     </Card>
   );
 }
+
+/**
+ * Why the account cannot be deleted yet (docs/design/m2-campaigns.md,
+ * section 5.6, Appendix F): "You're the only DM of Lanterns of Vel and The
+ * Long Road. Make another member a DM of each, or delete it, before you
+ * delete your account.", each name a link to its campaign's Settings. The
+ * links flow with the sentence, and their padding makes each a 44 px
+ * target without making its line taller.
+ */
+function OnlyDmWords({ campaigns, wordsRef }: { campaigns: OnlyDmCampaign[]; wordsRef: Ref<HTMLParagraphElement> }) {
+  const links = campaigns.map((c, i) => (
+    <Fragment key={c.id}>
+      {i > 0 && (i === campaigns.length - 1 ? " and " : ", ")}
+      <Link href={`/c/${c.id}/settings`} style={inlineTarget}>
+        {c.name}
+      </Link>
+    </Fragment>
+  ));
+  const each = campaigns.length > 1 ? "a DM of each" : "a DM of it";
+  return (
+    <p ref={wordsRef} role="status" tabIndex={-1} style={{ ...muted, color: color.dangerText, outline: "none", ...breaksAnywhere }}>
+      You're the only DM of {links}. Make another member {each}, or delete it, before you delete your account.
+    </p>
+  );
+}
+
+/** A link inside a sentence, 44 px tall as a target, since an inline box's padding grows its target and leaves its line as it is. */
+const inlineTarget: CSSProperties = { paddingBlock: 13, color: color.link };

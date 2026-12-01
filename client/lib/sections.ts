@@ -27,12 +27,12 @@ export const PAGE_TYPES: readonly Section[] = [
   { slug: "handouts", label: "Handouts", mark: "#8f8d96", empty: "No handouts yet. Add the letters and notes you give the party." },
 ];
 
-/** The section a path names, Home for anything else. */
-export function sectionAt(pathname: string): Section {
-  const slug = pathname.replace(/^\/+|\/+$/g, "");
+/** The section a campaign path's slug names, Home for anything else. */
+export function sectionAt(slug: string): Section {
   return PAGE_TYPES.find((s) => s.slug === slug) ?? HOME;
 }
 
-export function sectionPath(section: Section): string {
-  return `/${section.slug}`;
+/** A section of a campaign: `/c/<id>` for Home and `/c/<id>/<section>` for each page type (docs/design/m2-campaigns.md, section 5.1). */
+export function sectionPath(campaignId: string, section: Section): string {
+  return section === HOME ? `/c/${campaignId}` : `/c/${campaignId}/${section.slug}`;
 }

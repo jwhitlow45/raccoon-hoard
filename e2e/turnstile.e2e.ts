@@ -228,8 +228,8 @@ describe("flows", () => {
       await page.getByLabel("Email", { exact: true }).fill(account.email);
       await page.getByLabel("Password", { exact: true }).fill(account.password);
       await page.getByRole("button", { name: "Sign in" }).tap();
-      await page.waitForURL(`${server.origin}/`);
-      await page.getByRole("heading", { level: 1, name: "New campaign" }).waitFor();
+      await page.waitForURL(`${server.origin}/campaigns`);
+      await page.getByRole("heading", { level: 1, name: "Your campaigns" }).waitFor();
       assert.equal(bodies.length, 2, "once without a token, then once with the check's");
       assert.equal(bodies[0]?.turnstileToken, undefined);
       assert.match(String(bodies[1]?.turnstileToken), /^solved-stub-1-/);
@@ -463,7 +463,7 @@ describe("a check that cannot start", () => {
         await stubSize(page);
         if (account) {
           await page.getByRole("button", { name: "Sign in" }).click();
-          await page.waitForURL(`${server.origin}/`);
+          await page.waitForURL(`${server.origin}/campaigns`);
         } else {
           await page.getByRole("button", { name: "Send sign-up link" }).tap();
           await page.getByText(`Check your email at ${email} for the next step.`).waitFor();

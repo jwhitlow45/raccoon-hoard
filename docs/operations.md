@@ -2,9 +2,9 @@
 
 Running a Raccoon Hoard server day to day: the admin command, the
 database's logins, email, the owner's first account, open sign-up,
-Turnstile, breached passwords, password resets and the sign-in limits. The
-commands here are written for a server that builds its own image, with
-`-f docker-compose.server.yml`.
+campaigns, Turnstile, breached passwords, password resets and the sign-in
+limits. The commands here are written for a server that builds its own
+image, with `-f docker-compose.server.yml`.
 
 ## The admin command
 
@@ -27,7 +27,7 @@ docker compose -f docker-compose.server.yml exec hoard node server/admin.ts help
 | `accounts` | every account, one per line: its ID, email address, display name, when it was made, when its address was confirmed, its signed-in devices and its last use |
 | `reset-link <email>` | prints a link that sets a new password for the account that uses that address, `https://hoard.example.com/reset#token=...`. It works once, for 24 hours, and voids the account's older reset links. Using it signs out every device. It is printed, not mailed, so it works on a server without SMTP settings too. Send it to the person only at their own address or in person, since anyone who has it can set the password |
 | `sign-out <email>` | signs out every device of the account that uses that address |
-| `delete-account <email>` | deletes the account that uses that address, with its signed-in devices, once you type the address again. It can't be undone, and it needs no password, so it is how you remove a spam or abandoned account |
+| `delete-account <email>` | deletes the account that uses that address, with its signed-in devices, once you type the address again. It can't be undone, and it needs no password, so it is how you remove a spam or abandoned account. While the account is the only DM of a campaign it deletes nothing, prints each such campaign's ID and name, and exits with 2, since another member must become a DM of it, or it must be deleted, first |
 | `test-email <address>` | sends one test email to that address with the server's SMTP settings, through the egress proxy, and says why when it fails. It needs no database (see [Email](#email)) |
 
 A display name or note that holds control characters prints them as
@@ -251,6 +251,23 @@ tunnel these count per visitor only with `TRUST_CF_CONNECTING_IP=1` (see
 [Sign-in limits](#sign-in-limits)). Set up [Turnstile](#turnstile) before
 opening sign-up, so each sign-up without an invite also needs a solved
 check.
+
+## Campaigns
+
+Any account can start campaigns, within two limits you can set in `.env`,
+then recreate the containers with
+`docker compose -f docker-compose.server.yml up -d`:
+
+| Setting | Value |
+| --- | --- |
+| `CAMPAIGNS_PER_ACCOUNT` | how many campaigns an account may already be a DM of when it starts another, 1 to 1,000. 20 by default. A campaign it hands on to another DM no longer counts |
+| `NEW_CAMPAIGNS_PER_DAY` | how many campaigns one account starts in a day, 1 to 1,000. 5 by default |
+
+On a server with email, an account confirms its address before it starts
+a campaign. Each campaign keeps at least one DM, so `delete-account`, like
+the account's own **Delete account**, refuses an account that is the only
+DM of a campaign, a campaign of one included, until another member is a DM
+of it or the campaign is deleted.
 
 ## Turnstile
 

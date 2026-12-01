@@ -1,14 +1,25 @@
-import type { ReactNode } from "react";
-import type { Section } from "../lib/sections.ts";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
 import { Icon } from "./Icon.tsx";
 
 /**
  * The header over the main column: where you are, as a breadcrumb that ends
- * in an ellipsis when it does not fit, on a phone the Menu button that
- * opens the index, and at the end the account's menu.
+ * in an ellipsis when it does not fit, such as the campaign and its
+ * section, on a phone in a campaign the Menu button that opens the index,
+ * and at the end the account's menu.
  */
-export function Header({ campaign, section, narrow, onMenu, account }: { campaign: string; section: Section; narrow: boolean; onMenu: () => void; account: ReactNode }) {
+export function Header({ crumbs, narrow, onMenu, account }: { crumbs: readonly string[]; narrow: boolean; onMenu: (() => void) | null; account: ReactNode }) {
+  const here = crumbs.at(-1) ?? "";
+  // The width of the page's own crumb, whole, which the breadcrumb asks room for.
+  const hereRef = useRef<HTMLLIElement>(null);
+  const [hereWidth, setHereWidth] = useState(0);
+  useLayoutEffect(() => {
+    const measure = () => setHereWidth(Math.ceil(hereRef.current?.firstElementChild?.getBoundingClientRect().width ?? 0));
+    measure();
+    // The webfont can arrive after the first layout and widen the words.
+    void document.fonts?.ready.then(measure);
+  }, [here]);
+  const before = crumbs.length - 1;
   return (
     <header
       style={{
@@ -21,7 +32,7 @@ export function Header({ campaign, section, narrow, onMenu, account }: { campaig
         background: color.surface,
       }}
     >
-      {narrow && (
+      {narrow && onMenu && (
         <button
           type="button"
           onClick={onMenu}
@@ -48,13 +59,32 @@ export function Header({ campaign, section, narrow, onMenu, account }: { campaig
           Menu
         </button>
       )}
-      <nav aria-label="Breadcrumb" style={{ flex: 1, minWidth: 0 }}>
-        <ol style={{ listStyle: "none", margin: 0, padding: 0, color: color.textMuted, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-          <li style={{ display: "inline", whiteSpace: "nowrap" }}>{campaign}</li>
-          <li style={{ display: "inline", whiteSpace: "nowrap" }}>
-            <span aria-hidden="true"> / </span>
+      {/*
+        At least the least of each crumb before the page's and the page's
+        own whole, so on a crowded phone the account's button gives up its
+        room first. Never past 45% of the header, which leaves Menu and the
+        account's button the rest.
+      */}
+      <nav aria-label="Breadcrumb" style={{ flex: 1, minWidth: `min(calc(${3 * before}ch + ${before} * ${SEPARATOR} + ${hereWidth}px), 45%)` }}>
+        {/* The crumbs before the last give up their room first, so a long campaign name ends in an ellipsis and the page's own name stays whole while it fits. */}
+        <ol style={{ listStyle: "none", margin: 0, padding: 0, color: color.textMuted, display: "flex", minWidth: 0 }}>
+          {crumbs.slice(0, -1).map((crumb, i) => (
+            <li key={i} style={crumbItem(crumb, 1_000, SEPARATOR)}>
+              <span style={crumbText}>{crumb}</span>
+              <span aria-hidden="true" style={{ flex: `0 0 ${SEPARATOR}`, textAlign: "center", whiteSpace: "nowrap" }}>
+                {"\u00a0/\u00a0"}
+              </span>
+            </li>
+          ))}
+          {/*
+            Shrinks only once the crumbs before it are at their least, since
+            they shrink a thousand times faster. Its basis is its words'
+            width rounded up, since a box of the words' own fractional width
+            can still draw the ellipsis.
+          */}
+          <li ref={hereRef} style={{ ...crumbText, ...crumbItem(here, 1, "0px"), display: "block", flexBasis: hereWidth > 0 ? `${hereWidth}px` : "auto" }}>
             <span aria-current="page" style={{ color: color.text, fontWeight: weight.strong }}>
-              {section.label}
+              {here}
             </span>
           </li>
         </ol>
@@ -62,4 +92,22 @@ export function Header({ campaign, section, narrow, onMenu, account }: { campaig
       {account}
     </header>
   );
+}
+
+/** The room between two crumbs, which holds their "/". */
+const SEPARATOR = "1em";
+
+/** A crumb's words, which end in an ellipsis when its item is narrower than they are. */
+const crumbText = { flex: "0 1 auto", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } as const;
+
+/**
+ * A crumb's item: it shrinks by `shrink` beside the others, to about one
+ * character and the ellipsis, with room for the separator after it, so a
+ * crumb never disappears and leaves a bare "/" (docs/design/m2-campaigns.md,
+ * section 8). A crumb of 3 characters or fewer is about that narrow
+ * already, so it keeps its width and no empty room beside it.
+ */
+function crumbItem(text: string, shrink: number, separator: string) {
+  const long = [...text].length > 3;
+  return { display: "flex", flex: `0 ${long ? shrink : 0} auto`, minWidth: long ? `calc(3ch + ${separator})` : 0 } as const;
 }

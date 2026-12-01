@@ -16,6 +16,7 @@ import { hasEmail, type Config } from "./config.ts";
 import { checkAppRole } from "./db.ts";
 import { createStrictEgress } from "./egress.ts";
 import { registerAccountRoutes } from "./http/account.ts";
+import { registerCampaignRoutes } from "./http/campaigns.ts";
 import type { AuthDeps } from "./http/deps.ts";
 import { registerEmailLinkRoutes } from "./http/emailLinks.ts";
 import { registerSecurity, securityHeaders } from "./http/security.ts";
@@ -191,6 +192,7 @@ export async function buildApp({ config, pool, log, dist, hasher = new PasswordH
   await registerSignUpRoutes(app, auth);
   await registerEmailLinkRoutes(app, auth);
   await registerSessionRoutes(app, auth);
+  await registerCampaignRoutes(app, auth);
 
   // The built SPA, when there is one. In development Vite serves it instead.
   const root = dist === undefined ? (existsSync(DIST) ? DIST : null) : dist;

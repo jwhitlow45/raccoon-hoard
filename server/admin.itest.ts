@@ -515,6 +515,63 @@ describe("delete-account", () => {
   test("help lists it", async () => {
     assert.ok((await admin(["help"])).stdout.includes("  delete-account <email>  "));
   });
+
+  test("refuses the only DM of a campaign before its prompt, printing each campaign escaped, and deletes once it is handed on", async () => {
+    const doomed = await plantedAccount();
+    const other = await insertAccount(pool);
+    const [solo, shared, coRun] = [randomUUID(), randomUUID(), randomUUID()];
+    await owner.query("insert into campaigns (id, name, created_by) values ($1, 'Solo', $4), ($2, $5, $4), ($3, 'Co-run', $4)", [solo, shared, coRun, doomed.id, "Lanterns\u001b[2J of Vel"]);
+    await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $4, 'dm'), ($2, $4, 'dm'), ($2, $5, 'player'), ($3, $4, 'dm'), ($3, $5, 'dm')", [solo, shared, coRun, doomed.id, other]);
+    // No answer is typed: the refusal comes before the prompt.
+    const refused = await adminTyping(["delete-account", doomed.email], "");
+    assert.equal(refused.code, 2, refused.stderr);
+    assert.equal(refused.stdout, `${shared}  Lanterns\\u{1b}[2J of Vel\n${solo}  Solo\n`);
+    assert.equal(refused.stderr, "The account is the only DM of the 2 campaigns above, so nothing was deleted. Another member must become a DM of each, or it must be deleted, first.\n");
+    assert.equal(await count("select 1 from users where id = $1", [doomed.id]), 1);
+    await owner.query("delete from campaigns where id = $1", [solo]);
+    const one = await adminTyping(["delete-account", doomed.email], "");
+    assert.equal(one.stdout, `${shared}  Lanterns\\u{1b}[2J of Vel\n`);
+    assert.match(one.stderr, /^The account is the only DM of the campaign above, so nothing was deleted\./);
+    await owner.query("update campaign_members set role = 'dm' where campaign_id = $1 and account_id = $2", [shared, other]);
+    const out = await adminTyping(["delete-account", doomed.email], `${doomed.email}\n`);
+    assert.equal(out.code, 0, out.stderr);
+    assert.equal(await count("select 1 from users where id = $1", [doomed.id]), 0);
+    const { rows } = await owner.query<{ campaign_id: string; role: string }>("select campaign_id, role from campaign_members where account_id = $1 order by campaign_id", [other]);
+    assert.deepEqual(new Set(rows.map((r) => `${r.campaign_id} ${r.role}`)), new Set([`${shared} dm`, `${coRun} dm`]));
+  });
+
+  test("locks every campaign the account is a member of, in any role, while it deletes", async () => {
+    const doomed = await plantedAccount();
+    const other = await insertAccount(pool);
+    const [played, watched, unrelated] = [randomUUID(), randomUUID(), randomUUID()];
+    await owner.query("insert into campaigns (id, name, created_by) values ($1, 'Played', $4), ($2, 'Watched', $4), ($3, 'Unrelated', $4)", [played, watched, unrelated, other]);
+    await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $4, 'dm'), ($2, $4, 'dm'), ($3, $4, 'dm'), ($1, $5, 'player'), ($2, $5, 'viewer')", [played, watched, unrelated, other, doomed.id]);
+    // The deletion stops at its links' delete, after its locks, while this holds a link's row.
+    const hold = await owner.connect();
+    await hold.query("begin");
+    await hold.query("select 1 from email_tokens where email = $1 for update", [doomed.email]);
+    let done = false;
+    // Without its schema run, whose table locks would wait on the held row first.
+    const deleting = adminTyping(["--no-schema", "delete-account", doomed.email], `${doomed.email}\n`).finally(() => (done = true));
+    try {
+      const deadline = Date.now() + 10_000;
+      for (;;) {
+        const { rows } = await owner.query<{ n: number }>("select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'");
+        if ((rows[0]?.n ?? 0) > 0) break;
+        assert.ok(Date.now() < deadline && !done, "the command waits on the held link");
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      // A lock for its own statement only, which ends with it.
+      const free = async (id: string) => (await owner.query<{ got: boolean }>("select pg_try_advisory_xact_lock(hoard_campaign_lock($1)) as got", [id])).rows[0]!.got;
+      assert.deepEqual([await free(played), await free(watched), await free(unrelated)], [false, false, true]);
+    } finally {
+      await hold.query("commit");
+      hold.release();
+    }
+    const out = await deleting;
+    assert.equal(out.code, 0, out.stderr);
+    assert.equal(await count("select 1 from users where id = $1", [doomed.id]), 0);
+  });
 });
 
 describe("test-email", () => {

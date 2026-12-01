@@ -1,5 +1,6 @@
 import type { Account, FinishSignUpInput, InviteSignUpInput, LinkInfo, LinkKind, ServerConfig, SessionInfo, SignInInput, SignUpInput } from "#shared/accounts.ts";
 import { isApiErrorCode, type ApiErrorCode } from "#shared/apiErrors.ts";
+import type { Campaign, CampaignListing, Role } from "#shared/campaigns.ts";
 
 /**
  * Typed calls to the HTTP routes of docs/design/m1-accounts.md, section 3.
@@ -178,4 +179,19 @@ export function endSession(id: string): Promise<void> {
 
 export function signOutOthers(): Promise<void> {
   return request("POST", "/api/sessions/sign-out-others", {});
+}
+
+/** The account's campaigns, by name with archived ones last. */
+export async function listCampaigns(): Promise<CampaignListing[]> {
+  return (await request<{ campaigns: CampaignListing[] }>("GET", "/api/campaigns")).campaigns;
+}
+
+/** A new campaign with this account as its only DM. */
+export async function createCampaign(name: string): Promise<Campaign> {
+  return (await request<{ campaign: Campaign }>("POST", "/api/campaigns", { name })).campaign;
+}
+
+/** One campaign and this account's role in it. A campaign it is not a member of answers `404 not_found`, as a missing one does. */
+export function getCampaign(id: string): Promise<{ campaign: Campaign; role: Role }> {
+  return request("GET", `/api/campaigns/${encodeURIComponent(id)}`);
 }

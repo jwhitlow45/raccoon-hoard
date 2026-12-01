@@ -115,8 +115,8 @@ describe("the owner's invite to a signed-in account", () => {
       await page.getByRole("status").filter({ hasText: `Your password: ${suggested}` }).waitFor();
       await layoutOk(page, PHONE, "flow-sign-up-suggested");
       await page.getByRole("button", { name: "Create account" }).tap();
-      await page.waitForURL(`${server.origin}/`);
-      await page.getByRole("heading", { level: 1, name: "New campaign" }).waitFor();
+      await page.waitForURL(`${server.origin}/campaigns`);
+      await page.getByRole("heading", { level: 1, name: "Your campaigns" }).waitFor();
 
       await page.getByRole("button", { name: "Account: Bree" }).tap();
       await page.getByText(email, { exact: true }).waitFor();
@@ -131,8 +131,8 @@ describe("the owner's invite to a signed-in account", () => {
       assert.equal(await focusedId(page), "password", "focus moves to the field with the error");
       await page.getByLabel("Password", { exact: true }).fill(suggested);
       await page.getByRole("button", { name: "Sign in" }).tap();
-      await page.waitForURL(`${server.origin}/`);
-      await page.getByRole("heading", { level: 1, name: "New campaign" }).waitFor();
+      await page.waitForURL(`${server.origin}/campaigns`);
+      await page.getByRole("heading", { level: 1, name: "Your campaigns" }).waitFor();
     } finally {
       await context.close();
     }
@@ -226,13 +226,13 @@ describe("the owner's invite to a signed-in account", () => {
   });
 
   test("a signed-out device that opens an app path signs in, then returns to it", async () => {
-    const { context, page } = await open(PHONE, "/people");
+    const { context, page } = await open(PHONE, "/campaigns/new");
     try {
-      await page.waitForURL(`${server.origin}/signin?next=%2Fpeople`);
+      await page.waitForURL(`${server.origin}/signin?next=%2Fcampaigns%2Fnew`);
       await fill(page, { Email: existing.email, Password: PASSWORD });
       await page.getByRole("button", { name: "Sign in" }).tap();
-      await page.waitForURL(`${server.origin}/people`);
-      await page.getByRole("heading", { level: 1, name: "People" }).waitFor();
+      await page.waitForURL(`${server.origin}/campaigns/new`);
+      await page.getByRole("heading", { level: 1, name: "New campaign" }).waitFor();
     } finally {
       await context.close();
     }
@@ -243,7 +243,7 @@ describe("the owner's invite to a signed-in account", () => {
     try {
       await fill(page, { Email: existing.email, Password: PASSWORD });
       await page.getByRole("button", { name: "Sign in" }).tap();
-      await page.waitForURL(`${server.origin}/`);
+      await page.waitForURL(`${server.origin}/campaigns`);
     } finally {
       await context.close();
     }
@@ -272,8 +272,8 @@ describe("the owner's invite to a signed-in account", () => {
       assert.equal(await focusedId(page), "password");
       await page.keyboard.type(PASSWORD);
       await page.keyboard.press("Enter");
-      await page.waitForURL(`${server.origin}/`);
-      await page.getByRole("heading", { level: 1, name: "New campaign" }).waitFor();
+      await page.waitForURL(`${server.origin}/campaigns`);
+      await page.getByRole("heading", { level: 1, name: "Your campaigns" }).waitFor();
     } finally {
       await context.close();
     }

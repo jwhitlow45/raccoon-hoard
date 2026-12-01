@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { after, before, describe, test } from "node:test";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
+import { newCampaign } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
 
@@ -10,8 +11,9 @@ import { checkSideways, checkTargets } from "./layout.ts";
  * The app's shell at the four widths docs/design/ux-pass.md names (rule 11),
  * 320 to 768 px, and at a 1280 px laptop this suite adds: the production
  * build served by the real server, as the image runs it, signed in to an
- * account made from an invite. Each width takes a
- * screenshot and fails when anything overflows its container sideways.
+ * account made from an invite, on the Home of a campaign it made. Each
+ * width takes a screenshot and fails when anything overflows its
+ * container sideways.
  * Phones also need 44 px targets and 16 px fields (rule 10), and get the
  * index from a Menu button instead of at the side.
  *
@@ -35,12 +37,16 @@ const shots = new Shots(SHOT_DIR === "0" ? null : SHOT_DIR);
 let server: Server;
 let browser: Browser;
 let account: TestAccount;
+/** The account's campaign, made through its route, whose Home is Day one. */
+let home: string;
+const CAMPAIGN = "Lanterns of Vel";
 const consoles: ConsoleWatch[] = [];
 
 before(async () => {
   server = await startServer({ port: E2E_PORT, databaseUrl: DATABASE_URL });
   await clearLoopbackLimits();
   account = await signedUpAccount(server);
+  home = `/c/${(await newCampaign(server, account, CAMPAIGN)).id}`;
   browser = await launchChrome();
 });
 
@@ -49,7 +55,7 @@ after(async () => {
   await server?.stop();
 });
 
-async function open(size: (typeof WIDTHS)[number], path = "/"): Promise<{ context: BrowserContext; page: Page }> {
+async function open(size: (typeof WIDTHS)[number], path = home): Promise<{ context: BrowserContext; page: Page }> {
   const context = await browser.newContext({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: 2, isMobile: size.phone, hasTouch: size.phone });
   await useSession(context, server, account);
   const page = await context.newPage();
@@ -71,7 +77,7 @@ for (const size of WIDTHS) {
       try {
         await shots.take(page, `day-one-${size.width}`);
         assert.deepEqual(await checkSideways(page), []);
-        assert.equal(await page.getByRole("heading", { level: 1 }).textContent(), "New campaign");
+        assert.equal(await page.getByRole("heading", { level: 1 }).textContent(), CAMPAIGN);
         for (const step of ["Invite your players", "Add who and what they'll meet first", "Plan session 1"]) await page.getByRole("heading", { name: step }).waitFor();
         await page.getByRole("heading", { name: "Who sees what" }).waitFor();
         for (const words of ["Only you", "The party", "One player"]) assert.equal(await page.getByText(words, { exact: true }).count(), 1, words);
@@ -101,11 +107,11 @@ for (const size of WIDTHS) {
           await menu.waitFor({ state: "hidden" });
           await page.getByRole("button", { name: "Menu" }).tap();
           await people.tap();
-          await page.waitForURL(/\/people$/);
+          await page.waitForURL(`${server.origin}${home}/people`);
           await page.getByRole("heading", { level: 1, name: "People" }).waitFor();
           await shots.take(page, `people-${size.width}`);
           assert.deepEqual(await checkSideways(page), []);
-          assert.match((await page.getByRole("navigation", { name: "Breadcrumb" }).textContent()) ?? "", /New campaign \/ People/);
+          assert.match((await page.getByRole("navigation", { name: "Breadcrumb" }).textContent()) ?? "", /^Lanterns of Vel\s\/\sPeople$/);
         } finally {
           await context.close();
         }

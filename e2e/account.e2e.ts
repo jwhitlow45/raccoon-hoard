@@ -269,17 +269,19 @@ describe("two devices and the account's changes", () => {
 });
 
 describe("the keyboard alone", () => {
-  test("the header's menu: Enter on its button, Tab to Account then Sign out, Escape back, and Tab out of either end", async () => {
+  test("the header's menu: Enter on its button, Tab to Your campaigns, Account then Sign out, Escape back, and Tab out of either end", async () => {
     const account = await signedUpAccount(server, { displayName: "Bree" });
     const { context, page } = await open(WIDTHS[3], "/", account.cookie);
     try {
-      await page.getByRole("heading", { level: 1, name: "New campaign" }).waitFor();
+      await page.getByRole("heading", { level: 1, name: "Your campaigns" }).waitFor();
       await tabTo(page, /^button: Account: Bree$/);
       const menu = page.getByRole("link", { name: "Account", exact: true });
 
       await page.keyboard.press("Enter");
       await menu.waitFor();
-      assert.equal(await focused(page), "a: Account", "opening moves focus to the first item");
+      assert.equal(await focused(page), "a: Your campaigns", "opening moves focus to the first item");
+      await page.keyboard.press("Tab");
+      assert.equal(await focused(page), "a: Account");
       await page.keyboard.press("Tab");
       assert.equal(await focused(page), "button: Sign out");
       await page.keyboard.press("Escape");
@@ -307,6 +309,7 @@ describe("the keyboard alone", () => {
       await menu.waitFor();
       await page.keyboard.press("Tab");
       await page.keyboard.press("Tab");
+      await page.keyboard.press("Tab");
       await menu.waitFor({ state: "detached" });
       const onNext = await page.evaluate(() => (globalThis as unknown as { document: { activeElement: { hasAttribute(n: string): boolean } | null } }).document.activeElement?.hasAttribute("data-after-menu") ?? false);
       assert.equal(onNext, true, `focus went on to what follows the button, not ${await focused(page)}`);
@@ -322,6 +325,7 @@ describe("the keyboard alone", () => {
       await tabTo(page, /^button: Account: Bree$/);
       await page.keyboard.press("Enter");
       await menu.waitFor();
+      await page.keyboard.press("Tab");
       await page.keyboard.press("Enter");
       await page.waitForURL(`${server.origin}/account`);
       assert.equal(await focused(page), "button: Account: Bree");
@@ -330,6 +334,7 @@ describe("the keyboard alone", () => {
       // Sign out by the keyboard.
       await page.keyboard.press("Enter");
       await menu.waitFor();
+      await page.keyboard.press("Tab");
       await page.keyboard.press("Tab");
       await page.keyboard.press("Enter");
       await page.waitForURL(`${server.origin}/signin`);
@@ -499,7 +504,8 @@ describe("answers that arrive late", () => {
         });
 
         await late.release();
-        await page.waitForURL(`${server.origin}/signin`);
+        // From Your campaigns, where the other sign-in landed, Sign in keeps the way back.
+        await page.waitForURL(next ? `${server.origin}/signin?next=%2Fcampaigns` : `${server.origin}/signin`);
         await page.getByRole("heading", { name: "Sign in" }).waitFor();
         await page.waitForTimeout(500);
         assert.equal(signOuts.length, 1, "Sign out goes once more, and only once");

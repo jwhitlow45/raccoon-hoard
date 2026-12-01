@@ -10,13 +10,14 @@ import { buildApp } from "../app.ts";
 import { withTx } from "../auth/tx.ts";
 import { DEVELOPMENT_ORIGIN, loadConfig } from "../config.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
-import { accountWithPassword, EMAIL_ORIGIN, emailConfig, freshIp, mailSettled, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
+import { accountWithPassword, EMAIL_ORIGIN, emailConfig, freshIp, mailSettled, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
  * Every route these flows add that changes anything refuses a request that
  * is not provably from the app's own pages (docs/design/m1-accounts.md,
- * sections 3 and 11, CSRF), sign-in and sign-up included, so another site
+ * sections 3 and 11, CSRF, and docs/design/m2-campaigns.md, section 12,
+ * CSRF), sign-in and sign-up included, so another site
  * cannot sign a visitor in to an account it controls. Each refused request
  * carries a body that would have acted, and changes nothing.
  */
@@ -25,6 +26,7 @@ const PASSWORD = "otter-lantern-maple-harbor-kettle";
 
 let db: Awaited<ReturnType<typeof scratchDatabase>>;
 let pool: pg.Pool;
+let owner: pg.Pool;
 let app: FastifyInstance;
 /** A server with email, for the routes only such a server has. Its origin is the one its CSRF check compares. */
 let mailApp: FastifyInstance;
@@ -33,6 +35,7 @@ const hasher = new TestHasher();
 before(async () => {
   db = await scratchDatabase();
   pool = testPool({ connectionString: db.url });
+  owner = ownerPool(db.url);
   await prepareTestDatabase(db.url);
   app = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE }), pool, log: new LogCapture(), dist: null, hasher });
   const transport = new FakeTransport();
@@ -44,6 +47,7 @@ after(async () => {
   await app?.close();
   await mailApp?.close();
   await pool?.end();
+  await owner?.end();
   await db?.drop();
 });
 
@@ -138,6 +142,7 @@ const ROUTES: Route[] = [
     },
   },
   { method: "POST", url: "/api/email/confirm/send", email: true, body: async () => ({ body: {}, cookie: (await devices()).cookie }) },
+  { method: "POST", url: "/api/campaigns", body: async () => ({ body: { name: "Cross Site" }, cookie: (await devices()).cookie }) },
 ];
 
 /** The request a route's attempt makes, with the headers a test adds. */
@@ -169,18 +174,21 @@ function refused(own: string): Array<[string, Record<string, string>]> {
 /**
  * Everything these routes could change: sessions and their tokens,
  * accounts, their addresses, names, passwords, epochs and confirmations,
- * invite uses, and email links, made, spent or deleted. Read once the mail
- * queue has run whatever a request queued.
+ * invite uses, email links, made, spent or deleted, and campaigns and
+ * their members. Read once the mail queue has run whatever a request
+ * queued, as the owner, whom row-level security does not bind.
  */
 async function counts(): Promise<Record<string, unknown>> {
   await mailSettled(mailApp);
-  const { rows } = await pool.query(
+  const { rows } = await owner.query(
     `select (select count(*)::int from auth_sessions) as sessions,
        (select string_agg(encode(token_hash, 'hex'), ',' order by id) from auth_sessions) as tokens,
        (select count(*)::int from users) as users,
        (select string_agg(email || display_name || password_hash || auth_epoch || coalesce(email_confirmed_at::text, '-'), ',' order by id) from users) as accounts,
        (select coalesce(sum(uses), 0)::int from signup_invites) as uses,
-       (select string_agg(encode(token_hash, 'hex') || coalesce(used_at::text, '-'), ',' order by token_hash) from email_tokens) as links`,
+       (select string_agg(encode(token_hash, 'hex') || coalesce(used_at::text, '-'), ',' order by token_hash) from email_tokens) as links,
+       (select string_agg(id::text || name, ',' order by id) from campaigns) as campaigns,
+       (select string_agg(campaign_id::text || account_id::text || role, ',' order by campaign_id, account_id) from campaign_members) as members`,
   );
   return rows[0]!;
 }

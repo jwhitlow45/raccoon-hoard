@@ -99,10 +99,69 @@ export function smallTargets(): string[] {
   return problems;
 }
 
+/**
+ * Breadcrumbs that lose a crumb (docs/design/m2-campaigns.md, section 8,
+ * and docs/design/ux-pass.md, rule 11): a crumb of more than 3 characters
+ * drawn narrower than 3ch, about one character and its ellipsis, or than
+ * its whole words when they are narrower, a crumb of 3 or fewer cut at all,
+ * a "/" with no crumb drawn just before it, and the page's own crumb cut
+ * while a crumb before it still has room to give.
+ */
+export function crumbProblems(): string[] {
+  type Node = {
+    textContent: string | null;
+    scrollWidth: number;
+    previousElementSibling: Node | null;
+    style: Record<string, string>;
+    getBoundingClientRect(): Rect;
+    getAttribute(name: string): string | null;
+    querySelectorAll(selector: string): ArrayLike<Node>;
+    append(node: Node): void;
+    remove(): void;
+  };
+  const w = globalThis as unknown as { document: { querySelectorAll(s: string): ArrayLike<Node>; createElement(t: string): Node }; getComputedStyle(el: Node): Style };
+  const problems: string[] = [];
+  const widthOf = (el: Node) => el.getBoundingClientRect().width;
+  const hidden = '[aria-hidden="true"]';
+  for (const nav of Array.from(w.document.querySelectorAll('nav[aria-label="Breadcrumb"]'))) {
+    const probe = w.document.createElement("span");
+    probe.style.display = "inline-block";
+    probe.style.width = "3ch";
+    nav.append(probe);
+    const threeCh = widthOf(probe);
+    probe.remove();
+    for (const separator of Array.from(nav.querySelectorAll(hidden))) {
+      const before = separator.previousElementSibling;
+      if (!before || widthOf(before) < 1) problems.push(`a breadcrumb "/" has no crumb drawn before it`);
+    }
+    const spare: boolean[] = [];
+    let lastCut = false;
+    for (const item of Array.from(nav.querySelectorAll("li"))) {
+      const words = [item, ...Array.from(item.querySelectorAll("*"))].find((el) => el.getAttribute("aria-hidden") !== "true" && w.getComputedStyle(el).textOverflow === "ellipsis");
+      if (!words) continue;
+      const separators = Array.from(words.querySelectorAll(hidden));
+      const separatorWidth = separators.reduce((sum, el) => sum + widthOf(el), 0);
+      const text = separators.reduce((t, el) => t.replace(el.textContent ?? "", ""), words.textContent ?? "").trim();
+      const drawn = widthOf(words) - separatorWidth;
+      const whole = words.scrollWidth - separatorWidth;
+      const least = [...text].length > 3 ? Math.min(threeCh, whole) : whole;
+      if (drawn + 1 < least) problems.push(`the breadcrumb "${text.slice(0, 20)}" is ${Math.round(drawn)} px, under its least of ${Math.round(least)} px`);
+      spare.push(drawn > least + 1);
+      lastCut = drawn + 1 < whole;
+    }
+    if (lastCut && spare.slice(0, -1).some(Boolean)) problems.push("the page's own breadcrumb is cut while a crumb before it has room to give");
+  }
+  return problems;
+}
+
 export function checkSideways(page: Page): Promise<string[]> {
   return page.evaluate(sidewaysOverflow);
 }
 
 export function checkTargets(page: Page): Promise<string[]> {
   return page.evaluate(smallTargets);
+}
+
+export function checkCrumbs(page: Page): Promise<string[]> {
+  return page.evaluate(crumbProblems);
 }

@@ -1,10 +1,12 @@
 import { createInterface } from "node:readline/promises";
 import { SIGNUP_MODES, normalizeEmail, type SignupMode } from "#shared/accounts.ts";
+import type { OnlyDmCampaign } from "#shared/campaigns.ts";
 import { deleteAccount } from "./accounts/deleteAccount.ts";
 import { ADMIN_RESET_MINUTES, mintResetLink, resetLink } from "./accounts/emailLinks.ts";
 import { INVITE_DAYS, INVITE_NOTE_MAX, INVITE_USES, inviteLink, liveInvites, mintInvite, revokeInvite } from "./accounts/invites.ts";
 import { effectiveSignupMode, setSignupMode, storedSignupMode } from "./accounts/signupMode.ts";
 import { endSessions, type SessionLog } from "./auth/sessions.ts";
+import { afterKeepsADm, keepsADmViolation, lockForDeletion, MemberSetGrew, OnlyDm, onlyDmCampaigns, retryIfMemberSetGrew } from "./campaigns/membership.ts";
 import { withTx, type Queryable } from "./auth/tx.ts";
 import { hasEmail, loadConfig, type Config } from "./config.ts";
 import { closePool, getOwnerPool, runSchemaOn } from "./db.ts";
@@ -312,14 +314,33 @@ async function main(argv: string[]): Promise<void> {
         const { rows } = await pool.query<{ id: string; display_name: string }>("select id, display_name from users where email = $1", [email]);
         const found = rows[0];
         if (found === undefined) throw new UsageError(NO_ACCOUNT);
+        // The only DM of a campaign hands it on or deletes it first, as Delete
+        // account asks (docs/design/m2-campaigns.md, section 5.6), before the
+        // prompt and again under the deletion's locks.
+        const sole = await onlyDmCampaigns(pool, found.id);
+        if (sole.length > 0) throw onlyDmRefusal(sole);
         console.log(`This deletes the account of ${printable(found.display_name)}, ${email}, and signs out every device. It can't be undone.`);
         const again = normalizeEmail(await ask("Type the address again to delete it: "));
         if (again !== email) throw new UsageError("The addresses differ, so nothing was deleted.");
         // deleteAccount() writes the stderr lines once this commits.
-        const deleted = await withTx(pool, async (tx) => {
-          await lockAtAddress(tx, found.id, email);
-          return deleteAccount(tx, found.id, { by: "owner", log: stderrLog });
-        });
+        let deleted: boolean;
+        try {
+          deleted = await retryIfMemberSetGrew(() =>
+            withTx(pool, async (tx) => {
+              await lockForDeletion(tx, found.id, () => lockAtAddress(tx, found.id, email));
+              return deleteAccount(tx, found.id, { by: "owner", log: stderrLog });
+            }),
+          );
+        } catch (err) {
+          if (err instanceof OnlyDm) throw onlyDmRefusal(err.campaigns);
+          if (keepsADmViolation(err)) {
+            const after = afterKeepsADm(await onlyDmCampaigns(pool, found.id));
+            if ("onlyDm" in after) throw onlyDmRefusal(after.onlyDm);
+            throw new CommandFailed("A campaign of the account changed while it was being deleted, so nothing was deleted. Run the command again.");
+          }
+          if (err instanceof MemberSetGrew) throw new CommandFailed("The account joined a campaign while it was being deleted, so nothing was deleted. Run the command again.");
+          throw err;
+        }
         if (!deleted) throw new UsageError(NO_ACCOUNT);
         console.log(`Deleted the account that used ${email}.`);
         break;
@@ -328,6 +349,18 @@ async function main(argv: string[]): Promise<void> {
   } finally {
     await closePool();
   }
+}
+
+/**
+ * The refusal to delete the only DM of a campaign (docs/design/m2-campaigns.md,
+ * section 5.6). Each campaign prints to stdout by its ID and its name,
+ * which whoever made it typed, so the name prints escaped, and the
+ * refusal itself, for stderr, names no campaign, as error messages hold
+ * no name or address.
+ */
+function onlyDmRefusal(campaigns: OnlyDmCampaign[]): UsageError {
+  for (const c of campaigns) console.log(`${c.id}  ${printable(c.name)}`);
+  return new UsageError(`The account is the only DM of ${campaigns.length === 1 ? "the campaign above" : `the ${campaigns.length} campaigns above`}, so nothing was deleted. Another member must become a DM of each, or it must be deleted, first.`);
 }
 
 /**

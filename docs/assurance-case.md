@@ -387,9 +387,12 @@ The app follows the classic principles of Saltzer and Schroeder:
   never makes an unconfirmed account
   ([D-261129-12](design/m1-accounts.md#14-decisions),
   [signUp.ts](../server/http/signUp.ts),
-  [tests](../server/http/signUpEmail.itest.ts)). An account must
-  confirm its address before it can create a campaign, invite anyone, redeem
-  an invite or make a share link. Accounts made before the server had SMTP
+  [tests](../server/http/signUpEmail.itest.ts)). An account confirms its
+  address before it can create a campaign, which answers `403
+  email_unconfirmed` until it does
+  ([confirmed.ts](../server/campaigns/confirmed.ts),
+  [tests](../server/http/campaigns.itest.ts)), and must before it can
+  invite anyone, redeem an invite or make a share link. Accounts made before the server had SMTP
   are kept and asked to confirm, never deleted for being unconfirmed
   ([D-261129-21](design/m1-accounts.md#14-decisions)): the app shows them a
   banner whose **Send link** mails a confirmation link
@@ -534,7 +537,11 @@ The app follows the classic principles of Saltzer and Schroeder:
   against its address like none at all
   ([sessions.itest.ts](../server/auth/sessions.itest.ts)).
 - Every expensive action also has a limit per address and per campaign
-  that a new session does not reset.
+  that a new session does not reset. A new campaign counts against its
+  account's daily budget, `NEW_CAMPAIGNS_PER_DAY`, under that budget's
+  lock, so parallel requests cannot pass the cap of campaigns an account
+  is a DM of either ([campaigns.ts](../server/http/campaigns.ts),
+  [tests](../server/http/campaigns.itest.ts)).
 - Slow limit state (sign-ups a day, failure counts and challenges, and
   emails sent) is kept in Postgres, so a restart resets nothing, and rows
   older than a day are deleted hourly
@@ -718,7 +725,13 @@ The app follows the classic principles of Saltzer and Schroeder:
 - Membership is a row (campaign, account, role), read on every request.
   Every route gets its actor from one function that takes the campaign from
   the path and the account from the session and refuses non-members, and
-  every query on campaign data takes its campaign ID from that actor.
+  every query on campaign data takes its campaign ID from that actor. That
+  function is `requireMember()`, the first step of each campaign route's
+  transaction in the campaign's scope, which answers a member without the
+  role a route needs `403 dm_only`
+  ([membership.ts](../server/campaigns/membership.ts),
+  [campaigns.ts](../server/http/campaigns.ts),
+  [tests](../server/http/campaigns.itest.ts)).
 - An ID the request names (a page in a link, a secret in an update, an
   asset in a document, a member in an audience) must belong to the same
   campaign and be readable by the caller. A writer can link only to pages
@@ -729,11 +742,19 @@ The app follows the classic principles of Saltzer and Schroeder:
   fields, so editing a page never widens what the editor reads.
 - A row the caller cannot read answers `404` with the same body as a
   missing one, and no constraint error may depend on a row the caller
-  cannot read.
+  cannot read. A campaign the account is not a member of, one that does not
+  exist and a path that is no campaign ID answer one `404 not_found`, with
+  the same status, body and headers, and a campaign read as it is deleted
+  answers as that one read saw it, or `404`, never an error
+  ([tests](../server/http/campaigns.itest.ts)).
 - IDs are random (UUID version 4), never sequential or ordered by time, so
   an ID a player sees says nothing about the rows they cannot see.
 - Tests run every route under every role and as a member of another
-  campaign ([development.md](development.md#security-tests)).
+  campaign ([development.md](development.md#security-tests)). The campaign
+  routes so far are run as a DM, a Player, a Viewer, a member of another
+  campaign, signed out and with a made-up ID, and no answer of theirs, to
+  any role, holds an email address
+  ([tests](../server/http/campaigns.itest.ts)).
 
 ### The projection and its side channels
 
@@ -1065,9 +1086,14 @@ network that the two stacks share.
   processing queue, and are aborted when their bytes trickle in, as in
   RaccoonVTT.
 - The server's owner sets quotas per account and per campaign for storage,
-  campaigns, members and uploads. The defaults are 1 GiB of storage per
-  campaign, 5 new campaigns a day and 20 in all per account, and uploads
-  limited per session, per address and per campaign. Uploads stop when the
+  campaigns, members and uploads. Campaigns have theirs: an account starts
+  at most 5 a day and may be a DM of at most 20 when it starts one, by
+  default, which `NEW_CAMPAIGNS_PER_DAY` and `CAMPAIGNS_PER_ACCOUNT` change
+  ([config.ts](../server/config.ts), [operations.md](operations.md#campaigns),
+  [tests](../server/http/campaigns.itest.ts),
+  [D-261201-16](design/m2-campaigns.md#15-decisions)). The other defaults
+  will be 1 GiB of storage per campaign, and uploads limited per session,
+  per address and per campaign. Uploads stop when the
   volume has under 2 GiB free.
 - Every collection (pages, secrets, notes, log entries, pins, members) has
   a bound, and every document a size limit, set by the design note that
@@ -1110,7 +1136,8 @@ network that the two stacks share.
   exception to the rule in Personal data, so the owner of a server can
   remove a spam or abandoned account before there is an admin page
   ([D-261129-25](design/m1-accounts.md#14-decisions)). It asks for the
-  address to be typed again first, and deletes through the same
+  address to be typed again first, refuses the only DM of a campaign as
+  **Delete account** does, and deletes through the same
   `deleteAccount()` as the account's own **Delete account**
   ([admin.ts](../server/admin.ts), [tests](../server/admin.itest.ts)).
 
@@ -1152,8 +1179,18 @@ network that the two stacks share.
   admin command, deleted it ([tests](../server/http/emailLinks.itest.ts)). The
   campaign parts join it with campaigns. Campaign content the person wrote stays for the
   campaign's DMs to keep or delete, no longer linked to the account. A
-  person who is the only DM of a campaign must hand it to another DM or
-  delete it first.
+  person who is the only DM of a campaign, a campaign of one included,
+  hands it to another DM or deletes it first: **Delete account** and the
+  admin command's `delete-account` refuse with every such campaign named,
+  before the current password and again once the deletion has locked every
+  campaign the account belongs to and then the account itself, so no
+  promotion, step-down or new membership slips between the check and the
+  deletion, and a trigger keeps a DM in every campaign whatever a race does
+  ([membership.ts](../server/campaigns/membership.ts),
+  [account.ts](../server/http/account.ts), [admin.ts](../server/admin.ts),
+  [tests](../server/http/onlyDm.itest.ts),
+  [admin tests](../server/admin.itest.ts),
+  [D-261201-97](design/m2-campaigns.md#15-decisions)).
 - Data stays until its owner deletes it.
 
 ### Backups
@@ -1199,7 +1236,10 @@ network that the two stacks share.
   email writes `account created` with the invite's ID or `open: true`, a
   reset `password reset` and a confirmation `email confirmed`
   ([signUp.ts](../server/http/signUp.ts),
-  [emailLinks.ts](../server/http/emailLinks.ts)). Every end of
+  [emailLinks.ts](../server/http/emailLinks.ts)). A new campaign writes
+  `campaign created` with its ID and the account's once it commits, and
+  never its name ([campaigns.ts](../server/http/campaigns.ts),
+  [tests](../server/http/campaigns.itest.ts)). Every end of
   sessions writes `sessions ended` with the account's ID, the count and
   the reason, and a sign-out also writes `signed out` with the account's
   and the session's IDs, each once its transaction commits
@@ -1256,7 +1296,11 @@ network that the two stacks share.
   breached-password tests plant new passwords, their SHA-1 hashes and the
   prefixes sent, and an API that does not answer writes `breach check
   unavailable` with nothing else
-  ([pwned.itest.ts](../server/http/pwned.itest.ts)). Each later flow adds
+  ([pwned.itest.ts](../server/http/pwned.itest.ts)). The campaign tests
+  plant campaign names beside addresses, display names, passwords and
+  session tokens
+  ([campaigns.itest.ts](../server/http/campaigns.itest.ts),
+  [onlyDm.itest.ts](../server/http/onlyDm.itest.ts)). Each later flow adds
   its own.
 
 ## Common weaknesses and how they are countered

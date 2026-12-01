@@ -223,8 +223,8 @@ describe("flows end to end", () => {
         await page.getByLabel("Display name", { exact: true }).fill("Wren");
         await page.getByRole("button", { name: "Use a suggested password" }).tap();
         await page.getByRole("button", { name: "Create account" }).tap();
-        await page.waitForURL(`${server.origin}/`);
-        await page.getByRole("heading", { level: 1, name: "New campaign" }).waitFor();
+        await page.waitForURL(`${server.origin}/campaigns`);
+        await page.getByRole("heading", { level: 1, name: "Your campaigns" }).waitFor();
         assert.equal(await page.getByRole("button", { name: "Send link" }).count(), 0, "the link confirmed the address, so no banner");
       } finally {
         await context.close();
@@ -263,7 +263,7 @@ describe("flows end to end", () => {
       await layoutOk(page, PHONE, "flow-sign-in-after-reset");
       await page.getByLabel("Password", { exact: true }).fill(NEW_PASSWORD);
       await page.getByRole("button", { name: "Sign in" }).tap();
-      await page.waitForURL(`${server.origin}/`);
+      await page.waitForURL(`${server.origin}/campaigns`);
       assert.equal((await fetch(`${server.origin}/api/account`, { headers: { cookie: `hoard=${account.cookie}` } })).status, 401, "the reset signed out the device that signed up");
     } finally {
       await context.close();
@@ -288,10 +288,42 @@ describe("flows end to end", () => {
       await home.page.getByText("Email confirmed.").waitFor();
       assert.equal(await focusedText(home.page), "Email confirmed.");
       await home.page.getByRole("link", { name: "Back to Home" }).tap();
-      await home.page.getByRole("heading", { level: 1, name: "New campaign" }).waitFor();
+      await home.page.getByRole("heading", { level: 1, name: "Your campaigns" }).waitFor();
       assert.equal(await home.page.getByRole("button", { name: "Send link" }).count(), 0, "the banner is gone");
     } finally {
       await home.context.close();
+    }
+  });
+
+  test("New campaign asks the server about the address: a tab opened before a confirmation in another tab creates, and one that thought it confirmed shows the banner", async () => {
+    const account = await emailedAccount(server, MAIL_DIR, { email: newAddress("confirm-elsewhere") });
+    await db.query("update users set email_confirmed_at = null where email = $1", [account.email]);
+    const first = await open(PHONE, "/campaigns/new", { account });
+    try {
+      await first.page.getByText(`Your email address isn't confirmed yet. We'll send a link to ${account.email}.`).waitFor();
+      // The address is confirmed in another tab of the same browser, which this tab never hears of.
+      const other = await first.context.newPage();
+      await other.goto(`${server.origin}/confirm#token=${await storedLink("confirm", account.email)}`);
+      await other.getByRole("button", { name: "Confirm" }).tap();
+      await other.getByText("Email confirmed.").waitFor();
+      await other.close();
+      await first.page.getByLabel("Name", { exact: true }).fill("Confirmed Elsewhere");
+      await first.page.getByRole("button", { name: "Create campaign" }).tap();
+      await first.page.waitForURL(/\/c\/[0-9a-f-]{36}$/);
+      await first.page.getByRole("heading", { level: 1, name: "Confirmed Elsewhere" }).waitFor();
+
+      // The other way round: this tab holds the account as confirmed, and the server says it is not.
+      await first.page.goto(`${server.origin}/campaigns/new`);
+      await first.page.getByRole("button", { name: "Create campaign" }).waitFor();
+      assert.equal(await first.page.getByRole("button", { name: "Send link" }).count(), 0);
+      await db.query("update users set email_confirmed_at = null where email = $1", [account.email]);
+      await first.page.getByLabel("Name", { exact: true }).fill("Not Yet");
+      await first.page.getByRole("button", { name: "Create campaign" }).tap();
+      await first.page.getByRole("status").getByText("Confirm your email address before you start a campaign.").waitFor();
+      await first.page.getByRole("button", { name: "Send link" }).waitFor();
+      assert.equal(new URL(first.page.url()).pathname, "/campaigns/new");
+    } finally {
+      await first.context.close();
     }
   });
 
@@ -616,7 +648,7 @@ describe("flows end to end", () => {
   test("a password change on the Account page ends the wait for an email change it voided, there and after a visit elsewhere", async () => {
     const account = await emailedAccount(server, MAIL_DIR, { email: newAddress("waiter") });
     const to = newAddress("voided");
-    // Wide enough for the campaign's index at the side, for a visit to another page without a reload.
+    // A visit to another page without a reload goes through the account's menu.
     const { context, page } = await open(WIDTHS[3], "/account", { account });
     try {
       await askChange(page, to);
@@ -629,8 +661,9 @@ describe("flows end to end", () => {
       await password.getByText("Password changed. Every other device is signed out.").waitFor();
       assert.equal(await emailArea(page).getByText(/^Waiting for you to confirm/).count(), 0, "the change it voided waits no more");
       assert.equal(await emailArea(page).getByText(/^Check your email at/).count(), 0, "and its link is not to be looked for");
-      await page.getByRole("navigation", { name: "Campaign" }).getByRole("link", { name: /^Quests/ }).click();
-      await page.getByRole("heading", { level: 1, name: "Quests" }).waitFor();
+      await page.getByRole("button", { name: "Account: Bree" }).click();
+      await page.getByRole("link", { name: "Your campaigns" }).click();
+      await page.getByRole("heading", { level: 1, name: "Your campaigns" }).waitFor();
       await page.getByRole("button", { name: "Account: Bree" }).click();
       await page.getByRole("link", { name: "Account" }).click();
       await emailArea(page).getByText(account.email, { exact: true }).waitFor();
@@ -643,7 +676,7 @@ describe("flows end to end", () => {
   test("an email change's answer that lands after a password change voided its link shows no wait, there and after a visit elsewhere", async () => {
     const account = await emailedAccount(server, MAIL_DIR, { email: newAddress("late-waiter") });
     const to = newAddress("late-voided");
-    // Wide enough for the campaign's index at the side, for a visit to another page without a reload.
+    // A visit to another page without a reload goes through the account's menu.
     const { context, page } = await open(WIDTHS[3], "/account", { account });
     try {
       const held = await hold(page, "/api/account/email", { answered: true });
@@ -658,8 +691,9 @@ describe("flows end to end", () => {
       await settle(page);
       assert.equal(await emailArea(page).getByText(/^Waiting for you to confirm/).count(), 0, "the change the password change voided waits for nothing");
       assert.equal(await emailArea(page).getByText(/^Check your email at/).count(), 0, "and its link is not to be looked for");
-      await page.getByRole("navigation", { name: "Campaign" }).getByRole("link", { name: /^Quests/ }).click();
-      await page.getByRole("heading", { level: 1, name: "Quests" }).waitFor();
+      await page.getByRole("button", { name: "Account: Bree" }).click();
+      await page.getByRole("link", { name: "Your campaigns" }).click();
+      await page.getByRole("heading", { level: 1, name: "Your campaigns" }).waitFor();
       await page.getByRole("button", { name: "Account: Bree" }).click();
       await page.getByRole("link", { name: "Account" }).click();
       await emailArea(page).getByText(account.email, { exact: true }).waitFor();

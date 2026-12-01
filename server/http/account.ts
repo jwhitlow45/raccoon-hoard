@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { DeleteAccountBody, EmailChangeBody, NameBody, PasswordChangeBody, type Account } from "#shared/accounts.ts";
+import type { OnlyDmCampaign } from "#shared/campaigns.ts";
 import { emailInUse, readAccount, setDisplayName, setEmail } from "../accounts/account.ts";
 import { deleteAccount } from "../accounts/deleteAccount.ts";
 import { checkCurrentPassword, lockForChange } from "../accounts/reauth.ts";
@@ -10,12 +11,22 @@ import { hashPassword } from "../auth/passwords.ts";
 import { requireNewPassword } from "../auth/pwned.ts";
 import { endSessions } from "../auth/sessions.ts";
 import { afterCommit, withTx } from "../auth/tx.ts";
+import { afterKeepsADm, keepsADmViolation, lockForDeletion, MemberSetGrew, OnlyDm, onlyDmCampaigns, retryIfMemberSetGrew } from "../campaigns/membership.ts";
+import { withScope } from "../campaigns/scope.ts";
 import { mailAccountKey, MAIL_BUDGETS, MAIL_CHANGES_KEY, mailDestKey } from "../mail/budgets.ts";
 import { answerThenQueue, emailChangeJob, noticeJob } from "../mail/jobs.ts";
 import type { AuthDeps } from "./deps.ts";
 
 /** Sent with every sign-out, so the browser drops what it cached and stored for the account. */
 export const CLEAR_SITE_DATA = '"cache", "storage"';
+
+/** How long a deletion whose campaigns kept changing waits before it tries again, as a full hashing queue's `429 busy` does. */
+const BUSY_RETRY_SECONDS = 2;
+
+/** **Delete account**'s refusal while the account is the only DM of a campaign, naming each, so the page can link to it. */
+function onlyDmRefusal(campaigns: OnlyDmCampaign[]): HttpError {
+  return new HttpError(409, "only_dm", { extra: { campaigns } });
+}
 
 /**
  * The signed-in account, its changes and sign-out (docs/design/m1-accounts.md,
@@ -147,14 +158,35 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
 
     // It can't be undone: the account's personal data goes at once, as the
     // assurance case asks, so the page warns instead of offering an undo.
+    // The only DM of a campaign hands it on or deletes it first
+    // (docs/design/m2-campaigns.md, section 5.6), which is read before the
+    // current password, so the refusal costs no check, and again under
+    // every lock the deletion takes.
     r.delete("/api/account", async (req, reply) => {
       const { password } = parseBody(DeleteAccountBody, req.body);
       const session = await requireSession(sessions, req);
+      const account = { account: session.accountId };
+      const sole = await withScope(pool, account, (tx) => onlyDmCampaigns(tx, session.accountId));
+      if (sole.length > 0) throw onlyDmRefusal(sole);
       const { epoch } = await checkCurrentPassword(deps, req, session.accountId, password);
-      await withTx(pool, async (tx) => {
-        await lockForChange(tx, session, epoch);
-        await deleteAccount(tx, session.accountId, { by: "self", log: req.log });
-      });
+      try {
+        await retryIfMemberSetGrew(() =>
+          withScope(pool, account, async (tx) => {
+            await lockForDeletion(tx, session.accountId, () => lockForChange(tx, session, epoch));
+            await deleteAccount(tx, session.accountId, { by: "self", log: req.log });
+          }),
+        );
+      } catch (err) {
+        if (err instanceof OnlyDm) throw onlyDmRefusal(err.campaigns);
+        // A race the locks missed, which the trigger refused. Its error names no campaign, so they are read again.
+        if (keepsADmViolation(err)) {
+          const after = afterKeepsADm(await withScope(pool, account, (tx) => onlyDmCampaigns(tx, session.accountId)));
+          if ("onlyDm" in after) throw onlyDmRefusal(after.onlyDm);
+          throw new HttpError(429, "busy", { retryAfter: BUSY_RETRY_SECONDS });
+        }
+        if (err instanceof MemberSetGrew) throw new HttpError(429, "busy", { retryAfter: BUSY_RETRY_SECONDS });
+        throw err;
+      }
       // This process's waiting mail for the account goes now. Another
       // instance's worker finds the account gone before it sends.
       deps.mail?.dropAccount(session.accountId);

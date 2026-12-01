@@ -83,6 +83,21 @@ describe("loadConfig", () => {
     }
   });
 
+  test("CAMPAIGNS_PER_ACCOUNT and NEW_CAMPAIGNS_PER_DAY are 1 to 1,000, 20 and 5 by default, and anything else stops the boot", () => {
+    const c = loadConfig({ ...base, CAMPAIGNS_PER_ACCOUNT: "", NEW_CAMPAIGNS_PER_DAY: "" });
+    assert.equal(c.CAMPAIGNS_PER_ACCOUNT, 20);
+    assert.equal(c.NEW_CAMPAIGNS_PER_DAY, 5);
+    const ends = loadConfig({ ...base, CAMPAIGNS_PER_ACCOUNT: "1", NEW_CAMPAIGNS_PER_DAY: "1000" });
+    assert.deepEqual([ends.CAMPAIGNS_PER_ACCOUNT, ends.NEW_CAMPAIGNS_PER_DAY], [1, 1_000]);
+    const other = loadConfig({ ...base, CAMPAIGNS_PER_ACCOUNT: "1000", NEW_CAMPAIGNS_PER_DAY: "1" });
+    assert.deepEqual([other.CAMPAIGNS_PER_ACCOUNT, other.NEW_CAMPAIGNS_PER_DAY], [1_000, 1]);
+    for (const name of ["CAMPAIGNS_PER_ACCOUNT", "NEW_CAMPAIGNS_PER_DAY"] as const) {
+      for (const value of ["0", "1001", "-1", "5.0", "1e2", "0x10", "five", " 5"]) {
+        assert.throws(() => loadConfig({ ...base, [name]: value }), (err: Error) => err.message.includes(name), `${name}=${value}`);
+      }
+    }
+  });
+
   test("an egress proxy must be an http or https URL", () => {
     assert.throws(() => loadConfig({ ...base, EGRESS_STRICT_PROXY: "egress:3128" }), /EGRESS_STRICT_PROXY/);
     assert.throws(() => loadConfig({ ...base, EGRESS_PUBLIC_PROXY: "socks5://egress:1080" }), /EGRESS_PUBLIC_PROXY/);
