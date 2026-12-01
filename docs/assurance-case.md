@@ -1368,9 +1368,10 @@ J asked for security best practice and left these to the recommendation on
    injected SQL, and parameterized SQL stays the defense against
    injection. It can also change the role's own password, which locks
    new connections out until the server restarts and its boot sets it
-   again. Settings it stores on the role never reach the app's
-   connections, which pin each such setting when they open, and the next
-   boot removes them. Code running inside the app's process is still
+   again. The settings that would stop, corrupt or weaken the app's
+   connections are pinned when each one opens, so a value it stores on
+   the role for one of them does not reach them, and the next boot
+   removes any setting stored on the role. Code running inside the app's process is still
    trusted, since the owner's login stays in its environment for the
    schema run at boot
    ([D-261201-94](design/m2-campaigns.md#15-decisions),
