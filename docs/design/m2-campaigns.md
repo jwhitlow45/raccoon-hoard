@@ -1,12 +1,12 @@
 # Milestone 2: campaigns
 
-Status: draft, 2026-12-01, for review. Nothing here is built. It builds on milestone 1 (`main` at `4225d2ae3839`) and raccoon-core v0.2.1. The owner decisions it relies on, D-261201-1 to 25, are in section 15.
+Status: draft, 2026-12-01, for review. Nothing here is built. It builds on milestone 1 (`main` at `4225d2ae3839`) and raccoon-core v0.2.1. The owner decisions it relies on, D-261201-1 to 25 and, from round 1 of its review, D-261201-94 to 99, are in section 15.
 
 [build-plan.md](build-plan.md) gives the milestone as "Campaigns, invites with a role, joining, roles, leaving and removal, handing a campaign to another DM, row-level security". The features come from [mvp.md section 1](mvp.md#1-accounts-campaigns-and-security) (Roles, Invites, leaving and removal, Delete account's campaign rule, a new campaign, archive and delete) and [section 2](mvp.md#2-getting-started-and-the-demo-campaign) (Day one). The rules that bind them are the [assurance case](../assurance-case.md)'s What you can expect items 2 and 3, its sections Invites, Authorization on every row, Rate limits, The owner's access, Personal data and Logs, and its Security decision 6. [m1-accounts.md](m1-accounts.md) left the hooks this note fills in its Appendix G, and its sign-up, mail queue and lock rules carry over unchanged unless this note says otherwise. RaccoonVTT's room, grant and member code at `d2768be0258d` is the model, and [Appendix D](#appendix-d-departures-from-raccoonvtt) lists every place this design departs from it.
 
 ## Scope
 
-- **In:** campaigns (create with a name, **Your campaigns**, open, switch, rename, archive and reopen, delete after typing the name), members with the roles DM, Player and Viewer, campaign invites (a link and a 10-character code, with **Copy**, **Share** and a QR code, a role, a number of people and a lifetime, **Revoke** and **New code**), invites by email with SMTP, the preview of the campaign and the sender, joining signed in or from sign-in or sign-up, role changes, removal, leaving, handing a campaign to another DM and the last-DM rule, Delete account's campaign rule, the confirmation gate, row-level security under a restricted database role, Day one on a real campaign, the visible-character rule for names (D-261201-23), and the admin command's `campaigns` and `delete-campaign`.
+- **In:** campaigns (create with a name, **Your campaigns**, open, switch, rename, archive and reopen, delete after typing the name), members with the roles DM, Player and Viewer, campaign invites (a link and a 10-character code, with **Copy**, **Share** and a QR code, a role, a number of people and a lifetime, **Revoke** and **New code**), invites by email with SMTP, the preview of the campaign and the sender, joining signed in or from sign-in or sign-up, role changes, removal, leaving, handing a campaign to another DM and the last-DM rule, Delete account's campaign rule, the confirmation gate, row-level security under the app's own database login, Day one on a real campaign, the visible-character rule for names (D-261201-23), and the admin command's `campaigns` and `delete-campaign`.
 - **Out**, each with the hook it needs in [Appendix G](#appendix-g-hooks-for-later-milestones): pages and the trash (milestone 3), audiences, secrets and **Preview as** (milestone 4), sockets closing on a removal and the 60-second recheck (milestone 5), player notes, the Journal and the homes (milestone 6), share links and API tokens, **Download my data**, import and copying the demo (milestone 10), the admin page and suspension (later), and demo mode (v1).
 - **Fixed by J** (mvp.md section 1 and the assurance case): an invite carries its role, DM, Player or Viewer, and is a link or a 10-character code to type, with **Copy**, **Share** and a QR code. It lasts 7 days by default and 30 at most, a code 24 hours at most, works for 1 to 50 people, and any DM revokes it at once. With SMTP a DM can send one to an address. Opening one shows the campaign's name and who sent it before you join. A DM changes a member's role or removes them, any member can leave, and the last DM makes another member a DM first. A removed or narrowed member loses access at once. A new campaign asks only for a name, and its DMs rename it, archive it (read only until a DM reopens it) or delete it after typing its name. The only DM of a campaign hands it on or deletes it before **Delete account**. With SMTP, an account confirms its address before it creates a campaign, makes an invite or redeems one. Closed sign-up lets campaign invites take existing accounts only (D-261129-13). Postgres row-level security backs the actor on every campaign table (Security decision 6).
 
@@ -64,11 +64,15 @@ A `do` block adds the check that `campaign_invite_id` is set only on a `signup` 
 
 ## 2. Row-level security
 
-**Two database roles (D-261201-1).** The login role in `DATABASE_URL` (`hoard`, a superuser in the compose files) owns every table and function. `hoard_app` is made by `db/schema.sql`, owns nothing, and is `nologin nosuperuser nobypassrls`, which the schema asserts with `alter role` on every run. Every connection in the app's pool starts as `hoard_app` through the startup option `options: "-c role=hoard_app"` that `getPool()` passes, so the role holds from the first statement and `RESET ROLE` returns to it (Appendix A). The schema run opens a connection of its own without that option, and the admin command uses a pool without it, so both act as the owner. After the schema, `server/main.ts` checks on a pooled connection that `current_user` is `hoard_app` and that the role is neither a superuser nor `bypassrls`, and refuses to start otherwise. The schema makes the role in a block that ignores `duplicate_object` and `unique_violation`, since a role belongs to the whole cluster and two databases on it can boot at once (Appendix A), then grants it to the login role, so a login role that is not a superuser needs CREATEROLE once. `hoard_app` has `usage` on schema `public` and no `create`, so it cannot plant an object a function would find.
+**Two database roles (D-261201-94, which replaces D-261201-1).** The login role in `DATABASE_URL` (`hoard`, a superuser in the compose files) owns every table and function, and only the schema run and the admin command use it. The app's runtime pool logs in as a second role, `hoard_app` unless `DATABASE_APP_ROLE` names another, which is `login noinherit` with no other attribute, owns nothing and is a member of no role. Its password is 32 bytes from HKDF-SHA-256 of `SECRET_KEY` with the label `raccoon-hoard database app role`, in base64url, so an operator keeps no new secret and the compose files do not change, and the official image's `pg_hba.conf` takes that login from the Docker network by SCRAM (Appendix A). The runtime pool never holds the owner's password, so no statement it runs, an injected one included, can become the owner: `SET ROLE`, `SET SESSION AUTHORIZATION` and `set_config('role', ...)` all refuse (Appendix A). The owner's credential stays in the process's environment for the boot, so code running inside the app is still trusted.
+
+**Provisioning.** Before the runtime pool opens, `prepareDatabase()` in `server/db.ts` opens one connection as the owner, sets `hoard.app_role` for that session and runs `db/schema.sql`. The file creates the role when it is missing, in a block that ignores `duplicate_object` and `unique_violation`, naming no `[no]superuser` or `[no]bypassrls`, which a non-superuser may not name. It then reads `pg_roles` and `pg_auth_members` and stops the boot with a clear message when the role has any other attribute, is a member of a role, or has a member with SET or INHERIT. The ADMIN-only membership Postgres records for a CREATEROLE creator passes. The file grants the role its privileges by name ([Appendix C](#appendix-c-the-schemas-security-sql)). Then the app logs in as the role. When that login fails, the owner's connection sets the role's password, as a SCRAM-SHA-256 verifier the app computes so the password never reaches the server's statement log, and the app logs in again, so a `SECRET_KEY` rotation takes effect at the next boot. A boot whose login works writes no catalog row, since two databases setting one role's password at once fail with `tuple concurrently updated`, and a boot that meets that error tries the login once more, since the other boot set the same password (Appendix A). The owner's connection then closes. The login role must be a superuser, as compose's is, or hold CREATEROLE, and two Hoard servers on one cluster need different `DATABASE_APP_ROLE` names, since each sets the role's password from its own key. docs/operations.md says both.
+
+**Pools and the boot check.** One helper in `server/db.ts`, `appPoolConfig(config)`, builds every runtime pool's settings from `DATABASE_URL`, with the app role's name and password in place of the owner's, and both `getPool()` and `testPool()` use it, so integration tests run as the app's role by default. Tests take an explicit owner pool, `ownerPool()` in `server/itesting.ts`, for the schema and for seeding. `buildApp()` checks on its pool that `current_user` is the app's role, with no superuser, no `bypassrls` and no `create` on `public`, and refuses to build otherwise, so a test that hands it an owner pool fails.
 
 **The actor's settings (D-261201-2).** `withScope(pool, scope, fn)` in `server/campaigns/scope.ts` runs `fn` in a `withTx()` transaction whose first statement sets `hoard.account_id` and `hoard.campaign_id` with `set_config(name, value, true)`. The settings end with the transaction, so a pooled connection never hands them to its next borrower. `setScope(tx, scope)` sets them inside a transaction already open, for the mail worker and the sign-up finish. A scope is `{account}` (account scope) or `{account, campaign}` (campaign scope). SQL reads them through `hoard_account_id()` and `hoard_campaign_id()`, which return `nullif(current_setting(name, true), '')::uuid`, since a setting that a transaction set reads as an empty string, not null, once that transaction ends (Appendix A).
 
-**Policies (D-261201-4).** Each campaign table has row-level security on and policies for `hoard_app` only, built on `hoard_role(campaign)`, a `security definer` function that reads the actor's role in a campaign from `campaign_members` past its own policies.
+**Policies (D-261201-4).** Each campaign table has row-level security on and policies for every role, which bind only the app's role, since the owner passes them and no other role holds a grant. They are built on `hoard_role(campaign)`, a `security definer` function that reads the actor's role in a campaign from `campaign_members` past its own policies.
 
 | Table | Read | Insert | Update | Delete |
 | --- | --- | --- | --- | --- |
@@ -78,7 +82,7 @@ A `do` block adds the check that `campaign_invite_id` is set only on a `signup` 
 
 Column privileges make the listed columns the only ones the app can change, so no query of the app's can alter an invite's role, campaign or uses, or move a member to another campaign. The trigger `campaign_keeps_a_dm` (D-261201-5) runs after a delete from `campaign_members` or an update of `role`, and raises `check_violation` with that constraint name when the campaign still exists and has no DM left. Deleting a campaign passes it, since its row is gone when the cascade reaches the members.
 
-**Non-members (D-261201-3).** Joining moves an account from outside a campaign to inside it, so no policy on the campaign's rows can allow it. These `security definer` functions do it instead. Each sets `search_path = pg_catalog, public, pg_temp`, names its tables with their schema, has `execute` revoked from PUBLIC and granted to `hoard_app`, takes the secret that proves the right, and acts for `hoard_account_id()`, never for an account it is passed:
+**Non-members (D-261201-3).** Joining moves an account from outside a campaign to inside it, so no policy on the campaign's rows can allow it. These `security definer` functions do it instead. Each sets `search_path = pg_catalog, public, pg_temp`, names its tables with their schema, has `execute` revoked from PUBLIC and granted to the app's role, and acts for `hoard_account_id()`, never for an account it is passed. Each takes the secret that proves the right, except `hoard_invite_live()`, which answers one bit about an invite ID only the server holds, and `hoard_prune_campaign_invites()`, which takes nothing:
 
 - `hoard_invite_preview(hash, by_code)`: for a live invite whose link, or unexpired code, has this hash, in a campaign that is not archived, the invite's ID, campaign ID and name, role, its maker's display name, expiry and use limit, and the actor's own role in that campaign if any. No row otherwise.
 - `hoard_redeem_invite(hash, by_code, campaign, cap)`: takes the campaign's lock (section 5.8), finds the invite as the preview does and for that campaign, keeps an existing member's role and spends nothing, refuses past `cap` members, spends a use and adds the actor with the invite's role.
@@ -88,11 +92,11 @@ Column privileges make the listed columns the only ones the app can change, so n
 
 `hoard_role()`, `hoard_campaign_unclaimed()` (the first-DM insert's check) and the trigger's function are `security definer` too, with the same settings, and [Appendix C](#appendix-c-the-schemas-security-sql) has every one.
 
-**What runs without a scope.** The account tables (`server_facts`, `server_settings`, `users`, `auth_sessions`, `signup_invites`, `email_tokens`, `rate_events`) have no row-level security and keep milestone 1's queries, with grants to `hoard_app`. A query on a campaign table outside `withScope()` reads no row and changes none. The schema run and the admin command act as the owner, which row-level security does not bind, and so do the functions above by design. Foreign key cascades bypass it, as Postgres's referential actions do, so deleting an account or a campaign removes its rows wherever they are. The app never changes its own role: a source test fails on `set role`, `reset role` or `role none` anywhere in `server/`.
+**What runs without a scope.** The account tables (`server_facts`, `server_settings`, `users`, `auth_sessions`, `signup_invites`, `email_tokens`, `rate_events`) have no row-level security and keep milestone 1's queries, with grants to the app's role. A query on a campaign table outside `withScope()` reads no row and changes none. The schema run and the admin command act as the owner, which row-level security does not bind, and so do the functions above by design. Foreign key cascades bypass it, as Postgres's referential actions do, so deleting an account or a campaign removes its rows wherever they are. The app's login cannot reach the owner, and a source test still fails on `set role`, `reset role`, `role none`, `session authorization` or `set_config('role'` anywhere in `server/`, as a guard against accidents.
 
 **Requests.** Every campaign route runs its work in one `withScope()` transaction in campaign scope. Its first step is `requireMember(tx, actor, roles)`, which reads the actor's row: a path ID that is not a UUID, a campaign that does not exist and one the account is not a member of all answer `404 not_found` with one body, and a member without the role answers `403 dm_only` (D-261201-24). So the route reads the membership once and every statement's policies read it again, and nothing caches it.
 
-**The tests that prove it.** Seeded as the owner with two campaigns, their members and invites, a `hoard_app` connection with no settings, and one whose earlier transaction set them, reads 0 rows of every campaign table, and its updates and deletes touch none. A catalog test reads `pg_class`, `pg_policy`, `pg_proc` and the grants: every table in `public` is on the account list or carries a `campaign_id` (or is `campaigns`) with row-level security on, `hoard_app` owns nothing, is no superuser and cannot create in `public`, and every `security definer` function sets `search_path` with `pg_temp` last and is not executable by PUBLIC. A new table that is on neither list fails it.
+**The tests that prove it.** Seeded as the owner with two campaigns, their members and invites, a connection as the app's role with no settings, and one whose earlier transaction set them, reads 0 rows of every campaign table, and its updates and deletes touch none. A catalog test reads `pg_class`, `pg_policy`, `pg_proc` and the grants: every table in `public` is on the account list or carries a `campaign_id` (or is `campaigns`) with row-level security on. The app's role owns nothing, is no superuser, is a member of no role and cannot create in `public`. `public` holds no view without `security_invoker` and no materialized view, since the owner's view reads past every policy. Every `security definer` function sets `search_path` with `pg_temp` last, is not executable by PUBLIC and runs no dynamic `execute`. A new table that is on neither list fails it.
 
 **Later tables.** Milestone 3 on, every campaign table carries `campaign_id uuid not null references campaigns on delete cascade`, and a row that names another row of its campaign does so by a composite foreign key on `(campaign_id, id)`, so no row can point into another campaign. Its policies read `campaign_id = (select hoard_campaign_id()) and (select hoard_role(hoard_campaign_id())) is not null`, and writes add `hoard_can_write()`: a DM or Player, in a campaign that is not archived. The `(select ...)` form runs each function once a statement, not once a row (Appendix A).
 
@@ -105,6 +109,7 @@ Column privileges make the listed columns the only ones the app can change, so n
 | `CAMPAIGNS_PER_ACCOUNT` | `20` | 1 to 1,000. The campaigns an account may already be a DM of when it creates one (D-261201-16) |
 | `NEW_CAMPAIGNS_PER_DAY` | `5` | 1 to 1,000, per account |
 | `MEMBERS_PER_CAMPAIGN` | `50` | 2 to 500, RaccoonVTT's room cap by default |
+| `DATABASE_APP_ROLE` | `hoard_app` | 1 to 63 lowercase letters, digits and underscores, starting with a letter, never `pg_` first and never the user in `DATABASE_URL` (section 2) |
 
 ## 4. Routes
 
@@ -248,7 +253,7 @@ Every event is one info line with IDs only, written after its transaction commit
 
 **From RaccoonVTT at `d2768be0258d`**, each file's header naming that commit and its source path ([Appendix E](#appendix-e-files-copied-from-raccoonvtt)): `newDisplayCode()`, `parseDisplayCode()` and `formatDisplayCode()` from `server/auth/displaySessions.ts` as the invite code's, `client/components/QrCode.tsx` with `uqr` 0.1.3 (MIT), RaccoonVTT's version, and the shapes of `requireGrant()` and of `revokeGrants()`'s rule that a DM's invites go with the DM's power.
 
-**New:** the restricted role and the boot check, the scopes, the policies, the definer functions and the trigger, campaigns, members and invites, the Join page, the invite email, the visible-character rule, the admin command's `campaigns` and `delete-campaign`, and the client's campaign routes and screens. The one new dependency is `uqr`.
+**New:** the app's login role, its provisioning and the boot check, the scopes, the policies, the definer functions and the trigger, campaigns, members and invites, the Join page, the invite email, the visible-character rule, the admin command's `campaigns` and `delete-campaign`, and the client's campaign routes and screens. The one new dependency is `uqr`.
 
 **Candidates for raccoon-core later**, not edited here: the invite code helpers, `QrCode.tsx` and `mailSafeName()`.
 
@@ -262,8 +267,8 @@ Unit tests are `*.test.ts`, integration tests `*.itest.ts`, property tests `*.pr
 
 | Requirement | Test | Suite |
 | --- | --- | --- |
-| Schema | Applies twice to a fresh database and once to milestone 1's, the format stays 1, two databases of one cluster booting at once both make or find `hoard_app`, and the checks refuse a DM invite for 2, a code on a DM invite and uses past the limit | integration |
-| Restricted role | Every pooled connection is `hoard_app`, `RESET ROLE` keeps it, the boot check refuses a pool that runs as the owner and a `hoard_app` given `bypassrls`, and no file in `server/` changes the role | integration, unit |
+| Schema | Applies twice to a fresh database and once to milestone 1's, the format stays 1, and the checks refuse a DM invite for 2, a code on a DM invite and uses past the limit | integration |
+| The app's login | `getPool()` and `testPool()` log in as the app's role with the derived password, and no route test runs as the owner. `buildApp()` refuses an owner pool and a role with `bypassrls` or `create` on `public`. The schema refuses a role with another attribute, a membership, or a member with SET or INHERIT, and takes a CREATEROLE creator's ADMIN-only grant, run by a superuser and by a CREATEROLE login. A changed `SECRET_KEY` sets a new password at the next boot, two databases booting at once both start, the role cannot become the owner by any of the source test's statements, and a test that changes the shared role puts it back in `finally`. No file in `server/` changes the role | integration, unit |
 | No scope reads nothing | Section 2's seeded test, with and without a transaction that set the settings first, for every campaign table | integration |
 | Scopes | Random campaigns, members, invites and scopes against a model: campaign scope reads only its campaign and only for a member, account scope reads the actor's campaigns and members and no invite, a Player or Viewer changes no row but deletes their own membership, and the column privileges refuse a change to an invite's role or uses or a member's campaign | property, integration |
 | Catalog | Section 2's catalog test, failing for a new table on neither list and for a definer function without its `search_path` | integration |
@@ -288,9 +293,9 @@ Unit tests are `*.test.ts`, integration tests `*.itest.ts`, property tests `*.pr
 
 ## 13. Build plan
 
-One commit per creation point. Each carries its tests and updates FEATURES.md, docs/operations.md, `.env.example`, the `hoard` service's environment in `docker-compose.server.yml` (commits 3 and 5 add variables) and the assurance case's claims it makes true, from "must" to "does", with links.
+One commit per creation point. Each carries its tests and updates FEATURES.md, docs/operations.md, `.env.example`, the `hoard` service's environment in `docker-compose.server.yml` (commits 1, 3 and 5 add variables) and the assurance case's claims it makes true, from "must" to "does", with links.
 
-1. `feat(db): campaign tables under row-level security, with a restricted role for the app's queries`, with the roles, functions, policies and trigger, `getPool()`'s role, the schema's own connection, the admin command's owner pool, the boot check, the scopes, the catalog and no-scope tests, and docs/operations.md's database role
+1. `feat(db): campaign tables under row-level security, with the app logging in as its own database role`, with the role and its provisioning, `DATABASE_APP_ROLE`, `appPoolConfig()` for `getPool()` and `testPool()`, the owner pools of the schema run, the admin command and the tests, the boot check in `buildApp()`, the functions, policies and trigger, the scopes, the catalog and no-scope tests, and docs/operations.md's database roles
 2. `fix(account): display names need a character other members can see` (D-261201-23)
 3. `feat(campaigns): create campaigns and open them from your campaigns, starting on day one`, with the router, the shell, the confirmation gate and `email_unconfirmed`, and the first two settings
 4. `feat(campaigns): rename, archive, reopen and delete a campaign`, with the Settings page
@@ -308,7 +313,7 @@ Where the sources leave room and no owner decision was needed, the design choose
 
 Decided as the owner would, from the sources and earlier decisions, on 2026-12-01. Each names what it rejected and why.
 
-- **D-261201-1.** The app's connections take the role `hoard_app` at startup (`-c role=hoard_app`), and only the schema run and the admin command act as the owner (section 2). Rejected: `set local role` inside each campaign transaction, since a route that forgot it would read everything as the owner, a second login role, which adds a password to keep secret and a compose change on every server, and `force row level security` on the owner, which would bind the definer functions and the admin command too.
+- **D-261201-1, replaced by D-261201-94.** The app's connections take the role `hoard_app` at startup (`-c role=hoard_app`), and only the schema run and the admin command act as the owner (section 2). Rejected: `set local role` inside each campaign transaction, since a route that forgot it would read everything as the owner, a second login role, which adds a password to keep secret and a compose change on every server, and `force row level security` on the owner, which would bind the definer functions and the admin command too.
 - **D-261201-2.** The actor travels in two transaction-local settings, the account and the campaign, set by `withScope()` (section 2). Rejected: session-level settings, which would follow a pooled connection to its next borrower, and one setting holding both, which an account-scope read could not use.
 - **D-261201-3.** Non-members reach a campaign only through definer functions that take the invite's secret (section 2). Rejected: an invite-hash setting that policies read, since any code can set a setting while a function must be given the secret, and the sign-up finish holds no invite token at all.
 - **D-261201-4.** Policies enforce membership, the scope's campaign and DM-only writes, column privileges fix which columns change, and the route's own check stays first (section 2). Rejected: membership alone, which leaves a Player able to rename a campaign through a missed check, and every rule in policies, which would make joins and the last-DM rule unreadable.
@@ -333,17 +338,19 @@ Decided as the owner would, from the sources and earlier decisions, on 2026-12-0
 - **D-261201-23.** Display names and campaign names need a visible character (OPUS-14), from sign-up, a name change, a new campaign and a rename on (section 1). Rejected: a fallback name for stored names, since no release has shipped one.
 - **D-261201-24.** A non-member and a missing campaign get one `404 not_found`, and a member without the role `403 dm_only` (section 2). Rejected: `403` for non-members, which would tell anyone which campaign IDs exist.
 - **D-261201-25.** The typed form is an "invite code", narrowing milestone 1's glossary row that says "Invite, not code", since mvp.md names the 10-character code (Appendix F). Rejected: "invite" alone for both, which cannot tell a person what to type.
+- **D-261201-94.** The app's runtime pool logs in as its own role, `hoard_app` (`DATABASE_APP_ROLE`), with a password derived from `SECRET_KEY` by HKDF, and the schema run creates the role and sets that password (section 2). This replaces D-261201-1. The password is set when the app's login with it fails, not on every run, since Appendix A shows two databases setting one role's password at once fail. Rejected: the startup option `-c role=hoard_app` under the owner's login, since one `SET ROLE NONE` reaches the superuser, and the assurance-case qualification alone, which all three reviewers accepted. Why: J asked for security best practices, an app that connects as a superuser turns injected SQL into full control of the database, and the derived password adds no secret and no compose change.
 
 ## Appendix A. Measured numbers
 
-Measured on 2026-12-01 against Postgres 17.11 in a throwaway `postgres:17-alpine` container, whose login role was a superuser as compose's is.
+Measured on 2026-12-01 against Postgres 17.11 in throwaway `postgres:17-alpine` containers, whose login role was a superuser as compose's is, in round 0 under the startup role of D-261201-1 and in round 1 under the login of D-261201-94. The policies behave the same for both, since neither role is the owner.
 
-- **The startup role.** A connection made with `PGOPTIONS='-c role=hoard_app'` reports `current_user` `hoard_app` and `session_user` the login role. `RESET ROLE` leaves it at `hoard_app`. `SET LOCAL ROLE NONE` inside a transaction becomes the login role and returns at commit, which is why no app code may run it (section 2).
+- **The app's login** (round 1). The official image's `pg_hba.conf` ends with `host all all all scram-sha-256`, and `password_encryption` is `scram-sha-256`. A role made `login noinherit`, whose password was set as a SCRAM verifier computed outside the server from an HKDF-derived password, logged in from the host through the published port, which the server saw as the Docker gateway (172.17.0.1). A wrong password failed. As that role, `SET ROLE hoard`, `SET SESSION AUTHORIZATION hoard` and `set_config('role', 'hoard', false)` each failed with "permission denied".
+- **Provisioning by a CREATEROLE login** (round 1). A login with CREATEROLE and no superuser, owning two databases, ran Appendix C's role block: it made the role, Postgres recorded the creator's membership with admin true, inherit false and set false, granted by the bootstrap superuser, the checks passed, the login set the password, and a run in the other database was clean. The old every-run `alter role ... nosuperuser` and `... nobypassrls` each failed with "permission denied to alter role".
+- **Two databases at once** (rounds 0 and 1). A `create role` that loses the race fails with `unique_violation` on `pg_authid_rolname_index`, not `duplicate_object`, so the block catches both, and two CREATEROLE runs in two databases both finished. Two databases setting the same role's password at once: the second failed with "tuple concurrently updated".
 - **Settings after their transaction.** After a transaction that set `hoard.account_id` with `set_config(..., true)` commits, `current_setting('hoard.account_id', true)` is `''`, not null, so `''::uuid` would throw. `nullif(..., '')` makes it null, and the campaign tables then read 0 rows.
 - **No scope reads nothing.** With two campaigns, three memberships and 10,000 rows of a stand-in `pages` table shaped as section 2's later tables, seeded by the owner, `hoard_app` without settings read 0 of each. Account A in campaign One read 1 campaign, 1 member and 5,000 pages, A in account scope read 2 campaigns and 3 members, and an account that is not a member of One, naming One as its campaign, read 0. A Viewer's insert, and an insert into another campaign than the scope's, were refused by the policy.
 - **The policy's cost.** With `(select ...)` around the functions, Postgres runs each once as an initplan and uses the `campaign_id` index: a count of 5,000 rows took 0.37 ms. The per-row form on `campaigns` calls `hoard_role()` once a row, which suits a table of one row per campaign.
 - **The trigger and the grants.** As `hoard_app`, the last DM making themselves a Player and deleting the only DM's account both stopped at `campaign_keeps_a_dm`, deleting the campaign passed it, and an update of `campaign_id` was refused for want of the column privilege.
-- **Two databases making the role at once.** A `create role` that loses the race fails with `unique_violation` on `pg_authid_rolname_index`, not `duplicate_object`, so the schema's block catches both.
 - **Guessing codes.** A code is 50 bits, 2^50 ≈ 1.13 × 10^15. One /64 gets about 80 guesses an hour under the growing delay (m1-accounts.md, Appendix A). A /48 holds 65,536 /64s, about 1.3 × 10^8 guesses a day, so against 5,000 live codes (100 campaigns at the cap) it would hit one with a chance of about 5.6 × 10^-4 a day, about 18 percent a year. Under `invite:site`'s 1,000 an hour, 24,000 a day, the chance is about 1.1 × 10^-7 a day, about 4 × 10^-5 a year, and past it each guess needs a solved check or is refused.
 
 ## Appendix B. Email text
@@ -355,18 +362,29 @@ The campaign invite, with the names `mailSafeName()` passes, the role in lowerca
 
 ## Appendix C. The schema's security SQL
 
-After the tables of section 1, in the same run. `create policy` has no `if not exists`, so each is dropped and made again, which the run's single transaction keeps atomic. Column grants follow a `revoke` of the table-wide right, so a later run never keeps a wider grant.
+After the tables of section 1, in the same run, which `prepareDatabase()` starts with `hoard.app_role` set for its session, so a run without it stops at the first `current_setting()`. `create policy` has no `if not exists`, so each is dropped and made again, which the run's single transaction keeps atomic. The column grants follow a `revoke all`, so a later run never keeps a wider grant. Policies name no role: they bind every role but the owner, and only the app's role holds a grant.
 
 ```sql
-do $$ begin
-  create role hoard_app nologin;
-exception when duplicate_object or unique_violation then null;  -- roles belong to the cluster
+-- The app's login (section 2). Roles belong to the cluster, so two databases running this at once race to make it.
+do $$
+declare app text := current_setting('hoard.app_role');
+begin
+  begin
+    execute format('create role %I login noinherit', app);
+  exception when duplicate_object or unique_violation then null;
+  end;
+  if exists (select 1 from pg_roles where rolname = app and (rolsuper or rolbypassrls or rolcreaterole or rolcreatedb
+             or rolreplication or rolinherit or not rolcanlogin)) then
+    raise exception 'The database role % has an attribute Raccoon Hoard refuses. It needs login and noinherit and nothing more.', app;
+  end if;
+  if exists (select 1 from pg_auth_members where member = app::regrole) then
+    raise exception 'The database role % is a member of another role. Revoke that membership.', app;
+  end if;
+  if exists (select 1 from pg_auth_members where roleid = app::regrole and (set_option or inherit_option)) then
+    raise exception 'Another role can act as the database role %. Revoke that membership.', app;
+  end if;
 end $$;
-alter role hoard_app nologin nosuperuser nobypassrls noinherit nocreatedb nocreaterole;
-grant hoard_app to current_user;
-grant usage on schema public to hoard_app;
-grant select on server_facts to hoard_app;
-grant select, insert, update, delete on server_settings, users, auth_sessions, signup_invites, email_tokens, rate_events to hoard_app;
+revoke create on schema public from public;  -- a database upgraded from Postgres 14 still grants it
 
 create or replace function hoard_account_id() returns uuid language sql stable
   as $$ select nullif(current_setting('hoard.account_id', true), '')::uuid $$;
@@ -377,55 +395,88 @@ create or replace function hoard_campaign_lock(c uuid) returns bigint language s
 
 create or replace function hoard_role(c uuid) returns text language sql stable security definer
   set search_path = pg_catalog, public, pg_temp
-  as $$ select role from public.campaign_members where campaign_id = c and account_id = hoard_account_id() $$;
+  as $$ select role from public.campaign_members where campaign_id = c and account_id = public.hoard_account_id() $$;
 create or replace function hoard_campaign_unclaimed(c uuid) returns boolean language sql stable security definer
   set search_path = pg_catalog, public, pg_temp
-  as $$ select exists (select 1 from public.campaigns where id = c and created_by = hoard_account_id())
+  as $$ select exists (select 1 from public.campaigns where id = c and created_by = public.hoard_account_id())
            and not exists (select 1 from public.campaign_members where campaign_id = c) $$;
 
 alter table campaigns enable row level security;
-create policy campaigns_read on campaigns for select to hoard_app
+drop policy if exists campaigns_read on campaigns;
+create policy campaigns_read on campaigns for select
   using (hoard_role(id) is not null and (hoard_campaign_id() is null or id = hoard_campaign_id()));
-create policy campaigns_create on campaigns for insert to hoard_app
+drop policy if exists campaigns_create on campaigns;
+create policy campaigns_create on campaigns for insert
   with check (id = hoard_campaign_id() and created_by = hoard_account_id());
-create policy campaigns_change on campaigns for update to hoard_app
+drop policy if exists campaigns_change on campaigns;
+create policy campaigns_change on campaigns for update
   using (id = hoard_campaign_id() and hoard_role(id) = 'dm') with check (id = hoard_campaign_id() and hoard_role(id) = 'dm');
-create policy campaigns_delete on campaigns for delete to hoard_app
+drop policy if exists campaigns_delete on campaigns;
+create policy campaigns_delete on campaigns for delete
   using (id = hoard_campaign_id() and hoard_role(id) = 'dm');
 
 alter table campaign_members enable row level security;
-create policy members_read on campaign_members for select to hoard_app
+drop policy if exists members_read on campaign_members;
+create policy members_read on campaign_members for select
   using (hoard_role(campaign_id) is not null and (hoard_campaign_id() is null or campaign_id = hoard_campaign_id()));
-create policy members_first_dm on campaign_members for insert to hoard_app
+drop policy if exists members_first_dm on campaign_members;
+create policy members_first_dm on campaign_members for insert
   with check (campaign_id = hoard_campaign_id() and account_id = hoard_account_id() and role = 'dm' and hoard_campaign_unclaimed(campaign_id));
-create policy members_role on campaign_members for update to hoard_app
+drop policy if exists members_role on campaign_members;
+create policy members_role on campaign_members for update
   using (campaign_id = hoard_campaign_id() and hoard_role(campaign_id) = 'dm')
   with check (campaign_id = hoard_campaign_id() and hoard_role(campaign_id) = 'dm');
-create policy members_remove on campaign_members for delete to hoard_app
+drop policy if exists members_remove on campaign_members;
+create policy members_remove on campaign_members for delete
   using (campaign_id = hoard_campaign_id() and (hoard_role(campaign_id) = 'dm' or account_id = hoard_account_id()));
 
 alter table campaign_invites enable row level security;
-create policy invites_dm on campaign_invites for select to hoard_app
+drop policy if exists invites_read on campaign_invites;
+create policy invites_read on campaign_invites for select
   using (campaign_id = hoard_campaign_id() and hoard_role(campaign_id) = 'dm');
--- The same `using` for update and delete, and for insert:
-create policy invites_make on campaign_invites for insert to hoard_app
+drop policy if exists invites_make on campaign_invites;
+create policy invites_make on campaign_invites for insert
   with check (campaign_id = hoard_campaign_id() and hoard_role(campaign_id) = 'dm' and created_by = hoard_account_id());
+drop policy if exists invites_change on campaign_invites;
+create policy invites_change on campaign_invites for update
+  using (campaign_id = hoard_campaign_id() and hoard_role(campaign_id) = 'dm')
+  with check (campaign_id = hoard_campaign_id() and hoard_role(campaign_id) = 'dm');
+drop policy if exists invites_delete on campaign_invites;
+create policy invites_delete on campaign_invites for delete
+  using (campaign_id = hoard_campaign_id() and hoard_role(campaign_id) = 'dm');
 
-grant select, delete on campaigns, campaign_members, campaign_invites to hoard_app;
-grant insert (id, name, created_by), update (name, archived_at) on campaigns to hoard_app;
-grant insert (campaign_id, account_id, role), update (role) on campaign_members to hoard_app;
-grant insert (id, campaign_id, created_by, role, token_hash, code_hash, code_expires_at, by_email, max_uses, expires_at),
-      update (code_hash, code_expires_at, revoked_at) on campaign_invites to hoard_app;
+-- The app's grants, by the role's name. The definer functions are granted the same way.
+do $$
+declare
+  app text := current_setting('hoard.app_role');
+  f text;
+begin
+  execute format('grant usage on schema public to %I', app);
+  execute format('grant select on server_facts to %I', app);
+  execute format('grant select, insert, update, delete on server_settings, users, auth_sessions, signup_invites, email_tokens, rate_events to %I', app);
+  execute format('revoke all on campaigns, campaign_members, campaign_invites from %I', app);
+  execute format('grant select, delete on campaigns, campaign_members, campaign_invites to %I', app);
+  execute format('grant insert (id, name, created_by), update (name, archived_at) on campaigns to %I', app);
+  execute format('grant insert (campaign_id, account_id, role), update (role) on campaign_members to %I', app);
+  execute format('grant insert (id, campaign_id, created_by, role, token_hash, code_hash, code_expires_at, by_email, max_uses, expires_at), '
+                 'update (code_hash, code_expires_at, revoked_at) on campaign_invites to %I', app);
+  foreach f in array array['hoard_account_id()', 'hoard_campaign_id()', 'hoard_campaign_lock(uuid)', 'hoard_role(uuid)',
+                           'hoard_campaign_unclaimed(uuid)', 'hoard_invite_preview(bytea, boolean)', 'hoard_redeem_invite(bytea, boolean, uuid, int)',
+                           'hoard_redeem_signup_invite(bytea, int)', 'hoard_invite_live(uuid)', 'hoard_prune_campaign_invites()'] loop
+    execute format('revoke all on function %s from public', f);
+    execute format('grant execute on function %s to %I', f, app);
+  end loop;
+end $$;
 ```
 
-The trigger function raises `check_violation` with `constraint = 'campaign_keeps_a_dm'` when the old row's campaign still exists and `campaign_members` holds no DM for it, and the trigger runs after delete or update of `role`, for each row. `hoard_redeem_invite()` is plpgsql: it returns nothing without an actor, takes `pg_advisory_xact_lock(hoard_campaign_lock(c))`, reads the invite for campaign `c` that is unrevoked, unexpired, not used up, in a campaign that is not archived, and whose `token_hash`, or unexpired `code_hash` when `by_code`, is the hash, returns nothing when there is none, returns the actor's existing role with `joined = false` when it has one, raises `check_violation` with `constraint = 'campaign_full'` at `cap` members, then spends the use and inserts the member. `hoard_redeem_signup_invite()` finds the invite through the unused, unexpired `signup` row of `email_tokens` and runs the same steps through an internal function that `hoard_app` cannot call. Every function in this file has `execute` revoked from PUBLIC and granted to `hoard_app`, which the policies need for the plain ones too, except the internal one.
+The trigger function raises `check_violation` with `constraint = 'campaign_keeps_a_dm'` when the old row's campaign still exists and `campaign_members` holds no DM for it, and the trigger runs after delete or update of `role`, for each row. `hoard_redeem_invite()` is plpgsql: it returns nothing without an actor, takes `pg_advisory_xact_lock(hoard_campaign_lock(c))`, reads the invite for campaign `c` that is unrevoked, unexpired, not used up, in a campaign that is not archived, and whose `token_hash`, or unexpired `code_hash` when `by_code`, is the hash, returns nothing when there is none, returns the actor's existing role with `joined = false` when it has one, raises `check_violation` with `constraint = 'campaign_full'` at `cap` members, then spends the use and inserts the member. `hoard_redeem_signup_invite()` finds the invite through the unused, unexpired `signup` row of `email_tokens` and runs the same steps through an internal function that the app's role cannot call, whose `execute` is revoked from PUBLIC and granted to nobody. Every other function is granted to the app's role in the last block, which the policies need for the plain ones too.
 
 ## Appendix D. Departures from RaccoonVTT
 
 | Area | RaccoonVTT | Hoard | Why |
 | --- | --- | --- | --- |
 | Membership | A grant per session and room, valid at the room's epoch | A row per account and campaign, read on every request | Hoard has accounts, and a role belongs to the person, not the device |
-| Authorization in the database | None: the room's state is one jsonb snapshot | Row-level security under `hoard_app`, with definer functions at the edge | Hoard reads rows per viewer, and Security decision 6 asks for a backstop |
+| Authorization in the database | None: the room's state is one jsonb snapshot | Row-level security under the app's own database login, with definer functions at the edge | Hoard reads rows per viewer, and Security decision 6 asks for a backstop |
 | Ways in | A player password, a DM link and single-use device invites | Invites with a role, 1 to 50 uses, a link and a code | mvp.md's invites, and accounts make passwords per room unnecessary |
 | Codes | Display codes for 10 minutes, 20 tries per address | Invite codes for 24 hours, per address and 1,000 an hour server-wide | A code must outlast a game night, so a /48 needs bounding too |
 | Removal | A kick keeps the roster entry, removal deletes it | Removal deletes the membership, and coming back needs a new invite | No roster without accounts to keep |
