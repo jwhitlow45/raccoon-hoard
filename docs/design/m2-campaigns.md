@@ -48,9 +48,18 @@ create table if not exists campaign_invites (
   revoked_at timestamptz,
   check (uses between 0 and max_uses),
   check ((code_hash is null) = (code_expires_at is null)),
-  check (role <> 'dm' or (max_uses = 1 and code_hash is null))  -- D-261201-8
+  check (role <> 'dm' or (max_uses = 1 and code_hash is null)),     -- D-261201-8
+  check (not by_email or (max_uses = 1 and code_hash is null))       -- an email invite is a link for one person
 );
 create index if not exists campaign_invites_campaign on campaign_invites (campaign_id);
+
+-- An invite made before a removal no longer lets that account back (D-261201-95).
+create table if not exists campaign_removals (
+  campaign_id uuid not null references campaigns on delete cascade,
+  account_id uuid not null references users on delete cascade,
+  removed_at timestamptz not null default now(),
+  primary key (campaign_id, account_id)
+);
 
 -- A sign-up link can carry a campaign invite instead of a sign-up invite (m1-accounts.md, Appendix G).
 alter table email_tokens add column if not exists campaign_invite_id uuid references campaign_invites on delete cascade;
@@ -79,13 +88,14 @@ A `do` block adds the check that `campaign_invite_id` is set only on a `signup` 
 | `campaigns` | campaigns the actor is a member of, and in campaign scope only the scope's | the scope's campaign, with `created_by` the actor | a DM of the scope's campaign: `name` and `archived_at` | a DM of the scope's campaign |
 | `campaign_members` | members of the actor's campaigns, and in campaign scope only the scope's | the actor, as DM, into a campaign it created that has no members yet | a DM: `role` | a DM, or the actor's own row |
 | `campaign_invites` | a DM of the scope's campaign | a DM, with `created_by` the actor | a DM: `code_hash`, `code_expires_at`, `revoked_at` | a DM |
+| `campaign_removals` | a DM of the scope's campaign | a DM | a DM: `removed_at` | a DM |
 
 Column privileges make the listed columns the only ones the app can change, so no query of the app's can alter an invite's role, campaign or uses, or move a member to another campaign. The trigger `campaign_keeps_a_dm` (D-261201-5) runs after a delete from `campaign_members` or an update of `role`, takes the campaign's lock (section 5.8) and only then reads, in a statement of its own function, which is volatile and so reads a fresh snapshot, so it sees what every earlier holder of the lock committed (D-261201-97). It raises `check_violation` with that constraint name when the campaign still exists and has no DM left. Deleting a campaign passes it, since its row is gone when the cascade reaches the members. It is not deferrable, since a failed `COMMIT` reads as `CommitOutcomeUnknown` in `withTx()`.
 
 **Non-members (D-261201-3).** Joining moves an account from outside a campaign to inside it, so no policy on the campaign's rows can allow it. These `security definer` functions do it instead. Each sets `search_path = pg_catalog, public, pg_temp`, names its tables with their schema, has `execute` revoked from PUBLIC and granted to the app's role, and acts for `hoard_account_id()`, never for an account it is passed. Each takes the secret that proves the right, except `hoard_invite_live()`, which answers one bit about an invite ID only the server holds, and `hoard_prune_campaign_invites()`, which takes nothing:
 
 - `hoard_invite_preview(hash, by_code)`: for a live invite whose link, or unexpired code, has this hash, in a campaign that is not archived, the invite's ID, campaign ID and name, role, its maker's display name, expiry and use limit, and the actor's own role in that campaign if any. No row otherwise.
-- `hoard_redeem_invite(hash, by_code, campaign, cap)`: takes the campaign's lock (section 5.8), finds the invite as the preview does and for that campaign, keeps an existing member's role and spends nothing, refuses past `cap` members, spends a use and adds the actor with the invite's role.
+- `hoard_redeem_invite(hash, by_code, campaign, cap)`: takes the campaign's lock (section 5.8), finds the invite as the preview does and for that campaign, refuses one made before the actor's removal from that campaign, keeps an existing member's role and spends nothing, refuses past `cap` members, spends a use, adds the actor with the invite's role and deletes the actor's removal row.
 - `hoard_redeem_signup_invite(link_hash, cap)`: the same for the campaign invite an unused, unexpired sign-up link carries.
 - `hoard_invite_live(invite)`: whether an invite still works, for the sign-up job's check before it sends.
 - `hoard_prune_campaign_invites()`: the hourly cleanup's delete of invites that ended over 7 days ago.
@@ -126,10 +136,10 @@ Every route is under `/api/`, answers `Cache-Control: no-store`, passes the CSRF
 | `GET /api/campaigns/:id/members` | member | `{members: [{accountId, displayName, role, you}]}`, DMs first, then by name | |
 | `POST /api/campaigns/:id/members/:accountId/role` | DM | `{role}`, then `200 {member}` | |
 | `DELETE /api/campaigns/:id/members/:accountId` | DM | `204`, or `400 cannot_remove_self` | |
-| `POST /api/campaigns/:id/leave` | member | `{handTo?}`, then `204` | |
+| `POST /api/campaigns/:id/leave` | member | `{handTo?}`, then `204`, or `400 invalid_hand_to` for a `handTo` that is no other member or comes from anyone but the last DM | |
 | `GET /api/campaigns/:id/invites` | DM | `{invites: [{id, role, uses, maxUses, expiresAt, codeExpiresAt, byEmail, madeBy}]}`, live ones only | |
 | `POST /api/campaigns/:id/invites` | DM, confirmed | `{role, uses, days}`, then `201 {invite, link, code}`, `code` null for a DM invite | `invites:new` |
-| `POST /api/campaigns/:id/invites/:inviteId/code` | DM, confirmed | `200 {invite, code}` | `invites:new` |
+| `POST /api/campaigns/:id/invites/:inviteId/code` | DM, confirmed | `200 {invite, code}`, `400 no_code` for a DM or email invite, `410 invite_gone` for one that ended | `invites:new` |
 | `DELETE /api/campaigns/:id/invites/:inviteId` | DM | `204` | |
 | `POST /api/campaigns/:id/invites/email` | DM, confirmed, email | `{email, role}`, then `202 {}` | `mail:inviter`, `mail:invitee`, `mail:campaign-invites` |
 | `POST /api/campaign-invites/check` | anyone | `{invite}` or `{code}`, `turnstileToken?`, then `200 {campaign: {id, name}, role, invitedBy, expiresAt, member}` or `410 invite_gone` | `invite:ip`, and `invite:site` for a code |
@@ -137,7 +147,7 @@ Every route is under `/api/`, answers `Cache-Control: no-store`, passes the CSRF
 | `POST /api/sign-up`, `/api/sign-up/finish`, `/api/sign-up/invite` | as milestone 1 | gain `campaignInvite` or `campaignCode`, and the finish answers `campaignId` too (section 5.3) | milestone 1's, and as the check and join |
 | `DELETE /api/account` | session | as milestone 1, or `409 only_dm {campaigns: [{id, name}]}` | as milestone 1 |
 
-`member` in the check's answer is the signed-in account's role in that campaign, or null. `shared/apiErrors.ts` gains 10 codes, in [Appendix H](#appendix-h-error-codes).
+`member` in the check's answer is the signed-in account's role in that campaign, or null. `shared/apiErrors.ts` gains 12 codes, in [Appendix H](#appendix-h-error-codes).
 
 ## 5. Flows
 
@@ -153,13 +163,13 @@ Every route is under `/api/`, answers `Cache-Control: no-store`, passes the CSRF
 
 **Making one:** a DM of an open campaign, confirmed, picks the role, the number of people (1 to 50, and 1 for a DM invite) and the days (1 to 30). The page starts at Player, 6 people and 7 days (D-261201-9). One transaction in campaign scope reserves `invites:new:<account>`, takes the campaign's lock, refuses a 51st live invite (`409 too_many_invites`), and inserts the invite with a new token and, for a Player or Viewer invite, a code that works for 24 hours or until the invite ends, whichever is first (D-261201-7). A unique violation on either hash makes both again, once. The answer carries the link, `PUBLIC_ORIGIN/join#invite=<token>`, and the code.
 
-**Shown once (D-261201-10):** the link and code are in that answer only. The page keeps them in the tab's memory, keyed by campaign, so they stay while the DM moves around the app, and a reload drops them. The invite list shows each live invite's role, uses, expiry, whether its code still works, whether it went by email and who made it, never a secret. **New code** gives a live Player or Viewer invite a fresh code and voids the old one at once. **Revoke** sets `revoked_at` (a second revoke keeps the first time), and any DM can revoke any invite of the campaign. An invite ends when it is revoked, expires or is used up, and the hourly cleanup deletes it 7 days after it was revoked or expired.
+**Shown once (D-261201-10):** the link and code are in that answer only. The page keeps them in the tab's memory, keyed by campaign, so they stay while the DM moves around the app, and a reload drops them. The invite list shows each live invite's role, uses, expiry, whether its code still works, whether it went by email and who made it, never a secret. **New code** gives a live Player or Viewer invite a fresh code and voids the old one at once. A DM invite and an email invite never have a code (`400 no_code`), and an ended invite gets none (`410 invite_gone`). **Revoke** sets `revoked_at` (a second revoke keeps the first time), and any DM can revoke any invite of the campaign. An invite ends when it is revoked, expires or is used up, and the hourly cleanup deletes it 7 days after it was revoked or expired.
 
 ### 5.3 The preview and joining
 
-**The Join page.** A link opens `/join#invite=<token>`. The page reads the token, removes it with `history.replaceState` before it renders and keeps it in memory, with milestone 1's opening count (`client/lib/linkFragment.ts`). `/join` without a fragment asks for the code. Either way the page calls the check route, which reads the `invite:ip` delay (`429`), and for a code the `invite:site` count (section 7), then calls `hoard_invite_preview()` in account scope when the device is signed in. No row, or a code that does not parse, records one `invite:ip` failure (and one `invite:site` for a code), logs `campaign invite refused` and answers `410 invite_gone`. Otherwise the page shows the campaign's name, who invited you and as what, and until when.
+**The Join page.** A link opens `/join#invite=<token>`. The page reads the token, removes it with `history.replaceState` before it renders and keeps it in memory, with milestone 1's opening count (`client/lib/linkFragment.ts`), whose `parseLinkFragment()` records the kind `campaign_invite` for an invite captured on `/join`, and Sign up keeps that kind through navigation, so a campaign invite never meets the sign-up invite check. `/join` without a fragment asks for the code. Either way the page calls the check route. It runs one transaction that reads `invite:ip` through `lockedDelay()` (`429`) and, for a code, `invite:site`'s count under that key's lock (section 7), in that order, then calls `hoard_invite_preview()`, in account scope when the device is signed in. No row, or a code that does not parse, records one `invite:ip` failure (and one `invite:site` for a code) in the same transaction, logs `campaign invite refused` and answers `410 invite_gone`. So parallel guesses from one address meet the free 20 and each delay exactly, as milestone 1's `email_taken` count does. Otherwise the page shows the campaign's name, who invited you and as what, and until when.
 
-**Signed in**, **Join campaign** calls the join route. It checks the confirmation gate, reads the limits, and runs one transaction in account scope that reserves `join:ip` and `join:campaign:<id>`, then calls `hoard_redeem_invite()` with `MEMBERS_PER_CAMPAIGN`. Only the stored role counts, so a role in the body is never read. No row rolls back, records the failure row and answers `410 invite_gone`. A full campaign answers `409 campaign_full`. An existing member's join rolls back, so it takes no join slot, and answers `200` with the role it had. The page then opens the campaign.
+**Signed in**, **Join campaign** calls the join route. It checks the confirmation gate, then runs one transaction in account scope: the check route's locked reads and lookup, so an invite for another campaign than the body's `campaignId` answers `410` before any join budget is read, then a savepoint, the reservations of `join:ip` and of `join:campaign` for the invite's own campaign, and `hoard_redeem_invite()` with `MEMBERS_PER_CAMPAIGN`. Only the stored role counts, so a role in the body is never read. No row rolls back to the savepoint, records the failure row under the lock it still holds and answers `410 invite_gone`. A full campaign answers `409 campaign_full`. An existing member's join rolls back to the savepoint, so it takes no join slot, and answers `200` with the role it had. Past `invite:site` each request with a code needs a solved check of its own, so the page draws the widget again after the check's answer, since a token works once. The page then opens the campaign.
 
 **Signed out**, the preview offers **Sign up to join** and **Sign in to join**, or only **Sign in to join** when sign-up is closed. Sign in goes to `/signin?next=/join`, the invite stays in the tab's memory, and the page shows the preview again with the account it is signed in as and **Join campaign**, so a person who signed in as someone else sees it before joining. Sign up takes the invite into the sign-up flows of m1-accounts.md section 4.2, and the account joins in the transaction that makes it (D-261201-12):
 
@@ -169,18 +179,18 @@ Every route is under `/api/`, answers `Cache-Control: no-store`, passes the CSRF
 | `open` | Joins | Makes the account and joins |
 | `closed` | Joins | `403 signup_closed`, before the invite or the address is read (D-261129-13) |
 
-With email, `POST /api/sign-up` checks the campaign invite as the check route does, reads its mail budget `mail:invite:<invite>` (3 × its uses a day, D-261129-39), and stores the invite's ID on the sign-up link, so the link finishes on any device while the invite works, even after a code it was redeemed with is replaced. The sign-up job sends nothing for an invite that ended, and the link check route says `410 invite_gone` for one, both by `hoard_invite_live()`. The finish reads the link and the invite without spending them, then reads `redeem:ip`, `join:ip` and `join:campaign`, hashes the password, and in one transaction reserves them, checks that sign-up is not closed, takes the sign-up address lock, inserts the account as confirmed, sets account scope to it, calls `hoard_redeem_signup_invite()`, deletes the link and calls `startSession()`. An invite that ended rolls it all back with `410 invite_gone`, and the answer's `campaignId` sends the page to the campaign. Without email, `POST /api/sign-up/invite` takes the campaign invite with the `campaignId` of its preview and does the same in milestone 1's order, the mode check included, with `hoard_redeem_invite()`.
+With email, `POST /api/sign-up` checks the campaign invite as the check route does, reads its mail budget `mail:invite:<invite>` (3 × its uses a day, D-261129-39), and stores the invite's ID on the sign-up link, so the link finishes on any device while the invite works, even after a code it was redeemed with is replaced. The sign-up job sends nothing for an invite that ended, and the link check route says `410 invite_gone` for one, both by `hoard_invite_live()`. The finish reads the link and the invite without spending them, then reads `redeem:ip`, `join:ip` and `join:campaign`, hashes the password, and in one transaction reserves them, checks that sign-up is not closed, takes the sign-up address lock, inserts the account as confirmed, sets account scope to it, calls `hoard_redeem_signup_invite()`, deletes the link and calls `startSession()`. An invite that ended rolls it all back with `410 invite_gone`, a full campaign with `409 campaign_full`, which makes no account either, and the answer's `campaignId` sends the page to the campaign. Without email, `POST /api/sign-up/invite` takes the campaign invite with the `campaignId` of its preview and does the same in milestone 1's order, the mode check included, with `hoard_redeem_invite()`.
 
 ### 5.4 Invites by email
 
-A DM of an open campaign, confirmed, on a server with email, types an address and keeps the role the invite form shows. The route reads `mail:inviter:<account>`, `mail:invitee:<hmac>` and `mail:campaign-invites` and names the one that is spent in its `429`, then answers `202 {}` through `answerThenQueue()`, the same for every address. The job, kind `campaign_invite`, charges the three budgets in the worker's transaction, sets campaign scope to its DM, and inserts a one-use invite of that role for 7 days with `by_email` set (D-261201-13). The insert's policy needs its DM still to be a DM, and the job also checks the campaign is open and under 50 live invites, so any of those failing drops it as `nothing_to_send`. It sends the same email whether or not the address has an account (section 6). The page says "Invite sent to dana@example.com.", and the list shows "Sent by email" with no address, since the server keeps none.
+A DM of an open campaign, confirmed, on a server with email, types an address and keeps the role the invite form shows. The route reads `mail:inviter:<account>`, `mail:invitee:<hmac>` and `mail:campaign-invites` and names the one that is spent in its `429`, then answers `202 {}` through `answerThenQueue()`, the same for every address. The job, kind `campaign_invite`, charges the three budgets in the worker's transaction, sets campaign scope to its DM, takes the campaign's lock and reads its DM's role with `hoard_role()`, the campaign's state and its live invites. When the DM is one no longer, the campaign is archived or it holds 50 live invites, the job returns null before any insert, which drops it as `nothing_to_send`, where a refused insert would throw and log `email failed`. Otherwise it inserts a one-use invite of that role for 7 days, with no code and `by_email` set (D-261201-13). It sends the same email whether or not the address has an account (section 6). The page says "Invite sent to dana@example.com.", and the list shows "Sent by email" with no address, since the server keeps none.
 
 ### 5.5 Roles, removal, leaving and handing on
 
 Each runs in one campaign-scope transaction that takes the campaign's lock, then reads the actor's role again, since a change it waited for may have narrowed it.
 
 - **Role change** (a DM): a target that is no member answers `404 not_found`, and the same role is a no-op. A DM who becomes a Player or Viewer, themselves included while another DM remains (D-261201-96), loses the campaign's invites they made, as the assurance case asks, in the same transaction and before the role changes, since the invites' delete policy needs the actor still to be a DM (Appendix A). The last DM cannot become anything else (`409 last_dm`). Any DM can change any member's role, another DM's included, since DMs are equals.
-- **Remove** (a DM): any other member, whose invites in the campaign go with them. A DM removes themselves only by leaving (`400 cannot_remove_self`, as RaccoonVTT's members route answers).
+- **Remove** (a DM): any other member, whose invites in the campaign go with them, and whose row in `campaign_removals` is written or moved to now, so no invite made before the removal lets them back, the group link in a chat they can still read included (D-261201-95). A later invite works, and joining deletes the row. Leaving writes none. A DM removes themselves only by leaving (`400 cannot_remove_self`, as RaccoonVTT's members route answers).
 - **Leave** (any member): a DM's invites go first. The last DM leaves only with `handTo`, another member, who becomes a DM in the same transaction before the leaver's row goes (D-261201-19). Without it, and for the only member, the answer is `409 last_dm`.
 - **After commit**, each logs its line and calls `membershipChanged(campaignId, accountIds)` in `server/campaigns/membership.ts`, which does nothing in this milestone and is where milestone 5 closes the sockets.
 
@@ -194,7 +204,7 @@ Each runs in one campaign-scope transaction that takes the campaign's lock, then
 
 | Flow | What is the same | How |
 | --- | --- | --- |
-| Invite check and join | `410 invite_gone`, one body and headers, for an unknown, malformed, expired, used-up or revoked invite, an expired or replaced code, an archived campaign and a `campaignId` that is not the invite's | One function call and one failure row whatever the reason |
+| Invite check and join | `410 invite_gone`, one body and headers, for an unknown, malformed, expired, used-up or revoked invite, an expired or replaced code, an archived campaign, an invite made before the account's removal and a `campaignId` that is not the invite's, whose own campaign's budget is never read | One function call and one failure row whatever the reason |
 | A code that cannot be one | The same `410` and row, never `400` | `parseInviteCode()` failing reads as no row |
 | Invite by email | `202 {}` and the same email for an address with and without an account | Nothing in the route or the job reads the address beyond its budget |
 | Sign-up with a campaign invite | Milestone 1's answers for the address, after the invite's own `410` | The invite is read before anything about the address |
@@ -211,7 +221,7 @@ Each runs in one campaign-scope transaction that takes the campaign's lock, then
 
 ## 6. Email
 
-The campaign invite email is plain text, built from `PUBLIC_ORIGIN`, to an address object, with a subject of no typed text ([Appendix B](#appendix-b-email-text)). It names the inviter and the campaign, as the assurance case asks, only when `mailSafeName()` passes them: letters, marks, digits, spaces and `' ’ - & , ! ? ( )`, nothing else. Otherwise it says "Someone" or "a campaign", since a plain-text mail client turns anything shaped like a URL into a link (D-261201-14). Its job waits in the protected lane and holds at most 25 of its places (`CAMPAIGN_INVITE_PLACES`), so the notices keep their 25 and members' own links the rest (D-261201-15). Its recheck is `exists` for the DM's account, beside the policy on the invite it inserts. The sign-up email for a campaign invite is milestone 1's "Finish signing up" text, unchanged.
+The campaign invite email is plain text, built from `PUBLIC_ORIGIN`, to an address object, with a subject of no typed text ([Appendix B](#appendix-b-email-text)). It names the inviter and the campaign, as the assurance case asks, only when `mailSafeName()` passes them: letters, marks, digits, spaces and `' ’ - & , ! ? ( )`, nothing else, and no run of 5 or more digits. Otherwise it says "Someone" or "a campaign", since a plain-text mail client turns anything shaped like a URL into a link, and some, such as iOS's and Gmail's, a phone number into one to call (D-261201-14). Its job waits in the protected lane and holds at most 25 of its places (`CAMPAIGN_INVITE_PLACES`), so the notices keep their 25 and members' own links the rest (D-261201-15). Its recheck is `exists` for the DM's account, beside the policy on the invite it inserts. The sign-up email for a campaign invite is milestone 1's "Finish signing up" text, unchanged.
 
 ## 7. Rate limits
 
@@ -219,8 +229,8 @@ Counted through `limitIp()` and `SlowLimits` as in milestone 1, each window a da
 
 | Key | Counts | Limit | When reached |
 | --- | --- | --- | --- |
-| `invite:ip:<ip>` | Refused invites and codes at the check, the join and sign-up | 20 in 10 minutes free, then the growing delay of `signin:ip` | `429 rate_limited` before the lookup |
-| `invite:site` | Refused codes, server-wide | 1,000 an hour | Each code then needs a solved Turnstile check where configured, else `429 rate_limited` with `limit: "invite:site"`. Links are unaffected (D-261201-11) |
+| `invite:ip:<ip>` | Refused invites and codes at the check, the join and both sign-up paths, read through `lockedDelay()` and recorded in the same transaction | 20 in 10 minutes free, then the growing delay of `signin:ip` | `429 rate_limited` before the lookup |
+| `invite:site` | Refused codes, server-wide, read under the key's lock after `invite:ip`'s, which holds code checks to one at a time for one short transaction | 1,000 an hour | Each code then needs a solved Turnstile check, one per request, where configured, else `429 rate_limited` with `limit: "invite:site"`. Links are unaffected (D-261201-11) |
 | `join:ip:<ip>` | Joins and sign-ups that join | 30 an hour | `429 rate_limited` |
 | `join:campaign:<id>` | Joins to one campaign | 60 an hour | `429 rate_limited` |
 | `campaigns:new:<account>` | Campaigns created | `NEW_CAMPAIGNS_PER_DAY` a day | `429 rate_limited` |
@@ -276,12 +286,12 @@ Unit tests are `*.test.ts`, integration tests `*.itest.ts`, property tests `*.pr
 | Names | `hasVisibleCharacter()` over U+3164, U+115F, U+FFA0, U+2800, zero-width runs, lone marks and real names, and display names and campaign names refused or taken by it | unit, property |
 | Campaigns | Create with the gate, both limits and the cap, list, open, rename, archive (the name, invites and joins refused), reopen, delete with a wrong name and with the right one, whose cascade leaves no row | integration |
 | Invite codes | 50 random bits each, parse accepts groups, hyphens, any case and I, L and O, any string parses to null or a canonical code, and format round-trips | unit, property |
-| Invites | Make each role within the bounds, a DM invite of 1 with no code, the list without secrets, revoke at once, a new code voiding the old, the 51st live invite, `invites:new` | integration |
+| Invites | Make each role within the bounds, a DM invite of 1 with no code, the list without secrets, revoke at once, a new code voiding the old, **New code** on a DM or email invite (`400 no_code`) and on an ended one (`410`), `handTo` that is no member, yourself or from a DM who is not the last (`400 invalid_hand_to`), the 51st live invite, `invites:new` | integration |
 | Same answer | Check and join for every reason of section 5.7: the same status, body and headers (less `Date`), one failure row each, and a code shape that is not one | property, integration |
-| Code guessing | `invite:ip`'s free 20 and growing delays, `invite:site` at 1,000 with and without Turnstile, and links working while it is spent | integration |
-| Join | The role from the invite whatever the body says, an existing member keeping their role and spending nothing, two joins at the last use, the member cap, both join limits, the gate | integration |
-| Sign-up from an invite | The mode table with and without email, the finish making and joining in one transaction, an invite that ended before the finish making nothing, a replaced code still finishing, the invite's mail budget, the job sending nothing for an ended invite | integration |
-| Email invites | The same answer and email for an address with and without an account, the budgets read before and charged at the send, the lane's 25 places, names left out by `mailSafeName()`, a job whose DM was removed sending nothing | integration, unit |
+| Code guessing | `invite:ip`'s free 20 and growing delays, `invite:site` at 1,000 with and without Turnstile, a fresh token needed at the check and again at the join, links working while it is spent, and parallel refused codes at 19 and at 999 over two app instances letting exactly one more through, at the check, the join and both sign-up paths | integration |
+| Join | The role from the invite whatever the body says, an existing member keeping their role and spending nothing, two joins at the last use, the member cap, both join limits, a spent `join:campaign` of the body's campaign still answering `410` for another campaign's invite, the gate. A removed Player's old group link answers `410`, a new invite then works and deletes the removal row, and leaving writes none | integration |
+| Sign-up from an invite | The mode table with and without email, the finish making and joining in one transaction, an invite that ended and a full campaign each making nothing, a campaign invite carried from Join to Sign up keeping its kind, a replaced code still finishing, the invite's mail budget, the job sending nothing for an ended invite | integration |
+| Email invites | The same answer and email for an address with and without an account, the budgets read before and charged at the send, the lane's 25 places, names left out by `mailSafeName()`, five digits in a row among them, a job whose DM was removed returning null before its insert and logging `email dropped` | integration, unit |
 | Membership | Role changes, removal, leaving and hand-over, a DM's invites gone when the role goes, a DM stepping down while another DM remains with invites outstanding, which go first, the last-DM refusals, and the first request after a removal or narrowing refused or narrowed | integration |
 | Membership model | Random joins, role changes, removals, leaves, hand-overs, account and campaign deletions over two app instances keep the invariants: every campaign has a DM, roles match the model, a non-member reads nothing, and no invite of a former DM works | property, integration |
 | Races | Appendix A's deletion schedule on two connections, with and without the route's locks, refused by the trigger either way. Two DMs making each other Players at once leave one DM, a leave racing the other DM's account deletion, a deletion racing an email-invite job held before its account recheck, joins at the last use, the trigger's error mapped to `409` and a deadlock to `429 busy` | integration |
@@ -341,6 +351,7 @@ Decided as the owner would, from the sources and earlier decisions, on 2026-12-0
 - **D-261201-94.** The app's runtime pool logs in as its own role, `hoard_app` (`DATABASE_APP_ROLE`), with a password derived from `SECRET_KEY` by HKDF, and the schema run creates the role and sets that password (section 2). This replaces D-261201-1. The password is set when the app's login with it fails, not on every run, since Appendix A shows two databases setting one role's password at once fail. Rejected: the startup option `-c role=hoard_app` under the owner's login, since one `SET ROLE NONE` reaches the superuser, and the assurance-case qualification alone, which all three reviewers accepted. Why: J asked for security best practices, an app that connects as a superuser turns injected SQL into full control of the database, and the derived password adds no secret and no compose change.
 - **D-261201-96.** A DM may step down while another DM remains, and their invites are deleted before the role changes (section 5.5). Rejected: refusing a role change of yourself, Opus's suggestion. Why: DMs are equals, and astra and sol showed the order alone fixes it.
 - **D-261201-97.** Deleting an account locks every campaign it belongs to, in any role, before its own row, through one helper both deletion routes call, reads the member set again after the row lock and tries once more when it grew, and `campaign_keeps_a_dm` takes the campaign's lock before it reads (sections 5.6 and 5.8). Rejected: locking only the DM campaigns, which a promotion can slip past. Why: the promotion race leaves a campaign with no DM, and the old order could deadlock with the email-invite job.
+- **D-261201-95.** Removal blocks the invites made before it: a `campaign_removals` row makes every redeem refuse, as `410 invite_gone`, an invite older than the removal, and a later invite works (sections 1 and 5.5). Rejected: changing Remove's words to say the old group link still lets them back. Why: the DM's intent is clear, and the group link usually sits in a chat the removed person can still read.
 
 ## Appendix A. Measured numbers
 
@@ -464,6 +475,12 @@ drop policy if exists invites_delete on campaign_invites;
 create policy invites_delete on campaign_invites for delete
   using (campaign_id = hoard_campaign_id() and hoard_role(campaign_id) = 'dm');
 
+alter table campaign_removals enable row level security;
+drop policy if exists removals_dm on campaign_removals;
+create policy removals_dm on campaign_removals for all
+  using (campaign_id = hoard_campaign_id() and hoard_role(campaign_id) = 'dm')
+  with check (campaign_id = hoard_campaign_id() and hoard_role(campaign_id) = 'dm');
+
 -- The app's grants, by the role's name. The definer functions are granted the same way.
 do $$
 declare
@@ -473,12 +490,13 @@ begin
   execute format('grant usage on schema public to %I', app);
   execute format('grant select on server_facts to %I', app);
   execute format('grant select, insert, update, delete on server_settings, users, auth_sessions, signup_invites, email_tokens, rate_events to %I', app);
-  execute format('revoke all on campaigns, campaign_members, campaign_invites from %I', app);
-  execute format('grant select, delete on campaigns, campaign_members, campaign_invites to %I', app);
+  execute format('revoke all on campaigns, campaign_members, campaign_invites, campaign_removals from %I', app);
+  execute format('grant select, delete on campaigns, campaign_members, campaign_invites, campaign_removals to %I', app);
   execute format('grant insert (id, name, created_by), update (name, archived_at) on campaigns to %I', app);
   execute format('grant insert (campaign_id, account_id, role), update (role) on campaign_members to %I', app);
   execute format('grant insert (id, campaign_id, created_by, role, token_hash, code_hash, code_expires_at, by_email, max_uses, expires_at), '
                  'update (code_hash, code_expires_at, revoked_at) on campaign_invites to %I', app);
+  execute format('grant insert (campaign_id, account_id), update (removed_at) on campaign_removals to %I', app);
   foreach f in array array['hoard_account_id()', 'hoard_campaign_id()', 'hoard_campaign_lock(uuid)', 'hoard_role(uuid)',
                            'hoard_campaign_unclaimed(uuid)', 'hoard_keep_a_dm()', 'hoard_invite_preview(bytea, boolean)', 'hoard_redeem_invite(bytea, boolean, uuid, int)',
                            'hoard_redeem_signup_invite(bytea, int)', 'hoard_invite_live(uuid)', 'hoard_prune_campaign_invites()'] loop
@@ -488,7 +506,7 @@ begin
 end $$;
 ```
 
-`hoard_redeem_invite()` is plpgsql: it returns nothing without an actor, takes `pg_advisory_xact_lock(hoard_campaign_lock(c))`, reads the invite for campaign `c` that is unrevoked, unexpired, not used up, in a campaign that is not archived, and whose `token_hash`, or unexpired `code_hash` when `by_code`, is the hash, returns nothing when there is none, returns the actor's existing role with `joined = false` when it has one, raises `check_violation` with `constraint = 'campaign_full'` at `cap` members, then spends the use and inserts the member. `hoard_redeem_signup_invite()` finds the invite through the unused, unexpired `signup` row of `email_tokens` and runs the same steps through an internal function that the app's role cannot call, whose `execute` is revoked from PUBLIC and granted to nobody. Every other function is granted to the app's role in the last block, which the policies need for the plain ones too.
+`hoard_redeem_invite()` is plpgsql: it returns nothing without an actor, takes `pg_advisory_xact_lock(hoard_campaign_lock(c))`, reads the invite for campaign `c` that is unrevoked, unexpired, not used up, in a campaign that is not archived, and whose `token_hash`, or unexpired `code_hash` when `by_code`, is the hash, returns nothing when there is none or when `campaign_removals` holds a row for the actor and `c` whose `removed_at` is not before the invite's `created_at`, returns the actor's existing role with `joined = false` when it has one, raises `check_violation` with `constraint = 'campaign_full'` at `cap` members, then spends the use, inserts the member and deletes the actor's removal row. `hoard_redeem_signup_invite()` finds the invite through the unused, unexpired `signup` row of `email_tokens` and runs the same steps through an internal function that the app's role cannot call, whose `execute` is revoked from PUBLIC and granted to nobody. Every other function is granted to the app's role in the last block, which the policies need for the plain ones too.
 
 ## Appendix D. Departures from RaccoonVTT
 
@@ -498,7 +516,7 @@ end $$;
 | Authorization in the database | None: the room's state is one jsonb snapshot | Row-level security under the app's own database login, with definer functions at the edge | Hoard reads rows per viewer, and Security decision 6 asks for a backstop |
 | Ways in | A player password, a DM link and single-use device invites | Invites with a role, 1 to 50 uses, a link and a code | mvp.md's invites, and accounts make passwords per room unnecessary |
 | Codes | Display codes for 10 minutes, 20 tries per address | Invite codes for 24 hours, per address and 1,000 an hour server-wide | A code must outlast a game night, so a /48 needs bounding too |
-| Removal | A kick keeps the roster entry, removal deletes it | Removal deletes the membership, and coming back needs a new invite | No roster without accounts to keep |
+| Removal | A kick keeps the roster entry, removal deletes it | Removal deletes the membership and blocks every invite made before it, so coming back needs a new invite | No roster without accounts to keep, and a group link outlives the removal in the group's chat |
 | A DM's invites | Deleted with the device's DM grant | Deleted with the member's DM role, in the same transaction | The same rule, keyed by person |
 | Asking to join | Join requests a DM approves | None, the invite is the approval | mvp.md gives invites only |
 
@@ -526,7 +544,7 @@ Every screen can also meet milestone 1's busy, lost connection and shared words.
 | Invites that still work | None | A row: "Player · 2 of 6 joined", "Until Dec 8 · made by Bree", "Code works until 10:30 pm" or "No code", or "Sent by email". **New code** and **Revoke**. Revoked: "Invite revoked." Empty: "No invites are waiting." |
 | Join, code | **Continue** | Field "Invite code", hint "The 10-character code your DM shows you." Checking: "Checking your invite…" Gone: "That code doesn't work. Check it, or ask your DM for a new one." Slowed: "Too many tries from your network. Try again in 4 minutes." The server's: "This server has had too many wrong codes. Try again in 40 minutes, or ask your DM for the link." With Turnstile: "Confirm you're a person to use a code." |
 | Join, preview | **Join campaign**, or **Sign up to join** | "Bree invited you to join as a Player." "This invite works until Dec 8." Signed in: "You're signed in as Bree (bree@example.com)." Closed: "This server isn't taking new accounts, so sign in with the account you have." Member: "You're already in Lanterns of Vel as a Player." with **Open campaign**. Gone, from a link: "This invite no longer works. Ask your DM for a new one." Full: "Lanterns of Vel has 50 members, the most this server allows." Joins, the network's: "Too many joins from your network. Try again in an hour." The campaign's: "A lot of people joined this campaign in the last hour. Try again later." Unconfirmed: "Confirm your email address before you join." Lost after a reload: "Open the invite link again, or enter the code." |
-| Sign up, Finish signing up | as milestone 1 | Above the form: "Sign up to join Lanterns of Vel." Invite gone: "This invite no longer works. Ask your DM for a new one." |
+| Sign up, Finish signing up | as milestone 1 | Above the form: "Sign up to join Lanterns of Vel." Invite gone: "This invite no longer works. Ask your DM for a new one." Full, at the finish: "Lanterns of Vel has 50 members, the most this server allows, so no account was made. Ask your DM." |
 | Settings | One per area: **Save**, **Archive campaign** or **Reopen campaign**, **Leave**, **Delete campaign** | Saved: "Name saved." Archive: "Everyone can still read it, and nobody can change it until a DM reopens it." Reopened: "Campaign reopened." Leave: "You lose access at once. To come back you need a new invite." The last DM: "You're the only DM. Pick who runs it next." with **Make DM and leave**. The only member: "You're the only member, so there's no one to hand it to. Delete the campaign instead." Delete: "This deletes Lanterns of Vel for everyone, with everything in it. It can't be undone." then "Type the campaign's name to confirm". Wrong name: "That isn't the campaign's name." Done, on Your campaigns: "Lanterns of Vel is deleted." |
 | QR sheet | **Done** | "Scan to join Lanterns of Vel", the image labeled "QR code of the invite link", and the code |
 | Account, Delete account | as milestone 1 | `only_dm`: "You're the only DM of Lanterns of Vel and The Long Road. Make another member a DM of each, or delete it, before you delete your account." with each name linking to its Settings |
@@ -570,6 +588,8 @@ The campaign words, beside ux-pass.md's glossary and milestone 1's account words
 | `only_dm` | 409 | **Delete account** while the account is the only DM of a campaign, with `campaigns` |
 | `name_mismatch` | 400 | Delete campaign with a name that is not the campaign's |
 | `cannot_remove_self` | 400 | A DM removing themselves, who leaves instead |
+| `invalid_hand_to` | 400 | A leave whose `handTo` is no other member of the campaign, or comes from anyone but the last DM |
+| `no_code` | 400 | **New code** for a DM invite or an email invite, which never have one |
 
 `not_found` answers a campaign, member or invite the caller cannot see, and `invite_gone` every refused campaign invite, as for sign-up invites.
 
