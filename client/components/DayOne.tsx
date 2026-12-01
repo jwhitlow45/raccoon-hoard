@@ -1,6 +1,6 @@
 import type { CSSProperties, ReactNode } from "react";
 import type { Campaign } from "#shared/campaigns.ts";
-import { createdWords } from "../lib/campaignWords.ts";
+import { CAMPAIGN_WORDS, createdWords } from "../lib/campaignWords.ts";
 import { inlineMarkdown } from "../lib/markdown.ts";
 import { color, font, leading, radius, space, weight } from "../lib/theme.ts";
 import { AudienceChip } from "./AudienceChip.tsx";
@@ -13,8 +13,12 @@ import { Field, fieldStyle } from "./Field.tsx";
  * name and when it was made, three numbered steps to the first session,
  * and a card that teaches the three audiences. The steps stay static
  * until the milestones that build invites, pages and sessions wire each.
+ * An archived campaign takes no new members, so step 1 says to reopen it
+ * instead (Appendix F), and nothing changes in it, so steps 2 and 3 are
+ * read only.
  */
-export function DayOne({ campaign, narrow }: { campaign: Pick<Campaign, "name" | "createdAt">; narrow: boolean }) {
+export function DayOne({ campaign, narrow }: { campaign: Pick<Campaign, "name" | "createdAt" | "archived">; narrow: boolean }) {
+  const archived = campaign.archived;
   return (
     <div
       style={{
@@ -37,24 +41,30 @@ export function DayOne({ campaign, narrow }: { campaign: Pick<Campaign, "name" |
         </div>
 
         <Step n={1} title="Invite your players" current>
-          <Field id="day-one-link" label="Invite link, good for 7 days">
-            <input id="day-one-link" type="text" readOnly placeholder="Your link shows here" style={{ ...fieldStyle, fontFamily: font.mono }} />
-          </Field>
-          <Row>
-            <Button kind="primary">Copy link</Button>
-            <Button>Show QR code</Button>
-          </Row>
-          {/* A non-breaking hyphen, so a narrow card never ends a line on "co-". */}
-          <Hint>Players sign up or sign in, then join as players. You can make someone a co&#8209;DM later.</Hint>
+          {archived ? (
+            <Hint>{CAMPAIGN_WORDS.inviteArchived}</Hint>
+          ) : (
+            <>
+              <Field id="day-one-link" label="Invite link, good for 7 days">
+                <input id="day-one-link" type="text" readOnly placeholder="Your link shows here" style={{ ...fieldStyle, fontFamily: font.mono }} />
+              </Field>
+              <Row>
+                <Button kind="primary">Copy link</Button>
+                <Button>Show QR code</Button>
+              </Row>
+              {/* A non-breaking hyphen, so a narrow card never ends a line on "co-". */}
+              <Hint>Players sign up or sign in, then join as players. You can make someone a co&#8209;DM later.</Hint>
+            </>
+          )}
         </Step>
 
         <Step n={2} title="Add who and what they'll meet first">
           <Row align="flex-end">
             <Field id="day-one-name" label="Name" style={{ flex: "1 1 200px" }}>
-              <input id="day-one-name" type="text" placeholder="Maren Vosk" style={fieldStyle} />
+              <input id="day-one-name" type="text" readOnly={archived} placeholder="Maren Vosk" style={fieldStyle} />
             </Field>
             <Field id="day-one-type" label="Type" style={{ flex: "0 1 140px" }}>
-              <select id="day-one-type" style={fieldStyle}>
+              <select id="day-one-type" disabled={archived} style={fieldStyle}>
                 <option>Person</option>
                 <option>Place</option>
                 <option>Faction</option>
@@ -62,7 +72,7 @@ export function DayOne({ campaign, narrow }: { campaign: Pick<Campaign, "name" |
                 <option>Quest</option>
               </select>
             </Field>
-            <Button>Add page</Button>
+            <Button disabled={archived}>Add page</Button>
           </Row>
           <Hint>
             Only you see a new page until you share it with the party. During play you can also type{" "}
@@ -73,9 +83,9 @@ export function DayOne({ campaign, narrow }: { campaign: Pick<Campaign, "name" |
         <Step n={3} title="Plan session 1">
           <Row align="flex-end">
             <Field id="day-one-when" label="When you play" style={{ flex: "1 1 200px", maxWidth: 280 }}>
-              <input id="day-one-when" type="text" placeholder="Thu, Dec 3, 7:00 pm" style={fieldStyle} />
+              <input id="day-one-when" type="text" readOnly={archived} placeholder="Thu, Dec 3, 7:00 pm" style={fieldStyle} />
             </Field>
-            <Button>Plan session 1</Button>
+            <Button disabled={archived}>Plan session 1</Button>
           </Row>
           <Hint>The plan holds an opening scene, scenes, secrets and clues to reveal, encounters and spare names. Fill in as much or as little as you like.</Hint>
         </Step>

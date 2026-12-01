@@ -728,10 +728,16 @@ The app follows the classic principles of Saltzer and Schroeder:
   every query on campaign data takes its campaign ID from that actor. That
   function is `requireMember()`, the first step of each campaign route's
   transaction in the campaign's scope, which answers a member without the
-  role a route needs `403 dm_only`
+  role a route needs `403 dm_only`, as a Player or Viewer gets at a DM's
+  rename, archive, reopen or delete
   ([membership.ts](../server/campaigns/membership.ts),
   [campaigns.ts](../server/http/campaigns.ts),
-  [tests](../server/http/campaigns.itest.ts)).
+  [tests](../server/http/campaigns.itest.ts),
+  [route tests](../server/http/campaignSettings.itest.ts)). A change to
+  a campaign takes the campaign's lock and then reads the role again, so a
+  DM made a Player while the request waited is refused as one
+  ([tests](../server/http/campaignSettings.itest.ts),
+  [random races](../server/http/campaignSettings.prop.itest.ts)).
 - An ID the request names (a page in a link, a secret in an update, an
   asset in a document, a member in an audience) must belong to the same
   campaign and be readable by the caller. A writer can link only to pages
@@ -753,8 +759,11 @@ The app follows the classic principles of Saltzer and Schroeder:
   campaign ([development.md](development.md#security-tests)). The campaign
   routes so far are run as a DM, a Player, a Viewer, a member of another
   campaign, signed out and with a made-up ID, and no answer of theirs, to
-  any role, holds an email address
-  ([tests](../server/http/campaigns.itest.ts)).
+  any role, holds an email address. A DM of two campaigns who renames,
+  archives or deletes one changes nothing of the other, and the other's
+  name deletes nothing
+  ([tests](../server/http/campaigns.itest.ts),
+  [rename, archive and delete](../server/http/campaignSettings.itest.ts)).
 
 ### The projection and its side channels
 
@@ -1191,7 +1200,12 @@ network that the two stacks share.
   [tests](../server/http/onlyDm.itest.ts),
   [admin tests](../server/admin.itest.ts),
   [D-261201-97](design/m2-campaigns.md#15-decisions)).
-- Data stays until its owner deletes it.
+- Data stays until its owner deletes it. A DM deletes a campaign once
+  its name is typed as it is, and the campaign, its members, its invites
+  and the sign-up links that carry them go at once, in one transaction,
+  with no trash ([campaigns.ts](../server/campaigns/campaigns.ts),
+  [tests](../server/http/campaignSettings.itest.ts),
+  [D-261201-18](design/m2-campaigns.md#15-decisions)).
 
 ### Backups
 
@@ -1238,8 +1252,11 @@ network that the two stacks share.
   ([signUp.ts](../server/http/signUp.ts),
   [emailLinks.ts](../server/http/emailLinks.ts)). A new campaign writes
   `campaign created` with its ID and the account's once it commits, and
-  never its name ([campaigns.ts](../server/http/campaigns.ts),
-  [tests](../server/http/campaigns.itest.ts)). Every end of
+  never its name, and a DM's changes write `campaign renamed`, `campaign
+  archived`, `campaign reopened` and `campaign deleted` the same way
+  ([campaigns.ts](../server/http/campaigns.ts),
+  [tests](../server/http/campaigns.itest.ts),
+  [change tests](../server/http/campaignSettings.itest.ts)). Every end of
   sessions writes `sessions ended` with the account's ID, the count and
   the reason, and a sign-out also writes `signed out` with the account's
   and the session's IDs, each once its transaction commits
@@ -1297,10 +1314,11 @@ network that the two stacks share.
   prefixes sent, and an API that does not answer writes `breach check
   unavailable` with nothing else
   ([pwned.itest.ts](../server/http/pwned.itest.ts)). The campaign tests
-  plant campaign names beside addresses, display names, passwords and
-  session tokens
+  plant campaign names, old and new, and the names typed to delete a
+  campaign, beside addresses, display names, passwords and session tokens
   ([campaigns.itest.ts](../server/http/campaigns.itest.ts),
-  [onlyDm.itest.ts](../server/http/onlyDm.itest.ts)). Each later flow adds
+  [onlyDm.itest.ts](../server/http/onlyDm.itest.ts),
+  [campaignSettings.itest.ts](../server/http/campaignSettings.itest.ts)). Each later flow adds
   its own.
 
 ## Common weaknesses and how they are countered

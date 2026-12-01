@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { Campaign } from "#shared/campaigns.ts";
 import { ApiError, getCampaign } from "./api.ts";
 import { answered, asked, type Answer, type CampaignView, type LoadState } from "./campaignLoad.ts";
 import { forgetCampaign, rememberCampaign } from "./lastCampaign.ts";
@@ -9,11 +10,13 @@ import { sessionGeneration, signedOut } from "./session.ts";
  * (`pathname`) and each time the tab is shown again
  * (docs/design/m2-campaigns.md, section 5.5). A campaign shown becomes the
  * one `/` opens, and one the server answers `404` for is forgotten.
- * `retry` asks again, for a page that could not load. Once the page has
- * left the campaign, its answers change nothing: a slow answer for a
- * campaign left behind must not become the one `/` opens.
+ * `retry` asks again, for a page that could not load, and `change` sends a
+ * DM's change to the campaign, such as a rename, whose answer the page
+ * then shows. Once the page has left the campaign, its answers change
+ * nothing: a slow answer for a campaign left behind must not become the
+ * one `/` opens.
  */
-export function useCampaign(id: string, pathname: string): { view: CampaignView; retry: () => void } {
+export function useCampaign(id: string, pathname: string): { view: CampaignView; retry: () => void; change: (send: () => Promise<Campaign>) => Promise<Campaign> } {
   const [state, setState] = useState<LoadState | null>(null);
   const current = useRef<LoadState | null>(null);
   const mounted = useRef(false);
@@ -25,30 +28,71 @@ export function useCampaign(id: string, pathname: string): { view: CampaignView;
     };
   }, []);
 
-  const ask = useCallback(() => {
-    const since = sessionGeneration();
+  /** A new request's number, with the page's state moved on to it. */
+  const reserve = useCallback((): number => {
     const next = asked(current.current, id);
     current.current = next.state;
     setState(next.state);
-    const apply = (answer: Answer) => {
+    return next.n;
+  }, [id]);
+
+  /** Request `n`'s answer, for a request made under the sign-in `since`. */
+  const settle = useCallback(
+    (n: number, since: number, answer: Answer) => {
       // An answer from before a sign-in or sign-out is about an account no longer on screen.
       if (!mounted.current || since !== sessionGeneration() || !current.current) return;
-      const after = answered(current.current, id, next.n, answer);
+      const after = answered(current.current, id, n, answer);
       if (after === current.current) return;
       current.current = after;
       setState(after);
       if ("ok" in answer) rememberCampaign(answer.ok.campaign.id);
       else if ("gone" in answer) forgetCampaign(id.toLowerCase());
-    };
+    },
+    [id],
+  );
+
+  const ask = useCallback(() => {
+    // A change that answers after the page went asks again from here, for a campaign no longer on screen.
+    if (!mounted.current) return;
+    const since = sessionGeneration();
+    const n = reserve();
     getCampaign(id).then(
-      (ok) => apply({ ok }),
+      (ok) => settle(n, since, { ok }),
       (err: unknown) => {
         if (err instanceof ApiError && err.code === "no_session") signedOut(since);
-        else if (err instanceof ApiError && err.code === "not_found") apply({ gone: true });
-        else apply({ error: err });
+        else if (err instanceof ApiError && err.code === "not_found") settle(n, since, { gone: true });
+        else settle(n, since, { error: err });
       },
     );
-  }, [id]);
+  }, [id, reserve, settle]);
+
+  // A change is numbered as one more request when it is sent, so its
+  // answer, the campaign as the change left it, shows unless the answer
+  // to a request made after it already has, as a load's answer does. That
+  // request can carry the campaign from before the change, read while the
+  // change waited on the campaign's lock, so a change that went through
+  // asks again, and the newest answer wins. Numbering the change's answer
+  // when it arrives instead would let a late one hide a newer 404.
+  const change = useCallback(
+    async (send: () => Promise<Campaign>): Promise<Campaign> => {
+      const since = sessionGeneration();
+      const n = reserve();
+      try {
+        const campaign = await send();
+        // Only a DM's change answers with the campaign, so the account was a DM when it ran.
+        settle(n, since, { ok: { campaign, role: "dm" } });
+        ask();
+        return campaign;
+      } catch (err) {
+        if (err instanceof ApiError && err.code === "no_session") signedOut(since);
+        else if (err instanceof ApiError && err.code === "not_found") settle(n, since, { gone: true });
+        // A DM made a Player, or the campaign archived by another DM, since the page last asked: ask again, so the page shows it.
+        else if (err instanceof ApiError && (err.code === "dm_only" || err.code === "campaign_archived")) ask();
+        throw err;
+      }
+    },
+    [reserve, settle, ask],
+  );
 
   useEffect(() => {
     ask();
@@ -62,5 +106,5 @@ export function useCampaign(id: string, pathname: string): { view: CampaignView;
     return () => document.removeEventListener("visibilitychange", shown);
   }, [ask]);
 
-  return { view: state && state.id === id ? state.view : { status: "loading" }, retry: ask };
+  return { view: state && state.id === id ? state.view : { status: "loading" }, retry: ask, change };
 }

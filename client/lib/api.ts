@@ -195,3 +195,22 @@ export async function createCampaign(name: string): Promise<Campaign> {
 export function getCampaign(id: string): Promise<{ campaign: Campaign; role: Role }> {
   return request("GET", `/api/campaigns/${encodeURIComponent(id)}`);
 }
+
+/** A DM's new name for an open campaign. An archived one answers `409 campaign_archived`. */
+export async function renameCampaign(id: string, name: string): Promise<Campaign> {
+  return (await request<{ campaign: Campaign }>("POST", `/api/campaigns/${encodeURIComponent(id)}/name`, { name })).campaign;
+}
+
+/** Makes the campaign read only for everyone until a DM reopens it. */
+export async function archiveCampaign(id: string): Promise<Campaign> {
+  return (await request<{ campaign: Campaign }>("POST", `/api/campaigns/${encodeURIComponent(id)}/archive`, {})).campaign;
+}
+
+export async function reopenCampaign(id: string): Promise<Campaign> {
+  return (await request<{ campaign: Campaign }>("POST", `/api/campaigns/${encodeURIComponent(id)}/reopen`, {})).campaign;
+}
+
+/** Deletes the campaign for everyone once `name` is its name as typed, else `400 name_mismatch`. */
+export function deleteCampaign(id: string, name: string): Promise<void> {
+  return request("DELETE", `/api/campaigns/${encodeURIComponent(id)}`, { name });
+}

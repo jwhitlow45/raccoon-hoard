@@ -13,10 +13,31 @@ export const CAMPAIGN_WORDS = {
   gone: "This campaign isn't available to you. A DM may have removed you, or deleted it.",
   nothingShared: "Nothing is shared yet.",
   unconfirmed: "Confirm your email address before you start a campaign.",
+  archivedBanner: "This campaign is archived, so it's read only for everyone.",
+  archivedOthers: "A DM can reopen it.",
+  inviteArchived: "Reopen the campaign to invite people.",
+  nameSaved: "Name saved.",
+  archiveHint: "Everyone can still read it, and nobody can change it until a DM reopens it.",
+  reopened: "Campaign reopened.",
+  confirmName: "Type the campaign's name to confirm",
+  wrongName: "That isn't the campaign's name.",
   // Words Appendix F leaves out.
   loadingCampaigns: "Loading your campaigns…",
   loadingCampaign: "Loading the campaign…",
+  archiveDone: "Campaign archived.",
+  renameArchived: "Reopen the campaign to rename it.",
+  settingsNotDm: "Only a DM can rename, archive or delete this campaign.",
 } as const;
+
+/** "This deletes Lanterns of Vel for everyone, with everything in it. It can't be undone." */
+export function deleteWarning(name: string): string {
+  return `This deletes ${name} for everyone, with everything in it. It can't be undone.`;
+}
+
+/** On Your campaigns once a campaign is deleted: "Lanterns of Vel is deleted." */
+export function deletedWords(name: string): string {
+  return `${name} is deleted.`;
+}
 
 /** "DM", "Player" or "Viewer", as a row of Your campaigns shows a role. */
 export function roleWord(role: Role): string {

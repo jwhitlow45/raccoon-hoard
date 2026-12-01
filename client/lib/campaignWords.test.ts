@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ApiError } from "./api.ts";
-import { campaignLimitWords, createdWords, initials, memberCountWords, memberHomeWords, nameProblemWords, newCampaignsSpentWords, onlyDmCampaignsOf, roleWord } from "./campaignWords.ts";
+import { campaignLimitWords, createdWords, deletedWords, deleteWarning, initials, memberCountWords, memberHomeWords, nameProblemWords, newCampaignsSpentWords, onlyDmCampaignsOf, roleWord } from "./campaignWords.ts";
 
 /** The campaign screens' words (docs/design/m2-campaigns.md, Appendix F). */
 
@@ -25,6 +25,11 @@ test("each refused name, and each limit with the server's own number", () => {
   for (const max of [undefined, "5", -1, 0, 1.5, Number.NaN]) {
     assert.equal(newCampaignsSpentWords(new ApiError(429, "rate_limited", 1, { max })), "You've started 5 campaigns today, the most this server allows. Try again tomorrow.", String(max));
   }
+});
+
+test("Settings' delete step and Your campaigns after it name the campaign", () => {
+  assert.equal(deleteWarning("Lanterns of Vel"), "This deletes Lanterns of Vel for everyone, with everything in it. It can't be undone.");
+  assert.equal(deletedWords("Lanterns of Vel"), "Lanterns of Vel is deleted.");
 });
 
 test("Delete account's only_dm refusal names its well formed campaigns, and one that names none is no list", () => {

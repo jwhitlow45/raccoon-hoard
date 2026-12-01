@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { needsSession, parseRoute, signInPath } from "./router.ts";
-import { HOME, PAGE_TYPES, sectionPath } from "./sections.ts";
+import { HOME, PAGE_TYPES, SETTINGS, sectionPath } from "./sections.ts";
 
 /** The app's paths (docs/design/m1-accounts.md, section 7, and docs/design/m2-campaigns.md, section 5.1). */
 
@@ -26,10 +26,12 @@ test("a campaign's paths carry its ID, Home at /c/<id> and each section at /c/<i
   assert.equal(home.name === "campaign" && `${home.id} ${home.section.label}`, `${ID} Home`);
   const people = parseRoute(`/c/${ID}/people/`, "");
   assert.equal(people.name === "campaign" && `${people.id} ${people.section.label}`, `${ID} People`);
-  // A section this build does not have yet, such as Settings, shows Home.
   const settings = parseRoute(`/c/${ID}/settings`, "");
-  assert.equal(settings.name === "campaign" && settings.section, HOME);
-  for (const section of [HOME, ...PAGE_TYPES]) {
+  assert.equal(settings.name === "campaign" && settings.section, SETTINGS);
+  // A section this build does not have yet, such as Members, shows Home.
+  const members = parseRoute(`/c/${ID}/members`, "");
+  assert.equal(members.name === "campaign" && members.section, HOME);
+  for (const section of [HOME, ...PAGE_TYPES, SETTINGS]) {
     const route = parseRoute(sectionPath(ID, section), "");
     assert.equal(route.name === "campaign" && route.id === ID && route.section, section, section.label);
   }

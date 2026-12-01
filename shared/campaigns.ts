@@ -77,6 +77,25 @@ const CampaignName = z
 /** `POST /api/campaigns`. */
 export const NewCampaignBody = z.object({ name: CampaignName });
 
+/** `POST /api/campaigns/:id/name`, by the same rule as a new campaign's name. */
+export const RenameCampaignBody = z.object({ name: CampaignName });
+
+/**
+ * `DELETE /api/campaigns/:id`: the name as typed, which only has to match
+ * the campaign's (`typedNameMatches()`), so no name rule refuses it first.
+ * The cap keeps the work before the match small.
+ */
+export const DeleteCampaignBody = z.object({ name: z.string().max(1_024) });
+
+/**
+ * Whether a name typed to confirm a deletion is the campaign's: trimmed and
+ * composed, then the same as the name as it is stored, exactly, so case
+ * and every other character count (section 5.1, D-261201-18).
+ */
+export function typedNameMatches(typed: string, stored: string): boolean {
+  return composed(typed) === stored;
+}
+
 /** A campaign in the account's list, `GET /api/campaigns`, by name with archived ones last. */
 export type CampaignListing = { id: string; name: string; role: Role; archived: boolean };
 

@@ -89,3 +89,48 @@ export async function createCampaign(tx: Queryable, accountId: string, name: str
   if (!campaign) throw new Error("a campaign just made was not readable");
   return campaign;
 }
+
+/*
+ * A DM's changes to the campaign itself (section 5.1): rename, archive,
+ * reopen and delete. Each runs in a campaign-scope transaction that holds
+ * the campaign's lock (`lockAsMember()`), so what the route reads here is
+ * what the last holder committed, and the policies let only a DM of the
+ * scope's campaign change it.
+ */
+
+/** What a change to the campaign decides on, read under its lock, or null when the scope reads no such campaign. */
+export async function campaignState(q: Queryable, campaignId: string): Promise<{ id: string; name: string; archived: boolean } | null> {
+  const { rows } = await q.query<{ id: string; name: string; archived: boolean }>("select id, name, archived_at is not null as archived from campaigns where id = $1", [campaignId]);
+  return rows[0] ?? null;
+}
+
+/** Sets the name, already in its stored form. Whether the campaign is open is the caller's check, made under the lock. */
+export async function renameCampaign(q: Queryable, campaignId: string, name: string): Promise<void> {
+  await q.query("update campaigns set name = $2 where id = $1", [campaignId, name]);
+}
+
+/**
+ * Archives the campaign, read only for everyone until a DM reopens it, or
+ * reopens it (D-261201-17). Archiving an archived campaign keeps the time
+ * it was first archived. Whether anything changed, so only a change is
+ * logged.
+ */
+export async function setArchived(q: Queryable, campaignId: string, archived: boolean): Promise<boolean> {
+  const { rowCount } = archived
+    ? await q.query("update campaigns set archived_at = now() where id = $1 and archived_at is null", [campaignId])
+    : await q.query("update campaigns set archived_at = null where id = $1 and archived_at is not null", [campaignId]);
+  return rowCount === 1;
+}
+
+/**
+ * Deletes the campaign, and the foreign keys' cascades delete its members,
+ * its invites and the sign-up links that carry them, past row-level
+ * security as referential actions always run (section 2, D-261201-18).
+ * `campaign_keeps_a_dm` lets the members go, since the campaign's row is
+ * gone when the cascade reaches them.
+ */
+export async function deleteCampaign(q: Queryable, campaignId: string): Promise<void> {
+  const { rowCount } = await q.query("delete from campaigns where id = $1", [campaignId]);
+  // The caller read the campaign under its lock, as a DM, whom the delete policy lets through.
+  if (rowCount !== 1) throw new Error("a campaign read under its lock was not deleted");
+}

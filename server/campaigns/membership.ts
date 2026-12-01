@@ -30,6 +30,20 @@ export async function requireMember(tx: Queryable, actor: { account: string; cam
   return role;
 }
 
+/**
+ * `requireMember()`, then the campaign's lock, then the actor's role read
+ * again, as every flow that changes a campaign's state or membership
+ * starts (sections 5.1, 5.5 and 5.8, rules 1 and 2). The first read keeps
+ * an account that is no member from ever waiting on the lock. The second
+ * sees what every earlier holder of the lock committed, so a DM made a
+ * Player, or removed, while the request waited is refused as such.
+ */
+export async function lockAsMember(tx: Queryable, actor: { account: string; campaign: string }, roles?: readonly Role[]): Promise<Role> {
+  await requireMember(tx, actor, roles);
+  await lockCampaign(tx, actor.campaign);
+  return requireMember(tx, actor, roles);
+}
+
 /** Every campaign the account is a member of, in any role, in ascending ID order. In account scope as the app's role. */
 export async function memberCampaigns(q: Queryable, accountId: string): Promise<string[]> {
   const { rows } = await q.query<{ id: string }>("select campaign_id as id from campaign_members where account_id = $1 order by campaign_id", [accountId]);

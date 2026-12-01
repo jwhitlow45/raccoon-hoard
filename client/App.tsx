@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, type ReactNode } from "react";
 import type { Account as AccountData } from "#shared/accounts.ts";
+import { ArchivedBanner } from "./components/ArchivedBanner.tsx";
 import { Button } from "./components/Button.tsx";
 import { CampaignGone, CampaignLoading, MemberHome } from "./components/CampaignHome.tsx";
 import { CampaignShell } from "./components/CampaignShell.tsx";
@@ -14,10 +15,11 @@ import { ApiError, getCampaign } from "./lib/api.ts";
 import { forgetCampaign, lastCampaign } from "./lib/lastCampaign.ts";
 import { navigate, useLocation } from "./lib/navigation.ts";
 import { needsSession, parseRoute, signInPath } from "./lib/router.ts";
-import { HOME, type Section } from "./lib/sections.ts";
+import { HOME, SETTINGS, type Section } from "./lib/sections.ts";
 import { loadSession, sessionGeneration, signedOut, useSession } from "./lib/session.ts";
 import { useCampaign } from "./lib/useCampaign.ts";
 import { Account } from "./pages/Account.tsx";
+import { CampaignSettings } from "./pages/CampaignSettings.tsx";
 import { Campaigns } from "./pages/Campaigns.tsx";
 import { Confirm } from "./pages/Confirm.tsx";
 import { Forgot } from "./pages/Forgot.tsx";
@@ -176,12 +178,13 @@ function OpenLast() {
 
 /**
  * A campaign's page in its shell (docs/design/m2-campaigns.md, section 8):
- * Day one for a DM's Home, a Player's or Viewer's own Home words, or a
- * section. The campaign is asked for again on each move and when the tab
- * is shown again (section 5.5), so a removal shows at the next tap.
+ * Day one for a DM's Home, a Player's or Viewer's own Home words, Settings,
+ * or a section, under the archived banner while the campaign is archived.
+ * The campaign is asked for again on each move and when the tab is shown
+ * again (section 5.5), so a removal shows at the next tap.
  */
 function CampaignPage({ account, id, section, pathname, banner }: { account: AccountData; id: string; section: Section; pathname: string; banner: (narrow: boolean) => ReactNode }) {
-  const { view, retry } = useCampaign(id, pathname);
+  const { view, retry, change } = useCampaign(id, pathname);
   if (view.status !== "ready") {
     return (
       <CampaignShell account={account} campaign={null} crumbs={[]} pathname={pathname}>
@@ -200,7 +203,11 @@ function CampaignPage({ account, id, section, pathname, banner }: { account: Acc
       {(narrow) => (
         <>
           {banner(narrow)}
-          {section !== HOME ? (
+          {/* Keyed by the path, so its "Campaign reopened." stays only until the page moves. */}
+          <ArchivedBanner key={pathname} campaign={campaign} role={role} narrow={narrow} change={change} />
+          {section === SETTINGS ? (
+            <CampaignSettings campaign={campaign} role={role} narrow={narrow} change={change} retry={retry} />
+          ) : section !== HOME ? (
             <EmptySection section={section} narrow={narrow} />
           ) : role === "dm" ? (
             <DayOne campaign={campaign} narrow={narrow} />

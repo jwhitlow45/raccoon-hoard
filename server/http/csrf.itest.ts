@@ -74,6 +74,16 @@ async function devices(): Promise<{ cookie: string; other: string }> {
   return { cookie: await signIn(), other: await signIn() };
 }
 
+/** A signed-in device of a fresh account, and a campaign it made through its route, so it is the campaign's DM. Archived as the owner when asked. */
+async function dmOfCampaign(opts: { archived?: boolean } = {}): Promise<{ cookie: string; campaignId: string; name: string }> {
+  const { cookie } = await devices();
+  const name = `Cross Site ${randomUUID().slice(0, 8)}`;
+  const res = await app.inject({ method: "POST", url: "/api/campaigns", remoteAddress: freshIp(), headers: { "content-type": "application/json", "sec-fetch-site": "same-origin", cookie: `hoard=${cookie}` }, payload: JSON.stringify({ name }) });
+  const campaignId = res.json<{ campaign: { id: string } }>().campaign.id;
+  if (opts.archived) await owner.query("update campaigns set archived_at = now() where id = $1", [campaignId]);
+  return { cookie, campaignId, name };
+}
+
 async function sessionIdOf(cookie: string): Promise<string> {
   const { rows } = await pool.query<{ id: string }>("select id from auth_sessions where token_hash = $1", [sha256(cookie)]);
   return rows[0]!.id;
@@ -143,6 +153,38 @@ const ROUTES: Route[] = [
   },
   { method: "POST", url: "/api/email/confirm/send", email: true, body: async () => ({ body: {}, cookie: (await devices()).cookie }) },
   { method: "POST", url: "/api/campaigns", body: async () => ({ body: { name: "Cross Site" }, cookie: (await devices()).cookie }) },
+  {
+    method: "POST",
+    url: "/api/campaigns/:id/name",
+    body: async () => {
+      const { cookie, campaignId } = await dmOfCampaign();
+      return { body: { name: "Renamed Cross Site" }, cookie, url: `/api/campaigns/${campaignId}/name` };
+    },
+  },
+  {
+    method: "POST",
+    url: "/api/campaigns/:id/archive",
+    body: async () => {
+      const { cookie, campaignId } = await dmOfCampaign();
+      return { body: {}, cookie, url: `/api/campaigns/${campaignId}/archive` };
+    },
+  },
+  {
+    method: "POST",
+    url: "/api/campaigns/:id/reopen",
+    body: async () => {
+      const { cookie, campaignId } = await dmOfCampaign({ archived: true });
+      return { body: {}, cookie, url: `/api/campaigns/${campaignId}/reopen` };
+    },
+  },
+  {
+    method: "DELETE",
+    url: "/api/campaigns/:id",
+    body: async () => {
+      const { cookie, campaignId, name } = await dmOfCampaign();
+      return { body: { name }, cookie, url: `/api/campaigns/${campaignId}` };
+    },
+  },
 ];
 
 /** The request a route's attempt makes, with the headers a test adds. */
@@ -174,9 +216,10 @@ function refused(own: string): Array<[string, Record<string, string>]> {
 /**
  * Everything these routes could change: sessions and their tokens,
  * accounts, their addresses, names, passwords, epochs and confirmations,
- * invite uses, email links, made, spent or deleted, and campaigns and
- * their members. Read once the mail queue has run whatever a request
- * queued, as the owner, whom row-level security does not bind.
+ * invite uses, email links, made, spent or deleted, and campaigns, their
+ * names and whether they are archived, and their members. Read once the
+ * mail queue has run whatever a request queued, as the owner, whom
+ * row-level security does not bind.
  */
 async function counts(): Promise<Record<string, unknown>> {
   await mailSettled(mailApp);
@@ -187,7 +230,7 @@ async function counts(): Promise<Record<string, unknown>> {
        (select string_agg(email || display_name || password_hash || auth_epoch || coalesce(email_confirmed_at::text, '-'), ',' order by id) from users) as accounts,
        (select coalesce(sum(uses), 0)::int from signup_invites) as uses,
        (select string_agg(encode(token_hash, 'hex') || coalesce(used_at::text, '-'), ',' order by token_hash) from email_tokens) as links,
-       (select string_agg(id::text || name, ',' order by id) from campaigns) as campaigns,
+       (select string_agg(id::text || name || coalesce(archived_at::text, '-'), ',' order by id) from campaigns) as campaigns,
        (select string_agg(campaign_id::text || account_id::text || role, ',' order by campaign_id, account_id) from campaign_members) as members`,
   );
   return rows[0]!;

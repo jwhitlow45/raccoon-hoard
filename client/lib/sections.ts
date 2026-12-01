@@ -27,12 +27,15 @@ export const PAGE_TYPES: readonly Section[] = [
   { slug: "handouts", label: "Handouts", mark: "#8f8d96", empty: "No handouts yet. Add the letters and notes you give the party." },
 ];
 
+/** The campaign's Settings, below the page types in the index (docs/design/m2-campaigns.md, section 8). It holds no pages, so it has no count. */
+export const SETTINGS: Section = { slug: "settings", label: "Settings", mark: "#a7a5ad", empty: "" };
+
 /** The section a campaign path's slug names, Home for anything else. */
 export function sectionAt(slug: string): Section {
-  return PAGE_TYPES.find((s) => s.slug === slug) ?? HOME;
+  return [...PAGE_TYPES, SETTINGS].find((s) => s.slug === slug) ?? HOME;
 }
 
-/** A section of a campaign: `/c/<id>` for Home and `/c/<id>/<section>` for each page type (docs/design/m2-campaigns.md, section 5.1). */
+/** A section of a campaign: `/c/<id>` for Home and `/c/<id>/<section>` for each page type and Settings (docs/design/m2-campaigns.md, section 5.1). */
 export function sectionPath(campaignId: string, section: Section): string {
   return section === HOME ? `/c/${campaignId}` : `/c/${campaignId}/${section.slug}`;
 }

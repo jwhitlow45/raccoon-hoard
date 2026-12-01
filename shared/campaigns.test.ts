@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { CAMPAIGN_NAME_MAX, campaignName, campaignNameProblem, mailSafeName, NewCampaignBody } from "./campaigns.ts";
+import { CAMPAIGN_NAME_MAX, campaignName, campaignNameProblem, DeleteCampaignBody, mailSafeName, NewCampaignBody, RenameCampaignBody, typedNameMatches } from "./campaigns.ts";
 
 /** Campaign names and the names an email may carry (docs/design/m2-campaigns.md, sections 1 and 6). */
 
@@ -32,6 +32,26 @@ describe("campaignName", () => {
       assert.deepEqual(parsed.error?.issues[0]?.path, ["name"]);
     }
     assert.equal(NewCampaignBody.safeParse({}).success, false);
+  });
+
+  test("a rename takes the name by the same rule as a new campaign", () => {
+    assert.deepEqual(RenameCampaignBody.parse({ name: " Cafe\u0301 of Vel " }), { name: "Caf\u00e9 of Vel" });
+    for (const name of ["", "\u3164", "x".repeat(81), "a\u0000", "a\ud800", 7]) assert.deepEqual(RenameCampaignBody.safeParse({ name }).error?.issues[0]?.path, ["name"], JSON.stringify(name));
+  });
+});
+
+describe("typedNameMatches", () => {
+  test("takes the name trimmed and composed, and otherwise exactly as stored", () => {
+    const stored = "Caf\u00e9 of Vel";
+    for (const typed of [stored, `  ${stored}\t`, "Cafe\u0301 of Vel", " Cafe\u0301 of Vel "]) assert.equal(typedNameMatches(typed, stored), true, JSON.stringify(typed));
+    for (const typed of ["caf\u00e9 of vel", "Cafe of Vel", "Caf\u00e9  of Vel", "Caf\u00e9 of Vel.", "Caf\u00e9 of Ve", "", "Caf\u00e9\u200b of Vel", "Caf\u00e9\u00a0of Vel"]) {
+      assert.equal(typedNameMatches(typed, stored), false, JSON.stringify(typed));
+    }
+  });
+
+  test("the deletion's body takes any text up to its cap, which only the match decides on", () => {
+    for (const name of ["", " ", "\u3164", "x".repeat(1_024), "a\ud800"]) assert.deepEqual(DeleteCampaignBody.parse({ name }), { name });
+    for (const body of [{ name: "y".repeat(1_025) }, { name: 7 }, { name: null }, {}]) assert.deepEqual(DeleteCampaignBody.safeParse(body).error?.issues[0]?.path, ["name"], JSON.stringify(body));
   });
 });
 
