@@ -19,7 +19,7 @@ export const WORDS = {
   emailTaken: "That email already has an account.",
   // Words for a field the server refused as malformed, which Appendix F leaves out.
   badEmail: "Enter an email address, such as bree@example.com.",
-  badName: "Use 1 to 40 characters.",
+  badName: "Use 1 to 40 characters, at least one of them visible.",
   noPassword: "Enter your password.",
   emailPrivate: "Only you and the person who runs this server see this",
   wrongPassword: "That isn't your current password.",

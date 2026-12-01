@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import fc from "fast-check";
 import { holds } from "#core/testing/property.ts";
-import { EMAIL_MAX, normalizeEmail } from "./accounts.ts";
+import { EMAIL_MAX, NameBody, hasVisibleCharacter, normalizeEmail } from "./accounts.ts";
 
 /*
  * The address rule over generated text (docs/design/m1-accounts.md,
@@ -54,5 +54,48 @@ test("one forbidden character anywhere in an address makes it no address", () =>
       assert.equal(normalizeEmail(`${a.slice(0, i)}${bad}${a.slice(i)}`), null);
     }),
     2_000,
+  );
+});
+
+/*
+ * The visible-character rule over generated text (docs/design/m2-campaigns.md,
+ * section 1, Names): text of only invisible code points never passes as a
+ * display name, one visible code point among them always does, and a lone
+ * surrogate never does.
+ */
+
+const INVISIBLE = ["\u3164", "\u115f", "\uffa0", "\u2800", "\u200b", "\u200c", "\u200d", "\u2060", "\ufeff", "\u034f", "\u00ad", "\u0301", "\u0302", "\u20dd", "\ufe0f", " "];
+const invisibleRun = fc.array(fc.constantFrom(...INVISIBLE), { minLength: 0, maxLength: 12 }).map((c) => c.join(""));
+const visible = fc.constantFrom("a", "Z", "\u00e9", "7", "-", "$", "\u5f20", "\u{1F99D}");
+const nameOf = (text: string) => NameBody.safeParse({ displayName: text }).success;
+
+test("text of invisible code points is never visible and never a display name", () => {
+  holds(
+    fc.property(invisibleRun, (text) => {
+      assert.equal(hasVisibleCharacter(text), false);
+      assert.equal(nameOf(text), false);
+    }),
+    300,
+  );
+});
+
+test("one visible code point among invisible ones makes the text visible", () => {
+  holds(
+    fc.property(invisibleRun, visible, invisibleRun, (before, one, after) => {
+      assert.equal(hasVisibleCharacter(`${before}${one}${after}`), true);
+      // A zero-width format character fails the older control and format rule, not this one.
+      const text = `${before}${one}${after}`;
+      assert.equal(nameOf(text), !/\p{Cf}/u.test(text.trim()));
+    }),
+    300,
+  );
+});
+
+test("a lone surrogate anywhere makes a display name fail", () => {
+  holds(
+    fc.property(invisibleRun, fc.constantFrom("\ud800", "\udbff", "\udc00", "\udfff"), fc.constantFrom("Bree", "", "\u{1F99D}"), (before, lone, after) => {
+      assert.equal(nameOf(`${before}Bree${lone}${after}`), false);
+    }),
+    300,
   );
 });

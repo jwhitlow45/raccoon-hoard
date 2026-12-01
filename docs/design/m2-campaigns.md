@@ -406,6 +406,12 @@ Where the build departs from this note, commit by commit, and why.
 - **FEATURES.md is unchanged.** Nothing a DM, a player or the app's pages show changes in this commit. docs/operations.md has the database's logins.
 - **Section 12 rows.** This commit covers the Schema row, The app's login, No scope reads nothing, Scopes and Catalog, and the clauses of Settings (`DATABASE_APP_ROLE`) and Logs (`schema warning`, and no password in a boot failure) that it adds. The Scopes property test also runs a DM's writes: an invite of its own passes, one made for another account or in another campaign is refused, and invite and member changes reach the scope's campaign alone. `server/main.itest.ts` and `server/admin.itest.ts` each read the `schema warning` line the real process writes. The joining functions have tests of their own here, and the Join, Invites, Same answer, Sign-up from an invite and Races rows test them through the routes of commits 5, 6 and 8.
 
+### Commit 2: display names need a character other members can see
+
+- `hasVisibleCharacter()` is exported from `shared/accounts.ts` for commit 3's `campaignName()` to reuse. `DisplayName` runs it after the trim and NFC, with `isWellFormed()`, and keeps the older control and format rule. A zero-width format character therefore fails the older rule first, and the visible-character rule decides names built from fillers, braille blanks and lone marks.
+- Every name refusal still answers `400 invalid_body` with `field: "displayName"`. The client does not check names before it sends, so its words change only for the answer: "Use 1 to 40 characters, at least one of them visible." (a guess, since Appendix F gives no words for it).
+- Departures from the note: None.
+
 ## Appendix A. Measured numbers
 
 Measured on 2026-12-01 against Postgres 17.11 in throwaway `postgres:17-alpine` containers, whose login role was a superuser as compose's is, in round 0 under the startup role of D-261201-1 and in rounds 1 to 3 under the login of D-261201-94. The policies behave the same for both, since neither role is the owner.

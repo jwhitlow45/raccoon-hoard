@@ -459,6 +459,20 @@ describe("the answer and its time", () => {
 });
 
 describe("links and races", () => {
+  test("a finish with a name nobody could see or that is not well formed answers 400 invalid_body and spends nothing", async () => {
+    const { token } = await invite();
+    const email = address();
+    assert.equal((await signUp({ email, invite: token })).statusCode, 202);
+    const link = tokenFrom(email, "/welcome");
+    for (const displayName of ["\u3164", "\u2800", "\u200b\u200b", "\u0301", "Bree\ud800"]) {
+      const res = await finish(link, { displayName });
+      assert.equal(res.statusCode, 400, JSON.stringify(displayName));
+      assert.deepEqual(res.json(), { error: "invalid_body", field: "displayName" });
+    }
+    assert.equal(await accounts(email), 0);
+    assert.equal((await finish(link)).statusCode, 201, "the link still works");
+  });
+
   test("a newer sign-up link to the address voids the older, and spending one deletes every other", async () => {
     await setSignupMode(pool, "open");
     const email = address();

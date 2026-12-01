@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { EMAIL_MAX, EmailChangeBody, InviteSignUpBody, normalizeEmail, SignInBody } from "./accounts.ts";
+import { EMAIL_MAX, EmailChangeBody, hasVisibleCharacter, InviteSignUpBody, normalizeEmail, SignInBody } from "./accounts.ts";
 
 /** The address rule of docs/design/m1-accounts.md, section 1. */
 
@@ -138,6 +138,22 @@ describe("the bodies", () => {
     assert.equal(body("\u{1F99D}".repeat(40)).success, true);
     for (const name of ["", " \t ", "x".repeat(41), "Bree\u0000", "Bree\u001b[31m", "Bree\u200b", "Bree\u202e", "Bree\nVale"]) {
       assert.equal(field(body(name)), "displayName", JSON.stringify(name));
+    }
+  });
+
+  test("a display name needs a code point others can see and must be well formed", () => {
+    const body = (displayName: string) => InviteSignUpBody.safeParse({ invite: "x", email: "a@example.com", displayName, password: "x" });
+    const blank = ["\u3164", "\u115f", "\uffa0", "\u2800", "\u3164\u2800\uffa0", "\u034f", "\u00ad", "\u0301", "\u0301\u0302", "\ud800", "Bree\udc00", "\ud83e"];
+    for (const name of blank) assert.equal(field(body(name)), "displayName", JSON.stringify(name));
+    for (const name of ["Bree", "\u3164Bree\u2800", "\u00e9", "\u5f20\u4f1f", "42", "!", "\u2603", "\u0301e", "\u{1F99D}"]) {
+      assert.equal(body(name).success, true, JSON.stringify(name));
+    }
+  });
+
+  test("hasVisibleCharacter() is true for a letter, number, punctuation or symbol that is not ignorable or a braille blank", () => {
+    for (const text of ["a", "\u00e9", "7", "-", "$", "\u{1F99D}", "\u3164a", "\u2800\u2801", "\u0301x"]) assert.equal(hasVisibleCharacter(text), true, JSON.stringify(text));
+    for (const text of ["", " ", "\u3164", "\u115f", "\uffa0", "\u2800", "\u200b\u200c\u200d\u2060\ufeff", "\u0301", "\u0301\u0302\u0303", "\u034f", "\u00ad", "\ufe0f"]) {
+      assert.equal(hasVisibleCharacter(text), false, JSON.stringify(text));
     }
   });
 });

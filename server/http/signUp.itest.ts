@@ -271,7 +271,7 @@ describe("signing up from an invite", () => {
 
   test("a display name is 1 to 40 characters once trimmed, with no control or format characters", async () => {
     const inv = await invite();
-    for (const displayName of ["", "   ", "x".repeat(41), "Bree\u0007", "Bree\u202e", "Bree\nVale"]) {
+    for (const displayName of ["", "   ", "x".repeat(41), "Bree\u0007", "Bree\u202e", "Bree\nVale", "\u3164", "\u115f", "\uffa0", "\u2800", "\u200b", "\u0301", "Bree\ud800"]) {
       const res = await signUp({ invite: inv.token, displayName });
       assert.equal(res.statusCode, 400, JSON.stringify(displayName));
       assert.deepEqual(res.json(), { error: "invalid_body", field: "displayName" });

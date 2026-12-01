@@ -151,7 +151,7 @@ describe("the display name", () => {
 
   test("refuses a name out of bounds and a device with no session", async () => {
     const here = await device(await account());
-    for (const displayName of ["", "x".repeat(41), "Bree\u202e"]) {
+    for (const displayName of ["", "x".repeat(41), "Bree\u202e", "\u3164", "\u2800", "\u0301", "\ud800Bree"]) {
       const res = await call("POST", "/api/account/name", here, { displayName });
       assert.equal(res.statusCode, 400);
       assert.deepEqual(res.json(), { error: "invalid_body", field: "displayName" });

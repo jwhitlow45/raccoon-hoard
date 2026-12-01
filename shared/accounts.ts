@@ -143,14 +143,36 @@ const CurrentPassword = PasswordText.refine((text) => {
 /** A new password, whose rules answer with their own reason (`password_rejected`) rather than here. */
 const NewPassword = PasswordText;
 
-/** 1 to 40 code points once trimmed and normalized, with no control or format characters (section 4.6). */
+/**
+ * Whether some code point of a name is one other members can see: a letter,
+ * number, punctuation or symbol that is neither a default ignorable code
+ * point nor U+2800 BRAILLE PATTERN BLANK. A letter test alone passes
+ * U+3164 HANGUL FILLER, U+115F, U+FFA0 and U+2800, which draw as blank, and
+ * a lone combining mark or a run of zero-width characters has no such code
+ * point at all (D-261129-36, D-261201-23). Shared by display names here and
+ * by campaign names.
+ */
+export function hasVisibleCharacter(text: string): boolean {
+  for (const c of text) {
+    if (c !== "\u2800" && /^[\p{L}\p{N}\p{P}\p{S}]$/u.test(c) && !/^\p{Default_Ignorable_Code_Point}$/u.test(c)) return true;
+  }
+  return false;
+}
+
+/**
+ * 1 to 40 code points once trimmed and normalized, well formed, with no
+ * control or format characters and at least one visible character
+ * (section 4.6, D-261201-23, D-261201-99). A lone surrogate is refused
+ * because node-postgres would store it in `text` as U+FFFD without a word.
+ * Names already stored are not checked again: no fallback shows for them.
+ */
 const DisplayName = z
   .string()
   .max(1_024)
   .transform((text) => text.normalize("NFC").trim())
   .refine((name) => {
     const n = codePoints(name);
-    return n >= 1 && n <= DISPLAY_NAME_MAX && !/[\p{Cc}\p{Cf}]/u.test(name);
+    return n >= 1 && n <= DISPLAY_NAME_MAX && name.isWellFormed() && !/[\p{Cc}\p{Cf}]/u.test(name) && hasVisibleCharacter(name);
   }, "1 to 40 characters");
 
 /**

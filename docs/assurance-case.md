@@ -1126,6 +1126,16 @@ network that the two stacks share.
   [browser tests](../e2e/turnstile.e2e.ts)).
 - An email address is shown only to its account and to the server's
   operator. Other members, DMs included, see display names.
+- A display name that other members see has a character they can see. It
+  must be well formed and hold a letter, number, punctuation mark or symbol
+  that is not an invisible filler such as U+3164 or the braille blank, so no
+  name reads as blank. Sign-up by any path and a name change refuse the
+  rest, and names saved before the rule stay as they are
+  ([rule](../shared/accounts.ts), [unit tests](../shared/accounts.test.ts),
+  [property tests](../shared/accounts.prop.test.ts),
+  [sign-up](../server/http/signUp.itest.ts),
+  [sign-up by email](../server/http/signUpEmail.itest.ts),
+  [name change](../server/http/accountChanges.itest.ts)).
 - A person can download their account data, and from each of their
   campaigns everything they can read plus all of their own notes, as a zip.
 - Deleting an account needs the current password, except by the owner's

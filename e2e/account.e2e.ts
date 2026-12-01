@@ -642,7 +642,7 @@ for (const size of WIDTHS) {
 
         await area(page, "Display name").getByLabel("Display name").fill("");
         await area(page, "Display name").getByRole("button", { name: "Save" }).click();
-        await area(page, "Display name").getByText("Use 1 to 40 characters.").first().waitFor();
+        await area(page, "Display name").getByText("Use 1 to 40 characters, at least one of them visible.").first().waitFor();
 
         await area(page, "Delete account").getByRole("button", { name: "Delete account" }).click();
         await area(page, "Delete account").getByRole("button", { name: "Delete my account" }).waitFor();
