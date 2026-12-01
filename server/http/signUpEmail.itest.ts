@@ -9,9 +9,8 @@ import { setSignupMode } from "../accounts/signupMode.ts";
 import { buildApp } from "../app.ts";
 import { addressHmac, addressKey } from "../auth/addressKey.ts";
 import { DEVELOPMENT_SECRET_KEY } from "../config.ts";
-import { runSchema } from "../db.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
-import { accountWithPassword, EMAIL_ORIGIN, emailConfig, freshIp, linkToken, mailSettled, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
+import { accountWithPassword, EMAIL_ORIGIN, emailConfig, freshIp, linkToken, mailSettled, prepareTestDatabase, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
@@ -41,7 +40,7 @@ const key = addressKey(DEVELOPMENT_SECRET_KEY);
 before(async () => {
   db = await scratchDatabase();
   pool = testPool({ connectionString: db.url });
-  await runSchema(pool);
+  await prepareTestDatabase(db.url);
   transport = new FakeTransport();
   otherTransport = new FakeTransport();
   transport.auto = true;

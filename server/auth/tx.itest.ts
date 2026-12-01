@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
-import { scratchDatabase, testPool } from "../itesting.ts";
+import { ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
 import { afterCommit, CheckoutTimeout, CommitOutcomeUnknown, inTx, withTx } from "./tx.ts";
 
 /** What the transactions of every flow lean on (docs/design/m1-accounts.md, section 4.9). */
@@ -12,8 +12,15 @@ let pool: pg.Pool;
 
 before(async () => {
   db = await scratchDatabase();
+  await prepareTestDatabase(db.url);
+  // The app's role creates nothing in public, so the owner makes the table it writes.
+  const owner = ownerPool(db.url);
+  try {
+    await owner.query(`create table probe (n int); grant select, insert on probe to ${TEST_APP_ROLE}`);
+  } finally {
+    await owner.end();
+  }
   pool = testPool({ connectionString: db.url, max: 2 });
-  await pool.query("create table probe (n int)");
 });
 
 after(async () => {

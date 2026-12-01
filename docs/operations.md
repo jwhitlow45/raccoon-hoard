@@ -1,9 +1,10 @@
 # Operations
 
-Running a Raccoon Hoard server day to day: the admin command, email, the
-owner's first account, open sign-up, Turnstile, breached passwords,
-password resets and the sign-in limits. The commands here are written for a server that
-builds its own image, with `-f docker-compose.server.yml`.
+Running a Raccoon Hoard server day to day: the admin command, the
+database's logins, email, the owner's first account, open sign-up,
+Turnstile, breached passwords, password resets and the sign-in limits. The
+commands here are written for a server that builds its own image, with
+`-f docker-compose.server.yml`.
 
 ## The admin command
 
@@ -45,6 +46,92 @@ such as a bad flag or an address no account uses, exits with 2 and says
 what was wrong. Any other failure exits with 1. These messages go to
 stderr too, so they never repeat an address: "No account uses that
 address." or "That is not an email address."
+
+## The database's logins
+
+The server reaches Postgres with two logins. The one in `DATABASE_URL`,
+`hoard` in `docker-compose.server.yml`, owns every table, and only the
+schema update at each start and the admin command use it. Everything the
+app does for a visitor runs as a second role, named for the database with
+`_app` added, so `hoard_app` with the compose file. That role owns
+nothing, can't become the owner, and reads a campaign's rows only for that
+campaign's members. `DATABASE_APP_ROLE` gives it another name, 1 to 63
+lowercase letters, digits and underscores, starting with a letter, never
+`pg_` first and never `public` or `none`.
+
+The server needs Postgres 17 or later, as both compose files run. On an
+older one, each start stops before it changes anything, and its `boot
+failed` line names the version it found.
+
+`DATABASE_URL` takes every form node-postgres reads, and the app's role
+reaches the same server and database as the login in it:
+
+- `postgres://hoard:password@postgres:5432/hoard`, the compose file's
+- without the database, `postgres://hoard:password@postgres:5432`, which
+  takes `PGDATABASE`, or else the login's own name, as the database
+- over a Unix socket, `postgres://hoard:password@/hoard?host=/var/run/postgresql`
+  or `postgres:///hoard?host=/var/run/postgresql`
+
+You keep no password for it. The server derives one from `SECRET_KEY` and
+sets it at start whenever the role's login fails for its password, so a new
+`SECRET_KEY` takes effect at the next start too. Each start also makes the
+role when it is missing, checks it and grants it what the app needs.
+
+**The login in `DATABASE_URL`** must be a superuser, as compose's `hoard`
+is, or have CREATEROLE and ADMIN on the app's role. Postgres gives a
+CREATEROLE login ADMIN only on a role it makes itself, so with a role
+another login made, the server stops at start and its `boot failed` line
+names the grant to run as a superuser:
+
+```
+The database login hoard cannot set the password of the database role hoard_app, which another login made. Run "grant hoard_app to hoard with admin true, inherit false, set false" as a superuser, or set DATABASE_APP_ROLE to another name.
+```
+
+A start also stops when the role has any attribute but `LOGIN NOINHERIT`,
+is a member of another role, has a member that can act as it, or owns
+anything in this database, such as a table, which would let it pass that
+table's checks and turn them off, or owns a database. The line names what
+it found and the commands that fix it, such as `Run "alter role hoard_app
+nosuperuser" as a superuser` or `Run "reassign owned by hoard_app to
+hoard", then "drop owned by hoard_app", as a superuser in each database it
+owns objects in`. The `drop owned by` also removes the role's grants,
+which the next start gives it again. Large objects, default privileges
+and temporary tables the role made never stop a start, since any role can
+make them and none of them gets past a campaign's checks.
+
+**One role per server.** Two servers on one Postgres use two databases, so
+their default role names differ. Two servers given the same
+`DATABASE_APP_ROLE` share one role: each start sets its password from that
+server's `SECRET_KEY`, and its grants reach both databases, so the server
+that started last can log in to both. Give each server its own name, or
+leave `DATABASE_APP_ROLE` unset.
+
+**After a rename** of the role or the database, the next start makes the
+new role, and the old one keeps its grants. Drop it in each database it
+served, here `hoard` with the old default name:
+
+```bash
+docker compose -f docker-compose.server.yml exec postgres psql -U hoard -d hoard -c 'drop owned by hoard_app' -c 'drop role hoard_app'
+```
+
+It prints `DROP OWNED` and `DROP ROLE`.
+
+**Settings stored on the app's role are removed at each start.** The app
+fixes the settings that matter on every connection it opens, so a value
+stored with `alter role hoard_app set ...` never reaches it, and the start
+removes it with a warn line in the log:
+`{"level":40,...,"msg":"schema warning","warning":"Removed the settings stored for the database role hoard_app."}`.
+A start finds none unless something stored one, so look into where it came
+from. To change a setting for the app's connections, set it on the
+database, with `alter database hoard set ...`, or in Postgres's
+configuration. The settings the app fixes keep the app's values either
+way: every setting a role can store whose value could stop a connection,
+change what a query reads or writes, or write the app's data into
+Postgres's log, such as `statement_timeout`, `search_path`,
+`exit_on_error` and `TimeZone`, which the app's connections keep at
+`UTC`. Keepalives (`tcp_keepalives_idle`, `_interval` and `_count`) are
+not among them, so values tuned in `postgresql.conf` reach the app's
+connections.
 
 ## Email
 

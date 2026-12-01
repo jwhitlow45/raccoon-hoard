@@ -13,9 +13,8 @@ import { buildApp } from "../app.ts";
 import { addressHmac, addressKey } from "../auth/addressKey.ts";
 import { limitKey } from "../auth/budgets.ts";
 import { DEVELOPMENT_SECRET_KEY, loadConfig } from "../config.ts";
-import { runSchema } from "../db.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
-import { accountWithPassword, EMAIL_ORIGIN, emailConfig, freshIp, mailSettled, recordingPool, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
+import { accountWithPassword, EMAIL_ORIGIN, emailConfig, freshIp, mailSettled, prepareTestDatabase, recordingPool, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 import { contentSecurityPolicy, widgetPagePolicy } from "./security.ts";
 
@@ -56,7 +55,7 @@ const canaries: string[] = [PASSWORD];
 before(async () => {
   db = await scratchDatabase();
   pool = testPool({ connectionString: db.url });
-  await runSchema(pool);
+  await prepareTestDatabase(db.url);
   cloudflare = new MockAgent();
   cloudflare.disableNetConnect();
   cloudflare
@@ -77,7 +76,7 @@ before(async () => {
   writeFileSync(path.join(dist, "turnstile.html"), "<!doctype html><title>widget</title>");
   transport.auto = true;
   app = await buildApp({ config: emailConfig(db.url, KEYS), pool: recordingPool(pool, statements), log, dist, hasher, transport, strict: cloudflare });
-  plain = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url }), pool, log, dist, hasher, strict: cloudflare });
+  plain = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE }), pool, log, dist, hasher, strict: cloudflare });
   trusted = await buildApp({ config: emailConfig(db.url, { ...KEYS, TRUST_CF_CONNECTING_IP: "1" }), pool, log, dist, hasher, transport, strict: cloudflare });
 });
 

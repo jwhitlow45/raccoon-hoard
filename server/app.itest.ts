@@ -5,9 +5,8 @@ import type { FastifyInstance } from "fastify";
 import pg from "pg";
 import { buildApp } from "./app.ts";
 import { loadConfig } from "./config.ts";
-import { applySchema } from "./db.ts";
 import { contentSecurityPolicy } from "./http/security.ts";
-import { DATABASE_URL, testPool } from "./itesting.ts";
+import { DATABASE_URL, prepareTestDatabase, TEST_APP_ROLE, testPool } from "./itesting.ts";
 import { LogCapture } from "./testing.ts";
 
 describe("the app on the development database", () => {
@@ -17,9 +16,9 @@ describe("the app on the development database", () => {
   const log = new LogCapture();
 
   before(async () => {
+    await prepareTestDatabase(DATABASE_URL);
     pool = testPool({ connectionString: DATABASE_URL });
-    await applySchema(pool);
-    app = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL }), pool, log, dist: null });
+    app = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL, DATABASE_APP_ROLE: TEST_APP_ROLE }), pool, log, dist: null });
     await app.listen({ port: 0, host: "127.0.0.1" });
     base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
   });

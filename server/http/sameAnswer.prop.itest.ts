@@ -8,9 +8,8 @@ import { normalizeEmail } from "#shared/accounts.ts";
 import { setSignupMode } from "../accounts/signupMode.ts";
 import { buildApp } from "../app.ts";
 import { loadConfig } from "../config.ts";
-import { runSchema } from "../db.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
-import { accountWithPassword, emailConfig, freshIp, mailSettled, recordingPool, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
+import { accountWithPassword, emailConfig, freshIp, mailSettled, prepareTestDatabase, recordingPool, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
@@ -48,8 +47,8 @@ const hasher = new TestHasher();
 before(async () => {
   db = await scratchDatabase();
   pool = testPool({ connectionString: db.url });
-  await runSchema(pool);
-  app = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url }), pool, log: new LogCapture(), dist: null, hasher });
+  await prepareTestDatabase(db.url);
+  app = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE }), pool, log: new LogCapture(), dist: null, hasher });
   const transport = new FakeTransport();
   transport.auto = true;
   mailApp = await buildApp({ config: emailConfig(db.url), pool: recordingPool(pool, statements), log: new LogCapture(), dist: null, hasher, transport });

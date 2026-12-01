@@ -12,10 +12,10 @@ import { sha256 } from "#core/server/tokens.ts";
 import { buildApp } from "./app.ts";
 import { SessionStore, type SessionRequest } from "./auth/sessions.ts";
 import { withTx } from "./auth/tx.ts";
-import { loadConfig } from "./config.ts";
-import { runSchema } from "./db.ts";
+import { DEVELOPMENT_SECRET_KEY, loadConfig } from "./config.ts";
+import { prepareDatabase } from "./db.ts";
 import { makeCertificate, startConnectProxy, startSmtpStub, type Certificate, type ConnectProxy, type SmtpStub } from "./fixtures/smtpStub.ts";
-import { insertAccount, scratchDatabase, testPool } from "./itesting.ts";
+import { asOwner, insertAccount, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool, Throwaways } from "./itesting.ts";
 import { LogCapture } from "./testing.ts";
 
 /**
@@ -30,6 +30,8 @@ const ORIGIN = "https://hoard.example.com";
 
 let db: Awaited<ReturnType<typeof scratchDatabase>>;
 let pool: pg.Pool;
+// The command acts as the owner, and pg_stat_activity shows the app's role only its own sessions' waits.
+let owner: pg.Pool;
 // Everything the command's stderr must never hold.
 const canaries: string[] = [];
 let allStderr = "";
@@ -37,18 +39,20 @@ let allStderr = "";
 before(async () => {
   db = await scratchDatabase();
   pool = testPool({ connectionString: db.url });
-  await runSchema(pool);
+  owner = ownerPool(db.url);
+  await prepareTestDatabase(db.url);
 });
 
 after(async () => {
   await pool?.end();
+  await owner?.end();
   await db?.drop();
 });
 
 type Run = { stdout: string; stderr: string; code: number };
 
 async function admin(args: string[], databaseUrl = db.url, extra: Record<string, string> = {}): Promise<Run> {
-  const env = { PATH: process.env.PATH ?? "", NODE_ENV: "development", DATABASE_URL: databaseUrl, PUBLIC_ORIGIN: ORIGIN, ...extra };
+  const env = { PATH: process.env.PATH ?? "", NODE_ENV: "development", DATABASE_URL: databaseUrl, DATABASE_APP_ROLE: TEST_APP_ROLE, PUBLIC_ORIGIN: ORIGIN, ...extra };
   let out: Run;
   try {
     const { stdout, stderr } = await run(process.execPath, ["server/admin.ts", ...args], { cwd: ROOT, env });
@@ -63,7 +67,7 @@ async function admin(args: string[], databaseUrl = db.url, extra: Record<string,
 
 /** The command with `input` on its stdin, as the owner types an answer at its prompt. */
 async function adminTyping(args: string[], input: string): Promise<Run> {
-  const env = { PATH: process.env.PATH ?? "", NODE_ENV: "development", DATABASE_URL: db.url, PUBLIC_ORIGIN: ORIGIN };
+  const env = { PATH: process.env.PATH ?? "", NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE, PUBLIC_ORIGIN: ORIGIN };
   const child = spawn(process.execPath, ["server/admin.ts", ...args], { cwd: ROOT, env, stdio: ["pipe", "pipe", "pipe"] });
   let stdout = "";
   let stderr = "";
@@ -123,6 +127,24 @@ describe("usage", () => {
       assert.equal(applied.stdout, "No sign-up invites work now.\n");
     } finally {
       await empty.drop();
+    }
+  });
+
+  test("its schema run writes a schema warning line to stderr for settings stored on the app's role", async () => {
+    const throwaways = new Throwaways();
+    try {
+      const scratch = await throwaways.database();
+      const app = throwaways.role();
+      await prepareDatabase({ DATABASE_URL: scratch.url, appRole: app, secretKey: DEVELOPMENT_SECRET_KEY }, { warn: () => undefined });
+      await asOwner(scratch.url, (c) => c.query(`alter role ${app} set statement_timeout = '1ms'`));
+      const out = await admin(["invites"], scratch.url, { DATABASE_APP_ROLE: app });
+      assert.equal(out.code, 0, out.stderr);
+      assert.deepEqual(
+        records(out.stderr).map((r) => ({ level: r.level, msg: r.msg, warning: r.warning })),
+        [{ level: 40, msg: "schema warning", warning: `Removed the settings stored for the database role ${app}.` }],
+      );
+    } finally {
+      await throwaways.cleanup();
     }
   });
 });
@@ -197,7 +219,7 @@ describe("invite", () => {
     const token = /#invite=([A-Za-z0-9_-]{43})$/m.exec(out.stdout)?.[1];
     assert.ok(token, out.stdout);
     canaries.push(token);
-    const app = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url }), pool, log: new LogCapture(), dist: null });
+    const app = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE }), pool, log: new LogCapture(), dist: null });
     try {
       const post = (url: string, body: unknown) =>
         app.inject({ method: "POST", url, headers: { "content-type": "application/json", "sec-fetch-site": "same-origin" }, payload: JSON.stringify(body) });
@@ -404,7 +426,7 @@ describe("accounts and sign-out", () => {
     const deadline = Date.now() + 5_000;
     let waiting = false;
     while (Date.now() < deadline && !waiting && !done) {
-      const { rows } = await pool.query<{ n: number }>("select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'");
+      const { rows } = await owner.query<{ n: number }>("select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'");
       waiting = (rows[0]?.n ?? 0) > 0;
       if (!waiting) await new Promise((resolve) => setTimeout(resolve, 20));
     }
@@ -625,7 +647,7 @@ describe("reset-link", () => {
     assert.equal(Math.round(rows[0]!.hours), 24, "D-261129-15");
     assert.equal(await count("select 1 from rate_events where key like 'mail:%' or key like 'notice:%'"), 0, "printed, not mailed, so no mail budget");
 
-    const app = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url }), pool, log: new LogCapture(), dist: null });
+    const app = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE }), pool, log: new LogCapture(), dist: null });
     try {
       const reset = (t: string) =>
         app.inject({ method: "POST", url: "/api/password/reset", headers: { "content-type": "application/json", "sec-fetch-site": "same-origin" }, payload: JSON.stringify({ token: t, password: "otter-lantern-maple-harbor-kettle" }) });
@@ -685,7 +707,7 @@ describe("an account that moves while a command waits for its lock", () => {
     const deadline = Date.now() + 5_000;
     let waiting = false;
     while (Date.now() < deadline && !waiting && !done) {
-      const { rows } = await pool.query<{ n: number }>("select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'");
+      const { rows } = await owner.query<{ n: number }>("select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'");
       waiting = (rows[0]?.n ?? 0) > 0;
       if (!waiting) await new Promise((resolve) => setTimeout(resolve, 20));
     }

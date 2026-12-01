@@ -303,3 +303,60 @@ describe("PWNED_PASSWORDS", () => {
     for (const value of ["true", "yes", "2", " 1", "01"]) assert.throws(() => loadConfig({ ...base, PWNED_PASSWORDS: value }), /PWNED_PASSWORDS/, value);
   });
 });
+
+describe("DATABASE_APP_ROLE", () => {
+  test("defaults to the database's name with _app, so two servers on one cluster get two roles", () => {
+    assert.equal(loadConfig(base).appRole, "x_app");
+    assert.equal(loadConfig({ ...base, DATABASE_URL: "postgres://hoard:pw@postgres:5432/hoard" }).appRole, "hoard_app");
+    assert.equal(loadConfig({ ...base, DATABASE_URL: "postgres://hoard:pw@postgres:5432/hoard_staging?sslmode=require" }).appRole, "hoard_staging_app");
+    assert.equal(loadConfig({ ...base, DATABASE_APP_ROLE: "" }).appRole, "x_app", "empty means unset");
+  });
+
+  test("reads DATABASE_URL as node-postgres does, in every form it takes", () => {
+    const saved = process.env.PGDATABASE;
+    delete process.env.PGDATABASE;
+    try {
+      assert.equal(loadConfig({ ...base, DATABASE_URL: "postgres://campaigns@postgres:5432" }).appRole, "campaigns_app", "no database names the login's own");
+      assert.equal(loadConfig({ ...base, DATABASE_URL: "postgres://x:pw@postgres:5432?user=owner" }).appRole, "owner_app", "a user in the query is the login");
+      assert.equal(loadConfig({ ...base, DATABASE_URL: "postgres:///hoard?host=/var/run/postgresql" }).appRole, "hoard_app", "no host, a socket in the query");
+      assert.equal(loadConfig({ ...base, DATABASE_URL: "postgres://hoard:pw@/hoard?host=/var/run/postgresql" }).appRole, "hoard_app", "pg's dummy host");
+      process.env.PGDATABASE = "fromenv";
+      assert.equal(loadConfig({ ...base, DATABASE_URL: "postgres://campaigns@postgres:5432" }).appRole, "fromenv_app", "PGDATABASE before the login's name");
+      assert.equal(loadConfig(base).appRole, "x_app", "a database in the URL before PGDATABASE");
+      const nested = `postgres://hoard:pw@postgres/hoard?connectionString=${encodeURIComponent("postgres://other:pw@elsewhere/otherdb")}`;
+      assert.equal(loadConfig({ ...base, DATABASE_URL: nested }).appRole, "hoard_app", "a connectionString in the query, which the owner's clients never read");
+      assert.throws(() => loadConfig({ ...base, DATABASE_URL: nested, DATABASE_APP_ROLE: "hoard" }), /must differ from the login/, "the owner's login, not the nested one");
+    } finally {
+      if (saved === undefined) delete process.env.PGDATABASE;
+      else process.env.PGDATABASE = saved;
+    }
+  });
+
+  test("takes 1 to 63 lowercase letters, digits and underscores, starting with a letter", () => {
+    for (const name of ["a", "hoard_app", "h0ard_2", `a${"b".repeat(62)}`]) assert.equal(loadConfig({ ...base, DATABASE_APP_ROLE: name }).appRole, name);
+    for (const name of ["Hoard_app", "hoard-app", "_app", "1app", "hoard app", `a${"b".repeat(63)}`, "hoard_app\n", "pg_app", "pg_"]) {
+      assert.throws(() => loadConfig({ ...base, DATABASE_APP_ROLE: name }), /^Error: DATABASE_APP_ROLE must be 1 to 63 lowercase letters, digits and underscores, starting with a letter and not with pg_\.$/, JSON.stringify(name));
+    }
+    for (const name of ["public", "none"]) {
+      assert.throws(() => loadConfig({ ...base, DATABASE_APP_ROLE: name }), /^Error: DATABASE_APP_ROLE cannot be public or none, which Postgres keeps for itself\.$/, name);
+    }
+    for (const name of ["current_user", "current_role", "session_user"]) assert.equal(loadConfig({ ...base, DATABASE_APP_ROLE: name }).appRole, name, "an ordinary name once quoted");
+  });
+
+  test("is never the owner's login in DATABASE_URL", () => {
+    assert.throws(() => loadConfig({ ...base, DATABASE_URL: "postgres://hoard:pw@postgres/hoard", DATABASE_APP_ROLE: "hoard" }), /DATABASE_APP_ROLE must differ from the login in DATABASE_URL/);
+    assert.throws(() => loadConfig({ ...base, DATABASE_URL: "postgres://x:pw@postgres/hoard?user=owner", DATABASE_APP_ROLE: "owner" }), /must differ from the login/, "a user in the query is the login node-postgres uses");
+  });
+
+  test("is needed when the database's name makes no role name, and the message names the setting, never the URL", () => {
+    for (const url of ["postgres://hoard:canary-pw-31@postgres/Hoard", "postgres://hoard:canary-pw-31@postgres/hoard-prod", `postgres://hoard:canary-pw-31@postgres/${"h".repeat(60)}`, "postgres://hoard_app:canary-pw-31@postgres/hoard"]) {
+      assert.throws(
+        () => loadConfig({ ...base, DATABASE_URL: url }),
+        (err: Error) => /set DATABASE_APP_ROLE/.test(err.message) && !err.message.includes("canary-pw-31") && !err.message.includes("postgres/"),
+        url,
+      );
+      assert.equal(loadConfig({ ...base, DATABASE_URL: url, DATABASE_APP_ROLE: "hoard_web" }).appRole, "hoard_web");
+    }
+    assert.throws(() => loadConfig({ ...base, DATABASE_URL: "postgres://hoard:canary-pw-31@[bad/hoard" }), (err: Error) => /^DATABASE_URL must be a connection string node-postgres reads/.test(err.message) && !err.message.includes("canary-pw-31"));
+  });
+});

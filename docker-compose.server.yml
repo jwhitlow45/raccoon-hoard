@@ -68,6 +68,11 @@ services:
     environment:
       - NODE_ENV=production
       - DATABASE_URL=postgres://hoard:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/hoard
+      # The role the app's connections log in as, which owns nothing. Unset,
+      # hoard_app, after the database. Its password comes from SECRET_KEY,
+      # and the server sets it at start (docs/operations.md, The database's
+      # logins). Give each server on one Postgres its own.
+      - DATABASE_APP_ROLE=${DATABASE_APP_ROLE:-}
       # The exact origin, https, no trailing slash. The CSRF check compares
       # against it character for character.
       - PUBLIC_ORIGIN=${PUBLIC_ORIGIN:?set PUBLIC_ORIGIN in .env, for example https://hoard.example.com}

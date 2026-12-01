@@ -10,9 +10,8 @@ import { mintInvite } from "../accounts/invites.ts";
 import { setSignupMode } from "../accounts/signupMode.ts";
 import { buildApp } from "../app.ts";
 import { withTx } from "../auth/tx.ts";
-import { runSchema } from "../db.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
-import { accountWithPassword, emailConfig, linkToken, mailSettled, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
+import { accountWithPassword, emailConfig, linkToken, mailSettled, prepareTestDatabase, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
@@ -43,7 +42,7 @@ let reached: (() => void) | null = null;
 before(async () => {
   db = await scratchDatabase();
   pool = testPool({ connectionString: db.url });
-  await runSchema(pool);
+  await prepareTestDatabase(db.url);
   transport = new FakeTransport();
   transport.auto = true;
   app = await buildApp({ config: emailConfig(db.url), pool, log, dist: null, hasher, transport });

@@ -1,48 +1,233 @@
 import assert from "node:assert/strict";
+import { createHash, createHmac } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
-import type pg from "pg";
-import { applySchema, runSchema, SCHEMA_QUERY_MS } from "./db.ts";
+import { DEVELOPMENT_SECRET_KEY } from "./config.ts";
+import pg from "pg";
+import { APP_ROLE_CHECK, appPoolConfig, appRolePassword, checkAppRole, HARMLESS_SETTINGS, PINNED_SETTINGS, runSchema, SCHEMA_QUERY_MS, scramVerifier, startupOptions } from "./db.ts";
 
-/** A pool that only counts the queries it is given, failing the first `failures` of them. */
-function countingPool(failures = 0): pg.Pool & { calls: number } {
-  const fake = {
-    calls: 0,
-    async query() {
-      fake.calls++;
-      if (fake.calls <= failures) throw new Error("database down");
+/** An owner's connection that answers the version check as `version` and records every other query. */
+function ownerClient(version = { num: "170011", version: "17.11" }) {
+  const asked: unknown[] = [];
+  const client = new EventEmitter();
+  Object.assign(client, {
+    query: async (...args: unknown[]) => {
+      if (typeof args[0] === "string" && args[0].includes("server_version_num")) return { rows: [version] };
+      asked.push(args);
       return { rows: [] };
     },
-  };
-  return fake as unknown as pg.Pool & { calls: number };
+  });
+  return { client, asked };
 }
 
-describe("applySchema", () => {
-  test("runs the schema once per pool, however many callers ask at once", async () => {
-    const pool = countingPool();
-    await Promise.all([applySchema(pool), applySchema(pool), applySchema(pool)]);
-    await applySchema(pool);
-    assert.equal(pool.calls, 1);
-    const other = countingPool();
-    await applySchema(other);
-    assert.equal(other.calls, 1, "another pool gets its own run");
+describe("runSchema", () => {
+  test("checks the version, names the app's role for the session, then runs the whole file under its own timeout, not the pool's 30 s", async () => {
+    const { client, asked } = ownerClient();
+    await runSchema(client as unknown as pg.ClientBase, "hoard_app");
+    assert.deepEqual(asked, [
+      ["select set_config('hoard.app_role', $1, false)", ["hoard_app"]],
+      [{ text: readFileSync(new URL("../db/schema.sql", import.meta.url), "utf8"), query_timeout: SCHEMA_QUERY_MS }],
+    ]);
+    assert.ok(SCHEMA_QUERY_MS > 30_000);
   });
 
-  test("a failed run is not remembered, so the next caller tries again", async () => {
-    const pool = countingPool(1);
-    await assert.rejects(applySchema(pool), /database down/);
-    await applySchema(pool);
-    assert.equal(pool.calls, 2);
+  test("stops before anything else on a Postgres older than 17, naming the version found and the one needed", async () => {
+    for (const version of [
+      { num: "160004", version: "16.4" },
+      { num: "150010", version: "15.10 (Debian 15.10-1.pgdg120+1)" },
+    ]) {
+      const { client, asked } = ownerClient(version);
+      await assert.rejects(
+        runSchema(client as unknown as pg.ClientBase, "hoard_app"),
+        new Error(`Raccoon Hoard needs Postgres 17 or later, and the database in DATABASE_URL runs Postgres ${version.version}. Upgrade it, or point DATABASE_URL at a Postgres 17 server.`),
+      );
+      assert.deepEqual(asked, [], "no statement of the schema runs");
+    }
+    await runSchema(ownerClient({ num: "170000", version: "17.0" }).client as unknown as pg.ClientBase, "hoard_app");
+  });
+
+  test("passes on each warning the run raises, after it ends, and no other notice", async () => {
+    const { client } = ownerClient();
+    const query = (client as unknown as { query: (q: unknown) => Promise<unknown> }).query;
+    Object.assign(client, {
+      query: async (q: unknown) => {
+        if (typeof q === "object") {
+          client.emit("notice", { code: "42P07", message: 'relation "users" already exists, skipping' });
+          client.emit("notice", { code: "01000", message: "Removed the settings stored for the database role hoard_app." });
+          client.emit("notice", { code: "01007", message: "no privileges were granted" });
+        }
+        return query(q);
+      },
+    });
+    const warnings: string[] = [];
+    await runSchema(client as unknown as pg.ClientBase, "hoard_app", (w) => warnings.push(w));
+    assert.deepEqual(warnings, ["Removed the settings stored for the database role hoard_app.", "no privileges were granted"]);
+    assert.equal(client.listenerCount("notice"), 0, "the listener goes with the run");
   });
 });
 
-describe("runSchema", () => {
-  test("runs the whole file under its own timeout, not the pool's 30 s", async () => {
-    let asked: unknown;
-    const pool = { query: async (config: unknown) => ((asked = config), { rows: [] }) } as unknown as pg.Pool;
-    await runSchema(pool);
-    assert.deepEqual(asked, { text: readFileSync(new URL("../db/schema.sql", import.meta.url), "utf8"), query_timeout: SCHEMA_QUERY_MS });
-    assert.ok(SCHEMA_QUERY_MS > 30_000);
+describe("the app's role's password", () => {
+  test("is 32 bytes in base64url from the key and the role's name, so a new key or a new name derives another", () => {
+    const password = appRolePassword(DEVELOPMENT_SECRET_KEY, "hoard_app");
+    assert.match(password, /^[A-Za-z0-9_-]{43}$/);
+    assert.equal(appRolePassword(DEVELOPMENT_SECRET_KEY, "hoard_app"), password);
+    assert.notEqual(appRolePassword(DEVELOPMENT_SECRET_KEY, "other_app"), password);
+    assert.notEqual(appRolePassword(Buffer.alloc(32, 7), "hoard_app"), password);
+  });
+
+  test("is set as a SCRAM-SHA-256 verifier that checks RFC 7677's exchange as Postgres would", () => {
+    const verifier = scramVerifier("pencil", Buffer.from("W22ZaJ0SNY7soEsUEjb6gQ==", "base64"), 4096);
+    const parts = /^SCRAM-SHA-256\$4096:W22ZaJ0SNY7soEsUEjb6gQ==\$([A-Za-z0-9+/=]+):([A-Za-z0-9+/=]+)$/.exec(verifier);
+    assert.ok(parts, verifier);
+    const storedKey = Buffer.from(parts[1]!, "base64");
+    const serverKey = Buffer.from(parts[2]!, "base64");
+    const nonce = "rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0";
+    const authMessage = `n=user,r=rOprNGfwEbeRWgbNEkqO,r=${nonce},s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096,c=biws,r=${nonce}`;
+    // The server recovers the client key from the proof and compares its hash with the stored key.
+    const proof = Buffer.from("dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=", "base64");
+    const signature = createHmac("sha256", storedKey).update(authMessage).digest();
+    const clientKey = Buffer.from(proof.map((byte, i) => byte ^ signature[i]!));
+    assert.ok(createHash("sha256").update(clientKey).digest().equals(storedKey), "the client's proof checks");
+    assert.equal(createHmac("sha256", serverKey).update(authMessage).digest("base64"), "6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=", "the server's signature");
+  });
+
+  test("never sends the password, and a new salt each time", () => {
+    const password = appRolePassword(DEVELOPMENT_SECRET_KEY, "hoard_app");
+    const one = scramVerifier(password);
+    assert.ok(!one.includes(password));
+    assert.notEqual(scramVerifier(password), one);
+  });
+});
+
+/**
+ * Where a client made from `config` connects, and as whom, as node-postgres
+ * resolves it, PG variables and defaults included. A URL is given as the
+ * owner's own clients give it, as `{ connectionString }`.
+ */
+function target(config: string | pg.ClientConfig) {
+  const client = new pg.Client(typeof config === "string" ? { connectionString: config } : config);
+  return { user: client.user, password: client.password, database: client.database, host: client.host, port: client.port };
+}
+
+/** How a client made from `config` reaches its server: TLS, its negotiation, host, port and the name it gives. */
+function transport(config: string | pg.ClientConfig) {
+  const client = new pg.Client(typeof config === "string" ? { connectionString: config } : config) as unknown as {
+    connectionParameters: { ssl: unknown; sslnegotiation: unknown; host: string; port: number };
+    getStartupConf(): Record<string, string>;
+  };
+  const { ssl, sslnegotiation, host, port } = client.connectionParameters;
+  return { ssl, sslnegotiation, host, port, application_name: client.getStartupConf().application_name };
+}
+
+/** The startup packet node-postgres would send for `config`, which pg's Client builds and @types/pg leaves out. */
+function startupPacket(config: pg.ClientConfig): Record<string, string> {
+  return (new pg.Client(config) as unknown as { getStartupConf(): Record<string, string> }).getStartupConf();
+}
+
+/** `fn` with the PG variables a connection string falls back on set as given, and put back after. */
+function withPgEnv<T>(env: Record<string, string | undefined>, fn: () => T): T {
+  const saved = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+  try {
+    for (const [k, v] of Object.entries(env)) v === undefined ? delete process.env[k] : (process.env[k] = v);
+    return fn();
+  } finally {
+    for (const [k, v] of Object.entries(saved)) v === undefined ? delete process.env[k] : (process.env[k] = v);
+  }
+}
+
+describe("appPoolConfig", () => {
+  const settings = (url: string) => ({ DATABASE_URL: url, appRole: "hoard_app", secretKey: DEVELOPMENT_SECRET_KEY });
+  const password = appRolePassword(DEVELOPMENT_SECRET_KEY, "hoard_app");
+
+  test("logs in as the app's role with its derived password, to the owner's host, port and database, keeping sslmode", () => {
+    const url = "postgres://hoard:owner-secret-9c1e@postgres:5432/hoard?sslmode=verify-full";
+    const config = appPoolConfig(settings(url));
+    assert.deepEqual(target(config), { ...target(url), user: "hoard_app", password });
+    assert.deepEqual(config.ssl, {});
+    assert.ok(!JSON.stringify(config).includes("owner-secret-9c1e"));
+    assert.equal(config.options, startupOptions());
+  });
+
+  test("reaches the owner's own database for every form node-postgres reads: no path, a query user, PGDATABASE, no host and its dummy host", () => {
+    withPgEnv({ PGDATABASE: undefined, PGUSER: undefined, PGHOST: undefined }, () => {
+      for (const url of [
+        "postgres://campaigns:example@localhost:5432",
+        "postgres://x:pw@localhost:5432?user=owner",
+        "postgres:///hoard?host=/var/run/postgresql",
+        "postgres://hoard:pw@/hoard?host=/var/run/postgresql",
+        "postgres:///?host=/socket/dir",
+      ]) {
+        assert.deepEqual(target(appPoolConfig(settings(url))), { ...target(url), user: "hoard_app", password }, url);
+      }
+    });
+    withPgEnv({ PGDATABASE: "from_env", PGUSER: undefined }, () => {
+      const url = "postgres://campaigns:example@localhost:5432";
+      assert.equal(target(url).database, "from_env");
+      assert.equal(target(appPoolConfig(settings(url))).database, "from_env");
+    });
+  });
+
+  test("sends no field of DATABASE_URL's query in the startup packet that could outrank a pin or the app's login", () => {
+    const url =
+      "postgres://hoard:pw@postgres/hoard?user=hoard&password=pw&options=-c%20search_path%3Dx&statement_timeout=5&lock_timeout=5&idle_in_transaction_session_timeout=5&database=other&application_name=hoard";
+    assert.deepEqual(startupPacket(appPoolConfig(settings(url))), { user: "hoard_app", database: "hoard", application_name: "hoard", options: startupOptions() });
+  });
+
+  test("a connectionString in DATABASE_URL's query moves neither the app's pool nor the owner's reading of the URL", () => {
+    const nested = "postgres://other:other-secret-5d2a@elsewhere:6543/otherdb?options=-c%20row_security%3Doff&replication=database";
+    const url = `postgres://hoard:pw@postgres:5432/hoard?connectionString=${encodeURIComponent(nested)}&replication=database`;
+    assert.deepEqual(target(url), { user: "hoard", password: "pw", database: "hoard", host: "postgres", port: 5432 });
+    const config = appPoolConfig(settings(url));
+    assert.deepEqual(target(config), { ...target(url), user: "hoard_app", password });
+    assert.deepEqual(startupPacket(config), { user: "hoard_app", database: "hoard", options: startupOptions() });
+    assert.ok(!JSON.stringify(config).includes("other-secret-5d2a"));
+  });
+
+  test("keeps every field the owner's connection reaches its server with: TLS, its negotiation, a socket host, the port and the application's name", () => {
+    withPgEnv({ PGSSLMODE: undefined, PGAPPNAME: undefined, PGHOST: undefined, PGPORT: undefined }, () => {
+      for (const url of [
+        "postgres://hoard:pw@db.internal:6543/hoard?sslmode=verify-full&sslnegotiation=direct&application_name=hoard-web",
+        "postgres://hoard:pw@db.internal/hoard?sslmode=disable&fallback_application_name=hoard-fallback",
+        "postgres://hoard:pw@db.internal/hoard?sslmode=no-verify",
+        "postgres:///hoard?host=/var/run/postgresql&port=5433",
+      ]) {
+        assert.deepEqual(transport(appPoolConfig(settings(url))), transport(url), url);
+      }
+    });
+    withPgEnv({ PGSSLMODE: "require", PGAPPNAME: "from-env" }, () => {
+      const url = "postgres://hoard:pw@db.internal/hoard";
+      assert.deepEqual(transport(appPoolConfig(settings(url))), { ...transport(url), ssl: true, application_name: "from-env" });
+    });
+  });
+
+  test("pins every setting of PINNED_SETTINGS, with a space in a value escaped and an empty value kept, and lists no setting twice", () => {
+    const options = startupOptions();
+    assert.ok(options.includes("-c default_transaction_isolation=read\\ committed "), options);
+    assert.ok(options.includes("-c DateStyle=ISO,\\ MDY "), options);
+    assert.ok(options.includes("-c search_path=public,pg_temp "), options);
+    assert.ok(options.includes("-c local_preload_libraries= "), options);
+    assert.equal(options.split(/(?<!\\) /).length, 2 * Object.keys(PINNED_SETTINGS).length);
+    for (const name of Object.keys(PINNED_SETTINGS)) assert.equal(HARMLESS_SETTINGS[name], undefined, name);
+    for (const [name, why] of Object.entries(HARMLESS_SETTINGS)) assert.ok(why.length > 0, name);
+  });
+});
+
+describe("checkAppRole", () => {
+  const answering = (row: Record<string, unknown> | undefined) => ({ query: async (text: string) => (assert.equal(text, APP_ROLE_CHECK), { rows: row ? [row] : [] }) }) as unknown as pg.Pool;
+  const app = { role: "hoard_app", superuser: false, bypassrls: false, creates: false, owns: false };
+
+  test("passes the app's own role", async () => {
+    await checkAppRole(answering(app), "hoard_app");
+  });
+
+  test("refuses another role, a superuser, a role that bypasses row-level security, creates in public or owns anything", async () => {
+    await assert.rejects(checkAppRole(answering({ ...app, role: "hoard" }), "hoard_app"), /logs in as another role than hoard_app/);
+    await assert.rejects(checkAppRole(answering(undefined), "hoard_app"), /logs in as another role than hoard_app/);
+    await assert.rejects(checkAppRole(answering({ ...app, superuser: true }), "hoard_app"), /is a superuser/);
+    await assert.rejects(checkAppRole(answering({ ...app, bypassrls: true }), "hoard_app"), /bypasses row-level security/);
+    await assert.rejects(checkAppRole(answering({ ...app, creates: true }), "hoard_app"), /can create in the public schema/);
+    await assert.rejects(checkAppRole(answering({ ...app, owns: true }), "hoard_app"), /^Error: Refusing to serve requests: the database pool owns database objects\.$/);
   });
 });
 
@@ -56,6 +241,12 @@ describe("db/schema.sql", () => {
   test("creates only with `if not exists`, so it can run on any database", () => {
     for (const create of sql.match(/create\s+(?:unique\s+)?(?:table|index|extension|type|sequence)\b[^;]*/gi) ?? []) {
       assert.match(create, /if not exists/i, create.trim().split("\n")[0]);
+    }
+  });
+
+  test("makes each policy and trigger again, dropping it first, since neither has `if not exists`", () => {
+    for (const [, kind, name] of sql.matchAll(/create\s+(policy|trigger)\s+(\w+)/gi)) {
+      assert.match(sql, new RegExp(`drop\\s+${kind}\\s+if\\s+exists\\s+${name}\\s`, "i"), `${kind} ${name}`);
     }
   });
 });

@@ -1,5 +1,6 @@
 import pg from "pg";
 import { loadConfig, type Config } from "./config.ts";
+import { APP_ROLE_CHECK, type AppRoleAnswer } from "./db.ts";
 
 /**
  * What the unit tests share: a development config and a pool that can
@@ -9,12 +10,33 @@ import { loadConfig, type Config } from "./config.ts";
  */
 export const DEAD_DATABASE_PASSWORD = "canary-db-password-5d1f";
 
+/**
+ * The app's database role in every test database on a cluster, with the
+ * development key, so they all agree on its password and no run leaves a
+ * role behind for each scratch database (docs/design/m2-campaigns.md,
+ * section 2). Both harnesses that spawn a server pass it.
+ */
+export const TEST_APP_ROLE = "hoard_test_app";
+
 export function testConfig(env: NodeJS.ProcessEnv = {}): Config {
   return loadConfig({ NODE_ENV: "development", DATABASE_URL: `postgres://hoard:${DEAD_DATABASE_PASSWORD}@127.0.0.1:1/hoard`, ...env });
 }
 
-export function deadPool(): pg.Pool {
-  return new pg.Pool({ connectionString: `postgres://hoard:${DEAD_DATABASE_PASSWORD}@127.0.0.1:1/hoard`, connectionTimeoutMillis: 1_000 });
+/** How the app's own role answers buildApp()'s check of its pool. */
+export function appRoleAnswer(role: string): { rows: AppRoleAnswer[]; rowCount: number } {
+  return { rows: [{ role, superuser: false, bypassrls: false, creates: false, owns: false }], rowCount: 1 };
+}
+
+/**
+ * The dead pool, which answers buildApp()'s check of its role as testConfig()'s
+ * app role would, since no unit test reaches a database. Every other query
+ * fails as a database that does not answer.
+ */
+export function deadPool(role = testConfig().appRole): pg.Pool {
+  const pool = new pg.Pool({ connectionString: `postgres://hoard:${DEAD_DATABASE_PASSWORD}@127.0.0.1:1/hoard`, connectionTimeoutMillis: 1_000 });
+  const query = pool.query.bind(pool) as (text: unknown, values?: unknown) => Promise<unknown>;
+  Object.assign(pool, { query: (text: unknown, values?: unknown) => (text === APP_ROLE_CHECK ? Promise.resolve(appRoleAnswer(role)) : query(text, values)) });
+  return pool;
 }
 
 /** Every line the app logged, as written. */

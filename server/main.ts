@@ -1,19 +1,25 @@
 import { effectiveSignupMode, storedSignupMode } from "./accounts/signupMode.ts";
 import { buildApp } from "./app.ts";
 import { hasEmail, loadConfig } from "./config.ts";
-import { applySchema, closePool, getPool } from "./db.ts";
-import { serializeError } from "./log.ts";
+import { closePool, getPool, prepareDatabase, type BootLog } from "./db.ts";
+import { scrubLine, serializeError } from "./log.ts";
 import { shutDown } from "./shutdown.ts";
+
+/** The boot's lines before the app's logger exists, in the shape that logger writes. */
+const bootLog: BootLog = {
+  warn: (fields, msg) => process.stdout.write(scrubLine(JSON.stringify({ level: 40, time: Date.now(), msg, ...fields }))),
+};
 
 /**
  * Boot: configuration, database, server, graceful shutdown
  * (server/shutdown.ts). A bad setting or an unreachable database stops the
- * boot here, before anything listens.
+ * boot here, before anything listens. The schema runs as the owner, and
+ * only then does the runtime pool open, as the app's own role.
  */
 async function boot() {
   const config = loadConfig();
-  const pool = getPool(config.DATABASE_URL);
-  await applySchema(pool);
+  await prepareDatabase(config, bootLog);
+  const pool = getPool(config);
   const app = await buildApp({ config, pool });
   // A stored `open` on a server without email reads as `invite`, so the
   // line says both, for an owner who set open and then removed SMTP.

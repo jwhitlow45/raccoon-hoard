@@ -11,9 +11,8 @@ import { buildApp, mailQueueOf } from "../app.ts";
 import { limitKey } from "../auth/budgets.ts";
 import { withTx } from "../auth/tx.ts";
 import { loadConfig } from "../config.ts";
-import { runSchema } from "../db.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
-import { accountWithPassword, EMAIL_ORIGIN, emailConfig, freshIp, latch, linkToken, mailSettled, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
+import { accountWithPassword, EMAIL_ORIGIN, emailConfig, freshIp, latch, linkToken, mailSettled, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
@@ -50,14 +49,14 @@ const canaries: string[] = [PASSWORD, NEW_PASSWORD];
 before(async () => {
   db = await scratchDatabase();
   pool = testPool({ connectionString: db.url });
-  await runSchema(pool);
+  await prepareTestDatabase(db.url);
   transport = new FakeTransport();
   otherTransport = new FakeTransport();
   transport.auto = true;
   otherTransport.auto = true;
   app = await buildApp({ config: emailConfig(db.url), pool, log, dist: null, hasher, transport });
   other = await buildApp({ config: emailConfig(db.url), pool, log, dist: null, hasher, transport: otherTransport });
-  const plainConfig = loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, PUBLIC_ORIGIN: EMAIL_ORIGIN });
+  const plainConfig = loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE, PUBLIC_ORIGIN: EMAIL_ORIGIN });
   plains = await Promise.all(plainHashers.map((h) => buildApp({ config: plainConfig, pool, log, dist: null, hasher: h })));
 });
 

@@ -7,9 +7,8 @@ import pg from "pg";
 import { randomToken, sha256 } from "#core/server/tokens.ts";
 import { buildApp, CLEANUP_MS } from "../app.ts";
 import { loadConfig, type Config } from "../config.ts";
-import { runSchema } from "../db.ts";
 import { CLEAR_SITE_DATA } from "../http/account.ts";
-import { accountWithPassword, insertAccount, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
+import { accountWithPassword, insertAccount, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 import { COOKIE_MAX_AGE_S, endSessions, PREVIOUS_TOKEN_SIGN_OUT_S, SESSION_CAP, SessionStore, type EndTarget, type SessionRequest, type SessionRow } from "./sessions.ts";
 import { withTx, type Queryable } from "./tx.ts";
@@ -41,8 +40,8 @@ const canaries: string[] = [];
 before(async () => {
   db = await scratchDatabase();
   pool = testPool({ connectionString: db.url });
-  await runSchema(pool);
-  config = loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url });
+  await prepareTestDatabase(db.url);
+  config = loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE });
   app = await buildApp({ config, pool, log, dist: null });
   store = new SessionStore(pool, { name: "hoard", secure: false });
 });
@@ -585,6 +584,7 @@ describe("the production cookie", () => {
     const prodConfig = loadConfig({
       NODE_ENV: "production",
       DATABASE_URL: db.url,
+      DATABASE_APP_ROLE: TEST_APP_ROLE,
       PUBLIC_ORIGIN: "https://hoard.example.com",
       EGRESS_STRICT_PROXY: "http://egress:3128",
       EGRESS_PUBLIC_PROXY: "http://egress:3129",

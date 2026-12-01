@@ -4,8 +4,7 @@ import { after, before, test } from "node:test";
 import fc from "fast-check";
 import pg from "pg";
 import { runSettings } from "#core/testing/property.ts";
-import { runSchema } from "../db.ts";
-import { scratchDatabase, testPool } from "../itesting.ts";
+import { prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
 import { SlowLimits } from "./ratelimit.ts";
 import { withTx } from "./tx.ts";
 
@@ -30,7 +29,7 @@ before(async () => {
   db = await scratchDatabase();
   // Two app instances, each with enough connections that no reservation waits for one.
   pools = [testPool({ connectionString: db.url, max: 12 }), testPool({ connectionString: db.url, max: 12 })];
-  await runSchema(pools[0]!);
+  await prepareTestDatabase(db.url);
 });
 
 after(async () => {

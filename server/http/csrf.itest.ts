@@ -9,9 +9,8 @@ import { mintInvite } from "../accounts/invites.ts";
 import { buildApp } from "../app.ts";
 import { withTx } from "../auth/tx.ts";
 import { DEVELOPMENT_ORIGIN, loadConfig } from "../config.ts";
-import { runSchema } from "../db.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
-import { accountWithPassword, EMAIL_ORIGIN, emailConfig, freshIp, mailSettled, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
+import { accountWithPassword, EMAIL_ORIGIN, emailConfig, freshIp, mailSettled, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
@@ -34,8 +33,8 @@ const hasher = new TestHasher();
 before(async () => {
   db = await scratchDatabase();
   pool = testPool({ connectionString: db.url });
-  await runSchema(pool);
-  app = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url }), pool, log: new LogCapture(), dist: null, hasher });
+  await prepareTestDatabase(db.url);
+  app = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE }), pool, log: new LogCapture(), dist: null, hasher });
   const transport = new FakeTransport();
   transport.auto = true;
   mailApp = await buildApp({ config: emailConfig(db.url), pool, log: new LogCapture(), dist: null, hasher, transport });

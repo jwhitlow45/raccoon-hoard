@@ -7,7 +7,7 @@ import { effectiveSignupMode, setSignupMode, storedSignupMode } from "./accounts
 import { endSessions, type SessionLog } from "./auth/sessions.ts";
 import { withTx, type Queryable } from "./auth/tx.ts";
 import { hasEmail, loadConfig, type Config } from "./config.ts";
-import { applySchema, closePool, getPool } from "./db.ts";
+import { closePool, getOwnerPool, runSchemaOn } from "./db.ts";
 import { scrubLine, scrubText, serializeError } from "./log.ts";
 import { testEmail } from "./mail/texts.ts";
 import { createMailTransport, describeSendFailure, responseCodeOf } from "./mail/transport.ts";
@@ -57,6 +57,11 @@ class CommandFailed extends Error {}
 /** One line for stderr, scrubbed as the server's log lines are. */
 function record(msg: string, fields: Record<string, unknown>): void {
   process.stderr.write(scrubLine(JSON.stringify({ level: 30, time: Date.now(), msg, ...fields })));
+}
+
+/** A warning from the schema run, such as the settings it removed from the app's role, in the line the server's boot writes. */
+function schemaWarning(warning: string): void {
+  process.stderr.write(scrubLine(JSON.stringify({ level: 40, time: Date.now(), msg: "schema warning", warning })));
 }
 
 const stderrLog: SessionLog = { info: (fields, msg) => record(msg, fields) };
@@ -154,8 +159,8 @@ function modeSentence(mode: SignupMode): string {
 }
 
 /**
- * Leading flags. `--no-schema` skips applySchema, as RaccoonVTT's does: the
- * running server has applied it already.
+ * Leading flags. `--no-schema` skips the schema run, as RaccoonVTT's does:
+ * the running server has applied it already.
  */
 function splitFlags(args: string[]): { noSchema: boolean; rest: string[] } {
   let i = 0;
@@ -191,9 +196,11 @@ async function main(argv: string[]): Promise<void> {
   }
   // The only command that needs no database.
   if (command === "test-email") return sendTestEmail(config, rest);
-  const pool = getPool(config.DATABASE_URL);
+  // The owner's login, which row-level security does not bind, since the
+  // command acts for the server's owner across every campaign.
+  const pool = getOwnerPool(config.DATABASE_URL);
   try {
-    if (!noSchema) await applySchema(pool);
+    if (!noSchema) await runSchemaOn(pool, config.appRole, schemaWarning);
     switch (command) {
       case "invite": {
         const opts = inviteOptions(rest);

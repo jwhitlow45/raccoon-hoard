@@ -13,6 +13,7 @@ import { HttpError, sendHttpError } from "./auth/http.ts";
 import { registerRequestLimits, RequestLimited, SlowLimits } from "./auth/ratelimit.ts";
 import { assertCookieSettings, cookieSettings, SessionStore } from "./auth/sessions.ts";
 import { hasEmail, type Config } from "./config.ts";
+import { checkAppRole } from "./db.ts";
 import { createStrictEgress } from "./egress.ts";
 import { registerAccountRoutes } from "./http/account.ts";
 import type { AuthDeps } from "./http/deps.ts";
@@ -28,6 +29,7 @@ import { createMailTransport, type MailTransport } from "./mail/transport.ts";
 
 export type AppDeps = {
   config: Config;
+  /** The runtime pool, logged in as the app's own role (`config.appRole`), never as the owner. */
   pool: pg.Pool;
   /** Where log lines go. Tests pass a capture. Unset, they go to stdout, except under NODE_ENV=test, which logs nothing. */
   log?: LogDestination;
@@ -72,6 +74,10 @@ export function mailQueueOf(app: FastifyInstance): MailQueue | null {
  * The shape of raccoon-vtt's server/app.ts at commit d2768be0.
  */
 export async function buildApp({ config, pool, log, dist, hasher = new PasswordHasher(DEFAULT_HASHING_QUEUE), transport, strict }: AppDeps): Promise<FastifyInstance> {
+  // Row-level security binds every role but the owner, so an app handed the
+  // owner's pool would read every campaign (docs/design/m2-campaigns.md,
+  // section 2).
+  await checkAppRole(pool, config.appRole);
   const cookie = cookieSettings(config);
   assertCookieSettings(config, cookie);
   const sessions = new SessionStore(pool, cookie);

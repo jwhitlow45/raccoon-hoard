@@ -8,8 +8,7 @@ import { buildApp } from "../app.ts";
 import { addressHmac, addressKey } from "../auth/addressKey.ts";
 import { limitKey } from "../auth/budgets.ts";
 import { loadConfig, type Config } from "../config.ts";
-import { runSchema } from "../db.ts";
-import { accountWithPassword, freshIp, latch, recordingPool, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
+import { accountWithPassword, freshIp, latch, prepareTestDatabase, recordingPool, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
@@ -35,8 +34,8 @@ const canaries: string[] = [PASSWORD];
 before(async () => {
   db = await scratchDatabase();
   pool = testPool({ connectionString: db.url });
-  await runSchema(pool);
-  config = loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url });
+  await prepareTestDatabase(db.url);
+  config = loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE });
   app = await buildApp({ config, pool, log, dist: null, hasher });
 });
 

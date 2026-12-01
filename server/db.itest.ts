@@ -3,12 +3,22 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { after, before, describe, test } from "node:test";
 import pg from "pg";
-import { applySchema, runSchema } from "./db.ts";
-import { scratchDatabase, testPool } from "./itesting.ts";
+import { runSchemaOn } from "./db.ts";
+import { ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE } from "./itesting.ts";
 
 /** Milestone 0's db/schema.sql, word for word: the file a database of format 1 was first set up with. */
 async function milestone0Schema(): Promise<string> {
   return readFile(new URL("./fixtures/schema-m0.sql", import.meta.url), "utf8");
+}
+
+/** Milestone 1's db/schema.sql, word for word: the accounts, before campaigns. */
+async function milestone1Schema(): Promise<string> {
+  return readFile(new URL("./fixtures/schema-m1.sql", import.meta.url), "utf8");
+}
+
+/** The schema as the server's boot runs it, as the owner, for the tests' app role. */
+function runSchema(pool: pg.Pool): Promise<void> {
+  return runSchemaOn(pool, TEST_APP_ROLE);
 }
 
 /** Every column of the account tables, with whether it may be null, as docs/design/m1-accounts.md section 1 gives them. */
@@ -55,11 +65,35 @@ const ACCOUNT_COLUMNS: Record<string, Record<string, "null" | "not null">> = {
     created_at: "not null",
     expires_at: "not null",
     used_at: "null",
+    campaign_invite_id: "null",
   },
   rate_events: { key: "not null", at: "not null" },
 };
 
 const ACCOUNT_INDEXES = ["auth_sessions_user", "auth_sessions_previous", "email_tokens_user", "email_tokens_email", "rate_events_key_at"];
+
+/** Every column of the campaign tables, as docs/design/m2-campaigns.md section 1 gives them. */
+const CAMPAIGN_COLUMNS: Record<string, Record<string, "null" | "not null">> = {
+  campaigns: { id: "not null", name: "not null", created_by: "null", created_at: "not null", archived_at: "null" },
+  campaign_members: { campaign_id: "not null", account_id: "not null", role: "not null", joined_at: "not null" },
+  campaign_invites: {
+    id: "not null",
+    campaign_id: "not null",
+    created_by: "not null",
+    role: "not null",
+    token_hash: "not null",
+    code_hash: "null",
+    code_expires_at: "null",
+    by_email: "not null",
+    max_uses: "not null",
+    uses: "not null",
+    created_at: "not null",
+    expires_at: "not null",
+    revoked_at: "null",
+  },
+};
+
+const CAMPAIGN_INDEXES = ["campaign_members_account", "campaign_invites_campaign"];
 
 async function columnsOf(pool: pg.Pool, table: string): Promise<Record<string, "null" | "not null">> {
   const { rows } = await pool.query<{ column_name: string; is_nullable: string }>(
@@ -70,11 +104,11 @@ async function columnsOf(pool: pg.Pool, table: string): Promise<Record<string, "
 }
 
 async function assertAccountTables(pool: pg.Pool): Promise<void> {
-  for (const [table, columns] of Object.entries(ACCOUNT_COLUMNS)) {
+  for (const [table, columns] of Object.entries({ ...ACCOUNT_COLUMNS, ...CAMPAIGN_COLUMNS })) {
     assert.deepEqual(await columnsOf(pool, table), columns, table);
   }
   const { rows } = await pool.query<{ indexname: string }>("select indexname from pg_indexes where schemaname = 'public'");
-  for (const name of ACCOUNT_INDEXES) assert.ok(rows.some((r) => r.indexname === name), `index ${name}`);
+  for (const name of [...ACCOUNT_INDEXES, ...CAMPAIGN_INDEXES]) assert.ok(rows.some((r) => r.indexname === name), `index ${name}`);
 }
 
 async function signupMode(pool: pg.Pool): Promise<{ signup_mode: string }[]> {
@@ -87,7 +121,7 @@ describe("db/schema.sql on a fresh database", () => {
 
   before(async () => {
     db = await scratchDatabase();
-    pool = testPool({ connectionString: db.url });
+    pool = ownerPool(db.url);
   });
 
   after(async () => {
@@ -118,7 +152,7 @@ describe("db/schema.sql on milestone 0's database", () => {
 
   before(async () => {
     db = await scratchDatabase();
-    pool = testPool({ connectionString: db.url });
+    pool = ownerPool(db.url);
   });
 
   after(async () => {
@@ -126,7 +160,7 @@ describe("db/schema.sql on milestone 0's database", () => {
     await db?.drop();
   });
 
-  test("adds the account tables and keeps the database's facts and format 1", async () => {
+  test("adds the account and campaign tables and keeps the database's facts and format 1", async () => {
     await pool.query(await milestone0Schema());
     const first = await pool.query<{ created_at: Date }>("select created_at from server_facts");
     await runSchema(pool);
@@ -158,7 +192,7 @@ describe("the account tables refuse rows that break their rules", () => {
 
   before(async () => {
     db = await scratchDatabase();
-    pool = testPool({ connectionString: db.url });
+    pool = ownerPool(db.url);
     await runSchema(pool);
   });
 
@@ -267,18 +301,157 @@ describe("the account tables refuse rows that break their rules", () => {
   });
 });
 
-describe("two servers booting at once", () => {
-  test("both apply the schema to one fresh database, one after the other, through the lock", async () => {
+describe("a database upgraded from Postgres 14", () => {
+  test("loses the grant that let every role create in public", async () => {
     const db = await scratchDatabase();
-    const pools = [testPool({ connectionString: db.url }), testPool({ connectionString: db.url })];
+    const pool = ownerPool(db.url);
+    const publicCreates = async () =>
+      (await pool.query<{ n: number }>("select count(*)::int as n from pg_namespace n, aclexplode(n.nspacl) a where n.nspname = 'public' and a.grantee = 0 and a.privilege_type = 'CREATE'")).rows[0]?.n;
     try {
-      await Promise.all(pools.map((p) => applySchema(p)));
-      const facts = await pools[0]!.query<{ n: string }>("select count(*) as n from server_facts");
-      assert.equal(facts.rows[0]?.n, "1");
-      assert.equal((await signupMode(pools[0]!)).length, 1);
+      await pool.query("grant create on schema public to public");
+      assert.equal(await publicCreates(), 1);
+      await runSchema(pool);
+      assert.equal(await publicCreates(), 0);
     } finally {
-      await Promise.all(pools.map((p) => p.end()));
+      await pool.end();
       await db.drop();
     }
+  });
+});
+
+describe("two servers booting at once", () => {
+  test("both apply the schema to one fresh database, one after the other, through the lock, and both log in", async () => {
+    const db = await scratchDatabase();
+    const pool = ownerPool(db.url);
+    try {
+      await Promise.all([prepareTestDatabase(db.url), prepareTestDatabase(db.url)]);
+      const facts = await pool.query<{ n: string }>("select count(*) as n from server_facts");
+      assert.equal(facts.rows[0]?.n, "1");
+      assert.equal((await signupMode(pool)).length, 1);
+    } finally {
+      await pool.end();
+      await db.drop();
+    }
+  });
+});
+
+describe("db/schema.sql on milestone 1's database", () => {
+  let db: Awaited<ReturnType<typeof scratchDatabase>>;
+  let pool: pg.Pool;
+
+  before(async () => {
+    db = await scratchDatabase();
+    pool = ownerPool(db.url);
+  });
+
+  after(async () => {
+    await pool?.end();
+    await db?.drop();
+  });
+
+  test("adds the campaign tables to a database of accounts, keeping its rows and format 1", async () => {
+    await pool.query(await milestone1Schema());
+    const id = randomUUID();
+    await pool.query("insert into users (id, email, display_name, password_hash) values ($1, 'bree@example.com', 'Bree', 'x')", [id]);
+    await pool.query("update server_settings set signup_mode = 'closed'");
+    await runSchema(pool);
+    await assertAccountTables(pool);
+    const facts = await pool.query<{ database_format: number }>("select database_format from server_facts");
+    assert.deepEqual(facts.rows, [{ database_format: 1 }]);
+    assert.deepEqual((await pool.query("select email from users where id = $1", [id])).rows, [{ email: "bree@example.com" }]);
+    assert.deepEqual(await signupMode(pool), [{ signup_mode: "closed" }]);
+  });
+
+  test("milestone 1's file still applies to it, going back", async () => {
+    await pool.query(await milestone1Schema());
+    await runSchema(pool);
+    await assertAccountTables(pool);
+  });
+});
+
+describe("the campaign tables refuse rows that break their rules", () => {
+  let db: Awaited<ReturnType<typeof scratchDatabase>>;
+  let pool: pg.Pool;
+  let dm: string;
+  let campaign: string;
+  const hash = (n: number) => Buffer.alloc(32, n);
+  const later = "now() + interval '7 days'";
+  const CHECK = "23514";
+  const FOREIGN_KEY = "23503";
+
+  before(async () => {
+    db = await scratchDatabase();
+    pool = ownerPool(db.url);
+    await runSchema(pool);
+    dm = randomUUID();
+    campaign = randomUUID();
+    await pool.query("insert into users (id, email, display_name, password_hash) values ($1, 'dm@example.com', 'Bree', 'x')", [dm]);
+    await pool.query("insert into campaigns (id, name, created_by) values ($1, 'Lanterns of Vel', $2)", [campaign, dm]);
+    await pool.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, 'dm')", [campaign, dm]);
+  });
+
+  after(async () => {
+    await pool?.end();
+    await db?.drop();
+  });
+
+  async function refuses(sql: string, values: unknown[], code: string, why: string): Promise<void> {
+    await assert.rejects(pool.query(sql, values), (err: { code?: string }) => err.code === code, why);
+  }
+
+  const invite = `insert into campaign_invites (id, campaign_id, created_by, role, token_hash, code_hash, code_expires_at, by_email, max_uses, uses, expires_at)
+                  values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, ${later})`;
+  const soon = new Date(Date.now() + 86_400_000);
+
+  test("an invite's role, uses and code follow D-261201-8 and the email rule", async () => {
+    const make = (n: number, role: string, code: boolean, byEmail: boolean, maxUses: number, uses = 0) =>
+      [randomUUID(), campaign, dm, role, hash(n), code ? hash(100 + n) : null, code ? soon : null, byEmail, maxUses, uses];
+    await refuses(invite, make(1, "dm", false, false, 2), CHECK, "a DM invite for 2");
+    await refuses(invite, make(2, "dm", true, false, 1), CHECK, "a code on a DM invite");
+    await refuses(invite, make(3, "player", true, true, 1), CHECK, "a code on an email invite");
+    await refuses(invite, make(4, "viewer", false, true, 2), CHECK, "an email invite for 2");
+    await refuses(invite, make(5, "player", true, false, 6, 7), CHECK, "uses past the limit");
+    await refuses(invite, make(6, "player", true, false, 51), CHECK, "51 people");
+    await refuses(invite, make(7, "owner", false, false, 1), CHECK, "a role that is none of the three");
+    await refuses(invite, [randomUUID(), campaign, dm, "player", hash(8), hash(108), null, false, 6, 0], CHECK, "a code with no expiry");
+    for (const args of [make(10, "dm", false, false, 1), make(11, "player", true, false, 50), make(12, "viewer", false, true, 1)]) await pool.query(invite, args);
+    const used = make(13, "player", false, false, 1, 1);
+    await pool.query(invite, used);
+    await refuses("update campaign_invites set uses = uses + 1 where id = $1", [used[0]], CHECK, "one use past the last");
+  });
+
+  test("a member has one of the three roles, once per campaign", async () => {
+    await refuses("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, 'owner')", [campaign, dm], CHECK, "an unknown role");
+    await refuses("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, 'player')", [campaign, dm], "23505", "a second row for one member");
+    await refuses("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, 'player')", [randomUUID(), dm], FOREIGN_KEY, "no such campaign");
+  });
+
+  test("a sign-up link carries a campaign invite only in place of a sign-up invite", async () => {
+    const inviteId = randomUUID();
+    await pool.query(invite, [inviteId, campaign, dm, "player", hash(20), null, null, false, 6, 0]);
+    const signupInvite = randomUUID();
+    await pool.query(`insert into signup_invites (id, token_hash, max_uses, expires_at) values ($1, $2, 1, ${later})`, [signupInvite, hash(21)]);
+    const link = `insert into email_tokens (token_hash, purpose, email, user_id, auth_epoch, signup_invite_id, campaign_invite_id, expires_at) values ($1, $2, 'cael@example.com', $3, $4, $5, $6, ${later})`;
+    await refuses(link, [hash(22), "reset", dm, 1, null, inviteId], CHECK, "a reset link with a campaign invite");
+    await refuses(link, [hash(23), "signup", null, null, signupInvite, inviteId], CHECK, "both invites");
+    await pool.query(link, [hash(24), "signup", null, null, null, inviteId]);
+    await pool.query("delete from campaign_invites where id = $1", [inviteId]);
+    assert.equal((await pool.query("select 1 from email_tokens where token_hash = $1", [hash(24)])).rowCount, 0, "the link goes with its invite");
+  });
+
+  test("deleting a campaign takes its members and invites, and deleting an account the invites it made", async () => {
+    const other = randomUUID();
+    await pool.query("insert into users (id, email, display_name, password_hash) values ($1, 'cael@example.com', 'Cael', 'x')", [other]);
+    const doomed = randomUUID();
+    await pool.query("insert into campaigns (id, name, created_by) values ($1, 'Doomed', $2)", [doomed, other]);
+    await pool.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, 'dm')", [doomed, other]);
+    await pool.query(invite, [randomUUID(), doomed, other, "player", hash(30), null, null, false, 6, 0]);
+    await pool.query(invite, [randomUUID(), campaign, other, "player", hash(31), null, null, false, 6, 0]);
+    await pool.query("delete from campaigns where id = $1", [doomed]);
+    for (const table of ["campaign_members", "campaign_invites"]) {
+      assert.equal((await pool.query(`select 1 from ${table} where campaign_id = $1`, [doomed])).rowCount, 0, table);
+    }
+    await pool.query("delete from users where id = $1", [other]);
+    assert.equal((await pool.query("select 1 from campaign_invites where created_by = $1", [other])).rowCount, 0);
   });
 });

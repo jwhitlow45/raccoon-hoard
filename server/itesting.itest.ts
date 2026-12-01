@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import pg from "pg";
-import { DATABASE_URL, ignoreTerminated, scratchDatabase, testPool } from "./itesting.ts";
+import { DATABASE_URL, ignoreTerminated, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "./itesting.ts";
 
 /** Whether a database of that name still exists on the server. */
 async function exists(name: string): Promise<boolean> {
@@ -19,8 +19,25 @@ function nameOf(url: string): string {
 }
 
 describe("the integration tests' own helpers", () => {
+  test("a test pool logs in as the app's role, and an owner pool as the owner in DATABASE_URL", async () => {
+    const db = await scratchDatabase();
+    await prepareTestDatabase(db.url);
+    const app = testPool({ connectionString: db.url });
+    const owner = ownerPool(db.url);
+    try {
+      const who = "select current_user as role, current_database() as db";
+      assert.deepEqual((await app.query(who)).rows, [{ role: TEST_APP_ROLE, db: nameOf(db.url) }]);
+      assert.deepEqual((await owner.query(who)).rows, [{ role: new URL(DATABASE_URL).username, db: nameOf(db.url) }]);
+    } finally {
+      await app.end();
+      await owner.end();
+      await db.drop();
+    }
+  });
+
   test("a test pool lives on when its idle backend is ended from outside", async () => {
     const db = await scratchDatabase();
+    await prepareTestDatabase(db.url);
     const pool = testPool({ connectionString: db.url });
     try {
       const client = await pool.connect();

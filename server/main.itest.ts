@@ -9,8 +9,9 @@ import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
 import pg from "pg";
 import { setSignupMode } from "./accounts/signupMode.ts";
-import { runSchema } from "./db.ts";
-import { scratchDatabase, testPool } from "./itesting.ts";
+import { DEVELOPMENT_SECRET_KEY } from "./config.ts";
+import { prepareDatabase } from "./db.ts";
+import { asOwner, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool, Throwaways } from "./itesting.ts";
 
 /**
  * The boot line `sign-up mode` (docs/design/m1-accounts.md, section 2 and
@@ -26,7 +27,7 @@ let mailDir: string;
 before(async () => {
   db = await scratchDatabase();
   pool = testPool({ connectionString: db.url });
-  await runSchema(pool);
+  await prepareTestDatabase(db.url);
   mailDir = mkdtempSync(path.join(tmpdir(), "hoard-boot-mail-"));
 });
 
@@ -49,20 +50,28 @@ function freePort(): Promise<number> {
 
 /** Boots the server, returns its `sign-up mode` line, and stops it. */
 async function bootLine(env: Record<string, string> = {}): Promise<Record<string, unknown>> {
+  const lines = await bootLines(env);
+  return lines.at(-1)!;
+}
+
+/** Boots the server, returns every stdout line up to its `sign-up mode` line, and stops it. */
+async function bootLines(env: Record<string, string> = {}): Promise<Record<string, unknown>[]> {
   const child = spawn(process.execPath, [MAIN], {
-    env: { PATH: process.env.PATH ?? "", NODE_ENV: "development", DATABASE_URL: db.url, PORT: String(await freePort()), ...env },
+    env: { PATH: process.env.PATH ?? "", NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE, PORT: String(await freePort()), ...env },
     stdio: ["ignore", "pipe", "pipe"],
   });
   const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
   let stderr = "";
   child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
+  const lines: Record<string, unknown>[] = [];
   try {
     const timer = setTimeout(() => child.kill("SIGKILL"), 20_000);
     for await (const text of createInterface({ input: child.stdout })) {
       const line = JSON.parse(text) as Record<string, unknown>;
+      lines.push(line);
       if (line.msg === "sign-up mode") {
         clearTimeout(timer);
-        return line;
+        return lines;
       }
     }
     clearTimeout(timer);
@@ -89,4 +98,32 @@ test("names the stored and the effective mode, and a stored open reads as invite
   await setSignupMode(pool, "closed");
   line = await bootLine();
   assert.deepEqual({ stored: line.stored, effective: line.effective }, { stored: "closed", effective: "closed" });
+
+  // The server ran as the tests' shared role, and left none behind for this scratch database.
+  const owner = ownerPool(db.url);
+  try {
+    const { rows } = await owner.query<{ n: number }>("select count(*)::int as n from pg_roles where rolname = $1 || '_app'", [new URL(db.url).pathname.slice(1)]);
+    assert.equal(rows[0]?.n, 0);
+  } finally {
+    await owner.end();
+  }
+});
+
+test("writes a schema warning line at warn for settings stored on the app's role, before it serves", async () => {
+  const throwaways = new Throwaways();
+  try {
+    const scratch = await throwaways.database();
+    const app = throwaways.role();
+    await prepareDatabase({ DATABASE_URL: scratch.url, appRole: app, secretKey: DEVELOPMENT_SECRET_KEY }, { warn: () => undefined });
+    await asOwner(scratch.url, (c) => c.query(`alter role ${app} set statement_timeout = '1ms'`));
+    const lines = await bootLines({ DATABASE_URL: scratch.url, DATABASE_APP_ROLE: app });
+    const warnings = lines.filter((l) => l.msg === "schema warning");
+    assert.deepEqual(
+      warnings.map((l) => ({ level: l.level, warning: l.warning })),
+      [{ level: 40, warning: `Removed the settings stored for the database role ${app}.` }],
+    );
+    assert.equal(lines.at(-1)?.msg, "sign-up mode", "and then it boots");
+  } finally {
+    await throwaways.cleanup();
+  }
 });

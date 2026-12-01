@@ -5,7 +5,7 @@ import type { FastifyInstance } from "fastify";
 import pg from "pg";
 import { buildApp, HEALTH_DATABASE_MS } from "./app.ts";
 import { loadConfig } from "./config.ts";
-import { DATABASE_URL, testPool } from "./itesting.ts";
+import { DATABASE_URL, prepareTestDatabase, TEST_APP_ROLE, testPool } from "./itesting.ts";
 import { LogCapture } from "./testing.ts";
 
 /**
@@ -47,6 +47,7 @@ let pool: pg.Pool;
 let app: FastifyInstance;
 
 before(async () => {
+  await prepareTestDatabase(DATABASE_URL);
   const target = new URL(DATABASE_URL);
   hop = stallingHop(target);
   await new Promise<void>((resolve) => hop.server.listen(0, "127.0.0.1", resolve));
@@ -56,7 +57,7 @@ before(async () => {
   // The pool's size and connection wait, as server/db.ts sets them, so the
   // stalled checks can fill it.
   pool = testPool({ connectionString: through.toString(), max: 10, connectionTimeoutMillis: 5_000 });
-  app = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL }), pool, log: new LogCapture(), dist: null });
+  app = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL, DATABASE_APP_ROLE: TEST_APP_ROLE }), pool, log: new LogCapture(), dist: null });
 });
 
 // The hop closes first: a connection still waiting for a dropped answer

@@ -10,8 +10,7 @@ import { sha256 } from "#core/server/tokens.ts";
 import { mintEmailChangeLink, mintResetLink } from "../accounts/emailLinks.ts";
 import { buildApp } from "../app.ts";
 import { loadConfig } from "../config.ts";
-import { runSchema } from "../db.ts";
-import { accountWithPassword, scratchDatabase, testPool } from "../itesting.ts";
+import { accountWithPassword, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 import { endSessions, SessionStore, type SessionRequest } from "./sessions.ts";
 import { withTx } from "./tx.ts";
@@ -56,8 +55,8 @@ const PASSWORDS = ["otter-lantern-maple-harbor-kettle", "harbor-kettle-otter-lan
 before(async () => {
   db = await scratchDatabase();
   pools = [testPool({ connectionString: db.url }), testPool({ connectionString: db.url })];
-  await runSchema(pools[0]!);
-  const config = loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url });
+  await prepareTestDatabase(db.url);
+  const config = loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE });
   apps = await Promise.all(pools.map((pool) => buildApp({ config, pool, log, dist: null })));
   stores = pools.map((pool) => new SessionStore(pool, { name: "hoard", secure: false }));
 });

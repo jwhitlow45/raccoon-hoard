@@ -5,9 +5,8 @@ import fc from "fast-check";
 import pg from "pg";
 import { runSettings } from "#core/testing/property.ts";
 import { SlowLimits } from "../auth/ratelimit.ts";
-import { runSchema } from "../db.ts";
 import { FakeTransport, RecordingLog } from "../fixtures/mailFakes.ts";
-import { insertAccount, scratchDatabase, testPool } from "../itesting.ts";
+import { insertAccount, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
 import { KIND_RULES, NOTICE_KINDS, NOTICE_PLACES_PER_KIND, type InviteMail, type Lane, type MailKind, type NoticeKind } from "./budgets.ts";
 import { MailQueue, type MailJob, type Prepared } from "./queue.ts";
 import { testEmail } from "./texts.ts";
@@ -42,7 +41,7 @@ before(async () => {
   db = await scratchDatabase();
   pool = testPool({ connectionString: db.url });
   other = testPool({ connectionString: db.url });
-  await runSchema(pool);
+  await prepareTestDatabase(db.url);
 });
 
 after(async () => {

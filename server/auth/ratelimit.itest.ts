@@ -5,8 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 import { buildApp, CLEANUP_MS } from "../app.ts";
 import { loadConfig } from "../config.ts";
-import { runSchema } from "../db.ts";
-import { scratchDatabase, testPool } from "../itesting.ts";
+import { prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 import { SlowLimits, type Verdict } from "./ratelimit.ts";
 import { withTx } from "./tx.ts";
@@ -23,7 +22,7 @@ let limits: SlowLimits;
 before(async () => {
   db = await scratchDatabase();
   pool = testPool({ connectionString: db.url });
-  await runSchema(pool);
+  await prepareTestDatabase(db.url);
   limits = new SlowLimits(pool);
 });
 
@@ -208,7 +207,7 @@ describe("counts in Postgres", () => {
     await insertEvents(key, 3, "25 hours");
     await insertEvents(key, 1, "1 hour");
     mock.timers.enable({ apis: ["setInterval"] });
-    const app = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url }), pool, log: new LogCapture(), dist: null });
+    const app = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE }), pool, log: new LogCapture(), dist: null });
     try {
       assert.equal(await count(key), 4, "nothing before the hour");
       mock.timers.tick(CLEANUP_MS);

@@ -7,9 +7,8 @@ import { MockAgent } from "undici";
 import { mintInvite } from "../accounts/invites.ts";
 import { buildApp } from "../app.ts";
 import { loadConfig } from "../config.ts";
-import { runSchema } from "../db.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
-import { accountWithPassword, emailConfig, freshIp, linkToken, mailSettled, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
+import { accountWithPassword, emailConfig, freshIp, linkToken, mailSettled, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
@@ -64,7 +63,7 @@ function password(kind: "clear" | "breached" | "down"): string {
 before(async () => {
   db = await scratchDatabase();
   pool = testPool({ connectionString: db.url });
-  await runSchema(pool);
+  await prepareTestDatabase(db.url);
   api = new MockAgent();
   api.disableNetConnect();
   api
@@ -82,7 +81,7 @@ before(async () => {
   transport.auto = true;
   const on = { PWNED_PASSWORDS: "1" };
   mailApp = await buildApp({ config: emailConfig(db.url, on), pool, log, dist: null, hasher, transport, strict: api });
-  plainApp = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, ...on }), pool, log, dist: null, hasher, strict: api });
+  plainApp = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE, ...on }), pool, log, dist: null, hasher, strict: api });
   offApp = await buildApp({ config: emailConfig(db.url), pool, log, dist: null, hasher, transport, strict: api });
 });
 

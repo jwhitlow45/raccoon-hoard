@@ -1,0 +1,141 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import type pg from "pg";
+import { DEVELOPMENT_SECRET_KEY } from "../config.ts";
+import { prepareDatabase } from "../db.ts";
+import { asOwner, DATABASE_URL, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, Throwaways } from "../itesting.ts";
+
+/**
+ * The catalog test (docs/design/m2-campaigns.md, sections 2 and 12): what
+ * Postgres's own catalog says about the schema and the app's role, so a
+ * later table, view or function that would read past the policies fails
+ * here before it ships.
+ */
+
+/** The tables with no campaign rows, which carry no row-level security. A new table goes here or carries a `campaign_id`. */
+const ACCOUNT_TABLES = ["server_facts", "server_settings", "users", "auth_sessions", "signup_invites", "email_tokens", "rate_events"];
+
+/** Each way the catalog breaks section 2's rules, in words, or none. */
+async function catalogProblems(q: pg.Pool, appRole: string): Promise<string[]> {
+  const problems: string[] = [];
+  const tables = await q.query<{ name: string; rls: boolean; campaign: boolean }>(
+    `select c.relname as name, c.relrowsecurity as rls,
+            exists (select 1 from pg_attribute a where a.attrelid = c.oid and a.attname = 'campaign_id' and not a.attisdropped) as campaign
+       from pg_class c join pg_namespace n on n.oid = c.relnamespace
+      where n.nspname = 'public' and c.relkind in ('r', 'p')`,
+  );
+  for (const t of tables.rows) {
+    if (ACCOUNT_TABLES.includes(t.name)) continue;
+    if (t.name !== "campaigns" && !t.campaign) problems.push(`table ${t.name} is neither an account table nor a campaign table`);
+    else if (!t.rls) problems.push(`table ${t.name} has no row-level security`);
+  }
+
+  const views = await q.query<{ name: string; kind: string; options: string[] | null }>(
+    "select c.relname as name, c.relkind as kind, c.reloptions as options from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind in ('v', 'm')",
+  );
+  for (const v of views.rows) {
+    if (v.kind === "m") problems.push(`materialized view ${v.name}, which reads past every policy`);
+    else if (!(v.options ?? []).some((o) => /^security_invoker=(true|on|1|yes)$/i.test(o))) problems.push(`view ${v.name} has no security_invoker`);
+  }
+
+  const definers = await q.query<{ name: string; config: string[] | null; source: string; public: boolean }>(
+    `select p.proname as name, p.proconfig as config, p.prosrc as source,
+            (p.proacl is null or exists (select 1 from aclexplode(p.proacl) a where a.grantee = 0 and a.privilege_type = 'EXECUTE')) as public
+       from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+      where n.nspname = 'public' and p.prosecdef`,
+  );
+  for (const f of definers.rows) {
+    const path = (f.config ?? []).find((c) => c.startsWith("search_path="));
+    const last = path?.slice("search_path=".length).split(",").at(-1)?.trim();
+    if (last !== "pg_temp") problems.push(`definer function ${f.name} does not set search_path with pg_temp last`);
+    if (f.public) problems.push(`definer function ${f.name} is executable by PUBLIC`);
+    if (/\bexecute\b/i.test(f.source)) problems.push(`definer function ${f.name} runs a dynamic execute`);
+  }
+
+  const role = await q.query<{ superuser: boolean; owns: number; memberOf: number; members: number; creates: boolean }>(
+    `select r.rolsuper as superuser,
+            (select count(*)::int from pg_shdepend d where d.refclassid = 'pg_authid'::regclass and d.refobjid = r.oid and d.deptype = 'o') as owns,
+            (select count(*)::int from pg_auth_members m where m.member = r.oid) as "memberOf",
+            (select count(*)::int from pg_auth_members m where m.roleid = r.oid and (m.set_option or m.inherit_option)) as members,
+            has_schema_privilege(r.oid, 'public', 'create') as creates
+       from pg_roles r where r.rolname = $1`,
+    [appRole],
+  );
+  const r = role.rows[0];
+  if (!r) problems.push(`no role ${appRole}`);
+  else {
+    if (r.superuser) problems.push(`${appRole} is a superuser`);
+    if (r.owns > 0) problems.push(`${appRole} owns something`);
+    if (r.memberOf > 0) problems.push(`${appRole} is a member of a role`);
+    if (r.members > 0) problems.push(`a role is a member of ${appRole} that can act as it`);
+    if (r.creates) problems.push(`${appRole} can create in public`);
+  }
+  return problems;
+}
+
+describe("the catalog", () => {
+  test("passes the schema as it is, and fails a new table on neither list, an unguarded definer function, a view without security_invoker and a materialized view", async () => {
+    const db = await scratchDatabase();
+    await prepareTestDatabase(db.url);
+    const owner = ownerPool(db.url);
+    try {
+      assert.deepEqual(await catalogProblems(owner, TEST_APP_ROLE), []);
+      const fails = async (make: string, problem: string, undo: string) => {
+        await owner.query(make);
+        assert.deepEqual(await catalogProblems(owner, TEST_APP_ROLE), [problem], make);
+        await owner.query(undo);
+      };
+      await fails("create table notes (id uuid)", "table notes is neither an account table nor a campaign table", "drop table notes");
+      await fails("create table pages (campaign_id uuid)", "table pages has no row-level security", "drop table pages");
+      await owner.query("create table pages (campaign_id uuid); alter table pages enable row level security");
+      assert.deepEqual(await catalogProblems(owner, TEST_APP_ROLE), [], "a campaign table with row-level security passes");
+      await owner.query("drop table pages");
+
+      const fn = (name: string, config: string, body: string) => `create function ${name}() returns int language plpgsql security definer ${config} as $$ begin ${body} return 1; end $$`;
+      const revoke = (name: string) => `; revoke all on function ${name}() from public`;
+      await fails(fn("f1", "", "") + revoke("f1"), "definer function f1 does not set search_path with pg_temp last", "drop function f1");
+      await fails(fn("f2", "set search_path = pg_temp, pg_catalog, public", "") + revoke("f2"), "definer function f2 does not set search_path with pg_temp last", "drop function f2");
+      await fails(fn("f3", "set search_path = pg_catalog, public, pg_temp", "execute 'select 1';") + revoke("f3"), "definer function f3 runs a dynamic execute", "drop function f3");
+      await fails(fn("f4", "set search_path = pg_catalog, public, pg_temp", ""), "definer function f4 is executable by PUBLIC", "drop function f4");
+
+      await fails("create view everyone as select id from campaigns", "view everyone has no security_invoker", "drop view everyone");
+      await owner.query("create view mine with (security_invoker = true) as select id from campaigns");
+      assert.deepEqual(await catalogProblems(owner, TEST_APP_ROLE), [], "a view with security_invoker passes");
+      await owner.query("drop view mine");
+      await fails("create materialized view cached as select id from campaigns", "materialized view cached, which reads past every policy", "drop materialized view cached");
+    } finally {
+      await owner.end();
+      await db.drop();
+    }
+  });
+
+  test("fails an app role that owns something, belongs to a role, has a member that can act as it, or creates in public", async () => {
+    const throwaways = new Throwaways();
+    try {
+      const db = await throwaways.database();
+      const app = throwaways.role();
+      await prepareDatabase({ DATABASE_URL: db.url, appRole: app, secretKey: DEVELOPMENT_SECRET_KEY }, { warn: () => undefined });
+      const member = throwaways.role();
+      await asOwner(DATABASE_URL, (c) => c.query(`create role ${member}`));
+      const owner = ownerPool(db.url);
+      try {
+        assert.deepEqual(await catalogProblems(owner, app), []);
+        const fails = async (make: string, problem: string, undo: string) => {
+          await owner.query(make);
+          assert.deepEqual(await catalogProblems(owner, app), [problem], make);
+          await owner.query(undo);
+        };
+        await fails(`grant ${app} to ${member} with inherit true`, `a role is a member of ${app} that can act as it`, `revoke ${app} from ${member}`);
+        await fails(`grant ${member} to ${app}`, `${app} is a member of a role`, `revoke ${member} from ${app}`);
+        await fails(`create sequence owned; alter sequence owned owner to ${app}`, `${app} owns something`, "drop sequence owned");
+        await fails(`grant create on schema public to ${app}`, `${app} can create in public`, `revoke create on schema public from ${app}`);
+        await owner.query(`grant ${app} to ${member} with admin true, inherit false, set false`);
+        assert.deepEqual(await catalogProblems(owner, app), [], "ADMIN alone, as a CREATEROLE creator holds it, passes");
+      } finally {
+        await owner.end();
+      }
+    } finally {
+      await throwaways.cleanup();
+    }
+  });
+});

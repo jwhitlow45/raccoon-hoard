@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import ConnectionParameters from "pg/lib/connection-parameters.js";
 import { z } from "zod";
 import { normalizeEmail } from "#shared/accounts.ts";
 
@@ -65,6 +66,12 @@ const Env = z.object({
   PORT: z.coerce.number().int().min(1).max(65_535).default(3010),
   HOST: z.string().min(1).default("127.0.0.1"),
   DATABASE_URL: z.string().min(1),
+  /**
+   * The database role the app's runtime pool logs in as, apart from the
+   * owner in DATABASE_URL (docs/design/m2-campaigns.md, section 2). Unset,
+   * `<database>_app` after DATABASE_URL's database.
+   */
+  DATABASE_APP_ROLE: z.string().optional(),
   PUBLIC_ORIGIN: z.string().url().optional(),
   EGRESS_STRICT_PROXY: proxyUrl.optional(),
   EGRESS_PUBLIC_PROXY: proxyUrl.optional(),
@@ -107,8 +114,10 @@ const Env = z.object({
   PWNED_PASSWORDS: z.enum(["0", "1"]).default("0"),
 });
 
-export type Config = Omit<z.infer<typeof Env>, "SECRET_KEY"> & {
+export type Config = Omit<z.infer<typeof Env>, "SECRET_KEY" | "DATABASE_APP_ROLE"> & {
   production: boolean;
+  /** The app's database role: DATABASE_APP_ROLE, or `<database>_app` without it. */
+  appRole: string;
   /** The exact origin a browser sends in `Origin`: scheme, host and port, no trailing slash. */
   publicOrigin: string;
   /** 32 bytes for AES-256-GCM, decoded from SECRET_KEY. */
@@ -173,9 +182,54 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   // The key's text is dropped once decoded. The decoded key and the
   // database URL's password stay in the config, and only the logger hides
   // them (log.ts), so never print the config outside the logger.
-  const { SECRET_KEY: keyText, ...rest } = c;
+  const { SECRET_KEY: keyText, DATABASE_APP_ROLE: roleSetting, ...rest } = c;
   const secretKey = keyText === undefined ? DEVELOPMENT_SECRET_KEY : secretKeyOf(keyText);
-  return { ...rest, production, publicOrigin, secretKey };
+  const appRole = appRoleOf(c.DATABASE_URL, roleSetting);
+  return { ...rest, production, publicOrigin, secretKey, appRole };
+}
+
+/**
+ * DATABASE_URL as node-postgres resolves it for the owner's connection, in
+ * every form it takes (D-261201-110), built the way the owner's own clients
+ * build it, from `{ connectionString }`. A `user` in the query wins over the
+ * URL's own, a URL with no database takes PGDATABASE or else the login's
+ * name, and a URL with no host takes `?host=`, as pg does. A string pg
+ * cannot read stops the boot, and the message leaves it out, since it
+ * holds the owner's password.
+ */
+export function ownerConnection(databaseUrl: string): ConnectionParameters {
+  try {
+    return new ConnectionParameters({ connectionString: databaseUrl });
+  } catch {
+    throw new Error("DATABASE_URL must be a connection string node-postgres reads, such as postgres://hoard:password@postgres:5432/hoard.");
+  }
+}
+
+/**
+ * A role name the schema can make, which Postgres keeps for itself when it
+ * starts with `pg_` or is `public` or `none`. `current_user`,
+ * `current_role` and `session_user` are ordinary names once quoted, as
+ * the schema's `format('%I')` quotes them.
+ */
+const ROLE_NAME = /^[a-z][a-z0-9_]{0,62}$/;
+const RESERVED_ROLES = ["public", "none"];
+
+/**
+ * The app's database role. Two servers on one cluster always use different
+ * databases, so the default name keeps their roles, passwords and grants
+ * apart (D-261201-102). The messages name the setting and never a value
+ * from DATABASE_URL.
+ */
+function appRoleOf(databaseUrl: string, setting: string | undefined): string {
+  const { user, database } = ownerConnection(databaseUrl);
+  const name = setting ?? `${database ?? ""}_app`;
+  if (ROLE_NAME.test(name) && !name.startsWith("pg_") && !RESERVED_ROLES.includes(name) && name !== user) return name;
+  if (setting === undefined) {
+    throw new Error("DATABASE_URL's database makes no name for the app's database role, so set DATABASE_APP_ROLE to 1 to 63 lowercase letters, digits and underscores, starting with a letter, such as hoard_app.");
+  }
+  if (name === user) throw new Error("DATABASE_APP_ROLE must differ from the login in DATABASE_URL, which owns the database.");
+  if (RESERVED_ROLES.includes(name)) throw new Error("DATABASE_APP_ROLE cannot be public or none, which Postgres keeps for itself.");
+  throw new Error("DATABASE_APP_ROLE must be 1 to 63 lowercase letters, digits and underscores, starting with a letter and not with pg_.");
 }
 
 /**

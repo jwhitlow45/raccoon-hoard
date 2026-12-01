@@ -4,8 +4,7 @@ import { after, afterEach, before, beforeEach, describe, test } from "node:test"
 import Fastify from "fastify";
 import pg from "pg";
 import { SlowLimits } from "../auth/ratelimit.ts";
-import { runSchema } from "../db.ts";
-import { insertAccount, scratchDatabase, testPool } from "../itesting.ts";
+import { insertAccount, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
 import { loggerOptions } from "../log.ts";
 import { LogCapture } from "../testing.ts";
 import { INVITED_PLACES, inviteMailBudget, LANE_SIZE, MAIL_BUDGETS, NOTICE_PLACES, type InviteMail, type MailKind, type NoticeKind } from "./budgets.ts";
@@ -35,7 +34,7 @@ before(async () => {
   db = await scratchDatabase();
   pool = testPool({ connectionString: db.url });
   other = testPool({ connectionString: db.url });
-  await runSchema(pool);
+  await prepareTestDatabase(db.url);
 });
 
 after(async () => {

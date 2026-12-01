@@ -161,7 +161,7 @@ backups and exports.
 | --- | --- | --- |
 | The internet to the front end | Every request and WebSocket message | TLS at the front end, then every check below |
 | The front end to the app | Requests and the client's address | The app believes a forwarded client address only when `TRUST_CF_CONNECTING_IP=1` says the front end overwrites it, as in RaccoonVTT ([clientIp.ts](../server/auth/clientIp.ts)). At `0`, the first request that carries `CF-Connecting-IP` writes one warn line naming the setting, since every visitor then shares the front end's limits ([ratelimit.ts](../server/auth/ratelimit.ts)) |
-| The app to Postgres | Queries | An internal network with nothing else on it, and parameterized SQL, the defense against injected SQL. The app's runtime connections log in as a role of their own (`DATABASE_APP_ROLE`) that owns nothing, belongs to no role and cannot become the owner, under row-level security, which bounds a check the app's own code misses. Only the schema run at boot and the admin command use the owner's login, a superuser in the compose files ([m2-campaigns.md](design/m2-campaigns.md#2-row-level-security)) |
+| The app to Postgres | Queries | An internal network with nothing else on it, and parameterized SQL, the defense against injected SQL. The app's runtime connections log in as a role of their own (`DATABASE_APP_ROLE`) that owns nothing, belongs to no role and cannot become the owner, under row-level security, which bounds a check the app's own code misses. Only the schema run at boot and the admin command use the owner's login, a superuser in the compose files, and the app refuses to start on a pool that is the owner, a superuser, bypasses row-level security, can create in `public` or owns any object, large objects, default privileges and temporary objects aside ([db.ts](../server/db.ts), [app.ts](../server/app.ts), [tests](../server/appRole.itest.ts), [ownership tests](../server/appRole.itest.ts), [m2-campaigns.md](design/m2-campaigns.md#2-row-level-security)) |
 | The app to the internet | Email, Turnstile checks, images by URL, D&D Beyond characters | An egress proxy with a strict port for named hosts and a public-image port that refuses private addresses, and every response treated as hostile |
 | One campaign to another, one role to another, one audience to another | HTTP actions, WebSocket messages and co-editing updates | The caller's membership row read on every request, one permission module for every action, and one projection per viewer for every read |
 | A share link to its campaign | Reads of the public view | A projection of its own, read only, with no session |
@@ -1204,7 +1204,14 @@ network that the two stacks share.
   [tests](../server/http/accountChanges.itest.ts),
   [sign-up and mail tests](../server/http/signUpEmail.itest.ts)). At boot the server
   writes `sign-up mode` with the stored and the effective mode
-  ([main.ts](../server/main.ts), [tests](../server/main.itest.ts)).
+  ([main.ts](../server/main.ts), [tests](../server/main.itest.ts)), and
+  one `schema warning` line at warn for each warning the schema run
+  raises, such as one for each database scope whose settings on the app's
+  database role it removed. The line holds Postgres's own words, which
+  name the role or the object and no row's values, and the admin command
+  writes the same line to its stderr ([db.ts](../server/db.ts),
+  [tests](../server/appRole.itest.ts), [boot](../server/main.itest.ts),
+  [admin](../server/admin.itest.ts)).
 - No log line ever holds a password, a token, an invite, share link or API
   token value, an email address, note or page text, a search, a file name,
   the SMTP credentials, or a Postgres error's `detail`, which can quote a
@@ -1249,7 +1256,7 @@ for a web app like this one, as RaccoonVTT's does.
 
 | Weakness | How Raccoon Hoard counters it |
 | --- | --- |
-| Broken access control (A01, CWE-639, CWE-862, CWE-863) | Authority comes only from the membership row for that account and campaign, read on every request ([Authorization on every row](#authorization-on-every-row)). One permission module decides every change, and one projection decides what each viewer receives. |
+| Broken access control (A01, CWE-639, CWE-862, CWE-863) | Authority comes only from the membership row for that account and campaign, read on every request ([Authorization on every row](#authorization-on-every-row)). One permission module decides every change, and one projection decides what each viewer receives. Postgres row-level security, under a database login of the app's own, backs the membership on every campaign table ([Security decision 6](#security-decisions)). |
 | Exposure through side channels (CWE-200, CWE-203) | Links, search, backlinks, counts, timestamps, notifications, history, exports, presence, errors and rate limits all go through the projection, and property tests check each one ([The projection and its side channels](#the-projection-and-its-side-channels)). |
 | Cryptographic failures (A02) | Only published algorithms from Node's crypto and argon2: argon2id at OWASP's parameters, SHA-256 of 256-bit tokens with a timing-safe compare, and AES-256-GCM. No SHA-1, MD5 or CBC, apart from the SHA-1 prefix the optional breached-password check sends to the Pwned Passwords range API as its lookup key, never used for storage or integrity ([D-261129-19](design/m1-accounts.md#14-decisions)). SMTP uses TLS with the relay's certificate checked ([transport.ts](../server/mail/transport.ts)). |
 | Injection (A03, CWE-89, CWE-79) | Every SQL statement takes its values as parameters, search text included. Rich text is a schema-checked document, never HTML, links are `https:` or `mailto:` only, and the Content Security Policy allows scripts only from the site itself ([Rich text and links](#rich-text-and-links)). |
@@ -1359,23 +1366,42 @@ J asked for security best practice and left these to the recommendation on
 6. **Postgres row-level security** backs the per-request actor on every
    campaign-scoped table, set per transaction, so a missed check in a route
    still cannot return another campaign's rows. The app's connections log
-   in as a role of their own that owns nothing, so a query with no actor
-   set, outside `withScope()`, reads no campaign row at all. Injected SQL
-   in those connections cannot become the owner, change the schema, turn
-   the policies off, run programs or reach another database's grants. It
-   can still name any account as the actor and read the account tables,
-   so the policies bound a missed check in the app's own code, not
-   injected SQL, and parameterized SQL stays the defense against
-   injection. It can also change the role's own password, which locks
-   new connections out until the server restarts and its boot sets it
-   again. The settings that would stop, corrupt or weaken the app's
-   connections are pinned when each one opens, so a value it stores on
-   the role for one of them does not reach them, and the next boot
-   removes any setting stored on the role. Code running inside the app's process is still
+   in as a role of their own that owns nothing, which the schema run and
+   the app's start both check, so a query with no actor set, outside
+   `withScope()`, reads no campaign row at all
+   ([schema.sql](../db/schema.sql), [scope.ts](../server/campaigns/scope.ts),
+   [tests](../server/campaigns/rls.itest.ts),
+   [scopes](../server/campaigns/scopes.prop.itest.ts),
+   [catalog](../server/campaigns/catalog.itest.ts)). Injected SQL in those
+   connections cannot become the owner, change the schema, turn the
+   policies off, run programs or reach another database's grants. It can
+   still name any account as the actor and read the account tables, so
+   the policies bound a missed check in the app's own code, not injected
+   SQL, and parameterized SQL stays the defense against injection. It can
+   also change the role's own password, which locks new connections out
+   until the server restarts and its boot sets it again. It can make large
+   objects, default privileges and temporary objects, which any role can,
+   and which take storage only and pass no policy, so the ownership checks
+   leave them out rather than let one statement stop every later start.
+   Every setting
+   Postgres lets any role store whose value could stop the app's
+   connections, change what a query reads or writes, or write the app's
+   data into the server's log is pinned when each connection opens, so a
+   value it stores on the role for one of them does not reach them. A test
+   checks Postgres's own list of those settings against the pins and a
+   list of the harmless ones, each with its reason, so a setting a later
+   Postgres adds fails it until someone decides. A stored setting that only
+   slows queries lasts until the next boot, which removes any setting
+   stored on the role. Code running inside the app's process is still
    trusted, since the owner's login stays in its environment for the
    schema run at boot
-   ([D-261201-94](design/m2-campaigns.md#15-decisions),
+   ([db.ts](../server/db.ts), [tests](../server/appRole.itest.ts),
+   [D-261201-94](design/m2-campaigns.md#15-decisions),
    [D-261201-106](design/m2-campaigns.md#15-decisions),
+   [D-261201-108](design/m2-campaigns.md#15-decisions),
+   [D-261201-109](design/m2-campaigns.md#15-decisions),
+   [D-261201-111](design/m2-campaigns.md#15-decisions),
+   [D-261201-112](design/m2-campaigns.md#15-decisions),
    [m2-campaigns.md](design/m2-campaigns.md#2-row-level-security)).
 7. **A secret scanner runs in CI while the repository is private**, pinned
    by commit, since GitHub's secret scanning, code scanning, private

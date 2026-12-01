@@ -5,8 +5,12 @@ import pg from "pg";
 import { DEFAULT_HASHING_QUEUE, PasswordHasher, type HashingQueue } from "#core/server/passwords.ts";
 import { mailQueueOf } from "./app.ts";
 import { hashPassword } from "./auth/passwords.ts";
-import { loadConfig, type Config } from "./config.ts";
+import { DEVELOPMENT_SECRET_KEY, loadConfig, type Config } from "./config.ts";
+import { appPoolConfig, prepareDatabase, type BootLog, type DatabaseSettings } from "./db.ts";
 import type { OutgoingMail } from "./mail/transport.ts";
+import { TEST_APP_ROLE } from "./testing.ts";
+
+export { TEST_APP_ROLE };
 
 /**
  * What the integration tests share: the development database of
@@ -72,11 +76,117 @@ export function ignoreTerminated(err: Error): void {
   if ((err as { code?: unknown }).code !== TERMINATED) throw err;
 }
 
-/** A pool for a test, with the listener above. Every integration test makes its pools here. */
-export function testPool(config: pg.PoolConfig): pg.Pool {
-  const pool = new pg.Pool(config);
+/** The database settings of a test database: the tests' shared app role, with the development key. */
+export function testSettings(databaseUrl: string): DatabaseSettings {
+  return { DATABASE_URL: databaseUrl, appRole: TEST_APP_ROLE, secretKey: DEVELOPMENT_SECRET_KEY };
+}
+
+/**
+ * A pool for a test as the app's own role, through appPoolConfig() as the
+ * server's runtime pool is, with the listener above, so every integration
+ * test runs as the app does, under row-level security. `connectionString`
+ * is the owner's URL of the test database, whose credentials the app
+ * role's replace. Every integration test makes its pools here or with
+ * ownerPool().
+ */
+export function testPool(config: pg.PoolConfig & { connectionString: string }): pg.Pool {
+  const { connectionString, ...rest } = config;
+  const pool = new pg.Pool({ ...appPoolConfig(testSettings(connectionString)), ...rest });
   pool.on("error", ignoreTerminated);
   return pool;
+}
+
+/**
+ * A pool as the owner in DATABASE_URL, which row-level security does not
+ * bind, for the schema, for seeding what the app's role cannot write, and
+ * for reading back what a test changed. Never for the code under test.
+ */
+export function ownerPool(databaseUrl: string = DATABASE_URL, config: pg.PoolConfig = {}): pg.Pool {
+  const pool = new pg.Pool({ connectionString: databaseUrl, ...config });
+  pool.on("error", ignoreTerminated);
+  return pool;
+}
+
+/**
+ * The roles and databases a test makes for itself, so that a test that
+ * changes a role's password, attributes, memberships or settings never
+ * changes the shared test role under a test running beside it. Call
+ * cleanup() in `finally`, once every pool on them has ended: it runs
+ * `reassign owned by` and `drop owned by` in each database, drops the
+ * databases, then the roles, since Postgres refuses to drop a role that
+ * owns an object or holds a grant.
+ */
+export class Throwaways {
+  readonly roles: string[] = [];
+  readonly databases: Array<Awaited<ReturnType<typeof scratchDatabase>>> = [];
+
+  /** A role name no other test, run or checkout uses, in the form the app's role takes. */
+  role(): string {
+    return this.named(`hoard_tt_${randomBytes(6).toString("hex")}`);
+  }
+
+  /** A role of a name the test picks and makes unique itself, such as one that needs quoting. */
+  named(name: string): string {
+    this.roles.push(name);
+    return name;
+  }
+
+  /** A scratch database, owned by `owner` when given, since a CREATEROLE login runs the schema only in a database it owns. */
+  async database(owner?: string): Promise<{ url: string }> {
+    const db = await scratchDatabase();
+    this.databases.push(db);
+    if (owner !== undefined) await asOwner(DATABASE_URL, (c) => c.query(`alter database ${nameOfDatabase(db.url)} owner to ${quoteIdent(owner)}`));
+    return db;
+  }
+
+  async cleanup(): Promise<void> {
+    const quoted = this.roles.map(quoteIdent);
+    for (const db of this.databases) {
+      await asOwner(db.url, async (c) => {
+        const { rows } = await c.query<{ name: string }>("select rolname as name from pg_roles where rolname = any($1)", [this.roles]);
+        // Reassigned first, so a table a test gave a role goes with the database rather than stopping the drop.
+        const names = rows.map((r) => quoteIdent(r.name)).join(", ");
+        if (rows.length > 0) await c.query(`reassign owned by ${names} to current_user; drop owned by ${names}`);
+      });
+      await db.drop();
+    }
+    await asOwner(DATABASE_URL, async (c) => {
+      for (const role of quoted) await c.query(`drop role if exists ${role}`);
+    });
+  }
+}
+
+/** `fn` on one connection as the owner in DATABASE_URL, which the tests' cluster makes a superuser. */
+export async function asOwner<T>(databaseUrl: string, fn: (client: pg.Client) => Promise<T>): Promise<T> {
+  const client = new pg.Client({ connectionString: databaseUrl });
+  client.on("error", ignoreTerminated);
+  await client.connect();
+  try {
+    return await fn(client);
+  } finally {
+    await client.end();
+  }
+}
+
+/** A role's name quoted as Postgres's quote_ident() quotes it, for the throwaway names, which the tests make themselves. */
+export function quoteIdent(name: string): string {
+  return /^[a-z_][a-z0-9_]*$/.test(name) ? name : `"${name.replace(/"/g, '""')}"`;
+}
+
+function nameOfDatabase(url: string): string {
+  return new URL(url).pathname.slice(1);
+}
+
+/** Warnings go nowhere unless a test asks for them. */
+const QUIET: BootLog = { warn: () => undefined };
+
+/**
+ * A test database brought up as the server's boot brings one up: the
+ * schema as the owner, then the app's role logging in, its password set
+ * only when that login is refused.
+ */
+export async function prepareTestDatabase(databaseUrl: string, log: BootLog = QUIET): Promise<void> {
+  await prepareDatabase(testSettings(databaseUrl), log);
 }
 
 /**
@@ -192,7 +302,7 @@ export const EMAIL_ORIGIN = "https://hoard.example.com";
  * is written there.
  */
 export function emailConfig(databaseUrl: string, env: Record<string, string> = {}): Config {
-  return loadConfig({ NODE_ENV: "development", DATABASE_URL: databaseUrl, PUBLIC_ORIGIN: EMAIL_ORIGIN, DEV_MAIL_DIR: "unused-with-a-test-transport", ...env });
+  return loadConfig({ NODE_ENV: "development", DATABASE_URL: databaseUrl, DATABASE_APP_ROLE: TEST_APP_ROLE, PUBLIC_ORIGIN: EMAIL_ORIGIN, DEV_MAIL_DIR: "unused-with-a-test-transport", ...env });
 }
 
 /** The token of the link to `path` in an email, such as `/reset`, under its fragment's `name` (`change` for an email change link), or a failure that names the subject. */

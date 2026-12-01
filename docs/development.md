@@ -19,8 +19,10 @@ pnpm dev                    # http://localhost:5180
 
 `pnpm dev` runs the API server with `--watch` and Vite in one terminal. Vite
 proxies `/api` and `/healthz` to the server, so the browser sees one origin,
-as it does in production. The schema applies itself on the first
-connection, so there is no migration step.
+as it does in production. Each start runs the schema as the database's
+owner, then logs in as the app's own role (`DATABASE_APP_ROLE`, by default
+`<database>_app`), so there is no migration step. See
+[operations.md](operations.md#the-databases-logins) for the role.
 
 The ports differ from RaccoonVTT's, so both apps can run on one machine.
 Postgres listens on 5436, not the usual 5432 or RaccoonVTT's 5434, and

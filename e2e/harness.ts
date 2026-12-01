@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, type Page } from "playwright-core";
+import { TEST_APP_ROLE } from "../server/testing.ts";
 
 /**
  * Plumbing for the browser tests: the real server as a child process, the
@@ -33,14 +34,15 @@ export type Server = {
  * Starts `node server/main.ts` serving dist/, as the image does, and waits
  * for /healthz. It runs in development so the server takes a plain HTTP
  * origin, the address the browser opens. `env` adds settings, such as
- * DEV_MAIL_DIR for a server with email.
+ * DEV_MAIL_DIR for a server with email. Its app role is the tests' shared
+ * one, so no run leaves a role behind for the database it is given.
  */
 export async function startServer(opts: { port: number; databaseUrl: string; env?: Record<string, string> }): Promise<Server> {
   if (!existsSync(path.join(ROOT, "dist", "index.html"))) throw new Error("dist/ has no build: run `pnpm build` first (`pnpm test:e2e` does)");
   const origin = `http://localhost:${opts.port}`;
   const child: ChildProcess = spawn(process.execPath, ["server/main.ts"], {
     cwd: ROOT,
-    env: { ...process.env, NODE_ENV: "development", PORT: String(opts.port), HOST: "127.0.0.1", PUBLIC_ORIGIN: origin, DATABASE_URL: opts.databaseUrl, ...opts.env },
+    env: { ...process.env, NODE_ENV: "development", PORT: String(opts.port), HOST: "127.0.0.1", PUBLIC_ORIGIN: origin, DATABASE_URL: opts.databaseUrl, DATABASE_APP_ROLE: TEST_APP_ROLE, ...opts.env },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let out = "";

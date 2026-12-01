@@ -10,8 +10,7 @@ import { HttpError } from "../auth/http.ts";
 import { limitKey } from "../auth/budgets.ts";
 import { withTx } from "../auth/tx.ts";
 import { loadConfig } from "../config.ts";
-import { runSchema } from "../db.ts";
-import { accountWithPassword, freshIp, latch, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
+import { accountWithPassword, freshIp, latch, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 import { CLEAR_SITE_DATA } from "./account.ts";
 
@@ -38,8 +37,8 @@ const canaries: string[] = [PASSWORD, NEW_PASSWORD];
 before(async () => {
   db = await scratchDatabase();
   pool = testPool({ connectionString: db.url });
-  await runSchema(pool);
-  app = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url }), pool, log, dist: null, hasher });
+  await prepareTestDatabase(db.url);
+  app = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE }), pool, log, dist: null, hasher });
 });
 
 after(async () => {
