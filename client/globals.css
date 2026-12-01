@@ -106,8 +106,9 @@ a:hover {
   background: #f7df0066;
 }
 
-/* The menu on a phone (components/MenuSheet.tsx). A closed dialog stays
-   hidden whatever its inline display. */
+/* The menu on a phone (components/MenuSheet.tsx) and the QR sheet
+   (components/QrSheet.tsx). A closed dialog stays hidden whatever its
+   inline display. */
 dialog[data-hoard-sheet]::backdrop {
   background: rgba(0, 0, 0, 0.6);
 }

@@ -113,9 +113,103 @@ export type Campaign = {
 export type OnlyDmCampaign = { id: string; name: string };
 
 /**
- * The budget a `429 rate_limited` from `POST /api/campaigns` names, the
- * account's own daily count, so the page can say so. Its answer and a
- * `409 campaign_limit` carry the server's number as `max`.
+ * The budgets a `429 rate_limited` from a campaign route names, so the
+ * page can say which (section 7): the account's own daily counts of new
+ * campaigns and of invites and codes, the client address's refused
+ * invites and joins, the campaign's joins and the server's refused codes.
+ * None counts anything of another account. The `campaigns:new` answer and
+ * a `409 campaign_limit` carry the server's number as `max`.
  */
-export const CAMPAIGN_LIMITS = ["campaigns:new"] as const;
+export const CAMPAIGN_LIMITS = ["campaigns:new", "invites:new", "invite:ip", "invite:site", "join:ip", "join:campaign"] as const;
 export type CampaignLimit = (typeof CAMPAIGN_LIMITS)[number];
+
+/*
+ * Invites and joining (docs/design/m2-campaigns.md, sections 4, 5.2 and
+ * 5.3): the bounds a DM picks within, the bodies that carry an invite's
+ * link token or code, and the answers' shapes.
+ */
+
+/** How many people one invite lets in. A DM invite works for one (D-261201-8), and the page starts at 6 (D-261201-9). */
+export const INVITE_USES = { min: 1, max: 50, default: 6 } as const;
+/** How many days an invite works. The page starts at 7. */
+export const INVITE_DAYS = { min: 1, max: 30, default: 7 } as const;
+/** How many hours a code works, or until its invite ends, whichever is first (D-261201-7). */
+export const INVITE_CODE_HOURS = 24;
+/** The invites that still work that one campaign may hold at once (D-261201-16). */
+export const LIVE_INVITES_MAX = 50;
+
+/**
+ * `POST /api/campaigns/:id/invites`: the role, how many people and for how
+ * many days. A DM invite for more than one person fails as `uses`.
+ */
+export const NewInviteBody = z
+  .object({
+    role: z.enum(ROLES),
+    uses: z.number().int().min(INVITE_USES.min).max(INVITE_USES.max),
+    days: z.number().int().min(INVITE_DAYS.min).max(INVITE_DAYS.max),
+  })
+  .refine((body) => body.role !== "dm" || body.uses === 1, { path: ["uses"], message: "a DM invite works for one person" });
+export type NewInviteInput = z.input<typeof NewInviteBody>;
+
+/**
+ * An invite as a request carries it: exactly one of `invite`, a link's
+ * token, or `code`, as typed. Their shapes are checked by the route, which
+ * answers a malformed one as it does an unknown one, `410 invite_gone`
+ * (section 5.7), so here they are only bounded. Any other field, such as a
+ * role, is never read.
+ */
+const InviteSecretFields = {
+  invite: z.string().max(256).optional(),
+  code: z.string().max(256).optional(),
+  turnstileToken: z.string().max(2_048).optional(),
+};
+
+function exactlyOneSecret(body: { invite?: string; code?: string }): boolean {
+  return (body.invite === undefined) !== (body.code === undefined);
+}
+
+/** `POST /api/campaign-invites/check`. */
+export const InvitePreviewBody = z.object(InviteSecretFields).refine(exactlyOneSecret, { path: ["invite"], message: "an invite or a code" });
+export type InvitePreviewInput = z.input<typeof InvitePreviewBody>;
+
+/** `POST /api/campaign-invites/join`, with the campaign its preview showed, so an invite for another campaign joins nothing. */
+export const JoinCampaignBody = z.object({ ...InviteSecretFields, campaignId: z.string().max(64) }).refine(exactlyOneSecret, { path: ["invite"], message: "an invite or a code" });
+export type JoinCampaignInput = z.input<typeof JoinCampaignBody>;
+
+/**
+ * An invite that still works, as a DM's list shows it, never with its
+ * link or code. `codeExpiresAt` is null once its code no longer works, and
+ * for an invite that never had one. `madeBy` is its maker's display name.
+ */
+export type CampaignInvite = {
+  id: string;
+  role: Role;
+  uses: number;
+  maxUses: number;
+  /** ISO 8601. */
+  expiresAt: string;
+  /** ISO 8601, or null. */
+  codeExpiresAt: string | null;
+  byEmail: boolean;
+  madeBy: string;
+};
+
+/** A new invite, with its link and code, which this answer alone carries (D-261201-10). `code` is null for a DM invite. */
+export type MadeInvite = { invite: CampaignInvite; link: string; code: string | null };
+
+/**
+ * What an invite shows before anyone joins with it: the campaign, the role
+ * it grants, who made it and until when. `member` is the signed-in
+ * account's role in that campaign, or null.
+ */
+export type InvitePreview = {
+  campaign: { id: string; name: string };
+  role: Role;
+  invitedBy: string;
+  /** ISO 8601. */
+  expiresAt: string;
+  member: Role | null;
+};
+
+/** One member as the campaign's member list shows them, DMs first, then by name. `you` marks the account asking. */
+export type CampaignMember = { accountId: string; displayName: string; role: Role; you: boolean };

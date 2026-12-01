@@ -56,9 +56,11 @@ export function enforce(verdict: Verdict, limit: LimitFamily, log: Pick<FastifyB
  * read before anything looks at the address typed, for the account's
  * own mail allowance, which only its own session reaches, so the name
  * says nothing about another account, for an email change's new
- * address, whose budget both of the change's outcomes spend alike, and
- * for the account's own new campaigns, with the server's number for them
- * in `extra`, so the page can say it.
+ * address, whose budget both of the change's outcomes spend alike, for
+ * the account's own new campaigns, with the server's number for them in
+ * `extra`, so the page can say it, and for the invite and join budgets,
+ * each the client address's, the account's own, a campaign's or the
+ * server's (docs/design/m2-campaigns.md, section 7).
  */
 export function enforceNamed(verdict: Verdict, limit: NamedLimit | CampaignLimit, log: Pick<FastifyBaseLogger, "info">, extra: Record<string, unknown> = {}): void {
   if (verdict === null) return;

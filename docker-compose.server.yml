@@ -97,10 +97,12 @@ services:
       - SIGNUPS_PER_IP_PER_DAY=${SIGNUPS_PER_IP_PER_DAY:-}
       - SIGNUPS_PER_DAY=${SIGNUPS_PER_DAY:-}
       # Campaigns: how many an account may already be a DM of when it starts
-      # another, 20 by default, and how many it starts in a day, 5 by default
-      # (docs/operations.md, Campaigns).
+      # another, 20 by default, how many it starts in a day, 5 by default,
+      # and how many members one holds, 50 by default (docs/operations.md,
+      # Campaigns).
       - CAMPAIGNS_PER_ACCOUNT=${CAMPAIGNS_PER_ACCOUNT:-}
       - NEW_CAMPAIGNS_PER_DAY=${NEW_CAMPAIGNS_PER_DAY:-}
+      - MEMBERS_PER_CAMPAIGN=${MEMBERS_PER_CAMPAIGN:-}
       # Email, through the strict egress port (docs/operations.md, Email).
       # Unset, the server sends none. SMTP_HOST also reaches `egress`, which
       # allows that name alone on the SMTP ports. SMTP_PORT is 465 or 587,

@@ -8,6 +8,7 @@ import { mintConfirmLink, mintEmailChangeLink, mintResetLink, mintSignupLink } f
 import { mintInvite } from "../accounts/invites.ts";
 import { buildApp } from "../app.ts";
 import { withTx } from "../auth/tx.ts";
+import { seedInvite } from "../campaigns/fixtures.ts";
 import { DEVELOPMENT_ORIGIN, loadConfig } from "../config.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
 import { accountWithPassword, EMAIL_ORIGIN, emailConfig, freshIp, mailSettled, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
@@ -185,7 +186,55 @@ const ROUTES: Route[] = [
       return { body: { name }, cookie, url: `/api/campaigns/${campaignId}` };
     },
   },
+  {
+    method: "POST",
+    url: "/api/campaigns/:id/invites",
+    body: async () => {
+      const { cookie, campaignId } = await dmOfCampaign();
+      return { body: { role: "player", uses: 6, days: 7 }, cookie, url: `/api/campaigns/${campaignId}/invites` };
+    },
+  },
+  {
+    method: "POST",
+    url: "/api/campaigns/:id/invites/:inviteId/code",
+    body: async () => {
+      const { cookie, campaignId } = await dmOfCampaign();
+      const { id } = await seedInvite(owner, campaignId, await accountOf(cookie));
+      return { body: {}, cookie, url: `/api/campaigns/${campaignId}/invites/${id}/code` };
+    },
+  },
+  {
+    method: "DELETE",
+    url: "/api/campaigns/:id/invites/:inviteId",
+    body: async () => {
+      const { cookie, campaignId } = await dmOfCampaign();
+      const { id } = await seedInvite(owner, campaignId, await accountOf(cookie));
+      return { body: undefined, cookie, url: `/api/campaigns/${campaignId}/invites/${id}` };
+    },
+  },
+  {
+    method: "POST",
+    url: "/api/campaign-invites/check",
+    body: async () => {
+      const { cookie, campaignId } = await dmOfCampaign();
+      return { code: (await seedInvite(owner, campaignId, await accountOf(cookie))).code };
+    },
+  },
+  {
+    method: "POST",
+    url: "/api/campaign-invites/join",
+    body: async () => {
+      const dm = await dmOfCampaign();
+      const { token } = await seedInvite(owner, dm.campaignId, await accountOf(dm.cookie));
+      return { body: { invite: token, campaignId: dm.campaignId }, cookie: (await devices()).cookie };
+    },
+  },
 ];
+
+async function accountOf(cookie: string): Promise<string> {
+  const { rows } = await pool.query<{ user_id: string }>("select user_id from auth_sessions where token_hash = $1", [sha256(cookie)]);
+  return rows[0]!.user_id;
+}
 
 /** The request a route's attempt makes, with the headers a test adds. */
 async function attempt(route: Route, headers: Record<string, string>): Promise<InjectOptions> {
@@ -217,9 +266,10 @@ function refused(own: string): Array<[string, Record<string, string>]> {
  * Everything these routes could change: sessions and their tokens,
  * accounts, their addresses, names, passwords, epochs and confirmations,
  * invite uses, email links, made, spent or deleted, and campaigns, their
- * names and whether they are archived, and their members. Read once the
- * mail queue has run whatever a request queued, as the owner, whom
- * row-level security does not bind.
+ * names and whether they are archived, their members and their invites,
+ * with each one's code, uses and revocation. Read once the mail queue has
+ * run whatever a request queued, as the owner, whom row-level security
+ * does not bind.
  */
 async function counts(): Promise<Record<string, unknown>> {
   await mailSettled(mailApp);
@@ -231,7 +281,8 @@ async function counts(): Promise<Record<string, unknown>> {
        (select coalesce(sum(uses), 0)::int from signup_invites) as uses,
        (select string_agg(encode(token_hash, 'hex') || coalesce(used_at::text, '-'), ',' order by token_hash) from email_tokens) as links,
        (select string_agg(id::text || name || coalesce(archived_at::text, '-'), ',' order by id) from campaigns) as campaigns,
-       (select string_agg(campaign_id::text || account_id::text || role, ',' order by campaign_id, account_id) from campaign_members) as members`,
+       (select string_agg(campaign_id::text || account_id::text || role, ',' order by campaign_id, account_id) from campaign_members) as members,
+       (select string_agg(id::text || coalesce(encode(code_hash, 'hex'), '-') || uses || coalesce(revoked_at::text, '-'), ',' order by id) from campaign_invites) as invites`,
   );
   return rows[0]!;
 }

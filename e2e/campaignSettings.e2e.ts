@@ -156,7 +156,7 @@ describe("a DM's Settings, end to end", () => {
       await page.getByRole("heading", { level: 1, name: "The Long Road" }).waitFor();
       await banner.getByRole("button", { name: "Reopen" }).waitFor();
       await page.getByText("Reopen the campaign to invite people.").waitFor();
-      assert.equal(await page.getByRole("button", { name: "Copy link" }).count(), 0);
+      assert.equal(await page.getByRole("button", { name: "Make invite link" }).count(), 0);
       for (const field of ["#day-one-name", "#day-one-when"]) assert.equal(await page.locator(field).isEditable(), false, `${field} is read only`);
       assert.equal(await page.locator("#day-one-type").isDisabled(), true);
       for (const button of ["Add page", "Plan session 1"]) assert.equal(await page.getByRole("button", { name: button }).isDisabled(), true, button);
@@ -175,7 +175,7 @@ describe("a DM's Settings, end to end", () => {
       await banner.getByRole("button", { name: "Reopen" }).tap();
       await banner.getByRole("status").getByText("Campaign reopened.").waitFor();
       assert.equal(await focusedText(page), "Campaign reopened.");
-      await page.getByRole("button", { name: "Copy link" }).waitFor();
+      await page.getByRole("button", { name: "Make invite link" }).waitFor();
       assert.equal(await page.locator("#day-one-name").isEditable(), true);
       assert.equal(await page.getByRole("button", { name: "Add page" }).isDisabled(), false);
       assert.equal((await row(campaign.id))?.archived, false);

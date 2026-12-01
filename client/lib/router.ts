@@ -16,6 +16,8 @@ export type Route =
   | { name: "reset" }
   | { name: "confirm" }
   | { name: "forgot" }
+  /** Join, where a campaign invite's link opens, or its code is typed. */
+  | { name: "join" }
   | { name: "account" }
   /** `/`, which opens the campaign this device opened last, or Your campaigns. */
   | { name: "home" }
@@ -29,7 +31,7 @@ export type Route =
 const CAMPAIGN_PATH = /^\/c\/([^/]+)(?:\/([^/]+))?$/;
 
 /** The routes a signed-out device sees as they are. Every other one shows Sign in first. */
-const SIGNED_OUT = new Set<Route["name"]>(["signIn", "signUp", "welcome", "reset", "confirm", "forgot"]);
+const SIGNED_OUT = new Set<Route["name"]>(["signIn", "signUp", "welcome", "reset", "confirm", "forgot", "join"]);
 
 export function parseRoute(pathname: string, search: string): Route {
   const path = pathname.replace(/\/+$/, "") || "/";
@@ -40,6 +42,7 @@ export function parseRoute(pathname: string, search: string): Route {
   if (path === "/forgot") return { name: "forgot" };
   if (path === "/reset") return { name: "reset" };
   if (path === "/confirm") return { name: "confirm" };
+  if (path === "/join") return { name: "join" };
   if (path === "/account") return { name: "account" };
   if (path === "/campaigns") return { name: "campaigns" };
   if (path === "/campaigns/new") return { name: "newCampaign" };

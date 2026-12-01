@@ -18,7 +18,7 @@ import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
  * at 320, 360, 390 and 768 px with an 80-character campaign name and a
  * 40-character display name, failing on anything that overflows sideways,
  * with 44 px targets on phones. Memberships other than a creator's are
- * made as the owner, since joining arrives with invites.
+ * made as the owner, since joining has a test file of its own.
  */
 
 const WIDTHS = [
@@ -172,7 +172,7 @@ describe("membership as the page sees it", () => {
       await page.getByText("You're a Player. What your DM shares with the party shows here.").waitFor();
       const index = page.getByRole("navigation", { name: "Campaign" });
       await index.getByText("3 members").waitFor();
-      assert.equal(await page.getByRole("button", { name: "Copy link" }).count(), 0, "no Day one for a Player");
+      assert.equal(await page.getByRole("button", { name: "Make invite link" }).count(), 0, "no Day one for a Player");
       await index.getByRole("link", { name: /^People/ }).click();
       await page.getByRole("heading", { level: 1, name: "People" }).waitFor();
       assert.match((await page.getByRole("navigation", { name: "Breadcrumb" }).textContent()) ?? "", /^The Long Road\s\/\sPeople$/);

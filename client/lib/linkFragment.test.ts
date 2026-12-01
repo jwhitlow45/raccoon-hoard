@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { captureLinkFragment, forgetLinkSecret, linkSecret, linkStillOpen, parseLinkFragment } from "./linkFragment.ts";
 
-/** A sign-up invite's link and an email link (docs/design/m1-accounts.md, section 4.1). */
+/** A sign-up invite's link, a campaign invite's and an email link (docs/design/m1-accounts.md, section 4.1, and docs/design/m2-campaigns.md, section 5.3). */
 
 /** A stand-in for `window.location` that changes as `history.replaceState` changes it, as the real one does. */
 function liveLocation(href: string) {
@@ -50,6 +50,21 @@ test("takes the invite out of the address and keeps it, read before the address 
   assert.deepEqual(held(), { kind: "invite", token });
   forgetLinkSecret();
   assert.equal(linkSecret(), null);
+});
+
+test("an invite opened on /join is a campaign invite, kept as its own kind, so Sign up never reads it as a sign-up invite", () => {
+  const token = "abcDEF123_-".repeat(3) + "abcDEF1234";
+  for (const path of ["/join", "/join/"]) {
+    const { loc, replace, replaced } = liveLocation(`https://hoard.example.com${path}#invite=${token}`);
+    captureLinkFragment(loc, replace);
+    assert.deepEqual(replaced, [`https://hoard.example.com${path}`]);
+    assert.deepEqual(held(), { kind: "campaign_invite", token }, path);
+  }
+  // Only the invite of /join: another path's invite, and /join's other links, keep their own kinds.
+  assert.deepEqual(parseLinkFragment(`#invite=${token}`, "/signup"), { kind: "invite", token });
+  assert.deepEqual(parseLinkFragment(`#invite=${token}`, "/joined"), { kind: "invite", token });
+  assert.deepEqual(parseLinkFragment(`#token=${token}`, "/join"), { kind: "token", token });
+  forgetLinkSecret();
 });
 
 test("leaves an address without an invite alone, and keeps any invite value for the server to judge", () => {

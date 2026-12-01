@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { needsSession, parseRoute, signInPath } from "./router.ts";
-import { HOME, PAGE_TYPES, SETTINGS, sectionPath } from "./sections.ts";
+import { HOME, MEMBERS, PAGE_TYPES, SETTINGS, sectionPath } from "./sections.ts";
 
 /** The app's paths (docs/design/m1-accounts.md, section 7, and docs/design/m2-campaigns.md, section 5.1). */
 
@@ -28,10 +28,12 @@ test("a campaign's paths carry its ID, Home at /c/<id> and each section at /c/<i
   assert.equal(people.name === "campaign" && `${people.id} ${people.section.label}`, `${ID} People`);
   const settings = parseRoute(`/c/${ID}/settings`, "");
   assert.equal(settings.name === "campaign" && settings.section, SETTINGS);
-  // A section this build does not have yet, such as Members, shows Home.
   const members = parseRoute(`/c/${ID}/members`, "");
-  assert.equal(members.name === "campaign" && members.section, HOME);
-  for (const section of [HOME, ...PAGE_TYPES, SETTINGS]) {
+  assert.equal(members.name === "campaign" && members.section, MEMBERS);
+  // A section this build does not have, such as one a later build adds, shows Home.
+  const later = parseRoute(`/c/${ID}/journal`, "");
+  assert.equal(later.name === "campaign" && later.section, HOME);
+  for (const section of [HOME, ...PAGE_TYPES, MEMBERS, SETTINGS]) {
     const route = parseRoute(sectionPath(ID, section), "");
     assert.equal(route.name === "campaign" && route.id === ID && route.section, section, section.label);
   }
@@ -50,12 +52,14 @@ test("the path to return to after sign-in stays on this origin", () => {
   assert.equal(signInPath("//evil.example"), "/signin");
 });
 
-test("the pages an email link opens, and Forgot password, have paths of their own and show signed out", () => {
+test("the pages an email link opens, Forgot password and Join have paths of their own and show signed out", () => {
   for (const [path, name] of [
     ["/welcome", "welcome"],
     ["/forgot", "forgot"],
     ["/reset/", "reset"],
     ["/confirm", "confirm"],
+    ["/join", "join"],
+    ["/join/", "join"],
   ] as const) {
     assert.deepEqual(parseRoute(path, ""), { name });
     assert.equal(needsSession(parseRoute(path, "")), false, path);

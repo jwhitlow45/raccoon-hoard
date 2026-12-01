@@ -15,7 +15,8 @@ import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
 /**
  * **Your campaigns**, `/campaigns` (docs/design/m2-campaigns.md, section
  * 8, Appendix F): a row for each campaign with its crest, its name and the
- * account's role, archived ones under "Archived", and **New campaign**.
+ * account's role, archived ones under "Archived", **New campaign**, and
+ * **Enter invite code**, which opens Join.
  * After **Delete campaign** it first says which campaign is deleted, once,
  * with focus on the words, since the button that deleted it is gone.
  */
@@ -83,6 +84,11 @@ export function Campaigns({ narrow }: { narrow: boolean }) {
             <CampaignList campaigns={archived} label={CAMPAIGN_WORDS.archived} />
           </section>
         )}
+        {state.status === "ready" && (
+          <Link href="/join" style={secondaryLink}>
+            Enter invite code
+          </Link>
+        )}
       </div>
     </div>
   );
@@ -115,6 +121,23 @@ const row: CSSProperties = {
   border: `1px solid ${color.border}`,
   color: color.text,
   textDecoration: "none",
+};
+
+/** **Enter invite code**, a link drawn as a secondary button. */
+const secondaryLink: CSSProperties = {
+  alignSelf: "flex-start",
+  display: "inline-flex",
+  alignItems: "center",
+  minHeight: touch,
+  padding: `0 ${space(4)}px`,
+  borderRadius: radius.md,
+  background: color.surfaceRaised,
+  border: `1px solid ${color.border}`,
+  color: color.text,
+  fontSize: font.body14,
+  fontWeight: weight.strong,
+  textDecoration: "none",
+  whiteSpace: "nowrap",
 };
 
 /** **New campaign**, the page's one primary action, a link drawn as the crest-yellow button. */

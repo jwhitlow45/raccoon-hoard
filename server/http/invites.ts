@@ -1,0 +1,225 @@
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import type pg from "pg";
+import { InvitePreviewBody, JoinCampaignBody, NewInviteBody, type CampaignInvite, type InvitePreview, type MadeInvite, type Role } from "#shared/campaigns.ts";
+import { budgetSpent, limitIp } from "../auth/budgets.ts";
+import { enforceNamed, HttpError, parseBody, requireSession } from "../auth/http.ts";
+import { requireSolvedCheck, turnstileEnabled, turnstileRemoteIp } from "../auth/turnstile.ts";
+import { afterCommit, withTx, type Queryable } from "../auth/tx.ts";
+import { campaignState } from "../campaigns/campaigns.ts";
+import { requireConfirmed } from "../campaigns/confirmed.ts";
+import {
+  INVITE_SITE,
+  inviteIdOf,
+  inviteKey,
+  inviteLink,
+  inviteSecret,
+  inviteState,
+  JOIN_CAMPAIGN,
+  JOIN_IP,
+  listInvites,
+  makeInvite,
+  NEW_INVITES,
+  previewInvite,
+  redeemInvite,
+  replaceCode,
+  revokeInvite,
+  type FoundInvite,
+  type InviteSecret,
+} from "../campaigns/invites.ts";
+import { requireMember } from "../campaigns/membership.ts";
+import { lockCampaign, withScope } from "../campaigns/scope.ts";
+import type { AuthDeps } from "./deps.ts";
+
+const DM_ONLY: readonly Role[] = ["dm"];
+
+/** The actor of a route under `/api/campaigns/:id`: the account asking and the campaign its path names. */
+function actorOf(accountId: string, req: FastifyRequest): { account: string; campaign: string } {
+  return { account: accountId, campaign: (req.params as { id: string }).id };
+}
+
+function inviteParam(req: FastifyRequest): string {
+  return (req.params as { inviteId: string }).inviteId;
+}
+
+/** A refused invite, answered once its failure rows commit, so the next request's locked read counts them. */
+const REFUSED = Symbol("refused");
+
+/**
+ * Campaign invites (docs/design/m2-campaigns.md, sections 4, 5.2, 5.3,
+ * 5.7, 5.8 and 7).
+ *
+ * A DM lists, makes, gives a new code to and revokes invites, each in one
+ * campaign-scope transaction whose first step is `requireMember()`. Making
+ * an invite or a code reserves the account's daily `invites:new` before
+ * the campaign's lock, the lock order of section 5.8, and reads the DM's
+ * role and the campaign's state again under it.
+ *
+ * Anyone can ask what an invite is before joining with it, and a
+ * signed-in, confirmed account joins with it. Every invite these routes
+ * refuse, for whatever reason, answers one `410 invite_gone` with one
+ * failure row under `invite:ip`, and a refused code one more under
+ * `invite:site` (section 5.7). `invite:ip` is read and recorded under its
+ * lock in the transaction that looks the invite up, so parallel guesses
+ * from one address meet the free 20 and each delay exactly. `invite:site`
+ * is read with no lock before any transaction, and past its limit the
+ * request's Turnstile token is verified then, so a stalled verifier holds
+ * no lock and no connection (D-261201-103).
+ */
+export async function registerInviteRoutes(app: FastifyInstance, deps: AuthDeps): Promise<void> {
+  const { pool, config, sessions, limits } = deps;
+
+  /**
+   * Past `invite:site`'s 1,000 refused codes an hour, a code needs a
+   * solved check of its own, where the server has Turnstile, and is
+   * refused otherwise, while links keep working (D-261201-11). The count
+   * is read without its lock, so the requests in flight can pass it.
+   */
+  async function siteCheck(req: FastifyRequest, secret: InviteSecret, turnstileToken: string | undefined): Promise<void> {
+    if (secret.kind !== "code") return;
+    const spent = await budgetSpent(limits, inviteKey.site(), INVITE_SITE);
+    if (spent === null) return;
+    if (!turnstileEnabled(config)) enforceNamed(spent, "invite:site", req.log);
+    await requireSolvedCheck(config, deps.strict, turnstileToken, turnstileRemoteIp(req, config), req.log);
+  }
+
+  /** The address's refused invites, read under their key's lock (`429` past the free 20), then the invite. */
+  async function lookUp(tx: Queryable, req: FastifyRequest, ip: string, secret: InviteSecret): Promise<FoundInvite | null> {
+    enforceNamed(await limits.lockedDelay(tx, inviteKey.ip(ip)), "invite:ip", req.log);
+    return previewInvite(tx, secret);
+  }
+
+  /** One failure row for the address, and one for the server for a code, in the transaction that still holds the address's lock. */
+  async function refuse(tx: Queryable, req: FastifyRequest, ip: string, secret: InviteSecret): Promise<typeof REFUSED> {
+    await limits.record(tx, secret.kind === "code" ? [inviteKey.ip(ip), inviteKey.site()] : [inviteKey.ip(ip)]);
+    // The kind only, never the value or anything it named.
+    afterCommit(tx, () => req.log.info({ kind: secret.kind }, "campaign invite refused"));
+    return REFUSED;
+  }
+
+  /** A transaction in the account's scope when the device is signed in, else in none, where the definer function reads no member role. */
+  function inScope<T>(accountId: string | null, fn: (tx: pg.PoolClient) => Promise<T>): Promise<T> {
+    return accountId === null ? withTx(pool, fn) : withScope(pool, { account: accountId }, fn);
+  }
+
+  await app.register(async (r) => {
+    r.get("/api/campaigns/:id/invites", async (req): Promise<{ invites: CampaignInvite[] }> => {
+      const session = await requireSession(sessions, req);
+      const actor = actorOf(session.accountId, req);
+      return withScope(pool, actor, async (tx) => {
+        await requireMember(tx, actor, DM_ONLY);
+        return { invites: await listInvites(tx, actor.campaign) };
+      });
+    });
+
+    r.post("/api/campaigns/:id/invites", async (req, reply): Promise<MadeInvite> => {
+      const body = parseBody(NewInviteBody, req.body);
+      const session = await requireSession(sessions, req);
+      const actor = actorOf(session.accountId, req);
+      const made = await withScope(pool, actor, async (tx) => {
+        await requireMember(tx, actor, DM_ONLY);
+        await requireConfirmed(tx, actor.account, deps.email);
+        enforceNamed(await limits.reserve(tx, inviteKey.newInvites(actor.account), NEW_INVITES.seconds, NEW_INVITES.limit), "invites:new", req.log);
+        await lockCampaign(tx, actor.campaign);
+        await requireMember(tx, actor, DM_ONLY);
+        if ((await campaignState(tx, actor.campaign))?.archived !== false) throw new HttpError(409, "campaign_archived");
+        const made = await makeInvite(tx, { campaignId: actor.campaign, accountId: actor.account, role: body.role, uses: body.uses, days: body.days });
+        // `emailed` stands for Appendix I's `byEmail`, a name the log's scrubber reads as an address and redacts.
+        afterCommit(tx, () =>
+          req.log.info({ campaignId: actor.campaign, inviteId: made.invite.id, accountId: actor.account, role: body.role, uses: body.uses, days: body.days, emailed: false }, "campaign invite made"),
+        );
+        return made;
+      });
+      reply.code(201);
+      return { invite: made.invite, link: inviteLink(config.publicOrigin, made.token), code: made.code };
+    });
+
+    // A DM invite and an email invite never have a code, and an invite
+    // that ended gets none, so a new code never brings one back.
+    r.post("/api/campaigns/:id/invites/:inviteId/code", async (req): Promise<{ invite: CampaignInvite; code: string }> => {
+      const session = await requireSession(sessions, req);
+      const actor = actorOf(session.accountId, req);
+      return withScope(pool, actor, async (tx) => {
+        await requireMember(tx, actor, DM_ONLY);
+        const inviteId = inviteIdOf(inviteParam(req));
+        await requireConfirmed(tx, actor.account, deps.email);
+        enforceNamed(await limits.reserve(tx, inviteKey.newInvites(actor.account), NEW_INVITES.seconds, NEW_INVITES.limit), "invites:new", req.log);
+        await lockCampaign(tx, actor.campaign);
+        await requireMember(tx, actor, DM_ONLY);
+        const invite = await inviteState(tx, actor.campaign, inviteId);
+        if (!invite) throw new HttpError(404, "not_found");
+        if (invite.role === "dm" || invite.byEmail) throw new HttpError(400, "no_code");
+        if ((await campaignState(tx, actor.campaign))?.archived !== false) throw new HttpError(409, "campaign_archived");
+        if (!invite.live) throw new HttpError(410, "invite_gone");
+        const fresh = await replaceCode(tx, actor.campaign, inviteId);
+        afterCommit(tx, () => req.log.info({ campaignId: actor.campaign, inviteId, accountId: actor.account }, "campaign invite code made"));
+        return fresh;
+      });
+    });
+
+    // Any DM revokes any invite of the campaign, archived or not (D-261201-17).
+    r.delete("/api/campaigns/:id/invites/:inviteId", async (req, reply) => {
+      const session = await requireSession(sessions, req);
+      const actor = actorOf(session.accountId, req);
+      await withScope(pool, actor, async (tx) => {
+        await requireMember(tx, actor, DM_ONLY);
+        const inviteId = inviteIdOf(inviteParam(req));
+        await lockCampaign(tx, actor.campaign);
+        await requireMember(tx, actor, DM_ONLY);
+        if (!(await inviteState(tx, actor.campaign, inviteId))) throw new HttpError(404, "not_found");
+        if (await revokeInvite(tx, actor.campaign, inviteId)) {
+          afterCommit(tx, () => req.log.info({ campaignId: actor.campaign, inviteId, accountId: actor.account }, "campaign invite revoked"));
+        }
+      });
+      return reply.code(204).send();
+    });
+
+    // What an invite is, for anyone who holds it, before joining. It
+    // spends nothing, so a link checker that opens it changes nothing.
+    r.post("/api/campaign-invites/check", async (req): Promise<InvitePreview> => {
+      const body = parseBody(InvitePreviewBody, req.body);
+      const secret = inviteSecret(body);
+      const session = await sessions.session(req);
+      await siteCheck(req, secret, body.turnstileToken);
+      const ip = limitIp(req, config);
+      const found = await inScope(session?.accountId ?? null, async (tx) => (await lookUp(tx, req, ip, secret)) ?? refuse(tx, req, ip, secret));
+      if (found === REFUSED) throw new HttpError(410, "invite_gone");
+      return { campaign: found.campaign, role: found.role, invitedBy: found.invitedBy, expiresAt: found.expiresAt, member: found.member };
+    });
+
+    r.post("/api/campaign-invites/join", async (req): Promise<{ campaignId: string; role: Role }> => {
+      const body = parseBody(JoinCampaignBody, req.body);
+      const secret = inviteSecret(body);
+      const session = await requireSession(sessions, req);
+      const accountId = session.accountId;
+      await requireConfirmed(pool, accountId, deps.email);
+      await siteCheck(req, secret, body.turnstileToken);
+      const ip = limitIp(req, config);
+      const outcome = await withScope(pool, { account: accountId }, async (tx) => {
+        const found = await lookUp(tx, req, ip, secret);
+        // An invite for another campaign than the one its preview showed
+        // answers as gone before that campaign's join budget is read.
+        if (!found || found.campaign.id !== body.campaignId.toLowerCase()) return refuse(tx, req, ip, secret);
+        const campaignId = found.campaign.id;
+        // The join budgets and the redemption in a savepoint, so a refusal
+        // or an existing member's join takes no join slot, while the
+        // failure row is still recorded under the address's lock.
+        await tx.query("savepoint hoard_join");
+        enforceNamed(await limits.reserve(tx, inviteKey.joinIp(ip), JOIN_IP.seconds, JOIN_IP.limit), "join:ip", req.log);
+        enforceNamed(await limits.reserve(tx, inviteKey.joinCampaign(campaignId), JOIN_CAMPAIGN.seconds, JOIN_CAMPAIGN.limit), "join:campaign", req.log);
+        const redeemed = await redeemInvite(tx, secret, campaignId, config.MEMBERS_PER_CAMPAIGN);
+        if (!redeemed) {
+          await tx.query("rollback to savepoint hoard_join");
+          return refuse(tx, req, ip, secret);
+        }
+        if (!redeemed.joined) {
+          await tx.query("rollback to savepoint hoard_join");
+          return { campaignId, role: redeemed.role };
+        }
+        afterCommit(tx, () => req.log.info({ campaignId, accountId, role: redeemed.role, inviteId: redeemed.inviteId }, "member joined"));
+        return { campaignId, role: redeemed.role };
+      });
+      if (outcome === REFUSED) throw new HttpError(410, "invite_gone");
+      return outcome;
+    });
+  });
+}

@@ -1,24 +1,35 @@
-import type { CSSProperties, ReactNode } from "react";
+import { useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { Campaign } from "#shared/campaigns.ts";
+import { makeInvite } from "../lib/api.ts";
 import { CAMPAIGN_WORDS, createdWords } from "../lib/campaignWords.ts";
+import { codeLine, INVITE_WORDS, inviteLinkLabel, inviteRefusal } from "../lib/inviteWords.ts";
+import { rememberMadeInvite, useMadeInvites } from "../lib/madeInvites.ts";
 import { inlineMarkdown } from "../lib/markdown.ts";
-import { color, font, leading, radius, space, weight } from "../lib/theme.ts";
+import { outcomeReplacesControl } from "../lib/outcomeFocus.ts";
+import { MEMBERS, sectionPath } from "../lib/sections.ts";
+import { sessionGeneration } from "../lib/session.ts";
+import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { AudienceChip } from "./AudienceChip.tsx";
 import { Button } from "./Button.tsx";
 import { Field, fieldStyle } from "./Field.tsx";
+import { breaksAnywhere, StatusLine } from "./Form.tsx";
+import { InviteLink } from "./InviteLink.tsx";
+import { Link } from "./Link.tsx";
 
 /**
  * A DM's Home, "Day one" on the design canvas (docs/design/ux-pass.md,
  * section 1, and docs/design/m2-campaigns.md, section 8): the campaign's
  * name and when it was made, three numbered steps to the first session,
- * and a card that teaches the three audiences. The steps stay static
- * until the milestones that build invites, pages and sessions wire each.
- * An archived campaign takes no new members, so step 1 says to reopen it
- * instead (Appendix F), and nothing changes in it, so steps 2 and 3 are
- * read only.
+ * and a card that teaches the three audiences. Step 1 makes a Player
+ * invite for 6 people and 7 days, and counts as done once the campaign has
+ * another member. Steps 2 and 3 stay static until the milestones that
+ * build pages and sessions wire them. An archived campaign takes no new
+ * members, so step 1 says to reopen it instead (Appendix F), and nothing
+ * changes in it, so steps 2 and 3 are read only.
  */
-export function DayOne({ campaign, narrow }: { campaign: Pick<Campaign, "name" | "createdAt" | "archived">; narrow: boolean }) {
+export function DayOne({ campaign, narrow, retry }: { campaign: Pick<Campaign, "id" | "name" | "createdAt" | "archived" | "memberCount">; narrow: boolean; retry: () => void }) {
   const archived = campaign.archived;
+  const invited = campaign.memberCount > 1;
   return (
     <div
       style={{
@@ -37,28 +48,14 @@ export function DayOne({ campaign, narrow }: { campaign: Pick<Campaign, "name" |
         </div>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: space(3), marginTop: space(2) }}>
           <h2 style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, minWidth: 0 }}>Three steps to your first session</h2>
-          <span style={{ flex: "0 0 auto", fontFamily: font.mono, fontSize: 12, color: color.textMuted, whiteSpace: "nowrap" }}>0 of 3 done</span>
+          <span style={{ flex: "0 0 auto", fontFamily: font.mono, fontSize: 12, color: color.textMuted, whiteSpace: "nowrap" }}>{invited ? 1 : 0} of 3 done</span>
         </div>
 
-        <Step n={1} title="Invite your players" current>
-          {archived ? (
-            <Hint>{CAMPAIGN_WORDS.inviteArchived}</Hint>
-          ) : (
-            <>
-              <Field id="day-one-link" label="Invite link, good for 7 days">
-                <input id="day-one-link" type="text" readOnly placeholder="Your link shows here" style={{ ...fieldStyle, fontFamily: font.mono }} />
-              </Field>
-              <Row>
-                <Button kind="primary">Copy link</Button>
-                <Button>Show QR code</Button>
-              </Row>
-              {/* A non-breaking hyphen, so a narrow card never ends a line on "co-". */}
-              <Hint>Players sign up or sign in, then join as players. You can make someone a co&#8209;DM later.</Hint>
-            </>
-          )}
+        <Step n={1} title="Invite your players" current={!invited} done={invited}>
+          {archived ? <Hint>{CAMPAIGN_WORDS.inviteArchived}</Hint> : <InviteStep campaign={campaign} retry={retry} />}
         </Step>
 
-        <Step n={2} title="Add who and what they'll meet first">
+        <Step n={2} title="Add who and what they'll meet first" current={invited}>
           <Row align="flex-end">
             <Field id="day-one-name" label="Name" style={{ flex: "1 1 200px" }}>
               <input id="day-one-name" type="text" readOnly={archived} placeholder="Maren Vosk" style={fieldStyle} />
@@ -134,9 +131,76 @@ function card(current = false): CSSProperties {
   };
 }
 
-function Step({ n, title, current = false, children }: { n: number; title: string; current?: boolean; children: ReactNode }) {
+/**
+ * Step 1's invite: **Make invite link** makes a Player invite for 6
+ * people and 7 days (D-261201-9), and its link, shown once, takes the
+ * button's place with **Copy link**, **Share** where the browser offers
+ * it, **Show QR code** and the code, kept in the tab's memory as Members
+ * keeps it (lib/madeInvites.ts). "More invite choices" opens Members. A
+ * refusal that means the campaign moved on, archived by another DM or
+ * this account no longer a DM, makes the shell ask again. The button shows
+ * whatever the tab knows of the address, which can be older than a
+ * confirmation made in another tab, and the server's refusal of an
+ * unconfirmed one gives the words, as New campaign's does.
+ */
+function InviteStep({ campaign, retry }: { campaign: Pick<Campaign, "id" | "name">; retry: () => void }) {
+  const held = useMadeInvites(campaign.id);
+  // Day one shows the tab's last invite only when it is the kind Day one makes.
+  const shown = held.made?.invite.role === "player" ? held.made : null;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const statusRef = useRef<HTMLParagraphElement>(null);
+
+  async function makeLink() {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    const since = sessionGeneration();
+    try {
+      const fresh = await makeInvite(campaign.id, { role: "player", uses: 6, days: 7 });
+      if (since !== sessionGeneration()) return;
+      outcomeReplacesControl();
+      rememberMadeInvite(campaign.id, fresh, since);
+    } catch (err) {
+      const words = inviteRefusal(err, since, retry);
+      if (words !== null) {
+        setError(words);
+        statusRef.current?.focus();
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
-    <section aria-label={`Step ${n}: ${title}`} style={card(current)}>
+    <>
+      {shown ? (
+        <InviteLink
+          made={shown}
+          code={held.code}
+          label={inviteLinkLabel(shown.invite.expiresAt)}
+          campaignName={campaign.name}
+          primaryCopy
+          below={held.code !== null && <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{codeLine(held.code)}</p>}
+        />
+      ) : (
+        <Button kind="primary" aria-busy={busy || undefined} onClick={() => void makeLink()} style={{ alignSelf: "flex-start" }}>
+          Make invite link
+        </Button>
+      )}
+      <StatusLine message={error} drawn={error !== null} statusRef={statusRef} />
+      {/* A non-breaking hyphen, so a narrow card never ends a line on "co-". */}
+      <Hint>Players sign up or sign in, then join as players. You can make someone a co&#8209;DM later.</Hint>
+      <Link href={sectionPath(campaign.id, MEMBERS)} style={{ alignSelf: "flex-start", display: "inline-flex", alignItems: "center", minHeight: touch }}>
+        {INVITE_WORDS.moreChoices}
+      </Link>
+    </>
+  );
+}
+
+function Step({ n, title, current = false, done = false, children }: { n: number; title: string; current?: boolean; done?: boolean; children: ReactNode }) {
+  return (
+    <section aria-label={`Step ${n}: ${title}${done ? ", done" : ""}`} style={card(current)}>
       <div style={{ display: "flex", alignItems: "center", gap: space(2.5) }}>
         <span
           aria-hidden="true"

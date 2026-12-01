@@ -7,6 +7,7 @@ import pg from "pg";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import { sha256 } from "#core/server/tokens.ts";
 import { admin, clearLoopbackLimits, devMails, emailedAccount, linkInMail, makeInvite, newAddress, PASSWORD, signInCookie, stillSignedIn, useSession, visitorIp, type TestAccount } from "./accounts.ts";
+import { newCampaign, newInvite } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, ROOT, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
 
@@ -324,6 +325,58 @@ describe("flows end to end", () => {
       assert.equal(new URL(first.page.url()).pathname, "/campaigns/new");
     } finally {
       await first.context.close();
+    }
+  });
+
+  test("Make invite link and Join campaign ask the server about the address too: tabs opened before a confirmation elsewhere invite and join, and ones that thought it confirmed show the banner", async () => {
+    const dm = await emailedAccount(server, MAIL_DIR, { email: newAddress("invite-elsewhere") });
+    const joiner = await emailedAccount(server, MAIL_DIR, { email: newAddress("join-elsewhere"), displayName: "Corin" });
+    const late = await emailedAccount(server, MAIL_DIR, { email: newAddress("join-late"), displayName: "Dana" });
+    const campaign = await newCampaign(server, dm, "Confirmed Elsewhere");
+    const invite = await newInvite(server, dm, campaign.id);
+    const invitePath = new URL(invite.link).pathname + new URL(invite.link).hash;
+    await db.query("update users set email_confirmed_at = null where email = any($1)", [[dm.email, joiner.email]]);
+    const day = await open(PHONE, `/c/${campaign.id}`, { account: dm });
+    const joining = await open(PHONE, invitePath, { account: joiner });
+    const contexts = [day.context, joining.context];
+    try {
+      await day.page.getByText(`Your email address isn't confirmed yet. We'll send a link to ${dm.email}.`).waitFor();
+      await joining.page.getByText(`Your email address isn't confirmed yet. We'll send a link to ${joiner.email}.`).waitFor();
+      await joining.page.getByText("Bree invited you to join as a Player.").waitFor();
+      // Each address is confirmed in another tab of the same browser, which these tabs never hear of.
+      for (const [{ context }, account] of [
+        [day, dm],
+        [joining, joiner],
+      ] as const) {
+        const other = await context.newPage();
+        await other.goto(`${server.origin}/confirm#token=${await storedLink("confirm", account.email)}`);
+        await other.getByRole("button", { name: "Confirm" }).tap();
+        await other.getByText("Email confirmed.").waitFor();
+        await other.close();
+      }
+      await day.page.getByRole("button", { name: "Make invite link" }).tap();
+      await day.page.getByLabel("Invite link, good for 7 days").waitFor();
+      await joining.page.getByRole("button", { name: "Join campaign" }).tap();
+      await joining.page.waitForURL(`${server.origin}/c/${campaign.id}`);
+
+      // The other way round: new tabs hold the accounts as confirmed, and the server says they are not.
+      const members = await open(PHONE, `/c/${campaign.id}/members`, { account: dm });
+      contexts.push(members.context);
+      const panel = members.page.getByRole("region", { name: "Invite people" });
+      await panel.getByRole("button", { name: "Make invite" }).waitFor();
+      assert.equal(await members.page.getByRole("button", { name: "Send link" }).count(), 0);
+      const lateJoin = await open(PHONE, invitePath, { account: late });
+      contexts.push(lateJoin.context);
+      await lateJoin.page.getByRole("button", { name: "Join campaign" }).waitFor();
+      await db.query("update users set email_confirmed_at = null where email = any($1)", [[dm.email, late.email]]);
+      await panel.getByRole("button", { name: "Make invite" }).tap();
+      await panel.getByRole("status").getByText("Confirm your email address before you invite anyone.").waitFor();
+      await members.page.getByRole("button", { name: "Send link" }).waitFor();
+      await lateJoin.page.getByRole("button", { name: "Join campaign" }).tap();
+      await lateJoin.page.getByRole("status").getByText("Confirm your email address before you join.").waitFor();
+      await lateJoin.page.getByRole("button", { name: "Send link" }).waitFor();
+    } finally {
+      for (const context of contexts) await context.close();
     }
   });
 

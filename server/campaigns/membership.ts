@@ -1,4 +1,4 @@
-import type { OnlyDmCampaign, Role } from "#shared/campaigns.ts";
+import type { CampaignMember, OnlyDmCampaign, Role } from "#shared/campaigns.ts";
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
 import { lockCampaign } from "./scope.ts";
@@ -42,6 +42,20 @@ export async function lockAsMember(tx: Queryable, actor: { account: string; camp
   await requireMember(tx, actor, roles);
   await lockCampaign(tx, actor.campaign);
   return requireMember(tx, actor, roles);
+}
+
+/**
+ * The campaign's members, DMs first, then by display name, with `you` on
+ * the account asking. In campaign scope as a member, whom the policies let
+ * read every member of the campaign.
+ */
+export async function listMembers(q: Queryable, campaignId: string, accountId: string): Promise<CampaignMember[]> {
+  const { rows } = await q.query<{ account_id: string; display_name: string; role: Role }>(
+    `select m.account_id, u.display_name, m.role from campaign_members m join users u on u.id = m.account_id
+      where m.campaign_id = $1 order by m.role <> 'dm', u.display_name, m.account_id`,
+    [campaignId],
+  );
+  return rows.map((r) => ({ accountId: r.account_id, displayName: r.display_name, role: r.role, you: r.account_id === accountId }));
 }
 
 /** Every campaign the account is a member of, in any role, in ascending ID order. In account scope as the app's role. */

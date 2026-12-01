@@ -81,7 +81,7 @@ for (const size of WIDTHS) {
         for (const step of ["Invite your players", "Add who and what they'll meet first", "Plan session 1"]) await page.getByRole("heading", { name: step }).waitFor();
         await page.getByRole("heading", { name: "Who sees what" }).waitFor();
         for (const words of ["Only you", "The party", "One player"]) assert.equal(await page.getByText(words, { exact: true }).count(), 1, words);
-        assert.equal(await page.getByRole("button", { name: "Copy link" }).count(), 1, "one primary action");
+        assert.equal(await page.getByRole("button", { name: "Make invite link" }).count(), 1, "one primary action");
         // Fields are 16 px everywhere, so a phone never zooms into one.
         for (const field of await page.locator("input, select").all()) assert.equal(await field.evaluate((el) => (globalThis as unknown as { getComputedStyle(e: unknown): { fontSize: string } }).getComputedStyle(el).fontSize), "16px");
       } finally {

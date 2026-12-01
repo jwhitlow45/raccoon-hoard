@@ -40,6 +40,8 @@ export const color = {
   danger: dark.danger,
   /** Behind that button, over a card. */
   dangerTint: dark.dangerTint,
+  /** A QR code's quiet zone, white whatever the theme, since phone cameras read dark modules on white far more reliably than a code drawn inverted. */
+  paper: "#ffffff",
 } as const;
 
 /**

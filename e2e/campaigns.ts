@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import type { Campaign, Role } from "#shared/campaigns.ts";
+import type { Campaign, MadeInvite, NewInviteInput, Role } from "#shared/campaigns.ts";
 import type { TestAccount } from "./accounts.ts";
 import { DATABASE_URL, type Server } from "./harness.ts";
 
 /**
  * Campaigns for the browser tests: one made through its route, as a DM
- * makes one, and memberships made as the owner, since joining arrives with
- * invites in a later commit.
+ * makes one, an invite made through its route, and memberships made as
+ * the owner, for a test of another screen that needs members.
  */
 
 /** A campaign the account makes through `POST /api/campaigns`, with the session cookie it holds. */
@@ -19,6 +19,17 @@ export async function newCampaign(server: Server, account: Pick<TestAccount, "co
   });
   if (res.status !== 201) throw new Error(`a new campaign answered ${res.status}: ${await res.text()}`);
   return ((await res.json()) as { campaign: Campaign }).campaign;
+}
+
+/** An invite the account makes through `POST /api/campaigns/:id/invites`, with its link and code. */
+export async function newInvite(server: Server, account: Pick<TestAccount, "cookie">, campaignId: string, body: NewInviteInput = { role: "player", uses: 6, days: 7 }): Promise<MadeInvite> {
+  const res = await fetch(`${server.origin}/api/campaigns/${campaignId}/invites`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: server.origin, cookie: `hoard=${account.cookie}` },
+    body: JSON.stringify(body),
+  });
+  if (res.status !== 201) throw new Error(`a new invite answered ${res.status}: ${await res.text()}`);
+  return (await res.json()) as MadeInvite;
 }
 
 /** Adds an account to a campaign with a role, as the owner, by the account's address. */

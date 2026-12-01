@@ -94,6 +94,8 @@ const Env = z.object({
   CAMPAIGNS_PER_ACCOUNT: wholeNumber(1, 1_000).default(20),
   /** Campaigns one account creates in a day. */
   NEW_CAMPAIGNS_PER_DAY: wholeNumber(1, 1_000).default(5),
+  /** The members one campaign may hold, RaccoonVTT's room cap by default, which a join past it meets as `409 campaign_full`. */
+  MEMBERS_PER_CAMPAIGN: wholeNumber(2, 500).default(50),
   /** The SMTP relay. Set, the server has email (docs/design/m1-accounts.md, section 2). */
   SMTP_HOST: z.string().refine(isSmtpHost, "must be a lowercase DNS name such as smtp.example.com, with no IP address, port, scheme or leading dot").optional(),
   /** 465 for TLS from the start, 587 for STARTTLS, which the transport then requires. */

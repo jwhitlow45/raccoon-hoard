@@ -391,8 +391,12 @@ The app follows the classic principles of Saltzer and Schroeder:
   address before it can create a campaign, which answers `403
   email_unconfirmed` until it does
   ([confirmed.ts](../server/campaigns/confirmed.ts),
-  [tests](../server/http/campaigns.itest.ts)), and must before it can
-  invite anyone, redeem an invite or make a share link. Accounts made before the server had SMTP
+  [tests](../server/http/campaigns.itest.ts)), and before it can make an
+  invite or a new code or join with an invite
+  ([invites.ts](../server/http/invites.ts),
+  [invite tests](../server/http/invites.itest.ts),
+  [join tests](../server/http/joins.itest.ts)), and must before it can
+  make a share link. Accounts made before the server had SMTP
   are kept and asked to confirm, never deleted for being unconfirmed
   ([D-261129-21](design/m1-accounts.md#14-decisions)): the app shows them a
   banner whose **Send link** mails a confirmation link
@@ -541,7 +545,12 @@ The app follows the classic principles of Saltzer and Schroeder:
   account's daily budget, `NEW_CAMPAIGNS_PER_DAY`, under that budget's
   lock, so parallel requests cannot pass the cap of campaigns an account
   is a DM of either ([campaigns.ts](../server/http/campaigns.ts),
-  [tests](../server/http/campaigns.itest.ts)).
+  [tests](../server/http/campaigns.itest.ts)). Invites and new codes count
+  against their maker's 100 a day, and joins against 30 an hour from one
+  address and 60 an hour to one campaign, each budget taken under its own
+  lock ([invites.ts](../server/campaigns/invites.ts),
+  [tests](../server/http/invites.itest.ts),
+  [join tests](../server/http/joins.itest.ts)).
 - Slow limit state (sign-ups a day, failure counts and challenges, and
   emails sent) is kept in Postgres, so a restart resets nothing, and rows
   older than a day are deleted hourly
@@ -685,12 +694,24 @@ The app follows the classic principles of Saltzer and Schroeder:
   the stored role counts, never anything in the redeeming request. A DM
   invite works for one person, as a link only, since it reads every secret
   in the campaign
-  ([D-261201-8](design/m2-campaigns.md#15-decisions)).
+  ([D-261201-8](design/m2-campaigns.md#15-decisions),
+  [invites.ts](../server/http/invites.ts),
+  [tests](../server/http/invites.itest.ts),
+  [join tests](../server/http/joins.itest.ts)).
 - An invite link carries 32 random bytes in its fragment
-  (`/join#invite=...`). An invite code typed by hand is 10 Crockford base32
-  characters (50 bits) and lasts at most 24 hours. Only the SHA-256 of
-  either is stored, with the campaign, the role, the member who minted it,
-  an expiry (7 days by default, 30 at most) and a use limit (1 to 50).
+  (`/join#invite=...`), which the Join page takes out of the address bar
+  before it first draws. An invite code typed by hand is 10 Crockford
+  base32 characters (50 bits) and lasts at most 24 hours. Only the SHA-256
+  of either is stored, with the campaign, the role, the member who minted
+  it, an expiry (7 days by default, 30 at most) and a use limit (1 to 50),
+  and each shows once, in the answer that made it
+  ([invites.ts](../server/campaigns/invites.ts),
+  [inviteCode.ts](../shared/inviteCode.ts),
+  [code tests](../shared/inviteCode.prop.test.ts),
+  [tests](../server/http/invites.itest.ts),
+  [browser tests](../e2e/invites.e2e.ts)). A campaign holds at most 50
+  invites that still work, and an archived campaign makes none, while its
+  invites answer as gone until it reopens.
 - An invite by email sends the link to the address with the campaign's
   name and the inviter's display name, and no message of the inviter's
   own, so it cannot carry spam. A name that holds anything a mail client
@@ -701,9 +722,18 @@ The app follows the classic principles of Saltzer and Schroeder:
   most 100 an hour ([D-261201-15](design/m2-campaigns.md#15-decisions)).
 - Redeeming needs a signed-in account, with a confirmed address where the
   server sends email. One statement checks that the invite is for this
-  campaign, unexpired, not used up and not revoked. An account that is
-  already a member keeps its role.
-- Any DM can revoke an invite at once. Removing a DM, or taking DM away,
+  campaign, unexpired, not used up and not revoked, under the campaign's
+  lock, so two joins at an invite's last use make one member, and a
+  campaign at `MEMBERS_PER_CAMPAIGN` takes no more. An account that is
+  already a member keeps its role and spends nothing. Every invite that
+  does not work, for whatever reason, answers one `410 invite_gone`, at the
+  preview and at the join alike
+  ([invites.ts](../server/campaigns/invites.ts),
+  [tests](../server/http/joins.itest.ts),
+  [same answers](../server/http/invitesSameAnswer.prop.itest.ts),
+  [random joins](../server/http/joins.prop.itest.ts)).
+- Any DM can revoke an invite at once, and **New code** voids the old
+  code at once ([tests](../server/http/invites.itest.ts)). Removing a DM, or taking DM away,
   deletes the unused invites they minted. Removing a member also ends,
   unless the DM unticks the box, every live invite of the campaign for
   more than one person, so a group link still in the group's chat lets
@@ -718,7 +748,14 @@ The app follows the classic principles of Saltzer and Schroeder:
   minutes with growing delays, and in one for the whole server, 1,000 an
   hour, past which a code needs a Turnstile check where the server has one
   and is refused otherwise, while links keep working
-  ([D-261201-11](design/m2-campaigns.md#15-decisions)).
+  ([D-261201-11](design/m2-campaigns.md#15-decisions)). The address's
+  count is read and recorded under its lock in the transaction that looks
+  the invite up, so parallel guesses meet the free 20 exactly, and the
+  server's is read with no lock and its check verified before any
+  transaction opens, so a stalled Turnstile holds no lock and no
+  connection ([D-261201-103](design/m2-campaigns.md#15-decisions),
+  [invites.ts](../server/http/invites.ts),
+  [tests](../server/http/joins.itest.ts)).
 
 ### Authorization on every row
 
@@ -761,9 +798,11 @@ The app follows the classic principles of Saltzer and Schroeder:
   campaign, signed out and with a made-up ID, and no answer of theirs, to
   any role, holds an email address. A DM of two campaigns who renames,
   archives or deletes one changes nothing of the other, and the other's
-  name deletes nothing
+  name deletes nothing, and naming one's invite in the other's path gets
+  `404` and changes nothing
   ([tests](../server/http/campaigns.itest.ts),
-  [rename, archive and delete](../server/http/campaignSettings.itest.ts)).
+  [rename, archive and delete](../server/http/campaignSettings.itest.ts),
+  [invites and members](../server/http/invites.itest.ts)).
 
 ### The projection and its side channels
 
@@ -1256,7 +1295,14 @@ network that the two stacks share.
   archived`, `campaign reopened` and `campaign deleted` the same way
   ([campaigns.ts](../server/http/campaigns.ts),
   [tests](../server/http/campaigns.itest.ts),
-  [change tests](../server/http/campaignSettings.itest.ts)). Every end of
+  [change tests](../server/http/campaignSettings.itest.ts)). Invites write
+  `campaign invite made`, `campaign invite code made`, `campaign invite
+  revoked` and `member joined` with IDs and numbers only, and `campaign
+  invite refused` with only whether it was a link or a code, never the
+  value or the role a refused request asked for
+  ([invites.ts](../server/http/invites.ts),
+  [tests](../server/http/invites.itest.ts),
+  [join tests](../server/http/joins.itest.ts)). Every end of
   sessions writes `sessions ended` with the account's ID, the count and
   the reason, and a sign-out also writes `signed out` with the account's
   and the session's IDs, each once its transaction commits
@@ -1318,7 +1364,10 @@ network that the two stacks share.
   campaign, beside addresses, display names, passwords and session tokens
   ([campaigns.itest.ts](../server/http/campaigns.itest.ts),
   [onlyDm.itest.ts](../server/http/onlyDm.itest.ts),
-  [campaignSettings.itest.ts](../server/http/campaignSettings.itest.ts)). Each later flow adds
+  [campaignSettings.itest.ts](../server/http/campaignSettings.itest.ts)),
+  and the invite tests add invite links, tokens and codes, as made and as
+  typed ([invites.itest.ts](../server/http/invites.itest.ts),
+  [joins.itest.ts](../server/http/joins.itest.ts)). Each later flow adds
   its own.
 
 ## Common weaknesses and how they are countered

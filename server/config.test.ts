@@ -98,6 +98,15 @@ describe("loadConfig", () => {
     }
   });
 
+  test("MEMBERS_PER_CAMPAIGN is 2 to 500, 50 by default, and anything else stops the boot", () => {
+    assert.equal(loadConfig({ ...base, MEMBERS_PER_CAMPAIGN: "" }).MEMBERS_PER_CAMPAIGN, 50);
+    assert.equal(loadConfig({ ...base, MEMBERS_PER_CAMPAIGN: "2" }).MEMBERS_PER_CAMPAIGN, 2);
+    assert.equal(loadConfig({ ...base, MEMBERS_PER_CAMPAIGN: "500" }).MEMBERS_PER_CAMPAIGN, 500);
+    for (const value of ["0", "1", "501", "-1", "50.0", "5e1", "0x10", "fifty", " 50"]) {
+      assert.throws(() => loadConfig({ ...base, MEMBERS_PER_CAMPAIGN: value }), (err: Error) => err.message.includes("MEMBERS_PER_CAMPAIGN"), value);
+    }
+  });
+
   test("an egress proxy must be an http or https URL", () => {
     assert.throws(() => loadConfig({ ...base, EGRESS_STRICT_PROXY: "egress:3128" }), /EGRESS_STRICT_PROXY/);
     assert.throws(() => loadConfig({ ...base, EGRESS_PUBLIC_PROXY: "socks5://egress:1080" }), /EGRESS_PUBLIC_PROXY/);

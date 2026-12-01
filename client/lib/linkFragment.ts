@@ -17,7 +17,10 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 /**
  * An invite, an email link's token, or an email change link's, which the
- * page it opens on reads as its own kind of link. A change link names its
+ * page it opens on reads as its own kind of link. An invite opened on
+ * `/join` is a campaign invite (docs/design/m2-campaigns.md, section 5.3),
+ * kept as its own kind, so it never meets Sign up's check of a sign-up
+ * invite, wherever the page goes next. A change link names its
  * kind so that Confirm email can say why one no longer works, which the
  * server, answering every refused link alike, never says.
  *
@@ -27,23 +30,26 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
  * its check and keys its form by that one number, never by the token,
  * which a link opened again does not change.
  */
-export type LinkSecret = { kind: "invite" | "token" | "change"; token: string; opened: number };
+export type LinkSecret = { kind: "invite" | "campaign_invite" | "token" | "change"; token: string; opened: number };
 
 let taken: LinkSecret | null = null;
 let opened = 0;
 const listeners = new Set<() => void>();
 
 /**
- * Reads `#invite=`, `#token=` or `#change=` from a location hash, or null for none.
+ * Reads `#invite=`, `#token=` or `#change=` from a location hash, or null for none,
+ * with `#invite=` on `/join` read as a campaign invite.
  * Any value up to the body's bound is kept as it is, so a link mangled on
  * its way answers as one that no longer works: only the server decides
  * what a token is (section 4.1).
  */
-export function parseLinkFragment(hash: string): Omit<LinkSecret, "opened"> | null {
+export function parseLinkFragment(hash: string, pathname = ""): Omit<LinkSecret, "opened"> | null {
   const params = new URLSearchParams(hash.replace(/^#/, ""));
   for (const kind of ["invite", "token", "change"] as const) {
     const value = params.get(kind)?.trim();
-    if (value) return { kind, token: value.slice(0, 256) };
+    if (!value) continue;
+    const campaign = kind === "invite" && pathname.replace(/\/+$/, "") === "/join";
+    return { kind: campaign ? "campaign_invite" : kind, token: value.slice(0, 256) };
   }
   return null;
 }
@@ -56,7 +62,7 @@ export function captureLinkFragment(loc: Pick<Location, "href" | "hash">, replac
   const hash = loc.hash;
   if (!CARRIES_SECRET.test(hash)) return;
   // Read before the address changes, since `loc` is usually the live location.
-  const parsed = parseLinkFragment(hash);
+  const parsed = parseLinkFragment(hash, new URL(loc.href).pathname);
   taken = parsed && { ...parsed, opened: ++opened };
   // The whole address, not the path: a path such as `//evil.example/x`
   // would resolve to another origin, which `replaceState` refuses by

@@ -1,6 +1,6 @@
 import type { Account, FinishSignUpInput, InviteSignUpInput, LinkInfo, LinkKind, ServerConfig, SessionInfo, SignInInput, SignUpInput } from "#shared/accounts.ts";
 import { isApiErrorCode, type ApiErrorCode } from "#shared/apiErrors.ts";
-import type { Campaign, CampaignListing, Role } from "#shared/campaigns.ts";
+import type { Campaign, CampaignInvite, CampaignListing, CampaignMember, InvitePreview, InvitePreviewInput, JoinCampaignInput, MadeInvite, NewInviteInput, Role } from "#shared/campaigns.ts";
 
 /**
  * Typed calls to the HTTP routes of docs/design/m1-accounts.md, section 3.
@@ -213,4 +213,38 @@ export async function reopenCampaign(id: string): Promise<Campaign> {
 /** Deletes the campaign for everyone once `name` is its name as typed, else `400 name_mismatch`. */
 export function deleteCampaign(id: string, name: string): Promise<void> {
   return request("DELETE", `/api/campaigns/${encodeURIComponent(id)}`, { name });
+}
+
+/** The campaign's members, DMs first, then by name. Every member reads them. */
+export async function listMembers(campaignId: string): Promise<CampaignMember[]> {
+  return (await request<{ members: CampaignMember[] }>("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/members`)).members;
+}
+
+/** A DM's list of the campaign's invites that still work, with no link or code. */
+export async function listInvites(campaignId: string): Promise<CampaignInvite[]> {
+  return (await request<{ invites: CampaignInvite[] }>("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/invites`)).invites;
+}
+
+/** A new invite, with its link and code, which this answer alone carries. */
+export function makeInvite(campaignId: string, body: NewInviteInput): Promise<MadeInvite> {
+  return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/invites`, body);
+}
+
+/** A fresh code for a Player or Viewer invite, which voids its old one. */
+export function replaceInviteCode(campaignId: string, inviteId: string): Promise<{ invite: CampaignInvite; code: string }> {
+  return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/invites/${encodeURIComponent(inviteId)}/code`, {});
+}
+
+export function revokeInvite(campaignId: string, inviteId: string): Promise<void> {
+  return request("DELETE", `/api/campaigns/${encodeURIComponent(campaignId)}/invites/${encodeURIComponent(inviteId)}`);
+}
+
+/** What an invite is, before joining with it. One that does not work answers `410 invite_gone`, whatever the reason. */
+export function checkInvite(body: InvitePreviewInput): Promise<InvitePreview> {
+  return request("POST", "/api/campaign-invites/check", body);
+}
+
+/** Joins the campaign the invite's preview showed, with the invite's own role. */
+export function joinCampaign(body: JoinCampaignInput): Promise<{ campaignId: string; role: Role }> {
+  return request("POST", "/api/campaign-invites/join", body);
 }

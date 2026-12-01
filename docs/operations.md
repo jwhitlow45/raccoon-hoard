@@ -254,7 +254,7 @@ check.
 
 ## Campaigns
 
-Any account can start campaigns, within two limits you can set in `.env`,
+Any account can start campaigns, within limits you can set in `.env`,
 then recreate the containers with
 `docker compose -f docker-compose.server.yml up -d`:
 
@@ -262,23 +262,55 @@ then recreate the containers with
 | --- | --- |
 | `CAMPAIGNS_PER_ACCOUNT` | how many campaigns an account may already be a DM of when it starts another, 1 to 1,000. 20 by default. A campaign it hands on to another DM no longer counts |
 | `NEW_CAMPAIGNS_PER_DAY` | how many campaigns one account starts in a day, 1 to 1,000. 5 by default |
+| `MEMBERS_PER_CAMPAIGN` | how many members one campaign holds, its DMs included, 2 to 500. 50 by default. A join past it is refused, and nobody already in the campaign is removed when you lower it |
 
 On a server with email, an account confirms its address before it starts
-a campaign. Each campaign keeps at least one DM, so `delete-account`, like
-the account's own **Delete account**, refuses an account that is the only
-DM of a campaign, a campaign of one included, until another member is a DM
-of it or the campaign is deleted.
+a campaign, makes an invite or joins one. Each campaign keeps at least one
+DM, so `delete-account`, like the account's own **Delete account**,
+refuses an account that is the only DM of a campaign, a campaign of one
+included, until another member is a DM of it or the campaign is deleted.
+
+A campaign's DMs invite people with a link,
+`https://hoard.example.com/join#invite=...`, and for a Player or Viewer a
+10-character code that works for 24 hours, typed at
+`https://hoard.example.com/join`. The server keeps only a hash of each, so
+neither shows again after it is made. These limits are fixed:
+
+- A campaign holds 50 invites that still work, and one account makes 100
+  invites and new codes a day.
+- One client address gets 20 refused invites or codes in 10 minutes, then
+  waits longer after each, up to 15 minutes, as with wrong passwords (see
+  [Sign-in limits](#sign-in-limits)). One address joins campaigns 30 times
+  an hour, and one campaign takes 60 joins an hour.
+- After 1,000 refused codes in an hour across the server, each code needs
+  a solved Turnstile check where the server has Turnstile keys, and is
+  refused otherwise until the hour's count falls, while invite links keep
+  working (see [Turnstile](#turnstile)). Without Turnstile, the log
+  writes `rate limited` with `limit: "invite:site"` for each code it
+  refuses then.
+
+The log writes `campaign invite made`, `campaign invite code made`,
+`campaign invite revoked`, `campaign invite refused` with only whether it
+was a link or a code, and `member joined`, each with IDs and an invite's
+settings only, such as its role, uses and days, never a link, a code, an
+address or a name. Every hour
+the server deletes invites that were revoked or expired more than 7 days
+ago, with the slow limits' old rows, expired sessions and spent links.
 
 ## Turnstile
 
 With Cloudflare Turnstile keys, the server asks for Cloudflare's check
-that a visitor is a person in two places: open sign-up without an invite,
-and each sign-in to an email address that 10 sign-ins have failed for in
-the last hour, from any client address. An address with no account is
+that a visitor is a person in three places: open sign-up without an
+invite, each sign-in to an email address that 10 sign-ins have failed for
+in the last hour, from any client address, and each campaign invite code
+typed on **Join** once the server has refused 1,000 codes in the last hour
+(see [Campaigns](#campaigns)). An address with no account is
 asked the same way, so the check tells nobody which addresses have
 accounts, and it never locks an account: the right password and a solved
-check always sign in. Devices already signed in never see it, and
-**Forgot password** and sign-ups from an invite never ask.
+check always sign in. Devices already signed in never see it at sign-in,
+but past that count a code typed on **Join** asks every device, signed in
+or not. **Forgot password**, campaign invite links and sign-ups from an
+invite never ask.
 
 1. In Cloudflare's dashboard, add a Turnstile widget for the host of
    `PUBLIC_ORIGIN`, such as `hoard.example.com`. A production server counts

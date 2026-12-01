@@ -1,5 +1,5 @@
 import { initials, memberCountWords } from "../lib/campaignWords.ts";
-import { HOME, PAGE_TYPES, SETTINGS, sectionPath, type Section } from "../lib/sections.ts";
+import { HOME, MEMBERS, PAGE_TYPES, SETTINGS, sectionPath, type Section } from "../lib/sections.ts";
 import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
 import { Link } from "./Link.tsx";
 
@@ -8,10 +8,11 @@ export type IndexCampaign = { id: string; name: string; memberCount: number };
 
 /**
  * The campaign's index: who the campaign is, Home, each page type with its
- * mark and count, and below them **Settings**. The same list stands at the
- * side on a wide screen and in the menu on a phone, where each row is a
- * full 44 px target. Its first row, the campaign with its member count,
- * opens **Your campaigns** (docs/design/m2-campaigns.md, section 8).
+ * mark and count, and below them **Members** and **Settings**. The same
+ * list stands at the side on a wide screen and in the menu on a phone,
+ * where each row is a full 44 px target. Its first row, the campaign with
+ * its member count, opens **Your campaigns** (docs/design/m2-campaigns.md,
+ * section 8).
  */
 export function Index({ campaign, current, rowHeight }: { campaign: IndexCampaign; current: Section; rowHeight: number }) {
   return (
@@ -34,11 +35,13 @@ export function Index({ campaign, current, rowHeight }: { campaign: IndexCampaig
           </li>
         ))}
       </ul>
-      {/* The campaign's own pages, apart from the page types, as Members joins them later. */}
+      {/* The campaign's own pages, apart from the page types. */}
       <ul style={{ listStyle: "none", margin: 0, marginTop: space(2), padding: `${space(2)}px 0 0`, borderTop: `1px solid ${color.border}`, display: "flex", flexDirection: "column", gap: 2 }}>
-        <li>
-          <IndexRow href={sectionPath(campaign.id, SETTINGS)} section={SETTINGS} current={current.slug === SETTINGS.slug} height={rowHeight} />
-        </li>
+        {[MEMBERS, SETTINGS].map((section) => (
+          <li key={section.slug}>
+            <IndexRow href={sectionPath(campaign.id, section)} section={section} current={current.slug === section.slug} height={rowHeight} />
+          </li>
+        ))}
       </ul>
       <p style={{ margin: 0, marginTop: "auto", padding: `${space(3)}px ${space(2.5)}px 0`, fontSize: 12, color: color.textMuted, lineHeight: 1.5 }}>
         Empty sections fill in as you add pages. Nothing to set up first.
