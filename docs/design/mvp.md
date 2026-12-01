@@ -39,7 +39,7 @@ Tiers:
   - **Viewer**: reads what the party reads and writes nothing, for someone who follows along.
 - Invites:
   - A DM makes an invite with its role set in it: DM, Player or Viewer. It is a link, or a 10-character code to type, with **Copy**, **Share** and a QR code for phones at the table.
-  - It lasts 7 days by default (30 at most, and a code 24 hours at most), works for 1 to 50 people as the DM chooses, and any DM can revoke it at once.
+  - It lasts 7 days by default (30 at most, and a code 24 hours at most), works for 1 to 50 people as the DM chooses, and any DM can revoke it at once. A DM invite works for one person and has no code ([D-261201-8](m2-campaigns.md#15-decisions)).
   - With SMTP, a DM can send an invite to an email address.
   - Opening an invite shows the campaign's name and who sent it before you join (Grimoire).
 - A DM changes a member's role or removes them, and any member can leave. The last DM makes another member a DM before leaving.

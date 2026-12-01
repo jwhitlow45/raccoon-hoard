@@ -161,7 +161,7 @@ backups and exports.
 | --- | --- | --- |
 | The internet to the front end | Every request and WebSocket message | TLS at the front end, then every check below |
 | The front end to the app | Requests and the client's address | The app believes a forwarded client address only when `TRUST_CF_CONNECTING_IP=1` says the front end overwrites it, as in RaccoonVTT ([clientIp.ts](../server/auth/clientIp.ts)). At `0`, the first request that carries `CF-Connecting-IP` writes one warn line naming the setting, since every visitor then shares the front end's limits ([ratelimit.ts](../server/auth/ratelimit.ts)) |
-| The app to Postgres | Queries | An internal network with nothing else on it, parameterized SQL, and a database role that owns only the app's schema |
+| The app to Postgres | Queries | An internal network with nothing else on it, parameterized SQL, a database role that owns only the app's schema, and app connections that run as a second role that owns nothing, under row-level security ([m2-campaigns.md](design/m2-campaigns.md#2-row-level-security)) |
 | The app to the internet | Email, Turnstile checks, images by URL, D&D Beyond characters | An egress proxy with a strict port for named hosts and a public-image port that refuses private addresses, and every response treated as hostile |
 | One campaign to another, one role to another, one audience to another | HTTP actions, WebSocket messages and co-editing updates | The caller's membership row read on every request, one permission module for every action, and one projection per viewer for every read |
 | A share link to its campaign | Reads of the public view | A projection of its own, read only, with no session |
@@ -669,7 +669,10 @@ The app follows the classic principles of Saltzer and Schroeder:
 ### Invites
 
 - A DM mints an invite with its role baked in: DM, Player or Viewer. Only
-  the stored role counts, never anything in the redeeming request.
+  the stored role counts, never anything in the redeeming request. A DM
+  invite works for one person, as a link only, since it reads every secret
+  in the campaign
+  ([D-261201-8](design/m2-campaigns.md#15-decisions)).
 - An invite link carries 32 random bytes in its fragment
   (`/join#invite=...`). An invite code typed by hand is 10 Crockford base32
   characters (50 bits) and lasts at most 24 hours. Only the SHA-256 of
@@ -677,8 +680,9 @@ The app follows the classic principles of Saltzer and Schroeder:
   an expiry (7 days by default, 30 at most) and a use limit (1 to 50).
 - An invite by email sends the link to the address with the campaign's
   name and the inviter's display name, and no message of the inviter's
-  own, so it cannot carry spam. A DM sends at most 20 a day, and one
-  address receives at most 3 a day.
+  own, so it cannot carry spam. A DM sends at most 20 a day, one
+  address receives at most 3 a day, and the server sends at most 100 an
+  hour ([D-261201-15](design/m2-campaigns.md#15-decisions)).
 - Redeeming needs a signed-in account, with a confirmed address where the
   server sends email. One statement checks that the invite is for this
   campaign, unexpired, not used up and not revoked. An account that is
@@ -687,7 +691,10 @@ The app follows the classic principles of Saltzer and Schroeder:
   deletes the unused invites they minted.
 - Successful redemptions are limited to 30 an hour per address and 60 per
   campaign. Wrong codes count in a failure bucket per address, 20 per 10
-  minutes with growing delays.
+  minutes with growing delays, and in one for the whole server, 1,000 an
+  hour, past which a code needs a Turnstile check where the server has one
+  and is refused otherwise, while links keep working
+  ([D-261201-11](design/m2-campaigns.md#15-decisions)).
 
 ### Authorization on every row
 
@@ -1334,7 +1341,10 @@ J asked for security best practice and left these to the recommendation on
    revokes a link by making a new one.
 6. **Postgres row-level security** backs the per-request actor on every
    campaign-scoped table, set per transaction, so a missed check in a route
-   still cannot return another campaign's rows.
+   still cannot return another campaign's rows. The app's connections run
+   as a role that owns nothing, so a query outside a campaign's transaction
+   reads no campaign row at all
+   ([m2-campaigns.md](design/m2-campaigns.md#2-row-level-security)).
 7. **A secret scanner runs in CI while the repository is private**, pinned
    by commit, since GitHub's secret scanning, code scanning, private
    vulnerability reporting and Scorecard need a public repository or a paid
