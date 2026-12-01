@@ -46,19 +46,23 @@ export const INVITED_PLACES = LANE_SIZE / 2;
  */
 export const NOTICE_PLACES = 25;
 
-/**
- * How many security notices for one account may wait at once. A member
- * can cause their own notices at will, a password change each, so without
- * this one account could fill the notices' places while the relay stalls.
- * The job being sent does not count, and one more past the cap is
- * dropped as `lane_full`.
- * Three waiting already tell the account's owner to look, so a fourth
- * adds nothing they need.
- */
-export const ACCOUNT_NOTICE_PLACES = 3;
-
 /** The security notices, which go to an account's own address after a change it should know of. */
-export const NOTICE_KINDS: ReadonlySet<MailKind> = new Set(["password_changed", "password_reset", "email_changed"]);
+export type NoticeKind = "password_changed" | "password_reset" | "email_changed";
+export const NOTICE_KINDS: ReadonlySet<MailKind> = new Set<NoticeKind>(["password_changed", "password_reset", "email_changed"]);
+
+/**
+ * How many security notices of one kind for one account may wait at once,
+ * so 3 in all. A member can cause their own notices at will, a password
+ * change each, so without a cap one account could fill the notices'
+ * places while the relay stalls. The cap is per kind (SEC-17) because
+ * whoever has taken an account can change its password at will, and a cap
+ * the kinds shared would let those notices crowd out the one that tells
+ * the old address its email was changed. The job being sent does not
+ * count, and one more past the cap is dropped as `lane_full`. One waiting
+ * already tells the account's owner to look, so a second of its kind adds
+ * nothing they need.
+ */
+export const NOTICE_PLACES_PER_KIND = 1;
 
 const HOUR = 3600;
 const DAY = 24 * HOUR;
@@ -73,8 +77,11 @@ export type Budget = { limit: number; seconds: number };
  * buckets keep open sign-up links from using up the allowance for resets,
  * and keep strangers from using up the allowance for invitees.
  * `mail:account` is a member's own mail and `notice` the security notices,
- * both per account, so no stranger can reach them. Each invite also has
- * its own budget, `inviteMailBudget()`. An email change sends to an
+ * both per account, so no stranger can reach them. Each kind of notice has
+ * its own `notice` budget (SEC-17), so no number of one kind, such as the
+ * password changes of someone who has taken the account, can spend the
+ * budget of another, such as the notice to the address an email change
+ * left. Each invite also has its own budget, `inviteMailBudget()`. An email change sends to an
  * address the member typed, so `mail:dest` counts that mail per
  * recipient, apart from `mail:to` so no stranger can spend it, and
  * `mail:changes` caps it server-wide, since many accounts could otherwise
@@ -159,7 +166,9 @@ const chosenMail = (toKey: string, accountId: string | null) => [
 ];
 /** An invited sign-up's own budgets: the invite's, then the invitees' server-wide one. */
 const invitedMail = (invite: InviteMail) => [charge("mail:invite", mailInviteKey(invite.id), inviteMailBudget(invite.maxUses)), siteWide("invited")];
-const notice = (accountId: string | null) => [charge("notice", `notice:${needAccount(accountId)}`, MAIL_BUDGETS.notice)];
+const notice =
+  (kind: NoticeKind) =>
+  (_toKey: string, accountId: string | null): BudgetSlot[] => [charge("notice", `notice:${kind}:${needAccount(accountId)}`, MAIL_BUDGETS.notice)];
 
 /**
  * Each kind's rule. `toKey` is the recipient's HMAC (server/mail/queue.ts),
@@ -172,7 +181,7 @@ export const KIND_RULES: Record<MailKind, KindRule> = {
   confirm: { lane: always("protected"), charges: (_toKey, account) => memberMail(account), recheck: "address" },
   email_change: { lane: always("protected"), charges: chosenMail, recheck: "link" },
   address_taken: { lane: always("protected"), charges: chosenMail, recheck: "exists" },
-  password_changed: { lane: always("protected"), charges: (_toKey, account) => notice(account), recheck: "exists" },
-  password_reset: { lane: always("protected"), charges: (_toKey, account) => notice(account), recheck: "exists" },
-  email_changed: { lane: always("protected"), charges: (_toKey, account) => notice(account), recheck: "exists" },
+  password_changed: { lane: always("protected"), charges: notice("password_changed"), recheck: "exists" },
+  password_reset: { lane: always("protected"), charges: notice("password_reset"), recheck: "exists" },
+  email_changed: { lane: always("protected"), charges: notice("email_changed"), recheck: "exists" },
 };

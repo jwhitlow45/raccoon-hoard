@@ -8,7 +8,7 @@ import { SlowLimits } from "../auth/ratelimit.ts";
 import { runSchema } from "../db.ts";
 import { FakeTransport, RecordingLog } from "../fixtures/mailFakes.ts";
 import { insertAccount, scratchDatabase, testPool } from "../itesting.ts";
-import { ACCOUNT_NOTICE_PLACES, KIND_RULES, NOTICE_KINDS, type InviteMail, type Lane, type MailKind } from "./budgets.ts";
+import { KIND_RULES, NOTICE_KINDS, NOTICE_PLACES_PER_KIND, type InviteMail, type Lane, type MailKind, type NoticeKind } from "./budgets.ts";
 import { MailQueue, type MailJob, type Prepared } from "./queue.ts";
 import { testEmail } from "./texts.ts";
 
@@ -25,7 +25,7 @@ import { testEmail } from "./texts.ts";
  * - **Charged when sent:** a budget's rows are exactly the sends it allowed, never a job that was skipped, dropped or still waiting.
  * - **The rule holds at the send:** an email reaches the transport only while its account exists, and for reset, confirm and account-exists mail only while it still has the address the job recorded, and for a change link only while the link works.
  * - **One end each:** every job queued ends in exactly one sent, failed, skipped or dropped line, in the order the model gives.
- * - **Notices per account:** at most 3 of one account's security notices wait at once, and one more is dropped as `lane_full` when it asks.
+ * - **Notices per account and kind:** at most one of one account's security notices of each kind waits at once, and one more of that kind is dropped as `lane_full` when it asks, whatever waits of the other kinds.
  */
 
 const { seed, runs } = runSettings(process.env);
@@ -54,15 +54,15 @@ after(async () => {
 type Enqueue = { t: "enqueue"; kind: MailKind; account: number; invite: number; live: boolean; stranger: number };
 type Event =
   | Enqueue
-  /** `n` security notices for one account in a row, as a member changing their password again and again causes, which reaches the account's cap. */
-  | { t: "notices"; account: number; n: number }
+  /** Security notices for one account in a row, as a member changing their password again and again causes, which reaches the account's caps. */
+  | { t: "notices"; account: number; kinds: NoticeKind[] }
   | { t: "release"; ok: boolean }
   | { t: "change"; account: number }
   | { t: "delete"; account: number; here: boolean };
 
 const eventArb: fc.Arbitrary<Event> = fc.oneof(
   { weight: 6, arbitrary: fc.record({ t: fc.constant("enqueue" as const), kind: fc.constantFrom(...KINDS), account: fc.nat(2), invite: fc.nat(2), live: fc.boolean(), stranger: fc.nat(1) }) },
-  { weight: 1, arbitrary: fc.record({ t: fc.constant("notices" as const), account: fc.nat(2), n: fc.integer({ min: 2, max: 5 }) }) },
+  { weight: 1, arbitrary: fc.record({ t: fc.constant("notices" as const), account: fc.nat(2), kinds: fc.array(fc.constantFrom<NoticeKind>("password_changed", "password_reset", "email_changed"), { minLength: 2, maxLength: 5 }) }) },
   { weight: 4, arbitrary: fc.record({ t: fc.constant("release" as const), ok: fc.boolean() }) },
   { weight: 1, arbitrary: fc.record({ t: fc.constant("change" as const), account: fc.nat(2) }) },
   { weight: 1, arbitrary: fc.record({ t: fc.constant("delete" as const), account: fc.nat(2), here: fc.boolean() }) },
@@ -152,9 +152,8 @@ test("the queue does what its model says under random queues, sends, failures, a
       };
 
       try {
-        const notices = [...NOTICE_KINDS];
         const steps = events.flatMap((e): Array<Exclude<Event, { t: "notices" }>> =>
-          e.t === "notices" ? Array.from({ length: e.n }, (_, k): Enqueue => ({ t: "enqueue", kind: notices[k % notices.length]!, account: e.account, invite: 0, live: true, stranger: 0 })) : [e],
+          e.t === "notices" ? e.kinds.map((kind): Enqueue => ({ t: "enqueue", kind, account: e.account, invite: 0, live: true, stranger: 0 })) : [e],
         );
         for (const [i, e] of steps.entries()) {
           const step = `event ${i} ${JSON.stringify(e)}`;
@@ -181,8 +180,8 @@ test("the queue does what its model says under random queues, sends, failures, a
               },
             };
             const modelJob: ModelJob = { n, kind: e.kind, lane: KIND_RULES[e.kind].lane(invite !== null), invite, live: e.live, to, account: bound };
-            const noticesWaiting = bound && NOTICE_KINDS.has(e.kind) ? lanes[modelJob.lane].filter((j) => NOTICE_KINDS.has(j.kind) && j.account?.id === bound.id).length : 0;
-            if (noticesWaiting >= ACCOUNT_NOTICE_PLACES) {
+            const noticesWaiting = bound && NOTICE_KINDS.has(e.kind) ? lanes[modelJob.lane].filter((j) => j.kind === e.kind && j.account?.id === bound.id).length : 0;
+            if (noticesWaiting >= NOTICE_PLACES_PER_KIND) {
               expected.push({ msg: "email dropped", fields: { kind: e.kind, ...ids(modelJob), reason: "lane_full" } });
               assert.equal(queue.enqueue(job), false, step);
             } else {

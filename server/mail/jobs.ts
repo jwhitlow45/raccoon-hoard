@@ -1,7 +1,7 @@
 import type { FastifyReply } from "fastify";
 import { LINK_MINUTES, mintConfirmLink, mintEmailChangeLink, mintResetLink, mintSignupLink, readLink, voidEmailChangeLinks, type ChangeRequest } from "../accounts/emailLinks.ts";
 import type { Queryable } from "../auth/tx.ts";
-import type { InviteMail } from "./budgets.ts";
+import type { InviteMail, NoticeKind } from "./budgets.ts";
 import type { BoundAccount, MailJob, MailQueue } from "./queue.ts";
 import {
   accountExistsEmail,
@@ -140,7 +140,7 @@ export function emailChangeJob(origin: string, account: BoundAccount, change: Ch
 }
 
 /** A security notice to the account's address: a password change, a completed reset, or an email change, which goes to the address the account left. */
-export function noticeJob(origin: string, kind: "password_changed" | "password_reset" | "email_changed", account: BoundAccount): MailJob {
+export function noticeJob(origin: string, kind: NoticeKind, account: BoundAccount): MailJob {
   const email = kind === "password_changed" ? passwordChangedEmail(origin) : kind === "password_reset" ? passwordResetEmail(origin) : emailChangedEmail(origin);
   return {
     kind,

@@ -614,8 +614,9 @@ The app follows the classic principles of Saltzer and Schroeder:
   neither mail strangers without end nor crowd out the notices. The
   lane's last 25 places take only security notices, so members queueing
   their own links and email changes while the relay stalls cannot crowd
-  one out either, and one account's notices wait in at most 3 places at
-  once, so one member cannot take those 25 with notices of their own. An email change mails an address the member typed, so
+  one out either, and one account's notices wait in at most one place of
+  each kind at once, so one member cannot take those 25 with notices of
+  their own, nor crowd out a notice of another kind. An email change mails an address the member typed, so
   its link and its "address taken" email go at most 3 an hour to one
   address from all accounts together, and at most 100 an hour
   server-wide. Both are read before the answer and charged at the send,
@@ -649,7 +650,12 @@ The app follows the classic principles of Saltzer and Schroeder:
   [tests](../server/mail/queue.itest.ts)).
 - A completed reset or a password or email change sends a notice to the
   account's address, and an email change sends it to the old address. They
-  do, on their own budget per account, so a spent `mail:to` never stops one.
+  do, on a budget per account for each kind, so a spent `mail:to` never
+  stops one, and no number of password changes or resets, by whoever has
+  taken the account, can spend the email change notice's budget, nor
+  either of theirs the other's
+  ([budgets.ts](../server/mail/budgets.ts),
+  [queue tests](../server/mail/queue.itest.ts)).
   Each is queued as its change commits, so a client that hangs up before
   the answer cannot stop it either, and every other email is queued at
   once when its client has already gone

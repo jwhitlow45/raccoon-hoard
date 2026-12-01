@@ -1,7 +1,7 @@
 import type pg from "pg";
 import type { SlowLimits } from "../auth/ratelimit.ts";
 import { withTx, type Queryable } from "../auth/tx.ts";
-import { ACCOUNT_NOTICE_PLACES, INVITED_PLACES, KIND_RULES, LANE_SIZE, NOTICE_KINDS, NOTICE_PLACES, type InviteMail, type Lane, type MailKind } from "./budgets.ts";
+import { INVITED_PLACES, KIND_RULES, LANE_SIZE, NOTICE_KINDS, NOTICE_PLACES, NOTICE_PLACES_PER_KIND, type InviteMail, type Lane, type MailKind } from "./budgets.ts";
 import type { EmailText } from "./texts.ts";
 import { responseCodeOf, type MailTransport } from "./transport.ts";
 
@@ -112,16 +112,16 @@ function roomFor(job: MailJob, lane: Lane): number {
   return lane === "protected" && !NOTICE_KINDS.has(job.kind) ? LANE_SIZE - NOTICE_PLACES : LANE_SIZE;
 }
 
-/** Whether a job is a security notice for `accountId`, which counts against that account's waiting notices. */
-function noticeFor(job: MailJob, accountId: string): boolean {
-  return NOTICE_KINDS.has(job.kind) && job.account?.id === accountId;
+/** Whether a waiting job is a security notice of the same kind, for the same account, as `notice`, so the two share a cap. */
+function sameNotice(waiting: MailJob, notice: MailJob, accountId: string): boolean {
+  return waiting.kind === notice.kind && waiting.account?.id === accountId;
 }
 
-/** Whether one more job would pass a cap on the jobs like it already waiting: invited sign-ups, or one account's notices. */
+/** Whether one more job would pass a cap on the jobs like it already waiting: invited sign-ups, or one account's notices of one kind. */
 function overCap(job: MailJob, lane: MailJob[]): boolean {
   if (job.invite && lane.filter((waiting) => waiting.invite).length >= INVITED_PLACES) return true;
   const accountId = job.account?.id;
-  return accountId !== undefined && NOTICE_KINDS.has(job.kind) && lane.filter((waiting) => noticeFor(waiting, accountId)).length >= ACCOUNT_NOTICE_PLACES;
+  return accountId !== undefined && NOTICE_KINDS.has(job.kind) && lane.filter((waiting) => sameNotice(waiting, job, accountId)).length >= NOTICE_PLACES_PER_KIND;
 }
 
 function chargeId(kind: MailKind, to: string, accountId: string | undefined): string {
