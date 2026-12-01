@@ -161,7 +161,7 @@ backups and exports.
 | --- | --- | --- |
 | The internet to the front end | Every request and WebSocket message | TLS at the front end, then every check below |
 | The front end to the app | Requests and the client's address | The app believes a forwarded client address only when `TRUST_CF_CONNECTING_IP=1` says the front end overwrites it, as in RaccoonVTT ([clientIp.ts](../server/auth/clientIp.ts)). At `0`, the first request that carries `CF-Connecting-IP` writes one warn line naming the setting, since every visitor then shares the front end's limits ([ratelimit.ts](../server/auth/ratelimit.ts)) |
-| The app to Postgres | Queries | An internal network with nothing else on it, parameterized SQL, a database role that owns only the app's schema, and app connections that run as a second role that owns nothing, under row-level security ([m2-campaigns.md](design/m2-campaigns.md#2-row-level-security)) |
+| The app to Postgres | Queries | An internal network with nothing else on it and parameterized SQL. The app's runtime connections log in as a role of their own (`DATABASE_APP_ROLE`) that owns nothing, belongs to no role and cannot become the owner, under row-level security, and only the schema run at boot and the admin command use the owner's login, a superuser in the compose files ([m2-campaigns.md](design/m2-campaigns.md#2-row-level-security)) |
 | The app to the internet | Email, Turnstile checks, images by URL, D&D Beyond characters | An egress proxy with a strict port for named hosts and a public-image port that refuses private addresses, and every response treated as hostile |
 | One campaign to another, one role to another, one audience to another | HTTP actions, WebSocket messages and co-editing updates | The caller's membership row read on every request, one permission module for every action, and one projection per viewer for every read |
 | A share link to its campaign | Reads of the public view | A projection of its own, read only, with no session |
@@ -616,12 +616,13 @@ The app follows the classic principles of Saltzer and Schroeder:
   their own links and email changes while the relay stalls cannot crowd
   one out either, and one account's notices wait in at most one place of
   each kind at once, so one member cannot take those 25 with notices of
-  their own, nor crowd out a notice of another kind. An email change mails an address the member typed, so
-  its link and its "address taken" email go at most 3 an hour to one
-  address from all accounts together, and at most 100 an hour
-  server-wide. Both are read before the answer and charged at the send,
-  alike for both emails, so a refusal never says whether the address has
-  an account ([D-261129-27](design/m1-accounts.md#14-decisions),
+  their own, nor crowd out a notice of another kind. An email change mails
+  an address the member typed, so its link and its "address taken" email
+  go at most 3 an hour to one address from all accounts together, and at
+  most 100 an hour server-wide. Both are read before the answer and
+  charged at the send, alike for both emails, so a refusal never says
+  whether the address has an account
+  ([D-261129-27](design/m1-accounts.md#14-decisions),
   [D-261129-43 and 44](design/m1-accounts.md#14-decisions),
   [account.ts](../server/http/account.ts),
   [email change tests](../server/http/emailChange.itest.ts), and the accounts
@@ -651,11 +652,16 @@ The app follows the classic principles of Saltzer and Schroeder:
 - A completed reset or a password or email change sends a notice to the
   account's address, and an email change sends it to the old address. They
   do, on a budget per account for each kind, so a spent `mail:to` never
-  stops one, and no number of password changes or resets, by whoever has
-  taken the account, can spend the email change notice's budget, nor
-  either of theirs the other's
+  stops one. Whoever has taken an account can change its password or
+  reset it as often as they like and still cannot spend the budget of the
+  notice an email change sends, and neither of those two kinds can spend
+  the other's. A notice of a kind that still waits drops a later one of
+  that kind, even to another address, which is accepted: a thief's email
+  change made while the owner's earlier one still waits sends no notice
+  of its own, and the owner's waiting notice already tells them to look
   ([budgets.ts](../server/mail/budgets.ts),
-  [queue tests](../server/mail/queue.itest.ts)).
+  [queue tests](../server/mail/queue.itest.ts), the accounts design's
+  [Follow-up SEC-17](design/m1-accounts.md#follow-up-sec-17)).
   Each is queued as its change commits, so a client that hangs up before
   the answer cannot stop it either, and every other email is queued at
   once when its client has already gone
@@ -680,15 +686,21 @@ The app follows the classic principles of Saltzer and Schroeder:
   an expiry (7 days by default, 30 at most) and a use limit (1 to 50).
 - An invite by email sends the link to the address with the campaign's
   name and the inviter's display name, and no message of the inviter's
-  own, so it cannot carry spam. A DM sends at most 20 a day, one
-  address receives at most 3 a day, and the server sends at most 100 an
-  hour ([D-261201-15](design/m2-campaigns.md#15-decisions)).
+  own, so it cannot carry spam. A name that holds anything a mail client
+  could turn into a link, a phone number included, reads "Someone" or
+  "a campaign" instead
+  ([D-261201-14](design/m2-campaigns.md#15-decisions)). A DM sends at most
+  20 a day, one address receives at most 3 a day, and the server sends at
+  most 100 an hour ([D-261201-15](design/m2-campaigns.md#15-decisions)).
 - Redeeming needs a signed-in account, with a confirmed address where the
   server sends email. One statement checks that the invite is for this
   campaign, unexpired, not used up and not revoked. An account that is
   already a member keeps its role.
 - Any DM can revoke an invite at once. Removing a DM, or taking DM away,
-  deletes the unused invites they minted.
+  deletes the unused invites they minted. A removed member cannot come
+  back with an invite made before the removal, such as a group link still
+  in the group's chat
+  ([D-261201-95](design/m2-campaigns.md#15-decisions)).
 - Successful redemptions are limited to 30 an hour per address and 60 per
   campaign. Wrong codes count in a failure bucket per address, 20 per 10
   minutes with growing delays, and in one for the whole server, 1,000 an
@@ -1341,10 +1353,15 @@ J asked for security best practice and left these to the recommendation on
    revokes a link by making a new one.
 6. **Postgres row-level security** backs the per-request actor on every
    campaign-scoped table, set per transaction, so a missed check in a route
-   still cannot return another campaign's rows. The app's connections run
-   as a role that owns nothing, so a query outside a campaign's transaction
-   reads no campaign row at all
-   ([m2-campaigns.md](design/m2-campaigns.md#2-row-level-security)).
+   still cannot return another campaign's rows. The app's connections log
+   in as a role of their own that owns nothing and cannot become the
+   owner, so a query with no actor set, outside `withScope()`, reads no
+   campaign row at all, and the policies hold against injected SQL in
+   those connections too. Code running inside the app's process is still
+   trusted, since the owner's login stays in its environment for the
+   schema run at boot
+   ([D-261201-94](design/m2-campaigns.md#15-decisions),
+   [m2-campaigns.md](design/m2-campaigns.md#2-row-level-security)).
 7. **A secret scanner runs in CI while the repository is private**, pinned
    by commit, since GitHub's secret scanning, code scanning, private
    vulnerability reporting and Scorecard need a public repository or a paid
