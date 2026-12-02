@@ -373,6 +373,20 @@ The app follows the classic principles of Saltzer and Schroeder:
   the delay after exactly 20, as hashed sign-ins do
   ([signUp.ts](../server/http/signUp.ts),
   [tests](../server/http/signUp.itest.ts)).
+  A campaign invite, by link or code, takes the place of a sign-up invite
+  in invite and open mode, and the account joins the invite's campaign in
+  the transaction that makes it, with the invite's own role, so an invite
+  that ended or a full campaign makes no account. Closed sign-up refuses
+  one with `403 signup_closed` before the invite or the address is read,
+  so it takes existing accounts only. Each is checked as Join checks one,
+  under the same limits on guessing, and with SMTP the emailed link
+  carries the invite's ID alone, so it finishes on any device while the
+  invite works
+  ([D-261129-13](design/m1-accounts.md#14-decisions),
+  [D-261201-12](design/m2-campaigns.md#15-decisions),
+  [signUp.ts](../server/http/signUp.ts),
+  [tests](../server/http/signUpInvites.itest.ts),
+  [random finishes and joins](../server/http/signUpInvites.prop.itest.ts)).
   Open sign-up asks for Turnstile when it is configured and is limited to 5
   accounts a day per address and 50 a day across the server
   (`SIGNUPS_PER_IP_PER_DAY` and `SIGNUPS_PER_DAY`). The limits are read
@@ -627,7 +641,19 @@ The app follows the classic principles of Saltzer and Schroeder:
   notices have allowances of their own, so no stranger can use them up.
   Each invite also has its own, 3 emails a day for each of its uses, and
   its sign-ups hold at most half the protected lane, so a leaked invite can
-  neither mail strangers without end nor crowd out the notices. The
+  neither mail strangers without end nor crowd out the notices. Sign-ups
+  from a campaign invite spend, beside their invite's own, at most 50 a
+  day for all the invites one DM made, and 100 an hour across the server,
+  never the allowance of the owner's own invites, and hold at most 25 of
+  that half of the lane, so no DM can crowd out the owner's invites
+  either. A spent invite's or DM's budget answers the sign-up `429`, which
+  tells its holder only that the invite, or its DM's invites, have sent
+  all they can today
+  ([D-261201-98](design/m2-campaigns.md#15-decisions),
+  [D-261201-104](design/m2-campaigns.md#15-decisions),
+  [budgets.ts](../server/mail/budgets.ts),
+  [queue tests](../server/mail/queue.itest.ts),
+  [sign-up tests](../server/http/signUpInvites.itest.ts)). The
   lane's last 25 places take only security notices, so members queueing
   their own links and email changes while the relay stalls cannot crowd
   one out either, and one account's notices wait in at most one place of
@@ -721,7 +747,10 @@ The app follows the classic principles of Saltzer and Schroeder:
   20 a day, one address receives at most 3 a day, and the server sends at
   most 100 an hour ([D-261201-15](design/m2-campaigns.md#15-decisions)).
 - Redeeming needs a signed-in account, with a confirmed address where the
-  server sends email. One statement checks that the invite is for this
+  server sends email, or a sign-up from the invite, whose account joins as
+  it is made, confirmed by its emailed link where the server sends email
+  ([signUp.ts](../server/http/signUp.ts),
+  [tests](../server/http/signUpInvites.itest.ts)). One statement checks that the invite is for this
   campaign, unexpired, not used up and not revoked, under the campaign's
   lock, so two joins at an invite's last use make one member, and a
   campaign at `MEMBERS_PER_CAMPAIGN` takes no more. An account that is
@@ -755,7 +784,9 @@ The app follows the classic principles of Saltzer and Schroeder:
   transaction opens, so a stalled Turnstile holds no lock and no
   connection ([D-261201-103](design/m2-campaigns.md#15-decisions),
   [invites.ts](../server/http/invites.ts),
-  [tests](../server/http/joins.itest.ts)).
+  [tests](../server/http/joins.itest.ts)). Both sign-up paths check a
+  campaign invite through the same code, so the counts are the same there
+  ([sign-up tests](../server/http/signUpInvites.itest.ts)).
 
 ### Authorization on every row
 
@@ -1289,7 +1320,10 @@ network that the two stacks share.
   email writes `account created` with the invite's ID or `open: true`, a
   reset `password reset` and a confirmation `email confirmed`
   ([signUp.ts](../server/http/signUp.ts),
-  [emailLinks.ts](../server/http/emailLinks.ts)). A new campaign writes
+  [emailLinks.ts](../server/http/emailLinks.ts)). A sign-up from a
+  campaign invite, with or without email, writes `account created` with
+  `campaignInviteId`, then `member joined`
+  ([tests](../server/http/signUpInvites.itest.ts)). A new campaign writes
   `campaign created` with its ID and the account's once it commits, and
   never its name, and a DM's changes write `campaign renamed`, `campaign
   archived`, `campaign reopened` and `campaign deleted` the same way
@@ -1367,7 +1401,10 @@ network that the two stacks share.
   [campaignSettings.itest.ts](../server/http/campaignSettings.itest.ts)),
   and the invite tests add invite links, tokens and codes, as made and as
   typed ([invites.itest.ts](../server/http/invites.itest.ts),
-  [joins.itest.ts](../server/http/joins.itest.ts)). Each later flow adds
+  [joins.itest.ts](../server/http/joins.itest.ts)), and the sign-up
+  tests from a campaign invite add them beside the sign-up links, the
+  addresses' HMACs and the campaign names
+  ([signUpInvites.itest.ts](../server/http/signUpInvites.itest.ts)). Each later flow adds
   its own.
 
 ## Common weaknesses and how they are countered

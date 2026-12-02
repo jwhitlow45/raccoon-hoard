@@ -184,9 +184,47 @@ const InviteToken = z.string().max(256);
 
 const TurnstileToken = z.string().max(2_048).optional();
 
+/**
+ * A campaign invite a sign-up carries in place of a sign-up invite
+ * (docs/design/m2-campaigns.md, sections 4 and 5.3): a link's token or a
+ * code as typed. As with a sign-up invite, the route answers a malformed
+ * one as it does an unknown one, `410 invite_gone`, so here each is only
+ * bounded.
+ */
+const CampaignInviteFields = { campaignInvite: InviteToken.optional(), campaignCode: InviteToken.optional() };
+
+/** How many invites of any kind a sign-up body carries. A sign-up link carries one at most. */
+function invitesIn(body: { invite?: string; campaignInvite?: string; campaignCode?: string }): number {
+  return [body.invite, body.campaignInvite, body.campaignCode].filter((value) => value !== undefined).length;
+}
+
+/** Whether a sign-up body carries a campaign invite, by link or by code. */
+export function carriesCampaignInvite(body: { campaignInvite?: string; campaignCode?: string }): boolean {
+  return body.campaignInvite !== undefined || body.campaignCode !== undefined;
+}
+
 export const SignInBody = z.object({ email: Address, password: CurrentPassword, turnstileToken: TurnstileToken });
 export const InviteCheckBody = z.object({ invite: InviteToken });
-export const InviteSignUpBody = z.object({ invite: InviteToken, email: Address, displayName: DisplayName, password: NewPassword });
+
+/**
+ * Sign-up on a server without email: exactly one invite, a sign-up invite
+ * or a campaign invite, and with a campaign invite the campaign its
+ * preview showed, so an invite for another campaign makes nothing.
+ * `turnstileToken` is for a campaign invite's code, when the server's
+ * count of wrong codes asks for one.
+ */
+export const InviteSignUpBody = z
+  .object({
+    invite: InviteToken.optional(),
+    ...CampaignInviteFields,
+    campaignId: z.string().max(64).optional(),
+    email: Address,
+    displayName: DisplayName,
+    password: NewPassword,
+    turnstileToken: TurnstileToken,
+  })
+  .refine((body) => invitesIn(body) === 1, { path: ["invite"], message: "one invite" })
+  .refine((body) => (body.campaignId !== undefined) === carriesCampaignInvite(body), { path: ["campaignId"], message: "the campaign of a campaign invite" });
 
 export const NameBody = z.object({ displayName: DisplayName });
 export const PasswordChangeBody = z.object({ password: CurrentPassword, newPassword: NewPassword });
@@ -208,7 +246,9 @@ const LinkToken = z.string().max(256);
 export const LINK_KINDS = ["signup", "reset", "confirm"] as const;
 export type LinkKind = (typeof LINK_KINDS)[number];
 
-export const SignUpBody = z.object({ email: Address, invite: InviteToken.optional(), turnstileToken: TurnstileToken });
+export const SignUpBody = z
+  .object({ email: Address, invite: InviteToken.optional(), ...CampaignInviteFields, turnstileToken: TurnstileToken })
+  .refine((body) => invitesIn(body) <= 1, { path: ["invite"], message: "one invite at most" });
 export const FinishSignUpBody = z.object({ token: LinkToken, displayName: DisplayName, password: NewPassword });
 export const LinkCheckBody = z.object({ token: LinkToken, purpose: z.enum(LINK_KINDS) });
 export const ForgotBody = z.object({ email: Address });
@@ -224,9 +264,18 @@ export type FinishSignUpInput = z.input<typeof FinishSignUpBody>;
 export type LinkInfo = {
   /** The address the link went to, which it proves. */
   email: string;
-  /** Whether a sign-up link carries a sign-up invite. Always false for the other kinds. */
+  /** Whether a sign-up link carries an invite, a sign-up invite or a campaign invite. Always false for the other kinds. */
   invite: boolean;
+  /** For a sign-up link that carries a campaign invite, the campaign the account joins, so Finish signing up can name it. */
+  campaign?: { id: string; name: string };
 };
+
+/**
+ * What both sign-up routes that make an account answer: the account,
+ * signed in, and for a sign-up from a campaign invite the campaign it
+ * joined, which the page opens (docs/design/m2-campaigns.md, section 5.3).
+ */
+export type SignedUp = { account: Account; campaignId?: string };
 
 /**
  * Which budget a `429 rate_limited` from sign-up or Forgot password spent,

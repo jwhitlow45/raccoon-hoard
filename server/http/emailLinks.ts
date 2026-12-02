@@ -8,6 +8,7 @@ import { hashPassword } from "../auth/passwords.ts";
 import { requireNewPassword } from "../auth/pwned.ts";
 import { endSessions } from "../auth/sessions.ts";
 import { afterCommit, withTx } from "../auth/tx.ts";
+import { signupLinkInvite } from "../campaigns/invites.ts";
 import { mailAccountKey, MAIL_BUDGETS } from "../mail/budgets.ts";
 import { answerThenQueue, confirmJob, noticeJob, resetJob } from "../mail/jobs.ts";
 import type { AuthDeps } from "./deps.ts";
@@ -34,6 +35,18 @@ export async function registerEmailLinkRoutes(app: FastifyInstance, deps: AuthDe
       const link = await readLink(pool, token, ROUTE_PURPOSES[purpose]);
       if (!link) throw new HttpError(410, "link_gone");
       if (link.invite && !link.invite.live) throw new HttpError(410, "invite_gone");
+      if (link.campaignInviteId !== null) {
+        // The campaign invite is read past the policies by the link's own
+        // secret, and an ended one says so in its own words, which only
+        // this link's holder, who asked for it from that invite, sees
+        // (docs/design/m2-campaigns.md, section 5.3).
+        const invite = await signupLinkInvite(pool, token);
+        // Nothing found can also be a link spent since the first read, by a
+        // finish, which answers as a spent link, not as an ended invite.
+        if (!invite && !(await readLink(pool, token, ROUTE_PURPOSES[purpose]))) throw new HttpError(410, "link_gone");
+        if (!invite) throw new HttpError(410, "invite_gone", { extra: { campaign: true } });
+        return { email: link.email, invite: true, campaign: invite.campaign };
+      }
       return { email: link.email, invite: link.invite !== null };
     });
 

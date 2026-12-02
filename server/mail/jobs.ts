@@ -1,6 +1,7 @@
 import type { FastifyReply } from "fastify";
 import { LINK_MINUTES, mintConfirmLink, mintEmailChangeLink, mintResetLink, mintSignupLink, readLink, voidEmailChangeLinks, type ChangeRequest } from "../accounts/emailLinks.ts";
 import type { Queryable } from "../auth/tx.ts";
+import { inviteLive } from "../campaigns/invites.ts";
 import type { InviteMail, NoticeKind } from "./budgets.ts";
 import type { BoundAccount, MailJob, MailQueue } from "./queue.ts";
 import {
@@ -53,7 +54,9 @@ async function accountByEmail(tx: Queryable, email: string): Promise<string | nu
  * one, "you already have an account" with a reset link. The invite was
  * checked by the route, and is checked again here, since it can end while
  * the job waits, and a link that carries an ended invite could never make
- * an account.
+ * an account. A campaign invite is checked by `hoard_invite_live()`, since
+ * the app's role reads no campaign row outside a scope
+ * (docs/design/m2-campaigns.md, section 5.3).
  */
 export function signupJob(origin: string, email: string, invite: InviteMail | null): MailJob {
   const inviteId = invite?.id ?? null;
@@ -61,7 +64,9 @@ export function signupJob(origin: string, email: string, invite: InviteMail | nu
     kind: "signup",
     ...(invite !== null ? { invite } : {}),
     async prepare(tx, charge) {
-      if (inviteId !== null) {
+      if (invite?.campaign) {
+        if (!(await inviteLive(tx, invite.id))) return null;
+      } else if (inviteId !== null) {
         const { rows } = await tx.query("select 1 from signup_invites where id = $1 and revoked_at is null and expires_at > now() and uses < max_uses", [inviteId]);
         if (rows.length === 0) return null;
       }
@@ -74,7 +79,7 @@ export function signupJob(origin: string, email: string, invite: InviteMail | nu
         return { kind: "account_exists", to: email, email: accountExistsEmail(origin, minted.token), account: minted.account };
       }
       await charge("signup", email);
-      const token = await mintSignupLink(tx, email, inviteId);
+      const token = await mintSignupLink(tx, email, inviteId, invite?.campaign ? "campaign" : "signup");
       return { kind: "signup", to: email, email: signupEmail(origin, token) };
     },
   };

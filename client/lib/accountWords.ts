@@ -59,6 +59,23 @@ export const WORDS = {
   failed: "Something went wrong. Try again in a moment.",
 } as const;
 
+/** Above Sign up's and Finish signing up's form for a campaign invite (docs/design/m2-campaigns.md, Appendix F): "Sign up to join Lanterns of Vel." */
+export function signUpToJoinWords(name: string): string {
+  return `Sign up to join ${name}.`;
+}
+
+/**
+ * A campaign that filled up before the account was made, with the
+ * server's number from the refusal's `max`, or 50, the setting's default:
+ * "Lanterns of Vel has 50 members, the most this server allows, so no
+ * account was made. Ask your DM."
+ */
+export function fullAtSignUpWords(name: string, err: ApiError): string {
+  const max = err.detail.max;
+  const n = typeof max === "number" && Number.isSafeInteger(max) && max > 0 ? max : 50;
+  return `${name} has ${n} members, the most this server allows, so no account was made. Ask your DM.`;
+}
+
 /** "Check your email at bree@example.com for the next step." */
 export function signUpSent(email: string): string {
   return `Check your email at ${email} for the next step.`;

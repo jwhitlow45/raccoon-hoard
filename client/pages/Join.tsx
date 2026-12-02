@@ -8,6 +8,7 @@ import { Link } from "../components/Link.tsx";
 import { useTurnstile } from "../components/Turnstile.tsx";
 import { commonWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, checkInvite, joinCampaign } from "../lib/api.ts";
+import { heldCode, holdCode, rememberPreview } from "../lib/heldInvite.ts";
 import { alreadyIn, fullWords, INVITE_WORDS, invitedWords, joinSlowedWords, signedInAs, untilWords } from "../lib/inviteWords.ts";
 import { anotherCode, answerJoin, leaveJoin, openLink, pressCheck, pressJoin, pressRetry, resumePending, startJoin, type JoinAnswer, type JoinEffect, type JoinFlow, type JoinRequest, type JoinStep } from "../lib/joinFlow.ts";
 import { forgetLinkSecret, linkSecret, useLinkSecret } from "../lib/linkFragment.ts";
@@ -27,8 +28,9 @@ import { color, font, leading, radius, space, touch, weight } from "../lib/theme
  * and opens the campaign. Signed out, it offers **Sign up to join** and
  * **Sign in to join**, or only Sign in when the server takes no new
  * accounts, and Sign in comes back here with the invite still in the
- * tab's memory, to show the preview again with the account it is signed
- * in as. **Enter another code** drops the invite on show for the form.
+ * tab's memory (lib/heldInvite.ts), to show the preview again with the
+ * account it is signed in as. **Enter another code** drops the invite on
+ * show for the form.
  *
  * The page acts for one invite at a time, and lib/joinFlow.ts makes every
  * choice about which, and about answers that come late. The page sends
@@ -41,13 +43,10 @@ import { color, font, leading, radius, space, touch, weight } from "../lib/theme
  */
 
 /**
- * A code that showed its preview, kept in the tab's memory while the
- * device signs in, so the page shows the preview again on its return, as
- * it does for a link's token, which lib/linkFragment.ts holds.
+ * Set by **Sign in to join**, which comes back here, and **Sign up to
+ * join**, which uses the invite itself and comes back only through its
+ * links to sign in, so leaving by either keeps the invite.
  */
-let heldCode: string | null = null;
-
-/** Set by **Sign in to join** and **Sign up to join**, which come back here, so leaving by them keeps the invite. */
 let leavingToReturn = false;
 
 /**
@@ -79,12 +78,12 @@ function plainClick(e: MouseEvent): boolean {
 export function Join({ config, account }: { config: ServerConfig; account: Account | null }) {
   const secret = useLinkSecret();
   const link = secret?.kind === "campaign_invite" ? secret : null;
-  const [start] = useState(() => startJoin(link, heldCode));
+  const [start] = useState(() => startJoin(link, heldCode()));
   const [flow, setFlow] = useState<JoinFlow>(start.flow);
   const flowRef = useRef(start.flow);
   const started = useRef(false);
   const mounted = useRef(false);
-  const [lost] = useState(() => link === null && heldCode === null && openedFromLink());
+  const [lost] = useState(() => link === null && heldCode() === null && openedFromLink());
   const [code, setCode] = useState("");
   const [error, setError] = useState<FormError | null>(null);
   const [checkAsked, setCheckAsked] = useState(0);
@@ -99,9 +98,13 @@ export function Join({ config, account }: { config: ServerConfig; account: Accou
   useOutcomeFocus(codeRef, view.status === "form", view.status);
 
   function step(next: JoinStep, since: number = sessionGeneration()) {
+    const before = flowRef.current.view;
     flowRef.current = next.flow;
     setFlow(next.flow);
     for (const effect of next.effects) apply(effect, since);
+    // Sign up to join names the campaign from the preview shown here, so it never checks the invite again.
+    const after = next.flow.view;
+    if (after.status === "preview" && after !== before) rememberPreview(after.source, after.preview);
   }
 
   function apply(effect: JoinEffect, since: number) {
@@ -111,7 +114,7 @@ export function Join({ config, account }: { config: ServerConfig; account: Accou
         void send(effect.request);
         return;
       case "holdCode":
-        heldCode = effect.code;
+        holdCode(effect.code);
         return;
       case "forgetLink":
         if (linkNow() === effect.opened) forgetLinkSecret();

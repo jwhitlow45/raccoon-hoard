@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { commonWords, emailChangeSlowed, reauthSlowedWords, signUpSlowedWords, WORDS } from "./accountWords.ts";
+import { commonWords, emailChangeSlowed, fullAtSignUpWords, reauthSlowedWords, signUpSlowedWords, signUpToJoinWords, WORDS } from "./accountWords.ts";
 import { ApiError } from "./api.ts";
 
 /** The words a screen shows for a failure it has none of its own for (docs/design/m1-accounts.md, Appendix F). */
@@ -33,4 +33,12 @@ test("an email change's 429 says which mail budget refused it, and puts the new 
   assert.deepEqual(emailChangeSlowed("mail:dest", 2400), { field: "newEmail", text: "That address has had a lot of email from this server lately. Try again in 40 minutes." });
   assert.deepEqual(emailChangeSlowed("mail:changes", 60), { field: null, text: "This server has sent all the email change links it can for now. Try again in 1 minute." });
   for (const limit of [undefined, "reauth:try", "mail:to"]) assert.equal(emailChangeSlowed(limit, 60), null, String(limit));
+});
+
+test("sign-up from a campaign invite names the campaign, and a full one gives the server's number and says no account was made", () => {
+  assert.equal(signUpToJoinWords("Lanterns of Vel"), "Sign up to join Lanterns of Vel.");
+  assert.equal(fullAtSignUpWords("Lanterns of Vel", new ApiError(409, "campaign_full", null, { max: 3 })), "Lanterns of Vel has 3 members, the most this server allows, so no account was made. Ask your DM.");
+  for (const max of [undefined, 0, -1, 2.5, "3"]) {
+    assert.equal(fullAtSignUpWords("X", new ApiError(409, "campaign_full", null, { max })), "X has 50 members, the most this server allows, so no account was made. Ask your DM.", String(max));
+  }
 });

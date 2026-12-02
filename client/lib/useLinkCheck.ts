@@ -16,7 +16,7 @@ export type LinkState =
   | { status: "none" }
   | { status: "checking" }
   | { status: "gone"; invite: boolean }
-  | { status: "inviteGone" }
+  | { status: "inviteGone"; campaign?: true }
   | { status: "failed"; text: string }
   | { status: "ok"; token: string; opened: number; info: LinkInfo };
 
@@ -69,9 +69,14 @@ export function useLinkCheck(purpose: LinkKind, ready: boolean): { state: LinkSt
   };
 }
 
-/** The state an answer that refused the link, or reached no server, leaves the page in. `invite` says the link was known to carry one. */
+/**
+ * The state an answer that refused the link, or reached no server, leaves
+ * the page in. `invite` says the link was known to carry one. A sign-up
+ * link whose campaign invite ended says so, so its page gives the
+ * campaign's words (docs/design/m2-campaigns.md, Appendix F).
+ */
 export function refused(err: unknown, invite: boolean): LinkState {
   if (err instanceof ApiError && err.code === "link_gone") return { status: "gone", invite };
-  if (err instanceof ApiError && err.code === "invite_gone") return { status: "inviteGone" };
+  if (err instanceof ApiError && err.code === "invite_gone") return err.detail.campaign === true ? { status: "inviteGone", campaign: true } : { status: "inviteGone" };
   return { status: "failed", text: commonWords(err) };
 }

@@ -1,5 +1,6 @@
-import type { FastifyInstance } from "fastify";
-import { FinishSignUpBody, InviteCheckBody, InviteSignUpBody, SignUpBody, type Account } from "#shared/accounts.ts";
+import type { FastifyBaseLogger, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { carriesCampaignInvite, FinishSignUpBody, InviteCheckBody, InviteSignUpBody, SignUpBody, type SignedUp } from "#shared/accounts.ts";
+import type { z } from "zod";
 import { createAccount, emailInUse, readAccount } from "../accounts/account.ts";
 import { lockSignupAddress, readLink, ROUTE_PURPOSES, spendSignupLink } from "../accounts/emailLinks.ts";
 import { liveInviteByToken, spendInviteUse } from "../accounts/invites.ts";
@@ -8,11 +9,58 @@ import { budgetSpent, limitIp, limitKey, MAIL_IP, REDEEM_IP, signupBudgets } fro
 import { enforce, enforceNamed, HttpError, parseBody } from "../auth/http.ts";
 import { hashPassword } from "../auth/passwords.ts";
 import { requireNewPassword } from "../auth/pwned.ts";
+import type { SlowLimits } from "../auth/ratelimit.ts";
 import { requireSolvedCheck, turnstileRemoteIp } from "../auth/turnstile.ts";
-import { withTx } from "../auth/tx.ts";
-import { inviteMailBudget, mailInviteKey, type InviteMail } from "../mail/budgets.ts";
+import { withTx, type Queryable } from "../auth/tx.ts";
+import { inviteKey, inviteSecret, JOIN_CAMPAIGN, JOIN_IP, redeemInvite, redeemSignupInvite, signupLinkInvite, type InviteSecret, type Redeemed } from "../campaigns/invites.ts";
+import { setScope } from "../campaigns/scope.ts";
+import { INVITED_BY, inviteMailBudget, mailInvitedByKey, mailInviteKey, type InviteMail } from "../mail/budgets.ts";
 import { answerThenQueue, signupJob } from "../mail/jobs.ts";
 import type { AuthDeps } from "./deps.ts";
+import { campaignInviteChecks } from "./invites.ts";
+
+type FinishSignUpOutput = z.output<typeof FinishSignUpBody>;
+type InviteSignUpOutput = z.output<typeof InviteSignUpBody>;
+
+/** The campaign invite a sign-up body carries, as the invite routes read one, or null for none. */
+function campaignInviteOf(body: { campaignInvite?: string; campaignCode?: string }): InviteSecret | null {
+  if (!carriesCampaignInvite(body)) return null;
+  return inviteSecret(body.campaignCode !== undefined ? { code: body.campaignCode } : { invite: body.campaignInvite ?? "" });
+}
+
+/**
+ * Closed sign-up takes campaign invites for existing accounts only, so a
+ * sign-up that carries one is refused before the invite or the address is
+ * read (D-261129-13), and again in the transaction that would make the
+ * account, since the owner can close sign-up meanwhile.
+ */
+async function requireNotClosed(q: Queryable, email: boolean): Promise<void> {
+  if (effectiveSignupMode(await storedSignupMode(q), email) === "closed") throw new HttpError(403, "signup_closed");
+}
+
+/**
+ * The join budgets a sign-up from a campaign invite spends beside
+ * `redeem:ip` (section 7): read before the hash, so a request they would
+ * refuse costs none, and reserved in the transaction that makes the
+ * account. Each is the client address's or the campaign's own count, so
+ * the answer names it, as a join's does.
+ */
+async function joinBudgetsLeft(limits: SlowLimits, ip: string, campaignId: string, log: Pick<FastifyBaseLogger, "info">): Promise<void> {
+  enforceNamed(await budgetSpent(limits, inviteKey.joinIp(ip), JOIN_IP), "join:ip", log);
+  enforceNamed(await budgetSpent(limits, inviteKey.joinCampaign(campaignId), JOIN_CAMPAIGN), "join:campaign", log);
+}
+
+async function reserveJoinBudgets(tx: Queryable, limits: SlowLimits, ip: string, campaignId: string, log: Pick<FastifyBaseLogger, "info">): Promise<void> {
+  enforceNamed(await limits.reserve(tx, inviteKey.joinIp(ip), JOIN_IP.seconds, JOIN_IP.limit), "join:ip", log);
+  enforceNamed(await limits.reserve(tx, inviteKey.joinCampaign(campaignId), JOIN_CAMPAIGN.seconds, JOIN_CAMPAIGN.limit), "join:campaign", log);
+}
+
+/** The lines a sign-up that joined a campaign writes once it commits: the account, the join and the session, by ID only (Appendix I). */
+function logJoinedSignUp(log: Pick<FastifyBaseLogger, "info">, made: { accountId: string; sessionId: string; campaignId: string; joined: Redeemed }): void {
+  log.info({ accountId: made.accountId, campaignInviteId: made.joined.inviteId }, "account created");
+  log.info({ campaignId: made.campaignId, accountId: made.accountId, role: made.joined.role, inviteId: made.joined.inviteId }, "member joined");
+  log.info({ accountId: made.accountId, sessionId: made.sessionId }, "signed in");
+}
 
 /**
  * Sign-up (docs/design/m1-accounts.md, sections 3, 4.2 and 4.9).
@@ -32,10 +80,23 @@ import type { AuthDeps } from "./deps.ts";
  * open (the assurance case's Security decisions, item 3). Reaching the
  * answer takes an invite, and each `email_taken` counts as a failure from
  * the client's address, under that count's lock.
+ *
+ * A campaign invite, by link or code, takes the place of a sign-up invite
+ * (docs/design/m2-campaigns.md, sections 5.3, 5.7 and 7, D-261201-12): it
+ * is checked as the invite check route checks one, with its failures
+ * counted under `invite:ip` and, for a code, `invite:site`, and the
+ * account joins its campaign in the transaction that makes it, so an
+ * invite that ended or a full campaign makes no account. Closed sign-up
+ * refuses one before reading it, since closed sign-up lets campaign
+ * invites take existing accounts only (D-261129-13). The link it mails
+ * carries the invite's ID, so it finishes on any device, and its mail
+ * spends the invite's own budget and its maker's, never the owner's
+ * `mail:invited` (D-261201-98).
  */
 export async function registerSignUpRoutes(app: FastifyInstance, deps: AuthDeps): Promise<void> {
   const { pool, config, sessions, hasher, limits, mail } = deps;
   const signups = signupBudgets(config);
+  const campaignInvites = campaignInviteChecks(deps);
 
   await app.register(async (r) => {
     // Whether a link's invite still works, before the page asks for
@@ -52,7 +113,19 @@ export async function registerSignUpRoutes(app: FastifyInstance, deps: AuthDeps)
         const body = parseBody(SignUpBody, req.body);
         const ip = limitIp(req, config);
         let invite: InviteMail | null = null;
-        if (body.invite !== undefined) {
+        const campaignInvite = campaignInviteOf(body);
+        if (campaignInvite !== null) {
+          await requireNotClosed(pool, true);
+          // Checked, never spent, as the invite check route checks it,
+          // before anything reads the address (section 5.7).
+          const found = await campaignInvites.preview(req, campaignInvite, body.turnstileToken, { accountId: null });
+          invite = { id: found.inviteId, maxUses: found.maxUses, campaign: { madeBy: found.madeBy } };
+          // The invite's own mail budget and its maker's (D-261201-104),
+          // read here and taken when the link is sent. Both answer as the
+          // invite's own, so the page says what it says for a sign-up invite.
+          enforceNamed(await budgetSpent(limits, mailInviteKey(invite.id), inviteMailBudget(invite.maxUses)), "mail:invite", req.log);
+          enforceNamed(await budgetSpent(limits, mailInvitedByKey(found.madeBy), INVITED_BY), "mail:invite", req.log);
+        } else if (body.invite !== undefined) {
           // Checked, never spent: its ID rides on the link, and the finish spends a use.
           invite = await liveInviteByToken(pool, body.invite);
           if (!invite) throw new HttpError(410, "invite_gone");
@@ -76,12 +149,13 @@ export async function registerSignUpRoutes(app: FastifyInstance, deps: AuthDeps)
         return answerThenQueue(reply, mail, signupJob(config.publicOrigin, body.email, invite), 202);
       });
 
-      r.post("/api/sign-up/finish", async (req, reply): Promise<{ account: Account }> => {
+      r.post("/api/sign-up/finish", async (req, reply): Promise<SignedUp> => {
         const body = parseBody(FinishSignUpBody, req.body);
         // Read without spending first, so a made-up token or an ended
         // invite answers before the hash and never takes a place in the queue.
         const link = await readLink(pool, body.token, ROUTE_PURPOSES.signup);
         if (!link) throw new HttpError(410, "link_gone");
+        if (link.campaignInviteId !== null) return finishFromCampaignInvite(req, reply, body, link.email);
         if (link.invite && !link.invite.live) throw new HttpError(410, "invite_gone");
         const inviteId = link.invite?.id ?? null;
         const ip = limitIp(req, config);
@@ -108,7 +182,7 @@ export async function registerSignUpRoutes(app: FastifyInstance, deps: AuthDeps)
           await lockSignupAddress(tx, link.email);
           const spent = await spendSignupLink(tx, body.token);
           // A row is deleted on use and never changed, so one still there carries what the read saw.
-          if (!spent || spent.inviteId !== inviteId) throw new HttpError(410, "link_gone");
+          if (!spent || spent.inviteId !== inviteId || spent.campaignInviteId !== null) throw new HttpError(410, "link_gone");
           if (inviteId !== null && !(await spendInviteUse(tx, inviteId))) throw new HttpError(410, "invite_gone");
           // The link proved the address, so it is confirmed from the start.
           const id = await createAccount(tx, { email: spent.email, displayName: body.displayName, passwordHash, confirmed: true });
@@ -125,27 +199,72 @@ export async function registerSignUpRoutes(app: FastifyInstance, deps: AuthDeps)
         reply.code(201);
         return { account: made.account };
       });
+
+      /**
+       * The finish of a link that carries a campaign invite (section 5.3):
+       * the invite read without spending it, the budgets, the hash, then
+       * one transaction that makes the account, confirmed, joins it to the
+       * campaign with `hoard_redeem_signup_invite()` and spends the link,
+       * so an invite that ended or a full campaign makes no account. The
+       * locks come in section 5.8's order: the budgets, the address's
+       * sign-up lock, the campaign's, then the new account's row.
+       */
+      async function finishFromCampaignInvite(req: FastifyRequest, reply: FastifyReply, body: FinishSignUpOutput, email: string): Promise<SignedUp> {
+        await requireNotClosed(pool, true);
+        const invite = await signupLinkInvite(pool, body.token);
+        // The function finds nothing for an invite that ended, and also for
+        // a link spent since the route read it, as by the other of two
+        // finishes of one link, which must answer as a spent link does.
+        if (!invite) throw new HttpError(410, (await readLink(pool, body.token, ROUTE_PURPOSES.signup)) ? "invite_gone" : "link_gone");
+        const campaignId = invite.campaign.id;
+        const ip = limitIp(req, config);
+        enforceNamed(await budgetSpent(limits, limitKey.redeemIp(ip), REDEEM_IP), "redeem:ip", req.log);
+        await joinBudgetsLeft(limits, ip, campaignId, req.log);
+        await requireNewPassword(deps, body.password, { email, displayName: body.displayName }, req.log);
+        const passwordHash = await hashPassword(hasher, body.password);
+
+        const made = await withTx(pool, async (tx) => {
+          enforceNamed(await limits.reserve(tx, limitKey.redeemIp(ip), REDEEM_IP.seconds, REDEEM_IP.limit), "redeem:ip", req.log);
+          await reserveJoinBudgets(tx, limits, ip, campaignId, req.log);
+          await requireNotClosed(tx, true);
+          await lockSignupAddress(tx, email);
+          // Read again under the address's lock, which every finish of a
+          // link to the address takes, so of two finishes of one link the
+          // second finds it gone, as when the link is spent first.
+          const still = await readLink(tx, body.token, ROUTE_PURPOSES.signup);
+          if (!still || still.campaignInviteId !== invite.inviteId) throw new HttpError(410, "link_gone");
+          // The link proved the address, so it is confirmed from the start.
+          const id = await createAccount(tx, { email, displayName: body.displayName, passwordHash, confirmed: true });
+          await setScope(tx, { account: id });
+          // The link must still be there for the redemption to find its invite, so it goes after.
+          const joined = await redeemSignupInvite(tx, body.token, config.MEMBERS_PER_CAMPAIGN);
+          if (!joined) throw new HttpError(410, "invite_gone");
+          await tx.query("delete from email_tokens where email = $1 and purpose = 'signup'", [email]);
+          const session = await sessions.startSession(tx, req, id);
+          const account = await readAccount(tx, id, deps.email);
+          // Each was written in this transaction, under its own locks.
+          if (!session || !account) throw new Error("a new account was not there in its own transaction");
+          return { session, account, joined };
+        });
+        sessions.setCookie(reply, made.session.token);
+        logJoinedSignUp(req.log, { accountId: made.account.id, sessionId: made.session.id, campaignId, joined: made.joined });
+        reply.code(201);
+        return { account: made.account, campaignId };
+      }
       return;
     }
 
-    r.post("/api/sign-up/invite", async (req, reply): Promise<{ account: Account }> => {
+    r.post("/api/sign-up/invite", async (req, reply): Promise<SignedUp> => {
       const body = parseBody(InviteSignUpBody, req.body);
-      const invite = await liveInviteByToken(pool, body.invite);
+      const campaignInvite = campaignInviteOf(body);
+      if (campaignInvite !== null) return signUpFromCampaignInvite(req, reply, body, campaignInvite);
+      const invite = await liveInviteByToken(pool, body.invite ?? "");
       if (!invite) throw new HttpError(410, "invite_gone");
       const ip = limitIp(req, config);
       enforce(await budgetSpent(limits, limitKey.redeemIp(ip), REDEEM_IP), "redeem:ip", req.log);
       enforce(await limits.growingDelay(limitKey.signinIp(ip)), "signin:ip", req.log);
       await requireNewPassword(deps, body.password, { email: body.email, displayName: body.displayName }, req.log);
-      // The check and its failure row under the key's lock, so a burst
-      // probing addresses at once meets the delay after exactly 20 taken
-      // answers, as a hashed sign-in does (section 4.8).
-      const taken = await withTx(pool, async (tx) => {
-        enforce(await limits.lockedDelay(tx, limitKey.signinIp(ip)), "signin:ip", req.log);
-        if (!(await emailInUse(tx, body.email))) return false;
-        await limits.record(tx, [limitKey.signinIp(ip)]);
-        return true;
-      });
-      if (taken) throw new HttpError(409, "email_taken");
+      await requireAddressFree(ip, body.email, req.log);
 
       const passwordHash = await hashPassword(hasher, body.password);
       let made;
@@ -173,5 +292,71 @@ export async function registerSignUpRoutes(app: FastifyInstance, deps: AuthDeps)
       reply.code(201);
       return { account: made.account };
     });
+
+    /**
+     * The check and its failure row under the key's lock, so a burst
+     * probing addresses at once meets the delay after exactly 20 taken
+     * answers, as a hashed sign-in does (section 4.8).
+     */
+    async function requireAddressFree(ip: string, email: string, log: Pick<FastifyBaseLogger, "info">): Promise<void> {
+      const taken = await withTx(pool, async (tx) => {
+        enforce(await limits.lockedDelay(tx, limitKey.signinIp(ip)), "signin:ip", log);
+        if (!(await emailInUse(tx, email))) return false;
+        await limits.record(tx, [limitKey.signinIp(ip)]);
+        return true;
+      });
+      if (taken) throw new HttpError(409, "email_taken");
+    }
+
+    /**
+     * Sign-up from a campaign invite on a server without email (section
+     * 5.3): milestone 1's order, with the campaign invite checked as the
+     * invite check route checks it, for the campaign its preview showed,
+     * then the mode, `redeem:ip` and the join budgets, the client
+     * address's sign-in delay, the password rules, the address, the hash,
+     * and one transaction that makes the account and joins it to the
+     * campaign with `hoard_redeem_invite()`, so an invite that ended or a
+     * full campaign makes no account. An address with an account answers
+     * `409 email_taken`, as for a sign-up invite, and its owner signs in
+     * and joins.
+     */
+    async function signUpFromCampaignInvite(req: FastifyRequest, reply: FastifyReply, body: InviteSignUpOutput, secret: InviteSecret): Promise<SignedUp> {
+      await requireNotClosed(pool, false);
+      const found = await campaignInvites.preview(req, secret, body.turnstileToken, { accountId: null, campaignId: body.campaignId ?? "" });
+      const campaignId = found.campaign.id;
+      const ip = limitIp(req, config);
+      enforce(await budgetSpent(limits, limitKey.redeemIp(ip), REDEEM_IP), "redeem:ip", req.log);
+      await joinBudgetsLeft(limits, ip, campaignId, req.log);
+      enforce(await limits.growingDelay(limitKey.signinIp(ip)), "signin:ip", req.log);
+      await requireNewPassword(deps, body.password, { email: body.email, displayName: body.displayName }, req.log);
+      await requireAddressFree(ip, body.email, req.log);
+
+      const passwordHash = await hashPassword(hasher, body.password);
+      let made;
+      try {
+        made = await withTx(pool, async (tx) => {
+          enforce(await limits.reserve(tx, limitKey.redeemIp(ip), REDEEM_IP.seconds, REDEEM_IP.limit), "redeem:ip", req.log);
+          await reserveJoinBudgets(tx, limits, ip, campaignId, req.log);
+          await requireNotClosed(tx, false);
+          const id = await createAccount(tx, { email: body.email, displayName: body.displayName, passwordHash });
+          await setScope(tx, { account: id });
+          const joined = await redeemInvite(tx, secret, campaignId, config.MEMBERS_PER_CAMPAIGN);
+          if (!joined) throw new HttpError(410, "invite_gone");
+          const session = await sessions.startSession(tx, req, id);
+          const account = await readAccount(tx, id, deps.email);
+          // Each was written in this transaction, under its own locks.
+          if (!session || !account) throw new Error("a new account was not there in its own transaction");
+          return { session, account, joined };
+        });
+      } catch (err) {
+        // Two tabs racing to one address, as for a sign-up invite.
+        if (err instanceof HttpError && err.code === "email_taken") await limits.record(pool, [limitKey.signinIp(ip)]);
+        throw err;
+      }
+      sessions.setCookie(reply, made.session.token);
+      logJoinedSignUp(req.log, { accountId: made.account.id, sessionId: made.session.id, campaignId, joined: made.joined });
+      reply.code(201);
+      return { account: made.account, campaignId };
+    }
   });
 }

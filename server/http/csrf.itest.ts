@@ -222,6 +222,37 @@ const ROUTES: Route[] = [
   },
   {
     method: "POST",
+    url: "/api/sign-up",
+    what: "from a campaign invite",
+    email: true,
+    body: async () => {
+      const dm = await dmOfCampaign();
+      return { email: newAddress(), campaignInvite: (await seedInvite(owner, dm.campaignId, await accountOf(dm.cookie))).token };
+    },
+  },
+  {
+    method: "POST",
+    url: "/api/sign-up/finish",
+    what: "from a campaign invite",
+    email: true,
+    body: async () => {
+      const dm = await dmOfCampaign();
+      const { id } = await seedInvite(owner, dm.campaignId, await accountOf(dm.cookie));
+      return { token: await withTx(pool, (tx) => mintSignupLink(tx, newAddress(), id, "campaign")), displayName: "Cross Site", password: PASSWORD };
+    },
+  },
+  {
+    method: "POST",
+    url: "/api/sign-up/invite",
+    what: "from a campaign invite",
+    body: async () => {
+      const dm = await dmOfCampaign();
+      const { code } = await seedInvite(owner, dm.campaignId, await accountOf(dm.cookie));
+      return { campaignCode: code, campaignId: dm.campaignId, email: newAddress(), displayName: "Cross Site", password: PASSWORD };
+    },
+  },
+  {
+    method: "POST",
     url: "/api/campaign-invites/join",
     body: async () => {
       const dm = await dmOfCampaign();

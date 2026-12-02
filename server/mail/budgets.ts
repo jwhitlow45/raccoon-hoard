@@ -39,6 +39,15 @@ export const LANE_SIZE = 100;
 export const INVITED_PLACES = LANE_SIZE / 2;
 
 /**
+ * How many of those invited places mail a campaign causes may hold
+ * (docs/design/m2-campaigns.md, section 6, D-261201-98, D-261201-113).
+ * Any DM can cause it, so the owner's own sign-up invites keep the other
+ * 25, and the lane's other half stays for members' own links and the
+ * notices. Which jobs count is `causedByCampaign()` in server/mail/queue.ts.
+ */
+export const CAMPAIGN_INVITE_PLACES = 25;
+
+/**
  * How many of the protected lane's places only security notices may take
  * (D-261129-44). A member can cause the lane's other mail at will, their
  * own links and an email change's, and a few accounts doing so while the
@@ -85,7 +94,10 @@ export type Budget = { limit: number; seconds: number };
  * address the member typed, so `mail:dest` counts that mail per
  * recipient, apart from `mail:to` so no stranger can spend it, and
  * `mail:changes` caps it server-wide, since many accounts could otherwise
- * flood one mailbox (D-261129-43).
+ * flood one mailbox (D-261129-43). `campaignInvited` is
+ * `mail:campaign-invited`, the sign-up mail of every campaign invite
+ * across the server, kept apart from the owner's `invited`
+ * (docs/design/m2-campaigns.md, section 7, D-261201-98).
  */
 export const MAIL_BUDGETS = {
   to: { limit: 3, seconds: HOUR },
@@ -96,7 +108,16 @@ export const MAIL_BUDGETS = {
   dest: { limit: 3, seconds: HOUR },
   changes: { limit: 100, seconds: HOUR },
   notice: { limit: 10, seconds: HOUR },
+  campaignInvited: { limit: 100, seconds: HOUR },
 } as const satisfies Record<string, Budget>;
+
+/**
+ * Sign-up mail for the campaign invites one DM made, in a day, beside each
+ * invite's own `mail:invite` (docs/design/m2-campaigns.md, section 7,
+ * D-261201-100). A route reads it before it answers, and the queue takes a
+ * slot when it sends.
+ */
+export const INVITED_BY: Budget = { limit: 50, seconds: DAY };
 
 /**
  * What must still hold right before a send, read in the send's own
@@ -113,8 +134,13 @@ export type Recheck = "address" | "link" | "exists" | "none";
 /** One budget a send takes a slot of: its key, and its family for a log line, which never shows the key. */
 export type BudgetSlot = { family: string; key: string; budget: Budget };
 
-/** The invite a sign-up carries, as its mail is charged: its ID and how many accounts it makes. */
-export type InviteMail = { id: string; maxUses: number };
+/**
+ * The invite a sign-up carries, as its mail is charged: its ID, how many
+ * accounts it makes, and for a campaign invite the account that made it,
+ * whose own budget the mail spends too. An owner's sign-up invite has no
+ * `campaign`.
+ */
+export type InviteMail = { id: string; maxUses: number; campaign?: { madeBy: string } };
 
 /**
  * Sign-up mail one invite can cause in a day, 3 for each account it makes
@@ -128,6 +154,7 @@ export function inviteMailBudget(maxUses: number): Budget {
 }
 
 export const mailInviteKey = (inviteId: string) => `mail:invite:${inviteId}`;
+export const mailInvitedByKey = (accountId: string) => `mail:invited-by:${accountId}`;
 
 type KindRule = {
   /** The lane, given whether the job came from a sign-up that carries an invite. */
@@ -164,8 +191,18 @@ const chosenMail = (toKey: string, accountId: string | null) => [
   charge("mail:dest", mailDestKey(toKey), MAIL_BUDGETS.dest),
   charge("mail:changes", MAIL_CHANGES_KEY, MAIL_BUDGETS.changes),
 ];
-/** An invited sign-up's own budgets: the invite's, then the invitees' server-wide one. */
-const invitedMail = (invite: InviteMail) => [charge("mail:invite", mailInviteKey(invite.id), inviteMailBudget(invite.maxUses)), siteWide("invited")];
+/**
+ * An invited sign-up's own budgets: the invite's, then for a campaign
+ * invite its maker's and the server-wide one for every campaign invite,
+ * or for an owner's sign-up invite the invitees' server-wide one, so no
+ * DM can spend the allowance of the owner's own invites (D-261201-98).
+ */
+const invitedMail = (invite: InviteMail) => [
+  charge("mail:invite", mailInviteKey(invite.id), inviteMailBudget(invite.maxUses)),
+  ...(invite.campaign
+    ? [charge("mail:invited-by", mailInvitedByKey(invite.campaign.madeBy), INVITED_BY), charge("mail:campaign-invited", "mail:campaign-invited", MAIL_BUDGETS.campaignInvited)]
+    : [siteWide("invited")]),
+];
 const notice =
   (kind: NoticeKind) =>
   (_toKey: string, accountId: string | null): BudgetSlot[] => [charge("notice", `notice:${kind}:${needAccount(accountId)}`, MAIL_BUDGETS.notice)];

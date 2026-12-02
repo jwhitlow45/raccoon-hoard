@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { EMAIL_MAX, EmailChangeBody, hasVisibleCharacter, InviteSignUpBody, normalizeEmail, SignInBody } from "./accounts.ts";
+import { carriesCampaignInvite, EMAIL_MAX, EmailChangeBody, hasVisibleCharacter, InviteSignUpBody, normalizeEmail, SignInBody, SignUpBody } from "./accounts.ts";
 
 /** The address rule of docs/design/m1-accounts.md, section 1. */
 
@@ -155,5 +155,33 @@ describe("the bodies", () => {
     for (const text of ["", " ", "\u3164", "\u115f", "\uffa0", "\u2800", "\u200b\u200c\u200d\u2060\ufeff", "\u0301", "\u0301\u0302\u0303", "\u034f", "\u00ad", "\ufe0f"]) {
       assert.equal(hasVisibleCharacter(text), false, JSON.stringify(text));
     }
+  });
+});
+
+describe("the invites a sign-up body carries", () => {
+  const issue = (result: { success: boolean; error?: { issues: Array<{ path: PropertyKey[] }> } }) => (result.success ? null : (result.error?.issues[0]?.path.join(".") ?? ""));
+  const person = { email: "a@example.com", displayName: "Bree", password: "x" };
+
+  test("sign-up by email takes a sign-up invite, a campaign invite by link or by code, or none, and never two", () => {
+    for (const body of [{}, { invite: "x" }, { campaignInvite: "x" }, { campaignCode: "K7QH2MXA4F" }]) {
+      assert.equal(SignUpBody.safeParse({ email: "a@example.com", ...body }).success, true, JSON.stringify(body));
+    }
+    for (const body of [{ invite: "x", campaignInvite: "y" }, { invite: "x", campaignCode: "y" }, { campaignInvite: "x", campaignCode: "y" }]) {
+      assert.equal(issue(SignUpBody.safeParse({ email: "a@example.com", ...body })), "invite", JSON.stringify(body));
+    }
+  });
+
+  test("sign-up without email takes exactly one invite, and the campaign its preview showed only with a campaign invite", () => {
+    for (const body of [{ invite: "x" }, { campaignInvite: "x", campaignId: "c" }, { campaignCode: "x", campaignId: "c" }]) {
+      assert.equal(InviteSignUpBody.safeParse({ ...person, ...body }).success, true, JSON.stringify(body));
+    }
+    for (const body of [{}, { invite: "x", campaignInvite: "y", campaignId: "c" }, { campaignInvite: "x", campaignCode: "y", campaignId: "c" }]) {
+      assert.equal(issue(InviteSignUpBody.safeParse({ ...person, ...body })), "invite", JSON.stringify(body));
+    }
+    for (const body of [{ campaignInvite: "x" }, { campaignCode: "x" }, { invite: "x", campaignId: "c" }]) {
+      assert.equal(issue(InviteSignUpBody.safeParse({ ...person, ...body })), "campaignId", JSON.stringify(body));
+    }
+    assert.equal(carriesCampaignInvite({ campaignCode: "" }), true);
+    assert.equal(carriesCampaignInvite({}), false);
   });
 });

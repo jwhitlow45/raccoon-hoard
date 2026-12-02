@@ -1,4 +1,4 @@
-import type { Account, FinishSignUpInput, InviteSignUpInput, LinkInfo, LinkKind, ServerConfig, SessionInfo, SignInInput, SignUpInput } from "#shared/accounts.ts";
+import type { Account, FinishSignUpInput, InviteSignUpInput, LinkInfo, LinkKind, ServerConfig, SessionInfo, SignedUp, SignInInput, SignUpInput } from "#shared/accounts.ts";
 import { isApiErrorCode, type ApiErrorCode } from "#shared/apiErrors.ts";
 import type { Campaign, CampaignInvite, CampaignListing, CampaignMember, InvitePreview, InvitePreviewInput, JoinCampaignInput, MadeInvite, NewInviteInput, Role } from "#shared/campaigns.ts";
 
@@ -107,8 +107,9 @@ export async function inviteWorks(invite: string): Promise<boolean> {
   }
 }
 
-export async function signUpWithInvite(body: InviteSignUpInput): Promise<Account> {
-  return (await request<{ account: Account }>("POST", "/api/sign-up/invite", body)).account;
+/** Sign-up on a server without email, from a sign-up invite or a campaign invite, which signs this device in, and for a campaign invite joins it. */
+export function signUpWithInvite(body: InviteSignUpInput): Promise<SignedUp> {
+  return request("POST", "/api/sign-up/invite", body);
 }
 
 /** Sign-up on a server with email: the address, and the invite when there is one. The answer is the same whether or not the address has an account. */
@@ -116,9 +117,9 @@ export function signUpByEmail(body: SignUpInput): Promise<void> {
   return request("POST", "/api/sign-up", body);
 }
 
-/** Makes the account from a sign-up link, and signs this device in. */
-export async function finishSignUp(body: FinishSignUpInput): Promise<Account> {
-  return (await request<{ account: Account }>("POST", "/api/sign-up/finish", body)).account;
+/** Makes the account from a sign-up link, and signs this device in. A link from a campaign invite also joins its campaign. */
+export function finishSignUp(body: FinishSignUpInput): Promise<SignedUp> {
+  return request("POST", "/api/sign-up/finish", body);
 }
 
 /** Whether an email link still works for its page, without spending it: its address, or the refusal as an ApiError. */

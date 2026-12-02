@@ -78,8 +78,13 @@ export function inviteSecret(body: { invite?: string; code?: string }): InviteSe
   return { kind: "link", hash: isToken(token) ? sha256(token) : null };
 }
 
-/** The invite a live secret names, with its campaign, as `hoard_invite_preview()` reads it past the policies. */
-export type FoundInvite = InvitePreview & { inviteId: string; maxUses: number };
+/**
+ * The invite a live secret names, with its campaign, as
+ * `hoard_invite_preview()` reads it past the policies. `madeBy` is the
+ * account that made it, whose sign-up mail budget a sign-up from it
+ * spends, and never part of an answer.
+ */
+export type FoundInvite = InvitePreview & { inviteId: string; maxUses: number; madeBy: string };
 
 /**
  * The invite the secret names while it works, in a campaign that is not
@@ -89,8 +94,8 @@ export type FoundInvite = InvitePreview & { inviteId: string; maxUses: number };
  */
 export async function previewInvite(q: Queryable, secret: InviteSecret): Promise<FoundInvite | null> {
   if (secret.hash === null) return null;
-  const { rows } = await q.query<{ id: string; campaign_id: string; campaign_name: string; role: Role; invited_by: string; expires_at: Date; max_uses: number; member_role: Role | null }>(
-    "select id, campaign_id, campaign_name, role, invited_by, expires_at, max_uses, member_role from hoard_invite_preview($1, $2)",
+  const { rows } = await q.query<{ id: string; campaign_id: string; campaign_name: string; role: Role; invited_by: string; expires_at: Date; max_uses: number; member_role: Role | null; made_by: string }>(
+    "select id, campaign_id, campaign_name, role, invited_by, expires_at, max_uses, member_role, made_by from hoard_invite_preview($1, $2)",
     [secret.hash, secret.kind === "code"],
   );
   const row = rows[0];
@@ -98,6 +103,7 @@ export async function previewInvite(q: Queryable, secret: InviteSecret): Promise
   return {
     inviteId: row.id,
     maxUses: row.max_uses,
+    madeBy: row.made_by,
     campaign: { id: row.campaign_id, name: row.campaign_name },
     role: row.role,
     invitedBy: row.invited_by,
@@ -121,11 +127,30 @@ const UNIQUE_VIOLATION = "23505";
  * it, and an account deleted since its session was read answers as its
  * ended session does.
  */
-export async function redeemInvite(q: Queryable, secret: InviteSecret, campaignId: string, cap: number): Promise<{ inviteId: string; role: Role; joined: boolean } | null> {
+export async function redeemInvite(q: Queryable, secret: InviteSecret, campaignId: string, cap: number): Promise<Redeemed | null> {
   if (secret.hash === null) return null;
+  return redemption(q, "select invite_id, member_role, joined from hoard_redeem_invite($1, $2, $3, $4)", [secret.hash, secret.kind === "code", campaignId, cap], cap);
+}
+
+/** What a redemption did: the invite it used, the actor's role, and whether the actor joined or was a member already. */
+export type Redeemed = { inviteId: string; role: Role; joined: boolean };
+
+/**
+ * Joins the actor, a new account in the sign-up finish's transaction, to
+ * the campaign of the invite an unused, unexpired sign-up link carries,
+ * by `hoard_redeem_signup_invite()`, under the campaign's lock (section
+ * 5.3). Null when the link or its invite no longer works. A full campaign
+ * answers `409 campaign_full` as a join does.
+ */
+export async function redeemSignupInvite(tx: Queryable, linkToken: string, cap: number): Promise<Redeemed | null> {
+  if (!isToken(linkToken)) return null;
+  return redemption(tx, "select invite_id, member_role, joined from hoard_redeem_signup_invite($1, $2)", [sha256(linkToken), cap], cap);
+}
+
+async function redemption(q: Queryable, sql: string, params: unknown[], cap: number): Promise<Redeemed | null> {
   let rows: Array<{ invite_id: string; member_role: Role; joined: boolean }>;
   try {
-    ({ rows } = await q.query<{ invite_id: string; member_role: Role; joined: boolean }>("select invite_id, member_role, joined from hoard_redeem_invite($1, $2, $3, $4)", [secret.hash, secret.kind === "code", campaignId, cap]));
+    ({ rows } = await q.query<{ invite_id: string; member_role: Role; joined: boolean }>(sql, params));
   } catch (err) {
     const { code, constraint } = err as { code?: unknown; constraint?: unknown };
     if (code === CHECK_VIOLATION && constraint === "campaign_full") throw new HttpError(409, "campaign_full", { extra: { max: cap } });
@@ -134,6 +159,28 @@ export async function redeemInvite(q: Queryable, secret: InviteSecret, campaignI
   }
   const row = rows[0];
   return row ? { inviteId: row.invite_id, role: row.member_role, joined: row.joined } : null;
+}
+
+/** The campaign invite a sign-up link carries, and the campaign it joins. */
+export type SignupLinkInvite = { inviteId: string; campaign: { id: string; name: string } };
+
+/**
+ * The campaign invite an unused, unexpired sign-up link carries, while it
+ * still works, with its campaign, or null, read past the policies by the
+ * link's own secret (`hoard_signup_invite_preview()`). Nothing is spent,
+ * so the link check and the finish's first read change nothing.
+ */
+export async function signupLinkInvite(q: Queryable, linkToken: string): Promise<SignupLinkInvite | null> {
+  if (!isToken(linkToken)) return null;
+  const { rows } = await q.query<{ invite_id: string; campaign_id: string; campaign_name: string }>("select invite_id, campaign_id, campaign_name from hoard_signup_invite_preview($1)", [sha256(linkToken)]);
+  const row = rows[0];
+  return row ? { inviteId: row.invite_id, campaign: { id: row.campaign_id, name: row.campaign_name } } : null;
+}
+
+/** Whether a campaign invite still works, by an ID only the server holds, for the sign-up job's check before it sends (`hoard_invite_live()`). */
+export async function inviteLive(q: Queryable, inviteId: string): Promise<boolean> {
+  const { rows } = await q.query<{ live: boolean }>("select hoard_invite_live($1) as live", [inviteId]);
+  return rows[0]?.live === true;
 }
 
 /** What a live invite holds: unrevoked, unexpired and not used up. Whether its campaign is archived is the caller's own check. */

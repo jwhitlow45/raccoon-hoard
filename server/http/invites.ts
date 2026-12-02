@@ -45,28 +45,13 @@ function inviteParam(req: FastifyRequest): string {
 const REFUSED = Symbol("refused");
 
 /**
- * Campaign invites (docs/design/m2-campaigns.md, sections 4, 5.2, 5.3,
- * 5.7, 5.8 and 7).
- *
- * A DM lists, makes, gives a new code to and revokes invites, each in one
- * campaign-scope transaction whose first step is `requireMember()`. Making
- * an invite or a code reserves the account's daily `invites:new` before
- * the campaign's lock, the lock order of section 5.8, and reads the DM's
- * role and the campaign's state again under it.
- *
- * Anyone can ask what an invite is before joining with it, and a
- * signed-in, confirmed account joins with it. Every invite these routes
- * refuse, for whatever reason, answers one `410 invite_gone` with one
- * failure row under `invite:ip`, and a refused code one more under
- * `invite:site` (section 5.7). `invite:ip` is read and recorded under its
- * lock in the transaction that looks the invite up, so parallel guesses
- * from one address meet the free 20 and each delay exactly. `invite:site`
- * is read with no lock before any transaction, and past its limit the
- * request's Turnstile token is verified then, so a stalled verifier holds
- * no lock and no connection (D-261201-103).
+ * The check every route that takes a campaign invite makes before it acts
+ * on one (sections 5.3 and 7): the check and join routes here, and both
+ * sign-up paths (server/http/signUp.ts), so each refuses, counts and logs
+ * a refused invite the same way.
  */
-export async function registerInviteRoutes(app: FastifyInstance, deps: AuthDeps): Promise<void> {
-  const { pool, config, sessions, limits } = deps;
+export function campaignInviteChecks(deps: AuthDeps) {
+  const { pool, config, limits } = deps;
 
   /**
    * Past `invite:site`'s 1,000 refused codes an hour, a code needs a
@@ -96,10 +81,55 @@ export async function registerInviteRoutes(app: FastifyInstance, deps: AuthDeps)
     return REFUSED;
   }
 
-  /** A transaction in the account's scope when the device is signed in, else in none, where the definer function reads no member role. */
-  function inScope<T>(accountId: string | null, fn: (tx: pg.PoolClient) => Promise<T>): Promise<T> {
-    return accountId === null ? withTx(pool, fn) : withScope(pool, { account: accountId }, fn);
+  /**
+   * The check route's whole check: the site count and its Turnstile token
+   * for a code, then one transaction that reads `invite:ip` under its lock
+   * and looks the invite up, recording the failure when it finds none, or
+   * one for another campaign than `campaignId` when that is given, before
+   * any budget of that campaign is read. In the account's scope for a
+   * signed-in device, so the answer carries the account's own role, else
+   * in none. `410 invite_gone` once the failure rows commit.
+   */
+  async function preview(req: FastifyRequest, secret: InviteSecret, turnstileToken: string | undefined, opts: { accountId: string | null; campaignId?: string }): Promise<FoundInvite> {
+    await siteCheck(req, secret, turnstileToken);
+    const ip = limitIp(req, config);
+    const run = <T>(fn: (tx: pg.PoolClient) => Promise<T>): Promise<T> => (opts.accountId === null ? withTx(pool, fn) : withScope(pool, { account: opts.accountId }, fn));
+    const found = await run(async (tx) => {
+      const invite = await lookUp(tx, req, ip, secret);
+      if (!invite || (opts.campaignId !== undefined && invite.campaign.id !== opts.campaignId.toLowerCase())) return refuse(tx, req, ip, secret);
+      return invite;
+    });
+    if (found === REFUSED) throw new HttpError(410, "invite_gone");
+    return found;
   }
+
+  return { siteCheck, lookUp, refuse, preview };
+}
+
+/**
+ * Campaign invites (docs/design/m2-campaigns.md, sections 4, 5.2, 5.3,
+ * 5.7, 5.8 and 7).
+ *
+ * A DM lists, makes, gives a new code to and revokes invites, each in one
+ * campaign-scope transaction whose first step is `requireMember()`. Making
+ * an invite or a code reserves the account's daily `invites:new` before
+ * the campaign's lock, the lock order of section 5.8, and reads the DM's
+ * role and the campaign's state again under it.
+ *
+ * Anyone can ask what an invite is before joining with it, and a
+ * signed-in, confirmed account joins with it. Every invite these routes
+ * refuse, for whatever reason, answers one `410 invite_gone` with one
+ * failure row under `invite:ip`, and a refused code one more under
+ * `invite:site` (section 5.7). `invite:ip` is read and recorded under its
+ * lock in the transaction that looks the invite up, so parallel guesses
+ * from one address meet the free 20 and each delay exactly. `invite:site`
+ * is read with no lock before any transaction, and past its limit the
+ * request's Turnstile token is verified then, so a stalled verifier holds
+ * no lock and no connection (D-261201-103).
+ */
+export async function registerInviteRoutes(app: FastifyInstance, deps: AuthDeps): Promise<void> {
+  const { pool, config, sessions, limits } = deps;
+  const { siteCheck, lookUp, refuse, preview } = campaignInviteChecks(deps);
 
   await app.register(async (r) => {
     r.get("/api/campaigns/:id/invites", async (req): Promise<{ invites: CampaignInvite[] }> => {
@@ -177,12 +207,8 @@ export async function registerInviteRoutes(app: FastifyInstance, deps: AuthDeps)
     // spends nothing, so a link checker that opens it changes nothing.
     r.post("/api/campaign-invites/check", async (req): Promise<InvitePreview> => {
       const body = parseBody(InvitePreviewBody, req.body);
-      const secret = inviteSecret(body);
       const session = await sessions.session(req);
-      await siteCheck(req, secret, body.turnstileToken);
-      const ip = limitIp(req, config);
-      const found = await inScope(session?.accountId ?? null, async (tx) => (await lookUp(tx, req, ip, secret)) ?? refuse(tx, req, ip, secret));
-      if (found === REFUSED) throw new HttpError(410, "invite_gone");
+      const found = await preview(req, inviteSecret(body), body.turnstileToken, { accountId: session?.accountId ?? null });
       return { campaign: found.campaign, role: found.role, invitedBy: found.invitedBy, expiresAt: found.expiresAt, member: found.member };
     });
 

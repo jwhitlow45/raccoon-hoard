@@ -47,8 +47,15 @@ export type LiveLink = {
   email: string;
   /** The account a link other than a sign-up link is bound to. */
   userId: string | null;
-  /** The invite a sign-up link carries, and whether it still works. */
+  /** The sign-up invite a sign-up link carries, and whether it still works. */
   invite: { id: string; live: boolean } | null;
+  /**
+   * The campaign invite a sign-up link carries instead
+   * (docs/design/m2-campaigns.md, section 5.3). Whether it still works is
+   * for a definer function to say, since the app's role reads no campaign
+   * row outside a scope.
+   */
+  campaignInviteId: string | null;
 };
 
 /**
@@ -58,8 +65,8 @@ export type LiveLink = {
  */
 export async function readLink(q: Queryable, token: string, purposes: readonly Purpose[]): Promise<LiveLink | null> {
   if (!isToken(token)) return null;
-  const { rows } = await q.query<{ purpose: Purpose; email: string; user_id: string | null; signup_invite_id: string | null; invite_live: boolean | null }>(
-    `select t.purpose, t.email, t.user_id, t.signup_invite_id,
+  const { rows } = await q.query<{ purpose: Purpose; email: string; user_id: string | null; signup_invite_id: string | null; invite_live: boolean | null; campaign_invite_id: string | null }>(
+    `select t.purpose, t.email, t.user_id, t.signup_invite_id, t.campaign_invite_id,
        i.revoked_at is null and i.expires_at > now() and i.uses < i.max_uses as invite_live
      from email_tokens t
      left join users u on u.id = t.user_id
@@ -75,6 +82,7 @@ export async function readLink(q: Queryable, token: string, purposes: readonly P
     email: row.email,
     userId: row.user_id,
     invite: row.signup_invite_id === null ? null : { id: row.signup_invite_id, live: row.invite_live === true },
+    campaignInviteId: row.campaign_invite_id,
   };
 }
 
@@ -84,14 +92,14 @@ export async function readLink(q: Queryable, token: string, purposes: readonly P
  * Returns what it carried, or null. The caller holds the sign-up lock on
  * the address (`lockSignupAddress()`).
  */
-export async function spendSignupLink(tx: Queryable, token: string): Promise<{ email: string; inviteId: string | null } | null> {
+export async function spendSignupLink(tx: Queryable, token: string): Promise<{ email: string; inviteId: string | null; campaignInviteId: string | null } | null> {
   if (!isToken(token)) return null;
-  const { rows } = await tx.query<{ email: string; signup_invite_id: string | null }>(
-    "delete from email_tokens where token_hash = $1 and purpose = 'signup' and used_at is null and expires_at > now() returning email, signup_invite_id",
+  const { rows } = await tx.query<{ email: string; signup_invite_id: string | null; campaign_invite_id: string | null }>(
+    "delete from email_tokens where token_hash = $1 and purpose = 'signup' and used_at is null and expires_at > now() returning email, signup_invite_id, campaign_invite_id",
     [sha256(token)],
   );
   const row = rows[0];
-  return row ? { email: row.email, inviteId: row.signup_invite_id } : null;
+  return row ? { email: row.email, inviteId: row.signup_invite_id, campaignInviteId: row.campaign_invite_id } : null;
 }
 
 /** A spent link bound to an account: its purpose, its address, and for an email change link the session that asked. */
@@ -133,17 +141,19 @@ export async function lockSignupAddress(tx: Queryable, email: string): Promise<v
 
 /**
  * Makes a sign-up link to `email`, carrying the invite when there is one,
- * and deletes every older sign-up link to the address, so only the newest
- * works. Takes the address's sign-up lock first.
+ * an owner's sign-up invite or, by `kind`, a campaign invite
+ * (docs/design/m2-campaigns.md, section 5.3), and deletes every older
+ * sign-up link to the address, so only the newest works. Takes the
+ * address's sign-up lock first.
  */
-export async function mintSignupLink(tx: Queryable, email: string, inviteId: string | null): Promise<string> {
+export async function mintSignupLink(tx: Queryable, email: string, inviteId: string | null, kind: "signup" | "campaign" = "signup"): Promise<string> {
   await lockSignupAddress(tx, email);
   await tx.query("delete from email_tokens where email = $1 and purpose = 'signup'", [email]);
   const token = randomToken();
   await tx.query(
-    `insert into email_tokens (token_hash, purpose, email, signup_invite_id, expires_at)
-     values ($1, 'signup', $2, $3, now() + make_interval(mins => $4))`,
-    [sha256(token), email, inviteId, LINK_MINUTES.signup],
+    `insert into email_tokens (token_hash, purpose, email, signup_invite_id, campaign_invite_id, expires_at)
+     values ($1, 'signup', $2, $3, $4, now() + make_interval(mins => $5))`,
+    [sha256(token), email, kind === "signup" ? inviteId : null, kind === "campaign" ? inviteId : null, LINK_MINUTES.signup],
   );
   return token;
 }

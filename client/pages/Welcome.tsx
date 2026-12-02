@@ -4,12 +4,13 @@ import { Button } from "../components/Button.tsx";
 import { breaksAnywhere, card, linkTarget, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
 import { Notice, NoticeActions, SignedInAlready } from "../components/Notice.tsx";
-import { commonWords, passwordWords, PASSWORD_REASONS, signUpSlowedWords, WORDS } from "../lib/accountWords.ts";
+import { commonWords, fullAtSignUpWords, passwordWords, PASSWORD_REASONS, signUpSlowedWords, signUpToJoinWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, finishSignUp } from "../lib/api.ts";
+import { INVITE_WORDS, joinSlowedWords } from "../lib/inviteWords.ts";
 import { forgetLinkSecret, linkSecret, linkStillOpen } from "../lib/linkFragment.ts";
 import { navigate } from "../lib/navigation.ts";
 import { signedIn } from "../lib/session.ts";
-import { space } from "../lib/theme.ts";
+import { leading, space } from "../lib/theme.ts";
 import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { refused, useLinkCheck, type LinkState } from "../lib/useLinkCheck.ts";
 
@@ -21,7 +22,10 @@ const TITLE = "Finish signing up";
  * checks the link before it asks for anything, shows the address the link
  * proves in a read-only field, so a password manager saves the pair, and
  * makes the account from a display name and a password with **Create
- * account**, which signs this device in.
+ * account**, which signs this device in. A link asked for from a campaign
+ * invite names the campaign above the form, and the account joins it as
+ * it is made, so the page then opens the campaign
+ * (docs/design/m2-campaigns.md, section 5.3).
  */
 export function Welcome({ account }: { account: Account | null }) {
   const { state, retry, settle } = useLinkCheck("signup", account === null);
@@ -42,7 +46,7 @@ function LinkPage({ state, retry, settle }: { state: LinkState; retry: () => voi
         </Notice>
       );
     case "inviteGone":
-      return <Notice title={TITLE} text={WORDS.inviteGone} />;
+      return <Notice title={TITLE} text={state.campaign ? INVITE_WORDS.linkGone : WORDS.inviteGone} />;
     case "ok":
       // Keyed by the link's opening, so a link opened in the tab, the same one again included, gets a form of its own, not one still waiting for the last opening's answer.
       return <FinishForm key={state.opened} token={state.token} info={state.info} settle={settle} />;
@@ -90,18 +94,19 @@ function FinishForm({ token, info, settle }: { token: string; info: LinkInfo; se
     try {
       const made = await finishSignUp(body);
       // The answer signed this device in, whatever link is open now.
-      signedIn(made);
+      signedIn(made.account);
       if (!linkStillOpen(link)) {
         setBusy(false);
         return;
       }
       forgetLinkSecret();
-      navigate("/", { replace: true });
+      navigate(made.campaignId ? `/c/${made.campaignId}` : "/", { replace: true });
     } catch (err) {
       setBusy(false);
       if (!linkStillOpen(link)) return;
-      if (err instanceof ApiError && (err.code === "link_gone" || err.code === "invite_gone")) settle(refused(err, info.invite));
-      else setError(finishError(err));
+      if (err instanceof ApiError && err.code === "invite_gone" && info.campaign) settle({ status: "inviteGone", campaign: true });
+      else if (err instanceof ApiError && (err.code === "link_gone" || err.code === "invite_gone")) settle(refused(err, info.invite));
+      else setError(info.campaign ? campaignFinishError(err, info.campaign.name) : finishError(err));
     }
   }
 
@@ -110,6 +115,7 @@ function FinishForm({ token, info, settle }: { token: string; info: LinkInfo; se
       <h1 id="welcome-title" style={pageHeading}>
         {TITLE}
       </h1>
+      {info.campaign && <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{signUpToJoinWords(info.campaign.name)}</p>}
       {/* The field below cannot wrap a long address, so it shows here in full too. */}
       <p style={{ margin: 0, ...breaksAnywhere }}>{info.email}</p>
       <form noValidate onSubmit={submit} style={{ display: "flex", flexDirection: "column", gap: space(4) }}>
@@ -154,4 +160,11 @@ function finishError(err: unknown): FormError {
     default:
       return { field: null, text: commonWords(err) };
   }
+}
+
+/** The words for a refused finish of a link from a campaign invite: a full campaign and the join limits, then milestone 1's. */
+function campaignFinishError(err: unknown, name: string): FormError {
+  if (err instanceof ApiError && err.code === "campaign_full") return { field: null, text: fullAtSignUpWords(name, err) };
+  if (err instanceof ApiError && err.code === "rate_limited" && (err.detail.limit === "join:ip" || err.detail.limit === "join:campaign")) return { field: null, text: joinSlowedWords(err) };
+  return finishError(err);
 }

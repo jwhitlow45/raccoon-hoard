@@ -60,7 +60,7 @@ type Event =
   | { t: "delete"; account: number; here: boolean };
 
 const eventArb: fc.Arbitrary<Event> = fc.oneof(
-  { weight: 6, arbitrary: fc.record({ t: fc.constant("enqueue" as const), kind: fc.constantFrom(...KINDS), account: fc.nat(2), invite: fc.nat(2), live: fc.boolean(), stranger: fc.nat(1) }) },
+  { weight: 6, arbitrary: fc.record({ t: fc.constant("enqueue" as const), kind: fc.constantFrom(...KINDS), account: fc.nat(2), invite: fc.nat(3), live: fc.boolean(), stranger: fc.nat(1) }) },
   { weight: 1, arbitrary: fc.record({ t: fc.constant("notices" as const), account: fc.nat(2), kinds: fc.array(fc.constantFrom<NoticeKind>("password_changed", "password_reset", "email_changed"), { minLength: 2, maxLength: 5 }) }) },
   { weight: 4, arbitrary: fc.record({ t: fc.constant("release" as const), ok: fc.boolean() }) },
   { weight: 1, arbitrary: fc.record({ t: fc.constant("change" as const), account: fc.nat(2) }) },
@@ -69,10 +69,16 @@ const eventArb: fc.Arbitrary<Event> = fc.oneof(
 
 type ModelJob = { n: number; kind: MailKind; lane: Lane; invite: InviteMail | null; live: boolean; to: string; account: { id: string; email: string } | null };
 
-/** Two invites of one use each, so 3 sends a day spend one's own budget within a run. */
+/**
+ * Two sign-up invites and a campaign invite, of one use each, so 3 sends a
+ * day spend one's own budget within a run. The campaign invite's mail is
+ * charged to its maker's budget and the campaign invites' server-wide one
+ * too, never to the sign-up invites' `mail:invited`.
+ */
 const INVITES: InviteMail[] = [
   { id: "00000000-0000-4000-8000-000000000001", maxUses: 1 },
   { id: "00000000-0000-4000-8000-000000000002", maxUses: 1 },
+  { id: "00000000-0000-4000-8000-000000000003", maxUses: 1, campaign: { madeBy: "00000000-0000-4000-8000-000000000009" } },
 ];
 type Line = { msg: string; fields: Record<string, unknown> };
 
@@ -164,7 +170,7 @@ test("the queue does what its model says under random queues, sends, failures, a
             // A kind bound to an account is queued only for one that exists now, as a route would.
             if (e.kind !== "signup" && !bound) continue;
             const to = e.kind === "signup" ? (STRANGERS[e.stranger] ?? "new1@example.com") : e.kind === "email_change" || e.kind === "address_taken" ? `moved${n}@example.com` : (bound?.email ?? "");
-            // Event 0 carries no invite, and 1 and 2 the two invites.
+            // Event 0 carries no invite, and 1 to 3 the three invites.
             const invite = e.kind === "signup" || e.kind === "account_exists" ? (INVITES[e.invite - 1] ?? null) : null;
             const job: MailJob = {
               kind: e.kind,

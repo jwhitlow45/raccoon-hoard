@@ -152,7 +152,7 @@ export function anotherCode(flow: JoinFlow): JoinStep {
   return then(retire(flow), (retired) => unchanged({ ...retired, view: { status: "form" }, awaiting: null, pending: null }));
 }
 
-/** The page is left by any way but **Sign in to join** or **Sign up to join**, which come back to it: the source goes. */
+/** The page is left by any way but **Sign in to join**, which comes back to it, or **Sign up to join**, which uses the invite itself: the source goes. */
 export function leaveJoin(flow: JoinFlow): JoinStep {
   return retire(flow);
 }

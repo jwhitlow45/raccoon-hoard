@@ -369,6 +369,42 @@ describe("db/schema.sql on milestone 1's database", () => {
   });
 });
 
+describe("db/schema.sql on a database built before hoard_invite_preview() named its invite's maker", () => {
+  let db: Awaited<ReturnType<typeof scratchDatabase>>;
+  let pool: pg.Pool;
+
+  before(async () => {
+    db = await scratchDatabase();
+    pool = ownerPool(db.url);
+    await runSchema(pool);
+  });
+
+  after(async () => {
+    await pool?.end();
+    await db?.drop();
+  });
+
+  test("drops the 8-column function, which `create or replace` cannot change, and makes it again for the app's role", async () => {
+    // The function as milestone 2's commit 5 made it, without `made_by`.
+    await pool.query("drop function hoard_invite_preview(bytea, boolean)");
+    await pool.query(`create function hoard_invite_preview(hash bytea, by_code boolean)
+      returns table (id uuid, campaign_id uuid, campaign_name text, role text, invited_by text, expires_at timestamptz, max_uses int, member_role text)
+      language sql stable security definer set search_path = pg_catalog, public, pg_temp
+      as $$ select i.id, k.id, k.name, i.role, u.display_name, i.expires_at, i.max_uses, null::text
+              from public.campaign_invites i join public.campaigns k on k.id = i.campaign_id join public.users u on u.id = i.created_by $$`);
+    await runSchema(pool);
+    const { rows } = await pool.query<{ names: string[]; app: boolean; anyone: boolean }>(
+      `select p.proargnames as names, has_function_privilege($1, p.oid, 'execute') as app,
+              exists (select 1 from aclexplode(p.proacl) a where a.grantee = 0) as anyone
+         from pg_proc p where p.oid = 'hoard_invite_preview(bytea, boolean)'::regprocedure`,
+      [TEST_APP_ROLE],
+    );
+    assert.equal(rows[0]?.names.includes("made_by"), true);
+    assert.equal(rows[0]?.app, true);
+    assert.equal(rows[0]?.anyone, false);
+  });
+});
+
 describe("the campaign tables refuse rows that break their rules", () => {
   let db: Awaited<ReturnType<typeof scratchDatabase>>;
   let pool: pg.Pool;

@@ -22,7 +22,7 @@ docker compose -f docker-compose.server.yml exec hoard node server/admin.ts help
 | `revoke-invite <id>` | stops an invite at once, by the ID that `invite` and `invites` print |
 | `signup-mode` | shows who can sign up |
 | `signup-mode invite` | only someone with an invite can make an account. This is the default |
-| `signup-mode closed` | only a sign-up invite from this command makes an account. Campaign invites, which arrive with campaigns, will take existing accounts only, so until then `closed` works as `invite` does |
+| `signup-mode closed` | only a sign-up invite from this command makes an account. A campaign invite then takes existing accounts only: someone who has an account signs in and joins, and a new address is told the server isn't taking new accounts, with no email sent |
 | `signup-mode open` | anyone who reaches the site can make an account, within the limits in [Open sign-up](#open-sign-up). It needs email, so a server without SMTP settings refuses it |
 | `accounts` | every account, one per line: its ID, email address, display name, when it was made, when its address was confirmed, its signed-in devices and its last use |
 | `reset-link <email>` | prints a link that sets a new password for the account that uses that address, `https://hoard.example.com/reset#token=...`. It works once, for 24 hours, and voids the account's older reset links. Using it signs out every device. It is printed, not mailed, so it works on a server without SMTP settings too. Send it to the person only at their own address or in person, since anyone who has it can set the password |
@@ -289,11 +289,33 @@ neither shows again after it is made. These limits are fixed:
   writes `rate limited` with `limit: "invite:site"` for each code it
   refuses then.
 
+Someone without an account signs up from a campaign invite's link or code
+in `invite` and `open` mode, and the account joins the campaign as it is
+made, so an invite that ended or a full campaign makes no account. In
+`closed` mode only existing accounts join (see
+[The admin command](#the-admin-command)). On a server with SMTP settings,
+the sign-up link arrives by email and works on any device. These limits on
+those emails are fixed, and none of them touches the sign-up emails of
+your own invites from `invite`:
+
+- One campaign invite sends at most 3 sign-up emails a day for each person
+  it is for, and the invites one DM made send at most 50 a day in all. A
+  sign-up past either is told the invite has sent all it can today.
+- Campaign invites send at most 100 sign-up emails an hour across the
+  server. Past that the sign-up is answered as usual and no email goes,
+  and the log writes `email skipped` with `limit: "mail:campaign-invited"`.
+- While the relay is slow, the mail queue holds at most 50 emails caused
+  by invites, and at most 25 of those from campaign invites, so your own
+  invites keep the other 25 places and members' own links and security
+  notices are never crowded out. One past either is dropped, and the log
+  writes `email dropped` with `reason: "lane_full"`.
+
 The log writes `campaign invite made`, `campaign invite code made`,
 `campaign invite revoked`, `campaign invite refused` with only whether it
 was a link or a code, and `member joined`, each with IDs and an invite's
 settings only, such as its role, uses and days, never a link, a code, an
-address or a name. Every hour
+address or a name. A sign-up from a campaign invite writes `account
+created` with `campaignInviteId`, then `member joined`. Every hour
 the server deletes invites that were revoked or expired more than 7 days
 ago, with the slow limits' old rows, expired sessions and spent links.
 
@@ -303,14 +325,14 @@ With Cloudflare Turnstile keys, the server asks for Cloudflare's check
 that a visitor is a person in three places: open sign-up without an
 invite, each sign-in to an email address that 10 sign-ins have failed for
 in the last hour, from any client address, and each campaign invite code
-typed on **Join** once the server has refused 1,000 codes in the last hour
-(see [Campaigns](#campaigns)). An address with no account is
+typed on **Join**, or used to sign up, once the server has refused 1,000
+codes in the last hour (see [Campaigns](#campaigns)). An address with no account is
 asked the same way, so the check tells nobody which addresses have
 accounts, and it never locks an account: the right password and a solved
 check always sign in. Devices already signed in never see it at sign-in,
 but past that count a code typed on **Join** asks every device, signed in
 or not. **Forgot password**, campaign invite links and sign-ups from an
-invite never ask.
+invite's link never ask.
 
 1. In Cloudflare's dashboard, add a Turnstile widget for the host of
    `PUBLIC_ORIGIN`, such as `hoard.example.com`. A production server counts

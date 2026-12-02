@@ -1,7 +1,7 @@
 import type pg from "pg";
 import type { SlowLimits } from "../auth/ratelimit.ts";
 import { withTx, type Queryable } from "../auth/tx.ts";
-import { INVITED_PLACES, KIND_RULES, LANE_SIZE, NOTICE_KINDS, NOTICE_PLACES, NOTICE_PLACES_PER_KIND, type InviteMail, type Lane, type MailKind } from "./budgets.ts";
+import { CAMPAIGN_INVITE_PLACES, INVITED_PLACES, KIND_RULES, LANE_SIZE, NOTICE_KINDS, NOTICE_PLACES, NOTICE_PLACES_PER_KIND, type InviteMail, type Lane, type MailKind } from "./budgets.ts";
 import type { EmailText } from "./texts.ts";
 import { responseCodeOf, type MailTransport } from "./transport.ts";
 
@@ -58,7 +58,7 @@ export type Charge = (kind: MailKind, to: string, accountId?: string) => Promise
 export type MailJob = {
   /** What the job sends. A sign-up can turn out to send `account_exists` instead, but its lane is set by what it was queued as. */
   kind: MailKind;
-  /** The invite a sign-up carries: the protected lane, the invite's own budget and the invitees' server-wide one. */
+  /** The invite a sign-up carries: the protected lane, its share of the invited places, and the invite's own budgets (server/mail/budgets.ts). */
   invite?: InviteMail;
   /** For mail bound to an account when it is queued: the account and its address then. */
   account?: BoundAccount;
@@ -117,9 +117,24 @@ function sameNotice(waiting: MailJob, notice: MailJob, accountId: string): boole
   return waiting.kind === notice.kind && waiting.account?.id === accountId;
 }
 
-/** Whether one more job would pass a cap on the jobs like it already waiting: invited sign-ups, or one account's notices of one kind. */
+/** Mail an invite causes, which holds at most `INVITED_PLACES`: sign-up mail from an owner's sign-up invite or from a campaign invite. */
+function causedByInvite(job: MailJob): boolean {
+  return job.invite !== undefined;
+}
+
+/** Mail a campaign causes, which holds at most `CAMPAIGN_INVITE_PLACES` of the invited places: sign-up mail from a campaign invite. */
+function causedByCampaign(job: MailJob): boolean {
+  return job.invite?.campaign !== undefined;
+}
+
+/**
+ * Whether one more job would pass a cap on the jobs like it already
+ * waiting: mail invites cause, the part of it campaigns cause, or one
+ * account's notices of one kind.
+ */
 function overCap(job: MailJob, lane: MailJob[]): boolean {
-  if (job.invite && lane.filter((waiting) => waiting.invite).length >= INVITED_PLACES) return true;
+  if (causedByInvite(job) && lane.filter(causedByInvite).length >= INVITED_PLACES) return true;
+  if (causedByCampaign(job) && lane.filter(causedByCampaign).length >= CAMPAIGN_INVITE_PLACES) return true;
   const accountId = job.account?.id;
   return accountId !== undefined && NOTICE_KINDS.has(job.kind) && lane.filter((waiting) => sameNotice(waiting, job, accountId)).length >= NOTICE_PLACES_PER_KIND;
 }

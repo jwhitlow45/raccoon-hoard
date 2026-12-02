@@ -1,18 +1,21 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { InviteSignUpBody, SignUpBody, type Account, type ServerConfig } from "#shared/accounts.ts";
 import { Button } from "../components/Button.tsx";
-import { card, emailInput, linkTarget, muted, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
+import { breaksAnywhere, card, emailInput, linkTarget, muted, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
-import { Notice, SignedInAlready } from "../components/Notice.tsx";
+import { Notice, NoticeActions, SignedInAlready } from "../components/Notice.tsx";
 import { useTurnstile } from "../components/Turnstile.tsx";
-import { commonWords, passwordWords, PASSWORD_REASONS, signUpSent, signUpSlowedWords, slowedWords, WORDS } from "../lib/accountWords.ts";
+import { commonWords, fullAtSignUpWords, passwordWords, PASSWORD_REASONS, signUpSent, signUpSlowedWords, signUpToJoinWords, slowedWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, inviteWorks, signUpByEmail, signUpWithInvite } from "../lib/api.ts";
 import { checkRefusal, checkSend } from "../lib/challenge.ts";
+import { dropHeldInvite, heldInvite, inviteFields, stillHeld, type HeldInvite } from "../lib/heldInvite.ts";
+import { INVITE_WORDS, joinSlowedWords } from "../lib/inviteWords.ts";
 import { forgetLinkSecret, linkSecret, linkStillOpen, useLinkOutcome, useLinkSecret, type LinkSecret } from "../lib/linkFragment.ts";
 import { navigate } from "../lib/navigation.ts";
 import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
+import { signInPath } from "../lib/router.ts";
 import { signedIn } from "../lib/session.ts";
-import { color, space } from "../lib/theme.ts";
+import { color, leading, space } from "../lib/theme.ts";
 
 /**
  * Sign up (docs/design/m1-accounts.md, sections 4.2 and 7, Appendix F).
@@ -25,6 +28,12 @@ import { color, space } from "../lib/theme.ts";
  * and signs in from one form. A device that is signed in is told who it
  * is, and to sign out to make another account. Open sign-up without an
  * invite shows the Turnstile check when the server has it (section 6).
+ *
+ * **Sign up to join** on Join opens it with the campaign invite whose
+ * preview Join showed (docs/design/m2-campaigns.md, section 5.3), held in
+ * lib/heldInvite.ts, never read as a sign-up invite: the page names the
+ * campaign, and the account joins it as it is made. A campaign invite link
+ * that reaches it without a preview goes back to Join, which checks it.
  */
 export function SignUp({ config, account }: { config: ServerConfig; account: Account | null }) {
   const secret = useLinkSecret();
@@ -38,6 +47,15 @@ export function SignUp({ config, account }: { config: ServerConfig; account: Acc
   const [attempt, setAttempt] = useState(0);
   // Kept here, since sending drops the invite, which would show the page without one.
   const [sentTo, setSentTo] = useLinkOutcome<string>();
+  // A campaign invite the server says no longer works, kept here for the same reason, since the page then drops it.
+  const [inviteGone, setInviteGone] = useLinkOutcome<true>();
+  // Read each render: a link opened in the tab re-renders through `secret` and can replace it.
+  const joining = heldInvite();
+  const unchecked = joining === null && secret?.kind === "campaign_invite";
+
+  useEffect(() => {
+    if (unchecked && !account) navigate("/join", { replace: true });
+  }, [unchecked, account]);
 
   useEffect(() => {
     if (invite === null || account) return;
@@ -55,6 +73,9 @@ export function SignUp({ config, account }: { config: ServerConfig; account: Acc
 
   if (account) return <SignedInAlready title="Sign up" account={account} />;
   if (sentTo !== null) return <Notice title="Sign up" text={signUpSent(sentTo)} tone="info" />;
+  if (inviteGone !== null) return <Notice title="Sign up" text={INVITE_WORDS.linkGone} />;
+  if (joining) return <CampaignSignUp key={joining.key} config={config} joining={joining} onSent={setSentTo} onGone={(from) => setInviteGone(true, from)} />;
+  if (unchecked) return <Notice title="Sign up" text={INVITE_WORDS.checking} waiting />;
   if (invite === null) {
     if (config.email && config.signup === "open") return <EmailForm invite={null} siteKey={config.turnstileSiteKey} onGone={() => setWorks(false)} onSent={setSentTo} />;
     return <Notice title="Sign up" text={config.signup === "closed" ? WORDS.closed : WORDS.needsInvite} />;
@@ -245,7 +266,7 @@ function InviteForm({ invite, onGone }: { invite: string; onGone: () => void }) 
     try {
       const made = await signUpWithInvite(body);
       // The answer signed this device in, whatever link is open now.
-      signedIn(made);
+      signedIn(made.account);
       if (!linkStillOpen(link)) {
         setBusy(false);
         return;
@@ -308,5 +329,215 @@ function signUpError(err: unknown): FormError {
       return fieldError(String(err.detail.field ?? ""));
     default:
       return { field: null, text: commonWords(err) };
+  }
+}
+
+/**
+ * Sign up to join a campaign: the campaign's name above the form, which on
+ * a server with email takes the address alone and mails the link that
+ * makes the account and joins it, and on one without makes the account,
+ * signs in and joins from one form, then opens the campaign. Closed
+ * sign-up takes existing accounts only, so it offers Sign in, which comes
+ * back to Join with the invite, both on a server closed when the tab read
+ * its settings and on one that closes before the form is sent. An invite
+ * the server says no longer works is dropped, as Join drops one, so
+ * nothing checks it again.
+ */
+function CampaignSignUp({ config, joining, onSent, onGone }: { config: ServerConfig; joining: HeldInvite; onSent: (email: string, from: LinkSecret | null) => void; onGone: (from: LinkSecret | null) => void }) {
+  // The tab reads the server's settings once, so a server that closed since says so in its answer.
+  const [closed, setClosed] = useState(false);
+  const signIn = (
+    <NoticeActions>
+      <Link href={signInPath("/join")} style={linkTarget}>
+        Sign in to join
+      </Link>
+    </NoticeActions>
+  );
+  if (config.signup === "closed" || closed) return <Notice title="Sign up" text={INVITE_WORDS.closed}>{signIn}</Notice>;
+  return (
+    <CampaignForm
+      config={config}
+      joining={joining}
+      onSent={onSent}
+      onGone={(from) => {
+        outcomeReplacesControl();
+        onGone(from);
+        dropHeldInvite(joining);
+      }}
+      onClosed={() => {
+        outcomeReplacesControl();
+        setClosed(true);
+      }}
+    />
+  );
+}
+
+function CampaignForm({
+  config,
+  joining,
+  onSent,
+  onGone,
+  onClosed,
+}: {
+  config: ServerConfig;
+  joining: HeldInvite;
+  onSent: (email: string, from: LinkSecret | null) => void;
+  onGone: (from: LinkSecret | null) => void;
+  onClosed: () => void;
+}) {
+  const name = joining.preview.campaign.name;
+  const [email, setEmail] = useState("");
+  const [displayName, setDisplayName] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<FormError | null>(null);
+  // Cloudflare's check, for a code once the server asks for one, as Join shows it.
+  const [challenged, setChallenged] = useState(false);
+  const [pending, setPending] = useState(false);
+  // Moves focus to the check's words once they show, which the first ask only draws on the next render, as on Join.
+  const [asked, setAsked] = useState(0);
+  const checkRef = useRef<HTMLParagraphElement>(null);
+  const turnstile = useTurnstile(joining.source.kind === "code" ? config.turnstileSiteKey : null, checkRef);
+  useEffect(() => {
+    if (asked > 0) checkRef.current?.focus();
+  }, [asked]);
+  const emailRef = useRef<HTMLInputElement>(null);
+  const nameRef = useRef<HTMLInputElement>(null);
+  const passwordRef = useRef<HTMLInputElement>(null);
+  const statusRef = useRef<HTMLParagraphElement>(null);
+  useFocusOnError(error, { email: emailRef, displayName: nameRef, password: passwordRef }, statusRef);
+  useOutcomeFocus(emailRef);
+
+  /** The bodies as the routes take them, with the invite as Join held it: the address alone with email, the whole form without. */
+  const byEmail = (turnstileToken?: string) => ({ email, ...inviteFields(joining.source), ...(turnstileToken ? { turnstileToken } : {}) });
+  const atOnce = (turnstileToken?: string) => ({ ...byEmail(turnstileToken), displayName, password, campaignId: joining.preview.campaign.id });
+
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    if (busy) return;
+    const checked = config.email ? SignUpBody.safeParse(byEmail()) : InviteSignUpBody.safeParse(atOnce());
+    if (!checked.success) {
+      setPending(false);
+      setError(fieldError(String(checked.error.issues[0]?.path[0] ?? "")));
+      return;
+    }
+    go();
+  }
+
+  function go() {
+    const action = checkSend(challenged, turnstile);
+    setPending(false);
+    if (action.kind === "send") void send(action.turnstileToken);
+    else if (action.kind === "wait") {
+      setError(null);
+      setPending(true);
+    } else setError({ field: null, text: WORDS.checkUnavailable });
+  }
+
+  async function send(turnstileToken: string | undefined) {
+    setBusy(true);
+    setError(null);
+    // The link the tab holds as the request goes, which binds its outcome: a code's sign-up can leave an older link of another kind in the tab.
+    const from = linkSecret();
+    try {
+      if (config.email) {
+        const sent = byEmail(turnstileToken);
+        await signUpByEmail(sent);
+        setBusy(false);
+        if (!stillHeld(joining)) return;
+        outcomeReplacesControl();
+        // The address as the server read it, trimmed and in lowercase.
+        onSent(SignUpBody.safeParse(sent).data?.email ?? email, from);
+      } else {
+        const made = await signUpWithInvite(atOnce(turnstileToken));
+        // The answer signed this device in, whatever the tab shows now.
+        signedIn(made.account);
+        if (!stillHeld(joining)) {
+          setBusy(false);
+          return;
+        }
+        outcomeReplacesControl();
+        navigate(`/c/${made.campaignId ?? joining.preview.campaign.id}`, { replace: true });
+      }
+      dropHeldInvite(joining);
+    } catch (err) {
+      setBusy(false);
+      if (!stillHeld(joining)) return;
+      const refusal = checkRefusal(err);
+      if (err instanceof ApiError && err.code === "invite_gone") onGone(from);
+      else if (err instanceof ApiError && err.code === "signup_closed") onClosed();
+      else if (refusal) {
+        setChallenged(true);
+        setPending(refusal.resend);
+        if (refusal.error) setError({ field: null, text: refusal.error });
+        else setAsked((n) => n + 1);
+      } else setError(campaignSignUpError(err, name));
+    } finally {
+      // A token works once, so every answer gets a fresh check.
+      if (turnstileToken) turnstile.reset();
+    }
+  }
+
+  // The check usually solves itself in a second or two, so a press that waited for it goes on by itself.
+  useEffect(() => {
+    if (pending && !busy && checkSend(challenged, turnstile).kind !== "wait") go();
+  }, [pending, busy, challenged, turnstile.token, turnstile.failed]);
+
+  return (
+    <section aria-labelledby="sign-up-title" style={card()}>
+      <h1 id="sign-up-title" style={pageHeading}>
+        Sign up
+      </h1>
+      <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{signUpToJoinWords(name)}</p>
+      <form noValidate onSubmit={submit} style={{ display: "flex", flexDirection: "column", gap: space(4) }}>
+        <TextField id="email" label="Email" autoComplete="email" {...emailInput} value={email} onChange={(e) => setEmail(e.target.value)} error={error} inputRef={emailRef} />
+        {!config.email && (
+          <>
+            <TextField id="displayName" label="Display name" autoComplete="nickname" value={displayName} onChange={(e) => setDisplayName(e.target.value)} error={error} inputRef={nameRef} />
+            <NewPasswordField id="password" label="Password" value={password} onChange={setPassword} error={error} inputRef={passwordRef} />
+          </>
+        )}
+        {challenged && (
+          <div style={{ display: "flex", flexDirection: "column", gap: space(2), minWidth: 0 }}>
+            <p ref={checkRef} role="status" tabIndex={-1} style={{ ...muted, color: color.text, outline: "none" }}>
+              {INVITE_WORDS.checkCode}
+            </p>
+            {turnstile.widget}
+          </div>
+        )}
+        <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
+        {/* Not disabled while waiting: a check that errors out must not leave the person stuck. */}
+        <Button kind="primary" type="submit" aria-busy={busy || pending || undefined} style={{ alignSelf: "flex-start" }}>
+          {config.email ? "Send sign-up link" : "Create account"}
+        </Button>
+      </form>
+    </section>
+  );
+}
+
+/** The words for a refused sign-up from a campaign invite, beside milestone 1's for the address, the name and the password. */
+function campaignSignUpError(err: unknown, name: string): FormError {
+  if (!(err instanceof ApiError)) return { field: null, text: commonWords(err) };
+  switch (err.code) {
+    case "campaign_full":
+      return { field: null, text: fullAtSignUpWords(name, err) };
+    case "email_taken":
+      // Sign in comes back to Join, which still holds the invite.
+      return {
+        field: "email",
+        text: WORDS.emailTaken,
+        action: (
+          <Link href={signInPath("/join")} style={linkTarget}>
+            Sign in
+          </Link>
+        ),
+      };
+    case "rate_limited": {
+      const limit = err.detail.limit;
+      if (limit === "invite:ip" || limit === "invite:site" || limit === "join:ip" || limit === "join:campaign") return { field: null, text: joinSlowedWords(err) };
+      return { field: null, text: signUpSlowedWords(limit, err.retryAfter) };
+    }
+    default:
+      return signUpError(err);
   }
 }

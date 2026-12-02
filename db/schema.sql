@@ -317,11 +317,23 @@ create policy invites_delete on campaign_invites for delete
 -- "Non-members", and Appendix C). An invite is live while it is unrevoked,
 -- unexpired and not used up, in a campaign that is not archived.
 
+-- The preview also names the account that made the invite, whose sign-up
+-- mail budget a sign-up from it spends (section 7, `mail:invited-by`). A
+-- database whose preview predates that column needs it dropped first,
+-- since `create or replace` cannot change a function's columns.
+do $$
+begin
+  if exists (select 1 from pg_proc where oid = to_regprocedure('public.hoard_invite_preview(bytea, boolean)')
+               and not ('made_by' = any (proargnames))) then
+    drop function public.hoard_invite_preview(bytea, boolean);
+  end if;
+end $$;
 create or replace function hoard_invite_preview(hash bytea, by_code boolean)
-  returns table (id uuid, campaign_id uuid, campaign_name text, role text, invited_by text, expires_at timestamptz, max_uses int, member_role text)
+  returns table (id uuid, campaign_id uuid, campaign_name text, role text, invited_by text, expires_at timestamptz, max_uses int, member_role text, made_by uuid)
   language sql stable security definer set search_path = pg_catalog, public, pg_temp
   as $$ select i.id, k.id, k.name, i.role, u.display_name, i.expires_at, i.max_uses,
-               (select m.role from public.campaign_members m where m.campaign_id = k.id and m.account_id = public.hoard_account_id())
+               (select m.role from public.campaign_members m where m.campaign_id = k.id and m.account_id = public.hoard_account_id()),
+               i.created_by
           from public.campaign_invites i
           join public.campaigns k on k.id = i.campaign_id
           join public.users u on u.id = i.created_by
@@ -335,6 +347,20 @@ create or replace function hoard_invite_live(invite uuid) returns boolean
   as $$ select exists (select 1 from public.campaign_invites i join public.campaigns k on k.id = i.campaign_id
                         where i.id = hoard_invite_live.invite and i.revoked_at is null and i.expires_at > now()
                           and i.uses < i.max_uses and k.archived_at is null) $$;
+
+-- The campaign invite an unused, unexpired sign-up link carries, while it
+-- still works, with its campaign, so Finish signing up can name the
+-- campaign. Like the redeem below, it takes the link's own secret, since
+-- the link never holds the invite's.
+create or replace function hoard_signup_invite_preview(link_hash bytea)
+  returns table (invite_id uuid, campaign_id uuid, campaign_name text)
+  language sql stable security definer set search_path = pg_catalog, public, pg_temp
+  as $$ select i.id, k.id, k.name
+          from public.email_tokens t
+          join public.campaign_invites i on i.id = t.campaign_invite_id
+          join public.campaigns k on k.id = i.campaign_id
+         where t.token_hash = hoard_signup_invite_preview.link_hash and t.purpose = 'signup' and t.used_at is null and t.expires_at > now()
+           and i.revoked_at is null and i.expires_at > now() and i.uses < i.max_uses and k.archived_at is null $$;
 
 -- The steps both redeem functions share, after each has found its invite.
 -- The app's role cannot call it: its execute is revoked from PUBLIC and
@@ -438,7 +464,8 @@ begin
                  'update (code_hash, code_expires_at, revoked_at) on campaign_invites to %I', app);
   foreach f in array array['hoard_account_id()', 'hoard_campaign_id()', 'hoard_campaign_lock(uuid)', 'hoard_role(uuid)',
                            'hoard_campaign_unclaimed(uuid)', 'hoard_keep_a_dm()', 'hoard_invite_preview(bytea, boolean)', 'hoard_redeem_invite(bytea, boolean, uuid, int)',
-                           'hoard_redeem_signup_invite(bytea, int)', 'hoard_invite_live(uuid)', 'hoard_prune_campaign_invites()'] loop
+                           'hoard_redeem_signup_invite(bytea, int)', 'hoard_invite_live(uuid)', 'hoard_signup_invite_preview(bytea)',
+                           'hoard_prune_campaign_invites()'] loop
     execute format('revoke all on function %s from public', f);
     execute format('grant execute on function %s to %I', f, app);
   end loop;

@@ -7,7 +7,7 @@ import { SlowLimits } from "../auth/ratelimit.ts";
 import { insertAccount, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
 import { loggerOptions } from "../log.ts";
 import { LogCapture } from "../testing.ts";
-import { INVITED_PLACES, inviteMailBudget, LANE_SIZE, MAIL_BUDGETS, NOTICE_PLACES, type InviteMail, type MailKind, type NoticeKind } from "./budgets.ts";
+import { CAMPAIGN_INVITE_PLACES, INVITED_BY, INVITED_PLACES, inviteMailBudget, LANE_SIZE, MAIL_BUDGETS, NOTICE_PLACES, type InviteMail, type MailKind, type NoticeKind } from "./budgets.ts";
 import { FakeTransport, RecordingLog } from "../fixtures/mailFakes.ts";
 import { MailQueue, type BoundAccount, type MailJob, type Prepared } from "./queue.ts";
 import { testEmail } from "./texts.ts";
@@ -73,6 +73,11 @@ function anInvite(maxUses = 5): InviteMail {
   return { id: randomUUID(), maxUses };
 }
 const INVITE = anInvite();
+
+/** A campaign invite as its sign-up jobs carry it, made by `madeBy`, whose own budget its mail spends too. */
+function aCampaignInvite(maxUses = 5, madeBy: string = randomUUID()): InviteMail {
+  return { id: randomUUID(), maxUses, campaign: { madeBy } };
+}
 
 const NOTICES: readonly NoticeKind[] = ["password_changed", "password_reset", "email_changed"];
 
@@ -338,11 +343,14 @@ describe("the charge, at send time", () => {
 
   test("each kind takes its own budgets", async () => {
     const a = await account();
+    const CAMPAIGN = aCampaignInvite();
     const cases: Array<[MailJob, string[]]> = [
       [job("signup", { to: "open@example.com" }), [`mail:to:${addressKey("open@example.com")}`, "mail:open"]],
       [job("signup", { to: "invited@example.com", invite: INVITE }), [`mail:to:${addressKey("invited@example.com")}`, `mail:invite:${INVITE.id}`, "mail:invited"]],
       [job("account_exists", { to: a.email, account: a }), [`mail:to:${addressKey(a.email)}`, "mail:members"]],
       [job("account_exists", { to: a.email, account: a, invite: INVITE }), [`mail:to:${addressKey(a.email)}`, `mail:invite:${INVITE.id}`, "mail:invited"]],
+      [job("signup", { to: "joining@example.com", invite: CAMPAIGN }), [`mail:to:${addressKey("joining@example.com")}`, `mail:invite:${CAMPAIGN.id}`, `mail:invited-by:${CAMPAIGN.campaign!.madeBy}`, "mail:campaign-invited"]],
+      [job("account_exists", { to: a.email, account: a, invite: CAMPAIGN }), [`mail:to:${addressKey(a.email)}`, `mail:invite:${CAMPAIGN.id}`, `mail:invited-by:${CAMPAIGN.campaign!.madeBy}`, "mail:campaign-invited"]],
       [job("reset", { to: a.email, account: a }), [`mail:to:${addressKey(a.email)}`, "mail:members"]],
       [job("confirm", { to: a.email, account: a }), [`mail:account:${a.id}`]],
       [job("email_change", { to: "new@example.com", account: a }), [`mail:account:${a.id}`, `mail:dest:${addressKey("new@example.com")}`, "mail:changes"]],
@@ -469,6 +477,59 @@ describe("an invite's share", () => {
     await drain();
     assert.ok(transport.sent.some((m) => m.email.subject === "notice"));
     assert.ok(transport.sent.some((m) => m.email.subject === "member"));
+  });
+
+  test("with the transport blocked, campaign sign-ups take at most 25 of the invited places, the owner's sign-up invites the other 25, and a notice and a member's link still enqueue", async () => {
+    assert.equal(CAMPAIGN_INVITE_PLACES, 25);
+    const member = await account();
+    queue.enqueue(job("signup", { to: "held@example.com", marker: "held" }));
+    await transport.started();
+    // Many DMs' invites, so no one invite's or DM's budget is what stops them.
+    for (let i = 0; i < CAMPAIGN_INVITE_PLACES; i++) assert.ok(queue.enqueue(job("signup", { to: `joining${i}@example.com`, invite: aCampaignInvite() })), String(i));
+    assert.equal(queue.enqueue(job("signup", { to: "one-more@example.com", invite: aCampaignInvite() })), false);
+    assert.equal(queue.enqueue(job("account_exists", { to: member.email, account: member, invite: aCampaignInvite() })), false, "an existing account's email from a campaign invite counts too");
+    assert.deepEqual(log.of("email dropped").at(-1), { kind: "account_exists", accountId: member.id, reason: "lane_full" });
+    for (let i = 0; i < INVITED_PLACES - CAMPAIGN_INVITE_PLACES; i++) assert.ok(queue.enqueue(job("signup", { to: `owners${i}@example.com`, invite: anInvite(), marker: "owner's" })), `owner's ${i}`);
+    assert.equal(queue.enqueue(job("signup", { to: "past-the-half@example.com", invite: anInvite() })), false, "the invited places are 50 in all");
+    assert.ok(queue.enqueue(job("password_changed", { to: member.email, account: member, marker: "notice" })));
+    assert.ok(queue.enqueue(job("confirm", { to: member.email, account: member, marker: "member" })));
+    assert.deepEqual(queue.waiting(), { protected: INVITED_PLACES + 2, anonymous: 0 });
+    await drain();
+    assert.equal(transport.sent.filter((m) => m.email.subject === "owner's").length, INVITED_PLACES - CAMPAIGN_INVITE_PLACES);
+    assert.ok(transport.sent.some((m) => m.email.subject === "notice"));
+    assert.ok(transport.sent.some((m) => m.email.subject === "member"));
+  });
+
+  test("with the transport blocked, the owner's sign-up invites waiting first leave campaign sign-ups their 25, and filling the invited places leaves none", async () => {
+    queue.enqueue(job("signup", { to: "held@example.com", marker: "held" }));
+    await transport.started();
+    for (let i = 0; i < INVITED_PLACES - CAMPAIGN_INVITE_PLACES; i++) assert.ok(queue.enqueue(job("signup", { to: `owners${i}@example.com`, invite: anInvite() })), `owner's ${i}`);
+    for (let i = 0; i < CAMPAIGN_INVITE_PLACES; i++) assert.ok(queue.enqueue(job("signup", { to: `joining${i}@example.com`, invite: aCampaignInvite() })), `campaign ${i}`);
+    assert.equal(queue.enqueue(job("signup", { to: "one-more@example.com", invite: aCampaignInvite() })), false);
+    assert.equal(queue.enqueue(job("signup", { to: "owners-more@example.com", invite: anInvite() })), false, "the invited places are 50 in all");
+  });
+
+  test("one DM's invites cause at most 50 sign-up emails a day, every campaign invite 100 an hour, and neither spends the owner's invites' budget", async () => {
+    const maker = randomUUID();
+    const mine = [aCampaignInvite(50, maker), aCampaignInvite(50, maker)];
+    await spend(`mail:invited-by:${maker}`, INVITED_BY.limit - 1);
+    queue.enqueue(job("signup", { to: "first@example.com", invite: mine[0]!, marker: "first" }));
+    queue.enqueue(job("signup", { to: "second@example.com", invite: mine[1]!, marker: "second" }));
+    queue.enqueue(job("signup", { to: "theirs@example.com", invite: aCampaignInvite(), marker: "theirs" }));
+    await drain();
+    assert.deepEqual(
+      transport.sent.map((m) => m.email.subject),
+      ["first", "theirs"],
+    );
+    assert.deepEqual(log.of("email skipped"), [{ kind: "signup", limit: "mail:invited-by" }]);
+    await spend("mail:campaign-invited", MAIL_BUDGETS.campaignInvited.limit);
+    queue.enqueue(job("signup", { to: "late@example.com", invite: aCampaignInvite(), marker: "late" }));
+    queue.enqueue(job("signup", { to: "owners@example.com", invite: anInvite(), marker: "owner's" }));
+    await drain();
+    assert.deepEqual(log.of("email skipped").at(-1), { kind: "signup", limit: "mail:campaign-invited" });
+    assert.ok(transport.sent.some((m) => m.email.subject === "owner's"));
+    assert.ok(!transport.sent.some((m) => m.email.subject === "late"));
+    assert.equal(await rows("mail:invited"), 1);
   });
 
   test("with the transport blocked, members' own links and email changes take at most the protected lane's first 75 places, and the last 25 stay for notices", async () => {
