@@ -420,7 +420,6 @@ describe("properties", () => {
       [session.id, { fields: { date: "2024-13-01" } }, "fields.date"],
       [session.id, { fields: { date: "24-01-01" } }, "fields.date"],
       [item.id, { fields: { rarity: "mythic" } }, "fields.rarity"],
-      [item.id, { fields: { held_by: null } }, "fields.held_by"],
       [item.id, { fields: { other_names: ["Mira"] } }, "fields.other_names"],
     ];
     for (const [page, body, field] of refused) {
@@ -494,7 +493,7 @@ describe("change type", () => {
     const page = await made(dm, campaign, "faction");
     const names = [canary("Old name")];
     assert.equal((await properties(dm, campaign, page.id, { otherNames: names, fields: { status: "destroyed" } })).statusCode, 200);
-    // A pages field and its link, as commit 5's route will write them.
+    // A pages field and its link, seeded as the owner.
     const target = await made(dm, campaign, "place");
     const handle = randomUUID();
     await owner.query("insert into page_fields (campaign_id, page_id, key, value) values ($1, $2, 'based_in', $3)", [campaign, page.id, JSON.stringify([{ link: handle, text: "Saltmere" }])]);

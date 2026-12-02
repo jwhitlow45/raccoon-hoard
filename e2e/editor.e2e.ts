@@ -139,6 +139,16 @@ async function newPage(account: TestAccount, campaignId: string, type: string, t
   return ((await res.json()) as { page: PageAnswer }).page;
 }
 
+/** A page route's POST as `account`, which must answer 200. */
+async function pageRoute(account: TestAccount, path: string, body: unknown): Promise<void> {
+  const res = await fetch(`${server.origin}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: server.origin, cookie: `hoard=${account.cookie}`, [PAGE_SESSION_HEADER]: await sessionOf(account) },
+    body: JSON.stringify(body),
+  });
+  if (res.status !== 200) throw new Error(`${path} answered ${res.status}: ${await res.text()}`);
+}
+
 /** The page's stored body and revision, read as the owner. */
 async function stored(pageId: string): Promise<{ body: unknown; rev: number }> {
   const { rows } = await db.query<{ body: unknown; body_rev: number }>("select body, body_rev from pages where id = $1", [pageId]);
@@ -640,7 +650,7 @@ describe("outside links", () => {
       await page.keyboard.press("Backspace");
       for (let i = 0; i < 2; i++) await page.keyboard.press("Shift+ArrowLeft");
       await page.getByRole("button", { name: "Link", exact: true }).tap();
-      const field = page.getByRole("textbox", { name: "Address" });
+      const field = page.getByRole("combobox", { name: "Address or page" });
       await field.fill("http://insecure.example");
       await page.getByRole("button", { name: "Save link" }).tap();
       await page.getByText("Use an address that starts with https:// or mailto:.").waitFor();
@@ -1772,11 +1782,31 @@ describe("text kept across a change of access", () => {
   });
 });
 
-/** EVERY_NODE with what else a line or a table can hold: runs of marks, spaces and a tab, lines ending empty or in a hard break, spans and widths, and lists inside a checklist and a quote. */
+/** The handles of EVERY_SHAPE's links: two to a page the test makes, and two that name no row, as dead links do. */
+const LINKED = { mention: "5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f", pageLink: "0e6f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b", inner: "a7b8c9d0-e1f2-4a3b-8c4d-5e6f7a8b9c0d", deadMention: "c1d2e3f4-a5b6-4c7d-9e8f-0a1b2c3d4e5f", deadPageLink: "d1e2f3a4-b5c6-4d7e-8f9a-0b1c2d3e4f5a" };
+
+/** EVERY_NODE with what else a line or a table can hold: runs of marks, spaces and a tab, lines ending empty or in a hard break, spans and widths, lists inside a checklist and a quote, and mentions and page links, live and dead. */
 const EVERY_SHAPE = {
   type: "doc",
   content: [
     ...EVERY_NODE.content,
+    {
+      type: "paragraph",
+      content: [
+        { type: "text", text: "Ask " },
+        { type: "pageMention", attrs: { link: LINKED.mention, text: "Mira Vell" } },
+        { type: "text", text: " at " },
+        { type: "text", marks: [{ type: "pageLink", attrs: { link: LINKED.pageLink } }], text: "the old " },
+        // A mention under the page link continues its run, so the run's Status mark draws once (B5-OPUS-09).
+        { type: "pageMention", attrs: { link: LINKED.inner, text: "Mira" }, marks: [{ type: "pageLink", attrs: { link: LINKED.pageLink } }] },
+        { type: "text", marks: [{ type: "bold" }, { type: "pageLink", attrs: { link: LINKED.pageLink } }], text: " docks" },
+        { type: "text", text: ", then " },
+        { type: "pageMention", attrs: { link: LINKED.deadMention, text: "Corin" } },
+        { type: "text", text: " near " },
+        { type: "text", marks: [{ type: "pageLink", attrs: { link: LINKED.deadPageLink } }], text: "Salt" },
+        { type: "text", text: "." },
+      ],
+    },
     { type: "paragraph", content: [{ type: "text", text: "Two  spaces\tand a tab, " }, { type: "text", marks: [{ type: "bold" }], text: "a " }, { type: "text", marks: [{ type: "bold" }, { type: "italic" }], text: "b" }, { type: "text", marks: [{ type: "italic" }], text: " c " }, { type: "text", marks: [{ type: "link", attrs: { href: "https://example.com/m" } }], text: "see " }, { type: "text", marks: [{ type: "link", attrs: { href: "https://example.com/m" } }, { type: "bold" }], text: "Mira" }, { type: "hardBreak" }] },
     { type: "paragraph" },
     { type: "heading", attrs: { level: 2 }, content: [{ type: "text", marks: [{ type: "bold" }], text: "Bold" }, { type: "text", text: " heading" }] },
@@ -1876,7 +1906,10 @@ describe("the body without the editor", () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
     const made = await newPage(dm, campaign.id, "lore", "Every shape");
-    await seedBody(made.id, EVERY_SHAPE);
+    // The live links need their rows and a target with a Status mark, so the body goes through the routes.
+    const mira = await newPage(dm, campaign.id, "person", "Mira Vell");
+    await pageRoute(dm, `/api/campaigns/${campaign.id}/pages/${mira.id}/properties`, { fields: { status: "dead" } });
+    await pageRoute(dm, `/api/campaigns/${campaign.id}/pages/${made.id}/body`, { baseRev: 0, saveId: "e0e0e0e0-0000-4000-8000-000000000001", doc: EVERY_SHAPE, newLinks: { [LINKED.mention]: mira.id, [LINKED.pageLink]: mira.id, [LINKED.inner]: mira.id } });
     const path = `/c/${campaign.id}/pages/${made.id}`;
     const context = await newContext(LAPTOP, dm);
     try {
@@ -1902,6 +1935,7 @@ describe("the body without the editor", () => {
       const label = editor.tree.find((d) => d.tag === "ul" && d.attrs?.["data-type"] === "taskList")!.children![0]!.children![0]!;
       assert.match(label.style!, /\|\| "" \| 18px \| 18px \| 2px/, "the checklist's box shows");
       assert.ok(JSON.stringify(editor.tree).includes('"text":"then leave by the long road'), "the editor draws the line after the hard break");
+      assert.equal(await editorOf(page).locator(".hoard-link-mark").count(), 1, "the page link's run, a mention inside it, draws its Status mark once");
       sameDrawing(before, editor, "the body before the editor arrives");
       await clean(page);
 

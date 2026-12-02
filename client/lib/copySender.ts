@@ -1,9 +1,11 @@
 import { checkBody, type BodyJson } from "#shared/editor/check.ts";
+import { unlinkHandles } from "#shared/editor/handles.ts";
 import type { Page } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
 import type { SaveRequest } from "./autosave.ts";
-import { holdsEdits, waitsOnPerson, type CopyProps, type DeviceStore, type Edits, type Guard, type KeptField } from "./deviceStore.ts";
+import { holdsEdits, keptValue, waitsOnPerson, type CopyProps, type DeviceStore, type Edits, type Guard, type KeptField } from "./deviceStore.ts";
 import type { EpochKeeper } from "./epoch.ts";
+import { unlinkedWords } from "./linkWords.ts";
 import { keptLabel, stuckBy } from "./pageCopy.ts";
 import { saveFailure } from "./saveOutcome.ts";
 
@@ -153,10 +155,13 @@ export class CopySender {
    * where `edits` is a function, are made from those under the same lock
    * (M3D-R4-OPUS-2, M3D-ASTRA-25).
    */
-  async #write(guard: Guard, edits: Edits | null | ((stored: CopyProps | null) => Edits)): Promise<boolean> {
+  async #write(guard: Guard, edits: Edits | null | ((stored: CopyProps | null, titles: Titles) => Edits)): Promise<boolean> {
     const result = await this.#deps.store.write(guard, (stored) => {
       const props = stored?.props ?? null;
-      return typeof edits === "function" ? edits(props) : edits === null ? null : { ...edits, props };
+      // The titles of the stored properties' pages fields move with them (B5-OPUS-16).
+      const titles = stored?.titles;
+      if (typeof edits === "function") return edits(props, titles);
+      return edits === null ? null : withTitles({ ...edits, props }, titles);
     });
     if (result === "ended") this.#deps.epochs.heard();
     return result === "ok";
@@ -205,9 +210,11 @@ export class CopySender {
       if (sent.next !== null) return sent.next;
       edits = sent.edits;
     }
-    if (edits.body !== null) {
+    // A save that meets `link_refused` comes back as the body since, its refused links plain text, and goes once more.
+    // Each try turns at least one link into text, so the bound only stops a server that refuses without end.
+    for (let tries = 0; edits.body !== null; tries++) {
       const checked = checkBody(edits.body);
-      if (!checked.ok) {
+      if (!checked.ok || tries >= LINK_TRIES) {
         await this.#write(guard, { ...edits, stuck: "refused" });
         return "next";
       }
@@ -284,8 +291,13 @@ export class CopySender {
           await this.#forget(guard);
           return { next: "next", edits };
         }
-        // `400 link_refused` waits for links, which no save can carry until they come (commit 5): it keeps the copy as any refusal does.
-        await this.#write(guard, { ...edits, pending: null, body: edits.body ?? (req.doc as BodyJson), stuck: stuckBy(outcome.code) });
+        const refused = outcome.code === "link_refused" ? outcome.detail.links : undefined;
+        if (Array.isArray(refused)) {
+          const next = unlinked(edits, req, new Set(refused.filter((h): h is string => typeof h === "string")));
+          return (await this.#write(guard, next)) ? { next: null, edits: next } : { next: "next", edits: next };
+        }
+        // The refused save's new links stay with its body when no body since replaced it, as the conflict path keeps them.
+        await this.#write(guard, { ...edits, pending: null, body: edits.body ?? (req.doc as BodyJson), newLinks: edits.body === null ? req.newLinks : edits.newLinks, stuck: stuckBy(outcome.code) });
         return { next: "next", edits };
       }
     }
@@ -333,23 +345,35 @@ export class CopySender {
           await this.#write(guard, { ...current, stuck: stuckBy(err.code ?? "refused") });
           return { next: "next", edits: current };
         }
-        // A value a page screen wrote over meanwhile is gone from the stored properties already, and is not kept.
-        const refused = (props: CopyProps | null): Edits => {
+        // A value a page screen wrote over meanwhile is gone from the stored properties already, and is not kept. A pages
+        // field's list is kept as the titles its entries showed, which leave with it (B5-OPUS-16).
+        const refused = (props: CopyProps | null, titles: Titles): Edits => {
           const value = props?.fields?.[key];
-          const kept = value === undefined || value === null ? current.kept : [...current.kept.filter((k) => k.key !== key), { key, label: keptLabel(key), value }];
-          return (written.edits = { ...current, props: props === null ? null : withoutField(props, key), kept });
+          const text = value === undefined || value === null ? null : keptValue(value, titles?.[key]);
+          const kept = text === null ? current.kept : [...current.kept.filter((k) => k.key !== key), { key, label: keptLabel(key), value: text }];
+          const { [key]: _gone, ...left } = titles ?? {};
+          return (written.edits = { ...current, props: props === null ? null : withoutField(props, key), kept, titles: left });
         };
         if (!(await this.#write(guard, refused))) return { next: "next", edits: written.edits };
         current = written.edits;
         continue;
       }
-      const sentAway = (props: CopyProps | null): Edits => (written.edits = { ...current, props: props === null ? null : unsent(props, input) });
+      const sentAway = (props: CopyProps | null, titles: Titles): Edits => (written.edits = withTitles({ ...current, props: props === null ? null : unsent(props, input) }, titles));
       if (!(await this.#write(guard, sentAway))) return { next: "next", edits: written.edits };
       current = written.edits;
       if (current.props === null) return { next: null, edits: current };
     }
     return { next: "next", edits: current };
   }
+}
+
+/** The titles a copy keeps for its pages fields, by key. */
+type Titles = Edits["titles"];
+
+/** `edits` with the stored `titles`, or none. */
+function withTitles(edits: Edits, titles: Titles): Edits {
+  const { titles: _old, ...rest } = edits;
+  return titles === undefined ? rest : { ...rest, titles };
 }
 
 /** `props` without the field `key`, or null once nothing is left. */
@@ -374,7 +398,32 @@ export function unsent(props: CopyProps, sent: CopyProps): CopyProps | null {
   return Object.keys(left).length === 0 ? null : left;
 }
 
-/** Whether two values as stored are the same, by value: a list read anew from storage is never the one sent (M3D-OWNER-5). */
+/**
+ * Whether two values as stored are the same, by value: a list read anew
+ * from storage is never the one sent, a pages field's as Other names'
+ * (M3D-OWNER-5, B5-OPUS-16).
+ */
 function sameValue(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
+
+/** How many times a background send turns refused links into text and sends again before it leaves the copy for its page. */
+const LINK_TRIES = 5;
+
+/**
+ * The copy after a save of it met `400 link_refused` (section 5.6): the
+ * links it named become plain text in the newest body the copy holds,
+ * which goes next as the body since, from the same revision, since a
+ * refused save stored nothing. The page says so at its next opening.
+ */
+export function unlinked(edits: Edits, req: SaveRequest, handles: ReadonlySet<string>): Edits {
+  const since = unlinkHandles(edits.body ?? req.doc, handles);
+  const sent = edits.body === null ? since : unlinkHandles(req.doc, handles);
+  const words = [...new Set([...sent.words, ...since.words])];
+  const lines = [...edits.lines, ...words.map(unlinkedWords).filter((line) => !edits.lines.includes(line))].slice(-MAX_LINES);
+  const links = Object.fromEntries(Object.entries(edits.body === null ? req.newLinks : edits.newLinks).filter(([handle]) => !handles.has(handle)));
+  return { ...edits, pending: null, body: since.doc as BodyJson, newLinks: links, lines, stuck: null };
+}
+
+/** The most lines a copy keeps for its page's next opening, as the device's record bounds them. */
+const MAX_LINES = 20;

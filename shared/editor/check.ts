@@ -3,7 +3,7 @@ import { z } from "zod";
 import { storable } from "#core/rules/text.ts";
 // Sets zod's jitless mode before the schemas below are made (shared/accounts.ts says why).
 import "../accounts.ts";
-import { COLUMN_WIDTH_MAX, COLUMN_WIDTH_MIN, LIST_START_MAX, TABLE_MAX_COLUMNS, TABLE_MAX_ROWS } from "./extensions.ts";
+import { COLUMN_WIDTH_MAX, COLUMN_WIDTH_MIN, LIST_START_MAX, MENTION_TEXT_MAX, TABLE_MAX_COLUMNS, TABLE_MAX_ROWS } from "./extensions.ts";
 import { isStoredHref, LINK_MAX } from "./links.ts";
 import { editorSchema } from "./schema.ts";
 
@@ -111,8 +111,18 @@ function walk(doc: unknown): Walked {
 const TEXT_CHARACTERS = /^[^\x00-\x08\x0A-\x1F\x7F-\x9F]*$/;
 
 const Children = z.array(z.unknown());
-/** Bold, italic and a link at most, with room for the page link of a later commit. */
+/** Bold, italic and a link or a page link at most, with room to spare. */
 const MarkList = z.array(z.unknown()).max(8);
+
+/** A link handle: a UUID version 4, as `crypto.randomUUID()` makes, in lower case as the editor writes it (Appendix C). */
+const Handle = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+
+/** A mention's text: 1 to 200 code points, with no control character at all, a tab included (Appendix C). */
+const MentionText = z
+  .string()
+  .min(1)
+  .regex(/^[^\p{Cc}]*$/u)
+  .refine((text) => [...text].length <= MENTION_TEXT_MAX, "at most 200 code points");
 
 /** A node that holds others and has no attributes. */
 function container<T extends string>(type: T) {
@@ -222,6 +232,7 @@ const NODES: Readonly<Record<string, z.ZodType>> = {
   tableHeader: cell("tableHeader"),
   tableCell: cell("tableCell"),
   text: z.strictObject({ type: z.literal("text"), text: z.string().min(1).regex(TEXT_CHARACTERS), marks: MarkList.optional() }),
+  pageMention: z.strictObject({ type: z.literal("pageMention"), attrs: z.strictObject({ link: Handle, text: MentionText }), marks: MarkList.optional() }),
 };
 
 /** Each node type's attributes, for a node with any. */
@@ -277,6 +288,7 @@ const MARKS: Readonly<Record<string, z.ZodType>> = {
   bold: z.strictObject({ type: z.literal("bold") }),
   italic: z.strictObject({ type: z.literal("italic") }),
   link: z.strictObject({ type: z.literal("link"), attrs: z.strictObject({ href: z.string().max(LINK_MAX).refine(isStoredHref, "an https: or mailto: address in its stored form") }) }),
+  pageLink: z.strictObject({ type: z.literal("pageLink"), attrs: z.strictObject({ link: Handle }) }),
 };
 
 /** Steps 1 to 3 on one form of the body: the walk, the size, then each node's and mark's schema. */

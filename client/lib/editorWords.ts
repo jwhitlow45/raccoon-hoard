@@ -20,7 +20,7 @@ export const EDITOR_WORDS = {
   propsUnkept: "This device couldn't keep a copy of your changes. Keep this page open until they're saved.",
   keptDropped: "This page had more values kept apart than this device keeps, so the oldest of them went.",
   notSaved: "Not saved",
-  hint: (touch: boolean) => `${touch ? "Tap" : "Click"} any text to edit it. Type / for blocks`,
+  hint: (touch: boolean) => `${touch ? "Tap" : "Click"} any text to edit it. Type / for blocks, @ to link a page`,
   addText: "Add text",
   noLocks: "This browser can't edit pages. Open this page in a current Chrome, Edge, Firefox or Safari to edit it.",
   otherTab: "This page is open for editing in another tab.",

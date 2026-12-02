@@ -90,6 +90,52 @@
   text-underline-offset: 2px;
 }
 
+/* Mentions and page links whose page the reader may read (section 5.7): a
+   link in cream, its name struck through for Dead or Destroyed, with the
+   Status icon after it and the mark in words for a screen reader. A link
+   the reader cannot follow is plain text, with no class of its own. */
+:is(.hoard-editor, .hoard-body) :is(.hoard-mention-link, .hoard-page-link) {
+  color: #ffe8a3;
+  text-decoration: none;
+  border-bottom: 1px solid rgba(255, 232, 163, 0.55);
+  cursor: pointer;
+}
+
+:is(.hoard-editor, .hoard-body) .hoard-mention-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  vertical-align: bottom;
+}
+
+:is(.hoard-editor, .hoard-body) .hoard-mention-link .hoard-link-name {
+  overflow-wrap: anywhere;
+}
+
+:is(.hoard-editor, .hoard-body) :is(.hoard-mention-link[data-mark="dead"], .hoard-mention-link[data-mark="destroyed"]) .hoard-link-name,
+:is(.hoard-editor, .hoard-body) :is(.hoard-page-link[data-mark="dead"], .hoard-page-link[data-mark="destroyed"]) {
+  text-decoration: line-through;
+}
+
+:is(.hoard-editor, .hoard-body) .hoard-link-mark {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 2px;
+  color: #ffe8a3;
+  vertical-align: middle;
+}
+
+/* Read by a screen reader, drawn nowhere, as the app's visually hidden words are. */
+:is(.hoard-editor, .hoard-body) .hoard-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 /* Tables, from prosemirror-tables' style/tables.css. */
 :is(.hoard-editor, .hoard-body) .tableWrapper {
   overflow-x: auto;

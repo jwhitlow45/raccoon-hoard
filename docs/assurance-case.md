@@ -951,25 +951,48 @@ each answer that carries page content field by field under the pages
 policies, and a source test keeps reads of a page's text and of its links
 there ([projectSource.test.ts](../server/pages/projectSource.test.ts)).
 Its property test compares every answer it builds, the page with its
-fields and links, the lists and the counts, with an independent model of
-who reads what, for every member of random campaigns, and finds that a
-change to rows a member cannot read changes none of that member's answers
+fields and links, the lists, the counts, the matches, the previews and
+**Linked from**, with an independent model of who reads what, for every
+member of random campaigns, and finds that a change to rows a member
+cannot read changes none of that member's answers
 ([project.prop.itest.ts](../server/pages/project.prop.itest.ts)). Beside
 the content itself, these must not leak:
 
 - **Links and mentions.** A link or mention in a body or a field holds a
   random handle, and the page ID it names sits in a row of its own, which
-  reaches only a viewer who can read that page
-  ([m3-pages.md](design/m3-pages.md#1-data-model)). For any other viewer,
-  it renders as the text its author typed, with nothing to click. A page
-  with an alias shows the alias wherever its reader would see the title.
+  reaches a viewer only through the link map, built under the pages
+  policies, for a viewer who can read that page outside the trash
+  ([m3-pages.md](design/m3-pages.md#1-data-model),
+  [project.ts](../server/pages/project.ts)). For any other viewer, it
+  renders as the text its author typed, with nothing to click, in the
+  editor and in the body drawn without it
+  ([linkView.ts](../client/editor/linkView.ts),
+  [bodyElements.ts](../client/components/bodyElements.ts)). A handle
+  resolves only among its own page's rows, so a save answers the same
+  whatever handles other pages hold, and a new link names its target in the
+  save's request, which the server reads under the policies, answering
+  `400 link_refused` for one that is missing, unreadable or in another
+  campaign ([links.ts](../server/pages/links.ts),
+  [tests](../server/http/pageLinks.itest.ts)). A page with an alias will
+  show the alias wherever its reader would see the title.
 - **Backlinks**, from the links table kept per source block, so a link
-  inside a secret stays secret.
+  inside a secret stays secret. **Linked from** reads the target's link
+  rows, then joins their source pages under the pages policies, so a page
+  and the sentence around its link reach only readers of that page, and a
+  page in the trash or a detached link lists nothing
+  ([project.ts](../server/pages/project.ts),
+  [tests](../server/http/pageLinks.itest.ts)).
 - **Search**, indexed per audience, so results, snippets, counts and
   ranking come only from text the viewer can read, and a true name never
   matches for a player who sees the alias.
 - **Mention suggestions, the quick switcher and stub pages.** For a player,
-  a name that matches only a hidden page behaves as if no page had it.
+  a name that matches only a hidden page behaves as if no page had it. The
+  `@` menu's matches run under the pages policies and never name a page
+  in the trash, so such a name offers the create row, and a stub made
+  there takes its maker's own audience, cap and budgets
+  ([project.ts](../server/pages/project.ts),
+  [tests](../server/http/pageLinks.itest.ts)). The typed text travels in
+  the request's body, never its URL.
 - **Counts, tags, sort positions and activity**, computed over what the
   viewer can read. Positions a player receives say nothing about the rows
   between them. The index's counts and a type's list count and order only
@@ -1145,7 +1168,8 @@ Lines and veils and the X-card (v1) must not reveal who said what.
   `checkBody()` before it stores it: a closed list of node and mark types,
   each attribute bounded, no `style` or `class`, every string well formed
   and free of U+0000, at most 20 levels and 20,000 nodes deep and wide and
-  256 KiB in all, read without recursion, so no body can exhaust the stack.
+  256 KiB in all, with at most 500 link handles, read without recursion, so
+  no body can exhaust the stack.
   It stores the canonical form the schema gives back, and a data error
   from the database answers as a refusal, never a retry
   ([check.ts](../shared/editor/check.ts),
@@ -1182,8 +1206,15 @@ Lines and veils and the X-card (v1) must not reveal who said what.
 - A link opens only `https:` or `mailto:` addresses of at most 2,000
   characters, checked when typed or pasted, when saved and on the server
   ([links.ts](../shared/editor/links.ts)). Outside links open in a new tab
-  with `rel="noopener noreferrer"`. Links to Hoard pages will be handles
-  that name a page in a row, not URLs.
+  with `rel="noopener noreferrer"`. Links to Hoard pages are handles that
+  name a page in a row, never URLs or page IDs, checked as UUIDs in the
+  schema ([check.ts](../shared/editor/check.ts)). A copied mention or page
+  link carries its page's ID on the clipboard only where its copier can
+  read the page, or where a paste on this device named it and no save has
+  stored the link yet, and a paste makes a new handle that the next save
+  names for the server to check, a page its writer cannot read turning
+  into plain text ([pageLinks.ts](../client/editor/pageLinks.ts),
+  [pastedHtml.ts](../shared/editor/pastedHtml.ts)).
 - Images can't go in a page yet, and a pasted image is refused with
   words. When they come, an image in a document will be an asset ID. An
   image pasted by URL will be fetched through the egress proxy and
@@ -1366,8 +1397,11 @@ network that the two stacks share.
   userinfo and a URL of at most 2 KB. It follows at most 3 redirects, each
   checked again, stops after 10 seconds or 10 MiB, and passes the
   magic-byte check before the image pipeline.
-- Link previews show Hoard pages only, from the projection. The app never
-  fetches an outside page to preview it.
+- Link previews show Hoard pages only, from the projection: the preview
+  route reads the page under the pages policies and answers nothing for a
+  page in the trash. The app never fetches an outside page to preview it
+  ([project.ts](../server/pages/project.ts),
+  [linkPreview.ts](../client/lib/linkPreview.ts)).
 
 ### Uploads and quotas
 
@@ -1395,7 +1429,12 @@ network that the two stacks share.
   audience: the DMs' pages share one budget, 256 MiB by default
   (`PAGE_BYTES_DMS`), and each member's only-me pages have their own, 2 MiB
   by default (`PAGE_BYTES_PER_PLAYER`), so a save is never refused for what
-  another member stored. Each write stores the page's counted bytes, and
+  another member stored. A page counts its body, its field values and each
+  of its link rows, the sentence kept for **Linked from** and 256 bytes for
+  the row, and keeps at most 500 links in its body, 500 detached ones and
+  128 KiB of sentences ([links.ts](../server/pages/links.ts),
+  [sentences.ts](../server/pages/sentences.ts),
+  [tests](../server/http/pageLinks.itest.ts)). Each write stores the page's counted bytes, and
   one that grows its audience past its budget rolls back, while one that
   shrinks a page always passes ([pages.ts](../server/pages/pages.ts),
   [operations.md](operations.md#pages),

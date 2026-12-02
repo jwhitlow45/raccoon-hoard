@@ -1,0 +1,229 @@
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import type { Audience, FieldValue, LinkMap, MatchRow, PagesFieldEntry } from "#shared/pages.ts";
+import type { Field, PageType } from "#shared/pageTypes.ts";
+import { ApiError } from "../lib/api.ts";
+import type { LinkCalls } from "../lib/linkCalls.ts";
+import { PageMenu, rememberType } from "../lib/pageMenu.ts";
+import type { PageStore } from "../lib/pageStore.ts";
+import { markOf, pageRefusal } from "../lib/pageWords.ts";
+import { pagePath } from "../lib/router.ts";
+import { color, font, leading, radius, space, touch } from "../lib/theme.ts";
+import { Button } from "./Button.tsx";
+import { fieldStyle } from "./Field.tsx";
+import { Icon } from "./Icon.tsx";
+import { Link } from "./Link.tsx";
+import { MarkedName } from "./MarkedName.tsx";
+import { PageMenuList, useMenuCombobox } from "./PageMenuList.tsx";
+
+/** A pages field's stored value: a handle into the page's link map and the title as written, for each page it names. */
+type Named = { link: string; text: string };
+
+function namedOf(value: FieldValue | undefined): Named[] {
+  return Array.isArray(value) ? value.filter((v): v is Named => typeof v === "object" && v !== null && typeof (v as Named).link === "string") : [];
+}
+
+/** Words Appendix G leaves out, for a page the field cannot take: gone, unreadable, or of another type. */
+export const PAGE_REFUSED = "That page can't go in this field.";
+
+/**
+ * A pages field in the properties panel (docs/design/m3-pages.md, sections
+ * 5.3 and 5.7, Appendix B): each page it names, as a link to it with its
+ * Status mark when the reader may read it, else its title as written, and
+ * for a writer **Remove** beside each and a field that picks from the page
+ * menu, limited to the field's types, its create row included. A change
+ * sends the whole list again through the page's store: `{link}` for each
+ * entry it keeps, readable or not, and `{pageId}` for a page newly named,
+ * so no change drops a link its writer cannot see (D-261202-38).
+ */
+export function PagesField({ field, value, links, canEdit, store, calls, canCreate, audience, id, adding, setAdding }: { field: Extract<Field, { kind: "pages" }>; value: FieldValue | undefined; links: LinkMap; canEdit: boolean; store: PageStore; calls: LinkCalls; canCreate: boolean; audience: Audience; id: string; adding: boolean; setAdding: (on: boolean) => void }) {
+  const named = namedOf(value);
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const menu = useMemo(
+    () =>
+      new PageMenu({
+        match: calls.match,
+        types: field.types,
+        canCreate,
+        online: () => navigator.onLine,
+        schedule: (run, ms) => {
+          const timer = setTimeout(run, ms);
+          return () => clearTimeout(timer);
+        },
+      }),
+    [calls, field.key, canCreate],
+  );
+  useEffect(() => () => menu.end(), [menu]);
+  // Each opening of the field is an interaction of its own: closing it, with Escape or once a change went, and opening
+  // it again end the one before, so a choice still waiting for its answer, or a page being made for it, acts on
+  // nothing, and the page is made but not added (M3E-ASTRA-08, M3E-SEC-06).
+  useEffect(() => {
+    menu.drop();
+  }, [adding, menu]);
+  const combobox = useMenuCombobox(menu, `${id}-pages`, adding);
+  useEffect(() => {
+    if (adding) menu.ask(text);
+  }, [adding, text, menu]);
+
+  const targetOf = (n: Named) => {
+    const target = Object.hasOwn(links, n.link) ? links[n.link] : undefined;
+    return target !== undefined && target.part === field.key ? target : null;
+  };
+  const kept = (n: Named): PagesFieldEntry => ({ link: n.link });
+
+  const send = (entries: PagesFieldEntry[]) => {
+    setBusy(true);
+    setError(null);
+    store.sendProperties({ fields: { [field.key]: entries.length === 0 ? null : entries } }).then(
+      () => {
+        setBusy(false);
+        setAdding(false);
+        setText("");
+      },
+      (err: unknown) => {
+        setBusy(false);
+        setError(err instanceof ApiError && err.code === "link_refused" ? PAGE_REFUSED : pageRefusal(err, { change: true }));
+      },
+    );
+  };
+  const pick = (row: MatchRow) => {
+    if (busy) return;
+    // The title the field shows it by, for the text a copy holding the change keeps (B5-OPUS-16).
+    store.nameTarget(row.id, row.title);
+    if (field.max === 1) return send([{ pageId: row.id }]);
+    // A page the field already names stays where it is.
+    if (named.some((n) => targetOf(n)?.pageId === row.id)) {
+      setAdding(false);
+      setText("");
+      return;
+    }
+    send([...named.map(kept), { pageId: row.id }]);
+  };
+  // One page made at a time, however fast Enter or the row is pressed again, since `busy` shows only from the next draw.
+  const creating = useRef(false);
+  // A choice acts only once the field can take it and its interaction is still the menu's, which it then takes, so a
+  // second Enter or click of the same interaction acts on nothing (M3E-SEC-06, M3E-ASTRA-11).
+  const choose = (row: MatchRow, turn: number) => {
+    if (!busy && !creating.current && menu.take(turn)) pick(row);
+  };
+  const make = (type: PageType, title: string, turn: number) => {
+    if (!busy && !creating.current && menu.take(turn)) create(type, title);
+  };
+  const create = (type: PageType, title: string) => {
+    // The page made is added only while no other interaction began meanwhile.
+    const turn = menu.turn();
+    creating.current = true;
+    setBusy(true);
+    calls.create(type, title).then(
+      (page) => {
+        creating.current = false;
+        rememberType(type);
+        setBusy(false);
+        if (menu.take(turn)) pick({ id: page.id, title: page.title, type: page.type, status: null, name: null });
+      },
+      (err: unknown) => {
+        creating.current = false;
+        setBusy(false);
+        setError(pageRefusal(err, { change: false }));
+      },
+    );
+  };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: space(1.5), width: "100%", minWidth: 0 }}>
+      {named.length > 0 && (
+        <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: space(1), width: "100%" }}>
+          {named.map((n) => {
+            const target = targetOf(n);
+            // An entry the reader cannot read, or whose page is gone, shows and goes by the title stored with it.
+            const shown = target?.title ?? n.text;
+            return (
+              <li key={n.link} style={{ display: "flex", alignItems: "center", gap: space(2), minWidth: 0 }}>
+                <span style={{ flex: 1, minWidth: 0, display: "flex", lineHeight: leading.body }}>
+                  {target !== null ? (
+                    <Link href={pagePath(calls.campaignId, target.pageId)} style={{ minWidth: 0, minHeight: touch, display: "flex", alignItems: "center", color: color.link }}>
+                      <MarkedName title={target.title} mark={markOf(target.type, target.status)} />
+                    </Link>
+                  ) : (
+                    <span style={{ overflowWrap: "anywhere" }}>{n.text}</span>
+                  )}
+                </span>
+                {canEdit && (
+                  <button type="button" aria-label={`Remove ${shown}`} disabled={busy} onClick={() => send(named.filter((other) => other.link !== n.link).map(kept))} style={iconButton}>
+                    <Icon name="close" size={16} />
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {canEdit &&
+        (adding ? (
+          <>
+            <input
+              id={id}
+              type="text"
+              autoComplete="off"
+              autoFocus
+              value={text}
+              {...combobox}
+              onChange={(e) => {
+                setText(e.target.value);
+                setError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                  e.preventDefault();
+                  menu.move(e.key === "ArrowDown" ? 1 : -1);
+                } else if (e.key === "Enter") {
+                  e.preventDefault();
+                  // Rows that answer older text wait for the answer to the text typed (B5-OPUS-05).
+                  const turn = menu.turn();
+                  void menu.pick().then((current) => {
+                    if (current?.kind === "page") choose(current.row, turn);
+                    else if (current?.kind === "create") make(current.type, current.title, turn);
+                  });
+                } else if (e.key === "Escape") {
+                  setAdding(false);
+                  setText("");
+                }
+              }}
+              style={fieldStyle}
+            />
+            <div style={{ width: "100%", padding: space(1), boxSizing: "border-box", borderRadius: radius.md, border: `1px solid ${color.border}`, background: color.surfaceRaised }}>
+              <PageMenuList menu={menu} audience={audience} types={field.types} label={field.label} id={`${id}-pages`} pick={choose} create={make} />
+            </div>
+          </>
+        ) : (
+          named.length > 0 &&
+          (named.length < field.max || field.max === 1) && (
+            <Button onClick={() => setAdding(true)} aria-label={`${field.max === 1 ? "Change" : "Add"} ${field.label}`} style={{ alignSelf: "flex-start" }}>
+              {field.max === 1 ? "Change" : "Add"}
+            </Button>
+          )
+        ))}
+      {error !== null && (
+        <p role="status" style={{ margin: 0, color: color.dangerText, lineHeight: leading.body }}>
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+const iconButton: CSSProperties = {
+  cursor: "pointer",
+  flex: "0 0 auto",
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  width: touch,
+  height: touch,
+  borderRadius: radius.md,
+  border: `1px solid ${color.border}`,
+  background: color.surfaceRaised,
+  color: color.text,
+  fontSize: font.small,
+};

@@ -7,12 +7,15 @@ import { fileURLToPath } from "node:url";
 /**
  * Every answer that carries page content is built in server/pages/project.ts
  * (docs/design/m3-pages.md, section 2, The projection's first part), so no
- * other file of the server reads a page's title or body, or reads
- * `page_links` at all, whose `target_page_id` reaches a device only through
- * the projection's join under the pages policies. Other files may read
- * what a write decides on, such as a page's type, its audience or a count,
- * and may delete links. The tests are left out, since they read rows as
- * the owner on purpose.
+ * other file of the server reads a page's title or body, or a link's
+ * target or sentence: `target_page_id` reaches a device only through the
+ * projection's join under the pages policies, and a sentence only through
+ * Linked from's. Other files may read what a write decides on, such as a
+ * page's type, its audience or a count, a link row's handle, part and
+ * when it was detached, and the bytes its sentence counts
+ * (`octet_length(sentence)`), which the link sync and the byte budgets
+ * need, and may write and delete links. The tests are left out, since
+ * they read rows as the owner on purpose.
  */
 
 const SERVER = fileURLToPath(new URL("..", import.meta.url));
@@ -40,17 +43,41 @@ export function statements(text: string): string[] {
 /** A column list naming a page's title or body, or every column with `*` or `p.*` (not `count(*)`). */
 const PAGE_TEXT_COLUMNS = /\b(title|body)\b|(?:^|[\s,])(?:[a-z_][a-z0-9_]*\.)?\*/;
 
+/** A column list naming a link's sentence or target, or every column. The bytes a sentence counts are taken out first. */
+const LINK_TEXT_COLUMNS = /\b(sentence|target_page_id)\b|(?:^|[\s,])(?:[a-z_][a-z0-9_]*\.)?\*/;
+
+/** `octet_length(sentence)`, with or without a table's name, which counts a sentence's bytes without reading it. */
+const SENTENCE_BYTES = /\boctet_length\(\s*(?:[a-z_][a-z0-9_]*\.)?sentence\s*\)/g;
+
+/** The column list of each select in a statement, up to its `from`, so a column list in a CTE or a subquery is read too. */
+function selectLists(sql: string): string[] {
+  return [...sql.matchAll(/\bselect\b/g)].map((select) => {
+    const rest = sql.slice(select.index + "select".length);
+    const end = rest.search(/\bfrom\b/);
+    return end < 0 ? rest : rest.slice(0, end);
+  });
+}
+
+/** The column list of an insert into `page_links`, which names the columns it fills and reads nothing. */
+const LINK_INSERT_COLUMNS = /\binsert\s+into\s+(?:public\.)?page_links\s*\([^)]*\)/g;
+
 /** Why a statement may not run outside the projection, or null when it may. */
 export function projectionOnly(sql: string): string | null {
   const reads = /\bselect\b/.test(sql);
-  if (reads && /\b(from|join)\s+(public\.)?page_links\b/.test(sql)) return "reads page_links";
+  // Naming the target anywhere but an insert's column list, a filter, a join, a set or a returning included,
+  // reads or decides which pages link where (B5-OPUS-13).
+  if (/\b(from|join|using|insert\s+into|update|delete\s+from)\s+(public\.)?page_links\b/.test(sql) && /\btarget_page_id\b/.test(sql.replace(LINK_INSERT_COLUMNS, ""))) {
+    return "names a link's target";
+  }
+  if (reads && /\b(from|join)\s+(public\.)?page_links\b/.test(sql)) {
+    for (const list of selectLists(sql)) if (LINK_TEXT_COLUMNS.test(list.replace(SENTENCE_BYTES, "0"))) return "selects a link's sentence or target";
+  }
+  if (/\b(insert\s+into|update|delete\s+from)\s+(public\.)?page_links\b/.test(sql)) {
+    const returning = /\breturning\b([\s\S]*)$/.exec(sql);
+    if (returning && LINK_TEXT_COLUMNS.test(returning[1] ?? "")) return "returns a link's sentence or target";
+  }
   if (reads && /\b(from|join)\s+(public\.)?pages\b/.test(sql)) {
-    // Every select of the statement, so a column list in a CTE or a subquery is read too.
-    for (const select of sql.matchAll(/\bselect\b/g)) {
-      const rest = sql.slice(select.index + "select".length);
-      const end = rest.search(/\bfrom\b/);
-      if (PAGE_TEXT_COLUMNS.test(end < 0 ? rest : rest.slice(0, end))) return "selects a page's title or body";
-    }
+    for (const list of selectLists(sql)) if (PAGE_TEXT_COLUMNS.test(list)) return "selects a page's title or body";
   }
   // Any statement that names pages, written to, read from or joined, as `update page_fields ... from pages p ... returning p.title` does (M3B-SEC-06).
   if (/\b(insert\s+into|update|delete\s+from|from|join|using)\s+(public\.)?pages\b/.test(sql) || /,\s*(public\.)?pages\b/.test(sql)) {
@@ -61,10 +88,11 @@ export function projectionOnly(sql: string): string | null {
 }
 
 describe("the projection's reads", () => {
-  test("no file of the server but project.ts selects a page's title or body or reads page_links", () => {
+  test("no file of the server but project.ts selects a page's title or body, or a link's sentence or target", () => {
     const files = sources(SERVER);
     assert.ok(files.includes(PROJECTION), "the scan reaches project.ts");
     assert.ok(files.some((f) => f.endsWith(`${path.sep}pages${path.sep}pages.ts`)), "the scan reaches the page writes");
+    assert.ok(files.some((f) => f.endsWith(`${path.sep}pages${path.sep}links.ts`)), "the scan reaches the link sync");
     for (const file of files) {
       if (file === PROJECTION) continue;
       for (const sql of statements(readFileSync(file, "utf8"))) assert.equal(projectionOnly(sql), null, `${path.relative(SERVER, file)}: ${sql}`);
@@ -73,7 +101,7 @@ describe("the projection's reads", () => {
 
   test("the projection's own statements are what the rule catches, and the writes' are not", () => {
     const own = statements(readFileSync(PROJECTION, "utf8"));
-    assert.ok(own.some((sql) => projectionOnly(sql) === "reads page_links"));
+    assert.ok(own.some((sql) => projectionOnly(sql) === "names a link's target"));
     assert.ok(own.some((sql) => projectionOnly(sql) === "selects a page's title or body"));
     for (const sql of [
       "select p.id, p.type from pages p where p.id = $1 for no key update",
@@ -84,14 +112,19 @@ describe("the projection's reads", () => {
       "insert into pages (campaign_id, title) values ($1, $2) returning id",
       "select title from campaigns where id = $1",
       "update page_fields f set value = $3 from pages p where p.id = f.page_id and p.id = $2 returning f.key",
+      "select l.id, l.source_part, l.detached_at, octet_length(l.sentence) as sentence_bytes from page_links l where l.source_page_id = $2",
+      "select coalesce(sum(octet_length(l.sentence) + 256), 0) from page_links l where l.source_page_id = $2",
+      "select count(*) from page_links l where l.source_page_id = $1",
+      "delete from page_links where id in (select d.id from page_links d where d.detached_at is not null order by d.detached_at desc offset 500)",
+      "update page_links l set sentence = v.s from (select unnest($3::text[]) as s) v where l.id = $1 returning l.id",
+      "insert into page_links (source_page_id, id, target_page_id, sentence) select $1, v.id, v.t, v.s from (select unnest($2::uuid[]) as id) v",
     ]) {
       assert.equal(projectionOnly(sql), null, sql);
     }
     for (const sql of [
-      "select l.id from page_links l",
       "select p.title from pages p",
       "select p.body, p.id from public.pages p",
-      "select 1 from pages p join page_links l on true",
+      "select p.title from pages p join page_links l on l.source_page_id = p.id",
       "select * from pages where id = $1",
       "select p.* from pages p",
       "select p.id, p.* from pages p",
@@ -105,6 +138,22 @@ describe("the projection's reads", () => {
       "update page_fields f set value = f.value from page_links l, pages p where p.id = f.page_id returning p.body",
       "delete from page_fields f using pages p where p.id = f.page_id returning *",
       "insert into page_fields (page_id, key, value) select p.id, 'k', '1' from pages p returning *",
+      "select l.id from page_links l where l.target_page_id = $1",
+      "select l.target_page_id from page_links l",
+      "select l.sentence from page_links l",
+      "select l.id, octet_length(l.sentence), l.sentence from page_links l",
+      "select * from page_links",
+      "select l.* from page_links l",
+      "with x as (select sentence from page_links) select 1 from x",
+      "select 1 from pages p join page_links l on l.target_page_id = p.id",
+      "delete from page_links where id = $1 returning target_page_id",
+      "update page_links set detached_at = now() where id = $1 returning sentence",
+      "update page_links set detached_at = now() where id = $1 returning *",
+      "update page_links set target_page_id = null where id = $1",
+      "update page_links l set sentence = $2 where l.target_page_id = $1",
+      "delete from page_links where target_page_id = $1",
+      "delete from page_fields f using page_links l where l.target_page_id = $1",
+      "insert into page_links (source_page_id, id, target_page_id) values ($1, $2, $3) on conflict (source_page_id, id) do update set target_page_id = excluded.target_page_id",
     ]) {
       assert.notEqual(projectionOnly(sql), null, sql);
     }

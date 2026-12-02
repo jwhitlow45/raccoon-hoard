@@ -1,4 +1,5 @@
 import "../body.css";
+import type { LinkMap } from "#shared/pages.ts";
 import { bodyElements } from "./bodyElements.ts";
 
 /**
@@ -8,10 +9,10 @@ import { bodyElements } from "./bodyElements.ts";
  * as the editor's DOM holds it, and client/body.css, which loads with the
  * app rather than the editor, gives them the editor's look.
  */
-export function PageBody({ body }: { body: unknown }) {
+export function PageBody({ body, links, campaignId }: { body: unknown; links?: LinkMap; campaignId?: string }) {
   return (
     <div aria-label="Page text" role="region" className="hoard-body">
-      {bodyElements(body)}
+      {bodyElements(body, links !== undefined && campaignId !== undefined ? { links, campaignId } : null)}
     </div>
   );
 }

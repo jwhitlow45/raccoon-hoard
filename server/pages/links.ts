@@ -1,0 +1,264 @@
+import { DETACHED_MAX, SENTENCES_MAX_BYTES } from "#shared/pages.ts";
+import { HttpError } from "../auth/http.ts";
+import type { Queryable } from "../auth/tx.ts";
+import { bodySentences, chargeSentences, utf8Bytes, type Sentence } from "./sentences.ts";
+
+/*
+ * Syncing a page's link rows with its saved body (docs/design/m3-pages.md,
+ * sections 1 and 5.7, M3-ASTRA-04, OPUS-4, OPUS-22, OPUS-24). The handles
+ * in the body are its mentions' and page links', and each resolves only
+ * among this page's own rows, so no save's answer depends on another
+ * page's handles. The plan is read first, under the page row's lock, which
+ * every other write of the page's rows takes too, then the body save
+ * checks the targets and the free disk against it, updates the body, and
+ * applies it. A link's target is never read here: a new link's is checked
+ * by the page ID the editor sent, under the policies, and a reattached
+ * row keeps the one it had, which the writer may not be able to read.
+ */
+
+/** Every link row costs its sentence and this much more for the row and its index entries (section 7, D-261202-29). */
+export const LINK_ROW_BYTES = 256;
+
+/** The SQLSTATEs of a duplicate handle and of a target gone since it was read. */
+const UNIQUE = "23505";
+const FOREIGN_KEY = "23503";
+
+/**
+ * A row the plan expected to change was gone or moved when it was applied,
+ * as a reattach that finds its row purged. The save runs once more, when
+ * the handle reads as dead (`retryIfLinksMoved()`), never as `409`.
+ */
+export class LinksMoved extends Error {
+  constructor() {
+    super("a page's link rows changed while its save was syncing them");
+    this.name = "LinksMoved";
+  }
+}
+
+/** Runs a save's transaction, and once more when its link rows moved under it. A second move answers `429 busy`. */
+export async function retryIfLinksMoved<T>(attempt: () => Promise<T>): Promise<T> {
+  try {
+    return await attempt();
+  } catch (err) {
+    if (!(err instanceof LinksMoved)) throw err;
+    try {
+      return await attempt();
+    } catch (again) {
+      if (again instanceof LinksMoved) throw new HttpError(429, "busy", { retryAfter: 2 });
+      throw again;
+    }
+  }
+}
+
+/** One of the page's link rows as the sync decides on it: never its target or its sentence's text. */
+type Row = { id: string; part: string; detachedAt: Date | null; sentenceBytes: number };
+
+/** A link the body keeps attached, with the sentence it stores now. */
+type Attached = { handle: string; sentence: Sentence };
+
+/** What a save does to its page's link rows, and what the rows will count once it has. */
+export type LinkPlan = {
+  /** Rows of the body kept attached, their sentences rewritten where they changed. */
+  keep: Attached[];
+  /** Detached rows of the body that the body holds again. */
+  reattach: Attached[];
+  /** New rows, each a handle of `newLinks` with no row here, and its target. */
+  insert: Array<Attached & { target: string }>;
+  /** Attached rows of the body whose handle the body no longer holds. */
+  detach: string[];
+  /** The bytes every link row of the page counts once the plan is applied, by `hoard_page_bytes()`'s rule. */
+  bytes: number;
+};
+
+/** The page's link rows, every part's, attached or not. */
+async function rowsOf(tx: Queryable, campaignId: string, pageId: string): Promise<Row[]> {
+  const { rows } = await tx.query<{ id: string; source_part: string; detached_at: Date | null; sentence_bytes: number }>(
+    `select l.id, l.source_part, l.detached_at, octet_length(l.sentence) as sentence_bytes
+       from page_links l where l.campaign_id = $1 and l.source_page_id = $2`,
+    [campaignId, pageId],
+  );
+  return rows.map((r) => ({ id: r.id, part: r.source_part, detachedAt: r.detached_at, sentenceBytes: r.sentence_bytes }));
+}
+
+/**
+ * Plans the sync of a body (section 5.7): a handle with an attached row of
+ * the body keeps it, one with a detached row of the body is attached
+ * again, one whose row is a field's is a dead link in the body, and one
+ * with no row is a new link when `newLinks` names its target, else a dead
+ * one. A `newLinks` entry for a handle that has a row, or that the body
+ * does not hold, is ignored. Each attached link's sentence is charged
+ * after the fields' sentences, in document order. The rows the body
+ * dropped detach, and the oldest detached past 500 go.
+ */
+export async function planLinks(tx: Queryable, campaignId: string, pageId: string, doc: unknown, newLinks: Readonly<Record<string, string>>): Promise<LinkPlan> {
+  const rows = await rowsOf(tx, campaignId, pageId);
+  const byHandle = new Map(rows.map((r) => [r.id, r]));
+  const fields = rows.filter((r) => r.part !== "body");
+  const links = bodySentences(doc);
+  const inBody = new Set(links.map((l) => l.handle));
+  const live: Array<{ handle: string; words: string; full: Sentence; kind: "keep" | "reattach" | "insert"; target?: string }> = [];
+  for (const link of links) {
+    const row = byHandle.get(link.handle);
+    if (row === undefined) {
+      const target = Object.hasOwn(newLinks, link.handle) ? newLinks[link.handle] : undefined;
+      if (target !== undefined) live.push({ ...link, kind: "insert", target: target.toLowerCase() });
+      continue;
+    }
+    if (row.part !== "body") continue;
+    live.push({ ...link, kind: row.detachedAt === null ? "keep" : "reattach" });
+  }
+  const fieldBytes = fields.reduce((sum, r) => sum + r.sentenceBytes, 0);
+  const { sentences } = chargeSentences(live, SENTENCES_MAX_BYTES - fieldBytes);
+  const plan: LinkPlan = { keep: [], reattach: [], insert: [], detach: [], bytes: 0 };
+  live.forEach((link, i) => {
+    const sentence = sentences[i]!;
+    if (link.kind === "insert") plan.insert.push({ handle: link.handle, sentence, target: link.target! });
+    else plan[link.kind].push({ handle: link.handle, sentence });
+  });
+  plan.detach = rows.filter((r) => r.part === "body" && r.detachedAt === null && !inBody.has(r.id)).map((r) => r.id);
+  const reattached = new Set(plan.reattach.map((l) => l.handle));
+  // The detached rows once applied, newest first as the cap keeps them: the ones this save detaches, then the rest by
+  // when they were detached, ties by handle, as `capDetached()` orders them.
+  const stillDetached = rows.filter((r) => r.part === "body" && r.detachedAt !== null && !reattached.has(r.id));
+  const detachedAfter = [
+    ...plan.detach.map((id) => ({ id, at: Number.POSITIVE_INFINITY, sentenceBytes: 0 })),
+    ...stillDetached.map((r) => ({ id: r.id, at: r.detachedAt!.getTime(), sentenceBytes: r.sentenceBytes })),
+  ].sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+  const kept = detachedAfter.slice(0, DETACHED_MAX);
+  plan.bytes =
+    fields.reduce((sum, r) => sum + r.sentenceBytes + LINK_ROW_BYTES, 0) +
+    sentences.reduce((sum, s) => sum + utf8Bytes(s.sentence) + LINK_ROW_BYTES, 0) +
+    kept.reduce((sum, r) => sum + r.sentenceBytes + LINK_ROW_BYTES, 0);
+  return plan;
+}
+
+/**
+ * The handles of `newLinks` whose target the writer cannot read in this
+ * campaign, in the trash or not, sorted, which the save answers with
+ * `400 link_refused` (section 5.12): a missing page, one the policies
+ * hide and another campaign's all read the same.
+ */
+export async function refusedTargets(tx: Queryable, campaignId: string, plan: LinkPlan): Promise<string[]> {
+  if (plan.insert.length === 0) return [];
+  const targets = [...new Set(plan.insert.map((l) => l.target))];
+  const { rows } = await tx.query<{ id: string }>("select p.id from pages p where p.campaign_id = $1 and p.id = any($2::uuid[])", [campaignId, targets]);
+  const readable = new Set(rows.map((r) => r.id));
+  return plan.insert.filter((l) => !readable.has(l.target)).map((l) => l.handle).sort();
+}
+
+/** The handles a refused insert names, `400 link_refused` (section 6, rule 4, OPUS-24). */
+function refused(handles: readonly string[]): HttpError {
+  return new HttpError(400, "link_refused", { extra: { links: [...handles].sort() } });
+}
+
+function isCode(err: unknown, code: string): boolean {
+  return (err as { code?: unknown } | null)?.code === code;
+}
+
+/**
+ * Applies a plan once the body is updated. Each statement checks that it
+ * touched the rows it expected, and a reattach or a detach that finds its
+ * row gone throws `LinksMoved`, so the save runs once more. A new link
+ * whose target went since it was read fails its foreign key, and a handle
+ * another write took meanwhile its key, and either answers
+ * `400 link_refused` with the handles that failed.
+ */
+export async function applyLinks(tx: Queryable, campaignId: string, pageId: string, plan: LinkPlan): Promise<void> {
+  if (plan.reattach.length > 0) {
+    const { rowCount } = await tx.query(
+      `update page_links l set detached_at = null, sentence = v.s, sentence_at = v.a, sentence_len = v.n
+         from (select u.id, u.s, u.a, u.n from unnest($3::uuid[], $4::text[], $5::int[], $6::int[]) as u (id, s, a, n)) v
+        where l.campaign_id = $1 and l.source_page_id = $2 and l.id = v.id and l.source_part = 'body' and l.detached_at is not null`,
+      [campaignId, pageId, ...columns(plan.reattach)],
+    );
+    if (rowCount !== plan.reattach.length) throw new LinksMoved();
+  }
+  if (plan.keep.length > 0) {
+    // Only sentences that changed are written. The count read beside the update, from the statement's own snapshot,
+    // is every row it was to keep, so a row gone meanwhile still shows.
+    const { rows } = await tx.query<{ present: number }>(
+      `with v as (select u.id, u.s, u.a, u.n from unnest($3::uuid[], $4::text[], $5::int[], $6::int[]) as u (id, s, a, n)),
+            changed as (
+              update page_links l set sentence = v.s, sentence_at = v.a, sentence_len = v.n
+                from v
+               where l.campaign_id = $1 and l.source_page_id = $2 and l.id = v.id and l.source_part = 'body' and l.detached_at is null
+                 and (l.sentence, l.sentence_at, l.sentence_len) is distinct from (v.s, v.a, v.n)
+              returning l.id)
+       select (select count(*) from page_links l join v on v.id = l.id
+                where l.campaign_id = $1 and l.source_page_id = $2 and l.source_part = 'body' and l.detached_at is null)::int as present,
+              (select count(*) from changed)::int as changed`,
+      [campaignId, pageId, ...columns(plan.keep)],
+    );
+    if (rows[0]?.present !== plan.keep.length) throw new LinksMoved();
+  }
+  if (plan.detach.length > 0) {
+    const { rowCount } = await tx.query(
+      `update page_links set sentence = '', sentence_at = 0, sentence_len = 0, detached_at = now()
+        where campaign_id = $1 and source_page_id = $2 and id = any($3::uuid[]) and source_part = 'body' and detached_at is null`,
+      [campaignId, pageId, plan.detach],
+    );
+    if (rowCount !== plan.detach.length) throw new LinksMoved();
+    await capDetached(tx, campaignId, pageId);
+  }
+  if (plan.insert.length > 0) await insertLinks(tx, campaignId, pageId, plan.insert);
+}
+
+/** The columns of a batch of attached links, for `unnest()`: handles, sentences, and where each link's words sit. */
+function columns(links: readonly Attached[]): [string[], string[], number[], number[]] {
+  return [links.map((l) => l.handle), links.map((l) => l.sentence.sentence), links.map((l) => l.sentence.at), links.map((l) => l.sentence.len)];
+}
+
+/** Deletes the page's oldest detached rows past 500, newest kept, ties by handle (section 5.7). */
+async function capDetached(tx: Queryable, campaignId: string, pageId: string): Promise<void> {
+  await tx.query(
+    `delete from page_links where campaign_id = $1 and source_page_id = $2 and id in (
+       select d.id from page_links d
+        where d.campaign_id = $1 and d.source_page_id = $2 and d.detached_at is not null
+        order by d.detached_at desc, d.id desc offset $3)`,
+    [campaignId, pageId, DETACHED_MAX],
+  );
+}
+
+const INSERT_LINKS = `insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len)
+  select $2, v.id, $1, 'body', v.t, v.s, v.a, v.n
+    from (select u.id, u.t, u.s, u.a, u.n from unnest($3::uuid[], $4::uuid[], $5::text[], $6::int[], $7::int[]) as u (id, t, s, a, n)) v`;
+
+/**
+ * Inserts the new links in one statement. When a key or a foreign key
+ * refuses it, which needs another write between the plan and this one,
+ * each goes again alone under a savepoint, so the refusal names only the
+ * handles that failed.
+ */
+async function insertLinks(tx: Queryable, campaignId: string, pageId: string, links: ReadonlyArray<Attached & { target: string }>): Promise<void> {
+  const args = (batch: ReadonlyArray<Attached & { target: string }>) => [campaignId, pageId, batch.map((l) => l.handle), batch.map((l) => l.target), ...columns(batch).slice(1)];
+  await tx.query("savepoint new_links");
+  try {
+    const { rowCount } = await tx.query(INSERT_LINKS, args(links));
+    if (rowCount !== links.length) throw new Error("a batch of new links did not insert every row");
+    await tx.query("release savepoint new_links");
+    return;
+  } catch (err) {
+    if (!isCode(err, UNIQUE) && !isCode(err, FOREIGN_KEY)) throw err;
+    await tx.query("rollback to savepoint new_links");
+  }
+  const failed: string[] = [];
+  for (const link of links) {
+    await tx.query("savepoint new_link");
+    try {
+      await tx.query(INSERT_LINKS, args([link]));
+      await tx.query("release savepoint new_link");
+    } catch (err) {
+      if (!isCode(err, UNIQUE) && !isCode(err, FOREIGN_KEY)) throw err;
+      await tx.query("rollback to savepoint new_link");
+      failed.push(link.handle);
+    }
+  }
+  // Every row went in alone, as when the write that refused the batch went away before the rows were tried.
+  if (failed.length === 0) return;
+  throw refused(failed);
+}
+
+/** `400 link_refused` for the handles whose targets the writer cannot read. */
+export function linksRefused(handles: readonly string[]): HttpError {
+  return refused(handles);
+}

@@ -909,6 +909,20 @@ test("a copy's properties refused by a refusal no edit fixes are kept apart with
   assert.match(copy.kept[0]?.why ?? "", /the most this server allows/);
 });
 
+test("a pages field among properties a refusal keeps apart is kept as the titles its entries showed (B5-OPUS-16)", async () => {
+  const m = await opened();
+  const copy = new FakeCopy();
+  const link = "5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f";
+  followProps(m.store, copy.hooks(), { props: { fields: { factions: [{ link }] } }, drafts: null, titles: { factions: "Tide Wardens" } });
+  await flush();
+  m.pending.shift()?.reject(new ApiError(409, "page_space", null, { cap: "dm", max: 268435456 }));
+  for (let i = 0; i < 4; i++) await flush();
+  assert.deepEqual(
+    copy.kept.map((k) => [k.key, k.value]),
+    [["factions", "Tide Wardens"]],
+  );
+});
+
 test("a copy's properties refused for a reason that may pass, or that the page says itself, stay in the copy (M3D-R2-OPUS-2)", async () => {
   for (const error of [new ApiError(500, undefined, null), new ApiError(403, "read_only", null)]) {
     const m = await opened();

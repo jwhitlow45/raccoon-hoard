@@ -52,7 +52,8 @@ const KEPT: ReadonlyMap<string, readonly string[]> = new Map<string, readonly st
   ["td", ["colspan", "rowspan", "colwidth"]],
   ["th", ["colspan", "rowspan", "colwidth"]],
   ["div", []],
-  ["span", []],
+  // A mention or a page link copied from Hoard names its target, which the client's parse rule reads as a new handle (section 5.7).
+  ["span", ["data-type", "data-hoard-page"]],
 ]);
 
 /** Elements whose content the browser reads as raw text up to their end tag, so a tag inside one is no tag. They go whole. */

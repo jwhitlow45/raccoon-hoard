@@ -254,7 +254,7 @@ describe("a DM's pages, end to end", () => {
       await title.press("Enter");
       await page.getByRole("navigation", { name: "Breadcrumb" }).getByText("Maren Vosk the Elder").waitFor();
       // A Status, then an Other name.
-      await page.getByRole("button", { name: "Add", exact: true }).tap();
+      await page.getByRole("complementary", { name: "Properties" }).getByRole("button", { name: "Add Status", exact: true }).tap();
       await page.getByLabel("Status").selectOption("dead");
       // The Status shows beside the type as its word and its icon, neither struck nor read twice (D-261202-31).
       const header = page.locator("article span").filter({ hasText: /^Dead$/ });
@@ -470,7 +470,7 @@ describe("the panel's saves", () => {
       const title = page.getByRole("textbox", { name: "Title" });
       await title.waitFor();
       const panel = page.getByRole("complementary", { name: "Properties" });
-      const addTo = (label: string) => panel.locator("div", { has: page.getByText(label, { exact: true }) }).last().getByRole("button", { name: "Add", exact: true });
+      const addTo = (label: string) => panel.getByRole("button", { name: `Add ${label}`, exact: true });
 
       // Typing on while a save is out, then a second submission before the first answer (M3B-ASTRA-01).
       const typing = await hold(page, properties, "POST", "first");
@@ -585,7 +585,7 @@ describe("the panel's saves", () => {
       const title = page.getByRole("textbox", { name: "Title" });
       await title.waitFor();
       const held = await hold(page, properties, "POST", "first");
-      await page.getByRole("complementary", { name: "Properties" }).locator("div", { has: page.getByText("Class and level", { exact: true }) }).last().getByRole("button", { name: "Add", exact: true }).tap();
+      await page.getByRole("complementary", { name: "Properties" }).getByRole("button", { name: "Add Class and level", exact: true }).tap();
       await page.getByLabel("Class and level").fill("Fighter 2");
       await page.getByLabel("Class and level").press("Enter");
       await held.sent;
@@ -618,11 +618,11 @@ describe("the panel's saves", () => {
       await page.getByRole("textbox", { name: "Title" }).waitFor();
       const panel = page.getByRole("complementary", { name: "Properties" });
       const held = await hold(page, properties, "POST", "first");
-      await panel.locator("div", { has: page.getByText("Class and level", { exact: true }) }).last().getByRole("button", { name: "Add", exact: true }).tap();
+      await panel.getByRole("button", { name: "Add Class and level", exact: true }).tap();
       await page.getByLabel("Class and level").fill("Fighter 2");
       await page.getByLabel("Class and level").press("Enter");
       await held.sent;
-      await panel.locator("div", { has: page.getByText("Status", { exact: true }) }).last().getByRole("button", { name: "Add", exact: true }).tap();
+      await panel.getByRole("button", { name: "Add Status", exact: true }).tap();
       await page.getByLabel("Status").selectOption("dead");
       // Away to the type's list while the first save is out and the second waits behind it.
       await page.getByRole("link", { name: "Character", exact: true }).tap();
@@ -656,11 +656,11 @@ describe("the panel's saves", () => {
       const panel = page.getByRole("complementary", { name: "Properties" });
       // Held before it reaches the server, so the archive below refuses it.
       const held = await hold(page, properties, "POST", "unsent");
-      await panel.locator("div", { has: page.getByText("Class and level", { exact: true }) }).last().getByRole("button", { name: "Add", exact: true }).tap();
+      await panel.getByRole("button", { name: "Add Class and level", exact: true }).tap();
       await page.getByLabel("Class and level").fill("Fighter 2");
       await page.getByLabel("Class and level").press("Enter");
       await held.sent;
-      await panel.locator("div", { has: page.getByText("Status", { exact: true }) }).last().getByRole("button", { name: "Add", exact: true }).tap();
+      await panel.getByRole("button", { name: "Add Status", exact: true }).tap();
       await page.getByLabel("Status").selectOption("dead");
       away = true;
       await page.getByRole("link", { name: "Character", exact: true }).tap();
@@ -695,7 +695,7 @@ describe("the panel's saves", () => {
       const title = page.getByRole("textbox", { name: "Title" });
       await title.waitFor();
       const held = await hold(page, properties, "POST", "first");
-      await page.getByRole("complementary", { name: "Properties" }).locator("div", { has: page.getByText("Class and level", { exact: true }) }).last().getByRole("button", { name: "Add", exact: true }).tap();
+      await page.getByRole("complementary", { name: "Properties" }).getByRole("button", { name: "Add Class and level", exact: true }).tap();
       await page.getByLabel("Class and level").fill("Fighter 2");
       await page.getByLabel("Class and level").press("Enter");
       await held.sent;
@@ -731,7 +731,7 @@ describe("the panel's saves", () => {
       const title = page.getByRole("textbox", { name: "Title" });
       await title.waitFor();
       const held = await hold(page, properties, "POST", "first");
-      await page.getByRole("complementary", { name: "Properties" }).locator("div", { has: page.getByText("Class and level", { exact: true }) }).last().getByRole("button", { name: "Add", exact: true }).tap();
+      await page.getByRole("complementary", { name: "Properties" }).getByRole("button", { name: "Add Class and level", exact: true }).tap();
       await page.getByLabel("Class and level").fill("Fighter 2");
       await page.getByLabel("Class and level").press("Enter");
       await held.sent;
@@ -766,7 +766,7 @@ describe("the panel's saves", () => {
         const title = page.getByRole("textbox", { name: "Title" });
         await title.waitFor();
         const first = await hold(page, properties, "POST", "first");
-        await page.getByRole("complementary", { name: "Properties" }).locator("div", { has: page.getByText("Class and level", { exact: true }) }).last().getByRole("button", { name: "Add", exact: true }).tap();
+        await page.getByRole("complementary", { name: "Properties" }).getByRole("button", { name: "Add Class and level", exact: true }).tap();
         await page.getByLabel("Class and level").fill("Fighter 2");
         await page.getByLabel("Class and level").press("Enter");
         await first.sent;
@@ -1043,7 +1043,7 @@ describe("the panel's saves", () => {
       await panel.getByText("Class and level", { exact: true }).waitFor();
       const moved = await call(dm, `/api/campaigns/${campaign.id}/pages/${corin.id}/type`, { type: "lore" });
       assert.equal(moved.status, 200);
-      await panel.locator("div", { has: page.getByText("Class and level", { exact: true }) }).last().getByRole("button", { name: "Add", exact: true }).tap();
+      await panel.getByRole("button", { name: "Add Class and level", exact: true }).tap();
       await page.getByLabel("Class and level").fill("Fighter 2");
       await page.getByLabel("Class and level").press("Enter");
       await panel.getByText("Class and level isn't part of a Lore page any more, so your change to it wasn't saved.").waitFor();
@@ -1091,7 +1091,7 @@ describe("the panel's saves", () => {
       await waitForStored(mine.id, (p) => p?.title === "Corin's journal");
 
       // Back to Player, which still writes its own page, while a field holds unsaved text.
-      await page.getByRole("complementary", { name: "Properties" }).locator("div", { has: page.getByText("Class and level", { exact: true }) }).last().getByRole("button", { name: "Add", exact: true }).tap();
+      await page.getByRole("complementary", { name: "Properties" }).getByRole("button", { name: "Add Class and level", exact: true }).tap();
       await page.getByLabel("Class and level").fill("Rogue 1");
       await setRole("player");
       await learned();

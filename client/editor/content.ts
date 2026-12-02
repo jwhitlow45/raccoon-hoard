@@ -1,4 +1,4 @@
-import type { Editor, JSONContent } from "@tiptap/core";
+import type { Editor, JSONContent, Range } from "@tiptap/core";
 import type { BodyJson } from "#shared/editor/check.ts";
 
 /*
@@ -20,6 +20,55 @@ export function startingContent(body: BodyJson): JSONContent {
 export function insertLinkedAddress(editor: Editor, href: string): boolean {
   const node: JSONContent = { type: "text", text: href, marks: [{ type: "link", attrs: { href } }] };
   return editor.chain().focus().insertContent(node).run();
+}
+
+/** A page's title at the cursor as a page link with a new handle, from the link field with nothing selected (section 5.7). */
+export function insertLinkedPage(editor: Editor, title: string, link: string): boolean {
+  const node: JSONContent = { type: "text", text: title, marks: [{ type: "pageLink", attrs: { link } }] };
+  return editor.chain().focus().insertContent(node).run();
+}
+
+/**
+ * A mention over the trigger and the text typed after it, then a space,
+ * as TipTap's own mention inserts one, a space already there taken in
+ * (section 5.7).
+ */
+export function insertMention(editor: Editor, range: Range, attrs: { link: string; text: string }, opts: { late?: boolean } = {}): boolean {
+  const to = editor.state.doc.resolve(range.to).nodeAfter?.text?.startsWith(" ") ? range.to + 1 : range.to;
+  const content: JSONContent[] = [
+    { type: "pageMention", attrs },
+    { type: "text", text: " " },
+  ];
+  // A mention that lands after the writer typed on, as a page made from the create row does, leaves the cursor where they are.
+  if (opts.late) return editor.chain().insertContentAt({ from: range.from, to }, content, { updateSelection: false }).run();
+  return editor.chain().focus().insertContentAt({ from: range.from, to }, content).run();
+}
+
+/**
+ * A range of the document followed through every change made after it,
+ * for an answer that comes late, as a page made from the create row: it
+ * answers where that text is now, or null once the text itself changed,
+ * so the answer lands on the trigger it was asked for and never on what
+ * was typed since (M3E-ASTRA-04).
+ */
+export function followRange(editor: Editor, range: Range): { now: () => Range | null; stop: () => void } {
+  const text = editor.state.doc.textBetween(range.from, range.to, "\n", "\ufffc");
+  let from = range.from;
+  let to = range.to;
+  let gone = false;
+  const follow = ({ transaction }: { transaction: { mapping: { mapResult: (pos: number, assoc?: number) => { pos: number; deleted: boolean } } } }) => {
+    // Text typed right after the range stays out of it, and text typed right before it moves it on.
+    const start = transaction.mapping.mapResult(from, 1);
+    const end = transaction.mapping.mapResult(to, -1);
+    gone ||= start.deleted || end.deleted;
+    from = start.pos;
+    to = end.pos;
+  };
+  editor.on("transaction", follow);
+  return {
+    now: () => (gone || from > to || editor.state.doc.textBetween(from, to, "\n", "\ufffc") !== text ? null : { from, to }),
+    stop: () => editor.off("transaction", follow),
+  };
 }
 
 /** **Add text**: an empty paragraph at the end of the body, with the cursor in it. */

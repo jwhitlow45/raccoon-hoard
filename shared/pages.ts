@@ -129,6 +129,7 @@ export function isRealDate(text: string): boolean {
 }
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const UUID_V4_ANY_CASE = new RegExp(UUID_V4.source, "i");
 
 /**
  * A field's value in the form its row stores, or undefined when the kind
@@ -261,13 +262,37 @@ const PageTitle = z
 export const NewPageBody = z.object({ type: z.enum(PAGE_TYPE_KEYS), title: PageTitle });
 export type NewPageInput = z.input<typeof NewPageBody>;
 
+/** The most pages a pages field holds (Appendix B), which bounds a request before the field's own most is read. */
+export const PAGES_FIELD_MAX = 5;
+
+/**
+ * A pages field's value as a request sends it, the whole list (section
+ * 5.3, D-261202-38): `{pageId}` for a page newly named, read under the
+ * policies before its link is written, and `{link}` for an entry the field
+ * keeps, a handle this page's same field holds now, kept as stored with no
+ * read of its target. The stored value holds handles, `[{link, text}]`.
+ */
+const PagesFieldInput = z
+  .array(
+    z.union([
+      z.strictObject({ pageId: z.string().regex(UUID_V4_ANY_CASE).transform((id) => id.toLowerCase()) }),
+      z.strictObject({ link: z.string().regex(UUID_V4_ANY_CASE).transform((handle) => handle.toLowerCase()) }),
+    ]),
+  )
+  .min(1)
+  .max(PAGES_FIELD_MAX);
+export type PagesFieldValue = z.input<typeof PagesFieldInput>;
+/** One entry of a pages field's request: a page newly named, or a handle the field keeps. */
+export type PagesFieldEntry = PagesFieldValue[number];
+
 /**
  * A field's value as a request sends it, or null to delete the field. Its
  * kind is checked against the page's type once the page is read
- * (`fieldValue()`). A pages field's `[{pageId}]` comes with links in a
- * later commit, so for now its value is refused here.
+ * (`fieldValue()`, and for a pages field its targets under the policies).
  */
-const FieldInput = z.union([z.null(), z.string().max(1_024), z.number().int().min(-1_000_000).max(1_000_000)]);
+const FieldInput = z.union([z.null(), z.string().max(1_024), z.number().int().min(-1_000_000).max(1_000_000), PagesFieldInput]);
+/** A field's value as the properties route takes it: text, a number, a pages field's list, or null to delete it. */
+export type FieldInputValue = z.input<typeof FieldInput>;
 
 /** `POST .../pages/:pageId/properties`: a new title, Other names (none deletes them), and fields by key, null deleting one. */
 export const PropertiesBody = z.object({
@@ -302,3 +327,65 @@ export type PageLimit = (typeof PAGE_LIMITS)[number];
 
 /** Which cap or budget a `409 page_limit` or `409 page_space` names: the campaign's DM pages, or the asker's own only-me pages. */
 export type PageCap = "campaign" | "player";
+
+/** The most pages the match route answers (section 5.7). */
+export const MATCH_MAX = 8;
+
+/** The longest text the match route reads, before its key is made. A title is 80 code points, so this only bounds the work. */
+export const MATCH_TEXT_MAX = 256;
+
+/**
+ * `POST .../pages/match`: the text typed after `@` or `[[`, or into a pages
+ * field, in the body so it never reaches a proxy's log, and the types a
+ * pages field takes. Empty text lists the pages changed last.
+ */
+export const MatchBody = z.object({
+  q: z.string().max(MATCH_TEXT_MAX),
+  types: z.array(z.enum(PAGE_TYPE_KEYS)).min(1).max(PAGE_TYPE_KEYS.length).optional(),
+});
+export type MatchInput = z.input<typeof MatchBody>;
+
+/**
+ * A page the match route answers (section 5.7): its title, type and
+ * Status, and `name`, the Other name that matched when only one did, as
+ * in "Mira Vell · also Harbormaster", else null.
+ */
+export type MatchRow = { id: string; title: string; type: PageType; status: string | null; name: string | null };
+
+/**
+ * The match route's answer: the pages, and `exact`, whether any page it
+ * matched has a key equal to the text's, from its title, a later word of
+ * it or any Other name, which alone hides the create row (section 5.7).
+ */
+export type MatchAnswer = { pages: MatchRow[]; exact: boolean };
+
+/** How many pages Linked from lists, and how many sentences of each (section 5.8). */
+export const LINKED_FROM_PAGES = 500;
+export const LINKED_FROM_SENTENCES = 3;
+
+/**
+ * One link to a page, as Linked from lists it (section 5.8): the page it
+ * comes from, as its reader may read it, and the sentence around it, with
+ * the link's own words at `at` for `length` UTF-16 units. An empty
+ * sentence is one the page's budget had no room left for, shown by its
+ * page alone.
+ */
+export type LinkedFromRow = { pageId: string; title: string; type: PageType; status: string | null; sentence: string; at: number; length: number };
+
+/** `GET .../pages/:pageId/linked-from`: up to 3 links from each of up to 500 pages, by title, and how many more pages link here. */
+export type LinkedFromAnswer = { links: LinkedFromRow[]; more: number };
+
+/** The most characters of a body a preview shows (section 5.8). */
+export const PREVIEW_EXCERPT_MAX = 280;
+
+/** `GET .../pages/:pageId/preview`: a page as a hover card shows it, from the page as its reader may read it, never from an outside site (D-261202-23). */
+export type PagePreview = { title: string; type: PageType; status: string | null; otherNames: string[]; excerpt: string };
+
+/** The longest sentence a link keeps for Linked from, in code points (section 5.7). */
+export const SENTENCE_MAX = 300;
+
+/** The UTF-8 bytes of sentences a page keeps in all, its fields' first, then its body's in document order (section 5.7). */
+export const SENTENCES_MAX_BYTES = 128 * 1024;
+
+/** The most detached link rows a page keeps, the oldest going first, beside the 30 days each is kept (section 5.7). */
+export const DETACHED_MAX = 500;

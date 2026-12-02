@@ -1,6 +1,9 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import type { Role } from "#shared/campaigns.ts";
 import type { FieldValue } from "#shared/pages.ts";
 import { PAGE_TYPES, type Field as TypeField } from "#shared/pageTypes.ts";
+import type { LinkCalls } from "../lib/linkCalls.ts";
+import { linkedFromHeading } from "../lib/linkWords.ts";
 import { editable, heldNameOf, namesLocked, namesOf, textOf, type PageState } from "../lib/pageState.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import { chipWords, heldNameWords, PAGE_WORDS, whoSeesWords } from "../lib/pageWords.ts";
@@ -9,6 +12,8 @@ import { AudienceChip } from "./AudienceChip.tsx";
 import { Button } from "./Button.tsx";
 import { fieldStyle } from "./Field.tsx";
 import { Icon } from "./Icon.tsx";
+import { LinkedFrom } from "./LinkedFrom.tsx";
+import { PagesField } from "./PagesField.tsx";
 
 /**
  * The properties panel (docs/design/m3-pages.md, sections 5.3 and 8,
@@ -16,17 +21,20 @@ import { Icon } from "./Icon.tsx";
  * sees this**. Every value it shows and every change it makes go through
  * the page's store (client/lib/pageStore.ts), which keeps the drafts and
  * sends the writes one at a time, the title's included. An empty field
- * shows only to a writer, as **Add** beside its label. Pages fields come
- * with links in a later commit, so they are left out here. The store's
+ * shows only to a writer, as **Add** beside its label. A pages field links
+ * the pages it names (PagesField.tsx), and **Linked from** lists the pages
+ * that link here (LinkedFrom.tsx). The store's
  * `notice` is a refusal that outlives the field it was about, such as one
  * the type no longer has, and `readError` says the read that would tell
  * failed.
  */
-export function PropertiesPanel({ store, state, dmCount }: { store: PageStore; state: PageState; dmCount: number }) {
+export function PropertiesPanel({ store, state, dmCount, calls, role }: { store: PageStore; state: PageState; dmCount: number; calls: LinkCalls; role: Role }) {
+  const [linkedTitle, setLinkedTitle] = useState(linkedFromHeading(null));
   const page = state.server;
   if (page === null) return null;
   const canEdit = editable(state);
-  const details = PAGE_TYPES[page.type].fields.filter((f) => f.kind !== "names" && f.kind !== "pages");
+  const links = { calls, canCreate: canEdit, audience: role === "dm" ? ("dms" as const) : ("author" as const) };
+  const details = PAGE_TYPES[page.type].fields.filter((f) => f.kind !== "names");
   const shown = details.filter((f) => canEdit || page.fields[f.key] !== undefined);
   const names = namesOf(state);
   return (
@@ -44,7 +52,7 @@ export function PropertiesPanel({ store, state, dmCount }: { store: PageStore; s
           {shown.length === 0 ? (
             <p style={muted}>{PAGE_WORDS.noFields}</p>
           ) : (
-            shown.map((f) => <FieldRow key={`${page.type}-${f.key}`} field={f} store={store} state={state} canEdit={canEdit} />)
+            shown.map((f) => <FieldRow key={`${page.type}-${f.key}`} field={f} store={store} state={state} canEdit={canEdit} links={links} />)
           )}
         </Group>
       )}
@@ -58,6 +66,9 @@ export function PropertiesPanel({ store, state, dmCount }: { store: PageStore; s
       <Group title="Who sees this">
         <AudienceChip kind="only">{chipWords(page.audience)}</AudienceChip>
         <p style={muted}>{whoSeesWords(page.audience, dmCount)}</p>
+      </Group>
+      <Group title={linkedTitle}>
+        <LinkedFrom pageId={page.id} calls={calls} heading={setLinkedTitle} />
       </Group>
     </aside>
   );
@@ -73,7 +84,7 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
 }
 
 /** One field: its label, then its value, or for a writer its control, or **Add** while it is empty. */
-function FieldRow({ field, store, state, canEdit }: { field: TypeField; store: PageStore; state: PageState; canEdit: boolean }) {
+function FieldRow({ field, store, state, canEdit, links }: { field: TypeField; store: PageStore; state: PageState; canEdit: boolean; links: { calls: LinkCalls; canCreate: boolean; audience: "dms" | "author" } }) {
   const [adding, setAdding] = useState(false);
   const id = `field-${field.key}`;
   const stored = state.server?.fields[field.key];
@@ -89,9 +100,18 @@ function FieldRow({ field, store, state, canEdit }: { field: TypeField; store: P
         <label htmlFor={canEdit ? id : undefined} style={{ fontSize: font.small, color: color.textMuted, whiteSpace: "nowrap" }}>
           {field.label}
         </label>
-        {canEdit && empty && !adding && <Button onClick={() => setAdding(true)}>Add</Button>}
+        {canEdit && empty && !adding && (
+          // Named by its field, its visible word first, since a panel holds several (B5-OPUS-03).
+          <Button onClick={() => setAdding(true)} aria-label={`Add ${field.label}`}>
+            Add
+          </Button>
+        )}
       </div>
-      {canEdit && (!empty || adding) ? (
+      {field.kind === "pages" ? (
+        (stored !== undefined || adding) && (
+          <PagesField field={field} value={stored} links={state.server?.links ?? {}} canEdit={canEdit} store={store} calls={links.calls} canCreate={links.canCreate} audience={links.audience} id={id} adding={adding} setAdding={setAdding} />
+        )
+      ) : canEdit && (!empty || adding) ? (
         <FieldControl id={id} field={field} store={store} state={state} autoFocus={adding && stored === undefined} />
       ) : (
         stored !== undefined && <p style={{ margin: 0, lineHeight: leading.body, overflowWrap: "anywhere" }}>{shownValue(field, stored)}</p>

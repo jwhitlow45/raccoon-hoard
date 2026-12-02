@@ -73,7 +73,7 @@ function newAutosave(rev: number, body: string, live: () => boolean = () => true
     rev,
     doc: body,
     same: (a, b) => a === b,
-    prepare: (text) => (text === "BIG" ? { ok: false, problem: "too_big", bytes: 300_000 } : { ok: true, doc: asBody(text) }),
+    prepare: (text) => (text === "BIG" ? { ok: false, problem: "too_big", bytes: 300_000 } : { ok: true, doc: asBody(text), newLinks: {} }),
     newId: () => `save-${++ids}`,
     live,
   });
@@ -505,8 +505,8 @@ describe("autosave", () => {
     assert.deepEqual(stopped.close(1_300), []);
   });
 
-  test("a body the server's check refused, or a request past the route's bound, goes again once an edit makes a new body, and a refusal no edit can fix keeps autosave stopped (M3C-OPUS-5)", () => {
-    for (const code of ["invalid_body", "bad_request", "page_too_big", "page_space"]) {
+  test("a body the server's check refused, a request past the route's bound, or a link the server refused goes again once an edit makes a new body, and a refusal no edit can fix keeps autosave stopped (M3C-OPUS-5)", () => {
+    for (const code of ["invalid_body", "bad_request", "page_too_big", "page_space", "link_refused"]) {
       const save = newAutosave(0, "");
       save.edited("a", 0);
       assert.ok(save.take(SAVE_PAUSE_MS));
@@ -519,9 +519,26 @@ describe("autosave", () => {
     const stuck = newAutosave(0, "");
     stuck.edited("a", 0);
     assert.ok(stuck.take(SAVE_PAUSE_MS));
-    stuck.answered({ kind: "refused", code: "link_refused", detail: {} }, 1_100);
+    stuck.answered({ kind: "refused", code: "cross_origin", detail: {} }, 1_100);
     stuck.edited("ab", 1_200);
-    assert.deepEqual(stuck.halted(), { kind: "refused", code: "link_refused", detail: {} });
+    assert.deepEqual(stuck.halted(), { kind: "refused", code: "cross_origin", detail: {} });
+  });
+
+  test("a save carries the new links its body was prepared with, and a retry sends them again unchanged (section 5.7)", () => {
+    const links = { "5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f": "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d" };
+    const save = new Autosave<string>({ rev: 0, doc: "", same: (a, b) => a === b, prepare: (text) => ({ ok: true, doc: asBody(text), newLinks: text.includes("@") ? links : {} }), newId: (() => {
+      let n = 0;
+      return () => `save-${++n}`;
+    })(), live: () => true });
+    save.edited("ask @Mira", 0);
+    const first = save.take(SAVE_PAUSE_MS);
+    assert.deepEqual(first?.newLinks, links);
+    save.answered({ kind: "temporary", why: "network", retryAfter: null }, 1_100);
+    save.edited("ask @Mira and more", 1_200);
+    const again = save.take(1_100 + RETRY_STEPS_MS[0]!);
+    assert.equal(again, first, "the pending save goes again exactly as sent");
+    const closing = save.close(4_000);
+    assert.deepEqual(closing.at(-1)?.req.newLinks, links, "a closing page's last save carries them too");
   });
 
   test("a save answered with nothing left to save clears the time of the first edit, so a keystroke later waits its own pause (M3C-OPUS-6)", () => {
@@ -565,7 +582,7 @@ describe("autosave from a copy on the device (commit 4)", () => {
       rev: 2,
       doc: "Mira Vell",
       same: (a, b) => a === b,
-      prepare: (text) => ({ ok: true, doc: asBody(text) }),
+      prepare: (text) => ({ ok: true, doc: asBody(text), newLinks: {} }),
       newId: () => `save-${++ids}`,
       live: () => true,
       resume: { pending, pendingDoc: "Mira" },
@@ -584,7 +601,7 @@ describe("autosave from a copy on the device (commit 4)", () => {
       rev: 4,
       doc: "Saltmere",
       same: (a, b) => a === b,
-      prepare: (text) => ({ ok: true, doc: asBody(text) }),
+      prepare: (text) => ({ ok: true, doc: asBody(text), newLinks: {} }),
       newId: () => `save-${++ids}`,
       live: () => true,
       resume: { pending: null, unsaved: true },

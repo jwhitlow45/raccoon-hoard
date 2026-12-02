@@ -59,17 +59,18 @@ export type Halt =
 /** The page's save status (Appendix G): Saved, Saving…, Offline or Not saved. */
 export type SaveStatus = "saved" | "saving" | "offline" | "not_saved";
 
-/** A body ready to send, or why it cannot be sent as it is. */
-export type Prepared = { ok: true; doc: BodyJson } | { ok: false; problem: "too_big"; bytes: number } | { ok: false; problem: "invalid" };
+/** A body ready to send with the targets of the new links it holds, or why it cannot be sent as it is. */
+export type Prepared = { ok: true; doc: BodyJson; newLinks: Record<string, string> } | { ok: false; problem: "too_big"; bytes: number } | { ok: false; problem: "invalid" };
 
 /**
  * Refusals the next edit clears, since an edit can fix them: a page past
  * its size, its audience's bytes spent, a body the server's check refused,
- * or a request past the route's bound (`413 bad_request`). An edit makes a
- * new body, worth one more try (M3C-OPUS-5). The page's words say to reload
- * for any other refusal.
+ * a request past the route's bound (`413 bad_request`), or a link to a page
+ * that is gone (`400 link_refused`), which the editor turns into plain text
+ * itself (section 5.7). An edit makes a new body, worth one more try
+ * (M3C-OPUS-5). The page's words say to reload for any other refusal.
  */
-export const EDIT_FIXES: ReadonlySet<string> = new Set(["page_too_big", "page_space", "invalid_body", "bad_request"]);
+export const EDIT_FIXES: ReadonlySet<string> = new Set(["page_too_big", "page_space", "invalid_body", "bad_request", "link_refused"]);
 
 export type AutosaveOptions<D> = {
   /** The revision and body the server stored last, as the page was read. */
@@ -77,7 +78,7 @@ export type AutosaveOptions<D> = {
   doc: D;
   /** Whether two editor documents are the same body. */
   same: (a: D, b: D) => boolean;
-  /** The body to send for a document, in its canonical form, or why it cannot be sent: `checkBody()` on the client. */
+  /** The body to send for a document, in its canonical form, with its new links' targets, or why it cannot be sent: `checkBody()` on the client. */
   prepare: (doc: D) => Prepared;
   /** A new random save ID. */
   newId: () => string;
@@ -197,7 +198,7 @@ export class Autosave<D> {
       this.halt = prepared.problem === "too_big" ? { kind: "too_big", bytes: prepared.bytes } : { kind: "invalid" };
       return null;
     }
-    this.pending = { baseRev: this.ackRev, saveId: this.opts.newId(), doc: prepared.doc, newLinks: {} };
+    this.pending = { baseRev: this.ackRev, saveId: this.opts.newId(), doc: prepared.doc, newLinks: prepared.newLinks };
     this.pendingDoc = this.editorDoc;
     this.inFlight = true;
     this.firstEdit = null;
@@ -311,7 +312,7 @@ export class Autosave<D> {
     if (out !== null && this.pendingDoc !== null && !this.opts.same(this.editorDoc, this.pendingDoc)) {
       const prepared = this.opts.prepare(this.editorDoc);
       // Its base is the save it follows, for when that save is not stored: then this one carries its body too.
-      if (prepared.ok) saves.push({ req: { baseRev: out.baseRev, saveId: this.opts.newId(), doc: prepared.doc, newLinks: {} }, after: out });
+      if (prepared.ok) saves.push({ req: { baseRev: out.baseRev, saveId: this.opts.newId(), doc: prepared.doc, newLinks: prepared.newLinks }, after: out });
     }
     this.end();
     return saves;

@@ -356,7 +356,11 @@ class Harness {
     if (body.title !== undefined) this.title = body.title;
     for (const [key, value] of Object.entries(body.fields ?? {})) {
       if (value === null) delete this.fields[key];
-      else this.fields[key] = value;
+      // A pages field stores a handle and the title for each page it names, and keeps each handle it is sent as stored, as the server does.
+      else {
+        const before = Array.isArray(this.fields[key]) ? (this.fields[key] as Array<{ link: string; text: string }>) : [];
+        this.fields[key] = Array.isArray(value) ? value.map((entry) => ("link" in entry ? (before.find((e) => e.link === entry.link) ?? { link: entry.link, text: "Saltmere" }) : { link: `link-${entry.pageId}`, text: "Saltmere" })) : value;
+      }
     }
     if (body.otherNames !== undefined) {
       if (body.otherNames.length === 0) delete this.fields.other_names;

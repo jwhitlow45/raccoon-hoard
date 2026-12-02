@@ -35,6 +35,8 @@ export type PageCopyDeps<D> = {
   same: (a: D, b: D) => boolean;
   /** A document as the copy keeps it. */
   json: (doc: D) => BodyJson;
+  /** The targets of the links the editor made that a body holds, which a save of the body since carries in `newLinks` (section 5.7). */
+  newLinks?: (doc: BodyJson) => Record<string, string>;
   schedule: (run: () => void, ms: number) => () => void;
   now: () => number;
   /**
@@ -68,7 +70,7 @@ export type CopyStart<D> = {
 };
 
 /** What one copy hands the next on the same hold of the page. */
-export type Carried = { props: CopyProps | null; drafts: CopyDrafts | null; kept: KeptField[] };
+export type Carried = { props: CopyProps | null; drafts: CopyDrafts | null; kept: KeptField[]; titles?: Record<string, string> | null };
 
 export class PageCopy<D> {
   readonly #deps: PageCopyDeps<D>;
@@ -80,6 +82,8 @@ export class PageCopy<D> {
   /** The document each save this tab made carries, by save ID. */
   readonly #docs = new Map<string, D>();
   #props: CopyProps | null = null;
+  /** The titles of the pages fields in `#props`, by key, as text (B5-OPUS-16). */
+  #titles: Record<string, string> | null = null;
   #drafts: CopyDrafts | null = null;
   #kept: KeptField[];
   #lines: string[];
@@ -98,6 +102,7 @@ export class PageCopy<D> {
     if (start.pending !== null && start.pendingDoc !== null) this.#docs.set(start.pending.saveId, start.pendingDoc);
     this.#latest = start.latest;
     this.#props = start.carried?.props ?? start.edits?.props ?? null;
+    this.#titles = start.carried?.titles ?? start.edits?.titles ?? null;
     this.#drafts = start.carried?.drafts ?? start.edits?.drafts ?? null;
     this.#kept = start.carried?.kept ?? start.edits?.kept ?? [];
     this.#lines = start.edits?.lines ?? [];
@@ -117,8 +122,9 @@ export class PageCopy<D> {
       ackRev: this.#ackRev,
       pending: this.#pending,
       body,
-      newLinks: {},
+      newLinks: body === null ? {} : (this.#deps.newLinks?.(body) ?? {}),
       props: this.#props,
+      ...(this.#titles === null ? {} : { titles: this.#titles }),
       drafts: this.#drafts,
       kept: this.#kept,
       lines: this.#lines,
@@ -146,7 +152,7 @@ export class PageCopy<D> {
 
   /** What the next copy on this hold carries over (M3D-ASTRA-03). */
   carry(): Carried {
-    return { props: this.#props, drafts: this.#drafts, kept: this.#kept };
+    return { props: this.#props, drafts: this.#drafts, kept: this.#kept, titles: this.#titles };
   }
 
   /**
@@ -200,6 +206,13 @@ export class PageCopy<D> {
     if (this.#ended || JSON.stringify(props) === JSON.stringify(this.#props)) return;
     this.#props = props;
     if (props !== null) this.#begin();
+    this.#soon();
+  }
+
+  /** The titles the pages fields in the properties show, by key, written with them (B5-OPUS-16). */
+  titles(titles: Record<string, string> | null): void {
+    if (this.#ended || JSON.stringify(titles) === JSON.stringify(this.#titles)) return;
+    this.#titles = titles;
     this.#soon();
   }
 

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { BodyJson } from "#shared/editor/check.ts";
+import type { FieldInputValue } from "#shared/pages.ts";
 import type { SaveRequest } from "./autosave.ts";
 
 /*
@@ -41,15 +42,12 @@ export type Ticket = { readonly stored: string | null; readonly count: number };
 export type Guard = { readonly account: string; readonly page: string; readonly epoch: string; readonly token: string };
 
 /**
- * A field value the page's type no longer has, kept apart from the rest
- * until the person copies or discards it (M3-ASTRA-10). `why` holds the
- * words of a refusal that kept a copy's properties instead, as a campaign
- * out of space (M3D-R2-OPUS-2).
- */
-/**
- * A value kept apart, with the refusal's words when a refusal moved it
- * there. `null` is a clear: a field emptied, or, with `removed`, an Other
- * name that was to be removed (M3D-R4-OPUS-4).
+ * A value kept apart until the person copies or discards it, as a field
+ * the page's type no longer has (M3-ASTRA-10): the text or number as
+ * written, or a pages field's titles as text (`keptValue()`), with the
+ * refusal's words when a refusal moved it there (M3D-R2-OPUS-2). `null` is
+ * a clear: a field emptied, or, with `removed`, an Other name that was to
+ * be removed (M3D-R4-OPUS-4).
  */
 export type KeptField = { key: string; label: string; value: string | number | null; why?: string; removed?: string };
 
@@ -59,8 +57,22 @@ export const MAX_KEPT = 40;
 /** The most lines a copy keeps for its page's next opening. */
 export const MAX_LINES = 20;
 
-/** The title, Other names and fields not yet acknowledged, as the properties route takes them. */
-export type CopyProps = { title?: string; otherNames?: string[]; fields?: Record<string, string | number | null> };
+/** The longest text a kept value holds, so a pages field's titles kept as text fit it too (B5-OPUS-16). */
+export const KEPT_TEXT_MAX = 1_024;
+
+/** The title, Other names and fields not yet acknowledged, as the properties route takes them, a pages field's list included (B5-OPUS-16). */
+export type CopyProps = { title?: string; otherNames?: string[]; fields?: Record<string, FieldInputValue> };
+
+/**
+ * A field value from the copy's properties as a kept value: a pages
+ * field's list becomes the titles its entries showed, as text, since a
+ * type that dropped the field cannot take the list back, or null when no
+ * title is known.
+ */
+export function keptValue(value: Exclude<FieldInputValue, null>, titles: string | undefined): string | number | null {
+  if (!Array.isArray(value)) return value;
+  return titles === undefined || titles === "" ? null : titles;
+}
 
 /** The most Other names a page holds, as the properties route takes them. */
 export const NAMES_MAX = 10;
@@ -122,6 +134,8 @@ export type Edits = {
   /** `body`'s new links' targets by handle. */
   newLinks: Record<string, string>;
   props: CopyProps | null;
+  /** Each pages field in `props` as the titles its entries showed, by key, for the text it keeps should the page's type drop it. Absent from older copies. */
+  titles?: Record<string, string>;
   /** Absent from a copy written before drafts were kept. */
   drafts?: CopyDrafts | null;
   kept: KeptField[];
@@ -154,6 +168,12 @@ const Short = z.string().min(1).max(128);
 
 const EpochShape = z.object({ account: UUID, session: UUID, mark: Short });
 
+/** A pages field's list as the properties route takes it: 1 to 5 entries, each a page newly named or a handle the field keeps (D-261202-38). */
+const PagesShape = z
+  .array(z.union([z.strictObject({ pageId: UUID }), z.strictObject({ link: UUID })]))
+  .min(1)
+  .max(5);
+
 const SaveShape = z.object({
   baseRev: z.number().int().min(0),
   saveId: UUID,
@@ -173,9 +193,10 @@ const EditsShape = z.object({
     .object({
       title: z.string().max(1_024).optional(),
       otherNames: z.array(z.string().max(1_024)).max(NAMES_MAX).optional(),
-      fields: z.record(z.string(), z.union([z.string().max(1_024), z.number(), z.null()])).optional(),
+      fields: z.record(z.string(), z.union([z.string().max(1_024), z.number(), z.null(), PagesShape])).optional(),
     })
     .nullable(),
+  titles: z.record(z.string().max(32), z.string().max(KEPT_TEXT_MAX)).optional(),
   drafts: z
     .object({
       fields: z.record(z.string().max(32), z.string().max(DRAFT_MAX)).optional(),
@@ -183,7 +204,7 @@ const EditsShape = z.object({
     })
     .nullable()
     .optional(),
-  kept: z.array(z.object({ key: z.string().max(32), label: z.string().max(200), value: z.union([z.string().max(1_024), z.number(), z.null()]), why: z.string().max(400).optional(), removed: z.string().max(1_024).optional() })).max(MAX_KEPT),
+  kept: z.array(z.object({ key: z.string().max(32), label: z.string().max(200), value: z.union([z.string().max(KEPT_TEXT_MAX), z.number(), z.null()]), why: z.string().max(400).optional(), removed: z.string().max(1_024).optional() })).max(MAX_KEPT),
   lines: z.array(z.string().max(400)).max(MAX_LINES),
   stuck: z.enum(["conflict", "read_only", "archived", "trashed", "refused"]).nullable(),
 });

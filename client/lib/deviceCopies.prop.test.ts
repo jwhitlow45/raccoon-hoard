@@ -266,7 +266,7 @@ class Tab {
         rev: resuming && edits ? edits.ackRev : page.bodyRev,
         doc: resuming ? text : textOf(page.body),
         same: (a, b) => a === b,
-        prepare: (t) => ({ ok: true, doc: asBody(t) }),
+        prepare: (t) => ({ ok: true, doc: asBody(t), newLinks: {} }),
         newId: uuid,
         live: () => !editor.ended,
         ...(resuming ? { resume: pending ? { pending, pendingDoc: textOf(pending.doc) } : { pending: null, unsaved: true as const } } : {}),

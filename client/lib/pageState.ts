@@ -390,14 +390,17 @@ function sameNames(a: readonly string[], b: readonly string[]): boolean {
 export function unsentProperties(state: PageState): CopyProps | null {
   const ops = pending(state);
   let title: string | undefined;
-  const fields: Record<string, string | number | null> = {};
+  // Typed as the route takes each value, and copied key by key rather than by Object.assign, so a value the copy's
+  // shape does not take is a type error here, as a pages field's list once was (B5-OPUS-16). A pages field is one
+  // key's value, its whole list, never merged as Other names are.
+  const fields: NonNullable<CopyProps["fields"]> = {};
   for (const op of ops) {
     if (op.kind === "set") {
       if (op.key === TITLE) title = asText(op.value);
       else fields[op.key] = op.value;
     } else if (op.kind === "props") {
       if (op.input.title !== undefined) title = op.input.title;
-      Object.assign(fields, op.input.fields ?? {});
+      for (const [key, value] of Object.entries(op.input.fields ?? {})) fields[key] = value;
     }
   }
   const props: CopyProps = {};

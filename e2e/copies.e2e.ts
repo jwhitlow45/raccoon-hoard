@@ -169,7 +169,7 @@ async function goWithin(page: Page, to: string): Promise<void> {
 /** A field's control in the properties panel, opened with its Add button while it has no value. */
 async function addField(page: Page, label: string): Promise<void> {
   const panel = page.getByRole("complementary", { name: "Properties" });
-  await panel.locator("div", { has: page.getByText(label, { exact: true }) }).last().getByRole("button", { name: "Add", exact: true }).click();
+  await panel.getByRole("button", { name: `Add ${label}`, exact: true }).click();
 }
 
 async function signInHere(page: Page, account: TestAccount): Promise<void> {
@@ -590,7 +590,7 @@ describe("unsaved edits kept on the device", () => {
       await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
       await context.setOffline(true);
       const panel = page.getByRole("complementary", { name: "Properties" });
-      await panel.locator("div", { has: page.getByText("Status", { exact: true }) }).last().getByRole("button", { name: "Add", exact: true }).tap();
+      await panel.getByRole("button", { name: "Add Status", exact: true }).tap();
       await page.getByLabel("Status").selectOption("dead");
       await waitFor("the copy", () => copyHolds(page, '"status":"dead"'));
       await page.close();

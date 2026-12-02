@@ -1,0 +1,489 @@
+import type { Editor } from "@tiptap/core";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { Plugin, PluginKey, type EditorState } from "@tiptap/pm/state";
+import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
+import type { MentionNodeAttrs } from "@tiptap/extension-mention";
+import type { SuggestionKeyDownProps, SuggestionOptions, SuggestionProps } from "@tiptap/suggestion";
+import { PAGE_TRIGGERS, PageLink, PageMention } from "#shared/editor/extensions.ts";
+import { unlinkHandles } from "#shared/editor/handles.ts";
+import type { Audience, MatchRow } from "#shared/pages.ts";
+import type { PageType, StatusMark } from "#shared/pageTypes.ts";
+import { markIconNode } from "../components/markIcons.ts";
+import type { LinkCalls } from "../lib/linkCalls.ts";
+import { canHover, type LinkPreviews } from "../lib/linkPreview.ts";
+import { PageMenu, rememberType, type Current } from "../lib/pageMenu.ts";
+import { markOf, pageRefusal } from "../lib/pageWords.ts";
+import { LinkView, mentionText } from "./linkView.ts";
+import { followRange, insertMention } from "./content.ts";
+
+/*
+ * Links in the editor (docs/design/m3-pages.md, section 5.7): mentions
+ * made with `@` or `[[`, page links on typed text, and how each reads.
+ * Every link holds a random handle, never a page's ID. The page's link
+ * map, which the server sends with the page and each save, names the
+ * targets its reader may read, so a mention shows its target's current
+ * title with its Status mark and opens the page, and any other link reads
+ * as its stored text with nothing to click. A link this editor made, from
+ * the menu or a paste of Hoard's own copy, keeps its target here until a
+ * save's link map has it, and each save carries those targets in
+ * `newLinks`.
+ */
+
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/** The page a pasted copy of a Hoard link names, or null for a copy from anywhere else, or one whose target its copier could not read. */
+function pastedTarget(element: HTMLElement): string | null {
+  const id = element.getAttribute("data-hoard-page");
+  return id !== null && UUID_V4.test(id) ? id.toLowerCase() : null;
+}
+
+/** A link's name with its Status mark, as the read-only body draws it too: the name, the icon, and the mark in words for a screen reader. */
+function appendName(parent: HTMLElement, title: string, mark: StatusMark | null): void {
+  const name = document.createElement("span");
+  name.className = "hoard-link-name";
+  name.textContent = title;
+  parent.append(name);
+  if (mark === null) return;
+  parent.append(markIconNode(mark, 14));
+  const words = document.createElement("span");
+  words.className = "hoard-sr";
+  words.textContent = `, ${mark}`;
+  parent.append(words);
+}
+
+/** What a link's view needs beside the map: how to open a page, and the hover previews, when this device hovers. */
+export type LinkActions = { open: (pageId: string) => void; previews: LinkPreviews | null };
+
+/** Opens a link's page in the app, unless a modifier key or another button asks the browser to. */
+function opener(actions: LinkActions, pageId: string): (event: MouseEvent) => void {
+  return (event) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    actions.previews?.leave();
+    actions.open(pageId);
+  };
+}
+
+/** Shows a link's preview while the pointer rests on it or the keyboard focuses it. */
+function previewOn(element: HTMLElement, pageId: string, actions: LinkActions): void {
+  const previews = actions.previews;
+  if (previews === null) return;
+  const at = () => element.getBoundingClientRect();
+  if (canHover()) {
+    element.addEventListener("mouseenter", () => previews.enter(pageId, at()));
+    element.addEventListener("mouseleave", () => previews.leave());
+  }
+  element.addEventListener("focus", () => previews.enter(pageId, at(), true));
+  element.addEventListener("blur", () => previews.leave());
+}
+
+/** Draws a mention into its view: its target's title as a link with its Status mark, or its stored text. */
+function drawMention(dom: HTMLElement, node: ProseMirrorNode, view: LinkView, actions: LinkActions): void {
+  dom.replaceChildren();
+  const target = view.resolve(String(node.attrs.link));
+  if (target === null) {
+    dom.append(String(node.attrs.text ?? ""));
+    return;
+  }
+  const mark = markOf(target.type, target.status);
+  const link = document.createElement("a");
+  link.className = "hoard-mention-link";
+  link.href = view.path(target.pageId);
+  link.setAttribute("data-hoard-page", target.pageId);
+  if (mark !== null) link.setAttribute("data-mark", mark);
+  appendName(link, target.title, mark);
+  link.addEventListener("click", opener(actions, target.pageId));
+  previewOn(link, target.pageId, actions);
+  dom.append(link);
+}
+
+const LINKS_KEY = new PluginKey<DecorationSet>("hoardPageLinks");
+
+/**
+ * Each page link whose target the reader may read draws as a link to it,
+ * with its Status mark after its words, which the writer keeps as typed.
+ * Decorations, so the drawing follows the link map without touching the
+ * body.
+ */
+function decorate(doc: ProseMirrorNode, view: LinkView): DecorationSet {
+  const decorations: Decoration[] = [];
+  let run: { handle: string; end: number; mark: StatusMark | null } | null = null;
+  const close = () => {
+    if (run?.mark != null) {
+      const mark = run.mark;
+      decorations.push(
+        Decoration.widget(
+          run.end,
+          () => {
+            const after = document.createElement("span");
+            after.className = "hoard-link-mark";
+            after.append(markIconNode(mark, 14));
+            const words = document.createElement("span");
+            words.className = "hoard-sr";
+            words.textContent = `, ${mark}`;
+            after.append(words);
+            return after;
+          },
+          { side: -1, key: `mark-${run.handle}-${mark}`, ignoreSelection: true },
+        ),
+      );
+    }
+    run = null;
+  };
+  doc.descendants((node, pos) => {
+    if (!node.isInline) {
+      close();
+      return true;
+    }
+    // A mention or a line break under the same page link continues its run, as the body drawn without the editor
+    // reads it, so the run's Status mark draws once, after its last words (B5-OPUS-09). Only text is a link itself.
+    const handle = node.marks.find((m) => m.type.name === "pageLink")?.attrs.link;
+    const target = typeof handle === "string" ? view.resolve(handle) : null;
+    if (run !== null && (handle !== run.handle || pos !== run.end)) close();
+    if (typeof handle !== "string" || target === null) return false;
+    const mark = markOf(target.type, target.status);
+    if (node.isText) {
+      decorations.push(
+        Decoration.inline(pos, pos + node.nodeSize, {
+          nodeName: "a",
+          class: "hoard-page-link",
+          href: view.path(target.pageId),
+          "data-hoard-page": target.pageId,
+          ...(mark === null ? {} : { "data-mark": mark }),
+        }),
+      );
+    }
+    if (run === null) run = { handle, end: pos + node.nodeSize, mark };
+    else run.end = pos + node.nodeSize;
+    return false;
+  });
+  close();
+  return DecorationSet.create(doc, decorations);
+}
+
+/** Page links drawn from the link map, opened on a click while the page reads only, and previewed while the pointer rests on one or the keyboard focuses it. */
+function pageLinksPlugin(view: LinkView, actions: LinkActions): Plugin {
+  const linkAt = (pm: EditorView, target: EventTarget | null): HTMLElement | null => {
+    const element = target instanceof Element ? target.closest<HTMLElement>("a.hoard-page-link") : null;
+    return element !== null && pm.dom.contains(element) ? element : null;
+  };
+  return new Plugin<DecorationSet>({
+    key: LINKS_KEY,
+    state: {
+      init: (_config, state: EditorState) => decorate(state.doc, view),
+      apply: (tr, set, _old, state) => (tr.docChanged || tr.getMeta(LINKS_KEY) === true ? decorate(state.doc, view) : set),
+    },
+    props: {
+      decorations: (state) => LINKS_KEY.getState(state) ?? DecorationSet.empty,
+      handleClick(pm, _pos, event) {
+        // While the page is written, a tap places the cursor, and the bar's link row offers Open.
+        const link = linkAt(pm, event.target);
+        const pageId = link?.getAttribute("data-hoard-page");
+        if (pm.editable || !pageId) return false;
+        opener(actions, pageId)(event);
+        return event.defaultPrevented;
+      },
+      handleDOMEvents: {
+        mouseover(pm, event) {
+          const link = linkAt(pm, event.target);
+          const pageId = link?.getAttribute("data-hoard-page");
+          if (link && pageId && actions.previews && canHover() && !link.contains(event.relatedTarget as Node | null)) actions.previews.enter(pageId, link.getBoundingClientRect());
+          return false;
+        },
+        mouseout(pm, event) {
+          const link = linkAt(pm, event.target);
+          if (link && !link.contains(event.relatedTarget as Node | null)) actions.previews?.leave();
+          return false;
+        },
+        // A link takes the keyboard's focus only while the page reads only, and its card shows at once.
+        focusin(pm, event) {
+          const link = linkAt(pm, event.target);
+          const pageId = link?.getAttribute("data-hoard-page");
+          if (link && pageId && actions.previews) actions.previews.enter(pageId, link.getBoundingClientRect(), true);
+          return false;
+        },
+        focusout(pm, event) {
+          if (linkAt(pm, event.target)) actions.previews?.leave();
+          return false;
+        },
+      },
+    },
+    view: (pm) => ({ destroy: view.subscribe(() => pm.dispatch(pm.state.tr.setMeta(LINKS_KEY, true))) }),
+  });
+}
+
+/** The `@` menu at the cursor, which client/editor/MentionMenuView.tsx draws. */
+export type MentionMenuState =
+  | { open: false }
+  | { open: true; menu: PageMenu; rect: { left: number; top: number; bottom: number }; choose: (row: MatchRow) => void; create: (type: PageType, title: string) => void; error: string | null; busy: boolean };
+
+export class MentionMenuStore {
+  #state: MentionMenuState = { open: false };
+  readonly #listeners = new Set<() => void>();
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  };
+
+  readonly get = (): MentionMenuState => this.#state;
+
+  set(next: MentionMenuState): void {
+    this.#state = next;
+    for (const listener of this.#listeners) listener();
+  }
+}
+
+/** The `@` menu's list, which the text names while the menu is open. */
+export const MENU_ID = "page-menu";
+
+/** What the menu needs of the page screen. */
+export type MenuDeps = { store: MentionMenuStore; view: LinkView; calls: LinkCalls; canCreate: boolean; audience: Audience };
+
+/** A mention's attributes as the menu inserts them. TipTap types a mention's by its own, which PageMention replaces. */
+type MentionAttrs = { link: string; text: string };
+
+/** The menu's half of each trigger: the page menu at the cursor, and what choosing a row or the create row does. */
+function menuSuggestion(deps: MenuDeps): Omit<SuggestionOptions<MatchRow, MentionNodeAttrs>, "editor" | "char"> {
+  return {
+    allow: ({ editor }) => editor.isEditable,
+    items: () => [],
+    command: ({ editor, range, props }) => {
+      insertMention(editor, range, props as unknown as MentionAttrs);
+    },
+    render: () => {
+      let menu: PageMenu | null = null;
+      let latest: SuggestionProps<MatchRow, MentionNodeAttrs> | null = null;
+      let error: string | null = null;
+      let busy = false;
+      const show = () => {
+        if (menu === null || latest === null) return;
+        const rect = latest.clientRect?.();
+        deps.store.set({ open: true, menu, rect: rect ? { left: rect.left, top: rect.top, bottom: rect.bottom } : { left: 0, top: 0, bottom: 0 }, choose, create, error, busy });
+        // The cursor stays in the text, so the text names the menu and its highlighted row, as a combobox's field would (B5-OPUS-10).
+        const dom = latest.editor.view.dom;
+        dom.setAttribute("aria-controls", MENU_ID);
+        const index = menu.get().index;
+        if (menu.size() > 0) dom.setAttribute("aria-activedescendant", `${MENU_ID}-${index}`);
+        else dom.removeAttribute("aria-activedescendant");
+      };
+      const mention = (row: MatchRow): MentionAttrs | null => {
+        const text = mentionText(row.name ?? row.title);
+        if (text === null) return null;
+        const link = crypto.randomUUID();
+        deps.view.made(link, row.id, { pageId: row.id, title: row.title, type: row.type, status: row.status });
+        return { link, text };
+      };
+      const choose = (row: MatchRow) => {
+        if (latest === null) return;
+        const attrs = mention(row);
+        if (attrs !== null) latest.command(attrs as unknown as MentionNodeAttrs);
+      };
+      const create = (type: PageType, title: string) => {
+        if (busy || menu === null || latest === null) return;
+        const asked = menu;
+        const editor = latest.editor;
+        // The page is made while the writer may type on, so its mention goes over the trigger as it was when asked.
+        const trigger = followRange(editor, latest.range);
+        busy = true;
+        error = null;
+        show();
+        deps.calls.create(type, title).then(
+          (page) => {
+            rememberType(type);
+            busy = false;
+            const range = trigger.now();
+            trigger.stop();
+            if (menu !== asked || range === null) return;
+            const attrs = mention({ id: page.id, title: page.title, type: page.type, status: null, name: null });
+            if (attrs !== null) insertMention(editor, range, attrs, { late: true });
+          },
+          (err: unknown) => {
+            busy = false;
+            trigger.stop();
+            if (menu !== asked) return;
+            error = pageRefusal(err, { change: false });
+            show();
+          },
+        );
+      };
+      const act = (row: Current | null) => {
+        if (row === null) return;
+        if (row.kind === "page") choose(row.row);
+        else create(row.type, row.title);
+      };
+      return {
+        onStart: (props) => {
+          latest = props;
+          error = null;
+          menu = new PageMenu({
+            match: deps.calls.match,
+            canCreate: deps.canCreate,
+            online: () => navigator.onLine,
+            schedule: (run, ms) => {
+              const timer = setTimeout(run, ms);
+              return () => clearTimeout(timer);
+            },
+          });
+          menu.subscribe(show);
+          menu.ask(props.query);
+          show();
+        },
+        onUpdate: (props) => {
+          latest = props;
+          error = null;
+          menu?.ask(props.query);
+          show();
+        },
+        onExit: () => {
+          menu?.end();
+          menu = null;
+          latest?.editor.view.dom.removeAttribute("aria-controls");
+          latest?.editor.view.dom.removeAttribute("aria-activedescendant");
+          latest = null;
+          deps.store.set({ open: false });
+        },
+        onKeyDown: ({ event }: SuggestionKeyDownProps) => {
+          if (menu === null || !deps.store.get().open) return false;
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            menu.move(event.key === "ArrowDown" ? 1 : -1);
+            return true;
+          }
+          if (event.key === "Enter" || event.key === "Tab") {
+            const now = menu.current();
+            if (now !== null) {
+              act(now);
+              return true;
+            }
+            if (!menu.stale()) return false;
+            // Rows that answer older text wait for the answer to this text, and act only if it is still the text then.
+            const asked = menu;
+            void asked.pick().then((row) => menu === asked && act(row));
+            return true;
+          }
+          if (event.key === "Escape") {
+            deps.store.set({ open: false });
+            return true;
+          }
+          return false;
+        },
+      };
+    },
+  };
+}
+
+/**
+ * The client's mention and page link: the shared schema's, with the menu
+ * on both triggers, their views, and Hoard's own copies read from the
+ * clipboard, each as a new handle whose target the next save names in
+ * `newLinks`. A copy names its target's page ID only where its copier may
+ * read it, so one with no readable target pastes as its text.
+ */
+export function linkExtensions(deps: MenuDeps & { actions: LinkActions }) {
+  const { view, actions } = deps;
+  const mention = PageMention.extend({
+    parseHTML() {
+      return [
+        {
+          tag: 'span[data-type="pageMention"]',
+          getAttrs: (element: HTMLElement) => {
+            const pageId = pastedTarget(element);
+            const text = mentionText(element.textContent ?? "");
+            if (pageId === null || text === null) return false;
+            const link = crypto.randomUUID();
+            view.made(link, pageId, null);
+            return { link, text };
+          },
+        },
+      ];
+    },
+    renderHTML({ node }) {
+      const handle = String(node.attrs.link);
+      const pageId = view.pageOf(handle);
+      return ["span", { "data-type": "pageMention", ...(pageId === null ? {} : { "data-hoard-page": pageId }) }, view.resolve(handle)?.title ?? String(node.attrs.text ?? "")];
+    },
+    renderText({ node }) {
+      return view.resolve(String(node.attrs.link))?.title ?? String(node.attrs.text ?? "");
+    },
+    addNodeView() {
+      return ({ node }) => {
+        const dom = document.createElement("span");
+        dom.className = "hoard-mention";
+        dom.setAttribute("data-type", "pageMention");
+        let current = node;
+        const draw = () => drawMention(dom, current, view, actions);
+        draw();
+        const stop = view.subscribe(draw);
+        return {
+          dom,
+          update: (next) => {
+            if (next.type !== current.type) return false;
+            current = next;
+            draw();
+            return true;
+          },
+          destroy: stop,
+          ignoreMutation: () => true,
+        };
+      };
+    },
+  }).configure({ suggestions: PAGE_TRIGGERS.map((trigger) => ({ ...trigger, ...menuSuggestion(deps) })) });
+
+  const link = PageLink.extend({
+    parseHTML() {
+      return [
+        {
+          tag: 'span[data-type="pageLink"]',
+          getAttrs: (element: HTMLElement) => {
+            const pageId = pastedTarget(element);
+            if (pageId === null) return false;
+            const handle = crypto.randomUUID();
+            view.made(handle, pageId, null);
+            return { link: handle };
+          },
+        },
+      ];
+    },
+    renderHTML({ mark }) {
+      const pageId = view.pageOf(String(mark.attrs.link));
+      return ["span", { "data-type": "pageLink", ...(pageId === null ? {} : { "data-hoard-page": pageId }) }, 0];
+    },
+    addProseMirrorPlugins() {
+      return [pageLinksPlugin(view, actions)];
+    },
+  });
+
+  return [mention, link];
+}
+
+/**
+ * Turns the links the server refused into plain text in one change of the
+ * editor's own (section 5.7): each mention becomes its stored text and each
+ * page link loses its mark. It answers the words of each link turned, for
+ * the line that says so, and the change goes in the editor's history, so
+ * the next save carries it.
+ */
+export function unlinkInEditor(editor: Editor, handles: ReadonlySet<string>): string[] {
+  const { words } = unlinkHandles(editor.getJSON(), handles);
+  const { state } = editor;
+  const tr = state.tr;
+  const fixes: Array<{ from: number; to: number; node: ProseMirrorNode }> = [];
+  state.doc.descendants((node, pos) => {
+    if (node.type.name === "pageMention" && handles.has(String(node.attrs.link))) {
+      const text = String(node.attrs.text ?? "");
+      if (text !== "") fixes.push({ from: pos, to: pos + node.nodeSize, node: state.schema.text(text, node.marks.filter((m) => !(m.type.name === "pageLink" && handles.has(String(m.attrs.link))))) });
+      return false;
+    }
+    return true;
+  });
+  for (const fix of fixes.sort((a, b) => b.from - a.from)) tr.replaceWith(fix.from, fix.to, fix.node);
+  const pageLink = state.schema.marks.pageLink;
+  if (pageLink) {
+    tr.doc.descendants((node, pos) => {
+      for (const mark of node.marks) if (mark.type === pageLink && handles.has(String(mark.attrs.link))) tr.removeMark(pos, pos + node.nodeSize, mark);
+      return true;
+    });
+  }
+  if (tr.docChanged) editor.view.dispatch(tr);
+  return words;
+}

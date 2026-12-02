@@ -1,14 +1,27 @@
 import type { Editor } from "@tiptap/core";
+import type { Selection } from "@tiptap/pm/state";
 import { useEditorState } from "@tiptap/react";
-import { useEffect, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { TABLE_MAX_COLUMNS, TABLE_MAX_ROWS } from "#shared/editor/extensions.ts";
 import { linkProblem, outsideHref } from "#shared/editor/links.ts";
+import type { Audience, MatchRow } from "#shared/pages.ts";
+import type { PageType } from "#shared/pageTypes.ts";
 import { Button } from "../components/Button.tsx";
 import { fieldStyle } from "../components/Field.tsx";
+import { MarkedName } from "../components/MarkedName.tsx";
+import { PageMenuList, useMenuCombobox } from "../components/PageMenuList.tsx";
 import { linkProblemWords } from "../lib/editorWords.ts";
+import type { LinkCalls } from "../lib/linkCalls.ts";
+import { LINK_WORDS } from "../lib/linkWords.ts";
+import { PageMenu, rememberType } from "../lib/pageMenu.ts";
+import { markOf, pageRefusal } from "../lib/pageWords.ts";
 import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { BLOCKS, makeBlock, TEXT_STYLES, type BlockKey } from "./blocks.ts";
-import { insertLinkedAddress } from "./content.ts";
+import { insertLinkedAddress, insertLinkedPage } from "./content.ts";
+import type { LinkView } from "./linkView.ts";
+
+/** What the link field needs to link a page as well as an address (section 5.7): the page's links, its calls, and whether a page can be made here. */
+export type BarLinks = { view: LinkView; calls: LinkCalls; canCreate: boolean; audience: Audience; open: (pageId: string) => void };
 
 /*
  * The formatting bar (docs/design/m3-pages.md, sections 5.4 and 8,
@@ -45,7 +58,7 @@ function useKeyboardInset(): number {
 /** The bar's height on a phone, which the body keeps clear below the cursor. */
 export const PHONE_BAR_SPACE = 2 * touch + space(3);
 
-export function FormattingBar({ editor, narrow, focused }: { editor: Editor; narrow: boolean; focused: boolean }) {
+export function FormattingBar({ editor, narrow, focused, links }: { editor: Editor; narrow: boolean; focused: boolean; links: BarLinks | null }) {
   const inset = useKeyboardInset();
   const [linkOpen, setLinkOpen] = useState(false);
   const state = useEditorState({
@@ -57,6 +70,8 @@ export function FormattingBar({ editor, narrow, focused }: { editor: Editor; nar
       italic: e.isActive("italic"),
       link: e.isActive("link"),
       href: e.isActive("link") ? String(e.getAttributes("link").href ?? "") : "",
+      pageLink: e.isActive("pageLink"),
+      handle: e.isActive("pageLink") ? String(e.getAttributes("pageLink").link ?? "") : "",
       empty: e.state.selection.empty,
       table: e.isActive("table"),
       style: (TEXT_STYLES.find((b) => b.active(e))?.key ?? "text") as BlockKey,
@@ -65,7 +80,7 @@ export function FormattingBar({ editor, narrow, focused }: { editor: Editor; nar
   });
   // A phone's bar rides above the keyboard while the body has the cursor, and otherwise stays above the body.
   const floating = narrow && focused;
-  const showLink = linkOpen || (state.link && state.empty);
+  const showLink = linkOpen || ((state.link || state.pageLink) && state.empty);
   const keep = (e: { preventDefault: () => void }) => e.preventDefault();
 
   return (
@@ -80,7 +95,7 @@ export function FormattingBar({ editor, narrow, focused }: { editor: Editor; nar
         flexDirection: "column",
       }}
     >
-      {showLink && <LinkRow editor={editor} href={state.link ? state.href : ""} editing={linkOpen} close={() => setLinkOpen(false)} edit={() => setLinkOpen(true)} />}
+      {showLink && <LinkRow editor={editor} href={state.link ? state.href : ""} handle={state.pageLink ? state.handle : null} links={links} editing={linkOpen} close={() => setLinkOpen(false)} edit={() => setLinkOpen(true)} />}
       {state.table && <TableRow editor={editor} />}
       <div data-scrolls-sideways style={{ display: "flex", gap: space(1), overflowX: "auto", padding: space(1), scrollbarWidth: "thin" }}>
         <BarButton label="Undo" disabled={!state.canUndo} onMouseDown={keep} onClick={() => editor.chain().focus().undo().run()} />
@@ -105,7 +120,7 @@ export function FormattingBar({ editor, narrow, focused }: { editor: Editor; nar
         {BLOCKS.filter((b) => !TEXT_STYLES.includes(b) && b.key !== "table" && b.key !== "divider").map((b) => (
           <BarButton key={b.key} label={b.label} pressed={state.active[b.key]} onMouseDown={keep} onClick={() => makeBlock(editor, b)} />
         ))}
-        <BarButton label="Link" pressed={state.link || linkOpen} onMouseDown={keep} onClick={() => setLinkOpen(!linkOpen)} />
+        <BarButton label="Link" pressed={state.link || state.pageLink || linkOpen} onMouseDown={keep} onClick={() => setLinkOpen(!linkOpen)} />
         {BLOCKS.filter((b) => b.key === "table" || b.key === "divider").map((b) => (
           <BarButton key={b.key} label={b.label} onMouseDown={keep} onClick={() => makeBlock(editor, b)} />
         ))}
@@ -143,41 +158,184 @@ function BarButton({ label, pressed, style, ...rest }: { label: string; pressed?
 
 const row: CSSProperties = { display: "flex", alignItems: "center", flexWrap: "wrap", gap: space(2), padding: `${space(1.5)}px ${space(2)}px`, borderBottom: `1px solid ${color.border}` };
 
-/** A link at the cursor: its address with **Open**, **Edit** and **Remove**, or the field to make or change one (Appendix G). */
-function LinkRow({ editor, href, editing, close, edit }: { editor: Editor; href: string; editing: boolean; close: () => void; edit: () => void }) {
+/**
+ * Whether the link field holds an address rather than a page's name: a
+ * scheme with `//`, `mailto:`, `www.`, or text with no space and a dot
+ * followed by a letter, as "example.com", which then meets the scheme's
+ * refusal rather than offering to make a page of that name (D-261202-39).
+ */
+export function looksLikeAddress(text: string): boolean {
+  const trimmed = text.trim();
+  return /^(?:[a-z][a-z0-9+.-]*:\/\/|mailto:|www\.)/i.test(trimmed) || (!/\s/.test(trimmed) && /\.\p{L}/u.test(trimmed));
+}
+
+/**
+ * A link at the cursor, or the field to make or change one (Appendix G).
+ * An outside link shows its address with **Open**, **Edit** and
+ * **Remove**, and a page link its page's title the same way, or its words
+ * when its reader cannot read the page. The field takes an address or a
+ * page's name, which lists the matching pages under it as `@` does.
+ */
+function LinkRow({ editor, href, handle, links, editing, close, edit }: { editor: Editor; href: string; handle: string | null; links: BarLinks | null; editing: boolean; close: () => void; edit: () => void }) {
   const [text, setText] = useState(href);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     setText(href);
     setError(null);
   }, [href, editing]);
+  const subscribe = links?.view.subscribe ?? noSubscribe;
+  useSyncExternalStore(subscribe, () => (handle === null || links === null ? null : links.view.resolve(handle)));
+  const target = handle === null || links === null ? null : links.view.resolve(handle);
+  const pageMode = links !== null && text.trim() !== "" && !looksLikeAddress(text);
+  const menu = useMemo(
+    () =>
+      links === null
+        ? null
+        : new PageMenu({
+            match: links.calls.match,
+            canCreate: links.canCreate,
+            online: () => navigator.onLine,
+            schedule: (run, ms) => {
+              const timer = setTimeout(run, ms);
+              return () => clearTimeout(timer);
+            },
+          }),
+    [links, editing],
+  );
+  useEffect(() => () => menu?.end(), [menu]);
+  const combobox = useMenuCombobox(menu, "link-pages", pageMode && menu !== null);
+  // A page being made from the create row, and what it was asked for, so one interaction makes one page.
+  const creating = useRef<{ text: string; doc: unknown; selection: Selection } | null>(null);
+  const [waiting, setWaiting] = useState(false);
+  const textRef = useRef(text);
+  textRef.current = text;
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      creating.current = null;
+    };
+  }, []);
+  // The row closing or opening for another link ends the interaction a page was being made for.
+  useEffect(() => {
+    creating.current = null;
+    setWaiting(false);
+  }, [editing, href]);
+  useEffect(() => {
+    if (pageMode) menu?.ask(text);
+    // Text that stops naming a page, an address or nothing, drops a choice still waiting for its answer (M3E-ASTRA-08).
+    else menu?.drop();
+  }, [menu, pageMode, text]);
 
   if (!editing) {
     // Each keeps the body's focus as the bar's buttons do, since on a phone the bar moves when the body loses it,
     // and the tap's click would land wherever the bar went.
     const keep = (e: { preventDefault: () => void }) => e.preventDefault();
+    const remove = () => (handle !== null ? editor.chain().focus().extendMarkRange("pageLink").unsetMark("pageLink").run() : editor.chain().focus().extendMarkRange("link").unsetLink().run());
     return (
       <div style={row}>
-        <span style={{ flex: "1 1 160px", minWidth: 0, overflowWrap: "anywhere", color: color.textMuted, fontSize: font.small }}>{href}</span>
-        <Button onMouseDown={keep} onClick={() => outsideHref(href) !== null && window.open(href, "_blank", "noopener,noreferrer")}>
-          Open
-        </Button>
+        {handle !== null ? (
+          <span style={{ flex: "1 1 160px", minWidth: 0, display: "flex", color: color.textMuted, fontSize: font.small }}>
+            {target !== null ? <MarkedName title={target.title} mark={markOf(target.type, target.status)} /> : editorWords(editor, handle)}
+          </span>
+        ) : (
+          <span style={{ flex: "1 1 160px", minWidth: 0, overflowWrap: "anywhere", color: color.textMuted, fontSize: font.small }}>{href}</span>
+        )}
+        {(handle === null || target !== null) && (
+          <Button
+            onMouseDown={keep}
+            onClick={() => {
+              if (handle !== null && target !== null) links?.open(target.pageId);
+              else if (outsideHref(href) !== null) window.open(href, "_blank", "noopener,noreferrer");
+            }}
+          >
+            Open
+          </Button>
+        )}
         <Button onMouseDown={keep} onClick={edit}>
           Edit
         </Button>
-        <Button onMouseDown={keep} onClick={() => editor.chain().focus().extendMarkRange("link").unsetLink().run()}>
+        <Button onMouseDown={keep} onClick={remove}>
           Remove
         </Button>
       </div>
     );
   }
 
+  /** Links the selection, or the page's title typed at the cursor, to the page with a new handle (section 5.7). */
+  const linkPage = (page: MatchRow) => {
+    if (links === null || creating.current !== null) return;
+    const link = crypto.randomUUID();
+    links.view.made(link, page.id, { pageId: page.id, title: page.title, type: page.type, status: page.status });
+    const done = editor.state.selection.empty && !editor.isActive("link") && !editor.isActive("pageLink") ? insertLinkedPage(editor, page.title, link) : editor.chain().focus().extendMarkRange(editor.isActive("link") ? "link" : "pageLink").setMark("pageLink", { link }).run();
+    if (done) close();
+  };
+  /**
+   * Makes a page from the create row and links it, one at a time: the
+   * field's submit waits while it does, and once the field closed, its text
+   * changed, or the body or the selection moved meanwhile, the page is made
+   * but nothing is linked, since the text it was asked for is no longer
+   * what is selected (M3E-ASTRA-05).
+   */
+  const createPage = (type: PageType, title: string) => {
+    if (links === null || creating.current !== null) return;
+    const asked = { text, doc: editor.state.doc, selection: editor.state.selection };
+    const turn = menu?.turn() ?? 0;
+    creating.current = asked;
+    setWaiting(true);
+    const settle = () => {
+      if (creating.current === asked) creating.current = null;
+      if (alive.current) setWaiting(false);
+    };
+    links.calls.create(type, title).then(
+      (page) => {
+        rememberType(type);
+        const still = alive.current && creating.current === asked && textRef.current === asked.text && editor.state.doc === asked.doc && editor.state.selection.eq(asked.selection) && menu !== null && menu.take(turn);
+        settle();
+        if (still) linkPage({ id: page.id, title: page.title, type: page.type, status: null, name: null });
+      },
+      (err: unknown) => {
+        settle();
+        if (alive.current) setError(pageRefusal(err, { change: false }));
+      },
+    );
+  };
+
+  // A choice acts only once the field can take it and its interaction is still the menu's, which it then takes, so a
+  // second Enter or click of the same interaction acts on nothing (M3E-SEC-06, M3E-ASTRA-11).
+  const choosePage = (row: MatchRow, turn: number) => {
+    if (links !== null && creating.current === null && menu !== null && menu.take(turn)) linkPage(row);
+  };
+  const makePage = (type: PageType, title: string, turn: number) => {
+    if (links !== null && creating.current === null && menu !== null && menu.take(turn)) createPage(type, title);
+  };
+
   const save = () => {
+    if (creating.current !== null) return;
+    if (pageMode && menu !== null) {
+      // Rows that answer older text wait for the answer to the text typed (B5-OPUS-05), and act only while the field
+      // still holds it.
+      const asked = text;
+      const turn = menu.turn();
+      void menu.pick().then((current) => {
+        if (!alive.current || textRef.current !== asked) return;
+        if (current?.kind === "page") choosePage(current.row, turn);
+        else if (current?.kind === "create") makePage(current.type, current.title, turn);
+      });
+      return;
+    }
     const problem = linkProblem(text);
     if (problem !== null) return setError(linkProblemWords(problem));
     const stored = outsideHref(text);
     if (stored === null) return setError(linkProblemWords("scheme"));
-    const done = editor.state.selection.empty && !editor.isActive("link") ? insertLinkedAddress(editor, stored) : editor.chain().focus().extendMarkRange("link").setLink({ href: stored }).run();
+    // A page link excludes an outside link, so it goes first when its words take an address (B5-OPUS-04).
+    const done =
+      editor.state.selection.empty && !editor.isActive("link") && !editor.isActive("pageLink")
+        ? insertLinkedAddress(editor, stored)
+        : editor.isActive("pageLink")
+          ? editor.chain().focus().extendMarkRange("pageLink").unsetMark("pageLink").setLink({ href: stored }).run()
+          : editor.chain().focus().extendMarkRange("link").setLink({ href: stored }).run();
     if (done) close();
   };
 
@@ -190,15 +348,17 @@ function LinkRow({ editor, href, editing, close, edit }: { editor: Editor; href:
       }}
     >
       <label style={{ flex: "1 1 200px", minWidth: 0, display: "flex", flexDirection: "column", gap: space(1), fontSize: font.small, color: color.textMuted }}>
-        Address
+        {links === null ? "Address" : LINK_WORDS.addressOrPage}
         <input
-          type="url"
-          inputMode="url"
+          type="text"
+          inputMode={links === null ? "url" : undefined}
+          autoComplete="off"
           autoFocus
           value={text}
           placeholder="https://"
           aria-describedby="link-hint"
           aria-invalid={error !== null || undefined}
+          {...combobox}
           onChange={(e) => {
             setText(e.target.value);
             setError(null);
@@ -207,20 +367,37 @@ function LinkRow({ editor, href, editing, close, edit }: { editor: Editor; href:
             if (e.key === "Escape") {
               close();
               editor.commands.focus();
+            } else if (pageMode && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+              e.preventDefault();
+              menu?.move(e.key === "ArrowDown" ? 1 : -1);
             }
           }}
           style={fieldStyle}
         />
       </label>
-      <Button kind="primary" type="submit">
+      <Button kind="primary" type="submit" disabled={waiting}>
         Save link
       </Button>
       <p id="link-hint" role={error ? "status" : undefined} style={{ flexBasis: "100%", margin: 0, fontSize: font.small, lineHeight: leading.body, color: error ? color.dangerText : color.textMuted }}>
-        {error ?? "An https:// or mailto: address."}
+        {error ?? (links === null ? "An https:// or mailto: address." : LINK_WORDS.addressOrPageHint)}
       </p>
+      {pageMode && menu !== null && links !== null && (
+        <div style={{ flexBasis: "100%", minWidth: 0 }}>
+          <PageMenuList menu={menu} audience={links.audience} label="Pages" id="link-pages" pick={choosePage} create={makePage} />
+        </div>
+      )}
     </form>
   );
 }
+
+/** A page link's own words at the cursor, for a reader who cannot read its page. */
+function editorWords(editor: Editor, handle: string): string {
+  const { $from } = editor.state.selection;
+  const node = $from.parent.childAfter($from.parentOffset).node ?? $from.parent.childBefore($from.parentOffset).node;
+  return node?.marks.some((m) => m.type.name === "pageLink" && m.attrs.link === handle) ? (node.text ?? "") : "";
+}
+
+const noSubscribe = () => () => undefined;
 
 /** The table's menu while the cursor is in one (Appendix G), each add refused at the table's bounds. */
 function TableRow({ editor }: { editor: Editor }) {

@@ -13,7 +13,7 @@ import { editorSchema, schemaShape } from "./schema.ts";
 const block = { group: "block", inline: false, atom: false, marks: null, attrs: {} };
 const plain = { group: "", inline: false, atom: false, marks: null, attrs: {} };
 
-/** Appendix C's schema without `pageMention` and `pageLink`, which commit 5 adds. */
+/** Appendix C's schema. */
 const PINNED = {
   nodes: {
     doc: { ...plain, content: "block+" },
@@ -32,11 +32,13 @@ const PINNED = {
     tableRow: { ...plain, content: "(tableCell | tableHeader)*" },
     tableHeader: { ...plain, content: "block+", attrs: { colspan: 1, rowspan: 1, colwidth: null } },
     tableCell: { ...plain, content: "block+", attrs: { colspan: 1, rowspan: 1, colwidth: null } },
+    pageMention: { ...plain, group: "inline", inline: true, atom: true, content: "", attrs: { link: null, text: null } },
   },
   marks: {
     bold: { excludes: null, attrs: {} },
     italic: { excludes: null, attrs: {} },
     link: { excludes: null, attrs: { href: null } },
+    pageLink: { excludes: "link", attrs: { link: null } },
   },
 };
 
@@ -46,6 +48,19 @@ test("the schema both sides build from shared/editor/extensions.ts is Appendix C
   assert.deepEqual(Object.keys(shape.marks).sort(), Object.keys(PINNED.marks).sort());
   for (const [name, node] of Object.entries(PINNED.nodes)) assert.deepEqual(shape.nodes[name], node, name);
   for (const [name, mark] of Object.entries(PINNED.marks)) assert.deepEqual(shape.marks[name], mark, name);
+});
+
+test("a page link and an outside link never mark the same text, either way round (Appendix C)", () => {
+  const text = (marks: unknown[]) => ({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Mira", marks }] }] });
+  const link = { type: "link", attrs: { href: "https://example.com/" } };
+  const pageLink = { type: "pageLink", attrs: { link: "5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f" } };
+  for (const marks of [[link, pageLink], [pageLink, link]]) assert.throws(() => editorSchema.nodeFromJSON(text(marks)).check(), JSON.stringify(marks));
+  assert.doesNotThrow(() => editorSchema.nodeFromJSON(text([pageLink])).check());
+});
+
+test("the server's schema reads no pasted mention or page link, so only the client's, which makes each a new handle, can", () => {
+  assert.deepEqual(editorSchema.nodes.pageMention?.spec.parseDOM ?? [], []);
+  assert.deepEqual(editorSchema.marks.pageLink?.spec.parseDOM ?? [], []);
 });
 
 test("the schema loads with no DOM, as the server needs", () => {

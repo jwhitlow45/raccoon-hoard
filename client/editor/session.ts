@@ -36,6 +36,16 @@ export type SessionOptions = {
   send: (req: SaveRequest, signal: AbortSignal, after: SaveRequest | null) => Promise<unknown>;
   /** The page's copy on the device, when this tab keeps one: none when the device keeps no storage or the sign-in has no epoch. */
   copy?: PageCopy<ProseMirrorNode> | null;
+  /** The targets of the links this editor made that a body holds, for a save's `newLinks` (section 5.7). */
+  newLinks?: (doc: unknown) => Record<string, string>;
+  /** A save the server stored, with its answer, so the links it made are the map's from then on (M3E-ASTRA-01). */
+  saved?: (req: SaveRequest, answer: unknown) => void;
+  /**
+   * Turns the links a save's `400 link_refused` named into plain text in
+   * the editor, and answers the document it leaves, which the next save
+   * carries (section 5.7).
+   */
+  unlink?: (handles: readonly string[]) => ProseMirrorNode;
   /** A copy taken up again: its pending save, which goes first and unchanged, or its unsaved body alone (Autosave's `resume`). */
   resume?: { pending: SaveRequest; pendingDoc: ProseMirrorNode } | { pending: null; unsaved: true };
   now?: () => number;
@@ -93,7 +103,7 @@ export class PageSession {
     const checked = checkBody(doc.toJSON());
     if (checked.ok) {
       this.bytes = checked.bytes;
-      return { ok: true, doc: checked.doc };
+      return { ok: true, doc: checked.doc, newLinks: this.opts.newLinks?.(checked.doc) ?? {} };
     }
     if (checked.problem === "too_big") {
       this.bytes = checked.bytes;
@@ -170,8 +180,9 @@ export class PageSession {
     this.out.add(abort);
     const late = setTimeout(() => abort.abort(), ANSWER_MS);
     let outcome: SaveOutcome;
+    let answer: { bodyRev?: unknown } | undefined;
     try {
-      const answer = (await this.opts.send(req, abort.signal, after)) as { bodyRev?: unknown };
+      answer = (await this.opts.send(req, abort.signal, after)) as { bodyRev?: unknown };
       outcome = typeof answer?.bodyRev === "number" ? { kind: "saved", bodyRev: answer.bodyRev } : { kind: "temporary", why: "server", retryAfter: null };
     } catch (err) {
       outcome = saveFailure(err);
@@ -185,7 +196,15 @@ export class PageSession {
     // A save answered after the session ended changes nothing else here: the page moved on.
     if (this.disposed) return outcome;
     if (outcome.kind === "signed_out") this.opts.signedOut();
+    if (outcome.kind === "saved") this.opts.saved?.(req, answer);
     this.event((now) => this.auto.answered(outcome, now));
+    // A link to a page that is gone becomes plain text, and the body goes again without it (section 5.7). The
+    // change is an edit, which clears the refusal, as it does when the links had already left the body.
+    const refused = outcome.kind === "refused" && outcome.code === "link_refused" ? outcome.detail.links : undefined;
+    if (Array.isArray(refused) && this.opts.unlink !== undefined && !this.disposed) {
+      const doc = this.opts.unlink(refused.filter((h): h is string => typeof h === "string"));
+      this.edited(doc);
+    }
     return outcome;
   }
 

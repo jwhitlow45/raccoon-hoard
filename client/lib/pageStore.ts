@@ -7,6 +7,7 @@ import { device, useWaitingNames } from "./device.ts";
 import { fenceNow, forgetCopies, stands, type Fence } from "./fence.ts";
 import { CopyEnded, initialPage, movedOn, nextToSend, reducePage, requestOf, shownPage, supersededBy, TITLE, type Superseded, type Membership, type Op, type Outcome, type PageEvent, type PageState } from "./pageState.ts";
 import { saveFailure } from "./saveOutcome.ts";
+import { linkCalls, type LinkCalls } from "./linkCalls.ts";
 import { screenSession } from "./pageSession.ts";
 import { onNewSignIn, sessionGeneration, sessionState, signedOut, useSession } from "./session.ts";
 
@@ -105,6 +106,8 @@ export class PageStore {
   readonly #since: number;
   readonly #listeners = new Set<() => void>();
   #cancelTitle: (() => void) | null = null;
+  /** Titles of the pages that pages fields named here, by page ID. */
+  readonly #named = new Map<string, string>();
   /** **Change type** callers, by op ID, told whether the type changed. */
   readonly #typeWaiters = new Map<number, (changed: boolean) => void>();
   /** Whether the store before this one still has writes to send. */
@@ -304,6 +307,16 @@ export class PageStore {
     this.#retryHeld?.();
     this.#retryHeld = null;
     this.dispatch({ type: "resend" });
+  }
+
+  /** The title of a page a pages field named here, so a copy holding the change can keep it as text (B5-OPUS-16). */
+  nameTarget(pageId: string, title: string): void {
+    this.#named.set(pageId.toLowerCase(), title);
+  }
+
+  /** The title a pages field named a page by here, or null. */
+  targetTitle(pageId: string): string | null {
+    return this.#named.get(pageId.toLowerCase()) ?? null;
   }
 
   /**
@@ -630,8 +643,9 @@ export function closeStore(key: string, store: PageStore): void {
  * the tab is shown again. A store reopened while the last one for the page
  * still sends waits for it. Null until the first effect has run.
  */
-export function usePageStore(campaignId: string, pageId: string, membership: Membership, retry: () => void): { store: PageStore | null; state: PageState | null } {
+export function usePageStore(campaignId: string, pageId: string, membership: Membership, retry: () => void): { store: PageStore | null; state: PageState | null; calls: LinkCalls | null } {
   const [store, setStore] = useState<PageStore | null>(null);
+  const [calls, setCalls] = useState<LinkCalls | null>(null);
   const latest = useRef({ membership, retry });
   latest.current = { membership, retry };
 
@@ -675,6 +689,8 @@ export function usePageStore(campaignId: string, pageId: string, membership: Mem
     made.dispatch({ type: "deviceNames", list: account === null ? null : device().store.waitingNames(account, pageId) });
     carryHeldName(key, made);
     setStore(made);
+    // The page's link calls name the same session as its reads and writes (docs/design/m3-pages.md, sections 5.7 and 5.8).
+    setCalls(linkCalls(session, campaignId));
     const again = () => {
       if (document.visibilityState !== "visible") return;
       made.resend();
@@ -698,7 +714,7 @@ export function usePageStore(campaignId: string, pageId: string, membership: Mem
   useEffect(() => store?.dispatch({ type: "deviceNames", list: waiting }), [store, waiting]);
 
   const state = useSyncExternalStore(store?.subscribe ?? noSubscribe, store?.snapshot ?? noState);
-  return { store, state };
+  return { store, state, calls };
 }
 
 function noSubscribe(): () => void {

@@ -1,5 +1,5 @@
 import { ApiError } from "./api.ts";
-import type { CopyDrafts, CopyProps, KeptField } from "./deviceStore.ts";
+import { KEPT_TEXT_MAX, keptValue, type CopyDrafts, type CopyProps, type KeptField } from "./deviceStore.ts";
 import { keptLabel } from "./pageCopy.ts";
 import { OTHER_NAMES } from "#shared/pageTypes.ts";
 import { namesEdits, otherNamesOf, parseDraft, supersedeInput, TITLE, unsentDrafts, unsentProperties, withoutKeys, type PageState, type Superseded } from "./pageState.ts";
@@ -18,10 +18,10 @@ import { saveFailure } from "./saveOutcome.ts";
  */
 
 /** The part of a page copy the properties need. `ended` says the copy takes nothing more, as after a takeover or a later body. */
-export type PropsCopy = { props: (props: CopyProps | null) => void; drafts: (drafts: CopyDrafts | null) => void; keep: (fields: readonly KeptField[]) => void; ended: () => boolean };
+export type PropsCopy = { props: (props: CopyProps | null) => void; drafts: (drafts: CopyDrafts | null) => void; keep: (fields: readonly KeptField[]) => void; ended: () => boolean; titles?: (titles: Record<string, string> | null) => void };
 
 /** What a copy taken up again held of the properties: the values submitted, and the drafts. */
-export type CopyReplay = { props: CopyProps | null; drafts: CopyDrafts | null };
+export type CopyReplay = { props: CopyProps | null; drafts: CopyDrafts | null; titles?: Record<string, string> | null };
 
 /**
  * A copy's properties sent again that the route has not stored yet. One
@@ -103,6 +103,28 @@ export function storeProps(state: PageState): CopyProps | null {
   return unsentProperties(state);
 }
 
+/**
+ * The titles each pages field in `props` shows, by key, as the text the
+ * copy keeps should the page's type drop the field (B5-OPUS-16): a kept
+ * entry's title as the link map reads it, else as stored with it, and a
+ * page newly named by the title the field showed it with. A field whose
+ * entries the store no longer knows keeps the text the copy held.
+ */
+export function pagesTitles(store: PageStore, props: CopyProps | null, before: Readonly<Record<string, string>> | null): Record<string, string> | null {
+  const state = store.snapshot();
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(props?.fields ?? {})) {
+    if (!Array.isArray(value)) continue;
+    const stored = state.server?.fields[key];
+    const texts = new Map(Array.isArray(stored) ? stored.flatMap((e) => (typeof e === "object" && e !== null && "link" in e && "text" in e ? [[String(e.link), String(e.text)] as const] : [])) : []);
+    const titles = value.map((entry) => ("link" in entry ? (state.server?.links[entry.link]?.title ?? texts.get(entry.link) ?? null) : store.targetTitle(entry.pageId)));
+    const known = titles.filter((t): t is string => t !== null);
+    const text = known.length === titles.length ? known.join(", ") : (before?.[key] ?? known.join(", "));
+    if (text !== "") out[key] = text.slice(0, KEPT_TEXT_MAX);
+  }
+  return Object.keys(out).length === 0 ? null : out;
+}
+
 /** `older` with `newer` over it, key by key, as the newer write wins on the server. */
 export function mergeProps(older: CopyProps | null, newer: CopyProps | null): CopyProps | null {
   if (older === null) return newer;
@@ -152,7 +174,9 @@ export function followProps(store: PageStore, copy: PropsCopy, taken: CopyReplay
     if (stopped) return;
     const state = store.snapshot();
     if (!copyFollows(state)) return;
-    copy.props(mergeProps(replay.input(), storeProps(state)));
+    const props = mergeProps(replay.input(), storeProps(state));
+    copy.props(props);
+    copy.titles?.(pagesTitles(store, props, taken.titles ?? null));
     copy.drafts(unsentDrafts(state));
   };
   const stopStore = store.subscribe(follow);
@@ -171,7 +195,9 @@ export function followProps(store: PageStore, copy: PropsCopy, taken: CopyReplay
     return { stop, replay };
   }
   const restored = restoreDrafts(store, copy, taken.drafts);
-  const settled: Promise<ReplayResult> = replay.input() === null && !replay.names ? Promise.resolve({ stored: true }) : replayProperties(store, replay);
+  // The titles a pages field showed, for one kept apart as text (B5-OPUS-16).
+  const titles = taken.titles ?? null;
+  const settled: Promise<ReplayResult> = replay.input() === null && !replay.names ? Promise.resolve({ stored: true }) : replayProperties(store, replay, titles);
   void settled.then((result) => {
     if (result.stored) {
       replay.names = false;
@@ -179,7 +205,7 @@ export function followProps(store: PageStore, copy: PropsCopy, taken: CopyReplay
     } else if (staysRefused(result.error)) {
       const why = pageRefusal(result.error, { change: false });
       const left = replay.input();
-      const kept = [...(left === null ? [] : keptFrom(left, why)), ...(replay.names ? namesKept(store.snapshot(), why) : [])];
+      const kept = [...(left === null ? [] : keptFrom(left, why, titles)), ...(replay.names ? namesKept(store.snapshot(), why) : [])];
       if (kept.length > 0) replay.keep(kept);
       if (replay.names) store.dispatch({ type: "dropNames" });
       replay.names = false;
@@ -204,14 +230,19 @@ function staysRefused(err: unknown): boolean {
 
 /**
  * A copy's title and fields as values kept apart, each with the refusal's
- * words. A clear, a field emptied, is kept too, as `null`, so a refused
- * clear says so and waits for **Discard** as a refused value does
+ * words, and a pages field as the titles its entries showed (B5-OPUS-16).
+ * A clear, a field emptied, is kept too, as `null`, so a refused clear
+ * says so and waits for **Discard** as a refused value does
  * (M3D-ASTRA-20, M3D-SEC-10).
  */
-function keptFrom(input: CopyProps, why: string): KeptField[] {
+function keptFrom(input: CopyProps, why: string, titles: Readonly<Record<string, string>> | null): KeptField[] {
   const kept: KeptField[] = [];
   if (input.title !== undefined) kept.push({ key: TITLE, label: keptLabel(TITLE), value: input.title, why });
-  for (const [key, value] of Object.entries(input.fields ?? {})) kept.push({ key, label: keptLabel(key), value, why });
+  for (const [key, value] of Object.entries(input.fields ?? {})) {
+    // A pages list whose titles the copy never learned keeps nothing, since `null` here would read as a clear.
+    const text = value === null ? null : keptValue(value, titles?.[key]);
+    if (value === null || text !== null) kept.push({ key, label: keptLabel(key), value: text, why });
+  }
   return kept;
 }
 
@@ -282,7 +313,7 @@ export type ReplayResult = { stored: true } | { stored: false; error: unknown };
  * (M3D-ASTRA-11), and the rest goes again (M3-ASTRA-10). Any other refusal
  * answers with its error, the input still in the replay.
  */
-export async function replayProperties(store: PageStore, replay: Replay): Promise<ReplayResult> {
+export async function replayProperties(store: PageStore, replay: Replay, titles: Readonly<Record<string, string>> | null = null): Promise<ReplayResult> {
   for (let tries = 0; tries <= 20; tries++) {
     const input = replay.input();
     if (input === null && !replay.names) return { stored: true };
@@ -295,7 +326,9 @@ export async function replayProperties(store: PageStore, replay: Replay): Promis
       const now = replay.input();
       const value = key === null ? undefined : (now?.fields?.[key] ?? input?.fields?.[key]);
       if (key === null || value === undefined) return { stored: false, error: err };
-      if (value !== null) replay.keep([{ key, label: keptLabel(key), value }]);
+      // A pages field's list is kept as the titles its entries showed (B5-OPUS-16).
+      const text = value === null ? null : keptValue(value, titles?.[key]);
+      if (text !== null) replay.keep([{ key, label: keptLabel(key), value: text }]);
       replay.set(now === null ? null : withoutKeys(now, [key]));
     }
   }

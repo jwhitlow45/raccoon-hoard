@@ -1,6 +1,6 @@
 import { Component, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import type { Role } from "#shared/campaigns.ts";
-import { keptFields, type Page } from "#shared/pages.ts";
+import { keptFields, type LinkMap, type Page } from "#shared/pages.ts";
 import { PAGE_TYPE_KEYS, PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
 import { AudienceChip } from "../components/AudienceChip.tsx";
 import { Button } from "../components/Button.tsx";
@@ -15,6 +15,7 @@ import type { StatusLine } from "../editor/PageEditor.tsx";
 import { commonWords } from "../lib/accountWords.ts";
 import { forgottenSeen, wasForgotten } from "../lib/device.ts";
 import { dropKept, keepText, keptKey } from "../lib/keptText.ts";
+import { makesPages } from "../lib/newPage.ts";
 import { sessionGeneration } from "../lib/session.ts";
 import { editable, shownPage, textOf, TITLE, typeChanging, type PageState } from "../lib/pageState.ts";
 import { usePageStore, type PageStore } from "../lib/pageStore.ts";
@@ -41,7 +42,7 @@ const EDITOR_FAILED = "The editor couldn't load, so this page shows read only. R
  * chunk failed, only a reload brings the editor back: `lazy()` keeps its
  * failed load, so another page's boundary meets the same failure.
  */
-class EditorBoundary extends Component<{ body: unknown; children: ReactNode }, { failed: boolean }> {
+class EditorBoundary extends Component<{ body: unknown; links: LinkMap; campaignId: string; children: ReactNode }, { failed: boolean }> {
   override state = { failed: false };
 
   static getDerivedStateFromError(): { failed: boolean } {
@@ -56,7 +57,7 @@ class EditorBoundary extends Component<{ body: unknown; children: ReactNode }, {
           <p style={{ margin: 0, flex: "1 1 240px", lineHeight: leading.body, overflowWrap: "anywhere" }}>{EDITOR_FAILED}</p>
           <Button onClick={() => location.reload()}>Reload</Button>
         </div>
-        <PageBody body={this.props.body} />
+        <PageBody body={this.props.body} links={this.props.links} campaignId={this.props.campaignId} />
       </div>
     );
   }
@@ -92,7 +93,7 @@ function useWide(): boolean {
  * the same store, in the same queue (section 5.5).
  */
 export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, shown, retry }: { campaignId: string; pageId: string; role: Role; archived: boolean; dmCount: number; narrow: boolean; shown: (page: { type: PageType; title: string } | null) => void; retry: () => void }) {
-  const { store, state } = usePageStore(campaignId, pageId, { role, archived }, retry);
+  const { store, state, calls } = usePageStore(campaignId, pageId, { role, archived }, retry);
   const [menuOpen, setMenuOpen] = useState(false);
   const [saveStatus, setSaveStatus] = useState<StatusLine | null>(null);
   const wide = useWide();
@@ -126,7 +127,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
       </CampaignLoadingColumn>
     );
   }
-  if (store === null || state === null || state.view === "loading" || state.view === "checking") return <CampaignLoadingColumn narrow={narrow} words={PAGE_WORDS.loading} />;
+  if (store === null || state === null || calls === null || state.view === "loading" || state.view === "checking") return <CampaignLoadingColumn narrow={narrow} words={PAGE_WORDS.loading} />;
   if (state.view === "failed") {
     return (
       <CampaignLoadingColumn narrow={narrow} words={commonWords(state.error)}>
@@ -150,7 +151,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   const section = sectionOfType(page.type);
   const mark = markOf(page.type, typeof page.fields.status === "string" ? page.fields.status : null);
   const status = statusWords(page.type, typeof page.fields.status === "string" ? page.fields.status : null);
-  const panel = <PropertiesPanel store={store} state={state} dmCount={dmCount} />;
+  const panel = <PropertiesPanel store={store} state={state} dmCount={dmCount} calls={calls} role={role} />;
   return (
     <div style={{ boxSizing: "border-box", padding: narrow ? `${space(6)}px ${space(4)}px ${space(8)}px` : `${space(8)}px ${space(9)}px ${space(10)}px`, display: "flex", flexWrap: wide ? "nowrap" : "wrap", gap: space(7), alignItems: "flex-start" }}>
       <article style={{ flex: "1 1 0", minWidth: 0, maxWidth: 760, display: "flex", flexDirection: "column", gap: space(4) }}>
@@ -187,8 +188,8 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
             {saveStatus?.detail && <span>{saveStatus.detail}</span>}
           </span>
         </div>
-        <EditorBoundary key={page.id} body={page.body}>
-          <Suspense fallback={<PageBody body={page.body} />}>
+        <EditorBoundary key={page.id} body={page.body} links={page.links} campaignId={campaignId}>
+          <Suspense fallback={<PageBody body={page.body} links={page.links} campaignId={campaignId} />}>
             <PageEditor
               key={page.id}
               page={page}
@@ -203,6 +204,9 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
               onStatus={setSaveStatus}
               campaignMoved={retry}
               keepKey={keepKey}
+              calls={calls}
+              canCreate={makesPages(role, archived)}
+              audience={role === "dm" ? "dms" : "author"}
               keep={(entry, signIn) => {
                 // Asked as the editor closes, once its last saves are answered: the store says then whether the page is still there.
                 const now = store.snapshot();

@@ -1,15 +1,30 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { BODY_MAX_BYTES, checkBody } from "#shared/editor/check.ts";
 import { SAVE_REQUEST_MAX_BYTES, SaveBodyRequest, type SaveBodyAnswer } from "#shared/editor/save.ts";
-import { ChangeTypeBody, NewPageBody, PAGE_SESSION_HEADER, PageListQuery, PropertiesBody, type LinkMap, type Page, type PageListRow, type PageProperties } from "#shared/pages.ts";
+import {
+  ChangeTypeBody,
+  MatchBody,
+  NewPageBody,
+  PAGE_SESSION_HEADER,
+  PageListQuery,
+  PropertiesBody,
+  type LinkedFromAnswer,
+  type LinkMap,
+  type MatchAnswer,
+  type Page,
+  type PageListRow,
+  type PagePreview,
+  type PageProperties,
+} from "#shared/pages.ts";
 import { HttpError, parseBody, requireBoundSession } from "../auth/http.ts";
 import { afterCommit } from "../auth/tx.ts";
 import { requireMember } from "../campaigns/membership.ts";
 import { isUuid, withScope } from "../campaigns/scope.ts";
 import type { FreeDisk } from "../disk.ts";
 import { isDataError, saveBody } from "../pages/body.ts";
+import { retryIfLinksMoved } from "../pages/links.ts";
 import { changeType, createPage, retryIfRoleMoved, setProperties, type PageDeps } from "../pages/pages.ts";
-import { projectLinks, projectList, projectPage, projectProperties } from "../pages/project.ts";
+import { projectLinkedFrom, projectLinks, projectList, projectMatches, projectPage, projectPreview, projectProperties } from "../pages/project.ts";
 import { PageWrites } from "../pages/writes.ts";
 import type { AuthDeps } from "./deps.ts";
 
@@ -32,17 +47,18 @@ function pageIdOf(req: FastifyRequest): string {
 }
 
 /**
- * Pages (docs/design/m3-pages.md, sections 4, 5.2, 5.3, 5.5 and 5.9): a
- * type's list, a new page, one page, and a writer's changes to its body,
- * its properties and its type. Every route first checks that the request
+ * Pages (docs/design/m3-pages.md, sections 4, 5.2, 5.3, 5.5, 5.7 to 5.9):
+ * a type's list, a new page, one page, a writer's changes to its body, its
+ * properties and its type, and the page menu's matches, a page's
+ * preview and its Linked from. Every route first checks that the request
  * names the session its cookie does (`409 session_changed`, D-261202-34),
  * then runs in one `withScope()` transaction in campaign
  * scope, reads start with `requireMember()`, and writes with
  * `requireWriter()`, the campaign's lock in shared mode and the write
  * right read again (server/pages/writer.ts). Every answer that carries
  * page content comes from server/pages/project.ts, under the policies.
- * Logs hold IDs only, once the transaction commits, never a title, name or
- * field (section 9).
+ * Logs hold IDs only, once the transaction commits, never a title, name,
+ * field, sentence or a match's text (section 9).
  */
 export async function registerPageRoutes(app: FastifyInstance, deps: AuthDeps, opts: { disk: FreeDisk }): Promise<void> {
   const { pool, sessions } = deps;
@@ -78,6 +94,42 @@ export async function registerPageRoutes(app: FastifyInstance, deps: AuthDeps, o
       return reply.code(201).send({ page });
     });
 
+    // The page menu's matches (section 5.7). The typed text comes in the body, never the URL, so it reaches no
+    // proxy's log, and the route writes nothing, so it takes no page:writes.
+    r.post("/api/campaigns/:id/pages/match", async (req): Promise<MatchAnswer> => {
+      const input = parseBody(MatchBody, req.body);
+      const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
+      const actor = actorOf(session.accountId, req);
+      return withScope(pool, actor, async (tx) => {
+        await requireMember(tx, actor);
+        return projectMatches(tx, actor.campaign, input.q, input.types);
+      });
+    });
+
+    r.get("/api/campaigns/:id/pages/:pageId/preview", async (req): Promise<{ preview: PagePreview }> => {
+      const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
+      const actor = actorOf(session.accountId, req);
+      const pageId = pageIdOf(req);
+      return withScope(pool, actor, async (tx) => {
+        await requireMember(tx, actor);
+        const preview = await projectPreview(tx, actor.campaign, pageId);
+        if (!preview) throw new HttpError(404, "not_found");
+        return { preview };
+      });
+    });
+
+    r.get("/api/campaigns/:id/pages/:pageId/linked-from", async (req): Promise<LinkedFromAnswer> => {
+      const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
+      const actor = actorOf(session.accountId, req);
+      const pageId = pageIdOf(req);
+      return withScope(pool, actor, async (tx) => {
+        await requireMember(tx, actor);
+        const answer = await projectLinkedFrom(tx, actor.campaign, pageId);
+        if (!answer) throw new HttpError(404, "not_found");
+        return answer;
+      });
+    });
+
     r.get("/api/campaigns/:id/pages/:pageId", async (req): Promise<{ page: Page }> => {
       const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       const actor = actorOf(session.accountId, req);
@@ -109,10 +161,12 @@ export async function registerPageRoutes(app: FastifyInstance, deps: AuthDeps, o
         throw new HttpError(400, "invalid_body", { extra: { field: "doc" } });
       }
       try {
-        return await withScope(pool, actor, async (tx) => {
-          const bodyRev = await saveBody(tx, pageDeps, actor, pageId, { baseRev: input.baseRev, saveId: input.saveId, doc: checked.doc });
-          return { bodyRev, links: await projectLinks(tx, actor.campaign, pageId) };
-        });
+        return await retryIfLinksMoved(() =>
+          withScope(pool, actor, async (tx) => {
+            const bodyRev = await saveBody(tx, pageDeps, actor, pageId, { baseRev: input.baseRev, saveId: input.saveId, doc: checked.doc, newLinks: input.newLinks });
+            return { bodyRev, links: await projectLinks(tx, actor.campaign, pageId) };
+          }),
+        );
       } catch (err) {
         // The check keeps every string storable, so a data error means one
         // got past it. It is the body's fault, so it answers as a refusal,

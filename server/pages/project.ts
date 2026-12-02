@@ -1,4 +1,23 @@
-import { PAGE_LIST_SIZE, type Audience, type FieldValue, type LinkMap, type Page, type PageCounts, type PageListRow, type PageProperties, type PageSort } from "#shared/pages.ts";
+import {
+  LINKED_FROM_PAGES,
+  LINKED_FROM_SENTENCES,
+  MATCH_MAX,
+  matchKey,
+  nameKeys,
+  PAGE_LIST_SIZE,
+  PREVIEW_EXCERPT_MAX,
+  type Audience,
+  type FieldValue,
+  type LinkedFromAnswer,
+  type LinkMap,
+  type MatchAnswer,
+  type Page,
+  type PageCounts,
+  type PageListRow,
+  type PagePreview,
+  type PageProperties,
+  type PageSort,
+} from "#shared/pages.ts";
 import { PAGE_TYPE_KEYS, type PageType } from "#shared/pageTypes.ts";
 import type { Queryable } from "../auth/tx.ts";
 
@@ -144,4 +163,211 @@ export async function projectList(q: Queryable, campaignId: string, opts: { type
   const more = rows.length > PAGE_LIST_SIZE;
   const pages = rows.slice(0, PAGE_LIST_SIZE).map((r) => ({ id: r.id, title: r.title, type: r.type, status: r.status, otherName: r.other_name, updatedAt: r.updated_at.toISOString() }));
   return { pages, after: more ? (pages.at(-1)?.id ?? null) : null };
+}
+
+/**
+ * The pages a link may name, by ID, as their writer may read them, in the
+ * trash or not, with the title a pages field stores as its text (section
+ * 5.3). A page missing, hidden by the policies or in another campaign is
+ * left out alike.
+ */
+export async function projectTargets(q: Queryable, campaignId: string, ids: readonly string[]): Promise<Map<string, { title: string; type: PageType }>> {
+  if (ids.length === 0) return new Map();
+  const { rows } = await q.query<{ id: string; title: string; type: PageType }>("select p.id, p.title, p.type from pages p where p.campaign_id = $1 and p.id = any($2::uuid[])", [campaignId, ids]);
+  return new Map(rows.map((r) => [r.id, { title: r.title, type: r.type }]));
+}
+
+/**
+ * Whether a pages field's kept links already name any of `ids`, so a
+ * write naming one again is refused as a repeat (D-261202-38). Only a
+ * yes or no leaves here, never which target, and the IDs come from the
+ * write's own pages, each one its writer may read, so the answer tells the
+ * writer nothing of a target they cannot read.
+ */
+export async function keptLinksName(q: Queryable, campaignId: string, pageId: string, part: string, handles: readonly string[], ids: readonly string[]): Promise<boolean> {
+  if (handles.length === 0 || ids.length === 0) return false;
+  const { rows } = await q.query<{ named: boolean }>(
+    `select exists (select 1 from page_links l
+                     where l.campaign_id = $1 and l.source_page_id = $2 and l.source_part = $3
+                       and l.id = any($4::uuid[]) and l.target_page_id = any($5::uuid[])) as named`,
+    [campaignId, pageId, part, handles, ids],
+  );
+  return rows[0]?.named === true;
+}
+
+/**
+ * The handles of a pages field's attached rows outside `kept` whose target
+ * is one of `ids`, by that page, so a write naming a page the field names
+ * already keeps that row and its handle rather than making another: the
+ * same write sent twice, as a copy's sent again after its answer was lost
+ * or before the copy heard it, leaves the field as the first did
+ * (B5-OPUS-16). The IDs are the write's own pages, each read as readable
+ * first, so the answer names no page its writer cannot read.
+ */
+export async function fieldRowsNaming(q: Queryable, campaignId: string, pageId: string, part: string, kept: readonly string[], ids: readonly string[]): Promise<Map<string, string>> {
+  if (ids.length === 0) return new Map();
+  const { rows } = await q.query<{ id: string; target: string }>(
+    `select l.id, l.target_page_id as target from page_links l
+      where l.campaign_id = $1 and l.source_page_id = $2 and l.source_part = $3 and l.detached_at is null
+        and not (l.id = any($4::uuid[])) and l.target_page_id = any($5::uuid[])
+      order by l.id`,
+    [campaignId, pageId, part, kept, ids],
+  );
+  const byPage = new Map<string, string>();
+  for (const row of rows) if (!byPage.has(row.target)) byPage.set(row.target, row.id);
+  return byPage;
+}
+
+/**
+ * The page menu's matches (section 5.7): up to 8 readable pages outside
+ * the trash whose title keys or Other names' keys start with `matchKey()`
+ * of the text, an exact key first, then a title's start, then a later
+ * word of the title, then Other names, then the shorter title, then the
+ * title and the ID, so every page has one place. Text whose key is empty
+ * lists the 8 pages changed last. A page the asker cannot read never
+ * matches, so a name only a hidden page has offers the create row. A row
+ * matched only by an Other name names the first that matched, for "Mira
+ * Vell · also Harbormaster". `exact` says whether any matched page has a
+ * key equal to the text's, from its title, a later word of it or any
+ * Other name, which alone hides the create row.
+ */
+export async function projectMatches(q: Queryable, campaignId: string, text: string, types: readonly PageType[] | undefined): Promise<MatchAnswer> {
+  const key = matchKey(text);
+  const typed = types === undefined ? null : [...types];
+  if (key === "") {
+    const { rows } = await q.query<{ id: string; title: string; type: PageType; status: string | null }>(
+      `select p.id, p.title, p.type, s.value #>> '{}' as status
+         from pages p
+         left join page_fields s on s.campaign_id = p.campaign_id and s.page_id = p.id and s.key = 'status'
+        where p.campaign_id = $1 and p.trashed_at is null and ($2::text[] is null or p.type = any($2::text[]))
+        order by p.updated_at desc, p.id desc limit ${MATCH_MAX}`,
+      [campaignId, typed],
+    );
+    return { pages: rows.map((r) => ({ id: r.id, title: r.title, type: r.type, status: r.status, name: null })), exact: false };
+  }
+  const { rows } = await q.query<{ id: string; title: string; type: PageType; status: string | null; names: unknown; by_title: boolean; exact: boolean }>(
+    `select p.id, p.title, p.type, s.value #>> '{}' as status, o.value as names, m.by_title, m.exact
+       from pages p
+       left join page_fields s on s.campaign_id = p.campaign_id and s.page_id = p.id and s.key = 'status'
+       left join page_fields o on o.campaign_id = p.campaign_id and o.page_id = p.id and o.key = 'other_names'
+       cross join lateral (select
+         exists (select 1 from unnest(p.title_keys) k where k = $2) or exists (select 1 from unnest(o.match_keys) k where k = $2) as exact,
+         coalesce(starts_with(p.title_keys[1], $2), false) as title_start,
+         exists (select 1 from unnest(p.title_keys) k where starts_with(k, $2)) as by_title,
+         exists (select 1 from unnest(o.match_keys) k where starts_with(k, $2)) as by_name) m
+      where p.campaign_id = $1 and p.trashed_at is null and ($3::text[] is null or p.type = any($3::text[]))
+        and (m.by_title or m.by_name)
+      order by m.exact desc, case when m.title_start then 0 when m.by_title then 1 else 2 end, char_length(p.title), p.title, p.id
+      limit ${MATCH_MAX}`,
+    [campaignId, key, typed],
+  );
+  return {
+    pages: rows.map((r) => ({ id: r.id, title: r.title, type: r.type, status: r.status, name: r.by_title ? null : matchedName(r.names, key) })),
+    // An exact key sorts first, so the first row has one when any matched page does. A row's shown name cannot say it,
+    // since a page whose title also matches shows none however exactly an Other name matched.
+    exact: rows[0]?.exact === true,
+  };
+}
+
+/** The first Other name with a key starting with `key`, or null. */
+function matchedName(names: unknown, key: string): string | null {
+  if (!Array.isArray(names)) return null;
+  for (const name of names) if (typeof name === "string" && nameKeys(name).some((k) => k.startsWith(key))) return name;
+  return null;
+}
+
+/**
+ * **Linked from** (section 5.8): each readable page outside the trash,
+ * other than this one, that links here through an attached link of its
+ * body or a field, by title then ID, with up to 3 of its links' sentences,
+ * the body's first, then by handle, for at most 500 pages, and how many
+ * pages more. The
+ * target's link rows are read first, as a materialized step, then their
+ * sources are joined under the policies, since joining from the sources
+ * looped over every readable page (Appendix A). The read policy of
+ * `page_links` follows the source, so a sentence reaches only readers of
+ * the page it came from. Null when the scope reads no such page.
+ */
+export async function projectLinkedFrom(q: Queryable, campaignId: string, pageId: string): Promise<LinkedFromAnswer | null> {
+  const { rowCount } = await q.query("select 1 from pages p where p.campaign_id = $1 and p.id = $2", [campaignId, pageId]);
+  if (rowCount !== 1) return null;
+  const { rows } = await q.query<{ id: string; title: string; type: PageType; status: string | null; total: number; sentence: string; sentence_at: number; sentence_len: number }>(LINKED_FROM_SQL, [campaignId, pageId]);
+  const total = rows[0]?.total ?? 0;
+  return {
+    links: rows.map((r) => ({ pageId: r.id, title: r.title, type: r.type, status: r.status, sentence: r.sentence, at: r.sentence_at, length: r.sentence_len })),
+    more: Math.max(0, total - LINKED_FROM_PAGES),
+  };
+}
+
+/** Linked from's statement, apart so the plan test reads the same text. */
+export const LINKED_FROM_SQL = `with l as materialized (
+       select l.source_page_id, l.sentence, l.sentence_at, l.sentence_len,
+              row_number() over (partition by l.source_page_id order by l.source_part <> 'body', l.id) as k
+         from page_links l
+        where l.campaign_id = $1 and l.target_page_id = $2 and l.detached_at is null and l.source_page_id <> $2),
+     src as (
+       select s.id, s.title, s.type, st.value #>> '{}' as status,
+              row_number() over (order by s.title, s.id) as n, count(*) over () as total
+         from (select distinct l.source_page_id from l) d
+         join pages s on s.campaign_id = $1 and s.id = d.source_page_id and s.trashed_at is null
+         left join page_fields st on st.campaign_id = s.campaign_id and st.page_id = s.id and st.key = 'status')
+select src.id, src.title, src.type, src.status, src.total::int as total, l.sentence, l.sentence_at, l.sentence_len
+  from src
+  join l on l.source_page_id = src.id and l.k <= ${LINKED_FROM_SENTENCES}
+ where src.n <= ${LINKED_FROM_PAGES}
+ order by src.n, l.k`;
+
+/**
+ * A hover preview (section 5.8): the page as its reader may read it, never
+ * an outside site (D-261202-23), with its Other names and the first 280
+ * code points of its body as plain text. Null for a page the scope cannot
+ * read or one in the trash.
+ */
+export async function projectPreview(q: Queryable, campaignId: string, pageId: string): Promise<PagePreview | null> {
+  const { rows } = await q.query<{ title: string; type: PageType; body: unknown; status: string | null; names: unknown }>(
+    `select p.title, p.type, p.body, s.value #>> '{}' as status, o.value as names
+       from pages p
+       left join page_fields s on s.campaign_id = p.campaign_id and s.page_id = p.id and s.key = 'status'
+       left join page_fields o on o.campaign_id = p.campaign_id and o.page_id = p.id and o.key = 'other_names'
+      where p.campaign_id = $1 and p.id = $2 and p.trashed_at is null`,
+    [campaignId, pageId],
+  );
+  const row = rows[0];
+  if (!row) return null;
+  const otherNames = Array.isArray(row.names) ? row.names.filter((n): n is string => typeof n === "string") : [];
+  return { title: row.title, type: row.type, status: row.status, otherNames, excerpt: excerptOf(row.body) };
+}
+
+/**
+ * A body's start as plain text: its blocks' text joined by spaces, each
+ * mention as its stored text, each run of space as one, cut to 280 code
+ * points with "…" when more follows. The walk keeps its own stack and
+ * stops once it has enough, however long the body.
+ */
+export function excerptOf(body: unknown): string {
+  type Json = { type?: unknown; text?: unknown; attrs?: { text?: unknown } | null; content?: unknown };
+  const collapse = (text: string) => text.replace(/\s+/g, " ").trimStart();
+  let plain = "";
+  const stack: unknown[] = [body];
+  while (stack.length > 0) {
+    const node = stack.pop() as Json | null;
+    if (typeof node !== "object" || node === null || Array.isArray(node)) continue;
+    const text = node.type === "text" ? node.text : node.type === "pageMention" ? node.attrs?.text : node.type === "hardBreak" ? " " : null;
+    if (typeof text === "string") {
+      plain += text;
+      // Collapsing only shrinks the text, so once it holds more than an excerpt, the rest is never read.
+      if (plain.length > 4 * PREVIEW_EXCERPT_MAX) {
+        plain = collapse(plain);
+        if ([...plain].length > PREVIEW_EXCERPT_MAX) break;
+      }
+      continue;
+    }
+    if (!Array.isArray(node.content)) continue;
+    // A block's text stands apart from the next block's.
+    if (node.type !== "doc") stack.push({ type: "text", text: " " });
+    for (let i = node.content.length - 1; i >= 0; i--) stack.push(node.content[i]);
+  }
+  plain = collapse(plain).trimEnd();
+  const points = [...plain];
+  return points.length > PREVIEW_EXCERPT_MAX ? `${points.slice(0, PREVIEW_EXCERPT_MAX).join("").trimEnd()}…` : plain;
 }

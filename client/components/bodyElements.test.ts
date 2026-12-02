@@ -86,3 +86,44 @@ test("what the schema does not hold draws nothing, and a link that may not open 
   for (let i = 0; i < 5_000; i++) deep = { type: "blockquote", content: [deep] };
   assert.doesNotMatch(html(doc(deep)), /bottom/);
 });
+
+test("a mention or page link the map names among the body's draws as a link to its page with its Status mark, and any other as its text (section 5.7, OPUS-24)", () => {
+  const A = "5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f";
+  const B = "0e6f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b";
+  const F = "c1d2e3f4-a5b6-4c7d-9e8f-0a1b2c3d4e5f";
+  const PAGE = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+  const body = doc(
+    p(
+      text("Ask "),
+      { type: "pageMention", attrs: { link: A, text: "Mira" } },
+      text(" at "),
+      text("the old", { type: "pageLink", attrs: { link: B } }),
+      text(" docks", { type: "bold" }, { type: "pageLink", attrs: { link: B } }),
+      text(", "),
+      { type: "pageMention", attrs: { link: F, text: "Saltmere" } },
+      text(" and "),
+      { type: "pageMention", attrs: { link: "9f9f9f9f-0000-4000-8000-000000000000", text: "Corin" } },
+    ),
+  );
+  const links = {
+    [A]: { pageId: PAGE, title: "Mira Vell", type: "person" as const, status: "dead", part: "body" },
+    [B]: { pageId: PAGE, title: "Mira Vell", type: "person" as const, status: null, part: "body" },
+    [F]: { pageId: PAGE, title: "Saltmere", type: "place" as const, status: null, part: "location" },
+  };
+  const drawn = renderToStaticMarkup(createElement("div", null, bodyElements(body, { links, campaignId: "camp" })));
+  assert.match(drawn, new RegExp(`<span class="hoard-mention" data-type="pageMention"><a class="hoard-mention-link" href="/c/camp/pages/${PAGE}" data-hoard-page="${PAGE}" data-mark="dead"><span class="hoard-link-name">Mira Vell</span><svg [^>]*aria-hidden="true"[^>]*>.*?</svg><span class="hoard-sr">, dead</span></a></span>`));
+  // As ProseMirror nests marks, bold outside the page link, and its decorations inside: so the run draws as two links, as the editor's do.
+  const linked = (words: string) => `<span data-type="pageLink" data-hoard-page="${PAGE}"><a class="hoard-page-link" href="/c/camp/pages/${PAGE}" data-hoard-page="${PAGE}">${words}</a></span>`;
+  assert.ok(drawn.includes(`${linked("the old")}<strong>${linked(" docks")}</strong>`), "a page link keeps the words as typed");
+  assert.ok(drawn.includes('<span class="hoard-mention" data-type="pageMention">Saltmere</span>'), "a field's handle in the body is dead text");
+  assert.ok(drawn.includes('<span class="hoard-mention" data-type="pageMention">Corin</span>'), "a target the reader cannot read is its stored text");
+  // With no map at all, every link is its text.
+  const plain = html(body);
+  assert.equal(plain.includes("<a"), false);
+  assert.ok(plain.includes("Mira") && plain.includes('<span data-type="pageLink">the old</span><strong><span data-type="pageLink"> docks</span></strong>'));
+  // A marked page link's Status mark draws once, at the end of its run.
+  const dead = { [B]: { ...links[B]!, status: "dead" } };
+  const marked = renderToStaticMarkup(createElement("div", null, bodyElements(body, { links: dead, campaignId: "camp" })));
+  assert.equal(marked.match(/hoard-link-mark/g)?.length, 1);
+  assert.ok(/ docks<\/a><span class="hoard-link-mark">.*?<\/span><\/span><\/span><\/strong>/.test(marked), "inside the link's span, where the editor's widget lands");
+});

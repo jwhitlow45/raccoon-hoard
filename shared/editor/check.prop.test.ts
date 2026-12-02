@@ -19,10 +19,15 @@ type Json = { type: string; attrs?: Record<string, unknown>; content?: Json[]; m
 const CHARS = ["a", "Z", " ", "\t", "é", "é", "\u{1F600}", "ß", "א", "東", "'", "’", "*", "<", "&", " ", " "];
 const textString = fc.array(fc.constantFrom(...CHARS), { minLength: 1, maxLength: 12 }).map((parts) => parts.join(""));
 const HREFS = ["https://example.com/", "https://example.com/a?b=c#d", "mailto:mira@example.com", "https://xn--caf-dma.example/"];
-const mark = fc.oneof(fc.constant({ type: "bold" }), fc.constant({ type: "italic" }), fc.constantFrom(...HREFS).map((href) => ({ type: "link", attrs: { href } })));
-const marks = fc.uniqueArray(mark, { maxLength: 3, selector: (m) => m.type });
+/** A link handle, a UUID version 4 in lower case, from a few, so a body holds some twice. */
+const handle = fc.constantFrom("5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f", "0e6f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b", "c1d2e3f4-a5b6-4c7d-9e8f-0a1b2c3d4e5f");
+const mark = fc.oneof(fc.constant({ type: "bold" }), fc.constant({ type: "italic" }), fc.constantFrom(...HREFS).map((href) => ({ type: "link", attrs: { href } })), handle.map((link) => ({ type: "pageLink", attrs: { link } })));
+// A page link excludes an outside link, so a text holds one of the two at most.
+const marks = fc.uniqueArray(mark, { maxLength: 3, selector: (m) => (m.type === "pageLink" ? "link" : m.type) });
 const textNode: fc.Arbitrary<Json> = fc.tuple(textString, marks).map(([text, m]) => (m.length > 0 ? { type: "text", text, marks: m } : { type: "text", text }));
-const inline = fc.array(fc.oneof({ weight: 6, arbitrary: textNode }, { weight: 1, arbitrary: fc.constant<Json>({ type: "hardBreak" }) }), { maxLength: 6 });
+const mentionText = fc.array(fc.constantFrom(...CHARS.filter((c) => c !== "\t")), { minLength: 1, maxLength: 12 }).map((parts) => parts.join(""));
+const mention: fc.Arbitrary<Json> = fc.tuple(handle, mentionText, fc.uniqueArray(fc.constantFrom({ type: "bold" }, { type: "italic" }), { maxLength: 2, selector: (m) => m.type })).map(([link, text, m]) => ({ type: "pageMention", attrs: { link, text }, ...(m.length > 0 ? { marks: m } : {}) }));
+const inline = fc.array(fc.oneof({ weight: 6, arbitrary: textNode }, { weight: 1, arbitrary: fc.constant<Json>({ type: "hardBreak" }) }, { weight: 1, arbitrary: mention }), { maxLength: 6 });
 const paragraph = inline.map((content): Json => (content.length > 0 ? { type: "paragraph", content } : { type: "paragraph" }));
 const heading = fc.tuple(fc.constantFrom(1, 2, 3), inline).map(([level, content]): Json => ({ type: "heading", attrs: { level }, ...(content.length > 0 ? { content } : {}) }));
 
@@ -134,6 +139,13 @@ const MUTATIONS: Record<string, Mutation> = {
     return true;
   },
   "past 256 KiB": (n) => (n.type === "text" ? ((n.text = "x".repeat(270_000)), true) : false),
+  "a handle that is no UUID version 4": (n) => (n.type === "pageMention" ? ((n.attrs = { ...n.attrs, link: "Mira" }), true) : n.type === "text" && n.marks?.some((m) => m.type === "pageLink") ? ((n.marks = [{ type: "pageLink", attrs: { link: "5B0F7E2C-1D3A-4C8E-9F21-7A6B5C4D3E2F" } }]), true) : false),
+  "a page ID held as a mention's": (n) => (n.type === "pageMention" ? ((n.attrs = { ...n.attrs, pageId: "5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f" }), true) : false),
+  "a mention's text past 200 code points": (n) => (n.type === "pageMention" ? ((n.attrs = { ...n.attrs, text: "\u{1F600}".repeat(201) }), true) : false),
+  "a tab in a mention's text": (n) => (n.type === "pageMention" ? ((n.attrs = { ...n.attrs, text: "Mira\tVell" }), true) : false),
+  "an empty mention": (n) => (n.type === "pageMention" ? ((n.attrs = { ...n.attrs, text: "" }), true) : false),
+  "a page link beside an outside link": (n) => (n.type === "text" ? ((n.marks = [{ type: "link", attrs: { href: "https://example.com/" } }, { type: "pageLink", attrs: { link: "5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f" } }]), true) : false),
+  "a mention holding content": (n) => (n.type === "pageMention" ? ((n.content = [{ type: "text", text: "x" }]), true) : false),
 };
 
 test("every mutation outside the schema is refused, and none makes the check throw", () => {

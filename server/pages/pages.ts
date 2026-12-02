@@ -1,12 +1,15 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyBaseLogger } from "fastify";
-import { EMPTY_BODY, fieldValue, keptFields, nameKeys, type Audience, type NewPageInput, type PageCap, type PropertiesInput } from "#shared/pages.ts";
-import { fieldOf, OTHER_NAMES, type PageType } from "#shared/pageTypes.ts";
+import { EMPTY_BODY, fieldValue, keptFields, nameKeys, SENTENCES_MAX_BYTES, type Audience, type NewPageInput, type PageCap, type PagesFieldEntry, type PropertiesInput } from "#shared/pages.ts";
+import { fieldOf, OTHER_NAMES, PAGE_TYPES, type Field, type PageType } from "#shared/pageTypes.ts";
 import { enforceNamed, HttpError } from "../auth/http.ts";
 import type { SlowLimits } from "../auth/ratelimit.ts";
 import type { Queryable } from "../auth/tx.ts";
 import type { Config } from "../config.ts";
 import type { FreeDisk } from "../disk.ts";
+import { LINK_ROW_BYTES } from "./links.ts";
+import { fieldRowsNaming, keptLinksName, projectTargets } from "./project.ts";
+import { chargeSentences, fieldSentences, utf8Bytes, type Sentence } from "./sentences.ts";
 import { lockWriter, requireWriter, writerRole, type WriterRole } from "./writer.ts";
 
 /*
@@ -178,24 +181,58 @@ export async function storeBytes(tx: Queryable, deps: PageDeps, campaignId: stri
   if (Number(rows[0]?.bytes ?? 0) > cap.bytes) throw new HttpError(409, "page_space", { extra: { max: cap.bytes, cap: cap.name } });
 }
 
-/** A field's stored value and the keys its row matches by: Other names' alone, from each name (section 1, Keys for matching). */
-type FieldWrite = { key: string; value: unknown; matchKeys: string[] | null } | { key: string; value: null };
+/**
+ * A pages field's link row after its write, with its sentence: a row the
+ * field keeps, by its handle alone, or a new one with its new handle and
+ * its target (D-261202-38).
+ */
+type FieldLink = { kept: true; handle: string; sentence: Sentence } | { kept: false; handle: string; target: string; sentence: Sentence };
+type NewFieldLink = Extract<FieldLink, { kept: false }>;
+
+/**
+ * A field's stored value and the keys its row matches by: Other names'
+ * alone, from each name (section 1, Keys for matching). A pages field's
+ * write carries the link rows that replace the field's old ones.
+ */
+type FieldWrite = { key: string; value: unknown; matchKeys: string[] | null; links?: FieldLink[] } | { key: string; value: null };
+
+/** A pages field as a request names it, its whole list of new pages and kept handles, before any is read. */
+type PagesRequest = { key: string; field: Extract<Field, { kind: "pages" }>; entries: PagesFieldEntry[] };
+
+const newPageIds = (r: PagesRequest): string[] => r.entries.flatMap((e) => ("pageId" in e ? [e.pageId] : []));
+const keptHandles = (r: PagesRequest): string[] => r.entries.flatMap((e) => ("link" in e ? [e.link] : []));
+
+/** `400 link_refused` naming a pages field, one answer for every handle or page it cannot take, so none tells which. */
+const fieldRefused = (key: string) => new HttpError(400, "link_refused", { extra: { field: `fields.${key}` } });
 
 /**
  * A properties change checked against the page's type (section 5.3): each
  * key must be a field of the type with a value its kind takes, or the
  * request answers `400 invalid_body` naming it. A field whose key the type
- * no longer has, sent from an older screen, is refused the same way.
- * Pages fields come with links in a later commit, so their keys are
- * refused here.
+ * no longer has, sent from an older screen, is refused the same way. A
+ * pages field's pages and kept handles are named here and read after
+ * (`pagesWrites()`), past its most or with a page named twice answering
+ * `invalid_body`, and with a handle named twice `link_refused`, as any
+ * handle the field does not hold does.
  */
-function checkedWrites(type: PageType, input: Pick<PropertiesInput, "otherNames" | "fields">): FieldWrite[] {
+function checkedWrites(type: PageType, input: Pick<PropertiesInput, "otherNames" | "fields">): { writes: FieldWrite[]; pages: PagesRequest[] } {
   const writes: FieldWrite[] = [];
+  const pages: PagesRequest[] = [];
   for (const [key, value] of Object.entries(input.fields ?? {})) {
     const field = fieldOf(type, key);
-    if (field === undefined || field.kind === "names" || field.kind === "pages") throw new HttpError(400, "invalid_body", { extra: { field: `fields.${key}` } });
+    if (field === undefined || field.kind === "names") throw new HttpError(400, "invalid_body", { extra: { field: `fields.${key}` } });
     if (value === null) {
       writes.push({ key, value: null });
+      continue;
+    }
+    if (field.kind === "pages") {
+      const entries: PagesFieldEntry[] = Array.isArray(value) ? value : [];
+      const request = { key, field, entries };
+      const ids = newPageIds(request);
+      if (entries.length === 0 || entries.length > field.max || new Set(ids).size !== ids.length) throw new HttpError(400, "invalid_body", { extra: { field: `fields.${key}` } });
+      const handles = keptHandles(request);
+      if (new Set(handles).size !== handles.length) throw fieldRefused(key);
+      pages.push(request);
       continue;
     }
     const stored = fieldValue(field, value);
@@ -214,24 +251,106 @@ function checkedWrites(type: PageType, input: Pick<PropertiesInput, "otherNames"
       writes.push({ key: OTHER_NAMES, value: names, matchKeys: keys });
     }
   }
-  return writes;
+  return { writes, pages };
+}
+
+/** A stored pages field's text for each handle it holds, `[{link, text}]` as written. */
+function storedTexts(value: unknown): Map<string, string> {
+  const texts = new Map<string, string>();
+  if (!Array.isArray(value)) return texts;
+  for (const entry of value) {
+    const { link, text } = (entry ?? {}) as { link?: unknown; text?: unknown };
+    if (typeof link === "string" && typeof text === "string") texts.set(link, text);
+  }
+  return texts;
+}
+
+/**
+ * Each pages field's write (section 5.3, D-261202-38), its whole list in
+ * order. A kept handle must be one of this page's same field's rows now,
+ * found by its handle and part alone, and keeps its row, its target and
+ * its stored text with no read of the target, so a link its writer cannot
+ * read, one in the trash and a dead one all stay. Every new page must be
+ * one its writer can read in this campaign, in the trash or not, of a type
+ * the field takes, and not one a kept link names already. Anything else
+ * answers `400 link_refused` naming the field, the same for a handle
+ * invented, a body's, another field's, another page's or one gone since,
+ * and for a page missing, hidden or another campaign's (section 5.12). A
+ * new page gets a new handle with its title as it reads now, or keeps the
+ * handle of a row of the field that names it already, so the same write
+ * sent twice leaves the field as the first did. Each row's
+ * sentence is the field's label and its texts, "Location: Saltmere",
+ * charged in the type's field order against what the page's 128 KiB of
+ * sentences has left beside the rows the change keeps, so the page's
+ * sentences never pass it.
+ */
+async function pagesWrites(tx: Queryable, campaignId: string, page: LockedPage, requests: readonly PagesRequest[], replaced: readonly string[], stored: ReadonlyMap<string, unknown>): Promise<FieldWrite[]> {
+  if (requests.length === 0) return [];
+  const kept = new Map<string, Map<string, string>>();
+  /** Each field's rows outside the kept ones that name a page the write names, by page (`fieldRowsNaming()`). */
+  const reused = new Map<string, Map<string, string>>();
+  for (const r of requests) {
+    const handles = keptHandles(r);
+    if (handles.length === 0) continue;
+    const { rows } = await tx.query<{ id: string }>(
+      "select l.id from page_links l where l.campaign_id = $1 and l.source_page_id = $2 and l.source_part = $3 and l.id = any($4::uuid[]) and l.detached_at is null",
+      [campaignId, page.id, r.key, handles],
+    );
+    const held = new Set(rows.map((row) => row.id));
+    const texts = storedTexts(stored.get(r.key));
+    if (handles.some((h) => !held.has(h) || !texts.has(h))) throw fieldRefused(r.key);
+    kept.set(r.key, texts);
+  }
+  const targets = await projectTargets(tx, campaignId, [...new Set(requests.flatMap(newPageIds))]);
+  for (const r of requests) {
+    const ids = newPageIds(r);
+    for (const id of ids) {
+      const target = targets.get(id);
+      if (target === undefined || !r.field.types.includes(target.type)) throw fieldRefused(r.key);
+    }
+    if (await keptLinksName(tx, campaignId, page.id, r.key, keptHandles(r), ids)) throw fieldRefused(r.key);
+    reused.set(r.key, await fieldRowsNaming(tx, campaignId, page.id, r.key, keptHandles(r), ids));
+  }
+  const { rows } = await tx.query<{ bytes: number }>(
+    "select coalesce(sum(octet_length(l.sentence)), 0)::int as bytes from page_links l where l.campaign_id = $1 and l.source_page_id = $2 and not (l.source_part = any($3::text[]))",
+    [campaignId, page.id, replaced],
+  );
+  let left = SENTENCES_MAX_BYTES - (rows[0]?.bytes ?? 0);
+  const order = PAGE_TYPES[page.type].fields.map((f) => f.key);
+  const sorted = [...requests].sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
+  return sorted.map((r) => {
+    const texts = r.entries.map((e) => ("link" in e ? kept.get(r.key)!.get(e.link)! : targets.get(e.pageId)!.title));
+    const charged = chargeSentences(fieldSentences(r.field.label, texts), left);
+    left = charged.left;
+    const links = r.entries.map((e, i): FieldLink => {
+      const sentence = charged.sentences[i]!;
+      if ("link" in e) return { kept: true, handle: e.link, sentence };
+      // A page the field names already keeps its row, so the same write twice changes nothing more (B5-OPUS-16).
+      const again = reused.get(r.key)?.get(e.pageId);
+      return again !== undefined ? { kept: true, handle: again, sentence } : { kept: false, handle: randomUUID(), target: e.pageId, sentence };
+    });
+    return { key: r.key, value: links.map((l, i) => ({ link: l.handle, text: texts[i]! })), matchKeys: null, links };
+  });
 }
 
 /**
  * The bytes a page would count after its field writes, by
  * `hoard_page_bytes()`'s rule, in one read: what it counts now, less the
- * values it replaces or deletes, plus the new ones as jsonb writes them.
- * The free-disk stop reads it (section 7, M3-ASTRA-13). Pages fields,
- * whose link rows count too, are not written by this commit.
+ * values it replaces or deletes and their link rows, plus the new values
+ * as jsonb writes them and the new link rows. The free-disk stop reads it
+ * (section 7, M3-ASTRA-13).
  */
 async function bytesAfter(tx: Queryable, campaignId: string, page: LockedPage, writes: readonly FieldWrite[]): Promise<number> {
   const keys = writes.map((w) => w.key);
   const values = writes.flatMap((w) => (w.value === null ? [] : [w.value]));
+  const links = writes.flatMap((w) => ("links" in w && w.links ? w.links : [])).reduce((sum, l) => sum + utf8Bytes(l.sentence.sentence) + LINK_ROW_BYTES, 0);
   const { rows } = await tx.query<{ would: string }>(
     `select ($3::bigint
              - coalesce((select sum(octet_length(f.value::text)) from page_fields f where f.campaign_id = $1 and f.page_id = $2 and f.key = any($4::text[])), 0)
-             + coalesce((select sum(octet_length(v::text)) from jsonb_array_elements($5::jsonb) v), 0))::text as would`,
-    [campaignId, page.id, page.textBytes, keys, JSON.stringify(values)],
+             - coalesce((select sum(octet_length(l.sentence) + ${LINK_ROW_BYTES}) from page_links l where l.campaign_id = $1 and l.source_page_id = $2 and l.source_part = any($4::text[])), 0)
+             + coalesce((select sum(octet_length(v::text)) from jsonb_array_elements($5::jsonb) v), 0)
+             + $6::bigint)::text as would`,
+    [campaignId, page.id, page.textBytes, keys, JSON.stringify(values), links],
   );
   return Number(rows[0]?.would ?? 0);
 }
@@ -239,17 +358,22 @@ async function bytesAfter(tx: Queryable, campaignId: string, page: LockedPage, w
 /**
  * Changes a page's title, Other names and fields, last write winning
  * (section 5.3): `requireWriter()` and the campaign's lock first, then the
- * page's row, the checks against its type, and the free-disk stop when the
- * disk is short and the change would grow the page. A value of null
- * deletes its field with its links. When anything changed, `updated_at`
- * rises and the counted bytes are stored again. Whether anything changed.
+ * page's row, the checks against its type, each pages field's targets
+ * under the policies, and the free-disk stop when the disk is short and
+ * the change would grow the page. A value of null deletes its field with
+ * its links, and a pages field's new value replaces its links. When
+ * anything changed, `updated_at` rises and the counted bytes are stored
+ * again. Whether anything changed.
  */
 export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor, pageId: string, input: PropertiesInput): Promise<boolean> {
   await requireWriter(tx, actor);
   const page = await lockPage(tx, actor.campaign, pageId);
-  const writes = checkedWrites(page.type, input);
+  const checked = checkedWrites(page.type, input);
   const stored = await storedFields(tx, actor.campaign, page.id);
-  const changes = writes.filter((w) => JSON.stringify(stored.get(w.key) ?? null) !== JSON.stringify(w.value));
+  const plain = checked.writes.filter((w) => JSON.stringify(stored.get(w.key) ?? null) !== JSON.stringify(w.value));
+  // A pages field's write always counts as a change, since its rows' sentences are written again. They are charged beside every row the change keeps.
+  const replaced = [...plain.map((w) => w.key), ...checked.pages.map((r) => r.key)];
+  const changes = [...plain, ...(await pagesWrites(tx, actor.campaign, page, checked.pages, replaced, stored))];
   if (changes.length > 0 && !(await deps.disk.free()) && (await bytesAfter(tx, actor.campaign, page, changes)) > page.textBytes) {
     throw new HttpError(507, "storage_full");
   }
@@ -260,6 +384,17 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
   }
   const gone = changes.filter((w) => w.value === null).map((w) => w.key);
   if (gone.length > 0) await deleteFields(tx, actor.campaign, page.id, gone);
+  const relinked = changes.filter((w) => "links" in w && w.links !== undefined);
+  if (relinked.length > 0) {
+    // A field's rows go but those its new value keeps, whose handles are this page's and unique to it.
+    const keeping = relinked.flatMap((w) => ("links" in w && w.links ? w.links.filter((l) => l.kept).map((l) => l.handle) : []));
+    await tx.query("delete from page_links where campaign_id = $1 and source_page_id = $2 and source_part = any($3::text[]) and not (id = any($4::uuid[]))", [
+      actor.campaign,
+      page.id,
+      relinked.map((w) => w.key),
+      keeping,
+    ]);
+  }
   for (const write of changes) {
     if (write.value === null) continue;
     const put = await tx.query(
@@ -268,11 +403,52 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
       [actor.campaign, page.id, write.key, JSON.stringify(write.value), "matchKeys" in write ? write.matchKeys : null],
     );
     if (put.rowCount !== 1) throw new Error("a field of a page held by its write was not stored");
+    if ("links" in write && write.links !== undefined) {
+      await rewriteKeptLinks(tx, actor.campaign, page.id, write.key, write.links.filter((l) => l.kept));
+      await insertFieldLinks(tx, actor.campaign, page.id, write.key, write.links.filter((l): l is NewFieldLink => !l.kept));
+    }
   }
   if (!changed && changes.length === 0) return false;
   await touch(tx, actor.campaign, page.id);
   await storeBytes(tx, deps, actor.campaign, page);
   return true;
+}
+
+/**
+ * Writes the sentences of the rows a pages field keeps, by handle, leaving
+ * each row's target as it is, unread. The page's row lock keeps every
+ * field row in place since `pagesWrites()` found it.
+ */
+async function rewriteKeptLinks(tx: Queryable, campaignId: string, pageId: string, key: string, links: readonly FieldLink[]): Promise<void> {
+  if (links.length === 0) return;
+  const { rowCount } = await tx.query(
+    `update page_links l set sentence = v.s, sentence_at = v.a, sentence_len = v.n
+       from (select u.id, u.s, u.a, u.n from unnest($4::uuid[], $5::text[], $6::int[], $7::int[]) as u (id, s, a, n)) v
+      where l.campaign_id = $1 and l.source_page_id = $2 and l.source_part = $3 and l.id = v.id`,
+    [campaignId, pageId, key, links.map((l) => l.handle), links.map((l) => l.sentence.sentence), links.map((l) => l.sentence.at), links.map((l) => l.sentence.len)],
+  );
+  if (rowCount !== links.length) throw new Error("a pages field's kept links were not all held");
+}
+
+/**
+ * Writes a pages field's new link rows. A target deleted for good since it
+ * was read fails the foreign key, which answers `400 link_refused` naming
+ * the field, as a target that was never there does (section 6, rule 4).
+ */
+async function insertFieldLinks(tx: Queryable, campaignId: string, pageId: string, key: string, links: readonly NewFieldLink[]): Promise<void> {
+  if (links.length === 0) return;
+  try {
+    const { rowCount } = await tx.query(
+      `insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len)
+       select $2, v.id, $1, $3, v.t, v.s, v.a, v.n
+         from (select u.id, u.t, u.s, u.a, u.n from unnest($4::uuid[], $5::uuid[], $6::text[], $7::int[], $8::int[]) as u (id, t, s, a, n)) v`,
+      [campaignId, pageId, key, links.map((l) => l.handle), links.map((l) => l.target), links.map((l) => l.sentence.sentence), links.map((l) => l.sentence.at), links.map((l) => l.sentence.len)],
+    );
+    if (rowCount !== links.length) throw new Error("a pages field's links were not all stored");
+  } catch (err) {
+    if ((err as { code?: unknown }).code === FOREIGN_KEY || (err as { code?: unknown }).code === "23505") throw fieldRefused(key);
+    throw err;
+  }
 }
 
 /** Deletes a page's fields by key, with the links each held, which a pages field's handles name. */

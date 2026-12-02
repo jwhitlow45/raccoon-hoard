@@ -2,6 +2,7 @@ import type { BodyJson } from "#shared/editor/check.ts";
 import type { Audience } from "#shared/pages.ts";
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
+import { applyLinks, linksRefused, planLinks, refusedTargets, type LinkPlan } from "./links.ts";
 import { storeBytes, type PageDeps } from "./pages.ts";
 import { lockWriterRole, writerRole } from "./writer.ts";
 
@@ -10,17 +11,15 @@ import { lockWriterRole, writerRole } from "./writer.ts";
  * compare-and-set on `body_rev`, with a save ID so a retry whose answer
  * was lost reads as done. The route has checked the body with
  * `checkBody()` before this runs, outside the transaction, and answers
- * from server/pages/project.ts once this returns.
- *
- * Links come with commit 5: until then the schema holds no mention or page
- * link, so a body holds no handle, `newLinks` names none the body holds,
- * and there is nothing to sync.
+ * from server/pages/project.ts once this returns. The body's links are
+ * synced with its page's link rows in the same transaction
+ * (server/pages/links.ts), so no body commits beside stale links.
  */
 
 type Actor = { account: string; campaign: string };
 
-/** A save as the route passes it: the revision it starts from, its ID, and the body in its canonical form. */
-export type BodySave = { baseRev: number; saveId: string; doc: BodyJson };
+/** A save as the route passes it: the revision it starts from, its ID, the body in its canonical form, and each new link's target by its handle. */
+export type BodySave = { baseRev: number; saveId: string; doc: BodyJson; newLinks: Readonly<Record<string, string>> };
 
 /** What the save reads of its page before it writes. Never its text: answers come from project.ts. */
 type SavedPage = { bodyRev: number; bodySave: string | null; trashed: boolean; audience: Audience; ownerId: string | null; textBytes: number };
@@ -47,9 +46,18 @@ function applied(page: SavedPage, save: BodySave): boolean {
  * page under the policies, then a save already applied, which answers its
  * revision before the archive, the trash or any target is read, so a lost
  * answer stays a success whatever happened since (OPUS-2, SEC-09). Then
- * the archive, the trash, the free disk, the update from `baseRev`, and
- * the page's counted bytes with its audience's budget. Returns the
- * revision the body now has.
+ * the archive, the trash, the page's row locked, its link rows planned,
+ * each new link's target read under the policies, the free disk, the
+ * update from `baseRev`, the link sync, and the page's counted bytes with
+ * its audience's budget. Returns the revision the body now has.
+ *
+ * The page's row is locked `for no key update` once the archive and the
+ * trash are read, so the properties route, which changes its field rows
+ * under the same lock, cannot change them between the plan and the sync,
+ * while a link's foreign key check, which takes `for key share`, never
+ * waits on it. The lock comes after the archive's read, since in an
+ * archived campaign the write policy, which a locking read meets, admits
+ * no row, and a save already applied must still answer there.
  *
  * Each statement checks that it touched the row it expected. When the
  * update did not, it reads why in the same order, and any other revision
@@ -64,8 +72,13 @@ export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, page
   if (applied(page, save)) return page.bodyRev;
   if (archived) throw new HttpError(409, "campaign_archived");
   if (page.trashed) throw new HttpError(409, "page_in_trash");
+  const locked = await tx.query("select 1 from pages p where p.campaign_id = $1 and p.id = $2 for no key update", [actor.campaign, pageId]);
+  if (locked.rowCount !== 1) return whyNotSaved(tx, actor.campaign, pageId, save);
+  const plan = await planLinks(tx, actor.campaign, pageId, save.doc, save.newLinks);
+  const refused = await refusedTargets(tx, actor.campaign, plan);
+  if (refused.length > 0) throw linksRefused(refused);
   const doc = JSON.stringify(save.doc);
-  if (!(await deps.disk.free()) && (await grows(tx, actor.campaign, pageId, doc))) throw new HttpError(507, "storage_full");
+  if (!(await deps.disk.free()) && (await grows(tx, actor.campaign, pageId, doc, plan))) throw new HttpError(507, "storage_full");
   const saved = await tx.query<{ body_rev: number; text_bytes: number }>(
     `update pages set body = $3::jsonb, body_rev = body_rev + 1, body_save = $4, updated_at = now()
       where campaign_id = $1 and id = $2 and body_rev = $5 and trashed_at is null
@@ -74,18 +87,25 @@ export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, page
   );
   const row = saved.rows[0];
   if (saved.rowCount !== 1 || !row) return whyNotSaved(tx, actor.campaign, pageId, save);
+  await applyLinks(tx, actor.campaign, pageId, plan);
   await storeBytes(tx, deps, actor.campaign, { id: pageId, audience: page.audience, ownerId: page.ownerId, textBytes: row.text_bytes });
   return row.body_rev;
 }
 
 /**
- * Whether storing `doc` would make the page count more bytes, by
- * `hoard_page_bytes()`'s rule, in one read (section 7, M3-ASTRA-13). A
- * save changes only the body until links come with commit 5, so the page
- * grows exactly when the new body's text is longer than the stored one's.
+ * Whether storing `doc` with its planned link rows would make the page
+ * count more bytes, by `hoard_page_bytes()`'s rule, in one read (section
+ * 7, M3-ASTRA-13): the new body's text, the fields' values as they are,
+ * and the link rows as the plan leaves them.
  */
-async function grows(tx: Queryable, campaignId: string, pageId: string, doc: string): Promise<boolean> {
-  const { rowCount } = await tx.query("select 1 from pages p where p.campaign_id = $1 and p.id = $2 and octet_length($3::jsonb::text) > octet_length(p.body::text)", [campaignId, pageId, doc]);
+async function grows(tx: Queryable, campaignId: string, pageId: string, doc: string, plan: LinkPlan): Promise<boolean> {
+  const { rowCount } = await tx.query(
+    `select 1 from pages p where p.campaign_id = $1 and p.id = $2
+        and octet_length($3::jsonb::text)
+            + coalesce((select sum(octet_length(f.value::text)) from page_fields f where f.campaign_id = $1 and f.page_id = $2), 0)
+            + $4::bigint > p.text_bytes`,
+    [campaignId, pageId, doc, plan.bytes],
+  );
   return rowCount === 1;
 }
 

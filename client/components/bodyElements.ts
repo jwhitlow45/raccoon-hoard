@@ -1,5 +1,10 @@
-import { createElement, type ReactNode } from "react";
+import { createElement, Fragment, type MouseEvent, type ReactNode } from "react";
 import { outsideHref } from "#shared/editor/links.ts";
+import type { LinkMap, LinkTarget } from "#shared/pages.ts";
+import { navigate } from "../lib/navigation.ts";
+import { pagePath } from "../lib/router.ts";
+import { markOf } from "../lib/pageWords.ts";
+import { markIconElement } from "./markIcons.ts";
 
 /*
  * A page's body drawn as the editor draws it, without TipTap
@@ -11,14 +16,17 @@ import { outsideHref } from "#shared/editor/links.ts";
  * editor. The body passed the server's check, so this reads it as given,
  * but every element is chosen here and every attribute read into what it
  * may be: a node or mark this does not know draws nothing, and a link that
- * may not open draws as text.
+ * may not open draws as text. A mention or a page link draws as the
+ * editor's views of them do (client/editor/pageLinks.ts): a link to its
+ * target with its Status mark when the page's link map names it among the
+ * body's, else its stored text with nothing to click (section 5.7).
  */
 
 /** Every node type this draws, which are the schema's (`bodyElements.test.ts` holds them to it). */
-export const DRAWN_NODES = ["doc", "paragraph", "text", "hardBreak", "heading", "blockquote", "bulletList", "orderedList", "listItem", "taskList", "taskItem", "horizontalRule", "table", "tableRow", "tableHeader", "tableCell"] as const;
+export const DRAWN_NODES = ["doc", "paragraph", "text", "hardBreak", "heading", "blockquote", "bulletList", "orderedList", "listItem", "taskList", "taskItem", "horizontalRule", "table", "tableRow", "tableHeader", "tableCell", "pageMention"] as const;
 
 /** The marks, outermost first, in the order ProseMirror nests them: the schema's order, since TipTap's link has the higher priority. */
-export const MARK_ORDER = ["link", "bold", "italic"] as const;
+export const MARK_ORDER = ["link", "bold", "italic", "pageLink"] as const;
 
 /** TipTap's table view gives a column with no width of its own this many pixels toward the table's least width. */
 const CELL_MIN_WIDTH = 25;
@@ -28,8 +36,66 @@ const MAX_DEPTH = 32;
 
 type Json = { type?: unknown; attrs?: unknown; content?: unknown; marks?: unknown; text?: unknown };
 type MarkName = (typeof MARK_ORDER)[number];
-type Mark = { type: MarkName; href: string | null };
-type Inline = { node: Json; marks: Mark[] };
+/** A mark as it draws: an outside link's address, or a page link's handle. */
+type Mark = { type: MarkName; href: string | null; handle?: string };
+
+/** How a body's links draw: the targets its reader may read, and their pages' paths in the app. */
+export type BodyLinks = { links: LinkMap; campaignId: string };
+
+/**
+ * The links of the body being drawn. Drawing is synchronous, so the one
+ * call of `bodyElements()` that sets it is the only one reading it.
+ */
+let drawing: BodyLinks | null = null;
+
+/** A body link's target, from the map's `body` entries alone, so a body mark naming a field's handle reads as dead text (OPUS-24). */
+function targetOf(handle: unknown): LinkTarget | null {
+  if (drawing === null || typeof handle !== "string" || !Object.hasOwn(drawing.links, handle)) return null;
+  const target = drawing.links[handle]!;
+  return target.part === "body" ? target : null;
+}
+
+/** A page's path in the app. */
+function pathOf(pageId: string): string {
+  return pagePath(drawing?.campaignId ?? "", pageId);
+}
+
+/** Opens a link's page in the app, unless a modifier key or another button asks the browser to. */
+function opens(path: string) {
+  return (event: MouseEvent) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    navigate(path);
+    window.scrollTo(0, 0);
+  };
+}
+
+/** A target's name with its Status mark, as the editor's views draw it: the name, the icon, and the mark in words for a screen reader. */
+function markedParts(target: LinkTarget): ReactNode[] {
+  const mark = markOf(target.type, target.status);
+  const name = createElement("span", { key: "name", className: "hoard-link-name" }, target.title);
+  if (mark === null) return [name];
+  return [name, createElement(Fragment, { key: "icon" }, markIconElement(mark, 14)), createElement("span", { key: "words", className: "hoard-sr" }, `, ${mark}`)];
+}
+
+/** A mention: its target's title as a link when the reader may read it, else its stored text. */
+function mention(node: Json, key: string): ReactNode {
+  const target = targetOf(attrOf(node, "link"));
+  const text = attrOf(node, "text");
+  const inner =
+    target === null
+      ? typeof text === "string"
+        ? text
+        : ""
+      : createElement(
+          "a",
+          { className: "hoard-mention-link", href: pathOf(target.pageId), "data-hoard-page": target.pageId, "data-mark": markOf(target.type, target.status) ?? undefined, onClick: opens(pathOf(target.pageId)) },
+          markedParts(target),
+        );
+  return createElement("span", { key, className: "hoard-mention", "data-type": "pageMention" }, inner);
+}
+/** An inline node with its marks, and whether it ends a page link's run, where the link's Status mark draws, as in the editor. */
+type Inline = { node: Json; marks: Mark[]; endsLink?: boolean };
 
 function asNode(value: unknown): Json | null {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Json) : null;
@@ -50,9 +116,15 @@ function wholeFrom(value: unknown, min: number): number | null {
 }
 
 /** The elements of a body: its blocks, or nothing when it is no document. */
-export function bodyElements(body: unknown): ReactNode[] {
+export function bodyElements(body: unknown, links: BodyLinks | null = null): ReactNode[] {
   const doc = asNode(body);
-  return doc?.type === "doc" ? blocks(childrenOf(doc), 1) : [];
+  if (doc?.type !== "doc") return [];
+  drawing = links;
+  try {
+    return blocks(childrenOf(doc), 1);
+  } finally {
+    drawing = null;
+  }
 }
 
 function blocks(nodes: Json[], depth: number): ReactNode[] {
@@ -160,6 +232,11 @@ function marksOf(node: Json): Mark[] {
     const mark = asNode(value);
     const type = MARK_ORDER.find((name) => name === mark?.type);
     if (!mark || !type || marks.some((m) => m.type === type)) continue;
+    if (type === "pageLink") {
+      const handle = attrOf(mark, "link");
+      if (typeof handle === "string") marks.push({ type, href: null, handle });
+      continue;
+    }
     if (type !== "link") {
       marks.push({ type, href: null });
       continue;
@@ -179,8 +256,13 @@ function marksOf(node: Json): Mark[] {
  */
 function textblock(nodes: Json[]): ReactNode[] {
   const items: Inline[] = nodes.flatMap((node) =>
-    (node.type === "text" && typeof node.text === "string" && node.text !== "") || node.type === "hardBreak" ? [{ node, marks: marksOf(node) }] : [],
+    (node.type === "text" && typeof node.text === "string" && node.text !== "") || node.type === "hardBreak" || node.type === "pageMention" ? [{ node, marks: marksOf(node) }] : [],
   );
+  const handleOf = (item: Inline | undefined) => item?.marks.find((m) => m.type === "pageLink")?.handle;
+  items.forEach((item, i) => {
+    const handle = handleOf(item);
+    if (handle !== undefined && handleOf(items[i + 1]) !== handle) item.endsLink = true;
+  });
   const out = nested(items, 0, "");
   if (items.at(-1)?.node.type !== "text") out.push(createElement("br", { key: "end" }));
   return out;
@@ -193,13 +275,29 @@ function nested(items: Inline[], depth: number, prefix: string): ReactNode[] {
     const key = `${prefix}${i}`;
     if (!mark) {
       const { node } = items[i]!;
-      out.push(node.type === "text" ? (node.text as string) : createElement("br", { key }));
+      out.push(node.type === "text" ? (node.text as string) : node.type === "pageMention" ? mention(node, key) : createElement("br", { key }));
       i++;
       continue;
     }
     let end = i + 1;
-    while (end < items.length && items[end]!.marks[depth]?.type === mark.type && items[end]!.marks[depth]?.href === mark.href) end++;
+    while (end < items.length && items[end]!.marks[depth]?.type === mark.type && items[end]!.marks[depth]?.href === mark.href && items[end]!.marks[depth]?.handle === mark.handle) end++;
     const inner = nested(items.slice(i, end), depth + 1, `${key}.`);
+    if (mark.type === "pageLink") {
+      // Drawn as the editor draws it: the mark's span, each text in it a link of its own when the reader may read
+      // the target (the editor's decorations), and the Status mark inside the span after the link's last words,
+      // where the editor's widget lands. The mark is the innermost, so `inner` holds one leaf for each item.
+      const target = targetOf(mark.handle);
+      let children = inner;
+      if (target !== null) {
+        const status = markOf(target.type, target.status);
+        const href = pathOf(target.pageId);
+        children = inner.map((leaf, k) => (items[i + k]!.node.type === "text" ? createElement("a", { key: `${key}.${k}a`, className: "hoard-page-link", href, "data-hoard-page": target.pageId, "data-mark": status ?? undefined, onClick: opens(href) }, leaf) : leaf));
+        if (status !== null && items[end - 1]?.endsLink === true) children.push(createElement("span", { key: `${key}.mark`, className: "hoard-link-mark" }, markIconElement(status, 14), createElement("span", { className: "hoard-sr" }, `, ${status}`)));
+      }
+      out.push(createElement("span", { key, "data-type": "pageLink", "data-hoard-page": target?.pageId }, children));
+      i = end;
+      continue;
+    }
     out.push(
       mark.type === "link"
         ? createElement("a", { key, href: mark.href, target: "_blank", rel: "noopener noreferrer" }, inner)

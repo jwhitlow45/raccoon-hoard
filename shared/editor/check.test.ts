@@ -61,6 +61,7 @@ export const EVERY_NODE = doc(
     ],
   },
   p(text("mailto link", [{ type: "link", attrs: { href: "mailto:mira@example.com" } }])),
+  p(text("Ask "), { type: "pageMention", attrs: { link: "5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f", text: "Mira Vell" }, marks: [{ type: "bold" }] }, text(" at "), text("the docks", [{ type: "pageLink", attrs: { link: "0e6f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b" } }])),
 );
 
 test("a body holding every node and mark passes, and its canonical form fills in every default and passes again unchanged", () => {
@@ -167,6 +168,33 @@ test("refuses every node, mark and attribute outside Appendix C, and every value
     ["a deep attribute", doc({ type: "heading", attrs: { level: JSON.parse("[".repeat(60) + "]".repeat(60)) } })],
   ];
   for (const [name, body] of cases) assert.equal(checkBody(body).ok, false, name);
+});
+
+test("a mention holds a handle and its text, and a page link a handle, each bounded as Appendix C gives them", () => {
+  const A = "5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f";
+  const mention = (attrs: Record<string, unknown>) => doc(p({ type: "pageMention", attrs }));
+  assert.ok(checkBody(mention({ link: A, text: "Mira Vell" })).ok);
+  assert.ok(checkBody(mention({ link: A, text: "\u{1F600}".repeat(200) })).ok, "200 code points, four-byte ones included");
+  refused(mention({ link: A, text: "\u{1F600}".repeat(201) }));
+  refused(mention({ link: A, text: "" }));
+  refused(mention({ link: A, text: "Mira\tVell" }), /node outside/);
+  refused(mention({ link: A.toUpperCase(), text: "Mira" }), /node outside/);
+  refused(mention({ link: "5b0f7e2c-1d3a-1c8e-9f21-7a6b5c4d3e2f", text: "Mira" }), /node outside/);
+  refused(mention({ link: A, text: "Mira", pageId: A }), /node outside/);
+  refused(mention({ text: "Mira" }));
+  refused(doc(p({ type: "pageMention", attrs: { link: A, text: "Mira" }, content: [text("x")] })), /node outside/);
+  assert.ok(checkBody(doc(p(text("docks", [{ type: "pageLink", attrs: { link: A } }])))).ok);
+  refused(doc(p(text("docks", [{ type: "pageLink", attrs: { link: "docks" } }]))), /mark outside/);
+  refused(doc(p(text("docks", [{ type: "pageLink", attrs: { link: A, href: "https://example.com/" } }]))), /mark outside/);
+  refused(doc(p(text("docks", [{ type: "pageLink", attrs: { link: A } }, { type: "link", attrs: { href: "https://example.com/" } }]))), /content rules/);
+});
+
+test("a body holds at most 500 distinct handles, mentions' and page links' together, and a handle used twice counts once", () => {
+  const handle = (i: number) => `${i.toString(16).padStart(8, "0")}-0000-4000-8000-000000000000`;
+  const body = (n: number, twice = false) => doc(p(...Array.from({ length: n }, (_, i) => (i % 2 === 0 ? { type: "pageMention", attrs: { link: handle(twice ? 0 : i), text: "M" } } : text(`l${i}`, [{ type: "pageLink", attrs: { link: handle(twice ? 0 : i) } }])))));
+  assert.ok(checkBody(body(500)).ok);
+  refused(body(501), /too many links/);
+  assert.ok(checkBody(body(600, true)).ok);
 });
 
 test("a tab stays in text, as do four-byte characters and right-to-left text", () => {

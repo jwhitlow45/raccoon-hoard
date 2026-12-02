@@ -1,8 +1,10 @@
-import type { AnyExtension } from "@tiptap/core";
+import { Mark, type AnyExtension } from "@tiptap/core";
 import { Link } from "@tiptap/extension-link";
 import { OrderedList, TaskItem, TaskList } from "@tiptap/extension-list";
+import { Mention } from "@tiptap/extension-mention";
 import { Table, TableCell, TableHeader, TableRow } from "@tiptap/extension-table";
 import { StarterKit } from "@tiptap/starter-kit";
+import { findSuggestionMatch, type SuggestionOptions } from "@tiptap/suggestion";
 import { autoLinks, outsideHref } from "./links.ts";
 
 /*
@@ -94,6 +96,76 @@ const PlainTable = Table.extend({
   },
 });
 
+/** A mention's longest stored text, in code points (Appendix C). */
+export const MENTION_TEXT_MAX = 200;
+
+/**
+ * The two ways a writer opens the page menu at the cursor (section 5.7):
+ * `@`, and `[[`, which closes once `]]` is typed. Both stay open across
+ * spaces, so "@Ser Ald" still asks for "Ser Ald". The client's
+ * PageMention adds the menu itself to each.
+ */
+export const PAGE_TRIGGERS: ReadonlyArray<Pick<SuggestionOptions, "char" | "allowSpaces" | "findSuggestionMatch">> = [
+  { char: "@", allowSpaces: true },
+  {
+    char: "[[",
+    allowSpaces: true,
+    findSuggestionMatch: (config) => {
+      const match = findSuggestionMatch(config);
+      return match !== null && match.query.includes("]]") ? null : match;
+    },
+  },
+];
+
+/**
+ * A mention of a page (section 5.7, Appendix C): an inline atom holding a
+ * handle, the `id` of a `page_links` row of the page that holds it, and
+ * the text the writer chose, which every reader without the target reads
+ * as plain text. It never holds the target's page ID. Mention's own
+ * attributes, its Markdown form and its Backspace, which types its
+ * trigger back, are left out. It reads no pasted HTML here: the client's
+ * PageMention reads Hoard's own copies, each as a new handle.
+ */
+export const PageMention = Mention.extend({
+  name: "pageMention",
+  addAttributes() {
+    return { link: { default: null }, text: { default: null } };
+  },
+  parseHTML() {
+    return [];
+  },
+  renderHTML({ node }) {
+    return ["span", { "data-type": "pageMention" }, String(node.attrs.text ?? "")];
+  },
+  renderText({ node }) {
+    return String(node.attrs.text ?? "");
+  },
+  addKeyboardShortcuts() {
+    return {};
+  },
+}).configure({ suggestions: [...PAGE_TRIGGERS] });
+
+/**
+ * A page link on typed text (section 5.7, Appendix C): a mark holding a
+ * handle as a mention does, over the words the writer typed. It excludes
+ * an outside link, both ways, and does not grow as typing goes on at its
+ * end. Like PageMention, it reads no pasted HTML here.
+ */
+export const PageLink = Mark.create({
+  name: "pageLink",
+  inclusive: false,
+  excludes: "link",
+  addAttributes() {
+    return { link: { default: null } };
+  },
+  parseHTML() {
+    return [];
+  },
+  renderHTML() {
+    return ["span", { "data-type": "pageLink" }, 0];
+  },
+});
+
 /**
  * Appendix C's extensions. TrailingNode is left out, since its empty
  * paragraph after a closing table or list would change a page by opening
@@ -127,4 +199,6 @@ export const editorExtensions: readonly AnyExtension[] = [
   TableRow,
   plainCell(TableHeader),
   plainCell(TableCell),
+  PageMention,
+  PageLink,
 ];

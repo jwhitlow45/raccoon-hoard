@@ -4,26 +4,53 @@ import { after, before, test } from "node:test";
 import fc from "fast-check";
 import pg from "pg";
 import { runSettings } from "#core/testing/property.ts";
-import { PAGE_LIST_SIZE, type FieldValue, type LinkMap, type Page as PageAnswer, type PageCounts, type PageListRow, type PageSort } from "#shared/pages.ts";
+import {
+  LINKED_FROM_PAGES,
+  LINKED_FROM_SENTENCES,
+  MATCH_MAX,
+  matchKey,
+  nameKeys,
+  PAGE_LIST_SIZE,
+  PropertiesBody,
+  type FieldValue,
+  type LinkedFromAnswer,
+  type LinkMap,
+  type MatchAnswer,
+  type MatchRow,
+  type Page as PageAnswer,
+  type PageCounts,
+  type PageListRow,
+  type PagePreview,
+  type PageSort,
+} from "#shared/pages.ts";
 import { PAGE_TYPE_KEYS, type PageType } from "#shared/pageTypes.ts";
+import { HttpError } from "../auth/http.ts";
+import type { SlowLimits } from "../auth/ratelimit.ts";
 import { withScope } from "../campaigns/scope.ts";
+import { FreeDisk } from "../disk.ts";
 import { EMPTY_BODY, insertAccount, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
-import { projectCounts, projectList, projectPage, projectProperties, type ListAnswer } from "./project.ts";
+import { setProperties, type PageDeps } from "./pages.ts";
+import { projectCounts, projectLinkedFrom, projectList, projectMatches, projectPage, projectPreview, projectProperties, type ListAnswer } from "./project.ts";
 
 /**
  * The projection against an independent visibility model
  * (docs/design/m3-pages.md, section 12, Projection, M3-ASTRA-06, SEC-05,
- * OPUS-6), as far as commit 2 builds it: the page answer with its fields
- * and link map, the properties answer, the counts and the lists with their
- * cursors. Random campaigns, members of every role or none, archives,
+ * OPUS-6), as far as commits 2 and 5 build it: the page answer with its
+ * fields and link map, the properties answer, the counts, the lists with
+ * their cursors, the page menu's matches, previews and Linked from. Random
+ * campaigns, members of every role or none, archives,
  * pages of both audiences owned by members, former members and members
  * whose role changed since, in the trash or not, with Status and Other
  * names, and links from readable sources to unreadable, trashed, deleted
  * and detached targets. Every output of project.ts, run as the app's role,
  * must equal the model's for every account in every campaign scope, and a
  * change confined to rows an account cannot read must change none of its
- * answers. The model reads nothing from the database: it is written from
- * section 2's R and section 4's answers alone.
+ * answers. Writers then change Location fields through the properties
+ * write, keeping entries by handle and adding pages (D-261202-38): each
+ * keep or refusal must be the model's, a kept link whatever its target,
+ * and every answer must still equal the model's. The model reads nothing
+ * from the database but the handles a write makes: it is written from
+ * section 2's R, section 4's answers and section 5.3's field rules alone.
  */
 
 const { seed, runs } = runSettings(process.env);
@@ -64,7 +91,7 @@ type PageModel = {
   updatedAt: number;
   fields: Record<string, FieldValue>;
 };
-type LinkModel = { source: number; handle: string; target: number | null; part: string; detached: boolean };
+type LinkModel = { source: number; handle: string; target: number | null; part: string; detached: boolean; sentence: string; at: number; length: number };
 type World = { campaigns: Array<{ id: string; roles: Array<Role | null>; archived: boolean }>; pages: PageModel[]; links: LinkModel[] };
 
 const titleShape = fc.array(fc.constantFrom("a", "b"), { minLength: 1, maxLength: 2 }).map((t) => t.join(""));
@@ -88,6 +115,9 @@ const worldShape = fc.record({
 });
 
 type Shape<A> = A extends fc.Arbitrary<infer T> ? T : never;
+
+/** A Location field write by one account: which page by place, which of its entries it keeps, and a page it adds by place. */
+const writeShape = fc.record({ account: fc.nat({ max: ACCOUNTS - 1 }), page: fc.nat(), keep: fc.array(fc.boolean(), { maxLength: 3 }), add: fc.option(fc.nat(), { nil: null }) });
 
 /** A change to rows one account cannot read: which page by place, and what. */
 const changeShape = fc.record({ account: fc.nat({ max: ACCOUNTS - 1 }), campaign: fc.nat({ max: 1 }), pick: fc.nat(), what: fc.constantFrom("retitle", "trash", "untrash", "retype", "field", "delete", "add", "link") });
@@ -114,30 +144,47 @@ async function seedWorld(shape: Shape<typeof worldShape>): Promise<World> {
     // A link's target is in its source's campaign, as the foreign key holds it. Another campaign's page is named only by the reads below.
     const sameCampaign = pages.flatMap((p, i) => (p.campaign === pages[source]!.campaign ? [i] : []));
     const target = l.target === null ? null : (sameCampaign[l.target % sameCampaign.length] ?? null);
-    const link: LinkModel = { source, handle: randomUUID(), target, part: l.part, detached: l.detached };
+    const handle = randomUUID();
+    const link: LinkModel = { source, handle, target, part: l.part, detached: l.detached, sentence: `Sentence ${handle.slice(0, 8)}`, at: 0, length: 1 };
     await insertModelLink(campaigns, pages, link);
     links.push(link);
+  }
+  // A Location row of a page whose type has the field is one of its entries, detached or not, with a text of its own.
+  for (const [i, page] of pages.entries()) {
+    if (!LOCATED.includes(page.type)) continue;
+    const entries = links.filter((l) => l.source === i && l.part === "location").map((l, n) => ({ link: l.handle, text: `T${n}` }));
+    if (entries.length === 0) continue;
+    page.fields.location = entries;
+    await owner.query("insert into page_fields (campaign_id, page_id, key, value) values ($1, $2, 'location', $3)", [campaigns[page.campaign]!.id, page.id, JSON.stringify(entries)]);
   }
   return { campaigns, pages, links };
 }
 
+/** The types with a Location field of one place (Appendix B). */
+const LOCATED: readonly PageType[] = ["person", "character"];
+
 async function insertModelPage(campaigns: World["campaigns"], page: PageModel): Promise<void> {
   await owner.query(
     `insert into pages (id, campaign_id, type, title, title_keys, audience, owner_id, created_by, body, updated_at, trashed_at)
-     values ($1, $2, $3, $4, '{}', $5, $6, $6, $7, $8, case when $9 then now() end)`,
-    [page.id, campaigns[page.campaign]!.id, page.type, page.title, page.owner === null ? "dms" : "author", page.owner === null ? null : accounts[page.owner], JSON.stringify(EMPTY_BODY), new Date(page.updatedAt), page.trashed],
+     values ($1, $2, $3, $4, $10, $5, $6, $6, $7, $8, case when $9 then now() end)`,
+    [page.id, campaigns[page.campaign]!.id, page.type, page.title, page.owner === null ? "dms" : "author", page.owner === null ? null : accounts[page.owner], JSON.stringify(EMPTY_BODY), new Date(page.updatedAt), page.trashed, nameKeys(page.title)],
   );
   for (const [key, value] of Object.entries(page.fields)) {
-    await owner.query("insert into page_fields (campaign_id, page_id, key, value) values ($1, $2, $3, $4)", [campaigns[page.campaign]!.id, page.id, key, JSON.stringify(value)]);
+    await owner.query("insert into page_fields (campaign_id, page_id, key, value, match_keys) values ($1, $2, $3, $4, $5)", [campaigns[page.campaign]!.id, page.id, key, JSON.stringify(value), namesKeys(key, value)]);
   }
+}
+
+/** The keys an Other names row matches by, as the properties route stores them, or null for any other field. */
+function namesKeys(key: string, value: FieldValue): string[] | null {
+  return key === "other_names" && Array.isArray(value) ? [...new Set((value as string[]).flatMap((n) => nameKeys(n)))] : null;
 }
 
 async function insertModelLink(campaigns: World["campaigns"], pages: PageModel[], link: LinkModel): Promise<void> {
   const source = pages[link.source]!;
   await owner.query(
     `insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, detached_at)
-     values ($1, $2, $3, $4, $5, 'A sentence', 0, 1, case when $6 then now() end)`,
-    [source.id, link.handle, campaigns[source.campaign]!.id, link.part, link.target === null ? null : pages[link.target]!.id, link.detached],
+     values ($1, $2, $3, $4, $5, $7, $8, $9, case when $6 then now() end)`,
+    [source.id, link.handle, campaigns[source.campaign]!.id, link.part, link.target === null ? null : pages[link.target]!.id, link.detached, link.sentence, link.at, link.length],
   );
 }
 
@@ -213,6 +260,77 @@ function listOf(w: World, account: number, campaign: number, type: PageType, sor
   return { pages, after: rows.length > PAGE_LIST_SIZE ? (pages.at(-1)?.id ?? null) : null };
 }
 
+/** What the page menu answers (section 5.7): matches by key in the model's order, or the pages changed last for an empty key, and whether any match's key is the text's. */
+function matchesOf(w: World, account: number, campaign: number, q: string, types: PageType[] | undefined): MatchAnswer {
+  const key = matchKey(q);
+  const status = (p: PageModel) => (typeof p.fields.status === "string" ? p.fields.status : null);
+  const pool = w.pages.filter((p) => readable(w, account, campaign, p) && !p.trashed && (types === undefined || types.includes(p.type)));
+  if (key === "") {
+    const pages = pool
+      .sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? 1 : -1))
+      .slice(0, MATCH_MAX)
+      .map((p) => ({ id: p.id, title: p.title, type: p.type, status: status(p), name: null }));
+    return { pages, exact: false };
+  }
+  const names = (p: PageModel) => (Array.isArray(p.fields.other_names) ? (p.fields.other_names as string[]) : []);
+  const ranked = pool.flatMap((p) => {
+    const titleKeys = nameKeys(p.title);
+    const nameKeyList = names(p).flatMap((n) => nameKeys(n));
+    const byTitle = titleKeys.some((k) => k.startsWith(key));
+    const byName = nameKeyList.some((k) => k.startsWith(key));
+    if (!byTitle && !byName) return [];
+    const exact = titleKeys.includes(key) || nameKeyList.includes(key);
+    const rank = titleKeys[0]?.startsWith(key) ? 0 : byTitle ? 1 : 2;
+    const name = byTitle ? null : (names(p).find((n) => nameKeys(n).some((k) => k.startsWith(key))) ?? null);
+    return [{ p, exact, rank, name }];
+  });
+  ranked.sort((a, b) => Number(b.exact) - Number(a.exact) || a.rank - b.rank || [...a.p.title].length - [...b.p.title].length || (a.p.title < b.p.title ? -1 : a.p.title > b.p.title ? 1 : 0) || (a.p.id < b.p.id ? -1 : 1));
+  const pages: MatchRow[] = ranked.slice(0, MATCH_MAX).map(({ p, name }) => ({ id: p.id, title: p.title, type: p.type, status: status(p), name }));
+  return { pages, exact: ranked.some((r) => r.exact) };
+}
+
+/** A hover preview (section 5.8): a readable page outside the trash. Every model page's body is empty. */
+function previewOf(w: World, account: number, campaign: number, id: string): PagePreview | null {
+  const p = w.pages.find((page) => page.id === id);
+  if (!p || !readable(w, account, campaign, p) || p.trashed) return null;
+  return { title: p.title, type: p.type, status: typeof p.fields.status === "string" ? p.fields.status : null, otherNames: Array.isArray(p.fields.other_names) ? (p.fields.other_names as string[]) : [], excerpt: "" };
+}
+
+/** Linked from (section 5.8): readable sources outside the trash, not the page itself, through attached links, by title, 3 sentences each. */
+function linkedFromOf(w: World, account: number, campaign: number, id: string): LinkedFromAnswer | null {
+  const index = w.pages.findIndex((p) => p.id === id);
+  const target = w.pages[index];
+  if (!target || !readable(w, account, campaign, target)) return null;
+  const bySource = new Map<number, LinkModel[]>();
+  for (const l of w.links) {
+    const source = w.pages[l.source]!;
+    if (l.target !== index || l.detached || l.source === index || !readable(w, account, campaign, source) || source.trashed) continue;
+    bySource.set(l.source, [...(bySource.get(l.source) ?? []), l]);
+  }
+  const sources = [...bySource.keys()].sort((a, b) => {
+    const [x, y] = [w.pages[a]!, w.pages[b]!];
+    return x.title < y.title ? -1 : x.title > y.title ? 1 : x.id < y.id ? -1 : 1;
+  });
+  const links = sources.slice(0, LINKED_FROM_PAGES).flatMap((i) => {
+    const p = w.pages[i]!;
+    const own = bySource.get(i)!.sort((a, b) => Number(a.part !== "body") - Number(b.part !== "body") || (a.handle < b.handle ? -1 : 1));
+    return own.slice(0, LINKED_FROM_SENTENCES).map((l) => ({ pageId: p.id, title: p.title, type: p.type, status: typeof p.fields.status === "string" ? p.fields.status : null, sentence: l.sentence, at: l.at, length: l.length }));
+  });
+  return { links, more: Math.max(0, sources.length - LINKED_FROM_PAGES) };
+}
+
+/** The page menu's questions each account asks: empty, by each letter and pair, in another case, with no match, and for a pages field's types. */
+const QUERIES: Array<[string, PageType[] | undefined]> = [
+  ["", undefined],
+  ["a", undefined],
+  ["B", undefined],
+  ["ab", undefined],
+  ["b a", undefined],
+  ["zz", undefined],
+  ["", ["place"]],
+  ["a", ["place", "character"]],
+];
+
 /** Every answer of the projection one account receives in one campaign's scope, as the projection and as the model give it. */
 async function answers(w: World, account: number, campaign: number, cursors: string[], ids: string[]): Promise<{ got: unknown; want: unknown }> {
   const lists: Array<[PageType, PageSort, string | undefined]> = [];
@@ -225,7 +343,11 @@ async function answers(w: World, account: number, campaign: number, cursors: str
     const counts = await projectCounts(tx, id);
     const listed: ListAnswer[] = [];
     for (const [type, sort, after] of lists) listed.push(await projectList(tx, id, { type, sort, after }));
-    return { pages, counts, lists: listed };
+    const matches: MatchAnswer[] = [];
+    for (const [q, types] of QUERIES) matches.push(await projectMatches(tx, id, q, types));
+    const around: unknown[] = [];
+    for (const pageId of ids) around.push([await projectPreview(tx, id, pageId), await projectLinkedFrom(tx, id, pageId)]);
+    return { pages, counts, lists: listed, matches, around };
   });
   const want = {
     pages: ids.map((id) => {
@@ -234,8 +356,74 @@ async function answers(w: World, account: number, campaign: number, cursors: str
     }),
     counts: countsOf(w, account, campaign),
     lists: lists.map(([type, sort, after]) => listOf(w, account, campaign, type, sort, after)),
+    matches: QUERIES.map(([q, types]) => matchesOf(w, account, campaign, q, types)),
+    around: ids.map((id) => [previewOf(w, account, campaign, id), linkedFromOf(w, account, campaign, id)]),
   };
   return { got, want };
+}
+
+/** The properties write's own needs, a disk with room and caps past what a test writes. Its rate limits are a route's, never reached here. */
+const DEPS: PageDeps = {
+  limits: null as unknown as SlowLimits,
+  config: { PAGES_PER_CAMPAIGN: 5_000, PAGES_PER_PLAYER: 100, NEW_PAGES_PER_DAY: 500, PAGE_BYTES_DMS: 268_435_456, PAGE_BYTES_PER_PLAYER: 2_097_152 },
+  disk: new FreeDisk(undefined, async () => ({ bavail: 1n << 40n, bsize: 1n })),
+};
+
+/**
+ * One Location write through the properties write as `write.account`
+ * (section 5.3, D-261202-38): the entries it keeps by handle and the page
+ * it adds, or null when it keeps and adds nothing. The model says first
+ * whether it is refused, and how: past the field's one page, a handle that
+ * is no attached Location row of the page, or a page the writer cannot
+ * read in this campaign or of another type. A kept link stays whatever its
+ * target, unread. Skipped when the account cannot write the page.
+ */
+async function writeLocation(w: World, write: Shape<typeof writeShape>, n: number): Promise<void> {
+  const index = write.page % w.pages.length;
+  const page = w.pages[index]!;
+  if (page.campaign < 0 || !LOCATED.includes(page.type) || page.trashed || !writable(w, write.account, page.campaign, page)) return;
+  const entries = (Array.isArray(page.fields.location) ? page.fields.location : []) as Array<{ link: string; text: string }>;
+  const kept = entries.filter((_, i) => write.keep[i] ?? true);
+  const added = write.add === null ? null : w.pages[write.add % w.pages.length]!;
+  if (kept.length === 0 && added === null && entries.length === 0) return;
+  const request = [...kept.map((e) => ({ link: e.link })), ...(added === null ? [] : [{ pageId: added.id }])];
+  const rowOf = (handle: string) => w.links.find((l) => l.source === index && l.part === "location" && l.handle === handle);
+  const refusal =
+    request.length > 1
+      ? "invalid_body"
+      : kept.some((e) => rowOf(e.link) === undefined || rowOf(e.link)!.detached) ||
+          (added !== null && (added.campaign !== page.campaign || !readable(w, write.account, page.campaign, added) || added.type !== "place"))
+        ? "link_refused"
+        : null;
+  const scope = { account: accounts[write.account]!, campaign: w.campaigns[page.campaign]!.id };
+  const input = PropertiesBody.parse({ fields: { location: request.length === 0 ? null : request } });
+  const outcome = await withScope(app, scope, (tx) => setProperties(tx, DEPS, scope, page.id, input)).then(
+    () => null,
+    (err: unknown) => {
+      if (err instanceof HttpError) return err.code;
+      throw err;
+    },
+  );
+  assert.equal(outcome, refusal, `a Location write by account ${write.account} keeping ${kept.length} and adding ${added === null ? "none" : added.title}`);
+  if (refusal !== null) return;
+  const keptHandles = new Set(kept.map((e) => e.link));
+  w.links = w.links.filter((l) => !(l.source === index && l.part === "location" && !keptHandles.has(l.handle)));
+  // One entry at most, so its sentence is the label and its text whole.
+  for (const e of kept) Object.assign(rowOf(e.link)!, { sentence: `Location: ${e.text}`, at: 10, length: e.text.length });
+  if (added === null) {
+    if (kept.length === 0) delete page.fields.location;
+    else page.fields.location = kept;
+  } else {
+    // The handle a new page gets is the write's own, so it is the one thing the model reads back.
+    const { rows } = await owner.query<{ id: string }>("select id from page_links where source_page_id = $1 and source_part = 'location'", [page.id]);
+    assert.equal(rows.length, 1);
+    const handle = rows[0]!.id;
+    w.links.push({ source: index, handle, target: w.pages.indexOf(added), part: "location", detached: false, sentence: `Location: ${added.title}`, at: 10, length: added.title.length });
+    page.fields.location = [{ link: handle, text: added.title }];
+  }
+  // The write's own time, set apart from every other page's so the lists sort as the model does.
+  page.updatedAt = BASE + 40_000 + n * 1_000;
+  await owner.query("update pages set updated_at = $2 where id = $1", [page.id, new Date(page.updatedAt)]);
 }
 
 /** A page ID no page has, which every scope reads as missing. */
@@ -264,7 +452,7 @@ async function changeUnreadable(w: World, change: Shape<typeof changeShape>): Pr
     case "retitle":
       page.title = page.title === "a" ? "b" : "a";
       page.updatedAt += 1_000;
-      await owner.query("update pages set title = $2, updated_at = $3 where id = $1", [page.id, page.title, new Date(page.updatedAt)]);
+      await owner.query("update pages set title = $2, title_keys = $4, updated_at = $3 where id = $1", [page.id, page.title, new Date(page.updatedAt), nameKeys(page.title)]);
       return true;
     case "trash":
     case "untrash":
@@ -277,7 +465,7 @@ async function changeUnreadable(w: World, change: Shape<typeof changeShape>): Pr
       return true;
     case "field":
       page.fields.other_names = ["b"];
-      await owner.query("insert into page_fields (campaign_id, page_id, key, value) values ($1, $2, 'other_names', '[\"b\"]') on conflict (page_id, key) do update set value = excluded.value", [campaignId, page.id]);
+      await owner.query("insert into page_fields (campaign_id, page_id, key, value, match_keys) values ($1, $2, 'other_names', '[\"b\"]', '{b}') on conflict (page_id, key) do update set value = excluded.value, match_keys = excluded.match_keys", [campaignId, page.id]);
       return true;
     case "delete":
       await owner.query("delete from pages where id = $1", [page.id]);
@@ -287,7 +475,8 @@ async function changeUnreadable(w: World, change: Shape<typeof changeShape>): Pr
       return true;
     case "link": {
       const target = w.pages.findIndex((p) => p.campaign === page.campaign && p.id !== page.id);
-      const link: LinkModel = { source: index, handle: randomUUID(), target: target < 0 ? null : target, part: "body", detached: false };
+      const handle = randomUUID();
+      const link: LinkModel = { source: index, handle, target: target < 0 ? null : target, part: "body", detached: false, sentence: `Sentence ${handle.slice(0, 8)}`, at: 0, length: 1 };
       await insertModelLink(c, w.pages, link);
       w.links.push(link);
       return true;
@@ -297,7 +486,9 @@ async function changeUnreadable(w: World, change: Shape<typeof changeShape>): Pr
 }
 
 /** Two DM pages that account 0 cannot read: delete the first, then add a field and a link by the pick that found it. */
-const DELETE_THEN_CHANGE: [Shape<typeof worldShape>, number[], Array<Shape<typeof changeShape>>] = [
+type Example = [Shape<typeof worldShape>, number[], Array<Shape<typeof changeShape>>, Array<Shape<typeof writeShape>>];
+
+const DELETE_THEN_CHANGE: Example = [
   {
     campaigns: [
       { roles: [null, "dm", "player", null, null], archived: false },
@@ -315,11 +506,77 @@ const DELETE_THEN_CHANGE: [Shape<typeof worldShape>, number[], Array<Shape<typeo
     { account: 0, campaign: 0, pick: 0, what: "field" },
     { account: 0, campaign: 0, pick: 0, what: "link" },
   ],
+  [],
 ];
 
-test("every output of the projection equals the model's for every account in every scope, and changes to rows an account cannot read change none of its answers", async () => {
+/** A DM page linked from a trashed DM page, from itself, by a detached link and from a Player's page, each of which Linked from leaves out, and by Other names the menu finds. */
+const LINKED_FROM_EXAMPLE: Example = [
+  {
+    campaigns: [
+      { roles: ["dm", "player", null, null, null], archived: false },
+      { roles: [null, null, null, null, null], archived: false },
+    ],
+    pages: [
+      { campaign: 0, type: "person", title: "a", owner: null, trashed: false, updatedAt: 1, status: "dead", otherNames: ["ba"] },
+      { campaign: 0, type: "person", title: "b", owner: null, trashed: true, updatedAt: 2, status: null, otherNames: null },
+      { campaign: 0, type: "place", title: "ab", owner: null, trashed: false, updatedAt: 3, status: null, otherNames: null },
+      { campaign: 0, type: "person", title: "bb", owner: 1, trashed: false, updatedAt: 4, status: null, otherNames: null },
+    ],
+    links: [
+      { source: 1, target: 0, part: "body", detached: false },
+      { source: 0, target: 0, part: "body", detached: false },
+      { source: 2, target: 0, part: "body", detached: true },
+      { source: 2, target: 0, part: "location", detached: false },
+      { source: 3, target: 0, part: "body", detached: false },
+    ],
+  },
+  [],
+  [{ account: 0, campaign: 0, pick: 0, what: "link" }],
+  [],
+];
+
+/**
+ * Location links its writer cannot read: a DM page's to a Player's place,
+ * a Player's page's to a DM place and a dead one, each kept by its handle,
+ * then a place in the trash put in the DM page's Location in place of its
+ * link, and a detached entry and a place the Player cannot read refused.
+ */
+const KEPT_EXAMPLE: Example = [
+  {
+    campaigns: [
+      { roles: ["dm", "player", null, null, null], archived: false },
+      { roles: [null, null, null, null, null], archived: false },
+    ],
+    pages: [
+      { campaign: 0, type: "person", title: "a", owner: null, trashed: false, updatedAt: 1, status: null, otherNames: null },
+      { campaign: 0, type: "place", title: "b", owner: 1, trashed: false, updatedAt: 2, status: null, otherNames: null },
+      { campaign: 0, type: "place", title: "ab", owner: null, trashed: true, updatedAt: 3, status: null, otherNames: null },
+      { campaign: 0, type: "character", title: "bb", owner: 1, trashed: false, updatedAt: 4, status: null, otherNames: null },
+      { campaign: 0, type: "person", title: "ba", owner: 1, trashed: false, updatedAt: 5, status: null, otherNames: null },
+      { campaign: 0, type: "character", title: "aa", owner: null, trashed: false, updatedAt: 6, status: null, otherNames: null },
+    ],
+    links: [
+      { source: 0, target: 1, part: "location", detached: false },
+      { source: 3, target: 2, part: "location", detached: false },
+      { source: 4, target: null, part: "location", detached: false },
+      { source: 5, target: 2, part: "location", detached: true },
+    ],
+  },
+  [],
+  [{ account: 0, campaign: 0, pick: 1, what: "retitle" }],
+  [
+    { account: 0, page: 0, keep: [true], add: null },
+    { account: 1, page: 3, keep: [true], add: null },
+    { account: 1, page: 4, keep: [true], add: null },
+    { account: 0, page: 5, keep: [true], add: null },
+    { account: 1, page: 4, keep: [false], add: 2 },
+    { account: 0, page: 0, keep: [false], add: 2 },
+  ],
+];
+
+test("every output of the projection equals the model's for every account in every scope, after Location writes that keep links by handle, and changes to rows an account cannot read change none of its answers", async () => {
   await fc.assert(
-    fc.asyncProperty(worldShape, fc.array(fc.nat(), { maxLength: 2 }), fc.array(changeShape, { minLength: 1, maxLength: 3 }), async (shape, cursorPicks, changes) => {
+    fc.asyncProperty(worldShape, fc.array(fc.nat(), { maxLength: 2 }), fc.array(changeShape, { minLength: 1, maxLength: 3 }), fc.array(writeShape, { maxLength: 3 }), async (shape, cursorPicks, changes, writes) => {
       const w = await seedWorld(shape);
       // Cursors from any page, readable or not, the other campaign's included, and one that is no page's.
       const cursors = [...cursorPicks.map((n) => w.pages[n % w.pages.length]!.id), randomUUIDFixed];
@@ -328,6 +585,15 @@ test("every output of the projection equals the model's for every account in eve
         for (let campaign = 0; campaign < 2; campaign++) {
           const { got, want } = await answers(w, account, campaign, cursors, ids());
           assert.deepEqual(got, want, `account ${account} in campaign ${campaign}`);
+        }
+      }
+      for (const [n, write] of writes.entries()) await writeLocation(w, write, n);
+      if (writes.length > 0) {
+        for (let account = 0; account < ACCOUNTS; account++) {
+          for (let campaign = 0; campaign < 2; campaign++) {
+            const { got, want } = await answers(w, account, campaign, cursors, ids());
+            assert.deepEqual(got, want, `account ${account} in campaign ${campaign} after the Location writes`);
+          }
         }
       }
       for (const change of changes) {
@@ -340,6 +606,6 @@ test("every output of the projection equals the model's for every account in eve
         assert.deepEqual(now.got, now.want, `account ${change.account} after a ${change.what}`);
       }
     }),
-    { seed, numRuns: runs ?? 25, examples: [DELETE_THEN_CHANGE] },
+    { seed, numRuns: runs ?? 25, examples: [DELETE_THEN_CHANGE, LINKED_FROM_EXAMPLE, KEPT_EXAMPLE] },
   );
 });

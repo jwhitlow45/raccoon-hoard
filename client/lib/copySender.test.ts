@@ -38,6 +38,17 @@ class Server {
   readonly pages = new Map<string, { rev: number; body: string; lastSave: string | null; type: string; fields: Record<string, unknown>; title: string; names: string[]; canEdit: boolean }>();
   readonly sent: string[] = [];
   offline = false;
+  /** New links whose targets the server refuses, as for a page gone, and the last body each page stored. */
+  readonly refused = new Set<string>();
+  readonly stored = new Map<string, unknown>();
+  /** A handle every save is refused for, as from a server that refuses without end. */
+  refuseAlways: string | null = null;
+  /** Fields the page's type no longer has. */
+  readonly gone = new Set(["status"]);
+  /** Every save refused as past its audience's bytes. */
+  spaceFull = false;
+  /** Each save's `newLinks`, in the order they came. */
+  readonly newLinks: Array<Record<string, string>> = [];
 
   add(id: string, rev = 0): void {
     this.pages.set(id, { rev, body: "", lastSave: null, type: "place", fields: {}, title: "Saltmere", names: [], canEdit: true });
@@ -53,12 +64,18 @@ class Server {
 
   save(id: string, req: SaveRequest): { bodyRev: number } {
     this.sent.push(`save ${id} ${req.baseRev} ${textOf(req.doc)} ${req.saveId}`);
+    this.newLinks.push(req.newLinks);
     if (this.offline) throw new ApiError(0, "network", null);
     const p = this.pages.get(id);
     if (!p) throw new ApiError(404, "not_found", null);
     if (!p.canEdit) throw new ApiError(403, "read_only", null);
     if (p.lastSave === req.saveId && p.rev === req.baseRev + 1) return { bodyRev: p.rev };
     if (p.rev !== req.baseRev) throw new ApiError(409, "page_changed", null, { bodyRev: p.rev });
+    if (this.refuseAlways !== null) throw new ApiError(400, "link_refused", null, { links: [this.refuseAlways] });
+    if (this.spaceFull) throw new ApiError(409, "page_space", null, { max: 1, cap: "campaign" });
+    const refused = Object.keys(req.newLinks).filter((h) => this.refused.has(h) && JSON.stringify(req.doc).includes(h));
+    if (refused.length > 0) throw new ApiError(400, "link_refused", null, { links: refused.sort() });
+    this.stored.set(id, req.doc);
     p.rev += 1;
     p.body = textOf(req.doc);
     p.lastSave = req.saveId;
@@ -69,7 +86,7 @@ class Server {
     this.sent.push(`props ${id} ${JSON.stringify(props)}`);
     const p = this.pages.get(id);
     if (!p) throw new ApiError(404, "not_found", null);
-    for (const key of Object.keys(props.fields ?? {})) if (key === "status") throw new ApiError(400, "invalid_body", null, { field: "fields.status" });
+    for (const key of Object.keys(props.fields ?? {})) if (this.gone.has(key)) throw new ApiError(400, "invalid_body", null, { field: `fields.${key}` });
     if (props.title !== undefined) p.title = props.title;
     if (props.otherNames !== undefined) p.names = [...props.otherNames];
     Object.assign(p.fields, props.fields ?? {});
@@ -551,3 +568,75 @@ test("the run reads a properties-only copy under hoard.storage, after a page scr
   );
 });
 
+
+test("a background send that meets link_refused turns those links into plain text in the copy, sends again, and leaves a line for the page's next opening", async () => {
+  const { store, epochs, server, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  const gone = "aaaaaaaa-0000-4000-8000-000000000001";
+  const kept = "aaaaaaaa-0000-4000-8000-000000000002";
+  const page = "bbbbbbbb-0000-4000-8000-000000000001";
+  const doc: BodyJson = {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text: "Ask " }, { type: "pageMention", attrs: { link: gone, text: "Mira Vell" } }, { type: "text", text: " and " }, { type: "pageMention", attrs: { link: kept, text: "Corin" } }] }],
+  };
+  server.refused.add(gone);
+  await keep(store, epochs, P1, edits({ pending: { baseRev: 0, saveId: SAVE_A, doc, newLinks: { [gone]: page, [kept]: page } } }));
+  await sender.run();
+  const savedDoc = JSON.stringify(server.stored.get(P1));
+  assert.ok(savedDoc.includes('"text":"Ask Mira Vell and "') && !savedDoc.includes(gone), "the refused mention went as its text, joined with the text around it");
+  assert.ok(savedDoc.includes(kept), "the other link stayed");
+  const saves = server.sent.filter((s) => s.startsWith("save"));
+  assert.equal(saves.length, 2, "refused once, then sent again");
+  assert.deepEqual(server.newLinks.at(-1), { [kept]: page }, "the resend names only the links it still makes");
+  const left = store.copies(BREE);
+  assert.deepEqual(left.map((c) => c.edits.lines), [["Mira Vell isn't available, so its link became plain text."]], "the copy stays only for its line");
+  assert.equal(left[0]?.edits.body, null);
+});
+
+test("a server that answers link_refused without end gets 5 sends of the body, then the copy waits as refused", async () => {
+  const { store, epochs, server, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  server.refuseAlways = "aaaaaaaa-0000-4000-8000-000000000009";
+  const doc: BodyJson = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Ask the harbor" }] }] };
+  await keep(store, epochs, P1, edits({ pending: { baseRev: 0, saveId: SAVE_A, doc, newLinks: {} } }));
+  await sender.run();
+  assert.equal(server.sent.filter((s) => s.startsWith("save")).length, 6, "the pending save, then 5 tries of the body");
+  assert.deepEqual(store.copies(BREE).map((c) => [c.edits.stuck, textOf(c.edits.body)]), [["refused", "Ask the harbor"]], "the body stays on the device");
+});
+
+test("a background send refused for another reason keeps the save's new links with its body, so the page's next opening still makes them (B5-OPUS-01)", async () => {
+  const { store, epochs, server, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  server.spaceFull = true;
+  const handle = "aaaaaaaa-0000-4000-8000-000000000003";
+  const page = "bbbbbbbb-0000-4000-8000-000000000003";
+  const doc: BodyJson = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Ask " }, { type: "pageMention", attrs: { link: handle, text: "Mira Vell" } }] }] };
+  await keep(store, epochs, P1, edits({ pending: { baseRev: 0, saveId: SAVE_A, doc, newLinks: { [handle]: page } } }));
+  await sender.run();
+  const [left] = store.copies(BREE);
+  assert.equal(left?.edits.pending, null);
+  assert.equal(JSON.stringify(left?.edits.body).includes(handle), true, "the body stays with its link");
+  assert.deepEqual(left?.edits.newLinks, { [handle]: page }, "and the link's target with it");
+});
+
+test("a pages field held in a copy goes from the sender, and one the page's type dropped is kept apart as its titles (B5-OPUS-16)", async () => {
+  const { store, epochs, server, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  const kept = "aaaaaaaa-0000-4000-8000-000000000004";
+  const added = "bbbbbbbb-0000-4000-8000-000000000004";
+  await keep(store, epochs, P1, edits({ props: { fields: { location: [{ link: kept }] } }, titles: { location: "Saltmere" } }));
+  await sender.run();
+  assert.ok(server.sent.includes(`props ${P1} ${JSON.stringify({ fields: { location: [{ link: kept }] } })}`), "the list goes as written");
+  assert.equal(store.copies(BREE).length, 0, "and the copy goes once stored");
+  server.gone.add("factions");
+  await keep(store, epochs, P1, edits({ props: { title: "Mira", fields: { factions: [{ link: kept }, { pageId: added }] } }, titles: { factions: "Tide Wardens, Lamplighters" } }));
+  await sender.run();
+  const [left] = store.copies(BREE);
+  assert.deepEqual(left?.edits.kept, [{ key: "factions", label: "Factions", value: "Tide Wardens, Lamplighters" }]);
+  assert.equal(left?.edits.props, null, "the rest went");
+  assert.deepEqual(left?.edits.titles, {});
+});

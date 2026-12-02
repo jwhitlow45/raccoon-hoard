@@ -239,16 +239,18 @@ describe("saving a body", () => {
     const target = await made(dm, campaign);
     const handle = randomUUID();
     await owner.query("insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len) values ($1, $2, $3, 'body', $4, '', 0, 0)", [page.id, handle, campaign, target.id]);
-    const first = newSave(0, body(canary()));
+    // Every save holds the link's mention, so the sync keeps its row attached.
+    const linked = (text: string) => ({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: `${text} ` }, { type: "pageMention", attrs: { link: handle, text: "Mira" } }] }] });
+    const first = newSave(0, linked(canary()));
     const both = await Promise.all([save(dm, campaign, page.id, first), save(dm, campaign, page.id, first)]);
     for (const res of both) assert.deepEqual(res.json<SaveBodyAnswer>().bodyRev, 1, res.body);
     assert.equal((await stored(page.id)).body_rev, 1, "the pair raised the revision once");
     const map = (await save(dm, campaign, page.id, first)).json<SaveBodyAnswer>().links;
     assert.deepEqual(Object.keys(map), [handle]);
     // Another device saves on top: a retry of the older save is no longer the page's last, so it conflicts, and writes nothing.
-    assert.equal((await save(codm, campaign, page.id, newSave(1, body(canary())))).statusCode, 200);
+    assert.equal((await save(codm, campaign, page.id, newSave(1, linked(canary())))).statusCode, 200);
     assert.equal((await save(dm, campaign, page.id, first)).statusCode, 409, "a retry of an older save is no longer this page's last");
-    const later = newSave(2, body(canary()));
+    const later = newSave(2, linked(canary()));
     assert.equal((await save(dm, campaign, page.id, later)).statusCode, 200);
     // Its target in the trash, then the page in the trash, then the campaign archived.
     await owner.query("update pages set trashed_at = now() where id = $1", [target.id]);
@@ -354,7 +356,7 @@ describe("saving a body", () => {
     }
   });
 
-  test("a save paused after its body update holds the campaign's lock, so a demotion, a removal and an archive wait for its commit", async () => {
+  test("a save paused between its body update and its link sync holds the campaign's lock, so a demotion, a removal and an archive wait for its commit", async () => {
     for (const change of [
       { path: (c: string, a: string) => `/api/campaigns/${c}/members/${a}/role`, method: "POST", body: { role: "viewer" } },
       { path: (c: string, a: string) => `/api/campaigns/${c}/members/${a}`, method: "DELETE", body: { endSharedInvites: false } },
@@ -366,18 +368,24 @@ describe("saving a body", () => {
         [codm, "dm"],
       ]);
       const page = await made(codm, campaign);
-      // The save's byte count writes the DMs' page_bytes row, which this transaction holds, so the save pauses after its body update.
+      const target = await made(codm, campaign);
+      const handle = randomUUID();
+      const doc = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: `${canary()} ` }, { type: "pageMention", attrs: { link: handle, text: "Mira" } }] }] };
+      // The sync's new link row checks its target's key, which this transaction holds, so the save pauses after its body
+      // update and before its link sync.
       const holder = await owner.connect();
       let changed = false;
       try {
         await holder.query("begin");
-        await holder.query("select 1 from page_bytes where campaign_id = $1 and owner_id is null for update", [campaign]);
-        const pending = save(codm, campaign, page.id, newSave(0, body(canary(), canary())));
-        for (let i = 0; i < 300; i++) {
-          const { rows } = await owner.query<{ n: number }>("select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like 'update pages set text_bytes%'");
-          if ((rows[0]?.n ?? 0) > 0) break;
-          await delay(10);
+        await holder.query("select 1 from pages where id = $1 for update", [target.id]);
+        const pending = save(codm, campaign, page.id, { ...newSave(0, doc), newLinks: { [handle]: target.id } });
+        let paused = false;
+        for (let i = 0; i < 300 && !paused; i++) {
+          const { rows } = await owner.query<{ n: number }>("select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like 'insert into page_links%'");
+          paused = (rows[0]?.n ?? 0) > 0;
+          if (!paused) await delay(10);
         }
+        assert.ok(paused, "the save waits in its link sync");
         assert.equal((await stored(page.id)).body_rev, 0, "the save has not committed");
         const pendingChange = call(change.method, change.path(campaign, dm.id), codm, change.body).then((res) => {
           changed = true;
@@ -392,6 +400,7 @@ describe("saving a body", () => {
         holder.release();
       }
       assert.equal((await stored(page.id)).body_rev, 1);
+      assert.equal((await owner.query("select 1 from page_links where source_page_id = $1 and id = $2 and target_page_id = $3", [page.id, handle, target.id])).rowCount, 1, "the link is stored with the body");
       await bytesHold(campaign);
     }
   });

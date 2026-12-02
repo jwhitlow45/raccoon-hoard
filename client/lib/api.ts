@@ -2,7 +2,7 @@ import type { Account, FinishSignUpInput, InviteSignUpInput, LinkInfo, LinkKind,
 import { isApiErrorCode, type ApiErrorCode } from "#shared/apiErrors.ts";
 import type { Campaign, CampaignInvite, CampaignListing, CampaignMember, InviteByEmailInput, InvitePreview, InvitePreviewInput, JoinCampaignInput, MadeInvite, NewInviteInput, Role } from "#shared/campaigns.ts";
 import type { SaveBodyAnswer, SaveBodyInput } from "#shared/editor/save.ts";
-import { PAGE_SESSION_HEADER, type LinkMap, type NewPageInput, type Page, type PageCounts, type PageListRow, type PageProperties, type PageSort, type PropertiesInput } from "#shared/pages.ts";
+import { PAGE_SESSION_HEADER, type LinkedFromAnswer, type LinkMap, type MatchAnswer, type MatchInput, type NewPageInput, type Page, type PageCounts, type PageListRow, type PagePreview, type PageProperties, type PageSort, type PropertiesInput } from "#shared/pages.ts";
 import type { PageType } from "#shared/pageTypes.ts";
 
 /**
@@ -330,4 +330,24 @@ export function changePageType(session: string, campaignId: string, pageId: stri
  */
 export function savePageBody(session: string, campaignId: string, pageId: string, body: SaveBodyInput, signal?: AbortSignal): Promise<SaveBodyAnswer> {
   return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/body`, body, bound(session), signal);
+}
+
+/**
+ * The readable pages whose names start with the text typed after `@` or
+ * `[[`, or into a pages field (docs/design/m3-pages.md, section 5.7), at
+ * most 8, in the body so the text never reaches a proxy's log. `signal`
+ * cancels an ask a newer letter replaced.
+ */
+export function matchPages(session: string, campaignId: string, body: MatchInput, signal?: AbortSignal): Promise<MatchAnswer> {
+  return request<MatchAnswer>("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/match`, body, bound(session), signal);
+}
+
+/** A page as a hover card shows it, read from the page as this account may read it (section 5.8). A page in the trash answers `404`. */
+export async function getPreview(session: string, campaignId: string, pageId: string): Promise<PagePreview> {
+  return (await request<{ preview: PagePreview }>("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/preview`, undefined, bound(session))).preview;
+}
+
+/** The readable pages that link here, with the sentence around each link (section 5.8). */
+export function getLinkedFrom(session: string, campaignId: string, pageId: string): Promise<LinkedFromAnswer> {
+  return request("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/linked-from`, undefined, bound(session));
 }

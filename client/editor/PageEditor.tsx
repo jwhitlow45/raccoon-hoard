@@ -4,9 +4,10 @@ import { EditorContent, useEditor } from "@tiptap/react";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { editorExtensions } from "#shared/editor/extensions.ts";
 import type { BodyJson } from "#shared/editor/check.ts";
-import type { Page } from "#shared/pages.ts";
+import type { Audience, LinkMap, Page } from "#shared/pages.ts";
 import type { PageType } from "#shared/pageTypes.ts";
 import { Button } from "../components/Button.tsx";
+import { LinkPreviewCard } from "../components/LinkPreview.tsx";
 import { EDIT_FIXES, loadsShownBody, type Halt, type SaveOutcome, type SaveRequest } from "../lib/autosave.ts";
 import { copyForgotten, device } from "../lib/device.ts";
 import type { Edits, KeptField } from "../lib/deviceStore.ts";
@@ -15,6 +16,11 @@ import { Hold } from "../lib/hold.ts";
 import { EDITOR_WORDS, haltWords, keptFieldWords, statusWords, waitingWords } from "../lib/editorWords.ts";
 import { dropKept, onKept, peekKept, type Kept } from "../lib/keptText.ts";
 import { PageCopy, type Carried } from "../lib/pageCopy.ts";
+import type { LinkCalls } from "../lib/linkCalls.ts";
+import { LinkPreviews } from "../lib/linkPreview.ts";
+import { unlinkedWords } from "../lib/linkWords.ts";
+import { navigate } from "../lib/navigation.ts";
+import { pagePath } from "../lib/router.ts";
 import { sizeNote } from "../lib/pageSize.ts";
 import { unsentDrafts, unsentProperties } from "../lib/pageState.ts";
 import type { PageStore } from "../lib/pageStore.ts";
@@ -24,7 +30,10 @@ import "../editor.css";
 import { addTextAtEnd, startingContent } from "./content.ts";
 import { followProps, type Replay } from "../lib/copyProps.ts";
 import { copyBody, discardCopy, keptBody, keptText, nodeOf, readCopy, takeUpCopy, type TakenCopy } from "./deviceCopy.ts";
-import { FormattingBar, PHONE_BAR_SPACE } from "./FormattingBar.tsx";
+import { FormattingBar, PHONE_BAR_SPACE, type BarLinks } from "./FormattingBar.tsx";
+import { MentionMenuView } from "./MentionMenuView.tsx";
+import { LinkView } from "./linkView.ts";
+import { linkExtensions, MentionMenuStore, unlinkInEditor, type LinkActions } from "./pageLinks.ts";
 import { locksSupported, PageLock, pageLockName } from "./pageLock.ts";
 import { HoardEditor, type PasteLine } from "./plugins.ts";
 import { PageSession, type SessionView } from "./session.ts";
@@ -116,6 +125,11 @@ export type PageEditorProps = {
    * The page screen drops it too when its page is gone.
    */
   keep: (entry: Kept | null, signIn: number) => void;
+  /** The page screen's calls for links: the match route, a page made from the menu, previews (section 5.7, 5.8). */
+  calls: LinkCalls;
+  /** Whether the reader may make a page from the menu, and the audience it gets, for the create row's chip. */
+  canCreate: boolean;
+  audience: Audience;
 };
 
 /** Why text kept as an editor closed was not saved: the refusal of its last save, or the line it already showed, or words that say to reload. */
@@ -135,9 +149,26 @@ function copyHeld(pageId: string): boolean {
   return account !== null && readCopy(account, pageId) !== null;
 }
 
-export default function PageEditor({ page: latest, campaignId, canEdit, readOnly, narrow, store, read, saveBody, beforeClose, onStatus, campaignMoved, keepKey, keep }: PageEditorProps) {
+export default function PageEditor({ page: latest, campaignId, canEdit, readOnly, narrow, store, read, saveBody, beforeClose, onStatus, campaignMoved, keepKey, keep, calls, canCreate, audience }: PageEditorProps) {
   // The sign-in this editor opened under: what it keeps is that sign-in's, and nothing of it outlives it (M3C-ASTRA-08).
   const [signIn] = useState(sessionGeneration);
+  // The page's link map and the links made here, which every view of a link reads (section 5.7), and its previews (section 5.8).
+  const [linkView] = useState(() => new LinkView(latest.links, (pageId) => pagePath(campaignId, pageId)));
+  useEffect(() => linkView.setLinks(latest.links), [latest.links]);
+  const [previews] = useState(
+    () =>
+      new LinkPreviews({
+        preview: calls.preview,
+        schedule: (run, ms) => {
+          const timer = setTimeout(run, ms);
+          return () => clearTimeout(timer);
+        },
+      }),
+  );
+  useEffect(() => () => previews.end(), []);
+  const [unlinked, setUnlinked] = useState<string[]>([]);
+  // One object while its parts stay, so the link field's menu, made from it, lives across renders.
+  const barLinks = useMemo(() => ({ view: linkView, calls, canCreate, audience, open: openPage(campaignId) }), [calls, canCreate, audience, campaignId]);
   // Text the page's last editor in this tab could not save opens here again, read only with the line that says why,
   // as after a change of role or archive, whose check closes the editor (M3C-ASTRA-01). The page's copy on the
   // device keeps that text across reloads too, and when this tab takes the page up again the copy is what it sends.
@@ -213,6 +244,9 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     const taken = await takeUpCopy(account, latest.id, fence);
     if (!stands(fence)) return false;
     takenRef.current = taken;
+    // The links the copy's edits made wait for the save that names their targets, as they did in the tab that wrote it.
+    const edits = taken?.edits ?? null;
+    for (const [handle, pageId] of Object.entries({ ...(edits?.pending?.newLinks ?? {}), ...(edits?.newLinks ?? {}) })) linkView.made(handle, pageId, null);
     const body = copyBody(taken?.edits ?? null);
     if (body !== null) setCurrent((c) => ({ page: { ...c.page, body }, generation: c.generation + 1 }));
     setKept(taken?.edits?.kept ?? []);
@@ -398,7 +432,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       carried = previous.carry();
       previous.end();
     }
-    const opened = openCopy(taken, surface, { rev, doc: stored }, serverBody.current, campaignId, () => titleRef.current, carried, {
+    const opened = openCopy(taken, surface, { rev, doc: stored }, serverBody.current, campaignId, () => titleRef.current, carried, linkView, {
       stopped: (why) => {
         if (why === "ended") device().epochs.heard();
         made?.end();
@@ -433,12 +467,24 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       signedOut: () => signedOut(since),
       send: saveBody,
       copy: opened.copy,
+      newLinks: (doc) => linkView.newLinks(doc),
+      saved: (req, answer) => {
+        const links = (answer as { links?: unknown } | undefined)?.links;
+        linkView.acknowledged(req.newLinks, typeof links === "object" && links !== null ? (links as LinkMap) : null);
+      },
+      unlink: (handles) => {
+        const words = unlinkInEditor(surface, new Set(handles));
+        linkView.forget(handles);
+        if (mounted.current) setUnlinked((shown) => [...new Set([...shown, ...words.map(unlinkedWords)])]);
+        return surface.state.doc;
+      },
       ...(opened.resume ? { resume: opened.resume } : {}),
     });
     if (!opened.resume && behind) made.edited(surface.state.doc);
     setSession(made);
-    // A copy made for another body on the same hold sends nothing again: it keeps what the one before still had unstored.
-    const follower = opened.copy === null ? null : followProps(store, opened.copy, { props: taken?.edits?.props ?? null, drafts: taken?.edits?.drafts ?? null }, carried === undefined ? undefined : (replayRef.current ?? undefined));
+    // A copy made for another body on the same hold sends nothing again: it keeps what the one before still had unstored,
+    // the titles of its pages fields included (M3E-ASTRA-10).
+    const follower = opened.copy === null ? null : followProps(store, opened.copy, { props: taken?.edits?.props ?? null, drafts: taken?.edits?.drafts ?? null, titles: carried?.titles ?? taken?.edits?.titles ?? null }, carried === undefined ? undefined : (replayRef.current ?? undefined));
     replayRef.current = follower?.replay ?? null;
     const stopProps = follower?.stop ?? null;
     return () => {
@@ -597,8 +643,10 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       session={mode === "edit" ? session : null}
       notice={notice}
       copyLine={copyLine}
-      lines={lines}
+      lines={[...lines, ...unlinked]}
       kept={shownKept}
+      links={barLinks}
+      previews={previews}
       type={latest.type}
       dropField={readOnlyCopy === null ? (key) => {
         copyRef.current?.dropKept(key);
@@ -670,6 +718,7 @@ function openCopy(
   campaign: string,
   title: () => string,
   carried: Carried | undefined,
+  links: LinkView,
   hooks: { stopped: (why: "ended" | "taken" | "gone") => void; changed: () => void },
 ): { copy: PageCopy<ProseMirrorNode> | null; rev: number; resume: { pending: SaveRequest; pendingDoc: ProseMirrorNode } | { pending: null; unsaved: true } | null } {
   if (taken === null) return { copy: null, rev: start.rev, resume: null };
@@ -688,6 +737,7 @@ function openCopy(
       title,
       same: (a, b) => a.eq(b),
       json: (d) => d.toJSON() as BodyJson,
+      newLinks: (body) => links.newLinks(body),
       schedule: (run, ms) => {
         const timer = setTimeout(run, ms);
         return () => clearTimeout(timer);
@@ -726,10 +776,20 @@ function Line({ children, actions, tone = "warning" }: { children: ReactNode; ac
   );
 }
 
+/** Opens a page in the app from one of its links, at the top as the app's own links do. */
+function openPage(campaignId: string): (pageId: string) => void {
+  return (pageId) => {
+    navigate(pagePath(campaignId, pageId));
+    window.scrollTo(0, 0);
+  };
+}
+
 /** The editor itself, made again with a new history whenever the page's body is loaded again. */
 function EditorSurface({
   body,
   editable,
+  links,
+  previews,
   narrow,
   session,
   notice,
@@ -749,6 +809,9 @@ function EditorSurface({
 }: {
   body: BodyJson;
   editable: boolean;
+  /** The page's links and calls, for mentions, page links and the menu (section 5.7). */
+  links: BarLinks;
+  previews: LinkPreviews;
   narrow: boolean;
   session: PageSession | null;
   notice: ReactNode;
@@ -775,6 +838,25 @@ function EditorSurface({
   onEditor: (editor: Editor | null) => void;
 }) {
   const slash = useMemo(() => new SlashStore(), []);
+  const mentionMenu = useMemo(() => new MentionMenuStore(), []);
+  const linksRef = useRef(links);
+  linksRef.current = links;
+  // The extensions are made once with the editor, so they read the page's calls through a ref that follows the newest.
+  const linkKit = useMemo(() => {
+    const actions: LinkActions = { open: (pageId) => linksRef.current.open(pageId), previews };
+    return linkExtensions({
+      store: mentionMenu,
+      view: links.view,
+      calls: { campaignId: links.calls.campaignId, match: (...a) => linksRef.current.calls.match(...a), create: (...a) => linksRef.current.calls.create(...a), preview: (id) => linksRef.current.calls.preview(id), linkedFrom: (id) => linksRef.current.calls.linkedFrom(id) },
+      get canCreate() {
+        return linksRef.current.canCreate;
+      },
+      get audience() {
+        return linksRef.current.audience;
+      },
+      actions,
+    });
+  }, []);
   const sessionRef = useRef(session);
   sessionRef.current = session;
   const [pasted, setPasted] = useState<PasteLine | null>(null);
@@ -784,7 +866,8 @@ function EditorSurface({
 
   const editor = useEditor(
     {
-      extensions: [...editorExtensions, HoardEditor.configure({ onPasteLine: (which: PasteLine | null) => setPasted(which) }), SlashMenu.configure({ store: slash })],
+      // The shared mention and page link give way to the client's, which hold the same schema with their views and menus.
+      extensions: [...editorExtensions.filter((e) => e.name !== "pageMention" && e.name !== "pageLink"), ...linkKit, HoardEditor.configure({ onPasteLine: (which: PasteLine | null) => setPasted(which) }), SlashMenu.configure({ store: slash })],
       content: startingContent(body),
       editable,
       injectCSS: false,
@@ -903,7 +986,7 @@ function EditorSurface({
           {pasted === "image" ? EDITOR_WORDS.image : EDITOR_WORDS.tooMuch}
         </p>
       )}
-      {editable && <FormattingBar editor={editor} narrow={narrow} focused={focused} />}
+      {editable && <FormattingBar editor={editor} narrow={narrow} focused={focused} links={links} />}
       <div role="region" aria-label="Page text" style={{ minHeight: 96, color: color.text, lineHeight: leading.body, paddingBottom: editable && narrow && focused ? PHONE_BAR_SPACE : 0 }}>
         <EditorContent editor={editor} />
       </div>
@@ -916,6 +999,8 @@ function EditorSurface({
         </div>
       )}
       {editable && <SlashMenuView store={slash} />}
+      {editable && <MentionMenuView store={mentionMenu} audience={links.audience} focusEditor={() => editor.commands.focus()} />}
+      <LinkPreviewCard previews={previews} />
     </div>
   );
 }
