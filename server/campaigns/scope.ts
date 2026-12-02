@@ -18,6 +18,11 @@ export type Scope = { account: string; campaign?: string };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** Whether text is a UUID in any case, as an ID from a path or a body must be before a statement casts it. */
+export function isUuid(text: string): boolean {
+  return UUID.test(text);
+}
+
 /** `fn` in one withTx() transaction whose first statement sets the scope. */
 export async function withScope<T>(pool: pg.Pool, scope: Scope, fn: (tx: pg.PoolClient) => Promise<T>, opts: TxOptions = {}): Promise<T> {
   checkScope(scope);

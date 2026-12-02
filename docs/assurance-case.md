@@ -790,7 +790,10 @@ The app follows the classic principles of Saltzer and Schroeder:
   [random joins](../server/http/joins.prop.itest.ts)).
 - Any DM can revoke an invite at once, and **New code** voids the old
   code at once ([tests](../server/http/invites.itest.ts)). Removing a DM, or taking DM away,
-  deletes the unused invites they minted. Removing a member also ends,
+  deletes the unused invites they minted, in the same transaction and
+  before the role changes, and so does a DM's leaving
+  ([membership.ts](../server/campaigns/membership.ts),
+  [tests](../server/http/members.itest.ts)). Removing a member also ends,
   unless the DM unticks the box, every live invite of the campaign for
   more than one person, so a group link still in the group's chat lets
   neither the removed person nor a new account of theirs back. Unticked,
@@ -798,7 +801,9 @@ The app follows the classic principles of Saltzer and Schroeder:
   through a shared invite that still works. An invite for one person
   that still works, such as an unused email invite, still lets its
   holder in, and the confirm step says so
-  ([D-261201-101](design/m2-campaigns.md#15-decisions)).
+  ([D-261201-101](design/m2-campaigns.md#15-decisions),
+  [tests](../server/http/members.itest.ts),
+  [the confirm step](../e2e/members.e2e.ts)).
 - Successful redemptions are limited to 30 an hour per address and 60 per
   campaign. Wrong codes count in a failure bucket per address, 20 per 10
   minutes with growing delays, and in one for the whole server, 1,000 an
@@ -832,10 +837,23 @@ The app follows the classic principles of Saltzer and Schroeder:
   a campaign takes the campaign's lock and then reads the role again, so a
   DM made a Player while the request waited is refused as one
   ([tests](../server/http/campaignSettings.itest.ts),
-  [random races](../server/http/campaignSettings.prop.itest.ts)).
+  [random races](../server/http/campaignSettings.prop.itest.ts)). Role
+  changes, removals and leaving take the same steps in one transaction, so
+  two DMs making each other Players at once leave one DM, and the first
+  request a removed or narrowed member makes once the change commits is
+  refused or narrowed. A deadlock, which no flow's lock order should meet,
+  answers `429 busy`, never a `500`
+  ([membership.ts](../server/campaigns/membership.ts),
+  [members.ts](../server/http/members.ts),
+  [tests](../server/http/members.itest.ts),
+  [random changes](../server/http/members.prop.itest.ts)).
 - An ID the request names (a page in a link, a secret in an update, an
   asset in a document, a member in an audience) must belong to the same
-  campaign and be readable by the caller. A writer can link only to pages
+  campaign and be readable by the caller. A member a role change or a
+  removal names, and the member a hand-over names, is read in the path's
+  campaign, so one of another campaign answers `404 not_found` or `400
+  invalid_hand_to` and changes nothing
+  ([tests](../server/http/members.itest.ts)). A writer can link only to pages
   they can read, and a link to an unreadable page is refused exactly as one
   to a missing page.
 - Reading and writing are separate rights. A player who can edit a party
@@ -1363,7 +1381,14 @@ network that the two stacks share.
   value or the role a refused request asked for
   ([invites.ts](../server/http/invites.ts),
   [tests](../server/http/invites.itest.ts),
-  [join tests](../server/http/joins.itest.ts)). An invite sent by email
+  [join tests](../server/http/joins.itest.ts)). Role changes, removals and
+  leaving write `member role changed` with the role, the one before and
+  who changed it, `member removed` with who removed them and how many
+  shared invites ended, and `member left`, with the member a last DM
+  handed the campaign to, each with IDs only once it commits, and a
+  deadlock writes `request deadlocked` with its code alone
+  ([members.ts](../server/http/members.ts),
+  [tests](../server/http/members.itest.ts)). An invite sent by email
   writes `campaign invite made` with `emailed: true` once its email's job
   commits, and the mail lines name its kind and its DM's ID, never the
   address, its HMAC or a name

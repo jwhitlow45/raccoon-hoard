@@ -1,7 +1,8 @@
 import type { CampaignMember, OnlyDmCampaign, Role } from "#shared/campaigns.ts";
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
-import { lockCampaign } from "./scope.ts";
+import { deleteInvitesMadeBy, endSharedInvites } from "./invites.ts";
+import { isUuid, lockCampaign } from "./scope.ts";
 
 /*
  * Who is in a campaign and as what (docs/design/m2-campaigns.md, sections
@@ -167,4 +168,157 @@ export function keepsADmViolation(err: unknown): boolean {
   if (typeof err !== "object" || err === null) return false;
   const { code, constraint } = err as { code?: unknown; constraint?: unknown };
   return code === "23514" && constraint === "campaign_keeps_a_dm";
+}
+
+/*
+ * Role changes, removal and leaving (section 5.5, D-261201-19, 96 and
+ * 101). Each runs in one campaign-scope transaction that takes the
+ * campaign's lock, then reads the actor's role again, since a change it
+ * waited for may have narrowed it, and reads what it decides on under the
+ * lock. Each works in an archived campaign too (D-261201-17). The route
+ * logs the change and calls `membershipChanged()` once it commits.
+ */
+
+const DM_ONLY: readonly Role[] = ["dm"];
+
+// The column is quoted so server/source.test.ts, which refuses the
+// statement that switches a connection's role anywhere in server/, reads
+// it as the column it is.
+const SET_MEMBER_ROLE = `update campaign_members set "role" = $3 where campaign_id = $1 and account_id = $2`;
+
+/** A member's account ID from a path, or `404 not_found` for one that is no UUID, before any statement casts it. */
+function memberIdOf(param: string): string {
+  if (!isUuid(param)) throw new HttpError(404, "not_found");
+  return param.toLowerCase();
+}
+
+/** A member of the campaign as the member list shows them to `asker`, or null when the scope reads no such member. */
+async function readMember(q: Queryable, campaignId: string, accountId: string, asker: string): Promise<CampaignMember | null> {
+  const { rows } = await q.query<{ display_name: string; role: Role }>(
+    "select u.display_name, m.role from campaign_members m join users u on u.id = m.account_id where m.campaign_id = $1 and m.account_id = $2",
+    [campaignId, accountId],
+  );
+  const row = rows[0];
+  return row ? { accountId, displayName: row.display_name, role: row.role, you: accountId === asker } : null;
+}
+
+/** How many DMs the campaign has besides the account, read under its lock. */
+async function otherDms(q: Queryable, campaignId: string, accountId: string): Promise<number> {
+  const { rows } = await q.query<{ n: number }>("select count(*)::int as n from campaign_members where campaign_id = $1 and role = 'dm' and account_id <> $2", [campaignId, accountId]);
+  return rows[0]?.n ?? 0;
+}
+
+/**
+ * Runs a write to the campaign's members, answering `409 last_dm` when
+ * `campaign_keeps_a_dm` refuses it. The flow's own read under the lock
+ * refuses first, so the trigger is the backstop for a race that read
+ * missed (section 5.8, rule 5).
+ */
+async function keepingADm(write: () => Promise<unknown>): Promise<void> {
+  try {
+    await write();
+  } catch (err) {
+    if (keepsADmViolation(err)) throw new HttpError(409, "last_dm");
+    throw err;
+  }
+}
+
+/**
+ * A DM changes a member's role, another DM's or their own included, since
+ * DMs are equals. A target that is no member answers `404 not_found`, and
+ * the same role changes nothing. A DM who becomes a Player or Viewer loses
+ * the invites they made first, while the actor is still a DM, whom the
+ * invites' delete policy needs when the target is the actor (D-261201-96,
+ * Appendix A). The last DM stays one (`409 last_dm`). The member as they
+ * now are, and the role they had.
+ */
+export async function changeRole(tx: Queryable, actor: { account: string; campaign: string }, param: string, role: Role): Promise<{ member: CampaignMember; from: Role }> {
+  await requireMember(tx, actor, DM_ONLY);
+  const targetId = memberIdOf(param);
+  await lockCampaign(tx, actor.campaign);
+  await requireMember(tx, actor, DM_ONLY);
+  const target = await readMember(tx, actor.campaign, targetId, actor.account);
+  if (!target) throw new HttpError(404, "not_found");
+  if (target.role === role) return { member: target, from: role };
+  if (target.role === "dm") {
+    if ((await otherDms(tx, actor.campaign, targetId)) === 0) throw new HttpError(409, "last_dm");
+    await deleteInvitesMadeBy(tx, actor.campaign, targetId);
+  }
+  await keepingADm(() => tx.query(SET_MEMBER_ROLE, [actor.campaign, targetId, role]));
+  return { member: { ...target, role }, from: target.role };
+}
+
+/**
+ * A DM removes another member, whose invites in the campaign go with them.
+ * With `endShared`, the confirm step's box, every shared invite that still
+ * works ends too, before the removed member's own go, so the count is the
+ * one the box named (D-261201-101). A DM removes themselves only by
+ * leaving (`400 cannot_remove_self`). The removed account and how many
+ * shared invites ended.
+ */
+export async function removeMember(tx: Queryable, actor: { account: string; campaign: string }, param: string, endShared: boolean): Promise<{ accountId: string; sharedInvitesEnded: number }> {
+  await requireMember(tx, actor, DM_ONLY);
+  const targetId = memberIdOf(param);
+  if (targetId === actor.account) throw new HttpError(400, "cannot_remove_self");
+  await lockCampaign(tx, actor.campaign);
+  await requireMember(tx, actor, DM_ONLY);
+  if (!(await readMember(tx, actor.campaign, targetId, actor.account))) throw new HttpError(404, "not_found");
+  const sharedInvitesEnded = endShared ? await endSharedInvites(tx, actor.campaign) : 0;
+  await deleteInvitesMadeBy(tx, actor.campaign, targetId);
+  await keepingADm(() => tx.query("delete from campaign_members where campaign_id = $1 and account_id = $2", [actor.campaign, targetId]));
+  return { accountId: targetId, sharedInvitesEnded };
+}
+
+/**
+ * Any member leaves. A DM's invites go first, while they are still a DM.
+ * The last DM leaves only with `handTo`, another member, who becomes a DM
+ * before the leaver's row goes (D-261201-19), and without it, as the only
+ * member too, answers `409 last_dm`. A `handTo` that is no other member,
+ * or from anyone but the last DM, answers `400 invalid_hand_to`. The
+ * member the campaign went to, or null.
+ */
+export async function leaveCampaign(tx: Queryable, actor: { account: string; campaign: string }, handTo: string | undefined): Promise<{ handedTo: string | null }> {
+  const role = await lockAsMember(tx, actor);
+  const lastDm = role === "dm" && (await otherDms(tx, actor.campaign, actor.account)) === 0;
+  let handedTo: string | null = null;
+  if (handTo !== undefined) {
+    if (!lastDm || !isUuid(handTo)) throw new HttpError(400, "invalid_hand_to");
+    const heir = handTo.toLowerCase();
+    if (heir === actor.account || !(await readMember(tx, actor.campaign, heir, actor.account))) throw new HttpError(400, "invalid_hand_to");
+    await tx.query(SET_MEMBER_ROLE, [actor.campaign, heir, "dm"]);
+    handedTo = heir;
+  } else if (lastDm) {
+    throw new HttpError(409, "last_dm");
+  }
+  if (role === "dm") await deleteInvitesMadeBy(tx, actor.campaign, actor.account);
+  await keepingADm(() => tx.query("delete from campaign_members where campaign_id = $1 and account_id = $2", [actor.campaign, actor.account]));
+  return { handedTo };
+}
+
+/** Every member's account ID, read under the campaign's lock before a deletion, for `membershipChanged()`. */
+export async function memberIds(q: Queryable, campaignId: string): Promise<string[]> {
+  const { rows } = await q.query<{ account_id: string }>("select account_id from campaign_members where campaign_id = $1 order by account_id", [campaignId]);
+  return rows.map((r) => r.account_id);
+}
+
+type MembershipListener = (campaignId: string, accountIds: readonly string[]) => void;
+const listeners = new Set<MembershipListener>();
+
+/**
+ * Called once a change to a campaign's members commits, with the accounts
+ * whose access it changed: a role change's member, a removed member, a
+ * leaver and the member a leave handed the campaign to, and every member
+ * of a deleted campaign. In milestone 2 a removed or narrowed member
+ * learns at their next request, which reads the membership again
+ * (D-261201-20), so nothing listens but the tests. Milestone 5 closes
+ * those members' sockets here (Appendix G).
+ */
+export function membershipChanged(campaignId: string, accountIds: readonly string[]): void {
+  for (const listener of listeners) listener(campaignId, accountIds);
+}
+
+/** Hears each `membershipChanged()` call until the function it returns is called. */
+export function onMembershipChanged(listener: MembershipListener): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
 }

@@ -169,7 +169,8 @@ describe("a DM's Settings, end to end", () => {
       assert.equal(await theirs.getByRole("button").count(), 0);
       await watching.page.getByText("Only a DM can rename, archive or delete this campaign.").waitFor();
       await watching.page.getByRole("region", { name: "Name" }).getByText("The Long Road", { exact: true }).waitFor();
-      assert.equal(await watching.page.getByRole("main").getByRole("button").count(), 0, "no change for a Player");
+      // A Player changes nothing of the campaign, and can only leave it.
+      assert.deepEqual(await watching.page.getByRole("main").getByRole("button").allTextContents(), ["Leave campaign"], "no change for a Player");
 
       // Reopen from the banner.
       await banner.getByRole("button", { name: "Reopen" }).tap();

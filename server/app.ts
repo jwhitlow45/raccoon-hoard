@@ -130,7 +130,14 @@ export async function buildApp({ config, pool, log, dist, hasher = new PasswordH
     if (err instanceof RequestLimited) return reply.code(429).send({ error: "rate_limited" satisfies ApiErrorCode });
     if (err instanceof HttpError) return sendHttpError(reply, err);
     // The hashing queue is full: refused before any work, as RaccoonVTT does.
-    if (err instanceof BusyError) return reply.code(429).header("retry-after", "2").send({ error: "busy" satisfies ApiErrorCode });
+    // A deadlock, which Postgres broke by rolling this transaction back,
+    // answers the same, since trying again works (docs/design/m2-campaigns.md,
+    // section 5.8, rule 3). It means a path took its locks outside the
+    // order, so it is logged, by its code alone.
+    if (err instanceof BusyError || deadlocked(err)) {
+      if (!(err instanceof BusyError)) req.log.warn({ code: DEADLOCK }, "request deadlocked");
+      return reply.code(429).header("retry-after", "2").send({ error: "busy" satisfies ApiErrorCode });
+    }
     const status = clientErrorStatus(err);
     if (status !== null) return reply.code(status).send({ error: "bad_request" satisfies ApiErrorCode });
     req.log.error({ err }, "request failed");
@@ -214,6 +221,13 @@ export async function buildApp({ config, pool, log, dist, hasher = new PasswordH
   }
 
   return app;
+}
+
+/** The SQLSTATE of a deadlock that Postgres broke by ending one of its transactions. */
+const DEADLOCK = "40P01";
+
+function deadlocked(err: unknown): boolean {
+  return typeof err === "object" && err !== null && (err as { code?: unknown }).code === DEADLOCK;
 }
 
 /**

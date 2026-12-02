@@ -64,7 +64,7 @@ This page lists what Raccoon Hoard does today, grouped by area. [docs/design/bui
   - Step 1, **Make invite link**, makes a Player invite for 6 people that works for 7 days, and shows "Invite link, good for 7 days" with **Copy link** ("Copied."), **Share** where the browser has a share sheet, **Show QR code**, and "Or type this code at hoard.example.com/join within 24 hours: K7QH 2MXA 4F". The label counts down as the invite nears its end, "good for 1 day" or "good for 5 hours", and the code goes once it no longer works. "More invite choices" opens Members. The step counts as done, "1 of 3 done", once the campaign has another member.
   - In an archived campaign step 1 says "Reopen the campaign to invite people." On a server that sends email, an address not yet confirmed gets "Confirm your email address before you invite anyone." when it presses **Make invite link**.
   - Steps 2 and 3's buttons do nothing yet. In an archived campaign they can't be filled in.
-- **Settings** shows the campaign's name to every member. Only a DM changes anything there, and everyone else sees "Only a DM can rename, archive or delete this campaign."
+- **Settings** shows the campaign's name to every member. Only a DM renames, archives or deletes the campaign, and everyone else sees "Only a DM can rename, archive or delete this campaign." Every member can leave there (see [Members and leaving](#members-and-leaving)).
   - **Name**: **Save** renames the campaign for everyone, by the same rules as a new campaign's name, and says "Name saved." Only an open campaign is renamed: an archived one says "Reopen the campaign to rename it."
   - **Archive**: **Archive campaign** makes the campaign read only for everyone, "Everyone can still read it, and nobody can change it until a DM reopens it.", and **Reopen campaign** opens it again. Any DM of the campaign can do either. An archived campaign shows "This campaign is archived, so it's read only for everyone." at the top of every page, with **Reopen** for a DM and "A DM can reopen it." for everyone else, and is listed under "Archived" on Your campaigns.
   - **Delete campaign** says "This deletes Lanterns of Vel for everyone, with everything in it. It can't be undone." and asks for the campaign's name, typed exactly as it is, though spaces around it don't count. **Delete for everyone** then deletes the campaign and everything in it at once, for every member, with no trash to bring it back, and Your campaigns says "Lanterns of Vel is deleted." Any other name says "That isn't the campaign's name." and nothing is deleted. An archived campaign can still be deleted.
@@ -75,7 +75,7 @@ This page lists what Raccoon Hoard does today, grouped by area. [docs/design/bui
 
 - An invite carries its role, Player, Viewer or DM, and only that role counts when someone joins with it. It is a link, and for a Player or Viewer also a 10-character code to type, such as "K7QH 2MXA 4F", which works for 24 hours or until the invite ends.
 - The link and the code show once, when the invite is made, and stay on screen while the DM moves around the app in that tab. A reload drops them, and the server keeps neither, so a lost link needs a new invite.
-- **Members** lists every member to every member, DMs first, then by name, with each one's role and "(you)" beside the account's own name.
+- **Members** lists every member to every member, DMs first, then by name, with each one's role and "(you)" beside the account's own name. A DM sees each role in a role picker (see [Members and leaving](#members-and-leaving)).
 - A DM also sees the invite panel: "Join as" **Player**, **Viewer** or **DM**, each with what it reads, "How many people", 1 to 50, and "Works for", 1 to 30 days, starting at Player, 6 people and 7 days, and **Make invite**.
   - A DM invite works for one person, as a link only, since a DM reads every secret.
   - The new invite says "Anyone with this link can join as a Player until Dec 8, up to 6 people, and with the code for the next 24 hours. Copy them now: this is the only time they show." above its link, **Copy link**, **Share**, **Show QR code** and its code.
@@ -110,3 +110,22 @@ This page lists what Raccoon Hoard does today, grouped by area. [docs/design/bui
   - Past 1,000 wrong codes an hour across the server, each code needs Cloudflare's check, "Confirm you're a person to use a code.", on a server that has it, and otherwise "This server has had too many wrong codes. Try again in 40 minutes, or ask your DM for the link." Links keep working.
   - The same limits hold when a code or link is used to sign up.
 - Layout: the QR code is 240 px. Display names break anywhere in the member list and the invite rows.
+
+## Members and leaving
+
+- A DM changes any member's role with the role picker on their row in **Members**, their own and other DMs' included, and removes any other member with **Remove**. Each opens a step under the row that says what it does before it does it, with **Cancel**.
+  - Making a member a DM says "Make Corin a DM? A DM reads and changes everything in this campaign, your secrets included, and can remove anyone." with **Make DM**.
+  - A DM made a Player or Viewer, by another DM or by stepping down, loses the invites they made at once: "Corin stops being a DM at once, and the invites Corin made stop working.", or "You stop being a DM at once, and the invites you made stop working.", with **Change role**. Between Player and Viewer the step says what the new role reads.
+  - The list then says "Corin is now a Player.", and a DM who stepped down sees the campaign as a Player at once.
+  - A DM whom another DM made a Player or Viewer meanwhile is told "You're no longer a DM." at their next change, and the page redraws for their new role.
+  - A campaign keeps a DM, so the only DM's own picker says "A campaign needs a DM. Make someone else a DM first."
+- **Remove** says "Remove Corin? Corin loses access to this campaign at once." The removed member's own invites go with them, and the list then says "Corin is removed."
+  - While the campaign has shared invites, for more than one person, a box starts ticked: "Also end the 2 shared invites, so the group link stops working. People who haven't joined yet will need a new one." Unticked, the step says "Corin can come back through a shared invite that still works."
+  - Invites for one person, DM and email invites among them, stay either way, and while the campaign has one the step says "If Corin holds an invite for one person that still works, such as an unused email invite, it still lets Corin in."
+  - A DM leaves rather than removes themselves.
+- **Leave campaign** on **Settings** is for every member: "You lose access at once. To come back you need an invite that still works." **Leave** then leaves and opens Your campaigns, which says "You left Lanterns of Vel.", and this device stops opening the campaign first. A DM's invites go as they leave.
+  - The only DM picks who runs it next: "You're the only DM. Pick who runs it next.", a "Who runs it next" list of the other members, and **Make DM and leave**, which makes that member a DM and leaves in one step.
+  - The only member is told "You're the only member, so there's no one to hand it to. Delete the campaign instead."
+- Role changes, removal and leaving work in an archived campaign too.
+- A member who is removed, or whose role changes, sees it at their next tap: "This campaign isn't available to you. A DM may have removed you, or deleted it.", or the campaign as their new role.
+- Layout: on a narrow screen each row puts the role picker and **Remove** under the name, and its step under the row. Display names break anywhere.

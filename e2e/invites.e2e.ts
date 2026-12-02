@@ -206,10 +206,13 @@ describe("inviting and joining, end to end", () => {
       await page.waitForURL(`${server.origin}/c/${campaign.id}/members`);
       const list = page.getByRole("region", { name: "Members" });
       await list.getByText("Dana").waitFor();
-      assert.deepEqual(
-        (await list.getByRole("listitem").allTextContents()).map((t) => t.replace(/\s+/g, " ").trim()),
-        ["Bree (you)DM", "CorinPlayer", "DanaPlayer"],
-      );
+      // A DM sees each member's role in the row's role picker.
+      assert.deepEqual(await list.getByRole("combobox").evaluateAll((els) => els.map((el) => [el.getAttribute("aria-label"), (el as unknown as { value: string }).value])), [
+        ["Role of Bree", "dm"],
+        ["Role of Corin", "player"],
+        ["Role of Dana", "player"],
+      ]);
+      await list.getByText("(you)").waitFor();
       // The invite this tab made shows here too, once, and the list holds it with its count.
       const panel = page.getByRole("region", { name: "Invite people" });
       assert.equal(await panel.getByLabel("Invite link").inputValue(), link);

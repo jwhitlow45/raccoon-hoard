@@ -4,7 +4,7 @@
  * code the server never sends fails the typecheck instead of quietly never
  * matching. Each milestone adds the codes its routes answer.
  */
-export const API_ERROR_CODES = ["bad_request", "busy", "campaign_archived", "campaign_full", "campaign_limit", "cross_origin", "dm_only", "email_taken", "email_unconfirmed", "internal", "invalid_body", "invite_gone", "link_gone", "name_mismatch", "no_code", "no_session", "not_found", "only_dm", "password_rejected", "rate_limited", "signup_closed", "too_many_invites", "turnstile_failed", "turnstile_required", "turnstile_unavailable", "wrong_password", "wrong_sign_in"] as const;
+export const API_ERROR_CODES = ["bad_request", "busy", "campaign_archived", "campaign_full", "campaign_limit", "cannot_remove_self", "cross_origin", "dm_only", "email_taken", "email_unconfirmed", "internal", "invalid_body", "invalid_hand_to", "invite_gone", "last_dm", "link_gone", "name_mismatch", "no_code", "no_session", "not_found", "only_dm", "password_rejected", "rate_limited", "signup_closed", "too_many_invites", "turnstile_failed", "turnstile_required", "turnstile_unavailable", "wrong_password", "wrong_sign_in"] as const;
 
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
 

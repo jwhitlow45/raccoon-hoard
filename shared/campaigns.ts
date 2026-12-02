@@ -236,3 +236,40 @@ export type InvitePreview = {
 
 /** One member as the campaign's member list shows them, DMs first, then by name. `you` marks the account asking. */
 export type CampaignMember = { accountId: string; displayName: string; role: Role; you: boolean };
+
+/*
+ * Roles, removal and leaving (docs/design/m2-campaigns.md, sections 4 and
+ * 5.5): a DM changes any member's role or removes any other member, and
+ * any member leaves, the last DM handing the campaign to another member
+ * as they go.
+ */
+
+/** `POST /api/campaigns/:id/members/:accountId/role`. */
+export const ChangeRoleBody = z.object({ role: z.enum(ROLES) });
+export type ChangeRoleInput = z.input<typeof ChangeRoleBody>;
+
+/**
+ * `DELETE /api/campaigns/:id/members/:accountId`. `endSharedInvites`, the
+ * confirm step's box, starts ticked, so a body without it ends every
+ * shared invite that still works (D-261201-101).
+ */
+export const RemoveMemberBody = z.object({ endSharedInvites: z.boolean().default(true) });
+export type RemoveMemberInput = z.input<typeof RemoveMemberBody>;
+
+/**
+ * `POST /api/campaigns/:id/leave`. `handTo` is the member the last DM
+ * makes a DM as they leave (D-261201-19). One that is no other member of
+ * the campaign answers `400 invalid_hand_to`, so the field is only
+ * bounded here.
+ */
+export const LeaveCampaignBody = z.object({ handTo: z.string().max(64).optional() });
+export type LeaveCampaignInput = z.input<typeof LeaveCampaignBody>;
+
+/**
+ * Whether an invite is shared, for more than one person, the kind
+ * **Remove** ends unless its box is unticked (D-261201-101). A DM invite
+ * and an email invite are always for one person, so they stay.
+ */
+export function sharedInvite(invite: Pick<CampaignInvite, "maxUses">): boolean {
+  return invite.maxUses > 1;
+}

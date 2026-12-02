@@ -7,7 +7,7 @@ import type { Budget } from "../auth/budgets.ts";
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
 import { campaignState } from "./campaigns.ts";
-import { lockCampaign, setScope } from "./scope.ts";
+import { isUuid, lockCampaign, setScope } from "./scope.ts";
 
 /**
  * Campaign invites and joining (docs/design/m2-campaigns.md, sections 1,
@@ -366,6 +366,33 @@ export async function revokeInvite(tx: Queryable, campaignId: string, inviteId: 
 }
 
 /**
+ * Deletes every invite the account made in the campaign, as its power as
+ * a DM ends, in a step-down, a removal or a leave (section 5.5), since an
+ * invite is a DM's power handed on and must not outlive it. The rule of
+ * raccoon-vtt's `revokeGrants()` in server/auth/grants.ts at commit
+ * d2768be0258d, keyed by person rather than by device. In campaign scope
+ * as a DM, whom the delete policy needs, so before the actor's own role
+ * changes or their row goes (Appendix A). How many.
+ */
+export async function deleteInvitesMadeBy(q: Queryable, campaignId: string, accountId: string): Promise<number> {
+  const { rowCount } = await q.query("delete from campaign_invites where campaign_id = $1 and created_by = $2", [campaignId, accountId]);
+  return rowCount ?? 0;
+}
+
+/**
+ * **Remove**'s box: ends, as **Revoke** does, every invite of the campaign
+ * that still works for more than one person, so a group link in a chat a
+ * removed member can still read lets neither them nor a new account of
+ * theirs back (D-261201-101). Invites for one person, DM and email
+ * invites among them, stay, and one that ended keeps its own end. In
+ * campaign scope as a DM, under the campaign's lock. How many.
+ */
+export async function endSharedInvites(q: Queryable, campaignId: string): Promise<number> {
+  const { rowCount } = await q.query(`update campaign_invites i set revoked_at = now() where i.campaign_id = $1 and ${LIVE} and i.max_uses > 1`, [campaignId]);
+  return rowCount ?? 0;
+}
+
+/**
  * Deletes invites that ended, revoked or expired, over 7 days ago, by the
  * definer function, since the hourly cleanup runs with no scope (section
  * 5.2). How many.
@@ -375,10 +402,8 @@ export async function pruneCampaignInvites(pool: pg.Pool): Promise<number> {
   return Number(rows[0]?.n ?? 0);
 }
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 /** An invite's ID from a path, or `404 not_found` for one that is no UUID, before any statement casts it. */
 export function inviteIdOf(param: string): string {
-  if (!UUID.test(param)) throw new HttpError(404, "not_found");
+  if (!isUuid(param)) throw new HttpError(404, "not_found");
   return param.toLowerCase();
 }

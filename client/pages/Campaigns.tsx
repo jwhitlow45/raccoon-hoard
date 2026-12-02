@@ -6,8 +6,8 @@ import { Crest } from "../components/Index.tsx";
 import { Link } from "../components/Link.tsx";
 import { commonWords } from "../lib/accountWords.ts";
 import { ApiError, listCampaigns } from "../lib/api.ts";
-import { deletedCampaign, deletedCampaignShown } from "../lib/campaignNotice.ts";
-import { CAMPAIGN_WORDS, deletedWords, roleWord } from "../lib/campaignWords.ts";
+import { campaignNotice, campaignNoticeShown } from "../lib/campaignNotice.ts";
+import { CAMPAIGN_WORDS, roleWord } from "../lib/campaignWords.ts";
 import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
 import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
@@ -17,14 +17,15 @@ import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
  * 8, Appendix F): a row for each campaign with its crest, its name and the
  * account's role, archived ones under "Archived", **New campaign**, and
  * **Enter invite code**, which opens Join.
- * After **Delete campaign** it first says which campaign is deleted, once,
- * with focus on the words, since the button that deleted it is gone.
+ * After **Delete campaign** or **Leave campaign** it first says which
+ * campaign is deleted or left, once, with focus on the words, since the
+ * button that acted is gone.
  */
 export function Campaigns({ narrow }: { narrow: boolean }) {
-  const [deleted] = useState(deletedCampaign);
-  const deletedRef = useRef<HTMLParagraphElement>(null);
-  useEffect(deletedCampaignShown, []);
-  useOutcomeFocus(deletedRef, deleted !== null);
+  const [notice] = useState(campaignNotice);
+  const noticeRef = useRef<HTMLParagraphElement>(null);
+  useEffect(campaignNoticeShown, []);
+  useOutcomeFocus(noticeRef, notice !== null);
   const [state, setState] = useState<{ status: "loading" } | { status: "ready"; campaigns: CampaignListing[] } | { status: "failed"; error: unknown }>({ status: "loading" });
 
   const load = useCallback(() => {
@@ -54,9 +55,9 @@ export function Campaigns({ narrow }: { narrow: boolean }) {
             New campaign
           </Link>
         </div>
-        {deleted !== null && (
-          <p ref={deletedRef} role="status" tabIndex={-1} style={{ ...muted, color: color.text, outline: "none", ...breaksAnywhere }}>
-            {deletedWords(deleted)}
+        {notice !== null && (
+          <p ref={noticeRef} role="status" tabIndex={-1} style={{ ...muted, color: color.text, outline: "none", ...breaksAnywhere }}>
+            {notice}
           </p>
         )}
         {state.status === "loading" && (

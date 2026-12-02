@@ -221,6 +221,21 @@ export async function listMembers(campaignId: string): Promise<CampaignMember[]>
   return (await request<{ members: CampaignMember[] }>("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/members`)).members;
 }
 
+/** A DM changes a member's role, their own included. The member as they now are. */
+export async function changeMemberRole(campaignId: string, accountId: string, role: Role): Promise<CampaignMember> {
+  return (await request<{ member: CampaignMember }>("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/members/${encodeURIComponent(accountId)}/role`, { role })).member;
+}
+
+/** A DM removes another member, and with `endSharedInvites` ends every shared invite that still works. */
+export function removeMember(campaignId: string, accountId: string, endSharedInvites: boolean): Promise<void> {
+  return request("DELETE", `/api/campaigns/${encodeURIComponent(campaignId)}/members/${encodeURIComponent(accountId)}`, { endSharedInvites });
+}
+
+/** Leaves the campaign. The last DM names the member who runs it next. */
+export function leaveCampaign(campaignId: string, handTo?: string): Promise<void> {
+  return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/leave`, handTo === undefined ? {} : { handTo });
+}
+
 /** A DM's list of the campaign's invites that still work, with no link or code. */
 export async function listInvites(campaignId: string): Promise<CampaignInvite[]> {
   return (await request<{ invites: CampaignInvite[] }>("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/invites`)).invites;

@@ -1,0 +1,103 @@
+import type { Role } from "#shared/campaigns.ts";
+import { roleWord } from "./campaignWords.ts";
+import { roleHint } from "./inviteWords.ts";
+
+/**
+ * The words of role changes, **Remove** and **Leave campaign**, from
+ * docs/design/m2-campaigns.md, Appendix F, in one place so Members and
+ * Settings say each state the same way. Words Appendix F leaves out are
+ * marked. A display name is the member's own, so it can be anything a
+ * name may be, and every sentence here reads with any of them.
+ */
+
+export const MEMBER_WORDS = {
+  makeDm: "Make DM",
+  changeRole: "Change role",
+  remove: "Remove",
+  lastDm: "A campaign needs a DM. Make someone else a DM first.",
+  leaveHint: "You lose access at once. To come back you need an invite that still works.",
+  lastDmLeave: "You're the only DM. Pick who runs it next.",
+  onlyMember: "You're the only member, so there's no one to hand it to. Delete the campaign instead.",
+  leave: "Leave",
+  handOver: "Make DM and leave",
+  // Words Appendix F leaves out.
+  leaveTitle: "Leave campaign",
+  heirLabel: "Who runs it next",
+  heirPlaceholder: "Pick a member",
+  pickHeir: "Pick who runs it next.",
+  membersChanged: "The campaign's members changed, so check them and try again.",
+  selfFromDm: "You stop being a DM at once, and the invites you made stop working.",
+  noLongerDm: "You're no longer a DM.",
+} as const;
+
+/** The role picker's name for a member's row: "Role of Corin". Appendix F leaves it out. */
+export function roleLabel(name: string): string {
+  return `Role of ${name}`;
+}
+
+/**
+ * What the confirm step says before a role change (Appendix F): "Make
+ * Corin a DM? A DM reads and changes everything in this campaign, your
+ * secrets included, and can remove anyone." for a new DM, and "Corin stops
+ * being a DM at once, and the invites Corin made stop working." for one
+ * who stops. Appendix F leaves out a DM stepping down and a change between
+ * Player and Viewer, which say what the new role reads, as the invite
+ * panel's hints do.
+ */
+export function roleChangeWords(name: string, from: Role, to: Role, you: boolean): string {
+  if (to === "dm") return `Make ${name} a DM? A DM reads and changes everything in this campaign, your secrets included, and can remove anyone.`;
+  if (from === "dm") return you ? MEMBER_WORDS.selfFromDm : `${name} stops being a DM at once, and the invites ${name} made stop working.`;
+  return `Make ${name} a ${roleWord(to)}? ${roleHint(to)}`;
+}
+
+/** The confirm step's action: **Make DM** for a new DM, else **Change role**. */
+export function roleChangeAction(to: Role): string {
+  return to === "dm" ? MEMBER_WORDS.makeDm : MEMBER_WORDS.changeRole;
+}
+
+/** "Corin is now a Player.", or "You're now a Player." for the account's own row, which Appendix F leaves out. */
+export function roleDoneWords(name: string, role: Role, you: boolean): string {
+  return you ? `You're now a ${roleWord(role)}.` : `${name} is now a ${roleWord(role)}.`;
+}
+
+/** "Remove Corin? Corin loses access to this campaign at once." */
+export function removeWords(name: string): string {
+  return `Remove ${name}? ${name} loses access to this campaign at once.`;
+}
+
+/**
+ * The box that ends the shared invites, by how many the invite list
+ * shows: "Also end the 2 shared invites, so the group link stops working.
+ * People who haven't joined yet will need a new one." One, and a count
+ * not known yet because the list has not loaded, are left out of
+ * Appendix F.
+ */
+export function endSharedWords(count: number | null): string {
+  const which = count === null ? "the shared invites" : count === 1 ? "the shared invite" : `the ${count.toLocaleString("en-US")} shared invites`;
+  return `Also end ${which}, so the group link stops working. People who haven't joined yet will need a new one.`;
+}
+
+/** Unticked: "Corin can come back through a shared invite that still works." */
+export function keepSharedWords(name: string): string {
+  return `${name} can come back through a shared invite that still works.`;
+}
+
+/** While the campaign has a live invite for one person: "If Corin holds an invite for one person that still works, such as an unused email invite, it still lets Corin in." */
+export function onePersonWords(name: string): string {
+  return `If ${name} holds an invite for one person that still works, such as an unused email invite, it still lets ${name} in.`;
+}
+
+/** "Corin is removed." */
+export function removedWords(name: string): string {
+  return `${name} is removed.`;
+}
+
+/** A member who left or was removed before the change reached them, which Appendix F leaves out: "Corin is no longer in this campaign." */
+export function goneMemberWords(name: string): string {
+  return `${name} is no longer in this campaign.`;
+}
+
+/** On Your campaigns once this tab leaves a campaign, which Appendix F leaves out: "You left Lanterns of Vel." */
+export function leftWords(name: string): string {
+  return `You left ${name}.`;
+}

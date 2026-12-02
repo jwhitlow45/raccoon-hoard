@@ -1,17 +1,19 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { campaignNameProblem, typedNameMatches, type Campaign, type Role } from "#shared/campaigns.ts";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { campaignNameProblem, typedNameMatches, type Campaign, type CampaignMember, type Role } from "#shared/campaigns.ts";
 import { Button } from "../components/Button.tsx";
+import { Field, fieldStyle } from "../components/Field.tsx";
 import { breaksAnywhere, card, muted, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
 import { commonWords } from "../lib/accountWords.ts";
-import { ApiError, archiveCampaign, deleteCampaign, renameCampaign, reopenCampaign } from "../lib/api.ts";
-import { campaignDeleted } from "../lib/campaignNotice.ts";
+import { ApiError, archiveCampaign, deleteCampaign, leaveCampaign, listMembers, renameCampaign, reopenCampaign } from "../lib/api.ts";
+import { campaignDeleted, campaignLeft } from "../lib/campaignNotice.ts";
 import { CAMPAIGN_WORDS, deleteWarning, nameProblemWords } from "../lib/campaignWords.ts";
 import { forgetCampaign } from "../lib/lastCampaign.ts";
+import { MEMBER_WORDS } from "../lib/memberWords.ts";
 import { navigate } from "../lib/navigation.ts";
 import { outcomeReplacesControl } from "../lib/outcomeFocus.ts";
 import { parseRoute } from "../lib/router.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
-import { font, leading, space, weight } from "../lib/theme.ts";
+import { color, font, leading, space, weight } from "../lib/theme.ts";
 
 type Change = (send: () => Promise<Campaign>) => Promise<Campaign>;
 
@@ -20,8 +22,8 @@ type Change = (send: () => Promise<Campaign>) => Promise<Campaign>;
  * sections 5.1 and 8, Appendix F): the name, **Archive campaign** or
  * **Reopen campaign**, and **Delete campaign**, one card each, each with
  * its own primary action. Only a DM changes them, and only an open
- * campaign's name changes. Everyone else sees the name. **Leave campaign**
- * joins them with members' roles and leaving.
+ * campaign's name changes. Everyone else sees the name. Every member sees
+ * **Leave campaign**, which for the last DM picks who runs it next.
  *
  * Each change goes through the shell's `change`, so its answer shows at
  * once in the header, the index and the banner. A refusal that means the
@@ -45,10 +47,14 @@ export function CampaignSettings({ campaign, role, narrow, change, retry }: { ca
         {dm ? (
           <>
             <ArchiveCard campaign={campaign} change={change} />
+            <LeaveCard campaign={campaign} dm={dm} retry={retry} />
             <DeleteCard campaign={campaign} retry={retry} />
           </>
         ) : (
-          <p style={muted}>{CAMPAIGN_WORDS.settingsNotDm}</p>
+          <>
+            <p style={muted}>{CAMPAIGN_WORDS.settingsNotDm}</p>
+            <LeaveCard campaign={campaign} dm={dm} retry={retry} />
+          </>
         )}
       </div>
     </div>
@@ -180,6 +186,226 @@ function ArchiveCard({ campaign, change }: { campaign: Campaign; change: Change 
 function stillOn(campaignId: string): boolean {
   const route = parseRoute(location.pathname, location.search);
   return route.name === "campaign" && route.id.toLowerCase() === campaignId;
+}
+
+/**
+ * **Leave campaign** (docs/design/m2-campaigns.md, section 5.5, Appendix
+ * F): a danger button whose step leaves at once. The last DM's step picks
+ * who runs it next, among the other members, and **Make DM and leave**
+ * does both in one change (D-261201-19). The only member has no one to
+ * hand it to, so the card says to delete it instead. A DM reads the
+ * members to know which step to show, asked for again whenever the
+ * shell's count of them changes, and a refusal that means they changed
+ * asks again. A read that fails while the step is open says so, with
+ * **Try again**, since the step cannot show the picker without it. Once
+ * it has left, the page goes to Your campaigns, which says so, and this
+ * device no longer opens the campaign from `/`.
+ */
+function LeaveCard({ campaign, dm, retry }: { campaign: Campaign; dm: boolean; retry: () => void }) {
+  const [members, setMembers] = useState<CampaignMember[] | null>(null);
+  // The latest read of the members failed: shown in the step, which keeps the list it read before, if any.
+  const [readFailed, setReadFailed] = useState<{ error: unknown } | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [heir, setHeir] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<FormError | null>(null);
+  const heirRef = useRef<HTMLSelectElement>(null);
+  const statusRef = useRef<HTMLParagraphElement>(null);
+  const openRef = useRef<HTMLButtonElement>(null);
+  const actRef = useRef<HTMLButtonElement>(null);
+  const aloneRef = useRef<HTMLParagraphElement>(null);
+  const cancelled = useRef(false);
+  const retried = useRef(false);
+  useFocusOnError(error, { leaveHeir: heirRef }, statusRef);
+
+  const load = useCallback(() => {
+    if (!dm) return;
+    const since = sessionGeneration();
+    listMembers(campaign.id).then(
+      (list) => {
+        if (since !== sessionGeneration()) return;
+        setMembers(list);
+        setReadFailed(null);
+      },
+      (err: unknown) => {
+        if (err instanceof ApiError && err.code === "no_session") signedOut(since);
+        else if (err instanceof ApiError && err.code === "not_found") retry();
+        else if (since === sessionGeneration()) setReadFailed({ error: err });
+      },
+    );
+  }, [campaign.id, dm, retry]);
+  useEffect(load, [load, campaign.memberCount]);
+
+  const others = members?.filter((m) => !m.you) ?? [];
+  const lastDm = dm && members !== null && !others.some((m) => m.role === "dm");
+  // A list with no one else wins over the shell's count, which a member who left meanwhile has not changed.
+  const alone = dm && (campaign.memberCount <= 1 || (members !== null && others.length === 0));
+  // A picked member who has left since is no choice.
+  const picked = others.some((m) => m.accountId === heir) ? heir : "";
+  // A last_dm refusal's words stand until the picker shows, which says the same above it.
+  const shown = lastDm && error?.field === null && error.text === MEMBER_WORDS.lastDmLeave ? null : error;
+
+  useEffect(() => {
+    if (confirming) (lastDm ? heirRef.current : actRef.current)?.focus();
+    // Cancel unmounts the step that holds focus, so focus goes back to the button that opened it.
+    else if (cancelled.current) openRef.current?.focus();
+    cancelled.current = false;
+  }, [confirming]);
+  // The picker shows once the members say this account is the last DM, as after a refusal.
+  useEffect(() => {
+    if (confirming && lastDm) heirRef.current?.focus();
+  }, [lastDm]);
+  // Try again goes once a read answers, so focus moves to what the step now asks for.
+  useEffect(() => {
+    if (readFailed !== null || !retried.current) return;
+    retried.current = false;
+    (lastDm ? heirRef.current : actRef.current)?.focus();
+  }, [readFailed]);
+  // Every other member left while the step was open: the step goes, and focus waits on the words that say why.
+  useEffect(() => {
+    if (!alone || !confirming) return;
+    setConfirming(false);
+    setHeir("");
+    setError(null);
+    aloneRef.current?.focus();
+  }, [alone]);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (busy) return;
+    if (lastDm && picked === "") {
+      setError({ field: "leaveHeir", text: MEMBER_WORDS.pickHeir });
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    const since = sessionGeneration();
+    try {
+      await leaveCampaign(campaign.id, lastDm ? picked : undefined);
+    } catch (err) {
+      setBusy(false);
+      if (err instanceof ApiError && err.code === "no_session") {
+        signedOut(since);
+        return;
+      }
+      // Gone already: the shell asks again and shows it.
+      if (err instanceof ApiError && err.code === "not_found") {
+        retry();
+        return;
+      }
+      // The other DMs left, or the member picked did, so the step asks again who is left and says what that means.
+      // A last_dm says so from the answer itself, whatever the list holds, until the picker shows and takes focus.
+      if (err instanceof ApiError && (err.code === "last_dm" || err.code === "invalid_hand_to")) {
+        load();
+        retry();
+        setError({ field: null, text: err.code === "last_dm" ? MEMBER_WORDS.lastDmLeave : MEMBER_WORDS.membersChanged });
+        return;
+      }
+      setError({ field: null, text: commonWords(err) });
+      return;
+    }
+    forgetCampaign(campaign.id);
+    if (since !== sessionGeneration() || !stillOn(campaign.id)) return;
+    campaignLeft(campaign.name);
+    outcomeReplacesControl();
+    navigate("/campaigns", { replace: true });
+  }
+
+  return (
+    <Card id="settings-leave" title={MEMBER_WORDS.leaveTitle}>
+      {alone ? (
+        <p ref={aloneRef} tabIndex={-1} style={{ ...muted, outline: "none" }}>
+          {MEMBER_WORDS.onlyMember}
+        </p>
+      ) : (
+        <>
+          <p style={muted}>{MEMBER_WORDS.leaveHint}</p>
+          {!confirming ? (
+            <Button
+              ref={openRef}
+              kind="danger"
+              onClick={() => {
+                setConfirming(true);
+                // Whom a last DM can hand it to may have changed since the page read the members.
+                load();
+              }}
+              style={{ alignSelf: "flex-start" }}
+            >
+              {MEMBER_WORDS.leaveTitle}
+            </Button>
+          ) : (
+            <form noValidate onSubmit={submit} style={{ display: "flex", flexDirection: "column", gap: space(3) }}>
+              {lastDm && (
+                <>
+                  <p style={{ margin: 0, lineHeight: leading.body }}>{MEMBER_WORDS.lastDmLeave}</p>
+                  <Field id="leaveHeir" label={MEMBER_WORDS.heirLabel}>
+                    <select
+                      id="leaveHeir"
+                      ref={heirRef}
+                      value={picked}
+                      aria-invalid={error?.field === "leaveHeir" || undefined}
+                      aria-describedby={error?.field === "leaveHeir" ? "leaveHeir-error" : undefined}
+                      onChange={(e) => {
+                        setHeir(e.target.value);
+                        setError(null);
+                      }}
+                      style={{ ...fieldStyle, borderColor: error?.field === "leaveHeir" ? color.dangerText : color.controlBorder }}
+                    >
+                      <option value="" disabled>
+                        {MEMBER_WORDS.heirPlaceholder}
+                      </option>
+                      {others.map((m) => (
+                        <option key={m.accountId} value={m.accountId}>
+                          {m.displayName}
+                        </option>
+                      ))}
+                    </select>
+                    {error?.field === "leaveHeir" && (
+                      <p id="leaveHeir-error" style={{ margin: 0, color: color.dangerText, lineHeight: leading.body }}>
+                        {error.text}
+                      </p>
+                    )}
+                  </Field>
+                </>
+              )}
+              {readFailed !== null && (
+                <>
+                  <p role="status" style={muted}>
+                    {commonWords(readFailed.error)}
+                  </p>
+                  <Button
+                    onClick={() => {
+                      retried.current = true;
+                      load();
+                    }}
+                    style={{ alignSelf: "flex-start" }}
+                  >
+                    Try again
+                  </Button>
+                </>
+              )}
+              <StatusLine message={shown?.text ?? null} drawn={shown?.field === null} statusRef={statusRef} />
+              <div style={{ display: "flex", flexWrap: "wrap", gap: space(2) }}>
+                <Button ref={actRef} kind="danger" armed type="submit" aria-busy={busy || undefined}>
+                  {lastDm ? MEMBER_WORDS.handOver : MEMBER_WORDS.leave}
+                </Button>
+                <Button
+                  onClick={() => {
+                    cancelled.current = true;
+                    setConfirming(false);
+                    setHeir("");
+                    setError(null);
+                  }}
+                >
+                  Cancel
+                </Button>
+              </div>
+            </form>
+          )}
+        </>
+      )}
+    </Card>
+  );
 }
 
 /**

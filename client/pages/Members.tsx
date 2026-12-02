@@ -1,18 +1,19 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { normalizeEmail } from "#shared/accounts.ts";
-import { EMAIL_INVITE_DAYS, INVITE_DAYS, INVITE_USES, type Campaign, type CampaignInvite, type CampaignMember, type Role } from "#shared/campaigns.ts";
+import { EMAIL_INVITE_DAYS, INVITE_DAYS, INVITE_USES, type Campaign, type CampaignInvite, type Role } from "#shared/campaigns.ts";
 import { Button } from "../components/Button.tsx";
 import { Field, fieldStyle } from "../components/Field.tsx";
 import { breaksAnywhere, card, emailInput, muted, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
 import { InviteLink } from "../components/InviteLink.tsx";
+import { MemberList, type InvitesState } from "../components/MemberList.tsx";
 import { commonWords, WORDS } from "../lib/accountWords.ts";
-import { ApiError, listInvites, listMembers, makeInvite, replaceInviteCode, revokeInvite, sendInviteByEmail } from "../lib/api.ts";
+import { ApiError, listInvites, makeInvite, replaceInviteCode, revokeInvite, sendInviteByEmail } from "../lib/api.ts";
 import { CAMPAIGN_WORDS, roleWord } from "../lib/campaignWords.ts";
 import { codeLine, emailHint, emailSent, emailSlowedWords, INVITE_WORDS, inviteCodeWords, inviteMadeBy, inviteRefusal, inviteSummary, madeWords, newCodeWords, roleHint } from "../lib/inviteWords.ts";
 import { InviteRefresh, onShown } from "../lib/inviteRefresh.ts";
 import { forgetInvite, forgetMissing, heldInviteIds, rememberMadeInvite, rememberNewCode, useMadeInvites } from "../lib/madeInvites.ts";
-import { sessionGeneration, signedOut, useSession } from "../lib/session.ts";
-import { color, font, leading, space, touch, weight } from "../lib/theme.ts";
+import { sessionGeneration, useSession } from "../lib/session.ts";
+import { color, font, leading, space, weight } from "../lib/theme.ts";
 
 /**
  * A campaign's **Members**, `/c/<id>/members` (docs/design/m2-campaigns.md,
@@ -21,12 +22,12 @@ import { color, font, leading, space, touch, weight } from "../lib/theme.ts";
  * number of people and days, and shows its link and code once, and the
  * invites that still work, each with **New code** and **Revoke**. On a
  * server with email the panel also has **Send by email**. An archived
- * campaign makes no invite, while its DMs still revoke them. Role changes
- * and removal join the list later (commit 8).
+ * campaign makes no invite, while its DMs still revoke them. A DM also
+ * changes roles and removes members from the list (`MemberList`).
  */
 export function Members({ campaign, role, narrow, retry }: { campaign: Campaign; role: Role; narrow: boolean; retry: () => void }) {
   const dm = role === "dm";
-  const [invites, setInvites] = useState<{ status: "loading" } | { status: "ready"; invites: CampaignInvite[] } | { status: "failed"; error: unknown }>({ status: "loading" });
+  const [invites, setInvites] = useState<InvitesState>({ status: "loading" });
   const loadRef = useRef<() => void>(() => undefined);
   const [refresh] = useState(() => new InviteRefresh(() => loadRef.current()));
 
@@ -65,7 +66,7 @@ export function Members({ campaign, role, narrow, retry }: { campaign: Campaign;
     <div style={{ boxSizing: "border-box", padding: narrow ? `${space(6)}px ${space(4)}px ${space(8)}px` : `${space(8)}px ${space(9)}px ${space(10)}px` }}>
       <div style={{ maxWidth: 560, display: "flex", flexDirection: "column", gap: space(4) }}>
         <h1 style={{ ...pageHeading, fontSize: font.pageTitle, letterSpacing: "-0.015em" }}>{INVITE_WORDS.membersTitle}</h1>
-        <MemberList campaign={campaign} retry={retry} />
+        <MemberList campaign={campaign} dm={dm} invites={dm ? invites : null} reloadInvites={loadInvites} retry={retry} />
         {dm && (
           <>
             <Card id="invite-panel" title={INVITE_WORDS.panelTitle}>
@@ -88,58 +89,6 @@ function Card({ id, title, children }: { id: string; title: string; children: Re
         {title}
       </h2>
       {children}
-    </section>
-  );
-}
-
-/** Every member, DMs first, then by name, asked for again whenever the shell's count of them changes. */
-function MemberList({ campaign, retry }: { campaign: Campaign; retry: () => void }) {
-  const [state, setState] = useState<{ status: "loading" } | { status: "ready"; members: CampaignMember[] } | { status: "failed"; error: unknown }>({ status: "loading" });
-  const load = useCallback(() => {
-    const since = sessionGeneration();
-    listMembers(campaign.id).then(
-      (members) => {
-        if (since === sessionGeneration()) setState({ status: "ready", members });
-      },
-      (error: unknown) => {
-        if (error instanceof ApiError && error.code === "no_session") signedOut(since);
-        else if (error instanceof ApiError && error.code === "not_found") retry();
-        else if (since === sessionGeneration()) setState({ status: "failed", error });
-      },
-    );
-  }, [campaign.id, retry]);
-  useEffect(load, [load, campaign.memberCount]);
-
-  return (
-    <section aria-label={INVITE_WORDS.membersTitle} style={card()}>
-      {state.status === "loading" && (
-        <p role="status" style={muted}>
-          {INVITE_WORDS.loadingMembers}
-        </p>
-      )}
-      {state.status === "failed" && (
-        <>
-          <p role="status" style={muted}>
-            {commonWords(state.error)}
-          </p>
-          <Button onClick={load} style={{ alignSelf: "flex-start" }}>
-            Try again
-          </Button>
-        </>
-      )}
-      {state.status === "ready" && (
-        <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column" }}>
-          {state.members.map((m, i) => (
-            <li key={m.accountId} style={{ display: "flex", alignItems: "center", gap: space(3), minHeight: touch, borderTop: i === 0 ? 0 : `1px solid ${color.border}` }}>
-              <span style={{ flex: 1, minWidth: 0, fontWeight: weight.strong, ...breaksAnywhere }}>
-                {m.displayName}
-                {m.you && <span style={{ color: color.textMuted, fontWeight: weight.regular }}> (you)</span>}
-              </span>
-              <span style={{ flex: "0 0 auto", color: color.textMuted, fontSize: font.small }}>{roleWord(m.role)}</span>
-            </li>
-          ))}
-        </ul>
-      )}
     </section>
   );
 }
@@ -354,7 +303,7 @@ function EmailInvite({ campaign, role, retry, sent }: { campaign: Campaign; role
  * by email, never a secret, with **New code** for a Player or Viewer
  * invite and **Revoke**. A new code shows in its row once.
  */
-function LiveInvites({ campaign, state, reload, retry }: { campaign: Campaign; state: { status: "loading" } | { status: "ready"; invites: CampaignInvite[] } | { status: "failed"; error: unknown }; reload: () => void; retry: () => void }) {
+function LiveInvites({ campaign, state, reload, retry }: { campaign: Campaign; state: InvitesState; reload: () => void; retry: () => void }) {
   const { codes } = useMadeInvites(campaign.id);
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<{ text: string; tone: "info" | "error" } | null>(null);

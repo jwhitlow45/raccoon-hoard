@@ -5,7 +5,7 @@ import type { SessionContext } from "../auth/sessions.ts";
 import { afterCommit, type Queryable } from "../auth/tx.ts";
 import { campaignState, createCampaign, deleteCampaign, dmCampaignCount, listCampaigns, newCampaignsKey, readCampaign, readMembership, renameCampaign, setArchived } from "../campaigns/campaigns.ts";
 import { requireConfirmed } from "../campaigns/confirmed.ts";
-import { lockAsMember } from "../campaigns/membership.ts";
+import { lockAsMember, memberIds, membershipChanged } from "../campaigns/membership.ts";
 import { withScope } from "../campaigns/scope.ts";
 import type { AuthDeps } from "./deps.ts";
 
@@ -115,7 +115,9 @@ export async function registerCampaignRoutes(app: FastifyInstance, deps: AuthDep
 
     // The name typed must be the campaign's, the one guard against a slip,
     // since there is no password and no trash (D-261201-18): the cascade
-    // takes everything in the campaign at once.
+    // takes everything in the campaign at once, every member's access
+    // included, so the members read under the lock are the ones
+    // `membershipChanged()` names.
     r.delete("/api/campaigns/:id", async (req, reply) => {
       const { name } = parseBody(DeleteCampaignBody, req.body);
       const session = await requireSession(sessions, req);
@@ -125,8 +127,12 @@ export async function registerCampaignRoutes(app: FastifyInstance, deps: AuthDep
         const state = await campaignState(tx, actor.campaign);
         if (!state) throw new Error("a DM's campaign was not readable under its lock");
         if (!typedNameMatches(name, state.name)) throw new HttpError(400, "name_mismatch");
+        const members = await memberIds(tx, state.id);
         await deleteCampaign(tx, state.id);
-        afterCommit(tx, () => req.log.info({ campaignId: state.id, accountId: actor.account }, "campaign deleted"));
+        afterCommit(tx, () => {
+          req.log.info({ campaignId: state.id, accountId: actor.account }, "campaign deleted");
+          membershipChanged(state.id, members);
+        });
       });
       return reply.code(204).send();
     });

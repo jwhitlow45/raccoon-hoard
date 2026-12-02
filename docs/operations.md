@@ -348,6 +348,23 @@ sign-up from a campaign invite writes `account created` with
 invites that were revoked or expired more than 7 days ago, with the slow
 limits' old rows, expired sessions and spent links.
 
+A campaign's DMs change members' roles and remove members from
+**Members**, and any member leaves from **Settings**, archived campaigns
+included. A DM who stops being one, by a role change, a removal or
+leaving, loses the invites they made, and a removal also ends the
+campaign's invites for more than one person unless the DM unticks its
+box. The log writes `member role changed` with `role`, `from` and `by`,
+`member removed` with `by` and `sharedInvitesEnded`, the number of shared
+invites it ended, and `member left`, with `handedTo` when the last DM
+handed the campaign on, each with IDs only. When a request and some other
+transaction wait on each other's locks, which no flow of the app should
+do, Postgres ends one of the two transactions and the other goes on. The
+other side may be another request, a job or the admin command. The
+request whose transaction Postgres ends is answered "The server is busy.
+Try again in a moment.", and the log writes `request deadlocked` at warn
+with `code: "40P01"`. Report that line as a bug, with the request lines
+around it.
+
 ## Turnstile
 
 With Cloudflare Turnstile keys, the server asks for Cloudflare's check

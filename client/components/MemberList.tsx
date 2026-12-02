@@ -1,0 +1,320 @@
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type ReactNode, type RefObject } from "react";
+import { ROLES, sharedInvite, type Campaign, type CampaignInvite, type CampaignMember, type Role } from "#shared/campaigns.ts";
+import { commonWords } from "../lib/accountWords.ts";
+import { ApiError, changeMemberRole, listMembers, removeMember } from "../lib/api.ts";
+import { roleWord } from "../lib/campaignWords.ts";
+import { INVITE_WORDS } from "../lib/inviteWords.ts";
+import { endSharedWords, goneMemberWords, keepSharedWords, MEMBER_WORDS, onePersonWords, removedWords, removeWords, roleChangeAction, roleChangeWords, roleDoneWords, roleLabel } from "../lib/memberWords.ts";
+import { sessionGeneration, signedOut } from "../lib/session.ts";
+import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { Button } from "./Button.tsx";
+import { fieldStyle } from "./Field.tsx";
+import { breaksAnywhere, card, muted, StatusLine } from "./Form.tsx";
+
+/** The invite list as Members holds it, which a DM's Remove counts the shared invites from. */
+export type InvitesState = { status: "loading" } | { status: "ready"; invites: CampaignInvite[] } | { status: "failed"; error: unknown };
+
+/** The ID of the question in a member's confirm step, which describes the role picker that opened it. */
+function questionId(accountId: string): string {
+  return `step-question-${accountId}`;
+}
+
+/** The confirm step open on a member's row: a role change to `to`, or a removal with the box's choice. */
+type Step = { accountId: string; kind: "role"; to: Role } | { accountId: string; kind: "remove"; endShared: boolean };
+
+/**
+ * Every member, DMs first, then by name, asked for again whenever the
+ * shell's count of them changes (docs/design/m2-campaigns.md, sections 5.5
+ * and 8, Appendix F). A DM also sees a role picker on each row, their own
+ * included, since a DM may step down while another remains (D-261201-96),
+ * and **Remove** on each other row. Each change opens a confirm step under
+ * its row that says what it does, one at a time. Remove's step counts the
+ * shared invites from the invite list and starts with its box ticked
+ * (D-261201-101). A change that answers shows its words in the list's
+ * status line, which takes focus, and the shell asks again, so a DM who
+ * stepped down, or a count that changed, redraws at once.
+ */
+export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { campaign: Campaign; dm: boolean; invites: InvitesState | null; reloadInvites: () => void; retry: () => void }) {
+  const [state, setState] = useState<{ status: "loading" } | { status: "ready"; members: CampaignMember[] } | { status: "failed"; error: unknown }>({ status: "loading" });
+  const [step, setStep] = useState<Step | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{ text: string; tone: "info" | "error" } | null>(null);
+  const statusRef = useRef<HTMLParagraphElement>(null);
+  const questionRef = useRef<HTMLParagraphElement>(null);
+  // The control that opened the step, which focus goes back to when it closes with Cancel.
+  const opener = useRef<HTMLElement | null>(null);
+  const cancelled = useRef(false);
+
+  const load = useCallback(() => {
+    const since = sessionGeneration();
+    listMembers(campaign.id).then(
+      (members) => {
+        if (since === sessionGeneration()) setState({ status: "ready", members });
+      },
+      (error: unknown) => {
+        if (error instanceof ApiError && error.code === "no_session") signedOut(since);
+        else if (error instanceof ApiError && error.code === "not_found") retry();
+        else if (since === sessionGeneration()) setState({ status: "failed", error });
+      },
+    );
+  }, [campaign.id, retry]);
+  useEffect(load, [load, campaign.memberCount]);
+
+  const stepKey = step === null ? null : `${step.accountId} ${step.kind}`;
+  useEffect(() => {
+    // A role picker keeps focus as its step opens, since a select's change that moved focus would pull it off the picker
+    // at the first arrow key, so its question reaches it as the picker's description. Remove's button moves focus to it.
+    if (step?.kind === "remove") questionRef.current?.focus();
+    else if (step === null && cancelled.current && opener.current?.isConnected) opener.current.focus();
+    cancelled.current = false;
+  }, [stepKey]);
+
+  // A DM who is no longer one sees the list alone.
+  if (!dm && step !== null) setStep(null);
+
+  function open(next: Step, from: HTMLElement) {
+    opener.current = from;
+    setMessage(null);
+    setStep(next);
+  }
+
+  function cancel() {
+    cancelled.current = true;
+    setStep(null);
+  }
+
+  function say(text: string, tone: "info" | "error") {
+    setMessage({ text, tone });
+    // The step and its buttons go, so focus waits on the words.
+    statusRef.current?.focus();
+  }
+
+  async function act(member: CampaignMember, chosen: Step) {
+    if (busy) return;
+    setBusy(true);
+    const since = sessionGeneration();
+    try {
+      if (chosen.kind === "role") {
+        const changed = await changeMemberRole(campaign.id, member.accountId, chosen.to);
+        if (since !== sessionGeneration()) return;
+        setStep(null);
+        say(roleDoneWords(member.displayName, changed.role, member.you), "info");
+        // A DM who stepped down sees the campaign as their new role, and a DM made something else has no invites left to list.
+        if (member.you) retry();
+        else if (member.role === "dm") reloadInvites();
+      } else {
+        await removeMember(campaign.id, member.accountId, chosen.endShared);
+        if (since !== sessionGeneration()) return;
+        setStep(null);
+        say(removedWords(member.displayName), "info");
+        // The shared invites it ended, and the member count in the shell.
+        reloadInvites();
+        retry();
+      }
+      load();
+    } catch (err) {
+      if (since !== sessionGeneration()) return;
+      if (err instanceof ApiError && err.code === "no_session") {
+        signedOut(since);
+      } else if (err instanceof ApiError && err.code === "not_found") {
+        // The member left or was removed meanwhile, or this account or the campaign is gone, which the shell shows when it asks again.
+        setStep(null);
+        say(goneMemberWords(member.displayName), "error");
+        load();
+        retry();
+      } else if (err instanceof ApiError && err.code === "dm_only") {
+        // No longer a DM: the shell asks again and the page redraws for the role it finds, with the words that say why.
+        setStep(null);
+        say(MEMBER_WORDS.noLongerDm, "error");
+        retry();
+      } else if (err instanceof ApiError && err.code === "last_dm") {
+        setStep(null);
+        say(MEMBER_WORDS.lastDm, "error");
+        load();
+      } else {
+        say(commonWords(err), "error");
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const members = state.status === "ready" ? state.members : [];
+  const otherDm = (m: CampaignMember) => members.some((o) => o.accountId !== m.accountId && o.role === "dm");
+
+  return (
+    <section aria-label={INVITE_WORDS.membersTitle} style={card()}>
+      <StatusLine message={message?.text ?? null} drawn={message !== null} tone={message?.tone ?? "info"} statusRef={statusRef} />
+      {state.status === "loading" && (
+        <p role="status" style={muted}>
+          {INVITE_WORDS.loadingMembers}
+        </p>
+      )}
+      {state.status === "failed" && (
+        <>
+          <p role="status" style={muted}>
+            {commonWords(state.error)}
+          </p>
+          <Button onClick={load} style={{ alignSelf: "flex-start" }}>
+            Try again
+          </Button>
+        </>
+      )}
+      {state.status === "ready" && (
+        <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column" }}>
+          {members.map((m, i) => {
+            const mine = step !== null && step.accountId === m.accountId ? step : null;
+            return (
+              <li key={m.accountId} style={{ display: "flex", flexDirection: "column", gap: space(2), padding: dm ? `${space(2)}px 0` : 0, borderTop: i === 0 ? 0 : `1px solid ${color.border}` }}>
+                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${space(2)}px ${space(3)}px`, minHeight: touch }}>
+                  <span style={{ flex: "1 1 160px", minWidth: 0, fontWeight: weight.strong, ...breaksAnywhere }}>
+                    {m.displayName}
+                    {m.you && <span style={{ color: color.textMuted, fontWeight: weight.regular }}> (you)</span>}
+                  </span>
+                  {dm ? (
+                    <div style={{ display: "flex", gap: space(2), flex: "0 0 auto" }}>
+                      <select
+                        aria-label={roleLabel(m.displayName)}
+                        aria-describedby={mine?.kind === "role" ? questionId(m.accountId) : undefined}
+                        value={mine?.kind === "role" ? mine.to : m.role}
+                        onChange={(e: ChangeEvent<HTMLSelectElement>) => {
+                          const to = e.target.value as Role;
+                          if (to === m.role) setStep(null);
+                          else open({ accountId: m.accountId, kind: "role", to }, e.currentTarget);
+                        }}
+                        style={{ ...fieldStyle, width: "auto" }}
+                      >
+                        {ROLES.map((r) => (
+                          <option key={r} value={r}>
+                            {roleWord(r)}
+                          </option>
+                        ))}
+                      </select>
+                      {!m.you && (
+                        <Button kind="danger" aria-expanded={mine?.kind === "remove"} onClick={(e) => open({ accountId: m.accountId, kind: "remove", endShared: true }, e.currentTarget)}>
+                          {MEMBER_WORDS.remove}
+                        </Button>
+                      )}
+                    </div>
+                  ) : (
+                    <span style={{ flex: "0 0 auto", color: color.textMuted, fontSize: font.small }}>{roleWord(m.role)}</span>
+                  )}
+                </div>
+                {dm && mine !== null && (
+                  <ConfirmStep
+                    member={m}
+                    step={mine}
+                    lastDm={mine.kind === "role" && m.role === "dm" && mine.to !== "dm" && !otherDm(m)}
+                    invites={invites}
+                    busy={busy}
+                    questionRef={questionRef}
+                    onEndShared={(endShared) => setStep({ accountId: m.accountId, kind: "remove", endShared })}
+                    onAct={() => void act(m, mine)}
+                    onCancel={cancel}
+                  />
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+/**
+ * The step under a row that says what a change does before it happens
+ * (Appendix F). A role change's action is crest yellow, **Make DM** or
+ * **Change role**, and the last DM's own row says a campaign needs a DM
+ * in its place. Remove's is the danger **Remove**, with the box that ends
+ * the shared invites whenever the campaign may have any, and the words
+ * for an invite for one person while it may have one of those.
+ */
+function ConfirmStep({
+  member,
+  step,
+  lastDm,
+  invites,
+  busy,
+  questionRef,
+  onEndShared,
+  onAct,
+  onCancel,
+}: {
+  member: CampaignMember;
+  step: Step;
+  lastDm: boolean;
+  invites: InvitesState | null;
+  busy: boolean;
+  questionRef: RefObject<HTMLParagraphElement | null>;
+  onEndShared: (endShared: boolean) => void;
+  onAct: () => void;
+  onCancel: () => void;
+}) {
+  const name = member.displayName;
+  // Until the list loads, the counts are unknown, so the box and the words for one person both show.
+  const listed = invites?.status === "ready" ? invites.invites : null;
+  const shared = listed === null ? null : listed.filter(sharedInvite).length;
+  const forOne = listed === null || listed.some((i) => !sharedInvite(i));
+  const question = step.kind === "remove" ? removeWords(name) : lastDm ? MEMBER_WORDS.lastDm : roleChangeWords(name, member.role, step.to, member.you);
+  const boxId = `end-shared-${member.accountId}`;
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: space(3), padding: space(3), borderRadius: radius.md, background: color.surfaceRaised, border: `1px solid ${color.border}` }}>
+      <p id={questionId(member.accountId)} ref={questionRef} tabIndex={-1} style={{ margin: 0, lineHeight: leading.body, outline: "none", ...breaksAnywhere }}>
+        {question}
+      </p>
+      {step.kind === "remove" && shared !== 0 && (
+        <Checkbox id={boxId} checked={step.endShared} onChange={onEndShared}>
+          {endSharedWords(shared)}
+        </Checkbox>
+      )}
+      {step.kind === "remove" && shared !== 0 && !step.endShared && <p style={{ ...muted, ...breaksAnywhere }}>{keepSharedWords(name)}</p>}
+      {step.kind === "remove" && forOne && <p style={{ ...muted, ...breaksAnywhere }}>{onePersonWords(name)}</p>}
+      <div style={{ display: "flex", flexWrap: "wrap", gap: space(2) }}>
+        {step.kind === "remove" ? (
+          <Button kind="danger" armed aria-busy={busy || undefined} onClick={onAct}>
+            {MEMBER_WORDS.remove}
+          </Button>
+        ) : (
+          !lastDm && (
+            <Button kind="primary" aria-busy={busy || undefined} onClick={onAct}>
+              {roleChangeAction(step.to)}
+            </Button>
+          )
+        )}
+        <Button onClick={onCancel}>Cancel</Button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * A checkbox whose whole 44 px square takes the tap, drawn as a smaller
+ * box inside it, since the browser's own box is a few pixels wide. The
+ * input itself is the square, with no look of its own, so the focus ring
+ * goes around the whole target.
+ */
+function Checkbox({ id, checked, onChange, children }: { id: string; checked: boolean; onChange: (checked: boolean) => void; children: ReactNode }) {
+  return (
+    <label htmlFor={id} style={{ display: "flex", alignItems: "flex-start", gap: space(2), cursor: "pointer" }}>
+      <span style={{ position: "relative", flex: "0 0 auto", width: touch, height: touch, display: "grid", placeItems: "center" }}>
+        <span aria-hidden="true" style={{ boxSizing: "border-box", width: 22, height: 22, borderRadius: radius.xs, border: `2px solid ${checked ? color.crest : color.controlBorder}`, background: checked ? color.crest : color.bg, display: "grid", placeItems: "center" }}>
+          {checked && (
+            <svg width={14} height={14} viewBox="0 0 14 14" aria-hidden="true">
+              <path d="M2.5 7.5l3 3 6-7" fill="none" stroke={color.ink} strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          )}
+        </span>
+        <input
+          id={id}
+          type="checkbox"
+          checked={checked}
+          onChange={(e) => onChange(e.target.checked)}
+          style={{ appearance: "none", WebkitAppearance: "none", position: "absolute", inset: 0, width: touch, height: touch, margin: 0, border: 0, borderRadius: radius.md, background: "transparent", cursor: "pointer", fontSize: font.input }}
+        />
+      </span>
+      <span style={{ minWidth: 0, paddingTop: (touch - 21) / 2, lineHeight: leading.body, ...breaksAnywhere }}>{children}</span>
+    </label>
+  );
+}

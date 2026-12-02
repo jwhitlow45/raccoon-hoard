@@ -85,6 +85,13 @@ async function dmOfCampaign(opts: { archived?: boolean } = {}): Promise<{ cookie
   return { cookie, campaignId, name };
 }
 
+/** A new account added to the campaign as the owner, with its role. Its ID. */
+async function memberOf(campaignId: string, role: "player" | "viewer"): Promise<string> {
+  const id = (await member()).id;
+  await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, $3)", [campaignId, id, role]);
+  return id;
+}
+
 async function sessionIdOf(cookie: string): Promise<string> {
   const { rows } = await pool.query<{ id: string }>("select id from auth_sessions where token_hash = $1", [sha256(cookie)]);
   return rows[0]!.id;
@@ -221,6 +228,34 @@ const ROUTES: Route[] = [
       const { cookie, campaignId } = await dmOfCampaign();
       const { id } = await seedInvite(owner, campaignId, await accountOf(cookie));
       return { body: undefined, cookie, url: `/api/campaigns/${campaignId}/invites/${id}` };
+    },
+  },
+  {
+    method: "POST",
+    url: "/api/campaigns/:id/members/:accountId/role",
+    body: async () => {
+      const { cookie, campaignId } = await dmOfCampaign();
+      const target = await memberOf(campaignId, "player");
+      return { body: { role: "viewer" }, cookie, url: `/api/campaigns/${campaignId}/members/${target}/role` };
+    },
+  },
+  {
+    method: "DELETE",
+    url: "/api/campaigns/:id/members/:accountId",
+    body: async () => {
+      const { cookie, campaignId } = await dmOfCampaign();
+      const target = await memberOf(campaignId, "player");
+      return { body: { endSharedInvites: true }, cookie, url: `/api/campaigns/${campaignId}/members/${target}` };
+    },
+  },
+  {
+    method: "POST",
+    url: "/api/campaigns/:id/leave",
+    what: "handing the campaign on",
+    body: async () => {
+      const { cookie, campaignId } = await dmOfCampaign();
+      const heir = await memberOf(campaignId, "viewer");
+      return { body: { handTo: heir }, cookie, url: `/api/campaigns/${campaignId}/leave` };
     },
   },
   {
