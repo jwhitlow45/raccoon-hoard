@@ -1,0 +1,68 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { ApiError } from "./api.ts";
+import { bytesWords, changedWords, changeTypeWords, chipWords, dayOneHint, fieldGoneWords, markedNameWords, markOf, newOfTypeWords, newPageAudienceWords, pageCountWords, pageReadWords, pageRefusal, statusWords, titleProblemWords, whoSeesWords } from "./pageWords.ts";
+
+/** The page screens' words (docs/design/m3-pages.md, Appendix G). */
+
+test("the audience's words: Only you for a DM page, naming the other DMs when there are any, and Only me for a Player's", () => {
+  assert.deepEqual([chipWords("dms"), chipWords("author")], ["Only you", "Only me"]);
+  assert.equal(whoSeesWords("dms", 1), "Only you see this page.");
+  assert.equal(whoSeesWords("dms", 2), "Only you and the other DMs see this page.");
+  assert.equal(whoSeesWords("author", 3), "Only you see this page. Not even the DM sees it.");
+  assert.equal(newPageAudienceWords("dm", 1), "Only you see a new page.");
+  assert.equal(newPageAudienceWords("dm", 2), "Only you and the other DMs see a new page.");
+  assert.equal(newPageAudienceWords("player", 2), "Only you see a new page. Not even the DM sees it.");
+  assert.equal(dayOneHint(1), "Only you see a new page. Type @ and a new name on any page to add one as you write.");
+  assert.equal(dayOneHint(2), "Only you and the other DMs see a new page. Type @ and a new name on any page to add one as you write.");
+});
+
+test("a title's refusals, a list's words and a marked name", () => {
+  assert.deepEqual(
+    (["empty", "long", "blank", "characters"] as const).map(titleProblemWords),
+    ["Give the page a name.", "Use at most 80 characters.", "Use at least one letter, number or symbol.", "Use letters, numbers, spaces, punctuation and symbols only."],
+  );
+  assert.deepEqual([newOfTypeWords("person"), newOfTypeWords("creature")], ["New person", "New creature"]);
+  assert.deepEqual([pageCountWords(1), pageCountWords(12), pageCountWords(5_000)], ["1 page", "12 pages", "5,000 pages"]);
+  assert.deepEqual([statusWords("item", "missing"), statusWords("item", "rare"), statusWords("lore", null)], ["Missing", null, null]);
+  assert.deepEqual([markOf("person", "dead"), markOf("place", "destroyed"), markOf("item", "missing"), markOf("person", "alive"), markOf("place", "dead")], ["dead", "destroyed", "missing", null, null]);
+  assert.equal(markedNameWords("Mira Vell", "dead"), "Mira Vell, dead");
+  assert.equal(markedNameWords("Mira Vell", null), "Mira Vell");
+});
+
+test("Change type names the fields it removes in the type's own order", () => {
+  assert.equal(changeTypeWords("Saltmere", "place", ["factions", "location", "status"], "person"), "Make Saltmere a Place? Status, Location and Factions don't belong to a Place, so they're removed.");
+  assert.equal(changeTypeWords("Saltmere", "item", ["status"], "place"), "Make Saltmere an Item? Status doesn't belong to an Item, so it's removed.");
+  assert.equal(fieldGoneWords("Status", "place"), "Status isn't part of a Place any more, so your change to it wasn't saved.");
+  assert.equal(changeTypeWords("Saltmere", "lore", ["status"], "place"), "Make Saltmere a Lore page? Status doesn't belong to a Lore page, so it's removed.");
+  assert.equal(fieldGoneWords("Rarity", "lore"), "Rarity isn't part of a Lore page any more, so your change to it wasn't saved.");
+});
+
+test("when a page changed, in whole units rounded down", () => {
+  const now = new Date("2026-12-10T12:00:00Z");
+  const ago = (ms: number) => new Date(now.getTime() - ms).toISOString();
+  assert.equal(changedWords(ago(30_000), now), "Changed just now");
+  assert.equal(changedWords(ago(60_000), now), "Changed 1 minute ago");
+  assert.equal(changedWords(ago(5 * 3_600_000 + 1), now), "Changed 5 hours ago");
+  assert.equal(changedWords(ago(30 * 3_600_000), now), "Changed yesterday");
+  assert.equal(changedWords(ago(3 * 86_400_000), now), "Changed 3 days ago");
+  assert.equal(changedWords("2026-11-02T12:00:00Z", now), "Changed Nov 2");
+  assert.equal(changedWords("2025-11-02T12:00:00Z", now), "Changed Nov 2, 2025");
+});
+
+test("the server's refusals carry its numbers into Appendix G's words", () => {
+  const refusal = (status: number, code: string, detail: Record<string, unknown>) => new ApiError(status, code as never, null, { error: code, ...detail });
+  assert.equal(pageRefusal(refusal(409, "page_limit", { max: 5_000, cap: "campaign" }), { change: false }), "This campaign has 5,000 DM pages, the most this server allows. Delete pages you no longer need, and delete them for good from the trash.");
+  assert.equal(pageRefusal(refusal(409, "page_limit", { max: 100, cap: "player" }), { change: false }), "You have 100 pages only you can read in this campaign, the most this server allows. Delete some you no longer need, and delete them for good from the trash.");
+  assert.equal(pageRefusal(refusal(429, "rate_limited", { limit: "pages:new", max: 500 }), { change: false }), "You've made 500 pages today, the most this server allows. Try again tomorrow.");
+  assert.equal(pageRefusal(refusal(409, "page_space", { max: 268_435_456, cap: "campaign" }), { change: true }), "This campaign's DM pages hold 256 MiB, the most this server allows, so this change isn't saved. Delete pages for good from the trash to make room.");
+  assert.equal(pageRefusal(refusal(409, "page_space", { max: 2_097_152, cap: "player" }), { change: false }), "Your pages only you can read here hold 2 MiB, the most this server allows. Delete some for good to make room.");
+  assert.equal(pageRefusal(refusal(507, "storage_full", {}), { change: false }), "The server is short of space, so pages can't be made right now. Try again later.");
+  assert.equal(pageRefusal(new ApiError(0, "network", null), { change: false }), "Connect to the internet to make a page.");
+  assert.equal(pageRefusal(new ApiError(0, "network", null), { change: true }), "Can't reach the server. Check your connection and try again.");
+  const taken = "Another sign-in took over this device, so this page stopped. Reload to carry on.";
+  assert.equal(pageRefusal(refusal(409, "session_changed", {}), { change: true }), taken);
+  assert.equal(pageReadWords(refusal(409, "session_changed", {})), taken);
+  assert.equal(pageReadWords(new ApiError(0, "network", null)), "Can't reach the server. Check your connection and try again.");
+  assert.deepEqual([bytesWords(268_435_456), bytesWords(2_097_152), bytesWords(1_572_864), bytesWords(68_719_476_736), bytesWords(1_610_612_736)], ["256 MiB", "2 MiB", "1.5 MiB", "64 GiB", "1.5 GiB"]);
+});

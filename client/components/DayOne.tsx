@@ -1,18 +1,24 @@
-import { useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import type { Campaign } from "#shared/campaigns.ts";
+import { PAGE_TYPE_KEYS, PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
 import { makeInvite } from "../lib/api.ts";
 import { CAMPAIGN_WORDS, createdWords } from "../lib/campaignWords.ts";
 import { codeLine, INVITE_WORDS, inviteLinkLabel, inviteRefusal } from "../lib/inviteWords.ts";
 import { rememberMadeInvite, useMadeInvites } from "../lib/madeInvites.ts";
 import { inlineMarkdown } from "../lib/markdown.ts";
 import { outcomeReplacesControl } from "../lib/outcomeFocus.ts";
+import { makePage } from "../lib/newPage.ts";
+import { useBoundScreen } from "../lib/pageSession.ts";
+import { dayOneHint, PAGE_WORDS, pageReadWords } from "../lib/pageWords.ts";
+import { pagePath } from "../lib/router.ts";
 import { MEMBERS, sectionPath } from "../lib/sections.ts";
 import { sessionGeneration } from "../lib/session.ts";
 import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { AudienceChip } from "./AudienceChip.tsx";
 import { Button } from "./Button.tsx";
 import { Field, fieldStyle } from "./Field.tsx";
-import { breaksAnywhere, StatusLine } from "./Form.tsx";
+import { breaksAnywhere, StatusLine, TextField, type FormError } from "./Form.tsx";
+import { visuallyHidden } from "./Index.tsx";
 import { InviteLink } from "./InviteLink.tsx";
 import { Link } from "./Link.tsx";
 
@@ -22,14 +28,17 @@ import { Link } from "./Link.tsx";
  * name and when it was made, three numbered steps to the first session,
  * and a card that teaches the three audiences. Step 1 makes a Player
  * invite for 6 people and 7 days, and counts as done once the campaign has
- * another member. Steps 2 and 3 stay static until the milestones that
- * build pages and sessions wire them. An archived campaign takes no new
- * members, so step 1 says to reopen it instead (Appendix F), and nothing
- * changes in it, so steps 2 and 3 are read only.
+ * another member. Step 2 makes a page of a name and a type, and counts as
+ * done once the campaign has a page outside the trash the DM can read
+ * (docs/design/m3-pages.md, section 5.2). Step 3 stays static until the
+ * milestone that builds sessions wires it. An archived campaign takes no
+ * new members, so step 1 says to reopen it instead (Appendix F), and
+ * nothing changes in it, so steps 2 and 3 are read only.
  */
-export function DayOne({ campaign, narrow, retry }: { campaign: Pick<Campaign, "id" | "name" | "createdAt" | "archived" | "memberCount">; narrow: boolean; retry: () => void }) {
+export function DayOne({ campaign, pages, dmCount, narrow, retry }: { campaign: Pick<Campaign, "id" | "name" | "createdAt" | "archived" | "memberCount">; pages: number; dmCount: number; narrow: boolean; retry: () => void }) {
   const archived = campaign.archived;
   const invited = campaign.memberCount > 1;
+  const paged = pages > 0;
   return (
     <div
       style={{
@@ -48,33 +57,15 @@ export function DayOne({ campaign, narrow, retry }: { campaign: Pick<Campaign, "
         </div>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: space(3), marginTop: space(2) }}>
           <h2 style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, minWidth: 0 }}>Three steps to your first session</h2>
-          <span style={{ flex: "0 0 auto", fontFamily: font.mono, fontSize: 12, color: color.textMuted, whiteSpace: "nowrap" }}>{invited ? 1 : 0} of 3 done</span>
+          <span style={{ flex: "0 0 auto", fontFamily: font.mono, fontSize: 12, color: color.textMuted, whiteSpace: "nowrap" }}>{(invited ? 1 : 0) + (paged ? 1 : 0)} of 3 done</span>
         </div>
 
         <Step n={1} title="Invite your players" current={!invited} done={invited}>
           {archived ? <Hint>{CAMPAIGN_WORDS.inviteArchived}</Hint> : <InviteStep campaign={campaign} retry={retry} />}
         </Step>
 
-        <Step n={2} title="Add who and what they'll meet first" current={invited}>
-          <Row align="flex-end">
-            <Field id="day-one-name" label="Name" style={{ flex: "1 1 200px" }}>
-              <input id="day-one-name" type="text" readOnly={archived} placeholder="Maren Vosk" style={fieldStyle} />
-            </Field>
-            <Field id="day-one-type" label="Type" style={{ flex: "0 1 140px" }}>
-              <select id="day-one-type" disabled={archived} style={fieldStyle}>
-                <option>Person</option>
-                <option>Place</option>
-                <option>Faction</option>
-                <option>Item</option>
-                <option>Quest</option>
-              </select>
-            </Field>
-            <Button disabled={archived}>Add page</Button>
-          </Row>
-          <Hint>
-            Only you see a new page until you share it with the party. During play you can also type{" "}
-            <kbd style={{ fontFamily: font.mono, color: color.text }}>@</kbd> and a new name in the session log.
-          </Hint>
+        <Step n={2} title="Add who and what they'll meet first" current={invited && !paged} done={paged}>
+          <AddPageStep campaign={campaign} dmCount={dmCount} retry={retry} />
         </Step>
 
         <Step n={3} title="Plan session 1">
@@ -195,6 +186,112 @@ function InviteStep({ campaign, retry }: { campaign: Pick<Campaign, "id" | "name
         {INVITE_WORDS.moreChoices}
       </Link>
     </>
+  );
+}
+
+/**
+ * Step 2's **Add page**: a name and a type, made as New page makes them,
+ * with "Maren Vosk is added." and **Open** after it, and the campaign asked
+ * for again, so the index counts the page and the step reads as done. Like
+ * New page, it takes its session as it mounts, opens its form only once
+ * that is bound, and stops for good when another sign-in took over
+ * (D-261202-34, M3B-SEC-13).
+ */
+function AddPageStep({ campaign, dmCount, retry }: { campaign: Pick<Campaign, "id" | "archived">; dmCount: number; retry: () => void }) {
+  const [title, setTitle] = useState("");
+  const [type, setType] = useState<PageType>("person");
+  const [error, setError] = useState<FormError | null>(null);
+  const [added, setAdded] = useState<{ id: string; title: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const { session, binding, again } = useBoundScreen();
+  const [stopped, setStopped] = useState(false);
+  const titleRef = useRef<HTMLInputElement>(null);
+  const statusRef = useRef<HTMLParagraphElement>(null);
+  const archived = campaign.archived;
+
+  async function add(e: FormEvent) {
+    e.preventDefault();
+    if (busy || archived || stopped || binding.status !== "bound") return;
+    setBusy(true);
+    setError(null);
+    setAdded(null);
+    const page = await makePage(
+      session,
+      campaign.id,
+      title,
+      type,
+      (fail) => {
+        // The name's field here is Day one's own.
+        setError(fail.field === "title" ? { ...fail, field: "day-one-name" } : fail);
+        (fail.field === "title" ? titleRef : statusRef).current?.focus();
+      },
+      retry,
+    );
+    setBusy(false);
+    if (page === "stopped") setStopped(true);
+    if (!page || page === "stopped") return;
+    setTitle("");
+    setAdded({ id: page.id, title: page.title });
+    retry();
+    statusRef.current?.focus();
+  }
+
+  if (stopped || binding.status === "stopped") {
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: space(3) }}>
+        <p role="status" style={{ margin: 0, lineHeight: leading.body }}>
+          {PAGE_WORDS.sessionChanged}
+        </p>
+        <Button onClick={() => location.reload()} style={{ alignSelf: "flex-start" }}>
+          Reload
+        </Button>
+      </div>
+    );
+  }
+  // An archived campaign's form is read only, so it needs no session.
+  if (!archived && binding.status !== "bound") {
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: space(3) }}>
+        <p role="status" style={{ margin: 0, lineHeight: leading.body }}>
+          {binding.status === "failed" ? pageReadWords(binding.error) : PAGE_WORDS.loadingForm}
+        </p>
+        {binding.status === "failed" && (
+          <Button onClick={again} style={{ alignSelf: "flex-start" }}>
+            Try again
+          </Button>
+        )}
+      </div>
+    );
+  }
+  return (
+    <form onSubmit={(e) => void add(e)} noValidate style={{ display: "flex", flexDirection: "column", gap: space(3) }}>
+      <Row align="flex-end">
+        <div style={{ flex: "1 1 200px", minWidth: 0 }}>
+          <TextField id="day-one-name" label="Name" placeholder="Maren Vosk" autoComplete="off" readOnly={archived} value={title} onChange={(e) => setTitle(e.target.value)} error={error} inputRef={titleRef} />
+        </div>
+        <Field id="day-one-type" label="Type" style={{ flex: "0 1 160px" }}>
+          <select id="day-one-type" disabled={archived} value={type} onChange={(e) => setType(e.target.value as PageType)} style={fieldStyle}>
+            {PAGE_TYPE_KEYS.map((t) => (
+              <option key={t} value={t}>
+                {PAGE_TYPES[t].label}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Button kind="primary" type="submit" disabled={archived} aria-busy={busy || undefined}>
+          Add page
+        </Button>
+      </Row>
+      <p ref={statusRef} role="status" tabIndex={-1} style={{ margin: 0, lineHeight: leading.body, outline: "none", ...breaksAnywhere, ...(error !== null && error.field === null ? { color: color.dangerText } : added === null ? visuallyHidden : {}) }}>
+        {error !== null && error.field === null ? error.text : added !== null ? `${added.title} is added.` : ""}
+      </p>
+      {added !== null && error === null && (
+        <Link href={pagePath(campaign.id, added.id)} style={{ alignSelf: "flex-start", display: "inline-flex", alignItems: "center", minHeight: touch }}>
+          Open
+        </Link>
+      )}
+      <Hint>{dayOneHint(dmCount)}</Hint>
+    </form>
   );
 }
 

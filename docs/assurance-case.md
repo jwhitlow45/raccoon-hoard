@@ -570,7 +570,12 @@ The app follows the classic principles of Saltzer and Schroeder:
   address and 60 an hour to one campaign, each budget taken under its own
   lock ([invites.ts](../server/campaigns/invites.ts),
   [tests](../server/http/invites.itest.ts),
-  [join tests](../server/http/joins.itest.ts)).
+  [join tests](../server/http/joins.itest.ts)). New pages count against
+  their account's daily budget for their audience, and every route that
+  writes a page takes `page:writes`, 120 a minute per session, in memory
+  as the everyday limit is ([pages.ts](../server/pages/pages.ts),
+  [writes.ts](../server/pages/writes.ts),
+  [tests](../server/http/pages.itest.ts)).
 - Slow limit state (sign-ups a day, failure counts and challenges, and
   emails sent) is kept in Postgres, so a restart resets nothing, and rows
   older than a day are deleted hourly
@@ -868,18 +873,51 @@ The app follows the classic principles of Saltzer and Schroeder:
   [tests](../server/pages/schema.itest.ts),
   [access tests](../server/pages/access.itest.ts)).
 - Reading and writing are separate rights. A player who can edit a party
-  page, which milestone 4 brings, must be able to change its body, never
-  its audience, its secrets or its DM-only fields, so editing a page never
-  widens what the editor reads. Today the pages policies write the two
-  apart, so that later audience can widen who reads a page without
-  widening who writes it. A DM reads and writes the DMs' pages and a
+  page, which milestone 6 brings, may change its body but must never be
+  able to change its audience, its secrets or its DM-only fields, so
+  editing a page never widens what the editor reads. Today the pages
+  policies write the two apart, so that later audience can widen who reads
+  a page without widening who writes it. A DM reads and writes the DMs' pages and a
   Player their own only-me pages, while a Viewer, and every member of an
-  archived campaign, writes none. Fields and links follow
+  archived campaign, writes none. Every page route that writes starts
+  with `requireWriter()`, which answers a Viewer `403 read_only`, then
+  takes the campaign's lock in shared mode and reads the write right
+  again, so a role change, a removal or an archive waits for a page write
+  in flight, and a write that starts after one is refused
+  ([writer.ts](../server/pages/writer.ts),
+  [pages.ts](../server/pages/pages.ts),
+  [tests](../server/http/pages.itest.ts)). Fields and links follow
   their page's rights, and the app's database role cannot change a page's
   campaign, audience, owner or maker, or a link's source or target, after
   the insert ([schema.sql](../db/schema.sql),
   [tests](../server/pages/access.itest.ts),
   [random checks](../server/pages/access.prop.itest.ts)).
+- A page or list open in the browser drops what a narrowed role or an
+  archive takes away as soon as the campaign is read again, at the next
+  tap or when the tab is shown again, before the page itself answers, and
+  is read again then. A page hides at every change of role or archive
+  until a read under the new one answers, and no answer to a read sent
+  before the change is shown. A page's reads and writes go one at a time.
+  Closing its screen still sends the writes it queued, but no read, and
+  none goes out once the sign-in it began under has ended in that tab.
+  Every page request also names the session it began under, and the
+  server refuses one whose session is not the cookie's with
+  `409 session_changed`, writing nothing. Each page screen takes that
+  session, the one its tab loaded under, as it opens, and New page takes
+  no typing until it has it. On that answer the campaign open in the tab
+  stops, its index and counts with its page, list or form, clears what it
+  read and says another sign-in took over, so an edit made as one account
+  is never stored as the next, even after a sign-in in another tab
+  ([App.tsx](../client/App.tsx),
+  [pageState.ts](../client/lib/pageState.ts),
+  [pageStore.ts](../client/lib/pageStore.ts),
+  [pageSession.ts](../client/lib/pageSession.ts),
+  [useCampaign.ts](../client/lib/useCampaign.ts),
+  [`requireBoundSession()`](../server/auth/http.ts),
+  [pages.ts](../server/http/pages.ts),
+  [model test](../client/lib/pageState.prop.test.ts),
+  [server tests](../server/http/pages.itest.ts),
+  [browser tests](../e2e/pages.e2e.ts)).
 - A row the caller cannot read answers `404` with the same body as a
   missing one, and no constraint error may depend on a row the caller
   cannot read. A campaign the account is not a member of, one that does not
@@ -899,12 +937,25 @@ The app follows the classic principles of Saltzer and Schroeder:
   `404` and changes nothing
   ([tests](../server/http/campaigns.itest.ts),
   [rename, archive and delete](../server/http/campaignSettings.itest.ts),
-  [invites and members](../server/http/invites.itest.ts)).
+  [invites and members](../server/http/invites.itest.ts)). The page
+  routes are run the same way, and a page in another campaign, one the
+  caller cannot read, a missing one and a path that is no page ID answer
+  one `404 not_found`, with the same body and headers
+  ([tests](../server/http/pages.itest.ts)).
 
 ### The projection and its side channels
 
 One function decides what each viewer receives, and every read path calls
-it. Beside the content itself, these must not leak:
+it. For pages it is [project.ts](../server/pages/project.ts), which builds
+each answer that carries page content field by field under the pages
+policies, and a source test keeps reads of a page's text and of its links
+there ([projectSource.test.ts](../server/pages/projectSource.test.ts)).
+Its property test compares every answer it builds, the page with its
+fields and links, the lists and the counts, with an independent model of
+who reads what, for every member of random campaigns, and finds that a
+change to rows a member cannot read changes none of that member's answers
+([project.prop.itest.ts](../server/pages/project.prop.itest.ts)). Beside
+the content itself, these must not leak:
 
 - **Links and mentions.** A link or mention in a body or a field holds a
   random handle, and the page ID it names sits in a row of its own, which
@@ -921,7 +972,11 @@ it. Beside the content itself, these must not leak:
   a name that matches only a hidden page behaves as if no page had it.
 - **Counts, tags, sort positions and activity**, computed over what the
   viewer can read. Positions a player receives say nothing about the rows
-  between them.
+  between them. The index's counts and a type's list count and order only
+  the pages their reader can read outside the trash, and a list's cursor is
+  a page ID whose place is read under the policies, so an unreadable one
+  answers as a missing one ([project.ts](../server/pages/project.ts),
+  [tests](../server/http/pages.itest.ts)).
 - **Timestamps.** A page's "edited" time for a viewer is the newest change
   among the parts they can read.
 - **Notifications, digests and emails**, built through the projection when
@@ -939,7 +994,14 @@ it. Beside the content itself, these must not leak:
   uses them, under random IDs. Uploading an image the campaign already
   holds answers nothing that reveals the reuse.
 - **Errors, limits and timing.** A request costs the same against a rate
-  limit, and answers the same, whether or not hidden content changed.
+  limit, and answers the same, whether or not hidden content changed. A
+  new page counts against its own audience's cap and daily budget, and a
+  write that grows page text against its own audience's bytes: the DMs'
+  pages, or the asker's own only-me pages. So a Player's `409 page_limit`,
+  `409 page_space` and daily `429` answer the same whatever pages the DMs
+  or other members hold, and a DM's never count a Player's
+  ([pages.ts](../server/pages/pages.ts),
+  [tests](../server/http/pages.itest.ts)).
 - **Presence**, per document, so nobody learns that someone has open a page
   or secret they cannot read.
 - **The shared document itself.** A co-edited page body is the same bytes
@@ -1241,11 +1303,23 @@ network that the two stacks share.
   [D-261201-16](design/m2-campaigns.md#15-decisions)). The other defaults
   will be 1 GiB of storage per campaign, and uploads limited per session,
   per address and per campaign. Page text counts against that 1 GiB by
-  audience: the DMs' pages share one budget, and each member's only-me
-  pages have their own, so a save is never refused for what another
-  member stored ([m3-pages.md](design/m3-pages.md#7-limits),
-  [D-261202-29](design/m3-pages.md#15-decisions)). Uploads, and saves that
-  grow page text, stop when the volume has under 2 GiB free.
+  audience: the DMs' pages share one budget, 256 MiB by default
+  (`PAGE_BYTES_DMS`), and each member's only-me pages have their own, 2 MiB
+  by default (`PAGE_BYTES_PER_PLAYER`), so a save is never refused for what
+  another member stored. Each write stores the page's counted bytes, and
+  one that grows its audience past its budget rolls back, while one that
+  shrinks a page always passes ([pages.ts](../server/pages/pages.ts),
+  [operations.md](operations.md#pages),
+  [tests](../server/http/pages.itest.ts),
+  [m3-pages.md](design/m3-pages.md#7-limits),
+  [D-261202-29](design/m3-pages.md#15-decisions)). Uploads will stop, and
+  page writes that grow page text do stop, when the database's disk has
+  under 2 GiB free, read once in 10 seconds, failing closed when it cannot
+  be read ([disk.ts](../server/disk.ts), [tests](../server/disk.test.ts)).
+  A campaign holds 5,000 DM pages and each member 100 only-me pages, the
+  trash included, and an account makes 500 of each a day, by default
+  (`PAGES_PER_CAMPAIGN`, `PAGES_PER_PLAYER`, `NEW_PAGES_PER_DAY`), each
+  counted under its own lock, so parallel creations at a cap make one page.
 - Every collection (pages, secrets, notes, log entries, pins, members) has
   a bound, and every document a size limit, set by the design note that
   adds it.
@@ -1497,7 +1571,10 @@ network that the two stacks share.
   The Turnstile tests plant check tokens, passwords, addresses and their
   HMACs, and a check Cloudflare cannot answer writes `turnstile
   unavailable` with nothing else
-  ([turnstile.itest.ts](../server/http/turnstile.itest.ts)). The
+  ([turnstile.itest.ts](../server/http/turnstile.itest.ts)). The page
+  tests plant titles, Other names, field text, addresses and display names
+  through every page route, and the page lines hold IDs and a type only
+  ([pages.itest.ts](../server/http/pages.itest.ts)). The
   breached-password tests plant new passwords, their SHA-1 hashes and the
   prefixes sent, and an API that does not answer writes `breach check
   unavailable` with nothing else

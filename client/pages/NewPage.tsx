@@ -1,0 +1,104 @@
+import { useRef, useState, type FormEvent } from "react";
+import type { Campaign, Role } from "#shared/campaigns.ts";
+import { PAGE_TYPE_KEYS, PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
+import { Button } from "../components/Button.tsx";
+import { Field, fieldStyle } from "../components/Field.tsx";
+import { card, StatusLine, TextField, type FormError } from "../components/Form.tsx";
+import { navigate } from "../lib/navigation.ts";
+import { makePage, makesPages } from "../lib/newPage.ts";
+import { useBoundScreen } from "../lib/pageSession.ts";
+import { newPageAudienceWords, PAGE_WORDS, pageReadWords } from "../lib/pageWords.ts";
+import { pagePath } from "../lib/router.ts";
+import { color, font, leading, space, weight } from "../lib/theme.ts";
+
+/**
+ * **New page** (section 8, Appendix G): **Name** and **Type**, the type
+ * starting at the list's own or at Person, the audience line, and
+ * **Create page**, which opens the new page. It takes its session as it
+ * mounts and opens its form only once that is bound, with **Try again**
+ * when asking failed, and stops for good when another sign-in took over
+ * (D-261202-34, M3B-SEC-13).
+ */
+export function NewPage({ campaign, role, dmCount, startType, narrow, retry }: { campaign: Pick<Campaign, "id" | "archived">; role: Role; dmCount: number; startType: PageType | null; narrow: boolean; retry: () => void }) {
+  const [title, setTitle] = useState("");
+  const [type, setType] = useState<PageType>(startType ?? "person");
+  const [error, setError] = useState<FormError | null>(null);
+  const [busy, setBusy] = useState(false);
+  const { session, binding, again } = useBoundScreen();
+  const [stopped, setStopped] = useState(false);
+  const titleRef = useRef<HTMLInputElement>(null);
+  const statusRef = useRef<HTMLParagraphElement>(null);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (busy || stopped || binding.status !== "bound") return;
+    setBusy(true);
+    setError(null);
+    const page = await makePage(
+      session,
+      campaign.id,
+      title,
+      type,
+      (fail) => {
+        setError(fail);
+        (fail.field === "title" ? titleRef : statusRef).current?.focus();
+      },
+      retry,
+    );
+    setBusy(false);
+    if (page === "stopped") setStopped(true);
+    else if (page) navigate(pagePath(campaign.id, page.id));
+  }
+
+  const writer = makesPages(role, campaign.archived);
+  return (
+    <div style={{ boxSizing: "border-box", padding: narrow ? `${space(6)}px ${space(4)}px ${space(8)}px` : `${space(8)}px ${space(9)}px ${space(10)}px` }}>
+      <form onSubmit={(e) => void submit(e)} noValidate style={{ ...card(), maxWidth: 480 }}>
+        <h1 style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, lineHeight: leading.tight }}>New page</h1>
+        {writer && (stopped || binding.status === "stopped") ? (
+          <>
+            <p role="status" style={{ margin: 0, color: color.textMuted, lineHeight: leading.body }}>
+              {PAGE_WORDS.sessionChanged}
+            </p>
+            <Button type="button" onClick={() => location.reload()} style={{ alignSelf: "flex-start" }}>
+              Reload
+            </Button>
+          </>
+        ) : writer && binding.status === "asking" ? (
+          <p role="status" style={{ margin: 0, color: color.textMuted, lineHeight: leading.body }}>
+            {PAGE_WORDS.loadingForm}
+          </p>
+        ) : writer && binding.status === "failed" ? (
+          <>
+            <p role="status" style={{ margin: 0, color: color.textMuted, lineHeight: leading.body }}>
+              {pageReadWords(binding.error)}
+            </p>
+            <Button type="button" onClick={again} style={{ alignSelf: "flex-start" }}>
+              Try again
+            </Button>
+          </>
+        ) : writer ? (
+          <>
+            <TextField id="title" label="Name" placeholder="Mira Vell" autoComplete="off" value={title} onChange={(e) => setTitle(e.target.value)} error={error} inputRef={titleRef} />
+            <Field id="type" label="Type">
+              <select id="type" value={type} onChange={(e) => setType(e.target.value as PageType)} style={fieldStyle}>
+                {PAGE_TYPE_KEYS.map((t) => (
+                  <option key={t} value={t}>
+                    {PAGE_TYPES[t].label}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <p style={{ margin: 0, color: color.textMuted, lineHeight: leading.body }}>{newPageAudienceWords(role === "dm" ? "dm" : "player", dmCount)}</p>
+            <StatusLine message={error?.text ?? null} drawn={error !== null && error.field === null} statusRef={statusRef} />
+            <Button kind="primary" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
+              Create page
+            </Button>
+          </>
+        ) : (
+          <p style={{ margin: 0, color: color.textMuted, lineHeight: leading.body }}>{campaign.archived ? "Reopen the campaign to add pages." : "A Viewer reads pages and makes none."}</p>
+        )}
+      </form>
+    </div>
+  );
+}

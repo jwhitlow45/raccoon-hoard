@@ -1,6 +1,8 @@
 import type { Account, FinishSignUpInput, InviteSignUpInput, LinkInfo, LinkKind, ServerConfig, SessionInfo, SignedUp, SignInInput, SignUpInput } from "#shared/accounts.ts";
 import { isApiErrorCode, type ApiErrorCode } from "#shared/apiErrors.ts";
 import type { Campaign, CampaignInvite, CampaignListing, CampaignMember, InviteByEmailInput, InvitePreview, InvitePreviewInput, JoinCampaignInput, MadeInvite, NewInviteInput, Role } from "#shared/campaigns.ts";
+import { PAGE_SESSION_HEADER, type LinkMap, type NewPageInput, type Page, type PageCounts, type PageListRow, type PageProperties, type PageSort, type PropertiesInput } from "#shared/pages.ts";
+import type { PageType } from "#shared/pageTypes.ts";
 
 /**
  * Typed calls to the HTTP routes of docs/design/m1-accounts.md, section 3.
@@ -60,8 +62,8 @@ async function toApiError(res: Response): Promise<ApiError> {
   return new ApiError(res.status, code, parseRetryAfter(res.headers.get("retry-after")), detail);
 }
 
-async function request<T>(method: string, path: string, json?: unknown): Promise<T> {
-  const headers: Record<string, string> = { accept: "application/json" };
+async function request<T>(method: string, path: string, json?: unknown, extra: Record<string, string> = {}): Promise<T> {
+  const headers: Record<string, string> = { accept: "application/json", ...extra };
   if (json !== undefined) headers["content-type"] = "application/json";
   let res: Response;
   try {
@@ -80,12 +82,24 @@ export function getConfig(): Promise<ServerConfig> {
 
 /** The signed-in account, or null when this device is signed out. */
 export async function getAccount(): Promise<Account | null> {
+  return (await getSignedIn())?.account ?? null;
+}
+
+/** The signed-in account with the ID of the session the cookie names, or null when this device is signed out. */
+export async function getSignedIn(): Promise<{ account: Account; sessionId: string | null } | null> {
   try {
-    return (await request<{ account: Account }>("GET", "/api/account")).account;
+    const { account, sessionId } = await request<{ account: Account; sessionId?: string }>("GET", "/api/account");
+    return { account, sessionId: typeof sessionId === "string" ? sessionId : null };
   } catch (err) {
     if (err instanceof ApiError && err.code === "no_session") return null;
     throw err;
   }
+}
+
+/** The signed-in account's ID and the ID of the session the cookie names, which page requests carry (D-261202-34). */
+export async function getSessionBinding(): Promise<{ accountId: string; sessionId: string }> {
+  const { account, sessionId } = await request<{ account: Account; sessionId: string }>("GET", "/api/account");
+  return { accountId: account.id, sessionId };
 }
 
 export async function signIn(body: SignInInput): Promise<Account> {
@@ -192,8 +206,12 @@ export async function createCampaign(name: string): Promise<Campaign> {
   return (await request<{ campaign: Campaign }>("POST", "/api/campaigns", { name })).campaign;
 }
 
-/** One campaign and this account's role in it. A campaign it is not a member of answers `404 not_found`, as a missing one does. */
-export function getCampaign(id: string): Promise<{ campaign: Campaign; role: Role }> {
+/**
+ * One campaign and this account's role in it, with the index's counts of
+ * the pages it can read and how many DMs the campaign has. A campaign it is
+ * not a member of answers `404 not_found`, as a missing one does.
+ */
+export function getCampaign(id: string): Promise<{ campaign: Campaign; role: Role; pageCounts: PageCounts; dmCount: number }> {
   return request("GET", `/api/campaigns/${encodeURIComponent(id)}`);
 }
 
@@ -268,4 +286,37 @@ export function checkInvite(body: InvitePreviewInput): Promise<InvitePreview> {
 /** Joins the campaign the invite's preview showed, with the invite's own role. */
 export function joinCampaign(body: JoinCampaignInput): Promise<{ campaignId: string; role: Role }> {
   return request("POST", "/api/campaign-invites/join", body);
+}
+
+// Each page call names `session`, the session its screen began under (pageSession.ts), and the server refuses
+// one whose session is not the cookie's with `409 session_changed` (docs/design/m3-pages.md, D-261202-34).
+
+function bound(session: string): Record<string, string> {
+  return { [PAGE_SESSION_HEADER]: session };
+}
+
+/** A type's list, 100 pages at a time, by name or last change, after the last page shown. */
+export function listPages(session: string, campaignId: string, type: PageType, sort: PageSort, after?: string): Promise<{ pages: PageListRow[]; after: string | null }> {
+  const query = new URLSearchParams({ type, sort, ...(after === undefined ? {} : { after }) });
+  return request("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/pages?${query.toString()}`, undefined, bound(session));
+}
+
+/** A new page of the writer's audience, with an empty body. */
+export async function createPage(session: string, campaignId: string, body: NewPageInput): Promise<Page> {
+  return (await request<{ page: Page }>("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages`, body, bound(session))).page;
+}
+
+/** One page as this account may read it. One it cannot read answers `404 not_found`, as a missing one does. */
+export async function getPage(session: string, campaignId: string, pageId: string): Promise<Page> {
+  return (await request<{ page: Page }>("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}`, undefined, bound(session))).page;
+}
+
+/** A writer's change to the title, Other names or fields, which answers the properties and the link map. */
+export function setPageProperties(session: string, campaignId: string, pageId: string, body: PropertiesInput): Promise<{ properties: PageProperties; links: LinkMap }> {
+  return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/properties`, body, bound(session));
+}
+
+/** **Change type**, which answers the fields it dropped beside the properties. */
+export function changePageType(session: string, campaignId: string, pageId: string, type: PageType): Promise<{ properties: PageProperties; links: LinkMap; dropped: string[] }> {
+  return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/type`, { type }, bound(session));
 }

@@ -3,6 +3,7 @@ import type { z } from "zod";
 import type { NamedLimit } from "#shared/accounts.ts";
 import type { ApiErrorCode } from "#shared/apiErrors.ts";
 import type { CampaignLimit } from "#shared/campaigns.ts";
+import type { PageLimit } from "#shared/pages.ts";
 import type { LimitFamily } from "./budgets.ts";
 import type { Verdict } from "./ratelimit.ts";
 import type { SessionContext, SessionRequest, SessionStore } from "./sessions.ts";
@@ -60,9 +61,11 @@ export function enforce(verdict: Verdict, limit: LimitFamily, log: Pick<FastifyB
  * the account's own new campaigns, with the server's number for them in
  * `extra`, so the page can say it, and for the invite and join budgets,
  * each the client address's, the account's own, a campaign's or the
- * server's (docs/design/m2-campaigns.md, section 7).
+ * server's (docs/design/m2-campaigns.md, section 7), and for the account's
+ * own new pages of one audience, with the server's number in `extra`
+ * (docs/design/m3-pages.md, section 7).
  */
-export function enforceNamed(verdict: Verdict, limit: NamedLimit | CampaignLimit, log: Pick<FastifyBaseLogger, "info">, extra: Record<string, unknown> = {}): void {
+export function enforceNamed(verdict: Verdict, limit: NamedLimit | CampaignLimit | PageLimit, log: Pick<FastifyBaseLogger, "info">, extra: Record<string, unknown> = {}): void {
   if (verdict === null) return;
   log.info({ limit }, "rate limited");
   throw new HttpError(429, "rate_limited", { retryAfter: verdict, extra: { ...extra, limit } });
@@ -72,6 +75,21 @@ export function enforceNamed(verdict: Verdict, limit: NamedLimit | CampaignLimit
 export function sendHttpError(reply: FastifyReply, err: HttpError): FastifyReply {
   if (err.retryAfter !== undefined) reply.header("retry-after", String(err.retryAfter));
   return reply.code(err.status).send({ error: err.code, ...err.extra });
+}
+
+/**
+ * The request's live session, as `requireSession()` reads it, when the
+ * request names that same session in `header`, else `409
+ * session_changed` before anything is read or written. A page's screen
+ * names the session it began under, so a request it queued before another
+ * sign-in took the device's cookie, in this tab or another, is refused
+ * rather than sent as the new account (docs/design/m3-pages.md,
+ * D-261202-34).
+ */
+export async function requireBoundSession(sessions: SessionStore, req: Pick<SessionRequest, "cookies" | "headers">, header: string): Promise<SessionContext> {
+  const session = await requireSession(sessions, req);
+  if (req.headers[header] !== session.sessionId) throw new HttpError(409, "session_changed");
+  return session;
 }
 
 /** The request's live session, its expiry slid, or `401 no_session`. */

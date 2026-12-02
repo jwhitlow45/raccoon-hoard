@@ -1,3 +1,4 @@
+import type { PageCounts } from "#shared/pages.ts";
 import { initials, memberCountWords } from "../lib/campaignWords.ts";
 import { HOME, MEMBERS, PAGE_TYPES, SETTINGS, sectionPath, type Section } from "../lib/sections.ts";
 import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
@@ -8,13 +9,15 @@ export type IndexCampaign = { id: string; name: string; memberCount: number };
 
 /**
  * The campaign's index: who the campaign is, Home, each page type with its
- * mark and count, and below them **Members** and **Settings**. The same
+ * mark and the count of its pages the reader can read outside the trash
+ * (docs/design/m3-pages.md, section 5.9), and below them **Members** and
+ * **Settings**. The same
  * list stands at the side on a wide screen and in the menu on a phone,
  * where each row is a full 44 px target. Its first row, the campaign with
  * its member count, opens **Your campaigns** (docs/design/m2-campaigns.md,
  * section 8).
  */
-export function Index({ campaign, current, rowHeight }: { campaign: IndexCampaign; current: Section; rowHeight: number }) {
+export function Index({ campaign, current, rowHeight, counts }: { campaign: IndexCampaign; current: Section; rowHeight: number; counts: PageCounts | null }) {
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 2 }}>
       <Link
@@ -31,7 +34,7 @@ export function Index({ campaign, current, rowHeight }: { campaign: IndexCampaig
       <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 2 }}>
         {[HOME, ...PAGE_TYPES].map((section) => (
           <li key={section.slug}>
-            <IndexRow href={sectionPath(campaign.id, section)} section={section} current={section.slug === current.slug} height={rowHeight} />
+            <IndexRow href={sectionPath(campaign.id, section)} section={section} current={section.slug === current.slug} height={rowHeight} count={section.type && counts ? counts[section.type] : null} />
           </li>
         ))}
       </ul>
@@ -39,7 +42,7 @@ export function Index({ campaign, current, rowHeight }: { campaign: IndexCampaig
       <ul style={{ listStyle: "none", margin: `${space(2)}px 0 0`, padding: `${space(2)}px 0 0`, borderTop: `1px solid ${color.border}`, display: "flex", flexDirection: "column", gap: 2 }}>
         {[MEMBERS, SETTINGS].map((section) => (
           <li key={section.slug}>
-            <IndexRow href={sectionPath(campaign.id, section)} section={section} current={current.slug === section.slug} height={rowHeight} />
+            <IndexRow href={sectionPath(campaign.id, section)} section={section} current={current.slug === section.slug} height={rowHeight} count={null} />
           </li>
         ))}
       </ul>
@@ -50,7 +53,7 @@ export function Index({ campaign, current, rowHeight }: { campaign: IndexCampaig
   );
 }
 
-function IndexRow({ href, section, current, height }: { href: string; section: Section; current: boolean; height: number }) {
+function IndexRow({ href, section, current, height, count }: { href: string; section: Section; current: boolean; height: number; count: number | null }) {
   const counted = PAGE_TYPES.includes(section);
   return (
     <Link
@@ -72,7 +75,8 @@ function IndexRow({ href, section, current, height }: { href: string; section: S
       <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{section.label}</span>
       {counted && (
         <span style={{ flex: "0 0 auto", fontFamily: font.mono, fontSize: 12, color: color.textMuted, fontWeight: weight.regular }}>
-          0<span style={visuallyHidden}> pages</span>
+          {(count ?? 0).toLocaleString("en-US")}
+          <span style={visuallyHidden}>{count === 1 ? " page" : " pages"}</span>
         </span>
       )}
     </Link>

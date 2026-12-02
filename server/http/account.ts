@@ -46,12 +46,14 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
   const { pool, config, sessions, hasher, limits, mail } = deps;
 
   await app.register(async (r) => {
-    r.get("/api/account", async (req, reply): Promise<{ account: Account }> => {
+    r.get("/api/account", async (req, reply): Promise<{ account: Account; sessionId: string }> => {
       const session = await requireSession(sessions, req);
       const account = await readAccount(pool, session.accountId, deps.email);
       // Deleting an account deletes its sessions, so this is only a deletion committed since the lookup.
       if (!account) throw new HttpError(401, "no_session");
-      return { account };
+      // The session's own ID, which a page's screen names on each page request (D-261202-34). It is no
+      // credential: only the cookie's token signs a request in, and this ID is the session's row in the list.
+      return { account, sessionId: session.sessionId };
     });
 
     r.post("/api/account/name", async (req, reply): Promise<{ account: Account }> => {

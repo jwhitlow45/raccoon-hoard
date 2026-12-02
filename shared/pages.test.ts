@@ -1,0 +1,131 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { cleanTitle, fieldValue, isRealDate, keptFields, matchKey, nameKeys, NewPageBody, pageTitle, pageTitleProblem, PropertiesBody, textFieldProblem } from "./pages.ts";
+import { fieldOf } from "./pageTypes.ts";
+
+/** Titles, names, keys and field values (docs/design/m3-pages.md, section 1, Appendix A and Appendix B, and section 12's Titles and keys and Types and fields rows). */
+
+describe("titles", () => {
+  test("take the campaign name's rule, naming which part failed", () => {
+    assert.equal(pageTitle("  Cafe\u0301 Noir  "), "Caf\u00e9 Noir");
+    assert.equal(pageTitleProblem(""), "empty");
+    assert.equal(pageTitleProblem("   "), "empty");
+    assert.equal(pageTitleProblem("x".repeat(81)), "long");
+    assert.equal(pageTitleProblem("\u{1F409}".repeat(80)), null, "80 code points, 160 UTF-16 units");
+    assert.equal(pageTitleProblem("\u3164\u2800"), "blank");
+    assert.equal(pageTitleProblem("Vel\u200bNoir"), "characters");
+    assert.equal(pageTitleProblem("Vel\ud800"), "characters");
+    assert.equal(pageTitleProblem("Vel\u0000"), "characters");
+    assert.equal(pageTitle("Mira\nVell"), null);
+  });
+
+  test("cleanTitle() turns a pasted line break or tab into a space and drops text direction marks", () => {
+    assert.equal(cleanTitle("  Mira\r\nVell\t of\u2028Saltmere "), "Mira Vell of Saltmere");
+    assert.equal(cleanTitle("\u202eMira\u200f \u2066Vell\u2069"), "Mira Vell");
+    assert.equal(pageTitle(cleanTitle("Mira\nVell")), "Mira Vell");
+  });
+
+  test("a new page's body names the title and the type when either fails", () => {
+    assert.equal(NewPageBody.safeParse({ type: "person", title: "  Mira  " }).data?.title, "Mira");
+    assert.deepEqual(NewPageBody.safeParse({ type: "person", title: "" }).error?.issues[0]?.path, ["title"]);
+    assert.deepEqual(NewPageBody.safeParse({ type: "note", title: "Mira" }).error?.issues[0]?.path, ["type"]);
+    assert.deepEqual(NewPageBody.safeParse({ type: "person", title: "x".repeat(1_025) }).error?.issues[0]?.path, ["title"]);
+  });
+});
+
+describe("match keys", () => {
+  test("are Appendix A's", () => {
+    for (const [names, key] of [
+      [["Ser Aldr\u00edc", "ser aldric", "SER  ALDRIC", "Ser Aldri\u0301c"], "seraldric"],
+      [["Mira's Rest", "Mira\u2019s rest"], "mirasrest"],
+      [["Straße", "STRASSE"], "strasse"],
+      [["İstanbul"], "istanbul"],
+      [["ﬁnn"], "finn"],
+      [["Café-Noir"], "cafenoir"],
+      [["Ⅻ Legion"], "xiilegion"],
+      [["東京"], "東京"],
+    ] as const) {
+      for (const name of names) assert.equal(matchKey(name), key, name);
+    }
+  });
+
+  test("a final sigma reads as a sigma, so spacing never changes a Greek name's key", () => {
+    assert.equal(matchKey("\u039f\u0394\u039f\u03a3 \u03a4\u0395\u03a3\u03a4"), matchKey("\u039f\u0394\u039f\u03a3\u03a4\u0395\u03a3\u03a4"));
+    assert.equal(matchKey("\u03bf\u03b4\u03bf\u03c2"), "\u03bf\u03b4\u03bf\u03c3");
+  });
+
+  test("a letter with no case that decomposes to a capital still gives a key in lower case, so a key is its own key", () => {
+    assert.equal(matchKey("\u{1D434}ria \u24B7ell"), "ariabell");
+    assert.equal(matchKey(matchKey("\u{1D434}ria")), matchKey("\u{1D434}ria"));
+  });
+
+  test("a name keeps the key of the whole and of each later word start, apostrophes inside words, at most 16 and none repeated or empty", () => {
+    assert.deepEqual(nameKeys("Ser Aldr\u00edc of Vel"), ["seraldricofvel", "aldricofvel", "ofvel", "vel"]);
+    assert.deepEqual(nameKeys("Mira\u2019s Rest"), ["mirasrest", "rest"]);
+    assert.deepEqual(nameKeys("\u201cThe\u201d Vel"), ["thevel", "vel"]);
+    assert.deepEqual(nameKeys("Vel Vel"), ["velvel", "vel"]);
+    assert.deepEqual(nameKeys("★ ☆"), []);
+    const long = Array.from({ length: 20 }, (_, i) => `w${i}`).join(" ");
+    const keys = nameKeys(long);
+    assert.equal(keys.length, 16);
+    assert.equal(keys[0], matchKey(long));
+    assert.equal(keys[15], matchKey(long.slice(long.indexOf("w15"))));
+  });
+});
+
+describe("field values", () => {
+  const status = fieldOf("person", "status")!;
+  const number = fieldOf("session", "number")!;
+  const date = fieldOf("session", "date")!;
+  const text = fieldOf("character", "class")!;
+  const names = fieldOf("lore", "other_names")!;
+  const pages = fieldOf("faction", "leaders")!;
+
+  test("a text field takes 1 to 200 code points on one line, trimmed and composed", () => {
+    assert.equal(fieldValue(text, "  Fighter 5  "), "Fighter 5");
+    assert.equal(fieldValue(text, "\u{1F409}".repeat(200)), "\u{1F409}".repeat(200));
+    for (const bad of ["", "  ", "x".repeat(201), "a\nb", "a\u2028b", "a\u0000", "a\ud800", 5, null]) assert.equal(fieldValue(text, bad), undefined, JSON.stringify(bad));
+    assert.deepEqual([textFieldProblem(""), textFieldProblem("x".repeat(201)), textFieldProblem("a\tb")], ["empty", "long", "characters"]);
+  });
+
+  test("a number is whole and within its bounds, a choice one of its keys, a date real", () => {
+    assert.deepEqual([fieldValue(number, 0), fieldValue(number, 10_000)], [0, 10_000]);
+    for (const bad of [-1, 10_001, 1.5, "1", Number.NaN]) assert.equal(fieldValue(number, bad), undefined, String(bad));
+    assert.equal(fieldValue(status, "missing"), "missing");
+    for (const bad of ["Dead", "destroyed", "", 1]) assert.equal(fieldValue(status, bad), undefined, String(bad));
+    for (const good of ["0001-01-01", "9999-12-31", "2024-02-29", "2000-02-29"]) assert.equal(fieldValue(date, good), good);
+    for (const bad of ["0000-01-01", "1900-02-29", "2023-02-29", "2024-04-31", "2024-13-01", "2024-00-10", "24-01-01", "2024-1-01", "2024-01-01T00:00", 20240101]) {
+      assert.equal(fieldValue(date, bad), undefined, String(bad));
+    }
+    assert.equal(isRealDate("2100-02-29"), false);
+  });
+
+  test("Other names are 1 to 10 names by the title's rule, and a pages field 1 to its most handles with their text", () => {
+    assert.deepEqual(fieldValue(names, ["  Mira ", "Harbormaster"]), ["Mira", "Harbormaster"]);
+    for (const bad of [[], ["Mira", ""], Array.from({ length: 11 }, () => "Mira"), "Mira", [5]]) assert.equal(fieldValue(names, bad), undefined, JSON.stringify(bad));
+    const handle = { link: "8f8a3c1e-2b4d-4e6f-9a0b-1c2d3e4f5a6b", text: "Mira" };
+    assert.deepEqual(fieldValue(pages, [handle]), [handle]);
+    for (const bad of [[], Array.from({ length: 6 }, () => handle), [{ link: "nope", text: "Mira" }], [{ ...handle, text: "" }], [{ ...handle, link: "8f8a3c1e-2b4d-1e6f-9a0b-1c2d3e4f5a6b" }]]) {
+      assert.equal(fieldValue(pages, bad), undefined, JSON.stringify(bad));
+    }
+  });
+
+  test("a type change keeps each field the new type has with the same kind, targets and a fitting value, and drops the rest", () => {
+    const handle = [{ link: "8f8a3c1e-2b4d-4e6f-9a0b-1c2d3e4f5a6b", text: "Saltmere" }];
+    assert.deepEqual(keptFields("person", "character", { status: "dead", location: handle, factions: handle, other_names: ["Mira"] }), { kept: ["factions", "location", "other_names", "status"], dropped: [] });
+    assert.deepEqual(keptFields("person", "place", { status: "dead", location: handle, other_names: ["Mira"] }), { kept: ["other_names"], dropped: ["location", "status"] });
+    assert.deepEqual(keptFields("item", "person", { status: "missing", rarity: "rare" }), { kept: ["status"], dropped: ["rarity"] });
+    assert.deepEqual(keptFields("item", "place", { status: "destroyed" }), { kept: ["status"], dropped: [] });
+    assert.deepEqual(keptFields("session", "lore", { number: 3, date: "2024-01-01" }), { kept: [], dropped: ["date", "number"] });
+    assert.deepEqual(keptFields("faction", "handout", { leaders: handle }), { kept: [], dropped: ["leaders"] });
+  });
+
+  test("a properties body bounds its fields and keeps Other names to their own key", () => {
+    assert.equal(PropertiesBody.safeParse({ fields: { status: "dead", number: 3, date: null } }).success, true);
+    assert.deepEqual(PropertiesBody.safeParse({ fields: { other_names: "Mira" } }).error?.issues[0]?.path, ["fields"]);
+    assert.deepEqual(PropertiesBody.safeParse({ fields: { Status: "dead" } }).error?.issues[0]?.path, ["fields", "Status"]);
+    assert.equal(PropertiesBody.safeParse({ fields: Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`k${"a".repeat(i)}`, null])) }).success, false);
+    assert.equal(PropertiesBody.safeParse({ otherNames: Array.from({ length: 11 }, () => "Mira") }).success, false);
+    assert.equal(PropertiesBody.safeParse({ fields: { leaders: [{ pageId: "x" }] } }).success, false);
+  });
+});

@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import type { Account } from "#shared/accounts.ts";
+import type { PageCounts } from "#shared/pages.ts";
 import type { Section } from "../lib/sections.ts";
 import { color, layout, space } from "../lib/theme.ts";
 import { useNarrow } from "../lib/useNarrow.ts";
@@ -21,6 +22,8 @@ export function CampaignShell({
   campaign,
   section,
   crumbs,
+  page,
+  counts = null,
   pathname,
   children,
 }: {
@@ -31,6 +34,10 @@ export function CampaignShell({
   section?: Section;
   /** The breadcrumb outside a campaign. In one, it is the campaign's name and the section's. */
   crumbs?: readonly string[];
+  /** A page's title, or New page's own words, after the section in the breadcrumb (docs/design/m3-pages.md, section 5.9). */
+  page?: string;
+  /** The index's counts of the pages the reader can read, null until the campaign loads. */
+  counts?: PageCounts | null;
   pathname: string;
   children: (narrow: boolean) => ReactNode;
 }) {
@@ -42,8 +49,9 @@ export function CampaignShell({
   // from it changes the path without loading the page, so that closes it too.
   if (menuOpen && (!narrow || openedAt !== pathname)) setMenuOpen(false);
   if (openedAt !== pathname) setOpenedAt(pathname);
-  const index = campaign && section ? <Index campaign={campaign} current={section} rowHeight={narrow ? 44 : 36} /> : null;
-  const trail = campaign && section ? [campaign.name, section.label] : (crumbs ?? []);
+  const index = campaign && section ? <Index campaign={campaign} current={section} rowHeight={narrow ? 44 : 36} counts={counts} /> : null;
+  const inCampaign = campaign && section ? [campaign.name, ...(section.label === "Home" && page !== undefined ? [] : [section.label])] : null;
+  const trail = inCampaign ? [...inCampaign, ...(page === undefined ? [] : [page])] : (crumbs ?? []);
 
   return (
     <div style={{ display: "flex", minHeight: "100dvh", background: color.bg, color: color.text }}>

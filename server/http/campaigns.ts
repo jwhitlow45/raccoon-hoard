@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { DeleteCampaignBody, NewCampaignBody, RenameCampaignBody, typedNameMatches, type Campaign, type CampaignListing, type Role } from "#shared/campaigns.ts";
+import type { PageCounts } from "#shared/pages.ts";
 import { enforceNamed, HttpError, parseBody, requireSession } from "../auth/http.ts";
 import type { SessionContext } from "../auth/sessions.ts";
 import { afterCommit, type Queryable } from "../auth/tx.ts";
@@ -8,6 +9,7 @@ import { requireConfirmed } from "../campaigns/confirmed.ts";
 import { deleteNamedCampaign } from "../campaigns/deletion.ts";
 import { lockAsMember } from "../campaigns/membership.ts";
 import { withScope } from "../campaigns/scope.ts";
+import { projectCounts } from "../pages/project.ts";
 import type { AuthDeps } from "./deps.ts";
 
 const DAY = 24 * 3_600;
@@ -16,6 +18,12 @@ const DM_ONLY: readonly Role[] = ["dm"];
 /** The actor of a route under `/api/campaigns/:id`: the session's account in the path's campaign. */
 function actorOf(session: SessionContext, req: FastifyRequest): { account: string; campaign: string } {
   return { account: session.accountId, campaign: (req.params as { id: string }).id };
+}
+
+/** How many DMs the campaign has, which every member reads in the member list. */
+async function dmCount(tx: Queryable, campaignId: string): Promise<number> {
+  const { rows } = await tx.query<{ n: number }>("select count(*)::int as n from campaign_members where campaign_id = $1 and role = 'dm'", [campaignId]);
+  return rows[0]?.n ?? 0;
 }
 
 /** The campaign as its members see it, read back in the transaction that changed it. */
@@ -64,7 +72,11 @@ export async function registerCampaignRoutes(app: FastifyInstance, deps: AuthDep
       return reply.code(201).send({ campaign });
     });
 
-    r.get("/api/campaigns/:id", async (req): Promise<{ campaign: Campaign; role: Role }> => {
+    // With the index's counts of the readable pages outside the trash
+    // (docs/design/m3-pages.md, section 4), read under the pages policies,
+    // and how many DMs the campaign has, which says whether a DM's page is
+    // theirs alone or every DM's (section 5.1, D-261202-22).
+    r.get("/api/campaigns/:id", async (req): Promise<{ campaign: Campaign; role: Role; pageCounts: PageCounts; dmCount: number }> => {
       const session = await requireSession(sessions, req);
       const actor = actorOf(session, req);
       return withScope(pool, actor, async (tx) => {
@@ -72,7 +84,7 @@ export async function registerCampaignRoutes(app: FastifyInstance, deps: AuthDep
         // committed while the route runs answers as a missing campaign does.
         const found = await readMembership(tx, actor.campaign, actor.account);
         if (!found) throw new HttpError(404, "not_found");
-        return found;
+        return { ...found, pageCounts: await projectCounts(tx, actor.campaign), dmCount: await dmCount(tx, actor.campaign) };
       });
     });
 

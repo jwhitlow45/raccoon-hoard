@@ -1,5 +1,6 @@
+import { isPageType, type PageType } from "#shared/pageTypes.ts";
 import { safeNext } from "#shared/safeNext.ts";
-import { sectionAt, type Section } from "./sections.ts";
+import { HOME, sectionAt, sectionOfType, type Section } from "./sections.ts";
 
 /**
  * The app's few paths, so a regular expression does what a router library
@@ -23,12 +24,22 @@ export type Route =
   | { name: "home" }
   | { name: "campaigns" }
   | { name: "newCampaign" }
-  /** A campaign's Home at `/c/<id>`, or one of its sections at `/c/<id>/<section>`. */
-  | { name: "campaign"; id: string; section: Section }
+  /**
+   * A campaign's Home at `/c/<id>`, one of its sections at
+   * `/c/<id>/<section>`, or a page in it: **New page** at
+   * `/c/<id>/pages/new`, its type from `?type=`, and a page at
+   * `/c/<id>/pages/<pageId>`, whose section is its type's once it loads
+   * (docs/design/m3-pages.md, section 5.9).
+   */
+  | { name: "campaign"; id: string; section: Section; page: PageRoute | null }
   /** Any other path, which goes on to `/`. */
   | { name: "unknown" };
 
+/** New page, with the type it starts at, or one page by its ID. */
+export type PageRoute = { kind: "new"; type: PageType | null } | { kind: "page"; id: string };
+
 const CAMPAIGN_PATH = /^\/c\/([^/]+)(?:\/([^/]+))?$/;
+const PAGE_PATH = /^\/c\/([^/]+)\/pages\/([^/]+)$/;
 
 /** The routes a signed-out device sees as they are. Every other one shows Sign in first. */
 const SIGNED_OUT = new Set<Route["name"]>(["signIn", "signUp", "welcome", "reset", "confirm", "forgot", "join"]);
@@ -46,8 +57,15 @@ export function parseRoute(pathname: string, search: string): Route {
   if (path === "/account") return { name: "account" };
   if (path === "/campaigns") return { name: "campaigns" };
   if (path === "/campaigns/new") return { name: "newCampaign" };
+  const page = PAGE_PATH.exec(path);
+  if (page?.[1] && page[2]) {
+    if (page[2] !== "new") return { name: "campaign", id: decodeSegment(page[1]), section: HOME, page: { kind: "page", id: decodeSegment(page[2]) } };
+    const type = new URLSearchParams(search).get("type");
+    const known = type !== null && isPageType(type) ? type : null;
+    return { name: "campaign", id: decodeSegment(page[1]), section: known ? sectionOfType(known) : HOME, page: { kind: "new", type: known } };
+  }
   const campaign = CAMPAIGN_PATH.exec(path);
-  if (campaign?.[1]) return { name: "campaign", id: decodeSegment(campaign[1]), section: sectionAt(campaign[2] ?? "") };
+  if (campaign?.[1]) return { name: "campaign", id: decodeSegment(campaign[1]), section: sectionAt(campaign[2] ?? ""), page: null };
   return { name: "unknown" };
 }
 
@@ -58,6 +76,16 @@ function decodeSegment(segment: string): string {
   } catch {
     return segment;
   }
+}
+
+/** A page's path, `/c/<id>/pages/<pageId>`. */
+export function pagePath(campaignId: string, pageId: string): string {
+  return `/c/${campaignId}/pages/${pageId}`;
+}
+
+/** New page's path, starting at `type` when one is given, as a type's list opens it. */
+export function newPagePath(campaignId: string, type?: PageType): string {
+  return `/c/${campaignId}/pages/new${type ? `?type=${type}` : ""}`;
 }
 
 /** Whether a route shows only to a signed-in device. Signed out, it shows Sign in instead. */

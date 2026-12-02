@@ -58,6 +58,18 @@ export function CampaignLoading({ narrow, error, retry }: { narrow: boolean; err
   );
 }
 
+/** A page in a campaign that waits for what it shows, or says why it cannot, with what to do next below its words. */
+export function CampaignLoadingColumn({ narrow, words, children }: { narrow: boolean; words: string; children?: ReactNode }) {
+  return (
+    <Column narrow={narrow}>
+      <p role="status" style={muted}>
+        {words}
+      </p>
+      {children}
+    </Column>
+  );
+}
+
 /** A link drawn as a secondary button, for a way on that leaves the page. */
 const buttonLink = {
   alignSelf: "flex-start",

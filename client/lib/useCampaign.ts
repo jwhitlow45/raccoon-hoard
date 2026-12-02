@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Campaign } from "#shared/campaigns.ts";
+import type { PageCounts } from "#shared/pages.ts";
+import { PAGE_TYPE_KEYS } from "#shared/pageTypes.ts";
 import { ApiError, getCampaign } from "./api.ts";
 import { answered, asked, type Answer, type CampaignView, type LoadState } from "./campaignLoad.ts";
 import { forgetCampaign, rememberCampaign } from "./lastCampaign.ts";
@@ -14,12 +16,22 @@ import { sessionGeneration, signedOut } from "./session.ts";
  * DM's change to the campaign, such as a rename, whose answer the page
  * then shows. Once the page has left the campaign, its answers change
  * nothing: a slow answer for a campaign left behind must not become the
- * one `/` opens.
+ * one `/` opens. While `stopped`, as once another sign-in took this tab's
+ * over (docs/design/m3-pages.md, D-261202-34, M3B-SEC-12), it drops what it
+ * read, the index's counts included, asks nothing and answers loading.
  */
-export function useCampaign(id: string, pathname: string): { view: CampaignView; retry: () => void; change: (send: () => Promise<Campaign>) => Promise<Campaign> } {
+export function useCampaign(id: string, pathname: string, stopped = false): { view: CampaignView; retry: () => void; change: (send: () => Promise<Campaign>) => Promise<Campaign> } {
   const [state, setState] = useState<LoadState | null>(null);
   const current = useRef<LoadState | null>(null);
   const mounted = useRef(false);
+  const halted = useRef(stopped);
+  halted.current = stopped;
+
+  useEffect(() => {
+    if (!stopped) return;
+    current.current = null;
+    setState(null);
+  }, [stopped]);
 
   useEffect(() => {
     mounted.current = true;
@@ -40,7 +52,7 @@ export function useCampaign(id: string, pathname: string): { view: CampaignView;
   const settle = useCallback(
     (n: number, since: number, answer: Answer) => {
       // An answer from before a sign-in or sign-out is about an account no longer on screen.
-      if (!mounted.current || since !== sessionGeneration() || !current.current) return;
+      if (!mounted.current || halted.current || since !== sessionGeneration() || !current.current) return;
       const after = answered(current.current, id, n, answer);
       if (after === current.current) return;
       current.current = after;
@@ -53,7 +65,7 @@ export function useCampaign(id: string, pathname: string): { view: CampaignView;
 
   const ask = useCallback(() => {
     // A change that answers after the page went asks again from here, for a campaign no longer on screen.
-    if (!mounted.current) return;
+    if (!mounted.current || halted.current) return;
     const since = sessionGeneration();
     const n = reserve();
     getCampaign(id).then(
@@ -79,8 +91,10 @@ export function useCampaign(id: string, pathname: string): { view: CampaignView;
       const n = reserve();
       try {
         const campaign = await send();
-        // Only a DM's change answers with the campaign, so the account was a DM when it ran.
-        settle(n, since, { ok: { campaign, role: "dm" } });
+        // Only a DM's change answers with the campaign, so the account was a DM when it ran. The
+        // counts stay those shown until the next answer, since a change to the campaign changes no page.
+        const shown = current.current?.view.status === "ready" ? current.current.view.membership : null;
+        settle(n, since, { ok: { campaign, role: "dm", pageCounts: shown?.pageCounts ?? emptyCounts(), dmCount: shown?.dmCount ?? 1 } });
         ask();
         return campaign;
       } catch (err) {
@@ -106,5 +120,10 @@ export function useCampaign(id: string, pathname: string): { view: CampaignView;
     return () => document.removeEventListener("visibilitychange", shown);
   }, [ask]);
 
-  return { view: state && state.id === id ? state.view : { status: "loading" }, retry: ask, change };
+  return { view: !stopped && state && state.id === id ? state.view : { status: "loading" }, retry: ask, change };
+}
+
+/** No pages of any type, for a change that answers before any load has shown the counts. */
+function emptyCounts(): PageCounts {
+  return Object.fromEntries(PAGE_TYPE_KEYS.map((t) => [t, 0])) as PageCounts;
 }

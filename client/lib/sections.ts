@@ -1,3 +1,5 @@
+import { PAGE_TYPES as TYPES, type PageType } from "#shared/pageTypes.ts";
+
 /**
  * The campaign's index (docs/design/exploration.md, section 10): Home, then
  * one entry per page type, each with its colored mark and its count. A type
@@ -11,21 +13,38 @@ export type Section = {
   mark: string;
   /** What an empty section says goes there (docs/design/ux-pass.md, rule 7). */
   empty: string;
+  /** The page type a type's section lists, which its count, its list and New page read. */
+  type?: PageType;
 };
 
 export const HOME: Section = { slug: "", label: "Home", mark: "#a7a5ad", empty: "" };
 
+/** A page type's section: its slug and words from shared/pageTypes.ts, its mark and its empty words from here. */
+function typeSection(type: PageType, mark: string, empty: string): Section {
+  return { slug: TYPES[type].slug, label: TYPES[type].section, mark, empty, type };
+}
+
+/** The page types in the index's order (docs/design/m3-pages.md, section 5.9, D-261202-18). */
 export const PAGE_TYPES: readonly Section[] = [
-  { slug: "sessions", label: "Sessions", mark: "#d4c5a9", empty: "No sessions yet. Each one you plan or play shows here, newest first." },
-  { slug: "quests", label: "Quests", mark: "#6fabff", empty: "No quests yet. Add the hooks and goals the party can chase." },
-  { slug: "people", label: "People", mark: "#ffb25b", empty: "No people yet. Add who the party meets, or type @ and a new name in the session log." },
-  { slug: "places", label: "Places", mark: "#3ecf8e", empty: "No places yet. Add the towns, ruins and rooms the party visits." },
-  { slug: "factions", label: "Factions", mark: "#b794f6", empty: "No factions yet. Add the guilds, cults and courts that pull the strings." },
-  { slug: "items", label: "Items", mark: "#f07ab0", empty: "No items yet. Add the treasure, relics and odd keys the party finds." },
-  { slug: "bestiary", label: "Bestiary", mark: "#ff7b72", empty: "No creatures yet. Add the monsters the party faces, each with a stat block." },
-  { slug: "maps", label: "Maps", mark: "#4cc9e0", empty: "No maps yet. Add the maps you show the party." },
-  { slug: "handouts", label: "Handouts", mark: "#8f8d96", empty: "No handouts yet. Add the letters and notes you give the party." },
+  typeSection("session", "#d4c5a9", "No sessions yet. Each one you plan or play shows here, newest first."),
+  typeSection("quest", "#6fabff", "No quests yet. Add the hooks and goals the party can chase."),
+  typeSection("character", "#e38cf2", "No characters yet. Add the party's characters, and the rivals who mirror them."),
+  typeSection("person", "#ffb25b", "No people yet. Add who the party meets, or type @ and a new name in the session log."),
+  typeSection("place", "#3ecf8e", "No places yet. Add the towns, ruins and rooms the party visits."),
+  typeSection("faction", "#b794f6", "No factions yet. Add the guilds, cults and courts that pull the strings."),
+  typeSection("item", "#f07ab0", "No items yet. Add the treasure, relics and odd keys the party finds."),
+  typeSection("lore", "#c3e66b", "No lore yet. Add the histories, gods and legends behind the campaign."),
+  typeSection("creature", "#ff7b72", "No creatures yet. Add the monsters the party faces, each with a stat block."),
+  typeSection("map", "#4cc9e0", "No maps yet. Add the maps you show the party."),
+  typeSection("handout", "#8f8d96", "No handouts yet. Add the letters and notes you give the party."),
 ];
+
+/** The section that lists pages of a type. */
+export function sectionOfType(type: PageType): Section {
+  const section = PAGE_TYPES.find((s) => s.type === type);
+  if (!section) throw new Error(`no section lists ${type} pages`);
+  return section;
+}
 
 /** The campaign's Members and Settings, below the page types in the index (docs/design/m2-campaigns.md, section 8). They hold no pages, so they have no count. */
 export const MEMBERS: Section = { slug: "members", label: "Members", mark: "#a7a5ad", empty: "" };

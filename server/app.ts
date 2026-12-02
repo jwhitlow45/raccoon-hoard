@@ -15,6 +15,7 @@ import { assertCookieSettings, cookieSettings, SessionStore } from "./auth/sessi
 import { pruneCampaignInvites } from "./campaigns/invites.ts";
 import { hasEmail, type Config } from "./config.ts";
 import { checkAppRole } from "./db.ts";
+import { FreeDisk, type MeasureDisk } from "./disk.ts";
 import { createStrictEgress } from "./egress.ts";
 import { registerAccountRoutes } from "./http/account.ts";
 import { registerCampaignRoutes } from "./http/campaigns.ts";
@@ -22,6 +23,7 @@ import type { AuthDeps } from "./http/deps.ts";
 import { registerEmailLinkRoutes } from "./http/emailLinks.ts";
 import { registerInviteRoutes } from "./http/invites.ts";
 import { registerMemberRoutes } from "./http/members.ts";
+import { registerPageRoutes } from "./http/pages.ts";
 import { registerSecurity, securityHeaders } from "./http/security.ts";
 import { registerSessionRoutes } from "./http/sessions.ts";
 import { registerSignInRoutes } from "./http/signIn.ts";
@@ -53,6 +55,11 @@ export type AppDeps = {
    * call for (server/egress.ts). Tests pass a stand-in for the services.
    */
   strict?: Dispatcher;
+  /**
+   * How the free-disk stop reads the database's disk (server/disk.ts).
+   * Unset, `statfs()`. Tests pass a stand-in for a disk short of space.
+   */
+  measureDisk?: MeasureDisk;
 };
 
 /** How long /healthz waits for the database before it reports it unreachable. */
@@ -82,7 +89,7 @@ export function mailQueueOf(app: FastifyInstance): MailQueue | null {
  *
  * The shape of raccoon-vtt's server/app.ts at commit d2768be0.
  */
-export async function buildApp({ config, pool, log, dist, hasher = new PasswordHasher(DEFAULT_HASHING_QUEUE), transport, strict }: AppDeps): Promise<FastifyInstance> {
+export async function buildApp({ config, pool, log, dist, hasher = new PasswordHasher(DEFAULT_HASHING_QUEUE), transport, strict, measureDisk }: AppDeps): Promise<FastifyInstance> {
   // Row-level security binds every role but the owner, so an app handed the
   // owner's pool would read every campaign (docs/design/m2-campaigns.md,
   // section 2).
@@ -211,6 +218,7 @@ export async function buildApp({ config, pool, log, dist, hasher = new PasswordH
   await registerCampaignRoutes(app, auth);
   await registerMemberRoutes(app, auth);
   await registerInviteRoutes(app, auth);
+  await registerPageRoutes(app, auth, { disk: new FreeDisk(config.DATABASE_DISK_DIR, measureDisk) });
 
   // The built SPA, when there is one. In development Vite serves it instead.
   const root = dist === undefined ? (existsSync(DIST) ? DIST : null) : dist;

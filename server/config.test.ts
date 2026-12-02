@@ -107,6 +107,43 @@ describe("loadConfig", () => {
     }
   });
 
+  test("the page caps and the daily budget take their ranges, 5,000, 100 and 500 by default, and anything else stops the boot", () => {
+    const c = loadConfig({ ...base, PAGES_PER_CAMPAIGN: "", PAGES_PER_PLAYER: "", NEW_PAGES_PER_DAY: "" });
+    assert.deepEqual([c.PAGES_PER_CAMPAIGN, c.PAGES_PER_PLAYER, c.NEW_PAGES_PER_DAY], [5_000, 100, 500]);
+    const least = loadConfig({ ...base, PAGES_PER_CAMPAIGN: "100", PAGES_PER_PLAYER: "1", NEW_PAGES_PER_DAY: "1" });
+    assert.deepEqual([least.PAGES_PER_CAMPAIGN, least.PAGES_PER_PLAYER, least.NEW_PAGES_PER_DAY], [100, 1, 1]);
+    const most = loadConfig({ ...base, PAGES_PER_CAMPAIGN: "100000", PAGES_PER_PLAYER: "10000", NEW_PAGES_PER_DAY: "10000" });
+    assert.deepEqual([most.PAGES_PER_CAMPAIGN, most.PAGES_PER_PLAYER, most.NEW_PAGES_PER_DAY], [100_000, 10_000, 10_000]);
+    for (const [name, values] of [
+      ["PAGES_PER_CAMPAIGN", ["99", "100001", "5000.0", "5e3", "0x10", "many", " 5000"]],
+      ["PAGES_PER_PLAYER", ["0", "10001", "-1", "1e2"]],
+      ["NEW_PAGES_PER_DAY", ["0", "10001", "500.5", "lots"]],
+    ] as const) {
+      for (const value of values) assert.throws(() => loadConfig({ ...base, [name]: value }), (err: Error) => err.message.includes(name), `${name}=${value}`);
+    }
+  });
+
+  test("the byte budgets are 1 MiB to 64 GiB and 1 MiB to 1 GiB of bytes, 256 MiB and 2 MiB by default, and anything else stops the boot", () => {
+    const c = loadConfig({ ...base, PAGE_BYTES_DMS: "", PAGE_BYTES_PER_PLAYER: "" });
+    assert.deepEqual([c.PAGE_BYTES_DMS, c.PAGE_BYTES_PER_PLAYER], [268_435_456, 2_097_152]);
+    const least = loadConfig({ ...base, PAGE_BYTES_DMS: "1048576", PAGE_BYTES_PER_PLAYER: "1048576" });
+    assert.deepEqual([least.PAGE_BYTES_DMS, least.PAGE_BYTES_PER_PLAYER], [1_048_576, 1_048_576]);
+    const most = loadConfig({ ...base, PAGE_BYTES_DMS: "68719476736", PAGE_BYTES_PER_PLAYER: "1073741824" });
+    assert.deepEqual([most.PAGE_BYTES_DMS, most.PAGE_BYTES_PER_PLAYER], [68_719_476_736, 1_073_741_824]);
+    for (const [name, values] of [
+      ["PAGE_BYTES_DMS", ["1048575", "68719476737", "256MiB", "2.5e8", "0x100000", " 1048576"]],
+      ["PAGE_BYTES_PER_PLAYER", ["1048575", "1073741825", "2MiB", "-1"]],
+    ] as const) {
+      for (const value of values) assert.throws(() => loadConfig({ ...base, [name]: value }), (err: Error) => err.message.includes(name), `${name}=${value}`);
+    }
+  });
+
+  test("DATABASE_DISK_DIR is unset by default, and a folder the server cannot measure stops the boot", () => {
+    assert.equal(loadConfig({ ...base, DATABASE_DISK_DIR: "" }).DATABASE_DISK_DIR, undefined);
+    assert.equal(loadConfig({ ...base, DATABASE_DISK_DIR: "." }).DATABASE_DISK_DIR, ".");
+    assert.throws(() => loadConfig({ ...base, DATABASE_DISK_DIR: "./no-such-folder-for-hoard" }), /DATABASE_DISK_DIR must be a folder on the database's disk/);
+  });
+
   test("an egress proxy must be an http or https URL", () => {
     assert.throws(() => loadConfig({ ...base, EGRESS_STRICT_PROXY: "egress:3128" }), /EGRESS_STRICT_PROXY/);
     assert.throws(() => loadConfig({ ...base, EGRESS_PUBLIC_PROXY: "socks5://egress:1080" }), /EGRESS_PUBLIC_PROXY/);

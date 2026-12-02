@@ -1,4 +1,5 @@
 import type { Campaign, Role } from "#shared/campaigns.ts";
+import type { PageCounts } from "#shared/pages.ts";
 
 /**
  * What the campaign shell knows of its campaign (docs/design/m2-campaigns.md,
@@ -13,8 +14,12 @@ import type { Campaign, Role } from "#shared/campaigns.ts";
  * tested without a DOM.
  */
 
-/** The campaign and this account's role in it. */
-export type Membership = { campaign: Campaign; role: Role };
+/**
+ * The campaign and this account's role in it, with the index's counts of
+ * the pages it can read and how many DMs the campaign has
+ * (docs/design/m3-pages.md, sections 4 and 5.1).
+ */
+export type Membership = { campaign: Campaign; role: Role; pageCounts: PageCounts; dmCount: number };
 
 export type CampaignView =
   | { status: "loading" }

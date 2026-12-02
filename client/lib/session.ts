@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type { Account, ServerConfig } from "#shared/accounts.ts";
-import { getAccount, getConfig } from "./api.ts";
+import { getAccount, getConfig, getSignedIn } from "./api.ts";
 
 /**
  * What every page needs before it draws: the server's config and who this
@@ -26,6 +26,8 @@ export type SessionState =
 
 let state: SessionState = { status: "loading" };
 let generation = 0;
+/** The session this tab loaded under, by the sign-in it belongs to (docs/design/m3-pages.md, D-261202-34, M3B-SEC-13). */
+let loaded: { generation: number; sessionId: string } | null = null;
 const listeners = new Set<() => void>();
 
 function set(next: SessionState): void {
@@ -57,15 +59,30 @@ export async function loadSession(): Promise<void> {
   const since = generation;
   set({ status: "loading" });
   let next: SessionState;
+  let sessionId: string | null = null;
   try {
-    const [config, account] = await Promise.all([getConfig(), getAccount()]);
-    next = { status: "ready", config, account };
+    const [config, signedIn] = await Promise.all([getConfig(), getSignedIn()]);
+    next = { status: "ready", config, account: signedIn?.account ?? null };
+    sessionId = signedIn?.sessionId ?? null;
   } catch (error) {
     next = { status: "failed", error };
   }
-  if (since === generation) set(next);
+  if (since === generation) {
+    loaded = sessionId === null ? null : { generation, sessionId };
+    set(next);
+  }
   // The answer is about a sign-in that has ended, so ask again rather than wait in loading.
   else if (state.status === "loading") await loadSession();
+}
+
+/**
+ * The ID of the session this tab loaded under, while that sign-in lasts:
+ * page requests name it, so one queued under it is refused once another
+ * tab's sign-in replaced it, even as the same account. Null after a
+ * sign-in in this tab, whose answer names no session.
+ */
+export function loadedSessionId(): string | null {
+  return loaded?.generation === generation ? loaded.sessionId : null;
 }
 
 /** This device just signed in or signed up as `account`. */

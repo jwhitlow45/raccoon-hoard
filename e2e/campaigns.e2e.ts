@@ -176,6 +176,8 @@ describe("membership as the page sees it", () => {
       await index.getByRole("link", { name: /^People/ }).click();
       await page.getByRole("heading", { level: 1, name: "People" }).waitFor();
       assert.match((await page.getByRole("navigation", { name: "Breadcrumb" }).textContent()) ?? "", /^The Long Road\s\/\sPeople$/);
+      // The list's own read is done, so only the next move can find the removal.
+      await page.getByText("No people yet.", { exact: false }).waitFor();
 
       await db.query("delete from campaign_members where campaign_id = $1 and account_id = (select id from users where email = $2)", [campaign.id, player.email]);
       await index.getByRole("link", { name: /^Places/ }).click();

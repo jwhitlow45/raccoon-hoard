@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { needsSession, parseRoute, signInPath } from "./router.ts";
-import { HOME, MEMBERS, PAGE_TYPES, SETTINGS, sectionPath } from "./sections.ts";
+import { needsSession, newPagePath, pagePath, parseRoute, signInPath } from "./router.ts";
+import { HOME, MEMBERS, PAGE_TYPES, SETTINGS, sectionOfType, sectionPath } from "./sections.ts";
 
 /** The app's paths (docs/design/m1-accounts.md, section 7, and docs/design/m2-campaigns.md, section 5.1). */
 
@@ -42,6 +42,22 @@ test("a campaign's paths carry its ID, Home at /c/<id> and each section at /c/<i
   assert.equal(odd.name === "campaign" && odd.id, "not an id");
   const broken = parseRoute("/c/%E0%A4%A", "");
   assert.equal(broken.name === "campaign" && broken.id, "%E0%A4%A");
+});
+
+test("a page lives at /c/<id>/pages/<pageId>, and New page at /c/<id>/pages/new with the type it starts at", () => {
+  const PAGE = "8f8a3c1e-2b4d-4e6f-9a0b-1c2d3e4f5a6b";
+  assert.deepEqual(parseRoute(pagePath(ID, PAGE), ""), { name: "campaign", id: ID, section: HOME, page: { kind: "page", id: PAGE } });
+  assert.deepEqual(parseRoute(newPagePath(ID), ""), { name: "campaign", id: ID, section: HOME, page: { kind: "new", type: null } });
+  assert.deepEqual(parseRoute(...(newPagePath(ID, "place").split(/(?=\?)/) as [string, string])), { name: "campaign", id: ID, section: sectionOfType("place"), page: { kind: "new", type: "place" } });
+  assert.deepEqual(parseRoute(`/c/${ID}/pages/new`, "?type=note"), { name: "campaign", id: ID, section: HOME, page: { kind: "new", type: null } });
+  assert.deepEqual(parseRoute(`/c/${ID}/people`, ""), { name: "campaign", id: ID, section: sectionOfType("person"), page: null });
+  assert.deepEqual(parseRoute(`/c/${ID}/pages/${PAGE}/more`, ""), { name: "unknown" });
+  // Characters and Lore join the index, in section 5.9's order.
+  assert.deepEqual(
+    PAGE_TYPES.map((s) => s.label),
+    ["Sessions", "Quests", "Characters", "People", "Places", "Factions", "Items", "Lore", "Bestiary", "Maps", "Handouts"],
+  );
+  assert.deepEqual([sectionOfType("character").mark, sectionOfType("lore").mark], ["#e38cf2", "#c3e66b"]);
 });
 
 test("the path to return to after sign-in stays on this origin", () => {

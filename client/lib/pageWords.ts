@@ -1,0 +1,200 @@
+import type { Audience, PageTitleProblem, TextFieldProblem } from "#shared/pages.ts";
+import { fieldOf, PAGE_TYPES, statusMark, type PageType, type StatusMark } from "#shared/pageTypes.ts";
+import { commonWords } from "./accountWords.ts";
+import { ApiError } from "./api.ts";
+
+/**
+ * The words of the page screens, from docs/design/m3-pages.md, Appendix G,
+ * in one place so each screen says a state the same way.
+ */
+
+export const PAGE_WORDS = {
+  notAvailable: "This page isn't available. It may have been deleted.",
+  offline: "Connect to the internet to make a page.",
+  shortOfSpace: "The server is short of space, so pages can't be made right now. Try again later.",
+  nothingShared: "Nothing is shared yet.",
+  upToTen: "Up to 10 names.",
+  // Words Appendix G leaves out.
+  loading: "Loading the page…",
+  loadingList: "Loading…",
+  // New page and Day one's Add page while their session is asked for, before they take typing (M3B-SEC-13).
+  loadingForm: "Loading…",
+  noFields: "No details yet.",
+  // D-261202-32.
+  listChanged: "This list changed, so it starts again.",
+  // D-261202-34, for `409 session_changed`.
+  sessionChanged: "Another sign-in took over this device, so this page stopped. Reload to carry on.",
+} as const;
+
+/** What New page and the title say of a name they refuse before sending it (Appendix G). */
+export function titleProblemWords(problem: PageTitleProblem): string {
+  switch (problem) {
+    case "empty":
+      return "Give the page a name.";
+    case "long":
+      return "Use at most 80 characters.";
+    case "blank":
+      return "Use at least one letter, number or symbol.";
+    case "characters":
+      return "Use letters, numbers, spaces, punctuation and symbols only.";
+  }
+}
+
+/** What the panel says of a text field's value it refuses before sending it. Appendix G leaves these out, so they follow the title's. */
+export function textProblemWords(problem: TextFieldProblem): string {
+  switch (problem) {
+    case "empty":
+      return "Write something, or remove the field.";
+    case "long":
+      return "Use at most 200 characters.";
+    case "characters":
+      return "Use letters, numbers, spaces, punctuation and symbols only, on one line.";
+  }
+}
+
+/** The audience chip's words: **Only you** for a DM page, **Only me** for an only-me page (section 5.1, D-261202-22). */
+export function chipWords(audience: Audience): string {
+  return audience === "dms" ? "Only you" : "Only me";
+}
+
+/** Who sees this page, in the properties panel: the other DMs are named when there are any (D-261202-22). */
+export function whoSeesWords(audience: Audience, dmCount: number): string {
+  if (audience === "author") return "Only you see this page. Not even the DM sees it.";
+  return dmCount > 1 ? "Only you and the other DMs see this page." : "Only you see this page.";
+}
+
+/** Who sees a new page, on New page, by the maker's role. */
+export function newPageAudienceWords(role: "dm" | "player", dmCount: number): string {
+  if (role === "player") return "Only you see a new page. Not even the DM sees it.";
+  return dmCount > 1 ? "Only you and the other DMs see a new page." : "Only you see a new page.";
+}
+
+/** Day one's hint under step 2 (Appendix G). */
+export function dayOneHint(dmCount: number): string {
+  const who = dmCount > 1 ? "Only you and the other DMs see a new page." : "Only you see a new page.";
+  return `${who} Type @ and a new name on any page to add one as you write.`;
+}
+
+/** A type's own word in lower case after "New", as a list's primary action: "New person". */
+export function newOfTypeWords(type: PageType): string {
+  return `New ${PAGE_TYPES[type].label.toLowerCase()}`;
+}
+
+/** "12 pages" under a list's heading. */
+export function pageCountWords(n: number): string {
+  return n === 1 ? "1 page" : `${n.toLocaleString("en-US")} pages`;
+}
+
+/** The Status word a list row shows, or null for none, as the type labels the stored key. */
+export function statusWords(type: PageType, status: string | null): string | null {
+  if (status === null) return null;
+  const field = fieldOf(type, "status");
+  return field?.kind === "choice" ? (field.choices.find((c) => c.key === status)?.label ?? null) : null;
+}
+
+/** The mark a page's name carries, read from its type and stored Status. */
+export function markOf(type: PageType, status: string | null): StatusMark | null {
+  return status === null ? null : statusMark(type, status);
+}
+
+/** A marked name as a screen reader reads it: "Mira Vell, dead" (section 5.8). */
+export function markedNameWords(title: string, mark: StatusMark | null): string {
+  return mark === null ? title : `${title}, ${mark}`;
+}
+
+const SECOND = 1_000;
+const MINUTE = 60 * SECOND;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+/** "Changed 3 days ago" on a list's row, in whole units, rounded down: just now, minutes, hours, yesterday, days, then the day. */
+export function changedWords(updatedAt: string, now: Date = new Date()): string {
+  const at = new Date(updatedAt);
+  const ago = now.getTime() - at.getTime();
+  if (Number.isNaN(ago)) return "Changed";
+  if (ago < MINUTE) return "Changed just now";
+  if (ago < HOUR) return plural("Changed", Math.floor(ago / MINUTE), "minute");
+  if (ago < DAY) return plural("Changed", Math.floor(ago / HOUR), "hour");
+  if (ago < 2 * DAY) return "Changed yesterday";
+  if (ago < 30 * DAY) return plural("Changed", Math.floor(ago / DAY), "day");
+  const sameYear = at.getFullYear() === now.getFullYear();
+  return `Changed ${at.toLocaleDateString("en-US", sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" })}`;
+}
+
+function plural(lead: string, n: number, unit: string): string {
+  return `${lead} ${n} ${unit}${n === 1 ? "" : "s"} ago`;
+}
+
+/** A byte budget as Appendix G writes it: "256 MiB", "2 MiB", "1.5 GiB". */
+export function bytesWords(bytes: number): string {
+  const gib = bytes / 1_073_741_824;
+  if (gib >= 1) return `${round(gib)} GiB`;
+  return `${round(bytes / 1_048_576)} MiB`;
+}
+
+function round(n: number): string {
+  return Number.isInteger(n) ? n.toLocaleString("en-US") : n.toLocaleString("en-US", { maximumFractionDigits: 1 });
+}
+
+/** The server's number from a refusal's `max`, or `fallback`, the setting's default, when an answer carries none. */
+function maxOf(err: ApiError, fallback: number): number {
+  const max = err.detail.max;
+  return typeof max === "number" && Number.isSafeInteger(max) && max > 0 ? max : fallback;
+}
+
+/**
+ * An audience's bytes spent (`409 page_space`), as a page says it, and as
+ * New page says it without "so this change isn't saved" (Appendix G).
+ */
+export function pageSpaceWords(err: ApiError, change: boolean): string {
+  const saved = change ? ", so this change isn't saved" : "";
+  if (err.detail.cap === "player") {
+    return `Your pages only you can read here hold ${bytesWords(maxOf(err, 2_097_152))}, the most this server allows${saved}. Delete some for good to make room.`;
+  }
+  return `This campaign's DM pages hold ${bytesWords(maxOf(err, 268_435_456))}, the most this server allows${saved}. Delete pages for good from the trash to make room.`;
+}
+
+/** What a page or a list says of a read that failed: another sign-in's words for `409 session_changed`, else the shared words. */
+export function pageReadWords(err: unknown): string {
+  return err instanceof ApiError && err.code === "session_changed" ? PAGE_WORDS.sessionChanged : commonWords(err);
+}
+
+/** What New page, Day one and the panel say of a refusal from a page route, with the shared words for anything else. */
+export function pageRefusal(err: unknown, opts: { change: boolean }): string {
+  if (!(err instanceof ApiError)) return commonWords(err);
+  if (err.code === "session_changed") return PAGE_WORDS.sessionChanged;
+  // "Connect to the internet to make a page." fits only New page and Day one. A change to a page made offline gets the shared words.
+  if (err.code === "network") return opts.change ? commonWords(err) : PAGE_WORDS.offline;
+  if (err.code === "page_limit") {
+    if (err.detail.cap === "player") return `You have ${maxOf(err, 100).toLocaleString("en-US")} pages only you can read in this campaign, the most this server allows. Delete some you no longer need, and delete them for good from the trash.`;
+    return `This campaign has ${maxOf(err, 5_000).toLocaleString("en-US")} DM pages, the most this server allows. Delete pages you no longer need, and delete them for good from the trash.`;
+  }
+  if (err.code === "rate_limited" && err.detail.limit === "pages:new") return `You've made ${maxOf(err, 500).toLocaleString("en-US")} pages today, the most this server allows. Try again tomorrow.`;
+  if (err.code === "page_space") return pageSpaceWords(err, opts.change);
+  if (err.code === "storage_full") return opts.change ? "The server is short of space, so this change isn't saved. Try again later." : PAGE_WORDS.shortOfSpace;
+  if (err.code === "invalid_body" && err.detail.field === "title") return titleProblemWords("characters");
+  return commonWords(err);
+}
+
+/** "Make Saltmere a Place? Status and Factions don't belong to a Place, so they're removed." (section 5.3). */
+export function changeTypeWords(title: string, to: PageType, dropped: readonly string[], from: PageType): string {
+  const noun = typeNoun(to);
+  const order = PAGE_TYPES[from].fields.map((f) => f.key);
+  const names = [...dropped].sort((a, b) => order.indexOf(a) - order.indexOf(b)).map((key) => fieldOf(from, key)?.label ?? key);
+  const list = names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+  const verb = names.length === 1 ? "doesn't" : "don't";
+  const pronoun = names.length === 1 ? "it's" : "they're";
+  return `Make ${title} ${noun}? ${list} ${verb} belong to ${noun}, so ${pronoun} removed.`;
+}
+
+/** "a Place", "an Item", and "a Lore page", since Lore names no one thing a page could be. */
+function typeNoun(type: PageType): string {
+  const label = PAGE_TYPES[type].label;
+  if (type === "lore") return `a ${label} page`;
+  return `${/^[AEIOU]/.test(label) ? "an" : "a"} ${label}`;
+}
+
+/** "Status isn't part of a Place any more, so your change to it wasn't saved." for a field the type no longer has (Appendix G). */
+export function fieldGoneWords(label: string, type: PageType): string {
+  return `${label} isn't part of ${typeNoun(type)} any more, so your change to it wasn't saved.`;
+}

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import ConnectionParameters from "pg/lib/connection-parameters.js";
 import { z } from "zod";
 import { normalizeEmail } from "#shared/accounts.ts";
+import { checkDatabaseDisk } from "./disk.ts";
 
 /**
  * Every environment variable the server reads, validated once at boot.
@@ -43,6 +44,22 @@ function wholeNumber(min: number, max: number) {
     .transform(Number)
     .pipe(z.number().int().min(min, `must be a whole number from ${min} to ${max}`).max(max, `must be a whole number from ${min} to ${max}`));
 }
+
+/**
+ * A count of bytes, digits only as `wholeNumber()` takes them, with room for
+ * the 11 digits of 64 GiB. The message names the bounds in MiB and GiB,
+ * since the settings are set in bytes but read in those.
+ */
+function byteCount(min: number, max: number, bounds: string) {
+  return z
+    .string()
+    .regex(/^\d{1,12}$/, `must be a whole number of bytes from ${bounds}`)
+    .transform(Number)
+    .pipe(z.number().int().min(min, `must be a whole number of bytes from ${bounds}`).max(max, `must be a whole number of bytes from ${bounds}`));
+}
+
+const MIB = 1_048_576;
+const GIB = 1_024 * MIB;
 
 const proxyUrl = z
   .string()
@@ -96,6 +113,31 @@ const Env = z.object({
   NEW_CAMPAIGNS_PER_DAY: wholeNumber(1, 1_000).default(5),
   /** The members one campaign may hold, RaccoonVTT's room cap by default, which a join past it meets as `409 campaign_full`. */
   MEMBERS_PER_CAMPAIGN: wholeNumber(2, 500).default(50),
+  /**
+   * The DM pages a campaign holds, the trash included (docs/design/m3-pages.md,
+   * section 3, D-261202-15, D-261202-25), which a new one past it meets as
+   * `409 page_limit`.
+   */
+  PAGES_PER_CAMPAIGN: wholeNumber(100, 100_000).default(5_000),
+  /** The only-me pages each member holds in a campaign, the trash included (D-261202-25). */
+  PAGES_PER_PLAYER: wholeNumber(1, 10_000).default(100),
+  /** New pages one account makes in a day, counted apart for DM pages and for only-me pages, stubs included. */
+  NEW_PAGES_PER_DAY: wholeNumber(1, 10_000).default(500),
+  /**
+   * The bytes a campaign's DM pages count, the trash included (section 7,
+   * D-261202-29), which a write that grows them past it meets as
+   * `409 page_space`. 256 MiB by default.
+   */
+  PAGE_BYTES_DMS: byteCount(MIB, 64 * GIB, "1 MiB (1048576) to 64 GiB (68719476736)").default(256 * MIB),
+  /** The bytes each owner's only-me pages in a campaign count, the trash included. 2 MiB by default. */
+  PAGE_BYTES_PER_PLAYER: byteCount(MIB, GIB, "1 MiB (1048576) to 1 GiB (1073741824)").default(2 * MIB),
+  /**
+   * A folder on the database's disk, whose free space every write that can
+   * grow page text reads first (section 7, server/disk.ts). Unset, the
+   * app's own folder, which is right while both share one disk. Checked
+   * at boot.
+   */
+  DATABASE_DISK_DIR: z.string().min(1).max(4_096).optional(),
   /** The SMTP relay. Set, the server has email (docs/design/m1-accounts.md, section 2). */
   SMTP_HOST: z.string().refine(isSmtpHost, "must be a lowercase DNS name such as smtp.example.com, with no IP address, port, scheme or leading dot").optional(),
   /** 465 for TLS from the start, 587 for STARTTLS, which the transport then requires. */
@@ -182,6 +224,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       throw new Error(`Refusing to start in production without ${missing.join(", ")}.${hint}`);
     }
   }
+  checkDatabaseDisk(c);
   const publicOrigin = c.PUBLIC_ORIGIN === undefined ? DEVELOPMENT_ORIGIN : originOf(c.PUBLIC_ORIGIN);
   // HTTPS is the front end's job, but the session cookie will be a Secure
   // `__Host-` cookie and HSTS is sent, so a production origin over plain

@@ -288,7 +288,8 @@ describe("the request's session", () => {
     const res = await getAccount(s.token);
     assert.equal(res.statusCode, 200);
     assert.equal(res.headers["cache-control"], "no-store");
-    assert.deepEqual(res.json(), { account: { id: a, email, displayName: "Bree Underhill", emailConfirmed: null } });
+    // The session's row ID, never its token, which page requests name (docs/design/m3-pages.md, D-261202-34).
+    assert.deepEqual(res.json(), { account: { id: a, email, displayName: "Bree Underhill", emailConfirmed: null }, sessionId: s.id });
 
     for (const token of [undefined, randomToken(), "not-a-token"]) {
       const none = await getAccount(token);

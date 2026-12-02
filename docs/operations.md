@@ -403,6 +403,44 @@ Try again in a moment.", and the log writes `request deadlocked` at warn
 with `code: "40P01"`. Report that line as a bug, with the request lines
 around it.
 
+## Pages
+
+Every page belongs to an audience: a DM's pages are read and changed by
+every DM of the campaign, and a Player's only-me pages by that Player
+alone. Each audience has its own limits, so a refusal never depends on
+pages its asker cannot read. You can set them in `.env`, then recreate the
+containers with `docker compose -f docker-compose.server.yml up -d`:
+
+| Setting | Value |
+| --- | --- |
+| `PAGES_PER_CAMPAIGN` | how many DM pages one campaign holds, the trash included, 100 to 100,000. 5,000 by default |
+| `PAGES_PER_PLAYER` | how many only-me pages each member holds in one campaign, the trash included, 1 to 10,000. 100 by default |
+| `NEW_PAGES_PER_DAY` | how many pages one account makes in a day, 1 to 10,000, counted apart for DM pages and for only-me pages. 500 by default |
+| `PAGE_BYTES_DMS` | how many bytes of text a campaign's DM pages hold, the trash included, from 1 MiB (`1048576`) to 64 GiB (`68719476736`). 256 MiB (`268435456`) by default |
+| `PAGE_BYTES_PER_PLAYER` | how many bytes of text each member's only-me pages hold in one campaign, the trash included, from 1 MiB to 1 GiB (`1073741824`). 2 MiB (`2097152`) by default |
+| `DATABASE_DISK_DIR` | a folder on the disk that holds the database. Unset, the app's own folder, which is right while both share one disk. A folder the server cannot read stops the start |
+
+A page's bytes are its text, its fields and its links, counted as stored.
+A change that makes a page larger is refused once its audience is past
+its limit, and one that makes it smaller always saves. Lowering a limit
+deletes nothing. A campaign's page text is bounded by `PAGE_BYTES_DMS` +
+2 × `MEMBERS_PER_CAMPAIGN` × `PAGE_BYTES_PER_PLAYER`, 456 MiB at the
+defaults, which counts twice the members since members who left keep
+their only-me pages for a time. Raise a setting and this sum rises with
+it.
+
+Every change that would grow page text reads first how much the
+database's disk has free, once in 10 seconds, and under 2 GiB it is
+refused with "The server is short of space", while changes that keep or
+shrink a page still save. Free some space, or move the database to a
+larger disk, and saves go on by themselves.
+
+The page routes also take 120 page changes a minute from one device, in
+memory, so a restart starts the count again. Each page made writes `page
+created` and each **Change type** `page type changed`, with IDs and the
+page's type only, never a title, a name or a field. A refusal by a limit
+writes `rate limited` with the family `pages:new` or `page:writes`.
+
 ## Turnstile
 
 With Cloudflare Turnstile keys, the server asks for Cloudflare's check

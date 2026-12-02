@@ -123,7 +123,7 @@ for (const size of WIDTHS) {
           const index = page.getByRole("navigation", { name: "Campaign" });
           assert.equal(await page.getByRole("button", { name: "Menu" }).count(), 0);
           assert.equal(await index.getByRole("link", { name: /^Home/ }).getAttribute("aria-current"), "page");
-          for (const type of ["Sessions", "Quests", "People", "Places", "Factions", "Items", "Bestiary", "Maps", "Handouts"]) {
+          for (const type of ["Sessions", "Quests", "Characters", "People", "Places", "Factions", "Items", "Lore", "Bestiary", "Maps", "Handouts"]) {
             assert.equal(await index.getByRole("link", { name: `${type} 0 pages` }).count(), 1, type);
           }
           await index.getByRole("link", { name: /^Bestiary/ }).click();

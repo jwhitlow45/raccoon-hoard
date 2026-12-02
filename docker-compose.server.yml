@@ -103,6 +103,18 @@ services:
       - CAMPAIGNS_PER_ACCOUNT=${CAMPAIGNS_PER_ACCOUNT:-}
       - NEW_CAMPAIGNS_PER_DAY=${NEW_CAMPAIGNS_PER_DAY:-}
       - MEMBERS_PER_CAMPAIGN=${MEMBERS_PER_CAMPAIGN:-}
+      # Pages: a campaign's DM pages, 5,000 by default, each member's
+      # only-me pages there, 100 by default, new pages a day per account, 500
+      # by default for each audience, and the bytes of text a campaign's DM
+      # pages and each member's only-me pages hold, 256 MiB and 2 MiB by
+      # default. DATABASE_DISK_DIR is a folder on the database's disk, the
+      # app's own folder when unset (docs/operations.md, Pages).
+      - PAGES_PER_CAMPAIGN=${PAGES_PER_CAMPAIGN:-}
+      - PAGES_PER_PLAYER=${PAGES_PER_PLAYER:-}
+      - NEW_PAGES_PER_DAY=${NEW_PAGES_PER_DAY:-}
+      - PAGE_BYTES_DMS=${PAGE_BYTES_DMS:-}
+      - PAGE_BYTES_PER_PLAYER=${PAGE_BYTES_PER_PLAYER:-}
+      - DATABASE_DISK_DIR=${DATABASE_DISK_DIR:-}
       # Email, through the strict egress port (docs/operations.md, Email).
       # Unset, the server sends none. SMTP_HOST also reaches `egress`, which
       # allows that name alone on the SMTP ports. SMTP_PORT is 465 or 587,

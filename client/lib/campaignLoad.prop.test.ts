@@ -3,6 +3,8 @@ import { test } from "node:test";
 import fc from "fast-check";
 import { holds } from "#core/testing/property.ts";
 import { answered, asked, type Answer, type LoadState, type Membership } from "./campaignLoad.ts";
+import type { PageCounts } from "#shared/pages.ts";
+import { PAGE_TYPE_KEYS } from "#shared/pageTypes.ts";
 
 /*
  * The campaign shell's asks and answers in every order
@@ -32,9 +34,12 @@ const event: fc.Arbitrary<Event> = fc.oneof(
   fc.record({ kind: fc.constant("answer" as const), pick: fc.nat(), outcome: fc.constantFrom("ok" as const, "gone" as const, "error" as const) }),
 );
 
+/** The index's counts, which no step here changes. */
+const NO_PAGES = Object.fromEntries(PAGE_TYPE_KEYS.map((t) => [t, 0])) as PageCounts;
+
 /** The membership request `n` for `id` answers with, its number in the name, so the test can tell answers apart. */
 function membership(id: string, n: number): Membership {
-  return { campaign: { id, name: `answer ${n}`, createdAt: "2026-12-01T00:00:00.000Z", archived: false, memberCount: 1 }, role: "dm" };
+  return { campaign: { id, name: `answer ${n}`, createdAt: "2026-12-01T00:00:00.000Z", archived: false, memberCount: 1 }, role: "dm", pageCounts: NO_PAGES, dmCount: 1 };
 }
 
 function answerOf(outcome: "ok" | "gone" | "error", id: string, n: number): Answer {
@@ -152,7 +157,7 @@ const turn: fc.Arbitrary<Turn> = fc.oneof(
 
 /** The campaign as the server holds it after `changes` changes. */
 function stored(id: string, changes: number): Membership {
-  return { campaign: { id, name: `name ${changes}`, createdAt: "2026-12-01T00:00:00.000Z", archived: false, memberCount: 1 }, role: "dm" };
+  return { campaign: { id, name: `name ${changes}`, createdAt: "2026-12-01T00:00:00.000Z", archived: false, memberCount: 1 }, role: "dm", pageCounts: NO_PAGES, dmCount: 1 };
 }
 
 test("a DM's change shows once every answer is in, though a read that ran before it answers after it", () => {

@@ -172,7 +172,9 @@ describe("creating a campaign", () => {
       [{ campaignId: campaign.id, accountId: a.id, msg: "campaign created", level: 30 }],
     );
     const opened = await call(app, "GET", `/api/campaigns/${campaign.id}`, a);
-    assert.deepEqual(opened.json(), { campaign, role: "dm" });
+    // With the index's counts, none yet, and the campaign's one DM (docs/design/m3-pages.md, section 4).
+    const none = { person: 0, character: 0, creature: 0, place: 0, faction: 0, item: 0, quest: 0, session: 0, lore: 0, handout: 0, map: 0 };
+    assert.deepEqual(opened.json(), { campaign, role: "dm", pageCounts: none, dmCount: 1 });
   });
 
   test("takes the name trimmed and composed, and refuses a name the rule refuses as the name field, making nothing", async () => {

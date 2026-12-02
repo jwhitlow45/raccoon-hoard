@@ -1,12 +1,11 @@
-import { useEffect, useLayoutEffect, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import type { Account as AccountData } from "#shared/accounts.ts";
 import { ArchivedBanner } from "./components/ArchivedBanner.tsx";
 import { Button } from "./components/Button.tsx";
-import { CampaignGone, CampaignLoading, MemberHome } from "./components/CampaignHome.tsx";
+import { CampaignGone, CampaignLoading, CampaignLoadingColumn, MemberHome } from "./components/CampaignHome.tsx";
 import { CampaignShell } from "./components/CampaignShell.tsx";
 import { ConfirmBanner } from "./components/ConfirmBanner.tsx";
 import { DayOne } from "./components/DayOne.tsx";
-import { EmptySection } from "./components/EmptySection.tsx";
 import { card, muted, pageHeading } from "./components/Form.tsx";
 import { SignedOutShell } from "./components/SignedOutShell.tsx";
 import { SignOutFailed } from "./components/SignOutFailed.tsx";
@@ -14,8 +13,11 @@ import { commonWords } from "./lib/accountWords.ts";
 import { ApiError, getCampaign } from "./lib/api.ts";
 import { forgetCampaign, lastCampaign } from "./lib/lastCampaign.ts";
 import { navigate, useLocation } from "./lib/navigation.ts";
-import { needsSession, parseRoute, signInPath } from "./lib/router.ts";
-import { HOME, MEMBERS, SETTINGS, type Section } from "./lib/sections.ts";
+import { useSignInTakenOver } from "./lib/pageSession.ts";
+import { PAGE_WORDS } from "./lib/pageWords.ts";
+import type { PageType } from "#shared/pageTypes.ts";
+import { needsSession, parseRoute, signInPath, type PageRoute } from "./lib/router.ts";
+import { HOME, MEMBERS, SETTINGS, sectionOfType, type Section } from "./lib/sections.ts";
 import { loadSession, sessionGeneration, signedOut, useSession } from "./lib/session.ts";
 import { space } from "./lib/theme.ts";
 import { useCampaign } from "./lib/useCampaign.ts";
@@ -27,6 +29,9 @@ import { Forgot } from "./pages/Forgot.tsx";
 import { Join } from "./pages/Join.tsx";
 import { Members } from "./pages/Members.tsx";
 import { NewCampaign } from "./pages/NewCampaign.tsx";
+import { NewPage } from "./pages/NewPage.tsx";
+import { PageList } from "./pages/PageList.tsx";
+import { PageView } from "./pages/PageView.tsx";
 import { Reset } from "./pages/Reset.tsx";
 import { SignIn } from "./pages/SignIn.tsx";
 import { SignUp } from "./pages/SignUp.tsx";
@@ -153,7 +158,7 @@ export function App() {
       ));
     case "campaign":
       // Keyed by the campaign, so another campaign starts from its own load.
-      return <CampaignPage key={route.id} account={account} id={route.id} section={route.section} pathname={pathname} banner={banner} />;
+      return <CampaignPage key={route.id} account={account} id={route.id} section={route.section} page={route.page} pathname={pathname} banner={banner} />;
     default:
       return null;
   }
@@ -196,15 +201,38 @@ function OpenLast() {
 }
 
 /**
- * A campaign's page in its shell (docs/design/m2-campaigns.md, section 8):
- * Day one for a DM's Home, a Player's or Viewer's own Home words,
- * Members, Settings, or a section, under the archived banner while the
- * campaign is archived. The campaign is asked for again on each move and
- * when the tab is shown again (section 5.5), so a removal shows at the
- * next tap.
+ * A campaign's page in its shell (docs/design/m2-campaigns.md, section 8,
+ * and docs/design/m3-pages.md, section 8): Day one for a DM's Home, a
+ * Player's or Viewer's own Home words, Members, Settings, a type's list,
+ * New page or a page, under the archived banner while the campaign is
+ * archived. The campaign is asked for again on each move and when the tab
+ * is shown again (section 5.5), so a removal shows at the next tap and the
+ * index's counts follow each new page. A page's section and breadcrumb are
+ * its type's and its title once it loads. Once a page request is refused
+ * because another sign-in took this tab's over, the whole campaign stops:
+ * its name, index and counts go with the page, since they were read as the
+ * account before, and it says so with **Reload** (D-261202-34, M3B-SEC-12).
  */
-function CampaignPage({ account, id, section, pathname, banner }: { account: AccountData; id: string; section: Section; pathname: string; banner: (narrow: boolean) => ReactNode }) {
-  const { view, retry, change } = useCampaign(id, pathname);
+function CampaignPage({ account, id, section, page, pathname, banner }: { account: AccountData; id: string; section: Section; page: PageRoute | null; pathname: string; banner: (narrow: boolean) => ReactNode }) {
+  const takenOver = useSignInTakenOver();
+  const { view, retry, change } = useCampaign(id, pathname, takenOver);
+  const [shown, setShown] = useState<{ type: PageType; title: string } | null>(null);
+  if (takenOver) {
+    return (
+      <CampaignShell account={account} campaign={null} crumbs={[]} pathname={pathname}>
+        {(narrow) => (
+          <>
+            {banner(narrow)}
+            <CampaignLoadingColumn narrow={narrow} words={PAGE_WORDS.sessionChanged}>
+              <Button onClick={() => location.reload()} style={{ alignSelf: "flex-start" }}>
+                Reload
+              </Button>
+            </CampaignLoadingColumn>
+          </>
+        )}
+      </CampaignShell>
+    );
+  }
   if (view.status !== "ready") {
     return (
       <CampaignShell account={account} campaign={null} crumbs={[]} pathname={pathname}>
@@ -217,22 +245,31 @@ function CampaignPage({ account, id, section, pathname, banner }: { account: Acc
       </CampaignShell>
     );
   }
-  const { campaign, role } = view.membership;
+  const { campaign, role, pageCounts, dmCount } = view.membership;
+  const opened = page?.kind === "page" ? shown : null;
+  const shellSection = page?.kind === "page" ? (opened ? sectionOfType(opened.type) : HOME) : section;
+  const crumb = page?.kind === "page" ? (opened?.title ?? "") : page?.kind === "new" ? "New page" : undefined;
   return (
-    <CampaignShell account={account} campaign={campaign} section={section} pathname={pathname}>
+    <CampaignShell account={account} campaign={campaign} section={shellSection} page={crumb} counts={pageCounts} pathname={pathname}>
       {(narrow) => (
         <>
           {banner(narrow)}
           {/* Keyed by the path, so its "Campaign reopened." stays only until the page moves. */}
           <ArchivedBanner key={pathname} campaign={campaign} role={role} narrow={narrow} change={change} />
-          {section === SETTINGS ? (
+          {page?.kind === "new" ? (
+            <NewPage campaign={campaign} role={role} dmCount={dmCount} startType={page.type} narrow={narrow} retry={retry} />
+          ) : page?.kind === "page" ? (
+            // The page's store takes the role and the archive, so a change that keeps the page writable keeps its drafts (M3B-ASTRA-09).
+            <PageView key={page.id} campaignId={campaign.id} pageId={page.id} role={role} archived={campaign.archived} dmCount={dmCount} narrow={narrow} shown={setShown} retry={retry} />
+          ) : section.type !== undefined ? (
+            // Keyed by the role and the archive too, so a change to either drops the rows at once and reads again (M3B-SEC-01).
+            <PageList key={`${section.slug}:${role}:${campaign.archived}`} campaign={campaign} role={role} section={section} type={section.type} count={pageCounts[section.type]} narrow={narrow} retry={retry} />
+          ) : section === SETTINGS ? (
             <CampaignSettings campaign={campaign} role={role} narrow={narrow} change={change} retry={retry} />
           ) : section === MEMBERS ? (
             <Members campaign={campaign} role={role} narrow={narrow} retry={retry} />
-          ) : section !== HOME ? (
-            <EmptySection section={section} narrow={narrow} />
           ) : role === "dm" ? (
-            <DayOne campaign={campaign} narrow={narrow} retry={retry} />
+            <DayOne campaign={campaign} pages={Object.values(pageCounts).reduce((a, b) => a + b, 0)} dmCount={dmCount} narrow={narrow} retry={retry} />
           ) : (
             <MemberHome campaign={campaign} role={role} narrow={narrow} />
           )}
