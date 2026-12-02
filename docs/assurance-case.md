@@ -1246,16 +1246,19 @@ network that the two stacks share.
   sign-up mode, lists accounts, prints a reset link for one, which works
   for 24 hours and spends no mail budget
   ([D-261129-15](design/m1-accounts.md#14-decisions)), signs out every
-  device of one and deletes one
+  device of one and deletes one, and lists campaigns and deletes one
   ([admin.ts](../server/admin.ts), [tests](../server/admin.itest.ts),
   [operations.md](operations.md#the-admin-command)). It runs in the app's
   container with the server's own settings, takes an account's row lock
   as the server's flows do, and acts only while the account still uses
   the address typed, so an email change that lands meanwhile stops it,
-  and prints display names and notes through
+  and prints display names, campaign names and notes through
   [`printable()`](../server/printable.ts), so text someone typed cannot
   send escape sequences to the owner's terminal. Its error messages go to
-  stderr with its record lines, so they never repeat an address either.
+  stderr with its record lines, so they never repeat an argument that
+  failed its check, which can be an address, a campaign's name or a
+  sign-up link with its token. Only an ID that passed its check can be
+  named, and campaign names print on stdout alone.
 - The admin command can delete an account without its password, the one
   exception to the rule in Personal data, so the owner of a server can
   remove a spam or abandoned account before there is an admin page
@@ -1264,6 +1267,15 @@ network that the two stacks share.
   **Delete account** does, and deletes through the same
   `deleteAccount()` as the account's own **Delete account**
   ([admin.ts](../server/admin.ts), [tests](../server/admin.itest.ts)).
+- The admin command deletes a campaign only after its name is typed
+  again, compared as a DM's **Delete campaign** compares it, so the owner
+  can remove a spam account's campaigns before the account
+  ([operations.md](operations.md#removing-a-spam-account)). It deletes
+  through the same `deleteNamedCampaign()` as a DM's deletion, under the
+  campaign's lock, so a deletion or a rename that lands while it waits
+  deletes nothing, and each member loses the campaign at once, as with a
+  DM's deletion ([deletion.ts](../server/campaigns/deletion.ts),
+  [admin.ts](../server/admin.ts), [tests](../server/admin.itest.ts)).
 
 ### Personal data
 
@@ -1318,8 +1330,12 @@ network that the two stacks share.
 - Data stays until its owner deletes it. A DM deletes a campaign once
   its name is typed as it is, and the campaign, its members, its invites
   and the sign-up links that carry them go at once, in one transaction,
-  with no trash ([campaigns.ts](../server/campaigns/campaigns.ts),
+  with no trash. The server's owner deletes one the same way, through the
+  same function, with the admin command
+  ([deletion.ts](../server/campaigns/deletion.ts),
+  [campaigns.ts](../server/campaigns/campaigns.ts),
   [tests](../server/http/campaignSettings.itest.ts),
+  [admin tests](../server/admin.itest.ts),
   [D-261201-18](design/m2-campaigns.md#15-decisions)).
 
 ### Backups
@@ -1374,7 +1390,9 @@ network that the two stacks share.
   archived`, `campaign reopened` and `campaign deleted` the same way
   ([campaigns.ts](../server/http/campaigns.ts),
   [tests](../server/http/campaigns.itest.ts),
-  [change tests](../server/http/campaignSettings.itest.ts)). Invites write
+  [change tests](../server/http/campaignSettings.itest.ts)). The admin
+  command's deletion writes `campaign deleted` with the campaign's ID and
+  `by: "owner"` to its stderr ([admin tests](../server/admin.itest.ts)). Invites write
   `campaign invite made`, `campaign invite code made`, `campaign invite
   revoked` and `member joined` with IDs and numbers only, and `campaign
   invite refused` with only whether it was a link or a code, never the
@@ -1461,8 +1479,12 @@ network that the two stacks share.
   [joins.itest.ts](../server/http/joins.itest.ts)), and the sign-up
   tests from a campaign invite add them beside the sign-up links, the
   addresses' HMACs and the campaign names
-  ([signUpInvites.itest.ts](../server/http/signUpInvites.itest.ts)). Each later flow adds
-  its own.
+  ([signUpInvites.itest.ts](../server/http/signUpInvites.itest.ts)). The
+  admin command's tests plant campaign names, which it prints on stdout,
+  and pass a name, an address and a sign-up link's token where a command,
+  an ID or a word belongs, and find none of them in its stderr
+  ([admin.itest.ts](../server/admin.itest.ts)).
+  Each later flow adds its own.
 
 ## Common weaknesses and how they are countered
 

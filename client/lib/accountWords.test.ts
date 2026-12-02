@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { commonWords, emailChangeSlowed, fullAtSignUpWords, reauthSlowedWords, signUpSlowedWords, signUpToJoinWords, WORDS } from "./accountWords.ts";
+import { commonWords, emailChangeSlowed, fullAtSignUpWords, onlyDmWords, reauthSlowedWords, signUpSlowedWords, signUpToJoinWords, splitLastCharacter, WORDS } from "./accountWords.ts";
 import { ApiError } from "./api.ts";
 
 /** The words a screen shows for a failure it has none of its own for (docs/design/m1-accounts.md, Appendix F). */
@@ -41,4 +41,24 @@ test("sign-up from a campaign invite names the campaign, and a full one gives th
   for (const max of [undefined, 0, -1, 2.5, "3"]) {
     assert.equal(fullAtSignUpWords("X", new ApiError(409, "campaign_full", null, { max })), "X has 50 members, the most this server allows, so no account was made. Ask your DM.", String(max));
   }
+});
+
+test("Delete account's only_dm words name each campaign in order, as given, and say each or it by their number", () => {
+  const sentence = (names: string[]) => onlyDmWords(names.map((name) => ({ name }))).map((part) => (typeof part === "string" ? part : part.name)).join("");
+  assert.equal(sentence(["Lanterns of Vel"]), "You're the only DM of Lanterns of Vel. Make another member a DM of it, or delete it, before you delete your account.");
+  assert.equal(sentence(["Lanterns of Vel", "The Long Road"]), "You're the only DM of Lanterns of Vel and The Long Road. Make another member a DM of each, or delete it, before you delete your account.");
+  assert.equal(sentence(["A", "B", "C", "D"]), "You're the only DM of A, B, C and D. Make another member a DM of each, or delete it, before you delete your account.");
+  // Each campaign comes back as the same object, so the page links it by its ID.
+  const campaigns = [{ id: "1" }, { id: "2" }];
+  assert.deepEqual(onlyDmWords(campaigns).filter((part) => typeof part !== "string"), campaigns);
+  assert.ok(onlyDmWords(campaigns).every((part) => typeof part === "string" || campaigns.includes(part)));
+});
+
+test("a name splits before its last character as a person sees one, an emoji or an accented letter whole", () => {
+  assert.deepEqual(splitLastCharacter("Oz"), ["O", "z"]);
+  assert.deepEqual(splitLastCharacter("A"), ["", "A"]);
+  assert.deepEqual(splitLastCharacter(""), ["", ""]);
+  // A family emoji of 5 code points, and an e with its accent as a second code point.
+  assert.deepEqual(splitLastCharacter("Hearth \u{1f469}\u200d\u{1f469}\u200d\u{1f467}"), ["Hearth ", "\u{1f469}\u200d\u{1f469}\u200d\u{1f467}"]);
+  assert.deepEqual(splitLastCharacter("Cafe\u0301"), ["Caf", "e\u0301"]);
 });

@@ -27,12 +27,16 @@ docker compose -f docker-compose.server.yml exec hoard node server/admin.ts help
 | `accounts` | every account, one per line: its ID, email address, display name, when it was made, when its address was confirmed, its signed-in devices and its last use |
 | `reset-link <email>` | prints a link that sets a new password for the account that uses that address, `https://hoard.example.com/reset#token=...`. It works once, for 24 hours, and voids the account's older reset links. Using it signs out every device. It is printed, not mailed, so it works on a server without SMTP settings too. Send it to the person only at their own address or in person, since anyone who has it can set the password |
 | `sign-out <email>` | signs out every device of the account that uses that address |
-| `delete-account <email>` | deletes the account that uses that address, with its signed-in devices, once you type the address again. It can't be undone, and it needs no password, so it is how you remove a spam or abandoned account. While the account is the only DM of a campaign it deletes nothing, prints each such campaign's ID and name, and exits with 2, since another member must become a DM of it, or it must be deleted, first |
+| `delete-account <email>` | deletes the account that uses that address, with its signed-in devices, once you type the address again. It can't be undone, and it needs no password, so it is how you remove a spam or abandoned account. While the account is the only DM of a campaign it deletes nothing, prints each such campaign's ID and name, and exits with 2, since another member must become a DM of it, or it must be deleted, first (see [Removing a spam account](#removing-a-spam-account)) |
+| `campaigns` | every campaign, one per line: its ID, name, number of members, when it was archived or `no`, and when it was made |
+| `delete-campaign <id>` | deletes the campaign with that ID, with its members' access, its invites and everything in it, for everyone, once you type its name again, exactly as `campaigns` shows it, though spaces around it don't count. It can't be undone. Any other name deletes nothing and exits with 2 |
 | `test-email <address>` | sends one test email to that address with the server's SMTP settings, through the egress proxy, and says why when it fails. It needs no database (see [Email](#email)) |
 
-A display name or note that holds control characters prints them as
-escapes such as `\u{1b}`, so text someone typed cannot change your
-terminal.
+A display name, campaign name or note prints any control, format,
+private-use or unassigned character as an escape such as `\u{1b}` or
+`\u{e000}`, so text someone typed cannot change your terminal, and
+`delete-campaign` takes a name typed with those escapes, as `campaigns`
+shows it. Campaign names print only on stdout, never in an error message.
 
 Each command that changes something also writes one line to stderr, with
 IDs only and never a link, an address or a name, for example
@@ -44,8 +48,42 @@ terminal and not the server's log. Keep them if you want a record.
 which the running server has already applied. A mistake in the command,
 such as a bad flag or an address no account uses, exits with 2 and says
 what was wrong. Any other failure exits with 1. These messages go to
-stderr too, so they never repeat an address: "No account uses that
-address." or "That is not an email address."
+stderr too, so they never repeat an argument that failed its check, which
+can be an address, a name or a link with its token: "No account uses that
+address.", "That is not an email address." or "That is not a campaign
+ID. `campaigns` lists them." An ID that passed its check can be named, as
+in "No campaign has the ID ...".
+
+### Removing a spam account
+
+An account that is the only DM of a campaign keeps it until the campaign
+has another DM or is deleted, so a spam account that made campaigns
+comes out in three steps:
+
+1. Run `delete-account` with its address. It deletes nothing, and prints
+   the ID and name of each campaign the account is the only DM of:
+
+   ```bash
+   docker compose -f docker-compose.server.yml exec hoard node server/admin.ts delete-account spam@example.com
+   ```
+
+2. Run `campaigns` to see how many members each of those campaigns has. A
+   campaign with other members is theirs too, and deleting it deletes it
+   for everyone. Step 3 works only once every campaign step 1 named is
+   gone, since this command makes no one a DM: delete each by its ID, and
+   type its name when asked, unless the account itself hands it on first.
+
+   ```bash
+   docker compose -f docker-compose.server.yml exec hoard node server/admin.ts campaigns
+   docker compose -f docker-compose.server.yml exec hoard node server/admin.ts delete-campaign 6f1c2a9e-0b7d-4c55-9a43-2e8d5b1f7c30
+   ```
+
+3. Run `delete-account` again, and type the address when asked. It
+   prints "Deleted the account that used spam@example.com." once the
+   account is gone.
+
+Each deletion writes its line to stderr, `campaign deleted` with the
+campaign's ID and `by: "owner"`, then `account deleted`, with IDs only.
 
 ## The database's logins
 

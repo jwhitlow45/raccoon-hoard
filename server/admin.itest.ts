@@ -9,9 +9,14 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import pg from "pg";
 import { sha256 } from "#core/server/tokens.ts";
+import { typedNameMatches } from "#shared/campaigns.ts";
 import { buildApp } from "./app.ts";
 import { SessionStore, type SessionRequest } from "./auth/sessions.ts";
 import { withTx } from "./auth/tx.ts";
+import { deleteNamedCampaign } from "./campaigns/deletion.ts";
+import { seedCampaign, seedInvite } from "./campaigns/fixtures.ts";
+import { onMembershipChanged } from "./campaigns/membership.ts";
+import { lockCampaign } from "./campaigns/scope.ts";
 import { DEVELOPMENT_SECRET_KEY, loadConfig } from "./config.ts";
 import { prepareDatabase } from "./db.ts";
 import { makeCertificate, startConnectProxy, startSmtpStub, type Certificate, type ConnectProxy, type SmtpStub } from "./fixtures/smtpStub.ts";
@@ -105,7 +110,7 @@ describe("usage", () => {
   test("an unknown command is a mistake in the command, exit 2", async () => {
     const out = await admin(["make-admin"]);
     assert.equal(out.code, 2);
-    assert.match(out.stderr, /^Unknown command: make-admin/);
+    assert.match(out.stderr, /^That is not a command\.\n\nUsage: node server\/admin\.ts/);
   });
 
   test("a setting that fails its check is a mistake in the command, with the check's own message", async () => {
@@ -287,8 +292,7 @@ describe("signup-mode", () => {
 
     out = await admin(["signup-mode", "closed"]);
     assert.equal(out.code, 0, out.stderr);
-    assert.match(out.stdout, /^Sign-up is closed: only a sign-up invite from this command makes an account/);
-    assert.match(out.stdout, /Until campaigns have invites, closed works as invite only does\.\n$/);
+    assert.equal(out.stdout, "Sign-up is closed: only a sign-up invite from this command makes an account, and a campaign invite takes existing accounts only.\n");
     assert.equal(await stored(), "closed");
     assert.deepEqual(
       records(out.stderr).map(({ msg, mode }) => ({ msg, mode })),
@@ -574,6 +578,288 @@ describe("delete-account", () => {
   });
 });
 
+describe("campaigns and delete-campaign", () => {
+  /** A campaign name unique to the test, kept as a canary, since names belong on stdout only. */
+  function campaignName(prefix: string): string {
+    const name = `${prefix} ${randomUUID().slice(0, 8)}`;
+    canaries.push(name);
+    return name;
+  }
+
+  /** A count as the owner, since the app's role reads no campaign row outside a scope. */
+  async function ownerCount(sql: string, values: unknown[]): Promise<number> {
+    const { rows } = await owner.query<{ n: number }>(`select count(*)::int as n from (${sql}) as q`, values);
+    return rows[0]?.n ?? 0;
+  }
+
+  /** The command waiting on the campaign's lock, which `hold` holds, while `under` changes the campaign there, then commits. */
+  async function heldWhile(campaignId: string, run: () => Promise<Run>, under: (hold: pg.PoolClient) => Promise<unknown>): Promise<Run> {
+    const hold = await owner.connect();
+    await hold.query("begin");
+    await hold.query("select pg_advisory_xact_lock(hoard_campaign_lock($1))", [campaignId]);
+    let done = false;
+    const running = run().finally(() => (done = true));
+    try {
+      const deadline = Date.now() + 10_000;
+      for (;;) {
+        const { rows } = await owner.query<{ n: number }>("select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'");
+        if ((rows[0]?.n ?? 0) > 0) break;
+        assert.ok(Date.now() < deadline && !done, "the command waits on the campaign's lock");
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      await under(hold);
+    } finally {
+      await hold.query("commit");
+      hold.release();
+    }
+    return running;
+  }
+
+  test("help lists them", async () => {
+    const { stdout } = await admin(["help"]);
+    assert.ok(stdout.includes("  campaigns                                   every campaign: id, name, members, archived, made\n"));
+    assert.ok(stdout.includes("  delete-campaign <id>                        delete a campaign, after typing its name again\n"));
+  });
+
+  test("campaigns lists every campaign, oldest first, with its members, when it was archived and when it was made, its name printed safely", async () => {
+    const empty = await scratchDatabase();
+    try {
+      assert.equal((await admin(["campaigns"], empty.url)).stdout, "No campaigns.\n");
+    } finally {
+      await empty.drop();
+    }
+    const dm = await insertAccount(pool);
+    const player = await insertAccount(pool);
+    const [open, archived] = [randomUUID(), randomUUID()];
+    const tag = campaignName("Vel");
+    await owner.query(
+      `insert into campaigns (id, name, created_by, created_at, archived_at) values
+         ($1, $3, $5, '2026-11-02 10:30:00+00', null), ($2, $4, $5, '2026-11-01 08:00:00+00', '2026-11-20 12:15:00+00')`,
+      [open, archived, `Lanterns\u001b[2J\u001b]0;owned\u0007\u202e${tag}`, `Old road ${tag}`, dm],
+    );
+    await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $3, 'dm'), ($1, $4, 'player'), ($2, $3, 'dm')", [open, archived, dm, player]);
+
+    const out = await admin(["campaigns"]);
+    assert.equal(out.code, 0, out.stderr);
+    assert.equal(records(out.stderr).length, 0, "a listing changes nothing, so it records nothing");
+    const lines = out.stdout.trimEnd().split("\n");
+    assert.equal(lines[0], "id\tname\tmembers\tarchived\tmade");
+    const row = (id: string) => lines.find((l) => l.startsWith(id))?.split("\t");
+    assert.deepEqual(row(open), [open, `Lanterns\\u{1b}[2J\\u{1b}]0;owned\\u{7}\\u{202e}${tag}`, "2", "no", "2026-11-02 10:30 UTC"]);
+    assert.deepEqual(row(archived), [archived, `Old road ${tag}`, "1", "2026-11-20 12:15 UTC", "2026-11-01 08:00 UTC"]);
+    assert.ok(lines.findIndex((l) => l.startsWith(archived)) < lines.findIndex((l) => l.startsWith(open)), "oldest first");
+    assert.ok(!out.stdout.includes("\u001b") && !out.stdout.includes("\u202e"));
+  });
+
+  test("delete-campaign deletes nothing for a name typed wrong, and the campaign with everything in it once its name is typed again", async () => {
+    const dm = await insertAccount(pool);
+    const player = await insertAccount(pool);
+    const tag = randomUUID().slice(0, 8);
+    // A stored name prints escaped, whatever it holds, though the app refuses a control character in a new one.
+    const name = `Caf\u00e9\u001b[2J ${tag}`;
+    canaries.push(name);
+    const id = await seedCampaign(owner, [[dm, "dm"], [player, "player"]], { name });
+    const invite = await seedInvite(owner, id, dm);
+    canaries.push(invite.token);
+    await owner.query("insert into email_tokens (token_hash, purpose, email, campaign_invite_id, expires_at) values ($1, 'signup', $2, $3, now() + interval '1 day')", [sha256(randomUUID()), `new-${tag}@example.com`, invite.id]);
+    const other = await seedCampaign(owner, [[dm, "dm"]], { name: campaignName("Kept") });
+
+    // Case counts, a character missing or added fails, an e without its accent fails, and no answer is no name.
+    for (const typed of [name.toUpperCase(), name.slice(0, -1), `${name}s`, `Cafe\u001b[2J ${tag}`]) {
+      const out = await adminTyping(["delete-campaign", id], `${typed}\n`);
+      assert.equal(out.code, 2, JSON.stringify(typed));
+      assert.equal(out.stderr, "That isn't the campaign's name, so nothing was deleted.\n");
+      assert.equal(out.stdout, `This deletes the campaign Caf\u00e9\\u{1b}[2J ${tag}, with its 2 members and everything in it. It can't be undone.\nType the campaign's name to delete it: \n`);
+    }
+    const unanswered = await adminTyping(["delete-campaign", id], "");
+    assert.equal(unanswered.code, 2);
+    assert.equal(unanswered.stderr, "That isn't the campaign's name, so nothing was deleted.\n");
+    assert.equal(await ownerCount("select 1 from campaigns where id = $1", [id]), 1);
+    assert.equal(await ownerCount("select 1 from campaign_members where campaign_id = $1", [id]), 2);
+
+    // Trimmed and composed, as a DM's Delete campaign compares it: an e and its accent typed as two characters are the stored \u00e9.
+    const out = await adminTyping(["delete-campaign", id.toUpperCase()], `  Cafe\u0301\u001b[2J ${tag}  \n`);
+    assert.equal(out.code, 0, out.stderr);
+    assert.match(out.stdout, new RegExp(`Type the campaign's name to delete it: \\nDeleted the campaign ${id}, with everything in it\\.\\n$`));
+    assert.deepEqual(
+      records(out.stderr).map(({ msg, campaignId, by, accountId }) => ({ msg, campaignId, by, accountId })),
+      [{ msg: "campaign deleted", campaignId: id, by: "owner", accountId: undefined }],
+    );
+    assert.equal(await ownerCount("select 1 from campaigns where id = $1", [id]), 0);
+    assert.equal(await ownerCount("select 1 from campaign_members where campaign_id = $1", [id]), 0);
+    assert.equal(await ownerCount("select 1 from campaign_invites where campaign_id = $1", [id]), 0);
+    assert.equal(await ownerCount("select 1 from email_tokens where campaign_invite_id = $1", [invite.id]), 0, "the sign-up link that carried its invite went too");
+    assert.equal(await count("select 1 from users where id = any($1)", [[dm, player]]), 2, "its members' accounts stay");
+    assert.equal(await ownerCount("select 1 from campaigns where id = $1", [other]), 1);
+  });
+
+  test("delete-campaign takes a name typed as its prompt printed it, escapes and all, which a private-use character needs", async () => {
+    const dm = await insertAccount(pool);
+    const tag = randomUUID().slice(0, 8);
+    // The app takes a private-use character, such as one a font draws as a logo, and the prompt prints it as an escape.
+    const name = `Caf\u00e9\ue000 Road ${tag}`;
+    canaries.push(name);
+    const id = await seedCampaign(owner, [[dm, "dm"]], { name });
+    const printed = `Caf\u00e9\\u{e000} Road ${tag}`;
+    const wrong = await adminTyping(["delete-campaign", id], `${printed.replace("Road", "road")}\n`);
+    assert.equal(wrong.code, 2);
+    assert.equal(wrong.stderr, "That isn't the campaign's name, so nothing was deleted.\n");
+    assert.match(wrong.stdout, new RegExp(`^This deletes the campaign Caf\u00e9\\\\u\\{e000\\} Road ${tag}, `));
+    // Typed as printed, with spaces around and its accent as a combining mark, as a typed name is compared.
+    const out = await adminTyping(["delete-campaign", id], `  Cafe\u0301\\u{e000} Road ${tag}  \n`);
+    assert.equal(out.code, 0, out.stderr);
+    assert.equal(await ownerCount("select 1 from campaigns where id = $1", [id]), 0);
+  });
+
+  test("delete-campaign refuses no ID, what is not an ID, and an ID no campaign has, before its prompt", async () => {
+    for (const [args, words] of [
+      [[], "That command needs a campaign ID. `campaigns` lists them.\n"],
+      [["nope"], "That is not a campaign ID. `campaigns` lists them.\n"],
+      [["1 or 1=1"], "That is not a campaign ID. `campaigns` lists them.\n"],
+    ] as const) {
+      const out = await adminTyping(["delete-campaign", ...args], "anything\n");
+      assert.equal(out.code, 2, JSON.stringify(args));
+      assert.equal(out.stderr, words);
+      assert.equal(out.stdout, "");
+    }
+    const unknown = randomUUID();
+    const out = await adminTyping(["delete-campaign", unknown], "anything\n");
+    assert.equal(out.code, 2);
+    assert.equal(out.stderr, `No campaign has the ID ${unknown}.\n`);
+    assert.equal(out.stdout, "", "no prompt for a campaign that is not there");
+  });
+
+  test("delete-campaign waits for the campaign's lock and decides under it, so a deletion or a rename meanwhile deletes nothing", async () => {
+    const dm = await insertAccount(pool);
+    const name = campaignName("Locked");
+    // Without its schema run, whose own advisory lock heldWhile would count as the command's wait.
+    const typing = (id: string) => () => adminTyping(["--no-schema", "delete-campaign", id], `${name}\n`);
+
+    const deletedMeanwhile = await seedCampaign(owner, [[dm, "dm"]], { name });
+    const gone = await heldWhile(deletedMeanwhile, typing(deletedMeanwhile), (hold) => hold.query("delete from campaigns where id = $1", [deletedMeanwhile]));
+    assert.equal(gone.code, 2, gone.stderr);
+    assert.equal(gone.stderr, `No campaign has the ID ${deletedMeanwhile}.\n`);
+    assert.match(gone.stdout, /Type the campaign's name to delete it: \n$/, "it had asked for the name");
+
+    const renamedMeanwhile = await seedCampaign(owner, [[dm, "dm"]], { name });
+    const renamed = await heldWhile(renamedMeanwhile, typing(renamedMeanwhile), (hold) => hold.query("update campaigns set name = $2 where id = $1", [renamedMeanwhile, `${name} II`]));
+    assert.equal(renamed.code, 2, renamed.stderr);
+    assert.equal(renamed.stderr, "That isn't the campaign's name, so nothing was deleted.\n");
+    assert.equal(await ownerCount("select 1 from campaigns where id = $1", [renamedMeanwhile]), 1);
+
+    const waited = await seedCampaign(owner, [[dm, "dm"]], { name });
+    const deleted = await heldWhile(waited, typing(waited), async () => undefined);
+    assert.equal(deleted.code, 0, deleted.stderr);
+    assert.equal(await ownerCount("select 1 from campaigns where id = $1", [waited]), 0);
+  });
+
+  test("its deletion names every member to membershipChanged() once it commits, and no one when it rolls back, is refused or finds no campaign", async () => {
+    const changes: { campaignId: string; accountIds: string[] }[] = [];
+    const stop = onMembershipChanged((campaignId, accountIds) => changes.push({ campaignId, accountIds: [...accountIds] }));
+    try {
+      const members = [await insertAccount(pool), await insertAccount(pool), await insertAccount(pool)];
+      const name = campaignName("Heard");
+      const id = await seedCampaign(owner, [[members[0]!, "dm"], [members[1]!, "player"], [members[2]!, "viewer"]], { name });
+      const logged: string[] = [];
+      // As the command runs it: the owner's transaction, under the campaign's lock.
+      const attempt = (typed: string, fail = false) =>
+        withTx(owner, async (tx) => {
+          await lockCampaign(tx, id);
+          const outcome = await deleteNamedCampaign(tx, id, (stored) => typedNameMatches(typed, stored), (campaignId) => logged.push(campaignId));
+          if (fail) throw new Error("rolled back");
+          return outcome;
+        });
+      await assert.rejects(attempt(name, true), /rolled back/);
+      assert.equal(await ownerCount("select 1 from campaigns where id = $1", [id]), 1);
+      assert.equal(await attempt(`${name}!`), "name_mismatch");
+      assert.deepEqual([changes, logged], [[], []]);
+      assert.equal(await attempt(name), "deleted");
+      assert.deepEqual(changes, [{ campaignId: id, accountIds: [...members].sort() }]);
+      assert.deepEqual(logged, [id]);
+      assert.equal(await attempt(name), "gone");
+      assert.equal(changes.length, 1);
+    } finally {
+      stop();
+    }
+  });
+
+  test("a spam account's campaigns: delete-account names them, delete-campaign deletes each, and then delete-account deletes the account", async () => {
+    const email = `spam-${randomUUID().slice(0, 8)}@example.com`;
+    canaries.push(email);
+    const spam = await insertAccount(pool, { email });
+    const player = await insertAccount(pool);
+    const solo = await seedCampaign(owner, [[spam, "dm"]], { name: campaignName("Free gold") });
+    const joined = await seedCampaign(owner, [[spam, "dm"], [player, "player"]], { name: campaignName("Free gems") });
+
+    const refused = await adminTyping(["delete-account", email], "");
+    assert.equal(refused.code, 2, refused.stderr);
+    const named = refused.stdout.trimEnd().split("\n").map((line) => line.split("  ")[0]);
+    assert.deepEqual(new Set(named), new Set([solo, joined]));
+    const listed = (await admin(["campaigns"])).stdout;
+    for (const id of named) {
+      assert.match(listed, new RegExp(`^${id}\\t`, "m"));
+      const name = (await owner.query<{ name: string }>("select name from campaigns where id = $1", [id])).rows[0]?.name ?? "";
+      const out = await adminTyping(["delete-campaign", id!], `${name}\n`);
+      assert.equal(out.code, 0, out.stderr);
+    }
+    const out = await adminTyping(["delete-account", email], `${email}\n`);
+    assert.equal(out.code, 0, out.stderr);
+    assert.equal(await count("select 1 from users where id = $1", [spam]), 0);
+    assert.equal(await count("select 1 from users where id = $1", [player]), 1, "the player's account stays");
+    assert.doesNotMatch((await admin(["campaigns"])).stdout, new RegExp(`${solo}|${joined}`));
+  });
+});
+
+describe("a refusal repeats nothing typed", () => {
+  // Error messages go to stderr, which the owner may keep as a record, and a misplaced argument can be a campaign's name, an address or a link with its token.
+  const name = `Free gold ${randomUUID().slice(0, 8)}`;
+  const address = `stray-${randomUUID().slice(0, 8)}@example.com`;
+  const token = `canary${randomUUID().replaceAll("-", "")}`;
+  const link = `${ORIGIN}/signup#invite=${token}`;
+  before(() => canaries.push(name, address, token));
+
+  test("an ID argument that is not one, for every command that takes an ID", async () => {
+    for (const [command, words] of [
+      ["delete-campaign", "That is not a campaign ID. `campaigns` lists them.\n"],
+      ["revoke-invite", "That is not an invite ID. `invites` lists them.\n"],
+    ] as const) {
+      for (const value of [name, address, link]) {
+        const out = await adminTyping([command, value], "anything\n");
+        assert.equal(out.code, 2, `${command} ${value}`);
+        assert.equal(out.stderr, words, `${command} ${value}`);
+        assert.equal(out.stdout, "");
+      }
+    }
+  });
+
+  test("a command that takes an ID and is given none says what it needs", async () => {
+    for (const [command, words] of [
+      ["delete-campaign", "That command needs a campaign ID. `campaigns` lists them.\n"],
+      ["revoke-invite", "That command needs an invite ID. `invites` lists them.\n"],
+    ] as const) {
+      const out = await adminTyping([command], "anything\n");
+      assert.equal(out.code, 2, command);
+      assert.equal(out.stderr, words, command);
+      assert.equal(out.stdout, "");
+    }
+  });
+
+  test("a command, a flag or a mode that is not one", async () => {
+    for (const value of [name, address, link]) {
+      const command = await admin([value]);
+      assert.equal(command.code, 2);
+      assert.match(command.stderr, /^That is not a command\.\n\nUsage: /);
+      const invite = await admin(["invite", value]);
+      assert.equal(invite.code, 2);
+      assert.equal(invite.stderr, "invite takes --uses, --days and --note.\n");
+      const mode = await admin(["signup-mode", value]);
+      assert.equal(mode.code, 2);
+      assert.equal(mode.stderr, "signup-mode takes open, invite or closed.\n");
+      for (const out of [command, invite, mode]) assert.ok(!out.stderr.includes(value) && !out.stderr.includes(token));
+    }
+  });
+});
+
 describe("test-email", () => {
   const HOST = "smtp.hoard.test";
   const PASSWORD = "canary-smtp-password-61d0";
@@ -814,7 +1100,7 @@ describe("an account that moves while a command waits for its lock", () => {
 });
 
 describe("the command's stderr", () => {
-  test("holds no token or address from any run above", () => {
+  test("holds no token, address or campaign name from any run above", () => {
     assert.ok(canaries.length > 5);
     for (const canary of canaries) assert.ok(!allStderr.includes(canary), `stderr holds ${canary.slice(0, 12)}...`);
   });

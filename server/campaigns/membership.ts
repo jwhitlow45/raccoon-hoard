@@ -311,7 +311,10 @@ const listeners = new Set<MembershipListener>();
  * of a deleted campaign. In milestone 2 a removed or narrowed member
  * learns at their next request, which reads the membership again
  * (D-261201-20), so nothing listens but the tests. Milestone 5 closes
- * those members' sockets here (Appendix G).
+ * those members' sockets here (Appendix G). The admin command's
+ * `delete-campaign` calls it in a process of its own, where nothing
+ * listens, so an owner's deletion reaches open sockets through the
+ * 60-second recheck instead.
  */
 export function membershipChanged(campaignId: string, accountIds: readonly string[]): void {
   for (const listener of listeners) listener(campaignId, accountIds);

@@ -4,13 +4,13 @@ import type { OnlyDmCampaign } from "#shared/campaigns.ts";
 import { Button } from "../components/Button.tsx";
 import { Link } from "../components/Link.tsx";
 import { breaksAnywhere, card, emailInput, muted, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
-import { changeSent, changeWaiting, commonWords, emailChangeSlowed, PASSWORD_REASONS, passwordWords, reauthSlowedWords, WORDS } from "../lib/accountWords.ts";
+import { changeSent, changeWaiting, commonWords, emailChangeSlowed, onlyDmWords, PASSWORD_REASONS, passwordWords, reauthSlowedWords, splitLastCharacter, WORDS } from "../lib/accountWords.ts";
 import { onlyDmCampaignsOf } from "../lib/campaignWords.ts";
 import { ApiError, changeEmail, changeName, changePassword, deleteAccount, endSession, getSessions, signOut, signOutOthers } from "../lib/api.ts";
 import { navigate } from "../lib/navigation.ts";
 import { outcomeReplacesControl } from "../lib/outcomeFocus.ts";
 import { accountChanged, accountFieldsChanged, sessionGeneration, signedOut, signOutFailed } from "../lib/session.ts";
-import { color, font, leading, space, weight } from "../lib/theme.ts";
+import { color, font, leading, space, touch, weight } from "../lib/theme.ts";
 
 /**
  * The Account page, `/account` (docs/design/m1-accounts.md, sections 4.4,
@@ -497,29 +497,57 @@ function DeleteCard({ email }: { email: boolean }) {
 }
 
 /**
- * Why the account cannot be deleted yet (docs/design/m2-campaigns.md,
- * section 5.6, Appendix F): "You're the only DM of Lanterns of Vel and The
- * Long Road. Make another member a DM of each, or delete it, before you
- * delete your account.", each name a link to its campaign's Settings. The
- * links flow with the sentence, and their padding makes each a 44 px
- * target without making its line taller.
+ * Why the account cannot be deleted yet, `onlyDmWords()`, with each
+ * campaign's name a link to its Settings, a box at least 44 px each way
+ * (D-261201-115), so the lines that hold a link grow taller.
  */
 function OnlyDmWords({ campaigns, wordsRef }: { campaigns: OnlyDmCampaign[]; wordsRef: Ref<HTMLParagraphElement> }) {
-  const links = campaigns.map((c, i) => (
-    <Fragment key={c.id}>
-      {i > 0 && (i === campaigns.length - 1 ? " and " : ", ")}
-      <Link href={`/c/${c.id}/settings`} style={inlineTarget}>
-        {c.name}
-      </Link>
-    </Fragment>
-  ));
-  const each = campaigns.length > 1 ? "a DM of each" : "a DM of it";
+  const parts = onlyDmWords(campaigns);
+  const sentence: ReactNode[] = [];
+  // Words after a link start where its punctuation ends, since that goes inside the link.
+  let from = 0;
+  parts.forEach((part, i) => {
+    if (typeof part === "string") {
+      sentence.push(<Fragment key={i}>{part.slice(from)}</Fragment>);
+      from = 0;
+      return;
+    }
+    // The comma or full stop after a name goes inside the link's box, joined to the name's last character so no line break parts them. Outside the box, a line could break before the mark and leave it alone at the start of the next line. A mark grouped beside the box sat by a wrapped name's first line (OPUS9-R2-1).
+    const next = parts[i + 1];
+    const punctuation = typeof next === "string" ? (/^\S*/.exec(next)?.[0] ?? "") : "";
+    from = punctuation.length;
+    const [head, last] = punctuation ? splitLastCharacter(part.name) : [part.name, ""];
+    sentence.push(
+      <Link key={part.id} href={`/c/${part.id}/settings`} style={inlineTarget}>
+        <span>
+          {head && <span style={underlined}>{head}</span>}
+          {punctuation && (
+            <span style={{ whiteSpace: "nowrap" }}>
+              <span style={underlined}>{last}</span>
+              <span style={{ color: color.dangerText }}>{punctuation}</span>
+            </span>
+          )}
+        </span>
+      </Link>,
+    );
+  });
   return (
     <p ref={wordsRef} role="status" tabIndex={-1} style={{ ...muted, color: color.dangerText, outline: "none", ...breaksAnywhere }}>
-      You're the only DM of {links}. Make another member {each}, or delete it, before you delete your account.
+      {sentence}
     </p>
   );
 }
 
-/** A link inside a sentence, 44 px tall as a target, since an inline box's padding grows its target and leaves its line as it is. */
-const inlineTarget: CSSProperties = { paddingBlock: 13, color: color.link };
+/**
+ * A link inside a sentence as a box of its own, at least 44 px each way,
+ * with its name, and the mark after it, centred as one and sitting on the
+ * sentence's baseline. Padding on an inline link left a short name such
+ * as "Oz" a target narrower than 44 px, and let a link reach into the
+ * lines above and below it, where a tap could open another campaign's
+ * Settings. A name too long for the rest of a line starts on the next,
+ * and one too long for a whole line wraps inside its box. Only the name
+ * is underlined, so the box has no underline of its own.
+ */
+const inlineTarget: CSSProperties = { display: "inline-flex", alignItems: "center", justifyContent: "center", minWidth: touch, minHeight: touch, maxWidth: "100%", color: color.link, textDecoration: "none" };
+
+const underlined: CSSProperties = { textDecoration: "underline" };

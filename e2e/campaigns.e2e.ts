@@ -4,7 +4,7 @@ import { after, before, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import { clearLoopbackLimits, newAddress, PASSWORD, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
-import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
+import { addMember, longCampaignName, newCampaign, onlyDmLinks } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 
@@ -381,8 +381,16 @@ describe("narrow screens", () => {
         await press(size, card.getByRole("button", { name: "Delete my account" }));
         const words = card.getByRole("status").filter({ hasText: "You're the only DM of" });
         await words.waitFor();
-        const names = await words.getByRole("link").allTextContents();
-        assert.deepEqual(new Set(names), new Set(["Lanterns".repeat(10), (await campaignName(worded)) ?? ""]));
+        // The unbroken name sorts last, so its full stop follows the last line it wraps to.
+        const links = await onlyDmLinks(words);
+        assert.deepEqual(
+          links.map(({ name, mark }) => ({ name, mark })),
+          [
+            { name: (await campaignName(worded)) ?? "", mark: "" },
+            { name: "Lanterns".repeat(10), mark: "." },
+          ],
+        );
+        assert.deepEqual(links.filter((l) => !l.flows).map((l) => l.name), [], "each name and its mark run on as text");
         assert.match((await words.textContent()) ?? "", /^You're the only DM of .+ and .+\. Make another member a DM of each, or delete it, before you delete your account\.$/);
         for (const link of await words.getByRole("link").all()) assert.match((await link.getAttribute("href")) ?? "", new RegExp(`^/c/(${unbroken}|${worded})/settings$`));
         await layoutOk(page, size, "delete-account-only-dm");

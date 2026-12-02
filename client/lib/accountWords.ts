@@ -76,6 +76,38 @@ export function fullAtSignUpWords(name: string, err: ApiError): string {
   return `${name} has ${n} members, the most this server allows, so no account was made. Ask your DM.`;
 }
 
+/**
+ * **Delete account**'s refusal while the account is the only DM of
+ * campaigns (docs/design/m2-campaigns.md, section 5.6, Appendix F): "You're
+ * the only DM of Lanterns of Vel and The Long Road. Make another member a
+ * DM of each, or delete it, before you delete your account." The campaigns
+ * come back in order between the words, as given, so the page can make
+ * each name a link to its campaign's Settings, where **Leave campaign**
+ * hands it on and **Delete campaign** deletes it.
+ */
+export function onlyDmWords<T extends object>(campaigns: readonly T[]): (string | T)[] {
+  const parts: (string | T)[] = ["You're the only DM of "];
+  campaigns.forEach((campaign, i) => {
+    if (i > 0) parts.push(i === campaigns.length - 1 ? " and " : ", ");
+    parts.push(campaign);
+  });
+  parts.push(`. Make another member a DM of ${campaigns.length > 1 ? "each" : "it"}, or delete it, before you delete your account.`);
+  return parts;
+}
+
+/**
+ * A name split before its last character, as a person sees one: an emoji,
+ * or a letter with its accent, stays whole. The only-DM words keep that
+ * character and the comma or full stop after it on one line, since a name
+ * with no space to break at can break anywhere, and broke before the mark
+ * when its last line was full.
+ */
+export function splitLastCharacter(name: string): [string, string] {
+  const characters = Array.from(new Intl.Segmenter().segment(name), (s) => s.segment);
+  const last = characters.pop() ?? "";
+  return [characters.join(""), last];
+}
+
 /** "Check your email at bree@example.com for the next step." */
 export function signUpSent(email: string): string {
   return `Check your email at ${email} for the next step.`;

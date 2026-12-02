@@ -56,6 +56,23 @@ export async function readMembership(q: Queryable, campaignId: string, accountId
   return row ? { campaign: campaignOf(row), role: row.role } : null;
 }
 
+/** A campaign as the admin command's `campaigns` lists it. */
+export type CampaignRecord = { id: string; name: string; memberCount: number; createdAt: Date; archivedAt: Date | null };
+
+/**
+ * Every campaign on the server, oldest first, for the admin command, which
+ * reads as the owner past every policy (section 5.6). As the app's role it
+ * would read only the scope's own.
+ */
+export async function everyCampaign(owner: Queryable): Promise<CampaignRecord[]> {
+  const { rows } = await owner.query<{ id: string; name: string; member_count: number; created_at: Date; archived_at: Date | null }>(
+    `select c.id, c.name, c.created_at, c.archived_at,
+            (select count(*)::int from campaign_members m where m.campaign_id = c.id) as member_count
+       from campaigns c order by c.created_at, c.id`,
+  );
+  return rows.map((r) => ({ id: r.id, name: r.name, memberCount: r.member_count, createdAt: r.created_at, archivedAt: r.archived_at }));
+}
+
 /** How many campaigns the account is a DM of, which only account scope can count: a campaign scope hides the others (Appendix A). */
 export async function dmCampaignCount(q: Queryable, accountId: string): Promise<number> {
   const { rows } = await q.query<{ n: number }>("select count(*)::int as n from campaign_members where account_id = $1 and role = 'dm'", [accountId]);

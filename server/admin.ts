@@ -1,12 +1,15 @@
 import { createInterface } from "node:readline/promises";
 import { SIGNUP_MODES, normalizeEmail, type SignupMode } from "#shared/accounts.ts";
-import type { OnlyDmCampaign } from "#shared/campaigns.ts";
+import { typedNameMatches, type OnlyDmCampaign } from "#shared/campaigns.ts";
 import { deleteAccount } from "./accounts/deleteAccount.ts";
 import { ADMIN_RESET_MINUTES, mintResetLink, resetLink } from "./accounts/emailLinks.ts";
 import { INVITE_DAYS, INVITE_NOTE_MAX, INVITE_USES, inviteLink, liveInvites, mintInvite, revokeInvite } from "./accounts/invites.ts";
 import { effectiveSignupMode, setSignupMode, storedSignupMode } from "./accounts/signupMode.ts";
 import { endSessions, type SessionLog } from "./auth/sessions.ts";
+import { everyCampaign, readCampaign } from "./campaigns/campaigns.ts";
+import { deleteNamedCampaign } from "./campaigns/deletion.ts";
 import { afterKeepsADm, keepsADmViolation, lockForDeletion, MemberSetGrew, OnlyDm, onlyDmCampaigns, retryIfMemberSetGrew } from "./campaigns/membership.ts";
+import { lockCampaign } from "./campaigns/scope.ts";
 import { withTx, type Queryable } from "./auth/tx.ts";
 import { hasEmail, loadConfig, type Config } from "./config.ts";
 import { closePool, getOwnerPool, runSchemaOn } from "./db.ts";
@@ -49,6 +52,8 @@ const USAGE = `Usage: node server/admin.ts [--no-schema] <command>
   reset-link <email>                          print a link that sets a new password
   sign-out <email>                            sign out every device of an account
   delete-account <email>                      delete an account, after typing its address again
+  campaigns                                   every campaign: id, name, members, archived, made
+  delete-campaign <id>                        delete a campaign, after typing its name again
   test-email <address>                        send a test email with the SMTP settings`;
 
 class UsageError extends Error {}
@@ -97,8 +102,18 @@ function plural(n: number, one: string, many: string): string {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function idArg(value: string | undefined, what: string): string {
-  if (value === undefined || !UUID.test(value)) throw new UsageError(`Not ${what} ID: ${printable(value ?? "(missing)")}`);
+/** Where each kind of ID comes from, for the refusal of an argument that is not one. */
+const ID_SOURCES = { campaign: ["a campaign", "campaigns"], invite: ["an invite", "invites"] } as const;
+
+/**
+ * An ID argument, in lowercase. Its refusal never repeats what was typed,
+ * since error messages go to stderr, and an argument that is no ID can be
+ * a campaign's name, an address or a sign-up link with its token.
+ */
+function idArg(value: string | undefined, kind: keyof typeof ID_SOURCES): string {
+  const [what, lister] = ID_SOURCES[kind];
+  if (value === undefined) throw new UsageError(`That command needs ${what} ID. \`${lister}\` lists them.`);
+  if (!UUID.test(value)) throw new UsageError(`That is not ${what} ID. \`${lister}\` lists them.`);
   return value.toLowerCase();
 }
 
@@ -143,7 +158,8 @@ function inviteOptions(args: string[]): { uses: number; days: number; note: stri
     if (flag === "--uses") uses = wholeNumber(flag, value, INVITE_USES);
     else if (flag === "--days") days = wholeNumber(flag, value, INVITE_DAYS);
     else if (flag === "--note") note = noteArg(value);
-    else throw new UsageError(`invite takes --uses, --days and --note, not ${printable(flag ?? "")}.`);
+    // Without what was typed, which can be a note, and a note can hold a name.
+    else throw new UsageError("invite takes --uses, --days and --note.");
   }
   return { uses, days, note };
 }
@@ -156,7 +172,7 @@ function modeSentence(mode: SignupMode): string {
     case "invite":
       return "Sign-up is invite only: only someone with an invite can make an account.";
     case "closed":
-      return "Sign-up is closed: only a sign-up invite from this command makes an account, and campaign invites will take existing accounts only. Until campaigns have invites, closed works as invite only does.";
+      return "Sign-up is closed: only a sign-up invite from this command makes an account, and a campaign invite takes existing accounts only.";
   }
 }
 
@@ -181,8 +197,9 @@ async function main(argv: string[]): Promise<void> {
     console.log(USAGE);
     return;
   }
-  const known = ["invite", "invites", "revoke-invite", "signup-mode", "accounts", "reset-link", "sign-out", "delete-account", "test-email"];
-  if (!known.includes(command)) throw new UsageError(`Unknown command: ${printable(command)}\n\n${USAGE}`);
+  const known = ["invite", "invites", "revoke-invite", "signup-mode", "accounts", "reset-link", "sign-out", "delete-account", "campaigns", "delete-campaign", "test-email"];
+  // Without what was typed, which can be an address or a name given before its command.
+  if (!known.includes(command)) throw new UsageError(`That is not a command.\n\n${USAGE}`);
 
   try {
     process.loadEnvFile(".env.local");
@@ -223,7 +240,7 @@ async function main(argv: string[]): Promise<void> {
         break;
       }
       case "revoke-invite": {
-        const id = idArg(rest[0], "an invite");
+        const id = idArg(rest[0], "invite");
         if (!(await revokeInvite(pool, id))) throw new UsageError(`No sign-up invite has the ID ${id}.`);
         console.log(`Invite ${id} is revoked. Its link no longer works.`);
         record("invite revoked", { inviteId: id });
@@ -240,7 +257,7 @@ async function main(argv: string[]): Promise<void> {
           break;
         }
         const mode = SIGNUP_MODES.find((m) => m === wanted);
-        if (mode === undefined) throw new UsageError(`signup-mode takes open, invite or closed, not ${printable(wanted)}.`);
+        if (mode === undefined) throw new UsageError("signup-mode takes open, invite or closed.");
         if (mode === "open" && !email) {
           throw new UsageError("Open sign-up needs email, and this server has no SMTP settings, so the mode is unchanged.");
         }
@@ -345,6 +362,41 @@ async function main(argv: string[]): Promise<void> {
         console.log(`Deleted the account that used ${email}.`);
         break;
       }
+      case "campaigns": {
+        const campaigns = await everyCampaign(pool);
+        if (campaigns.length === 0) {
+          console.log("No campaigns.");
+          break;
+        }
+        console.log(["id", "name", "members", "archived", "made"].join("\t"));
+        for (const c of campaigns) {
+          // A campaign's name is whatever its DM typed, so it prints escaped.
+          console.log([c.id, printable(c.name), String(c.memberCount), c.archivedAt === null ? "no" : when(c.archivedAt), when(c.createdAt)].join("\t"));
+        }
+        break;
+      }
+      case "delete-campaign": {
+        // Typing the name again is the owner's guard against a slip, as a
+        // DM's Delete campaign asks for it (docs/design/m2-campaigns.md,
+        // section 5.6, D-261201-18). The name prints to stdout only, and
+        // the refusals name no campaign.
+        const id = idArg(rest[0], "campaign");
+        const found = await readCampaign(pool, id);
+        if (found === null) throw new UsageError(noCampaign(id));
+        console.log(`This deletes the campaign ${printable(found.name)}, with its ${plural(found.memberCount, "member", "members")} and everything in it. It can't be undone.`);
+        const typed = await ask("Type the campaign's name to delete it: ");
+        // Under the campaign's lock, as a DM's deletion runs, so the name is
+        // compared with the one the last change committed, and the stderr
+        // line is written once the deletion commits.
+        const outcome = await withTx(pool, async (tx) => {
+          await lockCampaign(tx, id);
+          return deleteNamedCampaign(tx, id, (stored) => typedAsPrinted(typed, stored), (campaignId) => record("campaign deleted", { campaignId, by: "owner" }));
+        });
+        if (outcome === "gone") throw new UsageError(noCampaign(id));
+        if (outcome === "name_mismatch") throw new UsageError("That isn't the campaign's name, so nothing was deleted.");
+        console.log(`Deleted the campaign ${id}, with everything in it.`);
+        break;
+      }
     }
   } finally {
     await closePool();
@@ -361,6 +413,23 @@ async function main(argv: string[]): Promise<void> {
 function onlyDmRefusal(campaigns: OnlyDmCampaign[]): UsageError {
   for (const c of campaigns) console.log(`${c.id}  ${printable(c.name)}`);
   return new UsageError(`The account is the only DM of ${campaigns.length === 1 ? "the campaign above" : `the ${campaigns.length} campaigns above`}, so nothing was deleted. Another member must become a DM of each, or it must be deleted, first.`);
+}
+
+/**
+ * Whether the owner typed the campaign's name: as a DM's **Delete
+ * campaign** takes it, or as the prompt printed it, escapes and all. A
+ * name with a private-use or unassigned character, which the app takes,
+ * prints that character as an escape such as `\u{e000}` that nobody can
+ * type back. The check guards against a slip, so a match in either form
+ * does.
+ */
+function typedAsPrinted(typed: string, stored: string): boolean {
+  return typedNameMatches(typed, stored) || printable(typed.trim().normalize("NFC")) === printable(stored);
+}
+
+/** The refusal for an ID that names no campaign, which also answers one deleted while the command waited. */
+function noCampaign(id: string): string {
+  return `No campaign has the ID ${id}.`;
 }
 
 /**

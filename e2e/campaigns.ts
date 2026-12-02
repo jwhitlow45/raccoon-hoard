@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
+import type { Locator } from "playwright-core";
 import type { Campaign, MadeInvite, NewInviteInput, Role } from "#shared/campaigns.ts";
 import type { TestAccount } from "./accounts.ts";
 import { DATABASE_URL, type Server } from "./harness.ts";
@@ -47,4 +48,52 @@ export async function addMember(campaignId: string, email: string, role: Role): 
 export function longCampaignName(prefix = "The"): string {
   const words = `${prefix} ${randomUUID().slice(0, 8)} Chronicles of the Lantern Bearers of Vel Under the Drowned Moon and Stars`;
   return words.slice(0, 80).trimEnd().padEnd(80, "x");
+}
+
+/** One campaign's link in **Delete account**'s only-DM words, as drawn. */
+export type OnlyDmLink = { name: string; mark: string; href: string | null; lines: number; flows: boolean; boxUnderlined: boolean };
+
+/**
+ * Each campaign's link in **Delete account**'s only-DM words: its name,
+ * the comma or full stop drawn after it, the lines the name takes, whether
+ * the name and its mark run on as one piece of text (OPUS9-R2-1), and
+ * whether the link's box is underlined as a whole. The name is the link's
+ * underlined text and the mark the rest, read from the innermost spans in
+ * order. Each span must carry on where the one before it ends, on that
+ * line, or, for the name's own spans, at the start of the next line. The
+ * mark must carry on, since a mark at the start of a line, or beside a
+ * wrapped name's first line, is what this catches.
+ */
+export function onlyDmLinks(words: Locator): Promise<OnlyDmLink[]> {
+  return words.evaluate((p) => {
+    type Rect = { left: number; right: number; top: number };
+    type El = { textContent: string | null; getAttribute(name: string): string | null; querySelector(s: string): El | null; querySelectorAll(s: string): ArrayLike<El>; getClientRects(): ArrayLike<Rect> };
+    const win = globalThis as unknown as { getComputedStyle(el: El): { textDecorationLine: string } };
+    const underlined = (el: El) => win.getComputedStyle(el).textDecorationLine.includes("underline");
+    return Array.from((p as unknown as El).querySelectorAll("a")).map((a) => {
+      const spans = Array.from(a.querySelectorAll("span")).filter((span) => span.querySelector("span") === null);
+      const name = spans.filter(underlined);
+      const marks = spans.filter((span) => !name.includes(span));
+      const rects = spans.map((span) => Array.from(span.getClientRects()));
+      const lineStart = Math.min(...rects.flat().map((rect) => rect.left));
+      const flows =
+        marks.every((mark) => mark.getClientRects().length === 1) &&
+        rects.every((own, i) => {
+          const before = rects[i - 1]?.at(-1);
+          const first = own[0];
+          if (before === undefined || first === undefined) return first !== undefined;
+          const onSameLine = Math.abs(first.top - before.top) < 1 && Math.abs(first.left - before.right) < 1;
+          const onNextLine = first.top > before.top + 1 && Math.abs(first.left - lineStart) < 1;
+          return onSameLine || (onNextLine && name.includes(spans[i] as El));
+        });
+      return {
+        name: name.map((span) => span.textContent ?? "").join(""),
+        mark: marks.map((span) => span.textContent ?? "").join(""),
+        href: a.getAttribute("href"),
+        lines: new Set(name.flatMap((span) => Array.from(span.getClientRects(), (rect) => Math.round(rect.top)))).size,
+        flows,
+        boxUnderlined: underlined(a),
+      };
+    });
+  });
 }
