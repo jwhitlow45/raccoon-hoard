@@ -5,13 +5,14 @@ import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 import { HttpError } from "../auth/http.ts";
 import { withTx } from "../auth/tx.ts";
-import { insertAccount, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
-import { lockCampaign, setScope, withScope } from "./scope.ts";
+import { insertAccount, insertPage, latch, ownerPool, prepareTestDatabase, refusalOf, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
+import { lockCampaign, lockCampaignShared, setScope, withScope } from "./scope.ts";
 
 /**
  * Row-level security under the app's own role (docs/design/m2-campaigns.md,
- * section 2 and Appendix C): no scope reads nothing, the actor boundary,
- * the scopes, the campaign's lock, the trigger that keeps a DM and the
+ * section 2 and Appendix C, with the page tables of docs/design/m3-pages.md,
+ * section 2): no scope reads nothing, the actor boundary, the scopes, the
+ * campaign's lock in both modes, the trigger that keeps a DM and the
  * functions that let a non-member in. Everything is seeded as the owner,
  * and every statement under test runs as the app's role.
  */
@@ -80,28 +81,116 @@ async function ownerCount(table: string): Promise<number> {
   return (await owner.query<{ n: number }>(`select count(*)::int as n from ${table}`)).rows[0]!.n;
 }
 
-/** Each campaign table read, updated and deleted on `client` with whatever settings it has. */
-async function touches(client: pg.ClientBase, tables: string[]): Promise<Record<string, [number, number, number]>> {
-  const out: Record<string, [number, number, number]> = {};
+/** What the app's role may do to a table, from Postgres's own grants: read, delete, and the first column it may insert or update, if any. */
+type Grants = { select: boolean; insert: string | null; update: string | null; delete: boolean };
+
+async function grantsOf(table: string): Promise<Grants> {
+  const column = (privilege: string) =>
+    `(select a.attname from pg_attribute a where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+         and has_column_privilege($1, c.oid, a.attnum, '${privilege}') order by a.attnum limit 1)`;
+  const { rows } = await owner.query<Grants>(
+    `select has_table_privilege($1, c.oid, 'SELECT') as select, ${column("INSERT")} as insert, ${column("UPDATE")} as update,
+            has_table_privilege($1, c.oid, 'DELETE') as delete
+       from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relname = $2`,
+    [TEST_APP_ROLE, table],
+  );
+  assert.ok(rows[0], table);
+  return rows[0];
+}
+
+/** How a statement ended: the rows it read or touched, a refusal by the policies, or a refusal for want of a privilege. */
+type Outcome = number | "refused" | "no privilege";
+
+async function outcome(run: Promise<pg.QueryResult>): Promise<Outcome> {
+  try {
+    const result = await run;
+    return result.command === "SELECT" ? (result.rows[0] as { n: number }).n : (result.rowCount ?? 0);
+  } catch (err) {
+    const refusal = refusalOf(err);
+    if (refusal === null) throw err;
+    return refusal;
+  }
+}
+
+/**
+ * Each campaign table read, inserted into, updated and deleted on `client`
+ * with whatever settings it has: each statement where the role holds the
+ * privilege, and also where it holds none, which must then refuse it
+ * (docs/design/m3-pages.md, section 2, M3-ASTRA-11, SEC-11). Outside a
+ * transaction, so one refusal leaves the next statement to run.
+ */
+async function touches(client: pg.ClientBase, tables: string[]): Promise<Record<string, Record<string, Outcome>>> {
+  const out: Record<string, Record<string, Outcome>> = {};
   for (const table of tables) {
-    const read = (await client.query<{ n: number }>(`select count(*)::int as n from ${table}`)).rows[0]!.n;
-    // An update of a column the app's role may change in each table, so the refusal is the policy's, not a missing grant's.
-    const column = { campaigns: "name", campaign_members: "role", campaign_invites: "revoked_at" }[table];
-    assert.ok(column, `a column to update in ${table}`);
-    const updated = (await client.query(`update ${table} set ${column} = ${column}`)).rowCount ?? 0;
-    const deleted = (await client.query(`delete from ${table}`)).rowCount ?? 0;
-    out[table] = [read, updated, deleted];
+    const grants = await grantsOf(table);
+    // With no column it may write, the statement names the table's first, which the role is refused before it runs.
+    const first = (await owner.query<{ name: string }>("select attname as name from pg_attribute where attrelid = $1::regclass and attnum = 1", [table])).rows[0]!.name;
+    const inserted = grants.insert ?? first;
+    const updated = grants.update ?? first;
+    out[table] = {
+      read: await outcome(client.query(`select count(*)::int as n from ${table}`)),
+      insert: await outcome(client.query(`insert into ${table} (${inserted}) values (null)`)),
+      update: await outcome(client.query(`update ${table} set ${updated} = ${updated}`)),
+      delete: await outcome(client.query(`delete from ${table}`)),
+    };
   }
   return out;
 }
 
+/** What touches() must find with no scope: nothing read, changed or put in, each statement refused by the policies or by a missing grant. */
+async function untouched(tables: string[]): Promise<Record<string, Record<string, Outcome>>> {
+  const out: Record<string, Record<string, Outcome>> = {};
+  for (const table of tables) {
+    const grants = await grantsOf(table);
+    out[table] = {
+      read: grants.select ? 0 : "no privilege",
+      insert: grants.insert ? "refused" : "no privilege",
+      update: grants.update ? 0 : "no privilege",
+      delete: grants.delete ? 0 : "no privilege",
+    };
+  }
+  return out;
+}
+
+/**
+ * In both of the world's campaigns, a DM's page and an only-me page (the
+ * Viewer's in One, the Player's in Two), each with a field and a link to
+ * the other, the `page_bytes` rows the trigger keeps for them, and a
+ * departure.
+ */
+async function seedPages(world: World): Promise<void> {
+  for (const [campaign, dm, player] of [
+    [world.one, world.a, world.c],
+    [world.two, world.b, world.a],
+  ] as const) {
+    const dms = await insertPage(owner, { campaign, createdBy: dm, title: "Saltmere", textBytes: 100 });
+    const mine = await insertPage(owner, { campaign, owner: player, title: "Mira Vell", textBytes: 50 });
+    for (const [page, target] of [
+      [dms, mine],
+      [mine, dms],
+    ] as const) {
+      await owner.query(`insert into page_fields (campaign_id, page_id, key, value) values ($1, $2, 'status', '"alive"')`, [campaign, page]);
+      await owner.query(
+        "insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len) values ($1, $2, $3, 'body', $4, 'Mira met Saltmere.', 0, 4)",
+        [page, randomUUID(), campaign, target],
+      );
+    }
+    await owner.query("insert into page_owner_departures (campaign_id, account_id, id) values ($1, $2, $3)", [campaign, await insertAccount(owner), randomUUID()]);
+  }
+}
+
 describe("no scope reads nothing", () => {
-  test("a connection as the app's role with no settings, and one whose earlier transaction set them, read, change and delete no campaign row", async () => {
+  test("a connection as the app's role with no settings, and one whose earlier transaction set them, read, change, delete and put in no campaign row", async () => {
     const world = await seed();
+    await seedPages(world);
     const tables = await campaignTables();
-    assert.deepEqual(tables, ["campaign_invites", "campaign_members", "campaigns"]);
+    assert.deepEqual(tables, ["campaign_invites", "campaign_members", "campaigns", "page_bytes", "page_fields", "page_links", "page_owner_departures", "pages"]);
     const before = await Promise.all(tables.map(ownerCount));
-    const none = Object.fromEntries(tables.map((t) => [t, [0, 0, 0]]));
+    assert.ok(before.every((n) => n > 0), "every table holds rows to hide");
+    for (const table of ["page_owner_departures", "page_bytes"]) {
+      assert.deepEqual(await grantsOf(table), { select: true, insert: null, update: null, delete: false }, `${table} is read alone, and only a trigger writes it`);
+    }
+    const none = await untouched(tables);
 
     const client = await app.connect();
     try {
@@ -109,6 +198,7 @@ describe("no scope reads nothing", () => {
       await client.query("begin");
       await client.query("select set_config('hoard.account_id', $1, true), set_config('hoard.campaign_id', $2, true)", [world.a, world.one]);
       assert.equal((await client.query("select id from campaigns")).rowCount, 1, "the scope reads its campaign while the transaction lasts");
+      assert.equal((await client.query("select id from pages")).rowCount, 1, "and its DM's page");
       await client.query("commit");
       assert.deepEqual(await touches(client, tables), none, "set by a transaction that has ended");
     } finally {
@@ -190,6 +280,7 @@ describe("scopes", () => {
     await assert.rejects(withScope(app, { account: "nobody" }, async () => undefined), /a scope's account is a UUID/);
     await assert.rejects(setScope(app, { account: randomUUID() }), /needs a transaction from withTx/);
     await assert.rejects(lockCampaign(app, randomUUID()), /needs a transaction from withTx/);
+    await assert.rejects(lockCampaignShared(app, randomUUID()), /needs a transaction from withTx/);
   });
 
   test("a Player or Viewer changes no row but deletes their own membership, and the column grants hold for a DM", async () => {
@@ -305,6 +396,67 @@ describe("the campaign's lock", () => {
     }
     assert.deepEqual({ lockedOne, triggered }, { lockedOne: true, triggered: true });
   });
+
+  test("in shared mode, page mutations hold it beside each other, while an exclusive holder, the trigger's included, waits for them and they for it (m3-pages.md, section 6)", async () => {
+    const world = await seed();
+    const asDm = (fn: (tx: pg.PoolClient) => Promise<unknown>) => withScope(app, { account: world.a, campaign: world.one }, fn);
+    const [held, firstIn, secondIn] = [latch(), latch(), latch()];
+    const first = asDm(async (tx) => {
+      await lockCampaignShared(tx, world.one);
+      firstIn.open();
+      await held.wait;
+    });
+    const second = asDm(async (tx) => {
+      await lockCampaignShared(tx, world.one);
+      secondIn.open();
+      await held.wait;
+    });
+    // Two shared holders at once: each is in before either lets go. Bounded, so a lock that is not shared fails rather than hangs.
+    const bothIn = await Promise.race([Promise.all([firstIn.wait, secondIn.wait]).then(() => true), delay(5_000).then(() => false)]);
+    if (!bothIn) held.open();
+    assert.equal(bothIn, true, "both shared holders are in at once");
+
+    let exclusive = false;
+    const changing = asDm(async (tx) => {
+      await lockCampaign(tx, world.one);
+      exclusive = true;
+    });
+    let triggered = false;
+    const leaving = withScope(app, { account: world.c, campaign: world.one }, async (tx) => {
+      await tx.query("delete from campaign_members where account_id = $1", [world.c]);
+      triggered = true;
+    });
+    try {
+      await delay(200);
+      assert.deepEqual({ exclusive, triggered }, { exclusive: false, triggered: false }, "the exclusive holders wait for the shared ones");
+    } finally {
+      held.open();
+      await Promise.all([first, second, changing, leaving]);
+    }
+    assert.deepEqual({ exclusive, triggered }, { exclusive: true, triggered: true });
+
+    const [hold, locked] = [latch(), latch()];
+    const owning = asDm(async (tx) => {
+      await lockCampaign(tx, world.one);
+      locked.open();
+      await hold.wait;
+    });
+    await locked.wait;
+    let shared = false;
+    const mutation = asDm(async (tx) => {
+      await lockCampaignShared(tx, world.one);
+      shared = true;
+    });
+    try {
+      await withScope(app, { account: world.b, campaign: world.two }, (tx) => lockCampaignShared(tx, world.two));
+      await delay(200);
+      assert.equal(shared, false, "a shared holder waits for the exclusive one, and another campaign's does not");
+    } finally {
+      hold.open();
+      await Promise.all([owning, mutation]);
+    }
+    assert.equal(shared, true);
+  });
 });
 
 describe("campaign_keeps_a_dm", () => {
@@ -320,6 +472,30 @@ describe("campaign_keeps_a_dm", () => {
     for (const table of ["campaign_members", "campaign_invites"]) {
       assert.equal((await owner.query(`select 1 from ${table} where campaign_id = $1`, [world.one])).rowCount, 0, table);
     }
+  });
+
+  test("runs for campaign_members alone: the app's role cannot attach its function to a temporary copy, and the function refuses one the owner attaches (docs/design/m3-pages.md, As built)", async () => {
+    const world = await seed();
+    const members = async () => (await owner.query("select account_id, role from campaign_members where campaign_id = $1 order by account_id", [world.one])).rows;
+    const before = await members();
+    const appClient = await app.connect();
+    try {
+      await appClient.query("create temporary table spoof as select * from public.campaign_members with no data");
+      await assert.rejects(appClient.query("create trigger spoof_keeps after delete on spoof for each row execute function public.hoard_keep_a_dm()"), (err: unknown) => refusalOf(err) === "no privilege");
+    } finally {
+      // Destroyed rather than returned, so its temporary table goes with it.
+      appClient.release(true);
+    }
+    const ownerClient = await owner.connect();
+    try {
+      await ownerClient.query("create temporary table spoof as select * from public.campaign_members with no data");
+      await ownerClient.query("create trigger spoof_keeps after delete or update of role on spoof for each row execute function public.hoard_keep_a_dm()");
+      await ownerClient.query("insert into spoof (campaign_id, account_id, role) values ($1, $2, 'dm')", [world.one, world.a]);
+      await assert.rejects(ownerClient.query("delete from spoof"), (err: { code?: string; message?: string }) => err.code === NO_PRIVILEGE && /runs only as the trigger on campaign_members/.test(err.message ?? ""));
+    } finally {
+      ownerClient.release(true);
+    }
+    assert.deepEqual(await members(), before);
   });
 });
 

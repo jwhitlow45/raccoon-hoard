@@ -861,10 +861,25 @@ The app follows the classic principles of Saltzer and Schroeder:
   invalid_hand_to` and changes nothing
   ([tests](../server/http/members.itest.ts)). A writer can link only to pages
   they can read, and a link to an unreadable page is refused exactly as one
-  to a missing page.
+  to a missing page. A field or link names its page together with the
+  page's campaign, so none can point into another campaign, and a link to
+  another campaign's page fails as one to a missing page does, with no key
+  values in the error ([schema.sql](../db/schema.sql),
+  [tests](../server/pages/schema.itest.ts),
+  [access tests](../server/pages/access.itest.ts)).
 - Reading and writing are separate rights. A player who can edit a party
-  page can change its body, never its audience, its secrets or its DM-only
-  fields, so editing a page never widens what the editor reads.
+  page, which milestone 4 brings, must be able to change its body, never
+  its audience, its secrets or its DM-only fields, so editing a page never
+  widens what the editor reads. Today the pages policies write the two
+  apart, so that later audience can widen who reads a page without
+  widening who writes it. A DM reads and writes the DMs' pages and a
+  Player their own only-me pages, while a Viewer, and every member of an
+  archived campaign, writes none. Fields and links follow
+  their page's rights, and the app's database role cannot change a page's
+  campaign, audience, owner or maker, or a link's source or target, after
+  the insert ([schema.sql](../db/schema.sql),
+  [tests](../server/pages/access.itest.ts),
+  [random checks](../server/pages/access.prop.itest.ts)).
 - A row the caller cannot read answers `404` with the same body as a
   missing one, and no constraint error may depend on a row the caller
   cannot read. A campaign the account is not a member of, one that does not
@@ -1325,8 +1340,12 @@ network that the two stacks share.
   still waiting for the account, an email change link or the notice to an
   old address among it, is never sent, whichever app instance, or the
   admin command, deleted it ([tests](../server/http/emailLinks.itest.ts)). The
-  campaign parts join it with campaigns. Campaign content the person wrote stays for the
-  campaign's DMs to keep or delete, no longer linked to the account. A
+  campaign parts join it with campaigns. Its only-me pages go in the same
+  transaction, in the trash or not, with their fields and links, and a link
+  to one of them from another page keeps its row with no target, a dead link
+  ([schema.sql](../db/schema.sql), [tests](../server/pages/schema.itest.ts)).
+  Campaign content the person wrote stays for the campaign's DMs to keep
+  or delete, no longer linked to the account. A
   person who is the only DM of a campaign, a campaign of one included,
   hands it to another DM or deletes it first: **Delete account** and the
   admin command's `delete-account` refuse with every such campaign named,
@@ -1342,8 +1361,10 @@ network that the two stacks share.
 - Data stays until its owner deletes it. A DM deletes a campaign once
   its name is typed as it is, and the campaign, its members, its invites
   and the sign-up links that carry them go at once, in one transaction,
-  with no trash. The server's owner deletes one the same way, through the
-  same function, with the admin command
+  with no trash, and so do its pages with their fields and links
+  ([page tests](../server/pages/schema.itest.ts)). The server's owner
+  deletes one the same way, through the same function, with the admin
+  command
   ([deletion.ts](../server/campaigns/deletion.ts),
   [campaigns.ts](../server/campaigns/campaigns.ts),
   [tests](../server/http/campaignSettings.itest.ts),
@@ -1621,6 +1642,7 @@ J asked for security best practice and left these to the recommendation on
    ([schema.sql](../db/schema.sql), [scope.ts](../server/campaigns/scope.ts),
    [tests](../server/campaigns/rls.itest.ts),
    [scopes](../server/campaigns/scopes.prop.itest.ts),
+   [pages](../server/pages/access.prop.itest.ts),
    [catalog](../server/campaigns/catalog.itest.ts)). Injected SQL in those
    connections cannot become the owner, change the schema, turn the
    policies off, run programs or reach another database's grants. It can
@@ -1631,7 +1653,13 @@ J asked for security best practice and left these to the recommendation on
    until the server restarts and its boot sets it again. It can make large
    objects, default privileges and temporary objects, which any role can,
    and which take storage only and pass no policy, so the ownership checks
-   leave them out rather than let one statement stop every later start.
+   leave them out rather than let one statement stop every later start. A
+   temporary table cannot borrow a trigger function, which would run as the
+   owner: the role may execute none of them, and each refuses to run for
+   any table but its own
+   ([schema.sql](../db/schema.sql), [catalog](../server/campaigns/catalog.itest.ts),
+   [tests](../server/pages/schema.itest.ts),
+   [m3-pages.md](design/m3-pages.md#as-built)).
    Every setting
    Postgres lets any role store whose value could stop the app's
    connections, change what a query reads or writes, or write the app's

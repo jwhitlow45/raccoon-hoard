@@ -52,6 +52,26 @@ async function catalogProblems(q: pg.Pool, appRole: string): Promise<string[]> {
     if (/\bexecute\b/i.test(f.source)) problems.push(`definer function ${f.name} runs a dynamic execute`);
   }
 
+  // Every function, not only the definers, is in the schema's functions loop, which revokes PUBLIC's
+  // execute and grants the app's role alone (docs/design/m3-pages.md, Appendix D, OPUS-28), so a role
+  // made later on the cluster reaches none of them.
+  const invokers = await q.query<{ name: string }>(
+    `select p.proname as name from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+      where n.nspname = 'public' and not p.prosecdef
+        and (p.proacl is null or exists (select 1 from aclexplode(p.proacl) a where a.grantee = 0 and a.privilege_type = 'EXECUTE'))`,
+  );
+  for (const f of invokers.rows) problems.push(`function ${f.name} is executable by PUBLIC`);
+
+  // A trigger fires whatever its writer may execute, so no trigger function needs the app's grant, and one
+  // with it could be attached to a temporary table of the role's own and run as the owner on rows it made
+  // up (docs/design/m3-pages.md, As built, M3-B1-SEC-01).
+  const triggers = await q.query<{ name: string }>(
+    `select p.proname as name from pg_proc p join pg_namespace n on n.oid = p.pronamespace, pg_roles r
+      where n.nspname = 'public' and p.prorettype = 'trigger'::regtype and r.rolname = $1 and has_function_privilege(r.oid, p.oid, 'EXECUTE')`,
+    [appRole],
+  );
+  for (const f of triggers.rows) problems.push(`trigger function ${f.name} is executable by ${appRole}`);
+
   const role = await q.query<{ superuser: boolean; owns: number; memberOf: number; members: number; creates: boolean }>(
     `select r.rolsuper as superuser,
             (select count(*)::int from pg_shdepend d where d.refclassid = 'pg_authid'::regclass and d.refobjid = r.oid and d.deptype = 'o') as owns,
@@ -74,7 +94,7 @@ async function catalogProblems(q: pg.Pool, appRole: string): Promise<string[]> {
 }
 
 describe("the catalog", () => {
-  test("passes the schema as it is, and fails a new table on neither list, an unguarded definer function, a view without security_invoker and a materialized view", async () => {
+  test("passes the schema as it is, and fails a new table on neither list, an unguarded definer function, a function PUBLIC can execute, a trigger function the app can execute, a view without security_invoker and a materialized view", async () => {
     const db = await scratchDatabase();
     await prepareTestDatabase(db.url);
     const owner = ownerPool(db.url);
@@ -85,11 +105,12 @@ describe("the catalog", () => {
         assert.deepEqual(await catalogProblems(owner, TEST_APP_ROLE), [problem], make);
         await owner.query(undo);
       };
-      await fails("create table notes (id uuid)", "table notes is neither an account table nor a campaign table", "drop table notes");
-      await fails("create table pages (campaign_id uuid)", "table pages has no row-level security", "drop table pages");
-      await owner.query("create table pages (campaign_id uuid); alter table pages enable row level security");
+      // Scratch names, so no table the schema makes, now or later, collides with them.
+      await fails("create table scratch_plain (id uuid)", "table scratch_plain is neither an account table nor a campaign table", "drop table scratch_plain");
+      await fails("create table scratch_rows (campaign_id uuid)", "table scratch_rows has no row-level security", "drop table scratch_rows");
+      await owner.query("create table scratch_rows (campaign_id uuid); alter table scratch_rows enable row level security");
       assert.deepEqual(await catalogProblems(owner, TEST_APP_ROLE), [], "a campaign table with row-level security passes");
-      await owner.query("drop table pages");
+      await owner.query("drop table scratch_rows");
 
       const fn = (name: string, config: string, body: string) => `create function ${name}() returns int language plpgsql security definer ${config} as $$ begin ${body} return 1; end $$`;
       const revoke = (name: string) => `; revoke all on function ${name}() from public`;
@@ -97,6 +118,15 @@ describe("the catalog", () => {
       await fails(fn("f2", "set search_path = pg_temp, pg_catalog, public", "") + revoke("f2"), "definer function f2 does not set search_path with pg_temp last", "drop function f2");
       await fails(fn("f3", "set search_path = pg_catalog, public, pg_temp", "execute 'select 1';") + revoke("f3"), "definer function f3 runs a dynamic execute", "drop function f3");
       await fails(fn("f4", "set search_path = pg_catalog, public, pg_temp", ""), "definer function f4 is executable by PUBLIC", "drop function f4");
+      await fails("create function f5() returns int language sql as $$ select 1 $$", "function f5 is executable by PUBLIC", "drop function f5");
+      await owner.query("create function f6() returns int language sql as $$ select 1 $$; revoke all on function f6() from public");
+      assert.deepEqual(await catalogProblems(owner, TEST_APP_ROLE), [], "a function PUBLIC cannot execute passes");
+      await owner.query("drop function f6");
+      const trigger = "create function t1() returns trigger language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$ begin return null; end $$; revoke all on function t1() from public";
+      await fails(`${trigger}; grant execute on function t1() to ${TEST_APP_ROLE}`, `trigger function t1 is executable by ${TEST_APP_ROLE}`, "drop function t1");
+      await owner.query(trigger);
+      assert.deepEqual(await catalogProblems(owner, TEST_APP_ROLE), [], "a trigger function the app's role cannot execute passes");
+      await owner.query("drop function t1");
 
       await fails("create view everyone as select id from campaigns", "view everyone has no security_invoker", "drop view everyone");
       await owner.query("create view mine with (security_invoker = true) as select id from campaigns");

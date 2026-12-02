@@ -70,3 +70,17 @@ export async function lockCampaign(tx: Queryable, campaign: string): Promise<voi
   if (!inTx(tx)) throw new Error("lockCampaign needs a transaction from withTx, since the lock would otherwise end with its own statement");
   await tx.query("select pg_advisory_xact_lock(hoard_campaign_lock($1::uuid))", [campaign]);
 }
+
+/**
+ * The campaign's lock in shared mode, which every page mutation takes
+ * before any page lock, then reading the actor's write right again
+ * (docs/design/m3-pages.md, section 6, rule 1). Mutations never wait for
+ * each other on it, while role changes, removals, leaves, archives and
+ * deletions, which take it exclusively, wait for the mutations in flight
+ * and they for those. So a mutation that holds it stays authorized to its
+ * commit, and one that starts after such a change is refused.
+ */
+export async function lockCampaignShared(tx: Queryable, campaign: string): Promise<void> {
+  if (!inTx(tx)) throw new Error("lockCampaignShared needs a transaction from withTx, since the lock would otherwise end with its own statement");
+  await tx.query("select pg_advisory_xact_lock_shared(hoard_campaign_lock($1::uuid))", [campaign]);
+}

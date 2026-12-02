@@ -205,6 +205,58 @@ export async function insertAccount(q: { query(text: string, values?: unknown[])
 }
 
 /**
+ * Which refusal a statement met when Postgres answered SQLSTATE 42501,
+ * which a row the policies refused and a privilege the role lacks share:
+ * told apart by the routine that raised it, which no `lc_messages`
+ * translates as it does the message (ExecWithCheckOptions and
+ * aclcheck_error on Postgres 17). Null for any other error.
+ */
+export function refusalOf(err: unknown): "refused" | "no privilege" | null {
+  const { code, routine } = err as { code?: string; routine?: string };
+  if (code !== "42501") return null;
+  if (routine === "ExecWithCheckOptions") return "refused";
+  if (routine === "aclcheck_error") return "no privilege";
+  return null;
+}
+
+/** A new page's body: one empty paragraph (docs/design/m3-pages.md, section 5.2). */
+export const EMPTY_BODY = { type: "doc", content: [{ type: "paragraph" }] };
+
+/**
+ * A page made straight in SQL, for tests of what the policies let each role
+ * read and write before any route makes one. A DM's page is `dms`, with no
+ * owner, and an only-me page is `author`, owned by `owner`, who made it
+ * unless `createdBy` says otherwise. Its one title key is the title's
+ * letters and digits in lower case, which matches no real matchKey() rule
+ * beyond the simplest names.
+ */
+export async function insertPage(
+  q: { query(text: string, values?: unknown[]): Promise<unknown> },
+  opts: { campaign: string; owner?: string; createdBy?: string | null; type?: string; title?: string; body?: unknown; textBytes?: number; trashedAt?: Date | null },
+): Promise<string> {
+  const id = randomUUID();
+  const title = opts.title ?? "Test page";
+  await q.query(
+    `insert into pages (id, campaign_id, type, title, title_keys, audience, owner_id, created_by, body, text_bytes, trashed_at)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+    [
+      id,
+      opts.campaign,
+      opts.type ?? "person",
+      title,
+      [title.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "")],
+      opts.owner === undefined ? "dms" : "author",
+      opts.owner ?? null,
+      opts.createdBy === undefined ? (opts.owner ?? null) : opts.createdBy,
+      JSON.stringify(opts.body ?? EMPTY_BODY),
+      opts.textBytes ?? 0,
+      opts.trashedAt ?? null,
+    ],
+  );
+  return id;
+}
+
+/**
  * The real argon2id queue, counting each hash and verify as it starts, and
  * holding every verify that starts while `hold` is set until it resolves.
  * A test sees how much work reached the hasher, and can keep a check in

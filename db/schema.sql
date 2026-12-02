@@ -165,6 +165,91 @@ begin
   end if;
 end $$;
 
+-- Pages (docs/design/m3-pages.md, section 1). Every table here is new, so
+-- the format stays 1. The tables, columns, checks and indexes a later step
+-- of that milestone first uses are here too, so this part of the file lands
+-- once. A row that names a page does so by `(campaign_id, id)`, so no row
+-- can point into another campaign.
+
+create table if not exists pages (
+  id uuid primary key,
+  campaign_id uuid not null references campaigns on delete cascade,
+  type text not null check (type in ('person', 'character', 'creature', 'place', 'faction', 'item',
+                                     'quest', 'session', 'lore', 'handout', 'map')),
+  title text not null,                    -- pageTitle()'s form: 1 to 80 code points with a visible character
+  title_keys text[] not null check (cardinality(title_keys) <= 16),  -- matchKey() of the title from each word start
+  audience text not null check (audience in ('dms', 'author')),       -- milestone 4 widens the list (section 5.1)
+  owner_id uuid references users on delete cascade,   -- an only-me page's author: deleting the account deletes it
+  created_by uuid references users on delete set null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),       -- the newest change to its title, type, fields or body
+  body jsonb not null,                    -- the checked ProseMirror document (section 5.4), at most 256 KiB
+  body_rev int not null default 0,        -- raised by one with every save of the body
+  body_save uuid,                         -- the save that set body_rev, so a retry whose answer was lost reads as done
+  text_bytes int not null default 0,      -- the bytes it counts against its audience's budget (section 7)
+  trashed_at timestamptz,
+  trashed_by uuid references users on delete set null,
+  unique (campaign_id, id),
+  check ((audience = 'author') = (owner_id is not null))
+);
+create index if not exists pages_campaign_type on pages (campaign_id, type) where trashed_at is null;
+create index if not exists pages_campaign_trash on pages (campaign_id, trashed_at) where trashed_at is not null;
+create index if not exists pages_trashed on pages (trashed_at) where trashed_at is not null;
+create index if not exists pages_owner on pages (owner_id) where owner_id is not null;
+create index if not exists pages_created_by on pages (created_by);
+create index if not exists pages_trashed_by on pages (trashed_by) where trashed_by is not null;
+
+create table if not exists page_fields (
+  campaign_id uuid not null,
+  page_id uuid not null,
+  key text not null check (key ~ '^[a-z_]{1,32}$'),   -- a key of the page's type (Appendix B), checked by the app
+  value jsonb not null,                   -- the field kind's shape, checked before the write
+  match_keys text[] check (cardinality(match_keys) <= 160),  -- other_names only: 16 keys for each of 10 names
+  updated_at timestamptz not null default now(),
+  primary key (page_id, key),
+  foreign key (campaign_id, page_id) references pages (campaign_id, id) on delete cascade
+);
+
+create table if not exists page_links (
+  source_page_id uuid not null,
+  id uuid not null,                       -- the handle the source's body or field holds, unique within that source only
+  campaign_id uuid not null,
+  source_part text not null check (source_part ~ '^[a-z_]{1,32}$'),  -- 'body', or the field's key
+  target_page_id uuid,                    -- null once the target is deleted for good, a dead link
+  sentence text not null,                 -- the sentence around the link for Linked from, at most 300 code points
+  sentence_at int not null,               -- where the link's own words start in it, in UTF-16 units
+  sentence_len int not null,
+  detached_at timestamptz,                -- set when a save drops the handle, cleared when a save brings it back
+  primary key (source_page_id, id),
+  foreign key (campaign_id, source_page_id) references pages (campaign_id, id) on delete cascade,
+  -- Deleting a page for good leaves every other page's link rows, and so their counted bytes, as they were.
+  foreign key (campaign_id, target_page_id) references pages (campaign_id, id) on delete set null (target_page_id)
+);
+create index if not exists page_links_target on page_links (campaign_id, target_page_id, source_page_id);
+create index if not exists page_links_detached on page_links (detached_at) where detached_at is not null;
+
+-- A member who left or was removed, whose only-me pages here the purge deletes 30 days on, and whose seat
+-- it holds until then, unless the seat is freed (D-261202-25, D-261202-29, D-261202-30).
+create table if not exists page_owner_departures (
+  campaign_id uuid not null references campaigns on delete cascade,
+  account_id uuid not null references users on delete cascade,
+  id uuid not null unique,                -- new at each departure, so a stale request to free a seat finds nothing
+  departed_at timestamptz not null default now(),
+  freed_at timestamptz,                   -- no seat any more, and the next purge deletes the pages
+  primary key (campaign_id, account_id)
+);
+-- Deleting an account deletes its rows here and in page_bytes, which these find without a scan.
+create index if not exists page_owner_departures_account on page_owner_departures (account_id);
+
+-- The bytes each audience's pages count in a campaign (D-261202-29), moved only by the trigger on pages.
+create table if not exists page_bytes (
+  campaign_id uuid not null references campaigns on delete cascade,
+  owner_id uuid references users on delete cascade,  -- null for the DMs' pages, else the only-me pages' owner
+  bytes bigint not null default 0,
+  unique nulls not distinct (campaign_id, owner_id)
+);
+create index if not exists page_bytes_owner on page_bytes (owner_id) where owner_id is not null;
+
 -- Row-level security under the app's own login (section 2 and Appendix C
 -- of the same note). server/db.ts sets hoard.app_role for the session that
 -- runs this file, so a run without it stops at the first current_setting().
@@ -252,10 +337,15 @@ create or replace function hoard_campaign_unclaimed(c uuid) returns boolean lang
   as $$ select exists (select 1 from public.campaigns where id = c and created_by = public.hoard_account_id())
            and not exists (select 1 from public.campaign_members where campaign_id = c) $$;
 
--- Volatile, so the read after the lock takes a fresh snapshot (section 5.8, rule 5).
+-- Volatile, so the read after the lock takes a fresh snapshot (section 5.8, rule 5). It runs as the owner, so
+-- it refuses to run for any table but campaign_members, as every trigger function here does, and the app's
+-- role may not execute it, so it cannot attach it to a table of its own (docs/design/m3-pages.md, As built).
 create or replace function hoard_keep_a_dm() returns trigger language plpgsql security definer
   set search_path = pg_catalog, public, pg_temp as $$
 begin
+  if tg_relid is distinct from 'public.campaign_members'::regclass then
+    raise exception 'hoard_keep_a_dm() runs only as the trigger on campaign_members' using errcode = 'insufficient_privilege';
+  end if;
   perform pg_advisory_xact_lock(public.hoard_campaign_lock(old.campaign_id));
   if exists (select 1 from public.campaigns where id = old.campaign_id)
      and not exists (select 1 from public.campaign_members where campaign_id = old.campaign_id and role = 'dm') then
@@ -447,6 +537,178 @@ create or replace function hoard_prune_campaign_invites() returns bigint
                        where revoked_at < now() - interval '7 days' or expires_at < now() - interval '7 days' returning 1)
         select count(*) from gone $$;
 
+-- Pages' row-level security (docs/design/m3-pages.md, section 2 and
+-- Appendix D). Two predicates, written out in full in every policy that
+-- uses them: R, who reads (`dms` for a DM, `author` for its owner while a
+-- member), and W, who writes (`dms` for a DM, `author` for its owner, and
+-- hoard_can_write() either way). They admit the same members in this
+-- milestone, apart from Viewers and archived campaigns, which read and
+-- never write. Milestone 4 widens R alone, so sharing a page with the party
+-- never lets the party write it (SEC-03). Every function sits in the
+-- `(select ...)` form, so it runs once a statement rather than once a row.
+
+-- A DM or Player of the scope's campaign, which is not archived. Never null,
+-- so a missing actor or campaign reads as false.
+create or replace function hoard_can_write() returns boolean language sql stable security definer
+  set search_path = pg_catalog, public, pg_temp
+  as $$ select exists (select 1 from public.campaign_members m join public.campaigns c on c.id = m.campaign_id
+                        where m.campaign_id = public.hoard_campaign_id() and m.account_id = public.hoard_account_id()
+                          and m.role in ('dm', 'player') and c.archived_at is null) $$;
+-- The cap's lock: one key for a campaign's DM pages, one for each owner's only-me pages in it (section 5.2).
+create or replace function hoard_page_cap_lock(c uuid, owner uuid) returns bigint language sql immutable
+  as $$ select ('x' || encode(substr(sha256(convert_to('raccoon-hoard page cap ' || c::text || ' '
+                 || coalesce(owner::text, 'dms'), 'UTF8')), 1, 8), 'hex'))::bit(64)::bigint $$;
+-- A page's counted bytes (section 7), under the policies: its body's text, its field values, and each link
+-- row's sentence with 256 bytes for the row and its index entries.
+create or replace function hoard_page_bytes(page uuid) returns int language sql stable
+  as $$ select (octet_length(p.body::text)
+              + coalesce((select sum(octet_length(f.value::text)) from public.page_fields f where f.page_id = p.id), 0)
+              + coalesce((select sum(octet_length(l.sentence) + 256) from public.page_links l
+                           where l.source_page_id = p.id), 0))::int
+          from public.pages p where p.id = page $$;
+-- Moves a page's change of counted bytes into its audience's row, in the writer's transaction, except in the
+-- cascade of an account's or a campaign's deletion, which deletes that row (D-261202-29). The app's role may
+-- only read page_bytes. This runs as the owner on the row it is given, so it refuses any table but pages,
+-- before it reads that row.
+create or replace function hoard_page_bytes_moved() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+declare
+  p public.pages;
+  delta bigint;
+begin
+  if tg_relid is distinct from 'public.pages'::regclass then
+    raise exception 'hoard_page_bytes_moved() runs only as the trigger on pages' using errcode = 'insufficient_privilege';
+  end if;
+  if tg_op = 'DELETE' then
+    p := old;
+    delta := -old.text_bytes;
+  elsif tg_op = 'INSERT' then
+    p := new;
+    delta := new.text_bytes;
+  else
+    p := new;
+    delta := new.text_bytes - old.text_bytes;
+  end if;
+  if delta <> 0 and exists (select 1 from public.campaigns where id = p.campaign_id)
+     and (p.owner_id is null or exists (select 1 from public.users where id = p.owner_id)) then
+    insert into public.page_bytes as b (campaign_id, owner_id, bytes) values (p.campaign_id, p.owner_id, delta)
+      on conflict (campaign_id, owner_id) do update set bytes = b.bytes + excluded.bytes;
+  end if;
+  return null;
+end $$;
+drop trigger if exists pages_bytes_moved on pages;
+create trigger pages_bytes_moved after insert or delete or update of text_bytes on pages
+  for each row execute function hoard_page_bytes_moved();
+
+alter table pages enable row level security;
+drop policy if exists pages_read on pages;
+create policy pages_read on pages for select using (
+  campaign_id = (select hoard_campaign_id())
+  and ((audience = 'dms' and (select hoard_role(hoard_campaign_id())) = 'dm')
+    or (audience = 'author' and owner_id = (select hoard_account_id()) and (select hoard_role(hoard_campaign_id())) is not null)));
+drop policy if exists pages_make on pages;
+create policy pages_make on pages for insert with check (
+  campaign_id = (select hoard_campaign_id()) and (select hoard_can_write()) and created_by = (select hoard_account_id())
+  and ((audience = 'dms' and owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
+    or (audience = 'author' and owner_id = (select hoard_account_id()) and (select hoard_role(hoard_campaign_id())) = 'player')));
+drop policy if exists pages_change on pages;
+create policy pages_change on pages for update
+  using (campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+         and ((audience = 'dms' and (select hoard_role(hoard_campaign_id())) = 'dm')
+           or (audience = 'author' and owner_id = (select hoard_account_id()))))
+  with check (campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+              and ((audience = 'dms' and (select hoard_role(hoard_campaign_id())) = 'dm')
+                or (audience = 'author' and owner_id = (select hoard_account_id()))));
+drop policy if exists pages_delete on pages;
+create policy pages_delete on pages for delete
+  using (campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+         and ((audience = 'dms' and (select hoard_role(hoard_campaign_id())) = 'dm')
+           or (audience = 'author' and owner_id = (select hoard_account_id()))));
+
+-- A field or a link follows its page: its page's R to read and W to write. The page is read through
+-- `exists (select 1 from pages ...)`, which the pages read policy filters too.
+alter table page_fields enable row level security;
+drop policy if exists fields_read on page_fields;
+create policy fields_read on page_fields for select using (
+  campaign_id = (select hoard_campaign_id())
+  and exists (select 1 from pages p where p.campaign_id = page_fields.campaign_id and p.id = page_fields.page_id));
+drop policy if exists fields_make on page_fields;
+create policy fields_make on page_fields for insert with check (
+  campaign_id = (select hoard_campaign_id())
+  and exists (select 1 from pages p where p.campaign_id = page_fields.campaign_id and p.id = page_fields.page_id
+                and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+                and ((p.audience = 'dms' and (select hoard_role(hoard_campaign_id())) = 'dm')
+                  or (p.audience = 'author' and p.owner_id = (select hoard_account_id())))));
+drop policy if exists fields_change on page_fields;
+create policy fields_change on page_fields for update
+  using (campaign_id = (select hoard_campaign_id())
+         and exists (select 1 from pages p where p.campaign_id = page_fields.campaign_id and p.id = page_fields.page_id
+                       and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+                       and ((p.audience = 'dms' and (select hoard_role(hoard_campaign_id())) = 'dm')
+                         or (p.audience = 'author' and p.owner_id = (select hoard_account_id())))))
+  with check (campaign_id = (select hoard_campaign_id())
+              and exists (select 1 from pages p where p.campaign_id = page_fields.campaign_id and p.id = page_fields.page_id
+                            and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+                            and ((p.audience = 'dms' and (select hoard_role(hoard_campaign_id())) = 'dm')
+                              or (p.audience = 'author' and p.owner_id = (select hoard_account_id())))));
+drop policy if exists fields_delete on page_fields;
+create policy fields_delete on page_fields for delete
+  using (campaign_id = (select hoard_campaign_id())
+         and exists (select 1 from pages p where p.campaign_id = page_fields.campaign_id and p.id = page_fields.page_id
+                       and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+                       and ((p.audience = 'dms' and (select hoard_role(hoard_campaign_id())) = 'dm')
+                         or (p.audience = 'author' and p.owner_id = (select hoard_account_id())))));
+
+-- A link follows its source alone, so a save can keep, detach and delete every link of its page, those
+-- whose target its writer cannot read among them. Its target reaches a device only through
+-- server/pages/project.ts, which joins the target under the pages policies (section 2, A link's target).
+alter table page_links enable row level security;
+drop policy if exists links_read on page_links;
+create policy links_read on page_links for select using (
+  campaign_id = (select hoard_campaign_id())
+  and exists (select 1 from pages p where p.campaign_id = page_links.campaign_id and p.id = page_links.source_page_id));
+drop policy if exists links_make on page_links;
+create policy links_make on page_links for insert with check (
+  campaign_id = (select hoard_campaign_id())
+  and exists (select 1 from pages p where p.campaign_id = page_links.campaign_id and p.id = page_links.source_page_id
+                and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+                and ((p.audience = 'dms' and (select hoard_role(hoard_campaign_id())) = 'dm')
+                  or (p.audience = 'author' and p.owner_id = (select hoard_account_id())))));
+drop policy if exists links_change on page_links;
+create policy links_change on page_links for update
+  using (campaign_id = (select hoard_campaign_id())
+         and exists (select 1 from pages p where p.campaign_id = page_links.campaign_id and p.id = page_links.source_page_id
+                       and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+                       and ((p.audience = 'dms' and (select hoard_role(hoard_campaign_id())) = 'dm')
+                         or (p.audience = 'author' and p.owner_id = (select hoard_account_id())))))
+  with check (campaign_id = (select hoard_campaign_id())
+              and exists (select 1 from pages p where p.campaign_id = page_links.campaign_id and p.id = page_links.source_page_id
+                            and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+                            and ((p.audience = 'dms' and (select hoard_role(hoard_campaign_id())) = 'dm')
+                              or (p.audience = 'author' and p.owner_id = (select hoard_account_id())))));
+drop policy if exists links_delete on page_links;
+create policy links_delete on page_links for delete
+  using (campaign_id = (select hoard_campaign_id())
+         and exists (select 1 from pages p where p.campaign_id = page_links.campaign_id and p.id = page_links.source_page_id
+                       and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+                       and ((p.audience = 'dms' and (select hoard_role(hoard_campaign_id())) = 'dm')
+                         or (p.audience = 'author' and p.owner_id = (select hoard_account_id())))));
+
+-- An account reads its own departures in any scope, so Delete account can lock their campaigns (section 5.11).
+-- The app's role cannot write the table, so no departure can be planted early to cut a later one's 30 days
+-- short or to block a leave (OPUS-21).
+alter table page_owner_departures enable row level security;
+drop policy if exists departures_read on page_owner_departures;
+create policy departures_read on page_owner_departures for select using (account_id = (select hoard_account_id()));
+
+-- Each budget is read only by those whose pages it counts, so no refusal depends on pages its asker cannot read.
+alter table page_bytes enable row level security;
+drop policy if exists bytes_read on page_bytes;
+create policy bytes_read on page_bytes for select using (
+  campaign_id = (select hoard_campaign_id())
+  and ((owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
+    or (owner_id = (select hoard_account_id()) and (select hoard_role(hoard_campaign_id())) is not null)));
+
 -- The app's grants, by the role's name. The definer functions are granted the same way.
 do $$
 declare
@@ -462,12 +724,29 @@ begin
   execute format('grant insert (campaign_id, account_id, role), update (role) on campaign_members to %I', app);
   execute format('grant insert (id, campaign_id, created_by, role, token_hash, code_hash, code_expires_at, by_email, max_uses, expires_at), '
                  'update (code_hash, code_expires_at, revoked_at) on campaign_invites to %I', app);
+  -- A page's campaign, audience, owner and maker stay as inserted, and a link's source and target for its
+  -- life, except that deleting the target sets it to null. The last two tables are read only.
+  execute format('revoke all on pages, page_fields, page_links, page_owner_departures, page_bytes from %I', app);
+  execute format('grant select, delete on pages, page_fields, page_links to %I', app);
+  execute format('grant insert (id, campaign_id, type, title, title_keys, audience, owner_id, created_by, body, text_bytes), '
+                 'update (type, title, title_keys, body, body_rev, body_save, text_bytes, updated_at, trashed_at, trashed_by) on pages to %I', app);
+  execute format('grant insert (campaign_id, page_id, key, value, match_keys), update (value, match_keys, updated_at) on page_fields to %I', app);
+  execute format('grant insert (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len), '
+                 'update (sentence, sentence_at, sentence_len, detached_at) on page_links to %I', app);
+  execute format('grant select on page_owner_departures, page_bytes to %I', app);
   foreach f in array array['hoard_account_id()', 'hoard_campaign_id()', 'hoard_campaign_lock(uuid)', 'hoard_role(uuid)',
-                           'hoard_campaign_unclaimed(uuid)', 'hoard_keep_a_dm()', 'hoard_invite_preview(bytea, boolean)', 'hoard_redeem_invite(bytea, boolean, uuid, int)',
+                           'hoard_campaign_unclaimed(uuid)', 'hoard_invite_preview(bytea, boolean)', 'hoard_redeem_invite(bytea, boolean, uuid, int)',
                            'hoard_redeem_signup_invite(bytea, int)', 'hoard_invite_live(uuid)', 'hoard_signup_invite_preview(bytea)',
-                           'hoard_prune_campaign_invites()'] loop
+                           'hoard_prune_campaign_invites()', 'hoard_can_write()', 'hoard_page_cap_lock(uuid, uuid)',
+                           'hoard_page_bytes(uuid)'] loop
     execute format('revoke all on function %s from public', f);
     execute format('grant execute on function %s to %I', f, app);
+  end loop;
+  -- A trigger fires whatever its writer may execute, so a trigger function takes no grant. With one, the app's
+  -- role could attach it to a temporary table of its own and run it as the owner on rows it made up. The
+  -- revoke names the role too, since milestone 2's schema granted it hoard_keep_a_dm().
+  foreach f in array array['hoard_keep_a_dm()', 'hoard_page_bytes_moved()'] loop
+    execute format('revoke all on function %s from public, %I', f, app);
   end loop;
   revoke all on function hoard_join_campaign(uuid, uuid, int) from public;
 end $$;
