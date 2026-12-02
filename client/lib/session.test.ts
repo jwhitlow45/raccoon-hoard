@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import type { Account } from "#shared/accounts.ts";
 import { ApiError } from "./api.ts";
+import { device } from "./device.ts";
 import { accountChanged, accountFieldsChanged, addressConfirmed, loadSession, reloadAccount, sessionGeneration, sessionState as snapshot, signedIn, signedOut, signOutFailed } from "./session.ts";
+import { accountDeleted, signOutDevice, signOutRotated } from "./signOut.ts";
 
 /**
  * The session store and late answers (docs/design/m1-accounts.md,
@@ -196,4 +198,71 @@ test("a sign-out that fails with a live session in the browser shows that accoun
   signedIn(CORIN);
   now = snapshot();
   assert.deepEqual(now.status === "ready" && { account: now.account, failed: now.signOutFailed }, { account: CORIN, failed: undefined });
+});
+
+test("a startup answer that names no one, delayed across another tab's sign-in, is dropped and the account read again, and one that never settles shows Try again (M3D-SEC-06)", async () => {
+  // The first account read answers 401, after another tab signed in, which the channel says. The next answers Bree.
+  let reads = 0;
+  const hold: { release: () => void } = { release: () => undefined };
+  globalThis.fetch = ((input: RequestInfo | URL) => {
+    const path = String(input);
+    if (path === "/api/config") return Promise.resolve(json(CONFIG)());
+    if (path !== "/api/account") return Promise.reject(new TypeError(`no answer for ${path}`));
+    reads++;
+    if (reads > 1) return Promise.resolve(json({ account: BREE })());
+    return new Promise<Response>((resolve) => (hold.release = () => resolve(json({ error: "no_session" }, 401)())));
+  }) as typeof fetch;
+  const loading = loadSession();
+  await Promise.resolve();
+  device().epochs.heard();
+  hold.release();
+  await loading;
+  const now = snapshot();
+  assert.equal(reads, 2, "the stale answer was dropped and the account read again");
+  assert.deepEqual(now.status === "ready" && now.account, BREE);
+  // Another tab's change between every read: the page never shows a stale answer, and offers Try again.
+  globalThis.fetch = ((input: RequestInfo | URL) => {
+    const path = String(input);
+    if (path === "/api/config") return Promise.resolve(json(CONFIG)());
+    device().epochs.heard();
+    return Promise.resolve(json({ error: "no_session" }, 401)());
+  }) as typeof fetch;
+  await loadSession();
+  assert.equal(snapshot().status, "failed");
+});
+
+test("account deletion and the sign-out after a password change's late answer, answered after a newer sign-in here, still show the device signed out (M3D-SEC-11)", async () => {
+  for (const how of ["deletion", "rotated sign-out"] as const) {
+    await ready(BREE);
+    // The request waits. Meanwhile this tab signs in again, as another account.
+    signedIn(CORIN);
+    if (how === "deletion") await accountDeleted();
+    else {
+      globalThis.fetch = (() => Promise.resolve(new Response(null, { status: 204 }))) as typeof fetch;
+      await signOutRotated();
+    }
+    const now = snapshot();
+    assert.equal(now.status, "ready", how);
+    assert.equal(now.status === "ready" && now.account, null, how);
+  }
+});
+
+test("a sign-out whose success is answered after a newer sign-in here still shows the device signed out, and one the server refused keeps the newer sign-in (M3D-SEC-15)", async () => {
+  for (const answer of [204, 500] as const) {
+    await ready(BREE);
+    let release = () => {};
+    globalThis.fetch = ((input: RequestInfo | URL) => {
+      if (String(input) !== "/api/session") return Promise.reject(new TypeError(`no answer for ${String(input)}`));
+      return new Promise<Response>((resolve) => (release = () => resolve(answer === 204 ? new Response(null, { status: 204 }) : json({ error: "internal" }, 500)())));
+    }) as typeof fetch;
+    const signingOut = signOutDevice().catch(() => "refused");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // The request waits. Meanwhile this tab signs in again, as another account.
+    signedIn(CORIN);
+    release();
+    const result = await signingOut;
+    const now = snapshot();
+    assert.equal(now.status === "ready" && now.account, answer === 204 ? null : CORIN, String(answer));
+    assert.equal(result, answer === 204 ? undefined : "refused");
+  }
 });

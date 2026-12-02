@@ -6,10 +6,11 @@ import { Link } from "../components/Link.tsx";
 import { breaksAnywhere, card, emailInput, muted, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
 import { changeSent, changeWaiting, commonWords, emailChangeSlowed, onlyDmWords, PASSWORD_REASONS, passwordWords, reauthSlowedWords, splitLastCharacter, WORDS } from "../lib/accountWords.ts";
 import { onlyDmCampaignsOf } from "../lib/campaignWords.ts";
-import { ApiError, changeEmail, changeName, changePassword, deleteAccount, endSession, getSessions, signOut, signOutOthers } from "../lib/api.ts";
+import { ApiError, changeEmail, changeName, changePassword, deleteAccount, endSession, getSessions, signOutOthers } from "../lib/api.ts";
 import { navigate } from "../lib/navigation.ts";
 import { outcomeReplacesControl } from "../lib/outcomeFocus.ts";
 import { accountChanged, accountFieldsChanged, sessionGeneration, signedOut, signOutFailed } from "../lib/session.ts";
+import { accountDeleted, signOutRotated } from "../lib/signOut.ts";
 import { color, font, leading, space, touch, weight } from "../lib/theme.ts";
 
 /**
@@ -257,12 +258,13 @@ function NameCard({ account }: { account: AccountData }) {
  * answer is gone either way, so the screen shows this device signed out.
  * If that sign-out fails, the browser still holds `changed`'s session, so
  * the screen shows that account signed in, with the failure and **Sign
- * out** again.
+ * out** again. A sign-out that succeeds deletes the device's copies of
+ * unsaved edits, and says so (D-261202-36).
  */
-async function signOutRotated(changed: AccountData): Promise<void> {
+async function signOutLate(changed: AccountData): Promise<void> {
   const since = sessionGeneration();
   try {
-    await signOut();
+    await signOutRotated();
   } catch (err) {
     // The screen it shows next is a new one, whose words take focus.
     outcomeReplacesControl();
@@ -304,7 +306,7 @@ function PasswordCard({ onChanged, email }: { onChanged: () => void; email: bool
     try {
       const changed = await changePassword(current, next);
       if (sessionGeneration() !== since) {
-        await signOutRotated(changed);
+        await signOutLate(changed);
         return;
       }
       accountChanged(changed, since);
@@ -451,7 +453,8 @@ function DeleteCard({ email }: { email: boolean }) {
     const since = sessionGeneration();
     try {
       await deleteAccount(password);
-      signedOut(since);
+      // The epoch and every copy of unsaved edits go with the account (docs/design/m3-pages.md, section 5.6).
+      await accountDeleted();
       navigate("/signin", { replace: true });
     } catch (err) {
       setBusy(false);

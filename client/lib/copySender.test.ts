@@ -1,0 +1,553 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { BodyJson } from "#shared/editor/check.ts";
+import type { Page } from "#shared/pages.ts";
+import { ApiError } from "./api.ts";
+import type { SaveRequest } from "./autosave.ts";
+import { CopySender, unsent } from "./copySender.ts";
+import { DeviceStore, type CopyProps, type Edits, type Guard, type StorageLock } from "./deviceStore.ts";
+import { MemoryStorage, QueueLock, testMark } from "./deviceTesting.ts";
+import { EpochKeeper } from "./epoch.ts";
+
+/*
+ * Sending the copies kept on a device (docs/design/m3-pages.md, section
+ * 5.6, section 12's Device copies row): at start, the pending save first,
+ * exactly as it was sent, then the edits since, then the properties, in
+ * the order the copies were written, under each page's lock. A conflict
+ * stays for the header, a page gone takes its copy, a role that no longer
+ * writes keeps it, a field value the type lost is kept apart, and nothing
+ * goes once the epoch the run began under moved.
+ */
+
+const BREE = "6f1c1d8e-8a43-4a8e-9a55-0e8e8a7d6c01";
+const S1 = "11111111-1111-4111-8111-111111111111";
+const CAMPAIGN = "33333333-3333-4333-8333-333333333333";
+const P1 = "55555555-5555-4555-8555-000000000001";
+const P2 = "55555555-5555-4555-8555-000000000002";
+
+function body(text: string): BodyJson {
+  return { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] };
+}
+
+function textOf(doc: unknown): string {
+  return ((doc as BodyJson).content?.[0] as { content?: Array<{ text: string }> } | undefined)?.content?.[0]?.text ?? "";
+}
+
+/** A server of one campaign's pages, as the routes answer: saves by revision and save ID, properties last write wins. */
+class Server {
+  readonly pages = new Map<string, { rev: number; body: string; lastSave: string | null; type: string; fields: Record<string, unknown>; title: string; names: string[]; canEdit: boolean }>();
+  readonly sent: string[] = [];
+  offline = false;
+
+  add(id: string, rev = 0): void {
+    this.pages.set(id, { rev, body: "", lastSave: null, type: "place", fields: {}, title: "Saltmere", names: [], canEdit: true });
+  }
+
+  page(id: string): Page {
+    this.sent.push(`read ${id}`);
+    if (this.offline) throw new ApiError(0, "network", null);
+    const p = this.pages.get(id);
+    if (!p) throw new ApiError(404, "not_found", null);
+    return { id, type: "place", title: p.title, audience: "dms", fields: {}, body: body(p.body), bodyRev: p.rev, links: {}, updatedAt: "", canEdit: p.canEdit, trashed: false };
+  }
+
+  save(id: string, req: SaveRequest): { bodyRev: number } {
+    this.sent.push(`save ${id} ${req.baseRev} ${textOf(req.doc)} ${req.saveId}`);
+    if (this.offline) throw new ApiError(0, "network", null);
+    const p = this.pages.get(id);
+    if (!p) throw new ApiError(404, "not_found", null);
+    if (!p.canEdit) throw new ApiError(403, "read_only", null);
+    if (p.lastSave === req.saveId && p.rev === req.baseRev + 1) return { bodyRev: p.rev };
+    if (p.rev !== req.baseRev) throw new ApiError(409, "page_changed", null, { bodyRev: p.rev });
+    p.rev += 1;
+    p.body = textOf(req.doc);
+    p.lastSave = req.saveId;
+    return { bodyRev: p.rev };
+  }
+
+  props(id: string, props: CopyProps): unknown {
+    this.sent.push(`props ${id} ${JSON.stringify(props)}`);
+    const p = this.pages.get(id);
+    if (!p) throw new ApiError(404, "not_found", null);
+    for (const key of Object.keys(props.fields ?? {})) if (key === "status") throw new ApiError(400, "invalid_body", null, { field: "fields.status" });
+    if (props.title !== undefined) p.title = props.title;
+    if (props.otherNames !== undefined) p.names = [...props.otherNames];
+    Object.assign(p.fields, props.fields ?? {});
+    return {};
+  }
+}
+
+/**
+ * `hoard.storage` as another tab may hold it a while: once paused, every
+ * run waits, in the order asked, until it is resumed.
+ */
+class PausedLock {
+  #paused = false;
+  readonly #waiting: Array<() => void> = [];
+  pause(): void {
+    this.#paused = true;
+  }
+  resume(): void {
+    this.#paused = false;
+    while (!this.#paused && this.#waiting.length > 0) this.#waiting.shift()?.();
+  }
+  readonly lock: StorageLock = <T>(run: () => T): Promise<T> => {
+    if (!this.#paused) return Promise.resolve(run());
+    return new Promise<T>((resolve, reject) =>
+      this.#waiting.push(() => {
+        try {
+          resolve(run());
+        } catch (err) {
+          reject(err);
+        }
+      }),
+    );
+  };
+}
+
+/** A gate a fake request waits at until the test opens it, and a promise that settles once a request reached it. */
+function gate(): { open: () => void; wait: () => Promise<void>; reached: Promise<void> } {
+  let open = () => {};
+  const opened = new Promise<void>((resolve) => (open = resolve));
+  let reach = () => {};
+  const reached = new Promise<void>((resolve) => (reach = resolve));
+  return {
+    open,
+    wait: () => {
+      reach();
+      return opened;
+    },
+    reached,
+  };
+}
+
+function setUp(storageLock: StorageLock = new QueueLock().lock) {
+  const storage = new MemoryStorage();
+  const store = new DeviceStore({ storage: () => storage, lock: storageLock, mark: testMark });
+  const epochs = new EpochKeeper({ store, post: () => undefined });
+  const server = new Server();
+  const held = new Set<string>();
+  /** Pages whose lock another tab took, or asked for, while the run held it. */
+  const lost = new Set<string>();
+  let ids = 0;
+  let signedOut = 0;
+  /** The account the tab shows signed in, null once its sign-in ended on screen while the epoch stays, as after a 401. */
+  let shown: string | null = BREE;
+  /** Pages whose copies a 404 took, as the page screen hears of them. */
+  const gone: string[] = [];
+  const sender = new CopySender({
+    store,
+    epochs,
+    account: () => shown,
+    withPageLock: async (_account, page, run) => {
+      if (held.has(page)) return null;
+      held.add(page);
+      try {
+        return await run(() => !lost.has(page));
+      } finally {
+        held.delete(page);
+      }
+    },
+    net: {
+      read: async (_c, page) => server.page(page),
+      saveBody: async (_c, page, req) => server.save(page, req),
+      setProperties: async (_c, page, props) => server.props(page, props),
+    },
+    token: () => `sender-${++ids}`,
+    newId: () => `00000000-0000-4000-8000-${String(++ids).padStart(12, "0")}`,
+    signedOut: () => signedOut++,
+    gone: (page) => gone.push(page),
+  });
+  return { storage, store, epochs, server, held, lost, sender, gone, signedOut: () => signedOut, show: (account: string | null) => (shown = account) };
+}
+
+function edits(over: Partial<Edits>): Edits {
+  return { campaign: CAMPAIGN, title: "Saltmere", at: 1, ackRev: 0, pending: null, body: null, newLinks: {}, props: null, kept: [], lines: [], stuck: null, ...over };
+}
+
+async function keep(store: DeviceStore, epochs: EpochKeeper, page: string, e: Edits): Promise<void> {
+  const guard: Guard = { account: BREE, page, epoch: epochs.mine() ?? "", token: "editor" };
+  assert.equal((await store.claim(guard)).kind, "ok");
+  assert.equal(await store.write(guard, e), "ok");
+}
+
+const SAVE_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+
+test("the pending save goes first and unchanged, then the edits since from its revision, and the copy goes once both are stored", async () => {
+  const { store, epochs, server, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  await keep(store, epochs, P1, edits({ pending: { baseRev: 0, saveId: SAVE_A, doc: body("first"), newLinks: {} }, body: body("first and more") }));
+  await sender.run();
+  assert.deepEqual(server.sent.slice(0, 2), [`read ${P1}`, `save ${P1} 0 first ${SAVE_A}`]);
+  assert.match(server.sent[2] ?? "", new RegExp(`^save ${P1} 1 first and more `));
+  assert.equal(server.pages.get(P1)?.body, "first and more");
+  assert.equal(store.copies(BREE).length, 0);
+});
+
+test("a pending save the server stored before its answer was lost is answered by its save ID, so the edits since never conflict", async () => {
+  const { store, epochs, server, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  server.save(P1, { baseRev: 0, saveId: SAVE_A, doc: body("first"), newLinks: {} });
+  await keep(store, epochs, P1, edits({ pending: { baseRev: 0, saveId: SAVE_A, doc: body("first"), newLinks: {} }, body: body("second") }));
+  await sender.run();
+  assert.equal(server.pages.get(P1)?.body, "second");
+  assert.equal(server.pages.get(P1)?.rev, 2);
+  assert.equal(store.copies(BREE).length, 0);
+});
+
+test("copies go oldest first, and a conflict stays, marked for the header, with the edits as the body since", async () => {
+  const { store, epochs, server, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1, 3);
+  server.add(P2);
+  await keep(store, epochs, P2, edits({ at: 2, body: body("two") }));
+  await keep(store, epochs, P1, edits({ at: 1, body: body("one") }));
+  await sender.run();
+  assert.deepEqual(
+    server.sent.filter((s) => s.startsWith("read")),
+    [`read ${P1}`, `read ${P2}`],
+  );
+  const left = store.copies(BREE);
+  assert.deepEqual(
+    left.map((c) => [c.page, c.edits.stuck, textOf(c.edits.body)]),
+    [[P1, "conflict", "one"]],
+  );
+  assert.equal(server.pages.get(P2)?.body, "two");
+});
+
+test("offline, the run stops and every copy stays as it was", async () => {
+  const { store, epochs, server, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  server.offline = true;
+  await keep(store, epochs, P1, edits({ body: body("one") }));
+  const before = JSON.stringify(store.copies(BREE));
+  await sender.run();
+  assert.equal(JSON.stringify(store.copies(BREE)), before);
+});
+
+test("a page gone takes its copy, and tells the page screen, and a role that no longer writes keeps it, marked", async () => {
+  const { store, epochs, server, sender, gone } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P2);
+  const p2 = server.pages.get(P2);
+  if (p2) p2.canEdit = false;
+  await keep(store, epochs, P1, edits({ at: 1, body: body("gone") }));
+  await keep(store, epochs, P2, edits({ at: 2, body: body("kept") }));
+  await sender.run();
+  assert.deepEqual(
+    store.copies(BREE).map((c) => [c.page, c.edits.stuck]),
+    [[P2, "read_only"]],
+  );
+  assert.equal(server.sent.some((s) => s.startsWith("save")), false);
+  // Whichever meets the 404 first, the sender or the page screen, the screen says the unsaved changes went.
+  assert.deepEqual(gone, [P1]);
+});
+
+test("a field value the page's type no longer has is kept apart, and the rest of the properties go (M3-ASTRA-10)", async () => {
+  const { store, epochs, server, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  await keep(store, epochs, P1, edits({ props: { title: "Saltmere Docks", fields: { status: "destroyed", population: 40 } } }));
+  await sender.run();
+  assert.equal(server.pages.get(P1)?.title, "Saltmere Docks");
+  assert.equal(server.pages.get(P1)?.fields.population, 40);
+  const left = store.copies(BREE);
+  assert.deepEqual(
+    left.map((c) => [c.edits.props, c.edits.kept]),
+    [[null, [{ key: "status", label: "Status", value: "destroyed" }]]],
+  );
+});
+
+test("a page another tab holds is its own to send, and a run whose epoch moved sends and writes nothing", async () => {
+  const { store, epochs, server, sender, held, storage } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  await keep(store, epochs, P1, edits({ body: body("one") }));
+  held.add(P1);
+  await sender.run();
+  assert.deepEqual(server.sent, []);
+  held.delete(P1);
+  // A sign-out elsewhere: the epoch is gone, and so the run sends nothing.
+  storage.items.delete("hoard.epoch");
+  await sender.run();
+  assert.deepEqual(server.sent, []);
+});
+
+test("a sign-out in another tab while a page is read stops the run before its pending save goes", async () => {
+  const { store, epochs, server, sender, storage } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  await keep(store, epochs, P1, edits({ pending: { baseRev: 0, saveId: SAVE_A, doc: body("one"), newLinks: {} } }));
+  const read = server.page.bind(server);
+  server.page = (id) => {
+    const page = read(id);
+    // Another tab signs out while this read is out: the epoch goes before the answer comes.
+    storage.items.delete("hoard.epoch");
+    return page;
+  };
+  await sender.run();
+  assert.deepEqual(
+    server.sent.filter((s) => s.startsWith("save")),
+    [],
+  );
+});
+
+test("a takeover while the run's read is out sends nothing of the copy, its pending save nor its properties, by the holder's token or the lock's loss (M3D-ASTRA-02)", async () => {
+  for (const how of ["claim", "steal", "edit here"] as const) {
+    for (const what of ["pending", "props"] as const) {
+      const { store, epochs, server, sender, lost } = setUp();
+      await epochs.adopt(epochs.ticket(), BREE, S1);
+      server.add(P1);
+      await keep(store, epochs, P1, what === "pending" ? edits({ pending: { baseRev: 0, saveId: SAVE_A, doc: body("one"), newLinks: {} } }) : edits({ props: { title: "Saltmere Docks" } }));
+      const read = server.page.bind(server);
+      server.page = (id) => {
+        const page = read(id);
+        // Another tab takes the page as this read is out: it claims the copy, steals the lock, or asks with Edit here.
+        if (how === "claim") void store.claim({ account: BREE, page: P1, epoch: epochs.mine() ?? "", token: "other-tab" });
+        else lost.add(P1);
+        return page;
+      };
+      await sender.run();
+      assert.deepEqual(
+        server.sent.filter((s) => !s.startsWith("read")),
+        [],
+        `${how}, ${what}`,
+      );
+      assert.equal(server.pages.get(P1)?.title, "Saltmere", `${how}, ${what}`);
+    }
+  }
+});
+
+test("copies stopped on a conflict or a refusal wait for their page, and the run reads only those a role, an archive or the trash stopped (D-261202-37)", async () => {
+  const { store, epochs, server, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  const P3 = "55555555-5555-4555-8555-000000000003";
+  for (const p of [P1, P2, P3]) server.add(p);
+  await keep(store, epochs, P1, edits({ at: 1, body: body("mine"), stuck: "conflict" }));
+  await keep(store, epochs, P2, edits({ at: 2, body: body("refused"), stuck: "refused" }));
+  await keep(store, epochs, P3, edits({ at: 3, body: body("now writable"), stuck: "read_only" }));
+  await sender.run();
+  assert.deepEqual(server.sent.filter((s) => s.startsWith("read")), [`read ${P3}`]);
+  assert.equal(server.pages.get(P3)?.body, "now writable");
+  assert.deepEqual(
+    store.copies(BREE).map((c) => [c.page, c.edits.stuck]),
+    [
+      [P1, "conflict"],
+      [P2, "refused"],
+    ],
+  );
+});
+
+test("a run that meets a temporary failure says so, with the server's Retry-After, so it goes again on autosave's steps (M3D-ASTRA-08)", async () => {
+  for (const failure of ["503", "lost"] as const) {
+    const { store, epochs, server, sender } = setUp();
+    await epochs.adopt(epochs.ticket(), BREE, S1);
+    server.add(P1);
+    await keep(store, epochs, P1, edits({ body: body("one") }));
+    const save = server.save.bind(server);
+    server.save = (id, req) => {
+      server.save = save;
+      if (failure === "503") throw new ApiError(503, "internal", 4);
+      throw new ApiError(0, "network", null);
+    };
+    assert.deepEqual(await sender.run(), { temporary: true, retryAfter: failure === "503" ? 4 : null }, failure);
+    assert.equal(store.copies(BREE).length, 1, failure);
+    assert.deepEqual(await sender.run(), { temporary: false, retryAfter: null }, failure);
+    assert.equal(server.pages.get(P1)?.body, "one", failure);
+    assert.equal(store.copies(BREE).length, 0, failure);
+  }
+});
+
+test("an answer that cannot be read, to the read or to the properties, fails for now and goes again, as autosave counts it (M3D-ASTRA-08)", async () => {
+  for (const where of ["read", "props"] as const) {
+    const { store, epochs, server, sender } = setUp();
+    await epochs.adopt(epochs.ticket(), BREE, S1);
+    server.add(P1);
+    await keep(store, epochs, P1, edits({ props: { title: "Birch" } }));
+    // An answer that is not JSON, as `api.ts` meets it: a SyntaxError, not an ApiError.
+    if (where === "read") {
+      const page = server.page.bind(server);
+      server.page = (id) => {
+        server.page = page;
+        throw new SyntaxError("Unexpected token < in JSON at position 0");
+      };
+    } else {
+      const props = server.props.bind(server);
+      server.props = (id, input) => {
+        server.props = props;
+        throw new SyntaxError("Unexpected end of JSON input");
+      };
+    }
+    assert.deepEqual(await sender.run(), { temporary: true, retryAfter: null }, where);
+    assert.equal(store.copies(BREE).length, 1, where);
+    assert.deepEqual(await sender.run(), { temporary: false, retryAfter: null }, where);
+    assert.equal(server.pages.get(P1)?.title, "Birch", where);
+    assert.equal(store.copies(BREE).length, 0, where);
+  }
+});
+
+test("a page gone takes its copy though another tab took it while the run's read was out, and that tab's next write finds it gone (M3D-SEC-09)", async () => {
+  const { store, epochs, server, sender, gone } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  await keep(store, epochs, P1, edits({ body: body("unsaved") }));
+  const other: Guard = { account: BREE, page: P1, epoch: epochs.mine() ?? "", token: "other-tab" };
+  server.page = (id) => {
+    // Another tab takes the page as this read is out, then the account loses access to it.
+    void store.claim(other);
+    server.pages.delete(id);
+    throw new ApiError(404, "not_found", null);
+  };
+  await sender.run();
+  assert.equal(store.record(BREE, P1), null, "the copy went with its page");
+  assert.deepEqual(gone, [P1]);
+  assert.equal(await store.write(other, edits({ body: body("more") })), "gone");
+  assert.equal(store.record(BREE, P1), null);
+});
+
+
+test("each part of the run's fence stops it before the next request: the sign-in on screen, this tab's epoch, and a hold asked for before its claim (round 3)", async () => {
+  for (const part of ["sign-in", "this tab's epoch", "hold"] as const) {
+    const { store, epochs, server, sender, lost, show } = setUp();
+    await epochs.adopt(epochs.ticket(), BREE, S1);
+    server.add(P1);
+    await keep(store, epochs, P1, edits({ pending: { baseRev: 0, saveId: SAVE_A, doc: body("one"), newLinks: {} } }));
+    if (part === "hold") lost.add(P1);
+    const read = server.page.bind(server);
+    server.page = (id) => {
+      // The sign-in on screen ends with the epoch kept (a 401), or this tab begins another sign-in, which drops its epoch.
+      if (part === "sign-in") show(null);
+      if (part === "this tab's epoch") epochs.forsake();
+      return read(id);
+    };
+    await sender.run();
+    assert.deepEqual(
+      server.sent.filter((s) => !s.startsWith("read")),
+      [],
+      part,
+    );
+    // A run whose hold was asked for before its claim landed writes nothing over the holder's token.
+    if (part === "hold") assert.equal(store.record(BREE, P1)?.holder, "editor");
+  }
+});
+
+test("a page gone answered once the sign-in on screen ended, with the epoch kept, deletes nothing (round 3)", async () => {
+  const { store, epochs, server, sender, show, gone } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  await keep(store, epochs, P1, edits({ body: body("unsaved") }));
+  server.page = () => {
+    show(null);
+    throw new ApiError(404, "not_found", null);
+  };
+  await sender.run();
+  assert.notEqual(store.record(BREE, P1), null);
+  assert.deepEqual(gone, []);
+});
+
+test("a key the person wrote in another tab while the run sends the body is read again before the properties go, and never goes over theirs (M3D-R4-OPUS-2)", async () => {
+  const { store, epochs, server, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  await keep(store, epochs, P1, edits({ body: body("since"), props: { title: "Older", fields: { class: "F1" } } }));
+  const save = server.save.bind(server);
+  server.save = (id, req) => {
+    // While the body goes, the person writes the title in a page screen that keeps no copy, which takes it from the copy.
+    void store.strip(BREE, epochs.mine() ?? "", id, { keys: ["title"] });
+    return save(id, req);
+  };
+  await sender.run();
+  assert.deepEqual(
+    server.sent.filter((line) => line.startsWith("props")),
+    [`props ${P1} {"fields":{"class":"F1"}}`],
+    "the title the person wrote over never went",
+  );
+  assert.equal(server.pages.get(P1)?.title, "Saltmere");
+});
+
+test("a copy's Other names, sent and stored, leave the copy, which goes (M3D-OWNER-5)", async () => {
+  const { store, epochs, server, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  await keep(store, epochs, P1, edits({ props: { otherNames: ["Old", "Ash"] } }));
+  await sender.run();
+  assert.deepEqual(server.pages.get(P1)?.names, ["Old", "Ash"]);
+  assert.deepEqual(
+    server.sent.filter((line) => line.startsWith("props")),
+    [`props ${P1} {"otherNames":["Old","Ash"]}`],
+    "sent once",
+  );
+  assert.equal(store.record(BREE, P1), null);
+});
+
+test("what a copy's properties hold that went, a list among them, read anew from storage, is not left to send again (M3D-OWNER-5)", () => {
+  // A field whose value is a list, as a pages field's is once links come, compares by value, as the names do.
+  const list = (names: string[]) => names as unknown as string;
+  assert.equal(unsent({ otherNames: ["Old"], fields: { places: list(["a"]), class: "F1" } }, { otherNames: ["Old"], fields: { places: list(["a"]), class: "F1" } }), null);
+  assert.deepEqual(unsent({ fields: { places: list(["a", "b"]), class: "F1" } }, { fields: { places: list(["a"]), class: "F1" } }), { fields: { places: ["a", "b"] } });
+});
+
+test("a field refused by name is taken out of the properties stored now, so a title the person wrote over while the first request waited never goes again (M3D-ASTRA-25)", async () => {
+  const { store, epochs, server, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  await keep(store, epochs, P1, edits({ props: { title: "Older", fields: { status: "Ruined", class: "F1" } } }));
+  const sending = gate();
+  const props = server.props.bind(server);
+  let first = true;
+  server.props = ((id: string, sent: CopyProps) => {
+    if (!first) return props(id, sent);
+    first = false;
+    return sending.wait().then(() => props(id, sent));
+  }) as Server["props"];
+  const run = sender.run();
+  await sending.reached;
+  // The person writes a newer title in a page screen that keeps no copy, which takes the older from the copy.
+  server.pages.get(P1)!.title = "Newer";
+  await store.strip(BREE, epochs.mine() ?? "", P1, { keys: ["title"] });
+  sending.open();
+  await run;
+  assert.equal(server.pages.get(P1)?.title, "Newer", "the older title never went again");
+  assert.deepEqual(server.pages.get(P1)?.fields, { class: "F1" });
+  assert.deepEqual(
+    server.sent.filter((line) => line.startsWith("props")),
+    [`props ${P1} {"title":"Older","fields":{"status":"Ruined","class":"F1"}}`, `props ${P1} {"fields":{"class":"F1"}}`],
+  );
+  assert.deepEqual(
+    store.record(BREE, P1)?.edits?.kept.map((k) => [k.key, k.value]),
+    [["status", "Ruined"]],
+  );
+});
+
+test("the run reads a properties-only copy under hoard.storage, after a page screen's strip waiting there, never around it (M3D-SEC-16)", async () => {
+  const storage = new PausedLock();
+  const { store, epochs, server, sender } = setUp(storage.lock);
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  await keep(store, epochs, P1, edits({ props: { title: "Older" } }));
+  const reading = gate();
+  const read = server.page.bind(server);
+  server.page = ((id: string) => reading.wait().then(() => read(id))) as unknown as Server["page"];
+  const run = sender.run();
+  await reading.reached;
+  // Another tab holds hoard.storage. The person writes a newer title in a page screen that keeps no copy: it is
+  // stored, while the strip that takes the older from the copy waits for the lock.
+  storage.pause();
+  const stripping = store.strip(BREE, epochs.mine() ?? "", P1, { keys: ["title"] });
+  server.pages.get(P1)!.title = "Newer";
+  reading.open();
+  for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
+  storage.resume();
+  await stripping;
+  await run;
+  assert.equal(server.pages.get(P1)?.title, "Newer");
+  assert.deepEqual(
+    server.sent.filter((line) => line.startsWith("props")),
+    [],
+    "the older title never went",
+  );
+});
+

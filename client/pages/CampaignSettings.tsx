@@ -7,6 +7,7 @@ import { commonWords } from "../lib/accountWords.ts";
 import { ApiError, archiveCampaign, deleteCampaign, leaveCampaign, listMembers, renameCampaign, reopenCampaign } from "../lib/api.ts";
 import { campaignDeleted, campaignLeft } from "../lib/campaignNotice.ts";
 import { CAMPAIGN_WORDS, deleteWarning, nameProblemWords } from "../lib/campaignWords.ts";
+import { fenceNow, forgetCopies } from "../lib/fence.ts";
 import { forgetCampaign } from "../lib/lastCampaign.ts";
 import { MEMBER_WORDS } from "../lib/memberWords.ts";
 import { navigate } from "../lib/navigation.ts";
@@ -303,6 +304,7 @@ function LeaveCard({ campaign, dm, retry }: { campaign: Campaign; dm: boolean; r
     setBusy(true);
     setError(null);
     const since = sessionGeneration();
+    const fence = fenceNow();
     try {
       await leaveCampaign(campaign.id, lastDm ? picked : undefined);
     } catch (err) {
@@ -328,6 +330,9 @@ function LeaveCard({ campaign, dm, retry }: { campaign: Campaign; dm: boolean; r
       return;
     }
     forgetCampaign(campaign.id);
+    // The account can no longer read the campaign, so its pages' copies on this device go now, as a `404` takes them
+    // (M3D-SEC-05): the copies of the sign-in that left, and only while its fence stands (M3D-SEC-08).
+    forgetCopies({ campaign: campaign.id }, fence);
     if (since !== sessionGeneration() || !stillOn(campaign.id)) return;
     campaignLeft(campaign.name);
     outcomeReplacesControl();
@@ -466,6 +471,7 @@ function DeleteCard({ campaign, retry }: { campaign: Campaign; retry: () => void
     setBusy(true);
     setError(null);
     const since = sessionGeneration();
+    const fence = fenceNow();
     try {
       await deleteCampaign(campaign.id, typed);
     } catch (err) {
@@ -489,6 +495,7 @@ function DeleteCard({ campaign, retry }: { campaign: Campaign; retry: () => void
       return;
     }
     forgetCampaign(campaign.id);
+    forgetCopies({ campaign: campaign.id }, fence);
     if (since !== sessionGeneration() || !stillOn(campaign.id)) return;
     campaignDeleted(campaign.name);
     outcomeReplacesControl();

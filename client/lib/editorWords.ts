@@ -2,20 +2,23 @@ import type { LinkProblem } from "#shared/editor/links.ts";
 import { ApiError } from "./api.ts";
 import { EDIT_FIXES, type Halt, type SaveStatus, type Temporary } from "./autosave.ts";
 import { pageTooBig } from "./pageSize.ts";
-import { pageSpaceWords } from "./pageWords.ts";
+import type { PageType } from "#shared/pageTypes.ts";
+import { fieldGoneWords, PAGE_WORDS, pageSpaceWords } from "./pageWords.ts";
 
 /*
- * The editor's words (docs/design/m3-pages.md, Appendix G). Until commit 4
- * keeps unsaved edits on the device, nothing here says they are kept
- * there: the offline status reads "Offline" alone, and the lines that
- * Appendix G ends with "kept on this device" say what is true in a tab
- * that holds the edits in memory alone.
+ * The editor's words (docs/design/m3-pages.md, Appendix G). A line says the
+ * edits are kept on this device only while the page's copy holds them
+ * (section 5.6). When the device keeps no copy, as with no storage or past
+ * its 20 pages, it says what is true of a tab that holds them in memory.
  */
 
 export const EDITOR_WORDS = {
   saved: "Saved",
   saving: "Saving…",
-  offline: "Offline",
+  offline: "Offline, saved on this device",
+  offlineUnkept: "Offline, and this device couldn't keep a copy. Keep this page open until you're back online.",
+  propsUnkept: "This device couldn't keep a copy of your changes. Keep this page open until they're saved.",
+  keptDropped: "This page had more values kept apart than this device keeps, so the oldest of them went.",
   notSaved: "Not saved",
   hint: (touch: boolean) => `${touch ? "Tap" : "Click"} any text to edit it. Type / for blocks`,
   addText: "Add text",
@@ -23,57 +26,70 @@ export const EDITOR_WORDS = {
   otherTab: "This page is open for editing in another tab.",
   editHere: "Edit here",
   movedAway: "Editing moved to another tab.",
-  couldNotHandOver: "The other tab couldn't save its newest changes.",
+  takeUpDropped: "This tab's sign-in changed before editing could start here.",
+  couldNotHandOver: "The other tab couldn't keep its newest changes on this device.",
   discardAndEditHere: "Discard and edit here",
   discardStep: "Edit here and lose the other tab's newest changes?",
   editHereAnyway: "Edit here anyway",
   stolen: "Editing moved to another tab. Your newest changes here weren't kept.",
-  conflict: "This page changed somewhere else while you were writing. Your version is still in this tab.",
+  conflict: "This page changed somewhere else while you were writing. Your version is kept on this device.",
+  conflictInTab: "This page changed somewhere else while you were writing. Your version is still in this tab.",
   keepMine: "Keep my version",
   useNewer: "Use the newer page",
   useNewerStep: "Load the newer page and delete your changes?",
   deleteMine: "Delete my changes",
   trashed: "This page was moved to the trash while you were writing, so your last changes aren't saved.",
+  trashedKept: "This page was moved to the trash while you were writing, so your last changes aren't saved. They're kept on this device.",
   archived: "This campaign was archived while you were writing, so your last changes aren't saved.",
+  archivedKept: "This campaign was archived while you were writing, so your last changes aren't saved. They stay on this device until a DM reopens it.",
   gone: "This page isn't available to you any more, so your last changes aren't saved.",
+  goneDeleted: PAGE_WORDS.notAvailableCopyDeleted,
   readOnly: "You can't edit this page any more, so your last changes aren't saved.",
+  readOnlyKept: "You can't edit this page any more. Your unsaved changes are kept on this device.",
   copyMyText: "Copy my text",
+  discardMine: "Discard my changes",
+  discard: "Discard",
   copied: "Your text is copied.",
   invalid: "This page holds something it can't save. Undo your last change, then keep writing.",
   reload: "Your last changes can't be saved. Copy your text, then reload the page.",
   image: "Images can't go in a page yet.",
   tooMuch: "That's too much to paste into one page.",
-  shortOfSpace: "The server is short of space, so your changes wait in this tab.",
+  shortOfSpace: "The server is short of space, so your changes wait on this device.",
+  shortOfSpaceInTab: "The server is short of space, so your changes wait in this tab.",
   noBlock: "No block matches.",
 } as const;
 
-/** The status beside the page's title row. */
-export function statusWords(status: SaveStatus): string {
+/** The status beside the page's title row. Offline, it says whether the device keeps the edits (`kept`). */
+export function statusWords(status: SaveStatus, kept = true): string {
   switch (status) {
     case "saved":
       return EDITOR_WORDS.saved;
     case "saving":
       return EDITOR_WORDS.saving;
     case "offline":
-      return EDITOR_WORDS.offline;
+      return kept ? EDITOR_WORDS.offline : EDITOR_WORDS.offlineUnkept;
     case "not_saved":
       return EDITOR_WORDS.notSaved;
   }
 }
 
 /** What waits beside "Saving…" after a temporary failure: the server short of space, or when the next try goes. */
-export function waitingWords(why: Temporary, at: number, now: number): string | null {
-  if (why === "storage") return EDITOR_WORDS.shortOfSpace;
+export function waitingWords(why: Temporary, at: number, now: number, kept = true): string | null {
+  if (why === "storage") return kept ? EDITOR_WORDS.shortOfSpace : EDITOR_WORDS.shortOfSpaceInTab;
   if (why === "network") return null;
   const seconds = Math.max(1, Math.ceil((at - now) / 1_000));
   return `Trying again in ${seconds} ${seconds === 1 ? "second" : "seconds"}.`;
 }
 
-/** The line above the body when autosave has stopped, saying why and what to do (section 5.5). */
-export function haltWords(halt: Halt): string {
+/**
+ * The line above the body when autosave has stopped, saying why and what to
+ * do (section 5.5). `kept` says whether the device keeps the edits, which a
+ * page that is no longer available has deleted.
+ */
+export function haltWords(halt: Halt, kept = true): string {
   switch (halt.kind) {
     case "conflict":
-      return EDITOR_WORDS.conflict;
+      return kept ? EDITOR_WORDS.conflict : EDITOR_WORDS.conflictInTab;
     case "too_big":
       return pageTooBig(halt.bytes);
     case "invalid":
@@ -83,13 +99,13 @@ export function haltWords(halt: Halt): string {
     case "refused":
       switch (halt.code) {
         case "page_in_trash":
-          return EDITOR_WORDS.trashed;
+          return kept ? EDITOR_WORDS.trashedKept : EDITOR_WORDS.trashed;
         case "campaign_archived":
-          return EDITOR_WORDS.archived;
+          return kept ? EDITOR_WORDS.archivedKept : EDITOR_WORDS.archived;
         case "not_found":
-          return EDITOR_WORDS.gone;
+          return kept ? EDITOR_WORDS.goneDeleted : EDITOR_WORDS.gone;
         case "read_only":
-          return EDITOR_WORDS.readOnly;
+          return kept ? EDITOR_WORDS.readOnlyKept : EDITOR_WORDS.readOnly;
         case "page_space":
           return pageSpaceWords(new ApiError(409, "page_space", null, halt.detail), true);
         case "page_too_big": {
@@ -101,6 +117,20 @@ export function haltWords(halt: Halt): string {
           return EDIT_FIXES.has(halt.code) ? EDITOR_WORDS.invalid : EDITOR_WORDS.reload;
       }
   }
+}
+
+/**
+ * A field value the page's type no longer has, kept apart (Appendix G): "Status isn't part of a Place any more, so your
+ * change to it wasn't saved. It's kept on this device." Or a copy's property a refusal kept, with its words
+ * (M3D-R2-OPUS-2): "Your change to Status wasn't saved. This campaign's DM pages hold 256 MB, ... It's kept on this device."
+ */
+export function keptFieldWords(label: string, type: PageType, why?: string, cleared = false, removed?: string): string {
+  const because = why === undefined ? "" : ` ${why}`;
+  // An Other name that was to be removed, so a refused removal is said too (M3D-R4-OPUS-4).
+  if (removed !== undefined) return `Removing ${removed} from ${label} wasn't saved.${because} It's kept on this device until you discard it.`;
+  if (cleared) return `Clearing ${label} wasn't saved.${because} It's kept on this device until you discard it.`;
+  if (why !== undefined) return `Your change to ${label} wasn't saved. ${why} It's kept on this device.`;
+  return `${fieldGoneWords(label, type)} It's kept on this device.`;
 }
 
 /** The link popover's words for an address it refuses (Appendix G). */

@@ -1,0 +1,303 @@
+import { ApiError } from "./api.ts";
+import type { CopyDrafts, CopyProps, KeptField } from "./deviceStore.ts";
+import { keptLabel } from "./pageCopy.ts";
+import { OTHER_NAMES } from "#shared/pageTypes.ts";
+import { namesEdits, otherNamesOf, parseDraft, supersedeInput, TITLE, unsentDrafts, unsentProperties, withoutKeys, type PageState, type Superseded } from "./pageState.ts";
+import type { PageStore } from "./pageStore.ts";
+import { pageRefusal } from "./pageWords.ts";
+import { saveFailure } from "./saveOutcome.ts";
+
+/*
+ * A page's properties in its copy on the device (docs/design/m3-pages.md,
+ * section 5.6): the copy follows the page store's writes not yet
+ * acknowledged and the text typed and not yet submitted, and a copy taken
+ * up again sends its own properties back through the store as one write,
+ * then its drafts as the person would submit them. Apart from the
+ * editor's code, so the store's model test runs them
+ * (pageStoreCopies.prop.test.ts).
+ */
+
+/** The part of a page copy the properties need. `ended` says the copy takes nothing more, as after a takeover or a later body. */
+export type PropsCopy = { props: (props: CopyProps | null) => void; drafts: (drafts: CopyDrafts | null) => void; keep: (fields: readonly KeptField[]) => void; ended: () => boolean };
+
+/** What a copy taken up again held of the properties: the values submitted, and the drafts. */
+export type CopyReplay = { props: CopyProps | null; drafts: CopyDrafts | null };
+
+/**
+ * A copy's properties sent again that the route has not stored yet. One
+ * hold of the page shares it across the copies an editor makes as it loads
+ * another body, so a refusal's input stays in each until a `200`, and a
+ * `200` that comes after the body changed still takes it out. A newer
+ * edit of a property takes that property out (`supersede()`,
+ * M3D-ASTRA-10). The copy's Other names are not here: they joined the
+ * one list the page's store intends (`adoptNames`), and `names` says this
+ * write sends that list with it (M3D-ASTRA-15).
+ * Field values kept apart go to the copy the hold has now, or wait here
+ * for the next one, so a late refusal of a field is never written to a
+ * copy that ended (M3D-ASTRA-11).
+ */
+export class Replay {
+  #input: CopyProps | null;
+  /** Whether this write sends the store's intended Other names with it, until it is stored or kept apart. */
+  names: boolean;
+  readonly #listeners = new Set<() => void>();
+  #copy: PropsCopy | null = null;
+  #kept: KeptField[] = [];
+
+  constructor(input: CopyProps | null, names = false) {
+    this.#input = input;
+    this.names = names;
+  }
+
+  input(): CopyProps | null {
+    return this.#input;
+  }
+
+  set(input: CopyProps | null): void {
+    this.#input = input;
+    for (const listener of [...this.#listeners]) listener();
+  }
+
+  /** The person wrote these properties since: the older values sent again never go over them. */
+  supersede(by: Superseded): void {
+    if (this.#input !== null) this.set(supersedeInput(this.#input, by));
+  }
+
+  listen(listener: () => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  /** `copy` is the hold's copy now: field values kept apart meanwhile go to it. */
+  attach(copy: PropsCopy): void {
+    this.#copy = copy;
+    this.#deliver();
+  }
+
+  detach(copy: PropsCopy): void {
+    if (this.#copy === copy) this.#copy = null;
+  }
+
+  /** Keeps `fields` apart in the hold's copy now, or until one takes them. */
+  keep(fields: readonly KeptField[]): void {
+    this.#kept = [...this.#kept.filter((k) => !fields.some((f) => f.key === k.key)), ...fields];
+    this.#deliver();
+  }
+
+  #deliver(): void {
+    const copy = this.#copy;
+    if (copy === null || copy.ended() || this.#kept.length === 0) return;
+    const fields = this.#kept;
+    this.#kept = [];
+    copy.keep(fields);
+  }
+}
+
+/** Whether the store's page can take writes now, so its unsent properties are the copy's: a page that turned read only keeps what the copy held. */
+export function copyFollows(state: PageState): boolean {
+  return !state.ended && !state.membership.archived && (state.server === null || (state.server.canEdit && !state.server.trashed));
+}
+
+/** The store's unsent properties, as the copy keeps them while the page can take writes. */
+export function storeProps(state: PageState): CopyProps | null {
+  return unsentProperties(state);
+}
+
+/** `older` with `newer` over it, key by key, as the newer write wins on the server. */
+export function mergeProps(older: CopyProps | null, newer: CopyProps | null): CopyProps | null {
+  if (older === null) return newer;
+  if (newer === null) return older;
+  const merged: CopyProps = { ...older, ...newer };
+  if (older.fields !== undefined || newer.fields !== undefined) merged.fields = { ...older.fields, ...newer.fields };
+  return merged;
+}
+
+/**
+ * The copy's properties follow the store's writes not yet acknowledged,
+ * and its drafts the store's, while the page takes writes, and stay as
+ * they were once it turned read only or ended. A copy's own properties go
+ * again first, and stay in the copy until the route stores them: a write
+ * that meets no answer waits in the store for the connection, and any
+ * other refusal leaves them for the page's next opening, but a field value
+ * the page's type no longer has, which moves to the kept values with its
+ * words (M3D-ASTRA-04).
+ *
+ * A copy's drafts show in their fields at once, and are submitted once
+ * those properties are settled, so a value submitted earlier never goes
+ * after one typed since, as the rest sent again after a field's refusal
+ * would. Each is checked as a blur checks it: one that does not parse
+ * stays a draft with its problem, and one for a field the type no longer
+ * has moves to the kept values (M3D-ASTRA-06).
+ *
+ * A copy made on the same hold for another body passes the `Replay` of
+ * the one before as `carried`: nothing is sent again, and what is still
+ * unstored stays in the new copy (M3D-ASTRA-03).
+ *
+ * A refusal that no edit here can fix, as a campaign out of space, moves
+ * what is left into the kept values with the refusal's words, so the page
+ * says so with **Copy my text** and **Discard** rather than holding them
+ * unseen (M3D-R2-OPUS-2). One that may pass later, a server error or a
+ * page that moved on, which its own lines say, leaves them in the copy.
+ */
+export function followProps(store: PageStore, copy: PropsCopy, taken: CopyReplay, carried?: Replay): { stop: () => void; replay: Replay } {
+  // What the person wrote since the store began, as while the editor loaded, is newer than the copy's values, which
+  // never go over it (M3D-R4-OPUS-2). The copy's Other names join the list the store intends, with the person's edits
+  // made before over them (M3D-R4-OPUS-1).
+  const names = carried === undefined ? (taken.props?.otherNames ?? null) : null;
+  const input = taken.props === null ? null : withoutKeys(taken.props, [OTHER_NAMES, ...store.supersededSince().keys]);
+  const replay = carried ?? new Replay(input, names !== null);
+  if (names !== null) store.dispatch({ type: "adoptNames", list: names });
+  let stopped = false;
+  const follow = () => {
+    if (stopped) return;
+    const state = store.snapshot();
+    if (!copyFollows(state)) return;
+    copy.props(mergeProps(replay.input(), storeProps(state)));
+    copy.drafts(unsentDrafts(state));
+  };
+  const stopStore = store.subscribe(follow);
+  const stopReplay = replay.listen(follow);
+  const stopSuperseded = store.onSuperseded((by) => replay.supersede(by));
+  replay.attach(copy);
+  const stop = () => {
+    stopped = true;
+    stopStore();
+    stopReplay();
+    stopSuperseded();
+    replay.detach(copy);
+  };
+  if (carried !== undefined) {
+    follow();
+    return { stop, replay };
+  }
+  const restored = restoreDrafts(store, copy, taken.drafts);
+  const settled: Promise<ReplayResult> = replay.input() === null && !replay.names ? Promise.resolve({ stored: true }) : replayProperties(store, replay);
+  void settled.then((result) => {
+    if (result.stored) {
+      replay.names = false;
+      replay.set(null);
+    } else if (staysRefused(result.error)) {
+      const why = pageRefusal(result.error, { change: false });
+      const left = replay.input();
+      const kept = [...(left === null ? [] : keptFrom(left, why)), ...(replay.names ? namesKept(store.snapshot(), why) : [])];
+      if (kept.length > 0) replay.keep(kept);
+      if (replay.names) store.dispatch({ type: "dropNames" });
+      replay.names = false;
+      replay.set(null);
+    }
+    // A copy let go meanwhile, to another tab or with its sign-in, submits nothing of what it restored: the store has
+    // let its writes go, and the copy is no longer the hold's (M3D-R3-OPUS-2).
+    if (stopped || copy.ended()) return;
+    follow();
+    submitDrafts(store, restored);
+  });
+  return { stop, replay };
+}
+
+/** Whether a refusal of a copy's properties stands until the person acts, rather than passing later or being said by the page's own lines. */
+function staysRefused(err: unknown): boolean {
+  if (!(err instanceof ApiError)) return false;
+  const outcome = saveFailure(err);
+  if (outcome.kind !== "refused") return false;
+  return !["read_only", "campaign_archived", "page_in_trash", "not_found", "session_changed"].includes(outcome.code);
+}
+
+/**
+ * A copy's title and fields as values kept apart, each with the refusal's
+ * words. A clear, a field emptied, is kept too, as `null`, so a refused
+ * clear says so and waits for **Discard** as a refused value does
+ * (M3D-ASTRA-20, M3D-SEC-10).
+ */
+function keptFrom(input: CopyProps, why: string): KeptField[] {
+  const kept: KeptField[] = [];
+  if (input.title !== undefined) kept.push({ key: TITLE, label: keptLabel(TITLE), value: input.title, why });
+  for (const [key, value] of Object.entries(input.fields ?? {})) kept.push({ key, label: keptLabel(key), value, why });
+  return kept;
+}
+
+/**
+ * The intended Other names a refusal stopped, as values kept apart with its
+ * words: each name to add, and each name to remove as a clear that names
+ * it, so a refused removal says so too (M3D-R4-OPUS-4).
+ */
+export function namesKept(state: PageState, why: string): KeptField[] {
+  if (state.names === null || state.server === null) return [];
+  const label = keptLabel(OTHER_NAMES);
+  const edits = namesEdits(otherNamesOf(state.server), state.names);
+  const adds = edits.flatMap((edit) => ("add" in edit ? [edit.add] : []));
+  const removes = edits.flatMap((edit) => ("remove" in edit ? [edit.remove] : []));
+  return [
+    ...adds.map((name, i): KeptField => ({ key: i === 0 ? OTHER_NAMES : `${OTHER_NAMES}_${i + 1}`, label, value: name, why })),
+    ...removes.map((name, i): KeptField => ({ key: `${OTHER_NAMES}_removed_${i + 1}`, label, value: null, removed: name, why })),
+  ];
+}
+
+/** A draft as a copy restored it to the store: the key, or the name, and the version the store gave it. */
+type Restored = { key: string; version: number } | { name: true; version: number };
+
+/** Puts a copy's drafts back in their fields, as typed. One for a field the page's type no longer has is kept apart instead. */
+function restoreDrafts(store: PageStore, copy: PropsCopy, drafts: CopyDrafts | null): Restored[] {
+  const restored: Restored[] = [];
+  const page = store.snapshot().server;
+  if (drafts === null || page === null) return restored;
+  for (const [key, value] of Object.entries(drafts.fields ?? {})) {
+    if ("gone" in parseDraft(page.type, key, value)) {
+      if (value !== "") copy.keep([{ key, label: keptLabel(key), value }]);
+      continue;
+    }
+    store.dispatch({ type: "type", key, value });
+    const draft = store.snapshot().drafts[key];
+    if (draft?.value === value) restored.push({ key, version: draft.version });
+  }
+  if (drafts.name !== undefined) {
+    store.dispatch({ type: "openName" });
+    store.dispatch({ type: "typeName", value: drafts.name });
+    const name = store.snapshot().nameDraft;
+    if (name?.value === drafts.name) restored.push({ name: true, version: name.version });
+  }
+  return restored;
+}
+
+/** Submits the restored drafts the person has not changed since, as a blur would. */
+function submitDrafts(store: PageStore, restored: readonly Restored[]): void {
+  for (const draft of restored) {
+    const state = store.snapshot();
+    if ("name" in draft) {
+      if (state.nameDraft?.version === draft.version) store.dispatch({ type: "submitName" });
+    } else if (state.drafts[draft.key]?.version === draft.version) {
+      store.dispatch({ type: "submit", key: draft.key });
+    }
+  }
+}
+
+/** How a copy's properties sent again came out: stored, or the refusal that stopped them. */
+export type ReplayResult = { stored: true } | { stored: false; error: unknown };
+
+/**
+ * Sends a copy's properties again through the page's store, as one write
+ * (section 5.6), from what `replay` holds as each try goes, so a property
+ * the person wrote since never goes with it (M3D-ASTRA-10). A field value
+ * the page's type no longer has comes back as `400 invalid_body` naming
+ * the field: it is kept apart, through the replay to the hold's copy now
+ * (M3D-ASTRA-11), and the rest goes again (M3-ASTRA-10). Any other refusal
+ * answers with its error, the input still in the replay.
+ */
+export async function replayProperties(store: PageStore, replay: Replay): Promise<ReplayResult> {
+  for (let tries = 0; tries <= 20; tries++) {
+    const input = replay.input();
+    if (input === null && !replay.names) return { stored: true };
+    try {
+      await store.sendProperties(input ?? {}, replay.names);
+      return { stored: true };
+    } catch (err) {
+      const field = err instanceof ApiError && err.code === "invalid_body" ? err.detail.field : undefined;
+      const key = typeof field === "string" && field.startsWith("fields.") ? field.slice("fields.".length) : null;
+      const now = replay.input();
+      const value = key === null ? undefined : (now?.fields?.[key] ?? input?.fields?.[key]);
+      if (key === null || value === undefined) return { stored: false, error: err };
+      if (value !== null) replay.keep([{ key, label: keptLabel(key), value }]);
+      replay.set(now === null ? null : withoutKeys(now, [key]));
+    }
+  }
+  return { stored: false, error: new Error("a copy's properties refused field by field more than 20 times") };
+}

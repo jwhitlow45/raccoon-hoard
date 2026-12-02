@@ -2,10 +2,13 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { LinkMap, Page, PageProperties, PropertiesInput } from "#shared/pages.ts";
 import type { PageType } from "#shared/pageTypes.ts";
 import { ApiError, changePageType, getPage, savePageBody, setPageProperties } from "./api.ts";
-import type { SaveRequest } from "./autosave.ts";
-import { initialPage, movedOn, nextToSend, reducePage, requestOf, shownPage, TITLE, type Membership, type Op, type Outcome, type PageEvent, type PageState } from "./pageState.ts";
+import { RETRY_LATER_MS, RETRY_STEPS_MS, type SaveRequest } from "./autosave.ts";
+import { device, useWaitingNames } from "./device.ts";
+import { fenceNow, forgetCopies, stands, type Fence } from "./fence.ts";
+import { CopyEnded, initialPage, movedOn, nextToSend, reducePage, requestOf, shownPage, supersededBy, TITLE, type Superseded, type Membership, type Op, type Outcome, type PageEvent, type PageState } from "./pageState.ts";
+import { saveFailure } from "./saveOutcome.ts";
 import { screenSession } from "./pageSession.ts";
-import { sessionGeneration, signedOut } from "./session.ts";
+import { onNewSignIn, sessionGeneration, sessionState, signedOut, useSession } from "./session.ts";
 
 /** The title saves 1 second after typing stops, as well as on Enter and on blur (docs/design/m3-pages.md, section 5.3). */
 export const TITLE_PAUSE_MS = 1_000;
@@ -13,7 +16,8 @@ export const TITLE_PAUSE_MS = 1_000;
 /** The page's four routes, as the store calls them. The model test gives its own. */
 export type PageTransport = {
   read(): Promise<Page>;
-  write(body: PropertiesInput): Promise<{ properties: PageProperties; links: LinkMap }>;
+  /** `signal` aborts a copy's properties sent again once the copy is let go, before or while the request goes. */
+  write(body: PropertiesInput, signal?: AbortSignal): Promise<{ properties: PageProperties; links: LinkMap }>;
   retype(to: PageType): Promise<{ properties: PageProperties; links: LinkMap }>;
   /** The body route's answer, `{ bodyRev, links }`, as it came, since the editor reads it itself. `req` is as built when its turn came. */
   saveBody(req: SaveRequest, signal?: AbortSignal): Promise<unknown>;
@@ -24,6 +28,15 @@ function noAnswer(): ApiError {
   return new ApiError(0, "network", null);
 }
 
+/**
+ * A copy's write not sent because the copy's sign-in ended or another tab
+ * took the page: neither held for the connection nor shown as a refusal,
+ * since the copy that asked has stopped.
+ */
+function copyEnded(): Error {
+  return new CopyEnded();
+}
+
 /** A body save dropped because the page can no longer be written, refused as the route would refuse it, for the reason the page shows. */
 function cannotWrite(state: PageState): ApiError {
   if (state.server?.trashed) return new ApiError(409, "page_in_trash", null);
@@ -31,8 +44,20 @@ function cannotWrite(state: PageState): ApiError {
   return new ApiError(403, "read_only", null);
 }
 
-/** An editor's body save waiting on the store: how to settle it, and whether its own signal took it out of the queue. */
+/** An editor's body save, or a copy's properties, waiting on the store: how to settle it, and whether it was taken out of the queue unsent. */
 type BodyAsk = { resolve: (answer: unknown) => void; reject: (error: unknown) => void; signal: AbortSignal | undefined; aborted: boolean };
+
+/**
+ * What the page's copy on the device asks of the store while this tab keeps
+ * it (docs/design/m3-pages.md, section 5.6): every body save is recorded in
+ * the copy, exactly as it goes, before it goes, and none goes when the copy
+ * says the sign-in or the page moved on (`false`).
+ */
+export type CopyHooks = {
+  sending: (req: SaveRequest) => Promise<boolean>;
+  /** Whether the copy is still its hold's, checked just before its properties go again (M3D-SEC-03). */
+  current: () => Promise<boolean>;
+};
 
 export type PageStoreDeps = {
   transport: PageTransport;
@@ -44,6 +69,14 @@ export type PageStoreDeps = {
   signedOut: (since: number) => void;
   /** Asks for the campaign again: its counts after **Change type**, or its state after a refusal that says it moved on. */
   retry: () => void;
+  /**
+   * The person wrote `by` while this tab keeps no copy of the page: a copy
+   * another hold keeps, as a background send's, loses those keys, so its
+   * older values never go over them (M3D-R4-OPUS-2).
+   */
+  superseded?: (by: Superseded) => void;
+  /** The fence a name takes as it is held (`fenceNow()` in a page): its sign-in and epoch (D-261202-43). */
+  fence?: () => Fence;
   /**
    * The store of this page's last screen, closed with a write still queued
    * or out (`drainingStore()`). This store sends nothing until that one has
@@ -83,6 +116,13 @@ export class PageStore {
   #asks = 0;
   /** What runs as the store starts to close: the editor's hand-over of its last save. */
   readonly #beforeClose = new Set<() => void>();
+  /** The page's copy on the device, while this tab keeps it. */
+  #copy: CopyHooks | null = null;
+  /** Aborted as the copy is let go, or the store ends, so a copy's properties sent again never leave after (M3D-ASTRA-13). */
+  #copyAbort = new AbortController();
+  /** The next try of the writes held for the connection, and how many tries met no answer in a row (M3D-ASTRA-08). */
+  #retryHeld: (() => void) | null = null;
+  #heldTries = 0;
 
   constructor(membership: Membership, deps: PageStoreDeps) {
     this.#deps = deps;
@@ -103,6 +143,23 @@ export class PageStore {
 
   readonly snapshot = (): PageState => this.#state;
 
+  readonly #superseded = new Set<(by: Superseded) => void>();
+  /** The fence the held name was held under, while there is one. */
+  #heldFence: Fence | null = null;
+  /** Every key the person wrote since this store began, which a copy taken up later never sends again over (M3D-R4-OPUS-2). */
+  readonly #supersededKeys = new Set<string>();
+
+  /** The keys the person wrote since this store began, newer than any copy's values taken up since. */
+  supersededSince(): Superseded {
+    return { keys: [...this.#supersededKeys] };
+  }
+
+  /** Tells `listener` the properties each of the person's edits writes, newer than a copy's sent again (M3D-ASTRA-10). */
+  onSuperseded(listener: (by: Superseded) => void): () => void {
+    this.#superseded.add(listener);
+    return () => this.#superseded.delete(listener);
+  }
+
   readonly subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
@@ -118,7 +175,7 @@ export class PageStore {
 
   dispatch(event: PageEvent): void {
     if (!this.#live()) return;
-    this.#set(reducePage(this.#state, event));
+    this.#reduce(event);
     if (event.type === "type" && event.key === TITLE) {
       this.#cancelTitle?.();
       this.#cancelTitle = this.#deps.schedule(() => this.dispatch({ type: "submit", key: TITLE }), TITLE_PAUSE_MS);
@@ -153,8 +210,21 @@ export class PageStore {
     if (this.#state.ended) return;
     this.#cancelTitle?.();
     this.#cancelTitle = null;
-    this.#set(reducePage(this.#state, { type: "close" }));
+    // Through `#reduce`, as what closing submits is newer than a copy's values sent again too (M3D-ASTRA-10).
+    this.#reduce({ type: "close" });
     this.#pump();
+  }
+
+  /** Applies `event`, and tells the copy's replay the properties it wrote, which its older values never go over. */
+  #reduce(event: PageEvent): void {
+    const before = this.#state;
+    this.#step(event);
+    const superseded = supersededBy(event, before, this.#state);
+    if (superseded.keys.length === 0) return;
+    for (const key of superseded.keys) this.#supersededKeys.add(key);
+    for (const listener of [...this.#superseded]) listener(superseded);
+    // A copy another of this device's hold of the page keeps, as a background send's, loses them too (M3D-R4-OPUS-2).
+    if (!this.#state.keeps) this.#deps.superseded?.(superseded);
   }
 
   /**
@@ -191,7 +261,7 @@ export class PageStore {
           const op = this.#state.queue.find((o) => o.kind === "body" && o.ask === ask);
           if (op === undefined) return;
           entry.aborted = true;
-          this.#set(reducePage(this.#state, { type: "skip", id: op.id }));
+          this.#step({ type: "skip", id: op.id });
           this.#settleWaiters();
         },
         { once: true },
@@ -211,13 +281,87 @@ export class PageStore {
     return new Promise((resolve) => this.#readWaiters.set(op.id, [...(this.#readWaiters.get(op.id) ?? []), resolve]));
   }
 
+  /**
+   * This tab keeps the page's copy on the device, or lets it go: while it
+   * does, every body save is recorded in the copy before it goes, and a
+   * property write that met no answer waits for the connection rather
+   * than being refused (section 5.6).
+   */
+  keepCopies(hooks: CopyHooks | null): void {
+    if (hooks === null && this.#copy !== null) {
+      this.#copyAbort.abort();
+      this.#copyAbort = new AbortController();
+    }
+    this.#copy = hooks;
+    this.dispatch({ type: "keep", on: hooks !== null });
+    // Letting the copy go takes its held writes and its properties sent again out of the queue, which settle now.
+    this.#settleWaiters();
+  }
+
+  /** The connection came back or the tab was shown again: writes held for it go again. */
+  resend(): void {
+    if (this.#state.closing) return;
+    this.#retryHeld?.();
+    this.#retryHeld = null;
+    this.dispatch({ type: "resend" });
+  }
+
+  /**
+   * A device copy's title and fields, sent again as one write in the
+   * page's queue, settling with the route's answer or its error, as
+   * `saveBody()` does. `names` sends the intended Other names with them,
+   * which the copy's list joined (`adoptNames`). One left with nothing to
+   * send settles as stored.
+   */
+  sendProperties(input: PropertiesInput, names = false): Promise<{ properties: PageProperties; links: LinkMap } | undefined> {
+    if (!this.#live()) return Promise.reject(noAnswer());
+    const ask = ++this.#asks;
+    return new Promise((resolve, reject) => {
+      this.#bodyAsks.set(ask, { resolve: (answer) => resolve(answer as { properties: PageProperties; links: LinkMap } | undefined), reject, signal: undefined, aborted: false });
+      this.dispatch({ type: "sendProps", input, ask, names });
+      this.#settleWaiters();
+    });
+  }
+
   /** Ends the store: nothing more is sent, and no answer changes it. */
   end(): void {
     if (this.#state.ended) return;
     this.#cancelTitle?.();
     this.#cancelTitle = null;
-    this.#set(reducePage(this.#state, { type: "end" }));
+    this.#retryHeld?.();
+    this.#retryHeld = null;
+    this.#copyAbort.abort();
+    this.#step({ type: "end" });
     this.#settleWaiters();
+  }
+
+  /**
+   * Applies `event`. A held name carries the fence of the sign-in and epoch
+   * it was held under, and goes before anything can add it once that fence
+   * fell, as this device's copies go then (D-261202-43, M3D-ASTRA-36).
+   */
+  #step(event: PageEvent): void {
+    if (this.#heldFence !== null && !stands(this.#heldFence)) {
+      this.#heldFence = null;
+      this.#set(reducePage(this.#state, { type: "dropName" }));
+    }
+    this.#set(reducePage(this.#state, event));
+    const draft = this.#state.nameDraft;
+    if (draft?.held !== true || draft.submitted) this.#heldFence = null;
+    else this.#heldFence ??= (this.#deps.fence ?? fenceNow)();
+  }
+
+  /** The fence the held name was held under, which the page's next screen in this tab carries it with. */
+  heldFence(): Fence | null {
+    return this.#heldFence;
+  }
+
+  /** Types `value` as a name carried from the page's last screen here, under the fence it was held under (D-261202-43). */
+  carryName(value: string, fence: Fence): void {
+    if (!this.#live() || !stands(fence)) return;
+    this.#heldFence = fence;
+    this.#step({ type: "carryName", value });
+    this.#pump();
   }
 
   #set(next: PageState): void {
@@ -246,7 +390,8 @@ export class PageStore {
       for (const resolve of resolvers) resolve(null);
     }
     // A save on its way when the store ends settles now too: the editor has closed or its sign-in has ended.
-    const asked = new Set([...this.#state.sent, ...this.#state.queue].flatMap((o) => (o.kind === "body" ? [o.ask] : [])));
+    // A copy's properties held for the connection still wait.
+    const asked = new Set([...this.#state.sent, ...this.#state.queue, ...this.#state.held].flatMap((o) => (o.kind === "body" || o.kind === "props" ? [o.ask] : [])));
     for (const [ask, entry] of this.#bodyAsks) {
       if (asked.has(ask)) continue;
       this.#bodyAsks.delete(ask);
@@ -257,7 +402,11 @@ export class PageStore {
   /** Sends a body save, settling the editor's call with the route's own answer, and answers the queue with what it means for the page. */
   #sendBody(request: Extract<ReturnType<typeof requestOf>, { kind: "body" }>): Promise<Outcome> {
     const { req, ask } = request;
-    const raw = this.#deps.transport.saveBody(req, this.#bodyAsks.get(ask)?.signal);
+    const signal = this.#bodyAsks.get(ask)?.signal;
+    const copy = this.#copy;
+    // The copy records the save as it goes before it goes, so a reload resends it rather than saving its edits again.
+    // Checked again after that write, as the copy may have been let go or the store ended while it waited (M3D-ASTRA-13).
+    const raw = copy === null ? this.#deps.transport.saveBody(req, signal) : copy.sending(req).then((go) => (go && this.#copy === copy && this.#live() ? this.#deps.transport.saveBody(req, signal) : Promise.reject(noAnswer())));
     const settle = (done: (entry: BodyAsk) => void) => {
       const entry = this.#bodyAsks.get(ask);
       this.#bodyAsks.delete(ask);
@@ -274,6 +423,50 @@ export class PageStore {
     });
   }
 
+  /**
+   * The copy's writes go only while the copy is still its hold's, as a
+   * body save does, checked just before the request under
+   * `hoard.storage`: a copy's properties sent again, and every property
+   * write made or held while this tab kept the copy. A copy let go
+   * meanwhile sends nothing, and one replaced on the same hold is asked in
+   * its turn (M3D-ASTRA-13, M3D-ASTRA-22). A copy's properties sent again
+   * carry the signal that letting the copy go aborts (`abortable`). The
+   * person's own write, once it went, is left to land, as the copy that let
+   * it go may not hold it.
+   */
+  async #copyWrite(body: PropertiesInput, abortable: boolean): Promise<{ properties: PageProperties; links: LinkMap }> {
+    for (;;) {
+      const copy = this.#copy;
+      const abort = this.#copyAbort;
+      if (copy === null || !this.#live()) throw copyEnded();
+      const go = await copy.current();
+      if (this.#copy !== copy && this.#copy !== null && !abort.signal.aborted) continue;
+      if (!go || this.#copy !== copy || abort.signal.aborted || !this.#live()) throw copyEnded();
+      return this.#deps.transport.write(body, abortable ? abort.signal : undefined);
+    }
+  }
+
+  /**
+   * A copy's properties settle their sender's call with the route's own
+   * answer once stored. A refusal settles it once the queue has taken the
+   * answer (`#answer`), since a write that met no answer is held for the
+   * connection, and its call waits with it (M3D-ASTRA-04).
+   */
+  #settled<T>(ask: number | undefined, sent: Promise<T>): Promise<T> {
+    if (ask === undefined) return sent;
+    sent.then(
+      (answer) => this.#settleAsk(ask, (entry) => entry.resolve(answer)),
+      () => undefined,
+    );
+    return sent;
+  }
+
+  #settleAsk(ask: number, done: (entry: BodyAsk) => void): void {
+    const entry = this.#bodyAsks.get(ask);
+    this.#bodyAsks.delete(ask);
+    if (entry !== undefined) done(entry);
+  }
+
   #pump(): void {
     for (;;) {
       if (!this.#live()) return;
@@ -282,16 +475,18 @@ export class PageStore {
       if (op === null) break;
       const request = requestOf(this.#state, op);
       if (request === null) {
-        this.#set(reducePage(this.#state, { type: "skip", id: op.id }));
+        // A copy's write with nothing left to send, as one whose keys the person wrote over, was stored as far as it goes.
+        if (op.kind === "props") this.#settleAsk(op.ask, (entry) => entry.resolve(undefined));
+        this.#step({ type: "skip", id: op.id });
         continue;
       }
-      this.#set(reducePage(this.#state, { type: "sending", id: op.id }));
+      this.#step({ type: "sending", id: op.id });
       const { transport } = this.#deps;
       const sent: Promise<Outcome> =
         request.kind === "read"
           ? transport.read().then((page) => ({ page }))
           : request.kind === "write"
-            ? transport.write(request.body)
+            ? this.#settled(request.ask, request.ask === undefined && request.copy !== true ? transport.write(request.body) : this.#copyWrite(request.body, request.ask !== undefined))
             : request.kind === "body"
               ? this.#sendBody(request)
               : transport.retype(request.to).then(({ properties, links }) => ({ properties, links }));
@@ -305,6 +500,16 @@ export class PageStore {
     this.#settleWaiters();
   }
 
+  /** Takes the body saves that follow `saveId` out of the queue unsent: the editor counts them as no answer, and the copy keeps their edits. */
+  #holdFollowers(saveId: string): void {
+    for (const follower of this.#state.queue) {
+      if (follower.kind !== "body" || follower.follows !== saveId) continue;
+      const entry = this.#bodyAsks.get(follower.ask);
+      if (entry !== undefined) entry.aborted = true;
+      this.#state = reducePage(this.#state, { type: "skip", id: follower.id });
+    }
+  }
+
   #answer(op: Op, outcome: Outcome): void {
     if (!this.#live()) return;
     if ("error" in outcome && outcome.error instanceof ApiError && outcome.error.code === "no_session") {
@@ -312,7 +517,24 @@ export class PageStore {
       this.end();
       return;
     }
-    this.#set(reducePage(this.#state, { type: "answer", id: op.id, outcome }));
+    // A body save that met no answer, while the copy keeps it, leaves the saves handed over behind it in the copy too:
+    // sent now from its old base they would conflict with it if it was stored, and the copy resends it first.
+    if (op.kind === "body" && "error" in outcome && this.#state.keeps && saveFailure(outcome.error).kind === "temporary") this.#holdFollowers(op.req.saveId);
+    const heldBefore = this.#state.held.length;
+    this.#step({ type: "answer", id: op.id, outcome });
+    if (op.kind === "props" && "error" in outcome && !this.#state.held.some((o) => o.id === op.id)) this.#settleAsk(op.ask, (entry) => entry.reject(outcome.error));
+    if (!("error" in outcome)) this.#heldTries = 0;
+    if (!("error" in outcome) && this.#state.held.length > 0 && !this.#state.closing) this.resend();
+    // A write held for the connection tries again on autosave's steps, even while the browser says it is online and
+    // the tab stays in view, as after a server that restarted (M3D-ASTRA-08).
+    else if (this.#state.held.length > heldBefore && this.#retryHeld === null && !this.#state.closing) {
+      const step = RETRY_STEPS_MS[this.#heldTries] ?? RETRY_LATER_MS;
+      this.#heldTries++;
+      this.#retryHeld = this.#deps.schedule(() => {
+        this.#retryHeld = null;
+        if (this.#live()) this.resend();
+      }, step);
+    }
     const readers = this.#readWaiters.get(op.id);
     if (readers !== undefined) {
       this.#readWaiters.delete(op.id);
@@ -334,6 +556,35 @@ export class PageStore {
 /** Stores whose screen closed with writes left, by sign-in, campaign and page, which the page's next store waits for. */
 const draining = new Map<string, PageStore>();
 
+/**
+ * Names typed as a page's Other names locked, whose screen closed before
+ * they opened, by sign-in, campaign and page, as `draining` is: only this
+ * tab's memory, never written anywhere, and gone with their sign-in
+ * (D-261202-43).
+ */
+const heldNames = new Map<string, { value: string; fence: Fence }>();
+// They go as this device's copies go: with a new sign-in, and as this tab's epoch is retired or lost, a sign-out
+// the server then refused included, which adopts a new mark under the same sign-in (M3D-ASTRA-36, M3D-SEC-23).
+onNewSignIn(() => heldNames.clear());
+device().epochs.onLost(() => heldNames.clear());
+
+/** The name kept for `key`'s next screen in this tab, if any, left in place. */
+export function heldNameWaiting(key: string): string | null {
+  return heldNames.get(key)?.value ?? null;
+}
+
+/**
+ * The page's new store `store` takes up the name typed on its last screen
+ * in this tab, if any, typed as it was, while the fence it was held under
+ * stands. The entry is the new store's alone from here (D-261202-43).
+ */
+export function carryHeldName(key: string, store: PageStore): void {
+  const held = heldNames.get(key);
+  if (held === undefined) return;
+  heldNames.delete(key);
+  store.carryName(held.value, held.fence);
+}
+
 /** The store a page's next screen waits for, by `key`: the last one closed with writes still to send (M3B-ASTRA-16). */
 export function drainingStore(key: string): PageStore | null {
   return draining.get(key) ?? null;
@@ -353,6 +604,15 @@ function writing(state: PageState): boolean {
  */
 export function closeStore(key: string, store: PageStore): void {
   store.close();
+  // A name typed as the names locked, which closing could not add, waits for the page's next screen in this tab, and
+  // the closing store lets go of it, so no later answer of its adds it (M3D-ASTRA-35). Closing is a step of the store,
+  // which lets the name go first if its sign-in or epoch ended, so one held under them never gets here.
+  const draft = store.snapshot().nameDraft;
+  const fence = store.heldFence();
+  if (draft?.held === true && !draft.submitted) {
+    if (fence !== null) heldNames.set(key, { value: draft.value, fence });
+    store.dispatch({ type: "dropName" });
+  }
   if (store.snapshot().ended || !writing(store.snapshot())) return;
   draining.set(key, store);
   const stop = store.subscribe(() => {
@@ -379,12 +639,21 @@ export function usePageStore(campaignId: string, pageId: string, membership: Mem
     // The session this screen starts under, named on each of its requests, which the server holds it to (D-261202-34).
     const session = screenSession();
     const key = `${sessionGeneration()}:${campaignId}:${pageId}`;
+    // A page this account can no longer read takes its copies on this device with it as the request that met the `404`
+    // is answered: those of the sign-in it began under, while its fence stands (section 5.6, M3D-ASTRA-18).
+    const asked = <T>(call: (sessionId: string) => Promise<T>): Promise<T> => {
+      const fence = fenceNow();
+      return session.run(call).catch((err: unknown) => {
+        if (err instanceof ApiError && err.code === "not_found") forgetCopies({ page: pageId }, fence);
+        throw err;
+      });
+    };
     const made = new PageStore(latest.current.membership, {
       transport: {
-        read: () => session.run((id) => getPage(id, campaignId, pageId)),
-        write: (body) => session.run((id) => setPageProperties(id, campaignId, pageId, body)),
-        retype: (to) => session.run((id) => changePageType(id, campaignId, pageId, to)),
-        saveBody: (req, signal) => session.run((id) => savePageBody(id, campaignId, pageId, req, signal)),
+        read: () => asked((id) => getPage(id, campaignId, pageId)),
+        write: (body, signal) => asked((id) => setPageProperties(id, campaignId, pageId, body, signal)),
+        retype: (to) => asked((id) => changePageType(id, campaignId, pageId, to)),
+        saveBody: (req, signal) => asked((id) => savePageBody(id, campaignId, pageId, req, signal)),
       },
       generation: sessionGeneration,
       schedule: (run, ms) => {
@@ -393,20 +662,40 @@ export function usePageStore(campaignId: string, pageId: string, membership: Mem
       },
       signedOut,
       retry: () => latest.current.retry(),
+      superseded: (by) => {
+        const fence = fenceNow();
+        if (fence.account !== null && fence.epoch !== null) void device().store.strip(fence.account, fence.epoch, pageId, by);
+      },
       after: drainingStore(key),
     });
+    // The names wait from the start while this device holds a copy's list of them (D-261202-42), and a name typed as
+    // they locked on this page's last screen here is typed again (D-261202-43).
+    const owner = sessionState();
+    const account = owner.status === "ready" ? (owner.account?.id ?? null) : null;
+    made.dispatch({ type: "deviceNames", list: account === null ? null : device().store.waitingNames(account, pageId) });
+    carryHeldName(key, made);
     setStore(made);
     const again = () => {
-      if (document.visibilityState === "visible") made.dispatch({ type: "read" });
+      if (document.visibilityState !== "visible") return;
+      made.resend();
+      made.dispatch({ type: "read" });
     };
+    const online = () => made.resend();
     document.addEventListener("visibilitychange", again);
+    addEventListener("online", online);
     return () => {
       document.removeEventListener("visibilitychange", again);
+      removeEventListener("online", online);
       closeStore(key, made);
     };
   }, [campaignId, pageId]);
 
   useEffect(() => store?.dispatch({ type: "membership", role: membership.role, archived: membership.archived }), [store, membership.role, membership.archived]);
+
+  // The names wait while this device holds a copy's list of them that this screen has not taken up (D-261202-42).
+  const session = useSession();
+  const waiting = useWaitingNames(session.status === "ready" ? (session.account?.id ?? null) : null, pageId);
+  useEffect(() => store?.dispatch({ type: "deviceNames", list: waiting }), [store, waiting]);
 
   const state = useSyncExternalStore(store?.subscribe ?? noSubscribe, store?.snapshot ?? noState);
   return { store, state };

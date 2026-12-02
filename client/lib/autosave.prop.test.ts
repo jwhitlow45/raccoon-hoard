@@ -28,7 +28,10 @@ import { Autosave, loadsShownBody, RETRY_LATER_MS, RETRY_STEPS_MS, SAVE_EVERY_MS
  *   another device saved since this tab last heard from the server, which
  *   no tab can know without asking, and never while a save is in flight.
  *
- * Device copies come with commit 4, which adds its own invariant here.
+ * Device copies (commit 4): a copy's pending save goes first and
+ * unchanged when an editor takes it up, below, and the copy's own
+ * invariant, that it holds every unacknowledged edit within 300 ms, runs in
+ * deviceCopies.prop.test.ts with autosave and the copy wired together.
  */
 
 const BODIES = ["", "a", "ab", "abc", "Mira", "BIG"];
@@ -549,5 +552,47 @@ describe("autosave", () => {
     assert.equal(loadsShownBody(3, 4, false), false);
     // Unsaved edits meet the newer body as a conflict.
     assert.equal(loadsShownBody(5, 4, true), false);
+  });
+});
+
+describe("autosave from a copy on the device (commit 4)", () => {
+  // The copy's own invariant, that it holds every unacknowledged edit within 300 ms, runs in deviceCopies.prop.test.ts, where
+  // autosave and the page's copy run together over a shared storage, as client/editor/session.ts wires them.
+
+  test("a copy's pending save goes first and unchanged, then its edits since, from that save's revision", () => {
+    const pending: SaveRequest = { baseRev: 2, saveId: "kept-save", doc: asBody("Mira"), newLinks: {} };
+    const save = new Autosave<string>({
+      rev: 2,
+      doc: "Mira Vell",
+      same: (a, b) => a === b,
+      prepare: (text) => ({ ok: true, doc: asBody(text) }),
+      newId: () => `save-${++ids}`,
+      live: () => true,
+      resume: { pending, pendingDoc: "Mira" },
+    });
+    assert.equal(save.status(), "saving");
+    assert.equal(save.dueAt(), 0, "at once");
+    assert.deepEqual(save.take(0), pending);
+    save.answered({ kind: "saved", bodyRev: 3 }, 10);
+    const next = save.take(10);
+    assert.equal(next?.baseRev, 3);
+    assert.equal(textOf(next?.doc ?? asBody("")), "Mira Vell");
+  });
+
+  test("a copy's body alone saves at once from the revision the copy last heard, and nothing counts as stored until it is", () => {
+    const save = new Autosave<string>({
+      rev: 4,
+      doc: "Saltmere",
+      same: (a, b) => a === b,
+      prepare: (text) => ({ ok: true, doc: asBody(text) }),
+      newId: () => `save-${++ids}`,
+      live: () => true,
+      resume: { pending: null, unsaved: true },
+    });
+    assert.equal(save.unsaved(), true);
+    const req = save.take(0);
+    assert.equal(req?.baseRev, 4);
+    save.answered({ kind: "conflict", bodyRev: 6 }, 5);
+    assert.deepEqual(save.halted(), { kind: "conflict", bodyRev: 6 });
   });
 });

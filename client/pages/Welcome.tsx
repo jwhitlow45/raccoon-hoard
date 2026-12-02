@@ -9,7 +9,7 @@ import { ApiError, finishSignUp } from "../lib/api.ts";
 import { INVITE_WORDS, joinSlowedWords } from "../lib/inviteWords.ts";
 import { forgetLinkSecret, linkSecret, linkStillOpen } from "../lib/linkFragment.ts";
 import { navigate } from "../lib/navigation.ts";
-import { signedIn } from "../lib/session.ts";
+import { signedIn, signInTicket } from "../lib/session.ts";
 import { leading, space } from "../lib/theme.ts";
 import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { refused, useLinkCheck, type LinkState } from "../lib/useLinkCheck.ts";
@@ -92,9 +92,10 @@ function FinishForm({ token, info, settle }: { token: string; info: LinkInfo; se
     setError(null);
     const link = linkSecret();
     try {
+      const ticket = signInTicket();
       const made = await finishSignUp(body);
       // The answer signed this device in, whatever link is open now.
-      signedIn(made.account);
+      signedIn(made.account, ticket);
       if (!linkStillOpen(link)) {
         setBusy(false);
         return;

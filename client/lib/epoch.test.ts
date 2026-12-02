@@ -1,0 +1,179 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { DeviceStore, type Guard } from "./deviceStore.ts";
+import { MemoryStorage, QueueLock, testMark } from "./deviceTesting.ts";
+import { EpochKeeper, type Lost } from "./epoch.ts";
+
+/*
+ * Each tab's side of the sign-in epoch (docs/design/m3-pages.md, section
+ * 5.6): tickets, the count of invalidations, the signal another tab's
+ * change sends, and the order on it: this tab's editors hear first, and
+ * only then does storage change.
+ */
+
+const BREE = "6f1c1d8e-8a43-4a8e-9a55-0e8e8a7d6c01";
+const CORIN = "0b5c2a91-3f6e-4d1a-8c7b-2f4e6a9d1b02";
+const ESK = "7d2e4f60-1a3b-4c5d-8e9f-0a1b2c3d4e5f";
+const S1 = "11111111-1111-4111-8111-111111111111";
+const S2 = "22222222-2222-4222-8222-222222222222";
+const PAGE = "55555555-5555-4555-8555-000000000001";
+
+/** Two tabs over one device, each told of the other's changes on the channel. */
+function twoTabs(): { storage: MemoryStorage; store: DeviceStore; a: EpochKeeper; b: EpochKeeper; lost: { a: Lost[]; b: Lost[] } } {
+  const storage = new MemoryStorage();
+  const store = new DeviceStore({ storage: () => storage, lock: new QueueLock().lock, mark: testMark });
+  const tabs: EpochKeeper[] = [];
+  const a = new EpochKeeper({ store, post: () => tabs[1]?.heard() });
+  const b = new EpochKeeper({ store, post: () => tabs[0]?.heard() });
+  tabs.push(a, b);
+  const lost = { a: [] as Lost[], b: [] as Lost[] };
+  a.onLost((l) => lost.a.push(l));
+  b.onLost((l) => lost.b.push(l));
+  return { storage, store, a, b, lost };
+}
+
+test("a tab that starts and finds its session's epoch adopts it as stored, and no other tab hears", async () => {
+  const { a, b, lost } = twoTabs();
+  assert.equal(await a.adopt(a.ticket(), BREE, S1), "adopted");
+  assert.equal(await b.adopt(b.ticket(), BREE, S1), "adopted");
+  assert.equal(a.mine(), b.mine());
+  assert.deepEqual(lost, { a: [], b: [] });
+});
+
+test("another tab's sign-in as another account ends this tab's epoch as moved, and its sign-out as gone", async () => {
+  const { a, b, lost } = twoTabs();
+  await a.adopt(a.ticket(), BREE, S1);
+  await b.adopt(b.ticket(), CORIN, S2);
+  assert.deepEqual(lost.a, [{ why: "moved", local: false }]);
+  assert.equal(a.mine(), null);
+  await a.adopt(a.ticket(), CORIN, S2);
+  await b.retire();
+  assert.deepEqual(lost.b, [{ why: "gone", local: true }]);
+  assert.deepEqual(lost.a.at(-1), { why: "gone", local: false });
+});
+
+test("a sign-out tells this tab's editors before storage changes, so their pending writes find the epoch already gone", async () => {
+  const { store, a, storage } = twoTabs();
+  await a.adopt(a.ticket(), BREE, S1);
+  const epoch = a.mine() ?? "";
+  const guard: Guard = { account: BREE, page: PAGE, epoch, token: "t" };
+  const order: string[] = [];
+  assert.equal((await store.claim(guard)).kind, "ok");
+  a.onLost(() => order.push(`told, epoch ${storage.items.has("hoard.epoch") ? "stored" : "gone"}`));
+  const writing = store.write(guard, null);
+  await a.retire();
+  order.push(`write ${await writing}`);
+  assert.deepEqual(order, ["told, epoch stored", "write ok"]);
+  assert.equal(await store.write(guard, null), "ended");
+});
+
+test("a ticket taken before a local or cross-tab signal is stale, and the answer it fenced adopts nothing", async () => {
+  const { a, b } = twoTabs();
+  await a.adopt(a.ticket(), BREE, S1);
+  const before = a.ticket();
+  a.invalidate();
+  assert.equal(a.fresh(before), false);
+  assert.equal(await a.adopt(before, BREE, S1), "stale");
+  const ticket = a.ticket();
+  // Another tab's signal raises the count even when the stored epoch is back where it was.
+  b.invalidate();
+  await b.retire();
+  await b.adopt(b.ticket(), BREE, S1);
+  assert.equal(a.fresh(ticket), false);
+  assert.equal(await a.adopt(ticket, BREE, S1), "stale");
+});
+
+test("a sign-out that failed on the server publishes the same session again under a new mark, which ends every older tab's epoch", async () => {
+  const { a, b, lost } = twoTabs();
+  await a.adopt(a.ticket(), BREE, S1);
+  await b.adopt(b.ticket(), BREE, S1);
+  const older = a.mine();
+  await b.retire();
+  assert.equal(await b.adopt(b.ticket(), BREE, S1), "adopted");
+  assert.notEqual(b.mine(), older);
+  assert.equal(a.mine(), null);
+  assert.deepEqual(lost.a, [{ why: "gone", local: false }]);
+});
+
+test("with no storage, a tab adopts nothing and keeps no epoch", async () => {
+  const store = new DeviceStore({ storage: () => null, lock: new QueueLock().lock, mark: testMark });
+  const keeper = new EpochKeeper({ store, post: () => undefined });
+  assert.equal(await keeper.adopt(keeper.ticket(), BREE, S1), "unavailable");
+  assert.equal(keeper.mine(), null);
+});
+
+test("a sign-in here after a 401 stops the old epoch's editors at once, and one whose epoch could not be adopted leaves nothing of the account before (M3D-SEC-01)", async () => {
+  const { store, a, b, lost, storage } = twoTabs();
+  await a.adopt(a.ticket(), BREE, S1);
+  await b.adopt(b.ticket(), BREE, S1);
+  const epoch = a.mine() ?? "";
+  const guard: Guard = { account: BREE, page: PAGE, epoch, token: "t" };
+  assert.equal((await store.claim(guard)).kind, "ok");
+  assert.equal(await store.write(guard, { campaign: "33333333-3333-4333-8333-333333333333", title: "Saltmere", at: 1, ackRev: 0, pending: null, body: { type: "doc", content: [] }, newLinks: {}, props: null, kept: [], lines: [], stuck: null }), "ok");
+  // Bree's session ended elsewhere (401), so the epoch stays. Then Corin signs in in tab A.
+  a.forsake();
+  assert.equal(a.mine(), null);
+  assert.deepEqual(lost.a.at(-1), { why: "moved", local: true });
+  // Corin's binding request fails, so no epoch of Corin's is adopted: Bree's epoch and copy go, and tab B hears.
+  assert.equal(await a.leave(a.ticket(), CORIN), "left");
+  assert.equal(store.epochRaw(), null);
+  assert.equal(store.copies(BREE).length, 0);
+  assert.equal(b.mine(), null);
+  assert.deepEqual(lost.b.at(-1), { why: "gone", local: false });
+  assert.equal(await store.write(guard, null), "ended");
+  // The same account's sign-in keeps its copies: only another account's go.
+  await a.adopt(a.ticket(), BREE, S2);
+  const again: Guard = { ...guard, epoch: a.mine() ?? "" };
+  assert.equal((await store.claim(again)).kind, "ok");
+  assert.equal(await store.write(again, { campaign: "33333333-3333-4333-8333-333333333333", title: "Saltmere", at: 1, ackRev: 0, pending: null, body: { type: "doc", content: [] }, newLinks: {}, props: null, kept: [], lines: [], stuck: null }), "ok");
+  assert.equal(await a.leave(a.ticket(), BREE), "left");
+  assert.equal(store.copies(BREE).length, 1);
+  assert.ok(storage.items.has("hoard.epoch"));
+});
+
+const EDITS = { campaign: "33333333-3333-4333-8333-333333333333", title: "Saltmere", at: 1, ackRev: 0, pending: null, body: { type: "doc" as const, content: [] }, newLinks: {}, props: null, kept: [], lines: [], stuck: null };
+
+test("a failed binding's cleanup deletes nothing once another tab's sign-in was adopted while it waited (M3D-SEC-07)", async () => {
+  const { store, a, b } = twoTabs();
+  // Tab A signs in as Corin and takes its ticket. While Corin's binding waits, tab B signs in as Esk and keeps a copy.
+  a.forsake();
+  const ticket = a.ticket();
+  await b.adopt(b.ticket(), ESK, S2);
+  const guard: Guard = { account: ESK, page: PAGE, epoch: b.mine() ?? "", token: "esk" };
+  assert.equal((await store.claim(guard)).kind, "ok");
+  assert.equal(await store.write(guard, EDITS), "ok");
+  // Corin's binding fails: Esk's epoch and copy stay, and the tab reads the account again.
+  assert.equal(await a.leave(ticket, CORIN), "stale");
+  assert.equal(store.epochRaw(), b.mine());
+  assert.equal(store.copies(ESK).length, 1);
+});
+
+test("a failed binding's cleanup deletes nothing once this tab began another sign-in, though the stored epoch is as it was (M3D-SEC-07)", async () => {
+  const { store, a, b } = twoTabs();
+  await b.adopt(b.ticket(), BREE, S1);
+  const guard: Guard = { account: BREE, page: PAGE, epoch: b.mine() ?? "", token: "bree" };
+  assert.equal((await store.claim(guard)).kind, "ok");
+  assert.equal(await store.write(guard, EDITS), "ok");
+  // Tab A signs in as Esk, then, while Esk's binding waits, begins another sign-in, which raises its count.
+  a.forsake();
+  const ticket = a.ticket();
+  a.invalidate();
+  assert.equal(await a.leave(ticket, ESK), "stale");
+  assert.equal(store.epochRaw(), b.mine());
+  assert.equal(store.copies(BREE).length, 1);
+});
+
+test("a failed binding's cleanup waiting for hoard.storage behind another tab's adoption deletes nothing (M3D-SEC-07)", async () => {
+  const storage = new MemoryStorage();
+  const store = new DeviceStore({ storage: () => storage, lock: new QueueLock({ later: true }).lock, mark: testMark });
+  // No signal between the tabs yet: only the final check under the lock sees the adoption.
+  const a = new EpochKeeper({ store, post: () => undefined });
+  const b = new EpochKeeper({ store, post: () => undefined });
+  a.forsake();
+  const ticket = a.ticket();
+  const adopting = b.adopt(b.ticket(), ESK, S2);
+  const leaving = a.leave(ticket, CORIN);
+  assert.equal(await adopting, "adopted");
+  assert.equal(await leaving, "stale");
+  assert.equal(store.epochRaw(), b.mine());
+});

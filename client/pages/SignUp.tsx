@@ -14,7 +14,7 @@ import { forgetLinkSecret, linkSecret, linkStillOpen, useLinkOutcome, useLinkSec
 import { navigate } from "../lib/navigation.ts";
 import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { signInPath } from "../lib/router.ts";
-import { signedIn } from "../lib/session.ts";
+import { signedIn, signInTicket } from "../lib/session.ts";
 import { color, leading, space } from "../lib/theme.ts";
 
 /**
@@ -264,9 +264,10 @@ function InviteForm({ invite, onGone }: { invite: string; onGone: () => void }) 
     setError(null);
     const link = linkSecret();
     try {
+      const ticket = signInTicket();
       const made = await signUpWithInvite(body);
       // The answer signed this device in, whatever link is open now.
-      signedIn(made.account);
+      signedIn(made.account, ticket);
       if (!linkStillOpen(link)) {
         setBusy(false);
         return;
@@ -449,9 +450,10 @@ function CampaignForm({
         // The address as the server read it, trimmed and in lowercase.
         onSent(SignUpBody.safeParse(sent).data?.email ?? email, from);
       } else {
+        const ticket = signInTicket();
         const made = await signUpWithInvite(atOnce(turnstileToken));
         // The answer signed this device in, whatever the tab shows now.
-        signedIn(made.account);
+        signedIn(made.account, ticket);
         if (!stillHeld(joining)) {
           setBusy(false);
           return;

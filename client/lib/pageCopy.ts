@@ -1,0 +1,371 @@
+import type { BodyJson } from "#shared/editor/check.ts";
+import { fieldOf, PAGE_TYPE_KEYS } from "#shared/pageTypes.ts";
+import type { SaveOutcome, SaveRequest } from "./autosave.ts";
+import { EDITOR_WORDS } from "./editorWords.ts";
+import { holdsEdits, MAX_KEPT, MAX_LINES, type CopyDrafts, type CopyProps, type DeviceStore, type Edits, type Guard, type KeptField, type Stuck, type WriteResult } from "./deviceStore.ts";
+
+/*
+ * One open page's copy on the device, kept by the tab that holds the page's
+ * lock (docs/design/m3-pages.md, section 5.6): the pending body save
+ * exactly as sent, the body since, the properties not yet acknowledged,
+ * text typed into them and not yet submitted, field values kept apart and
+ * lines for the next opening. It is written
+ * 300 ms after a change, at once when a save goes or is answered, and
+ * deleted once nothing is left unacknowledged. Every write goes through
+ * DeviceStore, which checks the epoch and the holder token under
+ * `hoard.storage`: a write that finds either moved ends the copy for good,
+ * and the editor with it, writing nothing.
+ *
+ * Generic over the editor's document, so the model tests drive it with
+ * strings (autosave.prop.test.ts, deviceCopies.prop.test.ts).
+ */
+
+/** A change is in the copy within this long. */
+export const COPY_WRITE_MS = 300;
+
+/** Where the page's copy stands, for the status words: nothing to keep, kept, or refused by the device. */
+export type CopyState = "none" | "kept" | "unkept";
+
+export type PageCopyDeps<D> = {
+  store: DeviceStore;
+  guard: Guard;
+  campaign: string;
+  /** The page's title as the screen shows it now. */
+  title: () => string;
+  same: (a: D, b: D) => boolean;
+  /** A document as the copy keeps it. */
+  json: (doc: D) => BodyJson;
+  schedule: (run: () => void, ms: number) => () => void;
+  now: () => number;
+  /**
+   * The epoch moved (`ended`), another tab holds the page (`taken`), or the
+   * page's record is gone, as a `404` deletes it (`gone`): the editor stops
+   * at once and writes nothing more.
+   */
+  stopped: (why: "ended" | "taken" | "gone") => void;
+  /** The copy's state changed. */
+  changed: () => void;
+};
+
+/** Where the body stood as the editor opened: the server's revision and body, or a copy's edits taken up again. */
+export type CopyStart<D> = {
+  ackRev: number;
+  /** The body the server stores at `ackRev` as this tab knows it, or null when it is not on this device. */
+  ackDoc: D | null;
+  pending: SaveRequest | null;
+  pendingDoc: D | null;
+  /** The editor's document now, when it differs from what is stored or pending. */
+  latest: D | null;
+  /** What the copy already held: its start, kept values and lines. */
+  edits: Edits | null;
+  /**
+   * What a copy before this one on the same hold carried over, when the
+   * editor loaded another body (M3D-ASTRA-03): the properties not yet
+   * acknowledged, the drafts and the field values kept apart. Its body,
+   * pending save and mark stay behind.
+   */
+  carried?: Carried;
+};
+
+/** What one copy hands the next on the same hold of the page. */
+export type Carried = { props: CopyProps | null; drafts: CopyDrafts | null; kept: KeptField[] };
+
+export class PageCopy<D> {
+  readonly #deps: PageCopyDeps<D>;
+  #ackRev: number;
+  #ackDoc: D | null;
+  #pending: SaveRequest | null;
+  #pendingDoc: D | null;
+  #latest: D | null;
+  /** The document each save this tab made carries, by save ID. */
+  readonly #docs = new Map<string, D>();
+  #props: CopyProps | null = null;
+  #drafts: CopyDrafts | null = null;
+  #kept: KeptField[];
+  #lines: string[];
+  #stuck: Stuck | null;
+  #at: number | null;
+  #cancel: (() => void) | null = null;
+  #last: WriteResult | null = null;
+  #ended = false;
+
+  constructor(deps: PageCopyDeps<D>, start: CopyStart<D>) {
+    this.#deps = deps;
+    this.#ackRev = start.ackRev;
+    this.#ackDoc = start.ackDoc;
+    this.#pending = start.pending;
+    this.#pendingDoc = start.pendingDoc;
+    if (start.pending !== null && start.pendingDoc !== null) this.#docs.set(start.pending.saveId, start.pendingDoc);
+    this.#latest = start.latest;
+    this.#props = start.carried?.props ?? start.edits?.props ?? null;
+    this.#drafts = start.carried?.drafts ?? start.edits?.drafts ?? null;
+    this.#kept = start.carried?.kept ?? start.edits?.kept ?? [];
+    this.#lines = start.edits?.lines ?? [];
+    this.#stuck = start.edits?.stuck ?? null;
+    this.#at = start.edits?.at ?? null;
+  }
+
+  /** The edits as the copy keeps them now, or null when nothing is unacknowledged. */
+  edits(): Edits | null {
+    const latest = this.#latest;
+    const base = this.#pending !== null ? this.#pendingDoc : this.#ackDoc;
+    const body = latest !== null && (base === null || !this.#deps.same(latest, base)) ? this.#deps.json(latest) : null;
+    const edits: Edits = {
+      campaign: this.#deps.campaign,
+      title: this.#deps.title(),
+      at: this.#at ?? this.#deps.now(),
+      ackRev: this.#ackRev,
+      pending: this.#pending,
+      body,
+      newLinks: {},
+      props: this.#props,
+      drafts: this.#drafts,
+      kept: this.#kept,
+      lines: this.#lines,
+      stuck: this.#stuck,
+    };
+    if (!holdsEdits(edits)) return null;
+    return edits;
+  }
+
+  /** Where the copy stands: nothing unacknowledged, kept, or refused by the device (full, or a write it refused). */
+  state(): CopyState {
+    if (this.edits() === null) return "none";
+    return this.#last === "full" || this.#last === "refused" ? "unkept" : "kept";
+  }
+
+  /** Whether the copy stopped for good: its sign-in ended, another tab took the page, or this tab let it go. */
+  ended(): boolean {
+    return this.#ended;
+  }
+
+  /** The writer this copy writes as: the hold of the page it was made on. */
+  guard(): Guard {
+    return this.#deps.guard;
+  }
+
+  /** What the next copy on this hold carries over (M3D-ASTRA-03). */
+  carry(): Carried {
+    return { props: this.#props, drafts: this.#drafts, kept: this.#kept };
+  }
+
+  /**
+   * **Use the newer page**: the person deleted the edits this copy kept, so
+   * its body since, its pending save and its mark go, and the copy is
+   * written at once. Its properties and kept values stay.
+   */
+  async forgetBody(): Promise<WriteResult> {
+    this.#latest = null;
+    this.#pending = null;
+    this.#pendingDoc = null;
+    this.#docs.clear();
+    this.#stuck = null;
+    return this.flush();
+  }
+
+  /**
+   * Whether this copy is still its hold's, checked by a write under
+   * `hoard.storage` as a body save's is, so a copy's properties sent
+   * again never go once its sign-in ended or another tab took the page
+   * (M3D-SEC-03).
+   */
+  async current(): Promise<boolean> {
+    if (this.#ended) return false;
+    const result = await this.flush();
+    // Ended while its write waited for `hoard.storage`, as by a sign-out in this tab: that write may have landed first
+    // and said ok, but the copy is no longer the hold's (M3D-ASTRA-13).
+    return !this.#ended && result !== "ended" && result !== "taken" && result !== "gone";
+  }
+
+  /** The editor's document changed: it is in the copy within 300 ms. */
+  edited(doc: D): void {
+    if (this.#ended) return;
+    this.#latest = doc;
+    this.#begin();
+    this.#soon();
+  }
+
+  /** The document a save this tab made carries. */
+  carries(saveId: string, doc: D): void {
+    this.#docs.set(saveId, doc);
+  }
+
+  /** Whether this copy knows the document a save carries. */
+  knows(saveId: string): boolean {
+    return this.#docs.has(saveId);
+  }
+
+  /** The title, Other names and fields not yet acknowledged, from the page's store. */
+  props(props: CopyProps | null): void {
+    if (this.#ended || JSON.stringify(props) === JSON.stringify(this.#props)) return;
+    this.#props = props;
+    if (props !== null) this.#begin();
+    this.#soon();
+  }
+
+  /** The text typed and not yet submitted, from the page's store: in the copy within 300 ms, as the body is (M3D-ASTRA-06). */
+  drafts(drafts: CopyDrafts | null): void {
+    if (this.#ended || JSON.stringify(drafts) === JSON.stringify(this.#drafts)) return;
+    this.#drafts = drafts;
+    if (drafts !== null) this.#begin();
+    this.#soon();
+  }
+
+  /**
+   * A body save goes: the copy records it as the pending save, exactly as
+   * sent, before it goes, so a reload resends it rather than saving its
+   * edits again from an older base. False when the copy found its sign-in
+   * or its page moved on, and then nothing goes.
+   */
+  async sending(req: SaveRequest): Promise<boolean> {
+    if (this.#ended) return false;
+    this.#pending = req;
+    this.#pendingDoc = this.#docs.get(req.saveId) ?? null;
+    this.#begin();
+    const result = await this.flush();
+    return !this.#ended && result !== "ended" && result !== "taken" && result !== "gone";
+  }
+
+  /**
+   * A body save's answer. Saved, the copy forgets the save and what it
+   * carried. A conflict or a refusal keeps its edits as the body since,
+   * marked so the page says why. A temporary failure or a sign-in that
+   * ended elsewhere keeps the save to go again unchanged.
+   */
+  answered(saveId: string, outcome: SaveOutcome): void {
+    if (this.#ended || this.#pending?.saveId !== saveId) return;
+    const carried = this.#pendingDoc;
+    switch (outcome.kind) {
+      case "saved":
+        this.#ackRev = outcome.bodyRev;
+        this.#ackDoc = carried;
+        this.#pending = null;
+        this.#pendingDoc = null;
+        this.#docs.delete(saveId);
+        this.#stuck = null;
+        break;
+      case "temporary":
+      case "signed_out":
+        return;
+      case "conflict":
+      case "refused": {
+        this.#latest ??= carried;
+        this.#pending = null;
+        this.#pendingDoc = null;
+        this.#stuck = outcome.kind === "conflict" ? "conflict" : stuckBy(outcome.code);
+        break;
+      }
+    }
+    void this.flush();
+  }
+
+  /** **Keep my version** after a conflict: the page no longer waits on the person. */
+  keptMine(): void {
+    if (this.#stuck === "conflict") this.#stuck = null;
+  }
+
+  /** Field values the page's type no longer has, kept apart from the rest until the person copies or discards them (M3-ASTRA-10). */
+  keep(fields: readonly KeptField[]): void {
+    if (this.#ended || fields.length === 0) return;
+    const keys = new Set(fields.map((f) => f.key));
+    const kept = [...this.#kept.filter((k) => !keys.has(k.key)), ...fields];
+    // Within the record's bound, which no page reaches (a unit test pins it), so a copy never fails its own shape and
+    // goes whole. Past it the oldest go, and the page says so with a line, never silently (M3D-ASTRA-19).
+    if (kept.length > MAX_KEPT && !this.#lines.includes(EDITOR_WORDS.keptDropped)) this.#lines = [...this.#lines, EDITOR_WORDS.keptDropped].slice(-MAX_LINES);
+    this.#kept = kept.slice(-MAX_KEPT);
+    this.#begin();
+    void this.flush();
+  }
+
+  /** **Discard** for a field value kept apart. */
+  dropKept(key: string): void {
+    this.#kept = this.#kept.filter((k) => k.key !== key);
+    void this.flush();
+  }
+
+  /** The lines the copy keeps for the page's next opening, such as one added as it shows. */
+  lines(): readonly string[] {
+    return this.#lines;
+  }
+
+  /** The lines the copy kept for this opening have shown. */
+  linesShown(): void {
+    if (this.#lines.length === 0) return;
+    this.#lines = [];
+    void this.flush();
+  }
+
+  /** Writes the copy now, as a handoff or a page that closes needs, answering what the device said. */
+  async flush(): Promise<WriteResult> {
+    this.#cancel?.();
+    this.#cancel = null;
+    if (this.#ended) return "ended";
+    const result = await this.#deps.store.write(this.#deps.guard, () => this.edits());
+    if (this.#ended) return result;
+    this.#last = result;
+    if (this.edits() === null) this.#at = null;
+    if (result === "ended" || result === "taken" || result === "gone") {
+      this.end();
+      this.#deps.stopped(result);
+    }
+    this.#deps.changed();
+    return result;
+  }
+
+  /** The page closes with this tab's last writes answered: the copy is written a last time, then the page is let go. */
+  async close(): Promise<WriteResult> {
+    const result = await this.flush();
+    if (this.#ended) return result;
+    this.end();
+    return this.#deps.store.release(this.#deps.guard);
+  }
+
+  /** **Discard my changes**: the copy goes, and with it the edits this tab kept. */
+  async discard(): Promise<WriteResult> {
+    this.end();
+    return this.#deps.store.discard(this.#deps.guard);
+  }
+
+  /** Stops for good: no write follows, whatever answers later. */
+  end(): void {
+    this.#ended = true;
+    this.#cancel?.();
+    this.#cancel = null;
+  }
+
+  #begin(): void {
+    this.#at ??= this.#deps.now();
+  }
+
+  #soon(): void {
+    if (this.#cancel !== null || this.#ended) return;
+    this.#cancel = this.#deps.schedule(() => {
+      this.#cancel = null;
+      void this.flush();
+    }, COPY_WRITE_MS);
+  }
+}
+
+/** The mark a refusal leaves on a copy, so the page and the header say why it waits. */
+export function stuckBy(code: string): Stuck | null {
+  switch (code) {
+    case "read_only":
+      return "read_only";
+    case "campaign_archived":
+      return "archived";
+    case "page_in_trash":
+      return "trashed";
+    default:
+      return "refused";
+  }
+}
+
+/** A kept field value's label, from the first type that has the key, since the type the value was typed for is gone. */
+export function keptLabel(key: string): string {
+  for (const type of PAGE_TYPE_KEYS) {
+    const label = fieldOf(type, key)?.label;
+    if (label !== undefined) return label;
+  }
+  const words = key.replace(/_/g, " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}

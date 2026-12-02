@@ -313,8 +313,8 @@ export async function getPage(session: string, campaignId: string, pageId: strin
 }
 
 /** A writer's change to the title, Other names or fields, which answers the properties and the link map. */
-export function setPageProperties(session: string, campaignId: string, pageId: string, body: PropertiesInput): Promise<{ properties: PageProperties; links: LinkMap }> {
-  return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/properties`, body, bound(session));
+export function setPageProperties(session: string, campaignId: string, pageId: string, body: PropertiesInput, signal?: AbortSignal): Promise<{ properties: PageProperties; links: LinkMap }> {
+  return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/properties`, body, bound(session), signal);
 }
 
 /** **Change type**, which answers the fields it dropped beside the properties. */

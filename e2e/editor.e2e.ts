@@ -242,6 +242,31 @@ async function storedJson(pageId: string): Promise<string> {
 }
 
 /** That a page met no policy violation and logged no error, before its context closes. */
+/**
+ * Makes this tab's device refuse to write a copy that holds unsaved edits,
+ * as a full one does, so its holder cannot hand the page over (section
+ * 5.6). Its claims on pages, which hold none, still write.
+ */
+async function refuseCopies(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const proto = (globalThis as unknown as { Storage: { prototype: Record<string, unknown> } }).Storage.prototype;
+    const setItem = proto.setItem as (this: unknown, key: string, value: string) => void;
+    proto.realSetItem = setItem;
+    proto.setItem = function (this: unknown, key: string, value: string) {
+      if (key.startsWith("hoard.draft.") && !value.includes('"edits":null')) throw new Error("This device is full.");
+      setItem.call(this, key, value);
+    };
+  });
+}
+
+/** Undoes `refuseCopies()`. */
+async function keepCopies(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const proto = (globalThis as unknown as { Storage: { prototype: Record<string, unknown> } }).Storage.prototype;
+    proto.setItem = proto.realSetItem;
+  });
+}
+
 async function clean(page: Page, watch?: ConsoleWatch): Promise<void> {
   assert.deepEqual(await violations(page), [], "no securitypolicyviolation");
   if (watch) assert.deepEqual(watch.errors.filter((e) => !e.includes("Failed to load resource")), []);
@@ -697,7 +722,7 @@ describe("read only", () => {
 });
 
 describe("one person at a time", () => {
-  test("two tabs pass the lock with Edit here once the holder's save lands, and a holder that cannot answer loses it to Discard and edit here", async () => {
+  test("two tabs pass the lock with Edit here, the holder's newest typing handed over in the copy on the device, and a holder that cannot keep it or answer loses it to Discard and edit here", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
     const made = await newPage(dm, campaign.id, "lore", "Two tabs");
@@ -709,22 +734,26 @@ describe("one person at a time", () => {
       await second.getByText("This page is open for editing in another tab.").waitFor();
       assert.equal(await editorOf(second).getAttribute("contenteditable"), "false");
       await shots.take(second, "m3c-other-tab-1280");
-      // The holder types, and Edit here comes before its save would: the holder saves first, then lets go.
+      // The holder types, and Edit here comes before its save would: the holder puts its typing in the copy and lets go,
+      // and the second tab sends it.
       await editorOf(first).click();
       await first.keyboard.type("Written in the first tab.");
       await second.getByRole("button", { name: "Edit here" }).click();
       await first.getByText("Editing moved to another tab.").waitFor();
       await second.getByRole("button", { name: "Bold", exact: true }).waitFor();
       await editorOf(second).getByText("Written in the first tab.").waitFor();
-      assert.ok((await storedJson(made.id)).includes("Written in the first tab."));
+      await waitFor("stored from the second tab", async () => (await storedJson(made.id)).includes("Written in the first tab.") || null);
       assert.equal(await editorOf(first).getAttribute("contenteditable"), "false");
-      // The second tab writes, and its saves fail: it cannot finish them, so it keeps the page, and the first may take it.
+      await saved(second);
+      // The second tab writes, and its device refuses the copy: it cannot hand its typing over, so it keeps the page, and
+      // the first may take it.
+      await refuseCopies(second);
       await editorOf(second).click();
       await second.keyboard.press("End");
       await second.route("**/body", (route) => route.fulfill({ status: 503, contentType: "application/json", body: '{"error":"internal"}' }));
       await second.keyboard.type(" Lost in the second.");
       await first.getByRole("button", { name: "Edit here" }).click();
-      await first.getByText("The other tab couldn't save its newest changes.").waitFor();
+      await first.getByText("The other tab couldn't keep its newest changes on this device.").waitFor();
       await second.getByRole("button", { name: "Bold", exact: true }).waitFor();
       assert.equal(await editorOf(second).getAttribute("contenteditable"), "true", "the holder keeps the page");
       await first.getByRole("button", { name: "Discard and edit here" }).click();
@@ -736,6 +765,7 @@ describe("one person at a time", () => {
       assert.equal(await editorOf(second).getAttribute("contenteditable"), "false");
       assert.equal(await editorOf(first).getByText("Lost in the second.").count(), 0);
       await second.unrouteAll({ behavior: "wait" });
+      await keepCopies(second);
       // The first tab writes, then freezes for 5 seconds, as a busy tab cannot answer: after 2 the second offers to take the page.
       await editorOf(first).click();
       await first.keyboard.press("End");
@@ -747,7 +777,7 @@ describe("one person at a time", () => {
       });
       const before = Date.now();
       await second.getByRole("button", { name: "Edit here" }).click();
-      await second.getByText("The other tab couldn't save its newest changes.").waitFor();
+      await second.getByText("The other tab couldn't keep its newest changes on this device.").waitFor();
       assert.ok(Date.now() - before >= 1_900, "it waited 2 seconds for an answer");
       await second.getByRole("button", { name: "Discard and edit here" }).click();
       await second.getByRole("button", { name: "Edit here anyway" }).click();
@@ -786,12 +816,13 @@ describe("one person at a time", () => {
       const title = first.getByRole("textbox", { name: "Title" });
       await title.fill("Held title");
       await title.press("Enter");
+      // Its device refuses the copy too, so it cannot hand the page over, and the second tab takes it.
+      await refuseCopies(first);
       await editorOf(first).click();
       await first.keyboard.type("Queued body.");
       await sleep(1_500);
-      // It cannot finish its saves, so it refuses the handoff, and the second tab takes the page.
       await second.getByRole("button", { name: "Edit here" }).click();
-      await second.getByText("The other tab couldn't save its newest changes.").waitFor({ timeout: 20_000 });
+      await second.getByText("The other tab couldn't keep its newest changes on this device.").waitFor({ timeout: 20_000 });
       await second.getByRole("button", { name: "Discard and edit here" }).click();
       await second.getByRole("button", { name: "Edit here anyway" }).click();
       await second.getByRole("button", { name: "Bold", exact: true }).waitFor();
@@ -819,23 +850,34 @@ describe("one person at a time", () => {
       await first.getByRole("button", { name: "Bold", exact: true }).waitFor();
       const second = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
       await second.getByText("This page is open for editing in another tab.").waitFor();
-      // The holder's save never lands, so it is still finishing when it answers, and it freezes for 16 seconds right
-      // after, so its own 10-second bound cannot run.
+      // The holder's save never lands, and it freezes for 16 seconds right after it answers, before it can write its
+      // copy and let go, so neither the copy nor its own 10-second bound can end the wait. The holder asks for
+      // hoard.storage for its copy write in the same task as its answer, and either can reach it first, so the page
+      // holds hoard.storage itself until the freeze ends: the copy write always waits behind the freeze.
       await first.route("**/body", () => undefined);
       await editorOf(first).click();
       await first.keyboard.type("Never finished.");
       const account = await first.evaluate(() => fetch("/api/account").then((r) => r.json() as Promise<{ account: { id: string } }>).then((a) => a.account.id));
-      await first.evaluate((name) => {
+      await first.evaluate(async (name) => {
+        const w = globalThis as unknown as { navigator: { locks: { request(name: string, run: () => Promise<void>): Promise<void> } } };
+        let release = () => {};
+        await new Promise<void>((held) => {
+          void w.navigator.locks.request("hoard.storage", () => {
+            held();
+            return new Promise<void>((resolve) => (release = resolve));
+          });
+        });
         const channel = new BroadcastChannel(name);
         channel.onmessage = (event) => {
           if ((event.data as { kind?: string } | null)?.kind !== "ack") return;
           const until = Date.now() + 16_000;
           while (Date.now() < until);
+          release();
         };
       }, `hoard.page.${account}.${made.id}`);
       const before = Date.now();
       await second.getByRole("button", { name: "Edit here" }).click();
-      await second.getByText("The other tab couldn't save its newest changes.").waitFor({ timeout: 25_000 });
+      await second.getByText("The other tab couldn't keep its newest changes on this device.").waitFor({ timeout: 25_000 });
       const waited = Date.now() - before;
       assert.ok(waited >= 11_500 && waited < 15_500, `it gave up after its own 12 seconds, while the holder was still frozen, not after ${waited} ms`);
       await second.getByRole("button", { name: "Discard and edit here" }).click();
@@ -864,7 +906,7 @@ describe("one person at a time", () => {
       await saved(a.page);
       await editorOf(b.page).tap();
       await b.page.keyboard.type("Ash's words.");
-      await b.page.getByText("This page changed somewhere else while you were writing. Your version is still in this tab.").waitFor();
+      await b.page.getByText("This page changed somewhere else while you were writing. Your version is kept on this device.").waitFor();
       assert.equal(await status(b.page), "Not saved");
       await layoutOk(b.page, PHONE, "conflict");
       await b.page.getByRole("button", { name: "Keep my version" }).tap();
@@ -872,7 +914,7 @@ describe("one person at a time", () => {
       assert.ok((await storedJson(made.id)).includes("Ash's words."));
       assert.equal((await stored(made.id)).rev, 2);
       await a.page.keyboard.type(" More from Bree.");
-      await a.page.getByText("This page changed somewhere else while you were writing. Your version is still in this tab.").waitFor();
+      await a.page.getByText("This page changed somewhere else while you were writing. Your version is kept on this device.").waitFor();
       await a.page.getByRole("button", { name: "Use the newer page" }).click();
       await a.page.getByText("Load the newer page and delete your changes?").waitFor();
       await a.page.getByRole("button", { name: "Delete my changes" }).click();
@@ -934,7 +976,7 @@ describe("one person at a time", () => {
 });
 
 describe("autosave", () => {
-  test("an edit made offline reads Offline and saves on reconnect, and a server error, a busy server and an answer that is not JSON retry with their words", async () => {
+  test("an edit made offline reads Offline, saved on this device and saves on reconnect, and a server error, a busy server and an answer that is not JSON retry with their words", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
     const made = await newPage(dm, campaign.id, "lore", "Flaky");
@@ -944,7 +986,7 @@ describe("autosave", () => {
       await editorOf(page).tap();
       await context.setOffline(true);
       await page.keyboard.type("Written offline.");
-      await waitFor("Offline", async () => (await status(page)) === "Offline");
+      await waitFor("Offline", async () => (await status(page)) === "Offline, saved on this device");
       await layoutOk(page, PHONE, "offline");
       await context.setOffline(false);
       await saved(page);
@@ -971,13 +1013,13 @@ describe("autosave", () => {
       await page.unrouteAll({ behavior: "wait" });
       await db.query("update pages set trashed_at = now() where id = $1", [made.id]);
       await page.keyboard.type(" Too late.");
-      await page.getByText("This page was moved to the trash while you were writing, so your last changes aren't saved.").waitFor();
+      await page.getByText("This page was moved to the trash while you were writing, so your last changes aren't saved. They're kept on this device.").waitFor();
       assert.equal(await status(page), "Not saved");
       // The page reads itself again and shows read only, the words and the unsaved text still there to copy.
       await page.getByRole("button", { name: "Copy my text" }).waitFor();
       await waitFor("read only", async () => (await editorOf(page).getAttribute("contenteditable")) === "false");
       await editorOf(page).getByText("Too late.", { exact: false }).waitFor();
-      await page.getByText("This page was moved to the trash while you were writing, so your last changes aren't saved.").waitFor();
+      await page.getByText("This page was moved to the trash while you were writing, so your last changes aren't saved. They're kept on this device.").waitFor();
       // A newer body saved elsewhere, read when the tab comes back, leaves the text written here on the screen.
       const elsewhere = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Elsewhere." }] }] };
       await db.query("update pages set body = $2::jsonb, body_rev = body_rev + 1 where id = $1", [made.id, JSON.stringify(elsewhere)]);
@@ -1097,10 +1139,13 @@ describe("autosave", () => {
       page.on("request", (req) => {
         if (req.url().endsWith("/body")) void req.headerValue("cookie").then((cookie) => sent.push(cookie));
       });
+      // The copy on the device holds the waiting save, so Sign out asks first, and its step deletes the copy.
       await page.getByRole("button", { name: "Account: Bree" }).click();
       await page.getByRole("button", { name: "Sign out" }).click();
+      await page.getByRole("button", { name: "Sign out anyway" }).click();
       await page.waitForURL(`${server.origin}/signin`);
       const before = sent.length;
+      assert.deepEqual(await page.evaluate(() => Object.keys((globalThis as unknown as { localStorage: Storage }).localStorage).filter((k) => k.startsWith("hoard."))), []);
       // From here a save would reach the server, under whichever cookie the device holds.
       await page.unrouteAll({ behavior: "wait" });
       await page.getByLabel("Email", { exact: true }).fill(codm.email);
@@ -1254,7 +1299,7 @@ describe("autosave", () => {
       // Within the second a save waits for, the tab reads the page again and finds it in the trash.
       await db.query("update pages set trashed_at = now() where id = $1", [made.id]);
       await shownAgain(page);
-      await page.getByText("This page was moved to the trash while you were writing, so your last changes aren't saved.").waitFor();
+      await page.getByText("This page was moved to the trash while you were writing, so your last changes aren't saved. They're kept on this device.").waitFor();
       await page.getByRole("button", { name: "Copy my text" }).waitFor();
       assert.equal(await status(page), "Not saved");
       await editorOf(page).getByText("Unsent words.").waitFor();
@@ -1266,7 +1311,7 @@ describe("autosave", () => {
     }
   });
 
-  test("a sign-in as another DM in another tab, while a body save is held, stores none of it, and the page says another sign-in took over and keeps nothing it read (D-261202-34, M3B-ASTRA-18)", async () => {
+  test("a sign-in as another DM that this tab never hears of, as from a tab of an older version, while a body save is held, stores none of it, and the page says another sign-in took over and keeps nothing it read (D-261202-34, M3B-ASTRA-18)", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const other = await signedUpAccount(server, { email: newAddress("dm"), displayName: "Esk" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
@@ -1294,16 +1339,11 @@ describe("autosave", () => {
       });
       await page.keyboard.type(" Typed before the switch.");
       await out;
-      // Another tab of the same browser signs out and in as the other DM, which changes the cookie both tabs send.
-      const second = await context.newPage();
-      await second.goto(`${server.origin}/campaigns`);
-      await second.getByRole("button", { name: "Account: Bree" }).click();
-      await second.getByRole("button", { name: "Sign out" }).click();
-      await second.waitForURL(`${server.origin}/signin`);
-      await second.getByLabel("Email", { exact: true }).fill(other.email);
-      await second.getByLabel("Password", { exact: true }).fill(other.password);
-      await second.getByRole("button", { name: "Sign in" }).click();
-      await second.waitForURL((url) => url.pathname !== "/signin");
+      // Bree signs out and the other DM signs in, which changes the cookie this tab sends, by a tab that tells this one
+      // nothing, as one of an older version would. A tab of this version tells it at once (e2e/copies.e2e.ts), and the
+      // server's refusal is what stays when it cannot.
+      await db.query("delete from auth_sessions where user_id = (select id from users where email = $1)", [dm.email]);
+      await useSession(context, server, other);
       release();
       await page.getByText("Another sign-in took over this device, so this page stopped. Reload to carry on.").waitFor();
       await page.unrouteAll({ behavior: "wait" });
@@ -1349,7 +1389,7 @@ describe("text kept across a change of access", () => {
           });
           await shownAgain(page);
         }
-        await page.getByText("This campaign was archived while you were writing, so your last changes aren't saved.").waitFor();
+        await page.getByText("This campaign was archived while you were writing, so your last changes aren't saved. They stay on this device until a DM reopens it.").waitFor();
         await editorOf(page).getByText("Saved first. Written as it was archived.").waitFor();
         await page.getByRole("button", { name: "Copy my text" }).waitFor();
         assert.equal(await status(page), "Not saved");
@@ -1358,14 +1398,15 @@ describe("text kept across a change of access", () => {
         await page.unrouteAll({ behavior: "wait" });
         await layoutOk(page, LAPTOP, `kept-archive-${first}`);
         // Reopened, editing comes back over the kept text, which saves from the revision it builds on: as it is when
-        // nothing changed meanwhile, and as a conflict when another device saved the page meanwhile (M3C-OPUS-7).
+        // nothing changed meanwhile, and as a conflict when another device saved the page meanwhile (M3C-OPUS-7). The
+        // copy on the device holds it too, and the tab shown again sends it, the editor waiting for that send.
         const other = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Another device's words." }] }] };
         if (first === "save") await seedBody(made.id, other);
         await db.query("update campaigns set archived_at = null where id = $1", [campaign.id]);
         await shownAgain(page);
         await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
         if (first === "save") {
-          await page.getByText("This page changed somewhere else while you were writing. Your version is still in this tab.").waitFor();
+          await page.getByText("This page changed somewhere else while you were writing. Your version is kept on this device.").waitFor();
           await editorOf(page).getByText("Saved first. Written as it was archived.").waitFor();
           assert.ok((await storedJson(made.id)).includes("Another device's words."), "the kept text did not overwrite the newer page");
         } else {
@@ -1396,7 +1437,7 @@ describe("text kept across a change of access", () => {
       const rev = (await stored(own.id)).rev;
       await setRole("viewer");
       await page.keyboard.type(" Written as a Viewer.");
-      await page.getByText("You can't edit this page any more, so your last changes aren't saved.").waitFor();
+      await page.getByText("You can't edit this page any more. Your unsaved changes are kept on this device.").waitFor();
       await editorOf(page).getByText("Saved first. Written as a Viewer.").waitFor();
       await page.getByRole("button", { name: "Copy my text" }).waitFor();
       assert.equal(await status(page), "Not saved");
@@ -1471,7 +1512,7 @@ describe("text kept across a change of access", () => {
       await saved(page);
       await setRole("viewer");
       await page.keyboard.type(" Kept through Edit here.");
-      await page.getByText("You can't edit this page any more, so your last changes aren't saved.").waitFor();
+      await page.getByText("You can't edit this page any more. Your unsaved changes are kept on this device.").waitFor();
       await setRole("player");
       const other = await openPage(context, `/c/${campaign.id}/pages/${own.id}`);
       await other.getByRole("button", { name: "Bold", exact: true }).waitFor();
@@ -1629,8 +1670,10 @@ describe("text kept across a change of access", () => {
           // Left with the save still out, which the closed page's store keeps until it is answered, then signed out.
           await page.getByRole("article").getByRole("link", { name: "Lore", exact: true }).click();
           await page.waitForURL((url) => !url.pathname.includes("/pages/"));
+          // The page's copy on the device holds the save still out, so Sign out asks first, and its step deletes the copy.
           await page.getByRole("button", { name: "Account: Bree" }).click();
           await page.getByRole("button", { name: "Sign out" }).click();
+          await page.getByRole("button", { name: "Sign out anyway" }).click();
           await page.waitForURL(`${server.origin}/signin`);
           await page.getByLabel("Email", { exact: true }).fill(next.email);
           await page.getByLabel("Password", { exact: true }).fill(next.password);

@@ -1,18 +1,29 @@
 import type { Editor } from "@tiptap/core";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { EditorContent, useEditor } from "@tiptap/react";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { editorExtensions } from "#shared/editor/extensions.ts";
 import type { BodyJson } from "#shared/editor/check.ts";
 import type { Page } from "#shared/pages.ts";
+import type { PageType } from "#shared/pageTypes.ts";
 import { Button } from "../components/Button.tsx";
 import { EDIT_FIXES, loadsShownBody, type Halt, type SaveOutcome, type SaveRequest } from "../lib/autosave.ts";
-import { EDITOR_WORDS, haltWords, statusWords, waitingWords } from "../lib/editorWords.ts";
+import { copyForgotten, device } from "../lib/device.ts";
+import type { Edits, KeptField } from "../lib/deviceStore.ts";
+import { fencedAsk, fenceNow, stands, type Fence } from "../lib/fence.ts";
+import { Hold } from "../lib/hold.ts";
+import { EDITOR_WORDS, haltWords, keptFieldWords, statusWords, waitingWords } from "../lib/editorWords.ts";
 import { dropKept, onKept, peekKept, type Kept } from "../lib/keptText.ts";
+import { PageCopy, type Carried } from "../lib/pageCopy.ts";
 import { sizeNote } from "../lib/pageSize.ts";
+import { unsentDrafts, unsentProperties } from "../lib/pageState.ts";
+import type { PageStore } from "../lib/pageStore.ts";
 import { sessionGeneration, sessionState, signedOut } from "../lib/session.ts";
 import { color, font, leading, radius, space, touch } from "../lib/theme.ts";
 import "../editor.css";
 import { addTextAtEnd, startingContent } from "./content.ts";
+import { followProps, type Replay } from "../lib/copyProps.ts";
+import { copyBody, discardCopy, keptBody, keptText, nodeOf, readCopy, takeUpCopy, type TakenCopy } from "./deviceCopy.ts";
 import { FormattingBar, PHONE_BAR_SPACE } from "./FormattingBar.tsx";
 import { locksSupported, PageLock, pageLockName } from "./pageLock.ts";
 import { HoardEditor, type PasteLine } from "./plugins.ts";
@@ -30,6 +41,14 @@ import { SlashMenuView } from "./SlashMenuView.tsx";
  * Every other page renders read only: a page in the trash, an archived
  * campaign's, every page a Viewer opens, a browser without Web Locks, and
  * a page another tab is editing, which offers **Edit here**.
+ *
+ * The tab that edits a page keeps its unsaved edits on the device
+ * (section 5.6): it takes up the page's copy with the lock, opens on its
+ * body and resends its pending save first, writes the copy as it goes,
+ * hands it to another tab on **Edit here**, and leaves it for the next
+ * opening when a save cannot go. A page shown read only that keeps a copy
+ * shows the copy's text, with **Copy my text** and, for a role that no
+ * longer writes, **Discard my changes**.
  */
 
 /** What the row under the page's title shows at its end: the save status and, after a temporary failure, what waits. */
@@ -52,14 +71,24 @@ type Mode =
   /** This tab handed the page to another. */
   | "moved"
   /** Another tab took the lock from this one. */
-  | "stolen";
+  | "stolen"
+  /** A take-up whose sign-in moved while it waited let the page go (M3D-SEC-12). */
+  | "dropped";
+
+/** The page's lock as one run of the lock's effect holds it: `here` ends as that run's cleanup does. */
+type Held = { lock: PageLock; here: Hold };
 
 export type PageEditorProps = {
   /** The page as the page screen shows it now, which a read or a save of this editor's may have moved on since it opened. */
   page: Page;
+  campaignId: string;
   /** Whether the reader may write the page now: a writer's page, out of the trash, in an open campaign. */
   canEdit: boolean;
+  /** Why the page shows read only, when it does for a reason a copy kept on this device must say: null otherwise. */
+  readOnly: ReadOnlyWhy | null;
   narrow: boolean;
+  /** The page screen's store, whose writes the page's copy follows while this tab keeps it. */
+  store: PageStore;
   /**
    * Reads the page through the page screen, which numbers its reads and
    * writes so an older answer never shows: the page as it is now, or null
@@ -100,16 +129,25 @@ function accountId(): string | null {
   return state.status === "ready" ? (state.account?.id ?? null) : null;
 }
 
-export default function PageEditor({ page: latest, canEdit, narrow, read, saveBody, beforeClose, onStatus, campaignMoved, keepKey, keep }: PageEditorProps) {
+/** Whether this device keeps unsaved edits of the page in its copy, beside text kept in the tab. */
+function copyHeld(pageId: string): boolean {
+  const account = accountId();
+  return account !== null && readCopy(account, pageId) !== null;
+}
+
+export default function PageEditor({ page: latest, campaignId, canEdit, readOnly, narrow, store, read, saveBody, beforeClose, onStatus, campaignMoved, keepKey, keep }: PageEditorProps) {
   // The sign-in this editor opened under: what it keeps is that sign-in's, and nothing of it outlives it (M3C-ASTRA-08).
   const [signIn] = useState(sessionGeneration);
   // Text the page's last editor in this tab could not save opens here again, read only with the line that says why,
-  // as after a change of role or archive, whose check closes the editor (M3C-ASTRA-01).
+  // as after a change of role or archive, whose check closes the editor (M3C-ASTRA-01). The page's copy on the
+  // device keeps that text across reloads too, and when this tab takes the page up again the copy is what it sends.
   const [restored] = useState(() => peekKept(keepKey, signIn));
   const [current, setCurrent] = useState(() => ({ page: restored ? { ...latest, body: restored.doc } : latest, generation: 0 }));
   // A refusal that means the campaign or the role changed shows the campaign as it is now. The page reads itself
-  // again too, and shows read only, so the line that says why stays over the text that wasn't saved.
+  // again too, and shows read only, so the line that says why stays over the text that wasn't saved. Whether the
+  // device keeps that text too decides the line's words.
   const [stopped, setStopped] = useState<Halt | null>(restored?.halt ?? null);
+  const [stoppedKept, setStoppedKept] = useState(() => restored === null || copyHeld(latest.id));
   const stoppedRef = useRef(stopped);
   stoppedRef.current = stopped;
   /** The revision the text shown after a stop builds on, so saving it again conflicts when the page moved on meanwhile. */
@@ -121,9 +159,23 @@ export default function PageEditor({ page: latest, canEdit, narrow, read, saveBo
   const [mode, setMode] = useState<Mode>(canEdit ? "taking" : "read");
   const [session, setSession] = useState<PageSession | null>(null);
   const [confirming, setConfirming] = useState<"use_newer" | "discard" | null>(null);
-  const lockRef = useRef<PageLock | null>(null);
+  const lockRef = useRef<Held | null>(null);
   const sessionRef = useRef<PageSession | null>(null);
   sessionRef.current = session;
+  // The page's copy on the device (section 5.6): taken up with the page's lock, kept while this tab edits the page.
+  const takenRef = useRef<TakenCopy | null>(null);
+  const copyRef = useRef<PageCopy<ProseMirrorNode> | null>(null);
+  // The copy's properties sent again and not yet stored, which a copy made for another body on the hold keeps.
+  const replayRef = useRef<Replay | null>(null);
+  // The body the server stored as the page was read, beside a copy's that the editor opened on.
+  const serverBody = useRef<unknown>(latest.body);
+  const titleRef = useRef(latest.title);
+  titleRef.current = latest.title;
+  // What the copy kept for this opening: field values the type no longer has, and lines.
+  const [kept, setKept] = useState<KeptField[]>([]);
+  const [lines, setLines] = useState<string[]>([]);
+  // A copy kept for a page this tab shows read only, with its text to copy (OPUS-9).
+  const [readCopyEdits, setReadCopy] = useState<Edits | null>(null);
   const mounted = useRef(true);
   useEffect(
     () => () => {
@@ -142,11 +194,54 @@ export default function PageEditor({ page: latest, canEdit, narrow, read, saveBo
    * text saves from the revision it builds on and meets a conflict when the
    * page moved on (M3C-OPUS-11).
    */
-  const reload = async (replaceKept: boolean): Promise<boolean> => {
+  const reload = async (replaceKept: boolean, fence: Fence | null = null): Promise<boolean> => {
     const page = await read();
-    if (page === null) return false;
+    if (page === null || (fence !== null && !stands(fence))) return false;
+    serverBody.current = page.body;
     if (replaceKept || stoppedRef.current === null) setCurrent((c) => ({ page, generation: c.generation + 1 }));
     return true;
+  };
+
+  /**
+   * Takes up the page's copy with the lock: the editor opens on its body,
+   * and shows what it kept for this opening. Under the take-up's `fence`:
+   * once the hold went to another tab, or the sign-in moved, while it
+   * waited, nothing is taken and nothing shows (M3D-ASTRA-17), and the
+   * answer is false.
+   */
+  const takeUp = async (account: string, fence: Fence): Promise<boolean> => {
+    const taken = await takeUpCopy(account, latest.id, fence);
+    if (!stands(fence)) return false;
+    takenRef.current = taken;
+    const body = copyBody(taken?.edits ?? null);
+    if (body !== null) setCurrent((c) => ({ page: { ...c.page, body }, generation: c.generation + 1 }));
+    setKept(taken?.edits?.kept ?? []);
+    setLines(taken?.edits?.lines ?? []);
+    return true;
+  };
+
+  /**
+   * Edits the page, at the end of a take-up whose fence still stands after
+   * every wait (M3D-ASTRA-17, M3D-R3-OPUS-3). The fence was taken before
+   * the lock was asked for and holds `acquisition`, the one the take-up
+   * got. One whose fence fell while this run still holds that acquisition,
+   * as after a sign-out the server refused, which publishes the sign-in
+   * again under a new mark, takes nothing up under the new one: it lets
+   * the page go, and the page offers **Edit here** again (M3D-SEC-12).
+   */
+  const takeUpAndEdit = async (account: string, fence: Fence, held: Held, acquisition: Hold, replaceKept: boolean | null): Promise<void> => {
+    if (replaceKept !== null) await reload(replaceKept, fence);
+    if (stands(fence) && (await takeUp(account, fence))) return setMode("edit");
+    if (!acquisition.holds() || !held.here.holds()) return;
+    held.lock.letGo(acquisition);
+    setMode("dropped");
+  };
+
+  /** This tab no longer keeps the page's copy: another tab took the page, or the epoch moved. */
+  const letCopyGo = () => {
+    copyRef.current?.end();
+    copyRef.current = null;
+    store.keepCopies(null);
   };
 
   // The page's lock, held while this tab edits it (D-261202-27).
@@ -161,31 +256,51 @@ export default function PageEditor({ page: latest, canEdit, narrow, read, saveBo
       return;
     }
     const lock = new PageLock(pageLockName(account, latest.id), {
-      handOff: () => sessionRef.current?.finish() ?? Promise.resolve(true),
-      lost: (why) => setMode(why),
+      handOff: () => sessionRef.current?.handOff() ?? Promise.resolve(true),
+      lost: (why) => {
+        letCopyGo();
+        setMode(why);
+      },
     });
-    lockRef.current = lock;
-    let live = true;
-    void lock.tryTake().then(async (taken) => {
+    const here = new Hold();
+    const held: Held = { lock, here };
+    lockRef.current = held;
+    // Fenced before the lock is asked for, as this tab's own earlier hold may keep it a while (M3D-SEC-12).
+    void fencedAsk(here, () => lock.tryTake(), (acquisition) => acquisition).then(async ({ got }) => {
+      if (got === null) {
+        if (here.holds()) setMode("other_tab");
+        return;
+      }
       // After this tab's own earlier hold, whose last save may have landed after the page was read, the page is read again.
-      if (taken && lock.followedHere && live) await reload(false);
-      if (live) setMode(taken ? "edit" : "other_tab");
+      await takeUpAndEdit(account, got.fence, held, got.acquisition, lock.followedHere ? false : null);
     });
     return () => {
-      live = false;
+      here.end();
       lockRef.current = null;
       // The page closes: what was not yet sent goes once, and the tab keeps the lock until it lands, so a page left
       // a moment after typing keeps that typing, and the next tab to take it reads it. This cleanup runs before the session's.
       // When the whole screen closes, the store's close has already taken the session's last save (below).
       const leaving = sessionRef.current;
-      const closing = leaving ? leaving.close() : Promise.resolve(null);
+      const copy = copyRef.current;
+      copyRef.current = null;
+      const sent = leaving ? leaving.close() : Promise.resolve(null);
+      // The copy keeps what the last writes leave unacknowledged, once the store has sent them, then lets the page go.
+      const closing = sent.then(async (outcome) => {
+        if (copy !== null) {
+          await storeDone(store);
+          await copy.close();
+          store.keepCopies(null);
+        }
+        return outcome;
+      });
       closingRef.current = closing;
       lock.closeAfter(closing);
       // An editor still on screen, as when the page turned read only under it, says why the last edits it handed
       // over were refused, as for any refused save, and keeps them on screen to copy.
-      void closing.then((outcome) => {
+      void sent.then((outcome) => {
         if (!mounted.current || outcome?.kind !== "refused") return;
         keptBase.current = leaving?.storedRevision() ?? null;
+        setStoppedKept(copy !== null);
         setStopped(keptHalt(outcome, null));
       });
     };
@@ -202,6 +317,7 @@ export default function PageEditor({ page: latest, canEdit, narrow, read, saveBo
       if (sessionRef.current && !sessionRef.current.settled()) return;
       keptBase.current = entry.baseRev;
       setCurrent((c) => ({ page: { ...c.page, body: entry.doc }, generation: c.generation + 1 }));
+      setStoppedKept(copyHeld(latest.id));
       setStopped(entry.halt);
       dropKept(keepKey, signIn);
     });
@@ -228,16 +344,33 @@ export default function PageEditor({ page: latest, canEdit, narrow, read, saveBo
   // the store still takes writes, and the save goes with the store's others (D-261202-33).
   useEffect(() => beforeClose(() => void sessionRef.current?.close()), []);
 
+  // Another tab signed out or in, or this one signed out: this tab's copy and saves stop at once, before storage
+  // is cleared, and the screen around the editor closes (section 5.6).
+  useEffect(
+    () =>
+      device().epochs.onLost(() => {
+        copyRef.current?.end();
+        sessionRef.current?.end();
+        // The writes the copy held, and its properties sent again, go from the page's store too (M3D-SEC-03).
+        letCopyGo();
+      }),
+    [],
+  );
+
   // Autosave, while this tab edits the page, from the body the editor opened with: the editor's own
   // document, since ProseMirror compares documents of one schema, and the editor builds its own.
-  const [surface, setSurface] = useState<Editor | null>(null);
-  surfaceRef.current = surface;
+  // The editor on screen and the body it was made for: autosave starts only on the one made for the body shown now,
+  // so a copy taken up with the lock is never spent on the editor it is about to replace.
+  const [shownSurface, setSurface] = useState<{ editor: Editor; generation: number } | null>(null);
+  const surface = shownSurface?.generation === current.generation ? shownSurface.editor : null;
+  surfaceRef.current = shownSurface?.editor ?? null;
   useEffect(() => {
     if (mode !== "edit" || !surface) return;
     const since = sessionGeneration();
     // Editing that comes back over text kept after a stop, or over a body older than one this editor saved, starts
     // from the page's newest body, so that text counts as unsaved and never reads Saved. Kept text saves from the
-    // revision it builds on, so a page that moved on meanwhile meets it as a conflict (M3C-OPUS-7).
+    // revision it builds on, so a page that moved on meanwhile meets it as a conflict (M3C-OPUS-7). A copy taken up
+    // with edits to send stands in for both: autosave resumes from it instead.
     const kept = stoppedRef.current !== null;
     const behind = kept || known.current > current.page.bodyRev;
     let stored = surface.state.doc;
@@ -251,10 +384,65 @@ export default function PageEditor({ page: latest, canEdit, narrow, read, saveBo
     const rev = kept && keptBase.current !== null ? keptBase.current : behind ? latest.bodyRev : current.page.bodyRev;
     keptBase.current = null;
     setStopped(null);
-    const made = new PageSession({ rev, doc: stored, signedIn: () => sessionGeneration() === since, signedOut: () => signedOut(since), send: saveBody });
-    if (behind) made.edited(surface.state.doc);
+    let made: PageSession | null = null;
+    // The copy taken up with the lock goes to the first editor alone. A later one on the same hold, as after another
+    // device's newer body shown again, Use the newer page or kept text reloaded, gets a copy of its own on the same
+    // guard, made from the body shown, with the properties, the drafts and the kept values carried over, so the copy
+    // never keeps a body the editor no longer shows (M3D-ASTRA-03).
+    let taken = takenRef.current;
+    takenRef.current = null;
+    const previous = copyRef.current;
+    let carried: Carried | undefined;
+    if (taken === null && previous !== null && !previous.ended()) {
+      taken = { guard: previous.guard(), edits: null };
+      carried = previous.carry();
+      previous.end();
+    }
+    const opened = openCopy(taken, surface, { rev, doc: stored }, serverBody.current, campaignId, () => titleRef.current, carried, {
+      stopped: (why) => {
+        if (why === "ended") device().epochs.heard();
+        made?.end();
+        letCopyGo();
+        if (why === "taken" && mounted.current) setMode("stolen");
+        // The page's copy went with a `404` another flow met: the page is read, and says it is gone (M3D-R4-OPUS-3).
+        if (why === "gone") void read().then((page) => page !== null && mounted.current && setMode("stolen"));
+      },
+      changed: () => {
+        made?.copyChanged();
+        // Values kept apart as the copy's properties are answered show at once, not only at the next opening (M3D-R2-OPUS-2).
+        const now = copyRef.current?.carry().kept;
+        if (now !== undefined) setKept((shown) => (JSON.stringify(shown) === JSON.stringify(now) ? shown : now));
+        // So does a line the copy adds as it shows, as when it had to let a kept value go (M3D-ASTRA-19).
+        const added = copyRef.current?.lines() ?? [];
+        if (added.length > 0) setLines((shown) => (added.every((line) => shown.includes(line)) ? shown : [...shown, ...added.filter((line) => !shown.includes(line))]));
+      },
+    });
+    copyRef.current = opened.copy;
+    if (opened.copy !== null) {
+      const copy = opened.copy;
+      store.keepCopies({ sending: (req) => copy.sending(req), current: () => copy.current() });
+      // Lines show at this opening only.
+      copy.linesShown();
+      // A copy made for a later editor is written at once, so what the copy before it kept goes from the device.
+      if (carried !== undefined) void copy.flush();
+    } else store.keepCopies(null);
+    made = new PageSession({
+      rev: opened.rev,
+      doc: opened.resume ? surface.state.doc : stored,
+      signedIn: () => sessionGeneration() === since,
+      signedOut: () => signedOut(since),
+      send: saveBody,
+      copy: opened.copy,
+      ...(opened.resume ? { resume: opened.resume } : {}),
+    });
+    if (!opened.resume && behind) made.edited(surface.state.doc);
     setSession(made);
+    // A copy made for another body on the same hold sends nothing again: it keeps what the one before still had unstored.
+    const follower = opened.copy === null ? null : followProps(store, opened.copy, { props: taken?.edits?.props ?? null, drafts: taken?.edits?.drafts ?? null }, carried === undefined ? undefined : (replayRef.current ?? undefined));
+    replayRef.current = follower?.replay ?? null;
+    const stopProps = follower?.stop ?? null;
     return () => {
+      stopProps?.();
       setSession(null);
       known.current = Math.max(known.current, made.revision());
       // Another tab took the page, or the editor loaded another body: nothing more of this one is sent.
@@ -264,14 +452,40 @@ export default function PageEditor({ page: latest, canEdit, narrow, read, saveBo
 
   const view = useSyncExternalStore(session?.subscribe ?? noSubscribe, session?.view ?? noView);
   const halt = view?.halt ?? null;
+  const copyKept = view === null || view.copy !== "unkept";
+  // Property writes that met no answer wait for the connection whatever the body's state, so the status says offline
+  // for them too, and warns when the device could not keep them (M3D-ASTRA-07). A copy the device refused while it
+  // would hold properties, or text typed into them and not yet saved, as a field that never blurs, warns too,
+  // whatever the body and the connection say, since closing the tab loses them: offline as the body would, and online
+  // with words of its own that do not say offline.
+  const propsHeld = useSyncExternalStore(store.subscribe, () => store.snapshot().held.length > 0);
+  const propsUnsaved = useSyncExternalStore(store.subscribe, () => {
+    const s = store.snapshot();
+    return unsentProperties(s) !== null || unsentDrafts(s) !== null;
+  });
+  const browserOffline = useSyncExternalStore(onConnection, () => !navigator.onLine);
+  const propsUnkept = copyRef.current !== null && !copyKept && propsUnsaved;
 
+  // A page no longer available deletes its copy (section 5.6).
   useEffect(() => {
     if (halt?.kind === "refused" && MOVED_ON.includes(halt.code)) {
       keptBase.current = sessionRef.current?.revision() ?? null;
       setStopped(halt);
+      setStoppedKept(copyKept);
+      if (halt.code === "not_found" && copyRef.current !== null) {
+        // The page screen shows the page gone next, and says the unsaved changes went with it.
+        if (copyHeld(latest.id)) copyForgotten(latest.id);
+        void copyRef.current.discard();
+      }
       campaignMoved();
     }
   }, [halt]);
+
+  // A page shown read only that keeps a copy says so, with its text to copy or discard.
+  useEffect(() => {
+    const account = accountId();
+    setReadCopy(canEdit || account === null ? null : readCopy(account, latest.id));
+  }, [canEdit, latest.id]);
 
   // A newer body the page screen read, as it does when the tab is shown again, loads here, so a laptop left open meets
   // no conflict at its first keystroke. While the lock changes hands, Edit here reads and loads the page itself.
@@ -280,6 +494,7 @@ export default function PageEditor({ page: latest, canEdit, narrow, read, saveBo
     if (mode === "taking" || mode === "asking") return;
     const unsaved = (mode === "edit" && !sessionRef.current?.settled()) || stopped !== null;
     if (!loadsShownBody(latest.bodyRev, Math.max(known.current, sessionRef.current?.revision() ?? 0), unsaved)) return;
+    serverBody.current = latest.body;
     setCurrent((c) => ({ page: latest, generation: c.generation + 1 }));
   }, [latest.bodyRev, mode, session, stopped]);
 
@@ -293,39 +508,57 @@ export default function PageEditor({ page: latest, canEdit, narrow, read, saveBo
   useEffect(() => {
     // A session that stopped for good still says its last changes are not saved, over the page read only.
     if (mode !== "edit" || !view) return onStatus(stopped ? { words: statusWords("not_saved"), detail: null, tone: "warning" } : null);
-    const detail = view.status === "saving" && view.waiting ? waitingWords(view.waiting.why, view.waiting.at, now) : null;
-    onStatus({ words: statusWords(view.status), detail, tone: view.status === "not_saved" ? "warning" : "quiet" });
-  }, [mode, view, now, stopped]);
+    if (propsUnkept && !browserOffline && view.status !== "not_saved") return onStatus({ words: EDITOR_WORDS.propsUnkept, detail: null, tone: "warning" });
+    const status = view.status === "saved" && (propsHeld || propsUnkept) ? "offline" : view.status;
+    const detail = status === "saving" && view.waiting ? waitingWords(view.waiting.why, view.waiting.at, now, copyKept) : null;
+    // Offline with no copy on the device, closing the tab loses the text, so the status warns as Not saved does.
+    const warns = status === "not_saved" || (status === "offline" && !copyKept);
+    onStatus({ words: statusWords(status, copyKept), detail, tone: warns ? "warning" : "quiet" });
+  }, [mode, view, now, stopped, propsHeld, propsUnkept, browserOffline]);
   useEffect(() => () => onStatus(null), []);
 
-  /** **Edit here**, from a tab that shows the page read only. */
+  /** **Edit here**, from a tab that shows the page read only. Its fence is taken before it asks (M3D-SEC-12). */
   const editHere = async () => {
-    const lock = lockRef.current;
-    if (!lock) return;
+    const held = lockRef.current;
+    const account = accountId();
+    if (!held || account === null) return;
     setConfirming(null);
     setMode("asking");
-    const result = await lock.editHere();
-    if (result !== "granted") return setMode("refused");
-    await reload(false);
-    setMode("edit");
+    const { got } = await fencedAsk(held.here, () => held.lock.editHere(), (handoff) => (handoff.result === "granted" ? handoff.hold : null));
+    if (!held.here.holds()) return;
+    if (got === null) return setMode("refused");
+    // The other tab wrote its newest edits and its pending save to the copy, which this tab sends first.
+    await takeUpAndEdit(account, got.fence, held, got.acquisition, false);
   };
 
-  /** **Discard and edit here**, once its step is confirmed. */
+  /** **Discard and edit here**, once its step is confirmed. Its fence is taken before it asks (M3D-SEC-12). */
   const discardAndEditHere = async () => {
-    const lock = lockRef.current;
-    if (!lock) return;
+    const held = lockRef.current;
+    const account = accountId();
+    if (!held || account === null) return;
     setConfirming(null);
-    if (!(await lock.steal())) return;
-    await reload(true);
-    setMode("edit");
+    const { got } = await fencedAsk(held.here, () => held.lock.steal(), (acquisition) => acquisition);
+    if (got === null) return;
+    await takeUpAndEdit(account, got.fence, held, got.acquisition, true);
+  };
+
+  /** **Discard my changes**, for a copy this tab can no longer save: the copy goes, and the page shows as stored. */
+  const discardMine = async () => {
+    const account = accountId();
+    if (account === null) return;
+    if (!(await discardCopy(account, latest.id))) return;
+    setReadCopy(null);
+    setStopped(null);
+    serverBody.current = latest.body;
+    setCurrent((c) => ({ page: latest, generation: c.generation + 1 }));
   };
 
   const editable = mode === "edit" && session !== null && !(halt?.kind === "refused" && MOVED_ON.includes(halt.code)) && halt?.kind !== "signed_out";
 
   let notice: ReactNode = null;
   if (mode === "no_locks") notice = <Line>{EDITOR_WORDS.noLocks}</Line>;
-  else if (mode === "other_tab" || mode === "moved" || mode === "stolen" || mode === "asking") {
-    const words = mode === "moved" ? EDITOR_WORDS.movedAway : mode === "stolen" ? EDITOR_WORDS.stolen : EDITOR_WORDS.otherTab;
+  else if (mode === "other_tab" || mode === "moved" || mode === "stolen" || mode === "asking" || mode === "dropped") {
+    const words = mode === "moved" ? EDITOR_WORDS.movedAway : mode === "stolen" ? EDITOR_WORDS.stolen : mode === "dropped" ? EDITOR_WORDS.takeUpDropped : EDITOR_WORDS.otherTab;
     notice = (
       <Line actions={<Button onClick={() => void editHere()} aria-busy={mode === "asking" || undefined} disabled={mode === "asking"}>{EDITOR_WORDS.editHere}</Button>}>{words}</Line>
     );
@@ -349,25 +582,132 @@ export default function PageEditor({ page: latest, canEdit, narrow, read, saveBo
       );
   }
 
+  // A page shown read only with a copy kept on this device shows the copy's text, and says why it waits.
+  const readOnlyCopy = mode === "read" && stopped === null ? readCopyEdits : null;
+  const readOnlyBody = readOnlyCopy === null ? null : copyBody(readOnlyCopy);
+  const copyLine = readOnlyCopy !== null && readOnly !== null ? copyLineFor(readOnly) : null;
+  const shownKept = readOnlyCopy !== null ? readOnlyCopy.kept : kept;
+
   return (
     <EditorSurface
-      key={current.generation}
-      body={current.page.body as BodyJson}
+      key={`${current.generation}:${readOnlyBody === null ? "page" : "copy"}`}
+      body={readOnlyBody ?? (current.page.body as BodyJson)}
       editable={editable}
       narrow={narrow}
       session={mode === "edit" ? session : null}
       notice={notice}
+      copyLine={copyLine}
+      lines={lines}
+      kept={shownKept}
+      type={latest.type}
+      dropField={readOnlyCopy === null ? (key) => {
+        copyRef.current?.dropKept(key);
+        setKept((k) => k.filter((f) => f.key !== key));
+      } : null}
       view={mode === "edit" ? view : null}
       stopped={stopped}
+      stoppedKept={stoppedKept}
+      discardMine={(stopped?.kind === "refused" && stopped.code === "read_only") || readOnly === "read_only" ? () => void discardMine() : null}
       confirming={confirming === "use_newer"}
       setConfirming={(on) => setConfirming(on ? "use_newer" : null)}
       useNewer={() => {
         setConfirming(null);
-        void reload(true);
+        // The person deleted their changes: the copy forgets them on the device at once, before the newer page loads,
+        // while this tab still holds the page (M3D-ASTRA-17).
+        void copyRef.current?.forgetBody();
+        const held = lockRef.current;
+        const acquisition = held?.lock.acquisition() ?? null;
+        if (held !== null && acquisition !== null) void reload(true, fenceNow(new Hold(held.here, acquisition)));
       }}
-      onEditor={setSurface}
+      onEditor={(editor) => setSurface(editor === null ? null : { editor, generation: current.generation })}
     />
   );
+}
+
+/** Why a page shows read only, for the line over a copy it keeps. */
+export type ReadOnlyWhy = "read_only" | "archived" | "trashed";
+
+function copyLineFor(why: ReadOnlyWhy): string {
+  switch (why) {
+    case "read_only":
+      return EDITOR_WORDS.readOnlyKept;
+    case "archived":
+      return EDITOR_WORDS.archivedKept;
+    case "trashed":
+      return EDITOR_WORDS.trashedKept;
+  }
+}
+
+/** Waits until the page's store has ended, as a closing screen's does once its last writes are answered, or 10 seconds. */
+function storeDone(store: PageStore): Promise<void> {
+  if (store.snapshot().ended || !store.snapshot().closing) return Promise.resolve();
+  return new Promise((resolve) => {
+    const bound = setTimeout(done, 10_000);
+    const stop = store.subscribe(() => {
+      if (store.snapshot().ended) done();
+    });
+    function done() {
+      clearTimeout(bound);
+      stop();
+      resolve();
+    }
+  });
+}
+
+/**
+ * The page's copy for an editor that starts on `surface`, and where its
+ * autosave starts: a copy taken up again resends its pending save first,
+ * then its body since, from the revision the copy last heard (section 5.6).
+ * Otherwise autosave starts at `start`, the stored body and its revision.
+ * A copy whose body is the server's own, as after a save whose answer came
+ * but whose copy was not yet cleared, has nothing to send again.
+ */
+function openCopy(
+  taken: TakenCopy | null,
+  surface: Editor,
+  start: { rev: number; doc: ProseMirrorNode },
+  serverBody: unknown,
+  campaign: string,
+  title: () => string,
+  carried: Carried | undefined,
+  hooks: { stopped: (why: "ended" | "taken" | "gone") => void; changed: () => void },
+): { copy: PageCopy<ProseMirrorNode> | null; rev: number; resume: { pending: SaveRequest; pendingDoc: ProseMirrorNode } | { pending: null; unsaved: true } | null } {
+  if (taken === null) return { copy: null, rev: start.rev, resume: null };
+  const edits = taken.edits;
+  const doc = surface.state.doc;
+  const pendingDoc = edits?.pending ? nodeOf(edits.pending.doc, surface.schema) : null;
+  const pending = edits?.pending && pendingDoc !== null ? edits.pending : null;
+  const server = nodeOf(serverBody, surface.schema);
+  const bodySince = edits !== null && keptBody(edits.body) !== null && !(pending === null && server !== null && server.eq(doc));
+  const resuming = edits !== null && (pending !== null || bodySince);
+  const copy = new PageCopy<ProseMirrorNode>(
+    {
+      store: device().store,
+      guard: taken.guard,
+      campaign,
+      title,
+      same: (a, b) => a.eq(b),
+      json: (d) => d.toJSON() as BodyJson,
+      schedule: (run, ms) => {
+        const timer = setTimeout(run, ms);
+        return () => clearTimeout(timer);
+      },
+      now: () => Date.now(),
+      stopped: hooks.stopped,
+      changed: hooks.changed,
+    },
+    {
+      ackRev: resuming ? edits.ackRev : start.rev,
+      ackDoc: resuming ? null : start.doc,
+      pending,
+      pendingDoc: pending === null ? null : pendingDoc,
+      latest: resuming && bodySince ? doc : null,
+      edits: edits === null ? null : { ...edits, body: null, pending: null },
+      ...(carried === undefined ? {} : { carried }),
+    },
+  );
+  if (!resuming) return { copy, rev: start.rev, resume: null };
+  return { copy, rev: edits.ackRev, resume: pending !== null && pendingDoc !== null ? { pending, pendingDoc } : { pending: null, unsaved: true } };
 }
 
 /** Refusals that mean the page, the campaign or the role moved on, so the text written since can only be copied. */
@@ -393,8 +733,15 @@ function EditorSurface({
   narrow,
   session,
   notice,
+  copyLine,
+  lines,
+  kept,
+  type,
+  dropField,
   view,
   stopped,
+  stoppedKept,
+  discardMine,
   confirming,
   setConfirming,
   useNewer,
@@ -405,9 +752,22 @@ function EditorSurface({
   narrow: boolean;
   session: PageSession | null;
   notice: ReactNode;
+  /** Why a page shown read only keeps a copy on this device, over the copy's text. */
+  copyLine: string | null;
+  /** Lines the copy kept for this opening. */
+  lines: readonly string[];
+  /** Field values the page's type no longer has, kept apart (M3-ASTRA-10). */
+  kept: readonly KeptField[];
+  type: PageType;
+  /** **Discard** for a kept field value, or null where this tab cannot change the copy. */
+  dropField: ((key: string) => void) | null;
   view: SessionView | null;
   /** Why the last session stopped for good, kept once the page shows read only. */
   stopped: Halt | null;
+  /** Whether the device kept that session's edits. */
+  stoppedKept: boolean;
+  /** **Discard my changes**, for a copy whose role no longer writes the page, or null. */
+  discardMine: (() => void) | null;
   confirming: boolean;
   setConfirming: (on: boolean) => void;
   useNewer: () => void;
@@ -458,7 +818,10 @@ function EditorSurface({
   }, [editor]);
 
   const halt = view?.halt ?? stopped;
+  const onDevice = view !== null ? view.copy !== "unkept" : stoppedKept;
   const note = view?.bytes != null && halt?.kind !== "too_big" ? sizeNote(view.bytes) : null;
+  const copyMine = <Button onClick={() => void copyText(editor).then(setCopied)}>{EDITOR_WORDS.copyMyText}</Button>;
+  const discard = discardMine === null ? null : <Button onClick={discardMine}>{EDITOR_WORDS.discardMine}</Button>;
 
   let haltLine: ReactNode = null;
   if (halt?.kind === "conflict") {
@@ -486,21 +849,54 @@ function EditorSurface({
           </>
         }
       >
-        {haltWords(halt)}
+        {haltWords(halt, onDevice)}
       </Line>
     );
   } else if (halt && ((halt.kind === "refused" && (MOVED_ON.includes(halt.code) || !EDIT_FIXES.has(halt.code))) || (stopped !== null && !editable))) {
     // The text can only be copied: the page moved on, nothing in the tab can fix the refusal and the words say to reload,
     // or text kept after a stop shows read only, as text past the size bound does once the page turned read only (M3C-ASTRA-09).
-    haltLine = <Line actions={<Button onClick={() => void copyText(editor).then(setCopied)}>{EDITOR_WORDS.copyMyText}</Button>}>{copied ? `${haltWords(halt)} ${EDITOR_WORDS.copied}` : haltWords(halt)}</Line>;
+    const words = haltWords(halt, onDevice);
+    haltLine = (
+      <Line
+        actions={
+          <>
+            {copyMine}
+            {halt.kind === "refused" && halt.code === "read_only" && onDevice && discard}
+          </>
+        }
+      >
+        {copied ? `${words} ${EDITOR_WORDS.copied}` : words}
+      </Line>
+    );
   } else if (halt) {
-    haltLine = <Line>{haltWords(halt)}</Line>;
+    haltLine = <Line>{haltWords(halt, onDevice)}</Line>;
+  } else if (copyLine !== null) {
+    haltLine = (
+      <Line
+        actions={
+          <>
+            {copyMine}
+            {discard}
+          </>
+        }
+      >
+        {copied ? `${copyLine} ${EDITOR_WORDS.copied}` : copyLine}
+      </Line>
+    );
   }
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: space(3) }}>
       {notice}
       {haltLine}
+      {lines.map((line, i) => (
+        <Line key={`line-${i}`} tone="quiet">
+          {line}
+        </Line>
+      ))}
+      {kept.map((field) => (
+        <KeptLine key={field.key} field={field} type={type} drop={dropField} />
+      ))}
       {note && !halt && <Line tone={note.over ? "warning" : "quiet"}>{note.text}</Line>}
       {pasted && (
         <p role="status" style={{ margin: 0, color: color.textMuted, fontSize: font.small, lineHeight: leading.body }}>
@@ -522,6 +918,46 @@ function EditorSurface({
       {editable && <SlashMenuView store={slash} />}
     </div>
   );
+}
+
+/** Tells `change` each time the browser's connection comes or goes. */
+function onConnection(change: () => void): () => void {
+  addEventListener("online", change);
+  addEventListener("offline", change);
+  return () => {
+    removeEventListener("online", change);
+    removeEventListener("offline", change);
+  };
+}
+
+/** A field value the page's type no longer has, kept on this device, with **Copy my text** and **Discard** (Appendix G). */
+function KeptLine({ field, type, drop }: { field: KeptField; type: PageType; drop: ((key: string) => void) | null }) {
+  const [copied, setCopied] = useState(false);
+  // A refused clear has no text to copy, only **Discard** (M3D-ASTRA-20).
+  const cleared = field.value === null;
+  const words = keptFieldWords(field.label, type, field.why, cleared, field.removed);
+  return (
+    <Line
+      actions={
+        <>
+          {!cleared && <Button onClick={() => void copyPlain(keptText(field)).then(setCopied)}>{EDITOR_WORDS.copyMyText}</Button>}
+          {drop !== null && <Button onClick={() => drop(field.key)}>{EDITOR_WORDS.discard}</Button>}
+        </>
+      }
+    >
+      {copied ? `${words} ${EDITOR_WORDS.copied}` : words}
+    </Line>
+  );
+}
+
+/** Text on the clipboard. Whether it was copied. */
+async function copyPlain(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** **Copy my text**: the body as plain text on the clipboard, a blank line between blocks. Whether it was copied. */

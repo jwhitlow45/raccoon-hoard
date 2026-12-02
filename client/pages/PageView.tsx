@@ -13,6 +13,7 @@ import { PageBody } from "../components/PageBody.tsx";
 import { PropertiesPanel } from "../components/PropertiesPanel.tsx";
 import type { StatusLine } from "../editor/PageEditor.tsx";
 import { commonWords } from "../lib/accountWords.ts";
+import { forgottenSeen, wasForgotten } from "../lib/device.ts";
 import { dropKept, keepText, keptKey } from "../lib/keptText.ts";
 import { sessionGeneration } from "../lib/session.ts";
 import { editable, shownPage, textOf, TITLE, typeChanging, type PageState } from "../lib/pageState.ts";
@@ -104,6 +105,17 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   useEffect(() => {
     if (gone) dropKept(keepKey, sessionGeneration());
   }, [gone, keepKey]);
+  // A page this account can no longer read takes its copy on this device with it, as the request that met the `404`
+  // is answered, under that request's fence (client/lib/pageStore.ts), and says so when the copy held unsaved edits
+  // (docs/design/m3-pages.md, section 5.6).
+  const [copyDeleted, setCopyDeleted] = useState(false);
+  useEffect(() => {
+    if (!gone) return;
+    // Said once: the note goes with these words, so a later 404 that finds no copy says only that the page isn't
+    // available. Kept in state, so React's second run of an effect in development still shows them.
+    setCopyDeleted((shown) => shown || wasForgotten(pageId));
+    return () => forgottenSeen(pageId);
+  }, [gone, pageId]);
 
   if (state?.sessionChanged) {
     return (
@@ -126,7 +138,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   }
   if (state.view === "gone" || !page) {
     return (
-      <CampaignLoadingColumn narrow={narrow} words={PAGE_WORDS.notAvailable}>
+      <CampaignLoadingColumn narrow={narrow} words={state.view === "gone" && copyDeleted ? PAGE_WORDS.notAvailableCopyDeleted : PAGE_WORDS.notAvailable}>
         <Link href={`/c/${campaignId}`} style={{ alignSelf: "flex-start", display: "inline-flex", alignItems: "center", minHeight: touch }}>
           Back to the campaign
         </Link>
@@ -169,7 +181,9 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
           <AudienceChip kind="only">{chipWords(page.audience)}</AudienceChip>
           {/* The save status (section 5.5), read out as it changes. Its name says what it is without "Status", the field's label. */}
           <span role="status" aria-label="Autosave" style={{ marginLeft: "auto", display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: space(2), color: saveStatus?.tone === "warning" ? color.dangerText : color.textMuted }}>
-            {saveStatus && <span style={{ whiteSpace: "nowrap" }}>{saveStatus.words}</span>}
+            {/* The words wrap: the line for a device that keeps no copy is longer than a phone is wide. As a flex item they
+                move under the row's other words first, so short words keep to one line. */}
+            {saveStatus && <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{saveStatus.words}</span>}
             {saveStatus?.detail && <span>{saveStatus.detail}</span>}
           </span>
         </div>
@@ -178,8 +192,11 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
             <PageEditor
               key={page.id}
               page={page}
+              campaignId={campaignId}
               canEdit={canEdit}
+              readOnly={page.trashed ? "trashed" : archived ? "archived" : !page.canEdit ? "read_only" : null}
               narrow={narrow}
+              store={store}
               read={() => store.readNow()}
               saveBody={(req, signal, after) => store.saveBody(req, signal, after)}
               beforeClose={(run) => store.beforeClose(run)}

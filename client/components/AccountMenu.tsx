@@ -2,12 +2,13 @@ import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEv
 import { createPortal } from "react-dom";
 import type { Account } from "#shared/accounts.ts";
 import { commonWords } from "../lib/accountWords.ts";
-import { signOut } from "../lib/api.ts";
+import { useCopies } from "../lib/device.ts";
 import { navigate } from "../lib/navigation.ts";
-import { sessionGeneration, signedOut } from "../lib/session.ts";
+import { signOutDevice } from "../lib/signOut.ts";
 import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
 import { breaksAnywhere } from "./Form.tsx";
 import { Link } from "./Link.tsx";
+import { SignOutStep } from "./SignOutStep.tsx";
 
 /**
  * The header's menu for the signed-in account: who is signed in, **Your
@@ -24,12 +25,19 @@ import { Link } from "./Link.tsx";
  * outside it, and closing it from inside returns focus to the button. A
  * new window width moves it with its button rather than closing it, so a
  * screenshot that resizes the page leaves it open.
+ *
+ * **Sign out** deletes the copies of unsaved edits this device keeps
+ * (docs/design/m3-pages.md, section 5.6), so it asks first when any exist:
+ * "Changes to 2 pages aren't saved yet. Signing out deletes them from this
+ * device." with **Sign out anyway** and **Stay**.
  */
 export function AccountMenu({ account }: { account: Account }) {
   const [open, setOpen] = useState(false);
   const [place, setPlace] = useState<{ top: number; right: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
+  const copies = useCopies(account.id);
+  const [asking, setAsking] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const id = useId();
@@ -88,6 +96,7 @@ export function AccountMenu({ account }: { account: Account }) {
     }
     placeUnderButton();
     setFailed(null);
+    setAsking(false);
     setOpen(true);
   }
 
@@ -108,16 +117,19 @@ export function AccountMenu({ account }: { account: Account }) {
     }
   }
 
-  async function signOutNow() {
+  async function signOutNow(anyway: boolean) {
     if (busy) return;
+    if (!anyway && copies.length > 0) {
+      setAsking(true);
+      return;
+    }
     setBusy(true);
-    const since = sessionGeneration();
     try {
-      await signOut();
+      await signOutDevice();
       setOpen(false);
-      signedOut(since);
       navigate("/signin", { replace: true });
     } catch (err) {
+      setAsking(false);
       setFailed(commonWords(err));
     } finally {
       setBusy(false);
@@ -187,9 +199,15 @@ export function AccountMenu({ account }: { account: Account }) {
             <Link href="/account" onClick={() => close(true)} style={menuItem}>
               Account
             </Link>
-            <button type="button" onClick={signOutNow} aria-busy={busy || undefined} style={menuItem}>
-              Sign out
-            </button>
+            {asking ? (
+              <div style={{ padding: `${space(2)}px ${space(2.5)}px` }}>
+                <SignOutStep titles={copies.map((c) => c.title)} busy={busy} onAnyway={() => void signOutNow(true)} onStay={() => setAsking(false)} />
+              </div>
+            ) : (
+              <button type="button" onClick={() => void signOutNow(false)} aria-busy={busy || undefined} style={menuItem}>
+                Sign out
+              </button>
+            )}
             {failed && (
               <p role="status" style={{ margin: 0, padding: `0 ${space(2.5)}px ${space(2)}px`, color: color.dangerText }}>
                 {failed}

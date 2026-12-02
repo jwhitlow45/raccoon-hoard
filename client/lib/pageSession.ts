@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { ApiError, getSessionBinding } from "./api.ts";
-import { loadedSessionId, sessionGeneration, sessionState, signedOut, useSession } from "./session.ts";
+import { loadedSessionId, onSignInMoved, sessionGeneration, sessionIdsFrom, sessionState, signedOut, useSession } from "./session.ts";
 
 /*
  * The ID of the session this tab signed in under, which every page request
@@ -85,6 +85,12 @@ export function pageSession(): Promise<string> {
   });
   return answer;
 }
+
+// A sign-in in this tab adopts its epoch under the session this binding asks for, so the two never differ (docs/design/m3-pages.md, section 5.6).
+sessionIdsFrom(pageSession);
+
+// Another tab's sign-in replaced this tab's epoch: this tab's sign-in is taken over, as a refused page request would say (D-261202-34).
+onSignInMoved(() => tookOver(sessionGeneration()));
 
 function isSessionChanged(err: unknown): boolean {
   return err instanceof ApiError && err.code === "session_changed";

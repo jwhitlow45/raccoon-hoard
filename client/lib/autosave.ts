@@ -82,6 +82,13 @@ export type AutosaveOptions<D> = {
   /** A new random save ID. */
   newId: () => string;
   /**
+   * A copy on the device taken up again (section 5.6): its pending save,
+   * which goes first and unchanged, and the document it carries. The
+   * editor's document is then the copy's newest, and nothing counts as
+   * stored until a save is.
+   */
+  resume?: { pending: SaveRequest; pendingDoc: D } | { pending: null; unsaved: true };
+  /**
    * Whether the sign-in and the page screen that made this autosave still
    * stand. Once either has ended, autosave ends: nothing more is sent, not
    * a save, a retry or an edit's next save, so none goes under another
@@ -125,6 +132,19 @@ export class Autosave<D> {
     this.ackRev = opts.rev;
     this.ackDoc = opts.doc;
     this.editorDoc = opts.doc;
+    const resume = opts.resume;
+    if (resume !== undefined) {
+      // The server's body is not on this device, so only a save's answer says what it stores.
+      this.ackDoc = null;
+      if (resume.pending !== null) {
+        this.pending = resume.pending;
+        this.pendingDoc = resume.pendingDoc;
+        this.retryAt = 0;
+      } else {
+        this.firstEdit = -SAVE_EVERY_MS;
+        this.lastEdit = -SAVE_PAUSE_MS;
+      }
+    }
   }
 
   /** The editor's document changed. An edit clears a refusal it can fix, so saving goes on once the page fits. */
@@ -360,6 +380,16 @@ export class Autosave<D> {
   /** The save in flight or waiting to be sent again, for the model test. */
   pendingSave(): SaveRequest | null {
     return this.pending;
+  }
+
+  /** The document the pending save carries. */
+  pendingDocument(): D | null {
+    return this.pendingDoc;
+  }
+
+  /** The editor's document as autosave knows it. */
+  document(): D {
+    return this.editorDoc;
   }
 
   /** Whether a save is in flight. */

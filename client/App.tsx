@@ -11,12 +11,14 @@ import { SignedOutShell } from "./components/SignedOutShell.tsx";
 import { SignOutFailed } from "./components/SignOutFailed.tsx";
 import { commonWords } from "./lib/accountWords.ts";
 import { ApiError, getCampaign } from "./lib/api.ts";
+import { fenceNow, forgetCopies } from "./lib/fence.ts";
 import { forgetCampaign, lastCampaign } from "./lib/lastCampaign.ts";
 import { navigate, useLocation } from "./lib/navigation.ts";
 import { useSignInTakenOver } from "./lib/pageSession.ts";
 import { PAGE_WORDS } from "./lib/pageWords.ts";
 import type { PageType } from "#shared/pageTypes.ts";
 import { needsSession, parseRoute, signInPath, type PageRoute } from "./lib/router.ts";
+import { startCopySender } from "./lib/sendCopies.ts";
 import { HOME, MEMBERS, SETTINGS, sectionOfType, type Section } from "./lib/sections.ts";
 import { loadSession, sessionGeneration, signedOut, useSession } from "./lib/session.ts";
 import { space } from "./lib/theme.ts";
@@ -55,6 +57,8 @@ export function App() {
   useEffect(() => {
     void loadSession();
   }, []);
+  // Copies of unsaved edits kept on this device go when the app starts signed in, online again and shown again (docs/design/m3-pages.md, section 5.6).
+  useEffect(() => startCopySender(), []);
 
   const route = parseRoute(pathname, search);
   const account = session.status === "ready" ? session.account : null;
@@ -168,7 +172,8 @@ export function App() {
  * `/`: the campaign this device opened last while the account is still a
  * member of it, else Your campaigns (D-261201-22). The server is asked
  * first, so a campaign the account has left, or was removed from, never
- * opens, and one it answers `404` for is forgotten.
+ * opens, and one it answers `404` for is forgotten, with its pages' copies
+ * on this device.
  */
 function OpenLast() {
   useEffect(() => {
@@ -179,6 +184,7 @@ function OpenLast() {
     }
     let live = true;
     const since = sessionGeneration();
+    const fence = fenceNow();
     getCampaign(id).then(
       () => {
         if (live) navigate(`/c/${id}`, { replace: true });
@@ -189,7 +195,12 @@ function OpenLast() {
           signedOut(since);
           return;
         }
-        if (err instanceof ApiError && err.code === "not_found") forgetCampaign(id);
+        if (err instanceof ApiError && err.code === "not_found") {
+          forgetCampaign(id);
+          // Its pages' copies go with it, as every campaign read answering `404` takes them (M3D-SEC-05), those of the
+          // sign-in that asked, while its fence stands (M3D-SEC-08, M3D-ASTRA-18).
+          forgetCopies({ campaign: id }, fence);
+        }
         navigate("/campaigns", { replace: true });
       },
     );

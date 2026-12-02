@@ -1034,12 +1034,49 @@ the content itself, these must not leak:
   whose target is hidden). A calendar shows a player only the in-world
   dates and events revealed to them. A link's marks, such as a Dead mark
   beside a name, come only from the field values its reader can read.
-- **Copies kept on a device.** Anything a device stores, such as edits
-  kept while it is offline or pages kept for reading without a connection,
-  must hold only what that device was sent. It must be deleted at sign
-  out, and when the device next connects after its access narrowed or its
-  membership ended (LegendKeeper warns that a member can "datamine" its
-  offline copy).
+- **Copies kept on a device.** The edits a device keeps while a save
+  waits hold only what that device was sent and what its reader wrote: a
+  page's body as its editor held it, the save in flight and the fields
+  changed or being typed, under the account and the sign-in that wrote
+  them. No tab writes, sends or replays a copy once that sign-in's epoch
+  is gone, another account signed in, or another tab holds the page, and
+  a writer whose page's record went writes nothing, since only taking the
+  page makes a record. A sign-in fences the copies until its own epoch is
+  adopted
+  ([deviceStore.ts](../client/lib/deviceStore.ts),
+  [epoch.ts](../client/lib/epoch.ts),
+  [tests](../client/lib/deviceStore.test.ts),
+  [model](../client/lib/deviceCopies.prop.test.ts)). Sign out deletes the
+  epoch, then every copy, before the server hears, and asks first. The
+  sign-out after a password change's late answer deletes them too, and
+  says so (D-261202-36). Another account's sign-in deletes the copies of
+  every other account. A page or a campaign that answers `404` takes its
+  copies with it, as a read, a save or a send meets it, and so does
+  leaving or deleting a campaign, whatever tab holds them. Each flow that
+  can outlive its start takes one fence as it starts: the sign-in, the
+  epoch with its mark, and the acquisition of the page's lock where it
+  holds one, which ends for good with that acquisition. A flow that waits
+  for the lock takes the fence before it asks
+  ([fence.ts](../client/lib/fence.ts),
+  [hold.ts](../client/lib/hold.ts)). Every property write the tab made or
+  held while it kept a page's copy asks that copy before it goes, and goes
+  with it. A background send reads the copy's properties under
+  `hoard.storage` just before each request, after any change a page
+  screen made to them there. Each of these deletions, like
+  every write, take-up and send that waited on an answer or a lock, asks
+  it just before it acts and again under `hoard.storage`, so a late
+  answer never deletes or writes the next sign-in's copies, the same
+  account's under a new mark included, and a take-up never claims a page
+  another tab took meanwhile
+  ([signOut.ts](../client/lib/signOut.ts),
+  [device.ts](../client/lib/device.ts),
+  [copySender.ts](../client/lib/copySender.ts),
+  [tests](../client/lib/copySender.test.ts), and the browser tests,
+  [copies.e2e.ts](../e2e/copies.e2e.ts)). A role narrowed to one that
+  still reads the page keeps the reader's own text, read only, to copy or
+  discard. Pages kept for reading without a connection are not built: when
+  they are, they must hold only what the device was sent, and go the same
+  way (LegendKeeper warns that a member can "datamine" its offline copy).
 
 The property tests in [development.md](development.md#property-tests)
 check every item on this list.

@@ -1,0 +1,1475 @@
+import assert from "node:assert/strict";
+import { after, before, describe, test } from "node:test";
+import pg from "pg";
+import type { Browser, BrowserContext, Page, Route } from "playwright-core";
+import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
+import { clearLoopbackLimits, newAddress, PASSWORD, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
+import { addMember, newCampaign } from "./campaigns.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
+import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
+
+/**
+ * Unsaved edits kept on the device (docs/design/m3-pages.md, section 5.6,
+ * and section 12's Device copies row and the offline edit of Flows end to
+ * end, as far as a browser shows them): an edit made offline reads
+ * "Offline, saved on this device", survives the tab closing and sends when
+ * the app starts again online. A save whose answer was lost goes again
+ * first and unchanged after a reload. **Sign out** asks first and deletes
+ * the copies, a session that ended elsewhere keeps them for the same
+ * person's next sign-in, and another account's sign-in deletes them. A
+ * page that is gone takes its copy. A Player made a Viewer keeps the copy
+ * with **Copy my text** and **Discard my changes**. A background send that
+ * meets a conflict leaves "1 page not saved" in the header. A device that
+ * refuses writes says so. A field value the page's type lost on another
+ * device is kept apart with **Copy my text** and **Discard**. Commit 4's
+ * review round 1 adds the fixes' own: the copy follows a body loaded on
+ * the same hold, a background send tries again and answers **Edit here**,
+ * a sign-in whose binding fails takes nothing of the account before, a
+ * removed campaign takes its copies from `/`, properties the device cannot
+ * keep say so, text typed and never submitted outlives the tab, and the
+ * sign-out after a password change's late answer says what it deleted.
+ * Round 2 adds a late Leave or Delete answer across a switch of account,
+ * text typed and never submitted that the device cannot keep, and copies
+ * that wait on the person loading no sending code.
+ */
+
+const PHONE = { width: 390, height: 844, phone: true } as const;
+const LAPTOP = { width: 1280, height: 800, phone: false } as const;
+type Size = { width: number; height: number; phone: boolean };
+
+const shots = new Shots(SHOT_DIR === "0" ? null : SHOT_DIR);
+let server: Server;
+let browser: Browser;
+let db: pg.Pool;
+const consoles: ConsoleWatch[] = [];
+
+before(async () => {
+  server = await startServer({ port: E2E_PORT, databaseUrl: DATABASE_URL });
+  db = new pg.Pool({ connectionString: DATABASE_URL });
+  await clearLoopbackLimits();
+  browser = await launchChrome();
+});
+
+after(async () => {
+  await browser?.close();
+  await db?.end();
+  await server?.stop();
+});
+
+async function newContext(size: Size, account: TestAccount | null, init?: string): Promise<BrowserContext> {
+  const context = await browser.newContext({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: 2, isMobile: size.phone, hasTouch: size.phone, permissions: ["clipboard-read", "clipboard-write"] });
+  if (account) await useSession(context, server, account);
+  if (init) await context.addInitScript(init);
+  return context;
+}
+
+async function openPage(context: BrowserContext, path: string): Promise<Page> {
+  const page = await context.newPage();
+  const watch = new ConsoleWatch();
+  watch.attach(page);
+  consoles.push(watch);
+  await page.goto(server.origin + path);
+  await page.locator("main").first().waitFor();
+  return page;
+}
+
+async function sessionOf(account: TestAccount): Promise<string> {
+  const res = await fetch(`${server.origin}/api/account`, { headers: { cookie: `hoard=${account.cookie}` } });
+  return ((await res.json()) as { sessionId: string }).sessionId;
+}
+
+async function newPage(account: TestAccount, campaignId: string, type: string, title: string): Promise<PageAnswer> {
+  const res = await fetch(`${server.origin}/api/campaigns/${campaignId}/pages`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: server.origin, cookie: `hoard=${account.cookie}`, [PAGE_SESSION_HEADER]: await sessionOf(account) },
+    body: JSON.stringify({ type, title }),
+  });
+  if (res.status !== 201) throw new Error(`a new page answered ${res.status}: ${await res.text()}`);
+  return ((await res.json()) as { page: PageAnswer }).page;
+}
+
+function editorOf(page: Page) {
+  return page.getByRole("textbox", { name: "Page text" });
+}
+
+async function status(page: Page): Promise<string> {
+  return ((await page.getByRole("status", { name: "Autosave" }).textContent()) ?? "").trim();
+}
+
+async function storedText(pageId: string): Promise<{ text: string; rev: number }> {
+  const { rows } = await db.query<{ body: unknown; body_rev: number }>("select body, body_rev from pages where id = $1", [pageId]);
+  return { text: JSON.stringify(rows[0]?.body ?? null), rev: rows[0]?.body_rev ?? -1 };
+}
+
+/** A field's stored value, or undefined while the page has none. */
+async function storedField(pageId: string, key: string): Promise<unknown> {
+  const { rows } = await db.query<{ value: unknown }>("select value from page_fields where page_id = $1 and key = $2", [pageId, key]);
+  return rows[0]?.value;
+}
+
+/**
+ * What this device keeps for its sign-in: whether it has an epoch, its
+ * copies that hold unsaved edits, and every copy record, a tab's claim on
+ * a page with nothing unsaved among them.
+ */
+async function kept(page: Page): Promise<{ epoch: boolean; copies: string[]; records: number }> {
+  return page.evaluate(() => {
+    const storage = (globalThis as unknown as { localStorage: Storage }).localStorage;
+    const keys = Array.from({ length: storage.length }, (_, i) => storage.key(i) ?? "");
+    const records = keys.filter((k) => k.startsWith("hoard.draft.")).map((k) => storage.getItem(k) ?? "");
+    return { epoch: keys.includes("hoard.epoch"), copies: records.filter((r) => !r.includes('"edits":null')), records: records.length };
+  });
+}
+
+/** A copy that holds `text`, as this device keeps it. */
+async function copyHolds(page: Page, text: string): Promise<boolean> {
+  return (await kept(page)).copies.some((c) => c.includes(text));
+}
+
+/** Saves that fail for now, so what was typed stays on the device. */
+async function savesFail(page: Page): Promise<void> {
+  await page.route("**/body", (route) => route.fulfill({ status: 503, contentType: "application/json", body: '{"error":"internal"}' }));
+}
+
+async function layoutOk(page: Page, size: Size, name: string): Promise<void> {
+  await shots.take(page, `m3d-${name}-${size.width}`);
+  assert.deepEqual(await checkSideways(page), [], `${name} at ${size.width} px`);
+  assert.deepEqual(await checkCrumbs(page), [], `${name} at ${size.width} px`);
+  if (size.phone) assert.deepEqual(await checkTargets(page), [], `${name} at ${size.width} px`);
+}
+
+/** A copy of `pageId` written under this device's adopted epoch, as a tab of that account would have left it. */
+async function seedCopy(page: Page, pageId: string, campaignId: string, edits: Record<string, unknown>): Promise<void> {
+  const record = { campaign: campaignId, title: "Seeded", at: Date.now(), ackRev: 0, pending: null, body: null, newLinks: {}, props: null, kept: [], lines: [], stuck: null, ...edits };
+  await page.evaluate(
+    ([pageId, record]) => {
+      const storage = (globalThis as unknown as { localStorage: Storage }).localStorage;
+      const epoch = JSON.parse(storage.getItem("hoard.epoch") ?? "null") as { account: string } | null;
+      if (epoch === null) throw new Error("this device has no epoch");
+      storage.setItem(`hoard.draft.${epoch.account}.${pageId}`, JSON.stringify({ v: 1, holder: "seeded", edits: record }));
+    },
+    [pageId, record] as const,
+  );
+}
+
+/** The epoch adopted, so copies may be kept. */
+async function adopted(page: Page): Promise<void> {
+  await waitFor("the epoch", async () => (await kept(page)).epoch || null);
+}
+
+/** Moves within the app, as a link does, so what the tab holds in memory stays. */
+async function goWithin(page: Page, to: string): Promise<void> {
+  await page.evaluate((to) => {
+    const w = globalThis as unknown as { history: { pushState(state: unknown, title: string, url: string): void }; dispatchEvent(e: unknown): boolean; PopStateEvent: new (type: string) => unknown };
+    w.history.pushState(null, "", to);
+    w.dispatchEvent(new w.PopStateEvent("popstate"));
+  }, to);
+}
+
+/** A field's control in the properties panel, opened with its Add button while it has no value. */
+async function addField(page: Page, label: string): Promise<void> {
+  const panel = page.getByRole("complementary", { name: "Properties" });
+  await panel.locator("div", { has: page.getByText(label, { exact: true }) }).last().getByRole("button", { name: "Add", exact: true }).click();
+}
+
+async function signInHere(page: Page, account: TestAccount): Promise<void> {
+  await page.getByLabel("Email", { exact: true }).fill(account.email);
+  await page.getByLabel("Password", { exact: true }).fill(account.password);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.waitForURL((url) => url.pathname !== "/signin");
+}
+
+describe("unsaved edits kept on the device", () => {
+  test("an edit made offline reads Offline, saved on this device, outlives the tab, and goes when the app starts again online", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "lore", "Offline");
+    const context = await newContext(PHONE, dm);
+    try {
+      const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await editorOf(page).tap();
+      await context.setOffline(true);
+      await page.keyboard.type("Written offline.");
+      await waitFor("the offline status", async () => (await status(page)) === "Offline, saved on this device");
+      await waitFor("the copy", () => copyHolds(page, "Written offline."));
+      await layoutOk(page, PHONE, "offline-saved-on-device");
+      await page.close();
+      assert.equal((await storedText(made.id)).text.includes("Written offline."), false);
+      // The app starts again online, on another screen, and sends the copy.
+      await context.setOffline(false);
+      const home = await openPage(context, `/c/${campaign.id}`);
+      await waitFor("the copy sent", async () => (await storedText(made.id)).text.includes("Written offline.") || null);
+      await waitFor("the copy deleted", async () => (await kept(home)).copies.length === 0 || null);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a save the server stored, whose answer was lost before a reload, goes again first and unchanged, and the edits since build on it", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "lore", "Lost answer");
+    const context = await newContext(LAPTOP, dm);
+    try {
+      const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      let held: { saveId: string; abort: () => Promise<void> } | null = null;
+      await page.route("**/body", async (route) => {
+        // The server stores it, and its answer never reaches the tab.
+        await route.fetch();
+        held = { saveId: (route.request().postDataJSON() as { saveId: string }).saveId, abort: () => route.abort() };
+      });
+      await editorOf(page).click();
+      await page.keyboard.type("Stored, answer lost.");
+      const first = await waitFor("the held save", () => held);
+      await waitFor("stored", async () => (await storedText(made.id)).rev === 1 || null);
+      await page.keyboard.type(" Typed after.");
+      await waitFor("the copy", () => copyHolds(page, "Typed after."));
+      await first.abort();
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      const sent: string[] = [];
+      page.on("request", (req) => {
+        if (req.method() === "POST" && req.url().endsWith("/body")) sent.push((req.postDataJSON() as { saveId: string }).saveId);
+      });
+      await page.reload();
+      await waitFor("both stored", async () => (await storedText(made.id)).text.includes("Typed after.") || null);
+      assert.equal(sent[0], first.saveId, "the pending save goes first, unchanged");
+      assert.equal((await storedText(made.id)).rev, 2, "no conflict and no save twice");
+      await waitFor("Saved", async () => (await status(page)) === "Saved" || null);
+      assert.deepEqual((await kept(page)).copies, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("Sign out asks first while copies exist, Stay keeps them, and Sign out anyway deletes them and the epoch before the server hears", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "person", "Mira Vell");
+    const context = await newContext(PHONE, dm);
+    try {
+      const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await savesFail(page);
+      await editorOf(page).tap();
+      await page.keyboard.type("Not yet saved.");
+      await waitFor("the copy", () => copyHolds(page, "Not yet saved."));
+      await page.getByRole("button", { name: "Account: Bree" }).tap();
+      await page.getByRole("button", { name: "Sign out" }).tap();
+      await page.getByText("Changes to Mira Vell aren't saved yet. Signing out deletes them from this device.").waitFor();
+      await layoutOk(page, PHONE, "sign-out-step");
+      await page.getByRole("button", { name: "Stay" }).tap();
+      await page.getByRole("button", { name: "Sign out" }).waitFor();
+      assert.ok(await copyHolds(page, "Not yet saved."));
+      const signOuts: string[] = [];
+      page.on("request", (req) => {
+        if (req.url().endsWith("/api/session") && req.method() === "DELETE") signOuts.push("sent");
+      });
+      await page.getByRole("button", { name: "Sign out" }).tap();
+      await page.getByRole("button", { name: "Sign out anyway" }).tap();
+      await page.waitForURL(`${server.origin}/signin`);
+      assert.deepEqual(signOuts, ["sent"]);
+      assert.deepEqual(await kept(page), { epoch: false, copies: [], records: 0 });
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a sign-up page's Sign out, for a device already signed in, asks first while copies exist, as the menu's does", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "person", "Mira Vell");
+    const context = await newContext(PHONE, dm);
+    try {
+      const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await savesFail(page);
+      await editorOf(page).tap();
+      await page.keyboard.type("Not yet saved.");
+      await waitFor("the copy", () => copyHolds(page, "Not yet saved."));
+      await page.goto(`${server.origin}/signup`);
+      await page.getByText("You're signed in as Bree", { exact: false }).waitFor();
+      await page.getByRole("button", { name: "Sign out" }).tap();
+      await page.getByText("Changes to Mira Vell aren't saved yet. Signing out deletes them from this device.").waitFor();
+      await layoutOk(page, PHONE, "sign-up-sign-out-step");
+      await page.getByRole("button", { name: "Stay" }).tap();
+      await page.getByText("You're signed in as Bree", { exact: false }).waitFor();
+      assert.ok(await copyHolds(page, "Not yet saved."));
+      await page.getByRole("button", { name: "Sign out" }).tap();
+      await page.getByRole("button", { name: "Sign out anyway" }).tap();
+      await waitFor("signed out", async () => (await page.getByText("You're signed in as Bree", { exact: false }).count()) === 0 || null);
+      assert.deepEqual(await kept(page), { epoch: false, copies: [], records: 0 });
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a session that ended elsewhere keeps the copies, which go once the same person signs in again, and another account's sign-in deletes them", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const other = await signedUpAccount(server, { email: newAddress("corin"), displayName: "Corin" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "lore", "Ended elsewhere");
+    const context = await newContext(LAPTOP, dm);
+    try {
+      const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await savesFail(page);
+      await editorOf(page).click();
+      await page.keyboard.type("Kept for Bree.");
+      await waitFor("the copy", () => copyHolds(page, "Kept for Bree."));
+      // Signed out on another device: the next save meets 401 and this one shows Sign in, keeping the copy.
+      await db.query("delete from auth_sessions where user_id = (select id from users where email = $1)", [dm.email]);
+      await page.unrouteAll({ behavior: "wait" });
+      await page.waitForURL((url) => url.pathname === "/signin", { timeout: 20_000 });
+      assert.ok(await copyHolds(page, "Kept for Bree."), "a 401 keeps the copy");
+      await signInHere(page, dm);
+      await waitFor("the copy sent", async () => (await storedText(made.id)).text.includes("Kept for Bree.") || null);
+      await waitFor("the copy deleted", async () => (await kept(page)).copies.length === 0 || null);
+      // Again, and this time another account signs in on this device.
+      await page.goto(`${server.origin}/c/${campaign.id}/pages/${made.id}`);
+      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await savesFail(page);
+      await editorOf(page).click();
+      await page.keyboard.press("End");
+      await page.keyboard.type(" Never Corin's.");
+      await waitFor("the copy", () => copyHolds(page, "Never Corin's."));
+      await db.query("delete from auth_sessions where user_id = (select id from users where email = $1)", [dm.email]);
+      await page.unrouteAll({ behavior: "wait" });
+      await page.waitForURL((url) => url.pathname === "/signin", { timeout: 20_000 });
+      await signInHere(page, other);
+      await waitFor("Bree's copy deleted", async () => (await kept(page)).copies.length === 0 || null);
+      assert.equal((await storedText(made.id)).text.includes("Never Corin's."), false);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a page that answers 404 takes its copy, and says the unsaved changes were deleted from this device", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "lore", "Gone");
+    const context = await newContext(LAPTOP, dm);
+    try {
+      const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await savesFail(page);
+      await editorOf(page).click();
+      await page.keyboard.type("About to go.");
+      await waitFor("the copy", () => copyHolds(page, "About to go."));
+      await db.query("delete from pages where id = $1", [made.id]);
+      await page.unrouteAll({ behavior: "wait" });
+      const words = "This page isn't available to you any more, so your unsaved changes were deleted from this device.";
+      await page.getByText(words).waitFor({ timeout: 20_000 });
+      await layoutOk(page, LAPTOP, "gone-copy-deleted");
+      await waitFor("the copy deleted", async () => (await kept(page)).copies.length === 0 || null);
+      // Said once: opened again in this tab, with no copy left, the page is only not available (M3D-OPUS-10).
+      await goWithin(page, `/c/${campaign.id}`);
+      await page.getByText(words).waitFor({ state: "detached" });
+      await goWithin(page, `/c/${campaign.id}/pages/${made.id}`);
+      await page.getByText("This page isn't available. It may have been deleted.").waitFor();
+      assert.equal(await page.getByText(words).count(), 0);
+      // A second page's copy goes when its read answers 404 too.
+      const second = await newPage(dm, campaign.id, "lore", "Gone too");
+      await page.goto(`${server.origin}/c/${campaign.id}/pages/${second.id}`);
+      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await savesFail(page);
+      await editorOf(page).click();
+      await page.keyboard.type("Also gone.");
+      await waitFor("the copy", () => copyHolds(page, "Also gone."));
+      await page.close();
+      await db.query("delete from pages where id = $1", [second.id]);
+      const again = await openPage(context, `/c/${campaign.id}/pages/${second.id}`);
+      await again.getByText(words).waitFor();
+      await waitFor("the copy deleted", async () => (await kept(again)).copies.length === 0 || null);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("an editor whose copy a 404 met elsewhere deleted finds its record gone at its next write, reads the page and says it is gone, not that another tab took it (M3D-R4-OPUS-3)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "lore", "Gone elsewhere");
+    const context = await newContext(LAPTOP, dm);
+    try {
+      const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await savesFail(page);
+      await editorOf(page).click();
+      await page.keyboard.type("Kept here.");
+      await waitFor("the copy", () => copyHolds(page, "Kept here."));
+      // The page goes, and a request elsewhere met its 404 and deleted the page's copy, whatever tab holds it.
+      await db.query("delete from pages where id = $1", [made.id]);
+      await page.evaluate((pageId) => {
+        const storage = (globalThis as unknown as { localStorage: Storage }).localStorage;
+        const keys = Array.from({ length: storage.length }, (_, i) => storage.key(i) ?? "");
+        for (const key of keys) if (key.startsWith("hoard.draft.") && key.endsWith(pageId)) storage.removeItem(key);
+      }, made.id);
+      await page.keyboard.type(" And more.");
+      await page.getByText("This page isn't available. It may have been deleted.").waitFor({ timeout: 20_000 });
+      assert.equal(await page.getByText("Editing moved to another tab.", { exact: false }).count(), 0);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a Player made a Viewer keeps the copy, sees You can't edit this page any more with Copy my text and Discard my changes, and at the next opening too", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const player = await signedUpAccount(server, { email: newAddress("corin"), displayName: "Corin" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    await addMember(campaign.id, player.email, "player");
+    const made = await newPage(player, campaign.id, "lore", "My notes");
+    const context = await newContext(PHONE, player);
+    try {
+      const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await savesFail(page);
+      await editorOf(page).tap();
+      await page.keyboard.type("Before the change.");
+      await waitFor("the copy", () => copyHolds(page, "Before the change."));
+      await db.query("update campaign_members set role = 'viewer' where campaign_id = $1 and account_id = (select id from users where email = $2)", [campaign.id, player.email]);
+      await page.unrouteAll({ behavior: "wait" });
+      const words = "You can't edit this page any more. Your unsaved changes are kept on this device.";
+      await page.getByText(words).waitFor({ timeout: 20_000 });
+      await page.getByRole("button", { name: "Copy my text" }).waitFor();
+      await page.getByRole("button", { name: "Discard my changes" }).waitFor();
+      await waitFor("read only", async () => (await editorOf(page).getAttribute("contenteditable")) === "false" || null);
+      assert.ok(await copyHolds(page, "Before the change."));
+      await layoutOk(page, PHONE, "read-only-kept");
+      // The next opening shows the copy's text read only, with the same words.
+      await page.reload();
+      await page.getByText(words).waitFor();
+      await editorOf(page).getByText("Before the change.").waitFor();
+      await page.getByRole("button", { name: "Discard my changes" }).tap();
+      await waitFor("the copy deleted", async () => (await kept(page)).copies.length === 0 || null);
+      await waitFor("the stored page", async () => (await editorOf(page).getByText("Before the change.").count()) === 0 || null);
+      assert.equal(await page.getByText(words).count(), 0);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a background send that meets a conflict leaves 1 page not saved in the header, whose link opens the page with Keep my version", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "lore", "Saltmere");
+    const context = await newContext(PHONE, dm);
+    try {
+      const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await context.setOffline(true);
+      await editorOf(page).tap();
+      await page.keyboard.type("Mine, written offline.");
+      await waitFor("the copy", () => copyHolds(page, "Mine, written offline."));
+      await page.close();
+      // Another device saves the page meanwhile.
+      const elsewhere = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Theirs." }] }] };
+      await db.query("update pages set body = $2::jsonb, body_rev = body_rev + 1 where id = $1", [made.id, JSON.stringify(elsewhere)]);
+      await context.setOffline(false);
+      const home = await openPage(context, `/c/${campaign.id}`);
+      await home.getByRole("link", { name: "1 page not saved" }).waitFor({ timeout: 20_000 });
+      await layoutOk(home, PHONE, "one-page-not-saved");
+      await home.getByRole("link", { name: "1 page not saved" }).tap();
+      await home.getByText("This page changed somewhere else while you were writing. Your version is kept on this device.").waitFor();
+      await editorOf(home).getByText("Mine, written offline.").waitFor();
+      await home.getByRole("button", { name: "Keep my version" }).tap();
+      await waitFor("mine stored", async () => (await storedText(made.id)).text.includes("Mine, written offline.") || null);
+      await waitFor("the header line gone", async () => (await home.getByRole("link", { name: "1 page not saved" }).count()) === 0 || null);
+      assert.deepEqual((await kept(home)).copies, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a device that refuses to keep a copy says so while offline, and the edit still saves once back online", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "lore", "Full device");
+    // A device out of room: every write of a copy throws.
+    const full = `
+      const setItem = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key, value) {
+        if (String(key).startsWith("hoard.draft.") && !String(value).includes('"edits":null')) throw new DOMException("full", "QuotaExceededError");
+        return setItem.call(this, key, value);
+      };
+    `;
+    const context = await newContext(PHONE, dm, full);
+    try {
+      const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await editorOf(page).tap();
+      await context.setOffline(true);
+      await page.keyboard.type("Only in this tab.");
+      await waitFor("the words", async () => (await status(page)) === "Offline, and this device couldn't keep a copy. Keep this page open until you're back online." || null);
+      await layoutOk(page, PHONE, "could-not-keep");
+      await context.setOffline(false);
+      await waitFor("stored", async () => (await storedText(made.id)).text.includes("Only in this tab.") || null);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("Edit here inside the 300 ms window, from a holder whose saves fail, hands the newest typing over in the copy, which the new holder sends", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "lore", "Two tabs");
+    const context = await newContext(LAPTOP, dm);
+    try {
+      const first = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await first.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      const second = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await second.getByText("This page is open for editing in another tab.").waitFor();
+      // Saves fail in the holder, so only the copy carries what it typed, and Edit here comes at once after the typing,
+      // before the copy's own 300 ms write.
+      await savesFail(first);
+      await editorOf(first).click();
+      await first.keyboard.type("Handed over.");
+      await second.getByRole("button", { name: "Edit here" }).click();
+      await first.getByText("Editing moved to another tab.").waitFor();
+      await editorOf(second).getByText("Handed over.").waitFor();
+      await waitFor("stored from the second tab", async () => (await storedText(made.id)).text.includes("Handed over.") || null);
+      await waitFor("Saved", async () => (await status(second)) === "Saved" || null);
+      assert.deepEqual((await kept(second)).copies, [], "nothing unsaved is left on the device");
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a sign-out and a sign-in as another DM in another tab, while a body save is held, reach this tab at once: it deletes its copy, shows Sign in, and nothing of the save is stored", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const other = await signedUpAccount(server, { email: newAddress("esk"), displayName: "Esk" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    await addMember(campaign.id, other.email, "dm");
+    const made = await newPage(dm, campaign.id, "lore", "The Hidden Vault");
+    const context = await newContext(LAPTOP, dm);
+    try {
+      const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      let release = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      let reached = () => {};
+      const out = new Promise<void>((resolve) => (reached = resolve));
+      await page.route("**/body", async (route) => {
+        reached();
+        await held;
+        await route.continue();
+      });
+      await editorOf(page).click();
+      await page.keyboard.type("Typed before the switch.");
+      await out;
+      await waitFor("the copy", () => copyHolds(page, "Typed before the switch."));
+      const second = await openPage(context, "/campaigns");
+      await second.getByRole("button", { name: "Account: Bree" }).click();
+      await second.getByRole("button", { name: "Sign out" }).click();
+      await second.getByText("Changes to The Hidden Vault aren't saved yet. Signing out deletes them from this device.").waitFor();
+      await second.getByRole("button", { name: "Sign out anyway" }).click();
+      await second.waitForURL(`${server.origin}/signin`);
+      // The first tab heard it, before any sign-in: it left the page, and the device holds nothing of Bree's.
+      await page.waitForURL((url) => url.pathname === "/signin");
+      assert.deepEqual(await kept(page), { epoch: false, copies: [], records: 0 });
+      await signInHere(second, other);
+      release();
+      await page.unrouteAll({ behavior: "wait" });
+      await sleep(1_500);
+      assert.equal((await storedText(made.id)).text.includes("Typed before the switch."), false);
+      assert.equal((await storedText(made.id)).rev, 0);
+      assert.equal((await kept(second)).copies.length, 0);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("an offline field change is kept apart when another device changed the type, with Copy my text and Discard (M3-ASTRA-10)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "person", "Corin Ash");
+    const context = await newContext(PHONE, dm);
+    try {
+      const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await context.setOffline(true);
+      const panel = page.getByRole("complementary", { name: "Properties" });
+      await panel.locator("div", { has: page.getByText("Status", { exact: true }) }).last().getByRole("button", { name: "Add", exact: true }).tap();
+      await page.getByLabel("Status").selectOption("dead");
+      await waitFor("the copy", () => copyHolds(page, '"status":"dead"'));
+      await page.close();
+      // Another device makes the page a Handout, which has no Status.
+      const changed = await fetch(`${server.origin}/api/campaigns/${campaign.id}/pages/${made.id}/type`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: server.origin, cookie: `hoard=${dm.cookie}`, [PAGE_SESSION_HEADER]: await sessionOf(dm) },
+        body: JSON.stringify({ type: "handout" }),
+      });
+      assert.equal(changed.status, 200);
+      await context.setOffline(false);
+      const again = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      const words = "Status isn't part of a Handout any more, so your change to it wasn't saved. It's kept on this device.";
+      await again.getByText(words).waitFor({ timeout: 20_000 });
+      await again.getByRole("button", { name: "Copy my text" }).waitFor();
+      await layoutOk(again, PHONE, "field-kept-apart");
+      await again.getByRole("button", { name: "Discard", exact: true }).tap();
+      await waitFor("the line gone", async () => (await again.getByText(words).count()) === 0 || null);
+      await waitFor("the copy deleted", async () => (await kept(again)).copies.length === 0 || null);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("after Use the newer page, an edit and a reload show the newer page with the edit, no header line and no old body on the device (M3D-ASTRA-03)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "lore", "Saltmere");
+    const context = await newContext(LAPTOP, dm);
+    try {
+      const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await context.setOffline(true);
+      await editorOf(page).click();
+      await page.keyboard.type("Mine, offline.");
+      await waitFor("the copy", () => copyHolds(page, "Mine, offline."));
+      const elsewhere = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Theirs." }] }] };
+      await db.query("update pages set body = $2::jsonb, body_rev = body_rev + 1 where id = $1", [made.id, JSON.stringify(elsewhere)]);
+      await context.setOffline(false);
+      await page.getByText("This page changed somewhere else while you were writing. Your version is kept on this device.").waitFor({ timeout: 20_000 });
+      await page.getByRole("button", { name: "Use the newer page" }).click();
+      await page.getByRole("button", { name: "Delete my changes" }).click();
+      await editorOf(page).getByText("Theirs.").waitFor();
+      await waitFor("the old body gone from the device", async () => !(await copyHolds(page, "Mine, offline.")) || null);
+      await editorOf(page).click();
+      await page.keyboard.press("End");
+      await page.keyboard.type(" And more.");
+      await waitFor("stored", async () => (await storedText(made.id)).text.includes("And more.") || null);
+      await waitFor("Saved", async () => (await status(page)) === "Saved" || null);
+      await page.reload();
+      await editorOf(page).getByText("Theirs. And more.").waitFor();
+      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await sleep(500);
+      assert.equal(await editorOf(page).getByText("Mine, offline.").count(), 0);
+      assert.equal(await page.getByRole("link", { name: /not saved/ }).count(), 0, "no header line");
+      assert.equal(await page.getByText("This page changed somewhere else while you were writing.", { exact: false }).count(), 0);
+      assert.deepEqual((await kept(page)).copies, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("another device's body shown again when the tab is shown keeps a copy of its own, so an offline edit after it is kept on the device (M3D-ASTRA-03)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "lore", "Saltmere");
+    const context = await newContext(LAPTOP, dm);
+    try {
+      const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      const elsewhere = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "From another device." }] }] };
+      await db.query("update pages set body = $2::jsonb, body_rev = body_rev + 1 where id = $1", [made.id, JSON.stringify(elsewhere)]);
+      await page.evaluate(() => (globalThis as unknown as { document: EventTarget }).document.dispatchEvent(new Event("visibilitychange")));
+      await editorOf(page).getByText("From another device.").waitFor();
+      await context.setOffline(true);
+      await editorOf(page).click();
+      await page.keyboard.press("End");
+      await page.keyboard.type(" Then offline.");
+      await waitFor("the offline status", async () => (await status(page)) === "Offline, saved on this device" || null);
+      await waitFor("the copy", () => copyHolds(page, "Then offline."));
+      await context.setOffline(false);
+      await waitFor("stored", async () => (await storedText(made.id)).text.includes("Then offline.") || null);
+    } finally {
+      await context.close();
+    }
+  });
+
+  for (const fate of ["a 503", "a lost answer"] as const) {
+    test(`a background send that meets ${fate} tries again on its own while the app stays online and in view (M3D-ASTRA-08)`, async () => {
+      const dm = await signedUpAccount(server, { displayName: "Bree" });
+      const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+      const made = await newPage(dm, campaign.id, "lore", "Retried");
+      const context = await newContext(LAPTOP, dm);
+      try {
+        const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+        await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+        await context.setOffline(true);
+        await editorOf(page).click();
+        await page.keyboard.type("Sent on the second try.");
+        await waitFor("the copy", () => copyHolds(page, "Sent on the second try."));
+        await page.close();
+        let tries = 0;
+        await context.route("**/body", async (route: Route) => {
+          tries++;
+          if (tries > 1) return route.continue();
+          if (fate === "a 503") return route.fulfill({ status: 503, contentType: "application/json", body: '{"error":"internal"}' });
+          return route.abort("connectionreset");
+        });
+        await context.setOffline(false);
+        const home = await openPage(context, `/c/${campaign.id}`);
+        await waitFor("the first try", () => tries >= 1 || null);
+        await waitFor("the copy sent", async () => (await storedText(made.id)).text.includes("Sent on the second try.") || null, 20_000);
+        assert.equal(tries, 2);
+        await waitFor("the copy deleted", async () => (await kept(home)).copies.length === 0 || null);
+      } finally {
+        await context.unrouteAll({ behavior: "ignoreErrors" });
+        await context.close();
+      }
+    });
+  }
+
+  test("Edit here while a background send holds the page waits for its request, then edits with no discard step (M3D-OPUS-9)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "lore", "Slow send");
+    const context = await newContext(LAPTOP, dm);
+    try {
+      const first = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await first.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await context.setOffline(true);
+      await editorOf(first).click();
+      await first.keyboard.type("Sent in the background.");
+      await waitFor("the copy", () => copyHolds(first, "Sent in the background."));
+      await first.close();
+      let release = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      let reached = false;
+      await context.route("**/body", async (route: Route) => {
+        reached = true;
+        await held;
+        await route.continue();
+      });
+      await context.setOffline(false);
+      const home = await openPage(context, `/c/${campaign.id}`);
+      await waitFor("the background send out", () => reached || null);
+      const second = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await second.getByText("This page is open for editing in another tab.").waitFor();
+      await second.getByRole("button", { name: "Edit here" }).click();
+      // The sender answers at once, so no discard step comes while its request is out.
+      await sleep(2_500);
+      assert.equal(await second.getByRole("button", { name: "Discard and edit here" }).count(), 0);
+      release();
+      await waitFor("editable", async () => (await editorOf(second).getAttribute("contenteditable")) === "true" || null);
+      await editorOf(second).getByText("Sent in the background.").waitFor();
+      await waitFor("stored", async () => (await storedText(made.id)).text.includes("Sent in the background.") || null);
+      assert.equal(await second.getByText("Edit here and lose the other tab's newest changes?").count(), 0);
+      await waitFor("Saved", async () => (await status(second)) === "Saved" || null);
+      assert.deepEqual((await kept(home)).copies, []);
+    } finally {
+      await context.unrouteAll({ behavior: "ignoreErrors" });
+      await context.close();
+    }
+  });
+
+  test("a sign-in after a 401 whose binding request fails takes up, writes and sends nothing of the account before (M3D-SEC-01)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const other = await signedUpAccount(server, { email: newAddress("esk"), displayName: "Esk" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    await addMember(campaign.id, other.email, "dm");
+    const made = await newPage(dm, campaign.id, "lore", "Two hands");
+    const context = await newContext(LAPTOP, dm);
+    try {
+      const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await savesFail(page);
+      await editorOf(page).click();
+      await page.keyboard.type("Bree's words.");
+      await waitFor("the copy", () => copyHolds(page, "Bree's words."));
+      await db.query("delete from auth_sessions where user_id = (select id from users where email = $1)", [dm.email]);
+      await page.unrouteAll({ behavior: "wait" });
+      await page.waitForURL((url) => url.pathname === "/signin", { timeout: 20_000 });
+      assert.ok(await copyHolds(page, "Bree's words."), "a 401 keeps the copy");
+      // The binding request the sign-in asks first gets no answer.
+      let refused = 0;
+      await page.route("**/api/account", (route: Route) => {
+        if (route.request().method() !== "GET" || refused > 0) return route.fallback();
+        refused++;
+        return route.abort("internetdisconnected");
+      });
+      await signInHere(page, other);
+      await page.getByRole("button", { name: "Account: Esk" }).waitFor();
+      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      assert.equal(refused, 1);
+      await editorOf(page).click();
+      await page.keyboard.type("Esk's words.");
+      await waitFor("Esk's stored", async () => (await storedText(made.id)).text.includes("Esk's words.") || null);
+      await sleep(1_000);
+      assert.equal((await storedText(made.id)).text.includes("Bree's words."), false, "nothing of Bree's is sent");
+      assert.equal(await editorOf(page).getByText("Bree's words.", { exact: false }).count(), 0, "nor taken up");
+      const now = await kept(page);
+      assert.equal(
+        now.copies.some((c) => c.includes("Bree's words.")),
+        false,
+        "nor kept",
+      );
+      assert.equal(now.epoch, false, "no epoch until a matching one is adopted");
+    } finally {
+      await context.close();
+    }
+  });
+
+  for (const how of ["removed, then opened through /", "left from Settings"] as const) {
+    test(`a campaign ${how} takes its pages' copies with it, a copy holding only kept field values too (M3D-SEC-05)`, async () => {
+      const dm = await signedUpAccount(server, { displayName: "Bree" });
+      const player = await signedUpAccount(server, { email: newAddress("corin"), displayName: "Corin" });
+      const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+      await addMember(campaign.id, player.email, "player");
+      const made = await newPage(player, campaign.id, "lore", "Corin's notes");
+      const context = await newContext(LAPTOP, player);
+      try {
+        const page = await openPage(context, how === "left from Settings" ? `/c/${campaign.id}/settings` : `/c/${campaign.id}`);
+        await adopted(page);
+        await seedCopy(page, made.id, campaign.id, { kept: [{ key: "status", label: "Status", value: "dead" }] });
+        assert.equal((await kept(page)).copies.length, 1);
+        if (how === "left from Settings") {
+          const card = page.getByRole("region", { name: "Leave campaign" });
+          await card.getByRole("button", { name: "Leave campaign" }).click();
+          await card.getByRole("button", { name: "Leave", exact: true }).click();
+        } else {
+          await db.query("delete from campaign_members where campaign_id = $1 and account_id = (select id from users where email = $2)", [campaign.id, player.email]);
+          await page.goto(`${server.origin}/`);
+        }
+        await page.waitForURL(`${server.origin}/campaigns`);
+        await waitFor("the copy deleted", async () => (await kept(page)).copies.length === 0 || null);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
+  for (const why of ["the 21st page", "a device that refuses after the claim"] as const) {
+    test(`a property changed offline that the device cannot keep says so, whatever the body's state, on ${why} (M3D-ASTRA-07)`, async () => {
+      const dm = await signedUpAccount(server, { displayName: "Bree" });
+      const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+      const made = await newPage(dm, campaign.id, "person", "Corin Ash");
+      // Claims, which keep nothing unsaved, still land: only a write of edits throws.
+      const refuses = `
+        const setItem = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (key, value) {
+          if (String(key).startsWith("hoard.draft.") && !String(value).includes('"edits":null')) throw new DOMException("full", "QuotaExceededError");
+          return setItem.call(this, key, value);
+        };
+      `;
+      const context = await newContext(LAPTOP, dm, why === "the 21st page" ? undefined : refuses);
+      try {
+        const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+        await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+        if (why === "the 21st page") {
+          await adopted(page);
+          // Twenty pages' copies that wait on the person, so no background send takes them away.
+          for (let i = 0; i < 20; i++) await seedCopy(page, `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`, campaign.id, { props: { title: `Page ${i + 1}` }, stuck: "conflict" });
+          assert.equal((await kept(page)).copies.length, 20);
+        }
+        await context.setOffline(true);
+        await addField(page, "Status");
+        await page.getByLabel("Status").selectOption("dead");
+        await waitFor("the words", async () => (await status(page)) === "Offline, and this device couldn't keep a copy. Keep this page open until you're back online." || null);
+        assert.equal(await copyHolds(page, '"status":"dead"'), false);
+        await layoutOk(page, LAPTOP, `props-not-kept-${why === "the 21st page" ? "21st" : "refused"}`);
+        await context.setOffline(false);
+        await waitFor("stored", async () => (await storedField(made.id, "status")) === "dead" || null);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
+  test("text typed into a field that never blurs is in the copy within 300 ms, and goes at the next opening (M3D-ASTRA-06)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "character", "Corin Ash");
+    const context = await newContext(LAPTOP, dm);
+    try {
+      const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await addField(page, "Class and level");
+      await page.getByLabel("Class and level").click();
+      await page.keyboard.type("Fighter 3");
+      await waitFor("the draft in the copy", () => copyHolds(page, '"drafts":{"fields":{"class":"Fighter 3"}}'));
+      assert.equal(
+        await page.getByLabel("Class and level").evaluate((el) => el === (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement),
+        true,
+        "the field never blurred",
+      );
+      assert.equal(await storedField(made.id, "class"), undefined, "nothing was submitted");
+      // The tab goes with no chance to submit anything.
+      await context.setOffline(true);
+      await page.close();
+      await context.setOffline(false);
+      const again = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await waitFor("stored", async () => (await storedField(made.id, "class")) === "Fighter 3" || null);
+      await waitFor("the copy deleted", async () => (await kept(again)).copies.length === 0 || null);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("the sign-out after a password change's late answer deletes the copies, and the signed-out screen says so (D-261202-36)", async () => {
+    // Two sign-ups and two sign-ins more from one address meet the server's limits late in the suite.
+    await clearLoopbackLimits();
+    const bree = await signedUpAccount(server, { displayName: "Bree" });
+    const corin = await signedUpAccount(server, { email: newAddress("corin"), displayName: "Corin" });
+    const campaign = await newCampaign(server, corin, "Lanterns of Vel");
+    const made = await newPage(corin, campaign.id, "lore", "Corin's notes");
+    const context = await newContext(LAPTOP, bree);
+    try {
+      const page = await openPage(context, "/account");
+      // The password change's answer is held, sent from here so its cookie lands only when it is let go.
+      const held: Array<() => Promise<void>> = [];
+      const hold = async (route: Route) => {
+        const request = route.request();
+        const headers = Object.fromEntries(Object.entries(await request.allHeaders()).filter(([name]) => !name.startsWith(":") && name !== "host" && name !== "content-length"));
+        const res = await fetch(request.url(), { method: request.method(), headers, body: request.postDataBuffer() ?? undefined });
+        const body = Buffer.from(await res.arrayBuffer());
+        const answer: Record<string, string> = {};
+        res.headers.forEach((value, name) => {
+          if (name !== "content-encoding" && name !== "content-length" && name !== "transfer-encoding") answer[name] = value;
+        });
+        held.push(() => route.fulfill({ status: res.status, headers: answer, body }));
+      };
+      await page.route("**/api/account/password", hold);
+      const card = page.getByRole("region", { name: "Password", exact: true });
+      await card.getByLabel("Current password").fill(PASSWORD);
+      await card.getByLabel("New password").fill("harbor-kettle-otter-lantern-maple");
+      await card.getByRole("button", { name: "Change password" }).click();
+      await waitFor("the held answer", () => held.length > 0 || null);
+      // Late enough that the token the change replaced no longer signs the session out (D-261129-40).
+      await db.query("update auth_sessions s set rotated_at = now() - interval '3 minutes' from users u where u.id = s.user_id and u.email = $1", [bree.email]);
+      await page.getByRole("button", { name: "Account: Bree" }).click();
+      await page.getByRole("button", { name: "Sign out" }).click();
+      await page.waitForURL(`${server.origin}/signin`);
+      await signInHere(page, corin);
+      await page.getByRole("button", { name: "Account: Corin" }).waitFor();
+      await goWithin(page, `/c/${campaign.id}/pages/${made.id}`);
+      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await savesFail(page);
+      await editorOf(page).click();
+      await page.keyboard.type("Corin's unsaved.");
+      await waitFor("the copy", () => copyHolds(page, "Corin's unsaved."));
+      // The sign-out's answer loses its Clear-Site-Data, as in a browser that does not honor it, so the app's own
+      // deletion is what the device shows.
+      await page.route("**/api/session", async (route: Route) => {
+        if (route.request().method() !== "DELETE") return route.fallback();
+        const response = await route.fetch();
+        const headers = Object.fromEntries(Object.entries(response.headers()).filter(([name]) => name !== "clear-site-data"));
+        await route.fulfill({ response, headers });
+      });
+      for (const fulfill of held.splice(0)) await fulfill();
+      await page.getByText("This device is signed out, so the unsaved changes kept on it were deleted.").waitFor({ timeout: 20_000 });
+      await page.getByRole("heading", { name: "Sign in" }).waitFor();
+      assert.deepEqual(await kept(page), { epoch: false, copies: [], records: 0 });
+      await layoutOk(page, LAPTOP, "late-sign-out-copies-deleted");
+    } finally {
+      await context.close();
+    }
+  });
+
+  for (const how of ["Leave", "Delete"] as const) {
+    test(`a late ${how} campaign answer, after a sign-out and a sign-in as another member, deletes none of that member's copies there (M3D-SEC-08)`, async () => {
+      const bree = await signedUpAccount(server, { displayName: "Bree" });
+      const esk = await signedUpAccount(server, { email: newAddress("esk"), displayName: "Esk" });
+      // Bree leaves Esk's campaign, or deletes her own, which Esk plays in.
+      const dm = how === "Leave" ? esk : bree;
+      const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+      await addMember(campaign.id, (how === "Leave" ? bree : esk).email, "player");
+      const made = await newPage(dm, campaign.id, "lore", "Saltmere");
+      const context = await newContext(LAPTOP, bree);
+      try {
+        const page = await openPage(context, `/c/${campaign.id}/settings`);
+        // The server acts on the request at once, and only its answer waits.
+        let release = () => {};
+        const held = new Promise<void>((resolve) => (release = resolve));
+        let reached = () => {};
+        const done = new Promise<void>((resolve) => (reached = resolve));
+        await page.route(`**/api/campaigns/${campaign.id}${how === "Leave" ? "/leave" : ""}`, async (route) => {
+          if (route.request().method() !== (how === "Leave" ? "POST" : "DELETE")) return route.continue();
+          const response = await route.fetch();
+          reached();
+          await held;
+          await route.fulfill({ response });
+        });
+        const card = page.getByRole("region", { name: `${how} campaign` });
+        await card.getByRole("button", { name: `${how} campaign` }).click();
+        if (how === "Leave") await card.getByRole("button", { name: "Leave", exact: true }).click();
+        else {
+          await card.getByLabel("Type the campaign's name to confirm").fill("Lanterns of Vel");
+          await card.getByRole("button", { name: "Delete for everyone" }).click();
+        }
+        await done;
+        await page.getByRole("button", { name: "Account: Bree" }).click();
+        await page.getByRole("button", { name: "Sign out" }).click();
+        await page.waitForURL(`${server.origin}/signin`);
+        await signInHere(page, esk);
+        await page.waitForURL(`${server.origin}/campaigns`);
+        await adopted(page);
+        // Esk's copy waits on Esk, so no background send takes it.
+        await seedCopy(page, made.id, campaign.id, { props: { title: "Esk's unsaved title" }, stuck: "conflict" });
+        release();
+        await page.unrouteAll({ behavior: "wait" });
+        await sleep(1_000);
+        assert.equal(await copyHolds(page, "Esk's unsaved title"), true, "Esk's copy is still on the device");
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
+  for (const [why, online] of [
+    ["the 21st page", false],
+    ["a device that refuses after the claim", false],
+    ["the 21st page", true],
+    ["a device that refuses after the claim", true],
+  ] as const) {
+    test(`text typed ${online ? "online" : "offline"} into a field that never blurs, which the device cannot keep, says so on ${why} (M3D-ASTRA-07)`, async () => {
+      const dm = await signedUpAccount(server, { displayName: "Bree" });
+      const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+      const made = await newPage(dm, campaign.id, "character", "Corin Ash");
+      const refuses = `
+        const setItem = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (key, value) {
+          if (String(key).startsWith("hoard.draft.") && !String(value).includes('"edits":null')) throw new DOMException("full", "QuotaExceededError");
+          return setItem.call(this, key, value);
+        };
+      `;
+      const context = await newContext(LAPTOP, dm, why === "the 21st page" ? undefined : refuses);
+      try {
+        const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+        await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+        if (why === "the 21st page") {
+          await adopted(page);
+          for (let i = 0; i < 20; i++) await seedCopy(page, `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`, campaign.id, { props: { title: `Page ${i + 1}` }, stuck: "conflict" });
+        }
+        await addField(page, "Class and level");
+        await page.getByLabel("Class and level").click();
+        await context.setOffline(!online);
+        await page.keyboard.type("Fighter 3");
+        // Online the words say what is wrong without saying offline.
+        const words = online ? "This device couldn't keep a copy of your changes. Keep this page open until they're saved." : "Offline, and this device couldn't keep a copy. Keep this page open until you're back online.";
+        await waitFor("the words", async () => (await status(page)) === words || null);
+        assert.equal(
+          await page.getByLabel("Class and level").evaluate((el) => el === (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement),
+          true,
+          "the field never blurred",
+        );
+        assert.equal(await copyHolds(page, "Fighter 3"), false);
+        await layoutOk(page, LAPTOP, `draft-not-kept-${why === "the 21st page" ? "21st" : "refused"}${online ? "-online" : ""}`);
+        await context.setOffline(false);
+        await page.keyboard.press("Enter");
+        await waitFor("stored", async () => (await storedField(made.id, "class")) === "Fighter 3" || null);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
+  test("copies that wait on the person, on a conflict or a refusal, load no sending code (M3D-R2-OPUS-3)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const context = await newContext(LAPTOP, dm);
+    try {
+      const page = await openPage(context, "/campaigns");
+      const loaded: string[] = [];
+      page.on("request", (request) => {
+        if (/\/assets\/copySender-/.test(new URL(request.url()).pathname)) loaded.push(request.url());
+      });
+      await adopted(page);
+      await seedCopy(page, "00000000-0000-4000-8000-000000000001", campaign.id, { props: { title: "Kept apart" }, stuck: "conflict" });
+      await seedCopy(page, "00000000-0000-4000-8000-000000000002", campaign.id, { props: { title: "Refused" }, stuck: "refused" });
+      // Back online, and the tab shown again, are when the sender looks for copies to send.
+      await page.evaluate(() => {
+        const w = globalThis as unknown as { dispatchEvent(e: unknown): boolean; Event: new (type: string) => unknown; document: { dispatchEvent(e: unknown): boolean } };
+        w.dispatchEvent(new w.Event("online"));
+        w.document.dispatchEvent(new w.Event("visibilitychange"));
+      });
+      await sleep(1_000);
+      assert.deepEqual(loaded, []);
+      assert.equal((await kept(page)).copies.length, 2);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a tab whose take-up waits on its read while another tab takes the page and edits neither takes up the copy nor edits (M3D-ASTRA-17)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "lore", "Two takers");
+    const context = await newContext(LAPTOP, dm);
+    try {
+      const second = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await second.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      const first = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await first.getByText("This page is open for editing in another tab.").waitFor();
+      // The first tab's read of the page, after it gets the page with Edit here, waits.
+      let release = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      let reached = () => {};
+      const out = new Promise<void>((resolve) => (reached = resolve));
+      await first.route(`**/api/campaigns/${campaign.id}/pages/${made.id}`, async (route) => {
+        if (route.request().method() !== "GET") return route.continue();
+        reached();
+        await held;
+        await route.continue();
+      });
+      await first.getByRole("button", { name: "Edit here" }).click();
+      await out;
+      // Meanwhile the second tab takes the page back and edits.
+      await second.getByRole("button", { name: "Edit here" }).click();
+      await first.getByText("Editing moved to another tab.").waitFor();
+      await second.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await editorOf(second).click();
+      await second.keyboard.type("Second's words.");
+      release();
+      await first.unrouteAll({ behavior: "wait" });
+      await waitFor("stored", async () => (await storedText(made.id)).text.includes("Second's words.") || null);
+      await second.keyboard.type(" And more.");
+      await waitFor("stored again", async () => (await storedText(made.id)).text.includes("And more.") || null);
+      await sleep(500);
+      assert.equal(await editorOf(first).getAttribute("contenteditable"), "false", "the first tab does not edit");
+      assert.equal(await first.getByText("Editing moved to another tab.").count(), 1);
+      assert.equal(await editorOf(second).getAttribute("contenteditable"), "true", "the second tab still edits");
+      assert.equal(await second.getByText("Editing moved to another tab.", { exact: false }).count(), 0);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a take-up whose hold went while it waited on its read, then came back with Edit here, neither takes up the copy nor edits before the newer take-up's own read (M3D-ASTRA-23, M3D-SEC-13)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "lore", "Taken twice");
+    const context = await newContext(LAPTOP, dm);
+    try {
+      const second = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await second.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      const first = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await first.getByText("This page is open for editing in another tab.").waitFor();
+      // Each of the first tab's reads of the page, after it gets the page with Edit here, waits until released.
+      const gates: Array<() => void> = [];
+      const reached: Array<() => void> = [];
+      const out = [0, 1].map((i) => new Promise<void>((resolve) => (reached[i] = resolve)));
+      let reads = 0;
+      await first.route(`**/api/campaigns/${campaign.id}/pages/${made.id}`, async (route) => {
+        if (route.request().method() !== "GET") return route.continue();
+        const n = reads++;
+        if (n > 1) return route.continue();
+        await new Promise<void>((resolve) => {
+          gates[n] = resolve;
+          reached[n]?.();
+        });
+        await route.continue();
+      });
+      await first.getByRole("button", { name: "Edit here" }).click();
+      await out[0];
+      // The second tab takes the page back, and the first takes it again: another hold of the same lock.
+      await second.getByRole("button", { name: "Edit here" }).click();
+      await first.getByText("Editing moved to another tab.").waitFor();
+      await second.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await first.getByRole("button", { name: "Edit here" }).click();
+      await second.getByText("Editing moved to another tab.").waitFor();
+      // The first take-up's read answers while the newer one's waits: the first take-up's hold ended for good.
+      gates[0]?.();
+      await out[1];
+      await sleep(500);
+      assert.equal(await editorOf(first).getAttribute("contenteditable"), "false", "nothing edits before the newer take-up's read");
+      assert.equal(await first.getByRole("button", { name: "Bold", exact: true }).count(), 0);
+      gates[1]?.();
+      await first.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await first.unrouteAll({ behavior: "wait" });
+      await editorOf(first).click();
+      await first.keyboard.type("Taken back.");
+      await waitFor("stored", async () => (await storedText(made.id)).text.includes("Taken back.") || null);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a tab whose Edit here waits across a sign-out the server refused, which publishes the account again under a new mark, takes nothing up under the new mark and lets the page go (M3D-SEC-12)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "lore", "Handed on");
+    const context = await newContext(LAPTOP, dm);
+    try {
+      // A tab on the campaign's home sends a copy kept for the page, holding the page's lock while its read waits.
+      const sender = await openPage(context, `/c/${campaign.id}`);
+      await adopted(sender);
+      let release = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      let reached = () => {};
+      const out = new Promise<void>((resolve) => (reached = resolve));
+      let reads = 0;
+      await sender.route(`**/api/campaigns/${campaign.id}/pages/${made.id}`, async (route) => {
+        if (route.request().method() !== "GET" || ++reads > 1) return route.continue();
+        reached();
+        await held;
+        await route.continue();
+      });
+      await seedCopy(sender, made.id, campaign.id, { props: { title: "Kept" } });
+      await sender.evaluate(() => {
+        const w = globalThis as unknown as { dispatchEvent(e: unknown): boolean; Event: new (type: string) => unknown };
+        w.dispatchEvent(new w.Event("online"));
+      });
+      await out;
+      // The page opens in another tab, which asks for it: the sender answers, and lets go once its read is answered.
+      const asker = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await asker.getByText("This page is open for editing in another tab.").waitFor();
+      await asker.getByRole("button", { name: "Edit here" }).click();
+      // Meanwhile the asking tab signs out, and the server refuses: the same account comes back under a new mark.
+      const before = await asker.evaluate(() => (globalThis as unknown as { localStorage: Storage }).localStorage.getItem("hoard.epoch"));
+      await asker.route("**/api/session", (route) => (route.request().method() === "DELETE" ? route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"internal"}' }) : route.continue()));
+      await asker.getByRole("button", { name: "Account: Bree" }).click();
+      await asker.getByRole("button", { name: "Sign out" }).click();
+      await asker.getByRole("button", { name: "Sign out anyway" }).click();
+      await waitFor("a new mark", async () => {
+        const now = await asker.evaluate(() => (globalThis as unknown as { localStorage: Storage }).localStorage.getItem("hoard.epoch"));
+        return (now !== null && now !== before) || null;
+      });
+      // The sender's read answers and it lets the page go: the asking tab gets it, under a fence taken before it asked.
+      release();
+      await asker.getByText("This tab's sign-in changed before editing could start here.").waitFor();
+      await layoutOk(asker, LAPTOP, "take-up-dropped");
+      assert.equal(await editorOf(asker).getAttribute("contenteditable"), "false", "the waiting take-up does not edit");
+      assert.equal((await kept(asker)).records, 0, "nothing was taken up under the new mark");
+      // Edit here again starts a take-up of its own, under the new mark.
+      await asker.getByRole("button", { name: "Edit here" }).click();
+      await asker.getByRole("button", { name: "Bold", exact: true }).waitFor();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("an editor opening while this tab's own send holds the page waits for it, and across a sign-out the server refused meanwhile takes nothing up under the new mark (M3D-SEC-12, M3D-OWNER-2)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "lore", "Opened late");
+    const context = await newContext(LAPTOP, dm);
+    try {
+      // This tab sends a copy kept for the page, holding the page's lock while its read waits.
+      const page = await openPage(context, `/c/${campaign.id}`);
+      await adopted(page);
+      let release = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      let reached = () => {};
+      const out = new Promise<void>((resolve) => (reached = resolve));
+      let reads = 0;
+      await page.route(`**/api/campaigns/${campaign.id}/pages/${made.id}`, async (route) => {
+        if (route.request().method() !== "GET" || ++reads > 1) return route.continue();
+        reached();
+        await held;
+        await route.continue();
+      });
+      await seedCopy(page, made.id, campaign.id, { props: { title: "Kept" } });
+      await page.evaluate(() => {
+        const w = globalThis as unknown as { dispatchEvent(e: unknown): boolean; Event: new (type: string) => unknown };
+        w.dispatchEvent(new w.Event("online"));
+      });
+      await out;
+      // The page opens in this same tab: its editor waits for the send rather than meeting it as another tab.
+      await goWithin(page, `/c/${campaign.id}/pages/${made.id}`);
+      await page.getByRole("textbox", { name: "Page text" }).waitFor();
+      assert.equal(await page.getByText("This page is open for editing in another tab.").count(), 0);
+      // Meanwhile a sign-out here that the server refuses publishes the account again under a new mark.
+      const before = await page.evaluate(() => (globalThis as unknown as { localStorage: Storage }).localStorage.getItem("hoard.epoch"));
+      await page.route("**/api/session", (route) => (route.request().method() === "DELETE" ? route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"internal"}' }) : route.continue()));
+      await page.getByRole("button", { name: "Account: Bree" }).click();
+      await page.getByRole("button", { name: "Sign out" }).click();
+      // The menu asks first only once it has heard of the seeded copy, which this tab wrote straight to storage.
+      await waitFor("a new mark", async () => {
+        const asks = page.getByRole("button", { name: "Sign out anyway" });
+        if (await asks.isVisible()) await asks.click();
+        const now = await page.evaluate(() => (globalThis as unknown as { localStorage: Storage }).localStorage.getItem("hoard.epoch"));
+        return (now !== null && now !== before) || null;
+      });
+      // The send lets go: the editor gets the page under a fence taken before it asked, and takes nothing up.
+      release();
+      await page.getByText("This tab's sign-in changed before editing could start here.").waitFor();
+      assert.equal(await editorOf(page).getAttribute("contenteditable"), "false");
+      assert.equal((await kept(page)).records, 0, "nothing was taken up under the new mark");
+      await page.getByRole("button", { name: "Edit here" }).click();
+      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("while this tab's own send holds a copy with a list of Other names, the page's names show it read only and say why, then open with the list as stored once it is sent (D-261202-42)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "lore", "Saltmere");
+    const context = await newContext(LAPTOP, dm);
+    try {
+      const page = await openPage(context, `/c/${campaign.id}`);
+      await adopted(page);
+      // The send's read of the page waits, while it holds the page's lock.
+      let release = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      let reached = () => {};
+      const out = new Promise<void>((resolve) => (reached = resolve));
+      let reads = 0;
+      await page.route(`**/api/campaigns/${campaign.id}/pages/${made.id}`, async (route) => {
+        if (route.request().method() !== "GET" || ++reads > 1) return route.continue();
+        reached();
+        await held;
+        await route.continue();
+      });
+      await seedCopy(page, made.id, campaign.id, { props: { otherNames: ["Old"] } });
+      await page.evaluate(() => {
+        const w = globalThis as unknown as { dispatchEvent(e: unknown): boolean; Event: new (type: string) => unknown };
+        w.dispatchEvent(new w.Event("online"));
+      });
+      await out;
+      await goWithin(page, `/c/${campaign.id}/pages/${made.id}`);
+      const panel = page.getByRole("complementary", { name: "Properties" });
+      await panel.getByText("This device has earlier changes to these names waiting to save. You can change them once they're saved.").waitFor();
+      await panel.getByText("Old", { exact: true }).waitFor();
+      assert.equal(await panel.getByRole("button", { name: "Add a name" }).count(), 0, "no name can be added meanwhile");
+      assert.equal(await panel.getByRole("button", { name: "Remove Old" }).count(), 0, "nor removed");
+      await layoutOk(page, LAPTOP, "names-wait");
+      // The send stores the list and lets the copy go: the names open, read again as stored.
+      release();
+      await panel.getByRole("button", { name: "Add a name" }).waitFor();
+      assert.equal(await panel.getByText("waiting to save").count(), 0);
+      await panel.getByText("Old", { exact: true }).waitFor();
+      await panel.getByRole("button", { name: "Add a name" }).click();
+      await panel.getByLabel("Other name").fill("Ash");
+      await panel.getByLabel("Other name").press("Enter");
+      await waitFor("both names stored", async () => {
+        const stored = await storedField(made.id, "other_names");
+        return JSON.stringify(stored) === JSON.stringify(["Old", "Ash"]) || null;
+      });
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a name typed as the names lock for another tab's list stays typed with words, waits in this tab when the page is left, and is stored once when the page opens again (D-261202-43)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "lore", "Saltmere");
+    const context = await newContext(LAPTOP, dm);
+    try {
+      // Another tab holds the page, and this one shows it read only, its names free.
+      const other = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await other.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await page.getByText("This page is open for editing in another tab.").waitFor();
+      const properties = `${server.origin}/api/campaigns/${campaign.id}/pages/${made.id}/properties`;
+      const mine: string[] = [];
+      page.on("request", (r) => {
+        if (r.method() === "POST" && r.url() === properties && (r.postData() ?? "").includes("otherNames")) mine.push(r.postData() ?? "");
+      });
+      const panel = page.getByRole("complementary", { name: "Properties" });
+      await panel.getByRole("button", { name: "Add a name" }).click();
+      await panel.getByLabel("Other name").fill("Ash");
+      // The other tab adds Old, whose save waits, and its copy holds its list meanwhile: this tab's names lock.
+      let release = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      await other.route(properties, async (route) => {
+        await held;
+        await route.continue();
+      });
+      const theirs = other.getByRole("complementary", { name: "Properties" });
+      await theirs.getByRole("button", { name: "Add a name" }).click();
+      await theirs.getByLabel("Other name").fill("Old");
+      await theirs.getByLabel("Other name").press("Enter");
+      await panel.getByText("Ash isn't saved yet. It's added once these names can be changed.").waitFor();
+      await panel.getByText("This device has earlier changes to these names waiting to save. You can change them once they're saved.").waitFor();
+      assert.equal(await panel.getByLabel("Other name").inputValue(), "Ash");
+      assert.equal(await panel.getByLabel("Other name").getAttribute("readonly"), "");
+      await layoutOk(page, LAPTOP, "name-held");
+      // This tab leaves the page with the name still typed, and nothing of it goes.
+      await goWithin(page, `/c/${campaign.id}`);
+      await page.getByRole("heading", { level: 1, name: "Lanterns of Vel" }).waitFor();
+      release();
+      await waitFor("Old stored", async () => JSON.stringify(await storedField(made.id, "other_names")) === JSON.stringify(["Old"]) || null);
+      assert.deepEqual(mine, [], "nothing of Ash went while the page was closed");
+      // Opened again in this tab, the page types it again, and adds it on the list as stored.
+      await goWithin(page, `/c/${campaign.id}/pages/${made.id}`);
+      await waitFor("Old and Ash stored", async () => JSON.stringify(await storedField(made.id, "other_names")) === JSON.stringify(["Old", "Ash"]) || null);
+      await panel.getByText("Ash", { exact: true }).waitFor();
+      await page.waitForTimeout(500);
+      assert.equal(mine.length, 1, "Ash once");
+      await other.unrouteAll({ behavior: "wait" });
+    } finally {
+      await context.close();
+    }
+  });
+
+  for (const what of ["page", "campaign"] as const) {
+    test(`a ${what} read answered 404 after a sign-out the server refused, which publishes the account again under a new mark, deletes none of the copies kept since (M3D-ASTRA-18)`, async () => {
+      const dm = await signedUpAccount(server, { displayName: "Bree" });
+      const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+      const made = await newPage(dm, campaign.id, "lore", "Saltmere");
+      const context = await newContext(LAPTOP, dm);
+      try {
+        // The screen's first read of the page, or of the campaign, waits, then answers 404.
+        let release = () => {};
+        const held = new Promise<void>((resolve) => (release = resolve));
+        let reached = () => {};
+        const out = new Promise<void>((resolve) => (reached = resolve));
+        let reads = 0;
+        await context.route(what === "page" ? `**/api/campaigns/${campaign.id}/pages/${made.id}` : `**/api/campaigns/${campaign.id}`, async (route) => {
+          if (route.request().method() !== "GET" || ++reads > 1) return route.continue();
+          reached();
+          await held;
+          await route.fulfill({ status: 404, contentType: "application/json", body: '{"error":"not_found"}' });
+        });
+        const page = await openPage(context, what === "page" ? `/c/${campaign.id}/pages/${made.id}` : `/c/${campaign.id}`);
+        await out;
+        await adopted(page);
+        const before = await page.evaluate(() => (globalThis as unknown as { localStorage: Storage }).localStorage.getItem("hoard.epoch"));
+        // Sign out fails on the server: the session stays, and the tab adopts it again under a new mark.
+        await context.route("**/api/session", (route) => (route.request().method() === "DELETE" ? route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"internal"}' }) : route.continue()));
+        await page.getByRole("button", { name: "Account: Bree" }).click();
+        await page.getByRole("button", { name: "Sign out" }).click();
+        await waitFor("a new mark", async () => {
+          const now = await page.evaluate(() => (globalThis as unknown as { localStorage: Storage }).localStorage.getItem("hoard.epoch"));
+          return (now !== null && now !== before) || null;
+        });
+        await seedCopy(page, made.id, campaign.id, { props: { title: "Kept since" }, stuck: "conflict" });
+        release();
+        // The screen says it is gone, and a page not that it deleted unsaved changes, since it deleted none.
+        await page.getByText(what === "page" ? "This page isn't available. It may have been deleted." : "This campaign isn't available to you. A DM may have removed you, or deleted it.").waitFor();
+        await sleep(500);
+        assert.equal(await copyHolds(page, "Kept since"), true, "the copy kept under the new mark stays");
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
+  test("a refused clear, and a refused removal of an Other name, kept apart say so with Discard, and no text to copy (M3D-ASTRA-20, M3D-R4-OPUS-4)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "character", "Corin Ash");
+    const context = await newContext(LAPTOP, dm);
+    try {
+      const page = await openPage(context, `/c/${campaign.id}`);
+      await adopted(page);
+      await seedCopy(page, made.id, campaign.id, {
+        kept: [
+          { key: "class", label: "Class and level", value: null, why: "This campaign has used all the room its DM has." },
+          { key: "other_names_removed_1", label: "Other names", value: null, removed: "Ash", why: "This campaign has used all the room its DM has." },
+        ],
+      });
+      await goWithin(page, `/c/${campaign.id}/pages/${made.id}`);
+      const line = page.getByText("Clearing Class and level wasn't saved. This campaign has used all the room its DM has. It's kept on this device until you discard it.");
+      await line.waitFor();
+      // A removed Other name kept apart says which, with Discard alone too (M3D-R4-OPUS-4).
+      const removed = page.getByText("Removing Ash from Other names wasn't saved. This campaign has used all the room its DM has. It's kept on this device until you discard it.");
+      await removed.waitFor();
+      assert.equal(await page.locator("div", { has: removed }).last().getByRole("button", { name: "Copy my text" }).count(), 0);
+      await layoutOk(page, LAPTOP, "cleared-kept");
+      const actions = page.locator("div", { has: line }).last();
+      assert.equal(await actions.getByRole("button", { name: "Copy my text" }).count(), 0);
+      await actions.getByRole("button", { name: "Discard", exact: true }).click();
+      await line.waitFor({ state: "detached" });
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("no page logged an error or a warning beyond the browser's own lines for refused requests", () => {
+    assert.ok(consoles.length > 10, "the suite watched its pages");
+    for (const watch of consoles) {
+      assert.deepEqual(
+        watch.errors.filter((e) => !e.includes("Failed to load resource")),
+        [],
+      );
+      assert.deepEqual(watch.warnings, []);
+    }
+  });
+});

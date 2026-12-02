@@ -4,6 +4,7 @@ import type { PageCounts } from "#shared/pages.ts";
 import { PAGE_TYPE_KEYS } from "#shared/pageTypes.ts";
 import { ApiError, getCampaign } from "./api.ts";
 import { answered, asked, type Answer, type CampaignView, type LoadState } from "./campaignLoad.ts";
+import { fenceNow, forgetCopies } from "./fence.ts";
 import { forgetCampaign, rememberCampaign } from "./lastCampaign.ts";
 import { sessionGeneration, signedOut } from "./session.ts";
 
@@ -67,13 +68,18 @@ export function useCampaign(id: string, pathname: string, stopped = false): { vi
     // A change that answers after the page went asks again from here, for a campaign no longer on screen.
     if (!mounted.current || halted.current) return;
     const since = sessionGeneration();
+    // A campaign this account can no longer read takes its pages' copies on this device with it, those of the sign-in
+    // that asked while its fence stands (docs/design/m3-pages.md, section 5.6, M3D-ASTRA-18).
+    const fence = fenceNow();
     const n = reserve();
     getCampaign(id).then(
       (ok) => settle(n, since, { ok }),
       (err: unknown) => {
         if (err instanceof ApiError && err.code === "no_session") signedOut(since);
-        else if (err instanceof ApiError && err.code === "not_found") settle(n, since, { gone: true });
-        else settle(n, since, { error: err });
+        else if (err instanceof ApiError && err.code === "not_found") {
+          forgetCopies({ campaign: id }, fence);
+          settle(n, since, { gone: true });
+        } else settle(n, since, { error: err });
       },
     );
   }, [id, reserve, settle]);
@@ -88,6 +94,7 @@ export function useCampaign(id: string, pathname: string, stopped = false): { vi
   const change = useCallback(
     async (send: () => Promise<Campaign>): Promise<Campaign> => {
       const since = sessionGeneration();
+      const fence = fenceNow();
       const n = reserve();
       try {
         const campaign = await send();
@@ -99,7 +106,10 @@ export function useCampaign(id: string, pathname: string, stopped = false): { vi
         return campaign;
       } catch (err) {
         if (err instanceof ApiError && err.code === "no_session") signedOut(since);
-        else if (err instanceof ApiError && err.code === "not_found") settle(n, since, { gone: true });
+        else if (err instanceof ApiError && err.code === "not_found") {
+          forgetCopies({ campaign: id }, fence);
+          settle(n, since, { gone: true });
+        }
         // A DM made a Player, or the campaign archived by another DM, since the page last asked: ask again, so the page shows it.
         else if (err instanceof ApiError && (err.code === "dm_only" || err.code === "campaign_archived")) ask();
         throw err;

@@ -1,9 +1,9 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import type { FieldValue } from "#shared/pages.ts";
 import { PAGE_TYPES, type Field as TypeField } from "#shared/pageTypes.ts";
-import { editable, namesOf, textOf, type PageState } from "../lib/pageState.ts";
+import { editable, heldNameOf, namesLocked, namesOf, textOf, type PageState } from "../lib/pageState.ts";
 import type { PageStore } from "../lib/pageStore.ts";
-import { chipWords, PAGE_WORDS, whoSeesWords } from "../lib/pageWords.ts";
+import { chipWords, heldNameWords, PAGE_WORDS, whoSeesWords } from "../lib/pageWords.ts";
 import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { AudienceChip } from "./AudienceChip.tsx";
 import { Button } from "./Button.tsx";
@@ -50,7 +50,9 @@ export function PropertiesPanel({ store, state, dmCount }: { store: PageStore; s
       )}
       {(canEdit || names.length > 0) && (
         <Group title="Other names">
-          <OtherNames names={names} store={store} state={state} canEdit={canEdit} />
+          {/* Read only while they wait for this device's earlier changes to them (D-261202-42). */}
+          <OtherNames names={names} store={store} state={state} canEdit={canEdit && !namesLocked(state)} />
+          {canEdit && namesLocked(state) && <NamesWaiting store={store} state={state} />}
         </Group>
       )}
       <Group title="Who sees this">
@@ -216,6 +218,40 @@ function OtherNames({ names, store, state, canEdit }: { names: readonly string[]
         <p role="status" style={{ margin: 0, color: color.dangerText, lineHeight: leading.body }}>
           {state.namesError}
         </p>
+      )}
+    </>
+  );
+}
+
+/**
+ * The Other names while they wait (D-261202-42): why, a name typed as they
+ * locked, shown as typed with words that it is added once they open
+ * (D-261202-43), and the refusal of the read they wait for, with **Try
+ * again** (M3D-R7-OPUS-1).
+ */
+function NamesWaiting({ store, state }: { store: PageStore; state: PageState }) {
+  const held = heldNameOf(state);
+  const failed = state.namesWait?.until === "read" ? state.namesWait.error : null;
+  return (
+    <>
+      {held !== null && (
+        <>
+          <input aria-label="Other name" type="text" readOnly value={held} style={fieldStyle} />
+          <p role="status" style={muted}>
+            {heldNameWords(held)}
+          </p>
+        </>
+      )}
+      <p role="status" style={muted}>
+        {PAGE_WORDS.namesWait}
+      </p>
+      {failed !== null && (
+        <>
+          <p role="status" style={{ margin: 0, color: color.dangerText, lineHeight: leading.body }}>
+            {failed}
+          </p>
+          <Button onClick={() => store.dispatch({ type: "read" })}>Try again</Button>
+        </>
       )}
     </>
   );

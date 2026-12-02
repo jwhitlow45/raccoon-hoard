@@ -1,13 +1,14 @@
 import { useRef, useState, type ReactNode } from "react";
 import type { Account } from "#shared/accounts.ts";
 import { commonWords } from "../lib/accountWords.ts";
-import { signOut } from "../lib/api.ts";
+import { useCopies } from "../lib/device.ts";
 import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
-import { sessionGeneration, signedOut } from "../lib/session.ts";
+import { signOutDevice } from "../lib/signOut.ts";
 import { color, space } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { breaksAnywhere, card, linkTarget, muted, pageHeading, StatusLine } from "./Form.tsx";
 import { Link } from "./Link.tsx";
+import { SignOutStep } from "./SignOutStep.tsx";
 
 /**
  * A page that only says something, such as a link that no longer works,
@@ -48,34 +49,43 @@ export function NoticeActions({ children }: { children: ReactNode }) {
 export function SignedInAlready({ title, account, text, afterSignOut }: { title: string; account: Account; text?: string; afterSignOut?: () => void }) {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
+  // Signing out deletes the copies of unsaved edits this device keeps, so Sign out asks first, as the account menu's does.
+  const copies = useCopies(account.id);
+  const [asking, setAsking] = useState(false);
+
+  async function signOutNow(anyway: boolean) {
+    if (busy) return;
+    if (!anyway && copies.length > 0) {
+      setAsking(true);
+      return;
+    }
+    setBusy(true);
+    try {
+      // The page this notice stood in for shows itself now.
+      await signOutDevice(outcomeReplacesControl);
+      afterSignOut?.();
+    } catch (err) {
+      setAsking(false);
+      setFailed(commonWords(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <Notice title={title} text={text ?? `You're signed in as ${account.displayName} (${account.email}). To make another account, sign out first.`}>
-      <NoticeActions>
-        <Button
-          aria-busy={busy || undefined}
-          onClick={async () => {
-            if (busy) return;
-            setBusy(true);
-            const since = sessionGeneration();
-            try {
-              await signOut();
-              // The page this notice stood in for shows itself now.
-              outcomeReplacesControl();
-              signedOut(since);
-              afterSignOut?.();
-            } catch (err) {
-              setFailed(commonWords(err));
-            } finally {
-              setBusy(false);
-            }
-          }}
-        >
-          Sign out
-        </Button>
-        <Link href="/" style={linkTarget}>
-          Back to Home
-        </Link>
-      </NoticeActions>
+      {asking ? (
+        <SignOutStep titles={copies.map((c) => c.title)} busy={busy} onAnyway={() => void signOutNow(true)} onStay={() => setAsking(false)} />
+      ) : (
+        <NoticeActions>
+          <Button aria-busy={busy || undefined} onClick={() => void signOutNow(false)}>
+            Sign out
+          </Button>
+          <Link href="/" style={linkTarget}>
+            Back to Home
+          </Link>
+        </NoticeActions>
+      )}
       {failed && <StatusLine message={failed} drawn />}
     </Notice>
   );

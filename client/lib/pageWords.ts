@@ -10,6 +10,10 @@ import { ApiError } from "./api.ts";
 
 export const PAGE_WORDS = {
   notAvailable: "This page isn't available. It may have been deleted.",
+  /** The same, when this tab deleted the page's unsaved edits from the device with it (Appendix G, section 5.6). */
+  notAvailableCopyDeleted: "This page isn't available to you any more, so your unsaved changes were deleted from this device.",
+  /** The signed-out screen, after the sign-out a password change's late answer needs (D-261202-36). */
+  copiesDeletedAtSignOut: "This device is signed out, so the unsaved changes kept on it were deleted.",
   offline: "Connect to the internet to make a page.",
   shortOfSpace: "The server is short of space, so pages can't be made right now. Try again later.",
   nothingShared: "Nothing is shared yet.",
@@ -24,7 +28,14 @@ export const PAGE_WORDS = {
   listChanged: "This list changed, so it starts again.",
   // D-261202-34, for `409 session_changed`.
   sessionChanged: "Another sign-in took over this device, so this page stopped. Reload to carry on.",
+  // D-261202-42, while this device holds a copy of the page's Other names that this screen has not taken up.
+  namesWait: "This device has earlier changes to these names waiting to save. You can change them once they're saved.",
 } as const;
+
+/** What a name typed as the Other names locked says while they wait (D-261202-43). */
+export function heldNameWords(name: string): string {
+  return `${name} isn't saved yet. It's added once these names can be changed.`;
+}
 
 /** What New page and the title say of a name they refuse before sending it (Appendix G). */
 export function titleProblemWords(problem: PageTitleProblem): string {
@@ -197,4 +208,19 @@ function typeNoun(type: PageType): string {
 /** "Status isn't part of a Place any more, so your change to it wasn't saved." for a field the type no longer has (Appendix G). */
 export function fieldGoneWords(label: string, type: PageType): string {
   return `${label} isn't part of ${typeNoun(type)} any more, so your change to it wasn't saved.`;
+}
+
+/** The header's line for pages whose copies wait on the person (Appendix G): "1 page not saved", "2 pages not saved". */
+export function notSavedWords(n: number): string {
+  return n === 1 ? "1 page not saved" : `${n.toLocaleString("en-US")} pages not saved`;
+}
+
+/**
+ * The sign-out step's words when copies of unsaved edits would go with it
+ * (Appendix G): "Changes to Mira Vell aren't saved yet. Signing out deletes
+ * them from this device." for one page, and "Changes to 2 pages ..." for more.
+ */
+export function signOutStepWords(titles: readonly string[]): string {
+  const what = titles.length === 1 ? titles[0] : `${titles.length.toLocaleString("en-US")} pages`;
+  return `Changes to ${what} aren't saved yet. Signing out deletes them from this device.`;
 }

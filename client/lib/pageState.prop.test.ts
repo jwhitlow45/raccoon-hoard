@@ -49,9 +49,11 @@ import { closeStore, drainingStore, PageStore } from "./pageStore.ts";
  * - **Newest shows**: when nothing is out, every field without a draft
  *   shows the server's value, if nothing changed since the newest answer
  *   (M3B-ASTRA-07, M3B-ASTRA-10, OPUS-13).
- * - **Each edit once, in order**: every Other names write is the next user
- *   edit applied to the names the server holds, so no submission applies
- *   twice and every removal sticks (M3B-ASTRA-02, M3B-ASTRA-08).
+ * - **Each edit once, in order**: every Other names write is the names the
+ *   server holds with the next user edits applied, one or more, in order,
+ *   as the screen sends the whole list it intends (M3D-ASTRA-15), so no
+ *   submission applies twice and every removal sticks (M3B-ASTRA-02,
+ *   M3B-ASTRA-08).
  * - **A refusal says so**: a field whose last submission the server
  *   refused, or that failed, shows that value with words, even when a
  *   later submission of the same value rode on the refused write, and when
@@ -364,19 +366,50 @@ class Harness {
     return { ok: { properties: this.properties(), links: {} } };
   }
 
-  /** Each edit once, in order: a names write is the next user edit, applied to the names the server holds. */
+  /**
+   * The lists the next user edits from `from` can make of `before`, one per
+   * prefix, each applied in order: an edit the screen could not take, made
+   * while the page was not writable or before a drop, may be left out. Each
+   * list counts the fewest edits left out to make it, and `applied` holds
+   * those whose prefix's last edit was applied.
+   */
+  #prefixes(before: string[], from: number): Array<{ end: number; lists: Map<string, number>; applied: Map<string, number> }> {
+    let lists = new Map([[JSON.stringify(before), 0]]);
+    const out: Array<{ end: number; lists: Map<string, number>; applied: Map<string, number> }> = [];
+    const keep = (into: Map<string, number>, list: string, skips: number) => into.set(list, Math.min(skips, into.get(list) ?? Infinity));
+    for (let i = from; i < this.edits.length; i++) {
+      const { edit, step, writable } = this.edits[i]!;
+      const applied = new Map<string, number>();
+      const next = new Map<string, number>();
+      for (const [raw, skips] of lists) {
+        const list = JSON.parse(raw) as string[];
+        const made = JSON.stringify(applyEdit(list, edit) ?? list);
+        keep(applied, made, skips);
+        keep(next, made, skips);
+        if (!writable || step <= this.lastDrop) keep(next, raw, skips + 1);
+      }
+      lists = next;
+      out.push({ end: i + 1, lists, applied });
+    }
+    return out;
+  }
+
+  /**
+   * Each edit once, in order: a names write is the names the server holds
+   * with the next user edits applied, the last of them among them. The run
+   * it carried leaves out the fewest edits, and of those it is the longest,
+   * as edits that cancel may stand between the edits it carried.
+   */
   #matchNames(after: string[]): void {
     const before = this.names();
-    for (; this.matched < this.edits.length; this.matched++) {
-      const { edit, step, writable } = this.edits[this.matched]!;
-      const applied = applyEdit(before, edit);
-      if (applied !== null && JSON.stringify(applied) === JSON.stringify(after)) {
-        this.matched++;
-        return;
-      }
-      assert.ok(applied === null || !writable || step < this.lastDrop, `names ${JSON.stringify(after)} from ${JSON.stringify(before)} skip the edit ${JSON.stringify(edit)}`);
+    const key = JSON.stringify(after);
+    let made: { end: number; skips: number } | null = null;
+    for (const { end, applied } of this.#prefixes(before, this.matched)) {
+      const skips = applied.get(key);
+      if (skips !== undefined && (made === null || skips <= made.skips)) made = { end, skips };
     }
-    assert.fail(`names ${JSON.stringify(after)} from ${JSON.stringify(before)} are no user edit`);
+    assert.ok(made !== null, `names ${key} from ${JSON.stringify(before)} are no run of the user's next edits`);
+    this.matched = made.end;
   }
 
   /** The request fails before the server sees it, as a lost connection or a 500 does, or a write the server refuses for space. */
@@ -594,6 +627,7 @@ class Harness {
       case "remove": {
         const name = pick(namesOf(s), ev.pick);
         if (!user || name === undefined) return;
+        // The screen's list loses it: an add of it not yet sent never goes, as the list goes whole (M3D-OPUS-4).
         this.edits.push({ edit: { remove: name }, step: this.step, writable: this.#serverWrites() });
         this.store.dispatch({ type: "removeName", name });
         return;
@@ -764,15 +798,16 @@ class Harness {
     }
     if (s.nameDraft === null) this.nameIntent = null;
     if (s.server !== null) for (const key of ["class", "status"] as const) if (fieldOf(s.server.type, key) === undefined) delete this.typed[key];
-    // An edit made before a drop, with no names write queued or out in any store, was dropped with the writes and
-    // never reaches the server, so a later edit of the same name is matched to its own write, not to this one.
-    const namesPending =
-      this.requests.some((r) => r.kind === "write" && r.body?.otherNames !== undefined) ||
-      this.stores.some((store) => {
-        const { queue, sent } = store.snapshot();
-        return [...queue, ...sent].some((op) => op.kind === "names");
+    // Once no store intends a list and no names write waits or is out, every edit so far either went or was dropped
+    // with the writes: the server's names are what they made, those made before a drop applied or not, and none is
+    // left to match, so a later edit of the same name is matched to its own write.
+    const namesIdle =
+      !this.requests.some((r) => r.kind === "write" && r.body?.otherNames !== undefined) &&
+      this.stores.every((store) => {
+        const { queue, sent, held, names } = store.snapshot();
+        return names === null && ![...queue, ...sent, ...held].some((op) => op.kind === "names");
       });
-    if (!namesPending) while (this.matched < this.edits.length && this.edits[this.matched]!.step <= this.lastDrop) this.matched++;
+    if (namesIdle && this.matched < this.edits.length && this.#prefixes(this.names(), this.matched).at(-1)?.lists.has(JSON.stringify(this.names()))) this.matched = this.edits.length;
   }
 
   /** Whether the screen shows `key` as a writer sees it. */
@@ -832,10 +867,9 @@ class Harness {
       const stored = key === "title" ? this.title : (this.fields[key] ?? "");
       assert.equal(String(stored), last.value, `the server lost ${key}'s last submission`);
     }
-    for (const { edit, step, writable } of this.edits.slice(this.matched)) {
-      if (step <= this.lastDrop || !writable) continue;
-      assert.ok("remove" in edit && !this.names().includes(edit.remove), `the names edit ${JSON.stringify(edit)} was lost`);
-    }
+    // Every names edit not yet in a write left the names as the server holds them, as an add then its remove does.
+    const left = this.#prefixes(this.names(), this.matched).at(-1);
+    if (left !== undefined) assert.ok(left.lists.has(JSON.stringify(this.names())), `the names edits ${JSON.stringify(this.edits.slice(this.matched).map((e) => e.edit))} were lost`);
   }
 }
 

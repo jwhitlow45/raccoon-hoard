@@ -8,6 +8,7 @@ import { AccountMenu } from "./AccountMenu.tsx";
 import { Header } from "./Header.tsx";
 import { Index, type IndexCampaign } from "./Index.tsx";
 import { MenuSheet } from "./MenuSheet.tsx";
+import { UnsavedPages } from "./UnsavedPages.tsx";
 
 /**
  * The signed-in app's shell: in a campaign, the index at the side, then
@@ -63,6 +64,7 @@ export function CampaignShell({
       )}
       <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
         <Header crumbs={trail} narrow={narrow} onMenu={index ? () => setMenuOpen(true) : null} account={<AccountMenu account={account} />} />
+        <UnsavedPages account={account.id} narrow={narrow} />
         <main style={{ flex: 1, minWidth: 0 }}>{children(narrow)}</main>
       </div>
       {narrow && index && (

@@ -3,7 +3,7 @@ import { after, before, beforeEach, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
-import { clearLoopbackLimits, newAddress, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
+import { clearLoopbackLimits, newAddress, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
@@ -86,6 +86,16 @@ async function layoutOk(page: Page, size: Size, name: string): Promise<void> {
   if (size.phone) assert.deepEqual(await checkTargets(page), [], `${name} at ${size.width} px`);
 }
 
+/**
+ * Waits for the editor. Until its chunk arrives the body is the read-only
+ * drawing, a region of the same name that the editor's replaces
+ * (docs/design/m3-pages.md, D-261202-35), so a box read across that swap
+ * comes back null. Every measure of the body waits for this first.
+ */
+async function editorShown(page: Page): Promise<void> {
+  await page.getByRole("textbox", { name: "Page text" }).waitFor();
+}
+
 /** Taps on a phone and clicks elsewhere, as a person would. */
 async function press(size: Size, target: ReturnType<Page["getByRole"]>): Promise<void> {
   if (size.phone) await target.tap();
@@ -159,18 +169,21 @@ async function waitForStored(id: string, ok: (page: Awaited<ReturnType<typeof st
 
 const TAKEN_OVER = "Another sign-in took over this device, so this page stopped. Reload to carry on.";
 
-/** Another tab of the same browser signs out of `shown`'s account and in as `as`, which changes the cookie every tab sends. */
-async function signInElsewhere(context: BrowserContext, shown: string, as: TestAccount): Promise<void> {
-  const other = await context.newPage();
-  await other.goto(`${server.origin}/campaigns`);
-  await other.getByRole("button", { name: `Account: ${shown}` }).click();
-  await other.getByRole("button", { name: "Sign out" }).click();
-  await other.waitForURL(`${server.origin}/signin`);
-  await other.getByLabel("Email", { exact: true }).fill(as.email);
-  await other.getByLabel("Password", { exact: true }).fill(as.password);
-  await other.getByRole("button", { name: "Sign in" }).click();
-  await other.waitForURL((url) => url.pathname !== "/signin");
-  await other.close();
+/**
+ * Another tab of the same browser signs out and in as `as`, which changes
+ * the cookie every tab sends. That tab tells this one nothing, as one of an
+ * older version would: a tab of this version hears another tab's sign-out
+ * at once and leaves the page (e2e/copies.e2e.ts), so what these tests
+ * check is the server's `409 session_changed`, which stays for a tab that
+ * cannot hear.
+ */
+async function signInElsewhere(context: BrowserContext, as: TestAccount): Promise<void> {
+  const cookie = (await context.cookies(server.origin)).find((c) => c.name === "hoard")?.value;
+  if (cookie !== undefined) {
+    const res = await fetch(`${server.origin}/api/session`, { method: "DELETE", headers: { origin: server.origin, cookie: `hoard=${cookie}` } });
+    if (!res.ok) throw new Error(`sign-out answered ${res.status}`);
+  }
+  await useSession(context, server, { cookie: await signInCookie(server, as) });
 }
 
 /** A page made through the route with the account's cookie. */
@@ -182,6 +195,28 @@ async function newPage(account: TestAccount, campaignId: string, type: string, t
   });
   if (res.status !== 201) throw new Error(`a new page answered ${res.status}: ${await res.text()}`);
   return ((await res.json()) as { page: PageAnswer }).page;
+}
+
+/**
+ * Signs Bree out from the account menu once the page's copy on this device
+ * holds the title not yet saved, `title`. While copies exist the sign-out
+ * step asks first, and **Sign out anyway** deletes them before the server
+ * hears (docs/design/m3-pages.md, section 5.6). Waiting for the copy makes
+ * the step certain, where it once depended on whether the copy's write,
+ * 300 ms after an edit or as a kept write goes, landed before the tap
+ * (M3D-OWNER-3).
+ */
+async function signOutDeletingCopy(page: Page, title: string): Promise<void> {
+  await waitFor("the copy of the edits not yet saved", () =>
+    page.evaluate((title) => {
+      const storage = (globalThis as unknown as { localStorage: Storage }).localStorage;
+      return Object.keys(storage).some((key) => key.startsWith("hoard.draft.") && (JSON.parse(storage.getItem(key) ?? "null") as { edits?: { props?: { title?: string } | null } | null } | null)?.edits?.props?.title === title) || null;
+    }, title),
+  );
+  await page.getByRole("button", { name: "Account: Bree" }).tap();
+  await page.getByRole("button", { name: "Sign out" }).tap();
+  await page.getByText("Signing out deletes them from this device.").waitFor();
+  await page.getByRole("button", { name: "Sign out anyway" }).tap();
 }
 
 describe("a DM's pages, end to end", () => {
@@ -207,6 +242,7 @@ describe("a DM's pages, end to end", () => {
       assert.match((await page.getByRole("navigation", { name: "Breadcrumb" }).textContent()) ?? "", /^Lanterns of Vel\s\/\sPeople\s\/\sMaren Vosk$/);
       await page.getByText("Only you see this page.", { exact: true }).waitFor();
       // The panel follows the body on a phone.
+      await editorShown(page);
       const body = await page.getByRole("region", { name: "Page text" }).boundingBox();
       const panel = await page.getByRole("complementary", { name: "Properties" }).boundingBox();
       assert.ok(body && panel && panel.y > body.y, "the panel is after the body");
@@ -556,8 +592,7 @@ describe("the panel's saves", () => {
       // A second save, queued behind the first.
       await title.fill("Corin Vale");
       await title.press("Enter");
-      await page.getByRole("button", { name: "Account: Bree" }).tap();
-      await page.getByRole("button", { name: "Sign out" }).tap();
+      await signOutDeletingCopy(page, "Corin Vale");
       await page.waitForURL(`${server.origin}/signin`);
       await page.getByLabel("Email", { exact: true }).fill(other.email);
       await page.getByLabel("Password", { exact: true }).fill(other.password);
@@ -668,8 +703,7 @@ describe("the panel's saves", () => {
       await title.press("Enter");
       await page.getByRole("link", { name: "Character", exact: true }).tap();
       await page.getByRole("heading", { level: 1, name: "Characters" }).waitFor();
-      await page.getByRole("button", { name: "Account: Bree" }).tap();
-      await page.getByRole("button", { name: "Sign out" }).tap();
+      await signOutDeletingCopy(page, "Corin Vale");
       await page.waitForURL(`${server.origin}/signin`);
       await page.getByLabel("Email", { exact: true }).fill(other.email);
       await page.getByLabel("Password", { exact: true }).fill(other.password);
@@ -703,7 +737,7 @@ describe("the panel's saves", () => {
       await held.sent;
       await title.fill("Corin Vale");
       await title.press("Enter");
-      await signInElsewhere(context, "Bree", other);
+      await signInElsewhere(context, other);
       held.release();
       await page.getByText(TAKEN_OVER).waitFor();
       assert.deepEqual(await storedPage(corin.id), { title: "Corin Ash", type: "character", fields: { class: "Fighter 2" } });
@@ -781,7 +815,7 @@ describe("the panel's saves", () => {
     try {
       await page.getByRole("textbox", { name: "Title" }).waitFor();
       await list.getByRole("link", { name: /The Hidden Vault/ }).waitFor();
-      await signInElsewhere(context, "Corin", dana);
+      await signInElsewhere(context, dana);
       // Each tab reads again when it is shown again, which the server refuses for the session it began under.
       for (const tab of [page, list]) {
         await tab.evaluate("document.dispatchEvent(new Event('visibilitychange'))");
@@ -801,7 +835,7 @@ describe("the panel's saves", () => {
     try {
       await page.getByRole("heading", { level: 1, name: "New page" }).waitFor();
       await page.getByLabel("Name", { exact: true }).fill("Mira Vell");
-      await signInElsewhere(context, "Bree", dm);
+      await signInElsewhere(context, dm);
       await page.getByRole("button", { name: "Create page" }).tap();
       await page.getByText(TAKEN_OVER).waitFor();
       await page.getByRole("button", { name: "Reload" }).waitFor();
@@ -836,7 +870,7 @@ describe("the panel's saves", () => {
             held.push({ answer: () => route.fulfill({ response }), fail: () => route.abort("internetdisconnected") });
           },
         );
-        await signInElsewhere(context, "Corin", dana);
+        await signInElsewhere(context, dana);
         // Two refreshes, as two returns to the tab: the older is answered 409, the newer fails as a lost connection.
         for (const n of [1, 2]) {
           await list.evaluate("document.dispatchEvent(new Event('visibilitychange'))");
@@ -881,7 +915,7 @@ describe("the panel's saves", () => {
       await title.waitFor();
       await page.getByRole("navigation", { name: "Campaign" }).getByText("Lore").waitFor();
       switched = true;
-      await signInElsewhere(context, "Corin", dana);
+      await signInElsewhere(context, dana);
       await title.fill("The Hidden Vault of Corin");
       await title.press("Enter");
       await page.getByText(TAKEN_OVER).waitFor();
@@ -916,7 +950,7 @@ describe("the panel's saves", () => {
         await page.goto(`${server.origin}${form === "New page" ? `/c/${campaign.id}/pages/new?type=person` : `/c/${campaign.id}`}`);
         await page.getByRole("button", { name: "Try again" }).waitFor();
         assert.equal(await page.getByLabel("Name", { exact: true }).count(), 0, `${form} takes no typing before its session is bound`);
-        await signInElsewhere(context, "Bree", dm);
+        await signInElsewhere(context, dm);
         await page.getByRole("button", { name: "Try again" }).tap();
         await page.getByLabel("Name", { exact: true }).fill("Mira Vell");
         await page.getByRole("button", { name: form === "New page" ? "Create page" : "Add page" }).tap();
@@ -1082,6 +1116,7 @@ describe("narrow screens", () => {
         await page.getByRole("textbox", { name: "Title" }).waitFor();
         await layoutOk(page, size, "long-page");
         if (size === LAPTOP) {
+          await editorShown(page);
           const body = await page.getByRole("region", { name: "Page text" }).boundingBox();
           const panel = await page.getByRole("complementary", { name: "Properties" }).boundingBox();
           assert.ok(body && panel && panel.x > body.x + body.width - 1, "the panel stands at the right");

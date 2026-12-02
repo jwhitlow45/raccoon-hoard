@@ -1,0 +1,380 @@
+import { checkBody, type BodyJson } from "#shared/editor/check.ts";
+import type { Page } from "#shared/pages.ts";
+import { ApiError } from "./api.ts";
+import type { SaveRequest } from "./autosave.ts";
+import { holdsEdits, waitsOnPerson, type CopyProps, type DeviceStore, type Edits, type Guard, type KeptField } from "./deviceStore.ts";
+import type { EpochKeeper } from "./epoch.ts";
+import { keptLabel, stuckBy } from "./pageCopy.ts";
+import { saveFailure } from "./saveOutcome.ts";
+
+/*
+ * Sending the copies kept on this device (docs/design/m3-pages.md, section
+ * 5.6). When the app starts signed in, when the browser comes back online
+ * and when a tab becomes visible, a tab sends each of the account's copies
+ * whose page answers, oldest first: the pending save first, exactly as it
+ * was sent, then the edits since, then the properties, as autosave does. It
+ * sends a copy only while it holds that page's lock, taking it when no tab
+ * holds it, so a page open for editing anywhere is its editor's to send.
+ *
+ * Every send checks just before it goes, after every wait, that the stored
+ * epoch is the one the run started under, that the run still holds the
+ * page's lock, and that the page's copy is still the run's, by its holder
+ * token (M3D-ASTRA-02), and every copy write checks the epoch and the token
+ * under `hoard.storage`. So nothing goes or is written back for a sign-in
+ * that ended or a page another tab took, by **Discard and edit here** or by
+ * asking with **Edit here**, which the run answers by letting the page go
+ * once the request it has out is answered (M3D-OPUS-9).
+ *
+ * A copy that meets a conflict or a refusal stays, marked so the header
+ * says "1 page not saved", and waits for its page's next opening, where
+ * the person chooses: the sender skips it (D-261202-37). A page that is
+ * gone takes its copy with it. A run that meets a temporary failure stops,
+ * and says when to try again, as autosave would (M3D-ASTRA-08).
+ */
+
+export type SenderDeps = {
+  store: DeviceStore;
+  epochs: Pick<EpochKeeper, "mine" | "heard">;
+  /** The account this tab shows signed in now, or null. */
+  account: () => string | null;
+  /**
+   * Runs `run` while holding the page's lock, when no tab holds it, and
+   * answers its result, or null when a tab holds the page. `held` turns
+   * false once another tab took the lock or asked for the page.
+   */
+  withPageLock: <T>(account: string, page: string, run: (held: () => boolean) => Promise<T>) => Promise<T | null>;
+  /** The page routes, each bound to the session this run began under. */
+  net: {
+    read: (campaign: string, page: string) => Promise<Page>;
+    saveBody: (campaign: string, page: string, req: SaveRequest) => Promise<unknown>;
+    setProperties: (campaign: string, page: string, props: CopyProps) => Promise<unknown>;
+  };
+  token: () => string;
+  newId: () => string;
+  /** This device's session ended elsewhere (`401 no_session`): the copies stay for the same person's next sign-in. */
+  signedOut: () => void;
+  /** A page answered `404` and its copy, holding unsaved edits, went, so the page screen says so when it shows the page. */
+  gone?: (page: string) => void;
+};
+
+/** What one copy's send came to: go on to the next copy, or stop the run, as offline or once the sign-in ended. */
+type Next = "next" | "stop";
+
+/** How a run ended: whether it stopped on a temporary failure, to try again later, and after how long the server asked. */
+export type RunResult = { temporary: boolean; retryAfter: number | null };
+
+export class CopySender {
+  readonly #deps: SenderDeps;
+  #running: Promise<RunResult> | null = null;
+  #again = false;
+  /** Set when this run stopped on a temporary failure: the `Retry-After` its answer gave, or null. */
+  #temporary: { retryAfter: number | null } | null = null;
+
+  constructor(deps: SenderDeps) {
+    this.#deps = deps;
+  }
+
+  /**
+   * Sends the account's copies, once at a time: a call while a run goes
+   * asks for one more after it. Settles once no run is left, saying whether
+   * the last one stopped on a temporary failure.
+   */
+  run(): Promise<RunResult> {
+    if (this.#running !== null) {
+      this.#again = true;
+      return this.#running;
+    }
+    const running = (async (): Promise<RunResult> => {
+      do {
+        this.#again = false;
+        this.#temporary = null;
+        await this.#runOnce();
+      } while (this.#again);
+      const temporary = this.#temporary as { retryAfter: number | null } | null;
+      return { temporary: temporary !== null, retryAfter: temporary?.retryAfter ?? null };
+    })().finally(() => {
+      if (this.#running === running) this.#running = null;
+    });
+    this.#running = running;
+    return running;
+  }
+
+  async #runOnce(): Promise<void> {
+    const account = this.#deps.account();
+    const epoch = this.#deps.epochs.mine();
+    if (account === null || epoch === null) return;
+    for (const { page, edits } of this.#deps.store.copies(account)) {
+      if (this.#deps.epochs.mine() !== epoch || this.#deps.account() !== account) return;
+      // A conflict or a refusal waits for the page's next opening, where the person chooses (D-261202-37).
+      if (waitsOnPerson(edits)) continue;
+      const next = await this.#deps.withPageLock(account, page, (held) => this.#sendOne({ account, page, epoch, token: this.#deps.token() }, held));
+      if (next === "stop") return;
+    }
+  }
+
+  /**
+   * The run's fence for one copy, checked just before each request and
+   * each write, and again under `hoard.storage` for a claim: null while it
+   * stands, `stop` once the sign-in it began under, or its epoch and mark,
+   * is no longer this tab's and the stored one, and `next` once another tab
+   * took the page or asked for it, or its record is no longer this run's
+   * (M3D-ASTRA-02).
+   */
+  #fence(guard: Guard, held: () => boolean, record = true): Next | null {
+    if (this.#deps.account() !== guard.account || this.#deps.epochs.mine() !== guard.epoch || this.#deps.store.epochRaw() !== guard.epoch) return "stop";
+    if (!held() || (record && this.#deps.store.record(guard.account, guard.page)?.holder !== guard.token)) return "next";
+    return null;
+  }
+
+  /** The run stops on a temporary failure, and tries again on autosave's steps, or after the server's `Retry-After`. */
+  #stopFor(err: unknown): Next {
+    const outcome = saveFailure(err);
+    this.#temporary = { retryAfter: outcome.kind === "temporary" ? outcome.retryAfter : null };
+    return "stop";
+  }
+
+  /**
+   * A page gone takes its copy, and the page screen hears of it, whichever
+   * of the two meets the `404` first. The account can no longer read the
+   * page, so the copy goes whatever tab holds it now, under the run's epoch
+   * and mark (M3D-SEC-09): a tab that took the page meanwhile finds its
+   * record gone at its next write.
+   */
+  async #forget(guard: Guard): Promise<void> {
+    if (this.#deps.account() !== guard.account) return;
+    if (await this.#deps.store.forget(guard.account, guard.epoch, { page: guard.page })) this.#deps.gone?.(guard.page);
+  }
+
+  /**
+   * Writes the copy, answering whether the run still holds it. A write the
+   * device refuses stops the copy as it was, so nothing goes that it does
+   * not record first. Its properties stay as stored, which a page screen
+   * may have taken keys from or added names to meanwhile (`strip()`), or,
+   * where `edits` is a function, are made from those under the same lock
+   * (M3D-R4-OPUS-2, M3D-ASTRA-25).
+   */
+  async #write(guard: Guard, edits: Edits | null | ((stored: CopyProps | null) => Edits)): Promise<boolean> {
+    const result = await this.#deps.store.write(guard, (stored) => {
+      const props = stored?.props ?? null;
+      return typeof edits === "function" ? edits(props) : edits === null ? null : { ...edits, props };
+    });
+    if (result === "ended") this.#deps.epochs.heard();
+    return result === "ok";
+  }
+
+  /** The copy's properties as stored now, read under `hoard.storage`, or where the run goes once it no longer holds the copy (M3D-SEC-16). */
+  async #storedProps(guard: Guard): Promise<{ props: CopyProps | null } | { next: Next }> {
+    const read = await this.#deps.store.read(guard);
+    if (read.kind === "ok") return { props: read.edits?.props ?? null };
+    if (read.kind === "ended") {
+      this.#deps.epochs.heard();
+      return { next: "stop" };
+    }
+    return { next: "next" };
+  }
+
+  async #sendOne(guard: Guard, held: () => boolean): Promise<Next> {
+    const { store, net } = this.#deps;
+    // Under the run's fence, asked again under `hoard.storage`: a page another tab took or asked for meanwhile is left to it.
+    const claimed = await store.claim(guard, () => this.#fence(guard, held, false) === null);
+    if (claimed.kind === "ended") {
+      this.#deps.epochs.heard();
+      return "stop";
+    }
+    if (claimed.kind !== "ok") return "next";
+    let edits = claimed.edits;
+    if (edits === null || waitsOnPerson(edits) || (edits.pending === null && edits.body === null && edits.props === null)) {
+      await store.release(guard);
+      return "next";
+    }
+    let page: Page;
+    try {
+      const fenced = this.#fence(guard, held);
+      if (fenced !== null) return fenced;
+      page = await net.read(edits.campaign, guard.page);
+    } catch (err) {
+      return this.#unread(guard, err);
+    }
+    if (!page.canEdit) {
+      // A role that no longer writes, an archived campaign or the trash: the copy waits, and its page says why.
+      await this.#write(guard, { ...edits, stuck: page.trashed ? "trashed" : "read_only" });
+      return "next";
+    }
+    if (edits.pending !== null) {
+      const sent = await this.#sendBody(guard, held, edits, edits.pending);
+      if (sent.next !== null) return sent.next;
+      edits = sent.edits;
+    }
+    if (edits.body !== null) {
+      const checked = checkBody(edits.body);
+      if (!checked.ok) {
+        await this.#write(guard, { ...edits, stuck: "refused" });
+        return "next";
+      }
+      // The body goes as a save of its own, recorded as the pending save before it goes.
+      const req: SaveRequest = { baseRev: edits.ackRev, saveId: this.#deps.newId(), doc: checked.doc, newLinks: edits.newLinks };
+      edits = { ...edits, pending: req, body: null, newLinks: {} };
+      if (!(await this.#write(guard, edits))) return "next";
+      const sent = await this.#sendBody(guard, held, edits, req);
+      if (sent.next !== null) return sent.next;
+      edits = sent.edits;
+    }
+    const sent = await this.#sendProps(guard, held, edits);
+    if (sent.next !== null) return sent.next;
+    edits = sent.edits;
+    if (!holdsEdits(edits)) {
+      await store.discard(guard);
+      return "next";
+    }
+    // Kept field values and lines wait for the page's next opening.
+    await this.#write(guard, edits);
+    await store.release(guard);
+    return "next";
+  }
+
+  /** The page's read failed: a page gone takes its copy, a sign-in that ended stops the run, and anything else leaves the copy for later. */
+  async #unread(guard: Guard, err: unknown): Promise<Next> {
+    // An answer that could not be read, as one that is not JSON or cut off, fails for now, as it does for autosave (M3D-ASTRA-08).
+    if (!(err instanceof ApiError)) return this.#stopFor(err);
+    if (err.code === "not_found") {
+      await this.#forget(guard);
+      return "next";
+    }
+    if (err.code === "no_session") {
+      this.#deps.signedOut();
+      return "stop";
+    }
+    if (err.code === "session_changed") return "stop";
+    return saveFailure(err).kind === "temporary" ? this.#stopFor(err) : "next";
+  }
+
+  /**
+   * Sends one body save and answers the copy as it then stands, or where
+   * the run goes when it must not go on with this copy.
+   */
+  async #sendBody(guard: Guard, held: () => boolean, edits: Edits, req: SaveRequest): Promise<{ next: Next; edits: Edits } | { next: null; edits: Edits }> {
+    const fenced = this.#fence(guard, held);
+    if (fenced !== null) return { next: fenced, edits };
+    let outcome;
+    try {
+      const answer = (await this.#deps.net.saveBody(edits.campaign, guard.page, req)) as { bodyRev?: unknown };
+      outcome = typeof answer?.bodyRev === "number" ? { kind: "saved" as const, bodyRev: answer.bodyRev } : saveFailure(new Error("an answer without a revision"));
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "session_changed") return { next: "stop", edits };
+      outcome = saveFailure(err);
+    }
+    switch (outcome.kind) {
+      case "saved": {
+        const next: Edits = { ...edits, pending: null, ackRev: outcome.bodyRev, stuck: null };
+        return (await this.#write(guard, next)) ? { next: null, edits: next } : { next: "next", edits: next };
+      }
+      case "temporary":
+        this.#temporary = { retryAfter: outcome.retryAfter };
+        return { next: "stop", edits };
+      case "signed_out":
+        this.#deps.signedOut();
+        return { next: "stop", edits };
+      case "conflict": {
+        // The copy stays, its edits as the body since, until the person opens the page and chooses.
+        await this.#write(guard, { ...edits, pending: null, body: edits.body ?? (req.doc as BodyJson), newLinks: edits.body === null ? req.newLinks : edits.newLinks, stuck: "conflict" });
+        return { next: "next", edits };
+      }
+      case "refused": {
+        if (outcome.code === "not_found") {
+          await this.#forget(guard);
+          return { next: "next", edits };
+        }
+        // `400 link_refused` waits for links, which no save can carry until they come (commit 5): it keeps the copy as any refusal does.
+        await this.#write(guard, { ...edits, pending: null, body: edits.body ?? (req.doc as BodyJson), stuck: stuckBy(outcome.code) });
+        return { next: "next", edits };
+      }
+    }
+  }
+
+  /**
+   * Sends the copy's properties as they are stored just before each
+   * request, read under `hoard.storage`, so a page screen's `strip()`
+   * queued before the read is never read around (M3D-R4-OPUS-2,
+   * M3D-SEC-16). A field value the page's type no longer has is kept apart
+   * and taken out of the properties stored then, which keep whatever a page
+   * screen took from them meanwhile, and the rest goes again from those,
+   * never from what went before (M3-ASTRA-10, M3D-ASTRA-25). Once they are
+   * stored, the copy loses what went, and what it gained meanwhile, as a
+   * name a page screen added, goes next (M3D-R5-OPUS-3).
+   */
+  async #sendProps(guard: Guard, held: () => boolean, edits: Edits): Promise<{ next: Next; edits: Edits } | { next: null; edits: Edits }> {
+    let current = edits;
+    for (let tries = 0; tries <= 20; tries++) {
+      const stored = await this.#storedProps(guard);
+      if ("next" in stored) return { next: stored.next, edits: current };
+      const input = stored.props;
+      current = { ...current, props: input };
+      if (input === null) return { next: null, edits: current };
+      const fenced = this.#fence(guard, held);
+      if (fenced !== null) return { next: fenced, edits: current };
+      const written = { edits: current };
+      try {
+        await this.#deps.net.setProperties(current.campaign, guard.page, input);
+      } catch (err) {
+        if (!(err instanceof ApiError)) return { next: this.#stopFor(err), edits: current };
+        if (err.code === "not_found") {
+          await this.#forget(guard);
+          return { next: "next", edits: current };
+        }
+        if (err.code === "no_session") {
+          this.#deps.signedOut();
+          return { next: "stop", edits: current };
+        }
+        if (err.code === "session_changed") return { next: "stop", edits: current };
+        if (saveFailure(err).kind === "temporary") return { next: this.#stopFor(err), edits: current };
+        const field = err.code === "invalid_body" ? err.detail.field : undefined;
+        const key = typeof field === "string" && field.startsWith("fields.") ? field.slice("fields.".length) : null;
+        if (key === null || input.fields?.[key] === undefined) {
+          await this.#write(guard, { ...current, stuck: stuckBy(err.code ?? "refused") });
+          return { next: "next", edits: current };
+        }
+        // A value a page screen wrote over meanwhile is gone from the stored properties already, and is not kept.
+        const refused = (props: CopyProps | null): Edits => {
+          const value = props?.fields?.[key];
+          const kept = value === undefined || value === null ? current.kept : [...current.kept.filter((k) => k.key !== key), { key, label: keptLabel(key), value }];
+          return (written.edits = { ...current, props: props === null ? null : withoutField(props, key), kept });
+        };
+        if (!(await this.#write(guard, refused))) return { next: "next", edits: written.edits };
+        current = written.edits;
+        continue;
+      }
+      const sentAway = (props: CopyProps | null): Edits => (written.edits = { ...current, props: props === null ? null : unsent(props, input) });
+      if (!(await this.#write(guard, sentAway))) return { next: "next", edits: written.edits };
+      current = written.edits;
+      if (current.props === null) return { next: null, edits: current };
+    }
+    return { next: "next", edits: current };
+  }
+}
+
+/** `props` without the field `key`, or null once nothing is left. */
+function withoutField(props: CopyProps, key: string): CopyProps | null {
+  const left: CopyProps = { ...props };
+  if (left.fields !== undefined) {
+    const fields = { ...left.fields };
+    delete fields[key];
+    if (Object.keys(fields).length === 0) delete left.fields;
+    else left.fields = fields;
+  }
+  return Object.keys(left).length === 0 ? null : left;
+}
+
+/** What `props` holds that `sent` did not carry as it is now, or null once nothing is left. */
+export function unsent(props: CopyProps, sent: CopyProps): CopyProps | null {
+  const left: CopyProps = {};
+  if (props.title !== undefined && props.title !== sent.title) left.title = props.title;
+  if (props.otherNames !== undefined && !sameValue(props.otherNames, sent.otherNames)) left.otherNames = props.otherNames;
+  const fields = Object.fromEntries(Object.entries(props.fields ?? {}).filter(([key, value]) => !(key in (sent.fields ?? {})) || !sameValue(sent.fields?.[key], value)));
+  if (Object.keys(fields).length > 0) left.fields = fields;
+  return Object.keys(left).length === 0 ? null : left;
+}
+
+/** Whether two values as stored are the same, by value: a list read anew from storage is never the one sent (M3D-OWNER-5). */
+function sameValue(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}

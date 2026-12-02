@@ -1,13 +1,16 @@
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { checkBody } from "#shared/editor/check.ts";
 import { Autosave, type Halt, type Prepared, type SaveOutcome, type SaveRequest, type SaveStatus, type Temporary } from "../lib/autosave.ts";
+import type { CopyState, PageCopy } from "../lib/pageCopy.ts";
 import { saveFailure } from "../lib/saveOutcome.ts";
 
 /*
  * One editable page's autosave in a tab (docs/design/m3-pages.md, section
  * 5.5): the rules of client/lib/autosave.ts with real timers, requests,
  * and the browser's connection and visibility. Only the tab that holds the
- * page's Web Lock makes one.
+ * page's Web Lock makes one, and it keeps the page's copy on the device
+ * (section 5.6, client/lib/pageCopy.ts) in step: every edit, the document
+ * each save carries, and each save's answer.
  */
 
 /** How long a save waits for an answer before it counts as none. */
@@ -16,7 +19,7 @@ const ANSWER_MS = 30_000;
 /** How long a handoff waits for the holder's saves before the holder keeps the page. */
 const FLUSH_MS = 10_000;
 
-export type SessionView = { status: SaveStatus; halt: Halt | null; waiting: { why: Temporary; at: number } | null; bytes: number | null };
+export type SessionView = { status: SaveStatus; halt: Halt | null; waiting: { why: Temporary; at: number } | null; bytes: number | null; copy: CopyState };
 
 export type SessionOptions = {
   rev: number;
@@ -31,6 +34,10 @@ export type SessionOptions = {
    * that a closing editor's last edits follow.
    */
   send: (req: SaveRequest, signal: AbortSignal, after: SaveRequest | null) => Promise<unknown>;
+  /** The page's copy on the device, when this tab keeps one: none when the device keeps no storage or the sign-in has no epoch. */
+  copy?: PageCopy<ProseMirrorNode> | null;
+  /** A copy taken up again: its pending save, which goes first and unchanged, or its unsaved body alone (Autosave's `resume`). */
+  resume?: { pending: SaveRequest; pendingDoc: ProseMirrorNode } | { pending: null; unsaved: true };
   now?: () => number;
 };
 
@@ -69,6 +76,7 @@ export class PageSession {
       prepare: (doc) => this.prepare(doc),
       newId: () => crypto.randomUUID(),
       live: () => !this.closed && opts.signedIn(),
+      ...(opts.resume === undefined ? {} : { resume: opts.resume }),
     });
     this.auto.connection(navigator.onLine, this.now());
     addEventListener("online", this.onOnline);
@@ -100,14 +108,20 @@ export class PageSession {
   };
 
   /** What the page shows of the session now. A new object only when something changed, as useSyncExternalStore asks. */
-  private snapshot: SessionView = { status: "saved", halt: null, waiting: null, bytes: null };
+  private snapshot: SessionView = { status: "saved", halt: null, waiting: null, bytes: null, copy: "none" };
   readonly view = (): SessionView => this.snapshot;
 
   private emit(): void {
-    const next: SessionView = { status: this.auto.status(), halt: this.auto.halted(), waiting: this.auto.waiting(), bytes: this.bytes };
-    const same = next.status === this.snapshot.status && next.halt === this.snapshot.halt && next.waiting?.at === this.snapshot.waiting?.at && next.waiting?.why === this.snapshot.waiting?.why && next.bytes === this.snapshot.bytes;
+    const copy = this.opts.copy?.state() ?? "unkept";
+    const next: SessionView = { status: this.auto.status(), halt: this.auto.halted(), waiting: this.auto.waiting(), bytes: this.bytes, copy };
+    const same = next.status === this.snapshot.status && next.halt === this.snapshot.halt && next.waiting?.at === this.snapshot.waiting?.at && next.waiting?.why === this.snapshot.waiting?.why && next.bytes === this.snapshot.bytes && next.copy === this.snapshot.copy;
     if (!same) this.snapshot = next;
     for (const listener of this.listeners) listener();
+  }
+
+  /** The page's copy changed: the status follows. */
+  copyChanged(): void {
+    if (!this.disposed) this.emit();
   }
 
   /** Something happened: apply it, send what is due, and tell the page. */
@@ -121,20 +135,31 @@ export class PageSession {
   /** The editor's document changed. */
   edited(doc: ProseMirrorNode): void {
     this.doc = doc;
+    if (this.disposed) return;
+    this.opts.copy?.edited(doc);
     this.event((now) => this.auto.edited(doc, now));
   }
 
   /** **Keep my version** after a conflict. */
   keepMine(): void {
+    this.opts.copy?.keptMine();
     this.event((now) => this.auto.keepMine(now));
   }
+
+  /** Set while a handoff writes the copy: nothing goes meanwhile. */
+  private handingOff = false;
 
   /** Sends the save that is due, and sets a timer for the next one. */
   private pump(): void {
     clearTimeout(this.timer);
+    if (this.handingOff) return;
     const now = this.now();
     const req = this.auto.take(now);
-    if (req) this.last = this.send(req);
+    if (req) {
+      const doc = this.auto.pendingDocument();
+      if (doc !== null) this.opts.copy?.carries(req.saveId, doc);
+      this.last = this.send(req);
+    }
     const due = this.auto.dueAt();
     if (due !== null) this.timer = setTimeout(() => this.event(() => undefined), Math.max(0, due - now));
   }
@@ -155,6 +180,8 @@ export class PageSession {
       this.out.delete(abort);
     }
     if (outcome.kind === "saved") this.storedRev = Math.max(this.storedRev, outcome.bodyRev);
+    // The copy follows every answer, a closing page's last saves' too, until it ends.
+    this.opts.copy?.answered(req.saveId, outcome);
     // A save answered after the session ended changes nothing else here: the page moved on.
     if (this.disposed) return outcome;
     if (outcome.kind === "signed_out") this.opts.signedOut();
@@ -224,7 +251,10 @@ export class PageSession {
     if (this.closing) return this.closing;
     const stored = this.auto.settled();
     if (!this.disposed && !this.closed) {
-      for (const { req, after } of this.auto.close(this.now())) this.last = this.send(req, after);
+      for (const { req, after } of this.auto.close(this.now())) {
+        if (this.opts.copy && !this.opts.copy.knows(req.saveId)) this.opts.copy.carries(req.saveId, this.auto.document());
+        this.last = this.send(req, after);
+      }
     }
     const carried = stored || (this.lastReq !== null && this.carries(this.lastReq));
     this.stop();
@@ -245,10 +275,36 @@ export class PageSession {
   }
 
   /**
+   * **Edit here** asked this tab for the page (section 5.5): its timers
+   * stop and nothing more is sent, then its newest edits and its pending
+   * save go into the copy at once, which the tab taking over sends first.
+   * True once the copy holds them, and this tab gives the page up. False
+   * when the device refused the write, and this tab keeps the page and
+   * goes on. A tab that keeps no copy finishes its saves first instead.
+   */
+  async handOff(): Promise<boolean> {
+    const copy = this.opts.copy;
+    if (!copy || copy.ended()) return this.finish();
+    if (this.disposed) return true;
+    this.handingOff = true;
+    clearTimeout(this.timer);
+    const result = await copy.flush();
+    this.handingOff = false;
+    if (result === "ok") {
+      copy.end();
+      this.end();
+      return true;
+    }
+    if (!this.disposed) this.event(() => undefined);
+    return false;
+  }
+
+  /**
    * The editor gave the page up, as when another tab took it: nothing more
    * is sent, and what was not sent is dropped, saves the page's store still
    * holds for it included, whose signals this gives up (M3C-ASTRA-02). A
-   * save already on its way may still land.
+   * save already on its way may still land. After a handoff the copy holds
+   * that save as its pending one, which the next holder sends again first.
    */
   end(): void {
     if (this.disposed) return;

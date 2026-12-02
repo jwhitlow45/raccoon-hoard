@@ -4,7 +4,12 @@ import { fieldOf, OTHER_NAMES, type PageType } from "#shared/pageTypes.ts";
 import { wellFormed } from "#shared/wellFormed.ts";
 import { ApiError } from "./api.ts";
 import type { SaveRequest } from "./autosave.ts";
-import { fieldGoneWords, pageReadWords, pageRefusal, textProblemWords, titleProblemWords } from "./pageWords.ts";
+import { applyNames, DRAFT_MAX, NAMES_MAX, namesEdits, type CopyDrafts, type CopyProps, type NamesEdit } from "./deviceStore.ts";
+import { fieldGoneWords, PAGE_WORDS, pageReadWords, pageRefusal, textProblemWords, titleProblemWords } from "./pageWords.ts";
+import { saveFailure } from "./saveOutcome.ts";
+
+export { NAMES_MAX, namesEdits };
+export type { NamesEdit };
 
 /**
  * What a page's screen knows of its page, and every change to it, as one
@@ -53,6 +58,22 @@ import { fieldGoneWords, pageReadWords, pageRefusal, textProblemWords, titleProb
  *   screen closes. The editor builds each from its own document and
  *   handles its own refusals, so its answer only sets the body, its
  *   revision and the links on `server`.
+ * - **Kept on the device.** While the tab holds the page's lock, its copy
+ *   on the device keeps every property write not yet acknowledged
+ *   (docs/design/m3-pages.md, section 5.6), so a title, Other names or a
+ *   field changed offline is not refused: a write that met no answer waits
+ *   in `held`, its draft still submitted, until the connection comes back
+ *   (`resend`). A copy's own properties go back through the queue as one
+ *   write (`props`), whose refusals its sender handles. Every property
+ *   write made or held while the copy is kept is the copy's (`kept`): it
+ *   asks the copy just before it goes, and goes with the copy when this
+ *   tab lets it go (M3D-ASTRA-22).
+ * - **Other names are one list.** The screen keeps the whole list it
+ *   intends (`names`), at most 10, and nothing else for them: an add or a
+ *   remove changes that list, and a names write, built from it when its
+ *   turn comes, sends it whole, so a write sent again lands as once and
+ *   no edit goes twice or is lost to another (M3D-ASTRA-15). A copy's list
+ *   sent again joins it, with the person's edits made before over it.
  */
 
 /** The draft key of the title. No type has a field of that key. */
@@ -78,10 +99,16 @@ export type Draft = {
 /** A field write refused as `invalid_body`, read again to tell whether the page's type took the field away. */
 export type GoneCheck = { key: string; value: FieldValue | null; type: PageType; words: string };
 
+/**
+ * A write waiting in the queue. `kept` marks a property write made or held
+ * while this tab keeps the page's copy: the copy's, it goes only while the
+ * copy is still its hold's, and goes with it (M3D-ASTRA-22).
+ */
 export type Op =
   | { id: number; epoch: number; kind: "read"; check?: GoneCheck }
-  | { id: number; epoch: number; kind: "set"; key: string; value: string | number | null; version: number }
-  | { id: number; epoch: number; kind: "names"; edit: { remove: string } | { add: string; version: number } }
+  | { id: number; epoch: number; kind: "set"; key: string; value: string | number | null; version: number; kept?: true }
+  /** A names write's turn. It carries no names: its request is the intended list as it stands when the turn comes. */
+  | { id: number; epoch: number; kind: "names"; kept?: true }
   | { id: number; epoch: number; kind: "type"; to: PageType }
   /**
    * `ask` is the store's own number for the editor's call, which its answer
@@ -89,7 +116,13 @@ export type Op =
    * as the screen closed: once that save is stored, this one builds on its
    * revision (D-261202-33).
    */
-  | { id: number; epoch: number; kind: "body"; req: SaveRequest; ask: number; follows?: string };
+  | { id: number; epoch: number; kind: "body"; req: SaveRequest; ask: number; follows?: string }
+  /**
+   * A device copy's title and fields, sent again as one write, settling the
+   * sender's call `ask` (section 5.6). `names` sends the intended Other
+   * names with them, as the copy's list joined it.
+   */
+  | { id: number; epoch: number; kind: "props"; input: PropertiesInput; ask: number; names?: true; kept?: true };
 
 export type PageState = {
   /** The last ID or version given out. */
@@ -103,12 +136,46 @@ export type PageState = {
   /** The page as the last answer gave it. */
   server: Page | null;
   drafts: Readonly<Record<string, Draft>>;
-  /** The Other name being added, open while not null. `submitted` makes Enter then blur one add (M3B-ASTRA-08). */
-  nameDraft: { value: string; version: number; submitted: boolean } | null;
+  /**
+   * The Other name being added, open while not null. `submitted` makes Enter
+   * then blur one add (M3B-ASTRA-08). `held` is a name typed as the names
+   * locked, or carried from the page's last screen in this tab: it shows
+   * as typed, and is added once the names open (D-261202-43).
+   */
+  nameDraft: { value: string; version: number; submitted: boolean; held?: true } | null;
+  /** The whole list of Other names the screen intends, while it may differ from the server's, else null (M3D-ASTRA-15). */
+  names: readonly string[] | null;
+  /** The list the names write out now sends, while one is out. */
+  namesOut: readonly string[] | null;
+  /**
+   * A names write met no answer, so the server may hold its list or not:
+   * until an answer says, the intended list goes whatever the last answer
+   * showed, as the server may hold one this screen never saw (M3D-ASTRA-14).
+   */
+  namesUnsure: boolean;
+  /**
+   * Why the Other names wait, read only, showing `list` (D-261202-42): a
+   * copy of this page on the device holds that list and this screen has not
+   * taken it up, or the list went without a take-up and the names wait for
+   * the read that shows them as stored, any read from the op `after` on,
+   * with that read's refusal while it failed (M3D-R7-OPUS-1).
+   */
+  namesWait: NamesWait | null;
+  /**
+   * Whether the list a copy on the device holds is this screen's own: it
+   * took that list up (`adoptNames`), or the list is the one it wrote into
+   * the copy it holds. Taking the copy up (`keep`) alone never makes it so,
+   * so the names open with the copy's list as their base (M3D-ASTRA-37).
+   */
+  namesOwn: boolean;
   namesError: string | null;
   queue: readonly Op[];
   /** The requests out now: one at most, as `nextToSend()` allows. */
   sent: readonly Op[];
+  /** Property writes that met no answer while the device keeps a copy, waiting for the connection (`resend`). */
+  held: readonly Op[];
+  /** Whether this tab keeps the page's copy on the device, so a write that meets no answer waits rather than being refused. */
+  keeps: boolean;
   /** Writes wait for a read of the current epoch, after a change of membership. */
   paused: boolean;
   /** Appendix G's words for a field the type took away, shown at the top of the panel. */
@@ -125,6 +192,9 @@ export type PageState = {
   ended: boolean;
 };
 
+/** Why the Other names wait, and the list they show meanwhile (`PageState.namesWait`). */
+export type NamesWait = { list: readonly string[]; until: "copy" } | { list: readonly string[]; until: "read"; after: number; error: string | null };
+
 /** A body save's answer carries the body it sent, since the route answers only the revision and the links. */
 export type Outcome = { page: Page } | { properties: PageProperties; links: LinkMap } | { bodySaved: { body: unknown; bodyRev: number }; links: LinkMap } | { error: unknown };
 
@@ -139,6 +209,21 @@ export type PageEvent =
   | { type: "removeName"; name: string }
   | { type: "changeType"; to: PageType }
   | { type: "saveBody"; req: SaveRequest; ask: number; follows?: string }
+  | { type: "sendProps"; input: PropertiesInput; ask: number; names?: boolean }
+  /** A copy's Other names, taken up again, join the list this screen intends. */
+  | { type: "adoptNames"; list: readonly string[] }
+  /** A copy's Other names were refused for good and kept apart: the list goes back to the server's. */
+  | { type: "dropNames" }
+  /** The Other names list this device's copy of the page holds now, or null for none (D-261202-42). */
+  | { type: "deviceNames"; list: readonly string[] | null }
+  /** A name typed on the page's last screen in this tab as its names locked, typed again here (D-261202-43). */
+  | { type: "carryName"; value: string }
+  /** A held name goes: handed to the page's next screen, or its sign-in or epoch ended (D-261202-43). */
+  | { type: "dropName" }
+  /** This tab took or let go of the page's copy on the device. */
+  | { type: "keep"; on: boolean }
+  /** The connection came back, or the tab was shown again: held writes go again. */
+  | { type: "resend" }
   | { type: "membership"; role: Role; archived: boolean }
   | { type: "close" }
   | { type: "sending"; id: number }
@@ -146,8 +231,16 @@ export type PageEvent =
   | { type: "answer"; id: number; outcome: Outcome }
   | { type: "end" };
 
-/** What a queued op sends: a read, a properties write, or **Change type**. */
-export type Request = { kind: "read" } | { kind: "write"; body: PropertiesInput } | { kind: "retype"; to: PageType } | { kind: "body"; req: SaveRequest; ask: number };
+/** What a queued op sends: a read, a properties write, **Change type**, a body save, or a copy's properties, which settle `ask`. */
+export type Request = { kind: "read" } | { kind: "write"; body: PropertiesInput; ask?: number; copy?: true } | { kind: "retype"; to: PageType } | { kind: "body"; req: SaveRequest; ask: number };
+
+/** A write of the page's copy that never went: the copy ended or another tab holds it now. Neither held nor said. */
+export class CopyEnded extends Error {
+  constructor() {
+    super("The page's copy on this device has ended.");
+  }
+}
+
 
 export function initialPage(membership: Membership): PageState {
   return {
@@ -159,9 +252,16 @@ export function initialPage(membership: Membership): PageState {
     server: null,
     drafts: {},
     nameDraft: null,
+    names: null,
+    namesOut: null,
+    namesUnsure: false,
+    namesWait: null,
+    namesOwn: false,
     namesError: null,
     queue: [{ id: 1, epoch: 0, kind: "read" }],
     sent: [],
+    held: [],
+    keeps: false,
     paused: false,
     notice: null,
     checks: [],
@@ -248,15 +348,81 @@ export function textOf(state: PageState, key: string): string {
   return state.server === null ? "" : serverText(state.server, key);
 }
 
+/** The writes not yet answered, oldest first: those held for the connection, then those out and queued. */
 function pending(state: PageState): Op[] {
-  return [...state.sent, ...state.queue];
+  return [...state.held, ...state.sent, ...state.queue];
 }
 
-/** The Other names as they show: the last answer's, with the edits not yet answered applied in order. */
+/**
+ * The Other names as they show: while they wait for this device's copy,
+ * its list, else the list the screen intends, else the last answer's.
+ */
 export function namesOf(state: PageState): string[] {
-  let names = state.server === null ? [] : otherNamesOf(state.server);
-  for (const op of pending(state)) if (op.kind === "names") names = applyNames(names, op.edit) ?? names;
-  return names;
+  if (namesLocked(state) && state.namesWait !== null) return [...state.namesWait.list];
+  return [...(state.names ?? serverNames(state))];
+}
+
+/**
+ * Whether the Other names wait, read only: for a copy on this device that
+ * holds a list of them and that this screen has not taken up, as while the
+ * editor loads, a background send holds the page or another tab holds it,
+ * or, once that list went without a take-up, for the read that shows them
+ * as stored, so no edit builds on the list from before (D-261202-42,
+ * M3D-R7-OPUS-1).
+ */
+export function namesLocked(state: PageState): boolean {
+  return state.namesWait !== null && (state.namesWait.until === "read" || !state.namesOwn);
+}
+
+function serverNames(state: PageState): string[] {
+  return state.server === null ? [] : otherNamesOf(state.server);
+}
+
+function sameNames(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((name, i) => name === b[i]);
+}
+
+/**
+ * The title, Other names and fields this screen has written and the server
+ * has not acknowledged, as the page's copy on the device keeps them
+ * (section 5.6), or null for none.
+ */
+export function unsentProperties(state: PageState): CopyProps | null {
+  const ops = pending(state);
+  let title: string | undefined;
+  const fields: Record<string, string | number | null> = {};
+  for (const op of ops) {
+    if (op.kind === "set") {
+      if (op.key === TITLE) title = asText(op.value);
+      else fields[op.key] = op.value;
+    } else if (op.kind === "props") {
+      if (op.input.title !== undefined) title = op.input.title;
+      Object.assign(fields, op.input.fields ?? {});
+    }
+  }
+  const props: CopyProps = {};
+  if (title !== undefined) props.title = title;
+  // The whole list the screen intends, so the copy never keeps part of it (M3D-ASTRA-15).
+  if (state.names !== null && state.server !== null) props.otherNames = [...state.names];
+  if (Object.keys(fields).length > 0) props.fields = fields;
+  return Object.keys(props).length === 0 ? null : props;
+}
+
+/**
+ * The text typed into the title, the fields and a new Other name and not
+ * yet submitted, or refused, as the page's copy keeps it apart from the
+ * values submitted (M3D-ASTRA-06), or null for none. A draft longer than any
+ * value the route takes never parses, and the copy's shape bounds it, so
+ * it stays in the tab alone.
+ */
+export function unsentDrafts(state: PageState): CopyDrafts | null {
+  const fields: Record<string, string> = {};
+  for (const [key, draft] of Object.entries(state.drafts)) if ((draft.state === "typing" || draft.state === "refused") && draft.value.length <= DRAFT_MAX) fields[key] = draft.value;
+  const drafts: CopyDrafts = {};
+  if (Object.keys(fields).length > 0) drafts.fields = fields;
+  const name = state.nameDraft;
+  if (name !== null && !name.submitted && name.value !== "" && name.value.length <= DRAFT_MAX) drafts.name = name.value;
+  return Object.keys(drafts).length === 0 ? null : drafts;
 }
 
 /** Whether **Change type** is waiting on an answer. */
@@ -268,13 +434,6 @@ export function typeChanging(state: PageState): boolean {
 export function otherNamesOf(page: Pick<Page, "fields">): string[] {
   const names = page.fields[OTHER_NAMES];
   return Array.isArray(names) ? names.filter((n): n is string => typeof n === "string") : [];
-}
-
-/** One edit applied to the names, or null when it changes nothing, such as removing a name already gone. */
-function applyNames(names: string[], edit: { remove: string } | { add: string }): string[] | null {
-  if ("add" in edit) return [...names, edit.add];
-  const at = names.indexOf(edit.remove);
-  return at < 0 ? null : names.filter((_, i) => i !== at);
 }
 
 /**
@@ -302,24 +461,150 @@ export function nextToSend(state: PageState): Op | null {
   return state.queue[0] ?? null;
 }
 
+/** `input` without the properties `keys` name (the title, Other names or a field's key), or null once nothing is left. */
+export function withoutKeys(input: CopyProps, keys: readonly string[]): CopyProps | null {
+  const left: CopyProps = { ...input };
+  if (keys.includes(TITLE)) delete left.title;
+  if (keys.includes(OTHER_NAMES)) delete left.otherNames;
+  if (left.fields !== undefined) {
+    const fields = { ...left.fields };
+    for (const key of keys) delete fields[key];
+    if (Object.keys(fields).length === 0) delete left.fields;
+    else left.fields = fields;
+  }
+  return Object.keys(left).length === 0 ? null : left;
+}
+
+/** What a person's own edits wrote, newer than a copy's values sent again: the title and fields they submitted. */
+export type Superseded = { keys: readonly string[] };
+
+/** `input` as the person's newer edits leave it: a key they wrote goes, as the older value must never land after theirs (M3D-ASTRA-10). Null once nothing is left. */
+export function supersedeInput(input: CopyProps, by: Superseded): CopyProps | null {
+  return withoutKeys(input, by.keys);
+}
+
+/**
+ * The person's newer edits supersede what a copy's properties sent again
+ * say: each held or queued props op loses the keys, and an op left with
+ * nothing to send goes, so the older value never lands after the newer
+ * (M3D-ASTRA-10). A props op already out may still land first, and the
+ * newer write goes after it.
+ */
+function supersede(state: PageState, by: Superseded): PageState {
+  const trim = (ops: readonly Op[]): Op[] =>
+    ops.flatMap((op): Op[] => {
+      if (op.kind !== "props") return [op];
+      const input = supersedeInput(op.input, by);
+      if (input === null && op.names !== true) return [];
+      return [{ ...op, input: input ?? {} }];
+    });
+  return { ...state, held: trim(state.held), queue: trim(state.queue) };
+}
+
+/**
+ * What a person's own edit `event` just wrote, newer than any copy's value
+ * sent again, which the copy then takes (M3D-ASTRA-10): a field or the
+ * title submitted, or the drafts a closing screen submits. Other names
+ * supersede nothing: while this device holds a copy's list, the screen's
+ * names wait for it (D-261202-42).
+ */
+export function supersededBy(event: PageEvent, before: PageState, after: PageState): Superseded {
+  const none: Superseded = { keys: [] };
+  if (after === before) return none;
+  const submitted = (key: string) => after.drafts[key]?.state === "submitted" && after.drafts[key] !== before.drafts[key];
+  switch (event.type) {
+    case "submit":
+    case "choose":
+      return { keys: submitted(event.key) ? [event.key] : [] };
+    case "close":
+      return { keys: Object.keys(after.drafts).filter(submitted) };
+    default:
+      return none;
+  }
+}
+
+/**
+ * The intended list `list`, within the route's bound: past it the newest
+ * adds go, and the panel says the bound (M3D-SEC-14). Null once it is the
+ * server's own and no names write is out to make it otherwise.
+ */
+function intend(state: PageState, list: readonly string[]): PageState {
+  const over = list.length > NAMES_MAX;
+  const names = over ? list.slice(0, NAMES_MAX) : [...list];
+  const settled = state.namesOut === null && !state.namesUnsure && sameNames(names, serverNames(state));
+  return { ...state, names: settled ? null : names, ...(over ? { namesError: PAGE_WORDS.upToTen } : {}) };
+}
+
+/** A names write's turn, unless one already waits in the queue, which then sends the newer list. */
+function namesTurn(state: PageState): PageState {
+  if (state.names === null || state.queue.some((op) => op.kind === "names")) return state;
+  return enqueue(state, { kind: "names" });
+}
+
+/** The names `op` sends: the intended list when it differs from the server's, for a names turn or a copy's write that carries them. */
+function namesCarried(state: PageState, op: Op): readonly string[] | null {
+  if (op.kind !== "names" && !(op.kind === "props" && op.names === true)) return null;
+  if (state.names === null || (!state.namesUnsure && sameNames(state.names, serverNames(state)))) return null;
+  return state.names;
+}
+
 /** What `op` sends, built from the last answer, or null when it would change nothing. */
 export function requestOf(state: PageState, op: Op): Request | null {
   if (op.kind === "read") return { kind: "read" };
   if (state.server === null) return null;
   if (op.kind === "type") return { kind: "retype", to: op.to };
   if (op.kind === "body") return { kind: "body", req: op.req, ask: op.ask };
-  if (op.kind === "set") return { kind: "write", body: op.key === TITLE ? { title: asText(op.value) } : { fields: { [op.key]: op.value } } };
-  const names = applyNames(otherNamesOf(state.server), op.edit);
-  return names === null ? null : { kind: "write", body: { otherNames: names } };
+  const copy = op.kept === true ? ({ copy: true } as const) : {};
+  const names = namesCarried(state, op);
+  if (op.kind === "props") {
+    const body: PropertiesInput = names === null ? op.input : { ...op.input, otherNames: [...names] };
+    return Object.keys(body).length === 0 ? null : { kind: "write", body, ask: op.ask, ...copy };
+  }
+  if (op.kind === "set") return { kind: "write", body: op.key === TITLE ? { title: asText(op.value) } : { fields: { [op.key]: op.value } }, ...copy };
+  // The whole list, so one sent again lands as once (M3D-ASTRA-14), and none when the server holds it already.
+  return names === null ? null : { kind: "write", body: { otherNames: [...names] }, ...copy };
 }
 
 export function reducePage(state: PageState, event: PageEvent): PageState {
+  return heldName(state, reduceEvent(state, event));
+}
+
+/**
+ * A name typed as the Other names locked is kept as typed, and once they
+ * open again and the page has been read, it is added through **Add a
+ * name**'s own path, on the list as stored (D-261202-43).
+ */
+/** The name held while the Other names wait, to show as typed with its words, or null (D-261202-43, M3D-R8-OPUS-2). */
+export function heldNameOf(state: PageState): string | null {
+  const draft = state.nameDraft;
+  return draft?.held === true && !draft.submitted ? draft.value : null;
+}
+
+function heldName(before: PageState, state: PageState): PageState {
+  const draft = state.nameDraft;
+  if (state === before || state.ended || draft === null || draft.submitted || cleanTitle(wellFormed(draft.value)) === "") return state;
+  if (namesLocked(state)) return draft.held === true ? state : { ...state, nameDraft: { ...draft, held: true } };
+  // Only once the page's read has landed (`mayQueue`), as a carried name arrives before it. A closing screen has let
+  // go of its held name already (`closeStore()`, M3D-ASTRA-35).
+  if (draft.held !== true || !mayQueue(state)) return state;
+  const tried = submitName(state);
+  // Refused, as an 11th name is, it stays typed as any name being added, with the words, for the person to act on.
+  if (tried.nameDraft === null || tried.nameDraft.submitted) return tried;
+  const { held: _held, ...typed } = tried.nameDraft;
+  return { ...tried, nameDraft: typed };
+}
+
+function reduceEvent(state: PageState, event: PageEvent): PageState {
   if (state.ended) return state;
   switch (event.type) {
-    case "read":
+    case "read": {
+      // **Try again** on the read the names wait for clears its refusal.
+      const wait = state.namesWait;
+      if (wait?.until === "read" && wait.error !== null) state = { ...state, namesWait: { ...wait, error: null } };
       // One read waiting is enough: it goes after the writes before it, and answers for all of them.
       if (state.queue.some((op) => op.kind === "read" && op.check === undefined)) return state;
       return enqueue(state, { kind: "read" });
+    }
     case "type": {
       if (!editable(state)) return state;
       const next = state.next + 1;
@@ -330,38 +615,79 @@ export function reducePage(state: PageState, event: PageEvent): PageState {
     case "choose":
       return submit(reducePage(state, { type: "type", key: event.key, value: event.value }), event.key);
     case "openName": {
-      if (!editable(state) || state.nameDraft !== null) return state;
+      if (!editable(state) || namesLocked(state) || state.nameDraft !== null) return state;
       const next = state.next + 1;
       return { ...state, next, nameDraft: { value: "", version: next, submitted: false }, namesError: null };
     }
     case "typeName": {
-      if (state.nameDraft === null) return state;
+      if (state.nameDraft === null || namesLocked(state)) return state;
       const next = state.next + 1;
       return { ...state, next, nameDraft: { value: event.value, version: next, submitted: false } };
     }
     case "submitName":
       return submitName(state);
     case "removeName":
-      if (!editable(state)) return state;
-      return enqueue({ ...state, namesError: null, notice: null }, { kind: "names", edit: { remove: event.name } });
+      if (!editable(state) || namesLocked(state)) return state;
+      return removeName({ ...state, namesError: null, notice: null }, event.name);
     case "changeType":
       if (!editable(state)) return state;
       return enqueue({ ...state, typeError: null }, { kind: "type", to: event.to });
     case "saveBody":
       if (!mayQueue(state)) return state;
       return enqueue(state, { kind: "body", req: event.req, ask: event.ask, ...(event.follows === undefined ? {} : { follows: event.follows }) });
+    case "sendProps":
+      if (!mayQueue(state)) return state;
+      return enqueue(state, { kind: "props", input: event.input, ask: event.ask, ...(event.names === true ? { names: true } : {}) });
+    case "adoptNames": {
+      if (!mayQueue(state) || state.server === null) return state;
+      // A names edit still waiting goes over the copy's list (M3D-R4-OPUS-1). One can wait only from before this
+      // device held a list for the page, as a copy's list keeps the names read only until it is taken up (D-261202-42).
+      const mine = state.names === null ? [] : namesEdits(serverNames(state), state.names);
+      // The copy's list becomes the one the screen intends, and the names open on it, in one step (M3D-ASTRA-37).
+      return intend({ ...state, namesOwn: true }, applyNames(event.list, mine));
+    }
+    case "deviceNames": {
+      // A list that appears in the copy this screen holds, with none waiting, is the one it wrote there.
+      if (event.list !== null) return { ...state, namesWait: { list: [...event.list], until: "copy" }, namesOwn: state.namesOwn || (state.keeps && state.namesWait === null) };
+      const wait = state.namesWait;
+      if (wait === null || wait.until === "read") return state;
+      // This screen's own list went with the copy's writes.
+      if (state.namesOwn) return { ...state, namesWait: null };
+      // Sent, discarded or deleted while this screen did not hold it: the names keep the list they showed, read only,
+      // until a read shows them as stored (M3D-R7-OPUS-1).
+      const next = reducePage(state, { type: "read" });
+      const after = Math.min(next.next + 1, ...next.queue.filter((op) => op.kind === "read" && op.check === undefined).map((op) => op.id));
+      return { ...next, namesWait: { list: wait.list, until: "read", after, error: null } };
+    }
+    case "carryName":
+      if (state.nameDraft !== null) return state;
+      return { ...state, next: state.next + 1, nameDraft: { value: event.value, version: state.next + 1, submitted: false, held: true } };
+    case "dropName":
+      return state.nameDraft === null || state.nameDraft.submitted ? state : { ...state, nameDraft: null };
+    case "dropNames":
+      return { ...state, names: null };
+    case "keep":
+      if (event.on === state.keeps) return state;
+      return event.on ? { ...state, keeps: true } : letGo({ ...state, keeps: false });
+    case "resend":
+      // The held writes are older than anything queued since, so they go first.
+      if (state.held.length === 0) return state;
+      return { ...state, queue: [...state.held, ...state.queue], held: [] };
     case "membership":
       return membershipChanged(state, event.role, event.archived);
     case "close": {
       let next: PageState = { ...state, closing: true };
       for (const [key, draft] of Object.entries(next.drafts)) if (draft.state === "typing") next = submit(next, key);
-      if (next.nameDraft !== null && !next.nameDraft.submitted) next = submitName(next);
+      // A held name is not added here: the page's next screen in this tab takes it (D-261202-43).
+      if (next.nameDraft !== null && !next.nameDraft.submitted && next.nameDraft.held !== true) next = submitName(next);
       // Nothing will show a read now.
       return { ...next, queue: next.queue.filter((op) => op.kind !== "read") };
     }
     case "sending": {
       const op = state.queue.find((o) => o.id === event.id);
-      return op === undefined ? state : { ...state, sent: [...state.sent, op], queue: state.queue.filter((o) => o.id !== event.id) };
+      if (op === undefined) return state;
+      const names = namesCarried(state, op);
+      return { ...state, sent: [...state.sent, op], queue: state.queue.filter((o) => o.id !== event.id), ...(names === null ? {} : { namesOut: names }) };
     }
     case "skip":
       return { ...state, queue: state.queue.filter((o) => o.id !== event.id) };
@@ -380,7 +706,9 @@ type NewOp = Op extends infer O ? (O extends Op ? Omit<O, "id" | "epoch"> : neve
 function enqueue(state: PageState, op: NewOp, front = false): PageState {
   if (state.closing && op.kind === "read") return state;
   const next = state.next + 1;
-  const made = { ...op, id: next, epoch: state.epoch } as Op;
+  // Made while the copy is kept, a property write is the copy's (M3D-ASTRA-22).
+  const kept = state.keeps && (op.kind === "set" || op.kind === "names" || op.kind === "props") ? { kept: true } : {};
+  const made = { ...op, ...kept, id: next, epoch: state.epoch } as Op;
   return { ...state, next, queue: front ? [made, ...state.queue] : [...state.queue, made] };
 }
 
@@ -405,28 +733,82 @@ function submit(state: PageState, key: string): PageState {
   if ("gone" in parsed) return setDraft(state, key, null);
   if ("problem" in parsed) return setDraft(state, key, { ...draft, error: parsed.problem });
   const settled = { ...draft, state: "submitted" as const, error: null };
-  state = { ...state, notice: null };
+  // A copy's value sent again is older than this one, so it must never go after it (M3D-ASTRA-10).
+  state = supersede({ ...state, notice: null }, { keys: [key] });
   // A write queued with this value sets it after anything another tab does. A value typed back to what the last
   // answer said, or to a write already out, is still sent, since another tab may have changed it since, and the
   // server writes nothing for a change of nothing.
   if (asText(parsed.ok) === waitingValue(state, key, true)) return setDraft(state, key, settled);
+  // A held write of this key is older than this one, so it must never go after it.
+  state = { ...state, held: state.held.filter((op) => op.kind !== "set" || op.key !== key) };
   return enqueue(setDraft(state, key, settled), { kind: "set", key, value: parsed.ok, version: draft.version });
 }
 
 function submitName(state: PageState): PageState {
   const draft = state.nameDraft;
   // As for a field, a name goes behind a membership's read too, which the server then allows or refuses (M3B-ASTRA-17).
-  if (draft === null || draft.submitted || !mayQueue(state)) return state;
+  if (draft === null || draft.submitted || !mayQueue(state) || namesLocked(state)) return state;
   const name = cleanTitle(wellFormed(draft.value));
   if (name === "") return { ...state, nameDraft: null };
   const problem = pageTitleProblem(name);
   if (problem !== null) return { ...state, namesError: titleProblemWords(problem) };
-  return enqueue({ ...state, nameDraft: { ...draft, submitted: true }, namesError: null, notice: null }, { kind: "names", edit: { add: name, version: draft.version } });
+  // The panel counts the list the screen intends, a copy's names included, so an 11th is refused here (M3D-SEC-14).
+  const shown = namesOf(state);
+  if (shown.length >= NAMES_MAX) return { ...state, namesError: PAGE_WORDS.upToTen };
+  // The name shows in the list at once, and its field stays, submitted, until the server has it, so Enter then blur
+  // adds it once (M3B-ASTRA-08).
+  return namesTurn(intend({ ...state, nameDraft: { ...draft, submitted: true }, namesError: null, notice: null }, [...shown, name]));
+}
+
+/**
+ * **Remove** on an Other name: the list the screen intends loses it, and
+ * a names write sends that list whole in its turn, so a name removed
+ * while its add was out or held never comes back, and a quick second
+ * removal never brings the first back (M3D-OPUS-4, M3D-ASTRA-14,
+ * M3B-ASTRA-02).
+ */
+function removeName(state: PageState, name: string): PageState {
+  const shown = namesOf(state);
+  const at = shown.indexOf(name);
+  if (at < 0) return state;
+  return namesTurn(intend(state, shown.filter((_, i) => i !== at)));
 }
 
 /** Drafts, the Other name being added and every queued write go, as no write of this page can be saved. */
 function dropWrites(state: PageState): PageState {
-  return { ...state, drafts: {}, nameDraft: null, queue: state.queue.filter((op) => op.kind === "read") };
+  return { ...state, drafts: {}, nameDraft: null, names: null, held: [], queue: state.queue.filter((op) => op.kind === "read") };
+}
+
+/** Whether `op` is the copy's: made or held while this tab kept it, or a copy's properties sent again. */
+function copyBacked(op: Op): boolean {
+  return op.kind === "props" || ((op.kind === "set" || op.kind === "names") && op.kept === true);
+}
+
+/**
+ * This tab let the page's copy go, to another tab or as its editor ended,
+ * as after a sign-out: every property write made or held while it kept
+ * the copy is the copy's, for whoever holds it next, so they leave this
+ * screen with their drafts, which show the last answer again, and the
+ * intended Other names with them. None of them goes from here, as their
+ * epoch may have ended (M3D-SEC-03, M3D-ASTRA-22).
+ */
+function letGo(state: PageState): PageState {
+  const gone = [...state.held, ...state.queue.filter(copyBacked)];
+  let next: PageState = { ...state, held: [], queue: state.queue.filter((op) => !copyBacked(op)), names: null, namesOwn: false, ...(state.nameDraft?.submitted === true ? { nameDraft: null } : {}) };
+  // A submitted draft whose own write went with the copy shows the last answer again, though an older write of it out still lands.
+  for (const op of gone) {
+    if (op.kind !== "set") continue;
+    const draft = next.drafts[op.key];
+    if (draft?.state !== "submitted") continue;
+    const left = waitingValue(next, op.key);
+    if (left === null || next.server === null || canonical(next.server.type, op.key, draft.value) !== left) next = setDraft(next, op.key, null);
+  }
+  return next;
+}
+
+/** Whether a write met no answer at all, which a copy on the device waits out. */
+function noAnswer(error: unknown): boolean {
+  return error instanceof ApiError && error.code === "network";
 }
 
 function membershipChanged(state: PageState, role: Role, archived: boolean): PageState {
@@ -440,15 +822,24 @@ function membershipChanged(state: PageState, role: Role, archived: boolean): Pag
   return { ...next, paused: true, view: next.view === "ready" ? "checking" : next.view };
 }
 
-/** The last answer is `page`: drafts of fields its type lacks go, and so do kept drafts whose stored value changed. */
-function withServer(state: PageState, page: Page): PageState {
+/**
+ * The last answer is `page`: drafts of fields its type lacks go, and so do
+ * kept drafts whose stored value changed. An answer that says what the
+ * server holds of the properties (`names`), not a body save's, settles the
+ * intended Other names once the server holds them and no names write is
+ * out.
+ */
+function withServer(state: PageState, page: Page, names = true): PageState {
   const drafts: Record<string, Draft> = {};
   for (const [key, draft] of Object.entries(state.drafts)) {
     if (key !== TITLE && !["text", "number", "date", "choice"].includes(fieldOf(page.type, key)?.kind ?? "")) continue;
     if (draft.state === "saved" && canonical(page.type, key, draft.value) !== serverText(page, key)) continue;
     drafts[key] = draft;
   }
-  return { ...state, server: page, drafts };
+  if (!names) return { ...state, server: page, drafts };
+  const settled = state.names !== null && state.namesOut === null && sameNames(state.names, otherNamesOf(page));
+  // A name being added closes once the server holds the list it joined (M3D-ASTRA-14).
+  return { ...state, server: page, drafts, namesUnsure: false, ...(settled ? { names: null, ...(state.nameDraft?.submitted === true ? { nameDraft: null } : {}) } : {}) };
 }
 
 /**
@@ -468,10 +859,13 @@ function answered(state: PageState, op: Op, outcome: Outcome): PageState {
   if ("page" in outcome) return readAnswered(state, op, outcome.page);
   if ("bodySaved" in outcome) {
     const next = op.kind === "body" ? followUp(state, op.req.saveId, outcome.bodySaved.bodyRev) : state;
-    return next.server === null ? next : withServer(next, { ...next.server, ...outcome.bodySaved, links: outcome.links });
+    return next.server === null ? next : withServer(next, { ...next.server, ...outcome.bodySaved, links: outcome.links }, false);
   }
   if (state.server === null) return state;
-  let next = withServer(state, { ...state.server, ...outcome.properties, links: outcome.links });
+  // A name being added closes once a names write that carried it is stored, though edits made since still wait.
+  const draft = state.nameDraft;
+  const carried = draft?.submitted === true && state.namesOut !== null && state.namesOut.includes(cleanTitle(wellFormed(draft.value)));
+  let next = withServer({ ...state, namesOut: null, ...(carried ? { nameDraft: null } : {}) }, { ...state.server, ...outcome.properties, links: outcome.links });
   if (op.kind === "set") {
     const draft = next.drafts[op.key];
     // The draft goes once its last write is answered, kept as typed while it says what the server stores. A field
@@ -481,10 +875,7 @@ function answered(state: PageState, op: Op, outcome: Outcome): PageState {
       next = setDraft(next, op.key, kept === serverText(next.server, op.key) && (op.key === TITLE || kept !== "") ? { ...draft, state: "saved" } : null);
     }
   }
-  if (op.kind === "names") {
-    next = { ...next, namesError: null };
-    if ("add" in op.edit && next.nameDraft?.version === op.edit.version) next = { ...next, nameDraft: null };
-  }
+  if (op.kind === "names") next = { ...next, namesError: null };
   if (op.kind === "type") next = { ...next, typeError: null, notice: null };
   return next;
 }
@@ -498,7 +889,10 @@ function readAnswered(state: PageState, op: Op, page: Page): PageState {
   // A read sent before the membership changed is never shown, nor builds on.
   if (state.paused && op.epoch < state.epoch) return keepCheck(state, op);
   const checks = op.kind === "read" && op.check !== undefined ? [...state.checks, op.check] : state.checks;
-  let next = withServer({ ...state, view: "ready", error: null, paused: false, checks: [], readError: null }, page);
+  // The read the names waited for shows them as stored, which they open on (M3D-R7-OPUS-1).
+  const wait = state.namesWait;
+  const opened = wait?.until === "read" && op.id >= wait.after ? { namesWait: null } : {};
+  let next = withServer({ ...state, view: "ready", error: null, paused: false, checks: [], readError: null, ...opened }, page);
   if (!editable(next)) next = dropWrites(next);
   for (const { key, value, type, words } of checks) {
     const draft = next.drafts[key];
@@ -518,7 +912,7 @@ function readAnswered(state: PageState, op: Op, page: Page): PageState {
  * may now be another account's (M3B-ASTRA-18, M3B-SEC-11).
  */
 function sessionEnded(state: PageState): PageState {
-  return { ...state, sessionChanged: true, ended: true, queue: [], sent: [], server: null, drafts: {}, nameDraft: null, notice: null, checks: [], readError: null, typeError: null, namesError: null, error: null };
+  return { ...state, sessionChanged: true, ended: true, queue: [], sent: [], held: [], server: null, drafts: {}, nameDraft: null, names: null, namesOut: null, namesUnsure: false, notice: null, checks: [], readError: null, typeError: null, namesError: null, error: null };
 }
 
 /** A refusal that means the page or the campaign moved on, so the page is read again. */
@@ -526,10 +920,69 @@ export function movedOn(error: unknown): boolean {
   return error instanceof ApiError && ["not_found", "read_only", "campaign_archived", "page_in_trash"].includes(error.code ?? "");
 }
 
+/**
+ * A names write that did not land: the edits it carried go with it, and
+ * those made since it went stay, on the server's list (M3B-ASTRA-02).
+ */
+function namesFailed(state: PageState): PageState {
+  const out = state.namesOut;
+  const now = state.names;
+  const next: PageState = { ...state, namesOut: null };
+  if (out === null || now === null) return next;
+  const since = namesEdits(out, now);
+  return since.length === 0 ? { ...next, names: null } : intend(next, applyNames(serverNames(state), since));
+}
+
+/** Whether a write that failed may have been stored all the same: no answer, a refusal for now, or an answer that could not be read. */
+function mayHaveLanded(error: unknown): boolean {
+  return !(error instanceof ApiError) || saveFailure(error).kind === "temporary";
+}
+
+/**
+ * Whether a copy's write may pass later: no answer at all, or a failure
+ * for now, as a server error, `429`, `507` or an answer that could not be
+ * read, which `saveFailure()` counts as one (M3D-R4-OPUS-4, M3D-ASTRA-26).
+ */
+function forNow(op: Op, error: unknown): boolean {
+  if (noAnswer(error)) return true;
+  return op.kind !== "set" && saveFailure(error).kind === "temporary";
+}
+
 function refused(state: PageState, op: Op, error: unknown): PageState {
   if (error instanceof ApiError && error.code === "session_changed") return sessionEnded(state);
+  // The copy ended or another tab holds it: its write goes with it, and says nothing (M3D-ASTRA-22).
+  if (error instanceof CopyEnded) return { ...state, namesOut: null };
+  // With the copy kept on the device, a property write that met no answer waits for the connection, its draft as it
+  // was, and so do the intended Other names and a copy's properties refused for now, on the store's clock.
+  if (state.keeps && (op.kind === "set" || op.kind === "names" || op.kind === "props") && forNow(op, error)) {
+    const kept = { ...op, kept: true } as Op;
+    // A newer write of the same field, queued while this one was out, supersedes it: the older must never go after it.
+    if (op.kind === "set" && pending(state).some((o) => o.kind === "set" && o.key === op.key && o.id > op.id)) return state;
+    // The intended list goes whole in a names turn waiting already, else in this one, held.
+    if (op.kind === "names") {
+      const next: PageState = { ...state, namesOut: null, namesUnsure: true };
+      return next.queue.some((o) => o.kind === "names") || next.held.some((o) => o.kind === "names") ? next : { ...next, held: [...next.held, kept] };
+    }
+    // A copy's properties sent again lose what the person wrote while they were out, which must never go after it
+    // (M3D-ASTRA-10).
+    if (op.kind === "props") {
+      const keys = pending(state).flatMap((o) => (o.kind === "set" && o.id > op.id ? [o.key] : []));
+      const input = supersedeInput(op.input, { keys });
+      const next: PageState = { ...state, namesOut: null, namesUnsure: state.namesUnsure || state.namesOut !== null };
+      return input === null && op.names !== true ? next : { ...next, held: [...next.held, { ...op, input: input ?? {}, kept: true }] };
+    }
+    return { ...state, held: [...state.held, kept] };
+  }
+  // A names write that failed for now may have landed all the same, so the server's list is not known until an answer.
+  if (state.namesOut !== null && (op.kind === "names" || op.kind === "props") && mayHaveLanded(error)) state = { ...state, namesUnsure: true };
+  // A copy's write that carried them leaves the names to its sender, which keeps them apart when the refusal stands.
+  if (op.kind === "names") state = namesFailed(state);
+  else if (op.kind === "props") state = { ...state, namesOut: null };
   if (op.kind === "read") {
     if (state.paused && op.epoch < state.epoch) return keepCheck(state, op);
+    // The read the names wait for failed: they stay read only, and say so, with **Try again** (M3D-R7-OPUS-1).
+    const wait = state.namesWait;
+    if (wait?.until === "read" && op.id >= wait.after) state = { ...state, namesWait: { ...wait, error: pageReadWords(error) } };
     if (error instanceof ApiError && error.code === "not_found") return { ...dropWrites(state), view: "gone", server: null, paused: false, checks: [], readError: null };
     // A field check waits for the next read that answers, and the panel says this one failed.
     const next = keepCheck(state, op);
@@ -538,11 +991,10 @@ function refused(state: PageState, op: Op, error: unknown): PageState {
   }
   const words = pageRefusal(error, { change: true });
   let next = movedOn(error) ? reducePage(state, { type: "read" }) : state;
-  // The editor says why its own save was refused.
-  if (op.kind === "body") return next;
+  // The editor says why its own save was refused, and a copy's sender its properties'.
+  if (op.kind === "body" || op.kind === "props") return next;
   if (op.kind === "type") return { ...next, typeError: words };
-  // A refused name stays submitted, as a refused field does: an edit to it sends it again, so a blur after the
-  // refusal does not.
+  // A refused names write says so, and the names it carried go back to the server's.
   if (op.kind === "names") return { ...next, namesError: words };
   const draft = next.drafts[op.key];
   // A submitted draft with no write left waiting was carried by this one: a draft typed back to the value it sent included.

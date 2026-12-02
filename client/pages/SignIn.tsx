@@ -9,7 +9,7 @@ import { ApiError, signIn } from "../lib/api.ts";
 import { checkRefusal, checkSend } from "../lib/challenge.ts";
 import { navigate } from "../lib/navigation.ts";
 import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
-import { signedIn } from "../lib/session.ts";
+import { signedIn, signInTicket } from "../lib/session.ts";
 import { clearSignInHint, signInHint } from "../lib/signInHint.ts";
 import { color, space } from "../lib/theme.ts";
 
@@ -79,7 +79,9 @@ export function SignIn({ next, config }: { next: string; config: ServerConfig })
     setBusy(true);
     setError(null);
     try {
-      signedIn(await signIn({ email, password, ...(turnstileToken ? { turnstileToken } : {}) }));
+      // The ticket goes with the request, so an answer another tab's sign-in or sign-out overtook is dropped (docs/design/m3-pages.md, section 5.6).
+      const ticket = signInTicket();
+      signedIn(await signIn({ email, password, ...(turnstileToken ? { turnstileToken } : {}) }), ticket);
       navigate(next, { replace: true });
     } catch (err) {
       setBusy(false);
