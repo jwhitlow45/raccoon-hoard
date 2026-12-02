@@ -48,7 +48,43 @@ export const INVITE_WORDS = {
   inviteMissing: "That invite no longer works.",
   anotherCode: "Enter another code",
   copyFailed: "Couldn't copy. Select the link and copy it yourself.",
+  // Send by email (Appendix F), on a server with email.
+  emailInviterLimit: "You've sent 20 invites by email today, the most this server allows. Try again tomorrow.",
+  emailInviteeLimit: "That address has had 3 invites from this server today. Try again tomorrow.",
+  // Words Appendix F leaves out.
+  emailTitle: "Send by email",
+  emailLabel: "Email",
 } as const;
+
+/** Send by email's hint, with the role the invite panel shows: "Sends an invite for one person, as a Player, good for 7 days." (Appendix F). */
+export function emailHint(role: Role, days: number): string {
+  return `Sends an invite for one person, as ${article(role)}, good for ${days} days.`;
+}
+
+/** "Invite sent to dana@example.com." */
+export function emailSent(email: string): string {
+  return `Invite sent to ${email}.`;
+}
+
+/**
+ * The words for a refused invite email's `429`, by the budget it names,
+ * with whether they belong under the address's field: the DM's own daily
+ * count, the address's, or the server's for the hour (Appendix F). Null
+ * for any other refusal.
+ */
+export function emailSlowedWords(err: ApiError): { text: string; field: boolean } | null {
+  if (err.code !== "rate_limited") return null;
+  switch (err.detail.limit) {
+    case "mail:inviter":
+      return { text: INVITE_WORDS.emailInviterLimit, field: false };
+    case "mail:invitee":
+      return { text: INVITE_WORDS.emailInviteeLimit, field: true };
+    case "mail:campaign-invites":
+      return { text: `This server has sent all the invite emails it can for now. Try again ${inMinutes(err.retryAfter)}.`, field: false };
+    default:
+      return null;
+  }
+}
 
 /** What each role's invite lets its holder do, under "Join as" (Appendix F). */
 export function roleHint(role: Role): string {

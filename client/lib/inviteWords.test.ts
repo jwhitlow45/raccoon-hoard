@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ApiError } from "./api.ts";
-import { codeLine, dayWords, fullWords, inviteCodeWords, inviteLinkLabel, inviteRefusal, INVITE_WORDS, inviteSummary, joinSlowedWords, madeWords, timeWords } from "./inviteWords.ts";
+import { codeLine, dayWords, emailHint, emailSent, emailSlowedWords, fullWords, inviteCodeWords, inviteLinkLabel, inviteRefusal, INVITE_WORDS, inviteSummary, joinSlowedWords, madeWords, timeWords } from "./inviteWords.ts";
 
 /** The invite screens' words (docs/design/m2-campaigns.md, Appendix F). */
 
@@ -80,4 +80,22 @@ test("Day one's link says what is left of it, in whole days, hours or minutes, n
   assert.equal(left(59 * MINUTE), "Invite link, good for 59 minutes");
   assert.equal(left(MINUTE), "Invite link, good for 1 minute");
   assert.equal(left(10_000), "Invite link, good for 1 minute");
+});
+
+test("Send by email names the role the panel shows, the address it went to, and each of its limits", () => {
+  assert.equal(emailHint("player", 7), "Sends an invite for one person, as a Player, good for 7 days.");
+  assert.equal(emailHint("viewer", 7), "Sends an invite for one person, as a Viewer, good for 7 days.");
+  assert.equal(emailHint("dm", 7), "Sends an invite for one person, as a DM, good for 7 days.");
+  assert.equal(emailSent("dana@example.com"), "Invite sent to dana@example.com.");
+  assert.deepEqual(emailSlowedWords(new ApiError(429, "rate_limited", 3600, { limit: "mail:inviter" })), {
+    text: "You've sent 20 invites by email today, the most this server allows. Try again tomorrow.",
+    field: false,
+  });
+  assert.deepEqual(emailSlowedWords(new ApiError(429, "rate_limited", 3600, { limit: "mail:invitee" })), { text: "That address has had 3 invites from this server today. Try again tomorrow.", field: true });
+  assert.deepEqual(emailSlowedWords(new ApiError(429, "rate_limited", 2400, { limit: "mail:campaign-invites" })), {
+    text: "This server has sent all the invite emails it can for now. Try again in 40 minutes.",
+    field: false,
+  });
+  assert.equal(emailSlowedWords(new ApiError(429, "rate_limited", 60, { limit: "invites:new" })), null);
+  assert.equal(emailSlowedWords(new ApiError(409, "too_many_invites", null)), null);
 });

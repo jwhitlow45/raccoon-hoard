@@ -7,7 +7,7 @@ import { SlowLimits } from "../auth/ratelimit.ts";
 import { insertAccount, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
 import { loggerOptions } from "../log.ts";
 import { LogCapture } from "../testing.ts";
-import { CAMPAIGN_INVITE_PLACES, INVITED_BY, INVITED_PLACES, inviteMailBudget, LANE_SIZE, MAIL_BUDGETS, NOTICE_PLACES, type InviteMail, type MailKind, type NoticeKind } from "./budgets.ts";
+import { CAMPAIGN_INVITE_PLACES, INVITED_BY, INVITED_PLACES, inviteMailBudget, LANE_SIZE, MAIL_BUDGETS, NOTICE_KINDS, NOTICE_PLACES, type InviteMail, type MailKind } from "./budgets.ts";
 import { FakeTransport, RecordingLog } from "../fixtures/mailFakes.ts";
 import { MailQueue, type BoundAccount, type MailJob, type Prepared } from "./queue.ts";
 import { testEmail } from "./texts.ts";
@@ -79,7 +79,7 @@ function aCampaignInvite(maxUses = 5, madeBy: string = randomUUID()): InviteMail
   return { id: randomUUID(), maxUses, campaign: { madeBy } };
 }
 
-const NOTICES: readonly NoticeKind[] = ["password_changed", "password_reset", "email_changed"];
+const NOTICES = NOTICE_KINDS;
 
 /** A job of one kind that charges it, then sends a fixed text. `marker` names it in the subject, so a test can tell sends apart. */
 function job(kind: MailKind, opts: JobOptions): MailJob {
@@ -358,6 +358,8 @@ describe("the charge, at send time", () => {
       [job("password_changed", { to: a.email, account: a }), [`notice:password_changed:${a.id}`]],
       [job("password_reset", { to: a.email, account: a }), [`notice:password_reset:${a.id}`]],
       [job("email_changed", { to: a.email, account: a }), [`notice:email_changed:${a.id}`]],
+      // A DM's invite email: the DM's own, the recipient's and the server's, never mail:to, which is for mail a request without a session causes.
+      [job("campaign_invite", { to: "player@example.com", account: a }), [`mail:inviter:${a.id}`, `mail:invitee:${addressKey("player@example.com")}`, "mail:campaign-invites"]],
     ];
     for (const [j, keys] of cases) {
       await pool.query("delete from rate_events");
@@ -507,6 +509,65 @@ describe("an invite's share", () => {
     for (let i = 0; i < CAMPAIGN_INVITE_PLACES; i++) assert.ok(queue.enqueue(job("signup", { to: `joining${i}@example.com`, invite: aCampaignInvite() })), `campaign ${i}`);
     assert.equal(queue.enqueue(job("signup", { to: "one-more@example.com", invite: aCampaignInvite() })), false);
     assert.equal(queue.enqueue(job("signup", { to: "owners-more@example.com", invite: anInvite() })), false, "the invited places are 50 in all");
+  });
+
+  test("with the transport blocked, campaign invite emails and campaign sign-ups share the 25 campaign places, the owner's sign-up invites keep their 25, and a member's link and a notice still enqueue", async () => {
+    const member = await account();
+    const dms = await Promise.all(Array.from({ length: 5 }, () => account()));
+    queue.enqueue(job("signup", { to: "held@example.com", marker: "held" }));
+    await transport.started();
+    // Invite emails from many DMs and sign-ups from many campaign invites, mixed, so no one budget is what stops them.
+    for (let i = 0; i < CAMPAIGN_INVITE_PLACES; i++) {
+      const queued = i % 2 === 0 ? job("campaign_invite", { to: `invited${i}@example.com`, account: dms[i % dms.length]!, marker: "emailed" }) : job("signup", { to: `joining${i}@example.com`, invite: aCampaignInvite() });
+      assert.ok(queue.enqueue(queued), String(i));
+    }
+    assert.equal(queue.enqueue(job("campaign_invite", { to: "one-more@example.com", account: dms[0]! })), false, "an invite email past the 25");
+    assert.deepEqual(log.of("email dropped").at(-1), { kind: "campaign_invite", accountId: dms[0]!.id, reason: "lane_full" });
+    assert.equal(queue.enqueue(job("signup", { to: "one-more@example.com", invite: aCampaignInvite() })), false, "a campaign sign-up past the 25");
+    for (let i = 0; i < INVITED_PLACES - CAMPAIGN_INVITE_PLACES; i++) assert.ok(queue.enqueue(job("signup", { to: `owners${i}@example.com`, invite: anInvite(), marker: "owner's" })), `owner's ${i}`);
+    assert.equal(queue.enqueue(job("signup", { to: "past-the-half@example.com", invite: anInvite() })), false, "the invited places are 50 in all");
+    assert.ok(queue.enqueue(job("confirm", { to: member.email, account: member, marker: "member" })));
+    assert.ok(queue.enqueue(job("password_changed", { to: member.email, account: member, marker: "notice" })));
+    assert.deepEqual(queue.waiting(), { protected: INVITED_PLACES + 2, anonymous: 0 });
+    await drain();
+    assert.equal(transport.sent.filter((m) => m.email.subject === "emailed").length, Math.ceil(CAMPAIGN_INVITE_PLACES / 2));
+    assert.equal(transport.sent.filter((m) => m.email.subject === "owner's").length, INVITED_PLACES - CAMPAIGN_INVITE_PLACES);
+    assert.ok(transport.sent.some((m) => m.email.subject === "member"));
+    assert.ok(transport.sent.some((m) => m.email.subject === "notice"));
+  });
+
+  test("with the transport blocked, the owner's sign-up invites waiting first leave invite emails their 25 of the 50", async () => {
+    const dm = await account();
+    queue.enqueue(job("signup", { to: "held@example.com", marker: "held" }));
+    await transport.started();
+    for (let i = 0; i < INVITED_PLACES - CAMPAIGN_INVITE_PLACES; i++) assert.ok(queue.enqueue(job("signup", { to: `owners${i}@example.com`, invite: anInvite() })), `owner's ${i}`);
+    for (let i = 0; i < CAMPAIGN_INVITE_PLACES; i++) assert.ok(queue.enqueue(job("campaign_invite", { to: `invited${i}@example.com`, account: dm })), `emailed ${i}`);
+    assert.equal(queue.enqueue(job("campaign_invite", { to: "one-more@example.com", account: dm })), false);
+  });
+
+  test("one DM sends at most 20 invite emails a day, one address gets at most 3 from every campaign, the server 100 an hour, and none of them spends another mail budget", async () => {
+    const [dm, other] = [await account(), await account()];
+    await spend(`mail:inviter:${dm.id}`, 19);
+    queue.enqueue(job("campaign_invite", { to: "a@example.com", account: dm, marker: "last of the day" }));
+    queue.enqueue(job("campaign_invite", { to: "b@example.com", account: dm, marker: "one too many" }));
+    await drain();
+    assert.deepEqual(log.of("email skipped"), [{ kind: "campaign_invite", accountId: dm.id, limit: "mail:inviter" }]);
+    await spend(`mail:invitee:${addressKey("popular@example.com")}`, 2);
+    queue.enqueue(job("campaign_invite", { to: "popular@example.com", account: other, marker: "third" }));
+    queue.enqueue(job("campaign_invite", { to: "popular@example.com", account: other, marker: "fourth" }));
+    await drain();
+    assert.deepEqual(log.of("email skipped").at(-1), { kind: "campaign_invite", accountId: other.id, limit: "mail:invitee" });
+    await spend("mail:campaign-invites", MAIL_BUDGETS.campaignInvites.limit);
+    queue.enqueue(job("campaign_invite", { to: "late@example.com", account: other, marker: "late" }));
+    queue.enqueue(job("signup", { to: "joining@example.com", invite: aCampaignInvite(), marker: "campaign sign-up" }));
+    await drain();
+    assert.deepEqual(log.of("email skipped").at(-1), { kind: "campaign_invite", accountId: other.id, limit: "mail:campaign-invites" });
+    assert.deepEqual(
+      transport.sent.map((m) => m.email.subject),
+      ["last of the day", "third", "campaign sign-up"],
+    );
+    assert.equal(await rows("mail:invited"), 0);
+    assert.equal(await rows("mail:campaign-invited"), 1, "invite emails and the sign-ups they lead to have budgets of their own");
   });
 
   test("one DM's invites cause at most 50 sign-up emails a day, every campaign invite 100 an hour, and neither spends the owner's invites' budget", async () => {

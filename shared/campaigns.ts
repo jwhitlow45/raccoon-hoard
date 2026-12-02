@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { hasVisibleCharacter } from "./accounts.ts";
+import { Address, hasVisibleCharacter } from "./accounts.ts";
 
 /**
  * What the server and the client agree on about campaigns
@@ -115,12 +115,24 @@ export type OnlyDmCampaign = { id: string; name: string };
 /**
  * The budgets a `429 rate_limited` from a campaign route names, so the
  * page can say which (section 7): the account's own daily counts of new
- * campaigns and of invites and codes, the client address's refused
- * invites and joins, the campaign's joins and the server's refused codes.
- * None counts anything of another account. The `campaigns:new` answer and
+ * campaigns, of invites and codes and of invite emails, the client
+ * address's refused invites and joins, the campaign's joins, the server's
+ * refused codes and invite emails, and the invite emails to one address.
+ * None counts anything of another account but `mail:invitee`, the
+ * recipient's, which section 5.7 accepts. The `campaigns:new` answer and
  * a `409 campaign_limit` carry the server's number as `max`.
  */
-export const CAMPAIGN_LIMITS = ["campaigns:new", "invites:new", "invite:ip", "invite:site", "join:ip", "join:campaign"] as const;
+export const CAMPAIGN_LIMITS = [
+  "campaigns:new",
+  "invites:new",
+  "invite:ip",
+  "invite:site",
+  "join:ip",
+  "join:campaign",
+  "mail:inviter",
+  "mail:invitee",
+  "mail:campaign-invites",
+] as const;
 export type CampaignLimit = (typeof CAMPAIGN_LIMITS)[number];
 
 /*
@@ -137,6 +149,8 @@ export const INVITE_DAYS = { min: 1, max: 30, default: 7 } as const;
 export const INVITE_CODE_HOURS = 24;
 /** The invites that still work that one campaign may hold at once (D-261201-16). */
 export const LIVE_INVITES_MAX = 50;
+/** How many days an invite sent by email works. It is for one person, with no code (section 5.4, D-261201-13). */
+export const EMAIL_INVITE_DAYS = 7;
 
 /**
  * `POST /api/campaigns/:id/invites`: the role, how many people and for how
@@ -150,6 +164,15 @@ export const NewInviteBody = z
   })
   .refine((body) => body.role !== "dm" || body.uses === 1, { path: ["uses"], message: "a DM invite works for one person" });
 export type NewInviteInput = z.input<typeof NewInviteBody>;
+
+/**
+ * `POST /api/campaigns/:id/invites/email`: the address, in its one form,
+ * and the role the invite form shows. The invite is for one person, for
+ * 7 days, so neither is asked, and the server keeps no address
+ * (D-261201-13).
+ */
+export const InviteByEmailBody = z.object({ email: Address, role: z.enum(ROLES) });
+export type InviteByEmailInput = z.input<typeof InviteByEmailBody>;
 
 /**
  * An invite as a request carries it: exactly one of `invite`, a link's

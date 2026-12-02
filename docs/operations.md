@@ -305,19 +305,48 @@ your own invites from `invite`:
   server. Past that the sign-up is answered as usual and no email goes,
   and the log writes `email skipped` with `limit: "mail:campaign-invited"`.
 - While the relay is slow, the mail queue holds at most 50 emails caused
-  by invites, and at most 25 of those from campaign invites, so your own
+  by invites, and at most 25 of those from campaigns, sign-up emails from
+  campaign invites and invites sent by email together, so your own
   invites keep the other 25 places and members' own links and security
   notices are never crowded out. One past either is dropped, and the log
   writes `email dropped` with `reason: "lane_full"`.
+
+On a server with SMTP settings a DM can also send an invite by email from
+**Members**: an invite for one person, of the role the DM picks, that
+works for 7 days, with no code. The server makes it when the email's turn
+comes in the mail queue, answers the DM the same whether or not the
+address has an account, and keeps no record of the address. The email
+names the DM and the campaign only when each name holds nothing but
+letters, digits, spaces and a few punctuation marks, with fewer than 5
+digits, and otherwise says "Someone" or "a campaign", so no name becomes
+a link or a number to call. These limits are fixed:
+
+- One DM sends at most 20 invites by email a day, one address gets at
+  most 3 a day from every campaign on the server, and the server sends at
+  most 100 an hour. Each is checked before the DM's answer, which then
+  names the limit, and counted when the email is sent. One spent while an
+  email waited stops it, and the log writes `email skipped` with `limit`
+  set to `mail:inviter`, `mail:invitee` or `mail:campaign-invites`.
+- An email whose DM is no longer a DM of the campaign when its turn
+  comes, or whose campaign was archived or deleted or holds 50 invites
+  that still work, makes no invite and goes nowhere, and the log writes
+  `email dropped` with `reason: "nothing_to_send"`.
+- The invite is made before the email goes to the relay, so an `email
+  failed` line with `kind: "campaign_invite"`, a relay's refusal, leaves
+  an invite that no email carries. It stays in the DM's list as "Sent by
+  email" until it expires, and a DM can revoke it there.
 
 The log writes `campaign invite made`, `campaign invite code made`,
 `campaign invite revoked`, `campaign invite refused` with only whether it
 was a link or a code, and `member joined`, each with IDs and an invite's
 settings only, such as its role, uses and days, never a link, a code, an
-address or a name. A sign-up from a campaign invite writes `account
-created` with `campaignInviteId`, then `member joined`. Every hour
-the server deletes invites that were revoked or expired more than 7 days
-ago, with the slow limits' old rows, expired sessions and spent links.
+address or a name. `campaign invite made` says `emailed: true` for an
+invite sent by email, written once its email's turn has made it, and the
+mail lines say `kind: "campaign_invite"` with the DM's account ID. A
+sign-up from a campaign invite writes `account created` with
+`campaignInviteId`, then `member joined`. Every hour the server deletes
+invites that were revoked or expired more than 7 days ago, with the slow
+limits' old rows, expired sessions and spent links.
 
 ## Turnstile
 

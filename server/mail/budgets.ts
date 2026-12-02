@@ -7,23 +7,23 @@
  * budget: a route says what it queues, and the queue does the rest.
  */
 
-export type MailKind =
-  | "signup"
-  | "account_exists"
-  | "reset"
-  | "confirm"
-  | "email_change"
-  | "address_taken"
-  | "password_changed"
-  | "password_reset"
-  | "email_changed";
+/** The security notices, which go to an account's own address after a change it should know of. The one list of them, which every check and test reads. */
+export const NOTICE_KINDS = ["password_changed", "password_reset", "email_changed"] as const;
+export type NoticeKind = (typeof NOTICE_KINDS)[number];
+
+export type MailKind = "signup" | "account_exists" | "reset" | "confirm" | "email_change" | "address_taken" | "campaign_invite" | NoticeKind;
+
+/** Whether an email is a security notice. */
+export function isNotice(kind: MailKind): kind is NoticeKind {
+  return (NOTICE_KINDS as readonly MailKind[]).includes(kind);
+}
 
 /**
  * Anonymous mail comes from a request without a session: a sign-up without
  * an invite, and Forgot password. Protected mail is everything a stranger
- * cannot cause at will: security notices, a member's own links and mail
- * for a sign-up that carries an invite. Each lane has room of its own, and
- * the protected one goes first.
+ * cannot cause at will: security notices, a member's own links, mail for
+ * a sign-up that carries an invite and a DM's campaign invite emails.
+ * Each lane has room of its own, and the protected one goes first.
  */
 export type Lane = "anonymous" | "protected";
 
@@ -31,19 +31,23 @@ export type Lane = "anonymous" | "protected";
 export const LANE_SIZE = 100;
 
 /**
- * How many of the protected lane's places invited sign-up mail may hold
- * (D-261129-39). Anyone who holds an invite can ask for it, so a leaked
- * invite could otherwise fill the lane, and the other half always keeps
- * room for security notices and a member's own links.
+ * How many of the protected lane's places mail an invite causes may hold
+ * (D-261129-39, D-261201-98): sign-up mail from an owner's sign-up invite
+ * or a campaign invite, and campaign invite emails. Anyone who holds an
+ * invite can ask for sign-up mail, so a leaked invite could otherwise
+ * fill the lane, and the other half always keeps room for security
+ * notices and a member's own links.
  */
 export const INVITED_PLACES = LANE_SIZE / 2;
 
 /**
  * How many of those invited places mail a campaign causes may hold
- * (docs/design/m2-campaigns.md, section 6, D-261201-98, D-261201-113).
- * Any DM can cause it, so the owner's own sign-up invites keep the other
- * 25, and the lane's other half stays for members' own links and the
- * notices. Which jobs count is `causedByCampaign()` in server/mail/queue.ts.
+ * (docs/design/m2-campaigns.md, section 6, D-261201-15, D-261201-98,
+ * D-261201-113): sign-up mail from a campaign invite and campaign invite
+ * emails together. Any DM can cause it, so the owner's own sign-up
+ * invites keep the other 25, and the lane's other half stays for members'
+ * own links and the notices. Which jobs count is `causedByCampaign()` in
+ * server/mail/queue.ts.
  */
 export const CAMPAIGN_INVITE_PLACES = 25;
 
@@ -54,10 +58,6 @@ export const CAMPAIGN_INVITE_PLACES = 25;
  * relay stalls must not leave a notice no room.
  */
 export const NOTICE_PLACES = 25;
-
-/** The security notices, which go to an account's own address after a change it should know of. */
-export type NoticeKind = "password_changed" | "password_reset" | "email_changed";
-export const NOTICE_KINDS: ReadonlySet<MailKind> = new Set<NoticeKind>(["password_changed", "password_reset", "email_changed"]);
 
 /**
  * How many security notices of one kind for one account may wait at once,
@@ -97,7 +97,9 @@ export type Budget = { limit: number; seconds: number };
  * flood one mailbox (D-261129-43). `campaignInvited` is
  * `mail:campaign-invited`, the sign-up mail of every campaign invite
  * across the server, kept apart from the owner's `invited`
- * (docs/design/m2-campaigns.md, section 7, D-261201-98).
+ * (docs/design/m2-campaigns.md, section 7, D-261201-98), and
+ * `campaignInvites` is `mail:campaign-invites`, every campaign invite
+ * email across the server (D-261201-15).
  */
 export const MAIL_BUDGETS = {
   to: { limit: 3, seconds: HOUR },
@@ -109,6 +111,7 @@ export const MAIL_BUDGETS = {
   changes: { limit: 100, seconds: HOUR },
   notice: { limit: 10, seconds: HOUR },
   campaignInvited: { limit: 100, seconds: HOUR },
+  campaignInvites: { limit: 100, seconds: HOUR },
 } as const satisfies Record<string, Budget>;
 
 /**
@@ -126,7 +129,8 @@ export const INVITED_BY: Budget = { limit: 50, seconds: DAY };
  * `link`: the email change link the job made still works, which covers the
  * account's auth epoch, a newer request and the session that asked.
  * `exists`: the account exists, for mail whose recipient is fixed, such as
- * a notice to an old address. `none`: a sign-up link to an address with no
+ * a notice to an old address, or a campaign invite email, whose account is
+ * the DM who sent it. `none`: a sign-up link to an address with no
  * account, which no account's change can stale.
  */
 export type Recheck = "address" | "link" | "exists" | "none";
@@ -155,6 +159,19 @@ export function inviteMailBudget(maxUses: number): Budget {
 
 export const mailInviteKey = (inviteId: string) => `mail:invite:${inviteId}`;
 export const mailInvitedByKey = (accountId: string) => `mail:invited-by:${accountId}`;
+
+/**
+ * Campaign invite emails one DM sends in a day, and those to one address,
+ * as its HMAC, from every campaign in a day (docs/design/m2-campaigns.md,
+ * section 7, D-261201-15). The route reads both before it answers, with
+ * `mail:campaign-invites`, and the queue takes a slot of each when it
+ * sends.
+ */
+export const INVITER: Budget = { limit: 20, seconds: DAY };
+export const INVITEE: Budget = { limit: 3, seconds: DAY };
+export const mailInviterKey = (accountId: string) => `mail:inviter:${accountId}`;
+export const mailInviteeKey = (toKey: string) => `mail:invitee:${toKey}`;
+export const MAIL_CAMPAIGN_INVITES_KEY = "mail:campaign-invites";
 
 type KindRule = {
   /** The lane, given whether the job came from a sign-up that carries an invite. */
@@ -203,6 +220,16 @@ const invitedMail = (invite: InviteMail) => [
     ? [charge("mail:invited-by", mailInvitedByKey(invite.campaign.madeBy), INVITED_BY), charge("mail:campaign-invited", "mail:campaign-invited", MAIL_BUDGETS.campaignInvited)]
     : [siteWide("invited")]),
 ];
+/**
+ * A DM's campaign invite email: the DM's own budget, the recipient's,
+ * then the server-wide one (section 4.9, rule 5). The DM is the account
+ * the job is charged to, never the recipient, whom nothing looks up.
+ */
+const campaignInviteMail = (toKey: string, accountId: string | null) => [
+  charge("mail:inviter", mailInviterKey(needAccount(accountId)), INVITER),
+  charge("mail:invitee", mailInviteeKey(toKey), INVITEE),
+  charge("mail:campaign-invites", MAIL_CAMPAIGN_INVITES_KEY, MAIL_BUDGETS.campaignInvites),
+];
 const notice =
   (kind: NoticeKind) =>
   (_toKey: string, accountId: string | null): BudgetSlot[] => [charge("notice", `notice:${kind}:${needAccount(accountId)}`, MAIL_BUDGETS.notice)];
@@ -218,6 +245,10 @@ export const KIND_RULES: Record<MailKind, KindRule> = {
   confirm: { lane: always("protected"), charges: (_toKey, account) => memberMail(account), recheck: "address" },
   email_change: { lane: always("protected"), charges: chosenMail, recheck: "link" },
   address_taken: { lane: always("protected"), charges: chosenMail, recheck: "exists" },
+  // The DM's account must still exist at the send, beside the job's own
+  // role check under the campaign's lock (docs/design/m2-campaigns.md,
+  // section 6). The recipient has no rule: the invite is not bound to it.
+  campaign_invite: { lane: always("protected"), charges: campaignInviteMail, recheck: "exists" },
   password_changed: { lane: always("protected"), charges: notice("password_changed"), recheck: "exists" },
   password_reset: { lane: always("protected"), charges: notice("password_reset"), recheck: "exists" },
   email_changed: { lane: always("protected"), charges: notice("email_changed"), recheck: "exists" },

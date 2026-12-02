@@ -4,6 +4,7 @@ import { randomToken } from "#core/server/tokens.ts";
 import {
   accountExistsEmail,
   addressTakenEmail,
+  campaignInviteEmail,
   confirmEmail,
   emailChangedEmail,
   emailChangeEmail,
@@ -15,7 +16,7 @@ import {
   type EmailText,
 } from "./texts.ts";
 
-/** The emails of docs/design/m1-accounts.md, Appendix B. */
+/** The emails of docs/design/m1-accounts.md, Appendix B, and the campaign invite of docs/design/m2-campaigns.md, Appendix B. */
 
 const ORIGIN = "https://hoard.example.com";
 const T = "A".repeat(43);
@@ -31,6 +32,7 @@ const every = (origin: string, token: string): EmailText[] => [
   passwordResetEmail(origin),
   emailChangedEmail(origin),
   testEmail(origin),
+  campaignInviteEmail(origin, { inviter: "Bree", campaign: "Lanterns of Vel", role: "player", days: 7, token }),
 ];
 
 describe("the email texts", () => {
@@ -74,6 +76,10 @@ describe("the email texts", () => {
         text: `The account that used this address now uses another one, and every other device was signed out. If this wasn't you, contact the person who runs hoard.example.com.${sign}`,
       },
       { subject: "Test email from Raccoon Hoard", text: `The SMTP settings on hoard.example.com work.${sign}` },
+      {
+        subject: "You're invited to a campaign on Raccoon Hoard",
+        text: `Bree invited you to join Lanterns of Vel as a player on Raccoon Hoard at hoard.example.com. Open this link within 7 days to see the campaign and join it:\n\nhttps://hoard.example.com/join#invite=${T}\n\nIf you weren't expecting this, ignore this email.${sign}`,
+      },
     ]);
   });
 
@@ -85,7 +91,7 @@ describe("the email texts", () => {
         const links = text.match(/https?:\/\/\S+/g) ?? [];
         for (const link of links) {
           assert.ok(link.startsWith(`${origin}/`), link);
-          assert.match(link.slice(origin.length), new RegExp(`^/(signin|forgot|(welcome|reset|confirm)#token=${token}|confirm#change=${token})$`), link);
+          assert.match(link.slice(origin.length), new RegExp(`^/(signin|forgot|(welcome|reset|confirm)#token=${token}|confirm#change=${token}|join#invite=${token})$`), link);
         }
         assert.ok(text.endsWith(`\n\nRaccoon Hoard at ${host}\n`), subject);
         assert.ok(text.includes(host), subject);
@@ -103,9 +109,46 @@ describe("the email texts", () => {
 
   test("take only a token from randomToken(), never other text, into a link", () => {
     for (const bad of ["", "short", `${T}x`, `${T.slice(1)} `, `${T.slice(2)}\n.`, `${"A".repeat(42)}=`]) {
-      for (const make of [signupEmail, accountExistsEmail, resetEmail, confirmEmail, emailChangeEmail]) {
+      for (const make of [signupEmail, accountExistsEmail, resetEmail, confirmEmail, emailChangeEmail, (origin: string, token: string) => invite({ token })]) {
         assert.throws(() => make(ORIGIN, bad), /takes a token/, JSON.stringify(bad));
       }
     }
+  });
+});
+
+const invite = (over: Partial<Parameters<typeof campaignInviteEmail>[1]> = {}) =>
+  campaignInviteEmail(ORIGIN, { inviter: "Bree", campaign: "Lanterns of Vel", role: "player", days: 7, token: T, ...over });
+
+describe("the campaign invite email (docs/design/m2-campaigns.md, section 6, D-261201-14)", () => {
+  test("says the role in lowercase with its article", () => {
+    assert.match(invite({ role: "player" }).text, / as a player on /);
+    assert.match(invite({ role: "viewer" }).text, / as a viewer on /);
+    assert.match(invite({ role: "dm" }).text, / as a DM on /);
+  });
+
+  test("leaves out a name mailSafeName() refuses, each on its own, and keeps one it passes", () => {
+    assert.match(invite({ campaign: "Campaign 2026" }).text, /^Bree invited you to join Campaign 2026 as a player/);
+    assert.match(invite({ inviter: "(555) 555-0100" }).text, /^Someone invited you to join Lanterns of Vel as a player/);
+    assert.match(invite({ campaign: "(555) 555-0100" }).text, /^Bree invited you to join a campaign as a player/);
+    assert.match(invite({ inviter: "bree.example.com", campaign: "https://evil.example/x" }).text, /^Someone invited you to join a campaign as a player on Raccoon Hoard at hoard\.example\.com\./);
+    assert.match(invite({ inviter: "Corin O\u2019Hara-Vel", campaign: "Tomb & Tide, Part (II)!" }).text, /^Corin O\u2019Hara-Vel invited you to join Tomb & Tide, Part \(II\)! as a player/);
+    for (const name of ["Bree <b@x.io>", "Line\nbreak", "Tab\there", "@bree", "Pay $5", "#raid", "12345 Elm"]) {
+      const { text } = invite({ inviter: name, campaign: name });
+      assert.ok(!text.includes(name), name);
+      assert.match(text, /^Someone invited you to join a campaign as/, name);
+    }
+  });
+
+  test("names no name in its subject, and the link alone carries the token", () => {
+    for (const over of [{}, { inviter: "Someone Else", campaign: "Another Campaign" }]) {
+      const { subject, text } = invite(over);
+      assert.equal(subject, "You're invited to a campaign on Raccoon Hoard");
+      assert.equal(text.split(T).length, 2);
+      assert.ok(text.includes(`\n\nhttps://hoard.example.com/join#invite=${T}\n\n`));
+    }
+  });
+
+  test("gives the invite's own lifetime", () => {
+    assert.match(invite({ days: 7 }).text, /within 7 days to see the campaign/);
   });
 });

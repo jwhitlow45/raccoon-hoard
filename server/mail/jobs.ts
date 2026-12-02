@@ -1,12 +1,14 @@
-import type { FastifyReply } from "fastify";
+import type { FastifyBaseLogger, FastifyReply } from "fastify";
+import { EMAIL_INVITE_DAYS, type Role } from "#shared/campaigns.ts";
 import { LINK_MINUTES, mintConfirmLink, mintEmailChangeLink, mintResetLink, mintSignupLink, readLink, voidEmailChangeLinks, type ChangeRequest } from "../accounts/emailLinks.ts";
-import type { Queryable } from "../auth/tx.ts";
-import { inviteLive } from "../campaigns/invites.ts";
+import { afterCommit, type Queryable } from "../auth/tx.ts";
+import { inviteLive, makeEmailInvite } from "../campaigns/invites.ts";
 import type { InviteMail, NoticeKind } from "./budgets.ts";
 import type { BoundAccount, MailJob, MailQueue } from "./queue.ts";
 import {
   accountExistsEmail,
   addressTakenEmail,
+  campaignInviteEmail,
   confirmEmail,
   emailChangedEmail,
   emailChangeEmail,
@@ -18,7 +20,8 @@ import {
 
 /**
  * The jobs the account routes queue (docs/design/m1-accounts.md, sections
- * 4.2, 4.5, 4.6 and 5). Each one does its address-dependent work when its
+ * 4.2, 4.5, 4.6 and 5), and the campaign invite email
+ * (docs/design/m2-campaigns.md, section 5.4). Each one does its address-dependent work when its
  * turn comes, in the worker's transaction: it looks the address up,
  * charges what it will send, stores its link and returns the email. So a
  * route answers the same whether or not the address has an account, and a
@@ -153,6 +156,37 @@ export function noticeJob(origin: string, kind: NoticeKind, account: BoundAccoun
     async prepare(_tx, charge) {
       await charge(kind, account.email, account.id);
       return { kind, to: account.email, email, account };
+    },
+  };
+}
+
+/**
+ * A DM's campaign invite email (docs/design/m2-campaigns.md, sections 5.4
+ * and 6), once the route's `202 {}` is out. The job charges the DM's,
+ * the address's and the server's budgets first, then makes the invite in
+ * the campaign's scope under its lock, or returns null when the DM is one
+ * no longer, the campaign is archived or gone, or it holds 50 live
+ * invites. Nothing here looks the address up, so the job and its email
+ * are the same whether or not it has an account. `account` is the DM, with
+ * the address it had when it asked, and the worker checks that it still
+ * exists before the send.
+ */
+export function campaignInviteJob(
+  origin: string,
+  opts: { campaignId: string; account: BoundAccount; role: Role; to: string; log: Pick<FastifyBaseLogger, "info"> },
+): MailJob {
+  const { campaignId, account, role, to, log } = opts;
+  return {
+    kind: "campaign_invite",
+    account,
+    async prepare(tx, charge) {
+      await charge("campaign_invite", to, account.id);
+      const made = await makeEmailInvite(tx, { campaignId, accountId: account.id, role });
+      if (made === null) return null;
+      const { invite } = made;
+      // `emailed`, not `byEmail`, since the log's scrubber redacts any field whose name ends in "email".
+      afterCommit(tx, () => log.info({ campaignId, inviteId: invite.id, accountId: account.id, role, uses: invite.maxUses, days: EMAIL_INVITE_DAYS, emailed: true }, "campaign invite made"));
+      return { kind: "campaign_invite", to, email: campaignInviteEmail(origin, { inviter: made.inviter, campaign: made.campaignName, role, days: EMAIL_INVITE_DAYS, token: made.token }), account };
     },
   };
 }

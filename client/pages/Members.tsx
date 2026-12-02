@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { INVITE_DAYS, INVITE_USES, type Campaign, type CampaignInvite, type CampaignMember, type Role } from "#shared/campaigns.ts";
+import { normalizeEmail } from "#shared/accounts.ts";
+import { EMAIL_INVITE_DAYS, INVITE_DAYS, INVITE_USES, type Campaign, type CampaignInvite, type CampaignMember, type Role } from "#shared/campaigns.ts";
 import { Button } from "../components/Button.tsx";
 import { Field, fieldStyle } from "../components/Field.tsx";
-import { breaksAnywhere, card, muted, pageHeading, StatusLine } from "../components/Form.tsx";
+import { breaksAnywhere, card, emailInput, muted, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
 import { InviteLink } from "../components/InviteLink.tsx";
-import { commonWords } from "../lib/accountWords.ts";
-import { ApiError, listInvites, listMembers, makeInvite, replaceInviteCode, revokeInvite } from "../lib/api.ts";
+import { commonWords, WORDS } from "../lib/accountWords.ts";
+import { ApiError, listInvites, listMembers, makeInvite, replaceInviteCode, revokeInvite, sendInviteByEmail } from "../lib/api.ts";
 import { CAMPAIGN_WORDS, roleWord } from "../lib/campaignWords.ts";
-import { codeLine, INVITE_WORDS, inviteCodeWords, inviteMadeBy, inviteRefusal, inviteSummary, madeWords, newCodeWords, roleHint } from "../lib/inviteWords.ts";
+import { codeLine, emailHint, emailSent, emailSlowedWords, INVITE_WORDS, inviteCodeWords, inviteMadeBy, inviteRefusal, inviteSummary, madeWords, newCodeWords, roleHint } from "../lib/inviteWords.ts";
+import { InviteRefresh, onShown } from "../lib/inviteRefresh.ts";
 import { forgetInvite, forgetMissing, heldInviteIds, rememberMadeInvite, rememberNewCode, useMadeInvites } from "../lib/madeInvites.ts";
-import { sessionGeneration, signedOut } from "../lib/session.ts";
+import { sessionGeneration, signedOut, useSession } from "../lib/session.ts";
 import { color, font, leading, space, touch, weight } from "../lib/theme.ts";
 
 /**
@@ -17,32 +19,47 @@ import { color, font, leading, space, touch, weight } from "../lib/theme.ts";
  * sections 5.2 and 8, Appendix F): every member sees the list, DMs first.
  * A DM also sees the invite panel, which makes an invite of a role, for a
  * number of people and days, and shows its link and code once, and the
- * invites that still work, each with **New code** and **Revoke**. An
- * archived campaign makes no invite, while its DMs still revoke them.
- * Role changes and removal join the list later (commit 8).
+ * invites that still work, each with **New code** and **Revoke**. On a
+ * server with email the panel also has **Send by email**. An archived
+ * campaign makes no invite, while its DMs still revoke them. Role changes
+ * and removal join the list later (commit 8).
  */
 export function Members({ campaign, role, narrow, retry }: { campaign: Campaign; role: Role; narrow: boolean; retry: () => void }) {
   const dm = role === "dm";
   const [invites, setInvites] = useState<{ status: "loading" } | { status: "ready"; invites: CampaignInvite[] } | { status: "failed"; error: unknown }>({ status: "loading" });
+  const loadRef = useRef<() => void>(() => undefined);
+  const [refresh] = useState(() => new InviteRefresh(() => loadRef.current()));
 
   const loadInvites = useCallback(() => {
     if (!dm) return;
     const since = sessionGeneration();
     const asked = heldInviteIds(campaign.id);
+    const n = refresh.ask();
     listInvites(campaign.id).then(
       (list) => {
-        if (since !== sessionGeneration()) return;
+        // Only the newest request's answer counts, so an older list that answers late never hides a newer one.
+        if (since !== sessionGeneration() || !refresh.isLatest(n)) return;
         // An invite on show that another DM revoked, that was used up or that ended is no longer in the list, and its link no longer opens anything.
         forgetMissing(campaign.id, asked, list, since);
         setInvites({ status: "ready", invites: list });
       },
       (error: unknown) => {
+        if (!refresh.isLatest(n)) return;
         if (inviteRefusal(error, since, retry) !== null && since === sessionGeneration()) setInvites({ status: "failed", error });
       },
     );
-  }, [campaign.id, dm, retry]);
+  }, [campaign.id, dm, retry, refresh]);
 
-  useEffect(loadInvites, [loadInvites]);
+  // Live only while mounted, so a send answered after the DM left asks for nothing. A remount, as StrictMode makes in development, starts it again.
+  useEffect(() => {
+    refresh.start();
+    return () => refresh.stop();
+  }, [refresh]);
+  useEffect(() => {
+    loadRef.current = loadInvites;
+    loadInvites();
+  }, [loadInvites]);
+  useEffect(() => onShown(document, () => loadRef.current()), []);
 
   return (
     <div style={{ boxSizing: "border-box", padding: narrow ? `${space(6)}px ${space(4)}px ${space(8)}px` : `${space(8)}px ${space(9)}px ${space(10)}px` }}>
@@ -52,7 +69,7 @@ export function Members({ campaign, role, narrow, retry }: { campaign: Campaign;
         {dm && (
           <>
             <Card id="invite-panel" title={INVITE_WORDS.panelTitle}>
-              {campaign.archived ? <p style={muted}>{CAMPAIGN_WORDS.inviteArchived}</p> : <InvitePanel campaign={campaign} retry={retry} made={loadInvites} />}
+              {campaign.archived ? <p style={muted}>{CAMPAIGN_WORDS.inviteArchived}</p> : <InvitePanel campaign={campaign} retry={retry} made={loadInvites} sent={() => refresh.sent()} />}
             </Card>
             <Card id="live-invites" title={INVITE_WORDS.liveTitle}>
               <LiveInvites campaign={campaign} state={invites} reload={loadInvites} retry={retry} />
@@ -136,8 +153,11 @@ const DAY_CHOICES = Array.from({ length: INVITE_DAYS.max - INVITE_DAYS.min + 1 }
  * people", "Works for", and **Make invite**, starting at Player, 6 people
  * and 7 days (D-261201-9). A DM invite works for one person, so its
  * number is fixed at 1. The new invite's link and code show here once.
+ * **Send by email** below takes the role the panel shows.
  */
-function InvitePanel({ campaign, retry, made }: { campaign: Campaign; retry: () => void; made: () => void }) {
+function InvitePanel({ campaign, retry, made, sent }: { campaign: Campaign; retry: () => void; made: () => void; sent: () => void }) {
+  const session = useSession();
+  const email = session.status === "ready" && session.config.email;
   const { made: held, code } = useMadeInvites(campaign.id);
   const [role, setRole] = useState<Role>("player");
   const [uses, setUses] = useState(String(INVITE_USES.default));
@@ -253,7 +273,78 @@ function InvitePanel({ campaign, retry, made }: { campaign: Campaign; retry: () 
           />
         </div>
       )}
+      {email && <EmailInvite campaign={campaign} role={role} retry={retry} sent={sent} />}
     </>
+  );
+}
+
+/**
+ * **Send by email**, on a server with email (docs/design/m2-campaigns.md,
+ * section 5.4, Appendix F): an address, and an invite for one person of
+ * the role the panel shows, for 7 days, which the server makes when the
+ * email's turn comes, so `sent` has the list asked for over the next 2
+ * minutes (client/lib/inviteRefresh.ts). It says "Invite sent to dana@example.com."
+ * for any address, since the server answers alike whether or not it has
+ * an account, and keeps no address, so the list says "Sent by email"
+ * alone.
+ */
+function EmailInvite({ campaign, role, retry, sent }: { campaign: Campaign; role: Role; retry: () => void; sent: () => void }) {
+  const [address, setAddress] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<FormError | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+  const fieldRef = useRef<HTMLInputElement>(null);
+  const statusRef = useRef<HTMLParagraphElement>(null);
+  useFocusOnError(error, { "invite-email": fieldRef }, statusRef);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (busy) return;
+    setDone(null);
+    const to = normalizeEmail(address);
+    if (to === null) {
+      setError({ field: "invite-email", text: WORDS.badEmail });
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    const since = sessionGeneration();
+    try {
+      await sendInviteByEmail(campaign.id, { email: to, role });
+      if (since !== sessionGeneration()) return;
+      setAddress("");
+      setDone(emailSent(to));
+      sent();
+      // The field empties and the button stays, so focus goes to the words that say where it went.
+      requestAnimationFrame(() => statusRef.current?.focus());
+    } catch (err) {
+      const slowed = err instanceof ApiError ? emailSlowedWords(err) : null;
+      if (slowed !== null) {
+        if (since === sessionGeneration()) setError({ field: slowed.field ? "invite-email" : null, text: slowed.text });
+      } else if (err instanceof ApiError && err.code === "invalid_body") {
+        if (since === sessionGeneration()) setError({ field: "invite-email", text: WORDS.badEmail });
+      } else {
+        const words = inviteRefusal(err, since, retry);
+        if (words !== null && since === sessionGeneration()) setError({ field: null, text: words });
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form noValidate onSubmit={submit} aria-labelledby="invite-email-title" style={{ display: "flex", flexDirection: "column", gap: space(3), paddingTop: space(4), borderTop: `1px solid ${color.border}` }}>
+      <h3 id="invite-email-title" style={{ margin: 0, fontSize: font.body, fontWeight: weight.bold, lineHeight: leading.tight }}>
+        {INVITE_WORDS.emailTitle}
+      </h3>
+      <p style={{ ...muted, fontSize: font.small }}>{emailHint(role, EMAIL_INVITE_DAYS)}</p>
+      <TextField id="invite-email" label={INVITE_WORDS.emailLabel} autoComplete="off" {...emailInput} value={address} onChange={(e) => setAddress(e.target.value)} error={error} inputRef={fieldRef} />
+      {/* Every error reaches the status line, drawn there only when it belongs to no field, so a refusal is announced when focus is already in the field. */}
+      <StatusLine message={error?.text ?? done} drawn={error ? error.field === null : done !== null} tone={error ? "error" : "info"} statusRef={statusRef} />
+      <Button kind="primary" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
+        Send invite
+      </Button>
+    </form>
   );
 }
 

@@ -7,13 +7,14 @@ import { runSettings } from "#core/testing/property.ts";
 import { SlowLimits } from "../auth/ratelimit.ts";
 import { FakeTransport, RecordingLog } from "../fixtures/mailFakes.ts";
 import { insertAccount, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
-import { KIND_RULES, NOTICE_KINDS, NOTICE_PLACES_PER_KIND, type InviteMail, type Lane, type MailKind, type NoticeKind } from "./budgets.ts";
+import { isNotice, KIND_RULES, NOTICE_KINDS, NOTICE_PLACES_PER_KIND, type InviteMail, type Lane, type MailKind, type NoticeKind } from "./budgets.ts";
 import { MailQueue, type MailJob, type Prepared } from "./queue.ts";
 import { testEmail } from "./texts.ts";
 
 /**
  * The queue under random sequences of events: jobs of every kind queued
- * for three accounts and for addresses with none, bursts of one account's
+ * for three accounts and for addresses with none, a DM's campaign invite
+ * emails among them, bursts of one account's
  * security notices, sends that finish or fail whenever the test lets them,
  * address changes and deletions through another instance, and deletions
  * here that also drop this process's waiting jobs. A model of the queue runs beside it and says what each job
@@ -61,7 +62,7 @@ type Event =
 
 const eventArb: fc.Arbitrary<Event> = fc.oneof(
   { weight: 6, arbitrary: fc.record({ t: fc.constant("enqueue" as const), kind: fc.constantFrom(...KINDS), account: fc.nat(2), invite: fc.nat(3), live: fc.boolean(), stranger: fc.nat(1) }) },
-  { weight: 1, arbitrary: fc.record({ t: fc.constant("notices" as const), account: fc.nat(2), kinds: fc.array(fc.constantFrom<NoticeKind>("password_changed", "password_reset", "email_changed"), { minLength: 2, maxLength: 5 }) }) },
+  { weight: 1, arbitrary: fc.record({ t: fc.constant("notices" as const), account: fc.nat(2), kinds: fc.array(fc.constantFrom<NoticeKind>(...NOTICE_KINDS), { minLength: 2, maxLength: 5 }) }) },
   { weight: 4, arbitrary: fc.record({ t: fc.constant("release" as const), ok: fc.boolean() }) },
   { weight: 1, arbitrary: fc.record({ t: fc.constant("change" as const), account: fc.nat(2) }) },
   { weight: 1, arbitrary: fc.record({ t: fc.constant("delete" as const), account: fc.nat(2), here: fc.boolean() }) },
@@ -169,7 +170,8 @@ test("the queue does what its model says under random queues, sends, failures, a
             const bound = e.kind !== "signup" && holder && holder.email !== null ? { id: holder.id, email: holder.email } : null;
             // A kind bound to an account is queued only for one that exists now, as a route would.
             if (e.kind !== "signup" && !bound) continue;
-            const to = e.kind === "signup" ? (STRANGERS[e.stranger] ?? "new1@example.com") : e.kind === "email_change" || e.kind === "address_taken" ? `moved${n}@example.com` : (bound?.email ?? "");
+            // A campaign invite email goes to any address, one with an account or none, and is bound to its DM.
+            const to = e.kind === "signup" || e.kind === "campaign_invite" ? (STRANGERS[e.stranger] ?? "new1@example.com") : e.kind === "email_change" || e.kind === "address_taken" ? `moved${n}@example.com` : (bound?.email ?? "");
             // Event 0 carries no invite, and 1 to 3 the three invites.
             const invite = e.kind === "signup" || e.kind === "account_exists" ? (INVITES[e.invite - 1] ?? null) : null;
             const job: MailJob = {
@@ -185,7 +187,7 @@ test("the queue does what its model says under random queues, sends, failures, a
               },
             };
             const modelJob: ModelJob = { n, kind: e.kind, lane: KIND_RULES[e.kind].lane(invite !== null), invite, live: e.live, to, account: bound };
-            const noticesWaiting = bound && NOTICE_KINDS.has(e.kind) ? lanes[modelJob.lane].filter((j) => j.kind === e.kind && j.account?.id === bound.id).length : 0;
+            const noticesWaiting = bound && isNotice(e.kind) ? lanes[modelJob.lane].filter((j) => j.kind === e.kind && j.account?.id === bound.id).length : 0;
             if (noticesWaiting >= NOTICE_PLACES_PER_KIND) {
               expected.push({ msg: "email dropped", fields: { kind: e.kind, ...ids(modelJob), reason: "lane_full" } });
               assert.equal(queue.enqueue(job), false, step);

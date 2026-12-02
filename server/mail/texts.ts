@@ -1,16 +1,21 @@
 import { isToken } from "#core/server/tokens.ts";
+import { mailSafeName, type Role } from "#shared/campaigns.ts";
 
 /**
  * Every email the server sends, in the words of docs/design/m1-accounts.md,
+ * Appendix B, and the campaign invite's of docs/design/m2-campaigns.md,
  * Appendix B. Each is plain text, builds its links from PUBLIC_ORIGIN and
  * never from a request's `Host` header, names the server's host and ends
  * by naming it again.
  *
- * None of them takes text a person typed, such as a display name or an
- * invite's note: a plain-text mail client turns anything shaped like a URL
- * into a link, so a name could otherwise become one. The only values that
- * reach an email are the origin and a token, and a token is checked to be
- * one.
+ * None of them takes text a person typed, such as a note, but the
+ * campaign invite, which takes the inviter's display name and the
+ * campaign's name only when `mailSafeName()` passes each
+ * (docs/design/m2-campaigns.md, section 6): a plain-text mail client turns
+ * anything shaped like a URL into a link, so a name could otherwise become
+ * one. Beside those names, the only values that reach an email are the
+ * origin, a token, which is checked to be one, and the campaign invite's
+ * role and days, which come from the server's own lists.
  *
  * Each link sits on a line of its own, so a mail client that links URLs
  * never takes the punctuation after it into the link.
@@ -119,6 +124,30 @@ export function emailChangedEmail(origin: string): EmailText {
     subject: "Your Raccoon Hoard email was changed",
     text: body(origin, [
       `The account that used this address now uses another one, and every other device was signed out. If this wasn't you, contact the person who runs ${hostOf(origin)}.`,
+    ]),
+  };
+}
+
+/** The role as the campaign invite says it, in lowercase (docs/design/m2-campaigns.md, Appendix B). */
+const ROLE_WITH_ARTICLE: Record<Role, string> = { dm: "a DM", player: "a player", viewer: "a viewer" };
+
+/**
+ * A DM's campaign invite (docs/design/m2-campaigns.md, section 6, Appendix
+ * B, D-261201-14). It names the inviter and the campaign only when
+ * `mailSafeName()` passes each, and says "Someone" or "a campaign" in its
+ * place, so no name shaped like a link or a phone number reaches a mail
+ * client that would make it one. Its subject holds no name. The same
+ * email goes whether or not the address has an account.
+ */
+export function campaignInviteEmail(origin: string, invite: { inviter: string; campaign: string; role: Role; days: number; token: string }): EmailText {
+  const inviter = mailSafeName(invite.inviter) ? invite.inviter : "Someone";
+  const campaign = mailSafeName(invite.campaign) ? invite.campaign : "a campaign";
+  return {
+    subject: "You're invited to a campaign on Raccoon Hoard",
+    text: body(origin, [
+      `${inviter} invited you to join ${campaign} as ${ROLE_WITH_ARTICLE[invite.role]} on Raccoon Hoard at ${hostOf(origin)}. Open this link within ${invite.days} days to see the campaign and join it:`,
+      link(origin, "/join", { name: "invite", token: invite.token }),
+      "If you weren't expecting this, ignore this email.",
     ]),
   };
 }

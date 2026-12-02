@@ -340,7 +340,11 @@ The app follows the classic principles of Saltzer and Schroeder:
   ([account.ts](../server/http/account.ts),
   [jobs.ts](../server/mail/jobs.ts),
   [tests](../server/http/emailChange.itest.ts)). An email invite answers the
-  same whether or not the address has an account. Without SMTP, sign-up
+  same whether or not the address has an account, and its job never looks
+  the address up, so the route and the job run the same statements and
+  send the same email for both
+  ([invites.ts](../server/http/invites.ts),
+  [tests](../server/http/emailInvites.itest.ts)). Without SMTP, sign-up
   and the email change cannot hide this, so such a server is invite only
   or closed ([Security decisions](#security-decisions), item 3), and its
   email change answers `409 email_taken` only after the current password,
@@ -620,12 +624,18 @@ The app follows the classic principles of Saltzer and Schroeder:
 - Every link in an email is built from `PUBLIC_ORIGIN`, never from the
   request's `Host` header, so a forged header cannot point a reset link at
   another site. Each email's text takes the origin and a token and nothing
-  else ([texts.ts](../server/mail/texts.ts),
+  else but the campaign invite's two names, below, and its role and days,
+  which come from the server's own lists
+  ([texts.ts](../server/mail/texts.ts),
   [tests](../server/mail/texts.test.ts)), and the routes' emails use
   `PUBLIC_ORIGIN` under a forged `Host`
   ([tests](../server/http/signUpEmail.itest.ts)).
 - Emails are plain text. A display name or campaign name in one is bounded
-  and carries no link, and no email holds a password or note text. The
+  and carries no link, since the campaign invite names each only when
+  `mailSafeName()` passes it
+  ([shared/campaigns.ts](../shared/campaigns.ts),
+  [tests](../server/mail/texts.test.ts)), and no email holds a password or
+  note text. The
   account emails hold no text a person typed at all, and each goes to one
   address, passed to the mailer as an address object so it can never be
   read as a list ([transport.ts](../server/mail/transport.ts),
@@ -644,11 +654,11 @@ The app follows the classic principles of Saltzer and Schroeder:
   neither mail strangers without end nor crowd out the notices. Sign-ups
   from a campaign invite spend, beside their invite's own, at most 50 a
   day for all the invites one DM made, and 100 an hour across the server,
-  never the allowance of the owner's own invites, and hold at most 25 of
-  that half of the lane, so no DM can crowd out the owner's invites
-  either. A spent invite's or DM's budget answers the sign-up `429`, which
-  tells its holder only that the invite, or its DM's invites, have sent
-  all they can today
+  never the allowance of the owner's own invites, and hold, with the
+  DMs' invites sent by email, at most 25 of that half of the lane, so no
+  DM can crowd out the owner's invites either. A spent invite's or DM's
+  budget answers the sign-up `429`, which tells its holder only that the
+  invite, or its DM's invites, have sent all they can today
   ([D-261201-98](design/m2-campaigns.md#15-decisions),
   [D-261201-104](design/m2-campaigns.md#15-decisions),
   [budgets.ts](../server/mail/budgets.ts),
@@ -743,9 +753,26 @@ The app follows the classic principles of Saltzer and Schroeder:
   own, so it cannot carry spam. A name that holds anything a mail client
   could turn into a link, a phone number included, reads "Someone" or
   "a campaign" instead
-  ([D-261201-14](design/m2-campaigns.md#15-decisions)). A DM sends at most
-  20 a day, one address receives at most 3 a day, and the server sends at
-  most 100 an hour ([D-261201-15](design/m2-campaigns.md#15-decisions)).
+  ([D-261201-14](design/m2-campaigns.md#15-decisions),
+  [texts.ts](../server/mail/texts.ts),
+  [tests](../server/mail/texts.test.ts)). A DM sends at most 20 a day, one
+  address receives at most 3 a day, and the server sends at most 100 an
+  hour, each read before the answer and charged when the email is sent,
+  and invite emails wait in at most 25 places of the mail queue, shared
+  with sign-ups from campaign invites
+  ([D-261201-15](design/m2-campaigns.md#15-decisions),
+  [budgets.ts](../server/mail/budgets.ts),
+  [queue tests](../server/mail/queue.itest.ts),
+  [tests](../server/http/emailInvites.itest.ts)). The invite is for one
+  person, for 7 days, with no code, and is made when its email's turn
+  comes in the mail queue, under the campaign's lock, while its sender is
+  still a DM of a campaign that is open and holds fewer than 50 invites
+  that still work. It is made before the email goes to the relay, so a
+  relay's refusal leaves it listed until it expires, and a DM can revoke
+  it. The server keeps no record of the address
+  ([invites.ts](../server/campaigns/invites.ts),
+  [jobs.ts](../server/mail/jobs.ts),
+  [tests](../server/http/emailInvites.itest.ts)).
 - Redeeming needs a signed-in account, with a confirmed address where the
   server sends email, or a sign-up from the invite, whose account joins as
   it is made, confirmed by its emailed link where the server sends email
@@ -1336,7 +1363,12 @@ network that the two stacks share.
   value or the role a refused request asked for
   ([invites.ts](../server/http/invites.ts),
   [tests](../server/http/invites.itest.ts),
-  [join tests](../server/http/joins.itest.ts)). Every end of
+  [join tests](../server/http/joins.itest.ts)). An invite sent by email
+  writes `campaign invite made` with `emailed: true` once its email's job
+  commits, and the mail lines name its kind and its DM's ID, never the
+  address, its HMAC or a name
+  ([jobs.ts](../server/mail/jobs.ts),
+  [tests](../server/http/emailInvites.itest.ts)). Every end of
   sessions writes `sessions ended` with the account's ID, the count and
   the reason, and a sign-out also writes `signed out` with the account's
   and the session's IDs, each once its transaction commits

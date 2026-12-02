@@ -1,6 +1,6 @@
 import type { Account, FinishSignUpInput, InviteSignUpInput, LinkInfo, LinkKind, ServerConfig, SessionInfo, SignedUp, SignInInput, SignUpInput } from "#shared/accounts.ts";
 import { isApiErrorCode, type ApiErrorCode } from "#shared/apiErrors.ts";
-import type { Campaign, CampaignInvite, CampaignListing, CampaignMember, InvitePreview, InvitePreviewInput, JoinCampaignInput, MadeInvite, NewInviteInput, Role } from "#shared/campaigns.ts";
+import type { Campaign, CampaignInvite, CampaignListing, CampaignMember, InviteByEmailInput, InvitePreview, InvitePreviewInput, JoinCampaignInput, MadeInvite, NewInviteInput, Role } from "#shared/campaigns.ts";
 
 /**
  * Typed calls to the HTTP routes of docs/design/m1-accounts.md, section 3.
@@ -234,6 +234,11 @@ export function makeInvite(campaignId: string, body: NewInviteInput): Promise<Ma
 /** A fresh code for a Player or Viewer invite, which voids its old one. */
 export function replaceInviteCode(campaignId: string, inviteId: string): Promise<{ invite: CampaignInvite; code: string }> {
   return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/invites/${encodeURIComponent(inviteId)}/code`, {});
+}
+
+/** Sends an invite for one person by email, made when the server sends it. The answer is the same whether or not the address has an account. */
+export function sendInviteByEmail(campaignId: string, body: InviteByEmailInput): Promise<void> {
+  return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/invites/email`, body);
 }
 
 export function revokeInvite(campaignId: string, inviteId: string): Promise<void> {

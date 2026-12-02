@@ -1,11 +1,13 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type pg from "pg";
 import { isToken, randomToken, sha256 } from "#core/server/tokens.ts";
-import { INVITE_CODE_HOURS, LIVE_INVITES_MAX, type CampaignInvite, type InvitePreview, type Role } from "#shared/campaigns.ts";
+import { EMAIL_INVITE_DAYS, INVITE_CODE_HOURS, LIVE_INVITES_MAX, type CampaignInvite, type InvitePreview, type Role } from "#shared/campaigns.ts";
 import { INVITE_CODE_ALPHABET, INVITE_CODE_LENGTH, parseInviteCode } from "#shared/inviteCode.ts";
 import type { Budget } from "../auth/budgets.ts";
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
+import { campaignState } from "./campaigns.ts";
+import { lockCampaign, setScope } from "./scope.ts";
 
 /**
  * Campaign invites and joining (docs/design/m2-campaigns.md, sections 1,
@@ -258,6 +260,30 @@ async function withFreshSecrets<T>(tx: Queryable, write: () => Promise<T>): Prom
   }
 }
 
+/** How many of the campaign's invites still work, against the cap of 50 (D-261201-16). In campaign scope, where only a DM reads any. */
+export async function liveInviteCount(q: Queryable, campaignId: string): Promise<number> {
+  const { rows } = await q.query<{ n: number }>(`select count(*)::int as n from campaign_invites i where i.campaign_id = $1 and ${LIVE}`, [campaignId]);
+  return rows[0]?.n ?? 0;
+}
+
+type NewInvite = { campaignId: string; accountId: string; role: Role; uses: number; days: number; withCode: boolean; byEmail: boolean };
+
+/** Inserts an invite with a fresh link, and a code when it has one, then reads it back. The caller holds the campaign's lock and has checked the cap. */
+async function insertInvite(tx: Queryable, opts: NewInvite): Promise<{ invite: CampaignInvite; token: string; code: string | null }> {
+  const id = randomUUID();
+  const secrets = await withFreshSecrets(tx, async () => {
+    const token = randomToken();
+    const code = newInviteCode();
+    await tx.query(
+      `insert into campaign_invites (id, campaign_id, created_by, role, token_hash, code_hash, code_expires_at, by_email, max_uses, expires_at)
+       values ($1, $2, $3, $4, $5, $6, case when $6::bytea is not null then now() + make_interval(hours => $7) end, $8, $9, now() + make_interval(days => $10))`,
+      [id, opts.campaignId, opts.accountId, opts.role, sha256(token), opts.withCode ? sha256(code) : null, INVITE_CODE_HOURS, opts.byEmail, opts.uses, opts.days],
+    );
+    return { token, code: opts.withCode ? code : null };
+  });
+  return { invite: await readInvite(tx, opts.campaignId, id), ...secrets };
+}
+
 /**
  * Makes an invite of `role` for `uses` people and `days` days, with a
  * link and, for a Player or Viewer, a code that works for 24 hours or
@@ -267,21 +293,39 @@ async function withFreshSecrets<T>(tx: Queryable, write: () => Promise<T>): Prom
  * are in this answer alone.
  */
 export async function makeInvite(tx: Queryable, opts: { campaignId: string; accountId: string; role: Role; uses: number; days: number }): Promise<{ invite: CampaignInvite; token: string; code: string | null }> {
-  const { rows } = await tx.query<{ n: number }>(`select count(*)::int as n from campaign_invites i where i.campaign_id = $1 and ${LIVE}`, [opts.campaignId]);
-  if ((rows[0]?.n ?? 0) >= LIVE_INVITES_MAX) throw new HttpError(409, "too_many_invites");
-  const id = randomUUID();
-  const withCode = opts.role !== "dm";
-  const secrets = await withFreshSecrets(tx, async () => {
-    const token = randomToken();
-    const code = newInviteCode();
-    await tx.query(
-      `insert into campaign_invites (id, campaign_id, created_by, role, token_hash, code_hash, code_expires_at, max_uses, expires_at)
-       values ($1, $2, $3, $4, $5, $6, case when $6::bytea is not null then now() + make_interval(hours => $7) end, $8, now() + make_interval(days => $9))`,
-      [id, opts.campaignId, opts.accountId, opts.role, sha256(token), withCode ? sha256(code) : null, INVITE_CODE_HOURS, opts.uses, opts.days],
-    );
-    return { token, code: withCode ? code : null };
-  });
-  return { invite: await readInvite(tx, opts.campaignId, id), ...secrets };
+  if ((await liveInviteCount(tx, opts.campaignId)) >= LIVE_INVITES_MAX) throw new HttpError(409, "too_many_invites");
+  return insertInvite(tx, { ...opts, withCode: opts.role !== "dm", byEmail: false });
+}
+
+/** What an invite email names, with the link's token, which only the email carries. */
+export type EmailInvite = { invite: CampaignInvite; token: string; inviter: string; campaignName: string };
+
+/**
+ * The invite a campaign invite email carries, made in the mail job's own
+ * transaction, after its charge (section 5.4, D-261201-13): in campaign
+ * scope as the DM who asked, under the campaign's lock, a one-use invite
+ * of `role` for 7 days with no code and `by_email` set. Null before any
+ * insert when the account is a DM of it no longer, the campaign is gone
+ * or archived, or it holds 50 live invites, so the job sends nothing, as
+ * `nothing_to_send`, where a refused insert would fail it. The address it
+ * goes to is never read here, and never stored.
+ */
+export async function makeEmailInvite(tx: Queryable, opts: { campaignId: string; accountId: string; role: Role }): Promise<EmailInvite | null> {
+  await setScope(tx, { account: opts.accountId, campaign: opts.campaignId });
+  await lockCampaign(tx, opts.campaignId);
+  const { rows } = await tx.query<{ role: Role | null; inviter: string | null }>("select hoard_role($1::uuid) as role, (select display_name from users where id = $2) as inviter", [opts.campaignId, opts.accountId]);
+  const actor = rows[0];
+  if (actor?.role !== "dm" || actor.inviter === null) return null;
+  const campaign = await campaignState(tx, opts.campaignId);
+  if (!campaign || campaign.archived) return null;
+  if ((await liveInviteCount(tx, opts.campaignId)) >= LIVE_INVITES_MAX) return null;
+  // The insert's foreign key takes `FOR KEY SHARE` on the DM's row, and the
+  // queue's `exists` recheck then takes it `FOR UPDATE`. Two transactions
+  // upgrading one row that way would deadlock. They never meet: the job's
+  // charge holds `mail:inviter:<DM>`'s advisory lock until it commits, so
+  // one DM's jobs on every app instance reach this insert one at a time.
+  const { invite, token } = await insertInvite(tx, { campaignId: opts.campaignId, accountId: opts.accountId, role: opts.role, uses: 1, days: EMAIL_INVITE_DAYS, withCode: false, byEmail: true });
+  return { invite, token, inviter: actor.inviter, campaignName: campaign.name };
 }
 
 /** An invite as **New code** and **Revoke** decide on it, or null when the scope reads none of that ID in the campaign. */

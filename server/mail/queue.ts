@@ -1,7 +1,7 @@
 import type pg from "pg";
 import type { SlowLimits } from "../auth/ratelimit.ts";
 import { withTx, type Queryable } from "../auth/tx.ts";
-import { CAMPAIGN_INVITE_PLACES, INVITED_PLACES, KIND_RULES, LANE_SIZE, NOTICE_KINDS, NOTICE_PLACES, NOTICE_PLACES_PER_KIND, type InviteMail, type Lane, type MailKind } from "./budgets.ts";
+import { CAMPAIGN_INVITE_PLACES, INVITED_PLACES, isNotice, KIND_RULES, LANE_SIZE, NOTICE_PLACES, NOTICE_PLACES_PER_KIND, type InviteMail, type Lane, type MailKind } from "./budgets.ts";
 import type { EmailText } from "./texts.ts";
 import { responseCodeOf, type MailTransport } from "./transport.ts";
 
@@ -109,22 +109,30 @@ class Dropped extends Error {
 
 /** How many jobs may wait in the lane when this one asks for a place: the protected lane's last places are the notices' alone. */
 function roomFor(job: MailJob, lane: Lane): number {
-  return lane === "protected" && !NOTICE_KINDS.has(job.kind) ? LANE_SIZE - NOTICE_PLACES : LANE_SIZE;
+  return lane === "protected" && !isNotice(job.kind) ? LANE_SIZE - NOTICE_PLACES : LANE_SIZE;
 }
 
-/** Whether a waiting job is a security notice of the same kind, for the same account, as `notice`, so the two share a cap. */
-function sameNotice(waiting: MailJob, notice: MailJob, accountId: string): boolean {
-  return waiting.kind === notice.kind && waiting.account?.id === accountId;
+/** Whether two jobs are security notices of one kind for one account, which share a cap. */
+function sameNotice(a: MailJob, b: MailJob): boolean {
+  return isNotice(a.kind) && a.kind === b.kind && a.account !== undefined && a.account.id === b.account?.id;
 }
 
-/** Mail an invite causes, which holds at most `INVITED_PLACES`: sign-up mail from an owner's sign-up invite or from a campaign invite. */
+/**
+ * Mail an invite causes, which holds at most `INVITED_PLACES`: sign-up
+ * mail from an owner's sign-up invite or from a campaign invite, and a
+ * DM's campaign invite emails.
+ */
 function causedByInvite(job: MailJob): boolean {
-  return job.invite !== undefined;
+  return job.invite !== undefined || job.kind === "campaign_invite";
 }
 
-/** Mail a campaign causes, which holds at most `CAMPAIGN_INVITE_PLACES` of the invited places: sign-up mail from a campaign invite. */
+/**
+ * Mail a campaign causes, which holds at most `CAMPAIGN_INVITE_PLACES` of
+ * the invited places: sign-up mail from a campaign invite, and campaign
+ * invite emails (D-261201-113).
+ */
 function causedByCampaign(job: MailJob): boolean {
-  return job.invite?.campaign !== undefined;
+  return job.invite?.campaign !== undefined || job.kind === "campaign_invite";
 }
 
 /**
@@ -135,8 +143,7 @@ function causedByCampaign(job: MailJob): boolean {
 function overCap(job: MailJob, lane: MailJob[]): boolean {
   if (causedByInvite(job) && lane.filter(causedByInvite).length >= INVITED_PLACES) return true;
   if (causedByCampaign(job) && lane.filter(causedByCampaign).length >= CAMPAIGN_INVITE_PLACES) return true;
-  const accountId = job.account?.id;
-  return accountId !== undefined && NOTICE_KINDS.has(job.kind) && lane.filter((waiting) => sameNotice(waiting, job, accountId)).length >= NOTICE_PLACES_PER_KIND;
+  return isNotice(job.kind) && job.account !== undefined && lane.filter((waiting) => sameNotice(waiting, job)).length >= NOTICE_PLACES_PER_KIND;
 }
 
 function chargeId(kind: MailKind, to: string, accountId: string | undefined): string {

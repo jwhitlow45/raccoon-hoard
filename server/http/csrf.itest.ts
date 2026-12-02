@@ -204,6 +204,17 @@ const ROUTES: Route[] = [
     },
   },
   {
+    method: "POST",
+    url: "/api/campaigns/:id/invites/email",
+    email: true,
+    body: async () => {
+      const { cookie, campaignId } = await dmOfCampaign();
+      // The server with email asks for a confirmed address before an invite.
+      await owner.query("update users set email_confirmed_at = now() where id = $1", [await accountOf(cookie)]);
+      return { body: { email: newAddress(), role: "player" }, cookie, url: `/api/campaigns/${campaignId}/invites/email` };
+    },
+  },
+  {
     method: "DELETE",
     url: "/api/campaigns/:id/invites/:inviteId",
     body: async () => {

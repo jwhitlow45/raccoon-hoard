@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type pg from "pg";
-import { InvitePreviewBody, JoinCampaignBody, NewInviteBody, type CampaignInvite, type InvitePreview, type MadeInvite, type Role } from "#shared/campaigns.ts";
+import { InviteByEmailBody, InvitePreviewBody, JoinCampaignBody, LIVE_INVITES_MAX, NewInviteBody, type CampaignInvite, type InvitePreview, type MadeInvite, type Role } from "#shared/campaigns.ts";
+import { addressHmac } from "../auth/addressKey.ts";
 import { budgetSpent, limitIp } from "../auth/budgets.ts";
 import { enforceNamed, HttpError, parseBody, requireSession } from "../auth/http.ts";
 import { requireSolvedCheck, turnstileEnabled, turnstileRemoteIp } from "../auth/turnstile.ts";
@@ -17,6 +18,7 @@ import {
   JOIN_CAMPAIGN,
   JOIN_IP,
   listInvites,
+  liveInviteCount,
   makeInvite,
   NEW_INVITES,
   previewInvite,
@@ -28,6 +30,9 @@ import {
 } from "../campaigns/invites.ts";
 import { requireMember } from "../campaigns/membership.ts";
 import { lockCampaign, withScope } from "../campaigns/scope.ts";
+import { INVITEE, INVITER, MAIL_BUDGETS, MAIL_CAMPAIGN_INVITES_KEY, mailInviteeKey, mailInviterKey } from "../mail/budgets.ts";
+import { answerThenQueue, campaignInviteJob } from "../mail/jobs.ts";
+import type { BoundAccount } from "../mail/queue.ts";
 import type { AuthDeps } from "./deps.ts";
 
 const DM_ONLY: readonly Role[] = ["dm"];
@@ -114,7 +119,10 @@ export function campaignInviteChecks(deps: AuthDeps) {
  * campaign-scope transaction whose first step is `requireMember()`. Making
  * an invite or a code reserves the account's daily `invites:new` before
  * the campaign's lock, the lock order of section 5.8, and reads the DM's
- * role and the campaign's state again under it.
+ * role and the campaign's state again under it. On a server with email a
+ * DM also sends an invite by email (section 5.4): the route reads the
+ * three mail budgets and answers `202 {}` for every address, and the mail
+ * job makes the invite and charges the budgets when it sends.
  *
  * Anyone can ask what an invite is before joining with it, and a
  * signed-in, confirmed account joins with it. Every invite these routes
@@ -153,7 +161,7 @@ export async function registerInviteRoutes(app: FastifyInstance, deps: AuthDeps)
         await requireMember(tx, actor, DM_ONLY);
         if ((await campaignState(tx, actor.campaign))?.archived !== false) throw new HttpError(409, "campaign_archived");
         const made = await makeInvite(tx, { campaignId: actor.campaign, accountId: actor.account, role: body.role, uses: body.uses, days: body.days });
-        // `emailed` stands for Appendix I's `byEmail`, a name the log's scrubber reads as an address and redacts.
+        // `emailed`, not `byEmail`, since the log's scrubber redacts any field whose name ends in "email".
         afterCommit(tx, () =>
           req.log.info({ campaignId: actor.campaign, inviteId: made.invite.id, accountId: actor.account, role: body.role, uses: body.uses, days: body.days, emailed: false }, "campaign invite made"),
         );
@@ -202,6 +210,39 @@ export async function registerInviteRoutes(app: FastifyInstance, deps: AuthDeps)
       });
       return reply.code(204).send();
     });
+
+    // On a server with email only (section 4). Nothing here reads the
+    // address but its budget, so the answer is the same `202 {}` whether
+    // or not it has an account (section 5.7), and the job that makes the
+    // invite and sends it runs once that answer is out. The campaign's
+    // state and its cap are read here as well as under the lock in the
+    // job, so a DM who could not send learns it now: neither depends on
+    // the address.
+    if (deps.mail) {
+      const mail = deps.mail;
+      r.post("/api/campaigns/:id/invites/email", async (req, reply) => {
+        const body = parseBody(InviteByEmailBody, req.body);
+        const session = await requireSession(sessions, req);
+        const actor = actorOf(session.accountId, req);
+        const dm = await withScope(pool, actor, async (tx): Promise<BoundAccount> => {
+          await requireMember(tx, actor, DM_ONLY);
+          await requireConfirmed(tx, actor.account, deps.email);
+          if ((await campaignState(tx, actor.campaign))?.archived !== false) throw new HttpError(409, "campaign_archived");
+          if ((await liveInviteCount(tx, actor.campaign)) >= LIVE_INVITES_MAX) throw new HttpError(409, "too_many_invites");
+          const { rows } = await tx.query<{ email: string }>("select email from users where id = $1", [actor.account]);
+          if (!rows[0]) throw new HttpError(401, "no_session");
+          return { id: actor.account, email: rows[0].email };
+        });
+        // Read here and taken at the send, the DM's own before the
+        // address's before the server's. Each refusal names its budget:
+        // the address's tells the DM only that it has had 3 invites from
+        // this server today, which section 5.7 accepts.
+        enforceNamed(await budgetSpent(limits, mailInviterKey(dm.id), INVITER), "mail:inviter", req.log);
+        enforceNamed(await budgetSpent(limits, mailInviteeKey(addressHmac(deps.addressKey, body.email)), INVITEE), "mail:invitee", req.log);
+        enforceNamed(await budgetSpent(limits, MAIL_CAMPAIGN_INVITES_KEY, MAIL_BUDGETS.campaignInvites), "mail:campaign-invites", req.log);
+        return answerThenQueue(reply, mail, campaignInviteJob(config.publicOrigin, { campaignId: actor.campaign, account: dm, role: body.role, to: body.email, log: req.log }), 202);
+      });
+    }
 
     // What an invite is, for anyone who holds it, before joining. It
     // spends nothing, so a link checker that opens it changes nothing.

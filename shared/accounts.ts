@@ -111,7 +111,7 @@ export function newPasswordTooShort(text: string): boolean {
 z.config({ jitless: true });
 
 /** An address in its one form (`normalizeEmail()`), or the field fails. */
-const Address = z
+export const Address = z
   .string()
   .max(1_024)
   .transform((text, ctx) => {
