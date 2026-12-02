@@ -36,14 +36,14 @@ export function Index({ campaign, current, rowHeight }: { campaign: IndexCampaig
         ))}
       </ul>
       {/* The campaign's own pages, apart from the page types. */}
-      <ul style={{ listStyle: "none", margin: 0, marginTop: space(2), padding: `${space(2)}px 0 0`, borderTop: `1px solid ${color.border}`, display: "flex", flexDirection: "column", gap: 2 }}>
+      <ul style={{ listStyle: "none", margin: `${space(2)}px 0 0`, padding: `${space(2)}px 0 0`, borderTop: `1px solid ${color.border}`, display: "flex", flexDirection: "column", gap: 2 }}>
         {[MEMBERS, SETTINGS].map((section) => (
           <li key={section.slug}>
             <IndexRow href={sectionPath(campaign.id, section)} section={section} current={current.slug === section.slug} height={rowHeight} />
           </li>
         ))}
       </ul>
-      <p style={{ margin: 0, marginTop: "auto", padding: `${space(3)}px ${space(2.5)}px 0`, fontSize: 12, color: color.textMuted, lineHeight: 1.5 }}>
+      <p style={{ margin: "auto 0 0", padding: `${space(3)}px ${space(2.5)}px 0`, fontSize: 12, color: color.textMuted, lineHeight: 1.5 }}>
         Empty sections fill in as you add pages. Nothing to set up first.
       </p>
     </div>

@@ -261,6 +261,21 @@ describe("delete", () => {
     assert.deepEqual(campaignLines(from), []);
   });
 
+  test("a name typed as the admin command prints it, escapes and all, answers 400 name_mismatch, since only the owner's command takes that form", async () => {
+    const dm = await member();
+    // A private-use character, which the app takes in a name and the admin command prints as an escape.
+    const name = canaryName("Gold\ue000 Road");
+    const id = await seeded([[dm, "dm"]], { name });
+    const from = log.lines.length;
+    const res = await remove(dm, id, name.replace("\ue000", "\\u{e000}"));
+    assert.equal(res.statusCode, 400);
+    assert.deepEqual(res.json(), { error: "name_mismatch" });
+    assert.deepEqual(await row(id), { name, archived_at: null });
+    assert.deepEqual(campaignLines(from), []);
+    assert.equal((await remove(dm, id, name)).statusCode, 204, "the name as stored deletes it");
+    assert.equal(await row(id), undefined);
+  });
+
   test("the name typed with spaces around it, or decomposed, deletes it, and the cascade leaves no row of it anywhere", async () => {
     const [dm, player, viewer] = [await member(), await member(), await member()];
     const name = canaryName("Caf\u00e9 of Vel");

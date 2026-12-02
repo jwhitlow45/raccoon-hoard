@@ -178,8 +178,9 @@ These are conventions that review looks for:
   outside service's answer) is checked by a zod schema with explicit bounds
   before it is used.
 - **Authorize through the actor.** Every route and message gets its actor
-  from the one membership function, and every query on campaign data takes
-  its campaign ID from that actor
+  from the membership read, `requireMember()`, or `readMembership()` where
+  a route reads the campaign with the role in one statement, and every
+  query on campaign data takes its campaign ID from that actor
   ([assurance case](assurance-case.md#authorization-on-every-row)).
 - **Read through the projection.** Every path that sends campaign content
   to a device, an email or a file goes through the one projection function.

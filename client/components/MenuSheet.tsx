@@ -31,8 +31,9 @@ export function MenuSheet({ open, onClose, children }: { open: boolean; onClose:
       style={{
         margin: 0,
         padding: 0,
-        border: 0,
-        borderRight: `1px solid ${color.border}`,
+        borderWidth: "0 1px 0 0",
+        borderStyle: "solid",
+        borderColor: color.border,
         width: "min(320px, 88vw)",
         maxWidth: "none",
         height: "100dvh",

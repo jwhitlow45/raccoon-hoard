@@ -115,8 +115,27 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-/** The longest delay `setTimeout` keeps, about 24.8 days. */
+/** The longest delay `setTimeout` keeps, about 24.8 days. A longer one fires at once. */
 const LONGEST_TIMER = 2 ** 31 - 1;
+
+/**
+ * Calls `fn` once the clock reaches `at`, however far off, and returns the
+ * cancel. A moment past `setTimeout`'s longest delay, as a 30-day invite's
+ * end is, waits in steps of that delay, each set again until the moment
+ * comes, so the invite still leaves an idle page when it ends. Every step,
+ * the last included, reads the clock again before `fn`, since timers run
+ * on a steady clock and `Date.now()` on the wall clock, which a correction
+ * can set back during a long wait.
+ */
+export function atMoment(at: number, fn: () => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const wait = () => {
+    const left = at - Date.now();
+    timer = setTimeout(left > 0 ? wait : fn, Math.min(Math.max(0, left), LONGEST_TIMER));
+  };
+  wait();
+  return () => clearTimeout(timer);
+}
 
 /** What the tab shows for the campaign, re-rendering as it changes and as an invite or a code stops working. */
 export function useMadeInvites(campaignId: string): ShownInvites {
@@ -124,10 +143,6 @@ export function useMadeInvites(campaignId: string): ShownInvites {
   const [, rerender] = useState(0);
   const now = Date.now();
   const end = nextEnd(was, now);
-  useEffect(() => {
-    if (end === null) return;
-    const timer = setTimeout(() => rerender((n) => n + 1), Math.min(end - Date.now() + 1, LONGEST_TIMER));
-    return () => clearTimeout(timer);
-  }, [end]);
+  useEffect(() => (end === null ? undefined : atMoment(end + 1, () => rerender((n) => n + 1))), [end]);
   return shownInvites(was, now);
 }

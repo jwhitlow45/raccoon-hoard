@@ -53,7 +53,7 @@ export function TextField({ id, label, error, after, inputRef, ...input }: Input
         aria-invalid={mine ? true : undefined}
         aria-describedby={mine ? errorId : undefined}
         {...input}
-        // The border color is always set: dropped once an error clears, it would reset to the text's color, not the field's outline.
+        // fieldStyle sets the border in longhands, so an error changes its color alone.
         style={{ ...fieldStyle, borderColor: mine ? color.dangerText : color.controlBorder }}
       />
       {after}

@@ -339,6 +339,32 @@ describe("inviting and joining, end to end", () => {
     }
   });
 
+  test("a 30-day invite on show leaves the panel when it ends, on a page left idle past the longest delay a timer keeps", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "The Long Watch");
+    const { context, page } = await open(PHONE, `/c/${campaign.id}/members`, { account: dm });
+    try {
+      // The page's own timers and clock from here on, so the test can close the laptop lid for weeks.
+      await page.clock.install();
+      const panel = page.getByRole("region", { name: "Invite people" });
+      // A DM invite has no code, so its own end is the only one the page waits for.
+      await panel.getByRole("button", { name: "DM", exact: true }).tap();
+      await panel.getByLabel("Works for").selectOption({ label: "30 days" });
+      await panel.getByRole("button", { name: "Make invite" }).tap();
+      const made = panel.getByText(/^Anyone with this link can join as a DM until /);
+      await made.waitFor();
+      // Past the 24.8 days a browser's timer can wait, and short of the invite's end: still shown.
+      await page.clock.fastForward(25 * 24 * 3_600_000);
+      await page.waitForTimeout(200);
+      assert.equal(await made.count(), 1, "the invite still works, so it still shows");
+      await page.clock.fastForward(5 * 24 * 3_600_000 + 60_000);
+      await made.waitFor({ state: "detached" });
+      assert.equal(await panel.getByLabel("Invite link").count(), 0, "its link goes with it");
+    } finally {
+      await context.close();
+    }
+  });
+
   test("Join acts for one invite at a time: a code typed under a dead link is kept through Sign in, Enter another code drops the invite, and a link left by Open campaign is not shown again", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const fen = await signedUpAccount(server, { email: newAddress("fen"), displayName: "Fen" });

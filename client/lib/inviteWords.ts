@@ -120,13 +120,16 @@ const MINUTES_A_DAY = 24 * 60;
 
 /**
  * Day one's label over a link, "Invite link, good for 7 days" (Appendix
- * F), by what is left of the invite: to the nearest minute, so a link made
- * a moment ago says 7 days, then in whole days, hours or minutes, rounded
- * down, so one near its end never reads longer than it has.
+ * F), by what is left of the invite, to the nearest minute. The hour before
+ * a whole day reads as that day, so a new 7-day link says 7 days for its
+ * first hour, even on a client clock a few minutes fast (D-261201-114).
+ * Otherwise it says whole days, hours or minutes, rounded down, so one
+ * near its end never reads much longer than it has.
  */
 export function inviteLinkLabel(expiresAt: string, now: number = Date.now()): string {
   const minutes = Math.max(1, Math.round((Date.parse(expiresAt) - now) / 60_000));
-  const [n, unit] = minutes >= MINUTES_A_DAY ? [Math.floor(minutes / MINUTES_A_DAY), "day"] : minutes >= 60 ? [Math.floor(minutes / 60), "hour"] : [minutes, "minute"];
+  const days = Math.floor((minutes + 59) / MINUTES_A_DAY);
+  const [n, unit] = days >= 1 ? [days, "day"] : minutes >= 60 ? [Math.floor(minutes / 60), "hour"] : [minutes, "minute"];
   return `Invite link, good for ${n} ${unit}${n === 1 ? "" : "s"}`;
 }
 

@@ -4,7 +4,7 @@ import pg from "pg";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import { clearLoopbackLimits, newAddress, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -286,6 +286,56 @@ describe("a DM's Settings, end to end", () => {
       await banner.getByRole("status").getByText("Campaign reopened.").waitFor();
       await archiveCard.getByRole("button", { name: "Archive campaign" }).waitFor();
       assert.equal(await archiveCard.getByText("Campaign archived.").count(), 0, "no words for an archive the campaign left");
+
+      // An archive whose answer comes late, once the page has shown it archived and then another DM's reopen, says nothing, then or when the campaign is archived again.
+      let release = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      await page.route(archives, async (route) => {
+        const committed = await route.fetch();
+        await held;
+        return route.fulfill({ response: committed });
+      });
+      const answered = page.waitForResponse((res) => res.url() === archives);
+      await archiveCard.getByRole("button", { name: "Archive campaign" }).click();
+      await waitFor("the archive to commit", async () => (await row(campaign.id))?.archived || null);
+      await shownAgain(page);
+      await archiveCard.getByRole("button", { name: "Reopen campaign" }).waitFor();
+      await db.query("update campaigns set archived_at = null where id = $1", [campaign.id]);
+      await shownAgain(page);
+      await archiveCard.getByRole("button", { name: "Archive campaign" }).waitFor();
+      release();
+      assert.equal((await answered).status(), 200);
+      // A moment for the answer, and the read it asks for after it, to reach the page.
+      await page.waitForTimeout(300);
+      await archiveCard.getByRole("button", { name: "Archive campaign" }).waitFor();
+      assert.equal(await archiveCard.getByText("Campaign archived.").count(), 0, "no words for an archive the page saw undone");
+      await page.unroute(archives);
+      await db.query("update campaigns set archived_at = now() where id = $1", [campaign.id]);
+      await shownAgain(page);
+      await archiveCard.getByRole("button", { name: "Reopen campaign" }).waitFor();
+      await page.waitForTimeout(300);
+      assert.equal(await archiveCard.getByText("Campaign archived.").count(), 0, "nor once the campaign is archived again");
+      await db.query("update campaigns set archived_at = null where id = $1", [campaign.id]);
+      await shownAgain(page);
+      await archiveCard.getByRole("button", { name: "Archive campaign" }).waitFor();
+
+      // A refusal that comes as late still says why the DM's own archive failed, in the open campaign the page shows again.
+      let refuse = () => {};
+      const refusing = new Promise<void>((resolve) => (refuse = resolve));
+      await page.route(archives, async (route) => {
+        await refusing;
+        return route.abort();
+      });
+      await archiveCard.getByRole("button", { name: "Archive campaign" }).click();
+      await db.query("update campaigns set archived_at = now() where id = $1", [campaign.id]);
+      await shownAgain(page);
+      await archiveCard.getByRole("button", { name: "Reopen campaign" }).waitFor();
+      await db.query("update campaigns set archived_at = null where id = $1", [campaign.id]);
+      await shownAgain(page);
+      await archiveCard.getByRole("button", { name: "Archive campaign" }).waitFor();
+      refuse();
+      await archiveCard.getByRole("status").getByText(unreachable).waitFor();
+      await page.unroute(archives);
 
       const nameCard = page.getByRole("region", { name: "Name" });
       const name = nameCard.getByLabel("Name", { exact: true });

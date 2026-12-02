@@ -417,9 +417,9 @@ describe("on a server with email", () => {
     const made = await newInvite(server, dm, campaign.id);
     const { context, page } = await signUpToJoin(PHONE, made.link, "Lanterns of Vel");
     try {
-      // The same link again is a new opening, whose preview Join has not shown.
+      // The same link again is a new opening, whose preview Join has not shown. Taking it in moves the address to /join at once, so the heading, not the address, shows Join checked it.
+      assert.equal(new URL(page.url()).pathname, "/signup");
       await takeInLink(page, made.link);
-      await page.waitForURL(`${server.origin}/join`);
       await page.getByRole("heading", { level: 1, name: "Lanterns of Vel" }).waitFor();
       await page.getByRole("link", { name: "Sign up to join" }).waitFor();
     } finally {

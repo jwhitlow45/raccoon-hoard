@@ -29,7 +29,7 @@ const read = (file: string) => readFileSync(new URL(file, import.meta.url), "utf
 function fieldColor(property: "border" | "background"): string {
   const source = read("../components/Field.tsx");
   const style = source.slice(source.indexOf("export const fieldStyle"));
-  const name = style.match(property === "border" ? /border: `1px solid \$\{color\.(\w+)\}`/ : /background: color\.(\w+)/)?.[1];
+  const name = style.match(property === "border" ? /borderColor: color\.(\w+)/ : /background: color\.(\w+)/)?.[1];
   assert.ok(name && name in color, `fieldStyle's ${property} is a theme color`);
   return color[name as keyof typeof color];
 }

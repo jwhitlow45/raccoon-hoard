@@ -511,12 +511,12 @@ function codeOf(err: unknown): unknown {
   return typeof err === "object" && err !== null ? (err as { code?: unknown }).code : undefined;
 }
 
-/** What buildApp() asks its pool before it builds: who the pool logs in as, and what that role may do. */
 /**
- * What the boot check reads as the pool's own role. `owns` counts the owner
- * rows db/schema.sql's role block counts: this database's and shared ones,
- * without large objects, default privileges and temporary objects, which
- * any role can make and which pass no policy (D-261201-111).
+ * What buildApp() asks its pool before it builds: who the pool logs in as,
+ * and what that role may do. `owns` counts the owner rows db/schema.sql's
+ * role block counts: this database's and shared ones, without large
+ * objects, default privileges and temporary objects, which any role can
+ * make and which pass no policy (D-261201-111).
  */
 export const APP_ROLE_CHECK =
   "select current_user as role, r.rolsuper as superuser, r.rolbypassrls as bypassrls, has_schema_privilege('public', 'create') as creates, " +

@@ -278,7 +278,8 @@ function ConfirmStep({
           </Button>
         ) : (
           !lastDm && (
-            <Button kind="primary" aria-busy={busy || undefined} onClick={onAct}>
+            // A screen reader does not read the description the picker gained while it held focus, so the question describes the action too.
+            <Button kind="primary" aria-busy={busy || undefined} aria-describedby={questionId(member.accountId)} onClick={onAct}>
               {roleChangeAction(step.to)}
             </Button>
           )

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { campaignNameProblem, typedNameMatches, type Campaign, type CampaignMember, type Role } from "#shared/campaigns.ts";
 import { Button } from "../components/Button.tsx";
 import { Field, fieldStyle } from "../components/Field.tsx";
@@ -146,13 +146,30 @@ function ArchiveCard({ campaign, change }: { campaign: Campaign; change: Change 
   }
   const shown = message?.archived === campaign.archived ? message : null;
   const statusRef = useRef<HTMLParagraphElement>(null);
+  // The action waiting for its answer, and whether the page has shown the
+  // campaign in the state it asks for and then out of it again, as when the
+  // shell reads the archive and then another DM's reopen. A done answer
+  // after that describes a state the campaign has left, so its words are
+  // dropped, where they would otherwise wait hidden and show if the
+  // campaign came back to it. A refusal's words describe the state the
+  // page shows again then, so they still show.
+  const acting = useRef<{ archive: boolean; reached: boolean; left: boolean } | null>(null);
+  useLayoutEffect(() => {
+    const action = acting.current;
+    if (action === null) return;
+    if (campaign.archived === action.archive) action.reached = true;
+    else if (action.reached) action.left = true;
+  }, [campaign.archived]);
 
   async function act(archive: boolean) {
     if (busy) return;
+    const action = { archive, reached: false, left: false };
+    acting.current = action;
     setBusy(true);
     setMessage(null);
     try {
       await change(() => (archive ? archiveCampaign(campaign.id) : reopenCampaign(campaign.id)));
+      if (action.left) return;
       setMessage({ text: archive ? CAMPAIGN_WORDS.archiveDone : CAMPAIGN_WORDS.reopened, tone: "info", archived: archive });
       // The button that acted gives way to the other one, so focus waits on the words.
       statusRef.current?.focus();
@@ -161,6 +178,7 @@ function ArchiveCard({ campaign, change }: { campaign: Campaign; change: Change 
       setMessage({ text: commonWords(err), tone: "error", archived: !archive });
       statusRef.current?.focus();
     } finally {
+      if (acting.current === action) acting.current = null;
       setBusy(false);
     }
   }
@@ -203,6 +221,8 @@ function stillOn(campaignId: string): boolean {
  */
 function LeaveCard({ campaign, dm, retry }: { campaign: Campaign; dm: boolean; retry: () => void }) {
   const [members, setMembers] = useState<CampaignMember[] | null>(null);
+  // The shell's member count when the members shown were asked for.
+  const [readAt, setReadAt] = useState<number | null>(null);
   // The latest read of the members failed: shown in the step, which keeps the list it read before, if any.
   const [readFailed, setReadFailed] = useState<{ error: unknown } | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -221,10 +241,12 @@ function LeaveCard({ campaign, dm, retry }: { campaign: Campaign; dm: boolean; r
   const load = useCallback(() => {
     if (!dm) return;
     const since = sessionGeneration();
+    const count = campaign.memberCount;
     listMembers(campaign.id).then(
       (list) => {
         if (since !== sessionGeneration()) return;
         setMembers(list);
+        setReadAt(count);
         setReadFailed(null);
       },
       (err: unknown) => {
@@ -233,13 +255,14 @@ function LeaveCard({ campaign, dm, retry }: { campaign: Campaign; dm: boolean; r
         else if (since === sessionGeneration()) setReadFailed({ error: err });
       },
     );
-  }, [campaign.id, dm, retry]);
-  useEffect(load, [load, campaign.memberCount]);
+  }, [campaign.id, campaign.memberCount, dm, retry]);
+  useEffect(load, [load]);
 
   const others = members?.filter((m) => !m.you) ?? [];
   const lastDm = dm && members !== null && !others.some((m) => m.role === "dm");
-  // A list with no one else wins over the shell's count, which a member who left meanwhile has not changed.
-  const alone = dm && (campaign.memberCount <= 1 || (members !== null && others.length === 0));
+  // A list with no one else wins over the shell's count, which a member who left meanwhile has not changed,
+  // but only a list read at that count: one from before a join says nothing of the member who joined.
+  const alone = dm && (campaign.memberCount <= 1 || (members !== null && readAt === campaign.memberCount && others.length === 0));
   // A picked member who has left since is no choice.
   const picked = others.some((m) => m.accountId === heir) ? heir : "";
   // A last_dm refusal's words stand until the picker shows, which says the same above it.

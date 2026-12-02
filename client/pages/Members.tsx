@@ -232,10 +232,10 @@ function InvitePanel({ campaign, retry, made, sent }: { campaign: Campaign; retr
  * section 5.4, Appendix F): an address, and an invite for one person of
  * the role the panel shows, for 7 days, which the server makes when the
  * email's turn comes, so `sent` has the list asked for over the next 2
- * minutes (client/lib/inviteRefresh.ts). It says "Invite sent to dana@example.com."
- * for any address, since the server answers alike whether or not it has
- * an account, and keeps no address, so the list says "Sent by email"
- * alone.
+ * minutes (client/lib/inviteRefresh.ts). It says "Invite sent to
+ * dana@example.com." for any address, since the server answers alike
+ * whether or not it has an account, and keeps no address, so the list says
+ * "Sent by email" alone.
  */
 function EmailInvite({ campaign, role, retry, sent }: { campaign: Campaign; role: Role; retry: () => void; sent: () => void }) {
   const [address, setAddress] = useState("");

@@ -161,7 +161,7 @@ backups and exports.
 | --- | --- | --- |
 | The internet to the front end | Every request and WebSocket message | TLS at the front end, then every check below |
 | The front end to the app | Requests and the client's address | The app believes a forwarded client address only when `TRUST_CF_CONNECTING_IP=1` says the front end overwrites it, as in RaccoonVTT ([clientIp.ts](../server/auth/clientIp.ts)). At `0`, the first request that carries `CF-Connecting-IP` writes one warn line naming the setting, since every visitor then shares the front end's limits ([ratelimit.ts](../server/auth/ratelimit.ts)) |
-| The app to Postgres | Queries | An internal network with nothing else on it, and parameterized SQL, the defense against injected SQL. The app's runtime connections log in as a role of their own (`DATABASE_APP_ROLE`) that owns nothing, belongs to no role and cannot become the owner, under row-level security, which bounds a check the app's own code misses. Only the schema run at boot and the admin command use the owner's login, a superuser in the compose files, and the app refuses to start on a pool that is the owner, a superuser, bypasses row-level security, can create in `public` or owns any object, large objects, default privileges and temporary objects aside ([db.ts](../server/db.ts), [app.ts](../server/app.ts), [tests](../server/appRole.itest.ts), [ownership tests](../server/appRole.itest.ts), [m2-campaigns.md](design/m2-campaigns.md#2-row-level-security)) |
+| The app to Postgres | Queries | An internal network with nothing else on it, and parameterized SQL, the defense against injected SQL. The app's runtime connections log in as a role of their own (`DATABASE_APP_ROLE`) that owns nothing, belongs to no role and cannot become the owner, under row-level security, which bounds a check the app's own code misses. Only the schema run at boot and the admin command use the owner's login, a superuser in the compose files, and the app refuses to start on a pool that is the owner, a superuser, bypasses row-level security, can create in `public` or owns any object, large objects, default privileges and temporary objects aside ([db.ts](../server/db.ts), [app.ts](../server/app.ts), [tests](../server/appRole.itest.ts), [m2-campaigns.md](design/m2-campaigns.md#2-row-level-security)) |
 | The app to the internet | Email, Turnstile checks, images by URL, D&D Beyond characters | An egress proxy with a strict port for named hosts and a public-image port that refuses private addresses, and every response treated as hostile |
 | One campaign to another, one role to another, one audience to another | HTTP actions, WebSocket messages and co-editing updates | The caller's membership row read on every request, one permission module for every action, and one projection per viewer for every read |
 | A share link to its campaign | Reads of the public view | A projection of its own, read only, with no session |
@@ -823,15 +823,19 @@ The app follows the classic principles of Saltzer and Schroeder:
 ### Authorization on every row
 
 - Membership is a row (campaign, account, role), read on every request.
-  Every route gets its actor from one function that takes the campaign from
-  the path and the account from the session and refuses non-members, and
-  every query on campaign data takes its campaign ID from that actor. That
-  function is `requireMember()`, the first step of each campaign route's
-  transaction in the campaign's scope, which answers a member without the
-  role a route needs `403 dm_only`, as a Player or Viewer gets at a DM's
-  rename, archive, reopen or delete
-  ([membership.ts](../server/campaigns/membership.ts),
-  [campaigns.ts](../server/http/campaigns.ts),
+  Every route gets its actor from a membership read that takes the
+  campaign from the path and the account from the session and refuses
+  non-members, and every query on campaign data takes its campaign ID from
+  that actor. The read is `requireMember()`, the first step of each
+  campaign route's transaction in the campaign's scope, which answers a
+  member without the role a route needs `403 dm_only`, as a Player or
+  Viewer gets at a DM's rename, archive, reopen or delete. The one
+  exception is `GET /api/campaigns/:id`, whose first step is
+  `readMembership()`, which reads the role and the campaign in one
+  statement, so a deletion between two reads cannot leave a member with no
+  campaign ([membership.ts](../server/campaigns/membership.ts),
+  [campaigns.ts](../server/campaigns/campaigns.ts),
+  [routes](../server/http/campaigns.ts),
   [tests](../server/http/campaigns.itest.ts),
   [route tests](../server/http/campaignSettings.itest.ts)). A change to
   a campaign takes the campaign's lock and then reads the role again, so a

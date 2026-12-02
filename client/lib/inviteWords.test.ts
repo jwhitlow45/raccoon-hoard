@@ -65,17 +65,23 @@ test("a refused invite has its words, or leaves the page to the shell, which ask
   assert.equal(asked, 3);
 });
 
-test("Day one's link says what is left of it, in whole days, hours or minutes, never longer than it has", () => {
+test("Day one's link says what is left of it, in whole days, hours or minutes, a whole day for the hour before it", () => {
   const now = Date.parse("2026-12-01T12:00:00.000Z");
   const left = (ms: number) => inviteLinkLabel(new Date(now + ms).toISOString(), now);
   const MINUTE = 60_000;
   const HOUR = 60 * MINUTE;
   const DAY = 24 * HOUR;
   assert.equal(left(7 * DAY - 300), "Invite link, good for 7 days", "made a moment ago");
+  // D-261201-114: a new 7-day link says 7 days for its first hour, on a client clock a few minutes fast too, then counts down.
+  assert.equal(left(7 * DAY - 2 * MINUTE), "Invite link, good for 7 days");
+  assert.equal(left(7 * DAY - 59 * MINUTE), "Invite link, good for 7 days");
+  assert.equal(left(7 * DAY - HOUR), "Invite link, good for 6 days");
+  assert.equal(left(7 * DAY - 61 * MINUTE), "Invite link, good for 6 days");
   assert.equal(left(6 * DAY + 23 * HOUR), "Invite link, good for 6 days");
   assert.equal(left(DAY), "Invite link, good for 1 day");
   assert.equal(left(DAY + 20 * HOUR), "Invite link, good for 1 day");
-  assert.equal(left(DAY - MINUTE), "Invite link, good for 23 hours");
+  assert.equal(left(DAY - MINUTE), "Invite link, good for 1 day");
+  assert.equal(left(DAY - HOUR), "Invite link, good for 23 hours");
   assert.equal(left(HOUR + 59 * MINUTE), "Invite link, good for 1 hour");
   assert.equal(left(59 * MINUTE), "Invite link, good for 59 minutes");
   assert.equal(left(MINUTE), "Invite link, good for 1 minute");

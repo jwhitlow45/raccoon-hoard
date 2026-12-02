@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { CampaignInvite, MadeInvite } from "#shared/campaigns.ts";
-import { forgetInvite, forgetMissing, heldInviteIds, madeInvites, rememberMadeInvite, rememberNewCode, shownInvites } from "./madeInvites.ts";
+import { atMoment, forgetInvite, forgetMissing, heldInviteIds, madeInvites, rememberMadeInvite, rememberNewCode, shownInvites } from "./madeInvites.ts";
 import { sessionGeneration, signedIn, signedOut } from "./session.ts";
 
 /** The links and codes a tab made, shown once (docs/design/m2-campaigns.md, section 5.2, D-261201-10). */
@@ -110,4 +110,64 @@ test("a sign-out drops them all, since they belong to the account that made them
   // A new invite after it starts afresh, with no code of the account before.
   rememberMadeInvite("e", made("8"), sessionGeneration());
   assert.equal(madeInvites("e").codes.size, 0);
+});
+
+test("the moment an invite ends is waited for however far off it is, past setTimeout's longest delay, and never early", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: DEC_1 });
+  const longest = 2 ** 31 - 1;
+  // A browser fires a longer delay at once, which the mock timers do not, so each delay asked for is checked against it.
+  const delays: number[] = [];
+  const mocked = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (fn: () => void, ms: number) => {
+    delays.push(ms);
+    return mocked(fn, ms);
+  });
+  const DAY = 24 * 60 * 60 * 1_000;
+  // A 30-day invite's end, past the longest delay a timer keeps.
+  const at = DEC_1 + 30 * DAY;
+  let fired = 0;
+  atMoment(at, () => fired++);
+  t.mock.timers.tick(longest);
+  assert.equal(fired, 0, "not at the longest delay, 24.8 days in");
+  t.mock.timers.tick(at - DEC_1 - longest - 1);
+  assert.equal(fired, 0, "not a moment early");
+  t.mock.timers.tick(1);
+  assert.equal(fired, 1, "at its end");
+  t.mock.timers.tick(30 * DAY);
+  assert.equal(fired, 1, "once");
+
+  // A near end waits its own time, and a cancel stops the wait at any step.
+  let near = 0;
+  atMoment(Date.now() + 5_000, () => near++);
+  t.mock.timers.tick(5_000);
+  assert.equal(near, 1);
+  let cancelled = 0;
+  const cancel = atMoment(Date.now() + 30 * DAY, () => cancelled++);
+  t.mock.timers.tick(longest + 1);
+  cancel();
+  t.mock.timers.tick(30 * DAY);
+  assert.equal(cancelled, 0);
+  assert.ok(delays.length > 0 && delays.every((ms) => ms >= 0 && ms <= longest), "no delay past the longest a browser keeps");
+});
+
+test("a wall clock set back during the wait is waited out, since timers keep a steady clock that it does not move", (t) => {
+  // Timers alone are mocked, and Date.now() reads a wall clock the test moves apart from them, as a correction does.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let wall = DEC_1;
+  t.mock.method(Date, "now", () => wall);
+  const pass = (ms: number) => {
+    wall += ms;
+    t.mock.timers.tick(ms);
+  };
+  const HOUR = 3_600_000;
+  let fired = 0;
+  atMoment(DEC_1 + HOUR, () => fired++);
+  pass(HOUR / 2);
+  wall -= 3 * HOUR;
+  pass(HOUR / 2);
+  assert.equal(fired, 0, "the timer's hour has passed, but the wall clock is 3 hours short of the end");
+  pass(3 * HOUR - 1);
+  assert.equal(fired, 0);
+  pass(1);
+  assert.equal(fired, 1, "at the end by the wall clock");
 });

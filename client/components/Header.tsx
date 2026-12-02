@@ -97,8 +97,13 @@ export function Header({ crumbs, narrow, onMenu, account }: { crumbs: readonly s
 /** The room between two crumbs, which holds their "/". */
 const SEPARATOR = "1em";
 
-/** A crumb's words, which end in an ellipsis when its item is narrower than they are. */
-const crumbText = { flex: "0 1 auto", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } as const;
+/**
+ * A crumb's words, which end in an ellipsis when its item is narrower than
+ * they are. Its flex is set in longhands, as `crumbItem()`'s is, since the
+ * page's own crumb sets `flexBasis` beside both, and a shorthand there
+ * would reset the basis whenever it changed.
+ */
+const crumbText = { flexGrow: 0, flexShrink: 1, flexBasis: "auto", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } as const;
 
 /**
  * A crumb's item: it shrinks by `shrink` beside the others, to about one
@@ -109,5 +114,5 @@ const crumbText = { flex: "0 1 auto", minWidth: 0, overflow: "hidden", textOverf
  */
 function crumbItem(text: string, shrink: number, separator: string) {
   const long = [...text].length > 3;
-  return { display: "flex", flex: `0 ${long ? shrink : 0} auto`, minWidth: long ? `calc(3ch + ${separator})` : 0 } as const;
+  return { display: "flex", flexGrow: 0, flexShrink: long ? shrink : 0, flexBasis: "auto", minWidth: long ? `calc(3ch + ${separator})` : 0 } as const;
 }

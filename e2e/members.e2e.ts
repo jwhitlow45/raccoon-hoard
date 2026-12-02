@@ -157,6 +157,9 @@ describe("a DM's Members, end to end", () => {
       await list.getByText(makeDm).waitFor();
       assert.equal(await focusedLabel(page), "Role of Corin");
       assert.equal(await focusedDescription(page), makeDm);
+      // A screen reader on the picker misses a description that changed under it, so the action carries the question too.
+      await list.getByRole("button", { name: "Make DM" }).focus();
+      assert.equal(await focusedDescription(page), makeDm);
       await list.getByRole("button", { name: "Make DM" }).tap();
       await list.getByText("Corin is now a DM.").waitFor();
       assert.equal(await focusedText(page), "Corin is now a DM.");
@@ -463,6 +466,36 @@ describe("Leave campaign, end to end", () => {
       assert.equal(await focusedId(page), "leaveHeir");
       assert.deepEqual(await card.getByLabel("Who runs it next").locator("option:not([disabled])").allTextContents(), ["Corin", "Dana"]);
       assert.equal((await roles(campaign.id)).Bree, "dm");
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a DM alone whose campaign gains a member gets Leave campaign back, though the next read of the members fails", async () => {
+    const bree = await signedUpAccount(server, { displayName: "Bree" });
+    const corin = await signedUpAccount(server, { email: newAddress("corin"), displayName: "Corin" });
+    const campaign = await newCampaign(server, bree, "The Long Road");
+    const { context, page } = await open(PHONE, `/c/${campaign.id}/settings`, bree);
+    try {
+      const card = page.getByRole("region", { name: "Leave campaign" });
+      const only = "You're the only member, so there's no one to hand it to. Delete the campaign instead.";
+      await card.getByText(only).waitFor();
+      await page.waitForLoadState("networkidle");
+      // The page's own read of the members holds Bree alone. Corin joins, and every read of the members fails from here on.
+      const members = `**/api/campaigns/${campaign.id}/members`;
+      await page.route(members, (route) => route.fulfill({ status: 500, json: { error: "internal" } }));
+      await addMember(campaign.id, corin.email, "player");
+      const failed = page.waitForResponse((r) => r.url().endsWith(`/api/campaigns/${campaign.id}/members`));
+      await shownAgain(page);
+      assert.equal((await failed).status(), 500);
+      await card.getByRole("button", { name: "Leave campaign" }).waitFor();
+      assert.equal(await card.getByText(only).count(), 0, "a list read before the join says nothing of Corin");
+      await card.getByRole("button", { name: "Leave campaign" }).tap();
+      await card.getByRole("button", { name: "Try again" }).waitFor();
+      await page.unroute(members);
+      await card.getByRole("button", { name: "Try again" }).tap();
+      await card.getByRole("button", { name: "Try again" }).waitFor({ state: "detached" });
+      assert.deepEqual(await card.getByLabel("Who runs it next").locator("option:not([disabled])").allTextContents(), ["Corin"]);
     } finally {
       await context.close();
     }
