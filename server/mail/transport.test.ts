@@ -335,6 +335,49 @@ describe("createMailTransport", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("with DEV_MAIL_DIR, a reader polling the folder never meets a .json file half written", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "hoard-dev-mail-"));
+    try {
+      const mailDir = path.join(dir, "mail");
+      const transport = createMailTransport(loadConfig({ NODE_ENV: "test", DATABASE_URL: "postgres://x@localhost/x", DEV_MAIL_DIR: mailDir }));
+      assert.ok(transport);
+      // Large bodies make each write take long enough for the reader to land inside one.
+      const text = "x".repeat(4_000_000);
+      let sending = true;
+      const torn: string[] = [];
+      const reader = (async () => {
+        while (sending) {
+          let names: string[] = [];
+          try {
+            names = readdirSync(mailDir).filter((n) => n.endsWith(".json"));
+          } catch {
+            // The folder appears with the first email.
+          }
+          for (const name of names) {
+            try {
+              JSON.parse(readFileSync(path.join(mailDir, name), "utf8"));
+            } catch {
+              torn.push(name);
+            }
+          }
+          await new Promise((resolve) => setImmediate(resolve));
+        }
+      })();
+      // Settled, never rejected, so the reader always stops before the folder goes.
+      const sent = await Promise.allSettled(Array.from({ length: 12 }, (_, i) => transport.send({ to: TO, email: { subject: `mail ${i}`, text } })));
+      sending = false;
+      await reader;
+      transport.close();
+      assert.deepEqual(sent.filter((s) => s.status === "rejected"), []);
+      assert.deepEqual(torn, []);
+      const names = readdirSync(mailDir);
+      assert.equal(names.filter((n) => n.endsWith(".json")).length, 12);
+      assert.deepEqual(names.filter((n) => !n.endsWith(".json")), [], "no partial file is left behind");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 /** Collects everything written to the console, where nodemailer's logger writes, until the returned function runs. */

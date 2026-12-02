@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import nodemailer, { type SendMailOptions, type SMTPTransportOptions } from "nodemailer";
 import { normalizeEmail } from "#shared/accounts.ts";
@@ -116,6 +116,10 @@ export function smtpTransport(config: Pick<Config, "SMTP_FROM">, options: SMTPTr
  * message would break across lines. The files hold live links, so the
  * folder it makes and every file are its user's alone, whatever the
  * umask, as a folder under a shared `/tmp` needs.
+ *
+ * Each file is written under a name that does not end in `.json` and then
+ * renamed, which is atomic within a folder, so a reader that polls the
+ * folder for `.json` files never meets one half written.
  */
 function devMailDir(config: Config, dir: string): MailTransport {
   const transport = nodemailer.createTransport({ jsonTransport: true, disableFileAccess: true, disableUrlAccess: true });
@@ -125,7 +129,9 @@ function devMailDir(config: Config, dir: string): MailTransport {
       const info = await transport.sendMail(messageOf(config, mail));
       await mkdir(dir, { recursive: true, mode: 0o700 });
       const name = `${Date.now()}-${String(++written).padStart(6, "0")}-${randomUUID()}.json`;
-      await writeFile(path.join(dir, name), `${info.message}\n`, { flag: "wx", mode: 0o600 });
+      const partial = path.join(dir, `${name}.part`);
+      await writeFile(partial, `${info.message}\n`, { flag: "wx", mode: 0o600 });
+      await rename(partial, path.join(dir, name));
     },
     close: () => transport.close(),
   };
