@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { Component, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import type { Role } from "#shared/campaigns.ts";
 import { keptFields, type Page } from "#shared/pages.ts";
 import { PAGE_TYPE_KEYS, PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
@@ -11,12 +11,55 @@ import { Link } from "../components/Link.tsx";
 import { MARK_ICONS } from "../components/MarkedName.tsx";
 import { PageBody } from "../components/PageBody.tsx";
 import { PropertiesPanel } from "../components/PropertiesPanel.tsx";
+import type { StatusLine } from "../editor/PageEditor.tsx";
 import { commonWords } from "../lib/accountWords.ts";
+import { dropKept, keepText, keptKey } from "../lib/keptText.ts";
+import { sessionGeneration } from "../lib/session.ts";
 import { editable, shownPage, textOf, TITLE, typeChanging, type PageState } from "../lib/pageState.ts";
 import { usePageStore, type PageStore } from "../lib/pageStore.ts";
 import { changeTypeWords, chipWords, markOf, PAGE_WORDS, statusWords } from "../lib/pageWords.ts";
 import { sectionOfType, sectionPath } from "../lib/sections.ts";
 import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
+
+/**
+ * The editor, in a chunk of its own that loads when a page opens, so the
+ * app's first load carries no TipTap (docs/design/m3-pages.md, section
+ * 5.4). The body draws as plain paragraphs until it arrives.
+ */
+const PageEditor = lazy(() => import("../editor/PageEditor.tsx"));
+
+/** The line over a page's text when the editor's code could not load (D-261202-35). */
+const EDITOR_FAILED = "The editor couldn't load, so this page shows read only. Reload to edit it.";
+
+/**
+ * The page's text read only, with a line and **Reload**, when the editor's
+ * chunk fails to load, as after a deploy removed the tab's old one or on a
+ * flaky connection, rather than a blank app (M3C-OPUS-4, D-261202-35). It
+ * never reloads by itself: a reload could loop on a broken deploy, and the
+ * title's and the fields' unsaved typing would go without a word. Once the
+ * chunk failed, only a reload brings the editor back: `lazy()` keeps its
+ * failed load, so another page's boundary meets the same failure.
+ */
+class EditorBoundary extends Component<{ body: unknown; children: ReactNode }, { failed: boolean }> {
+  override state = { failed: false };
+
+  static getDerivedStateFromError(): { failed: boolean } {
+    return { failed: true };
+  }
+
+  override render(): ReactNode {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: space(3) }}>
+        <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: space(3), padding: space(3), borderRadius: radius.md, border: `1px solid ${color.controlBorder}`, background: color.surfaceRaised }}>
+          <p style={{ margin: 0, flex: "1 1 240px", lineHeight: leading.body, overflowWrap: "anywhere" }}>{EDITOR_FAILED}</p>
+          <Button onClick={() => location.reload()}>Reload</Button>
+        </div>
+        <PageBody body={this.props.body} />
+      </div>
+    );
+  }
+}
 
 /** The width from which the properties panel stands at the right of the body (docs/design/m3-pages.md, section 8). */
 const WIDE = "(width >= 1024px)";
@@ -44,14 +87,23 @@ function useWide(): boolean {
  * its writes is one store (client/lib/pageStore.ts), told each change of
  * `role` and `archived`: a demotion hides the page at once until it is
  * read again, and a change that keeps the page writable keeps its drafts
- * (M3B-SEC-01, M3B-ASTRA-09).
+ * (M3B-SEC-01, M3B-ASTRA-09). The editor's body saves and reads go through
+ * the same store, in the same queue (section 5.5).
  */
 export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, shown, retry }: { campaignId: string; pageId: string; role: Role; archived: boolean; dmCount: number; narrow: boolean; shown: (page: { type: PageType; title: string } | null) => void; retry: () => void }) {
   const { store, state } = usePageStore(campaignId, pageId, { role, archived }, retry);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<StatusLine | null>(null);
   const wide = useWide();
   const page = state === null ? null : shownPage(state);
   useEffect(() => shown(page ? { type: page.type, title: page.title } : null), [page?.type, page?.title]);
+  // Text an editor kept unsaved goes with the page once it is no longer there. Another sign-in taking this one over
+  // clears all of it from the takeover itself (client/lib/keptText.ts).
+  const keepKey = keptKey(campaignId, pageId);
+  const gone = state?.view === "gone";
+  useEffect(() => {
+    if (gone) dropKept(keepKey, sessionGeneration());
+  }, [gone, keepKey]);
 
   if (state?.sessionChanged) {
     return (
@@ -115,8 +167,34 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
             </span>
           )}
           <AudienceChip kind="only">{chipWords(page.audience)}</AudienceChip>
+          {/* The save status (section 5.5), read out as it changes. Its name says what it is without "Status", the field's label. */}
+          <span role="status" aria-label="Autosave" style={{ marginLeft: "auto", display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: space(2), color: saveStatus?.tone === "warning" ? color.dangerText : color.textMuted }}>
+            {saveStatus && <span style={{ whiteSpace: "nowrap" }}>{saveStatus.words}</span>}
+            {saveStatus?.detail && <span>{saveStatus.detail}</span>}
+          </span>
         </div>
-        <PageBody body={page.body} />
+        <EditorBoundary key={page.id} body={page.body}>
+          <Suspense fallback={<PageBody body={page.body} />}>
+            <PageEditor
+              key={page.id}
+              page={page}
+              canEdit={canEdit}
+              narrow={narrow}
+              read={() => store.readNow()}
+              saveBody={(req, signal, after) => store.saveBody(req, signal, after)}
+              beforeClose={(run) => store.beforeClose(run)}
+              onStatus={setSaveStatus}
+              campaignMoved={retry}
+              keepKey={keepKey}
+              keep={(entry, signIn) => {
+                // Asked as the editor closes, once its last saves are answered: the store says then whether the page is still there.
+                const now = store.snapshot();
+                if (entry === null || now.sessionChanged || now.view === "gone") dropKept(keepKey, signIn);
+                else keepText(keepKey, entry, signIn);
+              }}
+            />
+          </Suspense>
+        </EditorBoundary>
         {!wide && panel}
       </article>
       {wide && <div style={{ flex: "0 0 280px", minWidth: 0 }}>{panel}</div>}

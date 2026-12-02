@@ -1,0 +1,43 @@
+import { z } from "zod";
+// Sets zod's jitless mode before the schemas below are made (shared/accounts.ts says why).
+import "../accounts.ts";
+import type { LinkMap } from "../pages.ts";
+import { BODY_MAX_HANDLES } from "./check.ts";
+
+/*
+ * A body save as the client sends it and the server answers it
+ * (docs/design/m3-pages.md, sections 4 and 5.5). The document itself is
+ * checked by `checkBody()`, which this schema leaves to it.
+ */
+
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/** The highest revision a save may start from, so the next one still fits Postgres's `int`. */
+export const BODY_REV_MAX = 2_147_483_646;
+
+/**
+ * `POST .../pages/:pageId/body`: the revision the save starts from, a new
+ * random save ID, the document, and each new link's target page by its
+ * handle. A save whose answer was lost is sent again unchanged, and the
+ * server knows it by its save ID.
+ */
+export const SaveBodyRequest = z.object({
+  baseRev: z.number().int().min(0).max(BODY_REV_MAX),
+  saveId: z.string().regex(UUID_V4).transform((id) => id.toLowerCase()),
+  doc: z.unknown(),
+  newLinks: z
+    .record(z.string().regex(UUID_V4), z.string().regex(UUID_V4))
+    .refine((links) => Object.keys(links).length <= BODY_MAX_HANDLES, "at most 500 new links")
+    .default({}),
+});
+export type SaveBodyInput = z.input<typeof SaveBodyRequest>;
+
+/** The save route's answer: the revision the body now has, and the page's link map, projected when it answers. */
+export type SaveBodyAnswer = { bodyRev: number; links: LinkMap };
+
+/**
+ * The save route's body limit (section 7): a body at its most, with room
+ * for the save's other fields and for JSON escapes the canonical form
+ * leaves out. Every other route keeps milestone 1's 64 KiB.
+ */
+export const SAVE_REQUEST_MAX_BYTES = 384 * 1024;

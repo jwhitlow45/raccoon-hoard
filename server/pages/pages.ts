@@ -130,7 +130,7 @@ function capOf(audience: Audience, config: PageDeps["config"]): { pages: number;
 }
 
 /** What a write reads of its page under the row's lock. Never its text: answers come from project.ts. */
-type LockedPage = { id: string; type: PageType; audience: Audience; ownerId: string | null; textBytes: number; trashed: boolean };
+export type LockedPage = { id: string; type: PageType; audience: Audience; ownerId: string | null; textBytes: number; trashed: boolean };
 
 /**
  * The page, read `for no key update` under W, so two changes to one page
@@ -167,7 +167,7 @@ async function storedFields(tx: Queryable, campaignId: string, pageId: string): 
  * back with `409 page_space`, so a write that shrinks a page always passes
  * and the refusal counts only the asker's own audience (D-261202-29).
  */
-async function storeBytes(tx: Queryable, deps: PageDeps, campaignId: string, page: Pick<LockedPage, "id" | "audience" | "ownerId" | "textBytes">): Promise<void> {
+export async function storeBytes(tx: Queryable, deps: PageDeps, campaignId: string, page: Pick<LockedPage, "id" | "audience" | "ownerId" | "textBytes">): Promise<void> {
   const stored = await tx.query<{ text_bytes: number }>("update pages set text_bytes = hoard_page_bytes(id) where campaign_id = $1 and id = $2 returning text_bytes", [campaignId, page.id]);
   const after = stored.rows[0]?.text_bytes;
   // The page is this transaction's own or held under its row's lock, so the update touches it.

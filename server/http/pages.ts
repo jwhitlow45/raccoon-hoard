@@ -1,12 +1,15 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import { BODY_MAX_BYTES, checkBody } from "#shared/editor/check.ts";
+import { SAVE_REQUEST_MAX_BYTES, SaveBodyRequest, type SaveBodyAnswer } from "#shared/editor/save.ts";
 import { ChangeTypeBody, NewPageBody, PAGE_SESSION_HEADER, PageListQuery, PropertiesBody, type LinkMap, type Page, type PageListRow, type PageProperties } from "#shared/pages.ts";
 import { HttpError, parseBody, requireBoundSession } from "../auth/http.ts";
 import { afterCommit } from "../auth/tx.ts";
 import { requireMember } from "../campaigns/membership.ts";
 import { isUuid, withScope } from "../campaigns/scope.ts";
 import type { FreeDisk } from "../disk.ts";
+import { isDataError, saveBody } from "../pages/body.ts";
 import { changeType, createPage, retryIfRoleMoved, setProperties, type PageDeps } from "../pages/pages.ts";
-import { projectList, projectPage, projectProperties } from "../pages/project.ts";
+import { projectLinks, projectList, projectPage, projectProperties } from "../pages/project.ts";
 import { PageWrites } from "../pages/writes.ts";
 import type { AuthDeps } from "./deps.ts";
 
@@ -29,11 +32,11 @@ function pageIdOf(req: FastifyRequest): string {
 }
 
 /**
- * Pages (docs/design/m3-pages.md, sections 4, 5.2, 5.3 and 5.9): a type's
- * list, a new page, one page, and a writer's changes to its properties and
- * type. Every route first checks that the request names the session its
- * cookie does (`409 session_changed`, D-261202-34), then runs in one
- * `withScope()` transaction in campaign
+ * Pages (docs/design/m3-pages.md, sections 4, 5.2, 5.3, 5.5 and 5.9): a
+ * type's list, a new page, one page, and a writer's changes to its body,
+ * its properties and its type. Every route first checks that the request
+ * names the session its cookie does (`409 session_changed`, D-261202-34),
+ * then runs in one `withScope()` transaction in campaign
  * scope, reads start with `requireMember()`, and writes with
  * `requireWriter()`, the campaign's lock in shared mode and the write
  * right read again (server/pages/writer.ts). Every answer that carries
@@ -85,6 +88,38 @@ export async function registerPageRoutes(app: FastifyInstance, deps: AuthDeps, o
         if (!page) throw new HttpError(404, "not_found");
         return { page };
       });
+    });
+
+    // The body save (section 5.5). It takes a larger body than any other
+    // route, and checks the document with `checkBody()` before its
+    // transaction, once the session and the write limit have passed, so a
+    // request nobody may make costs no check. The session binding comes
+    // first of all, so a save from a screen another sign-in replaced is
+    // refused before anything of it is read (D-261202-34). A save writes no
+    // log line.
+    r.post("/api/campaigns/:id/pages/:pageId/body", { bodyLimit: SAVE_REQUEST_MAX_BYTES }, async (req): Promise<SaveBodyAnswer> => {
+      const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
+      const input = parseBody(SaveBodyRequest, req.body);
+      const actor = actorOf(session.accountId, req);
+      const pageId = pageIdOf(req);
+      writes.take(session.sessionId, req.log);
+      const checked = checkBody(input.doc);
+      if (!checked.ok) {
+        if (checked.problem === "too_big") throw new HttpError(400, "page_too_big", { extra: { bytes: checked.bytes, max: BODY_MAX_BYTES } });
+        throw new HttpError(400, "invalid_body", { extra: { field: "doc" } });
+      }
+      try {
+        return await withScope(pool, actor, async (tx) => {
+          const bodyRev = await saveBody(tx, pageDeps, actor, pageId, { baseRev: input.baseRev, saveId: input.saveId, doc: checked.doc });
+          return { bodyRev, links: await projectLinks(tx, actor.campaign, pageId) };
+        });
+      } catch (err) {
+        // The check keeps every string storable, so a data error means one
+        // got past it. It is the body's fault, so it answers as a refusal,
+        // which the editor never sends again (D-261201-99).
+        if (isDataError(err)) throw new HttpError(400, "invalid_body", { extra: { field: "doc" } });
+        throw err;
+      }
     });
 
     r.post("/api/campaigns/:id/pages/:pageId/properties", async (req): Promise<{ properties: PageProperties; links: LinkMap }> => {

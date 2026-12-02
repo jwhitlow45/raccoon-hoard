@@ -1,0 +1,72 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { editorSchema, schemaShape } from "./schema.ts";
+
+/*
+ * The editor's schema pinned node by node, mark by mark and attribute by
+ * attribute (docs/design/m3-pages.md, section 5.4, Appendix C), so a TipTap
+ * update that adds a node, a mark or an attribute fails here until it is
+ * bounded on purpose in check.ts. client/editor/schema.test.ts holds the
+ * editor's own schema to the same shape.
+ */
+
+const block = { group: "block", inline: false, atom: false, marks: null, attrs: {} };
+const plain = { group: "", inline: false, atom: false, marks: null, attrs: {} };
+
+/** Appendix C's schema without `pageMention` and `pageLink`, which commit 5 adds. */
+const PINNED = {
+  nodes: {
+    doc: { ...plain, content: "block+" },
+    paragraph: { ...block, content: "inline*" },
+    blockquote: { ...block, content: "block+" },
+    bulletList: { ...block, group: "block list", content: "listItem+" },
+    orderedList: { ...block, group: "block list", content: "listItem+", attrs: { start: 1 } },
+    listItem: { ...plain, content: "paragraph block*" },
+    taskList: { ...block, group: "block list", content: "taskItem+" },
+    taskItem: { ...plain, content: "paragraph block*", attrs: { checked: false } },
+    heading: { ...block, content: "inline*", attrs: { level: 1 } },
+    horizontalRule: { ...block, content: "" },
+    hardBreak: { ...plain, group: "inline", inline: true, content: "" },
+    text: { ...plain, group: "inline", content: "" },
+    table: { ...block, content: "tableRow+" },
+    tableRow: { ...plain, content: "(tableCell | tableHeader)*" },
+    tableHeader: { ...plain, content: "block+", attrs: { colspan: 1, rowspan: 1, colwidth: null } },
+    tableCell: { ...plain, content: "block+", attrs: { colspan: 1, rowspan: 1, colwidth: null } },
+  },
+  marks: {
+    bold: { excludes: null, attrs: {} },
+    italic: { excludes: null, attrs: {} },
+    link: { excludes: null, attrs: { href: null } },
+  },
+};
+
+test("the schema both sides build from shared/editor/extensions.ts is Appendix C's, node by node, mark by mark and attribute by attribute", () => {
+  const shape = schemaShape(editorSchema);
+  assert.deepEqual(Object.keys(shape.nodes).sort(), Object.keys(PINNED.nodes).sort());
+  assert.deepEqual(Object.keys(shape.marks).sort(), Object.keys(PINNED.marks).sort());
+  for (const [name, node] of Object.entries(PINNED.nodes)) assert.deepEqual(shape.nodes[name], node, name);
+  for (const [name, mark] of Object.entries(PINNED.marks)) assert.deepEqual(shape.marks[name], mark, name);
+});
+
+test("the schema loads with no DOM, as the server needs", () => {
+  assert.equal(typeof (globalThis as { document?: unknown }).document, "undefined");
+  assert.ok(editorSchema.nodes.doc);
+});
+
+/** The attributes a node's first parse rule reads from an element, as ProseMirror's parser asks for them when HTML is pasted. */
+function parsed(node: string, attrs: Record<string, string>): unknown {
+  const rule = editorSchema.nodes[node]?.spec.parseDOM?.at(-1);
+  assert.ok(rule && "tag" in rule && rule.getAttrs, node);
+  const element = { getAttribute: (name: string) => attrs[name] ?? null, hasAttribute: (name: string) => name in attrs, style: {}, closest: () => null, parentElement: null, children: [], textContent: "x" };
+  return rule.getAttrs(element as never);
+}
+
+test("pasted HTML's attributes are read into their bounds, so a paste never makes a body the check refuses", () => {
+  assert.deepEqual(parsed("orderedList", { start: "5", type: "a" }), { start: 5 });
+  for (const start of ["100001", "-1", "1e3", "abc", ""]) assert.deepEqual(parsed("orderedList", { start }), { start: 1 }, start);
+  // TipTap leaves out an attribute read as null, so the node takes its default.
+  assert.deepEqual(parsed("tableCell", { colspan: "3", rowspan: "2", align: "right" }), { colspan: 3, rowspan: 2 });
+  assert.deepEqual(parsed("tableHeader", { colspan: "21", rowspan: "101" }), { colspan: 1, rowspan: 1 });
+  assert.deepEqual(parsed("tableCell", { colspan: "2", colwidth: "120,130" }), { colspan: 2, rowspan: 1, colwidth: [120, 130] });
+  for (const colwidth of ["120", "120,abc", "19,30", "120,2001"]) assert.deepEqual(parsed("tableCell", { colspan: "2", colwidth }), { colspan: 2, rowspan: 1 }, colwidth);
+});

@@ -3,6 +3,7 @@ import { cleanTitle, fieldValue, pageTitleProblem, textFieldProblem, type FieldV
 import { fieldOf, OTHER_NAMES, type PageType } from "#shared/pageTypes.ts";
 import { wellFormed } from "#shared/wellFormed.ts";
 import { ApiError } from "./api.ts";
+import type { SaveRequest } from "./autosave.ts";
 import { fieldGoneWords, pageReadWords, pageRefusal, textProblemWords, titleProblemWords } from "./pageWords.ts";
 
 /**
@@ -45,6 +46,13 @@ import { fieldGoneWords, pageReadWords, pageRefusal, textProblemWords, titleProb
  *   the server answers to a request named for a session the cookie no
  *   longer is, so the page says another sign-in took over and keeps
  *   nothing it read (M3B-ASTRA-06, D-261202-34, M3B-ASTRA-18).
+ * - **The body.** The editor's saves are writes in the same queue
+ *   (section 5.5), so a body save never overlaps a read or another write,
+ *   waits behind a membership change's read, and goes with the other
+ *   writes when the page can no longer be written, and with them when the
+ *   screen closes. The editor builds each from its own document and
+ *   handles its own refusals, so its answer only sets the body, its
+ *   revision and the links on `server`.
  */
 
 /** The draft key of the title. No type has a field of that key. */
@@ -74,7 +82,14 @@ export type Op =
   | { id: number; epoch: number; kind: "read"; check?: GoneCheck }
   | { id: number; epoch: number; kind: "set"; key: string; value: string | number | null; version: number }
   | { id: number; epoch: number; kind: "names"; edit: { remove: string } | { add: string; version: number } }
-  | { id: number; epoch: number; kind: "type"; to: PageType };
+  | { id: number; epoch: number; kind: "type"; to: PageType }
+  /**
+   * `ask` is the store's own number for the editor's call, which its answer
+   * settles. `follows` names the body save this one was handed over behind
+   * as the screen closed: once that save is stored, this one builds on its
+   * revision (D-261202-33).
+   */
+  | { id: number; epoch: number; kind: "body"; req: SaveRequest; ask: number; follows?: string };
 
 export type PageState = {
   /** The last ID or version given out. */
@@ -110,7 +125,8 @@ export type PageState = {
   ended: boolean;
 };
 
-export type Outcome = { page: Page } | { properties: PageProperties; links: LinkMap } | { error: unknown };
+/** A body save's answer carries the body it sent, since the route answers only the revision and the links. */
+export type Outcome = { page: Page } | { properties: PageProperties; links: LinkMap } | { bodySaved: { body: unknown; bodyRev: number }; links: LinkMap } | { error: unknown };
 
 export type PageEvent =
   | { type: "read" }
@@ -122,6 +138,7 @@ export type PageEvent =
   | { type: "submitName" }
   | { type: "removeName"; name: string }
   | { type: "changeType"; to: PageType }
+  | { type: "saveBody"; req: SaveRequest; ask: number; follows?: string }
   | { type: "membership"; role: Role; archived: boolean }
   | { type: "close" }
   | { type: "sending"; id: number }
@@ -130,7 +147,7 @@ export type PageEvent =
   | { type: "end" };
 
 /** What a queued op sends: a read, a properties write, or **Change type**. */
-export type Request = { kind: "read" } | { kind: "write"; body: PropertiesInput } | { kind: "retype"; to: PageType };
+export type Request = { kind: "read" } | { kind: "write"; body: PropertiesInput } | { kind: "retype"; to: PageType } | { kind: "body"; req: SaveRequest; ask: number };
 
 export function initialPage(membership: Membership): PageState {
   return {
@@ -290,6 +307,7 @@ export function requestOf(state: PageState, op: Op): Request | null {
   if (op.kind === "read") return { kind: "read" };
   if (state.server === null) return null;
   if (op.kind === "type") return { kind: "retype", to: op.to };
+  if (op.kind === "body") return { kind: "body", req: op.req, ask: op.ask };
   if (op.kind === "set") return { kind: "write", body: op.key === TITLE ? { title: asText(op.value) } : { fields: { [op.key]: op.value } } };
   const names = applyNames(otherNamesOf(state.server), op.edit);
   return names === null ? null : { kind: "write", body: { otherNames: names } };
@@ -329,6 +347,9 @@ export function reducePage(state: PageState, event: PageEvent): PageState {
     case "changeType":
       if (!editable(state)) return state;
       return enqueue({ ...state, typeError: null }, { kind: "type", to: event.to });
+    case "saveBody":
+      if (!mayQueue(state)) return state;
+      return enqueue(state, { kind: "body", req: event.req, ask: event.ask, ...(event.follows === undefined ? {} : { follows: event.follows }) });
     case "membership":
       return membershipChanged(state, event.role, event.archived);
     case "close": {
@@ -430,9 +451,25 @@ function withServer(state: PageState, page: Page): PageState {
   return { ...state, server: page, drafts };
 }
 
+/**
+ * A body save handed over behind `saveId` as the screen closed builds on
+ * the revision that save was stored as, as every write is built from the
+ * last answer when its turn comes. One whose predecessor was not stored
+ * keeps that save's base, and carries its body too, since each save carries
+ * the whole body (D-261202-33).
+ */
+function followUp(state: PageState, saveId: string, bodyRev: number): PageState {
+  if (!state.queue.some((o) => o.kind === "body" && o.follows === saveId)) return state;
+  return { ...state, queue: state.queue.map((o) => (o.kind === "body" && o.follows === saveId ? { ...o, req: { ...o.req, baseRev: bodyRev } } : o)) };
+}
+
 function answered(state: PageState, op: Op, outcome: Outcome): PageState {
   if ("error" in outcome) return refused(state, op, outcome.error);
   if ("page" in outcome) return readAnswered(state, op, outcome.page);
+  if ("bodySaved" in outcome) {
+    const next = op.kind === "body" ? followUp(state, op.req.saveId, outcome.bodySaved.bodyRev) : state;
+    return next.server === null ? next : withServer(next, { ...next.server, ...outcome.bodySaved, links: outcome.links });
+  }
   if (state.server === null) return state;
   let next = withServer(state, { ...state.server, ...outcome.properties, links: outcome.links });
   if (op.kind === "set") {
@@ -501,6 +538,8 @@ function refused(state: PageState, op: Op, error: unknown): PageState {
   }
   const words = pageRefusal(error, { change: true });
   let next = movedOn(error) ? reducePage(state, { type: "read" }) : state;
+  // The editor says why its own save was refused.
+  if (op.kind === "body") return next;
   if (op.kind === "type") return { ...next, typeError: words };
   // A refused name stays submitted, as a refused field does: an edit to it sends it again, so a blur after the
   // refusal does not.

@@ -29,6 +29,7 @@ let generation = 0;
 /** The session this tab loaded under, by the sign-in it belongs to (docs/design/m3-pages.md, D-261202-34, M3B-SEC-13). */
 let loaded: { generation: number; sessionId: string } | null = null;
 const listeners = new Set<() => void>();
+const signInListeners = new Set<() => void>();
 
 function set(next: SessionState): void {
   state = next;
@@ -52,6 +53,18 @@ export function useSession(): SessionState {
 /** The sign-in this device is on now. A request takes it when it starts and hands it back with its answer. */
 export function sessionGeneration(): number {
   return generation;
+}
+
+/** Calls `listener` each time a new sign-in starts: a sign-in, a sign-out, or a failed sign-out's account back. Answers how to stop. */
+export function onNewSignIn(listener: () => void): () => void {
+  signInListeners.add(listener);
+  return () => signInListeners.delete(listener);
+}
+
+/** Starts a new sign-in. What was kept for the one before it, as text an editor could not save, goes with it at once. */
+function nextSignIn(): void {
+  generation++;
+  for (const listener of [...signInListeners]) listener();
 }
 
 /** Asks the server for both. A failure of either shows the page that says so, with a way to try again. */
@@ -87,7 +100,7 @@ export function loadedSessionId(): string | null {
 
 /** This device just signed in or signed up as `account`. */
 export function signedIn(account: Account): void {
-  generation++;
+  nextSignIn();
   if (state.status === "ready") set({ status: "ready", config: state.config, account });
 }
 
@@ -99,7 +112,7 @@ export function signedIn(account: Account): void {
  */
 export function signedOut(since: number = generation): void {
   if (since !== generation) return;
-  generation++;
+  nextSignIn();
   if (state.status === "ready") set({ status: "ready", config: state.config, account: null });
 }
 
@@ -112,7 +125,7 @@ export function signedOut(since: number = generation): void {
  */
 export function signOutFailed(account: Account, words: string, since: number): void {
   if (since !== generation) return;
-  generation++;
+  nextSignIn();
   if (state.status === "ready") set({ status: "ready", config: state.config, account, signOutFailed: words });
 }
 

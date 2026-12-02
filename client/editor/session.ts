@@ -1,0 +1,277 @@
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { checkBody } from "#shared/editor/check.ts";
+import { Autosave, type Halt, type Prepared, type SaveOutcome, type SaveRequest, type SaveStatus, type Temporary } from "../lib/autosave.ts";
+import { saveFailure } from "../lib/saveOutcome.ts";
+
+/*
+ * One editable page's autosave in a tab (docs/design/m3-pages.md, section
+ * 5.5): the rules of client/lib/autosave.ts with real timers, requests,
+ * and the browser's connection and visibility. Only the tab that holds the
+ * page's Web Lock makes one.
+ */
+
+/** How long a save waits for an answer before it counts as none. */
+const ANSWER_MS = 30_000;
+
+/** How long a handoff waits for the holder's saves before the holder keeps the page. */
+const FLUSH_MS = 10_000;
+
+export type SessionView = { status: SaveStatus; halt: Halt | null; waiting: { why: Temporary; at: number } | null; bytes: number | null };
+
+export type SessionOptions = {
+  rev: number;
+  doc: ProseMirrorNode;
+  /** Whether the sign-in that opened the page still stands: false once this device signed out or signed in again. */
+  signedIn: () => boolean;
+  /** The session on this device ended elsewhere. */
+  signedOut: () => void;
+  /**
+   * Sends a save: the page screen's, one write in the queue of the page's
+   * reads and writes (client/lib/pageStore.ts). `after` is the save out
+   * that a closing editor's last edits follow.
+   */
+  send: (req: SaveRequest, signal: AbortSignal, after: SaveRequest | null) => Promise<unknown>;
+  now?: () => number;
+};
+
+export class PageSession {
+  private readonly auto: Autosave<ProseMirrorNode>;
+  private readonly opts: SessionOptions;
+  private readonly listeners = new Set<() => void>();
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private disposed = false;
+  /** Set when the page screen closes or the editor gives the page up: nothing more is sent. */
+  private closed = false;
+  /** The last save sent, settled with what its answer meant once it is answered. */
+  private last: Promise<SaveOutcome | null> = Promise.resolve(null);
+  /** The request of the last save sent, to tell whether it carried the editor's document. */
+  private lastReq: SaveRequest | null = null;
+  /** The editor's document now. */
+  private doc: ProseMirrorNode;
+  /** The highest revision any of this session's saves was stored as, answers after the close counted. */
+  private storedRev: number;
+  /** What the close settles with, once asked. */
+  private closing: Promise<SaveOutcome | null> | null = null;
+  /** Each save sent and not yet answered, by the signal that gives it up. */
+  private readonly out = new Set<AbortController>();
+  private bytes: number | null = null;
+  private readonly onOnline = () => this.event((now) => this.auto.connection(navigator.onLine, now));
+  private readonly onVisible = () => document.visibilityState === "visible" && this.event((now) => this.auto.visible(now));
+
+  constructor(opts: SessionOptions) {
+    this.opts = opts;
+    this.doc = opts.doc;
+    this.storedRev = opts.rev;
+    this.auto = new Autosave<ProseMirrorNode>({
+      rev: opts.rev,
+      doc: opts.doc,
+      same: (a, b) => a.eq(b),
+      prepare: (doc) => this.prepare(doc),
+      newId: () => crypto.randomUUID(),
+      live: () => !this.closed && opts.signedIn(),
+    });
+    this.auto.connection(navigator.onLine, this.now());
+    addEventListener("online", this.onOnline);
+    addEventListener("offline", this.onOnline);
+    document.addEventListener("visibilitychange", this.onVisible);
+  }
+
+  private now(): number {
+    return this.opts.now?.() ?? Date.now();
+  }
+
+  /** `checkBody()` on the editor's document, keeping its size for the size note. */
+  private prepare(doc: ProseMirrorNode): Prepared {
+    const checked = checkBody(doc.toJSON());
+    if (checked.ok) {
+      this.bytes = checked.bytes;
+      return { ok: true, doc: checked.doc };
+    }
+    if (checked.problem === "too_big") {
+      this.bytes = checked.bytes;
+      return { ok: false, problem: "too_big", bytes: checked.bytes };
+    }
+    return { ok: false, problem: "invalid" };
+  }
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  /** What the page shows of the session now. A new object only when something changed, as useSyncExternalStore asks. */
+  private snapshot: SessionView = { status: "saved", halt: null, waiting: null, bytes: null };
+  readonly view = (): SessionView => this.snapshot;
+
+  private emit(): void {
+    const next: SessionView = { status: this.auto.status(), halt: this.auto.halted(), waiting: this.auto.waiting(), bytes: this.bytes };
+    const same = next.status === this.snapshot.status && next.halt === this.snapshot.halt && next.waiting?.at === this.snapshot.waiting?.at && next.waiting?.why === this.snapshot.waiting?.why && next.bytes === this.snapshot.bytes;
+    if (!same) this.snapshot = next;
+    for (const listener of this.listeners) listener();
+  }
+
+  /** Something happened: apply it, send what is due, and tell the page. */
+  private event(apply: (now: number) => void): void {
+    if (this.disposed) return;
+    apply(this.now());
+    this.pump();
+    this.emit();
+  }
+
+  /** The editor's document changed. */
+  edited(doc: ProseMirrorNode): void {
+    this.doc = doc;
+    this.event((now) => this.auto.edited(doc, now));
+  }
+
+  /** **Keep my version** after a conflict. */
+  keepMine(): void {
+    this.event((now) => this.auto.keepMine(now));
+  }
+
+  /** Sends the save that is due, and sets a timer for the next one. */
+  private pump(): void {
+    clearTimeout(this.timer);
+    const now = this.now();
+    const req = this.auto.take(now);
+    if (req) this.last = this.send(req);
+    const due = this.auto.dueAt();
+    if (due !== null) this.timer = setTimeout(() => this.event(() => undefined), Math.max(0, due - now));
+  }
+
+  private async send(req: SaveRequest, after: SaveRequest | null = null): Promise<SaveOutcome> {
+    this.lastReq = req;
+    const abort = new AbortController();
+    this.out.add(abort);
+    const late = setTimeout(() => abort.abort(), ANSWER_MS);
+    let outcome: SaveOutcome;
+    try {
+      const answer = (await this.opts.send(req, abort.signal, after)) as { bodyRev?: unknown };
+      outcome = typeof answer?.bodyRev === "number" ? { kind: "saved", bodyRev: answer.bodyRev } : { kind: "temporary", why: "server", retryAfter: null };
+    } catch (err) {
+      outcome = saveFailure(err);
+    } finally {
+      clearTimeout(late);
+      this.out.delete(abort);
+    }
+    if (outcome.kind === "saved") this.storedRev = Math.max(this.storedRev, outcome.bodyRev);
+    // A save answered after the session ended changes nothing else here: the page moved on.
+    if (this.disposed) return outcome;
+    if (outcome.kind === "signed_out") this.opts.signedOut();
+    this.event((now) => this.auto.answered(outcome, now));
+    return outcome;
+  }
+
+  /** The revision the server acknowledged last. */
+  revision(): number {
+    return this.auto.revision();
+  }
+
+  /**
+   * The highest revision any of this session's saves was stored as, those
+   * answered after the close included, or the revision **Keep my version**
+   * adopted, as text kept from this editor builds on, so it never conflicts
+   * with this tab's own save (M3C-OPUS-12, M3C-OPUS-14).
+   */
+  storedRevision(): number {
+    return Math.max(this.storedRev, this.auto.revision());
+  }
+
+  /** Whether everything the editor holds is stored. */
+  settled(): boolean {
+    return this.auto.settled();
+  }
+
+  /**
+   * Finishes the page's saves before the tab gives it up (section 5.5):
+   * every save goes at once, and this resolves true once the editor's
+   * body is stored, or false when a save fails or stops, or after 10
+   * seconds, when the holder keeps the page and saves go back to their
+   * usual pace.
+   */
+  finish(): Promise<boolean> {
+    if (this.auto.settled() || this.closed) return Promise.resolve(this.auto.settled());
+    return new Promise((resolve) => {
+      const done = (ok: boolean) => {
+        clearTimeout(bound);
+        off();
+        if (!ok) this.event(() => this.auto.unflush());
+        resolve(ok);
+      };
+      const bound = setTimeout(() => done(false), FLUSH_MS);
+      const off = this.subscribe(() => {
+        if (this.auto.settled()) done(true);
+        else if (this.closed || this.auto.halted() || this.auto.waiting()) done(false);
+      });
+      this.event((now) => this.auto.flush(now));
+    });
+  }
+
+  /**
+   * The page screen closes, as when the reader leaves the page: every
+   * edit not yet sent goes now, once, unless the sign-in has ended, edits
+   * made while a save is out in one more save behind it, and nothing
+   * follows (Autosave's `close()`). The page's store takes them as it
+   * closes, with its other writes (D-261202-33). Settles once the last save
+   * sent is answered, with what its answer meant, or with null after 10
+   * seconds, so the page's lock is held until the body it leaves is stored.
+   * A save stored says the editor's document is only when it carried that
+   * document: when autosave had stopped, as past the size bound, or a
+   * closing save could not be made, the last save is an older body's, and
+   * this settles with null rather than its answer (M3C-ASTRA-09).
+   */
+  close(): Promise<SaveOutcome | null> {
+    if (this.closing) return this.closing;
+    const stored = this.auto.settled();
+    if (!this.disposed && !this.closed) {
+      for (const { req, after } of this.auto.close(this.now())) this.last = this.send(req, after);
+    }
+    const carried = stored || (this.lastReq !== null && this.carries(this.lastReq));
+    this.stop();
+    this.closing = new Promise((resolve) => {
+      const bound = setTimeout(() => resolve(null), FLUSH_MS);
+      void this.last.then((outcome) => {
+        clearTimeout(bound);
+        resolve(outcome?.kind === "saved" && !carried ? null : outcome);
+      });
+    });
+    return this.closing;
+  }
+
+  /** Whether a save's body is the editor's document, both in the form the check gives them. */
+  private carries(req: SaveRequest): boolean {
+    const checked = checkBody(this.doc.toJSON());
+    return checked.ok && JSON.stringify(checked.doc) === JSON.stringify(req.doc);
+  }
+
+  /**
+   * The editor gave the page up, as when another tab took it: nothing more
+   * is sent, and what was not sent is dropped, saves the page's store still
+   * holds for it included, whose signals this gives up (M3C-ASTRA-02). A
+   * save already on its way may still land.
+   */
+  end(): void {
+    if (this.disposed) return;
+    for (const abort of this.out) abort.abort();
+    this.stop();
+  }
+
+  /** Stops autosave, its timers and its listeners. The saves handed over as the page closes still go. */
+  private stop(): void {
+    if (this.disposed) return;
+    this.closed = true;
+    this.auto.end();
+    this.emit();
+    this.dispose();
+  }
+
+  /** Stops the timers and listeners. A save in flight still lands on the server, and its answer changes nothing here. */
+  private dispose(): void {
+    this.disposed = true;
+    clearTimeout(this.timer);
+    removeEventListener("online", this.onOnline);
+    removeEventListener("offline", this.onOnline);
+    document.removeEventListener("visibilitychange", this.onVisible);
+    this.listeners.clear();
+  }
+}

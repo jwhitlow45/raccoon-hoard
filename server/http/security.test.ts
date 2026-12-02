@@ -30,11 +30,13 @@ describe("CSRF rule", () => {
 });
 
 describe("security headers", () => {
-  test("the CSP is exactly the assurance case's, with Trusted Types required", () => {
+  test("the CSP is exactly the assurance case's, with Trusted Types required and ProseMirror's clipboard policy its one name", () => {
     assert.equal(
       contentSecurityPolicy(),
-      "default-src 'self'; img-src 'self' blob: data:; connect-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; require-trusted-types-for 'script'; trusted-types 'none'",
+      "default-src 'self'; img-src 'self' blob: data:; connect-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; require-trusted-types-for 'script'; trusted-types ProseMirrorClipboard",
     );
+    // No 'allow-duplicates', so a second copy of prosemirror-view could not make its policy again, and no default policy.
+    for (const csp of [contentSecurityPolicy(), contentSecurityPolicy(true)]) assert.doesNotMatch(csp, /allow-duplicates|trusted-types[^;]*\bdefault\b|'unsafe-inline'|'unsafe-eval'/);
   });
 
   test("HSTS only in production", () => {
@@ -45,7 +47,7 @@ describe("security headers", () => {
   test("Turnstile adds Cloudflare's script and frame, the widget page's frame and its one Trusted Types policy, and only when it is configured", () => {
     assert.equal(
       contentSecurityPolicy(true),
-      "default-src 'self'; img-src 'self' blob: data:; connect-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self'; frame-src 'self' https://challenges.cloudflare.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; require-trusted-types-for 'script'; trusted-types hoard-turnstile",
+      "default-src 'self'; img-src 'self' blob: data:; connect-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self'; frame-src 'self' https://challenges.cloudflare.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; require-trusted-types-for 'script'; trusted-types hoard-turnstile ProseMirrorClipboard",
     );
     assert.equal(securityHeaders({ production: true, TURNSTILE_SECRET: "test-secret" })["content-security-policy"], contentSecurityPolicy(true));
     for (const config of [{ production: true }, { production: false, TURNSTILE_SECRET: undefined }]) {

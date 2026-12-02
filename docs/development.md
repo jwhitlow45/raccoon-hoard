@@ -223,6 +223,13 @@ secrets and deploys nothing.
   each. `@types/node` follows the Node major the app runs on. A security fix
   that needs a pnpm override names its advisory IDs in a comment, with when
   to drop it.
+- **pnpm installs no version younger than 14 days**, as Dependabot's
+  cooldown waits: `minimumReleaseAge: 20160` (minutes) in
+  `pnpm-workspace.yaml`, so a compromised release has time to be found
+  before it reaches the lockfile. An urgent security fix that cannot wait
+  goes in `minimumReleaseAgeExclude`, naming the exact version, as
+  `package@1.2.3`, never a range, with its advisory ID in a comment. The
+  entry comes out once that version is 14 days old.
 - **Workflows** follow these rules, which a test checks:
   - Every action is pinned by its full commit SHA, with its version in a
     comment.

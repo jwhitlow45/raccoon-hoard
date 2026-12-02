@@ -1,6 +1,7 @@
 import type { Account, FinishSignUpInput, InviteSignUpInput, LinkInfo, LinkKind, ServerConfig, SessionInfo, SignedUp, SignInInput, SignUpInput } from "#shared/accounts.ts";
 import { isApiErrorCode, type ApiErrorCode } from "#shared/apiErrors.ts";
 import type { Campaign, CampaignInvite, CampaignListing, CampaignMember, InviteByEmailInput, InvitePreview, InvitePreviewInput, JoinCampaignInput, MadeInvite, NewInviteInput, Role } from "#shared/campaigns.ts";
+import type { SaveBodyAnswer, SaveBodyInput } from "#shared/editor/save.ts";
 import { PAGE_SESSION_HEADER, type LinkMap, type NewPageInput, type Page, type PageCounts, type PageListRow, type PageProperties, type PageSort, type PropertiesInput } from "#shared/pages.ts";
 import type { PageType } from "#shared/pageTypes.ts";
 
@@ -62,12 +63,12 @@ async function toApiError(res: Response): Promise<ApiError> {
   return new ApiError(res.status, code, parseRetryAfter(res.headers.get("retry-after")), detail);
 }
 
-async function request<T>(method: string, path: string, json?: unknown, extra: Record<string, string> = {}): Promise<T> {
+async function request<T>(method: string, path: string, json?: unknown, extra: Record<string, string> = {}, signal?: AbortSignal): Promise<T> {
   const headers: Record<string, string> = { accept: "application/json", ...extra };
   if (json !== undefined) headers["content-type"] = "application/json";
   let res: Response;
   try {
-    res = await fetch(path, { method, headers, body: json === undefined ? undefined : JSON.stringify(json), mode: "same-origin", credentials: "same-origin" });
+    res = await fetch(path, { method, headers, body: json === undefined ? undefined : JSON.stringify(json), mode: "same-origin", credentials: "same-origin", ...(signal ? { signal } : {}) });
   } catch {
     throw new ApiError(0, "network", null);
   }
@@ -319,4 +320,14 @@ export function setPageProperties(session: string, campaignId: string, pageId: s
 /** **Change type**, which answers the fields it dropped beside the properties. */
 export function changePageType(session: string, campaignId: string, pageId: string, type: PageType): Promise<{ properties: PageProperties; links: LinkMap; dropped: string[] }> {
   return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/type`, { type }, bound(session));
+}
+
+/**
+ * A body save (docs/design/m3-pages.md, section 5.5), which answers the
+ * body's new revision and the page's link map. An answer that is not JSON
+ * throws as it is, not as an ApiError, so autosave can tell it from a
+ * refusal and send the save again. `signal` ends a save with no answer.
+ */
+export function savePageBody(session: string, campaignId: string, pageId: string, body: SaveBodyInput, signal?: AbortSignal): Promise<SaveBodyAnswer> {
+  return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/body`, body, bound(session), signal);
 }

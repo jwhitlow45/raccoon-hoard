@@ -1,6 +1,16 @@
 # pnpm 11 reads its settings here, not from package.json. The Dockerfile copies
 # this file beside the lockfile, since a frozen install fails when the
 # overrides it records are missing.
+
+# Every package a resolution adds, transitive ones included, must have been
+# published at least 14 days (20,160 minutes) before, as Dependabot's
+# cooldown asks of its updates. pnpm checks it when it resolves, so the
+# install that changes the lockfile meets it (docs/development.md,
+# Continuous integration). An urgent security fix younger than that goes in
+# through minimumReleaseAgeExclude, naming the exact version and its
+# advisory, and comes out once that version is 14 days old.
+minimumReleaseAge: 20160
+
 overrides:
   # GHSA-3g3m-2fjr-6pw4 and GHSA-g3hv-75wg-m249 are fixed only in these majors.
   # @fastify/static still asks for glob ^13. Drop both lines once it allows 14.

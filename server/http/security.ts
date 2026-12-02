@@ -15,6 +15,9 @@ import type { Config } from "../config.ts";
 
 const TURNSTILE_ORIGIN = "https://challenges.cloudflare.com";
 
+/** The Trusted Types policy prosemirror-view makes to parse pasted HTML (its `maybeWrapTrusted()`). */
+export const PROSEMIRROR_POLICY = "ProseMirrorClipboard";
+
 /**
  * The Content-Security-Policy, exactly as the assurance case gives it. React
  * sets styles through the DOM style API, which `style-src` does not
@@ -22,14 +25,20 @@ const TURNSTILE_ORIGIN = "https://challenges.cloudflare.com";
  *
  * `require-trusted-types-for 'script'` makes the browser refuse a string
  * handed to an HTML or script sink (innerHTML, a script's src), so text can
- * never become markup by accident. The scaffold's shell runs under it, and
- * the editor's milestone keeps it if the editor does too.
+ * never become markup by accident. The app and its editor run under it.
+ * `trusted-types` names the only policies a script may make, each once:
+ * ProseMirror's `ProseMirrorClipboard`, which passes pasted HTML into a
+ * detached document that runs no script and loads nothing, so the editor's
+ * schema can read it (docs/design/m3-pages.md, section 5.4, D-261202-13),
+ * and with Turnstile, `hoard-turnstile`. No other name, a permissive
+ * `default` one included, can be made, and neither can a second policy of
+ * the same name, so the bundle holds one copy of prosemirror-view.
  *
  * With Turnstile configured, Cloudflare's script and its iframe come in, as
  * RaccoonVTT lets them in, and nothing else: the widget's own requests run
  * inside that iframe, under Cloudflare's policy. The loader sets the
- * script's URL through the one Trusted Types policy `trusted-types` names,
- * which allows that URL alone (client/components/Turnstile.tsx). `'self'`
+ * script's URL through the Trusted Types policy `hoard-turnstile`, which
+ * allows that URL alone (client/components/Turnstile.tsx). `'self'`
  * in `frame-src` is for the widget page, where the widget moves if
  * Cloudflare's script ever fails under Trusted Types (D-261129-26). Frames
  * otherwise fall back to `default-src 'self'`, so the two are listed
@@ -47,9 +56,7 @@ export function contentSecurityPolicy(turnstile = false): string {
     "base-uri 'none'",
     "form-action 'self'",
     "require-trusted-types-for 'script'",
-    // Without Turnstile the app makes no policy, so none may be made, not
-    // even a permissive `default` one by a script that got in.
-    turnstile ? `trusted-types ${TURNSTILE_POLICY}` : "trusted-types 'none'",
+    turnstile ? `trusted-types ${TURNSTILE_POLICY} ${PROSEMIRROR_POLICY}` : `trusted-types ${PROSEMIRROR_POLICY}`,
   ].join("; ");
 }
 

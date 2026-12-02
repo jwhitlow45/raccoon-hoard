@@ -1102,24 +1102,62 @@ Lines and veils and the X-card (v1) must not reveal who said what.
 
 ### Rich text and links
 
-- Rich text is stored as ProseMirror documents (through Yjs), never as
-  HTML. The server checks every document against the editor schema: a
-  closed list of node and mark types, each attribute bounded, and no
-  `style` or `class` from users. Colors come from a fixed list.
+- Rich text is stored as ProseMirror documents, never as HTML. Today each
+  save sends the page's whole body as JSON, and live co-editing will carry
+  the same documents through Yjs. The server checks every body with
+  `checkBody()` before it stores it: a closed list of node and mark types,
+  each attribute bounded, no `style` or `class`, every string well formed
+  and free of U+0000, at most 20 levels and 20,000 nodes deep and wide and
+  256 KiB in all, read without recursion, so no body can exhaust the stack.
+  It stores the canonical form the schema gives back, and a data error
+  from the database answers as a refusal, never a retry
+  ([check.ts](../shared/editor/check.ts),
+  [body.ts](../server/pages/body.ts),
+  [unit tests](../shared/editor/check.test.ts),
+  [property tests](../shared/editor/check.prop.test.ts),
+  [save route tests](../server/http/pageBody.itest.ts)). The browser and
+  the server build the schema from the same extensions, and tests pin it
+  on both sides ([schema.ts](../shared/editor/schema.ts),
+  [schema.test.ts](../shared/editor/schema.test.ts),
+  [the client's](../client/editor/schema.test.ts)). The schema has no
+  colors. When they come, they will come from a fixed list.
 - Nothing builds HTML from user content, on the server or in the browser.
-  The editor renders through ProseMirror's DOM serializer and React, and
-  pasted HTML is parsed into the schema, which drops everything outside it.
+  The editor renders through ProseMirror's DOM serializer and React. Every
+  TipTap content call takes JSON, never a string TipTap would read as
+  HTML, and a source test holds the app to it
+  ([content.ts](../client/editor/content.ts),
+  [contentSource.test.ts](../client/editor/contentSource.test.ts)). Pasted
+  HTML first passes an allowlist that reads it as text and writes out only
+  the elements and attributes the schema's parse rules use, around escaped
+  text, in one pass however large the clipboard. Its tables are maps, so a
+  tag named as an object's own property finds nothing, and ProseMirror's
+  own slice data stays only in a form within the body's bounds. ProseMirror
+  then parses that into the schema, which drops everything outside it, and
+  the page the paste would leave must pass the body's check, or nothing is
+  pasted. A paste whose reading throws pastes nothing, so the browser's own
+  paste never runs
+  ([pastedHtml.ts](../shared/editor/pastedHtml.ts),
+  [tests](../shared/editor/pastedHtml.test.ts),
+  [plugins.ts](../client/editor/plugins.ts)). The browser test pastes and
+  drops hostile HTML, and checks that no script runs, no request leaves
+  the page and no attribute off the list renders
+  ([editor.e2e.ts](../e2e/editor.e2e.ts)).
 - A link opens only `https:` or `mailto:` addresses of at most 2,000
-  characters, checked when pasted, when saved and on the server. Links to
-  Hoard pages are handles that name a page in a row, not URLs. Outside
-  links open with `rel="noopener noreferrer"`.
-- An image in a document is an asset ID. An image pasted by URL is fetched
-  through the egress proxy and re-encoded, never linked from its host,
-  since a hotlinked image would tell that host who reads the page.
-- TipTap runs with `injectCSS: false`, and its CSS ships as a file, so
-  `style-src 'self'` holds.
-- Markdown import parses into the same schema, and Markdown export escapes
-  text and writes only links the schema allows.
+  characters, checked when typed or pasted, when saved and on the server
+  ([links.ts](../shared/editor/links.ts)). Outside links open in a new tab
+  with `rel="noopener noreferrer"`. Links to Hoard pages will be handles
+  that name a page in a row, not URLs.
+- Images can't go in a page yet, and a pasted image is refused with
+  words. When they come, an image in a document will be an asset ID. An
+  image pasted by URL will be fetched through the egress proxy and
+  re-encoded, never linked from its host, since a hotlinked image would
+  tell that host who reads the page.
+- TipTap runs with `injectCSS: false`, and its CSS ships as a file with
+  the editor's own chunk, so `style-src 'self'` holds
+  ([editor.css](../client/editor.css)).
+- Pasted Markdown parses through core's parser into the same schema
+  ([markdown.ts](../shared/editor/markdown.ts)). Markdown export will
+  escape text and write only links the schema allows.
 
 ### Live co-editing
 
@@ -1165,17 +1203,31 @@ first-release requirement.
 
 - `Content-Security-Policy: default-src 'self'; img-src 'self' blob: data:;
   connect-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors
-  'none'; base-uri 'none'; form-action 'self'`. Turnstile adds
+  'none'; base-uri 'none'; form-action 'self'; require-trusted-types-for
+  'script'; trusted-types ProseMirrorClipboard`. Turnstile adds
   `https://challenges.cloudflare.com` to `script-src` and `frame-src` when
-  it is configured. The scaffold tries `require-trusted-types-for 'script'`
-  as well and keeps it if the editor works under it. Without Turnstile,
-  `trusted-types 'none'` lets no script make a policy, not even a
-  permissive `default` one. With Turnstile the
-  pages keep it and name one policy in `trusted-types`, `hoard-turnstile`,
-  which makes Cloudflare's script URL and nothing else, and add `'self'` to
+  it is configured. Trusted Types holds with the editor running: the
+  browser refuses every string that reaches an HTML or script sink, and a
+  script may make only the policies `trusted-types` names, each once, with
+  no `default` policy and no duplicates. ProseMirror's `ProseMirrorClipboard`
+  is the one policy without Turnstile. It parses pasted HTML into a
+  detached document, where nothing runs or loads, and only after the paste
+  allowlist (Rich text and links) has cut it to plain elements, since the
+  browser checks the page's policy there too and a refused style attribute
+  would take the bold and italic of a Docs or Word paste with it. The
+  bundle holds one copy of prosemirror-view, so one script makes that
+  policy. The editor loads in a chunk of its own when a page first opens.
+  With Turnstile the pages also name `hoard-turnstile`, which makes
+  Cloudflare's script URL and nothing else, and add `'self'` to
   `frame-src` for the widget page, where the widget moves if Cloudflare's
   script ever fails under Trusted Types
-  ([D-261129-26](design/m1-accounts.md#14-decisions)). That page alone has
+  ([D-261129-26](design/m1-accounts.md#14-decisions)). The browser test
+  fails on any `securitypolicyviolation` event or Trusted Types error
+  through every editor flow, typing, the bar, `/`, links, undo, Docs,
+  Word, Markdown and hostile pastes and drops, conflicts and the handoff
+  between tabs, and through the hostile pastes under Turnstile's policy
+  too ([editor.e2e.ts](../e2e/editor.e2e.ts)).
+  That page alone has
   its own policy, with Cloudflare's script and frame, no Trusted Types and
   `frame-ancestors 'self'`. It posts its token to the app's own origin
   only, and a page takes a message only from that origin and from the

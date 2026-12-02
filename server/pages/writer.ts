@@ -27,14 +27,15 @@ export async function writerRole(tx: Queryable, actor: { account: string; campai
 }
 
 /**
- * The campaign's lock in shared mode, then the write right read again
- * under it (section 6, rule 1): a member who is no longer one answers
- * `404 not_found`, one made a Viewer `403 read_only`, and a member of an
- * archived campaign `409 campaign_archived`. Role changes, removals and
- * archives take the same lock exclusively, so the role this returns holds
- * until the transaction ends.
+ * The campaign's lock in shared mode, then the actor's role and whether
+ * the campaign is archived, read again under it (section 6, rule 1): a
+ * member who is no longer one answers `404 not_found` and one made a
+ * Viewer `403 read_only`. Role changes, removals and archives take the
+ * same lock exclusively, so what this returns holds until the transaction
+ * ends. The body save reads the archive itself, since a retry already
+ * applied answers before it (section 5.5).
  */
-export async function lockWriter(tx: Queryable, actor: { account: string; campaign: string }): Promise<WriterRole> {
+export async function lockWriterRole(tx: Queryable, actor: { account: string; campaign: string }): Promise<{ role: WriterRole; archived: boolean }> {
   await lockCampaignShared(tx, actor.campaign);
   const { rows } = await tx.query<{ role: Role; archived: boolean }>(
     `select m.role, c.archived_at is not null as archived
@@ -45,8 +46,14 @@ export async function lockWriter(tx: Queryable, actor: { account: string; campai
   const row = rows[0];
   if (!row) throw new HttpError(404, "not_found");
   if (row.role === "viewer") throw new HttpError(403, "read_only");
-  if (row.archived) throw new HttpError(409, "campaign_archived");
-  return row.role;
+  return { role: row.role, archived: row.archived };
+}
+
+/** `lockWriterRole()`, with a member of an archived campaign answering `409 campaign_archived`. */
+export async function lockWriter(tx: Queryable, actor: { account: string; campaign: string }): Promise<WriterRole> {
+  const { role, archived } = await lockWriterRole(tx, actor);
+  if (archived) throw new HttpError(409, "campaign_archived");
+  return role;
 }
 
 /** `writerRole()`, then `lockWriter()`: how every page mutation but creation starts (section 2, Requests). */

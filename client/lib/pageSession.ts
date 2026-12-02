@@ -33,6 +33,12 @@ function tookOver(generation: number): void {
   for (const listener of takenOverListeners) listener();
 }
 
+/** Calls `listener` each time another sign-in takes this tab's over, whichever screen's request learned of it. Answers how to stop. */
+export function onTakenOver(listener: () => void): () => void {
+  takenOverListeners.add(listener);
+  return () => takenOverListeners.delete(listener);
+}
+
 /** Whether another sign-in took over this tab's: a page request named its session and the server refused it. */
 export function signInTakenOver(): boolean {
   return takenOver === sessionGeneration();

@@ -205,7 +205,7 @@ describe("the build's notices", () => {
 });
 
 describe("the page's protections", () => {
-  test("without Turnstile no script can make a Trusted Types policy, not even a permissive default", async () => {
+  test("without Turnstile no script can make a Trusted Types policy but ProseMirror's clipboard one, not even a permissive default", async () => {
     // A context of its own, unwatched, since the refusal is reported as a console error.
     const context = await browser.newContext();
     try {
@@ -213,7 +213,7 @@ describe("the page's protections", () => {
       await page.goto(server.origin);
       const made = await page.evaluate(() => {
         const factory = (globalThis as unknown as { trustedTypes: { createPolicy(name: string, rules: object): unknown } }).trustedTypes;
-        return ["default", "hoard-turnstile"].map((name) => {
+        return ["default", "hoard-turnstile", "evil"].map((name) => {
           try {
             factory.createPolicy(name, { createHTML: (text: string) => text });
             return `${name} made`;
@@ -222,7 +222,7 @@ describe("the page's protections", () => {
           }
         });
       });
-      assert.deepEqual(made, ["default refused", "hoard-turnstile refused"]);
+      assert.deepEqual(made, ["default refused", "hoard-turnstile refused", "evil refused"]);
     } finally {
       await context.close();
     }
@@ -230,7 +230,7 @@ describe("the page's protections", () => {
 
   test("the page arrives with the Content Security Policy, and no page logged an error or a warning", async () => {
     const res = await fetch(server.origin);
-    assert.match(res.headers.get("content-security-policy") ?? "", /script-src 'self';.*require-trusted-types-for 'script'; trusted-types 'none'/);
+    assert.match(res.headers.get("content-security-policy") ?? "", /script-src 'self';.*require-trusted-types-for 'script'; trusted-types ProseMirrorClipboard$/);
     for (const watch of consoles) {
       assert.deepEqual(watch.errors, []);
       assert.deepEqual(watch.warnings, []);

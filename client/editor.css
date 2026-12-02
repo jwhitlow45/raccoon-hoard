@@ -1,0 +1,110 @@
+/* The editor's styles (docs/design/m3-pages.md, section 5.4). TipTap runs
+   with injectCSS off, so the styles ProseMirror needs ship here as a file,
+   and `style-src 'self'` holds. The look of what a body holds is body.css,
+   which the read-only body shares and which loads with the app. The
+   client's other styles stay inline (lib/theme.ts). This file loads with
+   the editor's chunk. Its colors are the theme's dark palette. */
+
+/* What ProseMirror itself needs, from prosemirror-view's style/prosemirror.css. */
+.ProseMirror {
+  position: relative;
+  word-wrap: break-word;
+  white-space: pre-wrap;
+  white-space: break-spaces;
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0;
+}
+
+.ProseMirror li {
+  position: relative;
+}
+
+.ProseMirror-hideselection *::selection {
+  background: transparent;
+}
+
+.ProseMirror-hideselection {
+  caret-color: transparent;
+}
+
+.ProseMirror [draggable][contenteditable="false"] {
+  user-select: text;
+}
+
+.ProseMirror-selectednode {
+  outline: 2px solid #f7df00;
+}
+
+li.ProseMirror-selectednode {
+  outline: none;
+}
+
+li.ProseMirror-selectednode::after {
+  content: "";
+  position: absolute;
+  inset: -2px -2px -2px -32px;
+  border: 2px solid #f7df00;
+  pointer-events: none;
+}
+
+img.ProseMirror-separator {
+  display: inline !important;
+  border: none !important;
+  margin: 0 !important;
+}
+
+/* The gap cursor, from prosemirror-gapcursor's style/gapcursor.css. */
+.ProseMirror-gapcursor {
+  display: none;
+  pointer-events: none;
+  position: absolute;
+}
+
+.ProseMirror-gapcursor::after {
+  content: "";
+  display: block;
+  position: absolute;
+  top: -2px;
+  width: 20px;
+  border-top: 1px solid #f1efe9;
+  animation: ProseMirror-cursor-blink 1.1s steps(2, start) infinite;
+}
+
+@keyframes ProseMirror-cursor-blink {
+  to {
+    visibility: hidden;
+  }
+}
+
+.ProseMirror-focused .ProseMirror-gapcursor {
+  display: block;
+}
+
+/* A selected cell, from prosemirror-tables' style/tables.css. The tables' look is body.css's. */
+.ProseMirror .selectedCell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: rgba(247, 223, 0, 0.14);
+  pointer-events: none;
+}
+
+/* What only the editor's body needs. */
+.hoard-editor {
+  outline: none;
+}
+
+.hoard-editor:focus-visible {
+  outline: none;
+}
+
+.hoard-editor ul[data-type="taskList"] li > label:has(input:focus-visible)::after {
+  outline: 2px solid #f7df00;
+  outline-offset: 2px;
+}
+
+/* The `/` menu's slash and what follows it, while the menu is open. */
+.hoard-editor .suggestion {
+  border-radius: 3px;
+  background: rgba(247, 223, 0, 0.14);
+}

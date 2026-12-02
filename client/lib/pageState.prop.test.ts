@@ -3,9 +3,11 @@ import { test } from "node:test";
 import fc from "fast-check";
 import { runSettings } from "#core/testing/property.ts";
 import type { Role } from "#shared/campaigns.ts";
+import type { BodyJson } from "#shared/editor/check.ts";
 import { cleanTitle, EMPTY_BODY, fieldValue, keptFields, type FieldValue, type Page, type PropertiesInput } from "#shared/pages.ts";
 import { fieldOf, type PageType } from "#shared/pageTypes.ts";
 import { ApiError } from "./api.ts";
+import type { SaveRequest } from "./autosave.ts";
 import { editable, initialPage, namesOf, nextToSend, reducePage, requestOf, shownPage, textOf, typeChanging, type Outcome, type PageEvent, type PageState } from "./pageState.ts";
 import { closeStore, drainingStore, PageStore } from "./pageStore.ts";
 
@@ -23,7 +25,12 @@ import { closeStore, drainingStore, PageStore } from "./pageStore.ts";
  * connection, a 500, `409 page_space`), and the screen closes and opens
  * again, its new store chained behind the closed one. The server
  * refuses a request named for a session its cookie no longer is with `409
- * session_changed` (D-261202-34). Named invariants:
+ * session_changed` (D-261202-34). The editor saves the body through the
+ * same store, one save at a time as it does, gives one up when its own
+ * signal aborts it, asks for one too late, once the page shows read only,
+ * reads the page for **Edit here**, and hands its last body save to the
+ * store as the screen closes. Another tab saves the body too (commit 3).
+ * Named invariants:
  *
  * - **Ended sends nothing**: no request goes out once the sign-in it began
  *   under has ended or the server said `session_changed`, and no read once
@@ -57,6 +64,18 @@ import { closeStore, drainingStore, PageStore } from "./pageStore.ts";
  *   last submission and every names edit, the screen closed or not, unless
  *   access, the sign-in or another tab's change came after (OPUS-16,
  *   M3B-ASTRA-11).
+ * - **One at a time**: no request goes out while another is out, a body
+ *   save included.
+ * - **The body shows its newest answer**: a body save's answer shows its
+ *   body and revision at once, and when nothing is out, the page shows the
+ *   body the server stored last, if nothing changed since the newest answer.
+ * - **Every body save settles**: each of the editor's saves is answered,
+ *   refused or given up, never left waiting, the store's end included, and
+ *   so does each read it asks for, with the page as it shows.
+ * - **A closing screen sends the body**: the body save the editor hands
+ *   over as the screen closes goes with the writes left, under the session
+ *   it began under, unless the sign-in or the session moved on, and a save
+ *   given up on or asked while the page could not be written never goes.
  */
 
 const { seed, runs } = runSettings(process.env);
@@ -75,7 +94,28 @@ const ROLES: Role[] = ["dm", "player", "viewer"];
 type Account = "A" | "B";
 let harnesses = 0;
 type Answer = { ok: unknown } | { error: ApiError };
-type Request = { kind: "read" | "write" | "retype"; body?: PropertiesInput; to?: PageType; account: Account; session: string; store: number; answer: Answer | null; version: number; resolve: (value: unknown) => void; reject: (error: unknown) => void };
+const BODIES = ["", "a", "ab", "Mira"];
+
+type Request = {
+  kind: "read" | "write" | "retype" | "body";
+  body?: PropertiesInput;
+  to?: PageType;
+  req?: SaveRequest;
+  account: Account;
+  session: string;
+  /** Which of the page's stores sent it. */
+  store: number;
+  answer: Answer | null;
+  version: number;
+  resolve: (value: unknown) => void;
+  reject: (error: unknown) => void;
+};
+/** One of the editor's body saves: its request, the signal it may abort, how it settled, and whether it was aborted before it went or asked while the page could not be written. */
+type BodyAsk = { req: SaveRequest; abort: AbortController; settled: boolean; abortedUnsent: boolean; unwritable: boolean; saved: boolean; failed: boolean };
+
+function asBody(text: string): BodyJson {
+  return { type: "doc", content: [text === "" ? { type: "paragraph" } : { type: "paragraph", content: [{ type: "text", text }] }] };
+}
 type NameEdit = { remove: string } | { add: string };
 
 /** A field's text in the form the server stores it. */
@@ -150,6 +190,28 @@ class Harness {
   nameIntent: { value: string; submitted: boolean } | null = null;
   readonly edits: Array<{ edit: NameEdit; step: number; writable: boolean }> = [];
   matched = 0;
+  // The body, on the server and in the editor.
+  bodyText = "";
+  bodyRev = 0;
+  bodySave: string | null = null;
+  /** The newest body revision an answer has shown the store. */
+  bodySeen = 0;
+  /** The revision the editor heard last, the base of its next save. */
+  bodyKnown = 0;
+  /** Typed in the editor and not yet asked for, as autosave holds edits until its pause. */
+  bodyUnsent: string | null = null;
+  readonly bodyAsks: BodyAsk[] = [];
+  bodyIds = 0;
+  /** The body saves that went out, by save ID, since the store builds a closing save's base as it sends it. */
+  readonly bodiesSent = new Set<string>();
+  /** Another tab saved the body at least once, so a save of this tab's may meet a conflict. */
+  remoteBodies = 0;
+  /** The body saves each screen's editor handed over as it closed, whether the server would have taken a write then, and when. */
+  readonly closingAsks: Array<{ ask: BodyAsk; writable: boolean; step: number }> = [];
+  /** Whether the open screen's editor is there: a reopened screen's comes once its page shows, and opens at its revision. */
+  editorOpen = true;
+  /** The editor's reads, and whether each settled with the page as it showed. */
+  readonly readAsks: Array<{ settled: boolean; right: boolean }> = [];
 
   constructor(audience: "dms" | "author", role: Role) {
     this.audience = audience;
@@ -168,6 +230,7 @@ class Harness {
         read: () => this.#send(n, { kind: "read" }) as Promise<Page>,
         write: (body) => this.#send(n, { kind: "write", body }) as never,
         retype: (to) => this.#send(n, { kind: "retype", to }) as never,
+        saveBody: (req) => this.#send(n, { kind: "body", req }),
       },
       generation: () => this.generation,
       schedule: (run) => {
@@ -183,6 +246,13 @@ class Harness {
       retry: () => {},
       after,
     });
+    // The screen's editor hands its last edits over as the screen closes, before the store decides what is left to send.
+    // Typing made while a save is out goes behind it, built on its answer (D-261202-33).
+    store.beforeClose(() => {
+      if (this.bodyUnsent === null) return;
+      this.#askBody(this.bodyUnsent, this.bodyWaiting() ?? null);
+      this.closingAsks.push({ ask: this.bodyAsks.at(-1)!, writable: this.#serverWrites(), step: this.step });
+    });
     this.stores.push(store);
     return store;
   }
@@ -196,17 +266,25 @@ class Harness {
     return this.store.snapshot();
   }
 
-  #send(store: number, request: Pick<Request, "kind" | "body" | "to">): Promise<unknown> {
+  #send(store: number, request: Pick<Request, "kind" | "body" | "to" | "req">): Promise<unknown> {
     // Ended sends nothing.
     assert.equal(this.generation, this.since, `a ${request.kind} went out under a sign-in that had ended`);
     assert.ok(!this.sessionChangedStores.has(store), `a ${request.kind} went out after the server said session_changed`);
     assert.ok(!(this.closedStores.has(store) && request.kind === "read"), "a read went out after the screen closed");
-    // One page, one request at a time, across a close and a reopen too (M3B-ASTRA-16), but for a closed screen's
-    // read, whose answer changes nothing (OPUS-23).
+    // One page, one request at a time, across a close and a reopen too (M3B-ASTRA-16), a body save included, but for a
+    // closed screen's read, whose answer changes nothing (OPUS-23).
     assert.ok(
       this.requests.every((r) => r.store === store || (r.kind === "read" && this.closedStores.has(r.store))),
       "two screens of one page had requests out at once",
     );
+    assert.equal(this.requests.filter((r) => r.store === store).length, 0, `a ${request.kind} went out while another request was out`);
+    if (request.kind === "body" && request.req !== undefined) {
+      const sent = request.req;
+      const ask = this.bodyAsks.find((a) => a.req.saveId === sent.saveId);
+      assert.ok(!ask?.abortedUnsent, "a body save went after its editor gave up on it");
+      assert.ok(!ask?.unwritable, "a body save asked while the page could not be written went");
+      this.bodiesSent.add(sent.saveId);
+    }
     return new Promise((resolve, reject) => this.requests.push({ ...request, account: this.account, session: this.storeSession, store, answer: null, version: 0, resolve, reject }));
   }
 
@@ -241,7 +319,8 @@ class Harness {
     if (request.kind === "write" && request.body?.otherNames !== undefined) this.#matchNames(request.body.otherNames);
     if (request.session !== this.cookieSession) request.answer = refuse(409, "session_changed");
     else if (!this.canRead(account)) request.answer = refuse(404, "not_found");
-    else if (request.kind === "read") request.answer = { ok: { ...this.properties(), audience: this.audience, body: EMPTY_BODY, bodyRev: 0, links: {}, canEdit: this.canWrite(account), trashed: false } satisfies Page };
+    else if (request.kind === "read") request.answer = { ok: { ...this.properties(), audience: this.audience, body: asBody(this.bodyText), bodyRev: this.bodyRev, links: {}, canEdit: this.canWrite(account), trashed: false } satisfies Page };
+    else if (request.kind === "body" && request.req !== undefined) request.answer = this.#saveBody(request.req, account);
     else if (this.archived) request.answer = refuse(409, "campaign_archived");
     else if (!this.canWrite(account)) request.answer = refuse(403, "read_only");
     else if (request.kind === "retype" && request.to !== undefined) {
@@ -252,6 +331,19 @@ class Harness {
       request.answer = { ok: { properties: this.properties(), links: {} } };
     } else request.answer = this.#write(request.body ?? {});
     request.version = this.version;
+  }
+
+  /** The body route's rule, as server/pages/body.ts applies it: a save already applied answers first, by its save ID. */
+  #saveBody(req: SaveRequest, account: Account): Answer {
+    const refuse = (status: number, code: string, detail: Record<string, unknown> = {}) => ({ error: new ApiError(status, code as never, null, detail) });
+    if (this.bodySave === req.saveId && this.bodyRev === req.baseRev + 1) return { ok: { bodyRev: this.bodyRev, links: {} } };
+    if (this.archived) return refuse(409, "campaign_archived");
+    if (!this.canWrite(account)) return refuse(403, "read_only");
+    if (this.bodyRev !== req.baseRev) return refuse(409, "page_changed", { bodyRev: this.bodyRev });
+    this.bodyRev++;
+    this.bodyText = (req.doc.content?.[0] as { content?: Array<{ text: string }> } | undefined)?.content?.[0]?.text ?? "";
+    this.bodySave = req.saveId;
+    return { ok: { bodyRev: this.bodyRev, links: {} } };
   }
 
   #write(body: PropertiesInput): Answer {
@@ -291,8 +383,10 @@ class Harness {
   fail(request: Request, how: number): void {
     // A failed names write still was the next user edit, which the failure took with it.
     if (request.kind === "write" && request.body?.otherNames !== undefined) this.#matchNames(request.body.otherNames);
+    const failing = request.req?.saveId;
+    for (const ask of this.bodyAsks) if (ask.req.saveId === failing) ask.failed = true;
     const errors = [new ApiError(0, "network", null), new ApiError(500, undefined, null), new ApiError(409, "page_space", null, { max: 2_097_152, cap: "player" })];
-    request.answer = { error: errors[how % (request.kind === "write" ? 3 : 2)]! };
+    request.answer = { error: errors[how % (request.kind === "write" || request.kind === "body" ? 3 : 2)]! };
     request.version = this.version;
   }
 
@@ -305,7 +399,9 @@ class Harness {
     const failedRead = own && request.kind === "read" && "error" in answer && answer.error.code !== "session_changed";
     if ("ok" in answer) {
       if (own && request.kind === "read") this.awaitingCheck = false;
-      if (own) this.newestSeen = Math.max(this.newestSeen, request.version);
+      if (own && request.kind !== "body") this.newestSeen = Math.max(this.newestSeen, request.version);
+      const rev = (answer.ok as { bodyRev?: number }).bodyRev;
+      if (own && typeof rev === "number") this.bodySeen = Math.max(this.bodySeen, rev);
       // A later write of the same value went through, so the earlier refusal no longer stands.
       for (const key of KEYS) {
         const sent = key === "title" ? request.body?.title : request.body?.fields?.[key];
@@ -339,13 +435,69 @@ class Harness {
       assert.ok(s.view !== "ready" || s.readError !== null, "a failed read left a refused field's check without words");
       assert.ok(s.checks.length > 0 || s.view === "gone", "a failed read dropped a refused field's check");
     }
-    // A store still on its sign-in ends on session_changed, says so and keeps nothing it read. One whose sign-in
-    // ended has ended already.
+    // A store still on its sign-in ends on session_changed, says so and keeps nothing it read, the body included. One
+    // whose sign-in ended has ended already.
     if (answer !== null && "error" in answer && answer.error.code === "session_changed" && !this.switched) {
       const ended = this.stores[request.store]!.snapshot();
       assert.ok(ended.sessionChanged && ended.ended, "the store did not end on session_changed");
       assert.equal(ended.server, null, "a store stopped by session_changed kept the page it read");
     }
+    // The body shows its newest answer: a body save's answer, at once.
+    if (own && request.kind === "body" && "ok" in answer && !this.away && this.state.server !== null) {
+      const rev = (answer.ok as { bodyRev: number }).bodyRev;
+      assert.equal(this.state.server.bodyRev, rev, "a body save's answer does not show its revision");
+      assert.deepEqual(this.state.server.body, request.req?.doc, "a body save's answer does not show its body");
+    }
+  }
+
+  /**
+   * The editor's body save, one at a time, as autosave sends them, or, as
+   * the screen closes, one behind the save still out (`after`), from that
+   * save's base until the store builds it on that save's answer.
+   */
+  #askBody(text: string, after: BodyAsk | null = null): void {
+    this.bodyUnsent = null;
+    const req: SaveRequest = { baseRev: after?.req.baseRev ?? this.bodyKnown, saveId: `save-${++this.bodyIds}`, doc: asBody(text), newLinks: {} };
+    // A save asked while the page shows read only or gone, as a late timer of the editor's could, or while it is hidden
+    // for an archive or a role that cannot write it, is refused, never sent.
+    const s = this.state;
+    const unwritable = s.view === "gone" || (s.view === "ready" && !editable(s)) || (s.paused && (s.membership.archived || s.server?.canEdit !== true || s.server.trashed));
+    const ask: BodyAsk = { req, abort: new AbortController(), settled: false, abortedUnsent: false, unwritable, saved: false, failed: false };
+    this.bodyAsks.push(ask);
+    this.store.saveBody(req, ask.abort.signal, after?.req ?? null).then(
+      (answer) => {
+        ask.settled = true;
+        const rev = (answer as { bodyRev?: number }).bodyRev;
+        if (typeof rev === "number") {
+          this.bodyKnown = rev;
+          ask.saved = true;
+        }
+      },
+      (error: unknown) => {
+        ask.settled = true;
+        // A conflict tells the editor the newer revision, which Keep my version saves from.
+        if (error instanceof ApiError && error.code === "page_changed" && typeof error.detail.bodyRev === "number") this.bodyKnown = error.detail.bodyRev;
+      },
+    );
+  }
+
+  /**
+   * Whether the open screen's editor is there to act. A reopened screen
+   * draws its editor once its page shows, which waits for the closed
+   * screen's store to end, and the editor starts from that page's revision.
+   */
+  #editorHere(): boolean {
+    if (this.editorOpen) return true;
+    const page = shownPage(this.state);
+    if (page === null) return false;
+    this.editorOpen = true;
+    this.bodyKnown = page.bodyRev;
+    return true;
+  }
+
+  /** The body save still waiting on the store, if any. */
+  bodyWaiting(): BodyAsk | undefined {
+    return this.bodyAsks.find((a) => !a.settled);
   }
 
   /** Everything the store and the server have waiting, run to the end. */
@@ -454,6 +606,44 @@ class Harness {
       case "tab":
         if (!this.away) this.store.dispatch({ type: "read" });
         return;
+      case "typeBody":
+        // Only an editor the page shows writable takes typing.
+        if (user && this.#editorHere()) this.bodyUnsent = BODIES[ev.v % BODIES.length]!;
+        return;
+      case "body":
+        // Autosave's pause: the edits typed go as one save, and only one is out at a time.
+        if (this.away || this.state.ended || this.bodyUnsent === null || this.bodyWaiting() !== undefined || !this.#editorHere()) return;
+        this.#askBody(this.bodyUnsent);
+        await flush();
+        return;
+      case "abortBody": {
+        const waiting = this.bodyWaiting();
+        if (waiting === undefined) return;
+        waiting.abortedUnsent = !this.requests.some((r) => r.req?.saveId === waiting.req.saveId);
+        waiting.abort.abort();
+        await flush();
+        return;
+      }
+      case "readNow": {
+        if (this.away || !this.#editorHere()) return;
+        const ask = { settled: false, right: true };
+        this.readAsks.push(ask);
+        const store = this.store;
+        void store.readNow().then((page) => {
+          ask.settled = true;
+          // It answers the page as its own screen shows it then, or null for a read that failed, was dropped or came
+          // too late to show, even once a reopened screen shows the page.
+          ask.right = page === null || page === shownPage(store.snapshot());
+        });
+        await flush();
+        return;
+      }
+      case "remoteBody":
+        this.remoteBodies++;
+        this.bodyRev++;
+        this.bodyText = "other";
+        this.bodySave = `other-${this.bodyRev}`;
+        return;
       case "process": {
         const request = pick(
           this.requests.filter((r) => r.answer === null),
@@ -554,6 +744,9 @@ class Harness {
         this.typedUnsure = {};
         this.nameIntent = null;
         this.awaitingCheck = false;
+        // The closed screen's editor handed its typing over or lost it, and the new one comes with the page.
+        this.bodyUnsent = null;
+        this.editorOpen = false;
         this.store = this.#open();
         await flush();
         return;
@@ -611,6 +804,12 @@ class Harness {
         assert.equal(canon(key, textOf(s, key)), String(stored), `${key} shows an older value than the newest answer`);
       }
       assert.deepEqual(namesOf(s), this.names(), "the names show an older list than the newest answer");
+      // The body shows its newest answer, when nothing changed since.
+      const page = shownPage(s);
+      if (page !== null && this.bodyRev === this.bodySeen) {
+        assert.equal(page.bodyRev, this.bodyRev, "the body shows an older revision than the newest answer");
+        assert.deepEqual(page.body, asBody(this.bodyText), "the body shows an older body than the newest answer");
+      }
       // A refusal says so: with the draft's words, or the panel's notice for a field the type took away.
       for (const key of KEYS) {
         const last = this.submitted[key];
@@ -651,6 +850,11 @@ type Ev =
   | { e: "remove"; pick: number }
   | { e: "retype"; v: number }
   | { e: "tab" }
+  | { e: "typeBody"; v: number }
+  | { e: "body" }
+  | { e: "abortBody" }
+  | { e: "readNow" }
+  | { e: "remoteBody" }
   | { e: "process"; pick: number }
   | { e: "deliver"; pick: number }
   | { e: "remoteTitle"; v: number }
@@ -677,6 +881,11 @@ const ev: fc.Arbitrary<Ev> = fc.oneof(
   { weight: 2, arbitrary: fc.record({ e: fc.constant("remove" as const), pick: n }) },
   { weight: 1, arbitrary: fc.record({ e: fc.constant("retype" as const), v: n }) },
   { weight: 3, arbitrary: fc.record({ e: fc.constant("tab" as const) }) },
+  { weight: 3, arbitrary: fc.record({ e: fc.constant("typeBody" as const), v: n }) },
+  { weight: 3, arbitrary: fc.record({ e: fc.constant("body" as const) }) },
+  { weight: 1, arbitrary: fc.record({ e: fc.constant("abortBody" as const) }) },
+  { weight: 1, arbitrary: fc.record({ e: fc.constant("readNow" as const) }) },
+  { weight: 1, arbitrary: fc.record({ e: fc.constant("remoteBody" as const) }) },
   { weight: 10, arbitrary: fc.record({ e: fc.constant("process" as const), pick: n }) },
   { weight: 10, arbitrary: fc.record({ e: fc.constant("deliver" as const), pick: n }) },
   { weight: 1, arbitrary: fc.record({ e: fc.constant("remoteTitle" as const), v: n }) },
@@ -720,6 +929,29 @@ async function run(audience: "dms" | "author", role: Role, events: readonly Ev[]
     }
     if (h.closed) assert.ok(h.state.ended, "a closed screen's store did not end once its writes were answered");
     h.final();
+  }
+  await flush();
+  // A save still queued in a store that has not ended, as behind a membership's read that never came before this tab
+  // signed in again, is the editor's to give up on: its 30-second wait aborts it (client/editor/session.ts).
+  if (!h.state.ended) {
+    for (const ask of h.bodyAsks) {
+      if (ask.settled) continue;
+      ask.abortedUnsent = !h.bodiesSent.has(ask.req.saveId);
+      ask.abort.abort();
+    }
+    await flush();
+  }
+  // Every body save settles, and so does every read the editor asked for.
+  for (const ask of h.bodyAsks) assert.ok(ask.settled, `the body save ${ask.req.saveId} was left waiting`);
+  for (const ask of h.readAsks) assert.ok(ask.settled, "a read the editor asked for was left waiting");
+  for (const ask of h.readAsks) assert.ok(ask.right, "the editor's read answered another page than the one that shows");
+  // A closing screen sends the body its editor handed over, unless the sign-in or the session moved on, or access
+  // changed after it closed, which drops what waits as it drops the fields' writes.
+  for (const closing of h.closingAsks) {
+    if (!closing.writable || closing.ask.unwritable || closing.ask.abortedUnsent || closing.step <= h.lastDrop || h.switched || h.sessionChanged) continue;
+    assert.ok(h.bodiesSent.has(closing.ask.req.saveId), "the body save handed over at close never went");
+    // And it is stored, typing made while a save was out included, unless it failed or another tab saved the body.
+    if (!closing.ask.failed && h.remoteBodies === 0) assert.ok(closing.ask.saved, `the body save ${closing.ask.req.saveId} handed over at close was not stored`);
   }
   return h;
 }
@@ -1037,4 +1269,96 @@ test("a removal dropped when a demotion's read found the page gone is not taken 
   ]);
   assert.deepEqual(h.names(), ["Ash", "Birch"], "the failed removal stored nothing");
   assert.notEqual(h.state.namesError, null, "and says so");
+});
+
+// Commit 3: the body.
+
+test("commit 3: a body typed but not yet due when the screen closes is handed over and goes with the writes left, a save queued behind a write too", async () => {
+  const typed = await run("dms", "dm", [{ e: "typeBody", v: 3 }, { e: "unmount" }]);
+  assert.equal(typed.bodyText, "Mira", "the closing hand-over stored the body");
+  assert.ok(typed.state.ended);
+  const queued = await run("dms", "dm", [{ e: "type", key: "class", v: 1 }, { e: "submit", key: "class" }, { e: "typeBody", v: 3 }, { e: "body" }, { e: "unmount" }]);
+  assert.equal(queued.bodyText, "Mira");
+  assert.equal(queued.fields.class, "F2");
+});
+
+test("commit 3: a body save queued when this tab signs in again, or when another tab signs in as another DM, is never stored", async () => {
+  const switched = await run("dms", "dm", [{ e: "type", key: "class", v: 1 }, { e: "submit", key: "class" }, { e: "typeBody", v: 3 }, { e: "body" }, { e: "switch" }, { e: "unmount" }]);
+  assert.equal(switched.bodyText, "", "nothing of the body went under the next sign-in");
+  const other = await run("dms", "dm", [{ e: "type", key: "class", v: 1 }, { e: "submit", key: "class" }, processed(), { e: "typeBody", v: 3 }, { e: "body" }, { e: "otherTab" }, deliver(), processed(), deliver()]);
+  assert.equal(other.bodyText, "", "the queued body save went under its own session, which the server refused");
+  assert.ok(other.state.sessionChanged && other.state.ended);
+  assert.ok(other.bodyAsks.every((a) => a.settled));
+  // And a closing screen's hand-over stops the same way.
+  const closed = await run("dms", "dm", [{ e: "type", key: "class", v: 1 }, { e: "submit", key: "class" }, processed(), { e: "typeBody", v: 3 }, { e: "unmount" }, { e: "otherTab" }, deliver(), processed(), deliver()]);
+  assert.equal(closed.bodyText, "");
+});
+
+test("commit 3: a read the tab asks for after a body save waits for it, and shows the saved body", async () => {
+  const h = await run("dms", "dm", [{ e: "typeBody", v: 3 }, { e: "body" }, { e: "tab" }, processed(), deliver(), processed(), deliver()]);
+  const page = shownPage(h.state);
+  assert.equal(page?.bodyRev, 1);
+  assert.deepEqual(page?.body, asBody("Mira"));
+});
+
+test("commit 3 and M3B-ASTRA-16: a page reopened while its closed screen's body save is out waits for it, opens on that body, and its new editor saves on top", async () => {
+  for (const processedFirst of [false, true]) {
+    const h = new Harness("dms", "dm");
+    await h.settle();
+    for (const event of [{ e: "typeBody", v: 3 }, { e: "unmount" }] as Ev[]) await h.act(event);
+    if (processedFirst) await h.act(processed());
+    await h.act({ e: "reopen" });
+    assert.ok(
+      h.requests.every((r) => r.store === 0 && r.kind === "body"),
+      "the reopened screen sent nothing while the closed one's body save was out",
+    );
+    assert.equal(h.state.view, "loading");
+    await h.act({ e: "typeBody", v: 2 });
+    assert.equal(h.bodyUnsent, null, "no editor takes typing before its page shows");
+    await h.settle();
+    assert.equal(h.bodyText, "Mira", "the closed screen's body save went");
+    assert.ok(h.stores[0]!.snapshot().ended);
+    assert.equal(shownPage(h.state)?.bodyRev, 1, "the reopened screen read after it");
+    assert.deepEqual(shownPage(h.state)?.body, asBody("Mira"));
+    for (const event of [{ e: "typeBody", v: 2 }, { e: "body" }] as Ev[]) await h.act(event);
+    await h.settle();
+    assert.equal(h.bodyText, "ab", "the new editor's save builds on the body the closed screen saved");
+    assert.equal(h.bodyRev, 2);
+    assert.ok(h.bodyAsks.every((a) => a.settled));
+    h.final();
+  }
+});
+
+test("commit 3 and M3B-ASTRA-18: a body save answered session_changed keeps nothing the page read, its body included, and the editor's save settles", async () => {
+  const h = await run("dms", "dm", [{ e: "typeBody", v: 3 }, { e: "body" }, { e: "otherTab" }, processed(), deliver()]);
+  assert.ok(h.state.sessionChanged && h.state.ended);
+  assert.equal(h.state.server, null, "the body the page read is gone with the rest");
+  assert.equal(shownPage(h.state), null);
+  assert.equal(h.bodyText, "", "nothing of the save was stored");
+  assert.ok(h.bodyAsks.every((a) => a.settled));
+});
+
+test("D-261202-33: typing made while a body save is out goes as the screen closes, behind that save and built on its answer, whichever comes first, so nothing is lost", async () => {
+  const typed: Ev[] = [{ e: "typeBody", v: 1 }, { e: "body" }];
+  const orders: Array<{ name: string; events: Ev[]; rev: number }> = [
+    { name: "answered after the close", events: [...typed, { e: "typeBody", v: 3 }, { e: "unmount" }], rev: 2 },
+    { name: "stored before the close, answered after", events: [...typed, processed(), { e: "typeBody", v: 3 }, { e: "unmount" }], rev: 2 },
+    { name: "answered before the close", events: [...typed, processed(), deliver(), { e: "typeBody", v: 3 }, { e: "unmount" }], rev: 2 },
+    // The save out failed before the server saw it: the one behind it carries its body too, from its base.
+    { name: "failed", events: [...typed, { e: "fail", pick: 0, how: 0 }, { e: "typeBody", v: 3 }, { e: "unmount" }], rev: 1 },
+  ];
+  for (const { name, events, rev } of orders) {
+    const h = await run("dms", "dm", events);
+    assert.equal(h.bodyText, "Mira", `${name}: the typing made while the save was out was stored`);
+    assert.equal(h.bodyRev, rev, name);
+    assert.ok(h.state.ended, name);
+    assert.ok(h.bodyAsks.every((a) => a.settled), name);
+  }
+});
+
+test("D-261202-33: typing handed over behind a save that another tab's save made conflict is refused too, so it never overwrites that body", async () => {
+  const h = await run("dms", "dm", [{ e: "typeBody", v: 1 }, { e: "body" }, { e: "remoteBody" }, { e: "typeBody", v: 3 }, { e: "unmount" }]);
+  assert.equal(h.bodyText, "other");
+  assert.equal(h.bodyRev, 1);
+  assert.ok(h.bodyAsks.every((a) => a.settled && !a.saved));
 });

@@ -1,0 +1,264 @@
+import { cleanSliceData } from "./check.ts";
+
+/*
+ * Pasted HTML, cut to what the editor's schema can read before
+ * ProseMirror parses it (docs/design/m3-pages.md, section 5.4).
+ *
+ * ProseMirror parses pasted HTML into a detached document through its
+ * `ProseMirrorClipboard` policy, where nothing runs or loads. Chrome still
+ * checks the page's Content Security Policy as it parses there: an event
+ * handler, a style attribute, a style sheet or a `base` in the clipboard is
+ * refused and reported as a violation, and a refused style attribute takes
+ * the bold and italic that Google Docs and Word write as inline styles
+ * with it. So the HTML first passes through this allowlist, which reads it
+ * as text and writes out only the elements and attributes the schema's
+ * parse rules use, with bold and italic styles turned into `strong` and
+ * `em`. Its output's every tag is one this writes, and its text and
+ * attribute values are escaped, so however the input is formed, nothing
+ * else reaches the parser. The schema still decides what the paste becomes.
+ * It reads the clipboard in one pass, however large or hostile, so a paste
+ * of many tags or attributes cannot stall the tab.
+ */
+
+/**
+ * Elements kept, by their tag, with the attributes each keeps. A map, so a
+ * tag such as `constructor` or `__proto__` finds nothing an object would
+ * inherit (M3C-ASTRA-05).
+ */
+const KEPT: ReadonlyMap<string, readonly string[]> = new Map<string, readonly string[]>([
+  ["p", []],
+  ["br", []],
+  ["hr", []],
+  ["h1", []],
+  ["h2", []],
+  ["h3", []],
+  ["h4", []],
+  ["h5", []],
+  ["h6", []],
+  ["b", []],
+  ["strong", []],
+  ["i", []],
+  ["em", []],
+  ["a", ["href"]],
+  ["ul", ["data-type"]],
+  ["ol", ["start"]],
+  ["li", ["data-type", "data-checked"]],
+  ["blockquote", []],
+  ["table", []],
+  ["thead", []],
+  ["tbody", []],
+  ["tfoot", []],
+  ["tr", []],
+  ["td", ["colspan", "rowspan", "colwidth"]],
+  ["th", ["colspan", "rowspan", "colwidth"]],
+  ["div", []],
+  ["span", []],
+]);
+
+/** Elements whose content the browser reads as raw text up to their end tag, so a tag inside one is no tag. They go whole. */
+const RAW_TEXT = new Set(["script", "style", "textarea", "title", "xmp", "noembed", "noframes", "iframe", "noscript", "plaintext"]);
+
+/** Other elements dropped with everything inside them. */
+const DROPPED = new Set(["template", "object", "select", "svg", "math", "head", "video", "audio", "canvas", "map", "frameset", "button", "datalist"]);
+
+/** Elements with no end tag. */
+const VOID = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr", "keygen", "frame"]);
+
+/** Where ProseMirror marks its own copies, so a paste from Hoard keeps its slice's depth (`cleanSliceData()`). */
+const PM_SLICE = "data-pm-slice";
+
+const NAME = /^[a-zA-Z][^\s/>\u0000]*/;
+
+/** An attribute's name, as the browser reads it, up to whitespace, `/`, `>` or `=`. */
+const ATTR_NAME = /[^\s/>=]*/y;
+
+/** An unquoted attribute value, up to whitespace or `>`. */
+const UNQUOTED = /[^\s>]*/y;
+
+/** How deep kept elements nest. ProseMirror keeps 20 levels at most, so a tag past this is dropped and its text kept. */
+const MAX_OPEN = 256;
+
+/** An `&` that starts no entity, which escaping turns into `&amp;` and leaves an entity as it is, so text and values read the same after. */
+const BARE_AMP = /&(?![a-zA-Z][a-zA-Z0-9]{0,31};|#[0-9]{1,7};|#[xX][0-9a-fA-F]{1,6};)/g;
+
+type Tag = { kind: "start"; name: string; attrs: Map<string, string>; selfClosing: boolean } | { kind: "end"; name: string };
+
+/** Escapes text for the content of an element. */
+function escapeText(text: string): string {
+  return text.replace(BARE_AMP, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/** Escapes an attribute's value for a double-quoted attribute. An entity stays, so `?a=1&amp;b=2` keeps its meaning. */
+function escapeAttr(value: string): string {
+  return value.replace(BARE_AMP, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/** Matches `pattern`, a sticky regex, at `at`. */
+function matchAt(pattern: RegExp, html: string, at: number): string {
+  pattern.lastIndex = at;
+  return pattern.exec(html)?.[0] ?? "";
+}
+
+/** Reads a tag starting at `at`, which holds `<`. Returns it and where it ends, or null when the `<` starts no tag. */
+function readTag(html: string, at: number): { tag: Tag; end: number } | null {
+  const closing = html[at + 1] === "/";
+  const nameStart = at + (closing ? 2 : 1);
+  const name = NAME.exec(html.slice(nameStart, nameStart + 64))?.[0];
+  if (!name) return null;
+  let i = nameStart + name.length;
+  const attrs = new Map<string, string>();
+  let selfClosing = false;
+  while (i < html.length) {
+    const c = html[i]!;
+    if (c === ">") {
+      i++;
+      break;
+    }
+    if (/\s/.test(c)) {
+      i++;
+      continue;
+    }
+    if (c === "/") {
+      selfClosing = html[i + 1] === ">";
+      i++;
+      continue;
+    }
+    // A name starting with `=` takes it as its first character, as the browser reads it.
+    const attrName = (matchAt(ATTR_NAME, html, i) || html[i]!).toLowerCase();
+    i += attrName.length;
+    while (i < html.length && /\s/.test(html[i]!)) i++;
+    let value = "";
+    if (html[i] === "=") {
+      i++;
+      while (i < html.length && /\s/.test(html[i]!)) i++;
+      const quote = html[i];
+      if (quote === '"' || quote === "'") {
+        const close = html.indexOf(quote, i + 1);
+        value = close === -1 ? html.slice(i + 1) : html.slice(i + 1, close);
+        i = close === -1 ? html.length : close + 1;
+      } else {
+        value = matchAt(UNQUOTED, html, i);
+        i += value.length;
+      }
+    }
+    if (!attrs.has(attrName)) attrs.set(attrName, value);
+  }
+  const lower = name.toLowerCase();
+  return { tag: closing ? { kind: "end", name: lower } : { kind: "start", name: lower, attrs, selfClosing }, end: i };
+}
+
+/** The decoded text of an attribute's value, for reading a style. Only the entities a style needs. */
+function decoded(value: string): string {
+  return value.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
+}
+
+/** What a style attribute says of weight and slant: bold, not bold, italic or not italic. */
+function styleMarks(style: string): { bold: boolean | null; italic: boolean | null } {
+  let bold: boolean | null = null;
+  let italic: boolean | null = null;
+  for (const declaration of decoded(style).split(";")) {
+    const [prop, ...rest] = declaration.split(":");
+    const value = rest.join(":").trim().toLowerCase().replace(/\s*!important$/, "");
+    switch (prop?.trim().toLowerCase()) {
+      case "font-weight":
+        bold = /^(bold|bolder|[6-9]00)$/.test(value) ? true : /^(normal|lighter|[1-5]00)$/.test(value) ? false : bold;
+        break;
+      case "font-style":
+        italic = value === "italic" || value === "oblique" ? true : value === "normal" ? false : italic;
+        break;
+    }
+  }
+  return { bold, italic };
+}
+
+/** An open element: its tag, and what it wrote that its end tag closes, innermost last. */
+type Open = { name: string; closes: string[] };
+
+/** Pasted HTML cut to the elements and attributes the schema reads, and whether it held an image, which the editor drops with words. */
+export function cleanPastedHtml(html: string): { html: string; image: boolean } {
+  let out = "";
+  let image = false;
+  const open: Open[] = [];
+  /** The dropped element being skipped, and how deep in it the reader is. */
+  let dropping: { name: string; depth: number } | null = null;
+  let i = 0;
+  while (i < html.length) {
+    const lt = html.indexOf("<", i);
+    const textEnd = lt === -1 ? html.length : lt;
+    if (textEnd > i && !dropping) out += escapeText(html.slice(i, textEnd));
+    if (lt === -1) break;
+    i = lt;
+    // Comments, doctypes, CDATA and processing instructions go whole.
+    if (html.startsWith("<!--", i)) {
+      const close = html.indexOf("-->", i + 4);
+      i = close === -1 ? html.length : close + 3;
+      continue;
+    }
+    if (html[i + 1] === "!" || html[i + 1] === "?") {
+      const close = html.indexOf(">", i);
+      i = close === -1 ? html.length : close + 1;
+      continue;
+    }
+    const read = readTag(html, i);
+    if (!read) {
+      if (!dropping) out += "&lt;";
+      i++;
+      continue;
+    }
+    i = read.end;
+    const { tag } = read;
+    if (dropping) {
+      if (tag.name === dropping.name) dropping.depth += tag.kind === "start" && !tag.selfClosing ? 1 : tag.kind === "end" ? -1 : 0;
+      if (dropping.depth === 0) dropping = null;
+      continue;
+    }
+    if (tag.kind === "start") {
+      if (tag.name === "img") image = true;
+      if (RAW_TEXT.has(tag.name)) {
+        // Raw text runs to its end tag, whatever it holds. The names are this file's own, so safe in a pattern.
+        const end = new RegExp(`</${tag.name}`, "ig");
+        end.lastIndex = i;
+        const close = end.exec(html)?.index ?? -1;
+        const after = close === -1 ? -1 : html.indexOf(">", close);
+        i = after === -1 ? html.length : after + 1;
+        continue;
+      }
+      if (DROPPED.has(tag.name)) {
+        if (!tag.selfClosing) dropping = { name: tag.name, depth: 1 };
+        continue;
+      }
+      const kept = open.length < MAX_OPEN ? KEPT.get(tag.name) : undefined;
+      const style = tag.attrs.get("style");
+      const marks = style === undefined ? { bold: null, italic: null } : styleMarks(style);
+      const closes: string[] = [];
+      // Docs wraps a whole paste in a b of normal weight, and Word italic in a span: the style decides, not the tag.
+      const plainB = (tag.name === "b" && marks.bold === false) || (tag.name === "i" && marks.italic === false);
+      if (kept && !plainB) {
+        const attrs = kept.flatMap((name) => (tag.attrs.has(name) ? [` ${name}="${escapeAttr(tag.attrs.get(name)!)}"`] : []));
+        // ProseMirror's own slice data stays only in a form it can read and the body's bounds allow.
+        const slice = tag.attrs.has(PM_SLICE) ? cleanSliceData(decoded(tag.attrs.get(PM_SLICE)!)) : null;
+        if (slice !== null) attrs.push(` ${PM_SLICE}="${escapeAttr(slice)}"`);
+        out += `<${tag.name}${attrs.join("")}>`;
+        if (!VOID.has(tag.name)) closes.push(tag.name);
+      }
+      // A `/>` closes nothing in HTML outside SVG and MathML, which go whole, so only a void element has no end.
+      if (VOID.has(tag.name) || open.length >= MAX_OPEN) continue;
+      if (marks.bold && tag.name !== "b" && tag.name !== "strong") {
+        out += "<strong>";
+        closes.push("strong");
+      }
+      if (marks.italic && tag.name !== "i" && tag.name !== "em") {
+        out += "<em>";
+        closes.push("em");
+      }
+      open.push({ name: tag.name, closes });
+      continue;
+    }
+    // An end tag closes the innermost open element of its name, and everything opened inside it.
+    const at = open.map((o) => o.name).lastIndexOf(tag.name);
+    if (at === -1) continue;
+    for (const element of open.splice(at).reverse()) out += element.closes.reverse().map((name) => `</${name}>`).join("");
+  }
+  for (const element of open.reverse()) out += element.closes.reverse().map((name) => `</${name}>`).join("");
+  return { html: out, image };
+}
