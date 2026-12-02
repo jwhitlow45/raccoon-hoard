@@ -93,7 +93,9 @@ sections below say how the design meets each one.
   someone you trust.
 - **A campaign's DMs are trusted with it.** Every DM of a campaign can read
   and change all of it apart from players' "only me" notes and journals,
-  other DMs' secrets included, and can remove any member.
+  other DMs' secrets included, and can remove any member. A member who
+  leaves or is removed loses their "only me" pages in that campaign 30 days
+  later unless they rejoin, or sooner when a DM frees their seat.
 - **What a device received stays on it.** Narrowing an audience hides the
   content from then on, but cannot take back what a player already read,
   copied or saved. A party page's history keeps what the party could read at
@@ -889,10 +891,12 @@ The app follows the classic principles of Saltzer and Schroeder:
 One function decides what each viewer receives, and every read path calls
 it. Beside the content itself, these must not leak:
 
-- **Links and mentions.** A link or mention stores a page ID. For a viewer
-  who cannot read the page, it renders as the text its author typed, with
-  the ID removed. A page with an alias shows the alias wherever its reader
-  would see the title.
+- **Links and mentions.** A link or mention in a body or a field holds a
+  random handle, and the page ID it names sits in a row of its own, which
+  reaches only a viewer who can read that page
+  ([m3-pages.md](design/m3-pages.md#1-data-model)). For any other viewer,
+  it renders as the text its author typed, with nothing to click. A page
+  with an alias shows the alias wherever its reader would see the title.
 - **Backlinks**, from the links table kept per source block, so a link
   inside a secret stays secret.
 - **Search**, indexed per audience, so results, snippets, counts and
@@ -1030,8 +1034,8 @@ Lines and veils and the X-card (v1) must not reveal who said what.
   pasted HTML is parsed into the schema, which drops everything outside it.
 - A link opens only `https:` or `mailto:` addresses of at most 2,000
   characters, checked when pasted, when saved and on the server. Links to
-  Hoard pages are page IDs, not URLs. Outside links open with
-  `rel="noopener noreferrer"`.
+  Hoard pages are handles that name a page in a row, not URLs. Outside
+  links open with `rel="noopener noreferrer"`.
 - An image in a document is an asset ID. An image pasted by URL is fetched
   through the egress proxy and re-encoded, never linked from its host,
   since a hotlinked image would tell that host who reads the page.
@@ -1221,8 +1225,12 @@ network that the two stacks share.
   [tests](../server/http/campaigns.itest.ts),
   [D-261201-16](design/m2-campaigns.md#15-decisions)). The other defaults
   will be 1 GiB of storage per campaign, and uploads limited per session,
-  per address and per campaign. Uploads stop when the
-  volume has under 2 GiB free.
+  per address and per campaign. Page text counts against that 1 GiB by
+  audience: the DMs' pages share one budget, and each member's only-me
+  pages have their own, so a save is never refused for what another
+  member stored ([m3-pages.md](design/m3-pages.md#7-limits),
+  [D-261202-29](design/m3-pages.md#15-decisions)). Uploads, and saves that
+  grow page text, stop when the volume has under 2 GiB free.
 - Every collection (pages, secrets, notes, log entries, pins, members) has
   a bound, and every document a size limit, set by the design note that
   adds it.
