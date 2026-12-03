@@ -5,7 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from "fastify";
 import pg from "pg";
 import { randomToken, sha256 } from "#core/server/tokens.ts";
-import { buildApp, CLEANUP_MS } from "../app.ts";
+import { buildApp, CLEANUP_MS, CLEANUP_TIMES } from "../app.ts";
 import { loadConfig, type Config } from "../config.ts";
 import { CLEAR_SITE_DATA } from "../http/account.ts";
 import { accountWithPassword, insertAccount, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
@@ -567,7 +567,7 @@ describe("the hourly cleanup", () => {
     const dead = await signIn(a);
     await pool.query("update auth_sessions set expires_at = now() - interval '1 second' where id = $1", [dead.id]);
     mock.timers.enable({ apis: ["setInterval"] });
-    const timed = await buildApp({ config, pool, log: new LogCapture(), dist: null });
+    const timed = await buildApp({ config, pool, log: new LogCapture(), dist: null, cleanupTimes: CLEANUP_TIMES });
     try {
       mock.timers.tick(CLEANUP_MS);
       const deadline = Date.now() + 5_000;

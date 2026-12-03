@@ -321,7 +321,7 @@ class Harness {
     if (request.kind === "write" && request.body?.otherNames !== undefined) this.#matchNames(request.body.otherNames);
     if (request.session !== this.cookieSession) request.answer = refuse(409, "session_changed");
     else if (!this.canRead(account)) request.answer = refuse(404, "not_found");
-    else if (request.kind === "read") request.answer = { ok: { ...this.properties(), audience: this.audience, body: asBody(this.bodyText), bodyRev: this.bodyRev, links: {}, canEdit: this.canWrite(account), trashed: false } satisfies Page };
+    else if (request.kind === "read") request.answer = { ok: { ...this.properties(), audience: this.audience, body: asBody(this.bodyText), bodyRev: this.bodyRev, links: {}, canEdit: this.canWrite(account), trashed: false, trash: null } satisfies Page };
     else if (request.kind === "body" && request.req !== undefined) request.answer = this.#saveBody(request.req, account);
     else if (this.archived) request.answer = refuse(409, "campaign_archived");
     else if (!this.canWrite(account)) request.answer = refuse(403, "read_only");
@@ -1201,7 +1201,7 @@ test("M3B-ASTRA-13: a text field or a choice cleared and saved drops its draft, 
 });
 
 test("M3B-ASTRA-13: a Session's Date cleared and saved drops its draft too", () => {
-  const session: Page = { id: "s1", type: "session", title: "Session 1", audience: "dms", fields: { date: "2026-11-30" }, body: EMPTY_BODY, bodyRev: 0, links: {}, updatedAt: "2026-12-01T00:00:00.000Z", canEdit: true, trashed: false };
+  const session: Page = { id: "s1", type: "session", title: "Session 1", audience: "dms", fields: { date: "2026-11-30" }, body: EMPTY_BODY, bodyRev: 0, links: {}, updatedAt: "2026-12-01T00:00:00.000Z", canEdit: true, trashed: false, trash: null };
   let state = initialPage({ role: "dm", archived: false });
   const step = (event: PageEvent) => (state = reducePage(state, event));
   const answerNext = (outcome: Outcome) => {

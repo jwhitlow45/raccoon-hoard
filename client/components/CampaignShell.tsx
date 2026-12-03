@@ -25,6 +25,7 @@ export function CampaignShell({
   crumbs,
   page,
   counts = null,
+  trash = false,
   pathname,
   children,
 }: {
@@ -39,6 +40,8 @@ export function CampaignShell({
   page?: string;
   /** The index's counts of the pages the reader can read, null until the campaign loads. */
   counts?: PageCounts | null;
+  /** Whether the index shows **Trash**, as it does for a DM or Player (docs/design/m3-pages.md, section 5.9). */
+  trash?: boolean;
   pathname: string;
   children: (narrow: boolean) => ReactNode;
 }) {
@@ -50,7 +53,7 @@ export function CampaignShell({
   // from it changes the path without loading the page, so that closes it too.
   if (menuOpen && (!narrow || openedAt !== pathname)) setMenuOpen(false);
   if (openedAt !== pathname) setOpenedAt(pathname);
-  const index = campaign && section ? <Index campaign={campaign} current={section} rowHeight={narrow ? 44 : 36} counts={counts} /> : null;
+  const index = campaign && section ? <Index campaign={campaign} current={section} rowHeight={narrow ? 44 : 36} counts={counts} trash={trash} /> : null;
   const inCampaign = campaign && section ? [campaign.name, ...(section.label === "Home" && page !== undefined ? [] : [section.label])] : null;
   const trail = inCampaign ? [...inCampaign, ...(page === undefined ? [] : [page])] : (crumbs ?? []);
 

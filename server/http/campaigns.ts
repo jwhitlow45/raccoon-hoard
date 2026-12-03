@@ -9,7 +9,7 @@ import { requireConfirmed } from "../campaigns/confirmed.ts";
 import { deleteNamedCampaign } from "../campaigns/deletion.ts";
 import { lockAsMember } from "../campaigns/membership.ts";
 import { withScope } from "../campaigns/scope.ts";
-import { projectCounts } from "../pages/project.ts";
+import { projectCounts, projectOnlyMePages } from "../pages/project.ts";
 import type { AuthDeps } from "./deps.ts";
 
 const DAY = 24 * 3_600;
@@ -74,9 +74,11 @@ export async function registerCampaignRoutes(app: FastifyInstance, deps: AuthDep
 
     // With the index's counts of the readable pages outside the trash
     // (docs/design/m3-pages.md, section 4), read under the pages policies,
-    // and how many DMs the campaign has, which says whether a DM's page is
-    // theirs alone or every DM's (section 5.1, D-261202-22).
-    r.get("/api/campaigns/:id", async (req): Promise<{ campaign: Campaign; role: Role; pageCounts: PageCounts; dmCount: number }> => {
+    // how many DMs the campaign has, which says whether a DM's page is
+    // theirs alone or every DM's (section 5.1, D-261202-22), and how many
+    // only-me pages the account owns here, which Leave's words name
+    // (section 5.11).
+    r.get("/api/campaigns/:id", async (req): Promise<{ campaign: Campaign; role: Role; pageCounts: PageCounts; dmCount: number; onlyMePages: number }> => {
       const session = await requireSession(sessions, req);
       const actor = actorOf(session, req);
       return withScope(pool, actor, async (tx) => {
@@ -84,7 +86,7 @@ export async function registerCampaignRoutes(app: FastifyInstance, deps: AuthDep
         // committed while the route runs answers as a missing campaign does.
         const found = await readMembership(tx, actor.campaign, actor.account);
         if (!found) throw new HttpError(404, "not_found");
-        return { ...found, pageCounts: await projectCounts(tx, actor.campaign), dmCount: await dmCount(tx, actor.campaign) };
+        return { ...found, pageCounts: await projectCounts(tx, actor.campaign), dmCount: await dmCount(tx, actor.campaign), onlyMePages: await projectOnlyMePages(tx, actor.campaign, actor.account) };
       });
     });
 

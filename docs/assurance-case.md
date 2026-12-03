@@ -892,6 +892,22 @@ The app follows the classic principles of Saltzer and Schroeder:
   the insert ([schema.sql](../db/schema.sql),
   [tests](../server/pages/access.itest.ts),
   [random checks](../server/pages/access.prop.itest.ts)).
+- A member who leaves or is removed holds a seat, and their only-me pages
+  stay, read by no one, for 30 days. The app's database role cannot write
+  those departures: a trigger records one, under a new ID, each time a
+  member row is deleted by a leave or a removal, so none can be planted
+  early to cut a later one's 30 days short or to block a leave, and a
+  renewed one starts unfreed. The purge never deletes the only-me pages of
+  someone who is a member again, whatever departure names them. Only a DM
+  of the campaign, or the departed account itself through Leave's box,
+  frees a seat, through a function that refuses a missing actor, campaign
+  or ID first, takes the campaign's lock, then checks the right and goes
+  on only when the check is true, so a DM demoted meanwhile, a stale ID
+  and a seat freed already change nothing, and only a DM reads the held
+  seats ([schema.sql](../db/schema.sql),
+  [membership.ts](../server/campaigns/membership.ts),
+  [tests](../server/pages/departures.itest.ts),
+  [route tests](../server/http/seats.itest.ts)).
 - A page or list open in the browser drops what a narrowed role or an
   archive takes away as soon as the campaign is read again, at the next
   tap or when the tab is shown again, before the page itself answers, and
@@ -951,8 +967,8 @@ each answer that carries page content field by field under the pages
 policies, and a source test keeps reads of a page's text and of its links
 there ([projectSource.test.ts](../server/pages/projectSource.test.ts)).
 Its property test compares every answer it builds, the page with its
-fields and links, the lists, the counts, the matches, the previews and
-**Linked from**, with an independent model of who reads what, for every
+fields and links, the lists, the counts, the matches, the previews,
+**Linked from** and the trash, with an independent model of who reads what, for every
 member of random campaigns, and finds that a change to rows a member
 cannot read changes none of that member's answers
 ([project.prop.itest.ts](../server/pages/project.prop.itest.ts)). Beside
@@ -1024,7 +1040,15 @@ the content itself, these must not leak:
   `409 page_space` and daily `429` answer the same whatever pages the DMs
   or other members hold, and a DM's never count a Player's
   ([pages.ts](../server/pages/pages.ts),
-  [tests](../server/http/pages.itest.ts)).
+  [tests](../server/http/pages.itest.ts)). A join counts members and
+  departures, never pages, so its `409 campaign_full` answers the same
+  whatever pages departed members own. **Free this seat now** only marks a
+  departure, leaving its pages to the purge, so it answers `204` with the
+  same statements whatever the account owned, and the held seats a DM
+  reads come from departure rows alone
+  ([schema.sql](../db/schema.sql),
+  [tests](../server/pages/departures.itest.ts),
+  [route tests](../server/http/seats.itest.ts)).
 - **Presence**, per document, so nobody learns that someone has open a page
   or secret they cannot read.
 - **The shared document itself.** A co-edited page body is the same bytes
@@ -1448,6 +1472,13 @@ network that the two stacks share.
   trash included, and an account makes 500 of each a day, by default
   (`PAGES_PER_CAMPAIGN`, `PAGES_PER_PLAYER`, `NEW_PAGES_PER_DAY`), each
   counted under its own lock, so parallel creations at a cap make one page.
+  A member who left keeps their seat until their only-me pages are purged
+  30 days on, or their seat is freed, and a join counts held seats against
+  `MEMBERS_PER_CAMPAIGN` and freed ones whose pages wait for the purge
+  against twice it, so a campaign holds at most twice that many owners'
+  budgets however long the purge fails or waits
+  ([schema.sql](../db/schema.sql),
+  [tests](../server/pages/departures.itest.ts)).
 - Every collection (pages, secrets, notes, log entries, pins, members) has
   a bound, and every document a size limit, set by the design note that
   adds it.
@@ -1552,7 +1583,10 @@ network that the two stacks share.
   hands it to another DM or deletes it first: **Delete account** and the
   admin command's `delete-account` refuse with every such campaign named,
   before the current password and again once the deletion has locked every
-  campaign the account belongs to and then the account itself, so no
+  campaign the account belongs to, holds a departure in, or is named in by
+  a page it made or moved to the trash, read through a function that
+  answers campaign IDs alone and only to the account itself or the owner,
+  and then the account itself, so the purge never crosses its cascade and no
   promotion, step-down or new membership slips between the check and the
   deletion, and a trigger keeps a DM in every campaign whatever a race does
   ([membership.ts](../server/campaigns/membership.ts),
@@ -1572,6 +1606,21 @@ network that the two stacks share.
   [tests](../server/http/campaignSettings.itest.ts),
   [admin tests](../server/admin.itest.ts),
   [D-261201-18](design/m2-campaigns.md#15-decisions)).
+- A deleted page goes to the trash, which its readers can restore it from
+  with its links. The server deletes it for good 30 days on, archived
+  campaigns included, or at once with **Delete now**, with its fields and
+  links, and a link to it from another page keeps its row with no target.
+  A member who leaves or is removed loses their only-me pages there 30
+  days on, unless they rejoin, or at the next purge once a DM or they
+  themselves free their seat, and a rejoin after that never brings them
+  back. The purge runs hourly and a minute after each start, one campaign
+  a transaction under that campaign's lock, so it never meets a page
+  write in flight ([trash.ts](../server/pages/trash.ts),
+  [purge.ts](../server/pages/purge.ts), [schema.sql](../db/schema.sql),
+  [tests](../server/http/trash.itest.ts),
+  [purge tests](../server/pages/purge.itest.ts),
+  [D-261202-16](design/m3-pages.md#15-decisions),
+  [D-261202-25](design/m3-pages.md#15-decisions)).
 
 ### Backups
 
@@ -1638,10 +1687,17 @@ network that the two stacks share.
   leaving write `member role changed` with the role, the one before and
   who changed it, `member removed` with who removed them and how many
   shared invites ended, and `member left`, with the member a last DM
-  handed the campaign to, each with IDs only once it commits, and a
-  deadlock writes `request deadlocked` with its code alone
+  handed the campaign to and `seatFreed: true` for Leave's box, each with
+  IDs only once it commits, and a deadlock writes `request deadlocked`
+  with its code alone
   ([members.ts](../server/http/members.ts),
-  [tests](../server/http/members.itest.ts)). An invite sent by email
+  [tests](../server/http/members.itest.ts)). Each freed seat writes `seat
+  freed`, the trash `page trashed`, `page restored` and `page deleted`,
+  and the purge `pages purged` with a campaign's ID and its count, IDs and
+  counts only, never a title or a name
+  ([seat tests](../server/http/seats.itest.ts),
+  [trash tests](../server/http/trash.itest.ts),
+  [purge tests](../server/pages/purge.itest.ts)). An invite sent by email
   writes `campaign invite made` with `emailed: true` once its email's job
   commits, and the mail lines name its kind and its DM's ID, never the
   address, its HMAC or a name

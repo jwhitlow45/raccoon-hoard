@@ -1,6 +1,6 @@
 import type { PageCounts } from "#shared/pages.ts";
 import { initials, memberCountWords } from "../lib/campaignWords.ts";
-import { HOME, MEMBERS, PAGE_TYPES, SETTINGS, sectionPath, type Section } from "../lib/sections.ts";
+import { HOME, MEMBERS, PAGE_TYPES, SETTINGS, sectionPath, TRASH, type Section } from "../lib/sections.ts";
 import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
 import { Link } from "./Link.tsx";
 
@@ -10,14 +10,14 @@ export type IndexCampaign = { id: string; name: string; memberCount: number };
 /**
  * The campaign's index: who the campaign is, Home, each page type with its
  * mark and the count of its pages the reader can read outside the trash
- * (docs/design/m3-pages.md, section 5.9), and below them **Members** and
- * **Settings**. The same
+ * (docs/design/m3-pages.md, section 5.9), and below them **Members**,
+ * **Settings** and, for a DM or Player, **Trash**. The same
  * list stands at the side on a wide screen and in the menu on a phone,
  * where each row is a full 44 px target. Its first row, the campaign with
  * its member count, opens **Your campaigns** (docs/design/m2-campaigns.md,
  * section 8).
  */
-export function Index({ campaign, current, rowHeight, counts }: { campaign: IndexCampaign; current: Section; rowHeight: number; counts: PageCounts | null }) {
+export function Index({ campaign, current, rowHeight, counts, trash = false }: { campaign: IndexCampaign; current: Section; rowHeight: number; counts: PageCounts | null; trash?: boolean }) {
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 2 }}>
       <Link
@@ -40,7 +40,7 @@ export function Index({ campaign, current, rowHeight, counts }: { campaign: Inde
       </ul>
       {/* The campaign's own pages, apart from the page types. */}
       <ul style={{ listStyle: "none", margin: `${space(2)}px 0 0`, padding: `${space(2)}px 0 0`, borderTop: `1px solid ${color.border}`, display: "flex", flexDirection: "column", gap: 2 }}>
-        {[MEMBERS, SETTINGS].map((section) => (
+        {(trash ? [MEMBERS, SETTINGS, TRASH] : [MEMBERS, SETTINGS]).map((section) => (
           <li key={section.slug}>
             <IndexRow href={sectionPath(campaign.id, section)} section={section} current={current.slug === section.slug} height={rowHeight} count={null} />
           </li>

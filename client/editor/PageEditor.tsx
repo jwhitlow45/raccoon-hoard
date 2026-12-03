@@ -1,7 +1,7 @@
 import type { Editor } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { EditorContent, useEditor } from "@tiptap/react";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { editorExtensions } from "#shared/editor/extensions.ts";
 import type { BodyJson } from "#shared/editor/check.ts";
 import type { Audience, LinkMap, Page } from "#shared/pages.ts";
@@ -21,6 +21,7 @@ import { LinkPreviews } from "../lib/linkPreview.ts";
 import { unlinkedWords } from "../lib/linkWords.ts";
 import { navigate } from "../lib/navigation.ts";
 import { pagePath } from "../lib/router.ts";
+import { TRASH_WORDS, trashedMeanwhileWords } from "../lib/trashWords.ts";
 import { sizeNote } from "../lib/pageSize.ts";
 import { unsentDrafts, unsentProperties } from "../lib/pageState.ts";
 import type { PageStore } from "../lib/pageStore.ts";
@@ -130,6 +131,15 @@ export type PageEditorProps = {
   /** Whether the reader may make a page from the menu, and the audience it gets, for the create row's chip. */
   canCreate: boolean;
   audience: Audience;
+  /**
+   * **Restore page**, for a page moved to the trash while it was written,
+   * when the reader may restore it, and whether a restore is out: the line
+   * over the text then says who moved it and offers it (Appendix G). Null
+   * when the reader cannot restore it.
+   */
+  restore?: { run: () => void; busy: boolean } | null;
+  /** Tells the page screen whether the line over the text says the page went to the trash, so the screen shows no second line. */
+  trashLine?: (shown: boolean) => void;
 };
 
 /** Why text kept as an editor closed was not saved: the refusal of its last save, or the line it already showed, or words that say to reload. */
@@ -149,7 +159,7 @@ function copyHeld(pageId: string): boolean {
   return account !== null && readCopy(account, pageId) !== null;
 }
 
-export default function PageEditor({ page: latest, campaignId, canEdit, readOnly, narrow, store, read, saveBody, beforeClose, onStatus, campaignMoved, keepKey, keep, calls, canCreate, audience }: PageEditorProps) {
+export default function PageEditor({ page: latest, campaignId, canEdit, readOnly, narrow, store, read, saveBody, beforeClose, onStatus, campaignMoved, keepKey, keep, calls, canCreate, audience, restore = null, trashLine }: PageEditorProps) {
   // The sign-in this editor opened under: what it keeps is that sign-in's, and nothing of it outlives it (M3C-ASTRA-08).
   const [signIn] = useState(sessionGeneration);
   // The page's link map and the links made here, which every view of a link reads (section 5.7), and its previews (section 5.8).
@@ -631,8 +641,15 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   // A page shown read only with a copy kept on this device shows the copy's text, and says why it waits.
   const readOnlyCopy = mode === "read" && stopped === null ? readCopyEdits : null;
   const readOnlyBody = readOnlyCopy === null ? null : copyBody(readOnlyCopy);
-  const copyLine = readOnlyCopy !== null && readOnly !== null ? copyLineFor(readOnly) : null;
+  // A page moved to the trash while it was written says who moved it, and offers Restore page, which the reader may use (Appendix G).
+  const trashedCopy = readOnlyCopy !== null && readOnly === "trashed";
+  const copyLine = readOnlyCopy !== null && readOnly !== null ? (trashedCopy && restore !== null ? trashedMeanwhileWords(latest.trash?.by ?? null) : copyLineFor(readOnly)) : null;
   const shownKept = readOnlyCopy !== null ? readOnlyCopy.kept : kept;
+  const shownHalt = halt ?? stopped;
+  const trashed = trashedCopy || (shownHalt?.kind === "refused" && shownHalt.code === "page_in_trash");
+  // Before the browser paints, so the screen's own trashed line and this one never show together, even for a frame.
+  useLayoutEffect(() => trashLine?.(trashed), [trashed]);
+  const trashRestore = restore === null || !trashed ? null : { ...restore, by: latest.trash?.by ?? null };
 
   return (
     <EditorSurface
@@ -656,6 +673,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       stopped={stopped}
       stoppedKept={stoppedKept}
       discardMine={(stopped?.kind === "refused" && stopped.code === "read_only") || readOnly === "read_only" ? () => void discardMine() : null}
+      trashRestore={trashRestore}
       confirming={confirming === "use_newer"}
       setConfirming={(on) => setConfirming(on ? "use_newer" : null)}
       useNewer={() => {
@@ -802,6 +820,7 @@ function EditorSurface({
   stopped,
   stoppedKept,
   discardMine,
+  trashRestore,
   confirming,
   setConfirming,
   useNewer,
@@ -831,6 +850,8 @@ function EditorSurface({
   stoppedKept: boolean;
   /** **Discard my changes**, for a copy whose role no longer writes the page, or null. */
   discardMine: (() => void) | null;
+  /** **Restore page** and who moved the page to the trash, for a page moved there while it was written, or null. */
+  trashRestore: { run: () => void; busy: boolean; by: string | null } | null;
   confirming: boolean;
   setConfirming: (on: boolean) => void;
   useNewer: () => void;
@@ -905,6 +926,12 @@ function EditorSurface({
   const note = view?.bytes != null && halt?.kind !== "too_big" ? sizeNote(view.bytes) : null;
   const copyMine = <Button onClick={() => void copyText(editor).then(setCopied)}>{EDITOR_WORDS.copyMyText}</Button>;
   const discard = discardMine === null ? null : <Button onClick={discardMine}>{EDITOR_WORDS.discardMine}</Button>;
+  const restorePage =
+    trashRestore === null ? null : (
+      <Button kind="primary" aria-busy={trashRestore.busy || undefined} onClick={trashRestore.run}>
+        {TRASH_WORDS.restorePage}
+      </Button>
+    );
 
   let haltLine: ReactNode = null;
   if (halt?.kind === "conflict") {
@@ -938,11 +965,12 @@ function EditorSurface({
   } else if (halt && ((halt.kind === "refused" && (MOVED_ON.includes(halt.code) || !EDIT_FIXES.has(halt.code))) || (stopped !== null && !editable))) {
     // The text can only be copied: the page moved on, nothing in the tab can fix the refusal and the words say to reload,
     // or text kept after a stop shows read only, as text past the size bound does once the page turned read only (M3C-ASTRA-09).
-    const words = haltWords(halt, onDevice);
+    const words = halt.kind === "refused" && halt.code === "page_in_trash" && trashRestore !== null ? trashedMeanwhileWords(trashRestore.by) : haltWords(halt, onDevice);
     haltLine = (
       <Line
         actions={
           <>
+            {halt.kind === "refused" && halt.code === "page_in_trash" && restorePage}
             {copyMine}
             {halt.kind === "refused" && halt.code === "read_only" && onDevice && discard}
           </>
@@ -958,6 +986,7 @@ function EditorSurface({
       <Line
         actions={
           <>
+            {restorePage}
             {copyMine}
             {discard}
           </>

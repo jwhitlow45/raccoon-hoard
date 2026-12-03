@@ -3,7 +3,7 @@ import { after, before, describe, mock, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 import { randomToken, sha256 } from "#core/server/tokens.ts";
-import { buildApp, CLEANUP_MS } from "../app.ts";
+import { buildApp, CLEANUP_MS, CLEANUP_TIMES } from "../app.ts";
 import { withTx } from "../auth/tx.ts";
 import { loadConfig } from "../config.ts";
 import { insertAccount, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
@@ -87,7 +87,7 @@ describe("email links", () => {
     const token = await withTx(pool, (tx) => mintSignupLink(tx, "late@example.com", null));
     await pool.query("update email_tokens set expires_at = now() - interval '1 second' where token_hash = $1", [sha256(token)]);
     mock.timers.enable({ apis: ["setInterval"] });
-    const app = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE }), pool, log: new LogCapture(), dist: null });
+    const app = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE }), pool, log: new LogCapture(), dist: null, cleanupTimes: CLEANUP_TIMES });
     try {
       assert.ok(await row(token), "nothing before the hour");
       mock.timers.tick(CLEANUP_MS);

@@ -1,4 +1,4 @@
-import type { CampaignMember, OnlyDmCampaign, Role } from "#shared/campaigns.ts";
+import type { CampaignMember, HeldSeat, OnlyDmCampaign, Role } from "#shared/campaigns.ts";
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
 import { deleteInvitesMadeBy, endSharedInvites } from "./invites.ts";
@@ -59,9 +59,23 @@ export async function listMembers(q: Queryable, campaignId: string, accountId: s
   return rows.map((r) => ({ accountId: r.account_id, displayName: r.display_name, role: r.role, you: r.account_id === accountId }));
 }
 
-/** Every campaign the account is a member of, in any role, in ascending ID order. In account scope as the app's role. */
-export async function memberCampaigns(q: Queryable, accountId: string): Promise<string[]> {
-  const { rows } = await q.query<{ id: string }>("select campaign_id as id from campaign_members where account_id = $1 order by campaign_id", [accountId]);
+/**
+ * Every campaign the account is a member of, holds a departure in, or is
+ * named in by a page or a page count, in ascending ID order: those whose
+ * rows an account's deletion writes. An account reads its own departures
+ * in any scope (docs/design/m3-pages.md, section 5.11). A page it made or
+ * moved to the trash outlives its departure, in a campaign whose pages the
+ * policies no longer show it, so `hoard_named_campaigns()` reads those
+ * (M3F-SEC-01).
+ */
+async function deletionCampaigns(q: Queryable, accountId: string): Promise<string[]> {
+  const { rows } = await q.query<{ id: string }>(
+    `select campaign_id as id from campaign_members where account_id = $1
+      union select campaign_id from page_owner_departures where account_id = $1
+      union select hoard_named_campaigns($1)
+      order by 1`,
+    [accountId],
+  );
   return rows.map((r) => r.id);
 }
 
@@ -71,10 +85,15 @@ export async function memberCampaigns(q: Queryable, accountId: string): Promise<
  * membership of any of them can change until the transaction ends: a
  * promotion, a step-down and the trigger that keeps a DM all wait. Every
  * role counts, since a promotion of a Player could otherwise make the
- * account the only DM it was not when it was read. Returns their IDs.
+ * account the only DM it was not when it was read. The campaigns where it
+ * holds a departure, or whose pages name it, are locked too, in the same
+ * order, so the cascade that deletes its only-me pages there, or clears
+ * it as a page's maker or trasher, and the purge never cross
+ * (docs/design/m3-pages.md, section 5.11, OPUS-22, M3F-SEC-01). Returns
+ * their IDs.
  */
 export async function lockMemberCampaigns(tx: Queryable, accountId: string): Promise<string[]> {
-  const ids = await memberCampaigns(tx, accountId);
+  const ids = await deletionCampaigns(tx, accountId);
   for (const id of ids) await lockCampaign(tx, id);
   return ids;
 }
@@ -116,19 +135,22 @@ export class MemberSetGrew extends Error {
 
 /**
  * What both deletion routes do before `deleteAccount()`, inside its
- * transaction (section 5.6): lock every campaign the account is a member
- * of, then `lockAccount()`, the route's own lock of the account's row
+ * transaction (section 5.6): lock every campaign whose rows the deletion
+ * writes (`lockMemberCampaigns()`), then `lockAccount()`, the route's own lock of the account's row
  * (`lockForChange()` or `lockAtAddress()`) with its rechecks, then read the
  * member set again. A campaign joined between the two reads was not
  * locked, so `MemberSetGrew` rolls the transaction back. Under those locks
  * the only-DM rule is read again (`OnlyDm`). The set cannot grow after the
  * row lock: a join's insert waits on its foreign key's `FOR KEY SHARE` of
- * the account's row and fails once the account is gone.
+ * the account's row and fails once the account is gone. A departure, and
+ * a page that names the account, can only follow a membership, so the set
+ * read again holds their campaigns too, and a join then a leave between
+ * the two reads rolls back the same way.
  */
 export async function lockForDeletion(tx: Queryable, accountId: string, lockAccount: () => Promise<void>): Promise<void> {
   const locked = new Set(await lockMemberCampaigns(tx, accountId));
   await lockAccount();
-  if ((await memberCampaigns(tx, accountId)).some((id) => !locked.has(id))) throw new MemberSetGrew();
+  if ((await deletionCampaigns(tx, accountId)).some((id) => !locked.has(id))) throw new MemberSetGrew();
   const sole = await onlyDmCampaigns(tx, accountId);
   if (sole.length > 0) throw new OnlyDm(sole);
 }
@@ -274,10 +296,20 @@ export async function removeMember(tx: Queryable, actor: { account: string; camp
  * The last DM leaves only with `handTo`, another member, who becomes a DM
  * before the leaver's row goes (D-261201-19), and without it, as the only
  * member too, answers `409 last_dm`. A `handTo` that is no other member,
- * or from anyone but the last DM, answers `400 invalid_hand_to`. The
- * member the campaign went to, or null.
+ * or from anyone but the last DM, answers `400 invalid_hand_to`. The row's
+ * deletion records the leaver's departure (docs/design/m3-pages.md,
+ * section 5.11), and with `deletePrivatePages`, Leave's box, the leaver
+ * then frees that departure's seat through `hoard_free_seat()`, as the
+ * account itself, who reads the row as their own, so the next purge
+ * deletes their only-me pages here (D-261202-30). The member the campaign
+ * went to, or null, and the departure freed, or null.
  */
-export async function leaveCampaign(tx: Queryable, actor: { account: string; campaign: string }, handTo: string | undefined): Promise<{ handedTo: string | null }> {
+export async function leaveCampaign(
+  tx: Queryable,
+  actor: { account: string; campaign: string },
+  handTo: string | undefined,
+  deletePrivatePages = false,
+): Promise<{ handedTo: string | null; freed: string | null }> {
   const role = await lockAsMember(tx, actor);
   const lastDm = role === "dm" && (await otherDms(tx, actor.campaign, actor.account)) === 0;
   let handedTo: string | null = null;
@@ -292,7 +324,43 @@ export async function leaveCampaign(tx: Queryable, actor: { account: string; cam
   }
   if (role === "dm") await deleteInvitesMadeBy(tx, actor.campaign, actor.account);
   await keepingADm(() => tx.query("delete from campaign_members where campaign_id = $1 and account_id = $2", [actor.campaign, actor.account]));
-  return { handedTo };
+  return { handedTo, freed: deletePrivatePages ? await freeOwnSeat(tx, actor) : null };
+}
+
+/**
+ * Leave's box: frees the departure the leave just recorded, through the
+ * same function as a DM's **Free this seat now**. The departure freed, or
+ * null when there was none to free.
+ */
+async function freeOwnSeat(tx: Queryable, actor: { account: string; campaign: string }): Promise<string | null> {
+  const { rows } = await tx.query<{ id: string; freed: string | null }>(
+    "select d.id, hoard_free_seat(d.id) as freed from page_owner_departures d where d.campaign_id = $1 and d.account_id = $2",
+    [actor.campaign, actor.account],
+  );
+  const row = rows[0];
+  return row?.freed === actor.account ? row.id : null;
+}
+
+/**
+ * The held seats, from `hoard_held_seats()`, which answers a DM of the
+ * scope's campaign alone, oldest departure first, and reads departures,
+ * never a page (M3-ASTRA-14). Empty for anyone else.
+ */
+export async function heldSeats(q: Queryable): Promise<HeldSeat[]> {
+  const { rows } = await q.query<{ id: string; display_name: string; until: Date }>("select s.id, s.display_name, s.until from hoard_held_seats() s");
+  return rows.map((r) => ({ id: r.id, displayName: r.display_name, until: r.until.toISOString() }));
+}
+
+/**
+ * **Free this seat now** (D-261202-30): `hoard_free_seat()` marks the
+ * departure freed, under the campaign's lock and only for a DM of the
+ * scope's campaign or the account itself, and touches no page, so it takes
+ * the same time whatever the account owned (OPUS-31). The account freed,
+ * or null when nothing was, which the route answers the same.
+ */
+export async function freeSeat(tx: Queryable, departureId: string): Promise<string | null> {
+  const { rows } = await tx.query<{ freed: string | null }>("select hoard_free_seat($1::uuid) as freed", [departureId]);
+  return rows[0]?.freed ?? null;
 }
 
 /** Every member's account ID, read under the campaign's lock before a deletion, for `membershipChanged()`. */

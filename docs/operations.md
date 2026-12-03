@@ -300,7 +300,7 @@ then recreate the containers with
 | --- | --- |
 | `CAMPAIGNS_PER_ACCOUNT` | how many campaigns an account may already be a DM of when it starts another, 1 to 1,000. 20 by default. A campaign it hands on to another DM no longer counts |
 | `NEW_CAMPAIGNS_PER_DAY` | how many campaigns one account starts in a day, 1 to 1,000. 5 by default |
-| `MEMBERS_PER_CAMPAIGN` | how many members one campaign holds, its DMs included, 2 to 500. 50 by default. A join past it is refused, and nobody already in the campaign is removed when you lower it |
+| `MEMBERS_PER_CAMPAIGN` | how many members one campaign holds, its DMs included, 2 to 500. 50 by default. Members who left or were removed in the last 30 days keep their seats unless a DM frees them. A join past it is refused, and nobody already in the campaign is removed when you lower it |
 
 On a server with email, an account confirms its address before it starts
 a campaign, makes an invite or joins one. Each campaign keeps at least one
@@ -394,7 +394,19 @@ campaign's invites for more than one person unless the DM unticks its
 box. The log writes `member role changed` with `role`, `from` and `by`,
 `member removed` with `by` and `sharedInvitesEnded`, the number of shared
 invites it ended, and `member left`, with `handedTo` when the last DM
-handed the campaign on, each with IDs only. When a request and some other
+handed the campaign on, each with IDs only.
+
+A member who leaves or is removed keeps a seat for 30 days, as their
+only-me pages stay that long, unless they rejoin or a DM frees it from
+**Members**. A join counts held seats against `MEMBERS_PER_CAMPAIGN`,
+and freed seats whose pages wait for the purge (see [Pages](#pages))
+against twice it, so a purge that keeps failing never lets a campaign
+take more. `member left` says `seatFreed: true` when the leaver ticked
+"Delete my private pages here now", and each freed seat writes `seat
+freed` with the DM's or the leaver's account ID, the freed account's ID
+and the departure's ID.
+
+When a request and some other
 transaction wait on each other's locks, which no flow of the app should
 do, Postgres ends one of the two transactions and the other goes on. The
 other side may be another request, a job or the admin command. The
@@ -435,11 +447,27 @@ refused with "The server is short of space", while changes that keep or
 shrink a page still save. Free some space, or move the database to a
 larger disk, and saves go on by themselves.
 
+**Delete page** moves a page to the trash. Every hour, and one minute
+after each start, the server deletes for good the pages that have been in
+the trash for 30 days, archived campaigns included, the links a save
+dropped 30 days ago, and the only-me pages of members who left or were
+removed 30 days ago, or sooner once their seat was freed, by a DM's
+**Free this seat now** or by the box in **Leave campaign**. It never
+deletes the pages of someone who is a member again. It works one
+campaign at a time, at most 1,000 pages and 5,000 links in one
+transaction, and goes on until nothing is due, so a server that was down
+for a while catches up in one run. It writes `pages purged` with
+`campaignId` and `count` for each campaign where pages went, and `page
+purge failed` at warn with the campaign's ID when a campaign's purge
+fails, which the next run tries again.
+
 The page routes also take 120 page changes a minute from one device, in
 memory, so a restart starts the count again. Each page made writes `page
-created` and each **Change type** `page type changed`, with IDs and the
-page's type only, never a title, a name or a field. A refusal by a limit
-writes `rate limited` with the family `pages:new` or `page:writes`.
+created`, and each **Change type** `page type changed`, with IDs and the
+page's type. **Delete page**, **Restore** and **Delete now** write `page
+trashed`, `page restored` and `page deleted`, with `campaignId`, `pageId`
+and `accountId` only. None names a title, a name or a field. A refusal by a limit writes `rate limited` with the family
+`pages:new` or `page:writes`.
 
 ## Turnstile
 

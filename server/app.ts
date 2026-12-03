@@ -30,6 +30,7 @@ import { registerSignInRoutes } from "./http/signIn.ts";
 import { registerSignUpRoutes } from "./http/signUp.ts";
 import { registerStatic } from "./http/static.ts";
 import { loggerOptions, type LogDestination } from "./log.ts";
+import { purgePages } from "./pages/purge.ts";
 import { MailQueue } from "./mail/queue.ts";
 import { createMailTransport, type MailTransport } from "./mail/transport.ts";
 
@@ -60,6 +61,14 @@ export type AppDeps = {
    * Unset, `statfs()`. Tests pass a stand-in for a disk short of space.
    */
   measureDisk?: MeasureDisk;
+  /**
+   * When the cleanup runs: once `afterBootMs` after the build, then every
+   * `everyMs`, as the server passes `CLEANUP_TIMES`. Unset, it never runs,
+   * so no test's app purges under a test that frees a seat and reads its
+   * departure, or ages rows and counts a purge (M3F-OPUS-2). A test of the
+   * cleanup passes the times it needs.
+   */
+  cleanupTimes?: { afterBootMs: number; everyMs: number };
 };
 
 /** How long /healthz waits for the database before it reports it unreachable. */
@@ -69,9 +78,21 @@ export const HEALTH_DATABASE_MS = 2_000;
  * How often the slow limits' old rows, expired sessions, spent or expired
  * email links, and sign-up and campaign invites that ended are deleted
  * (docs/design/m1-accounts.md, section 6, and docs/design/m2-campaigns.md,
- * section 5.2).
+ * section 5.2), and the pages, departures and detached links due are
+ * purged (docs/design/m3-pages.md, section 5.10).
  */
 export const CLEANUP_MS = 3_600_000;
+
+/**
+ * When the cleanup first runs after a start, so a server that restarts
+ * more often than hourly never puts the purge off, and with it the
+ * departures that hold seats (docs/design/m3-pages.md, section 5.10,
+ * M3-ASTRA-18).
+ */
+export const CLEANUP_AFTER_BOOT_MS = 60_000;
+
+/** The server's own cleanup times, which `server/main.ts` passes to `buildApp()`. */
+export const CLEANUP_TIMES = { afterBootMs: CLEANUP_AFTER_BOOT_MS, everyMs: CLEANUP_MS } as const;
 
 const DIST = fileURLToPath(new URL("../dist/", import.meta.url));
 
@@ -89,7 +110,17 @@ export function mailQueueOf(app: FastifyInstance): MailQueue | null {
  *
  * The shape of raccoon-vtt's server/app.ts at commit d2768be0.
  */
-export async function buildApp({ config, pool, log, dist, hasher = new PasswordHasher(DEFAULT_HASHING_QUEUE), transport, strict, measureDisk }: AppDeps): Promise<FastifyInstance> {
+export async function buildApp({
+  config,
+  pool,
+  log,
+  dist,
+  hasher = new PasswordHasher(DEFAULT_HASHING_QUEUE),
+  transport,
+  strict,
+  measureDisk,
+  cleanupTimes,
+}: AppDeps): Promise<FastifyInstance> {
   // Row-level security binds every role but the owner, so an app handed the
   // owner's pool would read every campaign (docs/design/m2-campaigns.md,
   // section 2).
@@ -168,15 +199,26 @@ export async function buildApp({ config, pool, log, dist, hasher = new PasswordH
   await registerRequestLimits(app, { config, session: async (req) => (await sessions.lookup(req))?.id ?? null });
 
   // Slow-limit rows older than every window, expired sessions, spent or
-  // expired email links, and sign-up and campaign invites that ended over
-  // a week ago, hourly. Unref'd so the timer never keeps a test process
-  // alive.
+  // expired email links, sign-up and campaign invites that ended over a
+  // week ago, and the pages, departures and detached links the purge has
+  // due, one minute after the start and hourly, when the server passes its
+  // times. Unref'd so the timers never keep a test process alive.
   const limits = new SlowLimits(pool);
-  const cleanup = setInterval(() => {
-    void Promise.all([limits.prune(), sessions.cleanup(), pruneEmailLinks(pool), pruneInvites(pool), pruneCampaignInvites(pool)]).catch((err: unknown) => app.log.warn({ err }, "hourly cleanup failed"));
-  }, CLEANUP_MS);
-  cleanup.unref();
-  app.addHook("onClose", async () => clearInterval(cleanup));
+  const runCleanup = () => {
+    void Promise.all([limits.prune(), sessions.cleanup(), pruneEmailLinks(pool), pruneInvites(pool), pruneCampaignInvites(pool), purgePages(pool, app.log)]).catch((err: unknown) =>
+      app.log.warn({ err }, "hourly cleanup failed"),
+    );
+  };
+  if (cleanupTimes !== undefined) {
+    const firstCleanup = setTimeout(runCleanup, cleanupTimes.afterBootMs);
+    const cleanup = setInterval(runCleanup, cleanupTimes.everyMs);
+    firstCleanup.unref();
+    cleanup.unref();
+    app.addHook("onClose", async () => {
+      clearTimeout(firstCleanup);
+      clearInterval(cleanup);
+    });
+  }
 
   // The database's state only, never its address or error (the log has the error).
   app.get("/healthz", async (req, reply) => {

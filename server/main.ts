@@ -1,5 +1,5 @@
 import { effectiveSignupMode, storedSignupMode } from "./accounts/signupMode.ts";
-import { buildApp } from "./app.ts";
+import { buildApp, CLEANUP_TIMES } from "./app.ts";
 import { hasEmail, loadConfig } from "./config.ts";
 import { closePool, getPool, prepareDatabase, type BootLog } from "./db.ts";
 import { scrubLine, serializeError } from "./log.ts";
@@ -20,7 +20,7 @@ async function boot() {
   const config = loadConfig();
   await prepareDatabase(config, bootLog);
   const pool = getPool(config);
-  const app = await buildApp({ config, pool });
+  const app = await buildApp({ config, pool, cleanupTimes: CLEANUP_TIMES });
   // A stored `open` on a server without email reads as `invite`, so the
   // line says both, for an owner who set open and then removed SMTP.
   const stored = await storedSignupMode(pool);

@@ -1,6 +1,6 @@
 import { Component, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import type { Role } from "#shared/campaigns.ts";
-import { keptFields, type LinkMap, type Page } from "#shared/pages.ts";
+import { keptFields, pageTitle, type LinkMap, type Page } from "#shared/pages.ts";
 import { PAGE_TYPE_KEYS, PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
 import { AudienceChip } from "../components/AudienceChip.tsx";
 import { Button } from "../components/Button.tsx";
@@ -13,13 +13,19 @@ import { PageBody } from "../components/PageBody.tsx";
 import { PropertiesPanel } from "../components/PropertiesPanel.tsx";
 import type { StatusLine } from "../editor/PageEditor.tsx";
 import { commonWords } from "../lib/accountWords.ts";
+import { ApiError, restorePage } from "../lib/api.ts";
 import { forgottenSeen, wasForgotten } from "../lib/device.ts";
+import { fenceNow, forgetCopies, stands } from "../lib/fence.ts";
 import { dropKept, keepText, keptKey } from "../lib/keptText.ts";
 import { makesPages } from "../lib/newPage.ts";
-import { sessionGeneration } from "../lib/session.ts";
+import { navigate } from "../lib/navigation.ts";
+import { sessionGeneration, signedOut } from "../lib/session.ts";
 import { editable, shownPage, textOf, TITLE, typeChanging, type PageState } from "../lib/pageState.ts";
-import { usePageStore, type PageStore } from "../lib/pageStore.ts";
-import { changeTypeWords, chipWords, markOf, PAGE_WORDS, statusWords } from "../lib/pageWords.ts";
+import { closeNow, usePageStore, type PageStore } from "../lib/pageStore.ts";
+import type { ScreenSession } from "../lib/pageSession.ts";
+import { changeTypeWords, chipWords, markOf, PAGE_WORDS, pageRefusal, statusWords } from "../lib/pageWords.ts";
+import { deletePage } from "../lib/trashing.ts";
+import { TRASH_WORDS, trashedPageWords } from "../lib/trashWords.ts";
 import { sectionOfType, sectionPath } from "../lib/sections.ts";
 import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
 
@@ -93,8 +99,12 @@ function useWide(): boolean {
  * the same store, in the same queue (section 5.5).
  */
 export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, shown, retry }: { campaignId: string; pageId: string; role: Role; archived: boolean; dmCount: number; narrow: boolean; shown: (page: { type: PageType; title: string } | null) => void; retry: () => void }) {
-  const { store, state, calls } = usePageStore(campaignId, pageId, { role, archived }, retry);
+  const { store, state, calls, session } = usePageStore(campaignId, pageId, { role, archived }, retry);
   const [menuOpen, setMenuOpen] = useState(false);
+  // **Restore** for a page in the trash, and whether the editor's own line already says the page went there (section 5.10).
+  const [restoring, setRestoring] = useState(false);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
+  const [editorTrashLine, setEditorTrashLine] = useState(false);
   const [saveStatus, setSaveStatus] = useState<StatusLine | null>(null);
   const wide = useWide();
   const page = state === null ? null : shownPage(state);
@@ -149,6 +159,38 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
 
   const canEdit = editable(state);
   const section = sectionOfType(page.type);
+  // A writer restores a page in the trash in an open campaign: W holds for it, as for any write but the trash's own.
+  const mayRestore = page.trashed && page.canEdit && !archived && session !== null;
+  const restore = async () => {
+    if (restoring || session === null) return;
+    // As the store's own requests do, the request that meets a `404` takes the page's copies on this device, those of
+    // the sign-in it began under, and nothing after its answer acts once that sign-in is gone (section 5.6).
+    const fence = fenceNow();
+    setRestoring(true);
+    setRestoreError(null);
+    try {
+      await session.run((id) => restorePage(id, campaignId, page.id));
+      if (!stands(fence)) return;
+      // The page reads again, out of the trash, so it opens for editing, and the index counts it again.
+      await store.readNow();
+      retry();
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "not_found") forgetCopies({ page: page.id }, fence);
+      if (!stands(fence)) return;
+      if (err instanceof ApiError && err.code === "no_session") signedOut(fence.since);
+      else if (err instanceof ApiError && err.code === "session_changed") return;
+      else {
+        setRestoreError(pageRefusal(err, { change: true }));
+        // Gone, archived or no longer writable: the page and the campaign read again and show why.
+        if (err instanceof ApiError && (err.code === "not_found" || err.code === "campaign_archived" || err.code === "read_only")) {
+          store.dispatch({ type: "read" });
+          retry();
+        }
+      }
+    } finally {
+      setRestoring(false);
+    }
+  };
   const mark = markOf(page.type, typeof page.fields.status === "string" ? page.fields.status : null);
   const status = statusWords(page.type, typeof page.fields.status === "string" ? page.fields.status : null);
   const panel = <PropertiesPanel store={store} state={state} dmCount={dmCount} calls={calls} role={role} />;
@@ -163,8 +205,8 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
             </button>
           )}
         </div>
-        {canEdit && menuOpen && (
-          <PageActions page={page} store={store} state={state} changed={() => setMenuOpen(false)} />
+        {canEdit && menuOpen && session !== null && (
+          <PageActions page={page} store={store} state={state} session={session} campaignId={campaignId} moved={retry} changed={() => setMenuOpen(false)} />
         )}
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: space(3), color: color.textMuted, fontSize: font.small }}>
           {/* At least a touch target wide, since "Map" and "Lore" alone are narrower. */}
@@ -188,6 +230,14 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
             {saveStatus?.detail && <span>{saveStatus.detail}</span>}
           </span>
         </div>
+        {page.trashed && page.trash !== null && !editorTrashLine && (
+          <TrashedLine words={trashedPageWords(page.trash.purgeAt)} restore={mayRestore ? () => void restore() : null} busy={restoring} />
+        )}
+        {restoreError !== null && (
+          <p role="status" style={{ margin: 0, color: color.dangerText, lineHeight: leading.body, overflowWrap: "anywhere" }}>
+            {restoreError}
+          </p>
+        )}
         <EditorBoundary key={page.id} body={page.body} links={page.links} campaignId={campaignId}>
           <Suspense fallback={<PageBody body={page.body} links={page.links} campaignId={campaignId} />}>
             <PageEditor
@@ -207,6 +257,8 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
               calls={calls}
               canCreate={makesPages(role, archived)}
               audience={role === "dm" ? "dms" : "author"}
+              restore={mayRestore ? { run: () => void restore(), busy: restoring } : null}
+              trashLine={setEditorTrashLine}
               keep={(entry, signIn) => {
                 // Asked as the editor closes, once its last saves are answered: the store says then whether the page is still there.
                 const now = store.snapshot();
@@ -273,11 +325,31 @@ function TitleField({ store, state }: { store: PageStore; state: PageState }) {
 }
 
 /**
+ * The line over a page in the trash, with **Restore** for a writer of an
+ * open campaign (section 5.10, Appendix G).
+ */
+function TrashedLine({ words, restore, busy }: { words: string; restore: (() => void) | null; busy: boolean }) {
+  return (
+    <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: space(3), padding: space(3), borderRadius: radius.md, border: `1px solid ${color.controlBorder}`, background: color.surfaceRaised }}>
+      <p style={{ margin: 0, flex: "1 1 240px", lineHeight: leading.body, overflowWrap: "anywhere" }}>{words}</p>
+      {restore !== null && (
+        <Button kind="primary" aria-busy={busy || undefined} onClick={restore}>
+          {TRASH_WORDS.restore}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/**
  * The page's menu (⋯, "Page actions"), opened under the title: **Change
  * type**, which asks first when fields would go (section 5.3,
- * D-261202-17). **Delete page** joins it with the trash.
+ * D-261202-17), and **Delete page**, which moves the page to the trash at
+ * once and opens its type's list, which offers **Undo** (section 5.10).
+ * The page's store closes first, so the page's last writes go before it
+ * moves (D-261202-33).
  */
-function PageActions({ page, store, state, changed }: { page: Page; store: PageStore; state: PageState; changed: () => void }) {
+function PageActions({ page, store, state, session, campaignId, moved, changed }: { page: Page; store: PageStore; state: PageState; session: ScreenSession; campaignId: string; moved: () => void; changed: () => void }) {
   const [to, setTo] = useState<PageType | null>(null);
   const busy = typeChanging(state);
   const error = state.typeError;
@@ -320,6 +392,19 @@ function PageActions({ page, store, state, changed }: { page: Page; store: PageS
       <Button kind="primary" disabled={to === null} aria-busy={busy || undefined} onClick={() => to !== null && void change(to)} style={{ alignSelf: "flex-start" }}>
         Change type
       </Button>
+      <div style={{ borderTop: `1px solid ${color.border}`, paddingTop: space(3) }}>
+        <Button
+          onClick={() => {
+            // A title typed and not yet answered goes before the page moves, so the list names the page by it.
+            const title = pageTitle(textOf(state, TITLE)) ?? page.title;
+            void deletePage({ session, campaignId, pageId: page.id, title, type: page.type, drained: closeNow(campaignId, page.id, store), moved });
+            navigate(sectionPath(campaignId, sectionOfType(page.type)));
+            window.scrollTo(0, 0);
+          }}
+        >
+          {TRASH_WORDS.deletePage}
+        </Button>
+      </div>
     </div>
   );
 }

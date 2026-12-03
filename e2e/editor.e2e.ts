@@ -1021,15 +1021,16 @@ describe("autosave", () => {
       assert.ok((await storedJson(made.id)).includes("Then flaky."));
       // A refusal stops autosave with its words, and is never sent again.
       await page.unrouteAll({ behavior: "wait" });
-      await db.query("update pages set trashed_at = now() where id = $1", [made.id]);
+      // Moved to the trash by this DM elsewhere, so the line names Bree and offers Restore page (docs/design/m3-pages.md, Appendix G).
+      await db.query("update pages set trashed_at = now(), trashed_by = (select id from users where email = $2) where id = $1", [made.id, dm.email]);
       await page.keyboard.type(" Too late.");
-      await page.getByText("This page was moved to the trash while you were writing, so your last changes aren't saved. They're kept on this device.").waitFor();
+      await page.getByText("Bree moved this page to the trash while you were writing. Restore it to keep your changes.").waitFor();
       assert.equal(await status(page), "Not saved");
       // The page reads itself again and shows read only, the words and the unsaved text still there to copy.
       await page.getByRole("button", { name: "Copy my text" }).waitFor();
       await waitFor("read only", async () => (await editorOf(page).getAttribute("contenteditable")) === "false");
       await editorOf(page).getByText("Too late.", { exact: false }).waitFor();
-      await page.getByText("This page was moved to the trash while you were writing, so your last changes aren't saved. They're kept on this device.").waitFor();
+      await page.getByText("Bree moved this page to the trash while you were writing. Restore it to keep your changes.").waitFor();
       // A newer body saved elsewhere, read when the tab comes back, leaves the text written here on the screen.
       const elsewhere = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Elsewhere." }] }] };
       await db.query("update pages set body = $2::jsonb, body_rev = body_rev + 1 where id = $1", [made.id, JSON.stringify(elsewhere)]);
@@ -1306,10 +1307,10 @@ describe("autosave", () => {
       });
       await editorOf(page).click();
       await page.keyboard.type("Unsent words.");
-      // Within the second a save waits for, the tab reads the page again and finds it in the trash.
-      await db.query("update pages set trashed_at = now() where id = $1", [made.id]);
+      // Within the second a save waits for, the tab reads the page again and finds it in the trash, moved there by this DM elsewhere.
+      await db.query("update pages set trashed_at = now(), trashed_by = (select id from users where email = $2) where id = $1", [made.id, dm.email]);
       await shownAgain(page);
-      await page.getByText("This page was moved to the trash while you were writing, so your last changes aren't saved. They're kept on this device.").waitFor();
+      await page.getByText("Bree moved this page to the trash while you were writing. Restore it to keep your changes.").waitFor();
       await page.getByRole("button", { name: "Copy my text" }).waitFor();
       assert.equal(await status(page), "Not saved");
       await editorOf(page).getByText("Unsent words.").waitFor();

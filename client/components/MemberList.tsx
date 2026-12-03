@@ -1,15 +1,33 @@
-import { useCallback, useEffect, useRef, useState, type ChangeEvent, type ReactNode, type RefObject } from "react";
-import { ROLES, sharedInvite, type Campaign, type CampaignInvite, type CampaignMember, type Role } from "#shared/campaigns.ts";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type RefObject } from "react";
+import { ROLES, sharedInvite, type Campaign, type CampaignInvite, type CampaignMember, type HeldSeat, type Role } from "#shared/campaigns.ts";
 import { commonWords } from "../lib/accountWords.ts";
-import { ApiError, changeMemberRole, listMembers, removeMember } from "../lib/api.ts";
+import { ApiError, changeMemberRole, freeHeldSeat, getMembers, removeMember } from "../lib/api.ts";
 import { roleWord } from "../lib/campaignWords.ts";
 import { INVITE_WORDS } from "../lib/inviteWords.ts";
-import { endSharedWords, goneMemberWords, keepSharedWords, MEMBER_WORDS, onePersonWords, removedWords, removeWords, roleChangeAction, roleChangeWords, roleDoneWords, roleLabel } from "../lib/memberWords.ts";
+import {
+  endSharedWords,
+  freeSeatWords,
+  goneMemberWords,
+  heldSeatsWords,
+  heldSeatWords,
+  keepSharedWords,
+  MEMBER_WORDS,
+  onePersonWords,
+  removedWords,
+  removePagesWords,
+  removeWords,
+  roleChangeAction,
+  roleChangeWords,
+  roleDoneWords,
+  roleLabel,
+  seatFreedWords,
+} from "../lib/memberWords.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
 import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { shortDayWords } from "../lib/trashWords.ts";
 import { Button } from "./Button.tsx";
 import { fieldStyle } from "./Field.tsx";
-import { breaksAnywhere, card, muted, StatusLine } from "./Form.tsx";
+import { breaksAnywhere, card, Checkbox, muted, StatusLine } from "./Form.tsx";
 
 /** The invite list as Members holds it, which a DM's Remove counts the shared invites from. */
 export type InvitesState = { status: "loading" } | { status: "ready"; invites: CampaignInvite[] } | { status: "failed"; error: unknown };
@@ -32,11 +50,17 @@ type Step = { accountId: string; kind: "role"; to: Role } | { accountId: string;
  * shared invites from the invite list and starts with its box ticked
  * (D-261201-101). A change that answers shows its words in the list's
  * status line, which takes focus, and the shell asks again, so a DM who
- * stepped down, or a count that changed, redraws at once.
+ * stepped down, or a count that changed, redraws at once. Below the
+ * members a DM sees the seats held for members who left or were removed in
+ * the last 30 days, each with **Free this seat now**, whose step warns
+ * that anything they kept private here is deleted for good
+ * (docs/design/m3-pages.md, section 5.11, D-261202-30).
  */
 export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { campaign: Campaign; dm: boolean; invites: InvitesState | null; reloadInvites: () => void; retry: () => void }) {
-  const [state, setState] = useState<{ status: "loading" } | { status: "ready"; members: CampaignMember[] } | { status: "failed"; error: unknown }>({ status: "loading" });
+  const [state, setState] = useState<{ status: "loading" } | { status: "ready"; members: CampaignMember[]; heldSeats: HeldSeat[] } | { status: "failed"; error: unknown }>({ status: "loading" });
   const [step, setStep] = useState<Step | null>(null);
+  // The held seat whose **Free this seat now** step is open, by its departure's ID. One step shows at a time, a member's or this.
+  const [freeing, setFreeing] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ text: string; tone: "info" | "error" } | null>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
@@ -47,9 +71,9 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
 
   const load = useCallback(() => {
     const since = sessionGeneration();
-    listMembers(campaign.id).then(
-      (members) => {
-        if (since === sessionGeneration()) setState({ status: "ready", members });
+    getMembers(campaign.id).then(
+      ({ members, heldSeats }) => {
+        if (since === sessionGeneration()) setState({ status: "ready", members, heldSeats });
       },
       (error: unknown) => {
         if (error instanceof ApiError && error.code === "no_session") signedOut(since);
@@ -60,33 +84,75 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
   }, [campaign.id, retry]);
   useEffect(load, [load, campaign.memberCount]);
 
-  const stepKey = step === null ? null : `${step.accountId} ${step.kind}`;
+  const stepKey = step !== null ? `${step.accountId} ${step.kind}` : freeing !== null ? `${freeing} free` : null;
   useEffect(() => {
     // A role picker keeps focus as its step opens, since a select's change that moved focus would pull it off the picker
-    // at the first arrow key, so its question reaches it as the picker's description. Remove's button moves focus to it.
-    if (step?.kind === "remove") questionRef.current?.focus();
-    else if (step === null && cancelled.current && opener.current?.isConnected) opener.current.focus();
+    // at the first arrow key, so its question reaches it as the picker's description. Remove's and Free's buttons move focus to it.
+    if (step?.kind === "remove" || freeing !== null) questionRef.current?.focus();
+    else if (stepKey === null && cancelled.current && opener.current?.isConnected) opener.current.focus();
     cancelled.current = false;
   }, [stepKey]);
 
   // A DM who is no longer one sees the list alone.
-  if (!dm && step !== null) setStep(null);
+  if (!dm && (step !== null || freeing !== null)) {
+    setStep(null);
+    setFreeing(null);
+  }
 
   function open(next: Step, from: HTMLElement) {
     opener.current = from;
     setMessage(null);
+    setFreeing(null);
     setStep(next);
+  }
+
+  function openFree(seat: HeldSeat, from: HTMLElement) {
+    opener.current = from;
+    setMessage(null);
+    setStep(null);
+    setFreeing(seat.id);
   }
 
   function cancel() {
     cancelled.current = true;
     setStep(null);
+    setFreeing(null);
   }
 
   function say(text: string, tone: "info" | "error") {
     setMessage({ text, tone });
     // The step and its buttons go, so focus waits on the words.
     statusRef.current?.focus();
+  }
+
+  /** **Free seat**: the seat frees at once, and the answer is the same whatever happened, so the list is read again. */
+  async function free(seat: HeldSeat) {
+    if (busy) return;
+    setBusy(true);
+    const since = sessionGeneration();
+    try {
+      await freeHeldSeat(campaign.id, seat.id);
+      if (since !== sessionGeneration()) return;
+      setFreeing(null);
+      say(seatFreedWords(seat.displayName), "info");
+      load();
+    } catch (err) {
+      if (since !== sessionGeneration()) return;
+      if (err instanceof ApiError && err.code === "no_session") {
+        signedOut(since);
+      } else if (err instanceof ApiError && err.code === "not_found") {
+        setFreeing(null);
+        retry();
+      } else if (err instanceof ApiError && err.code === "dm_only") {
+        setFreeing(null);
+        say(MEMBER_WORDS.noLongerDm, "error");
+        retry();
+      } else {
+        say(commonWords(err), "error");
+      }
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function act(member: CampaignMember, chosen: Step) {
@@ -140,6 +206,7 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
   }
 
   const members = state.status === "ready" ? state.members : [];
+  const heldSeats = dm && state.status === "ready" ? state.heldSeats : [];
   const otherDm = (m: CampaignMember) => members.some((o) => o.accountId !== m.accountId && o.role === "dm");
 
   return (
@@ -218,6 +285,39 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
           })}
         </ul>
       )}
+      {heldSeats.length > 0 && (
+        <div style={{ display: "flex", flexDirection: "column", gap: space(2), paddingTop: space(3), borderTop: `1px solid ${color.border}` }}>
+          <p style={{ ...muted, ...breaksAnywhere }}>{heldSeatsWords(heldSeats.length)}</p>
+          <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column" }}>
+            {heldSeats.map((seat, i) => {
+              const opened = freeing === seat.id;
+              return (
+                <li key={seat.id} style={{ display: "flex", flexDirection: "column", gap: space(2), padding: `${space(2)}px 0`, borderTop: i === 0 ? 0 : `1px solid ${color.border}` }}>
+                  <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${space(2)}px ${space(3)}px`, minHeight: touch }}>
+                    <span style={{ flex: "1 1 160px", minWidth: 0, ...breaksAnywhere }}>{heldSeatWords(seat.displayName, shortDayWords(seat.until))}</span>
+                    <Button kind="danger" aria-expanded={opened} onClick={(e) => (opened ? cancel() : openFree(seat, e.currentTarget))}>
+                      {MEMBER_WORDS.freeSeatNow}
+                    </Button>
+                  </div>
+                  {opened && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: space(3), padding: space(3), borderRadius: radius.md, background: color.surfaceRaised, border: `1px solid ${color.border}` }}>
+                      <p id={questionId(seat.id)} ref={questionRef} tabIndex={-1} style={{ margin: 0, lineHeight: leading.body, outline: "none", ...breaksAnywhere }}>
+                        {freeSeatWords(seat.displayName)}
+                      </p>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: space(2) }}>
+                        <Button kind="danger" armed aria-busy={busy || undefined} onClick={() => void free(seat)}>
+                          {MEMBER_WORDS.freeSeat}
+                        </Button>
+                        <Button onClick={cancel}>Cancel</Button>
+                      </div>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
     </section>
   );
 }
@@ -271,6 +371,7 @@ function ConfirmStep({
       )}
       {step.kind === "remove" && shared !== 0 && !step.endShared && <p style={{ ...muted, ...breaksAnywhere }}>{keepSharedWords(name)}</p>}
       {step.kind === "remove" && forOne && <p style={{ ...muted, ...breaksAnywhere }}>{onePersonWords(name)}</p>}
+      {step.kind === "remove" && <p style={{ ...muted, ...breaksAnywhere }}>{removePagesWords(name)}</p>}
       <div style={{ display: "flex", flexWrap: "wrap", gap: space(2) }}>
         {step.kind === "remove" ? (
           <Button kind="danger" armed aria-busy={busy || undefined} onClick={onAct}>
@@ -287,35 +388,5 @@ function ConfirmStep({
         <Button onClick={onCancel}>Cancel</Button>
       </div>
     </div>
-  );
-}
-
-/**
- * A checkbox whose whole 44 px square takes the tap, drawn as a smaller
- * box inside it, since the browser's own box is a few pixels wide. The
- * input itself is the square, with no look of its own, so the focus ring
- * goes around the whole target.
- */
-function Checkbox({ id, checked, onChange, children }: { id: string; checked: boolean; onChange: (checked: boolean) => void; children: ReactNode }) {
-  return (
-    <label htmlFor={id} style={{ display: "flex", alignItems: "flex-start", gap: space(2), cursor: "pointer" }}>
-      <span style={{ position: "relative", flex: "0 0 auto", width: touch, height: touch, display: "grid", placeItems: "center" }}>
-        <span aria-hidden="true" style={{ boxSizing: "border-box", width: 22, height: 22, borderRadius: radius.xs, border: `2px solid ${checked ? color.crest : color.controlBorder}`, background: checked ? color.crest : color.bg, display: "grid", placeItems: "center" }}>
-          {checked && (
-            <svg width={14} height={14} viewBox="0 0 14 14" aria-hidden="true">
-              <path d="M2.5 7.5l3 3 6-7" fill="none" stroke={color.ink} strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          )}
-        </span>
-        <input
-          id={id}
-          type="checkbox"
-          checked={checked}
-          onChange={(e) => onChange(e.target.checked)}
-          style={{ appearance: "none", WebkitAppearance: "none", position: "absolute", inset: 0, width: touch, height: touch, margin: 0, border: 0, borderRadius: radius.md, background: "transparent", cursor: "pointer", fontSize: font.input }}
-        />
-      </span>
-      <span style={{ minWidth: 0, paddingTop: (touch - 21) / 2, lineHeight: leading.body, ...breaksAnywhere }}>{children}</span>
-    </label>
   );
 }

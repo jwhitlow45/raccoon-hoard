@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance } from "fastify";
 import { BODY_MAX_BYTES, checkBody } from "#shared/editor/check.ts";
 import { SAVE_REQUEST_MAX_BYTES, SaveBodyRequest, type SaveBodyAnswer } from "#shared/editor/save.ts";
 import {
@@ -27,24 +27,8 @@ import { changeType, createPage, retryIfRoleMoved, setProperties, type PageDeps 
 import { projectLinkedFrom, projectLinks, projectList, projectMatches, projectPage, projectPreview, projectProperties } from "../pages/project.ts";
 import { PageWrites } from "../pages/writes.ts";
 import type { AuthDeps } from "./deps.ts";
-
-type Actor = { account: string; campaign: string };
-
-/** The actor of a route under `/api/campaigns/:id`: the account asking and the campaign its path names. */
-function actorOf(accountId: string, req: FastifyRequest): Actor {
-  return { account: accountId, campaign: (req.params as { id: string }).id };
-}
-
-/**
- * The page a path names, in the form the policies compare. One that is no
- * UUID answers `404 not_found` before any statement, as a missing page,
- * another campaign's and one the actor cannot read do (section 2, Requests).
- */
-function pageIdOf(req: FastifyRequest): string {
-  const param = (req.params as { pageId: string }).pageId;
-  if (!isUuid(param)) throw new HttpError(404, "not_found");
-  return param.toLowerCase();
-}
+import { actorOf, pageIdOf } from "./pagePaths.ts";
+import { registerTrashRoutes } from "./trash.ts";
 
 /**
  * Pages (docs/design/m3-pages.md, sections 4, 5.2, 5.3, 5.5, 5.7 to 5.9):
@@ -201,6 +185,9 @@ export async function registerPageRoutes(app: FastifyInstance, deps: AuthDeps, o
       });
     });
   });
+
+  // Delete page, Restore, the trash and Delete now, which count against the same page:writes.
+  await registerTrashRoutes(app, deps, { writes });
 }
 
 /** A page this transaction just wrote, read back through the projection, which its writer can read. */

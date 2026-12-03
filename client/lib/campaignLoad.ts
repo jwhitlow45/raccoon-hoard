@@ -16,10 +16,12 @@ import type { PageCounts } from "#shared/pages.ts";
 
 /**
  * The campaign and this account's role in it, with the index's counts of
- * the pages it can read and how many DMs the campaign has
- * (docs/design/m3-pages.md, sections 4 and 5.1).
+ * the pages it can read, how many DMs the campaign has
+ * (docs/design/m3-pages.md, sections 4 and 5.1), and how many only-me
+ * pages the account owns here, the trash included, which Leave's words
+ * name (section 5.11).
  */
-export type Membership = { campaign: Campaign; role: Role; pageCounts: PageCounts; dmCount: number };
+export type Membership = { campaign: Campaign; role: Role; pageCounts: PageCounts; dmCount: number; onlyMePages: number };
 
 export type CampaignView =
   | { status: "loading" }

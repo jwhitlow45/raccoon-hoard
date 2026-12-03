@@ -237,6 +237,17 @@ export type InvitePreview = {
 /** One member as the campaign's member list shows them, DMs first, then by name. `you` marks the account asking. */
 export type CampaignMember = { accountId: string; displayName: string; role: Role; you: boolean };
 
+/**
+ * A seat a member who left or was removed still holds, as Members shows a
+ * DM (docs/design/m3-pages.md, section 5.11, D-261202-30): the departure's
+ * own ID, new at each departure, the account's display name and when the
+ * seat frees by itself (ISO 8601). Never a page or a count of pages.
+ */
+export type HeldSeat = { id: string; displayName: string; until: string };
+
+/** `GET /api/campaigns/:id/members`: every member, and for a DM the held seats, oldest departure first, empty for anyone else. */
+export type MembersAnswer = { members: CampaignMember[]; heldSeats: HeldSeat[] };
+
 /*
  * Roles, removal and leaving (docs/design/m2-campaigns.md, sections 4 and
  * 5.5): a DM changes any member's role or removes any other member, and
@@ -260,9 +271,12 @@ export type RemoveMemberInput = z.input<typeof RemoveMemberBody>;
  * `POST /api/campaigns/:id/leave`. `handTo` is the member the last DM
  * makes a DM as they leave (D-261201-19). One that is no other member of
  * the campaign answers `400 invalid_hand_to`, so the field is only
- * bounded here.
+ * bounded here. `deletePrivatePages`, Leave's box "Delete my private pages
+ * here now", frees the leaver's seat once they are out, so the next purge
+ * deletes their only-me pages here (docs/design/m3-pages.md, section 5.11,
+ * D-261202-30).
  */
-export const LeaveCampaignBody = z.object({ handTo: z.string().max(64).optional() });
+export const LeaveCampaignBody = z.object({ handTo: z.string().max(64).optional(), deletePrivatePages: z.boolean().optional() });
 export type LeaveCampaignInput = z.input<typeof LeaveCampaignBody>;
 
 /**

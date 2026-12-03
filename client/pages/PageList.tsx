@@ -6,12 +6,14 @@ import { Button } from "../components/Button.tsx";
 import { Link } from "../components/Link.tsx";
 import { MarkedName } from "../components/MarkedName.tsx";
 import { ApiError, listPages } from "../lib/api.ts";
-import { changedWords, markOf, newOfTypeWords, PAGE_WORDS, pageCountWords, pageReadWords, statusWords } from "../lib/pageWords.ts";
+import { changedWords, markOf, newOfTypeWords, PAGE_WORDS, pageCountWords, pageReadWords, pageRefusal, statusWords } from "../lib/pageWords.ts";
 import { screenSession } from "../lib/pageSession.ts";
 import { newPagePath, pagePath } from "../lib/router.ts";
 import type { Section } from "../lib/sections.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
 import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { undoDelete, useTrashing, type Trashing } from "../lib/trashing.ts";
+import { backWords, inTrashWords, movingWords, TRASH_WORDS } from "../lib/trashWords.ts";
 
 type Listed = { status: "loading" } | { status: "failed"; error: unknown } | { status: "ready"; rows: PageListRow[]; after: string | null; more: "idle" | "loading" | { error: unknown } } | { status: "stopped" };
 
@@ -33,7 +35,11 @@ type Listed = { status: "loading" } | { status: "failed"; error: unknown } | { s
  * the trash or not. The list takes its session as it mounts, and a `409
  * session_changed` from any of its reads stops it for good: its rows and
  * cursor go at once and it says another sign-in took over, with **Reload**
- * (D-261202-34, M3B-SEC-11).
+ * (D-261202-34, M3B-SEC-11). After **Delete page** it says "Moving
+ * Saltmere to the trash…" at once, while the page's last writes and the
+ * move go, then "Saltmere is in the trash." with **Undo**, and reads its
+ * rows again once the page has moved and again once it is back
+ * (docs/design/m3-pages.md, section 5.10, Appendix G).
  */
 export function PageList({ campaign, role, section, type, count, narrow, retry }: { campaign: Pick<Campaign, "id" | "archived">; role: Role; section: Section; type: PageType; count: number; narrow: boolean; retry: () => void }) {
   const [sort, setSort] = useState<PageSort>("name");
@@ -47,6 +53,11 @@ export function PageList({ campaign, role, section, type, count, narrow, retry }
   useEffect(() => {
     shownRows.current = listed.status === "ready" ? listed.rows.length : 0;
   }, [listed]);
+  const trashing = useTrashing(campaign.id, type);
+  const moved = trashing?.status === "trashed" || trashing?.status === "back" ? `${trashing.pageId}:${trashing.status}` : null;
+  useEffect(() => {
+    if (moved !== null) void refresh();
+  }, [moved]);
 
   /**
    * Stops the list for good on `session_changed`, from any of its reads,
@@ -182,6 +193,7 @@ export function PageList({ campaign, role, section, type, count, narrow, retry }
           </button>
         ))}
       </div>
+      {trashing !== null && <TrashNotice trashing={trashing} undo={() => void undoDelete(session, retry)} />}
       {restarted && (
         <p role="status" style={muted}>
           {PAGE_WORDS.listChanged}
@@ -230,6 +242,31 @@ export function PageList({ campaign, role, section, type, count, narrow, retry }
             </p>
           )}
         </>
+      )}
+    </div>
+  );
+}
+
+/**
+ * What **Delete page** does (section 5.10, Appendix G): "Moving Saltmere to
+ * the trash…" from the moment the list opens, since the page's writes and
+ * the move can take seconds, then "Saltmere is in the trash." with
+ * **Undo**, then "Saltmere is back.", or why either was refused.
+ */
+function TrashNotice({ trashing, undo }: { trashing: Trashing; undo: () => void }) {
+  const { status, title } = trashing;
+  const words = status === "sending" ? movingWords(title) : status === "back" ? backWords(title) : status === "failed" ? pageRefusal(trashing.error, { change: true }) : inTrashWords(title);
+  const refused = status === "undoFailed" ? pageRefusal(trashing.error, { change: true }) : null;
+  return (
+    <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: space(3), padding: space(3), borderRadius: radius.md, border: `1px solid ${color.border}`, background: color.surfaceRaised }}>
+      <p style={{ margin: 0, flex: "1 1 200px", lineHeight: leading.body, overflowWrap: "anywhere", ...(status === "failed" ? { color: color.dangerText } : {}) }}>
+        {words}
+        {refused !== null && <span style={{ display: "block", color: color.dangerText }}>{refused}</span>}
+      </p>
+      {(status === "trashed" || status === "undoing" || status === "undoFailed") && (
+        <Button aria-busy={status === "undoing" || undefined} onClick={undo}>
+          {TRASH_WORDS.undo}
+        </Button>
       )}
     </div>
   );

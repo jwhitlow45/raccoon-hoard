@@ -1,9 +1,9 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { ChangeRoleBody, LeaveCampaignBody, RemoveMemberBody, type CampaignMember } from "#shared/campaigns.ts";
+import { ChangeRoleBody, LeaveCampaignBody, RemoveMemberBody, type CampaignMember, type MembersAnswer, type Role } from "#shared/campaigns.ts";
 import { HttpError, parseBody, requireSession } from "../auth/http.ts";
 import { afterCommit } from "../auth/tx.ts";
-import { changeRole, leaveCampaign, listMembers, membershipChanged, removeMember, requireMember } from "../campaigns/membership.ts";
-import { withScope } from "../campaigns/scope.ts";
+import { changeRole, freeSeat, heldSeats, leaveCampaign, listMembers, membershipChanged, removeMember, requireMember } from "../campaigns/membership.ts";
+import { isUuid, withScope } from "../campaigns/scope.ts";
 import type { AuthDeps } from "./deps.ts";
 
 /** The actor of a route under `/api/campaigns/:id`: the account asking and the campaign its path names. */
@@ -15,6 +15,8 @@ function memberParam(req: FastifyRequest): string {
   return (req.params as { accountId: string }).accountId;
 }
 
+const DM_ONLY: readonly Role[] = ["dm"];
+
 /**
  * A campaign's members (docs/design/m2-campaigns.md, sections 4, 5.5 and
  * 8): every member, Viewers included, reads the list, DMs first, then by
@@ -24,12 +26,16 @@ function memberParam(req: FastifyRequest): string {
  * campaign-scope transaction under the campaign's lock
  * (server/campaigns/membership.ts), and once it commits logs IDs only and
  * calls `membershipChanged()` with the accounts whose access it changed.
+ * A DM also reads the seats that members who left or were removed still
+ * hold, and frees one at once (docs/design/m3-pages.md, section 5.11,
+ * D-261202-30), and a leaver's box frees their own.
  */
 export async function registerMemberRoutes(app: FastifyInstance, deps: AuthDeps): Promise<void> {
   const { pool, sessions } = deps;
 
   await app.register(async (r) => {
-    r.get("/api/campaigns/:id/members", async (req): Promise<{ members: CampaignMember[] }> => {
+    // The held seats come from hoard_held_seats(), which answers a DM alone, so anyone else gets an empty list.
+    r.get("/api/campaigns/:id/members", async (req): Promise<MembersAnswer> => {
       const session = await requireSession(sessions, req);
       const actor = actorOf(session.accountId, req);
       return withScope(pool, actor, async (tx) => {
@@ -37,8 +43,25 @@ export async function registerMemberRoutes(app: FastifyInstance, deps: AuthDeps)
         const members = await listMembers(tx, actor.campaign, actor.account);
         // Under read committed a deletion, or a removal, can commit between the two reads, and the list then lacks the account asking.
         if (!members.some((m) => m.you)) throw new HttpError(404, "not_found");
-        return { members };
+        return { members, heldSeats: await heldSeats(tx) };
       });
+    });
+
+    // Free this seat now: 204 whatever happened, for a stale, freed or made-up departure too, so a DM learns nothing
+    // of whether any page existed. The function takes the campaign's lock and checks the DM again under it.
+    r.delete("/api/campaigns/:id/held-seats/:departureId", async (req, reply) => {
+      const session = await requireSession(sessions, req);
+      const actor = actorOf(session.accountId, req);
+      const departureId = (req.params as { departureId: string }).departureId;
+      await withScope(pool, actor, async (tx) => {
+        await requireMember(tx, actor, DM_ONLY);
+        if (!isUuid(departureId)) return;
+        const freed = await freeSeat(tx, departureId.toLowerCase());
+        if (freed !== null) {
+          afterCommit(tx, () => req.log.info({ campaignId: actor.campaign, accountId: actor.account, freedAccountId: freed, departureId: departureId.toLowerCase() }, "seat freed"));
+        }
+      });
+      return reply.code(204).send();
     });
 
     // The same role changes nothing and logs nothing.
@@ -74,13 +97,14 @@ export async function registerMemberRoutes(app: FastifyInstance, deps: AuthDeps)
     });
 
     r.post("/api/campaigns/:id/leave", async (req, reply) => {
-      const { handTo } = parseBody(LeaveCampaignBody, req.body);
+      const { handTo, deletePrivatePages } = parseBody(LeaveCampaignBody, req.body);
       const session = await requireSession(sessions, req);
       const actor = actorOf(session.accountId, req);
       await withScope(pool, actor, async (tx) => {
-        const { handedTo } = await leaveCampaign(tx, actor, handTo);
+        const { handedTo, freed } = await leaveCampaign(tx, actor, handTo, deletePrivatePages === true);
         afterCommit(tx, () => {
-          req.log.info({ campaignId: actor.campaign, accountId: actor.account, ...(handedTo === null ? {} : { handedTo }) }, "member left");
+          req.log.info({ campaignId: actor.campaign, accountId: actor.account, ...(handedTo === null ? {} : { handedTo }), ...(freed === null ? {} : { seatFreed: true }) }, "member left");
+          if (freed !== null) req.log.info({ campaignId: actor.campaign, accountId: actor.account, freedAccountId: actor.account, departureId: freed }, "seat freed");
           membershipChanged(actor.campaign, handedTo === null ? [actor.account] : [actor.account, handedTo]);
         });
       });

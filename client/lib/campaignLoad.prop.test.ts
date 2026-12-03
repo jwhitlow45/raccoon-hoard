@@ -39,7 +39,7 @@ const NO_PAGES = Object.fromEntries(PAGE_TYPE_KEYS.map((t) => [t, 0])) as PageCo
 
 /** The membership request `n` for `id` answers with, its number in the name, so the test can tell answers apart. */
 function membership(id: string, n: number): Membership {
-  return { campaign: { id, name: `answer ${n}`, createdAt: "2026-12-01T00:00:00.000Z", archived: false, memberCount: 1 }, role: "dm", pageCounts: NO_PAGES, dmCount: 1 };
+  return { campaign: { id, name: `answer ${n}`, createdAt: "2026-12-01T00:00:00.000Z", archived: false, memberCount: 1 }, role: "dm", pageCounts: NO_PAGES, dmCount: 1, onlyMePages: 0 };
 }
 
 function answerOf(outcome: "ok" | "gone" | "error", id: string, n: number): Answer {
@@ -157,7 +157,7 @@ const turn: fc.Arbitrary<Turn> = fc.oneof(
 
 /** The campaign as the server holds it after `changes` changes. */
 function stored(id: string, changes: number): Membership {
-  return { campaign: { id, name: `name ${changes}`, createdAt: "2026-12-01T00:00:00.000Z", archived: false, memberCount: 1 }, role: "dm", pageCounts: NO_PAGES, dmCount: 1 };
+  return { campaign: { id, name: `name ${changes}`, createdAt: "2026-12-01T00:00:00.000Z", archived: false, memberCount: 1 }, role: "dm", pageCounts: NO_PAGES, dmCount: 1, onlyMePages: 0 };
 }
 
 test("a DM's change shows once every answer is in, though a read that ran before it answers after it", () => {

@@ -28,6 +28,10 @@ export const MEMBER_WORDS = {
   membersChanged: "The campaign's members changed, so check them and try again.",
   selfFromDm: "You stop being a DM at once, and the invites you made stop working.",
   noLongerDm: "You're no longer a DM.",
+  // docs/design/m3-pages.md, Appendix G.
+  deletePrivatePages: "Delete my private pages here now",
+  freeSeatNow: "Free this seat now",
+  freeSeat: "Free seat",
 } as const;
 
 /** The role picker's name for a member's row: "Role of Corin". Appendix F leaves it out. */
@@ -63,6 +67,49 @@ export function roleDoneWords(name: string, role: Role, you: boolean): string {
 /** "Remove Corin? Corin loses access to this campaign at once." */
 export function removeWords(name: string): string {
   return `Remove ${name}? ${name} loses access to this campaign at once.`;
+}
+
+/**
+ * What Remove's step adds about a removed member's only-me pages
+ * (docs/design/m3-pages.md, section 5.11, Appendix G), never saying
+ * whether they own any: "Any pages only Corin can read here are deleted 30
+ * days after the removal, unless Corin rejoins. Corin's seat stays taken
+ * until then, unless you free it from Members."
+ */
+export function removePagesWords(name: string): string {
+  return `Any pages only ${name} can read here are deleted 30 days after the removal, unless ${name} rejoins. ${name}'s seat stays taken until then, unless you free it from Members.`;
+}
+
+/**
+ * What Leave's step says to anyone who owns only-me pages here (Appendix
+ * G): "Your 12 pages only you can read here stay for up to 30 days after
+ * you leave, unless you rejoin, and are deleted sooner if a DM frees your
+ * seat." One page, which Appendix G leaves out, reads in the singular.
+ */
+export function leavePagesWords(count: number): string {
+  if (count === 1) return "Your 1 page only you can read here stays for up to 30 days after you leave, unless you rejoin, and is deleted sooner if a DM frees your seat.";
+  return `Your ${count.toLocaleString("en-US")} pages only you can read here stay for up to 30 days after you leave, unless you rejoin, and are deleted sooner if a DM frees your seat.`;
+}
+
+/** Members' line over the held seats, for a DM (Appendix G): "3 seats are held for members who left in the last 30 days." One seat, which Appendix G leaves out, reads in the singular. */
+export function heldSeatsWords(count: number): string {
+  if (count === 1) return "1 seat is held for a member who left in the last 30 days.";
+  return `${count.toLocaleString("en-US")} seats are held for members who left in the last 30 days.`;
+}
+
+/** A held seat's row: "Corin · held until Jan 1". */
+export function heldSeatWords(name: string, until: string): string {
+  return `${name} · held until ${until}`;
+}
+
+/** **Free this seat now**'s step (D-261202-30): "Free Corin's seat now? Anything Corin kept private in this campaign is deleted for good. You can't undo this." */
+export function freeSeatWords(name: string): string {
+  return `Free ${name}'s seat now? Anything ${name} kept private in this campaign is deleted for good. You can't undo this.`;
+}
+
+/** "Corin's seat is free." */
+export function seatFreedWords(name: string): string {
+  return `${name}'s seat is free.`;
 }
 
 /**

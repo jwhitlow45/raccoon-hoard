@@ -230,6 +230,13 @@ export type Page = {
   /** Whether the reader may write it: a DM's `dms` page or a member's own only-me page, in an open campaign, as a Viewer never does. */
   canEdit: boolean;
   trashed: boolean;
+  /**
+   * While the page is in the trash: who moved it there, by display name
+   * while they are still a member of the campaign, else null for "a former
+   * member", and when the purge deletes it for good, 30 days after it went
+   * (section 5.10). Null outside the trash.
+   */
+  trash: { by: string | null; purgeAt: string } | null;
 };
 
 /** A page's properties, without its body, as the properties and type routes answer them. */
@@ -389,3 +396,14 @@ export const SENTENCES_MAX_BYTES = 128 * 1024;
 
 /** The most detached link rows a page keeps, the oldest going first, beside the 30 days each is kept (section 5.7). */
 export const DETACHED_MAX = 500;
+
+/** How long a page stays in the trash, and a detached link row or a departed member's only-me pages are kept, before the purge (sections 5.7, 5.10 and 5.11). */
+export const PURGE_DAYS = 30;
+
+/**
+ * A row of the trash (section 5.10), `GET .../trash`: a trashed page the
+ * actor can read, newest first, with who moved it there, by display name
+ * while they are still a member of the campaign, else null for "a former
+ * member", and when the purge deletes it for good. ISO 8601 times.
+ */
+export type TrashRow = { id: string; title: string; type: PageType; trashedAt: string; trashedBy: string | null; purgeAt: string };

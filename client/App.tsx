@@ -19,7 +19,7 @@ import { PAGE_WORDS } from "./lib/pageWords.ts";
 import type { PageType } from "#shared/pageTypes.ts";
 import { needsSession, parseRoute, signInPath, type PageRoute } from "./lib/router.ts";
 import { startCopySender } from "./lib/sendCopies.ts";
-import { HOME, MEMBERS, SETTINGS, sectionOfType, type Section } from "./lib/sections.ts";
+import { HOME, MEMBERS, SETTINGS, sectionOfType, TRASH, type Section } from "./lib/sections.ts";
 import { loadSession, sessionGeneration, signedOut, useSession } from "./lib/session.ts";
 import { space } from "./lib/theme.ts";
 import { useCampaign } from "./lib/useCampaign.ts";
@@ -37,6 +37,7 @@ import { PageView } from "./pages/PageView.tsx";
 import { Reset } from "./pages/Reset.tsx";
 import { SignIn } from "./pages/SignIn.tsx";
 import { SignUp } from "./pages/SignUp.tsx";
+import { Trash } from "./pages/Trash.tsx";
 import { Welcome } from "./pages/Welcome.tsx";
 
 /**
@@ -214,8 +215,8 @@ function OpenLast() {
 /**
  * A campaign's page in its shell (docs/design/m2-campaigns.md, section 8,
  * and docs/design/m3-pages.md, section 8): Day one for a DM's Home, a
- * Player's or Viewer's own Home words, Members, Settings, a type's list,
- * New page or a page, under the archived banner while the campaign is
+ * Player's or Viewer's own Home words, Members, Settings, the trash, a
+ * type's list, New page or a page, under the archived banner while the campaign is
  * archived. The campaign is asked for again on each move and when the tab
  * is shown again (section 5.5), so a removal shows at the next tap and the
  * index's counts follow each new page. A page's section and breadcrumb are
@@ -256,12 +257,12 @@ function CampaignPage({ account, id, section, page, pathname, banner }: { accoun
       </CampaignShell>
     );
   }
-  const { campaign, role, pageCounts, dmCount } = view.membership;
+  const { campaign, role, pageCounts, dmCount, onlyMePages } = view.membership;
   const opened = page?.kind === "page" ? shown : null;
   const shellSection = page?.kind === "page" ? (opened ? sectionOfType(opened.type) : HOME) : section;
   const crumb = page?.kind === "page" ? (opened?.title ?? "") : page?.kind === "new" ? "New page" : undefined;
   return (
-    <CampaignShell account={account} campaign={campaign} section={shellSection} page={crumb} counts={pageCounts} pathname={pathname}>
+    <CampaignShell account={account} campaign={campaign} section={shellSection} page={crumb} counts={pageCounts} trash={role !== "viewer"} pathname={pathname}>
       {(narrow) => (
         <>
           {banner(narrow)}
@@ -276,7 +277,10 @@ function CampaignPage({ account, id, section, page, pathname, banner }: { accoun
             // Keyed by the role and the archive too, so a change to either drops the rows at once and reads again (M3B-SEC-01).
             <PageList key={`${section.slug}:${role}:${campaign.archived}`} campaign={campaign} role={role} section={section} type={section.type} count={pageCounts[section.type]} narrow={narrow} retry={retry} />
           ) : section === SETTINGS ? (
-            <CampaignSettings campaign={campaign} role={role} narrow={narrow} change={change} retry={retry} />
+            <CampaignSettings campaign={campaign} role={role} onlyMePages={onlyMePages} narrow={narrow} change={change} retry={retry} />
+          ) : section === TRASH ? (
+            // Keyed by the role and the archive, so a change to either draws its buttons again from a fresh read.
+            <Trash key={`${role}:${campaign.archived}`} campaign={campaign} role={role} narrow={narrow} retry={retry} />
           ) : section === MEMBERS ? (
             <Members campaign={campaign} role={role} narrow={narrow} retry={retry} />
           ) : role === "dm" ? (

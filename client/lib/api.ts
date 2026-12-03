@@ -1,8 +1,8 @@
 import type { Account, FinishSignUpInput, InviteSignUpInput, LinkInfo, LinkKind, ServerConfig, SessionInfo, SignedUp, SignInInput, SignUpInput } from "#shared/accounts.ts";
 import { isApiErrorCode, type ApiErrorCode } from "#shared/apiErrors.ts";
-import type { Campaign, CampaignInvite, CampaignListing, CampaignMember, InviteByEmailInput, InvitePreview, InvitePreviewInput, JoinCampaignInput, MadeInvite, NewInviteInput, Role } from "#shared/campaigns.ts";
+import type { Campaign, CampaignInvite, CampaignListing, CampaignMember, InviteByEmailInput, InvitePreview, InvitePreviewInput, JoinCampaignInput, MadeInvite, MembersAnswer, NewInviteInput, Role } from "#shared/campaigns.ts";
 import type { SaveBodyAnswer, SaveBodyInput } from "#shared/editor/save.ts";
-import { PAGE_SESSION_HEADER, type LinkedFromAnswer, type LinkMap, type MatchAnswer, type MatchInput, type NewPageInput, type Page, type PageCounts, type PageListRow, type PagePreview, type PageProperties, type PageSort, type PropertiesInput } from "#shared/pages.ts";
+import { PAGE_SESSION_HEADER, type LinkedFromAnswer, type LinkMap, type MatchAnswer, type MatchInput, type NewPageInput, type Page, type PageCounts, type PageListRow, type PagePreview, type PageProperties, type PageSort, type PropertiesInput, type TrashRow } from "#shared/pages.ts";
 import type { PageType } from "#shared/pageTypes.ts";
 
 /**
@@ -209,10 +209,11 @@ export async function createCampaign(name: string): Promise<Campaign> {
 
 /**
  * One campaign and this account's role in it, with the index's counts of
- * the pages it can read and how many DMs the campaign has. A campaign it is
- * not a member of answers `404 not_found`, as a missing one does.
+ * the pages it can read, how many DMs the campaign has and how many
+ * only-me pages the account owns here, the trash included. A campaign it
+ * is not a member of answers `404 not_found`, as a missing one does.
  */
-export function getCampaign(id: string): Promise<{ campaign: Campaign; role: Role; pageCounts: PageCounts; dmCount: number }> {
+export function getCampaign(id: string): Promise<{ campaign: Campaign; role: Role; pageCounts: PageCounts; dmCount: number; onlyMePages: number }> {
   return request("GET", `/api/campaigns/${encodeURIComponent(id)}`);
 }
 
@@ -237,7 +238,26 @@ export function deleteCampaign(id: string, name: string): Promise<void> {
 
 /** The campaign's members, DMs first, then by name. Every member reads them. */
 export async function listMembers(campaignId: string): Promise<CampaignMember[]> {
-  return (await request<{ members: CampaignMember[] }>("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/members`)).members;
+  return (await getMembers(campaignId)).members;
+}
+
+/**
+ * The campaign's members, and for a DM the seats members who left or were
+ * removed still hold (docs/design/m3-pages.md, section 5.11), empty for
+ * anyone else.
+ */
+export async function getMembers(campaignId: string): Promise<MembersAnswer> {
+  const answer = await request<{ members: CampaignMember[]; heldSeats?: MembersAnswer["heldSeats"] }>("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/members`);
+  return { members: answer.members, heldSeats: answer.heldSeats ?? [] };
+}
+
+/**
+ * **Free this seat now**: a DM frees a held seat at once, and the next
+ * purge deletes that account's only-me pages here (D-261202-30). It
+ * answers the same whatever happened, a seat already freed included.
+ */
+export function freeHeldSeat(campaignId: string, departureId: string): Promise<void> {
+  return request("DELETE", `/api/campaigns/${encodeURIComponent(campaignId)}/held-seats/${encodeURIComponent(departureId)}`);
 }
 
 /** A DM changes a member's role, their own included. The member as they now are. */
@@ -250,9 +270,13 @@ export function removeMember(campaignId: string, accountId: string, endSharedInv
   return request("DELETE", `/api/campaigns/${encodeURIComponent(campaignId)}/members/${encodeURIComponent(accountId)}`, { endSharedInvites });
 }
 
-/** Leaves the campaign. The last DM names the member who runs it next. */
-export function leaveCampaign(campaignId: string, handTo?: string): Promise<void> {
-  return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/leave`, handTo === undefined ? {} : { handTo });
+/**
+ * Leaves the campaign. The last DM names the member who runs it next, and
+ * `deletePrivatePages`, Leave's box, frees the seat at once, so the next
+ * purge deletes the leaver's only-me pages here (section 5.11).
+ */
+export function leaveCampaign(campaignId: string, handTo?: string, deletePrivatePages = false): Promise<void> {
+  return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/leave`, { ...(handTo === undefined ? {} : { handTo }), ...(deletePrivatePages ? { deletePrivatePages: true } : {}) });
 }
 
 /** A DM's list of the campaign's invites that still work, with no link or code. */
@@ -350,4 +374,24 @@ export async function getPreview(session: string, campaignId: string, pageId: st
 /** The readable pages that link here, with the sentence around each link (section 5.8). */
 export function getLinkedFrom(session: string, campaignId: string, pageId: string): Promise<LinkedFromAnswer> {
   return request("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/linked-from`, undefined, bound(session));
+}
+
+/** **Delete page**: moves a page to the trash, where it stays 30 days (section 5.10). A page already there answers the same. */
+export function trashPage(session: string, campaignId: string, pageId: string): Promise<void> {
+  return request("DELETE", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}`, undefined, bound(session));
+}
+
+/** **Restore**, which brings a page back from the trash with its links. A page already out of it answers the same. */
+export async function restorePage(session: string, campaignId: string, pageId: string): Promise<Page> {
+  return (await request<{ page: Page }>("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/restore`, {}, bound(session))).page;
+}
+
+/** The trashed pages this account can read, newest first (section 5.10). */
+export async function listTrash(session: string, campaignId: string): Promise<TrashRow[]> {
+  return (await request<{ pages: TrashRow[] }>("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/trash`, undefined, bound(session))).pages;
+}
+
+/** **Delete now**: deletes a trashed page for good, and links to it become plain text. A page out of the trash answers `409 not_in_trash`. */
+export function deletePageForGood(session: string, campaignId: string, pageId: string): Promise<void> {
+  return request("DELETE", `/api/campaigns/${encodeURIComponent(campaignId)}/trash/${encodeURIComponent(pageId)}`, undefined, bound(session));
 }

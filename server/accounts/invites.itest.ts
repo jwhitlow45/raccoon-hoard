@@ -4,7 +4,7 @@ import { after, before, describe, mock, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 import { sha256 } from "#core/server/tokens.ts";
-import { buildApp, CLEANUP_MS } from "../app.ts";
+import { buildApp, CLEANUP_MS, CLEANUP_TIMES } from "../app.ts";
 import { loadConfig } from "../config.ts";
 import { prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
@@ -94,7 +94,7 @@ describe("sign-up invites", () => {
     const { invite } = await mintInvite(pool, { uses: 1, days: 1, note: null });
     await pool.query("update signup_invites set expires_at = now() - interval '8 days' where id = $1", [invite.id]);
     mock.timers.enable({ apis: ["setInterval"] });
-    const app = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE }), pool, log: new LogCapture(), dist: null });
+    const app = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE }), pool, log: new LogCapture(), dist: null, cleanupTimes: CLEANUP_TIMES });
     try {
       assert.equal(await exists(invite.id), true, "nothing before the hour");
       mock.timers.tick(CLEANUP_MS);

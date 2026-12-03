@@ -184,10 +184,10 @@ describe("making a page", () => {
     assert.equal(res.statusCode, 201, res.body);
     assert.equal(res.headers["cache-control"], "no-store");
     const { page } = res.json<{ page: Page }>();
-    assert.deepEqual(Object.keys(page).sort(), ["audience", "body", "bodyRev", "canEdit", "fields", "id", "links", "title", "trashed", "type", "updatedAt"]);
+    assert.deepEqual(Object.keys(page).sort(), ["audience", "body", "bodyRev", "canEdit", "fields", "id", "links", "title", "trash", "trashed", "type", "updatedAt"]);
     assert.deepEqual(
       { ...page, id: "", updatedAt: "" },
-      { id: "", type: "place", title: `Caf\u00e9 Noir ${tag}`, audience: "dms", fields: {}, body: { type: "doc", content: [{ type: "paragraph" }] }, bodyRev: 0, links: {}, updatedAt: "", canEdit: true, trashed: false },
+      { id: "", type: "place", title: `Caf\u00e9 Noir ${tag}`, audience: "dms", fields: {}, body: { type: "doc", content: [{ type: "paragraph" }] }, bodyRev: 0, links: {}, updatedAt: "", canEdit: true, trashed: false, trash: null },
     );
     const mine = await made(player, campaign, "character");
     assert.equal(mine.audience, "author");

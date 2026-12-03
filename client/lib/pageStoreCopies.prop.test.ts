@@ -155,7 +155,7 @@ class Model {
   }
 
   page(): Page {
-    return { id: PAGE_ID, type: "character", title: this.title, audience: "dms", fields: { class: this.cls, ...(this.names.length > 0 ? { [OTHER_NAMES]: [...this.names] } : {}) }, body: asBody("b"), bodyRev: this.rev, links: {}, updatedAt: "", canEdit: true, trashed: false };
+    return { id: PAGE_ID, type: "character", title: this.title, audience: "dms", fields: { class: this.cls, ...(this.names.length > 0 ? { [OTHER_NAMES]: [...this.names] } : {}) }, body: asBody("b"), bodyRev: this.rev, links: {}, updatedAt: "", canEdit: true, trashed: false, trash: null };
   }
 
   /** Whether the copy is still this tab's hold's, as the store checks before a copy's properties go again. */

@@ -6,6 +6,7 @@ import {
   nameKeys,
   PAGE_LIST_SIZE,
   PREVIEW_EXCERPT_MAX,
+  PURGE_DAYS,
   type Audience,
   type FieldValue,
   type LinkedFromAnswer,
@@ -17,6 +18,7 @@ import {
   type PagePreview,
   type PageProperties,
   type PageSort,
+  type TrashRow,
 } from "#shared/pages.ts";
 import { PAGE_TYPE_KEYS, type PageType } from "#shared/pageTypes.ts";
 import type { Queryable } from "../auth/tx.ts";
@@ -47,6 +49,8 @@ type PageRow = {
   updated_at: Date;
   trashed: boolean;
   can_edit: boolean;
+  trashed_by: string | null;
+  purge_at: Date | null;
 };
 
 /**
@@ -59,10 +63,23 @@ const CAN_EDIT = `((select hoard_can_write())
        and ((p.audience = 'dms' and (select hoard_role(hoard_campaign_id())) = 'dm')
          or (p.audience = 'author' and p.owner_id = (select hoard_account_id()))))`;
 
+/**
+ * Who moved a trashed page there, by display name while they are still a
+ * member of its campaign, as every member reads in the member list, else
+ * null for "a former member" (section 5.10, Appendix G). An expression
+ * over `p`.
+ */
+const TRASHED_BY = `(select u.display_name from campaign_members m join users u on u.id = m.account_id
+                      where m.campaign_id = p.campaign_id and m.account_id = p.trashed_by)`;
+
+/** When the purge deletes a trashed page for good, by the database's clock as the purge reads it. An expression over `p`. */
+const PURGE_AT = `p.trashed_at + interval '${PURGE_DAYS} days'`;
+
 /** A page as its reader receives it, or null when the scope reads no such page in this campaign: missing, unreadable or another campaign's alike. */
 export async function projectPage(q: Queryable, campaignId: string, pageId: string): Promise<Page | null> {
   const { rows } = await q.query<PageRow>(
-    `select p.id, p.type, p.title, p.audience, p.body, p.body_rev, p.updated_at, p.trashed_at is not null as trashed, ${CAN_EDIT} as can_edit
+    `select p.id, p.type, p.title, p.audience, p.body, p.body_rev, p.updated_at, p.trashed_at is not null as trashed, ${CAN_EDIT} as can_edit,
+            ${TRASHED_BY} as trashed_by, ${PURGE_AT} as purge_at
        from pages p where p.campaign_id = $1 and p.id = $2`,
     [campaignId, pageId],
   );
@@ -80,6 +97,7 @@ export async function projectPage(q: Queryable, campaignId: string, pageId: stri
     updatedAt: row.updated_at.toISOString(),
     canEdit: row.can_edit,
     trashed: row.trashed,
+    trash: row.trashed && row.purge_at !== null ? { by: row.trashed_by, purgeAt: row.purge_at.toISOString() } : null,
   };
 }
 
@@ -121,6 +139,32 @@ export async function projectLinks(q: Queryable, campaignId: string, pageId: str
   const links: LinkMap = {};
   for (const row of rows) links[row.handle] = { pageId: row.page_id, title: row.title, type: row.type, status: row.status, part: row.part };
   return links;
+}
+
+/**
+ * The trash (section 5.10): the trashed pages the reader can read, newest
+ * first, then by ID, each with who moved it there and when the purge
+ * deletes it for good.
+ */
+export async function projectTrash(q: Queryable, campaignId: string): Promise<TrashRow[]> {
+  const { rows } = await q.query<{ id: string; title: string; type: PageType; trashed_at: Date; trashed_by: string | null; purge_at: Date }>(
+    `select p.id, p.title, p.type, p.trashed_at, ${TRASHED_BY} as trashed_by, ${PURGE_AT} as purge_at
+       from pages p where p.campaign_id = $1 and p.trashed_at is not null
+      order by p.trashed_at desc, p.id desc`,
+    [campaignId],
+  );
+  return rows.map((r) => ({ id: r.id, title: r.title, type: r.type, trashedAt: r.trashed_at.toISOString(), trashedBy: r.trashed_by, purgeAt: r.purge_at.toISOString() }));
+}
+
+/**
+ * How many only-me pages the account owns in the campaign, the trash
+ * included, which Leave's words name (section 5.11). The pages policies
+ * let only their owner read them while a member, so it counts only rows
+ * its asker reads.
+ */
+export async function projectOnlyMePages(q: Queryable, campaignId: string, accountId: string): Promise<number> {
+  const { rows } = await q.query<{ n: number }>("select count(*)::int as n from pages p where p.campaign_id = $1 and p.audience = 'author' and p.owner_id = $2", [campaignId, accountId]);
+  return rows[0]?.n ?? 0;
 }
 
 /** The readable pages outside the trash, by type, every type named (section 5.9). */

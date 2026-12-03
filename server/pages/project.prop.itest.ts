@@ -12,6 +12,7 @@ import {
   nameKeys,
   PAGE_LIST_SIZE,
   PropertiesBody,
+  PURGE_DAYS,
   type FieldValue,
   type LinkedFromAnswer,
   type LinkMap,
@@ -22,6 +23,7 @@ import {
   type PageListRow,
   type PagePreview,
   type PageSort,
+  type TrashRow,
 } from "#shared/pages.ts";
 import { PAGE_TYPE_KEYS, type PageType } from "#shared/pageTypes.ts";
 import { HttpError } from "../auth/http.ts";
@@ -30,14 +32,16 @@ import { withScope } from "../campaigns/scope.ts";
 import { FreeDisk } from "../disk.ts";
 import { EMPTY_BODY, insertAccount, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
 import { setProperties, type PageDeps } from "./pages.ts";
-import { projectCounts, projectLinkedFrom, projectList, projectMatches, projectPage, projectPreview, projectProperties, type ListAnswer } from "./project.ts";
+import { projectCounts, projectLinkedFrom, projectList, projectMatches, projectPage, projectPreview, projectProperties, projectTrash, type ListAnswer } from "./project.ts";
 
 /**
  * The projection against an independent visibility model
  * (docs/design/m3-pages.md, section 12, Projection, M3-ASTRA-06, SEC-05,
- * OPUS-6), as far as commits 2 and 5 build it: the page answer with its
- * fields and link map, the properties answer, the counts, the lists with
- * their cursors, the page menu's matches, previews and Linked from. Random
+ * OPUS-6), as commits 2, 5 and 6 build it: the page answer with its
+ * fields, link map and trash, the properties answer, the counts, the lists
+ * with their cursors, the page menu's matches, previews, Linked from and
+ * the trash with who moved each page there, by name while they are still a
+ * member, and when it goes for good. Random
  * campaigns, members of every role or none, archives,
  * pages of both audiences owned by members, former members and members
  * whose role changed since, in the trash or not, with Status and Other
@@ -72,7 +76,7 @@ before(async () => {
   owner = ownerPool(db.url);
   app = testPool({ connectionString: db.url });
   accounts = [];
-  for (let i = 0; i < ACCOUNTS; i++) accounts.push(await insertAccount(owner));
+  for (let i = 0; i < ACCOUNTS; i++) accounts.push(await insertAccount(owner, { displayName: nameOf(i) }));
 });
 
 after(async () => {
@@ -81,6 +85,11 @@ after(async () => {
   await db?.drop();
 });
 
+/** Each account's display name, which a trash row and a page in the trash name while the account who moved it there is a member. */
+function nameOf(account: number): string {
+  return `Account ${account}`;
+}
+
 type PageModel = {
   id: string;
   campaign: number;
@@ -88,6 +97,9 @@ type PageModel = {
   title: string;
   owner: number | null;
   trashed: boolean;
+  /** When it went to the trash, and who moved it there, or null for an account since deleted. Read only while `trashed`. */
+  trashedAt: number;
+  trashedBy: number | null;
   updatedAt: number;
   fields: Record<string, FieldValue>;
 };
@@ -101,6 +113,9 @@ const pageShape = fc.record({
   title: titleShape,
   owner: fc.option(fc.nat({ max: ACCOUNTS - 1 }), { nil: null }),
   trashed: fc.boolean(),
+  // Few times, so the trash holds ties its ID order settles.
+  trashedAt: fc.nat({ max: 3 }),
+  trashedBy: fc.option(fc.nat({ max: ACCOUNTS - 1 }), { nil: null }),
   updatedAt: fc.nat({ max: 20 }),
   status: fc.option(fc.constantFrom("alive", "dead", "missing"), { nil: null }),
   otherNames: fc.option(fc.array(titleShape, { minLength: 1, maxLength: 2 }), { nil: null }),
@@ -134,7 +149,7 @@ async function seedWorld(shape: Shape<typeof worldShape>): Promise<World> {
     const fields: Record<string, FieldValue> = {};
     if (p.status !== null && p.type !== "place") fields.status = p.status;
     if (p.otherNames !== null) fields.other_names = p.otherNames;
-    const page: PageModel = { id: randomUUID(), campaign: p.campaign, type: p.type, title: p.title, owner: p.owner, trashed: p.trashed, updatedAt: BASE + p.updatedAt * 1_000, fields };
+    const page: PageModel = { id: randomUUID(), campaign: p.campaign, type: p.type, title: p.title, owner: p.owner, trashed: p.trashed, trashedAt: BASE + p.trashedAt * 1_000, trashedBy: p.trashedBy, updatedAt: BASE + p.updatedAt * 1_000, fields };
     await insertModelPage(campaigns, page);
     pages.push(page);
   }
@@ -165,9 +180,22 @@ const LOCATED: readonly PageType[] = ["person", "character"];
 
 async function insertModelPage(campaigns: World["campaigns"], page: PageModel): Promise<void> {
   await owner.query(
-    `insert into pages (id, campaign_id, type, title, title_keys, audience, owner_id, created_by, body, updated_at, trashed_at)
-     values ($1, $2, $3, $4, $10, $5, $6, $6, $7, $8, case when $9 then now() end)`,
-    [page.id, campaigns[page.campaign]!.id, page.type, page.title, page.owner === null ? "dms" : "author", page.owner === null ? null : accounts[page.owner], JSON.stringify(EMPTY_BODY), new Date(page.updatedAt), page.trashed, nameKeys(page.title)],
+    `insert into pages (id, campaign_id, type, title, title_keys, audience, owner_id, created_by, body, updated_at, trashed_at, trashed_by)
+     values ($1, $2, $3, $4, $10, $5, $6, $6, $7, $8, case when $9 then $11::timestamptz end, case when $9 then $12::uuid end)`,
+    [
+      page.id,
+      campaigns[page.campaign]!.id,
+      page.type,
+      page.title,
+      page.owner === null ? "dms" : "author",
+      page.owner === null ? null : accounts[page.owner],
+      JSON.stringify(EMPTY_BODY),
+      new Date(page.updatedAt),
+      page.trashed,
+      nameKeys(page.title),
+      new Date(page.trashedAt),
+      page.trashedBy === null ? null : accounts[page.trashedBy],
+    ],
   );
   for (const [key, value] of Object.entries(page.fields)) {
     await owner.query("insert into page_fields (campaign_id, page_id, key, value, match_keys) values ($1, $2, $3, $4, $5)", [campaigns[page.campaign]!.id, page.id, key, JSON.stringify(value), namesKeys(key, value)]);
@@ -232,7 +260,23 @@ function pageOf(w: World, account: number, campaign: number, id: string): PageAn
     updatedAt: new Date(p.updatedAt).toISOString(),
     canEdit: writable(w, account, campaign, p),
     trashed: p.trashed,
+    trash: p.trashed ? { by: trasherOf(w, p), purgeAt: new Date(p.trashedAt + PURGE_DAYS * DAY).toISOString() } : null,
   };
+}
+
+const DAY = 86_400_000;
+
+/** Who moved a page to the trash, by name while they are a member of its campaign in any role, else null for a former member. */
+function trasherOf(w: World, p: PageModel): string | null {
+  return p.trashedBy !== null && roleOf(w, p.trashedBy, p.campaign) !== null ? nameOf(p.trashedBy) : null;
+}
+
+/** The trash (section 5.10): the reader's readable pages in the trash, newest first, then by ID, newest too. */
+function trashOf(w: World, account: number, campaign: number): TrashRow[] {
+  return w.pages
+    .filter((p) => readable(w, account, campaign, p) && p.trashed)
+    .sort((a, b) => b.trashedAt - a.trashedAt || (a.id < b.id ? 1 : -1))
+    .map((p) => ({ id: p.id, title: p.title, type: p.type, trashedAt: new Date(p.trashedAt).toISOString(), trashedBy: trasherOf(w, p), purgeAt: new Date(p.trashedAt + PURGE_DAYS * DAY).toISOString() }));
 }
 
 function countsOf(w: World, account: number, campaign: number): PageCounts {
@@ -347,7 +391,7 @@ async function answers(w: World, account: number, campaign: number, cursors: str
     for (const [q, types] of QUERIES) matches.push(await projectMatches(tx, id, q, types));
     const around: unknown[] = [];
     for (const pageId of ids) around.push([await projectPreview(tx, id, pageId), await projectLinkedFrom(tx, id, pageId)]);
-    return { pages, counts, lists: listed, matches, around };
+    return { pages, counts, lists: listed, matches, around, trash: await projectTrash(tx, id) };
   });
   const want = {
     pages: ids.map((id) => {
@@ -358,6 +402,7 @@ async function answers(w: World, account: number, campaign: number, cursors: str
     lists: lists.map(([type, sort, after]) => listOf(w, account, campaign, type, sort, after)),
     matches: QUERIES.map(([q, types]) => matchesOf(w, account, campaign, q, types)),
     around: ids.map((id) => [previewOf(w, account, campaign, id), linkedFromOf(w, account, campaign, id)]),
+    trash: trashOf(w, account, campaign),
   };
   return { got, want };
 }
@@ -438,7 +483,7 @@ async function changeUnreadable(w: World, change: Shape<typeof changeShape>): Pr
     // A page in an audience the account cannot read: another account's only-me page, or a DM page for an account that is no DM there.
     const role = roleOf(w, change.account, change.campaign);
     const ownerOf = role === "dm" ? (change.account + 1 + (change.pick % (ACCOUNTS - 1))) % ACCOUNTS : null;
-    const page: PageModel = { id: randomUUID(), campaign: change.campaign, type: TYPES[change.pick % TYPES.length]!, title: "ab", owner: ownerOf, trashed: false, updatedAt: BASE + 5_000, fields: { status: "dead" } };
+    const page: PageModel = { id: randomUUID(), campaign: change.campaign, type: TYPES[change.pick % TYPES.length]!, title: "ab", owner: ownerOf, trashed: false, trashedAt: BASE, trashedBy: null, updatedAt: BASE + 5_000, fields: { status: "dead" } };
     if (readable(w, change.account, change.campaign, page)) return false;
     await insertModelPage(c, page);
     w.pages.push(page);
@@ -456,8 +501,16 @@ async function changeUnreadable(w: World, change: Shape<typeof changeShape>): Pr
       return true;
     case "trash":
     case "untrash":
+      // Moved there by any account, a member who reads it or not, and back out, as Restore clears who moved it.
       page.trashed = change.what === "trash";
-      await owner.query("update pages set trashed_at = case when $2 then now() end where id = $1", [page.id, page.trashed]);
+      page.trashedAt = BASE + 9_000;
+      page.trashedBy = page.trashed ? change.pick % ACCOUNTS : null;
+      await owner.query("update pages set trashed_at = case when $2 then $3::timestamptz end, trashed_by = $4 where id = $1", [
+        page.id,
+        page.trashed,
+        new Date(page.trashedAt),
+        page.trashedBy === null ? null : accounts[page.trashedBy],
+      ]);
       return true;
     case "retype":
       page.type = TYPES[(TYPES.indexOf(page.type as (typeof TYPES)[number]) + 1) % TYPES.length]!;
@@ -495,8 +548,8 @@ const DELETE_THEN_CHANGE: Example = [
       { roles: ["dm", null, null, null, null], archived: false },
     ],
     pages: [
-      { campaign: 0, type: "person", title: "a", owner: null, trashed: false, updatedAt: 1, status: "dead", otherNames: null },
-      { campaign: 0, type: "person", title: "b", owner: null, trashed: false, updatedAt: 2, status: null, otherNames: ["ab"] },
+      { campaign: 0, type: "person", title: "a", owner: null, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 1, status: "dead", otherNames: null },
+      { campaign: 0, type: "person", title: "b", owner: null, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 2, status: null, otherNames: ["ab"] },
     ],
     links: [{ source: 1, target: 0, part: "body", detached: false }],
   },
@@ -517,10 +570,10 @@ const LINKED_FROM_EXAMPLE: Example = [
       { roles: [null, null, null, null, null], archived: false },
     ],
     pages: [
-      { campaign: 0, type: "person", title: "a", owner: null, trashed: false, updatedAt: 1, status: "dead", otherNames: ["ba"] },
-      { campaign: 0, type: "person", title: "b", owner: null, trashed: true, updatedAt: 2, status: null, otherNames: null },
-      { campaign: 0, type: "place", title: "ab", owner: null, trashed: false, updatedAt: 3, status: null, otherNames: null },
-      { campaign: 0, type: "person", title: "bb", owner: 1, trashed: false, updatedAt: 4, status: null, otherNames: null },
+      { campaign: 0, type: "person", title: "a", owner: null, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 1, status: "dead", otherNames: ["ba"] },
+      { campaign: 0, type: "person", title: "b", owner: null, trashed: true, trashedAt: 0, trashedBy: 0, updatedAt: 2, status: null, otherNames: null },
+      { campaign: 0, type: "place", title: "ab", owner: null, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 3, status: null, otherNames: null },
+      { campaign: 0, type: "person", title: "bb", owner: 1, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 4, status: null, otherNames: null },
     ],
     links: [
       { source: 1, target: 0, part: "body", detached: false },
@@ -548,12 +601,12 @@ const KEPT_EXAMPLE: Example = [
       { roles: [null, null, null, null, null], archived: false },
     ],
     pages: [
-      { campaign: 0, type: "person", title: "a", owner: null, trashed: false, updatedAt: 1, status: null, otherNames: null },
-      { campaign: 0, type: "place", title: "b", owner: 1, trashed: false, updatedAt: 2, status: null, otherNames: null },
-      { campaign: 0, type: "place", title: "ab", owner: null, trashed: true, updatedAt: 3, status: null, otherNames: null },
-      { campaign: 0, type: "character", title: "bb", owner: 1, trashed: false, updatedAt: 4, status: null, otherNames: null },
-      { campaign: 0, type: "person", title: "ba", owner: 1, trashed: false, updatedAt: 5, status: null, otherNames: null },
-      { campaign: 0, type: "character", title: "aa", owner: null, trashed: false, updatedAt: 6, status: null, otherNames: null },
+      { campaign: 0, type: "person", title: "a", owner: null, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 1, status: null, otherNames: null },
+      { campaign: 0, type: "place", title: "b", owner: 1, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 2, status: null, otherNames: null },
+      { campaign: 0, type: "place", title: "ab", owner: null, trashed: true, trashedAt: 0, trashedBy: 0, updatedAt: 3, status: null, otherNames: null },
+      { campaign: 0, type: "character", title: "bb", owner: 1, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 4, status: null, otherNames: null },
+      { campaign: 0, type: "person", title: "ba", owner: 1, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 5, status: null, otherNames: null },
+      { campaign: 0, type: "character", title: "aa", owner: null, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 6, status: null, otherNames: null },
     ],
     links: [
       { source: 0, target: 1, part: "location", detached: false },
@@ -572,6 +625,33 @@ const KEPT_EXAMPLE: Example = [
     { account: 1, page: 4, keep: [false], add: 2 },
     { account: 0, page: 0, keep: [false], add: 2 },
   ],
+];
+
+/**
+ * The trash: two DM pages moved there at one time, by a DM and by an account
+ * that is no member, and a Player's own page, by the Player, with a change
+ * that moves the other campaign's page in and out of it.
+ */
+const TRASH_EXAMPLE: Example = [
+  {
+    campaigns: [
+      { roles: ["dm", "player", null, "dm", null], archived: false },
+      { roles: ["dm", null, null, null, null], archived: true },
+    ],
+    pages: [
+      { campaign: 0, type: "person", title: "a", owner: null, trashed: true, trashedAt: 1, trashedBy: 3, updatedAt: 1, status: null, otherNames: null },
+      { campaign: 0, type: "place", title: "b", owner: null, trashed: true, trashedAt: 1, trashedBy: 2, updatedAt: 2, status: null, otherNames: null },
+      { campaign: 0, type: "person", title: "ab", owner: 1, trashed: true, trashedAt: 2, trashedBy: 1, updatedAt: 3, status: "dead", otherNames: null },
+      { campaign: 1, type: "person", title: "ba", owner: null, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 4, status: null, otherNames: null },
+    ],
+    links: [{ source: 0, target: 1, part: "body", detached: false }],
+  },
+  [2],
+  [
+    { account: 1, campaign: 1, pick: 3, what: "trash" },
+    { account: 1, campaign: 1, pick: 0, what: "untrash" },
+  ],
+  [],
 ];
 
 test("every output of the projection equals the model's for every account in every scope, after Location writes that keep links by handle, and changes to rows an account cannot read change none of its answers", async () => {
@@ -606,6 +686,6 @@ test("every output of the projection equals the model's for every account in eve
         assert.deepEqual(now.got, now.want, `account ${change.account} after a ${change.what}`);
       }
     }),
-    { seed, numRuns: runs ?? 25, examples: [DELETE_THEN_CHANGE, LINKED_FROM_EXAMPLE, KEPT_EXAMPLE] },
+    { seed, numRuns: runs ?? 25, examples: [DELETE_THEN_CHANGE, LINKED_FROM_EXAMPLE, KEPT_EXAMPLE, TRASH_EXAMPLE] },
   );
 });

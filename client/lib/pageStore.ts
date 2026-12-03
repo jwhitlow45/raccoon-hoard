@@ -8,7 +8,7 @@ import { fenceNow, forgetCopies, stands, type Fence } from "./fence.ts";
 import { CopyEnded, initialPage, movedOn, nextToSend, reducePage, requestOf, shownPage, supersededBy, TITLE, type Superseded, type Membership, type Op, type Outcome, type PageEvent, type PageState } from "./pageState.ts";
 import { saveFailure } from "./saveOutcome.ts";
 import { linkCalls, type LinkCalls } from "./linkCalls.ts";
-import { screenSession } from "./pageSession.ts";
+import { screenSession, type ScreenSession } from "./pageSession.ts";
 import { onNewSignIn, sessionGeneration, sessionState, signedOut, useSession } from "./session.ts";
 
 /** The title saves 1 second after typing stops, as well as on Enter and on blur (docs/design/m3-pages.md, section 5.3). */
@@ -566,6 +566,38 @@ export class PageStore {
   }
 }
 
+/** A page's store's key among the closed ones: the sign-in, the campaign and the page. */
+export function storeKey(campaignId: string, pageId: string): string {
+  return `${sessionGeneration()}:${campaignId}:${pageId}`;
+}
+
+/** Each screen's store's key, as it was made, so closing it early names the sign-in it began under. */
+const keys = new WeakMap<PageStore, string>();
+
+/**
+ * Closes the page's store before its screen does, as **Delete page** does
+ * so the page's last writes go before it moves to the trash
+ * (docs/design/m3-pages.md, section 5.10, D-261202-33). Answers once the
+ * store has ended, its last write answered, or after 10 seconds, the bound
+ * a closing editor waits for its last save, so a write held for the
+ * connection never holds the delete.
+ */
+export function closeNow(campaignId: string, pageId: string, store: PageStore): Promise<void> {
+  closeStore(keys.get(store) ?? storeKey(campaignId, pageId), store);
+  if (store.snapshot().ended) return Promise.resolve();
+  return new Promise((resolve) => {
+    const bound = setTimeout(done, 10_000);
+    const stop = store.subscribe(() => {
+      if (store.snapshot().ended) done();
+    });
+    function done() {
+      clearTimeout(bound);
+      stop();
+      resolve();
+    }
+  });
+}
+
 /** Stores whose screen closed with writes left, by sign-in, campaign and page, which the page's next store waits for. */
 const draining = new Map<string, PageStore>();
 
@@ -643,16 +675,17 @@ export function closeStore(key: string, store: PageStore): void {
  * the tab is shown again. A store reopened while the last one for the page
  * still sends waits for it. Null until the first effect has run.
  */
-export function usePageStore(campaignId: string, pageId: string, membership: Membership, retry: () => void): { store: PageStore | null; state: PageState | null; calls: LinkCalls | null } {
+export function usePageStore(campaignId: string, pageId: string, membership: Membership, retry: () => void): { store: PageStore | null; state: PageState | null; calls: LinkCalls | null; session: ScreenSession | null } {
   const [store, setStore] = useState<PageStore | null>(null);
   const [calls, setCalls] = useState<LinkCalls | null>(null);
+  const [screen, setScreen] = useState<ScreenSession | null>(null);
   const latest = useRef({ membership, retry });
   latest.current = { membership, retry };
 
   useEffect(() => {
     // The session this screen starts under, named on each of its requests, which the server holds it to (D-261202-34).
     const session = screenSession();
-    const key = `${sessionGeneration()}:${campaignId}:${pageId}`;
+    const key = storeKey(campaignId, pageId);
     // A page this account can no longer read takes its copies on this device with it as the request that met the `404`
     // is answered: those of the sign-in it began under, while its fence stands (section 5.6, M3D-ASTRA-18).
     const asked = <T>(call: (sessionId: string) => Promise<T>): Promise<T> => {
@@ -688,9 +721,12 @@ export function usePageStore(campaignId: string, pageId: string, membership: Mem
     const account = owner.status === "ready" ? (owner.account?.id ?? null) : null;
     made.dispatch({ type: "deviceNames", list: account === null ? null : device().store.waitingNames(account, pageId) });
     carryHeldName(key, made);
+    keys.set(made, key);
     setStore(made);
     // The page's link calls name the same session as its reads and writes (docs/design/m3-pages.md, sections 5.7 and 5.8).
     setCalls(linkCalls(session, campaignId));
+    // The trash's calls name it too (section 5.10).
+    setScreen(session);
     const again = () => {
       if (document.visibilityState !== "visible") return;
       made.resend();
@@ -714,7 +750,7 @@ export function usePageStore(campaignId: string, pageId: string, membership: Mem
   useEffect(() => store?.dispatch({ type: "deviceNames", list: waiting }), [store, waiting]);
 
   const state = useSyncExternalStore(store?.subscribe ?? noSubscribe, store?.snapshot ?? noState);
-  return { store, state, calls };
+  return { store, state, calls, session: screen };
 }
 
 function noSubscribe(): () => void {

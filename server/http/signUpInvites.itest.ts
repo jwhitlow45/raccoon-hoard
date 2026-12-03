@@ -546,7 +546,9 @@ describe("an invite that ended, and a full campaign", () => {
     assert.equal(await signupLinks(email), 1);
     assert.equal(await rows(`join:ip:${ip}`), 0, "the refused finish took no join slot");
     assert.equal(res.headers["set-cookie"], undefined);
+    // A removed member holds a seat until the purge (docs/design/m3-pages.md, section 5.11), so the place frees once its departure goes too.
     await owner.query("delete from campaign_members where campaign_id = $1 and account_id = $2", [c.id, player]);
+    await owner.query("delete from page_owner_departures where campaign_id = $1 and account_id = $2", [c.id, player]);
     const again = await finish(link, { on: mailCap });
     assert.equal(again.statusCode, 201, again.body);
     assert.equal(await members(c.id), 2);

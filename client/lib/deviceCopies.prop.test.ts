@@ -93,7 +93,7 @@ class Server {
 
   read(bound: string | null): Page {
     this.#admit(bound);
-    return { id: PAGE, type: "place", title: "Saltmere", audience: "author", fields: {}, body: asBody(this.body), bodyRev: this.rev, links: {}, updatedAt: "", canEdit: true, trashed: false };
+    return { id: PAGE, type: "place", title: "Saltmere", audience: "author", fields: {}, body: asBody(this.body), bodyRev: this.rev, links: {}, updatedAt: "", canEdit: true, trashed: false, trash: null };
   }
 
   save(bound: string | null, req: SaveRequest): { bodyRev: number } {

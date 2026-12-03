@@ -456,7 +456,15 @@ create or replace function hoard_signup_invite_preview(link_hash bytea)
 -- The app's role cannot call it: its execute is revoked from PUBLIC and
 -- granted to nobody. Volatile, so each read after the lock takes a fresh
 -- snapshot, and a use is spent with `uses < max_uses` read under the lock
--- (section 5.8, rules 2 and 4).
+-- (section 5.8, rules 2 and 4). It refuses missing input first and joins
+-- only when its check is true, never null. Since milestone 3 a departed
+-- member holds a seat (docs/design/m3-pages.md, section 5.11, Appendix D):
+-- a join is refused at cap members and other accounts' departures not
+-- freed, and at twice cap counting the freed ones too, whose pages wait for
+-- the purge, with one error for both (D-261202-29, M3-ASTRA-18). Before its
+-- insert it ends the joiner's own departure, deleting its only-me pages
+-- here first when that departure was freed, so they never come back, and
+-- keeping them when it was not (OPUS-31).
 create or replace function hoard_join_campaign(invite uuid, c uuid, cap int)
   returns table (invite_id uuid, member_role text, joined boolean)
   language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
@@ -464,8 +472,11 @@ declare
   actor uuid := public.hoard_account_id();
   granted text;
   existing text;
+  members bigint;
+  held bigint;
+  departed bigint;
 begin
-  if actor is null then
+  if actor is null or invite is null or c is null or cap is null then
     return;
   end if;
   perform pg_advisory_xact_lock(public.hoard_campaign_lock(c));
@@ -481,10 +492,17 @@ begin
     return query select invite, existing, false;
     return;
   end if;
-  if (select count(*) from public.campaign_members m where m.campaign_id = c) >= cap then
+  select count(*) into members from public.campaign_members m where m.campaign_id = c;
+  select count(*) filter (where d.freed_at is null), count(*) into held, departed
+    from public.page_owner_departures d where d.campaign_id = c and d.account_id <> actor;
+  if (members + held < cap and members + departed < 2 * cap) is not true then
     raise exception 'the campaign has as many members as this server allows'
       using errcode = 'check_violation', constraint = 'campaign_full';
   end if;
+  delete from public.pages p where p.campaign_id = c and p.audience = 'author' and p.owner_id = actor
+     and exists (select 1 from public.page_owner_departures d
+                  where d.campaign_id = c and d.account_id = actor and d.freed_at is not null);
+  delete from public.page_owner_departures d where d.campaign_id = c and d.account_id = actor;
   update public.campaign_invites i set uses = i.uses + 1 where i.id = invite;
   insert into public.campaign_members (campaign_id, account_id, role) values (c, actor, granted);
   return query select invite, granted, true;
@@ -709,6 +727,138 @@ create policy bytes_read on page_bytes for select using (
   and ((owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
     or (owner_id = (select hoard_account_id()) and (select hoard_role(hoard_campaign_id())) is not null)));
 
+-- Departures, held seats and the purge (docs/design/m3-pages.md, sections 5.10 and 5.11, Appendix D).
+
+-- Records a departure whenever a member row goes by a leave or a removal, never in the cascade of an account's
+-- or a campaign's deletion, and renews one already there under a new ID with its freed mark cleared, so a stale
+-- row never cuts a later departure's 30 days short (D-261202-40), as hoard_keep_a_dm() tells them apart and takes
+-- the campaign's lock before it reads (D-261202-25, OPUS-21). The app's
+-- role cannot write the table, so no departure can be planted early. It runs as the owner, so it refuses any table
+-- but campaign_members before it reads OLD, and the app's role may not execute it.
+create or replace function hoard_record_departure() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+begin
+  if tg_relid is distinct from 'public.campaign_members'::regclass then
+    raise exception 'hoard_record_departure() runs only as the trigger on campaign_members' using errcode = 'insufficient_privilege';
+  end if;
+  perform pg_advisory_xact_lock(public.hoard_campaign_lock(old.campaign_id));
+  if exists (select 1 from public.campaigns where id = old.campaign_id)
+     and exists (select 1 from public.users where id = old.account_id)
+     and not exists (select 1 from public.campaign_members where campaign_id = old.campaign_id and account_id = old.account_id) then
+    insert into public.page_owner_departures (campaign_id, account_id, id) values (old.campaign_id, old.account_id, gen_random_uuid())
+      on conflict (campaign_id, account_id) do update set id = excluded.id, departed_at = now(), freed_at = null;
+  end if;
+  return null;
+end $$;
+drop trigger if exists campaign_member_departs on campaign_members;
+create trigger campaign_member_departs after delete on campaign_members
+  for each row execute function hoard_record_departure();
+-- Free this seat now, by a DM, and Leave's box, by the account itself once it is out (D-261202-30). It marks one
+-- departure freed, in the same time whatever the account owns, and the next purge deletes the pages (OPUS-31). It
+-- refuses missing input first, checks after the campaign's lock, and goes on only when the check is true, never
+-- null (M3-ASTRA-15, SEC-14). A stale or freed ID matches nothing (SEC-15). Returns the freed account for the log,
+-- or null.
+create or replace function hoard_free_seat(departure uuid) returns uuid language plpgsql volatile security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+declare
+  c uuid := public.hoard_campaign_id();
+  actor uuid := public.hoard_account_id();
+  departed uuid;
+begin
+  if c is null or actor is null or departure is null then
+    return null;
+  end if;
+  perform pg_advisory_xact_lock(public.hoard_campaign_lock(c));
+  select d.account_id into departed from public.page_owner_departures d
+   where d.campaign_id = c and d.id = departure and d.freed_at is null
+     and not exists (select 1 from public.campaign_members m where m.campaign_id = c and m.account_id = d.account_id);
+  if departed is null or (departed = actor or public.hoard_role(c) = 'dm') is not true then
+    return null;
+  end if;
+  update public.page_owner_departures set freed_at = now() where campaign_id = c and id = departure;
+  return departed;
+end $$;
+
+-- Members' held seats, to a DM of the scope's campaign alone: each departure not freed, by its own ID, with its
+-- account's display name and the day its seat frees, never a page or a count of pages (M3-ASTRA-14, SEC-15).
+create or replace function hoard_held_seats() returns table (id uuid, display_name text, until timestamptz)
+  language sql stable security definer set search_path = pg_catalog, public, pg_temp
+  as $$ select d.id, u.display_name, d.departed_at + interval '30 days'
+          from public.page_owner_departures d join public.users u on u.id = d.account_id
+         where d.campaign_id = public.hoard_campaign_id() and d.freed_at is null
+           and (public.hoard_role(public.hoard_campaign_id()) = 'dm') is true
+         order by d.departed_at, d.id $$;
+
+-- The hourly cleanup, with no scope: the campaigns with something to purge, in ascending ID order, then each in a
+-- transaction of its own, whose lock it takes before any row, so it never holds two campaigns' locks (section 6).
+create or replace function hoard_purge_due() returns setof uuid language sql stable security definer
+  set search_path = pg_catalog, public, pg_temp
+  as $$ select campaign_id from public.pages where trashed_at < now() - interval '30 days'
+        union select campaign_id from public.page_links where detached_at < now() - interval '30 days'
+        union select d.campaign_id from public.page_owner_departures d
+               where d.freed_at is not null or d.departed_at < now() - interval '30 days'
+                  or exists (select 1 from public.campaign_members m
+                              where m.campaign_id = d.campaign_id and m.account_id = d.account_id)
+        order by 1 $$;
+
+-- One campaign's purge, under its lock, taken exclusively before any row: pages trashed over 30 days ago, archived
+-- campaigns included, the only-me pages of departures freed or over 30 days old, those departures once their pages
+-- are gone, departures of members again, and link rows detached over 30 days ago, with their pages' counted bytes
+-- set again. It never deletes the pages of an account that is a member, whatever departure names it, since only-me
+-- pages never go while their owner can read them (D-261202-40). At most 1,000 pages and 5,000 detached link rows a call, and the cleanup calls again while either
+-- count is full (M3-ASTRA-12, SEC-13). A null campaign touches nothing.
+create or replace function hoard_purge_campaign(c uuid) returns table (pages_deleted bigint, links_deleted bigint)
+  language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  n bigint;
+  sources uuid[];
+begin
+  if c is null then
+    return;
+  end if;
+  perform pg_advisory_xact_lock(public.hoard_campaign_lock(c));
+  delete from public.page_owner_departures d where d.campaign_id = c
+     and exists (select 1 from public.campaign_members m where m.campaign_id = c and m.account_id = d.account_id);
+  delete from public.pages where id in (
+    select p.id from public.pages p where p.campaign_id = c
+       and (p.trashed_at < now() - interval '30 days'
+         or (p.audience = 'author' and p.owner_id in (select d.account_id from public.page_owner_departures d
+                                                     where d.campaign_id = c
+                                                       and (d.freed_at is not null or d.departed_at < now() - interval '30 days'))
+             and not exists (select 1 from public.campaign_members m where m.campaign_id = c and m.account_id = p.owner_id)))
+     order by p.id limit 1000);
+  get diagnostics n = row_count;
+  delete from public.page_owner_departures d where d.campaign_id = c
+     and (d.freed_at is not null or d.departed_at < now() - interval '30 days')
+     and not exists (select 1 from public.pages p where p.campaign_id = c and p.audience = 'author' and p.owner_id = d.account_id);
+  delete from public.page_bytes b where b.campaign_id = c and b.owner_id is not null and b.bytes = 0
+     and not exists (select 1 from public.campaign_members m where m.campaign_id = c and m.account_id = b.owner_id);
+  with gone as (delete from public.page_links where (source_page_id, id) in (
+                  select l.source_page_id, l.id from public.page_links l
+                   where l.campaign_id = c and l.detached_at < now() - interval '30 days'
+                   order by l.detached_at, l.source_page_id, l.id limit 5000)
+                returning source_page_id)
+  select array_agg(distinct source_page_id), count(*) into sources, links_deleted from gone;
+  update public.pages set text_bytes = public.hoard_page_bytes(id) where id = any(sources);
+  pages_deleted := n;
+  return next;
+end $$;
+
+-- The campaigns whose pages or counted bytes name an account, as an only-me page's owner, a page's maker or who moved
+-- it to the trash: every campaign whose rows the account's deletion writes, so the deletion locks them all first, in
+-- ascending order beside its memberships and departures, and never crosses the purge (M3F-SEC-01). Row-level
+-- security hides a former campaign's pages, so this reads them as the owner, answering campaign IDs alone, and only
+-- to the account itself in its own scope, as Delete account runs, or to the owner's own login, as the owner's command
+-- runs.
+create or replace function hoard_named_campaigns(account uuid) returns setof uuid language sql stable security definer
+  set search_path = pg_catalog, public, pg_temp
+  as $$ select p.campaign_id from public.pages p
+         where (account = public.hoard_account_id() or session_user = current_user) is true
+           and (p.owner_id = account or p.created_by = account or p.trashed_by = account)
+        union select b.campaign_id from public.page_bytes b
+         where (account = public.hoard_account_id() or session_user = current_user) is true and b.owner_id = account
+        order by 1 $$;
+
 -- The app's grants, by the role's name. The definer functions are granted the same way.
 do $$
 declare
@@ -738,14 +888,15 @@ begin
                            'hoard_campaign_unclaimed(uuid)', 'hoard_invite_preview(bytea, boolean)', 'hoard_redeem_invite(bytea, boolean, uuid, int)',
                            'hoard_redeem_signup_invite(bytea, int)', 'hoard_invite_live(uuid)', 'hoard_signup_invite_preview(bytea)',
                            'hoard_prune_campaign_invites()', 'hoard_can_write()', 'hoard_page_cap_lock(uuid, uuid)',
-                           'hoard_page_bytes(uuid)'] loop
+                           'hoard_page_bytes(uuid)', 'hoard_free_seat(uuid)', 'hoard_held_seats()', 'hoard_purge_due()',
+                           'hoard_purge_campaign(uuid)', 'hoard_named_campaigns(uuid)'] loop
     execute format('revoke all on function %s from public', f);
     execute format('grant execute on function %s to %I', f, app);
   end loop;
   -- A trigger fires whatever its writer may execute, so a trigger function takes no grant. With one, the app's
   -- role could attach it to a temporary table of its own and run it as the owner on rows it made up. The
   -- revoke names the role too, since milestone 2's schema granted it hoard_keep_a_dm().
-  foreach f in array array['hoard_keep_a_dm()', 'hoard_page_bytes_moved()'] loop
+  foreach f in array array['hoard_keep_a_dm()', 'hoard_page_bytes_moved()', 'hoard_record_departure()'] loop
     execute format('revoke all on function %s from public, %I', f, app);
   end loop;
   revoke all on function hoard_join_campaign(uuid, uuid, int) from public;

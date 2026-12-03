@@ -2,14 +2,14 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEve
 import { campaignNameProblem, typedNameMatches, type Campaign, type CampaignMember, type Role } from "#shared/campaigns.ts";
 import { Button } from "../components/Button.tsx";
 import { Field, fieldStyle } from "../components/Field.tsx";
-import { breaksAnywhere, card, muted, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
+import { breaksAnywhere, card, Checkbox, muted, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
 import { commonWords } from "../lib/accountWords.ts";
 import { ApiError, archiveCampaign, deleteCampaign, leaveCampaign, listMembers, renameCampaign, reopenCampaign } from "../lib/api.ts";
 import { campaignDeleted, campaignLeft } from "../lib/campaignNotice.ts";
 import { CAMPAIGN_WORDS, deleteWarning, nameProblemWords } from "../lib/campaignWords.ts";
 import { fenceNow, forgetCopies } from "../lib/fence.ts";
 import { forgetCampaign } from "../lib/lastCampaign.ts";
-import { MEMBER_WORDS } from "../lib/memberWords.ts";
+import { leavePagesWords, MEMBER_WORDS } from "../lib/memberWords.ts";
 import { navigate } from "../lib/navigation.ts";
 import { outcomeReplacesControl } from "../lib/outcomeFocus.ts";
 import { parseRoute } from "../lib/router.ts";
@@ -24,14 +24,16 @@ type Change = (send: () => Promise<Campaign>) => Promise<Campaign>;
  * **Reopen campaign**, and **Delete campaign**, one card each, each with
  * its own primary action. Only a DM changes them, and only an open
  * campaign's name changes. Everyone else sees the name. Every member sees
- * **Leave campaign**, which for the last DM picks who runs it next.
+ * **Leave campaign**, which for the last DM picks who runs it next, and
+ * for anyone who owns only-me pages here says what becomes of them, with
+ * a box that deletes them at once (docs/design/m3-pages.md, section 5.11).
  *
  * Each change goes through the shell's `change`, so its answer shows at
  * once in the header, the index and the banner. A refusal that means the
  * campaign moved on, archived by another DM or this account no longer a
  * DM, makes the shell ask again, and the page redraws for what it finds.
  */
-export function CampaignSettings({ campaign, role, narrow, change, retry }: { campaign: Campaign; role: Role; narrow: boolean; change: Change; retry: () => void }) {
+export function CampaignSettings({ campaign, role, onlyMePages, narrow, change, retry }: { campaign: Campaign; role: Role; onlyMePages: number; narrow: boolean; change: Change; retry: () => void }) {
   const dm = role === "dm";
   return (
     <div style={{ boxSizing: "border-box", padding: narrow ? `${space(6)}px ${space(4)}px ${space(8)}px` : `${space(8)}px ${space(9)}px ${space(10)}px` }}>
@@ -48,13 +50,13 @@ export function CampaignSettings({ campaign, role, narrow, change, retry }: { ca
         {dm ? (
           <>
             <ArchiveCard campaign={campaign} change={change} />
-            <LeaveCard campaign={campaign} dm={dm} retry={retry} />
+            <LeaveCard campaign={campaign} dm={dm} onlyMePages={onlyMePages} retry={retry} />
             <DeleteCard campaign={campaign} retry={retry} />
           </>
         ) : (
           <>
             <p style={muted}>{CAMPAIGN_WORDS.settingsNotDm}</p>
-            <LeaveCard campaign={campaign} dm={dm} retry={retry} />
+            <LeaveCard campaign={campaign} dm={dm} onlyMePages={onlyMePages} retry={retry} />
           </>
         )}
       </div>
@@ -218,9 +220,13 @@ function stillOn(campaignId: string): boolean {
  * asks again. A read that fails while the step is open says so, with
  * **Try again**, since the step cannot show the picker without it. Once
  * it has left, the page goes to Your campaigns, which says so, and this
- * device no longer opens the campaign from `/`.
+ * device no longer opens the campaign from `/`. Anyone who owns only-me
+ * pages here, a Player made a DM included, reads in the step that they stay
+ * for up to 30 days, with a box, unticked, "Delete my private pages here
+ * now", which frees their seat as they go, so the next purge deletes them
+ * (docs/design/m3-pages.md, section 5.11, D-261202-30).
  */
-function LeaveCard({ campaign, dm, retry }: { campaign: Campaign; dm: boolean; retry: () => void }) {
+function LeaveCard({ campaign, dm, onlyMePages, retry }: { campaign: Campaign; dm: boolean; onlyMePages: number; retry: () => void }) {
   const [members, setMembers] = useState<CampaignMember[] | null>(null);
   // The shell's member count when the members shown were asked for.
   const [readAt, setReadAt] = useState<number | null>(null);
@@ -228,6 +234,7 @@ function LeaveCard({ campaign, dm, retry }: { campaign: Campaign; dm: boolean; r
   const [readFailed, setReadFailed] = useState<{ error: unknown } | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [heir, setHeir] = useState("");
+  const [deletePages, setDeletePages] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<FormError | null>(null);
   const heirRef = useRef<HTMLSelectElement>(null);
@@ -306,7 +313,8 @@ function LeaveCard({ campaign, dm, retry }: { campaign: Campaign; dm: boolean; r
     const since = sessionGeneration();
     const fence = fenceNow();
     try {
-      await leaveCampaign(campaign.id, lastDm ? picked : undefined);
+      // The box counts only while its words show, so a count that fell to 0 sends nothing a hidden box said.
+      await leaveCampaign(campaign.id, lastDm ? picked : undefined, deletePages && onlyMePages > 0);
     } catch (err) {
       setBusy(false);
       if (err instanceof ApiError && err.code === "no_session") {
@@ -396,6 +404,14 @@ function LeaveCard({ campaign, dm, retry }: { campaign: Campaign; dm: boolean; r
                   </Field>
                 </>
               )}
+              {onlyMePages > 0 && (
+                <>
+                  <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{leavePagesWords(onlyMePages)}</p>
+                  <Checkbox id="leave-delete-pages" checked={deletePages} onChange={setDeletePages}>
+                    {MEMBER_WORDS.deletePrivatePages}
+                  </Checkbox>
+                </>
+              )}
               {readFailed !== null && (
                 <>
                   <p role="status" style={muted}>
@@ -422,6 +438,7 @@ function LeaveCard({ campaign, dm, retry }: { campaign: Campaign; dm: boolean; r
                     cancelled.current = true;
                     setConfirming(false);
                     setHeir("");
+                    setDeletePages(false);
                     setError(null);
                   }}
                 >

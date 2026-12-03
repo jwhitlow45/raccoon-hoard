@@ -101,7 +101,7 @@ export function useCampaign(id: string, pathname: string, stopped = false): { vi
         // Only a DM's change answers with the campaign, so the account was a DM when it ran. The
         // counts stay those shown until the next answer, since a change to the campaign changes no page.
         const shown = current.current?.view.status === "ready" ? current.current.view.membership : null;
-        settle(n, since, { ok: { campaign, role: "dm", pageCounts: shown?.pageCounts ?? emptyCounts(), dmCount: shown?.dmCount ?? 1 } });
+        settle(n, since, { ok: { campaign, role: "dm", pageCounts: shown?.pageCounts ?? emptyCounts(), dmCount: shown?.dmCount ?? 1, onlyMePages: shown?.onlyMePages ?? 0 } });
         ask();
         return campaign;
       } catch (err) {
