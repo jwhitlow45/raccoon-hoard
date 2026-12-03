@@ -389,7 +389,6 @@ export class PageStore {
     });
   }
 
-
   /** The fence the held name was held under, which the page's next screen in this tab carries it with. */
   heldFence(): Fence | null {
     return this.#heldFence;
