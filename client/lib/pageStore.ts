@@ -5,7 +5,7 @@ import { ApiError, changePageType, getPage, savePageBody, setPageProperties } fr
 import { RETRY_LATER_MS, RETRY_STEPS_MS, type SaveRequest } from "./autosave.ts";
 import { device, useWaitingNames } from "./device.ts";
 import { fenceNow, forgetCopies, stands, type Fence } from "./fence.ts";
-import { CopyEnded, initialPage, movedOn, nextToSend, reducePage, requestOf, shownPage, supersededBy, TITLE, type Superseded, type Membership, type Op, type Outcome, type PageEvent, type PageState } from "./pageState.ts";
+import { CopyEnded, heldNameOf, initialPage, movedOn, nextToSend, reducePage, requestOf, shownPage, supersededBy, TITLE, type Superseded, type Membership, type Op, type Outcome, type PageEvent, type PageState } from "./pageState.ts";
 import { saveFailure } from "./saveOutcome.ts";
 import { linkCalls, type LinkCalls } from "./linkCalls.ts";
 import { screenSession, type ScreenSession } from "./pageSession.ts";
@@ -149,6 +149,8 @@ export class PageStore {
   readonly #superseded = new Set<(by: Superseded) => void>();
   /** The fence the held name was held under, while there is one. */
   #heldFence: Fence | null = null;
+  /** Stops hearing this tab's epoch go, which the store listens for while it holds a name. */
+  #stopLost: (() => void) | null = null;
   /** Every key the person wrote since this store began, which a copy taken up later never sends again over (M3D-R4-OPUS-2). */
   readonly #supersededKeys = new Set<string>();
 
@@ -344,6 +346,7 @@ export class PageStore {
     this.#retryHeld?.();
     this.#retryHeld = null;
     this.#copyAbort.abort();
+    // The step that ends the store also stops it hearing this tab's epoch (`#hearLost()`).
     this.#step({ type: "end" });
     this.#settleWaiters();
   }
@@ -362,7 +365,30 @@ export class PageStore {
     const draft = this.#state.nameDraft;
     if (draft?.held !== true || draft.submitted) this.#heldFence = null;
     else this.#heldFence ??= (this.#deps.fence ?? fenceNow)();
+    this.#hearLost();
   }
+
+  /**
+   * A name held before this tab adopted its epoch carries a fence with no
+   * epoch part, so the epoch going, as a sign-out the server refused
+   * retires it, would leave the name on an open screen. While it holds a
+   * name the store hears that loss itself and lets the name go at once
+   * (D-261202-44, M3D-R9-OPUS-1). An ended store hears nothing, whatever
+   * its fence says: its state takes no more events, and its fence stays
+   * only so `closeStore()` can carry the name to the page's next screen
+   * (ASTRA-TAIL-01).
+   */
+  #hearLost(): void {
+    if (this.#heldFence === null || this.#state.ended) {
+      this.#stopLost?.();
+      this.#stopLost = null;
+      return;
+    }
+    this.#stopLost ??= device().epochs.onLost(() => {
+      if (heldNameOf(this.#state) !== null) this.#step({ type: "dropName" });
+    });
+  }
+
 
   /** The fence the held name was held under, which the page's next screen in this tab carries it with. */
   heldFence(): Fence | null {
@@ -373,6 +399,7 @@ export class PageStore {
   carryName(value: string, fence: Fence): void {
     if (!this.#live() || !stands(fence)) return;
     this.#heldFence = fence;
+    this.#hearLost();
     this.#step({ type: "carryName", value });
     this.#pump();
   }

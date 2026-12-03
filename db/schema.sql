@@ -805,8 +805,9 @@ create or replace function hoard_purge_due() returns setof uuid language sql sta
 -- campaigns included, the only-me pages of departures freed or over 30 days old, those departures once their pages
 -- are gone, departures of members again, and link rows detached over 30 days ago, with their pages' counted bytes
 -- set again. It never deletes the pages of an account that is a member, whatever departure names it, since only-me
--- pages never go while their owner can read them (D-261202-40). At most 1,000 pages and 5,000 detached link rows a call, and the cleanup calls again while either
--- count is full (M3-ASTRA-12, SEC-13). A null campaign touches nothing.
+-- pages never go for a departure while their owner is a member (D-261202-40). At most 1,000 pages and 5,000 detached
+-- link rows a call, and the cleanup calls again while either count is full (M3-ASTRA-12, SEC-13). A null campaign
+-- touches nothing.
 create or replace function hoard_purge_campaign(c uuid) returns table (pages_deleted bigint, links_deleted bigint)
   language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare

@@ -560,6 +560,50 @@ describe("links, mentions and stubs", () => {
     }
   });
 
+  test("a page made from the link field whose text changes and comes back while it is made is made, and nothing is linked (M3E-SEC-07, M3E-ASTRA-12)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const notes = await newPage(dm, campaign.id, "lore", "Session notes");
+    const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${notes.id}`, dm);
+    // The new page waits until the test lets it go.
+    let creates = 0;
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    await page.route(
+      (url) => url.pathname === `/api/campaigns/${campaign.id}/pages`,
+      async (route) => {
+        if (route.request().method() === "POST") {
+          creates++;
+          await gate;
+        }
+        await route.continue();
+      },
+    );
+    try {
+      await editorReady(page);
+      await typeAtEnd(page, " Harbor");
+      for (let i = 0; i < "Harbor".length; i++) await page.keyboard.press("Shift+ArrowLeft");
+      await page.getByRole("button", { name: "Link", exact: true }).click();
+      const field = page.getByRole("combobox", { name: "Address or page" });
+      await field.fill("Harbor Light");
+      await page.getByRole("listbox", { name: "Pages" }).getByRole("option", { name: /Create Person "Harbor Light"/ }).click();
+      await waitFor("the page is asked for", async () => creates === 1);
+      // The text changes and comes back before the answer: the same words, but no longer the interaction the page was asked for.
+      await field.fill("Harbor Lights");
+      await sleep(300);
+      await field.fill("Harbor Light");
+      await sleep(300);
+      release();
+      await waitFor("the page, made", async () => (await db.query<{ n: number }>("select count(*)::int as n from pages where campaign_id = $1 and title = 'Harbor Light'", [campaign.id])).rows[0]?.n === 1);
+      await sleep(600);
+      assert.equal(await editorOf(page).locator("a.hoard-page-link").count(), 0, "no link went in");
+      assert.equal(creates, 1);
+    } finally {
+      release();
+      await done(context);
+    }
+  });
+
   test("a choice waiting for its answer is dropped once its field closes or stops naming a page, and a click acts only on an answer that still holds its row (M3E-ASTRA-08, M3E-ASTRA-09)", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");

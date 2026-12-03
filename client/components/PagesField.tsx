@@ -3,6 +3,7 @@ import type { Audience, FieldValue, LinkMap, MatchRow, PagesFieldEntry } from "#
 import type { Field, PageType } from "#shared/pageTypes.ts";
 import { ApiError } from "../lib/api.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
+import { PAGE_REFUSED } from "../lib/linkWords.ts";
 import { PageMenu, rememberType } from "../lib/pageMenu.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import { markOf, pageRefusal } from "../lib/pageWords.ts";
@@ -21,9 +22,6 @@ type Named = { link: string; text: string };
 function namedOf(value: FieldValue | undefined): Named[] {
   return Array.isArray(value) ? value.filter((v): v is Named => typeof v === "object" && v !== null && typeof (v as Named).link === "string") : [];
 }
-
-/** Words Appendix G leaves out, for a page the field cannot take: gone, unreadable, or of another type. */
-export const PAGE_REFUSED = "That page can't go in this field.";
 
 /**
  * A pages field in the properties panel (docs/design/m3-pages.md, sections

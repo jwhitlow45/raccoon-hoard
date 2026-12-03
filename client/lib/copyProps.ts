@@ -1,5 +1,6 @@
 import { ApiError } from "./api.ts";
 import { KEPT_TEXT_MAX, keptValue, type CopyDrafts, type CopyProps, type KeptField } from "./deviceStore.ts";
+import { PAGE_REFUSED } from "./linkWords.ts";
 import { keptLabel } from "./pageCopy.ts";
 import { OTHER_NAMES } from "#shared/pageTypes.ts";
 import { namesEdits, otherNamesOf, parseDraft, supersedeInput, TITLE, unsentDrafts, unsentProperties, withoutKeys, type PageState, type Superseded } from "./pageState.ts";
@@ -205,7 +206,7 @@ export function followProps(store: PageStore, copy: PropsCopy, taken: CopyReplay
     } else if (staysRefused(result.error)) {
       const why = pageRefusal(result.error, { change: false });
       const left = replay.input();
-      const kept = [...(left === null ? [] : keptFrom(left, why, titles)), ...(replay.names ? namesKept(store.snapshot(), why) : [])];
+      const kept = [...(left === null ? [] : keptFrom(left, why, titles, linkRefusedField(result.error))), ...(replay.names ? namesKept(store.snapshot(), why) : [])];
       if (kept.length > 0) replay.keep(kept);
       if (replay.names) store.dispatch({ type: "dropNames" });
       replay.names = false;
@@ -235,15 +236,26 @@ function staysRefused(err: unknown): boolean {
  * says so and waits for **Discard** as a refused value does
  * (M3D-ASTRA-20, M3D-SEC-10).
  */
-function keptFrom(input: CopyProps, why: string, titles: Readonly<Record<string, string>> | null): KeptField[] {
+function keptFrom(input: CopyProps, why: string, titles: Readonly<Record<string, string>> | null, refusedField: string | null = null): KeptField[] {
   const kept: KeptField[] = [];
   if (input.title !== undefined) kept.push({ key: TITLE, label: keptLabel(TITLE), value: input.title, why });
   for (const [key, value] of Object.entries(input.fields ?? {})) {
     // A pages list whose titles the copy never learned keeps nothing, since `null` here would read as a clear.
     const text = value === null ? null : keptValue(value, titles?.[key]);
-    if (value === null || text !== null) kept.push({ key, label: keptLabel(key), value: text, why });
+    if (value === null || text !== null) kept.push({ key, label: keptLabel(key), value: text, why: key === refusedField ? PAGE_REFUSED : why });
   }
   return kept;
+}
+
+/**
+ * The pages field a `400 link_refused` names, which says so in the field's
+ * own words, as the field does when it refuses a page itself, while the
+ * rest of the refused write keeps the shared words.
+ */
+function linkRefusedField(err: unknown): string | null {
+  if (!(err instanceof ApiError) || err.code !== "link_refused") return null;
+  const field = err.detail.field;
+  return typeof field === "string" && field.startsWith("fields.") ? field.slice("fields.".length) : null;
 }
 
 /**

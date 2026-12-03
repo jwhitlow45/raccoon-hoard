@@ -24,6 +24,9 @@ export const LINK_WORDS = {
   addressOrPageHint: "An https:// or mailto: address, or a page's name.",
 } as const;
 
+/** Words Appendix G leaves out, for a page a pages field cannot take: gone, unreadable, or of another type. */
+export const PAGE_REFUSED = "That page can't go in this field.";
+
 /** The create row (Appendix G): **Create Person "Mira"**. */
 export function createWords(type: PageType, title: string): string {
   return `Create ${PAGE_TYPES[type].label} "${title}"`;

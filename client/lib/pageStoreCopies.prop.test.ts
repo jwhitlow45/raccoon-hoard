@@ -19,7 +19,8 @@ import { signOutDevice } from "./signOut.ts";
 import { device } from "./device.ts";
 import { fenceNow, type Fence } from "./fence.ts";
 import { Hold } from "./hold.ts";
-import { PAGE_WORDS } from "./pageWords.ts";
+import { PAGE_REFUSED } from "./linkWords.ts";
+import { PAGE_WORDS, pageRefusal } from "./pageWords.ts";
 
 /*
  * The page store while this tab keeps the page's copy on the device
@@ -923,6 +924,24 @@ test("a pages field among properties a refusal keeps apart is kept as the titles
   );
 });
 
+test("a pages field a refusal keeps apart for its page says so in the field's own words, while the rest of the write keeps the shared ones (m3e round 1 leftover)", async () => {
+  const m = await opened();
+  const copy = new FakeCopy();
+  const link = "5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f";
+  followProps(m.store, copy.hooks(), { props: { title: "Birch", fields: { factions: [{ link }] } }, drafts: null, titles: { factions: "Tide Wardens" } });
+  await flush();
+  m.pending.shift()?.reject(new ApiError(400, "link_refused", null, { field: "fields.factions" }));
+  for (let i = 0; i < 4; i++) await flush();
+  assert.deepEqual(
+    copy.kept.map((k) => [k.key, k.value, k.why]),
+    [
+      ["title", "Birch", pageRefusal(new ApiError(400, "link_refused", null, { field: "fields.factions" }), { change: false })],
+      ["factions", "Tide Wardens", PAGE_REFUSED],
+    ],
+  );
+  assert.notEqual(copy.kept[0]?.why, PAGE_REFUSED);
+});
+
 test("a copy's properties refused for a reason that may pass, or that the page says itself, stay in the copy (M3D-R2-OPUS-2)", async () => {
   for (const error of [new ApiError(500, undefined, null), new ApiError(403, "read_only", null)]) {
     const m = await opened();
@@ -1489,7 +1508,14 @@ test("a name kept for the page's next screen goes with its sign-in, so the next 
   assert.equal(next.store.snapshot().nameDraft, null);
 });
 
-/** The sign-out route answering `status`, every other request failing, while `run` runs. */
+/**
+ * The sign-out route answering `status`, every other request failing, while
+ * `run` runs. A refused sign-out retires this tab's epoch, which is what
+ * these tests hold the held names to. Outside a browser the device keeps no
+ * storage and the session shows no account, so `adoptAgain()` adopts no new
+ * mark here whatever `/api/account` answers. The browser's own test of a
+ * refused sign-out sees the new mark (`e2e/copies.e2e.ts`, M3D-SEC-12).
+ */
 async function withSignOut<T>(status: number, run: () => Promise<T>): Promise<T> {
   const real = globalThis.fetch;
   globalThis.fetch = ((input: RequestInfo | URL) =>
@@ -1515,7 +1541,7 @@ async function heldAsh(fence?: () => Fence): Promise<{ m: Model; device: DeviceS
   return { m, device, guard };
 }
 
-test("a held name kept for the page's next screen goes with a sign-out the server refused, which adopts a new mark under the same sign-in: the page opened again types nothing and sends nothing (M3D-ASTRA-36, M3D-SEC-23)", async () => {
+test("a held name kept for the page's next screen goes with a sign-out the server refused, which retires this tab's epoch under the same sign-in: the page opened again types nothing and sends nothing (M3D-ASTRA-36, M3D-SEC-23)", async () => {
   const { m, device, guard } = await heldAsh();
   const key = `0:${crypto.randomUUID()}:${PAGE_ID}`;
   closeStore(key, m.store);
@@ -1554,6 +1580,62 @@ test("a screen open across a sign-out the server refused lets go of its held nam
     assert.equal(next.store.snapshot().nameDraft, null);
   } finally {
     stop();
+  }
+});
+
+test("a name held before this tab adopted its epoch goes at once with a sign-out the server refused, on a screen that stays open with nothing else happening (D-261202-44, M3D-R9-OPUS-1)", async () => {
+  // Outside a browser the tab adopts no epoch, so the held name's fence has no epoch part, as before an adoption.
+  const { m } = await heldAsh();
+  assert.equal(heldNameOf(m.store.snapshot()), "Ash");
+  assert.equal(await withSignOut(500, () => signOutDevice().then(() => "out", () => "refused")), "refused");
+  assert.equal(m.store.snapshot().nameDraft, null, "it went with the epoch, though no step of the store came after");
+});
+
+/** Counts the listeners page stores add to this tab's epoch, which a store adds while it holds a name. */
+function countEpochListeners(): { active: () => number; restore: () => void } {
+  const epochs = device().epochs;
+  const real = epochs.onLost;
+  let active = 0;
+  epochs.onLost = (listener) => {
+    const stop = real.call(epochs, listener);
+    active++;
+    let stopped = false;
+    return () => {
+      if (!stopped) active--;
+      stopped = true;
+      stop();
+    };
+  };
+  return { active: () => active, restore: () => void (epochs.onLost = real) };
+}
+
+test("a page closed while idle with a held name stops hearing this tab's epoch, and the name still reaches the page's next screen (ASTRA-TAIL-01)", async () => {
+  const counted = countEpochListeners();
+  try {
+    const { m } = await heldAsh();
+    assert.equal(counted.active(), 1, "the held name listens");
+    const key = `0:${crypto.randomUUID()}:${PAGE_ID}`;
+    closeStore(key, m.store);
+    assert.equal(m.store.snapshot().ended, true, "closed with nothing to send");
+    assert.equal(counted.active(), 0, "back to none");
+    const next = new Model();
+    carryHeldName(key, next.store);
+    assert.equal(next.store.snapshot().nameDraft?.value, "Ash", "carried to the next screen");
+  } finally {
+    counted.restore();
+  }
+});
+
+test("a store ended while it holds a name stops hearing this tab's epoch, and keeps the fence the name was held under (ASTRA-TAIL-01)", async () => {
+  const counted = countEpochListeners();
+  try {
+    const { m } = await heldAsh();
+    assert.equal(counted.active(), 1);
+    m.store.end();
+    assert.equal(counted.active(), 0, "back to none");
+    assert.notEqual(m.store.heldFence(), null, "the fence stays readable");
+  } finally {
+    counted.restore();
   }
 });
 

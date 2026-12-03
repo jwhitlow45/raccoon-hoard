@@ -151,9 +151,9 @@ export class CopySender {
    * Writes the copy, answering whether the run still holds it. A write the
    * device refuses stops the copy as it was, so nothing goes that it does
    * not record first. Its properties stay as stored, which a page screen
-   * may have taken keys from or added names to meanwhile (`strip()`), or,
-   * where `edits` is a function, are made from those under the same lock
-   * (M3D-R4-OPUS-2, M3D-ASTRA-25).
+   * may have taken keys from meanwhile (`strip()`), or, where `edits` is a
+   * function, are made from those under the same lock (M3D-R4-OPUS-2,
+   * M3D-ASTRA-25).
    */
   async #write(guard: Guard, edits: Edits | null | ((stored: CopyProps | null, titles: Titles) => Edits)): Promise<boolean> {
     const result = await this.#deps.store.write(guard, (stored) => {
