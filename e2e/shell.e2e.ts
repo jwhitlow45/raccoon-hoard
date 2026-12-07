@@ -248,6 +248,7 @@ describe("the index while things load", () => {
   test("a page still loading keeps the section shown before it in the index and the breadcrumb, never Home or a bare /, and a campaign still loading keeps the index's column, so nothing moves over as they arrive", async () => {
     const mira = await newPage(home, "person", "Mira Vell");
     const saltmere = await newPage(home, "lore", "Saltmere");
+    const gullRock = await newPage(home, "place", "Gull Rock");
     const laptop = WIDTHS[4];
     const context = await browser.newContext({ viewport: { width: laptop.width, height: laptop.height }, deviceScaleFactor: 2 });
     await useSession(context, server, account);
@@ -300,10 +301,28 @@ describe("the index while things load", () => {
       await page.getByRole("button", { name: "Try again" }).waitFor();
       assert.equal(await currentRow(page), null, "a page that failed to load marks no section");
       assert.equal(await trail(page), CAMPAIGN);
+      // A page opened after it marks nothing until it says its type, not Lore from before the failure.
+      pageRead.on();
+      await goInApp(page, gullRock);
+      await waitFor("the page's read held", () => pageRead.held() > 0);
+      assert.equal(await currentRow(page), null, "nothing marked while the next page loads");
+      assert.equal(await trail(page), CAMPAIGN);
+      pageRead.release();
+      await waitFor("Places marked", async () => (await currentRow(page)) === "Places");
+      await goInApp(page, mira);
+      await page.getByRole("button", { name: "Try again" }).waitFor();
       await context.unroute(`${server.origin}/api${mira.replace(/^\/c\//, "/campaigns/")}`);
-      // The browser logs the 404 and the aborted read these two asked for, and nothing else may log.
+      // Try again keeps the page failed until its answer, so nothing is marked while it loads again.
+      pageRead.on();
+      await page.getByRole("button", { name: "Try again" }).click();
+      await waitFor("the page's read held", () => pageRead.held() > 0);
+      assert.equal(await currentRow(page), null, "nothing marked while the failed page loads again");
+      assert.equal(await trail(page), CAMPAIGN);
+      pageRead.release();
+      await waitFor("People marked", async () => (await currentRow(page)) === "People");
+      // The browser logs the 404 and the two aborted reads these asked for, and nothing else may log.
       const asked = watch.errors.filter((e) => e.startsWith("Failed to load resource"));
-      assert.equal(asked.length, 2, asked.join("\n"));
+      assert.equal(asked.length, 3, asked.join("\n"));
       watch.errors.splice(0, watch.errors.length, ...watch.errors.filter((e) => !asked.includes(e)));
 
       // A page opened fresh marks no section until it says its type.

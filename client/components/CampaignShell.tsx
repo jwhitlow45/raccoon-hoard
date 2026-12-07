@@ -66,6 +66,8 @@ export function CampaignShell({
   // The section last shown in this campaign, which a page still loading keeps.
   const [shown, setShown] = useState<{ campaign: string; section: Section } | null>(null);
   if (campaign && section && section !== "none" && (shown?.campaign !== campaign.id || shown.section !== section)) setShown({ campaign: campaign.id, section });
+  // A page gone or failed leaves no section to keep, so a page opened after it marks nothing until it says its type.
+  if (section === "none" && shown !== null) setShown(null);
   const current = section === "none" ? null : (section ?? (campaign && shown?.campaign === campaign.id ? shown.section : null));
   const inside = campaign !== null && section !== undefined;
   const index = campaign && inside ? <Index campaign={campaign} current={current} rowHeight={narrow ? 44 : 36} counts={counts} trash={trash} /> : null;
