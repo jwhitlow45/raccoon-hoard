@@ -6,10 +6,11 @@ import { EMPTY_BODY, matchKey, type Page, type PropertiesInput } from "#shared/p
 import { OTHER_NAMES } from "#shared/pageTypes.ts";
 import { ApiError } from "./api.ts";
 import { CopySender } from "./copySender.ts";
-import { DeviceStore, propertiesInput, type CopyProps, type Edits, type Guard, type KeptField } from "./deviceStore.ts";
+import { DeviceStore, propertiesInput, type CopyProps, type Edits, type Guard, type KeptField, type WriteResult } from "./deviceStore.ts";
 import { holdsAsync, MemoryStorage, QueueLock, testMark } from "./deviceTesting.ts";
 import { EpochKeeper } from "./epoch.ts";
-import { keptNames } from "./pageCopy.ts";
+import { keptNames, withKept } from "./pageCopy.ts";
+import { editsChanging } from "./deviceStore.ts";
 import { initialPage, NAMES_MAX, namesLocked, namesOf, nextToSend, reducePage, requestOf, unsentProperties, type Op, type Outcome, type PageEvent, type PageState, type Request } from "./pageState.ts";
 import { PAGE_WORDS } from "./pageWords.ts";
 
@@ -40,19 +41,20 @@ import { PAGE_WORDS } from "./pageWords.ts";
 
 const PAGE_ID = "6c1f8a2e-9b3d-4e7f-8a1c-2d3e4f5a6b7c";
 /** Names of three keys each, in two spellings, so a merge meets a name the list holds under another spelling. */
-const NAMES = ["Ash", "ash", "Vell", "VELL", "Mira", "mira", "Corin", "Bree", "Dov", "Ilse", "Tam", "Wren"];
+const NAMES = ["Ash", "ash", "Vell", "VELL", "Mira", "mira", "Corin", "Bree", "Dov", "Ilse", "Tam", "Wren", "The Ancient Order of the Ash", "The Ancient Order of the Elm", "Harbormaster of Saltmere", "Harbormaster of Salt Bay"];
 
 type How = "ok" | "lost" | "dropped";
 
 class Server {
   names: string[] = [];
+  title = "Saltmere";
   version = 0;
 
   page(): Page {
     return {
       id: PAGE_ID,
       type: "person",
-      title: "Saltmere",
+      title: this.title,
       audience: { kind: "dms", readers: [] },
       fields: this.names.length === 0 ? {} : { [OTHER_NAMES]: [...this.names] },
       body: EMPTY_BODY,
@@ -78,6 +80,7 @@ class Server {
     }
     const before = [...this.names];
     if (body.otherNames !== undefined) this.names = [...body.otherNames];
+    if (body.title !== undefined) this.title = body.title;
     this.version++;
     const page = this.page();
     return { outcome: { properties: { id: page.id, type: page.type, title: page.title, fields: page.fields, updatedAt: page.updatedAt }, links: {} }, stored: { before, after: [...this.names] } };
@@ -442,6 +445,37 @@ test("a second refusal after a merged write was stored with its answer lost keep
   );
 });
 
+test("OPUS-7: a second refusal keeps apart only what the stored list lacks, once a name, so a name another device also added is not said to be unsaved", () => {
+  const server = new Server();
+  const a = new Screen(server, "screen A");
+  a.dispatch({ type: "read" });
+  a.send();
+  a.deliver("ok");
+  server.names = ["Vell"];
+  a.add("Mira");
+  a.send();
+  a.deliver("ok");
+  assert.deepEqual(a.state.names, ["Vell", "Mira"]);
+  a.remove(0);
+  // Another device added Mira too, and Ash.
+  server.names = ["Vell", "Mira", "Ash"];
+  a.send();
+  a.deliver("ok");
+  assert.equal(a.state.namesError, PAGE_WORDS.namesChanged);
+  assert.deepEqual(
+    a.state.namesAside.map(({ edit }) => edit),
+    [{ remove: "Vell" }],
+    "the removal of Vell, which the stored list holds, and not the add of Mira, which it holds already",
+  );
+});
+
+test("OPUS-7: the edits kept apart are those that would change the stored list, one a name", () => {
+  assert.deepEqual(
+    editsChanging(["Vell", "Mira"], [{ remove: "Ash" }, { add: "Vell" }, { add: "Corin" }, { add: "corin" }, { remove: "Mira" }, { remove: "mira" }]),
+    [{ add: "Corin" }, { remove: "Mira" }],
+  );
+});
+
 test("a copy's properties sent with the names go again with them after the merge, then without them after a second refusal", () => {
   const server = new Server();
   const a = new Screen(server, "screen A");
@@ -490,9 +524,28 @@ const ACCOUNT = "6f1c1d8e-8a43-4a8e-9a55-0e8e8a7d6c01";
 const SESSION = "11111111-1111-4111-8111-111111111111";
 const CAMPAIGN = "33333333-3333-4333-8333-333333333333";
 
+/**
+ * The device's store, where another tab of the device can save a newer
+ * title just before the background sender's first write of a send, the one
+ * that records the names it sends, and strip the older title from the copy,
+ * as `strip()` does (round 2, ASTRA-03).
+ */
+class HookedStore extends DeviceStore {
+  beforeNextWrite: (() => Promise<void>) | null = null;
+
+  override async write(guard: Guard, next: Edits | null | ((stored: Edits | null) => Edits | null)): Promise<WriteResult> {
+    const hook = this.beforeNextWrite;
+    if (hook !== null && typeof next === "function") {
+      this.beforeNextWrite = null;
+      await hook();
+    }
+    return super.write(guard, next);
+  }
+}
+
 class Device {
   readonly storage = new MemoryStorage();
-  readonly store = new DeviceStore({ storage: () => this.storage, lock: new QueueLock().lock, mark: testMark });
+  readonly store = new HookedStore({ storage: () => this.storage, lock: new QueueLock().lock, mark: testMark });
   readonly epochs = new EpochKeeper({ store: this.store, post: () => undefined });
   readonly sender: CopySender;
   readonly server: Server;
@@ -508,6 +561,16 @@ class Device {
   #asks = 0;
   /** Whether the sender's next answer is lost after the server took the write. */
   loseNext = false;
+  /** Checks that failed inside the sender's requests, which the sender would take as a failure for now. */
+  readonly broken: unknown[] = [];
+
+  #check(run: () => void): void {
+    try {
+      run();
+    } catch (err) {
+      this.broken.push(err);
+    }
+  }
 
   constructor(server: Server, name: string) {
     this.server = server;
@@ -523,8 +586,13 @@ class Device {
           throw new Error("no body in this model");
         },
         setProperties: async (_c, _p, props) => {
+          // The sender takes any error but the server's as a failure for now, so a broken check is kept for the step.
+          this.#check(() => {
+            // Only the copy's current properties go: a title another tab wrote over is out of the copy, and never sent.
+            if (props.title !== undefined) assert.equal(this.store.record(ACCOUNT, PAGE_ID)?.edits?.props?.title, props.title, `${this.name}'s sender sent a title its copy no longer holds`);
+          });
           const { outcome, stored } = this.server.write(propertiesInput(props));
-          if (stored !== null) noSilentLoss(this.name, this.touched, stored.before, stored.after);
+          if (stored !== null) this.#check(() => noSilentLoss(this.name, this.touched, stored.before, stored.after));
           if ("error" in outcome) throw outcome.error;
           if (this.loseNext) {
             this.loseNext = false;
@@ -575,16 +643,32 @@ class Device {
     const fields = aside.flatMap(({ edit, why }) => keptNames([edit], why));
     if (aside.length > 0) screen.dispatch({ type: "namesAsideKept", count: aside.length });
     const unsent = unsentProperties(screen.state);
-    const names: CopyProps | null = unsent?.otherNames === undefined ? null : { otherNames: unsent.otherNames, ...(unsent.otherNamesBase === undefined ? {} : { otherNamesBase: unsent.otherNamesBase }), ...(unsent.otherNamesSent === undefined ? {} : { otherNamesSent: unsent.otherNamesSent }) };
+    const names: CopyProps | null =
+      unsent === null || (unsent.otherNames === undefined && unsent.title === undefined)
+        ? null
+        : {
+            ...(unsent.title === undefined ? {} : { title: unsent.title }),
+            ...(unsent.otherNames === undefined ? {} : { otherNames: unsent.otherNames }),
+            ...(unsent.otherNamesBase === undefined ? {} : { otherNamesBase: unsent.otherNamesBase }),
+            ...(unsent.otherNamesSent === undefined ? {} : { otherNamesSent: unsent.otherNamesSent }),
+          };
     const result = await this.store.write(this.guard, (stored): Edits => {
-      const kept: KeptField[] = [...(stored?.kept ?? []).filter((k) => !fields.some((f) => f.key === k.key)), ...fields];
-      return { campaign: CAMPAIGN, title: "Saltmere", at: 1, ackRev: 0, pending: null, body: null, newLinks: {}, props: names, kept, lines: [], stuck: null };
+      // One at a time, as followProps() keeps each given-up name.
+      let bounded = { kept: [...(stored?.kept ?? [])], lines: [...(stored?.lines ?? [])] };
+      for (const field of fields) bounded = withKept(bounded.kept, bounded.lines, [field]);
+      return { campaign: CAMPAIGN, title: "Saltmere", at: 1, ackRev: 0, pending: null, body: null, newLinks: {}, props: names, ...bounded, stuck: null };
     });
     assert.ok(result === "ok" || result === "gone", `${this.name}'s copy was not written: ${result}`);
     this.#noteKept();
   }
 
+  /**
+   * The keys the copy keeps apart with words now. Nobody discards one in
+   * this model, so a name counts as said only while its kept value is still
+   * there: one another kept value replaced was lost without a word.
+   */
   #noteKept(): void {
+    this.reported.clear();
     for (const k of this.store.record(ACCOUNT, PAGE_ID)?.edits?.kept ?? []) this.reported.add(matchKey(String(k.value ?? k.removed ?? "")));
   }
 
@@ -622,12 +706,31 @@ class Device {
     }
   }
 
-  async send(how: "ok" | "lost" | "dropped"): Promise<void> {
+  /** The person writes a new title on the open screen. */
+  title(): void {
+    const screen = this.screen;
+    if (screen === null || screen.state.view !== "ready") return;
+    const value = `Title ${++titles.count}`;
+    screen.dispatch({ type: "type", key: "title", value });
+    screen.dispatch({ type: "submit", key: "title" });
+  }
+
+  /** Another tab of this device saves a newer title just before the sender's next recording write, and strips the copy's. */
+  stripAtSend(): void {
+    this.store.beforeNextWrite = async () => {
+      this.server.title = `Title ${++titles.count}`;
+      await this.store.strip(ACCOUNT, this.epochs.mine() ?? "", PAGE_ID, { keys: ["title"] });
+    };
+  }
+
+  async send(how: "ok" | "lost" | "dropped", strip = false): Promise<void> {
     const screen = this.screen;
     if (screen === null) {
+      if (strip) this.stripAtSend();
       this.loseNext = how === "lost";
       await this.sender.run();
       this.loseNext = false;
+      this.store.beforeNextWrite = null;
       this.#noteKept();
       return;
     }
@@ -641,6 +744,9 @@ class Device {
     return this.store.record(ACCOUNT, PAGE_ID)?.edits?.props?.otherNames !== undefined;
   }
 }
+
+/** The titles the people write, numbered in the order written. */
+const titles = { count: 0 };
 
 /** No silent loss, for a write from any of a device's screens or its sender. */
 function noSilentLoss(name: string, touched: ReadonlySet<string>, before: readonly string[], after: readonly string[]): void {
@@ -658,7 +764,8 @@ function noSilentLoss(name: string, touched: ReadonlySet<string>, before: readon
 
 type Step =
   | { e: "edit"; d: number; kind: "add" | "remove"; n: number }
-  | { e: "send"; d: number; how: "ok" | "lost" | "dropped" }
+  | { e: "send"; d: number; how: "ok" | "lost" | "dropped"; strip: boolean }
+  | { e: "title"; d: number }
   | { e: "reload"; d: number; landed: boolean }
   | { e: "close"; d: number; landed: boolean }
   | { e: "open"; d: number }
@@ -666,17 +773,20 @@ type Step =
   | { e: "other"; n: number; remove: boolean };
 
 const STEP: fc.Arbitrary<Step> = fc.oneof(
-  { weight: 5, arbitrary: fc.record({ e: fc.constant("edit" as const), d: fc.nat({ max: 1 }), kind: fc.constantFrom<"add" | "remove">("add", "add", "remove"), n: fc.nat({ max: 11 }) }) },
-  { weight: 8, arbitrary: fc.record({ e: fc.constant("send" as const), d: fc.nat({ max: 1 }), how: fc.constantFrom<"ok" | "lost" | "dropped">("ok", "ok", "lost", "dropped") }) },
+  { weight: 5, arbitrary: fc.record({ e: fc.constant("edit" as const), d: fc.nat({ max: 1 }), kind: fc.constantFrom<"add" | "remove">("add", "add", "remove"), n: fc.nat({ max: NAMES.length - 1 }) }) },
+  { weight: 8, arbitrary: fc.record({ e: fc.constant("send" as const), d: fc.nat({ max: 1 }), how: fc.constantFrom<"ok" | "lost" | "dropped">("ok", "ok", "lost", "dropped"), strip: fc.boolean() }) },
+  { weight: 1, arbitrary: fc.record({ e: fc.constant("title" as const), d: fc.nat({ max: 1 }) }) },
   { weight: 2, arbitrary: fc.record({ e: fc.constant("reload" as const), d: fc.nat({ max: 1 }), landed: fc.boolean() }) },
   { weight: 1, arbitrary: fc.record({ e: fc.constant("close" as const), d: fc.nat({ max: 1 }), landed: fc.boolean() }) },
   { weight: 1, arbitrary: fc.record({ e: fc.constant("open" as const), d: fc.nat({ max: 1 }) }) },
   { weight: 1, arbitrary: fc.record({ e: fc.constant("read" as const), d: fc.nat({ max: 1 }) }) },
-  { weight: 1, arbitrary: fc.record({ e: fc.constant("other" as const), n: fc.nat({ max: 11 }), remove: fc.boolean() }) },
+  { weight: 1, arbitrary: fc.record({ e: fc.constant("other" as const), n: fc.nat({ max: NAMES.length - 1 }), remove: fc.boolean() }) },
 );
 
-async function runDevices(steps: readonly Step[]): Promise<void> {
+async function runDevices(steps: readonly Step[], initial: readonly string[] = []): Promise<void> {
   const server = new Server();
+  // Names stored before the devices open, which no person is counted as touching.
+  server.names = [...initial];
   const devices = [new Device(server, "device A"), new Device(server, "device B")];
   const third = new Set<string>();
   for (const d of devices) {
@@ -694,7 +804,8 @@ async function runDevices(steps: readonly Step[]): Promise<void> {
     }
     const d = devices[step.d]!;
     if (step.e === "edit") d.edit(step.kind, step.n);
-    else if (step.e === "send") await d.send(step.how);
+    else if (step.e === "send") await d.send(step.how, step.strip);
+    else if (step.e === "title") d.title();
     else if (step.e === "reload") {
       await d.close(step.landed);
       await d.open();
@@ -702,6 +813,7 @@ async function runDevices(steps: readonly Step[]): Promise<void> {
     else if (step.e === "read") d.screen?.dispatch({ type: "read" });
     else await d.open();
     await d.persist();
+    for (const each of devices) if (each.broken.length > 0) throw each.broken[0];
   }
   // Settles: every open screen sends what it holds, closes, and each device's sender sends its copy. A copy left for
   // its page is opened there, as the person would, and the round goes again.
@@ -724,6 +836,7 @@ async function runDevices(steps: readonly Step[]): Promise<void> {
     for (const d of left) await d.open();
   }
   for (const d of devices) {
+    if (d.broken.length > 0) throw d.broken[0];
     assert.equal(d.holdsNames(), false, `${d.name} never sent its names`);
     // Settles.
     await d.open();
@@ -744,7 +857,49 @@ async function runDevices(steps: readonly Step[]): Promise<void> {
 
 test("two devices that reload from their copies and send them in the background at any step never lose or bring back a name without a word", async () => {
   await holdsAsync(
-    fc.asyncProperty(fc.array(STEP, { maxLength: 60 }), (steps) => runDevices(steps)),
+    fc.asyncProperty(fc.array(STEP, { maxLength: 60 }), fc.subarray(NAMES.filter((n, i) => NAMES.findIndex((m) => matchKey(m) === matchKey(n)) === i), { maxLength: 6 }), (steps, initial) => runDevices(steps, initial)),
     1_500,
+  );
+});
+
+/** The long names that share a start, which only the devices' people edit here, and the short ones only the third writer does. */
+const LONG = NAMES.flatMap((n, i) => (n.length > 20 ? [i] : []));
+const SHORT = NAMES.flatMap((n, i) => (n.length <= 20 ? [i] : []));
+
+/**
+ * The same model aimed at round 2's classes, one property each, so neither
+ * crowds the other out. First, long names that share their start, refused
+ * twice and kept apart together (ASTRA-04, OPUS-6).
+ */
+const HOT_KEYS: fc.Arbitrary<Step> = fc.oneof(
+  // Only device A's person edits the long names, so each stays one person's to check.
+  { weight: 4, arbitrary: fc.record({ e: fc.constant("edit" as const), d: fc.constant(0), kind: fc.constantFrom<"add" | "remove">("add", "remove", "remove"), n: fc.constantFrom(...LONG) }) },
+  { weight: 8, arbitrary: fc.record({ e: fc.constant("send" as const), d: fc.constantFrom(0, 0, 0, 1), how: fc.constantFrom<"ok" | "lost" | "dropped">("ok", "ok", "ok", "dropped"), strip: fc.constant(false) }) },
+  { weight: 1, arbitrary: fc.record({ e: fc.constant("close" as const), d: fc.constantFrom(0, 1), landed: fc.boolean() }) },
+  { weight: 1, arbitrary: fc.record({ e: fc.constant("open" as const), d: fc.constantFrom(0, 1) }) },
+  { weight: 5, arbitrary: fc.record({ e: fc.constant("other" as const), n: fc.constantFrom(...SHORT), remove: fc.boolean() }) },
+);
+
+test("long names that share a start, refused together, each stay kept apart with words", async () => {
+  await holdsAsync(
+    fc.asyncProperty(fc.array(HOT_KEYS, { maxLength: 50 }), fc.subarray(LONG.map((i) => NAMES[i]!), { minLength: 2 }), (steps, initial) => runDevices(steps, initial)),
+    1_000,
+  );
+});
+
+/** Then titles in a copy that another tab writes over during the background sender's recording write (ASTRA-03). */
+const HOT_TITLES: fc.Arbitrary<Step> = fc.oneof(
+  { weight: 3, arbitrary: fc.record({ e: fc.constant("edit" as const), d: fc.nat({ max: 1 }), kind: fc.constantFrom<"add" | "remove">("add", "remove"), n: fc.constantFrom(...LONG) }) },
+  { weight: 6, arbitrary: fc.record({ e: fc.constant("send" as const), d: fc.nat({ max: 1 }), how: fc.constantFrom<"ok" | "lost" | "dropped">("ok", "ok", "dropped"), strip: fc.boolean() }) },
+  { weight: 3, arbitrary: fc.record({ e: fc.constant("title" as const), d: fc.nat({ max: 1 }) }) },
+  { weight: 2, arbitrary: fc.record({ e: fc.constant("close" as const), d: fc.nat({ max: 1 }), landed: fc.boolean() }) },
+  { weight: 2, arbitrary: fc.record({ e: fc.constant("open" as const), d: fc.nat({ max: 1 }) }) },
+  { weight: 2, arbitrary: fc.record({ e: fc.constant("other" as const), n: fc.constantFrom(...SHORT), remove: fc.boolean() }) },
+);
+
+test("a title another tab wrote over while the background sender recorded its names never goes from the copy", async () => {
+  await holdsAsync(
+    fc.asyncProperty(fc.array(HOT_TITLES, { maxLength: 40 }), fc.subarray(LONG.map((i) => NAMES[i]!)), (steps, initial) => runDevices(steps, initial)),
+    1_000,
   );
 });

@@ -418,12 +418,11 @@ async function checkNamesBase(tx: Queryable, campaignId: string, pageId: string,
 
 /**
  * Changes a page's title, Other names and fields, the title and fields
- * last write winning (section 5.3) and Other names only over their base
- * (`checkNamesBase()`, milestone 4's section 5.8): `requireWriter()` and the campaign's lock first, then the
- * page's row, the checks against its type, Other names against their
- * base (`checkNamesBase()`), each pages field's targets under the
- * policies, and the free-disk stop when the disk is short and
- * the change would grow the page. A value of null deletes its field with
+ * last write winning (section 5.3): `requireWriter()` and the campaign's
+ * lock first, then the page's row, the checks against its type, Other
+ * names against their base (`checkNamesBase()`, milestone 4's section
+ * 5.8), each pages field's targets under the policies, and the free-disk
+ * stop when the disk is short and the change would grow the page. A value of null deletes its field with
  * its links, and a pages field's new value replaces its links. When
  * anything changed, `updated_at` rises and the counted bytes are stored
  * again. Whether anything changed.

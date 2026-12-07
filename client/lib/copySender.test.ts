@@ -5,7 +5,8 @@ import type { Page } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
 import type { SaveRequest } from "./autosave.ts";
 import { CopySender, unsent } from "./copySender.ts";
-import { DeviceStore, type CopyProps, type Edits, type Guard, type StorageLock } from "./deviceStore.ts";
+import { DeviceStore, MAX_KEPT, type CopyProps, type Edits, type Guard, type KeptField, type StorageLock } from "./deviceStore.ts";
+import { EDITOR_WORDS } from "./editorWords.ts";
 import { MemoryStorage, QueueLock, testMark } from "./deviceTesting.ts";
 import { EpochKeeper } from "./epoch.ts";
 
@@ -598,6 +599,52 @@ test("a refusal that meets the copy's own list counts as no merge, so the next c
   assert.equal(calls, 3);
   assert.deepEqual(server.pages.get(P1)?.names, ["Vell"]);
   assert.equal(store.record(BREE, P1), null);
+});
+
+test("ASTRA-03: a title a page screen wrote over while the names were being recorded never goes, and the server keeps the newer one (M4-NAMES-BASE)", async () => {
+  const base = new QueueLock().lock;
+  let calls = 0;
+  let armed: number | null = null;
+  let strip: (() => Promise<void>) | null = null;
+  // hoard.storage, where another tab's strip() runs just before the sender's write that records the names sent.
+  const lock: StorageLock = <T>(run: () => T): Promise<T> => {
+    calls++;
+    if (armed !== null && calls === armed && strip !== null) {
+      const first = strip;
+      strip = null;
+      return first().then(() => base(run));
+    }
+    return base(run);
+  };
+  const { store, epochs, server, sender } = setUp(lock);
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  await keep(store, epochs, P1, edits({ props: { title: "Old", otherNames: ["Ash"], otherNamesBase: [] } }));
+  strip = async () => {
+    server.pages.get(P1)!.title = "New";
+    await store.strip(BREE, epochs.mine() ?? "", P1, { keys: ["title"] });
+  };
+  // The run's claim, its read of the properties, then the write that records the names sent.
+  armed = calls + 3;
+  await sender.run();
+  assert.equal(strip, null, "the strip ran before the recording write");
+  assert.equal(server.pages.get(P1)?.title, "New");
+  assert.deepEqual(server.sent.filter((line) => line.startsWith("props")), [`props ${P1} {"otherNames":["Ash"],"otherNamesBase":[]}`]);
+  assert.deepEqual(server.pages.get(P1)?.names, ["Ash"]);
+});
+
+test("ASTRA-05: a background merge past the bound on a copy that keeps the most values drops the oldest with the line that says so", async () => {
+  const { store, epochs, server, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  server.pages.get(P1)!.names = ["N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9", "N10"];
+  const kept: KeptField[] = Array.from({ length: MAX_KEPT }, (_, i) => ({ key: `k${i}`, label: "K", value: `v${i}` }));
+  await keep(store, epochs, P1, edits({ props: { otherNames: ["Mine"], otherNamesBase: [] }, kept }));
+  await sender.run();
+  const left = store.record(BREE, P1)?.edits;
+  assert.equal(left?.kept.length, MAX_KEPT);
+  assert.equal(left?.kept.at(-1)?.value, "Mine");
+  assert.deepEqual(left?.lines, [EDITOR_WORDS.keptDropped]);
 });
 
 test("a list the sender sends is recorded as sent before it goes, so an answer lost then is known at the next run (M4-NAMES-BASE)", async () => {

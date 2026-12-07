@@ -4,10 +4,10 @@ import type { Page } from "#shared/pages.ts";
 import { OTHER_NAMES } from "#shared/pageTypes.ts";
 import { ApiError } from "./api.ts";
 import type { SaveRequest } from "./autosave.ts";
-import { changedNames, holdsEdits, keptValue, MAX_KEPT, mergeNames, NAMES_MAX, ownEdits, propertiesInput, waitsOnPerson, withSent, type CopyProps, type DeviceStore, type Edits, type Guard, type KeptField } from "./deviceStore.ts";
+import { changedNames, holdsEdits, keptValue, mergeNames, NAMES_MAX, ownEdits, propertiesInput, waitsOnPerson, withSent, type CopyProps, type DeviceStore, type Edits, type Guard, type KeptField } from "./deviceStore.ts";
 import type { EpochKeeper } from "./epoch.ts";
 import { unlinkedWords } from "./linkWords.ts";
-import { keptLabel, keptNames, stuckBy } from "./pageCopy.ts";
+import { keptLabel, keptNames, stuckBy, withKept } from "./pageCopy.ts";
 import { PAGE_WORDS } from "./pageWords.ts";
 import { saveFailure } from "./saveOutcome.ts";
 
@@ -337,14 +337,23 @@ export class CopySender {
       if ("next" in stored) return { next: stored.next, edits: current };
       current = { ...current, props: stored.props };
       if (stored.props === null) return { next: null, edits: current };
-      const input = withNamesBase(stored.props, page);
+      let input = withNamesBase(stored.props, page);
       const written = { edits: current };
-      const list = input.otherNames;
-      if (list !== undefined) {
-        const recorded = (props: CopyProps | null, titles: Titles): Edits => (written.edits = withTitles({ ...current, props: props === null ? null : sentNames(props, list) }, titles));
+      if (input.otherNames !== undefined) {
+        // What goes is taken under the same lock as the write that records the names sent, from the properties stored
+        // then: a page screen that wrote a newer title or field while this write waited took it out of the copy, and
+        // the older value must not go (round 2, ASTRA-03). Nothing waits between this write and the request.
+        let taken: CopyProps | null = null;
+        const recorded = (props: CopyProps | null, titles: Titles): Edits => {
+          taken = props === null ? null : withNamesBase(props, page);
+          return (written.edits = withTitles({ ...current, props: taken === null || taken.otherNames === undefined ? taken : sentNames(taken, taken.otherNames) }, titles));
+        };
         if (!(await this.#write(guard, recorded))) return { next: "next", edits: written.edits };
         current = written.edits;
+        if (taken === null) return { next: null, edits: current };
+        input = taken;
       }
+      const list = input.otherNames;
       const fenced = this.#fence(guard, held);
       if (fenced !== null) return { next: fenced, edits: current };
       try {
@@ -375,9 +384,8 @@ export class CopySender {
           const onto = (props: CopyProps | null, titles: Titles): Edits => {
             const result = props === null ? { props: null, over: [] } : namesOnto(props, input.otherNamesBase ?? [], now);
             over = result.over;
-            const aside = keptNames(over.map((add) => ({ add })), PAGE_WORDS.upToTen);
-            const kept = over.length === 0 ? current.kept : [...current.kept.filter((k) => !aside.some((a) => a.key === k.key)), ...aside].slice(-MAX_KEPT);
-            return (written.edits = withTitles({ ...current, props: result.props, kept, ...(over.length === 0 ? {} : { stuck: "refused" as const }) }, titles));
+            const bounded = withKept(current.kept, current.lines, keptNames(over.map((add) => ({ add })), PAGE_WORDS.upToTen));
+            return (written.edits = withTitles({ ...current, props: result.props, ...bounded, ...(over.length === 0 ? {} : { stuck: "refused" as const }) }, titles));
           };
           if (!(await this.#write(guard, onto))) return { next: "next", edits: written.edits };
           current = written.edits;
@@ -395,9 +403,9 @@ export class CopySender {
         const refused = (props: CopyProps | null, titles: Titles): Edits => {
           const value = props?.fields?.[key];
           const text = value === undefined || value === null ? null : keptValue(value, titles?.[key]);
-          const kept = text === null ? current.kept : [...current.kept.filter((k) => k.key !== key), { key, label: keptLabel(key), value: text }];
+          const bounded = text === null ? { kept: current.kept, lines: current.lines } : withKept(current.kept, current.lines, [{ key, label: keptLabel(key), value: text }]);
           const { [key]: _gone, ...left } = titles ?? {};
-          return (written.edits = { ...current, props: props === null ? null : withoutField(props, key), kept, titles: left });
+          return (written.edits = { ...current, props: props === null ? null : withoutField(props, key), ...bounded, titles: left });
         };
         if (!(await this.#write(guard, refused))) return { next: "next", edits: written.edits };
         current = written.edits;

@@ -51,6 +51,14 @@ export type Guard = { readonly account: string; readonly page: string; readonly 
  */
 export type KeptField = { key: string; label: string; value: string | number | null; why?: string; removed?: string };
 
+/**
+ * The longest key of a value kept apart: a field's key is at most 32, and a
+ * kept Other name's is `other_names+`, then its whole key or `=` and the
+ * name as written, each at most `KEPT_TEXT_MAX` (pageCopy.ts, `keptNames()`).
+ * Titles and field drafts keep their 32.
+ */
+export const KEPT_KEY_MAX = 16 + 1_024;
+
 /** The most values a copy keeps apart: the title, a type's fields, and ten Other names to add and ten to remove. */
 export const MAX_KEPT = 40;
 
@@ -181,6 +189,23 @@ export function ownEdits(base: readonly string[], sent: ReadonlyArray<readonly s
   return edits;
 }
 
+/**
+ * The edits that would change `stored`, one for each name: an add whose
+ * name `stored` lacks and a remove whose name it holds, by key, each taken
+ * against `stored` as it is. What is kept apart after a refusal says only
+ * what the stored list does not already have (round 2, OPUS-7).
+ */
+export function editsChanging(stored: readonly string[], edits: readonly NamesEdit[]): NamesEdit[] {
+  const out: NamesEdit[] = [];
+  for (const edit of edits) {
+    const name = "add" in edit ? edit.add : edit.remove;
+    const holds = stored.some((n) => sameName(n, name));
+    if (("add" in edit ? holds : !holds) || out.some((e) => sameName("add" in e ? e.add : e.remove, name))) continue;
+    out.push(edit);
+  }
+  return out;
+}
+
 /** Two Other names are one by their key, or, for a name of no letters or digits, whose key is empty, as written. */
 function sameName(a: string, b: string): boolean {
   const key = matchKey(a);
@@ -288,7 +313,7 @@ const EditsShape = z.object({
     })
     .nullable()
     .optional(),
-  kept: z.array(z.object({ key: z.string().max(32), label: z.string().max(200), value: z.union([z.string().max(KEPT_TEXT_MAX), z.number(), z.null()]), why: z.string().max(400).optional(), removed: z.string().max(1_024).optional() })).max(MAX_KEPT),
+  kept: z.array(z.object({ key: z.string().max(KEPT_KEY_MAX), label: z.string().max(200), value: z.union([z.string().max(KEPT_TEXT_MAX), z.number(), z.null()]), why: z.string().max(400).optional(), removed: z.string().max(1_024).optional() })).max(MAX_KEPT),
   lines: z.array(z.string().max(400)).max(MAX_LINES),
   stuck: z.enum(["conflict", "read_only", "archived", "trashed", "refused"]).nullable(),
 });

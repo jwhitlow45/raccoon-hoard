@@ -3,7 +3,7 @@ import { matchKey } from "#shared/pages.ts";
 import { fieldOf, OTHER_NAMES, PAGE_TYPE_KEYS } from "#shared/pageTypes.ts";
 import type { SaveOutcome, SaveRequest } from "./autosave.ts";
 import { EDITOR_WORDS } from "./editorWords.ts";
-import { holdsEdits, MAX_KEPT, MAX_LINES, type CopyDrafts, type CopyProps, type DeviceStore, type Edits, type Guard, type KeptField, type NamesEdit, type Stuck, type WriteResult } from "./deviceStore.ts";
+import { holdsEdits, KEPT_TEXT_MAX, MAX_KEPT, MAX_LINES, type CopyDrafts, type CopyProps, type DeviceStore, type Edits, type Guard, type KeptField, type NamesEdit, type Stuck, type WriteResult } from "./deviceStore.ts";
 
 /*
  * One open page's copy on the device, kept by the tab that holds the page's
@@ -281,12 +281,9 @@ export class PageCopy<D> {
   /** Field values the page's type no longer has, kept apart from the rest until the person copies or discards them (M3-ASTRA-10). */
   keep(fields: readonly KeptField[]): void {
     if (this.#ended || fields.length === 0) return;
-    const keys = new Set(fields.map((f) => f.key));
-    const kept = [...this.#kept.filter((k) => !keys.has(k.key)), ...fields];
-    // Within the record's bound, which no page reaches (a unit test pins it), so a copy never fails its own shape and
-    // goes whole. Past it the oldest go, and the page says so with a line, never silently (M3D-ASTRA-19).
-    if (kept.length > MAX_KEPT && !this.#lines.includes(EDITOR_WORDS.keptDropped)) this.#lines = [...this.#lines, EDITOR_WORDS.keptDropped].slice(-MAX_LINES);
-    this.#kept = kept.slice(-MAX_KEPT);
+    const bounded = withKept(this.#kept, this.#lines, fields);
+    this.#kept = bounded.kept;
+    this.#lines = bounded.lines;
     this.#begin();
     void this.flush();
   }
@@ -393,6 +390,31 @@ export function keptLabel(key: string): string {
  */
 export function keptNames(edits: readonly NamesEdit[], why: string): KeptField[] {
   const label = keptLabel(OTHER_NAMES);
-  const keyOf = (name: string) => (matchKey(name) || name).slice(0, 18);
-  return edits.map((edit): KeptField => ("add" in edit ? { key: `${OTHER_NAMES}+${keyOf(edit.add)}`, label, value: edit.add, why } : { key: `${OTHER_NAMES}-${keyOf(edit.remove)}`, label, value: null, removed: edit.remove, why }));
+  return edits.map((edit): KeptField => ("add" in edit ? { key: `${OTHER_NAMES}+${nameKey(edit.add)}`, label, value: edit.add, why } : { key: `${OTHER_NAMES}-${nameKey(edit.remove)}`, label, value: null, removed: edit.remove, why }));
+}
+
+/**
+ * A kept name's key past its prefix: its whole `matchKey()`, so two names
+ * are one kept value only when they are one name by key (round 2,
+ * ASTRA-04, OPUS-6). A name with no letters or digits, or whose key would
+ * pass the record's bound, as decomposition can lengthen a key, is keyed
+ * as written after `=`, which no key holds, so the two forms never meet.
+ */
+function nameKey(name: string): string {
+  const key = matchKey(name);
+  return key !== "" && key.length <= KEPT_TEXT_MAX ? key : `=${name}`;
+}
+
+/**
+ * `fields` kept apart beside `kept`, each replacing one of its key, within
+ * the record's bound, which no page reaches (a unit test pins it), so a
+ * copy never fails its own shape and goes whole. Past it the oldest go,
+ * and `lines` gains the line that says so, never silently (M3D-ASTRA-19).
+ * Every place that keeps values apart in a copy goes through it.
+ */
+export function withKept(kept: readonly KeptField[], lines: readonly string[], fields: readonly KeptField[]): { kept: KeptField[]; lines: string[] } {
+  const keys = new Set(fields.map((f) => f.key));
+  const all = [...kept.filter((k) => !keys.has(k.key)), ...fields];
+  const dropped = all.length > MAX_KEPT && !lines.includes(EDITOR_WORDS.keptDropped);
+  return { kept: all.slice(-MAX_KEPT), lines: dropped ? [...lines, EDITOR_WORDS.keptDropped].slice(-MAX_LINES) : [...lines] };
 }

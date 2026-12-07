@@ -7,11 +7,11 @@ import { ApiError } from "./api.ts";
 import type { SaveRequest } from "./autosave.ts";
 import { holdsAsync, MemoryStorage, QueueLock, testMark } from "./deviceTesting.ts";
 import { EpochKeeper } from "./epoch.ts";
-import { PageCopy } from "./pageCopy.ts";
+import { keptNames, PageCopy, withKept } from "./pageCopy.ts";
 import { OTHER_NAMES } from "#shared/pageTypes.ts";
 import { EDITOR_WORDS, keptFieldWords } from "./editorWords.ts";
-import { followProps, type Replay } from "./copyProps.ts";
-import { DeviceStore, EPOCH_KEY, MAX_KEPT, type CopyDrafts, type CopyProps, type Guard, type KeptField } from "./deviceStore.ts";
+import { followProps, Replay } from "./copyProps.ts";
+import { DeviceStore, EPOCH_KEY, MAX_KEPT, parseRecord, type CopyDrafts, type CopyProps, type Guard, type KeptField } from "./deviceStore.ts";
 import { heldNameOf, namesLocked, namesOf, otherNamesOf, unsentDrafts, unsentProperties, type PageState, type Superseded } from "./pageState.ts";
 import { carryHeldName, closeStore, heldNameWaiting, PageStore } from "./pageStore.ts";
 import { sessionGeneration, signedOut } from "./session.ts";
@@ -2152,4 +2152,58 @@ test("drafts a copy restored are not submitted once the tab let the copy go befo
   for (let i = 0; i < 4; i++) await flush();
   for (let i = 0; i < 3 && m.pending.length > 0; i++) await m.answer("ok");
   assert.equal(m.writes.some((w) => w.title === "Birch"), false, "the restored title was not submitted");
+});
+
+// Round 2 of hoard-m4-build7: kept Other names keyed by their whole key (ASTRA-04, OPUS-6), and every bound on kept
+// values said with words (ASTRA-05).
+const LONG_PAIRS = [
+  ["Harbormaster of Saltmere", "Harbormaster of Salt Bay"],
+  ["The Ancient Order of the Ash", "The Ancient Order of the Elm"],
+] as const;
+
+test("ASTRA-04, OPUS-6: two names that share a long start, kept apart together, stay two kept values through keptNames, Replay.keep and PageCopy.keep", async () => {
+  for (const [one, two] of LONG_PAIRS) {
+    const fields = keptNames([{ add: one }, { add: two }, { remove: one }, { remove: two }], PAGE_WORDS.namesChanged);
+    assert.equal(new Set(fields.map((f) => f.key)).size, 4, `${one} and ${two} have four keys`);
+    // Kept one at a time, as followProps() keeps the store's given-up names.
+    const replay = new Replay(null);
+    const copy = new FakeCopy();
+    replay.attach(copy.hooks());
+    for (const field of fields) replay.keep([field]);
+    assert.deepEqual(copy.kept.map((k) => k.value ?? k.removed), [one, two, one, two]);
+    // And in a real copy on the device, whose record reads back with keys this long.
+    const storage = new MemoryStorage();
+    const device = new DeviceStore({ storage: () => storage, lock: new QueueLock().lock, mark: testMark });
+    const epochs = new EpochKeeper({ store: device, post: () => undefined });
+    await epochs.adopt(epochs.ticket(), "6f1c1d8e-8a43-4a8e-9a55-0e8e8a7d6c01", "11111111-1111-4111-8111-111111111111");
+    const guard: Guard = { account: "6f1c1d8e-8a43-4a8e-9a55-0e8e8a7d6c01", page: PAGE_ID, epoch: epochs.mine() ?? "", token: "t" };
+    assert.equal((await device.claim(guard)).kind, "ok");
+    const real = realCopy(device, guard);
+    for (const field of fields) real.keep([field]);
+    await real.flush();
+    assert.deepEqual(device.record(guard.account, PAGE_ID)?.edits?.kept.map((k) => k.value ?? k.removed), [one, two, one, two]);
+  }
+});
+
+test("a kept name's key is its whole key, or the name as written after = for one with no letters or a key past the bound, and the record takes it", () => {
+  const long = "Ⅻ".repeat(400);
+  const [plain, symbols, expanded] = keptNames([{ add: "Ser Aldríc" }, { add: "!!" }, { add: long }], "Why.");
+  assert.equal(plain?.key, `${OTHER_NAMES}+seraldric`);
+  assert.equal(symbols?.key, `${OTHER_NAMES}+=!!`);
+  assert.equal(expanded?.key, `${OTHER_NAMES}+=${long}`, "Ⅻ decomposes to three letters, past the bound");
+  const longest = keptNames([{ remove: "x".repeat(1_024) }], "Why.")[0]!;
+  const record = { v: 1, holder: "t", edits: { campaign: "33333333-3333-4333-8333-333333333333", title: "Corin", at: 1, ackRev: 0, pending: null, body: null, newLinks: {}, props: null, kept: [longest], lines: [], stuck: null } };
+  assert.notEqual(parseRecord(JSON.stringify(record)), null);
+  // A copy from before keeps its 32-character keys, which still read.
+  assert.notEqual(parseRecord(JSON.stringify({ ...record, edits: { ...record.edits, kept: [{ key: `${OTHER_NAMES}_removed_1`, label: "Other names", value: null, removed: "Ash" }] } })), null);
+});
+
+test("ASTRA-05: keeping a value past the bound drops the oldest with the line that says so, once", () => {
+  const full: KeptField[] = Array.from({ length: MAX_KEPT }, (_, i) => ({ key: `k${i}`, label: "K", value: `v${i}` }));
+  const once = withKept(full, [], [{ key: "new", label: "N", value: "n" }]);
+  assert.equal(once.kept.length, MAX_KEPT);
+  assert.equal(once.kept[0]?.key, "k1");
+  assert.deepEqual(once.lines, [EDITOR_WORDS.keptDropped]);
+  assert.deepEqual(withKept(once.kept, once.lines, [{ key: "more", label: "M", value: "m" }]).lines, [EDITOR_WORDS.keptDropped], "said once");
+  assert.deepEqual(withKept(full.slice(1), [], [{ key: "new", label: "N", value: "n" }]).lines, [], "within the bound, no line");
 });

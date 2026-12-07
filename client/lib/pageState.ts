@@ -4,7 +4,7 @@ import { fieldOf, OTHER_NAMES, type PageType } from "#shared/pageTypes.ts";
 import { wellFormed } from "#shared/wellFormed.ts";
 import { ApiError } from "./api.ts";
 import type { SaveRequest } from "./autosave.ts";
-import { applyNames, changedNames, DRAFT_MAX, mergeNames, NAMES_MAX, namesEdits, ownEdits, withSent, type CopyDrafts, type CopyProps, type NamesEdit } from "./deviceStore.ts";
+import { applyNames, changedNames, DRAFT_MAX, editsChanging, mergeNames, NAMES_MAX, namesEdits, ownEdits, withSent, type CopyDrafts, type CopyProps, type NamesEdit } from "./deviceStore.ts";
 import { fieldGoneWords, PAGE_WORDS, pageReadWords, pageRefusal, textProblemWords, titleProblemWords } from "./pageWords.ts";
 import { saveFailure } from "./saveOutcome.ts";
 
@@ -1066,7 +1066,8 @@ function namesChanged(state: PageState, op: Extract<Op, { kind: "names" | "props
     next = { ...next, namesMerged: next.names !== null };
   } else if (intended !== null) {
     // This screen's edits since the base, a copy's typed offline among them, are kept apart to make again.
-    const aside = ownEdits(base, state.namesSent, intended).map((edit) => ({ edit, why: PAGE_WORDS.namesChanged }));
+    // Only what the stored list lacks, so no name it holds is said to be unsaved.
+    const aside = editsChanging(stored, ownEdits(base, state.namesSent, intended)).map((edit) => ({ edit, why: PAGE_WORDS.namesChanged }));
     next = { ...next, names: null, namesMerged: false, namesError: PAGE_WORDS.namesChanged, namesAside: [...next.namesAside, ...aside] };
   }
   // A name being added closes once nothing is left to send: the stored list holds it, or the person adds it again.
