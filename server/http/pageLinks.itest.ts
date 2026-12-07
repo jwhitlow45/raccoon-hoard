@@ -532,7 +532,7 @@ describe("matching names", () => {
     const velvet = await made(dm, campaign, "place", "Velvet Tower");
     const mira = await made(dm, campaign, "person", "Mira’s Rest");
     const harbor = await made(dm, campaign, "person", "Old Hand");
-    assert.equal((await properties(dm, campaign, harbor.id, { otherNames: ["Harbormaster", "Velma"] })).statusCode, 200);
+    assert.equal((await properties(dm, campaign, harbor.id, { otherNames: ["Harbormaster", "Velma"], otherNamesBase: [] })).statusCode, 200);
     const trashed = await made(dm, campaign, "person", "Veltrash");
     await owner.query("update pages set trashed_at = now() where id = $1", [trashed.id]);
     const hidden = await made(player, campaign, "person", "Velhidden");
@@ -574,7 +574,7 @@ describe("matching names", () => {
   test("exact says whether a matched page's title, a later word of it or an Other name has the text's key, and a key's start alone is not exact", async () => {
     const { dm, player, campaign } = await table();
     const mira = await made(dm, campaign, "person", "Mira Vell");
-    assert.equal((await properties(dm, campaign, mira.id, { otherNames: ["Mira", "Harbormaster"] })).statusCode, 200);
+    assert.equal((await properties(dm, campaign, mira.id, { otherNames: ["Mira", "Harbormaster"], otherNamesBase: [] })).statusCode, 200);
     await made(dm, campaign, "person", "Miranda");
     const exact = async (who: Who, body: unknown) => {
       const res = await match(who, campaign, body);
@@ -698,7 +698,7 @@ describe("previews", () => {
     const { dm, player, campaign } = await table();
     const page = await made(dm, campaign, "person", canary("Canary preview"));
     assert.deepEqual((await preview(dm, campaign, page.id)).json(), { preview: { title: page.title, type: "person", status: null, otherNames: [], excerpt: "" } });
-    assert.equal((await properties(dm, campaign, page.id, { otherNames: ["Harbormaster"], fields: { status: "missing" } })).statusCode, 200);
+    assert.equal((await properties(dm, campaign, page.id, { otherNames: ["Harbormaster"], otherNamesBase: [], fields: { status: "missing" } })).statusCode, 200);
     const h = randomUUID();
     const body = doc({ type: "heading", attrs: { level: 1 }, content: [text("Heading")] }, paragraph(text("Met   "), mention(h, "Mira Vell"), text(" here."), { type: "hardBreak" }, text("Next line.")), paragraph(text("y".repeat(400))));
     assert.equal((await save(dm, campaign, page.id, newSave(0, body))).statusCode, 200);

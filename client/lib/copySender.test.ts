@@ -33,7 +33,11 @@ function textOf(doc: unknown): string {
   return ((doc as BodyJson).content?.[0] as { content?: Array<{ text: string }> } | undefined)?.content?.[0]?.text ?? "";
 }
 
-/** A server of one campaign's pages, as the routes answer: saves by revision and save ID, properties last write wins. */
+/**
+ * A server of one campaign's pages, as the routes answer: saves by revision
+ * and save ID, properties last write wins but Other names, which go only
+ * over the list they were built on (M4-NAMES-BASE).
+ */
 class Server {
   readonly pages = new Map<string, { rev: number; body: string; lastSave: string | null; type: string; fields: Record<string, unknown>; title: string; names: string[]; canEdit: boolean }>();
   readonly sent: string[] = [];
@@ -49,6 +53,8 @@ class Server {
   spaceFull = false;
   /** Each save's `newLinks`, in the order they came. */
   readonly newLinks: Array<Record<string, string>> = [];
+  /** Runs before each properties write, as another device's change landing first. */
+  beforeProps: (() => void) | null = null;
 
   add(id: string, rev = 0): void {
     this.pages.set(id, { rev, body: "", lastSave: null, type: "place", fields: {}, title: "Saltmere", names: [], canEdit: true });
@@ -59,7 +65,7 @@ class Server {
     if (this.offline) throw new ApiError(0, "network", null);
     const p = this.pages.get(id);
     if (!p) throw new ApiError(404, "not_found", null);
-    return { id, type: "place", title: p.title, audience: { kind: "dms", readers: [] }, fields: {}, body: body(p.body), bodyRev: p.canEdit ? p.rev : null, links: {}, updatedAt: "", canEdit: p.canEdit, trashed: false, trash: null };
+    return { id, type: "place", title: p.title, audience: { kind: "dms", readers: [] }, fields: p.names.length === 0 ? {} : { other_names: [...p.names] }, body: body(p.body), bodyRev: p.canEdit ? p.rev : null, links: {}, updatedAt: "", canEdit: p.canEdit, trashed: false, trash: null };
   }
 
   save(id: string, req: SaveRequest): { bodyRev: number } {
@@ -87,6 +93,12 @@ class Server {
     const p = this.pages.get(id);
     if (!p) throw new ApiError(404, "not_found", null);
     for (const key of Object.keys(props.fields ?? {})) if (this.gone.has(key)) throw new ApiError(400, "invalid_body", null, { field: `fields.${key}` });
+    this.beforeProps?.();
+    if (props.otherNames !== undefined) {
+      if (props.otherNamesBase === undefined) throw new ApiError(400, "invalid_body", null, { field: "otherNamesBase" });
+      const same = (a: readonly string[], b: readonly string[]) => JSON.stringify(a) === JSON.stringify(b);
+      if (!same(p.names, props.otherNamesBase) && !same(p.names, props.otherNames)) throw new ApiError(409, "names_changed", null, { names: [...p.names] });
+    }
     if (props.title !== undefined) p.title = props.title;
     if (props.otherNames !== undefined) p.names = [...props.otherNames];
     Object.assign(p.fields, props.fields ?? {});
@@ -485,6 +497,67 @@ test("a key the person wrote in another tab while the run sends the body is read
   assert.equal(server.pages.get(P1)?.title, "Saltmere");
 });
 
+test("a copy's Other names, after another device changed the list, merge once onto it by key, and go with its title (M4-NAMES-BASE)", async () => {
+  const { store, epochs, server, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  // Built on Old and Ash: this device added Mira and spelled Ash as ASH. Another device since removed Old and added
+  // Vell. The merge takes Old's removal and Vell, and this device's Mira and ASH.
+  server.pages.get(P1)!.names = ["Vell", "Ash"];
+  await keep(store, epochs, P1, edits({ props: { title: "Birch", otherNames: ["Old", "Mira", "ASH"], otherNamesBase: ["Old", "Ash"] } }));
+  await sender.run();
+  assert.deepEqual(server.sent.filter((line) => line.startsWith("props")), [
+    `props ${P1} {"title":"Birch","otherNames":["Old","Mira","ASH"],"otherNamesBase":["Old","Ash"]}`,
+    `props ${P1} {"title":"Birch","otherNames":["Vell","Mira","ASH"],"otherNamesBase":["Vell","Ash"]}`,
+  ]);
+  assert.deepEqual(server.pages.get(P1)?.names, ["Vell", "Mira", "ASH"]);
+  assert.equal(server.pages.get(P1)?.title, "Birch");
+  assert.equal(store.record(BREE, P1), null, "stored, the copy goes");
+});
+
+test("a copy whose merge meets another names_changed waits for its page, marked, on the list it merged onto (M4-NAMES-BASE)", async () => {
+  const { store, epochs, server, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  server.pages.get(P1)!.names = ["Vell"];
+  let changes = 0;
+  server.beforeProps = () => {
+    if (++changes === 2) server.pages.get(P1)!.names = ["Vell", "Corin"];
+  };
+  await keep(store, epochs, P1, edits({ props: { otherNames: ["Mira"], otherNamesBase: [] } }));
+  await sender.run();
+  assert.equal(server.sent.filter((line) => line.startsWith("props")).length, 2, "one merge, never a third write");
+  assert.deepEqual(server.pages.get(P1)?.names, ["Vell", "Corin"]);
+  const left = store.record(BREE, P1)?.edits;
+  assert.equal(left?.stuck, "refused");
+  assert.deepEqual(left?.props, { otherNames: ["Vell", "Mira"], otherNamesBase: ["Vell"] });
+});
+
+test("a copy's Other names the server holds already, as after an answer lost, store nothing more, and a merge that changes nothing sends no names (M4-NAMES-BASE)", async () => {
+  const { store, epochs, server, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  server.add(P2);
+  server.pages.get(P1)!.names = ["Ash"];
+  server.pages.get(P2)!.names = ["ash", "Vell"];
+  await keep(store, epochs, P1, edits({ at: 1, props: { otherNames: ["Ash"], otherNamesBase: [] } }));
+  await keep(store, epochs, P2, edits({ at: 2, props: { title: "Birch", otherNames: ["Ash"], otherNamesBase: [] } }));
+  await sender.run();
+  assert.deepEqual(server.sent.filter((line) => line.startsWith("props")), [
+    `props ${P1} {"otherNames":["Ash"],"otherNamesBase":[]}`,
+    `props ${P2} {"title":"Birch","otherNames":["Ash"],"otherNamesBase":[]}`,
+    `props ${P2} {"title":"Birch"}`,
+  ]);
+  assert.deepEqual(server.pages.get(P2)?.names, ["ash", "Vell"]);
+  assert.equal(store.record(BREE, P1), null);
+  assert.equal(store.record(BREE, P2), null);
+});
+
+test("a list a copy gained while its last list was out stays with the base it was built on (M4-NAMES-BASE)", () => {
+  assert.deepEqual(unsent({ title: "Birch", otherNames: ["Ash", "Vell"], otherNamesBase: ["Ash"] }, { title: "Birch", otherNames: ["Ash"], otherNamesBase: [] }), { otherNames: ["Ash", "Vell"], otherNamesBase: ["Ash"] });
+  assert.equal(unsent({ otherNames: ["Ash"], otherNamesBase: [] }, { otherNames: ["Ash"], otherNamesBase: [] }), null);
+});
+
 test("a copy's Other names, sent and stored, leave the copy, which goes (M3D-OWNER-5)", async () => {
   const { store, epochs, server, sender } = setUp();
   await epochs.adopt(epochs.ticket(), BREE, S1);
@@ -494,7 +567,8 @@ test("a copy's Other names, sent and stored, leave the copy, which goes (M3D-OWN
   assert.deepEqual(server.pages.get(P1)?.names, ["Old", "Ash"]);
   assert.deepEqual(
     server.sent.filter((line) => line.startsWith("props")),
-    [`props ${P1} {"otherNames":["Old","Ash"]}`],
+    // A copy that kept no base goes on the list the page answered (M4-NAMES-BASE).
+    [`props ${P1} {"otherNames":["Old","Ash"],"otherNamesBase":[]}`],
     "sent once",
   );
   assert.equal(store.record(BREE, P1), null);

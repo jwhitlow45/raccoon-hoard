@@ -349,6 +349,14 @@ class Harness {
   }
 
   #write(body: PropertiesInput): Answer {
+    // Other names only over the list they were built on, as the route takes them (M4-NAMES-BASE): one screen's lists
+    // meet a stored list of another only after a write of its own was stored with its answer lost.
+    if (body.otherNames !== undefined) {
+      assert.ok(body.otherNamesBase !== undefined, "Other names went without their base");
+      const now = this.names();
+      const same = (a: readonly string[], b: readonly string[]) => JSON.stringify(a) === JSON.stringify(b);
+      if (!same(now, body.otherNamesBase) && !same(now, body.otherNames)) return { error: new ApiError(409, "names_changed", null, { names: [...now] }) };
+    }
     for (const [key, value] of Object.entries(body.fields ?? {})) {
       const field = fieldOf(this.type, key);
       if (field === undefined || value === "BAD" || (value !== null && fieldValue(field, value) === undefined)) return { error: new ApiError(400, "invalid_body", null, { field: `fields.${key}` }) };

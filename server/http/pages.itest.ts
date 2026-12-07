@@ -367,7 +367,7 @@ describe("properties", () => {
     const title = canary("Ser Aldric");
     const names = [canary("Mira Vell"), canary("Harbormaster")];
     const played = canary("Played by");
-    const res = await properties(dm, campaign, page.id, { title, otherNames: names, fields: { status: "dead", class: `  ${canary("Fighter")}  `, played_by: played } });
+    const res = await properties(dm, campaign, page.id, { title, otherNames: names, otherNamesBase: [], fields: { status: "dead", class: `  ${canary("Fighter")}  `, played_by: played } });
     assert.equal(res.statusCode, 200, res.body);
     const answer = res.json<{ properties: PageProperties; links: Record<string, unknown> }>();
     assert.deepEqual(Object.keys(answer).sort(), ["links", "properties"]);
@@ -387,7 +387,7 @@ describe("properties", () => {
     assert.deepEqual(numbered.json<{ properties: PageProperties }>().properties.fields, { number: 12, date: "2024-02-29" });
     const cleared = await properties(player, campaign, session.id, { fields: { date: null } });
     assert.deepEqual(cleared.json<{ properties: PageProperties }>().properties.fields, { number: 12 });
-    const unnamed = await properties(dm, campaign, page.id, { otherNames: [] });
+    const unnamed = await properties(dm, campaign, page.id, { otherNames: [], otherNamesBase: names });
     assert.equal(unnamed.json<{ properties: PageProperties }>().properties.fields.other_names, undefined);
     await bytesHold(campaign);
     assert.deepEqual(
@@ -409,9 +409,9 @@ describe("properties", () => {
       [person.id, { fields: { rarity: "rare" } }, "fields.rarity"],
       [person.id, { fields: { location: "Saltmere" } }, "fields.location"],
       [person.id, { fields: { number: 1 } }, "fields.number"],
-      [person.id, { otherNames: ["Mira", ""] }, "otherNames"],
-      [person.id, { otherNames: ["x".repeat(81)] }, "otherNames"],
-      [person.id, { otherNames: Array.from({ length: 11 }, (_, i) => `Name ${i}`) }, "otherNames"],
+      [person.id, { otherNames: ["Mira", ""], otherNamesBase: [] }, "otherNames"],
+      [person.id, { otherNames: ["x".repeat(81)], otherNamesBase: [] }, "otherNames"],
+      [person.id, { otherNames: Array.from({ length: 11 }, (_, i) => `Name ${i}`), otherNamesBase: [] }, "otherNames"],
       [session.id, { fields: { number: -1 } }, "fields.number"],
       [session.id, { fields: { number: 10_001 } }, "fields.number"],
       [session.id, { fields: { number: 1.5 } }, "fields.number"],
@@ -434,7 +434,7 @@ describe("properties", () => {
     }
     assert.equal((await owner.query("select 1 from page_fields f join pages p on p.id = f.page_id where p.campaign_id = $1", [campaign])).rowCount, 0);
     // The longest values each kind takes.
-    const longest = await properties(dm, campaign, character.id, { fields: { class: "\u{1F409}".repeat(200) }, otherNames: Array.from({ length: 10 }, (_, i) => `${"x".repeat(78)}${i}`) });
+    const longest = await properties(dm, campaign, character.id, { fields: { class: "\u{1F409}".repeat(200) }, otherNames: Array.from({ length: 10 }, (_, i) => `${"x".repeat(78)}${i}`), otherNamesBase: [] });
     assert.equal(longest.statusCode, 200, longest.body);
     assert.equal((await properties(dm, campaign, session.id, { fields: { number: 10_000, date: "9999-12-31" } })).statusCode, 200);
     assert.equal((await properties(dm, campaign, session.id, { fields: { number: 0, date: "0001-01-01" } })).statusCode, 200);
@@ -486,13 +486,134 @@ describe("properties", () => {
   });
 });
 
+/** Waits until `n` requests wait on a page's row lock, held by another connection. */
+async function waitForRowWaiters(n: number): Promise<void> {
+  for (let i = 0; i < 300; i++) {
+    const { rows } = await owner.query<{ n: number }>(
+      "select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like '%for no key update%'",
+    );
+    if ((rows[0]?.n ?? 0) >= n) return;
+    await delay(10);
+  }
+  throw new Error(`fewer than ${n} requests waited for the page's row`);
+}
+
+describe("Other names across writers", () => {
+  // docs/design/m4-audiences.md, section 5.8, section 6, rule 5, and section 12's Names base row (M4-NAMES-BASE).
+  const storedNames = async (page: string) => (await owner.query<{ value: unknown }>("select value from page_fields where page_id = $1 and key = 'other_names'", [page])).rows[0]?.value ?? null;
+  const updatedAt = async (page: string) => (await owner.query<{ at: Date }>("select updated_at as at from pages where id = $1", [page])).rows[0]?.at.toISOString();
+
+  test("a stored list equal to the base is written, one equal to the sent list writes nothing, and any other answers 409 names_changed with the stored list", async () => {
+    const [dm, codm] = [await member(), await member()];
+    const campaign = await seeded([
+      [dm, "dm"],
+      [codm, "dm"],
+    ]);
+    const page = await made(dm, campaign);
+    const [mira, ash, vell] = [canary("Mira"), canary("Ash"), canary("Vell")];
+    // Equal to the base: written.
+    const first = await properties(dm, campaign, page.id, { otherNames: [mira], otherNamesBase: [] });
+    assert.equal(first.statusCode, 200, first.body);
+    assert.deepEqual(await storedNames(page.id), [mira]);
+    // Equal to the sent list, as a write sent again after its answer was lost: 200, and nothing written.
+    const at = await updatedAt(page.id);
+    await delay(5);
+    const again = await properties(dm, campaign, page.id, { otherNames: [mira], otherNamesBase: [] });
+    assert.equal(again.statusCode, 200, again.body);
+    assert.deepEqual(again.json<{ properties: PageProperties }>().properties.fields.other_names, [mira]);
+    assert.equal(await updatedAt(page.id), at, "no write");
+    // Another DM's write from the list they read.
+    assert.equal((await properties(codm, campaign, page.id, { otherNames: [mira, ash], otherNamesBase: [mira] })).statusCode, 200);
+    // Anything else: refused whole, with the stored list, the title sent with it unwritten.
+    const title = canary("Renamed");
+    const stale = await properties(dm, campaign, page.id, { title, otherNames: [vell], otherNamesBase: [mira, vell] });
+    assert.equal(stale.statusCode, 409, stale.body);
+    assert.deepEqual(stale.json(), { error: "names_changed", names: [mira, ash] });
+    assert.deepEqual(await storedNames(page.id), [mira, ash]);
+    assert.equal((await pageRows(campaign)).find((r) => r.id === page.id)?.title, page.title);
+    // The client's one merge, built on the stored list, is written.
+    const merged = await properties(dm, campaign, page.id, { title, otherNames: [ash, vell], otherNamesBase: [mira, ash] });
+    assert.equal(merged.statusCode, 200, merged.body);
+    assert.deepEqual(await storedNames(page.id), [ash, vell]);
+    // A list emptied since reads as no list: a write from a stale base is refused with none, and one from none is written.
+    assert.equal((await properties(codm, campaign, page.id, { otherNames: [], otherNamesBase: [ash, vell] })).statusCode, 200);
+    assert.equal(await storedNames(page.id), null);
+    assert.deepEqual((await properties(dm, campaign, page.id, { otherNames: [ash], otherNamesBase: [ash, vell] })).json(), { error: "names_changed", names: [] });
+    assert.equal((await properties(dm, campaign, page.id, { otherNames: [mira], otherNamesBase: [] })).statusCode, 200);
+    await bytesHold(campaign);
+  });
+
+  test("Other names without a base, or a base without names, answer 400 invalid_body naming otherNamesBase, changing nothing", async () => {
+    const dm = await member();
+    const campaign = await seeded([[dm, "dm"]]);
+    const page = await made(dm, campaign);
+    for (const body of [{ otherNames: ["Mira"] }, { otherNamesBase: [] }, { title: "Mira", otherNamesBase: ["Ash"] }]) {
+      const res = await properties(dm, campaign, page.id, body);
+      assert.equal(res.statusCode, 400, JSON.stringify(body));
+      assert.deepEqual(res.json(), { error: "invalid_body", field: "otherNamesBase" }, JSON.stringify(body));
+    }
+    assert.deepEqual([(await pageRows(campaign))[0]?.title, await storedNames(page.id)], [page.title, null]);
+  });
+
+  test("two writes from one base, waiting on the page's row together, make one write and one 409 names_changed", async () => {
+    for (let round = 0; round < 3; round++) {
+      const [dm, codm] = [await member(), await member()];
+      const campaign = await seeded([
+        [dm, "dm"],
+        [codm, "dm"],
+      ]);
+      const page = await made(dm, campaign);
+      const base = [canary("Mira")];
+      assert.equal((await properties(dm, campaign, page.id, { otherNames: base, otherNamesBase: [] })).statusCode, 200);
+      const [ash, vell] = [canary("Ash"), canary("Vell")];
+      const holder = await owner.connect();
+      let answers: LightMyRequestResponse[];
+      try {
+        await holder.query("begin");
+        await holder.query("select 1 from pages where id = $1 for update", [page.id]);
+        const both = Promise.all([properties(dm, campaign, page.id, { otherNames: [...base, ash], otherNamesBase: base }), properties(codm, campaign, page.id, { otherNames: [...base, vell], otherNamesBase: base })]);
+        await waitForRowWaiters(2);
+        await holder.query("commit");
+        answers = await both;
+      } finally {
+        holder.release();
+      }
+      const statuses = answers.map((a) => a.statusCode).sort();
+      assert.deepEqual(statuses, [200, 409], answers.map((a) => a.body).join(" "));
+      const won = answers.find((a) => a.statusCode === 200)!.json<{ properties: PageProperties }>().properties.fields.other_names;
+      assert.deepEqual(answers.find((a) => a.statusCode === 409)!.json(), { error: "names_changed", names: won });
+      assert.deepEqual(await storedNames(page.id), won);
+    }
+  });
+
+  test("a Player meets their own pages' base alone, and a Viewer is refused read_only before any base is read", async () => {
+    const [dm, player, viewer] = [await member(), await member(), await member()];
+    const campaign = await seeded([
+      [dm, "dm"],
+      [player, "player"],
+      [viewer, "viewer"],
+    ]);
+    const dmPage = await made(dm, campaign);
+    const mira = canary("Mira");
+    assert.equal((await properties(dm, campaign, dmPage.id, { otherNames: [mira], otherNamesBase: [] })).statusCode, 200);
+    // A page the asker cannot read answers 404 whatever the base, so the refusal tells nothing of its names.
+    for (const base of [[], [mira], ["Other"]]) {
+      assert.deepEqual((await properties(player, campaign, dmPage.id, { otherNames: ["Ash"], otherNamesBase: base })).json(), { error: "not_found" }, JSON.stringify(base));
+      assert.deepEqual((await properties(viewer, campaign, dmPage.id, { otherNames: ["Ash"], otherNamesBase: base })).json(), { error: "read_only" }, JSON.stringify(base));
+    }
+    const mine = await made(player, campaign);
+    assert.equal((await properties(player, campaign, mine.id, { otherNames: ["Ash"], otherNamesBase: [] })).statusCode, 200);
+    assert.deepEqual((await properties(player, campaign, mine.id, { otherNames: ["Vell"], otherNamesBase: [] })).json(), { error: "names_changed", names: ["Ash"] });
+  });
+});
+
 describe("change type", () => {
   test("keeps each field the new type has with a value that fits, drops the rest with their links, and logs the type it had", async () => {
     const dm = await member();
     const campaign = await seeded([[dm, "dm"]]);
     const page = await made(dm, campaign, "faction");
     const names = [canary("Old name")];
-    assert.equal((await properties(dm, campaign, page.id, { otherNames: names, fields: { status: "destroyed" } })).statusCode, 200);
+    assert.equal((await properties(dm, campaign, page.id, { otherNames: names, otherNamesBase: [], fields: { status: "destroyed" } })).statusCode, 200);
     // A pages field and its link, seeded as the owner.
     const target = await made(dm, campaign, "place");
     const handle = randomUUID();
@@ -684,7 +805,8 @@ describe("byte budgets", () => {
     ]);
     const dmPage = await made(dm, campaign, "person", canary(), tight);
     const mine = await made(player, campaign, "person", canary(), tight);
-    assert.equal((await properties(player, campaign, mine.id, { otherNames: [canary("Mira")] }, tight)).statusCode, 200);
+    const mira = [canary("Mira")];
+    assert.equal((await properties(player, campaign, mine.id, { otherNames: mira, otherNamesBase: [] }, tight)).statusCode, 200);
     // The DMs' bytes fill their budget: the DM's next page is refused, the Players' are not.
     await insertPage(owner, { campaign, title: "Big", textBytes: TIGHT.PAGE_BYTES_DMS - 10 });
     const full = await create(dm, campaign, { type: "person", title: canary() }, tight);
@@ -696,8 +818,9 @@ describe("byte budgets", () => {
     // The Player's own bytes over theirs: a growth is refused, a shrink and a change of the same size pass.
     await insertPage(owner, { campaign, owner: player.id, title: "Big", textBytes: TIGHT.PAGE_BYTES_PER_PLAYER });
     assert.deepEqual((await properties(player, campaign, mine.id, { fields: { status: "dead" } }, tight)).json(), { error: "page_space", max: TIGHT.PAGE_BYTES_PER_PLAYER, cap: "player" });
-    assert.equal((await properties(player, campaign, mine.id, { otherNames: [canary("Vell")] }, tight)).statusCode, 200, "the same size");
-    assert.equal((await properties(player, campaign, mine.id, { otherNames: [] }, tight)).statusCode, 200, "a shrink");
+    const vell = [canary("Vell")];
+    assert.equal((await properties(player, campaign, mine.id, { otherNames: vell, otherNamesBase: mira }, tight)).statusCode, 200, "the same size");
+    assert.equal((await properties(player, campaign, mine.id, { otherNames: [], otherNamesBase: vell }, tight)).statusCode, 200, "a shrink");
     assert.equal((await retype(player, campaign, mine.id, "place", tight)).statusCode, 200);
     assert.deepEqual((await made(other, campaign, "person", canary(), tight)).audience, { kind: "author" });
     for (const row of await pageRows(campaign)) if (row.title !== "Big") assert.equal(row.text_bytes, row.counted, row.id);
@@ -709,7 +832,8 @@ describe("the free-disk stop", () => {
     const dm = await member();
     const campaign = await seeded([[dm, "dm"]]);
     const page = await made(dm, campaign);
-    assert.equal((await properties(dm, campaign, page.id, { otherNames: [canary("Mira")] })).statusCode, 200);
+    const mira = [canary("Mira")];
+    assert.equal((await properties(dm, campaign, page.id, { otherNames: mira, otherNamesBase: [] })).statusCode, 200);
     const writes = (from: number) => lowDiskStatements.slice(from).filter((s) => /^\s*(insert|update|delete)\b/i.test(s) && !/rate_events/.test(s));
     let from = lowDiskStatements.length;
     const refused = await create(dm, campaign, { type: "person", title: canary() }, lowDisk);
@@ -721,8 +845,9 @@ describe("the free-disk stop", () => {
     assert.deepEqual((await properties(dm, campaign, page.id, { fields: { status: "dead" } }, lowDisk)).json(), { error: "storage_full" });
     assert.deepEqual(writes(from), []);
     assert.equal((await properties(dm, campaign, page.id, { title: canary() }, lowDisk)).statusCode, 200, "a title counts no bytes");
-    assert.equal((await properties(dm, campaign, page.id, { otherNames: [canary("Vell")] }, lowDisk)).statusCode, 200, "the same size");
-    assert.equal((await properties(dm, campaign, page.id, { otherNames: [] }, lowDisk)).statusCode, 200, "a shrink");
+    const vell = [canary("Vell")];
+    assert.equal((await properties(dm, campaign, page.id, { otherNames: vell, otherNamesBase: mira }, lowDisk)).statusCode, 200, "the same size");
+    assert.equal((await properties(dm, campaign, page.id, { otherNames: [], otherNamesBase: vell }, lowDisk)).statusCode, 200, "a shrink");
     assert.equal((await retype(dm, campaign, page.id, "place", lowDisk)).statusCode, 200);
     await bytesHold(campaign);
   });

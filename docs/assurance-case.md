@@ -1237,7 +1237,17 @@ itself, these must not leak:
   held while it kept a page's copy asks that copy before it goes, and goes
   with it. A background send reads the copy's properties under
   `hoard.storage` just before each request, after any change a page
-  screen made to them there. Each of these deletions, like
+  screen made to them there. Other names, from a screen or a copy, go
+  only over the stored list they were built on, compared under the page's
+  row lock, so a copy sent days later never writes over a name another
+  device added or removed since: the server answers a stale base with the
+  stored list, the client makes its own adds and removes once on it, and a
+  second refusal shows the stored list rather than merging again
+  ([pages.ts](../server/pages/pages.ts),
+  [route tests](../server/http/pages.itest.ts),
+  [pageState.ts](../client/lib/pageState.ts),
+  [two-device model](../client/lib/namesBase.prop.test.ts)). Each of
+  these deletions, like
   every write, take-up and send that waited on an answer or a lock, asks
   it just before it acts and again under `hoard.storage`, so a late
   answer never deletes or writes the next sign-in's copies, the same

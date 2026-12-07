@@ -169,7 +169,9 @@ export function followProps(store: PageStore, copy: PropsCopy, taken: CopyReplay
   const names = carried === undefined ? (taken.props?.otherNames ?? null) : null;
   const input = taken.props === null ? null : withoutKeys(taken.props, [OTHER_NAMES, ...store.supersededSince().keys]);
   const replay = carried ?? new Replay(input, names !== null);
-  if (names !== null) store.dispatch({ type: "adoptNames", list: names });
+  // On the base the copy kept with them, so a list another device changed since merges rather than goes over it (M4-NAMES-BASE).
+  const base = taken.props?.otherNamesBase;
+  if (names !== null) store.dispatch({ type: "adoptNames", list: names, ...(base === undefined ? {} : { base }) });
   let stopped = false;
   const follow = () => {
     if (stopped) return;
@@ -266,7 +268,7 @@ function linkRefusedField(err: unknown): string | null {
 export function namesKept(state: PageState, why: string): KeptField[] {
   if (state.names === null || state.server === null) return [];
   const label = keptLabel(OTHER_NAMES);
-  const edits = namesEdits(otherNamesOf(state.server), state.names);
+  const edits = namesEdits(state.namesBase, state.names);
   const adds = edits.flatMap((edit) => ("add" in edit ? [edit.add] : []));
   const removes = edits.flatMap((edit) => ("remove" in edit ? [edit.remove] : []));
   return [

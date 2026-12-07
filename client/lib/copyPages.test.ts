@@ -47,7 +47,7 @@ test("every field of every type, at the most the route takes, and the title and 
   for (const type of PAGE_TYPE_KEYS) {
     const fields: Record<string, FieldInputValue> = {};
     for (const field of PAGE_TYPES[type].fields) if (field.kind !== "names") fields[field.key] = fullest(field.kind, "choices" in field ? field.choices : undefined);
-    const props: CopyProps = { title: "T".repeat(80), otherNames: Array.from({ length: 10 }, () => "n".repeat(1_024)), fields };
+    const props: CopyProps = { title: "T".repeat(80), otherNames: Array.from({ length: 10 }, () => "n".repeat(1_024)), otherNamesBase: Array.from({ length: 10 }, () => "b".repeat(1_024)), fields };
     assert.ok(PropertiesBody.safeParse(props).success, `the route takes ${type}'s`);
     assert.notEqual(parseRecord(record(props, { titles: { factions: "Tide Wardens, Lamplighters" } })), null, `the copy keeps ${type}'s`);
     const deleted: CopyProps = { fields: Object.fromEntries(Object.keys(fields).map((k) => [k, null])) };

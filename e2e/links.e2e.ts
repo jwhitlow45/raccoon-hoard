@@ -188,7 +188,7 @@ describe("links, mentions and stubs", () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
     const mira = await newPage(dm, campaign.id, "person", "Mira Vell");
-    await setProps(dm, campaign.id, mira.id, { otherNames: ["Harbormaster"], fields: { status: "dead" } });
+    await setProps(dm, campaign.id, mira.id, { otherNames: ["Harbormaster"], otherNamesBase: [], fields: { status: "dead" } });
     const aldric = await newPage(dm, campaign.id, "person", "Ser Aldríc of Vel");
     await newPage(dm, campaign.id, "place", "Saltmere");
     const notes = await newPage(dm, campaign.id, "lore", "Session notes");

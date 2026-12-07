@@ -667,7 +667,9 @@ export class PageStore {
     if (op.kind === "body" && "error" in outcome && this.#state.keeps && saveFailure(outcome.error).kind === "temporary") this.#holdFollowers(op.req.saveId);
     const heldBefore = this.#state.held.length;
     this.#step({ type: "answer", id: op.id, outcome });
-    if (op.kind === "props" && "error" in outcome && !this.#state.held.some((o) => o.id === op.id)) this.#settleAsk(op.ask, (entry) => entry.reject(outcome.error));
+    // A copy's properties held for the connection, or queued again after another device changed the Other names they
+    // carried (M4-NAMES-BASE), still go, and their call waits for that answer.
+    if (op.kind === "props" && "error" in outcome && !this.#state.held.some((o) => o.id === op.id) && !this.#state.queue.some((o) => o.id === op.id)) this.#settleAsk(op.ask, (entry) => entry.reject(outcome.error));
     if (!("error" in outcome)) this.#heldTries = 0;
     if (!("error" in outcome) && this.#state.held.length > 0 && !this.#state.closing) this.resend();
     // A write held for the connection tries again on autosave's steps, even while the browser says it is online and

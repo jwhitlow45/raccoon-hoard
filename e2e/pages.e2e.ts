@@ -1107,6 +1107,65 @@ describe("the panel's saves", () => {
   });
 });
 
+describe("Other names across writers", () => {
+  // docs/design/m4-audiences.md, section 5.8 (M4-NAMES-BASE).
+  test("a name another device added while this screen was open is kept when this one adds its own, and a second change in a row shows the stored list with words", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const corin = await newPage(dm, campaign.id, "person", "Corin Ash");
+    const path = `/api/campaigns/${campaign.id}/pages/${corin.id}/properties`;
+    /** Another device of the DM's writes `names` over the list stored now. */
+    const elsewhere = async (names: string[]) => {
+      const now = (await storedPage(corin.id))?.fields?.other_names;
+      const res = await call(dm, path, { otherNames: names, otherNamesBase: Array.isArray(now) ? now : [] });
+      assert.equal(res.status, 200, await res.text());
+    };
+    const { context, page } = await open(PHONE, `/c/${campaign.id}/pages/${corin.id}`, dm);
+    try {
+      const panel = page.getByRole("complementary", { name: "Properties" });
+      await page.getByRole("textbox", { name: "Title" }).waitFor();
+      const add = async (name: string) => {
+        await panel.getByRole("button", { name: "Add a name" }).tap();
+        await page.getByRole("textbox", { name: "Other name" }).fill(name);
+        await page.getByRole("textbox", { name: "Other name" }).press("Enter");
+      };
+
+      // This screen read no names. Another device adds one, then this screen adds its own: one merge, both kept.
+      await elsewhere(["Harbormaster"]);
+      await add("Ash");
+      await waitForStored(corin.id, (p) => JSON.stringify(p?.fields?.other_names) === JSON.stringify(["Harbormaster", "Ash"]));
+      await panel.getByRole("button", { name: "Remove Harbormaster" }).waitFor();
+      await panel.getByRole("button", { name: "Remove Ash" }).waitFor();
+      await page.getByRole("textbox", { name: "Other name" }).waitFor({ state: "detached" });
+
+      // Another device changes the list before each of this screen's two writes: the second refusal is shown.
+      let writes = 0;
+      await page.route(server.origin + path, async (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        writes++;
+        if (writes === 1) await elsewhere(["Harbormaster", "Ash", "Velma"]);
+        if (writes === 2) await elsewhere(["Harbormaster", "Ash", "Velma", "Wren"]);
+        return route.fallback();
+      });
+      await add("Mira");
+      await panel.getByText("Other names changed on another device. Check them, then add yours again.").waitFor();
+      await panel.getByRole("button", { name: "Remove Wren" }).waitFor();
+      assert.equal(await panel.getByRole("button", { name: "Remove Mira" }).count(), 0, "this screen's name waits for the person");
+      assert.equal(writes, 2, "no third write");
+      assert.deepEqual((await storedPage(corin.id))?.fields?.other_names, ["Harbormaster", "Ash", "Velma", "Wren"]);
+      await layoutOk(page, PHONE, "m4-names-changed");
+      await page.unrouteAll({ behavior: "wait" });
+
+      // The person adds theirs again, and it is stored.
+      await add("Mira");
+      await waitForStored(corin.id, (p) => JSON.stringify(p?.fields?.other_names) === JSON.stringify(["Harbormaster", "Ash", "Velma", "Wren", "Mira"]));
+      await panel.getByText("Other names changed on another device. Check them, then add yours again.").waitFor({ state: "detached" });
+    } finally {
+      await context.close();
+    }
+  });
+});
+
 describe("narrow screens", () => {
   test("the page, its list, New page and Day one lay out at every width with an 80-character title, and the panel stands at the right at 1,280 px", async () => {
     const dm = await signedUpAccount(server, { displayName: "B".repeat(40) });

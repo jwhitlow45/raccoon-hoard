@@ -407,16 +407,25 @@ const FieldInput = z.union([z.null(), z.string().max(1_024), z.number().int().mi
 /** A field's value as the properties route takes it: text, a number, a pages field's list, or null to delete it. */
 export type FieldInputValue = z.input<typeof FieldInput>;
 
-/** `POST .../pages/:pageId/properties`: a new title, Other names (none deletes them), and fields by key, null deleting one. */
-export const PropertiesBody = z.object({
-  title: PageTitle.optional(),
-  otherNames: z.array(z.string().max(1_024)).max(10).optional(),
-  fields: z
-    .record(z.string().regex(/^[a-z_]{1,32}$/), FieldInput)
-    .refine((fields) => Object.keys(fields).length <= FIELDS_MAX, "at most 20 fields")
-    .refine((fields) => !(OTHER_NAMES in fields), "Other names come in otherNames")
-    .optional(),
-});
+/**
+ * `POST .../pages/:pageId/properties`: a new title, Other names (none
+ * deletes them), and fields by key, null deleting one. Other names come
+ * with `otherNamesBase`, the list the screen or device copy built them on,
+ * which the route compares with the stored list (docs/design/m4-audiences.md,
+ * section 5.8), so neither comes without the other.
+ */
+export const PropertiesBody = z
+  .object({
+    title: PageTitle.optional(),
+    otherNames: z.array(z.string().max(1_024)).max(10).optional(),
+    otherNamesBase: z.array(z.string().max(1_024)).max(10).optional(),
+    fields: z
+      .record(z.string().regex(/^[a-z_]{1,32}$/), FieldInput)
+      .refine((fields) => Object.keys(fields).length <= FIELDS_MAX, "at most 20 fields")
+      .refine((fields) => !(OTHER_NAMES in fields), "Other names come in otherNames")
+      .optional(),
+  })
+  .refine((body) => (body.otherNames === undefined) === (body.otherNamesBase === undefined), { message: "Other names come with their base", path: ["otherNamesBase"] });
 export type PropertiesInput = z.input<typeof PropertiesBody>;
 
 /** `POST .../pages/:pageId/type`. */

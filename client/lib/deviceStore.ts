@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { BodyJson } from "#shared/editor/check.ts";
-import type { FieldInputValue } from "#shared/pages.ts";
+import { matchKey, type FieldInputValue } from "#shared/pages.ts";
 import type { SaveRequest } from "./autosave.ts";
 
 /*
@@ -60,8 +60,14 @@ export const MAX_LINES = 20;
 /** The longest text a kept value holds, so a pages field's titles kept as text fit it too (B5-OPUS-16). */
 export const KEPT_TEXT_MAX = 1_024;
 
-/** The title, Other names and fields not yet acknowledged, as the properties route takes them, a pages field's list included (B5-OPUS-16). */
-export type CopyProps = { title?: string; otherNames?: string[]; fields?: Record<string, FieldInputValue> };
+/**
+ * The title, Other names and fields not yet acknowledged, as the properties
+ * route takes them, a pages field's list included (B5-OPUS-16). Other names
+ * keep the list they were built on, `otherNamesBase`, so a replay after
+ * another device's change merges rather than writes over it
+ * (docs/design/m4-audiences.md, section 5.8).
+ */
+export type CopyProps = { title?: string; otherNames?: string[]; otherNamesBase?: string[]; fields?: Record<string, FieldInputValue> };
 
 /**
  * A field value from the copy's properties as a kept value: a pages
@@ -103,6 +109,34 @@ export function applyNames(names: readonly string[], edits: readonly NamesEdit[]
     }
   }
   return list;
+}
+
+/**
+ * Edits applied to the names a server answered with another writer's
+ * change in them (`409 names_changed`, docs/design/m4-audiences.md, section
+ * 5.8), in order and by `matchKey()`: an add of a name the list already
+ * holds under another spelling changes nothing, and a remove takes the
+ * first name of its key. So applying this device's edits once more to a
+ * list that already took them, as after a write whose answer was lost,
+ * adds nothing twice. Not cut to the bound: the caller says when it is.
+ */
+export function mergeNames(names: readonly string[], edits: readonly NamesEdit[]): string[] {
+  let list = [...names];
+  for (const edit of edits) {
+    if ("add" in edit) {
+      if (!list.some((name) => sameName(name, edit.add))) list = [...list, edit.add];
+    } else {
+      const at = list.findIndex((name) => sameName(name, edit.remove));
+      if (at >= 0) list = list.filter((_, i) => i !== at);
+    }
+  }
+  return list;
+}
+
+/** Two Other names are one by their key, or, for a name of no letters or digits, whose key is empty, as written. */
+function sameName(a: string, b: string): boolean {
+  const key = matchKey(a);
+  return key === "" ? a === b : key === matchKey(b);
 }
 
 /**
@@ -193,6 +227,7 @@ const EditsShape = z.object({
     .object({
       title: z.string().max(1_024).optional(),
       otherNames: z.array(z.string().max(1_024)).max(NAMES_MAX).optional(),
+      otherNamesBase: z.array(z.string().max(1_024)).max(NAMES_MAX).optional(),
       fields: z.record(z.string(), z.union([z.string().max(1_024), z.number(), z.null(), PagesShape])).optional(),
     })
     .nullable(),

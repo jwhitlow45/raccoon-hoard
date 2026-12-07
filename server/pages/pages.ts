@@ -8,7 +8,7 @@ import type { Queryable } from "../auth/tx.ts";
 import type { Config } from "../config.ts";
 import type { FreeDisk } from "../disk.ts";
 import { LINK_ROW_BYTES } from "./links.ts";
-import { fieldRowsNaming, keptLinksName, projectTargets } from "./project.ts";
+import { fieldRowsNaming, keptLinksName, projectFields, projectTargets } from "./project.ts";
 import { chargeSentences, fieldSentences, utf8Bytes, type Sentence } from "./sentences.ts";
 import { lockWriter, refusedWrite, requireWriter, writerRole, type WriterRole } from "./writer.ts";
 
@@ -387,11 +387,41 @@ async function bytesAfter(tx: Queryable, campaignId: string, page: LockedPage, w
   return Number(rows[0]?.would ?? 0);
 }
 
+/** A stored or sent Other names list as a list, none for a field with no row. */
+function namesList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((n): n is string => typeof n === "string") : [];
+}
+
+function sameNames(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((name, i) => name === b[i]);
+}
+
+/**
+ * M4-NAMES-BASE (docs/design/m4-audiences.md, section 5.8, D-261206-28):
+ * a names write says which list it was built on, and the stored list,
+ * read under the page's row lock, decides. Equal to the base, nothing
+ * changed since, and the sent list is written. Equal to the sent list, a
+ * write already stored, as one sent again after its answer was lost, and
+ * nothing more is written. Anything else is another writer's change this
+ * write never saw, so it answers `409 names_changed` with the stored list,
+ * read through project.ts, and the client applies its own edits to it once.
+ * Two writes from one base therefore make one write and one refusal
+ * (section 6, rule 5).
+ */
+async function checkNamesBase(tx: Queryable, campaignId: string, pageId: string, stored: ReadonlyMap<string, unknown>, writes: readonly FieldWrite[], base: readonly string[]): Promise<void> {
+  const now = namesList(stored.get(OTHER_NAMES));
+  const sent = namesList(writes.find((w) => w.key === OTHER_NAMES)?.value);
+  if (sameNames(now, base) || sameNames(now, sent)) return;
+  const names = (await projectFields(tx, campaignId, pageId))[OTHER_NAMES];
+  throw new HttpError(409, "names_changed", { extra: { names: namesList(names) } });
+}
+
 /**
  * Changes a page's title, Other names and fields, last write winning
  * (section 5.3): `requireWriter()` and the campaign's lock first, then the
- * page's row, the checks against its type, each pages field's targets
- * under the policies, and the free-disk stop when the disk is short and
+ * page's row, the checks against its type, Other names against their
+ * base (`checkNamesBase()`), each pages field's targets under the
+ * policies, and the free-disk stop when the disk is short and
  * the change would grow the page. A value of null deletes its field with
  * its links, and a pages field's new value replaces its links. When
  * anything changed, `updated_at` rises and the counted bytes are stored
@@ -402,6 +432,7 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
   const page = await lockPage(tx, actor.campaign, pageId);
   const checked = checkedWrites(page.type, input);
   const stored = await storedFields(tx, actor.campaign, page.id);
+  if (input.otherNames !== undefined) await checkNamesBase(tx, actor.campaign, page.id, stored, checked.writes, input.otherNamesBase ?? []);
   const plain = checked.writes.filter((w) => JSON.stringify(stored.get(w.key) ?? null) !== JSON.stringify(w.value));
   // A pages field's write always counts as a change, since its rows' sentences are written again. They are charged beside every row the change keeps.
   const replaced = [...plain.map((w) => w.key), ...checked.pages.map((r) => r.key)];

@@ -125,7 +125,12 @@ describe("field values", () => {
     assert.deepEqual(PropertiesBody.safeParse({ fields: { other_names: "Mira" } }).error?.issues[0]?.path, ["fields"]);
     assert.deepEqual(PropertiesBody.safeParse({ fields: { Status: "dead" } }).error?.issues[0]?.path, ["fields", "Status"]);
     assert.equal(PropertiesBody.safeParse({ fields: Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`k${"a".repeat(i)}`, null])) }).success, false);
-    assert.equal(PropertiesBody.safeParse({ otherNames: Array.from({ length: 11 }, () => "Mira") }).success, false);
+    assert.equal(PropertiesBody.safeParse({ otherNames: Array.from({ length: 11 }, () => "Mira"), otherNamesBase: [] }).success, false);
+    // Other names come with the list they were built on, and a base never without them (M4-NAMES-BASE).
+    assert.equal(PropertiesBody.safeParse({ otherNames: ["Mira"], otherNamesBase: [] }).success, true);
+    assert.deepEqual(PropertiesBody.safeParse({ otherNames: ["Mira"] }).error?.issues[0]?.path, ["otherNamesBase"]);
+    assert.deepEqual(PropertiesBody.safeParse({ title: "Mira", otherNamesBase: [] }).error?.issues[0]?.path, ["otherNamesBase"]);
+    assert.equal(PropertiesBody.safeParse({ otherNames: [], otherNamesBase: Array.from({ length: 11 }, () => "Mira") }).success, false);
     assert.equal(PropertiesBody.safeParse({ fields: { leaders: [{ pageId: "x" }] } }).success, false);
   });
 });
