@@ -23,6 +23,17 @@ import type { SaveRequest } from "./autosave.ts";
  */
 
 export const EPOCH_KEY = "hoard.epoch";
+/**
+ * The device's end mark: a random value written anew each time a sign-in's
+ * epoch ends here, at a sign-out, refused or not, and at a sign-in that
+ * ends another account's. A tab that holds no epoch learns from it that
+ * the one it read ended, though a later sign-in's epoch already stands in
+ * its place (M4-HELD-CROSS-TAB, SOL-02). It names no one. A sign-out
+ * writes it again after `Clear-Site-Data`, so the one value outlives a
+ * sign-out, and a mark rather than a count, since that clear starts any
+ * count over.
+ */
+export const ENDED_KEY = "hoard.ended";
 export const COPY_PREFIX = "hoard.draft.";
 /** At most this many pages keep copies on a device (section 7). */
 export const MAX_COPIES = 20;
@@ -547,6 +558,8 @@ export class DeviceStore {
       // The epoch the ticket saw goes first, which fences its writers, then every other account's copies, even when
       // the device then refuses the new epoch, as a full one does.
       if (stored !== null) this.#remove(EPOCH_KEY);
+      // Another account's epoch ends here. The same account's other session does not: it may be this sign-in's own.
+      if (stored !== null && seen?.account !== account) this.#ended();
       this.#removeRecords((owner) => owner !== account);
       const next = JSON.stringify({ account, session, mark: this.#deps.mark() } satisfies Epoch);
       if (!this.#set(EPOCH_KEY, next)) return { kind: "unavailable", changed: stored !== null };
@@ -571,7 +584,10 @@ export class DeviceStore {
       const stored = this.#get(EPOCH_KEY);
       if (stored !== ticket.stored || !current()) return "stale";
       const owner = parseEpoch(stored)?.account;
-      if (stored !== null && owner !== account) this.#remove(EPOCH_KEY);
+      if (stored !== null && owner !== account) {
+        this.#remove(EPOCH_KEY);
+        this.#ended();
+      }
       this.#removeRecords((other) => other !== account);
       return stored !== null && owner !== account;
     });
@@ -588,8 +604,19 @@ export class DeviceStore {
     await this.#deps.lock(() => {
       this.#remove(EPOCH_KEY);
       this.#removeRecords(() => true);
+      this.#ended();
     });
     this.#changed();
+  }
+
+  /** The device's end mark, or null when none was written since storage was last cleared. */
+  endedRaw(): string | null {
+    return this.#get(ENDED_KEY);
+  }
+
+  /** Writes a new end mark. A device that refuses the write still loses the old mark, which moves it as well. */
+  #ended(): void {
+    if (!this.#set(ENDED_KEY, this.#deps.mark())) this.#remove(ENDED_KEY);
   }
 
   /**

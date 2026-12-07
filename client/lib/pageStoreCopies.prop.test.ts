@@ -1750,7 +1750,9 @@ test("a name held before this tab adopted its epoch goes when another tab's sign
   const { store, epochs } = device();
   const other = JSON.stringify({ account: BREE_ID, session: "11111111-1111-4111-8111-111111111111", mark: "other tab" });
   let stored: string | null = null;
+  let ended: string | null = null;
   store.epochRaw = () => stored;
+  store.endedRaw = () => ended;
   try {
     const { m: open } = await heldAsh();
     const { m: closed } = await heldAsh();
@@ -1763,6 +1765,7 @@ test("a name held before this tab adopted its epoch goes when another tab's sign
     assert.equal(heldNameOf(open.store.snapshot()), "Ash", "an epoch stored takes nothing away");
     assert.equal(epochs.mine(), null);
     stored = null;
+    ended = "signed out";
     epochs.heard();
     assert.equal(open.store.snapshot().nameDraft, null, "the open screen's name went");
     assert.equal(heldNameWaiting(key), null, "and the one kept for the next screen");
@@ -1771,6 +1774,9 @@ test("a name held before this tab adopted its epoch goes when another tab's sign
     assert.equal(next.store.snapshot().nameDraft, null);
   } finally {
     delete (store as { epochRaw?: unknown }).epochRaw;
+    delete (store as { endedRaw?: unknown }).endedRaw;
+    // The tab reads the device as it is again, so no later test meets the stand-ins' values.
+    epochs.heard();
   }
 });
 

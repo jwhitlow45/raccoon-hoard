@@ -1166,7 +1166,8 @@ describe("autosave", () => {
       await page.getByRole("button", { name: "Sign out anyway" }).click();
       await page.waitForURL(`${server.origin}/signin`);
       const before = sent.length;
-      assert.deepEqual(await page.evaluate(() => Object.keys((globalThis as unknown as { localStorage: Storage }).localStorage).filter((k) => k.startsWith("hoard."))), []);
+      // Only the device's end mark is written back after the clear, a random value that names no one (M4-HELD-CROSS-TAB).
+      assert.deepEqual(await page.evaluate(() => Object.keys((globalThis as unknown as { localStorage: Storage }).localStorage).filter((k) => k.startsWith("hoard.") && k !== "hoard.ended")), []);
       // From here a save would reach the server, under whichever cookie the device holds.
       await page.unrouteAll({ behavior: "wait" });
       await page.getByLabel("Email", { exact: true }).fill(codm.email);

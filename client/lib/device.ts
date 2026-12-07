@@ -1,5 +1,5 @@
 import { useMemo, useSyncExternalStore } from "react";
-import { COPY_PREFIX, DeviceStore, EPOCH_KEY, type Edits, type KeyValue } from "./deviceStore.ts";
+import { COPY_PREFIX, DeviceStore, ENDED_KEY, EPOCH_KEY, type Edits, type KeyValue } from "./deviceStore.ts";
 import { EpochKeeper } from "./epoch.ts";
 
 /*
@@ -50,7 +50,7 @@ export function device(): Device {
   if (typeof document !== "undefined") {
     addEventListener("storage", (event: StorageEvent) => {
       // `clear()` names no key.
-      if (event.key === null || event.key === EPOCH_KEY) epochs.heard();
+      if (event.key === null || event.key === EPOCH_KEY || event.key === ENDED_KEY) epochs.heard();
       if (event.key === null || event.key.startsWith(COPY_PREFIX)) copiesChanged();
     });
   }

@@ -302,3 +302,79 @@ test("a tab that holds its epoch hears another tab's sign-in as the same account
   await b.adopt(b.ticket(), BREE, S2);
   assert.deepEqual(lost.a, [{ why: "moved", local: false }]);
 });
+
+/** Two tabs whose signals are delivered by hand, as for a tab asleep across several changes. */
+function sleepingTabs(): { storage: MemoryStorage; a: EpochKeeper; b: EpochKeeper; lost: Lost[] } {
+  const storage = new MemoryStorage();
+  const store = new DeviceStore({ storage: () => storage, lock: new QueueLock().lock, mark: testMark });
+  const a = new EpochKeeper({ store, post: () => undefined });
+  const b = new EpochKeeper({ store, post: () => undefined });
+  const lost: Lost[] = [];
+  a.onLost((l) => lost.push(l));
+  return { storage, a, b, lost };
+}
+
+test("a tab with no epoch, asleep across another tab's sign-out and the same person's sign-in again, hears the sign-out when it wakes (SOL-02)", async () => {
+  const { a, b, lost } = sleepingTabs();
+  await b.adopt(b.ticket(), BREE, S1);
+  // Tab A signs in as Bree, and its binding fails: it keeps Bree's epoch as the one it read.
+  a.forsake();
+  assert.equal(await a.leave(a.ticket(), BREE), "left");
+  await b.retire();
+  assert.equal(await b.adopt(b.ticket(), BREE, S2), "adopted");
+  a.heard();
+  a.heard();
+  assert.deepEqual(lost, [{ why: "gone", local: false }]);
+});
+
+test("a tab with no epoch hears a refused sign-out late, after its new mark took this tab's own session, as gone (OPUS-4)", async () => {
+  const { a, b, lost } = sleepingTabs();
+  await b.adopt(b.ticket(), BREE, S1);
+  a.forsake();
+  assert.equal(await a.leave(a.ticket(), BREE), "left");
+  // B's sign-out is refused, and its new mark adopts the cookie's session, which A's sign-in put there.
+  await b.retire();
+  assert.equal(await b.adopt(b.ticket(), BREE, S2), "adopted");
+  a.heard();
+  assert.deepEqual(lost, [{ why: "gone", local: false }]);
+});
+
+test("a tab that holds its epoch, asleep across a sign-out and the same account's sign-in again, hears gone, not another sign-in (SOL-02)", async () => {
+  const { a, b, lost } = sleepingTabs();
+  await a.adopt(a.ticket(), BREE, S1);
+  await b.adopt(b.ticket(), BREE, S1);
+  await b.retire();
+  await b.adopt(b.ticket(), BREE, S2);
+  a.heard();
+  assert.deepEqual(lost, [{ why: "gone", local: false }]);
+});
+
+test("an empty slot no sign-out made, as a full device's refusal, takes nothing from a tab with no epoch, and a sign-out after still does (SOL-02)", async () => {
+  const { storage, a, b, lost } = sleepingTabs();
+  await b.adopt(b.ticket(), BREE, S1);
+  a.forsake();
+  assert.equal(await a.leave(a.ticket(), BREE), "left");
+  storage.full = true;
+  assert.equal(await b.adopt(b.ticket(), BREE, S2), "unavailable");
+  a.heard();
+  assert.deepEqual(lost, [], "the same account's own sign-in could not store its epoch");
+  storage.full = false;
+  await b.retire();
+  a.heard();
+  assert.deepEqual(lost, [{ why: "gone", local: false }]);
+});
+
+test("a tab that starts after an earlier sign-out reads the end mark as it starts, and an unended change takes nothing from it (SOL-02)", async () => {
+  const storage = new MemoryStorage();
+  const store = new DeviceStore({ storage: () => storage, lock: new QueueLock().lock, mark: testMark });
+  const b = new EpochKeeper({ store, post: () => undefined });
+  await b.adopt(b.ticket(), BREE, S1);
+  await b.retire();
+  await b.adopt(b.ticket(), BREE, S1);
+  const c = new EpochKeeper({ store, post: () => undefined });
+  const lost: Lost[] = [];
+  c.onLost((l) => lost.push(l));
+  await b.adopt(b.ticket(), BREE, S2);
+  c.heard();
+  assert.deepEqual(lost, []);
+});

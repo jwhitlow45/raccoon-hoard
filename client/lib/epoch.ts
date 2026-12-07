@@ -26,15 +26,19 @@ import { parseEpoch, type DeviceStore, type Ticket } from "./deviceStore.ts";
  * that one away, as a sign-out does even when the server then refuses it,
  * its listeners hear of it as they would of their own (M4-HELD-CROSS-TAB,
  * D-261206-29). Such a tab cannot tell its own sign-in's session from
- * another of the same account, so only another account's epoch, or none,
- * takes the one it read away (OPUS-1).
+ * another of the same account (OPUS-1), and a signal it reads late may
+ * find a later sign-in's epoch stored over the one that ended (SOL-02). So
+ * it goes by the device's end mark (`DeviceStore.endedRaw()`), which every
+ * sign-out, and every sign-in that ends another account's epoch, writes
+ * anew: the epoch it read went only when the mark moved since.
  */
 
 /**
  * Why this tab's epoch went, or while it holds none the stored one it last
- * read: no epoch is stored now, or the same session's under a new mark,
- * which a sign-out the server refused publishes (`gone`), or another
- * session's is (`moved`), and whether this tab did it.
+ * read: no epoch is stored now, or the same account's after a sign-out,
+ * as the same session's under a new mark that a sign-out the server
+ * refused publishes (`gone`), or another session's is (`moved`), and
+ * whether this tab did it.
  */
 export type Lost = { why: "gone" | "moved"; local: boolean };
 
@@ -59,12 +63,15 @@ export class EpochKeeper {
    * sent before the sign-in still reads it (SOL-01).
    */
   #left: string | null = null;
+  /** The device's end mark as this tab last read it. */
+  #ended: string | null;
   #count = 0;
   readonly #listeners = new Set<(lost: Lost) => void>();
 
   constructor(deps: EpochDeps) {
     this.#deps = deps;
     this.#known = deps.store.epochRaw();
+    this.#ended = deps.store.endedRaw();
   }
 
   /** The epoch this tab adopted, as stored, or null: signed out, not yet adopted, ended, or no storage. */
@@ -151,18 +158,26 @@ export class EpochKeeper {
    * A signal: another tab changed the epoch, or a writer here found the
    * stored one no longer this tab's. The count rises, and when the epoch
    * this tab holds is no longer stored, its listeners hear why. A tab that
-   * holds none hears why the stored epoch it last read went, so what it
-   * holds for the device's sign-in goes too (M4-HELD-CROSS-TAB).
+   * holds none hears why the stored epoch it last read went, once the end
+   * mark moved, so what it holds for the device's sign-in goes too
+   * (M4-HELD-CROSS-TAB). Until a loss, such a tab keeps the last epoch it
+   * read: an empty slot no sign-out made, as a full device's refusal, takes
+   * nothing from it, so a later sign-out still does.
    */
   heard(): void {
     this.#count++;
     const now = this.#deps.store.epochRaw();
+    const endedNow = this.#deps.store.endedRaw();
+    const ended = endedNow !== this.#ended;
+    this.#ended = endedNow;
     const holding = this.#mine !== null;
     const lost = this.#mine ?? this.#known;
-    if (this.#left === null || now !== this.#left) this.#known = now;
-    if (lost === null || now === lost) return;
-    const why = lossOf(lost, now, holding);
-    if (why === null) return;
+    const why = lost === null || now === lost ? null : lossOf(lost, now, holding, ended);
+    if (why === null) {
+      if (now !== null && now !== this.#left) this.#known = now;
+      return;
+    }
+    this.#known = now;
     this.#mine = null;
     this.#tell({ why, local: false });
   }
@@ -177,6 +192,7 @@ export class EpochKeeper {
   #read(): void {
     this.#left = null;
     this.#known = this.#deps.store.epochRaw();
+    this.#ended = this.#deps.store.endedRaw();
   }
 
   #tell(lost: Lost): void {
@@ -186,20 +202,21 @@ export class EpochKeeper {
 
 /**
  * How the epoch `lost` went, now that `now` is stored, or null when that
- * is no loss to a tab that holds no epoch. The same session under a new
- * mark means the epoch was retired between the two reads, as a sign-out
- * the server refused does, so it went (`gone`) and no other sign-in came.
- * A tab that holds none cannot tell its own sign-in's new session from
- * another of the same account, as one another tab adopted for it after
- * its binding failed, so that is no loss to it (OPUS-1).
+ * is no loss to a tab that holds no epoch, `ended` saying whether the
+ * device's end mark moved since the tab last read it. A tab that holds
+ * none loses only what a sign-out or another account's sign-in ended: it
+ * cannot tell its own sign-in's new session from another of the same
+ * account (OPUS-1), and the slot may already hold a later sign-in's epoch
+ * when it reads (SOL-02, OPUS-4). The same account's epoch after an end,
+ * or the same session's under a new mark, which only a retirement in
+ * between allows, means a sign-out came and no other sign-in took over
+ * (`gone`).
  */
-function lossOf(lost: string, now: string | null, holding: boolean): Lost["why"] | null {
+function lossOf(lost: string, now: string | null, holding: boolean, ended: boolean): Lost["why"] | null {
+  if (!holding && !ended) return null;
   if (now === null) return "gone";
   const was = parseEpoch(lost);
   const is = parseEpoch(now);
-  if (was !== null && is !== null && was.account === is.account) {
-    if (was.session === is.session) return "gone";
-    if (!holding) return null;
-  }
-  return "moved";
+  if (was === null || is === null || was.account !== is.account) return "moved";
+  return was.session === is.session || ended ? "gone" : "moved";
 }

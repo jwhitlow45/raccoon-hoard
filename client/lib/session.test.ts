@@ -273,7 +273,9 @@ test("a tab signed in with no epoch of its own follows the stored one it last re
   const { store, epochs } = device();
   const epoch = (account: Account, session: string, mark: string) => JSON.stringify({ account: account.id, session, mark });
   let stored: string | null = null;
+  let ended: string | null = null;
   store.epochRaw = () => stored;
+  store.endedRaw = () => ended;
   let moved = 0;
   const stop = onSignInMoved(() => moved++);
   try {
@@ -285,8 +287,9 @@ test("a tab signed in with no epoch of its own follows the stored one it last re
     epochs.heard();
     assert.equal(sessionGeneration(), since, "no takeover");
     assert.equal(moved, 0);
-    // Another account signs in in another tab.
+    // Another account signs in in another tab, which ends Bree's epoch.
     stored = epoch(CORIN, "33333333-3333-4333-8333-333333333333", "m3");
+    ended = "end 1";
     epochs.heard();
     assert.equal(moved, 1, "taken over");
     assert.equal(sessionGeneration(), since + 1);
@@ -294,11 +297,15 @@ test("a tab signed in with no epoch of its own follows the stored one it last re
     assert.equal(now.status === "ready" && now.account?.id, BREE.id, "still shown until the page stops");
     // That sign-in signs out: this tab shows the device signed out.
     stored = null;
+    ended = "end 2";
     epochs.heard();
     const after = snapshot();
     assert.equal(after.status === "ready" && after.account, null);
   } finally {
     stop();
     delete (store as { epochRaw?: unknown }).epochRaw;
+    delete (store as { endedRaw?: unknown }).endedRaw;
+    // The tab reads the device as it is again, so no later test meets the stand-ins' values.
+    epochs.heard();
   }
 });

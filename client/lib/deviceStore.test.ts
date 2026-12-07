@@ -128,7 +128,47 @@ test("sign-out removes the epoch, then every copy of every account", async () =>
   storage.items.set(copyKey(CORIN, page(2)), storage.items.get(copyKey(BREE, page(1))) ?? "");
   storage.items.set("hoard.lastCampaign", CAMPAIGN);
   await store.retire();
-  assert.deepEqual([...storage.items.keys()], ["hoard.lastCampaign"]);
+  // Only the end mark is written back, a random value that names no one (M4-HELD-CROSS-TAB).
+  assert.deepEqual([...storage.items.keys()], ["hoard.lastCampaign", "hoard.ended"]);
+  assert.equal(JSON.stringify(storage.items.get("hoard.ended")).includes(BREE), false);
+});
+
+test("the end mark moves at every sign-out, refused or not, and at a sign-in that ends another account's epoch, and at no other write (M4-HELD-CROSS-TAB, SOL-02)", async () => {
+  const { store } = device();
+  const marks = [store.endedRaw()];
+  const moved = () => {
+    const now = store.endedRaw();
+    const changed = now !== marks.at(-1);
+    marks.push(now);
+    return changed;
+  };
+  await signIn(store, BREE, S1);
+  assert.equal(moved(), false, "a first sign-in ends nothing");
+  await signIn(store, BREE, S2);
+  assert.equal(moved(), false, "the same account's other session may be this sign-in's own");
+  await store.retire();
+  assert.equal(moved(), true, "a sign-out");
+  await store.retire();
+  assert.equal(moved(), true, "a sign-out with nothing stored, as after Clear-Site-Data");
+  await signIn(store, BREE, S1);
+  assert.equal(moved(), false);
+  await signIn(store, CORIN, S2);
+  assert.equal(moved(), true, "another account's sign-in");
+  assert.equal(await store.leave({ stored: store.epochRaw(), count: 0 }, CORIN, () => true), false);
+  assert.equal(moved(), false, "a failed binding that keeps its own account's epoch");
+  assert.equal(await store.leave({ stored: store.epochRaw(), count: 0 }, BREE, () => true), true);
+  assert.equal(moved(), true, "a failed binding that removes another account's epoch");
+});
+
+test("a sign-out on a device that refuses every write still moves the end mark, by removing it", async () => {
+  const { store, storage } = device();
+  await signIn(store, BREE, S1);
+  await store.retire();
+  const before = store.endedRaw();
+  assert.notEqual(before, null);
+  storage.full = true;
+  await store.retire();
+  assert.equal(store.endedRaw(), null);
 });
 
 test("a write checks the epoch it started under and the holder token, under the lock", async () => {
