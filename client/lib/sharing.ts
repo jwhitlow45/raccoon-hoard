@@ -53,6 +53,13 @@ export type SharingDeps = {
   stands: () => boolean;
   /** A refusal that means the account is signed out. */
   signedOut: () => void;
+  /**
+   * Names the screen knows beyond the page's readers and the Players, so a
+   * line names a Player who left since: **Who knows what** knows the member
+   * it shares with again, whom the Players read just before may no longer
+   * hold.
+   */
+  known?: () => Names;
 };
 
 /**
@@ -174,7 +181,7 @@ export class Sharing {
     const before = this.#deps.audience();
     if (this.#state.busy || before === null) return false;
     const from = idsOf(before);
-    const names: Names = namesFrom(before, this.#state.players);
+    const names = this.#names(before);
     return this.#send(to, () => ({ words: doneWords(from, to, names), undo: from }));
   }
 
@@ -185,8 +192,13 @@ export class Sharing {
     return this.#send(back, () => ({ words: undoneWords(this.#deps.title()), undo: null }));
   }
 
+  /** Each account's name the line may need: the screen's own, then the Players' and the page's readers'. */
+  #names(audience: PageAudience | null): Names {
+    return new Map([...(this.#deps.known?.() ?? []), ...namesFrom(audience, this.#state.players)]);
+  }
+
   async #send(to: AudienceIds, notice: () => { words: string; undo: AudienceIds | null }): Promise<boolean> {
-    const names = namesFrom(this.#deps.audience(), this.#state.players);
+    const names = this.#names(this.#deps.audience());
     this.#set({ busy: true, error: null });
     try {
       const audience = await this.#deps.transport.change(bodyOf(to));

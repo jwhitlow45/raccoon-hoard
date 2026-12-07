@@ -66,6 +66,8 @@ export const TWIN_ROUTES = [
   "POST /api/campaigns/:id/pages/:pageId/audience",
   "GET /api/campaigns/:id/pages/:pageId/history",
   "HEAD /api/campaigns/:id/pages/:pageId/history",
+  "GET /api/campaigns/:id/who-knows-what",
+  "HEAD /api/campaigns/:id/who-knows-what",
 ] as const;
 export type TwinRoute = (typeof TWIN_ROUTES)[number];
 
@@ -1175,6 +1177,19 @@ export async function sweep(run: TwinRun, c: TwinCase, b: SeedWorld, rand: Rand,
       await run.call("HEAD /api/campaigns/:id/pages/:pageId/linked-from", `/api/campaigns/${C}/pages/${id}/linked-from`, r);
       await run.call("HEAD /api/campaigns/:id/pages/:pageId/history", `/api/campaigns/${C}/pages/${id}/history`, r);
     }
+    // Who knows what (section 5.5): the members of each campaign, then each list, of every kind of member and of
+    // none, and a page past the first entry, all decided on rows only a DM reads.
+    const knows = (id: string, query: string) => run.call("GET /api/campaigns/:id/who-knows-what", `/api/campaigns/${id}/who-knows-what${query}`, r);
+    for (const id of narrow ? [C] : [C, C2, madeUpCampaign]) await knows(id, "");
+    const lists = narrow ? ["party"] : ["party", c.accounts.bree, c.accounts.corin, c.accounts.vale, c.accounts.wren, c.accounts.lee, madeUp, "not-an-id"];
+    for (const member of lists) {
+      const { a: res } = await knows(C, `?member=${member}`);
+      const next = res.statusCode === 200 ? res.json<{ entries: Array<{ pageId: string }> }>().entries[0]?.pageId : undefined;
+      if (next !== undefined) await knows(C, `?member=${member}&after=${next}`);
+    }
+    await knows(C, `?member=party&after=${madeUp}`);
+    if (!narrow) await knows(C2, `?member=${c.accounts.ash}`);
+    await run.call("HEAD /api/campaigns/:id/who-knows-what", `/api/campaigns/${C}/who-knows-what?member=party`, r);
     for (const id of narrow ? [C] : [C, C2, madeUpCampaign]) await run.call("GET /api/campaigns/:id/trash", `/api/campaigns/${id}/trash`, r);
     await run.call("HEAD /api/campaigns/:id/trash", `/api/campaigns/${C}/trash`, r);
     if (!narrow) for (const id of ofC2) await run.call("GET /api/campaigns/:id/pages/:pageId", `/api/campaigns/${C2}/pages/${id}`, r);

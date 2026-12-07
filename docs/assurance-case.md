@@ -1150,7 +1150,17 @@ itself, these must not leak:
   be built from the viewer's projection, never from the rows beneath it.
   None of them may show a secret, a DM-only log entry or a session the
   viewer could not open on its own (Saga20's campaign journal showed
-  players every session, private ones included).
+  players every session, private ones included). **Who knows what** is
+  built in the projection as the DM reads under the policies, and only a
+  DM receives it: its route answers anyone else `403 dm_only` before it
+  reads anything. What a member reads now comes from each page's current
+  audience, readers and trash, never from history, so it is listed
+  exactly even after its history is trimmed, and history only dates it
+  and lists what the member read before
+  ([project.ts](../server/pages/project.ts),
+  [route tests](../server/http/whoKnows.itest.ts),
+  [random checks](../server/pages/whoKnows.prop.itest.ts),
+  [D-261206-39](design/m4-audiences.md#15-decisions)).
 - **Groupings.** A type, tag, parent page, pinned list or sidebar section
   must never stand in for an audience. Each item keeps its own audience, a
   page filed under a hidden one is exactly as visible as its own audience

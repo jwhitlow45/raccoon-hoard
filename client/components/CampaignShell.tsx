@@ -34,6 +34,7 @@ export function CampaignShell({
   page,
   counts = null,
   trash = false,
+  whoKnows = false,
   pathname,
   children,
 }: {
@@ -52,6 +53,8 @@ export function CampaignShell({
   counts?: PageCounts | null;
   /** Whether the index shows **Trash**, as it does for a DM or Player (docs/design/m3-pages.md, section 5.9). */
   trash?: boolean;
+  /** Whether the index shows **Who knows what**, as it does for a DM alone (docs/design/m4-audiences.md, section 5.5). */
+  whoKnows?: boolean;
   pathname: string;
   children: (narrow: boolean) => ReactNode;
 }) {
@@ -70,7 +73,7 @@ export function CampaignShell({
   if (section === "none" && shown !== null) setShown(null);
   const current = section === "none" ? null : (section ?? (campaign && shown?.campaign === campaign.id ? shown.section : null));
   const inside = campaign !== null && section !== undefined;
-  const index = campaign && inside ? <Index campaign={campaign} current={current} rowHeight={narrow ? 44 : 36} counts={counts} trash={trash} /> : null;
+  const index = campaign && inside ? <Index campaign={campaign} current={current} rowHeight={narrow ? 44 : 36} counts={counts} trash={trash} whoKnows={whoKnows} /> : null;
   const inCampaign = campaign && inside ? [campaign.name, ...(current === null || (current.label === "Home" && page !== undefined) ? [] : [current.label])] : null;
   const trail = inCampaign ? [...inCampaign, ...(page === undefined ? [] : [page])] : (crumbs ?? []);
 

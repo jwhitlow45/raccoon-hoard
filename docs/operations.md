@@ -482,7 +482,9 @@ and `accountId` only. Sharing a page or hiding it again counts as a page
 change, and writes `audience changed` with those IDs, `item`, the
 audiences before and after (`from`, `to`) and how many Players it is
 shared with now (`readers`), never who they are. Sending the audience a
-page already has writes nothing. None names a title, a name or a field. A refusal by a limit writes `rate limited` with the family
+page already has writes nothing. Reading a page's history or **Who knows
+what** writes no line, and costs a DM one request, as any read does. None
+names a title, a name or a field. A refusal by a limit writes `rate limited` with the family
 `pages:new` or `page:writes`.
 
 ## Turnstile

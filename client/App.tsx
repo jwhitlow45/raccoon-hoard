@@ -19,7 +19,7 @@ import { PAGE_WORDS } from "./lib/pageWords.ts";
 import type { PageType } from "#shared/pageTypes.ts";
 import { needsSession, parseRoute, signInPath, type PageRoute } from "./lib/router.ts";
 import { startCopySender } from "./lib/sendCopies.ts";
-import { MEMBERS, SETTINGS, sectionOfType, TRASH, type Section } from "./lib/sections.ts";
+import { HOME, MEMBERS, SETTINGS, sectionOfType, TRASH, WHO_KNOWS, type Section } from "./lib/sections.ts";
 import { loadSession, sessionGeneration, signedOut, useSession } from "./lib/session.ts";
 import { space } from "./lib/theme.ts";
 import { useCampaign } from "./lib/useCampaign.ts";
@@ -39,6 +39,7 @@ import { SignIn } from "./pages/SignIn.tsx";
 import { SignUp } from "./pages/SignUp.tsx";
 import { Trash } from "./pages/Trash.tsx";
 import { Welcome } from "./pages/Welcome.tsx";
+import { WhoKnows } from "./pages/WhoKnows.tsx";
 
 /**
  * The router (docs/design/m1-accounts.md, section 7, and
@@ -259,11 +260,13 @@ function CampaignPage({ account, id, section, page, pathname, banner }: { accoun
   }
   const { campaign, role, pageCounts, dmCount, onlyMePages } = view.membership;
   const opened = page?.kind === "page" ? shown : null;
+  // **Who knows what** is the DMs' alone (docs/design/m4-audiences.md, section 5.5): anyone else at its path reads their Home, as at any other unknown section.
+  const at = section === WHO_KNOWS && role !== "dm" ? HOME : section;
   // Until the page says its type, the shell keeps the section it showed before, and a page gone or failed has none.
-  const shellSection = page?.kind === "page" ? (opened === "none" ? "none" : opened ? sectionOfType(opened.type) : null) : section;
+  const shellSection = page?.kind === "page" ? (opened === "none" ? "none" : opened ? sectionOfType(opened.type) : null) : at;
   const crumb = page?.kind === "page" ? (opened === "none" ? undefined : opened?.title) : page?.kind === "new" ? "New page" : undefined;
   return (
-    <CampaignShell account={account} campaign={campaign} section={shellSection} page={crumb} counts={pageCounts} trash={role !== "viewer"} pathname={pathname}>
+    <CampaignShell account={account} campaign={campaign} section={shellSection} page={crumb} counts={pageCounts} trash={role !== "viewer"} whoKnows={role === "dm"} pathname={pathname}>
       {(narrow) => (
         <>
           {banner(narrow)}
@@ -274,16 +277,19 @@ function CampaignPage({ account, id, section, page, pathname, banner }: { accoun
           ) : page?.kind === "page" ? (
             // The page's store takes the role and the archive, so a change that keeps the page writable keeps its drafts (M3B-ASTRA-09).
             <PageView key={page.id} campaignId={campaign.id} pageId={page.id} role={role} archived={campaign.archived} dmCount={dmCount} narrow={narrow} shown={setShown} retry={retry} />
-          ) : section.type !== undefined ? (
+          ) : at.type !== undefined ? (
             // Keyed by the role and the archive too, so a change to either drops the rows at once and reads again (M3B-SEC-01).
-            <PageList key={`${section.slug}:${role}:${campaign.archived}`} campaign={campaign} role={role} section={section} type={section.type} count={pageCounts[section.type]} narrow={narrow} retry={retry} />
-          ) : section === SETTINGS ? (
+            <PageList key={`${at.slug}:${role}:${campaign.archived}`} campaign={campaign} role={role} section={at} type={at.type} count={pageCounts[at.type]} narrow={narrow} retry={retry} />
+          ) : at === SETTINGS ? (
             <CampaignSettings campaign={campaign} role={role} onlyMePages={onlyMePages} narrow={narrow} change={change} retry={retry} />
-          ) : section === TRASH ? (
+          ) : at === TRASH ? (
             // Keyed by the role and the archive, so a change to either draws its buttons again from a fresh read.
             <Trash key={`${role}:${campaign.archived}`} campaign={campaign} role={role} narrow={narrow} retry={retry} />
-          ) : section === MEMBERS ? (
+          ) : at === MEMBERS ? (
             <Members campaign={campaign} role={role} narrow={narrow} retry={retry} />
+          ) : at === WHO_KNOWS ? (
+            // Keyed by the archive, so **Share again** shows or goes with it from a fresh read.
+            <WhoKnows key={String(campaign.archived)} campaign={campaign} narrow={narrow} retry={retry} />
           ) : role === "dm" ? (
             <DayOne campaign={campaign} pages={Object.values(pageCounts).reduce((a, b) => a + b, 0)} dmCount={dmCount} narrow={narrow} retry={retry} />
           ) : (

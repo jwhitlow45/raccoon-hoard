@@ -49,15 +49,21 @@ export function sectionOfType(type: PageType): Section {
 /** The campaign's Members and Settings, below the page types in the index (docs/design/m2-campaigns.md, section 8). They hold no pages, so they have no count. */
 export const MEMBERS: Section = { slug: "members", label: "Members", mark: "#a7a5ad", empty: "" };
 export const SETTINGS: Section = { slug: "settings", label: "Settings", mark: "#a7a5ad", empty: "" };
+/**
+ * **Who knows what**, below Members for DMs alone, at `/c/<id>/who-knows-what`
+ * (docs/design/m4-audiences.md, sections 5.5 and 8, D-261206-16). It has no
+ * count.
+ */
+export const WHO_KNOWS: Section = { slug: "who-knows-what", label: "Who knows what", mark: "#a7a5ad", empty: "" };
 /** The trash, below Settings for DMs and Players, at `/c/<id>/trash` (docs/design/m3-pages.md, section 5.9). It has no count. */
 export const TRASH: Section = { slug: "trash", label: "Trash", mark: "#a7a5ad", empty: "" };
 
 /** The section a campaign path's slug names, Home for anything else. */
 export function sectionAt(slug: string): Section {
-  return [...PAGE_TYPES, MEMBERS, SETTINGS, TRASH].find((s) => s.slug === slug) ?? HOME;
+  return [...PAGE_TYPES, MEMBERS, WHO_KNOWS, SETTINGS, TRASH].find((s) => s.slug === slug) ?? HOME;
 }
 
-/** A section of a campaign: `/c/<id>` for Home and `/c/<id>/<section>` for each page type, Members, Settings and the trash (docs/design/m2-campaigns.md, section 5.1). */
+/** A section of a campaign: `/c/<id>` for Home and `/c/<id>/<section>` for each page type, Members, Who knows what, Settings and the trash (docs/design/m2-campaigns.md, section 5.1). */
 export function sectionPath(campaignId: string, section: Section): string {
   return section === HOME ? `/c/${campaignId}` : `/c/${campaignId}/${section.slug}`;
 }

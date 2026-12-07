@@ -1,12 +1,13 @@
 import type { FastifyInstance } from "fastify";
 import { AudienceBody, PAGE_SESSION_HEADER, type AudienceAnswer, type HistoryAnswer } from "#shared/pages.ts";
+import { PARTY, WhoKnowsQuery, type KnowsEntriesAnswer, type KnowsMembersAnswer } from "#shared/whoKnows.ts";
 import { HttpError, parseBody, requireBoundSession } from "../auth/http.ts";
 import { afterCommit } from "../auth/tx.ts";
 import { changeAudience, retryIfLockedOut } from "../audiences/audiences.ts";
 import { requireMember } from "../campaigns/membership.ts";
 import { withScope } from "../campaigns/scope.ts";
 import type { PageDeps } from "../pages/pages.ts";
-import { projectAudience, projectHistory } from "../pages/project.ts";
+import { projectAudience, projectHistory, projectKnowsMembers, projectWhoKnows } from "../pages/project.ts";
 import type { PageWrites } from "../pages/writes.ts";
 import type { AuthDeps } from "./deps.ts";
 import { actorOf, pageIdOf } from "./pagePaths.ts";
@@ -14,8 +15,8 @@ import { actorOf, pageIdOf } from "./pagePaths.ts";
 /**
  * Sharing a page and its history (docs/design/m4-audiences.md, sections 4,
  * 5.2 and 5.5): the audience route, which a DM writer sends to share a page
- * with the party or chosen Players, hide it again, or undo either, and a
- * page's history for its DMs. Each first checks the session binding
+ * with the party or chosen Players, hide it again, or undo either, a
+ * page's history for its DMs, and **Who knows what** for them. Each first checks the session binding
  * (`409 session_changed`, D-261202-34), as every page route does. The
  * audience route takes `page:writes`, the same counter as every other page
  * write, and runs in server/audiences/. Answers come from
@@ -57,6 +58,24 @@ export async function registerAudienceRoutes(app: FastifyInstance, deps: AuthDep
         const changes = await projectHistory(tx, actor.campaign, pageId);
         if (changes === null) throw new HttpError(404, "not_found");
         return { changes };
+      });
+    });
+
+    // Who knows what (section 5.5, D-261206-39): the campaign's Players, or what one of them or the party reads now and
+    // no longer reads, 100 at a time. A read, so it takes no limit beyond every request's and logs nothing (section 9).
+    r.get("/api/campaigns/:id/who-knows-what", async (req): Promise<KnowsMembersAnswer | KnowsEntriesAnswer> => {
+      const query = parseBody(WhoKnowsQuery, req.query);
+      const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
+      const actor = actorOf(session.accountId, req);
+      return withScope(pool, actor, async (tx) => {
+        // For the DMs alone, who read every page, change and member it names, so the refusal decides on the asker's
+        // role before anything else is read.
+        await requireMember(tx, actor, ["dm"]);
+        if (query.member === undefined) return { members: await projectKnowsMembers(tx, actor.campaign) };
+        const answer = await projectWhoKnows(tx, actor.campaign, query.member === PARTY ? null : query.member, query.after);
+        if (answer === "not_a_player") throw new HttpError(409, "not_a_player");
+        if (answer === "no_cursor") throw new HttpError(400, "invalid_body", { extra: { field: "after" } });
+        return answer;
       });
     });
   });

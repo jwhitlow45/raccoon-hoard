@@ -1,0 +1,61 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { KnowsEntry } from "#shared/whoKnows.ts";
+import { emptyWords, entryLine, entryWords, KNOWS_WORDS, memberRowWords, notPlayerWords, partyRowWords, shareAgainName, whoWords, type KnowsWho } from "./whoKnowsWords.ts";
+
+/** The words of Who knows what (docs/design/m4-audiences.md, section 5.5, Appendix C). */
+
+const bree: KnowsWho = { kind: "player", id: "b", displayName: "Bree" };
+const party: KnowsWho = { kind: "party" };
+const now = new Date("2026-12-07T12:00:00");
+const dec = (day: number) => new Date(2026, 11, day, 9, 41).toISOString();
+
+function entry(over: Partial<KnowsEntry>): KnowsEntry {
+  return { pageId: "p", title: "Mira Vell", type: "person", reads: true, trashed: false, audience: { kind: "chosen", readers: [{ id: "b", displayName: "Bree" }] }, change: { at: dec(4), hidden: false, via: "chosen" }, ...over };
+}
+
+test("the screen's own words, as Appendix C writes them", () => {
+  assert.equal(KNOWS_WORDS.title, "Who knows what");
+  assert.equal(KNOWS_WORDS.intro, "What each player can read, and what was hidden from them again.");
+  assert.equal(KNOWS_WORDS.readsNow, "Reads now");
+  assert.equal(KNOWS_WORDS.noLonger, "No longer reads");
+  assert.equal(KNOWS_WORDS.shareAgain, "Share again");
+  assert.equal(KNOWS_WORDS.showMore, "Show more");
+  assert.equal(memberRowWords({ displayName: "Bree" }), "Bree · Player");
+  assert.equal(partyRowWords(), "The party · every player and Viewer");
+  assert.equal(whoWords(bree), "Bree");
+  assert.equal(whoWords(party), "The party");
+});
+
+test("a page read now says how it is read now, from its current audience, and the day of the change that gave it", () => {
+  assert.equal(entryLine(entry({}), bree, now), "Mira Vell · Shared with Bree · Dec 4");
+  assert.equal(entryLine(entry({ title: "The Docks", audience: { kind: "party", readers: [] }, change: { at: dec(2), hidden: false, via: "party" } }), bree, now), "The Docks · Shared with the party · Dec 2");
+  // Shared with the party, then narrowed to chosen Players with Bree among them: she reads it as chosen since the change that gave it.
+  assert.equal(entryWords(entry({ change: { at: dec(2), hidden: false, via: "party" } }), bree, now), "Shared with Bree · Dec 2");
+  assert.equal(entryLine(entry({ title: "The Docks", audience: { kind: "party", readers: [] } }), party, now), "The Docks · Shared with the party · Dec 4");
+  assert.equal(entryLine(entry({ title: "The Old Mill", change: null }), bree, now), "The Old Mill · Shared before the history kept");
+  assert.equal(entryWords(entry({ change: { at: new Date(2025, 2, 9).toISOString(), hidden: false, via: "chosen" } }), bree, now), "Shared with Bree · Mar 9, 2025", "a change of another year names it");
+});
+
+test("a page no longer read says the change that took it or gave it, the trash, and that they may remember it", () => {
+  const hidden = entry({ title: "Ledger", reads: false, audience: { kind: "dms", readers: [] }, change: { at: dec(5), hidden: true, via: "chosen" } });
+  assert.equal(entryLine(hidden, bree, now), "Ledger · Hidden from Bree · Dec 5 · may remember");
+  assert.equal(entryLine({ ...hidden, change: { at: dec(5), hidden: true, via: "party" } }, party, now), "Ledger · Hidden from the party · Dec 5 · may remember");
+  // A Player who left and came back: the change that gave it is the newest kept, and the departure wrote none.
+  assert.equal(entryWords({ ...hidden, change: { at: dec(2), hidden: false, via: "chosen" } }, bree, now), "Shared with Bree · Dec 2 · may remember");
+  assert.equal(entryWords({ ...hidden, change: { at: dec(2), hidden: false, via: "party" } }, bree, now), "Shared with the party · Dec 2 · may remember");
+  assert.equal(entryWords({ ...hidden, trashed: true, audience: { kind: "party", readers: [] }, change: { at: dec(2), hidden: false, via: "party" } }, party, now), "Shared with the party · Dec 2 · In the trash · may remember");
+  assert.equal(entryWords({ ...hidden, change: null }, bree, now), "may remember");
+});
+
+test("an empty list says yet only when nothing was shared, and now when something was hidden again", () => {
+  assert.equal(emptyWords(bree, false), "Nothing is shared with Bree yet.");
+  assert.equal(emptyWords(party, false), "Nothing is shared with the party yet.");
+  assert.equal(emptyWords(bree, true), "Nothing is shared with Bree now.");
+});
+
+test("a Player who is no Player now, and Share again's name", () => {
+  assert.equal(notPlayerWords(bree), "Bree isn't a player here any more.");
+  assert.equal(shareAgainName("Ledger"), "Share again: Ledger");
+  assert.ok(shareAgainName("Ledger").startsWith(KNOWS_WORDS.shareAgain), "the accessible name starts with the words the button shows");
+});

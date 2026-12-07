@@ -20,7 +20,7 @@ const member = (accountId: string, displayName: string, role: CampaignMember["ro
 
 type Calls = { sent: AudienceInput[]; changed: PageAudience[]; moved: number; signedOut: number; histories: number; memberReads: number };
 
-function harness(opts: { audience?: PageAudience; change?: (body: AudienceInput) => Promise<PageAudience>; history?: () => Promise<readonly HistoryChange[]>; stands?: () => boolean } = {}) {
+function harness(opts: { audience?: PageAudience; change?: (body: AudienceInput) => Promise<PageAudience>; history?: () => Promise<readonly HistoryChange[]>; stands?: () => boolean; known?: SharingDeps["known"] } = {}) {
   const calls: Calls = { sent: [], changed: [], moved: 0, signedOut: 0, histories: 0, memberReads: 0 };
   let audience: PageAudience = opts.audience ?? { kind: "dms", readers: [] };
   const players = [member("b", "Bree"), member("c", "Corin"), member("d", "Dana", "dm")];
@@ -48,6 +48,7 @@ function harness(opts: { audience?: PageAudience; change?: (body: AudienceInput)
     moved: () => void (calls.moved += 1),
     stands: opts.stands ?? (() => true),
     signedOut: () => void (calls.signedOut += 1),
+    ...(opts.known ? { known: opts.known } : {}),
   };
   return { sharing: new Sharing(deps), calls, audience: () => audience, read: (next: PageAudience) => void (audience = next) };
 }
@@ -245,4 +246,21 @@ test("the picker from 1,024 px: under the chip while it fits, moved up as far as
   assert.deepEqual(pickerPlace({ bottom: 300, left: 1100 }, 400, view, 400, 16), { top: 308, left: 864, maxHeight: 476 }, "kept inside the right edge");
   assert.deepEqual(pickerPlace({ bottom: 300, left: 2 }, 400, view, 400, 16).left, 16, "and the left");
   assert.deepEqual(pickerPlace({ bottom: 300, left: 600 }, 400, { width: 300, height: 800 }, 400, 16).left, 16, "a narrow window takes a narrower picker");
+});
+
+test("a line names a Player the screen knows of whom the Players read no longer hold, as Who knows what shares again with one who left", async () => {
+  const refused = () => Promise.reject(new ApiError(409, "readers_changed", null, { error: "readers_changed", ids: ["e"] }));
+  const named = harness({ change: refused, known: () => new Map([["e", "Eli"]]) });
+  await named.sharing.readPlayers();
+  assert.equal(await named.sharing.share({ kind: "chosen", readers: ["e"] }), false);
+  assert.equal(named.sharing.snapshot().error, "Eli isn't a player here any more. Pick again.");
+  const unnamed = harness({ change: refused });
+  await unnamed.sharing.readPlayers();
+  await unnamed.sharing.share({ kind: "chosen", readers: ["e"] });
+  assert.equal(unnamed.sharing.snapshot().error, "A player you picked isn't a player here any more. Pick again.");
+  // A share that lands names the known Player too, and the Players' own names come first.
+  const shared = harness({ known: () => new Map([["e", "Eli"], ["b", "Not Bree"]]) });
+  await shared.sharing.readPlayers();
+  await shared.sharing.share({ kind: "chosen", readers: ["b", "e"] });
+  assert.equal(shared.sharing.snapshot().notice?.words, "Shared with Bree and Eli.");
 });

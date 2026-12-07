@@ -25,6 +25,7 @@ import {
   type TrashRow,
 } from "#shared/pages.ts";
 import { PAGE_TYPE_KEYS, type PageType } from "#shared/pageTypes.ts";
+import { KNOWS_PAGE_SIZE, type KnowsEntriesAnswer, type KnowsEntry, type KnowsMember } from "#shared/whoKnows.ts";
 import type { Queryable } from "../auth/tx.ts";
 
 /*
@@ -242,6 +243,128 @@ export async function projectHistory(q: Queryable, campaignId: string, pageId: s
   );
   return rows.map((r) => ({ id: r.id, item: r.item, at: r.at.toISOString(), by: r.by, from: { kind: r.from_audience, readers: r.from_readers }, to: { kind: r.to_audience, readers: r.to_readers } }));
 }
+
+/**
+ * **Who knows what**'s list of members (docs/design/m4-audiences.md,
+ * section 5.5): each Player of the campaign by display name, as every
+ * member reads them in the member list. The party needs no row.
+ */
+export async function projectKnowsMembers(q: Queryable, campaignId: string): Promise<KnowsMember[]> {
+  const { rows } = await q.query<{ account_id: string; display_name: string }>(
+    `select m.account_id, u.display_name from campaign_members m join users u on u.id = m.account_id
+      where m.campaign_id = $1 and m.role = 'player' order by u.display_name, m.account_id`,
+    [campaignId],
+  );
+  return rows.map((r) => ({ id: r.account_id, displayName: r.display_name, role: "player" }));
+}
+
+/**
+ * Whether an audience lets a member read a page: the party's for every
+ * Player and Viewer, and chosen Players' for a Player it lists. `$2` is
+ * the member, or null for the party, whom only the party's audience
+ * counts. An expression over an audience and its readers.
+ */
+const LETS_READ = (audience: string, readers: string) => `(${audience} = 'party' or ($2::uuid is not null and ${audience} = 'chosen' and $2::uuid = any(${readers})))`;
+
+/**
+ * Who knows what for one member (docs/design/m4-audiences.md, section 5.5,
+ * D-261206-16, D-261206-39), as the DM reads it under the policies, in two
+ * parts, each newest first, 100 entries a request, paged by the last
+ * entry's page ID:
+ *
+ * - **Reads now:** each DM page the member reads now, from its current
+ *   audience, readers and trash, never from history, so a page whose
+ *   history was trimmed is still listed. It is dated by the change that
+ *   gave it to them, the newest kept that let them read it when the one
+ *   before did not, unless a change kept since took it away. Otherwise its
+ *   change is null, "Shared before the history kept".
+ * - **No longer reads:** each DM page they do not read now that a change
+ *   kept in history let them read, before it or after it, dated by the
+ *   newest such change: a hide, or the share before they left and
+ *   rejoined, or before the page went to the trash.
+ *
+ * A change to the party counts for every Player, those who joined later
+ * included, since they read the page now (section 5.5). The member must be
+ * a Player of the campaign now, else `"not_a_player"`. The cursor's place
+ * is read in the same statement, so the next request starts after it as it
+ * stands then, and `"no_cursor"` answers a cursor that names no page of
+ * the member's list.
+ */
+export async function projectWhoKnows(q: Queryable, campaignId: string, member: string | null, after?: string): Promise<KnowsEntriesAnswer | "no_cursor" | "not_a_player"> {
+  if (member !== null) {
+    const { rowCount } = await q.query("select 1 from campaign_members m where m.campaign_id = $1 and m.account_id = $2 and m.role = 'player'", [campaignId, member]);
+    if (rowCount !== 1) return "not_a_player";
+  }
+  const { rows } = await q.query<{ id: string; title: string; type: PageType; reads: boolean; trashed: boolean; at: Date | null; hidden: boolean | null; via: "party" | "chosen" | null } & AudienceRow>(WHO_KNOWS_SQL, [
+    campaignId,
+    member,
+    after ?? null,
+    // The cursor's own row comes back first when it still places, so a page after it reads one more.
+    KNOWS_PAGE_SIZE + (after === undefined ? 1 : 2),
+  ]);
+  if (after !== undefined) {
+    if (rows[0]?.id !== after) return "no_cursor";
+    rows.shift();
+  }
+  const more = rows.length > KNOWS_PAGE_SIZE;
+  const entries: KnowsEntry[] = rows.slice(0, KNOWS_PAGE_SIZE).map((r) => ({
+    pageId: r.id,
+    title: r.title,
+    type: r.type,
+    reads: r.reads,
+    trashed: r.trashed,
+    audience: audienceOf(r),
+    change: r.at === null || r.hidden === null || r.via === null ? null : { at: r.at.toISOString(), hidden: r.hidden, via: r.via },
+  }));
+  return { entries, after: more ? (entries.at(-1)?.pageId ?? null) : null };
+}
+
+/**
+ * Who knows what's statement, apart so the plan probe reads the same text.
+ * `$1` is the campaign, `$2` the member or null for the party, `$3` the
+ * cursor's page or null, and `$4` how many rows to read. `rel` holds each
+ * page change kept that let the member read the page before it or after
+ * it, `had` and `has` saying which, and each page's dating change is then
+ * found by `seq`, the order the changes took the page's lock (OPUS-30).
+ * Titles and audiences are read only for the rows sent.
+ */
+export const WHO_KNOWS_SQL = `with rel as materialized (
+       select r.page_id, r.seq, r.at, r.from_audience, r.to_audience,
+              ${LETS_READ("r.from_audience", "r.from_readers")} as had,
+              ${LETS_READ("r.to_audience", "r.to_readers")} as has
+         from reveals r
+        where r.campaign_id = $1 and r.item = 'page'
+          and (${LETS_READ("r.from_audience", "r.from_readers")} or ${LETS_READ("r.to_audience", "r.to_readers")})),
+     kept as (
+       select rel.page_id,
+              max(rel.seq) filter (where rel.has and not rel.had) as gave,
+              max(rel.seq) filter (where rel.had and not rel.has) as took,
+              max(rel.seq) as last
+         from rel group by rel.page_id),
+     listed as (
+       select p.id, p.trashed_at is null and ${LETS_READ("p.audience", "p.readers")} as reads, p.trashed_at is not null as trashed, k.gave, k.took, k.last
+         from pages p left join kept k on k.page_id = p.id
+        where p.campaign_id = $1 and p.owner_id is null
+          and (k.page_id is not null or (p.trashed_at is null and ${LETS_READ("p.audience", "p.readers")}))),
+     placed as (
+       select l.id, l.reads, l.trashed, case when l.reads then 0 else 1 end as part,
+              coalesce(x.at, '-infinity'::timestamptz) as sort_at, x.at,
+              x.had and not x.has as hidden,
+              case when x.had and not x.has then x.from_audience else x.to_audience end as via
+         from listed l
+         left join rel x on x.page_id = l.id
+              and x.seq = case when l.reads then case when l.gave > coalesce(l.took, 0) then l.gave end else l.last end),
+     shown as (
+       select s.* from placed s
+        where $3::uuid is null or s.id = $3::uuid
+           or exists (select 1 from placed c
+                       where c.id = $3::uuid
+                         and (s.part > c.part or (s.part = c.part and (s.sort_at < c.sort_at or (s.sort_at = c.sort_at and s.id > c.id)))))
+        order by s.part, s.sort_at desc, s.id
+        limit $4)
+select s.id, p.title, p.type, s.reads, s.trashed, s.at, s.hidden, s.via, ${AUDIENCE}
+  from shown s join pages p on p.campaign_id = $1 and p.id = s.id
+ order by s.part, s.sort_at desc, s.id`;
 
 /**
  * How many only-me pages the account owns in the campaign, the trash

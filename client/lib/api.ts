@@ -4,6 +4,7 @@ import type { Campaign, CampaignInvite, CampaignListing, CampaignMember, InviteB
 import type { SaveBodyAnswer, SaveBodyInput } from "#shared/editor/save.ts";
 import { PAGE_SESSION_HEADER, type AudienceAnswer, type AudienceInput, type HistoryAnswer, type LinkedFromAnswer, type LinkMap, type MatchAnswer, type MatchInput, type NewPageInput, type Page, type PageCounts, type PageListRow, type PagePreview, type PageProperties, type PageSort, type PropertiesInput, type TrashRow } from "#shared/pages.ts";
 import type { PageType } from "#shared/pageTypes.ts";
+import type { KnowsEntriesAnswer, KnowsMembersAnswer } from "#shared/whoKnows.ts";
 
 /**
  * Typed calls to the HTTP routes of docs/design/m1-accounts.md, section 3.
@@ -409,4 +410,16 @@ export async function changeAudience(session: string, campaignId: string, pageId
 /** A page's changes of audience, newest first, for its DMs (section 5.5). */
 export async function getPageHistory(session: string, campaignId: string, pageId: string): Promise<HistoryAnswer["changes"]> {
   return (await request<HistoryAnswer>("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/history`, undefined, bound(session))).changes;
+}
+
+/** **Who knows what**'s list of members: each Player of the campaign, for its DMs (docs/design/m4-audiences.md, section 5.5). */
+export async function listKnowsMembers(session: string, campaignId: string): Promise<KnowsMembersAnswer["members"]> {
+  return (await request<KnowsMembersAnswer>("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/who-knows-what`, undefined, bound(session))).members;
+}
+
+/** What a Player, or the party, reads now and no longer reads, 100 entries at a time after the last one's page ID. */
+export async function listWhoKnows(session: string, campaignId: string, member: string, after?: string): Promise<KnowsEntriesAnswer> {
+  const query = new URLSearchParams({ member });
+  if (after !== undefined) query.set("after", after);
+  return request<KnowsEntriesAnswer>("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/who-knows-what?${query}`, undefined, bound(session));
 }
