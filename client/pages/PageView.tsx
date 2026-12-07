@@ -113,11 +113,15 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   useEffect(() => shown(lost ? "none" : page ? { type: page.type, title: page.title } : null), [lost, page?.type, page?.title]);
   // A DM reads the page's history, and one who writes it shares it from the chip (docs/design/m4-audiences.md, sections 5.2 and 5.5).
   const { sharing, state: shared } = useSharing({ campaignId, page, store, session, moved: retry });
-  // A line with **Undo** set before an archive, or by an answer that landed during it, must not show again once the
-  // campaign reopens, offering to undo a change made before the archive. The page's read under the new membership ends
-  // the controller today, but nothing ties the line to that read, so it goes with the archive itself (commit 3's review, OPUS-5).
+  // A line with **Undo** set before an archive, or by an answer that landed while the campaign was archived, must not
+  // show once the campaign reopens, offering to undo a change made before. So it goes at every change of the archive,
+  // either way. The page's read under the new membership ends the controller today, but nothing ties the line to that
+  // read (commit 3's review, OPUS-5, and hoard-m4-build4's OPUS-3).
+  const archivedBefore = useRef(archived);
   useEffect(() => {
-    if (archived) sharing?.dismiss();
+    if (archivedBefore.current === archived) return;
+    archivedBefore.current = archived;
+    sharing?.dismiss();
   }, [archived, sharing]);
   // Text an editor kept unsaved goes with the page once it is no longer there. Another sign-in taking this one over
   // clears all of it from the takeover itself (client/lib/keptText.ts).

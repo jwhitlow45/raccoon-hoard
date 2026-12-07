@@ -259,6 +259,43 @@ describe("sharing a page", () => {
     assert.deepEqual(await stored(page), before);
   });
 
+  test("a change that says which audience it read is made only while the page still has it, else 409 audience_changed with nothing changed (D-261207-7)", async () => {
+    const { dm, dm2, bree, corin, campaign, page } = await table();
+    await shared(dm, campaign, page, chosen(bree, corin));
+    // The same audience, its readers in any order and case: the change is made, as it is with no audience sent.
+    const read = { kind: "chosen", readers: [corin.id.toUpperCase(), bree.id] };
+    assert.deepEqual(await shared(dm, campaign, page, { ...chosen(corin), from: read }), { kind: "chosen", readers: [{ id: corin.id, displayName: "Corin" }] });
+    // Another DM hid it from Corin since this asker read it: Bree's share built on the old read is refused, and nothing is written.
+    await shared(dm2, campaign, page, only);
+    const before = await stored(page);
+    const from = log.lines.length;
+    const stale = await share(dm, campaign, page, { ...chosen(corin, bree), from: { kind: "chosen", readers: [corin.id] } });
+    assert.equal(stale.statusCode, 409, stale.body);
+    assert.deepEqual(stale.json(), { error: "audience_changed" });
+    assert.deepEqual(await stored(page), before);
+    assert.deepEqual(linesSince(from).filter((l) => l.msg === "audience changed"), []);
+    // Even when the page already has the audience asked for, a stale read is refused rather than answered as done.
+    const already = await share(dm, campaign, page, { ...only, from: { kind: "party", readers: [] } });
+    assert.equal(already.statusCode, 409);
+    assert.deepEqual(await stored(page), before);
+    // With no audience read, the last writer wins, as the picker's change does (section 5.2).
+    assert.deepEqual(await shared(dm, campaign, page, chosen(bree)), { kind: "chosen", readers: [{ id: bree.id, displayName: "Bree" }] });
+    // Chosen Players other than those read are another audience too.
+    const others = await share(dm, campaign, page, { ...chosen(bree, corin), from: { kind: "chosen", readers: [corin.id] } });
+    assert.equal(others.statusCode, 409);
+    assert.deepEqual(others.json(), { error: "audience_changed" });
+    // A Player, who writes no DM page, meets read_only whatever audience they say they read, so the check tells them nothing.
+    for (const kind of ["chosen", "dms"]) {
+      const res = await share(bree, campaign, page, { ...party, from: { kind, readers: kind === "chosen" ? [bree.id] : [] } });
+      assert.equal(res.statusCode, 403);
+      assert.deepEqual(res.json(), { error: "read_only" });
+    }
+    for (const body of [{ ...party, from: { kind: "everyone", readers: [] } }, { ...party, from: { kind: "dms" } }, { ...party, from: { kind: "chosen", readers: ["not-an-id"] } }]) {
+      const res = await share(dm, campaign, page, body);
+      assert.equal(res.statusCode, 400, JSON.stringify(body));
+    }
+  });
+
   test("a request that is no audience answers 400 invalid_body, and an only-me page keeps its audience, a promoted DM's included", async () => {
     const { dm, bree, campaign, page } = await table();
     for (const body of [{}, { audience: "author" }, { audience: "everyone" }, { audience: "chosen" }, { audience: "chosen", readers: [] }, { audience: "party", readers: [bree.id] }, { audience: "chosen", readers: ["not-an-id"] }, { audience: "chosen", readers: Array.from({ length: 501 }, () => randomUUID()) }]) {

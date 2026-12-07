@@ -1,7 +1,7 @@
 import type { CampaignMember } from "#shared/campaigns.ts";
 import type { AudienceIds, AudienceInput, HistoryChange, Page, PageAudience } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
-import { AUDIENCE_WORDS, doneWords, pickedGoneWords, undoneWords, type Names } from "./audienceWords.ts";
+import { AUDIENCE_WORDS, audienceChangedWords, doneWords, pickedGoneWords, undoneWords, type Names } from "./audienceWords.ts";
 import { pageReadWords, pageRefusal } from "./pageWords.ts";
 
 /*
@@ -224,6 +224,7 @@ export class Sharing {
       return pickedGoneWords(ids, names);
     }
     if (err instanceof ApiError && err.code === "read_only") return AUDIENCE_WORDS.readOnly;
+    if (err instanceof ApiError && err.code === "audience_changed") return audienceChangedWords(this.#deps.title());
     return pageRefusal(err, { change: true });
   }
 }

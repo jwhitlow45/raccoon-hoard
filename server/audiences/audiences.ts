@@ -22,8 +22,12 @@ import { refusedWrite, requireWriter } from "../pages/writer.ts";
 
 type Actor = { account: string; campaign: string };
 
-/** An audience a DM asks for, with its Players' IDs in the form the policies compare, sorted and each once. */
-export type AudienceChange = { audience: SharedAudience; readers: readonly string[] };
+/**
+ * An audience a DM asks for, with its Players' IDs, and when the asker
+ * sends one, the audience they read, which the page must still have
+ * (D-261207-7).
+ */
+export type AudienceChange = { audience: SharedAudience; readers: readonly string[]; from?: AudienceIds | undefined };
 
 /** A change that was made, for the route's log line: the audiences before and after and how many Players the page is shared with now. */
 export type Changed = { from: Audience; to: Audience; readers: number };
@@ -32,6 +36,11 @@ export type Changed = { from: Audience; to: Audience; readers: number };
 const CHECK_VIOLATION = "23514";
 /** The SQLSTATE `hoard_check_readers()` raises when a membership change holds the campaign's lock (D-261207-2). */
 const LOCK_NOT_AVAILABLE = "55P03";
+
+/** Whether two audiences are one, each with its readers sorted and listed once. */
+function sameAudience(a: AudienceIds, b: AudienceIds): boolean {
+  return a.kind === b.kind && a.readers.join() === b.readers.join();
+}
 
 /** Sorted, each once, as `pages.readers` keeps them and the database's check reads them. */
 export function readerList(ids: readonly string[]): string[] {
@@ -49,7 +58,13 @@ export function readerList(ids: readonly string[]): string[] {
  *    one they cannot read `404 not_found` (`refusedWrite()`). A page in the
  *    trash is changed too, so a DM can hide a page before restoring it.
  * 3. An only-me page answers `400 invalid_body`: its audience is its
- *    owner's until milestone 6.
+ *    owner's until milestone 6. When the request says which audience its
+ *    asker read, a page whose audience is no longer that one answers `409
+ *    audience_changed`, so a change built on a stale read, such as **Share
+ *    again** from a list another DM has changed since, never shares a page
+ *    again with someone just hidden from it (D-261207-7). It is decided
+ *    under the page's lock, and only for a writer of the page, so no one
+ *    learns an audience they could not read.
  * 4. Each reader must be a current Player of the campaign, or the change
  *    answers `409 readers_changed` with the IDs that are not. A membership
  *    change takes the campaign's lock exclusively, so none can land between
@@ -78,10 +93,11 @@ export async function changeAudience(tx: Queryable, deps: PageDeps, actor: Actor
   if (!page) throw await refusedWrite(tx, actor.campaign, pageId);
   if (page.audience === "author") throw new HttpError(400, "invalid_body", { extra: { field: "audience" } });
   const readers = to.audience === "chosen" ? readerList(to.readers) : [];
-  await requirePlayers(tx, actor.campaign, readers);
   const from: AudienceIds = { kind: page.audience, readers: readerList(page.readers) };
+  if (to.from !== undefined && !sameAudience(from, { kind: to.from.kind, readers: readerList(to.from.readers) })) throw new HttpError(409, "audience_changed");
   const next: AudienceIds = { kind: to.audience, readers };
-  if (from.kind === next.kind && from.readers.join() === next.readers.join()) return null;
+  await requirePlayers(tx, actor.campaign, readers);
+  if (sameAudience(from, next)) return null;
   if (widens(from, next) && !(await deps.disk.free())) throw new HttpError(507, "storage_full");
   try {
     const moved = await tx.query("update pages set audience = $3, readers = $4 where campaign_id = $1 and id = $2", [actor.campaign, pageId, next.kind, readers]);

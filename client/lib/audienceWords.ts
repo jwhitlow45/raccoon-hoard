@@ -178,6 +178,15 @@ export function pickedGoneWords(ids: readonly string[], names: Names): string {
   return known.length === 1 ? `${known[0]} isn't a player here any more. Pick again.` : `${allNames(known)} aren't players here any more. Pick again.`;
 }
 
+/**
+ * A change refused because the page's audience changed since its asker
+ * read it (`409 audience_changed`, D-261207-7), which only **Who knows
+ * what** can meet, as it alone sends the audience it read.
+ */
+export function audienceChangedWords(title: string): string {
+  return `Who sees ${title} changed since this list was read. Check it, then share it again.`;
+}
+
 /** An audience as a history row recorded it, for the comparisons above, with its Players' names. */
 function idsOf(side: HistoryAudience): AudienceIds {
   return { kind: side.kind, readers: side.readers.map((r) => r.id) };

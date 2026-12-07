@@ -8,8 +8,10 @@ import type { KnowsEntriesAnswer, KnowsEntry, KnowsMember } from "#shared/whoKno
 import { buildApp } from "../app.ts";
 import { SessionStore } from "../auth/sessions.ts";
 import { withTx } from "../auth/tx.ts";
+import { withScope } from "../campaigns/scope.ts";
 import { loadConfig } from "../config.ts";
 import { freshIp, insertAccount, insertPage, insertPlayers, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
+import { WHO_KNOWS_SQL } from "../pages/project.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
@@ -435,6 +437,40 @@ describe("who knows what", () => {
     assert.deepEqual(
       tied.map((x) => x.pageId),
       [...made.slice(0, 50), ...made.slice(51, 205)].sort().concat([...made.slice(205)].sort()),
+    );
+  });
+
+  test("a later page's plan finds the cursor's place once, with no SubPlan reading the list again for each row (hoard-m4-build4's OPUS-1)", async () => {
+    const { dm, bree, campaign } = await table();
+    const made: string[] = [];
+    for (let i = 0; i < 30; i++) made.push(await insertPage(owner, { campaign, audience: i % 2 ? "party" : "chosen", readers: i % 2 ? [] : [bree.id] }));
+    await owner.query(
+      `insert into reveals (campaign_id, page_id, id, from_audience, to_audience, to_readers, seq, at)
+       select $1, p.id, gen_random_uuid(), 'dms', case when p.n % 2 = 0 then 'party' else 'chosen' end, case when p.n % 2 = 0 then '{}'::uuid[] else array[$3::uuid] end, 1, timestamptz '2026-01-01' + make_interval(secs => p.n)
+         from unnest($2::uuid[]) with ordinality as p (id, n)`,
+      [campaign, made, bree.id],
+    );
+    const cursor = (await list(dm, campaign, bree.id))[10]!.pageId;
+    type Node = { "Node Type"?: string; "CTE Name"?: string; "Parent Relationship"?: string; "Subplan Name"?: string; Plans?: Node[] };
+    /** Every CTE a node's subtree scans. */
+    const scans = (node: Node): string[] => [...(node["Node Type"] === "CTE Scan" && node["CTE Name"] ? [node["CTE Name"]] : []), ...(node.Plans ?? []).flatMap(scans)];
+    /** The CTEs each SubPlan scans, a correlated subquery run again for each row it filters. */
+    const subplans = (node: Node): string[][] => [...(node["Parent Relationship"] === "SubPlan" ? [scans(node)] : []), ...(node.Plans ?? []).flatMap(subplans)];
+    for (const member of [bree.id, null]) {
+      const plan = await withScope(pool, { account: dm.id, campaign }, async (tx) => (await tx.query<{ "QUERY PLAN": Array<{ Plan: Node }> }>(`explain (format json) ${WHO_KNOWS_SQL}`, [campaign, member, cursor, 102])).rows[0]!["QUERY PLAN"][0]!.Plan);
+      assert.ok(scans(plan).includes("placed"), "the plan reads the list");
+      assert.deepEqual(
+        subplans(plan).filter((s) => s.includes("placed")),
+        [],
+        "no SubPlan reads the list again for each row",
+      );
+    }
+    // The page after the cursor is the list's own, from the cursor's next entry on.
+    const all = await list(dm, campaign, bree.id);
+    const next = (await knows(dm, campaign, { member: bree.id, after: cursor })).json<KnowsEntriesAnswer>();
+    assert.deepEqual(
+      next.entries.map((x) => x.pageId),
+      all.slice(11).map((x) => x.pageId),
     );
   });
 

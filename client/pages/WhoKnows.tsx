@@ -13,7 +13,7 @@ import { screenSession } from "../lib/pageSession.ts";
 import { pagePath } from "../lib/router.ts";
 import { sectionOfType } from "../lib/sections.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
-import { Sharing, type SharingState } from "../lib/sharing.ts";
+import { idsOf, Sharing, type SharingState } from "../lib/sharing.ts";
 import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { appendEntries, shareAgainTo, sharesAgain } from "../lib/whoKnows.ts";
 import { emptyWords, entryWords, KNOWS_WORDS, memberRowWords, notPlayerWords, partyRowWords, shareAgainName, whoWords, type KnowsWho } from "../lib/whoKnowsWords.ts";
@@ -166,15 +166,28 @@ export function WhoKnows({ campaign, narrow, retry }: { campaign: Pick<Campaign,
     sharingRef.current?.end();
     setMessage(null);
     const fence = fenceNow();
+    // The audience this screen last read of the page, which each change sends as the one it was built on, so a change
+    // another DM made since is refused rather than undone (D-261207-7). Undo builds on what the share answered.
+    let read = entry.audience;
     const made = new Sharing({
       transport: {
         change: async (body) => {
           try {
-            return await session.run((id) => changeAudience(id, campaign.id, entry.pageId, body));
+            const audience = await session.run((id) => changeAudience(id, campaign.id, entry.pageId, { ...body, from: { kind: read.kind, readers: [...idsOf(read).readers] } }));
+            read = audience;
+            return audience;
           } catch (err) {
-            if (stopsOn(err)) throw err;
-            // The Player left: the members read again, so the list no longer offers them, while the line says why.
-            if (err instanceof ApiError && err.code === "readers_changed" && stands(fence)) loadMembers();
+            if (stopsOn(err) || !stands(fence) || !(err instanceof ApiError)) throw err;
+            if (err.code === "readers_changed" && open.kind === "player" && Array.isArray(err.detail.ids) && err.detail.ids.includes(open.id)) {
+              // The member opened is no Player now: back to the members, read again, as a refused read of their list does.
+              close();
+              say(notPlayerWords(open));
+              loadMembers();
+            } else if (err.code === "audience_changed" || err.code === "readers_changed") {
+              // The list is read again, so the next tap builds on the page's audience as it is now, and its line says why.
+              loadEntries();
+              if (err.code === "readers_changed") loadMembers();
+            }
             throw err;
           }
         },
@@ -182,7 +195,7 @@ export function WhoKnows({ campaign, narrow, retry }: { campaign: Pick<Campaign,
         history: async () => [],
         members: () => listMembers(campaign.id),
       },
-      audience: () => entry.audience,
+      audience: () => read,
       title: () => entry.title,
       changed: () => loadEntries(),
       moved: () => {

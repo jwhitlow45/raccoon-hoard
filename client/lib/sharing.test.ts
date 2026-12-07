@@ -264,3 +264,11 @@ test("a line names a Player the screen knows of whom the Players read no longer 
   await shared.sharing.share({ kind: "chosen", readers: ["b", "e"] });
   assert.equal(shared.sharing.snapshot().notice?.words, "Shared with Bree and Eli.");
 });
+
+test("a change refused because the page's audience changed since it was read says so by the page's title and moves nothing (D-261207-7)", async () => {
+  const { sharing, calls } = harness({ change: () => Promise.reject(new ApiError(409, "audience_changed", null, { error: "audience_changed" })) });
+  assert.equal(await sharing.share({ kind: "chosen", readers: ["b"] }), false);
+  assert.equal(sharing.snapshot().error, "Who sees Mira Vell changed since this list was read. Check it, then share it again.");
+  assert.equal(sharing.snapshot().notice, null);
+  assert.deepEqual([calls.changed.length, calls.moved, calls.memberReads], [0, 0, 0]);
+});

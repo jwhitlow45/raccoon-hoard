@@ -36,7 +36,7 @@ export async function registerAudienceRoutes(app: FastifyInstance, deps: AuthDep
       writes.take(session.sessionId, req.log);
       return retryIfLockedOut(() =>
         withScope(pool, actor, async (tx) => {
-          const changed = await changeAudience(tx, pageDeps, actor, pageId, { audience: input.audience, readers: input.readers ?? [] });
+          const changed = await changeAudience(tx, pageDeps, actor, pageId, { audience: input.audience, readers: input.readers ?? [], from: input.from });
           if (changed) {
             afterCommit(tx, () => req.log.info({ campaignId: actor.campaign, pageId, accountId: actor.account, item: "page", from: changed.from, to: changed.to, readers: changed.readers }, "audience changed"));
           }

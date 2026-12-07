@@ -320,13 +320,18 @@ export async function projectWhoKnows(q: Queryable, campaignId: string, member: 
 }
 
 /**
- * Who knows what's statement, apart so the plan probe reads the same text.
- * `$1` is the campaign, `$2` the member or null for the party, `$3` the
+ * Who knows what's statement, apart so the plan test and the probe read
+ * the same text. `$1` is the campaign, `$2` the member or null for the party, `$3` the
  * cursor's page or null, and `$4` how many rows to read. `rel` holds each
  * page change kept that let the member read the page before it or after
  * it, `had` and `has` saying which, and each page's dating change is then
  * found by `seq`, the order the changes took the page's lock (OPUS-30).
- * Titles and audiences are read only for the rows sent.
+ * The cursor's place is found once, in `cur`, and joined, so a later
+ * request costs what the first does: a test for it inside each row's
+ * filter reads `placed` again for every row (hoard-m4-build4's OPUS-1),
+ * which server/http/whoKnows.itest.ts fails in the plan. The cursor's own
+ * row comes first, then those after it. Titles and audiences are read only
+ * for the rows sent.
  */
 export const WHO_KNOWS_SQL = `with rel as materialized (
        select r.page_id, r.seq, r.at, r.from_audience, r.to_audience,
@@ -354,12 +359,11 @@ export const WHO_KNOWS_SQL = `with rel as materialized (
          from listed l
          left join rel x on x.page_id = l.id
               and x.seq = case when l.reads then case when l.gave > coalesce(l.took, 0) then l.gave end else l.last end),
+     cur as (select c.part, c.sort_at, c.id from placed c where c.id = $3::uuid),
      shown as (
-       select s.* from placed s
-        where $3::uuid is null or s.id = $3::uuid
-           or exists (select 1 from placed c
-                       where c.id = $3::uuid
-                         and (s.part > c.part or (s.part = c.part and (s.sort_at < c.sort_at or (s.sort_at = c.sort_at and s.id > c.id)))))
+       select s.* from placed s left join cur c on true
+        where $3::uuid is null
+           or (c.id is not null and (s.part > c.part or (s.part = c.part and (s.sort_at < c.sort_at or (s.sort_at = c.sort_at and s.id >= c.id)))))
         order by s.part, s.sort_at desc, s.id
         limit $4)
 select s.id, p.title, p.type, s.reads, s.trashed, s.at, s.hidden, s.via, ${AUDIENCE}

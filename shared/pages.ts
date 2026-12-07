@@ -233,24 +233,29 @@ export type SharedAudience = (typeof SHARED_AUDIENCES)[number];
 /** The most Players a page is shared with, the largest `MEMBERS_PER_CAMPAIGN` allows (docs/design/m4-audiences.md, section 7). */
 export const READERS_MAX = 500;
 
+const ReaderIds = z
+  .array(
+    z
+      .string()
+      .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)
+      .transform((id) => id.toLowerCase()),
+  )
+  .max(READERS_MAX);
+
 /**
  * `POST .../pages/:pageId/audience` (docs/design/m4-audiences.md, section
  * 5.2): the audience the page should have, with its Players for `chosen`,
  * as account IDs in any order and any case. Readers go with `chosen`
- * alone, at least one, and no other audience names any.
+ * alone, at least one, and no other audience names any. `from`, when sent,
+ * is the audience the asker read, and the change is made only while the
+ * page still has it, else `409 audience_changed` (D-261207-7). **Who knows
+ * what** sends it, and the picker, which reads the page as it is, does not.
  */
 export const AudienceBody = z
   .object({
     audience: z.enum(SHARED_AUDIENCES),
-    readers: z
-      .array(
-        z
-          .string()
-          .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)
-          .transform((id) => id.toLowerCase()),
-      )
-      .max(READERS_MAX)
-      .optional(),
+    readers: ReaderIds.optional(),
+    from: z.object({ kind: z.enum(AUDIENCES), readers: ReaderIds }).optional(),
   })
   .refine((body) => (body.audience === "chosen") === (body.readers !== undefined && body.readers.length > 0), { message: "chosen Players go with chosen alone", path: ["readers"] });
 export type AudienceInput = z.input<typeof AudienceBody>;

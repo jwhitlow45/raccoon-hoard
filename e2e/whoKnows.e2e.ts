@@ -21,10 +21,13 @@ import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
  * checked at 320, 360 and 390 px, by taps, and at 768 and 1,280 px, for
  * sideways overflow, cut breadcrumbs and, on the phone, targets under
  * 44 px. Then, at one width each, a Player who left meets the audience
- * route's refusal, a Player and a Viewer never see the index's row nor
- * the screen at its path, and a page's line with **Undo** goes with an
- * archive and stays gone when the campaign reopens (commit 3's review,
- * OPUS-5). axe-core is not a dependency of this app, so these checks and
+ * route's refusal, **Share again** built on a list another DM or a
+ * departure has made stale is refused and builds on the list read again
+ * (D-261207-7), **Show more** goes on and starts again from the top once
+ * its cursor's page is deleted, a Player and a Viewer never see the
+ * index's row nor the screen at its path, and a page's line with **Undo**
+ * goes with an archive and stays gone when the campaign reopens (commit
+ * 3's review, OPUS-5). axe-core is not a dependency of this app, so these checks and
  * the controls' accessible names, which every step finds them by, stand
  * for an automated accessibility scan. Every page records each
  * `securitypolicyviolation` and console error, which the last test fails
@@ -288,7 +291,7 @@ describe("Who knows what, end to end", () => {
 });
 
 describe("Who knows what, refused and gated", () => {
-  test("a Player who left meets the audience route's refusal at Share again, and leaves the members", async () => {
+  test("a Player who left meets the audience route's refusal at Share again, and their list closes to the members read again", async () => {
     const w = await campaignWithCast();
     const p = await seedPages(w, 1);
     const { context, page } = await open(PHONE, `/c/${w.id}/who-knows-what`, w.dm);
@@ -298,13 +301,104 @@ describe("Who knows what, refused and gated", () => {
       const removed = await api(w.dm, "DELETE", `/api/campaigns/${w.id}/members/${p.ids[1]!}`);
       assert.equal(removed.status, 204, await removed.clone().text());
       await press(PHONE, page.getByRole("button", { name: "Share again: Ledger", exact: true }));
-      await page.getByText("Corin isn't a player here any more. Pick again.").waitFor();
+      // Refused as no Player now, the list closes, as a refused read of it does, and the members are read again without Corin.
+      await page.getByText("Corin isn't a player here any more.", { exact: true }).waitFor();
       assert.deepEqual(await stored(p.ledger.id), { audience: "dms", readers: 0 });
-      await layoutOk(page, PHONE, "who-knows-what-left");
-      // The members were read again, so going back no longer offers Corin.
-      await press(PHONE, page.getByRole("button", { name: "Back to Who knows what", exact: true }));
       await page.getByRole("button", { name: "Bree · Player", exact: true }).waitFor();
       assert.equal(await page.getByRole("button", { name: "Corin · Player", exact: true }).count(), 0);
+      await layoutOk(page, PHONE, "who-knows-what-left");
+    } finally {
+      await done(context);
+    }
+  });
+
+  /**
+   * A page Bree no longer reads, shared with Corin, and with Dana when Dana
+   * is named. The list is read, then the page changes as `change` does,
+   * and **Share again** for Bree is refused as built on a stale read
+   * (D-261207-7). The list reads again, and the next **Share again** builds
+   * on the page as it is now.
+   */
+  async function staleShare(change: (w: Awaited<ReturnType<typeof campaignWithCast>>, ids: string[], pageId: string) => Promise<void>, withDana: boolean, expected: { readers: number; title: string }) {
+    const w = await campaignWithCast();
+    const ids = await Promise.all(w.players.map(accountId));
+    const made = await newPage(w.dm, w.id, "lore", expected.title);
+    const others = withDana ? [ids[1]!, ids[2]!] : [ids[1]!];
+    await share(w.dm, w.id, made.id, { audience: "chosen", readers: [ids[0]!, ...others] });
+    await share(w.dm, w.id, made.id, { audience: "chosen", readers: others });
+    const { context, page } = await open(LAPTOP, `/c/${w.id}/who-knows-what`, w.dm);
+    try {
+      await page.getByRole("button", { name: "Bree · Player", exact: true }).click();
+      const again = page.getByRole("button", { name: `Share again: ${expected.title}`, exact: true });
+      await again.waitFor();
+      await change(w, ids, made.id);
+      await again.click();
+      await page.getByText(`Who sees ${expected.title} changed since this list was read. Check it, then share it again.`, { exact: true }).waitFor();
+      // Nothing was shared with Corin again, and the list read again offers the page as it is now.
+      assert.deepEqual(await stored(made.id), withDana ? { audience: "chosen", readers: 1 } : { audience: "dms", readers: 0 });
+      await again.click();
+      await page.getByRole("status").filter({ hasText: "Shared with Bree." }).getByRole("button", { name: "Undo" }).waitFor();
+      await region(page, "Reads now").getByRole("link", { name: new RegExp(`^${expected.title}`) }).waitFor();
+      assert.deepEqual(await stored(made.id), { audience: "chosen", readers: expected.readers });
+      const { rows } = await db.query<{ readers: string[] }>("select readers from pages where id = $1", [made.id]);
+      assert.ok(!rows[0]!.readers.includes(ids[1]!), "Corin is not shared with again");
+    } finally {
+      await done(context);
+    }
+  }
+
+  test("another DM hides a page from Corin after the list was read: Share again for Bree is refused, the list reads again, and the next leaves Corin out", async () => {
+    await staleShare(
+      async (w, _ids, pageId) => {
+        await share(w.dm, w.id, pageId, { audience: "dms" });
+      },
+      false,
+      { readers: 1, title: "Hidden Ledger" },
+    );
+  });
+
+  test("Corin leaves after the list was read: Share again for Bree is refused, and the next keeps Dana and leaves Corin out", async () => {
+    await staleShare(
+      async (w, ids) => {
+        const removed = await api(w.dm, "DELETE", `/api/campaigns/${w.id}/members/${ids[1]!}`);
+        assert.equal(removed.status, 204, await removed.clone().text());
+      },
+      true,
+      { readers: 2, title: "Left Ledger" },
+    );
+  });
+
+  test("Show more reads the next 100, and after the page its cursor names is deleted for good, reads the list again from the start", async () => {
+    const w = await campaignWithCast();
+    const dmId = await accountId(w.dm);
+    // 205 pages the party reads, made as the owner, none in history, so they sort by page ID.
+    await db.query(
+      `insert into pages (campaign_id, id, type, title, title_keys, body, created_by, text_bytes, audience)
+       select $1, gen_random_uuid(), 'lore', 'Lore ' || lpad(g::text, 3, '0'), array['lore', lpad(g::text, 3, '0')], '{"type":"doc","content":[{"type":"paragraph"}]}'::jsonb, $2, 0, 'party'
+         from generate_series(1, 205) g`,
+      [w.id, dmId],
+    );
+    const { context, page } = await open(PHONE, `/c/${w.id}/who-knows-what`, w.dm);
+    try {
+      await press(PHONE, page.getByRole("button", { name: "Bree · Player", exact: true }));
+      const entries = region(page, "Reads now").getByRole("listitem");
+      const more = page.getByRole("button", { name: "Show more", exact: true });
+      await more.waitFor();
+      assert.equal(await entries.count(), 100);
+      await press(PHONE, more);
+      await entries.nth(199).waitFor();
+      assert.equal(await entries.count(), 200);
+      // The page the next request's cursor names goes for good.
+      const href = (await entries.nth(199).getByRole("link").getAttribute("href")) ?? "";
+      const cursor = href.split("/").at(-1)!;
+      assert.equal((await db.query("delete from pages where id = $1", [cursor])).rowCount, 1);
+      await press(PHONE, more);
+      // The list starts again from the top: the first 100, with Show more to go on.
+      await entries.nth(100).waitFor({ state: "detached" });
+      assert.equal(await entries.count(), 100);
+      await more.waitFor();
+      assert.equal(await page.locator(`a[href$="${cursor}"]`).count(), 0);
+      await layoutOk(page, PHONE, "who-knows-what-more");
     } finally {
       await done(context);
     }
@@ -365,10 +459,12 @@ describe("Who knows what's protections", () => {
   test("no page met a Content Security Policy violation, and none logged an error or a warning but the refused share's", () => {
     assert.ok(watched.length >= 5, "the suite watched its pages");
     assert.deepEqual(seenViolations, []);
-    // Chrome logs every answer of 400 or more as a failed resource, such as the 409 of the share naming a Player who left.
+    // Chrome logs every answer of 400 or more as a failed resource: the 409s of a share built on a stale read or naming a
+    // Player who left, and the 400 of a cursor whose page went for good.
     const refusedShare = /^Failed to load resource: the server responded with a status of 409 \(Conflict\) \(\S+\/audience\)$/;
+    const staleCursor = /^Failed to load resource: the server responded with a status of 400 \(Bad Request\) \(\S+\/who-knows-what\?member=\S+&after=\S+\)$/;
     for (const watch of consoles) {
-      assert.deepEqual(watch.errors.filter((e) => !refusedShare.test(e)), []);
+      assert.deepEqual(watch.errors.filter((e) => !refusedShare.test(e) && !staleCursor.test(e)), []);
       assert.deepEqual(watch.warnings, []);
     }
   });

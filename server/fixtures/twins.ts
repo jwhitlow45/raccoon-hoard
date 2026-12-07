@@ -1122,7 +1122,8 @@ export async function sweep(run: TwinRun, c: TwinCase, b: SeedWorld, rand: Rand,
   /**
    * The audience route on a page (docs/design/m4-audiences.md, section
    * 5.2): the party, chosen Players, a list naming a Viewer, the same
-   * audience twice, and back to the page's own, which for anyone but a DM
+   * audience twice, back to the page's own, and each with the audience its
+   * asker read, current or stale, which for anyone but a DM
    * of the page are each refused alike, and for a DM each change and its
    * history row land alike in both twins. With no session, one request.
    */
@@ -1138,6 +1139,9 @@ export async function sweep(run: TwinRun, c: TwinCase, b: SeedWorld, rand: Rand,
     }
     const back = page && page.audience !== "author" ? (page.audience === "chosen" ? { audience: "chosen", readers: page.readers } : { audience: page.audience }) : { audience: "dms" };
     await run.call("POST /api/campaigns/:id/pages/:pageId/audience", path, writer(), back);
+    // The audience its asker read, as Who knows what sends it (D-261207-7): the page's own, then one no page can have.
+    await run.call("POST /api/campaigns/:id/pages/:pageId/audience", path, writer(), { ...back, from: { kind: back.audience, readers: back.readers ?? [] } });
+    await run.call("POST /api/campaigns/:id/pages/:pageId/audience", path, writer(), { audience: "party", from: { kind: "chosen", readers: [c.accounts.vale] } });
   };
 
   let device = 0;
