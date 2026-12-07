@@ -8,7 +8,7 @@ import { withTx } from "../auth/tx.ts";
 import { deleteCampaign } from "../campaigns/campaigns.ts";
 import { changeRole, leaveCampaign, lockForDeletion, removeMember } from "../campaigns/membership.ts";
 import { lockCampaign, lockCampaignShared, withScope, type Scope } from "../campaigns/scope.ts";
-import { insertAccount, insertPage, latch, ownerPool, prepareTestDatabase, refusalOf, scratchDatabase, testPool } from "../itesting.ts";
+import { insertAccount, insertPage, insertPlayers, latch, ownerPool, prepareTestDatabase, refusalOf, scratchDatabase, testPool } from "../itesting.ts";
 import { deleteForGood } from "./trash.ts";
 
 /**
@@ -260,8 +260,8 @@ describe("the trim (D-261206-38, D-261206-44)", () => {
     const actor = { account: w.dm, campaign: w.campaign };
     const budgets = async () => (await owner.query("select (select json_agg(b order by b.owner_id) from page_bytes b where b.campaign_id = $1) as bytes, (select json_agg(p.text_bytes order by p.id) from pages p where p.campaign_id = $1) as pages", [w.campaign])).rows[0];
     const before = await budgets();
-    const players = Array.from({ length: 500 }, () => randomUUID());
-    // At 500 readers a side, as the largest lists may be. The readers are made up, since the check of who is a Player is the route's.
+    // At 500 readers a side, as the largest lists may be, each a Player of the campaign (D-261207-2).
+    const players = await insertPlayers(owner, w.campaign, 500);
     await withScope(app, actor, (tx) => change(tx, actor, w.pages[0]!, "chosen", players));
     await withScope(app, actor, (tx) => change(tx, actor, w.pages[0]!, "chosen", players.slice(0, 10)));
     assert.deepEqual(await totals(w.campaign), { kept: bytesOf(0, 500) + bytesOf(500, 10), sum: bytesOf(0, 500) + bytesOf(500, 10), rows: 2 });
@@ -283,7 +283,8 @@ describe("the trim (D-261206-38, D-261206-44)", () => {
     // A change that fits leaves every row, and one that does not deletes the oldest until the total fits.
     await withScope(app, actor, (tx) => change(tx, actor, w.pages[1]!, "party"));
     assert.equal((await totals(w.campaign)).rows, 2_065);
-    await withScope(app, actor, (tx) => change(tx, actor, w.pages[2]!, "chosen", Array.from({ length: 500 }, () => randomUUID())));
+    const crowd = await insertPlayers(owner, w.campaign, 500);
+    await withScope(app, actor, (tx) => change(tx, actor, w.pages[2]!, "chosen", crowd));
     const after = await totals(w.campaign);
     assert.equal(after.kept, after.sum);
     assert.ok(after.kept <= ALLOWANCE, `${after.kept} bytes`);
@@ -293,7 +294,7 @@ describe("the trim (D-261206-38, D-261206-44)", () => {
 
     // Narrowings from 500 readers at the full allowance, the second past it: each changes its own page alone, and every member's current
     // access stays as the pages hold it, whatever history the trim took.
-    const wide = Array.from({ length: 498 }, () => randomUUID());
+    const wide = crowd.slice(0, 498);
     const hidden = (rows: Array<{ id: string }>) => rows.map((p) => (p.id === w.pages[0] ? { ...p, audience: "dms", readers: [] } : p));
     for (let i = 0; i < 2; i++) {
       await owner.query("update pages set audience = 'chosen', readers = $2 where id = $1", [w.pages[0], [...wide, w.p1, w.p2].sort()]);
@@ -382,9 +383,10 @@ describe("the lock order of section 6, rule 6, on two connections", () => {
     await seedHistory(w, [w.pages[0]!], 400, 500);
     await seedHistory(w, w.pages.slice(1), 1_664, 500);
     await owner.query("update pages set trashed_at = now() where id = $1", [w.pages[0]]);
+    const crowd = await insertPlayers(owner, w.campaign, 500);
     const deleting = holdOpen(deleter, (tx) => deleteForGood(tx, deleter, w.pages[0]!));
     await deleting.pid;
-    const sharing = started(sharer, (tx) => change(tx, sharer, w.pages[1]!, "chosen", Array.from({ length: 500 }, () => randomUUID())));
+    const sharing = started(sharer, (tx) => change(tx, sharer, w.pages[1]!, "chosen", crowd));
     await waiting(await sharing.pid, "transactionid");
     await deleting.finish(false);
     await sharing.result;
@@ -401,13 +403,14 @@ describe("the lock order of section 6, rule 6, on two connections", () => {
     await seedHistory(w, [w.pages[0]!], 50, 500);
     await seedHistory(w, w.pages.slice(1), 2_014, 500);
     await owner.query("update pages set trashed_at = now() where id = $1", [w.pages[0]]);
+    const crowd = await insertPlayers(owner, w.campaign, 500);
     // The change holds the total from its first change on, then makes a second change that the full allowance trims.
     const [first, second] = [latch(), latch()];
     const sharing = holdOpen(sharer, async (tx) => {
       await change(tx, sharer, w.pages[1]!, "party");
       first.open();
       await second.wait;
-      await change(tx, sharer, w.pages[2]!, "chosen", Array.from({ length: 500 }, () => randomUUID()));
+      await change(tx, sharer, w.pages[2]!, "chosen", crowd);
     });
     try {
       await first.wait;
@@ -550,9 +553,16 @@ describe("reader lists follow the members (Appendix I)", () => {
   test("another campaign's lists stay when a Player leaves this one", async () => {
     const a = await shared();
     const b = await world();
-    const there = await insertPage(owner, { campaign: b.campaign, createdBy: b.dm, audience: "chosen", readers: [a.w.p1] });
     await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, 'player')", [b.campaign, a.w.p1]);
+    const there = await insertPage(owner, { campaign: b.campaign, createdBy: b.dm, audience: "chosen", readers: [a.w.p1] });
     await withScope(app, { account: a.w.p1, campaign: a.w.campaign }, (tx) => leaveCampaign(tx, { account: a.w.p1, campaign: a.w.campaign }, undefined));
     assert.deepEqual((await owner.query("select audience, readers from pages where id = $1", [there])).rows, [{ audience: "chosen", readers: [a.w.p1] }]);
+  });
+
+  test("two Players made Viewers in one statement leave every list, since a list's check reads only the IDs a write adds (D-261207-2)", async () => {
+    const { w, read } = await shared();
+    // No route changes two roles at once, so the owner does, as a statement outside the app could.
+    await owner.query("update campaign_members set role = 'viewer' where campaign_id = $1 and account_id = any($2)", [w.campaign, [w.p1, w.p2]]);
+    assert.deepEqual(await read(), { onlyP1: kept("dms", []), onlyP2: kept("dms", []), both: kept("dms", []) });
   });
 });

@@ -951,6 +951,43 @@ drop trigger if exists campaign_member_forgotten on campaign_members;
 create trigger campaign_member_forgotten after delete or update of role on campaign_members
   for each row execute function hoard_forget_reader();
 
+-- A page's readers are current Players of its campaign, each listed once (D-261207-2), so no write puts a
+-- Viewer, a DM, a stranger or another campaign's member in a list, where a later role change would let them
+-- read. It checks every ID a write adds, and every ID on an insert or a move to another campaign. An ID the
+-- page already listed was a Player when it was added and leaves through hoard_forget_reader() when it stops
+-- being one, so that trigger's removals, which can run while another member of the same statement is already
+-- gone, are never refused. The audience route reads the members under the campaign's lock in shared mode,
+-- which every membership change holds exclusively, so a reader checked here stays a Player until the write
+-- commits. It runs as the owner, so it refuses any table but pages, and the app's role may not execute it.
+-- A refusal is check_violation with the trigger's name as its constraint, as campaign_keeps_a_dm's is.
+create or replace function hoard_check_readers() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+declare
+  kept uuid[] := '{}';
+  added uuid[];
+begin
+  if tg_relid is distinct from 'public.pages'::regclass then
+    raise exception 'hoard_check_readers() runs only as the trigger on pages' using errcode = 'insufficient_privilege';
+  end if;
+  if tg_op = 'UPDATE' and new.campaign_id is not distinct from old.campaign_id then
+    kept := old.readers;
+  end if;
+  -- count(distinct) skips a null ID, so a null is refused here with the duplicates. Past that check the added IDs
+  -- are distinct and not null, so they are all Players exactly when as many member rows match them, which one
+  -- index scan finds.
+  added := array(select unnest(new.readers) except select unnest(kept));
+  if cardinality(new.readers) <> (select count(distinct r) from unnest(new.readers) r)
+     or cardinality(added) <> (select count(*) from public.campaign_members m
+                                where m.campaign_id = new.campaign_id and m.role = 'player' and m.account_id = any(added)) then
+    raise exception 'a page lists only current Players of its campaign, each once'
+      using errcode = 'check_violation', constraint = 'pages_readers_players';
+  end if;
+  return new;
+end $$;
+drop trigger if exists pages_readers_players on pages;
+create trigger pages_readers_players before insert or update of readers, campaign_id on pages
+  for each row execute function hoard_check_readers();
+
 -- Departures, held seats and the purge (docs/design/m3-pages.md, sections 5.10 and 5.11, Appendix D).
 
 -- Records a departure whenever a member row goes by a leave or a removal, never in the cascade of an account's
@@ -1133,7 +1170,7 @@ begin
   -- role could attach it to a temporary table of its own and run it as the owner on rows it made up. The
   -- revoke names the role too, since milestone 2's schema granted it hoard_keep_a_dm().
   foreach f in array array['hoard_keep_a_dm()', 'hoard_page_bytes_moved()', 'hoard_record_departure()', 'hoard_forget_reader()',
-                           'hoard_trim_history()', 'hoard_history_gone()', 'hoard_lock_history()'] loop
+                           'hoard_trim_history()', 'hoard_history_gone()', 'hoard_lock_history()', 'hoard_check_readers()'] loop
     execute format('revoke all on function %s from public, %I', f, app);
   end loop;
   revoke all on function hoard_join_campaign(uuid, uuid, int) from public;

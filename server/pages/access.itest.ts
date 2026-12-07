@@ -4,7 +4,7 @@ import { after, before, describe, test } from "node:test";
 import pg from "pg";
 import { withTx } from "../auth/tx.ts";
 import { withScope, type Scope } from "../campaigns/scope.ts";
-import { insertAccount, insertPage, ownerPool, prepareTestDatabase, refusalOf, scratchDatabase, testPool } from "../itesting.ts";
+import { insertAccount, insertPage, insertPlayers, ownerPool, prepareTestDatabase, refusalOf, scratchDatabase, testPool } from "../itesting.ts";
 import { CAN_EDIT, projectCounts, projectLinkedFrom, projectLinks, projectList, projectMatches, projectPage } from "./project.ts";
 
 /**
@@ -128,8 +128,12 @@ async function as<T>(scope: Scope | null, fn: (tx: pg.PoolClient) => Promise<T>,
 const ids = async (tx: pg.ClientBase, sql: string, values: unknown[] = []) => (await tx.query<{ id: string }>(sql, values)).rows.map((r) => r.id).sort();
 const sorted = (list: string[]) => [...list].sort();
 
-/** How one statement ends, inside a savepoint so a refusal leaves the transaction usable. */
-async function attempt(tx: pg.ClientBase, sql: string, values: unknown[] = []): Promise<number | string> {
+/**
+ * How one statement ends, inside a savepoint so a refusal leaves the transaction usable. With `named`, a
+ * check's refusal comes back as its constraint's name, since `pages_readers_check` and the trigger
+ * `pages_readers_players` share a SQLSTATE.
+ */
+async function attempt(tx: pg.ClientBase, sql: string, values: unknown[] = [], named = false): Promise<number | string> {
   await tx.query("savepoint a");
   try {
     const n = (await tx.query(sql, values)).rowCount ?? 0;
@@ -137,7 +141,9 @@ async function attempt(tx: pg.ClientBase, sql: string, values: unknown[] = []): 
     return n;
   } catch (err) {
     await tx.query("rollback to savepoint a");
-    return refusalOf(err) ?? (err as { code?: string }).code ?? String(err);
+    const { code, constraint } = err as { code?: string; constraint?: string };
+    if (named && code === CHECK && constraint) return constraint;
+    return refusalOf(err) ?? code ?? String(err);
   }
 }
 
@@ -393,20 +399,62 @@ describe("writing pages", () => {
       assert.equal(await attempt(tx, "update pages set audience = 'dms', readers = '{}' where id = $1", [w.ledger]), 1);
       // The new row must stay one the DM reads, so R refuses it before the check does.
       assert.equal(await attempt(tx, "update pages set audience = 'author' where id = $1", [w.dmPages[2]]), "refused", "a DM's page made only me");
-      assert.equal(await attempt(tx, "update pages set audience = 'chosen' where id = $1", [w.dmPages[2]]), CHECK, "chosen without readers");
-      assert.equal(await attempt(tx, "update pages set readers = $2 where id = $1", [w.dmPages[2], [w.p1]]), CHECK, "readers on an only-you page");
-      assert.equal(await attempt(tx, "update pages set readers = $2 where id = $1", [w.party[1], [w.p1]]), CHECK, "readers on a party page");
-      const many = Array.from({ length: 501 }, () => randomUUID());
-      assert.equal(await attempt(tx, "update pages set readers = $2 where id = $1", [w.ballad, many]), CHECK, "501 readers");
-      assert.equal(await attempt(tx, "update pages set readers = $2 where id = $1", [w.ballad, many.slice(0, 500)]), 1, "500");
+      assert.equal(await attempt(tx, "update pages set audience = 'chosen' where id = $1", [w.dmPages[2]], true), "pages_readers_check", "chosen without readers");
+      assert.equal(await attempt(tx, "update pages set readers = $2 where id = $1", [w.dmPages[2], [w.p1]], true), "pages_readers_check", "readers on an only-you page");
+      assert.equal(await attempt(tx, "update pages set readers = $2 where id = $1", [w.party[1], [w.p1]], true), "pages_readers_check", "readers on a party page");
       assert.equal(await attempt(tx, "update pages set audience = 'party' where id = $1", [w.p1Pages[0]]), 0, "no only-me page of another");
     });
     await as({ account: w.p1, campaign: w.one }, async (tx) => {
       assert.equal(await attempt(tx, "update pages set audience = 'party' where id = $1", [w.p1Pages[0]]), CHECK, "a Player's page widened");
       assert.equal(await attempt(tx, "update pages set audience = 'dms' where id = $1", [w.p1Pages[0]]), CHECK);
-      assert.equal(await attempt(tx, "update pages set readers = $2 where id = $1", [w.p1Pages[0], [w.p2]]), CHECK, "readers on an only-me page");
+      assert.equal(await attempt(tx, "update pages set readers = $2 where id = $1", [w.p1Pages[0], [w.p2]], true), "pages_readers_check", "readers on an only-me page");
       assert.equal(await attempt(tx, "update pages set audience = 'party' where id = any($1)", [[w.ledger, w.ballad]]), 0, "nor a page shared with them");
     });
+
+    // 500 readers and no more, in a campaign of its own with 501 Players, since a list names only Players (D-261207-2).
+    const [dm, campaign] = [await insertAccount(owner), randomUUID()];
+    await owner.query("insert into campaigns (id, name, created_by) values ($1, 'Crowd', $2)", [campaign, dm]);
+    await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, 'dm')", [campaign, dm]);
+    try {
+      const players = await insertPlayers(owner, campaign, 501);
+      const page = await insertPage(owner, { campaign, createdBy: dm, audience: "chosen", readers: players.slice(0, 1) });
+      await as({ account: dm, campaign }, async (tx) => {
+        assert.equal(await attempt(tx, "update pages set readers = $2 where id = $1", [page, players], true), "pages_readers_check", "501 readers");
+        assert.equal(await attempt(tx, "update pages set readers = $2 where id = $1", [page, players.slice(0, 500)]), 1, "500");
+      });
+    } finally {
+      await owner.query("delete from campaigns where id = $1", [campaign]);
+    }
+  });
+
+  test("a page lists only current Players of its campaign, each once: a Viewer, a DM, a stranger, another campaign's Player, a departed Player, a duplicate and a null are refused, and a Player goes in (D-261207-2)", async () => {
+    const [stranger, theirs, departed] = [await insertAccount(owner), await insertAccount(owner), await insertAccount(owner)];
+    await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $3, 'player'), ($2, $4, 'player')", [w.two, w.one, theirs, departed]);
+    await owner.query("delete from campaign_members where campaign_id = $1 and account_id = $2", [w.one, departed]);
+    try {
+      await as({ account: w.dm1, campaign: w.one }, async (tx) => {
+        const share = (page: string, readers: Array<string | null>) => attempt(tx, "update pages set audience = 'chosen', readers = $2 where id = $1", [page, readers], true);
+        for (const [label, readers] of [
+          ["a Viewer", [w.viewer]],
+          ["a DM", [w.dm2]],
+          ["a stranger", [stranger]],
+          ["another campaign's Player", [theirs]],
+          ["a Player who left", [departed]],
+          ["a Player twice", [w.p1, w.p1]],
+          ["a null", [w.p1, null]],
+          ["a Viewer beside a Player", [w.p2, w.viewer]],
+        ] as const) {
+          assert.equal(await share(w.dmPages[3]!, [...readers]), "pages_readers_players", label);
+          // Ballad already lists both Players, so each of these is checked as an addition to a list.
+          assert.equal(await share(w.ballad, [w.p1, w.p2, ...readers]), "pages_readers_players", `${label}, added to a list`);
+        }
+        assert.equal(await share(w.dmPages[3]!, [w.p1, w.p2]), 1, "Players go in");
+        assert.equal(await share(w.ledger, [w.p2]), 1, "and in place of another");
+      });
+    } finally {
+      // Deleting the accounts takes their member and departure rows with them.
+      await owner.query("delete from users where id = any($1)", [[stranger, theirs, departed]]);
+    }
   });
 });
 
@@ -491,8 +539,7 @@ describe("the viewer functions (docs/design/m4-audiences.md, section 2)", () => 
     assert.deepEqual(await viewer(one(w.dm1), w.p1), { preview: w.p1, role: "player", id: w.p1 });
     assert.deepEqual(await viewer(one(w.dm1), w.p1.toUpperCase()), { preview: w.p1.toUpperCase(), role: "player", id: w.p1 }, "an ID in upper case reads as its lower-case form");
     assert.deepEqual(await viewer(one(w.dm2), "party"), { preview: "party", role: "viewer", id: null });
-    for (const preview of [w.viewer, w.dm2, w.dm1, randomUUID(), "Party", "", " ", "not-a-uuid", `${w.p1} `]) {
-      if (preview === "") continue;
+    for (const preview of [w.viewer, w.dm2, w.dm1, randomUUID(), "Party", " ", "not-a-uuid", `${w.p1} `]) {
       assert.deepEqual(await viewer(one(w.dm1), preview), { preview, role: null, id: null }, `a DM's preview of ${JSON.stringify(preview)}`);
     }
     for (const account of [w.p2, w.viewer]) {

@@ -81,7 +81,7 @@ export async function retryIfRoleMoved<T>(attempt: () => Promise<T>): Promise<T>
 
 /**
  * Makes a page of the actor's audience (section 5.2), in this order: the
- * write right, the free disk, since a new page always grows its audience's
+ * write right, the free disk, since a new page always grows its writers'
  * bytes, the daily budget for that audience, the campaign's lock and the
  * role read again, then the cap's lock (`hoard_page_cap_lock()`) and the
  * count under the policies. A DM counts the campaign's DM pages against
@@ -140,7 +140,7 @@ function capOf(ownerId: string | null, config: PageDeps["config"]): { pages: num
 }
 
 /** What a write reads of its page under the row's lock. Never its text: answers come from project.ts. */
-export type LockedPage = { id: string; type: PageType; audience: Audience; ownerId: string | null; textBytes: number; trashed: boolean };
+export type LockedPage = { id: string; type: PageType; ownerId: string | null; textBytes: number; trashed: boolean };
 
 /**
  * The page, read `for no key update` under W, so two changes to one page
@@ -152,15 +152,15 @@ export type LockedPage = { id: string; type: PageType; audience: Audience; owner
  * `409 page_in_trash`.
  */
 async function lockPage(tx: Queryable, campaignId: string, pageId: string): Promise<LockedPage> {
-  const { rows } = await tx.query<{ id: string; type: PageType; audience: Audience; owner_id: string | null; text_bytes: number; trashed: boolean }>(
-    `select p.id, p.type, p.audience, p.owner_id, p.text_bytes, p.trashed_at is not null as trashed
+  const { rows } = await tx.query<{ id: string; type: PageType; owner_id: string | null; text_bytes: number; trashed: boolean }>(
+    `select p.id, p.type, p.owner_id, p.text_bytes, p.trashed_at is not null as trashed
        from pages p where p.campaign_id = $1 and p.id = $2 for no key update`,
     [campaignId, pageId],
   );
   const row = rows[0];
   if (!row) throw new HttpError(404, "not_found");
   if (row.trashed) throw new HttpError(409, "page_in_trash");
-  return { id: row.id, type: row.type, audience: row.audience, ownerId: row.owner_id, textBytes: row.text_bytes, trashed: row.trashed };
+  return { id: row.id, type: row.type, ownerId: row.owner_id, textBytes: row.text_bytes, trashed: row.trashed };
 }
 
 /** A page's stored fields, `{key: value}`, for the changes that decide on them. */

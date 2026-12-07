@@ -5,7 +5,7 @@ import { describe, test } from "node:test";
 import pg from "pg";
 import { withScope, type Scope } from "../campaigns/scope.ts";
 import { provisionLogin, runSchemaOn } from "../db.ts";
-import { insertAccount, insertPage, ownerPool, scratchDatabase, TEST_APP_ROLE, testPool, testSettings } from "../itesting.ts";
+import { insertAccount, insertPage, insertPlayers, ownerPool, scratchDatabase, TEST_APP_ROLE, testPool, testSettings } from "../itesting.ts";
 
 /**
  * Milestone 4's tables, checks and change from milestone 3 as db/schema.sql
@@ -65,7 +65,14 @@ describe("milestone 4's tables and checks", () => {
       try {
         if (from === "milestone 3") await runFile(pool, await milestone3Schema());
         await runSchemaOn(pool, TEST_APP_ROLE);
-        if (from === "fresh") await runSchemaOn(pool, TEST_APP_ROLE);
+        if (from === "fresh") {
+          // The do block replaces milestone 3's audience check once: a second run leaves both checks as they are.
+          const checkIds = async () => (await pool.query<{ id: string }>("select oid::text as id from pg_constraint where conrelid = 'pages'::regclass and conname in ('pages_audience_check', 'pages_readers_check') order by conname")).rows.map((r) => r.id);
+          const first = await checkIds();
+          assert.equal(first.length, 2);
+          await runSchemaOn(pool, TEST_APP_ROLE);
+          assert.deepEqual(await checkIds(), first, "the second run rebuilds neither check");
+        }
         assert.equal((await pool.query("select database_format from server_facts")).rows[0]?.database_format, 1, from);
         const checks = await pool.query<{ name: string; def: string }>("select conname as name, pg_get_constraintdef(oid) as def from pg_constraint where conrelid = 'pages'::regclass and conname in ('pages_audience_check', 'pages_readers_check') order by 1");
         assert.deepEqual(checks.rows, [
@@ -81,25 +88,30 @@ describe("milestone 4's tables and checks", () => {
     }
   });
 
-  test("refuse an only-me page with readers, a chosen one without, readers on an only-you or party page, 501 readers, a history row of another campaign's page or past 500 readers, and two rows of one page with one seq", async () => {
+  test("refuse an only-me page with readers, a chosen one without, readers on an only-you or party page, 501 readers, a reader who is no Player of the page's campaign on an insert or a move (D-261207-2), a history row of another campaign's page or past 500 readers, and two rows of one page with one seq", async () => {
     const db = await scratchDatabase();
     const pool = ownerPool(db.url);
     try {
       await runSchemaOn(pool, TEST_APP_ROLE);
-      const [dm, player] = [await insertAccount(pool), await insertAccount(pool)];
+      const dm = await insertAccount(pool);
       const [one, two] = [randomUUID(), randomUUID()];
       await pool.query("insert into campaigns (id, name, created_by) values ($1, 'One', $3), ($2, 'Two', $3)", [one, two, dm]);
+      await pool.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $3, 'dm'), ($2, $3, 'dm')", [one, two, dm]);
+      // Every reader here is a Player of One, so each refusal below is the check's and not the trigger's.
+      const many = await insertPlayers(pool, one, 501);
+      const player = many[0]!;
       const page = (audience: string, owner: string | null, readers: string[]) =>
         errorOf(pool, "insert into pages (id, campaign_id, type, title, title_keys, audience, readers, owner_id, body) values ($1, $2, 'person', 'Mira', '{mira}', $3, $4, $5, '{}')", [randomUUID(), one, audience, readers, owner]);
-      const many = Array.from({ length: 501 }, () => randomUUID());
-      assert.equal((await page("author", player, [player])).code, CHECK, "an only-me page with readers");
-      assert.equal((await page("chosen", null, [])).code, CHECK, "a chosen page without readers");
-      assert.equal((await page("dms", null, [player])).code, CHECK, "readers on an only-you page");
-      assert.equal((await page("party", null, [player])).code, CHECK, "readers on a party page");
-      assert.equal((await page("chosen", null, many)).code, CHECK, "501 readers");
+      assert.equal((await page("author", player, [player])).constraint, "pages_readers_check", "an only-me page with readers");
+      assert.equal((await page("chosen", null, [])).constraint, "pages_readers_check", "a chosen page without readers");
+      assert.equal((await page("dms", null, [player])).constraint, "pages_readers_check", "readers on an only-you page");
+      assert.equal((await page("party", null, [player])).constraint, "pages_readers_check", "readers on a party page");
+      assert.equal((await page("chosen", null, many)).constraint, "pages_readers_check", "501 readers");
       assert.equal((await page("chosen", player, [player])).code, CHECK, "a shared page with an owner");
+      assert.equal((await page("chosen", null, [dm])).constraint, "pages_readers_players", "a DM named as a reader, by the owner too");
       const ok = await insertPage(pool, { campaign: one, createdBy: dm, audience: "chosen", readers: many.slice(0, 500) });
       const elsewhere = await insertPage(pool, { campaign: two, createdBy: dm });
+      assert.equal((await errorOf(pool, "update pages set campaign_id = $2 where id = $1", [ok, two])).constraint, "pages_readers_players", "a move to a campaign its readers are not Players of");
 
       const reveal = (campaign: string, pageId: string, seq: number, readers: string[] = []) =>
         pool.query("insert into reveals (campaign_id, page_id, id, from_audience, from_readers, to_audience, seq) values ($1, $2, $3, 'dms', $4, 'party', $5)", [campaign, pageId, randomUUID(), readers, seq]);

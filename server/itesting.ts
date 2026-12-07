@@ -205,6 +205,23 @@ export async function insertAccount(q: { query(text: string, values?: unknown[])
 }
 
 /**
+ * `count` accounts made in one statement, each a Player of the campaign,
+ * sorted. A reader list holds only current Players (D-261207-2), so a
+ * test that fills one to 500 needs that many.
+ */
+export async function insertPlayers(q: pg.Pool | pg.ClientBase, campaign: string, count: number): Promise<string[]> {
+  const { rows } = await q.query<{ id: string }>(
+    `with made as (
+       insert into users (id, email, display_name, password_hash)
+       select id, id::text || '@example.com', 'Test account', 'not-a-hash' from (select gen_random_uuid() as id from generate_series(1, $2::int)) s
+       returning id)
+     insert into campaign_members (campaign_id, account_id, role) select $1, id, 'player' from made returning account_id as id`,
+    [campaign, count],
+  );
+  return rows.map((r) => r.id).sort();
+}
+
+/**
  * Which refusal a statement met when Postgres answered SQLSTATE 42501,
  * which a row the policies refused and a privilege the role lacks share:
  * told apart by the routine that raised it, which no `lc_messages`

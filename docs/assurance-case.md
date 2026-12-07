@@ -904,13 +904,23 @@ The app follows the classic principles of Saltzer and Schroeder:
 - A Player who leaves, is removed or stops being a Player leaves every
   reader list in the campaign in the same transaction, through a trigger
   the app's database role cannot run or attach to a table of its own, and
-  a list left empty falls back to only you. So a removed or narrowed
-  member reads nothing that was shared with them from their next request,
-  and one who rejoins, or becomes a Player again, starts in no list
+  a list left empty falls back to only you. So a member who leaves or is
+  removed reads nothing of the campaign from their next request. One whose
+  role changes leaves every list and from then on reads what the new role
+  reads, so a Player made a Viewer still reads the party's pages and no
+  page shared with chosen Players. One who rejoins, or becomes a Player
+  again, starts in no list
   ([schema.sql](../db/schema.sql),
   [tests](../server/pages/history.itest.ts),
   [random checks](../server/pages/access.prop.itest.ts),
   [D-261206-3](design/m4-audiences.md#15-decisions)).
+- A reader list holds only current Players of its page's campaign, each
+  once. The database refuses any other ID a write puts in a list, a
+  Viewer's, a DM's, a stranger's or another campaign's member's, so no
+  role change later lets one of them read a page shared with chosen
+  Players ([schema.sql](../db/schema.sql),
+  [tests](../server/pages/access.itest.ts),
+  [D-261207-2](design/m4-audiences.md#15-decisions)).
 - A member who leaves or is removed holds a seat, and their only-me pages
   stay, read by no one, for 30 days. The app's database role cannot write
   those departures: a trigger records one, under a new ID, each time a
@@ -1055,9 +1065,9 @@ the content itself, these must not leak:
   holds answers nothing that reveals the reuse.
 - **Errors, limits and timing.** A request costs the same against a rate
   limit, and answers the same, whether or not hidden content changed. A
-  new page counts against its own audience's cap and daily budget, and a
-  write that grows page text against its own audience's bytes: the DMs'
-  pages, or the asker's own only-me pages. So a Player's `409 page_limit`,
+  new page counts against its writers' cap and daily budget, and a write
+  that grows page text against its writers' bytes: the DMs' pages whatever
+  their audience, or the asker's own only-me pages. So a Player's `409 page_limit`,
   `409 page_space` and daily `429` answer the same whatever pages the DMs
   or other members hold, and a DM's never count a Player's
   ([pages.ts](../server/pages/pages.ts),

@@ -61,12 +61,13 @@ export async function listMembers(q: Queryable, campaignId: string, accountId: s
 
 /**
  * Every campaign the account is a member of, holds a departure in, or is
- * named in by a page or a page count, in ascending ID order: those whose
- * rows an account's deletion writes. An account reads its own departures
- * in any scope (docs/design/m3-pages.md, section 5.11). A page it made or
- * moved to the trash outlives its departure, in a campaign whose pages the
- * policies no longer show it, so `hoard_named_campaigns()` reads those
- * (M3F-SEC-01).
+ * named in by a page, a page count or a change of a page's audience, in
+ * ascending ID order: those whose rows an account's deletion writes. An
+ * account reads its own departures in any scope (docs/design/m3-pages.md,
+ * section 5.11). A page it made or moved to the trash outlives its
+ * departure, in a campaign whose pages the policies no longer show it, and
+ * so does a change it made as a DM, so `hoard_named_campaigns()` reads
+ * those (M3F-SEC-01, OPUS-34).
  */
 async function deletionCampaigns(q: Queryable, accountId: string): Promise<string[]> {
   const { rows } = await q.query<{ id: string }>(
@@ -86,10 +87,11 @@ async function deletionCampaigns(q: Queryable, accountId: string): Promise<strin
  * promotion, a step-down and the trigger that keeps a DM all wait. Every
  * role counts, since a promotion of a Player could otherwise make the
  * account the only DM it was not when it was read. The campaigns where it
- * holds a departure, or whose pages name it, are locked too, in the same
- * order, so the cascade that deletes its only-me pages there, or clears
- * it as a page's maker or trasher, and the purge never cross
- * (docs/design/m3-pages.md, section 5.11, OPUS-22, M3F-SEC-01). Returns
+ * holds a departure, or whose pages or history name it, are locked too, in
+ * the same order, so the cascade that deletes its only-me pages there, or
+ * clears it as a page's maker or trasher or as a change's DM, and the
+ * purge never cross (docs/design/m3-pages.md, section 5.11, OPUS-22,
+ * M3F-SEC-01, OPUS-34). Returns
  * their IDs.
  */
 export async function lockMemberCampaigns(tx: Queryable, accountId: string): Promise<string[]> {

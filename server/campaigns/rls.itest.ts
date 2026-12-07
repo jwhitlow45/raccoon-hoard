@@ -196,6 +196,16 @@ describe("no scope reads nothing", () => {
     }
     // A change of history is put in whole and never changed, and only its triggers delete one or touch the totals (OPUS-25).
     assert.deepEqual(await grantsOf("reveals"), { select: true, insert: "campaign_id", update: null, delete: false });
+    const insertable = await owner.query<{ name: string }>(
+      `select a.attname as name from pg_attribute a where a.attrelid = 'public.reveals'::regclass and a.attnum > 0 and not a.attisdropped
+          and has_column_privilege($1, a.attrelid, a.attnum, 'INSERT') order by 1`,
+      [TEST_APP_ROLE],
+    );
+    assert.deepEqual(
+      insertable.rows.map((r) => r.name),
+      ["by_id", "campaign_id", "from_audience", "from_readers", "id", "item", "page_id", "seq", "to_audience", "to_readers"],
+      "every column of a change but its time, which the database sets",
+    );
     assert.deepEqual(await grantsOf("history_bytes"), { select: false, insert: null, update: null, delete: false });
     const none = await untouched(tables);
 

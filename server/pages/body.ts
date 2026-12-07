@@ -1,5 +1,4 @@
 import type { BodyJson } from "#shared/editor/check.ts";
-import type { Audience } from "#shared/pages.ts";
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
 import { applyLinks, linksRefused, planLinks, refusedTargets, type LinkPlan } from "./links.ts";
@@ -22,17 +21,17 @@ type Actor = { account: string; campaign: string };
 export type BodySave = { baseRev: number; saveId: string; doc: BodyJson; newLinks: Readonly<Record<string, string>> };
 
 /** What the save reads of its page before it writes. Never its text: answers come from project.ts. */
-type SavedPage = { bodyRev: number; bodySave: string | null; trashed: boolean; audience: Audience; ownerId: string | null; textBytes: number };
+type SavedPage = { bodyRev: number; bodySave: string | null; trashed: boolean; ownerId: string | null; textBytes: number };
 
 /** The page under the policies, or null when the scope reads no such page: missing, unreadable or another campaign's alike. */
 async function readPage(tx: Queryable, campaignId: string, pageId: string): Promise<SavedPage | null> {
-  const { rows } = await tx.query<{ body_rev: number; body_save: string | null; trashed: boolean; audience: Audience; owner_id: string | null; text_bytes: number }>(
-    `select p.body_rev, p.body_save, p.trashed_at is not null as trashed, p.audience, p.owner_id, p.text_bytes
+  const { rows } = await tx.query<{ body_rev: number; body_save: string | null; trashed: boolean; owner_id: string | null; text_bytes: number }>(
+    `select p.body_rev, p.body_save, p.trashed_at is not null as trashed, p.owner_id, p.text_bytes
        from pages p where p.campaign_id = $1 and p.id = $2`,
     [campaignId, pageId],
   );
   const row = rows[0];
-  return row ? { bodyRev: row.body_rev, bodySave: row.body_save, trashed: row.trashed, audience: row.audience, ownerId: row.owner_id, textBytes: row.text_bytes } : null;
+  return row ? { bodyRev: row.body_rev, bodySave: row.body_save, trashed: row.trashed, ownerId: row.owner_id, textBytes: row.text_bytes } : null;
 }
 
 /** Whether the page's body is this save's: its save ID at the revision after its base, so a retry answers as the first try did. */

@@ -172,14 +172,32 @@ describe("the catalog", () => {
 });
 
 describe("milestone 4's functions (docs/design/m4-audiences.md, section 12, Catalog and no scope)", () => {
-  /** Each trigger function milestone 4 adds, the table it runs for, how a copy of that table attaches it, and a statement on the copy that fires it. */
+  /**
+   * Each trigger function milestone 4 adds, the table it runs for, how a copy of that table attaches it, an insert
+   * of a row into the copy, and for a trigger on updates the update that fires it.
+   */
   const REVEAL = "insert into spoof (campaign_id, page_id, id, from_audience, to_audience, seq) values ($1, $2, gen_random_uuid(), 'dms', 'party', 1)";
-  const TRIGGERS = [
+  const TRIGGERS: ReadonlyArray<{ fn: string; table: string; on: string; each: string; fire: string; update?: string }> = [
     { fn: "hoard_trim_history", table: "reveals", on: "after insert", each: "for each row", fire: REVEAL },
     { fn: "hoard_history_gone", table: "reveals", on: "after delete", each: "referencing old table as gone for each statement", fire: REVEAL },
     { fn: "hoard_lock_history", table: "pages", on: "before delete", each: "for each row", fire: "insert into spoof (id, campaign_id, owner_id) values (gen_random_uuid(), $1, $2)" },
-    { fn: "hoard_forget_reader", table: "campaign_members", on: "after delete or update of role", each: "for each row", fire: "insert into spoof (campaign_id, account_id, role) values ($1, $2, 'player')" },
-  ] as const;
+    {
+      fn: "hoard_forget_reader",
+      table: "campaign_members",
+      on: "after delete or update of role",
+      each: "for each row",
+      fire: "insert into spoof (campaign_id, account_id, role) values ($1, $2, 'player')",
+      update: "update spoof set role = 'viewer'",
+    },
+    {
+      fn: "hoard_check_readers",
+      table: "pages",
+      on: "before insert or update of readers, campaign_id",
+      each: "for each row",
+      fire: "insert into spoof (id, campaign_id, audience, readers) values (gen_random_uuid(), $1, 'chosen', array[$2]::uuid[])",
+      update: "update spoof set readers = readers",
+    },
+  ];
 
   test("the viewer functions and hoard_owns_only_me() are definers the app's role executes, hoard_preview() is not, and the history and reader triggers are definers no one but the owner executes", async () => {
     const db = await scratchDatabase();
@@ -194,6 +212,7 @@ describe("milestone 4's functions (docs/design/m4-audiences.md, section 12, Cata
       );
       const row = (definer: boolean, app: boolean) => ({ definer, app, everyone: false });
       assert.deepEqual(Object.fromEntries(rows.map(({ name, ...rest }) => [name, rest])), {
+        hoard_check_readers: row(true, false),
         hoard_forget_reader: row(true, false),
         hoard_history_gone: row(true, false),
         hoard_lock_history: row(true, false),
@@ -242,16 +261,14 @@ describe("milestone 4's functions (docs/design/m4-audiences.md, section 12, Cata
         const ownerClient = await owner.connect();
         try {
           await ownerClient.query(`create temporary table spoof as select * from public.${t.table} with no data`);
+          // The spoofed rows name the real campaign and its Player, as an attack would. One goes in before the trigger, for the changes that fire it.
+          const values = [campaign, t.table === "reveals" ? page : player];
+          await ownerClient.query(t.fire, values);
           await ownerClient.query(attach);
           const refused = (err: { code?: string; message?: string }) => err.code === "42501" && new RegExp(`^${t.fn}\\(\\) runs only as the trigger on ${t.table}`).test(err.message ?? "");
-          // The spoofed rows name the real campaign and its Player, as an attack would.
-          if (t.on === "after insert") await assert.rejects(ownerClient.query(t.fire, [campaign, page]), refused, t.fn);
-          else {
-            await ownerClient.query(t.fire, [campaign, t.table === "reveals" ? page : player]);
-            const change = t.on.includes("update") ? "update spoof set role = 'viewer'" : "delete from spoof";
-            await assert.rejects(ownerClient.query(change), refused, t.fn);
-            if (t.on.includes("update")) await assert.rejects(ownerClient.query("delete from spoof"), refused, `${t.fn} on a delete`);
-          }
+          if (t.on.includes("insert")) await assert.rejects(ownerClient.query(t.fire, values), refused, `${t.fn} on an insert`);
+          if (t.update) await assert.rejects(ownerClient.query(t.update), refused, `${t.fn} on an update`);
+          if (t.on.includes("delete")) await assert.rejects(ownerClient.query("delete from spoof"), refused, `${t.fn} on a delete`);
         } finally {
           ownerClient.release(true);
         }
