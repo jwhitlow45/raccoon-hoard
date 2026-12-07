@@ -1,5 +1,5 @@
 import { ApiError } from "./api.ts";
-import { KEPT_TEXT_MAX, keptValue, type CopyDrafts, type CopyProps, type KeptField } from "./deviceStore.ts";
+import { editsChanging, KEPT_TEXT_MAX, keptValue, type CopyDrafts, type CopyProps, type KeptField } from "./deviceStore.ts";
 import { PAGE_REFUSED } from "./linkWords.ts";
 import { keptLabel, keptNames } from "./pageCopy.ts";
 import { OTHER_NAMES } from "#shared/pageTypes.ts";
@@ -275,9 +275,10 @@ function linkRefusedField(err: unknown): string | null {
  */
 export function namesKept(state: PageState, why: string): KeptField[] {
   if (state.names === null || state.server === null) return [];
-  const edits = namesEdits(state.namesBase, state.names);
-  // Adds first, then removes, as the page lists them.
-  return keptNames([...edits.filter((edit) => "add" in edit), ...edits.filter((edit) => "remove" in edit)], why);
+  // The per-key effect against the stored list, as every other kept-names path says it, so a respelling refused for good
+  // reads "Changing Ash to ASH" and never as an add and a remove. Adds and respellings go first, then removes, as the page lists them.
+  const edits = editsChanging(otherNamesOf(state.server), namesEdits(state.namesBase, state.names));
+  return keptNames([...edits.filter((edit) => !("remove" in edit)), ...edits.filter((edit) => "remove" in edit)], why);
 }
 
 /** A draft as a copy restored it to the store: the key, or the name, and the version the store gave it. */
