@@ -4,7 +4,7 @@ import { fieldOf, OTHER_NAMES, type PageType } from "#shared/pageTypes.ts";
 import { wellFormed } from "#shared/wellFormed.ts";
 import { ApiError } from "./api.ts";
 import type { SaveRequest } from "./autosave.ts";
-import { applyNames, changedNames, DRAFT_MAX, editsChanging, mergeNames, NAMES_MAX, namesEdits, ownEdits, withSent, type CopyDrafts, type CopyProps, type NamesEdit } from "./deviceStore.ts";
+import { applyNames, changedNames, DRAFT_MAX, editsChanging, mergeNames, NAMES_MAX, namesEdits, ownEdits, withSent, type CopyDrafts, type CopyProps, type KeptNameEdit, type NamesEdit } from "./deviceStore.ts";
 import { fieldGoneWords, PAGE_WORDS, pageReadWords, pageRefusal, textProblemWords, titleProblemWords } from "./pageWords.ts";
 import { saveFailure } from "./saveOutcome.ts";
 
@@ -189,7 +189,7 @@ export type PageState = {
    * second `names_changed` stopped. So no name the person typed goes
    * without a word (M4-NAMES-BASE). The copy takes them (`namesAsideKept`).
    */
-  namesAside: ReadonlyArray<{ edit: NamesEdit; why: string }>;
+  namesAside: ReadonlyArray<{ edit: KeptNameEdit; why: string }>;
   /**
    * Why the Other names wait, read only, showing `list` (D-261202-42): a
    * copy of this page on the device holds that list and this screen has not

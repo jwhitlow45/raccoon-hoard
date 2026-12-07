@@ -10,6 +10,7 @@ import { DeviceStore, propertiesInput, type CopyProps, type Edits, type Guard, t
 import { holdsAsync, MemoryStorage, QueueLock, testMark } from "./deviceTesting.ts";
 import { EpochKeeper } from "./epoch.ts";
 import { keptNames, withKept } from "./pageCopy.ts";
+import { keptFieldWords } from "./editorWords.ts";
 import { editsChanging } from "./deviceStore.ts";
 import { initialPage, NAMES_MAX, namesLocked, namesOf, nextToSend, reducePage, requestOf, unsentProperties, type Op, type Outcome, type PageEvent, type PageState, type Request } from "./pageState.ts";
 import { PAGE_WORDS } from "./pageWords.ts";
@@ -472,9 +473,50 @@ test("OPUS-7: a second refusal keeps apart only what the stored list lacks, once
 test("OPUS-7: the edits kept apart are those that would change the stored list, one a name", () => {
   assert.deepEqual(
     editsChanging(["Vell", "Mira"], [{ remove: "Ash" }, { add: "Vell" }, { add: "Corin" }, { add: "corin" }, { remove: "Mira" }, { remove: "mira" }]),
-    [{ add: "Corin" }, { remove: "Mira" }],
+    [{ add: "corin" }, { remove: "Mira" }],
+    "each name as the edits leave it, the last spelling winning",
   );
 });
+
+test("ASTRA-06, OPUS-9: a respelling is kept apart as a respelling, never a removal, and nothing when the stored list already has the spelling", () => {
+  assert.deepEqual(editsChanging(["Ash", "Vell", "Corin"], [{ remove: "Ash" }, { add: "ASH" }]), [{ respell: "Ash", to: "ASH" }]);
+  assert.deepEqual(editsChanging(["ASH", "Vell"], [{ remove: "Ash" }, { add: "ASH" }]), []);
+  assert.deepEqual(editsChanging(["Vell"], [{ remove: "Ash" }, { add: "ASH" }]), [{ add: "ASH" }], "a name the stored list lacks is an add");
+  const [kept] = keptNames([{ respell: "Ash", to: "ASH" }], PAGE_WORDS.namesChanged);
+  assert.deepEqual(kept, { key: "other_names+ash", label: "Other names", value: "ASH", respelled: "Ash", why: PAGE_WORDS.namesChanged });
+  assert.equal(
+    keptFieldWords("Other names", "person", PAGE_WORDS.namesChanged, false, undefined, "ASH", "Ash"),
+    "Changing Ash to ASH in Other names wasn't saved. Other names changed on another device. Check them, then add yours again. It's kept on this device.",
+  );
+});
+
+for (const [name, base, first, merged, second] of [
+  ["ASTRA-06's", ["Ash"], ["Ash", "Vell"], ["Vell", "ASH"], ["Ash", "Vell", "Corin"]],
+  ["OPUS-9's", ["Ash", "Vell"], ["Ash", "Vell", "Mira"], ["Vell", "Mira", "ASH"], ["Ash", "Vell", "Mira", "Corin"]],
+] as const) {
+  test(`${name} sequence: a respelling met by a second refusal is kept apart as that respelling`, () => {
+    const server = new Server();
+    server.names = [...base];
+    const a = new Screen(server, "screen A");
+    a.dispatch({ type: "read" });
+    a.send();
+    a.deliver("ok");
+    a.remove(0);
+    a.add("ASH");
+    server.names = [...first];
+    a.send();
+    a.deliver("ok");
+    assert.deepEqual(a.state.names, merged, "the merge respells");
+    server.names = [...second];
+    a.send();
+    a.deliver("ok");
+    assert.equal(a.state.namesError, PAGE_WORDS.namesChanged);
+    assert.deepEqual(
+      a.state.namesAside.map(({ edit }) => edit),
+      [{ respell: "Ash", to: "ASH" }],
+    );
+  });
+}
 
 test("a copy's properties sent with the names go again with them after the merge, then without them after a second refusal", () => {
   const server = new Server();
@@ -552,9 +594,10 @@ class Device {
   readonly name: string;
   /** Each key this device's person touched, and their last edit of it. */
   readonly touched = new Set<string>();
-  readonly last = new Map<string, "add" | "remove">();
-  /** Keys the device kept apart with words, as values to make again. */
-  readonly reported = new Set<string>();
+  /** Each key's last edit by this device's person: the spelling they left, or null for a removal. */
+  readonly last = new Map<string, string | null>();
+  /** The values the device's copy keeps apart now, with their words, by the name's key. */
+  readonly reported = new Map<string, KeptField[]>();
   screen: Screen | null = null;
   guard: Guard | null = null;
   #tokens = 0;
@@ -669,7 +712,10 @@ class Device {
    */
   #noteKept(): void {
     this.reported.clear();
-    for (const k of this.store.record(ACCOUNT, PAGE_ID)?.edits?.kept ?? []) this.reported.add(matchKey(String(k.value ?? k.removed ?? "")));
+    for (const k of this.store.record(ACCOUNT, PAGE_ID)?.edits?.kept ?? []) {
+      const key = matchKey(String(k.value ?? k.removed ?? ""));
+      this.reported.set(key, [...(this.reported.get(key) ?? []), k]);
+    }
   }
 
   /** The page closes or reloads: a request out is stored or not, its answer lost, and the copy stays as last written. */
@@ -687,7 +733,7 @@ class Device {
     this.guard = null;
   }
 
-  edit(kind: "add" | "remove", n: number): void {
+  edit(kind: "add" | "remove" | "respell", n: number): void {
     const screen = this.screen;
     if (screen === null || screen.state.view !== "ready" || namesLocked(screen.state)) return;
     const shown = namesOf(screen.state);
@@ -697,12 +743,22 @@ class Device {
       const name = NAMES[n % NAMES.length]!;
       if (shown.some((s) => matchKey(s) === matchKey(name)) || shown.length >= NAMES_MAX) return;
       screen.add(name);
-      if (namesOf(screen.state).some((s) => s === name)) this.last.set(matchKey(name), "add");
+      if (namesOf(screen.state).some((s) => s === name)) this.last.set(matchKey(name), name);
+    } else if (kind === "respell") {
+      // Remove a name, then add it again spelled another way: one name, its spelling changed (round 3, ASTRA-06).
+      if (shown.length === 0 || screen.state.nameDraft !== null) return;
+      const name = shown[n % shown.length]!;
+      const to = name === name.toUpperCase() ? name.toLowerCase() : name.toUpperCase();
+      if (to === name) return;
+      screen.remove(n);
+      this.last.set(matchKey(name), null);
+      screen.add(to);
+      if (namesOf(screen.state).some((s) => s === to)) this.last.set(matchKey(to), to);
     } else {
       if (shown.length === 0) return;
       const name = shown[n % shown.length]!;
       screen.remove(n);
-      this.last.set(matchKey(name), "remove");
+      this.last.set(matchKey(name), null);
     }
   }
 
@@ -763,7 +819,7 @@ function noSilentLoss(name: string, touched: ReadonlySet<string>, before: readon
 }
 
 type Step =
-  | { e: "edit"; d: number; kind: "add" | "remove"; n: number }
+  | { e: "edit"; d: number; kind: "add" | "remove" | "respell"; n: number }
   | { e: "send"; d: number; how: "ok" | "lost" | "dropped"; strip: boolean }
   | { e: "title"; d: number }
   | { e: "reload"; d: number; landed: boolean }
@@ -773,7 +829,7 @@ type Step =
   | { e: "other"; n: number; remove: boolean };
 
 const STEP: fc.Arbitrary<Step> = fc.oneof(
-  { weight: 5, arbitrary: fc.record({ e: fc.constant("edit" as const), d: fc.nat({ max: 1 }), kind: fc.constantFrom<"add" | "remove">("add", "add", "remove"), n: fc.nat({ max: NAMES.length - 1 }) }) },
+  { weight: 5, arbitrary: fc.record({ e: fc.constant("edit" as const), d: fc.nat({ max: 1 }), kind: fc.constantFrom<"add" | "remove" | "respell">("add", "add", "remove", "respell"), n: fc.nat({ max: NAMES.length - 1 }) }) },
   { weight: 8, arbitrary: fc.record({ e: fc.constant("send" as const), d: fc.nat({ max: 1 }), how: fc.constantFrom<"ok" | "lost" | "dropped">("ok", "ok", "lost", "dropped"), strip: fc.boolean() }) },
   { weight: 1, arbitrary: fc.record({ e: fc.constant("title" as const), d: fc.nat({ max: 1 }) }) },
   { weight: 2, arbitrary: fc.record({ e: fc.constant("reload" as const), d: fc.nat({ max: 1 }), landed: fc.boolean() }) },
@@ -848,9 +904,13 @@ async function runDevices(steps: readonly Step[], initial: readonly string[] = [
   for (const d of devices) {
     const other = devices.find((o) => o !== d)!;
     for (const [key, edit] of d.last) {
-      if (third.has(key) || other.touched.has(key) || d.reported.has(key)) continue;
-      const present = server.names.some((n) => matchKey(n) === key);
-      assert.equal(present, edit === "add", `${d.name}'s person last ${edit === "add" ? "added" : "removed"} ${key}, which the server ${present ? "holds" : "lost"} without a word`);
+      if (third.has(key) || other.touched.has(key)) continue;
+      const stored = server.names.find((n) => matchKey(n) === key) ?? null;
+      if (stored === edit) continue;
+      // The stored list is not as the person left the name, so a kept value must say what they did: their removal, or
+      // the spelling they left, as an add or a respelling, never a removal of a name they respelled (round 3, ASTRA-06).
+      const said = (d.reported.get(key) ?? []).some((k) => (edit === null ? k.removed !== undefined : k.value === edit));
+      assert.ok(said, edit === null ? `${d.name}'s person last removed ${key}, which the server holds without a word` : `${d.name}'s person last left ${key} as ${edit}, which the server holds as ${stored} without a word that says so`);
     }
   }
 }
@@ -873,7 +933,7 @@ const SHORT = NAMES.flatMap((n, i) => (n.length <= 20 ? [i] : []));
  */
 const HOT_KEYS: fc.Arbitrary<Step> = fc.oneof(
   // Only device A's person edits the long names, so each stays one person's to check.
-  { weight: 4, arbitrary: fc.record({ e: fc.constant("edit" as const), d: fc.constant(0), kind: fc.constantFrom<"add" | "remove">("add", "remove", "remove"), n: fc.constantFrom(...LONG) }) },
+  { weight: 4, arbitrary: fc.record({ e: fc.constant("edit" as const), d: fc.constant(0), kind: fc.constantFrom<"add" | "remove" | "respell">("add", "remove", "remove", "respell"), n: fc.constantFrom(...LONG) }) },
   { weight: 8, arbitrary: fc.record({ e: fc.constant("send" as const), d: fc.constantFrom(0, 0, 0, 1), how: fc.constantFrom<"ok" | "lost" | "dropped">("ok", "ok", "ok", "dropped"), strip: fc.constant(false) }) },
   { weight: 1, arbitrary: fc.record({ e: fc.constant("close" as const), d: fc.constantFrom(0, 1), landed: fc.boolean() }) },
   { weight: 1, arbitrary: fc.record({ e: fc.constant("open" as const), d: fc.constantFrom(0, 1) }) },
@@ -889,7 +949,7 @@ test("long names that share a start, refused together, each stay kept apart with
 
 /** Then titles in a copy that another tab writes over during the background sender's recording write (ASTRA-03). */
 const HOT_TITLES: fc.Arbitrary<Step> = fc.oneof(
-  { weight: 3, arbitrary: fc.record({ e: fc.constant("edit" as const), d: fc.nat({ max: 1 }), kind: fc.constantFrom<"add" | "remove">("add", "remove"), n: fc.constantFrom(...LONG) }) },
+  { weight: 3, arbitrary: fc.record({ e: fc.constant("edit" as const), d: fc.nat({ max: 1 }), kind: fc.constantFrom<"add" | "remove" | "respell">("add", "remove", "respell"), n: fc.constantFrom(...LONG) }) },
   { weight: 6, arbitrary: fc.record({ e: fc.constant("send" as const), d: fc.nat({ max: 1 }), how: fc.constantFrom<"ok" | "lost" | "dropped">("ok", "ok", "dropped"), strip: fc.boolean() }) },
   { weight: 3, arbitrary: fc.record({ e: fc.constant("title" as const), d: fc.nat({ max: 1 }) }) },
   { weight: 2, arbitrary: fc.record({ e: fc.constant("close" as const), d: fc.nat({ max: 1 }), landed: fc.boolean() }) },

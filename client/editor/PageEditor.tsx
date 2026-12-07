@@ -1099,7 +1099,7 @@ function KeptLine({ field, type, drop }: { field: KeptField; type: PageType; dro
   const cleared = field.value === null;
   // An Other name kept apart to add again (`keptNames()`), said by its name.
   const added = field.key.startsWith(`${OTHER_NAMES}+`) && typeof field.value === "string" ? field.value : undefined;
-  const words = keptFieldWords(field.label, type, field.why, cleared, field.removed, added);
+  const words = keptFieldWords(field.label, type, field.why, cleared, field.removed, added, field.respelled);
   return (
     <Line
       actions={

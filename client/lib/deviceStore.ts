@@ -49,7 +49,8 @@ export type Guard = { readonly account: string; readonly page: string; readonly 
  * a clear: a field emptied, or, with `removed`, an Other name that was to
  * be removed (M3D-R4-OPUS-4).
  */
-export type KeptField = { key: string; label: string; value: string | number | null; why?: string; removed?: string };
+/** A value kept apart. `removed` names an Other name to remove, and `respelled` the stored spelling of one `value` respells. */
+export type KeptField = { key: string; label: string; value: string | number | null; why?: string; removed?: string; respelled?: string };
 
 /**
  * The longest key of a value kept apart: a field's key is at most 32, and a
@@ -189,21 +190,40 @@ export function ownEdits(base: readonly string[], sent: ReadonlyArray<readonly s
   return edits;
 }
 
+/** An Other names edit kept apart after a refusal: an add, a remove, or a name the stored list holds in another spelling. */
+export type KeptNameEdit = NamesEdit | { respell: string; to: string };
+
 /**
- * The edits that would change `stored`, one for each name: an add whose
- * name `stored` lacks and a remove whose name it holds, by key, each taken
- * against `stored` as it is. What is kept apart after a refusal says only
- * what the stored list does not already have (round 2, OPUS-7).
+ * What `edits` would still change in `stored`, one for each name, in the
+ * order the names were first edited: the edits' combined effect on each
+ * name, by key, set against the stored list. A name they leave out that
+ * `stored` holds is a remove of its stored spelling, a name they leave in
+ * that `stored` lacks is an add, and one `stored` holds in another
+ * spelling is a respelling, never a bare remove (round 3, ASTRA-06,
+ * OPUS-9). A name `stored` already holds as they leave it changes nothing.
+ * So what is kept apart after a refusal says only what the stored list
+ * does not already have (round 2, OPUS-7).
  */
-export function editsChanging(stored: readonly string[], edits: readonly NamesEdit[]): NamesEdit[] {
-  const out: NamesEdit[] = [];
+export function editsChanging(stored: readonly string[], edits: readonly NamesEdit[]): KeptNameEdit[] {
+  const order: string[] = [];
+  const left = new Map<string, string | null>();
   for (const edit of edits) {
-    const name = "add" in edit ? edit.add : edit.remove;
-    const holds = stored.some((n) => sameName(n, name));
-    if (("add" in edit ? holds : !holds) || out.some((e) => sameName("add" in e ? e.add : e.remove, name))) continue;
-    out.push(edit);
+    const key = nameKeyOf("add" in edit ? edit.add : edit.remove);
+    if (!left.has(key)) order.push(key);
+    left.set(key, "add" in edit ? edit.add : null);
   }
-  return out;
+  return order.flatMap((key): KeptNameEdit[] => {
+    const now = stored.find((n) => nameKeyOf(n) === key);
+    const wanted = left.get(key) ?? null;
+    if (wanted === null) return now === undefined ? [] : [{ remove: now }];
+    if (now === undefined) return [{ add: wanted }];
+    return now === wanted ? [] : [{ respell: now, to: wanted }];
+  });
+}
+
+/** A name's identity among Other names: its key, or, for a name of no letters or digits, `=` and the name as written. */
+function nameKeyOf(name: string): string {
+  return matchKey(name) || `=${name}`;
 }
 
 /** Two Other names are one by their key, or, for a name of no letters or digits, whose key is empty, as written. */
@@ -313,7 +333,7 @@ const EditsShape = z.object({
     })
     .nullable()
     .optional(),
-  kept: z.array(z.object({ key: z.string().max(KEPT_KEY_MAX), label: z.string().max(200), value: z.union([z.string().max(KEPT_TEXT_MAX), z.number(), z.null()]), why: z.string().max(400).optional(), removed: z.string().max(1_024).optional() })).max(MAX_KEPT),
+  kept: z.array(z.object({ key: z.string().max(KEPT_KEY_MAX), label: z.string().max(200), value: z.union([z.string().max(KEPT_TEXT_MAX), z.number(), z.null()]), why: z.string().max(400).optional(), removed: z.string().max(1_024).optional(), respelled: z.string().max(1_024).optional() })).max(MAX_KEPT),
   lines: z.array(z.string().max(400)).max(MAX_LINES),
   stuck: z.enum(["conflict", "read_only", "archived", "trashed", "refused"]).nullable(),
 });
