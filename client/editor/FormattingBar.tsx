@@ -8,6 +8,7 @@ import type { Audience, MatchRow } from "#shared/pages.ts";
 import type { PageType } from "#shared/pageTypes.ts";
 import { Button } from "../components/Button.tsx";
 import { fieldStyle } from "../components/Field.tsx";
+import { Icon, type BarIconName } from "../components/Icon.tsx";
 import { MarkedName } from "../components/MarkedName.tsx";
 import { PageMenuList, useMenuCombobox } from "../components/PageMenuList.tsx";
 import { linkProblemWords } from "../lib/editorWords.ts";
@@ -16,9 +17,10 @@ import { LINK_WORDS } from "../lib/linkWords.ts";
 import { PageMenu, rememberType } from "../lib/pageMenu.ts";
 import { markOf, pageRefusal } from "../lib/pageWords.ts";
 import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
-import { BLOCKS, makeBlock, TEXT_STYLES, type BlockKey } from "./blocks.ts";
+import { BLOCKS, makeBlock, TEXT_STYLES, type BlockItem, type BlockKey } from "./blocks.ts";
 import { insertLinkedAddress, insertLinkedPage } from "./content.ts";
 import type { LinkView } from "./linkView.ts";
+import { useTooltip } from "./useTooltip.tsx";
 
 /** What the link field needs to link a page as well as an address (section 5.7): the page's links, its calls, and whether a page can be made here. */
 export type BarLinks = { view: LinkView; calls: LinkCalls; canCreate: boolean; audience: Audience; open: (pageId: string) => void };
@@ -26,7 +28,8 @@ export type BarLinks = { view: LinkView; calls: LinkCalls; canCreate: boolean; a
 /*
  * The formatting bar (docs/design/m3-pages.md, sections 5.4 and 8,
  * Appendix G): **Undo**, **Redo**, the text style, bold, italic, the three
- * lists, quote, link, table and divider, each by its words. It sits above
+ * lists, quote, link, table and divider, each button an icon with its
+ * words as its name and in a tooltip (D-261207-1). It sits above
  * the body on a laptop, where it sticks to the window's top as the page
  * scrolls, and above the keyboard on a phone, following the visual
  * viewport. Its buttons wrap onto another row when they do not fit, so
@@ -128,9 +131,9 @@ export function FormattingBar({ editor, narrow, focused, links, cover }: { edito
       >
         {showLink && <LinkRow editor={editor} href={state.link ? state.href : ""} handle={state.pageLink ? state.handle : null} links={links} editing={linkOpen} close={() => setLinkOpen(false)} edit={() => setLinkOpen(true)} />}
         {state.table && <TableRow editor={editor} />}
-        <div style={buttonRow}>
-          <BarButton label="Undo" disabled={!state.canUndo} onMouseDown={keep} onClick={() => editor.chain().focus().undo().run()} />
-          <BarButton label="Redo" disabled={!state.canRedo} onMouseDown={keep} onClick={() => editor.chain().focus().redo().run()} />
+        <div style={iconRow}>
+          <BarButton icon="undo-2" label="Undo" beside={narrow} disabled={!state.canUndo} onMouseDown={keep} onClick={() => editor.chain().focus().undo().run()} />
+          <BarButton icon="redo-2" label="Redo" beside={narrow} disabled={!state.canRedo} onMouseDown={keep} onClick={() => editor.chain().focus().redo().run()} />
           <select
             aria-label="Text style"
             value={state.style}
@@ -138,7 +141,7 @@ export function FormattingBar({ editor, narrow, focused, links, cover }: { edito
               const item = TEXT_STYLES.find((b) => b.key === e.target.value);
               if (item) makeBlock(editor, item);
             }}
-            style={{ ...fieldStyle, width: "auto", flex: "0 0 auto", minHeight: touch }}
+            style={{ ...fieldStyle, width: "auto", flex: "0 0 auto", minHeight: touch, marginInline: space(1) }}
           >
             {TEXT_STYLES.map((b) => (
               <option key={b.key} value={b.key}>
@@ -146,15 +149,19 @@ export function FormattingBar({ editor, narrow, focused, links, cover }: { edito
               </option>
             ))}
           </select>
-          <BarButton label="Bold" pressed={state.bold} onMouseDown={keep} onClick={() => editor.chain().focus().toggleBold().run()} style={{ fontWeight: weight.bold }} />
-          <BarButton label="Italic" pressed={state.italic} onMouseDown={keep} onClick={() => editor.chain().focus().toggleItalic().run()} style={{ fontStyle: "italic" }} />
-          {BLOCKS.filter((b) => !TEXT_STYLES.includes(b) && b.key !== "table" && b.key !== "divider").map((b) => (
-            <BarButton key={b.key} label={b.label} pressed={state.active[b.key]} onMouseDown={keep} onClick={() => makeBlock(editor, b)} />
-          ))}
-          <BarButton label="Link" pressed={state.link || state.pageLink || linkOpen} onMouseDown={keep} onClick={() => setLinkOpen(!linkOpen)} />
-          {BLOCKS.filter((b) => b.key === "table" || b.key === "divider").map((b) => (
-            <BarButton key={b.key} label={b.label} onMouseDown={keep} onClick={() => makeBlock(editor, b)} />
-          ))}
+          <BarButton icon="bold" label="Bold" beside={narrow} pressed={state.bold} onMouseDown={keep} onClick={() => editor.chain().focus().toggleBold().run()} />
+          <BarButton icon="italic" label="Italic" beside={narrow} pressed={state.italic} onMouseDown={keep} onClick={() => editor.chain().focus().toggleItalic().run()} />
+          {BLOCKS.filter(hasIcon)
+            .filter((b) => b.key !== "table" && b.key !== "divider")
+            .map((b) => (
+              <BarButton key={b.key} icon={BLOCK_ICONS[b.key]} label={b.label} beside={narrow} pressed={state.active[b.key]} onMouseDown={keep} onClick={() => makeBlock(editor, b)} />
+            ))}
+          <BarButton icon="link" label="Link" beside={narrow} pressed={state.link || state.pageLink || linkOpen} onMouseDown={keep} onClick={() => setLinkOpen(!linkOpen)} />
+          {BLOCKS.filter(hasIcon)
+            .filter((b) => b.key === "table" || b.key === "divider")
+            .map((b) => (
+              <BarButton key={b.key} icon={BLOCK_ICONS[b.key]} label={b.label} beside={narrow} onMouseDown={keep} onClick={() => makeBlock(editor, b)} />
+            ))}
         </div>
       </div>
     </>
@@ -164,26 +171,90 @@ export function FormattingBar({ editor, narrow, focused, links, cover }: { edito
 /** The bar's buttons and the table's menu, which wrap rather than scroll sideways, so every button is in sight. */
 const buttonRow: CSSProperties = { display: "flex", flexWrap: "wrap", gap: space(1), padding: space(1) };
 
-function BarButton({ label, pressed, style, ...rest }: { label: string; pressed?: boolean; disabled?: boolean; style?: CSSProperties; onClick: () => void; onMouseDown?: (e: { preventDefault: () => void }) => void }) {
+/**
+ * The bar's own row of icons, with no gap between their 44 px targets,
+ * since each icon already stands in room of its own. So the whole bar
+ * fits one row on a laptop and two at 320 px, rather than leaving
+ * Divider alone on a row of its own.
+ */
+const iconRow: CSSProperties = { ...buttonRow, gap: 0 };
+
+/** The blocks the bar has a button for, each with its icon. The text styles are the select's. */
+const BLOCK_ICONS = { bulletList: "list", orderedList: "list-ordered", taskList: "list-todo", blockquote: "quote", table: "table", divider: "minus" } as const satisfies Partial<Record<BlockKey, BarIconName>>;
+
+type IconBlock = BlockItem & { key: keyof typeof BLOCK_ICONS };
+
+function hasIcon(block: BlockItem): block is IconBlock {
+  return block.key in BLOCK_ICONS;
+}
+
+/**
+ * One of the bar's buttons: its icon alone, with its words as its name and
+ * in a tooltip (D-261207-1). Undo and Redo with nothing to take back stay
+ * focusable and named, `aria-disabled` rather than `disabled`, so their
+ * names still show on hover, focus and a long press, and a click does
+ * nothing. A long press is for the name, so it neither selects nor calls
+ * up the system's menu.
+ */
+function BarButton({ icon, label, beside, pressed, disabled = false, onClick, onMouseDown }: { icon: BarIconName; label: string; beside: boolean; pressed?: boolean; disabled?: boolean; onClick: () => void; onMouseDown: (e: { preventDefault: () => void }) => void }) {
+  const tooltip = useTooltip(label, beside);
+  return (
+    <>
+      <button
+        type="button"
+        aria-label={label}
+        aria-pressed={pressed}
+        aria-disabled={disabled || undefined}
+        {...tooltip.anchor}
+        onMouseDown={onMouseDown}
+        onClick={() => {
+          if (!disabled) onClick();
+        }}
+        style={{
+          cursor: disabled ? "default" : "pointer",
+          flex: "0 0 auto",
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          minHeight: touch,
+          minWidth: touch,
+          padding: 0,
+          borderRadius: radius.md,
+          border: `1px solid ${pressed ? color.controlBorder : "transparent"}`,
+          background: pressed ? color.surfaceRaised : "transparent",
+          color: disabled ? color.textMuted : color.text,
+          userSelect: "none",
+          WebkitTouchCallout: "none",
+        }}
+      >
+        <Icon name={icon} size={20} />
+      </button>
+      {tooltip.tip}
+    </>
+  );
+}
+
+/** A button of the table's menu, by its words, as Appendix G gives them. */
+function TableButton({ label, disabled, onClick }: { label: string; disabled: boolean; onClick: () => void }) {
   return (
     <button
       type="button"
-      aria-pressed={pressed}
-      {...rest}
+      disabled={disabled}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={onClick}
       style={{
-        cursor: rest.disabled ? "default" : "pointer",
+        cursor: disabled ? "default" : "pointer",
         flex: "0 0 auto",
         minHeight: touch,
         minWidth: touch,
         padding: `0 ${space(2.5)}px`,
         borderRadius: radius.md,
-        border: `1px solid ${pressed ? color.controlBorder : "transparent"}`,
-        background: pressed ? color.surfaceRaised : "transparent",
-        color: rest.disabled ? color.textMuted : color.text,
+        border: "1px solid transparent",
+        background: "transparent",
+        color: disabled ? color.textMuted : color.text,
         fontSize: font.small,
         fontWeight: weight.strong,
         whiteSpace: "nowrap",
-        ...style,
       }}
     >
       {label}
@@ -459,9 +530,7 @@ function TableRow({ editor }: { editor: Editor }) {
     ["Delete column", () => editor.chain().focus().deleteColumn().run(), true],
     ["Delete table", () => editor.chain().focus().deleteTable().run(), true],
   ];
-  const children: ReactNode[] = items.map(([label, run, allowed]) => (
-    <BarButton key={label} label={label} disabled={!allowed} onMouseDown={(e) => e.preventDefault()} onClick={() => allowed && run()} />
-  ));
+  const children: ReactNode[] = items.map(([label, run, allowed]) => <TableButton key={label} label={label} disabled={!allowed} onClick={() => allowed && run()} />);
   return (
     <div role="group" aria-label="Table" style={{ ...buttonRow, borderBottom: `1px solid ${color.border}` }}>
       {children}

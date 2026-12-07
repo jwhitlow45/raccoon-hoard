@@ -2,15 +2,24 @@ import type { ReactNode } from "react";
 import { MARK_SHAPES, type Shape } from "./markIcons.ts";
 
 /**
- * The few icons the shell draws. They are Lucide's, path data copied from
+ * The few icons the app draws. They are Lucide's, path data copied from
  * version 0.525.0 (lucide.dev) and credited in CREDITS.md, because the app
  * ships only existing, openly licensed art (CONTRIBUTING.md, Art). Each
  * keeps Lucide's name, except close, which is Lucide's `x`. A new icon comes
  * from the same set, in its 24 unit box and 2 px round stroke, so they read
  * as one. Each takes the color of the text around it, and none is the only
  * way a meaning is shown: each sits beside its words.
+ *
+ * The formatting bar is the exception (D-261207-1): its buttons show their
+ * icons alone, with their words on hover, which keeps the bar short above
+ * a phone's keyboard. The words are not gone. Each is its button's
+ * accessible name, and shows in a tooltip on hover, on keyboard focus and
+ * on a long press (editor/useTooltip.tsx), since a phone has no hover.
  */
-export type IconName = "lock" | "eye" | "menu" | "close" | "skull" | "shield-off" | "circle-question-mark" | "ellipsis";
+export type IconName = "lock" | "eye" | "menu" | "close" | "skull" | "shield-off" | "circle-question-mark" | "ellipsis" | BarIconName;
+
+/** The formatting bar's icons, one for each of its buttons. */
+export type BarIconName = "undo-2" | "redo-2" | "bold" | "italic" | "list" | "list-ordered" | "list-todo" | "quote" | "link" | "table" | "minus";
 
 /** The Status marks' shapes as elements, from markIcons.ts, which the editor's links draw from too. */
 function shapes(list: readonly Shape[]): ReactNode {
@@ -53,6 +62,79 @@ const PATHS: Record<IconName, ReactNode> = {
       <circle cx="5" cy="12" r="1" />
     </>
   ),
+  // The formatting bar's buttons (docs/design/m3-pages.md, Appendix G), each named in its tooltip.
+  "undo-2": (
+    <>
+      <path d="M9 14 4 9l5-5" />
+      <path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11" />
+    </>
+  ),
+  "redo-2": (
+    <>
+      <path d="m15 14 5-5-5-5" />
+      <path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13" />
+    </>
+  ),
+  bold: <path d="M6 12h9a4 4 0 0 1 0 8H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7a4 4 0 0 1 0 8" />,
+  italic: (
+    <>
+      <line x1="19" x2="10" y1="4" y2="4" />
+      <line x1="14" x2="5" y1="20" y2="20" />
+      <line x1="15" x2="9" y1="4" y2="20" />
+    </>
+  ),
+  list: (
+    <>
+      <path d="M3 12h.01" />
+      <path d="M3 18h.01" />
+      <path d="M3 6h.01" />
+      <path d="M8 12h13" />
+      <path d="M8 18h13" />
+      <path d="M8 6h13" />
+    </>
+  ),
+  "list-ordered": (
+    <>
+      <path d="M10 12h11" />
+      <path d="M10 18h11" />
+      <path d="M10 6h11" />
+      <path d="M4 10h2" />
+      <path d="M4 6h1v4" />
+      <path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1" />
+    </>
+  ),
+  // A box to tick and a ticked one, for Checklist.
+  "list-todo": (
+    <>
+      <rect x="3" y="5" width="6" height="6" rx="1" />
+      <path d="m3 17 2 2 4-4" />
+      <path d="M13 6h8" />
+      <path d="M13 12h8" />
+      <path d="M13 18h8" />
+    </>
+  ),
+  quote: (
+    <>
+      <path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z" />
+      <path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z" />
+    </>
+  ),
+  link: (
+    <>
+      <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+      <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+    </>
+  ),
+  table: (
+    <>
+      <path d="M12 3v18" />
+      <rect width="18" height="18" x="3" y="3" rx="2" />
+      <path d="M3 9h18" />
+      <path d="M3 15h18" />
+    </>
+  ),
+  // A rule across the text, for Divider. Lucide tags `minus` as a divider and horizontal rule.
+  minus: <path d="M5 12h14" />,
 };
 
 export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {

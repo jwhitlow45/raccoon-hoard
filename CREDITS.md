@@ -133,7 +133,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 The icons in `client/components/Icon.tsx` are path data copied from [Lucide](https://github.com/lucide-icons/lucide) ([lucide.dev](https://lucide.dev)), version 0.525.0, used under the ISC License. The app does not ship the Lucide package. The icons copied, by Lucide's names:
 
-`circle-question-mark`, `ellipsis`, `eye`, `lock`, `menu`, `shield-off`, `skull`, `x`.
+`bold`, `circle-question-mark`, `ellipsis`, `eye`, `italic`, `link`, `list`, `list-ordered`, `list-todo`, `lock`, `menu`, `minus`, `quote`, `redo-2`, `shield-off`, `skull`, `table`, `undo-2`, `x`.
 
 ```
 ISC License
@@ -153,7 +153,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
-Lucide's license credits the icons it derived from Feather to Feather's own MIT License. Of the icons copied here, `circle-question-mark`, `ellipsis`, `lock`, `shield-off` and `x` are derived from Feather.
+Lucide's license credits the icons it derived from Feather to Feather's own MIT License. Of the icons copied here, `bold`, `circle-question-mark`, `ellipsis`, `italic`, `link`, `list`, `lock`, `minus`, `shield-off` and `x` are derived from Feather.
 
 ```
 The MIT License (MIT)

@@ -2106,6 +2106,163 @@ describe("the bar in view", () => {
   });
 });
 
+/** The bar's buttons, by their names, in Appendix G's words and order. */
+const BAR_NAMES = ["Undo", "Redo", "Bold", "Italic", "Bulleted list", "Numbered list", "Checklist", "Quote", "Link", "Table", "Divider"];
+
+type Rect = { x: number; y: number; width: number; height: number };
+
+function overlap(a: Rect, b: Rect): boolean {
+  return a.x < b.x + b.width - 0.5 && b.x < a.x + a.width - 0.5 && a.y < b.y + b.height - 0.5 && b.y < a.y + a.height - 0.5;
+}
+
+/** Whether the editor's text box still has the focus. */
+async function editorFocused(page: Page): Promise<boolean> {
+  return page.evaluate(() => (globalThis as unknown as { document: { activeElement: { classList: { contains(c: string): boolean } } | null } }).document.activeElement?.classList.contains("hoard-editor") ?? false);
+}
+
+/** Each bar button's icon, how far its box's middle sits from the button's, and its drawing's middle in the icon's 24 unit box. */
+async function iconAlignment(page: Page): Promise<Array<{ name: string; text: string; icons: number; dx: number; dy: number; inkX: number; inkY: number }>> {
+  return page.evaluate(() => {
+    type R = { x: number; y: number; width: number; height: number };
+    type Svg = { getBoundingClientRect(): R; getBBox(): R };
+    type B = { getAttribute(n: string): string | null; textContent: string | null; getBoundingClientRect(): R; querySelectorAll(s: string): ArrayLike<Svg> };
+    const bar = (globalThis as unknown as { document: { querySelector(s: string): { querySelectorAll(s: string): ArrayLike<B> } } }).document.querySelector('[role="toolbar"][aria-label="Formatting"]');
+    return Array.from(bar.querySelectorAll(":scope > div:last-child > button")).map((b) => {
+      const svgs = Array.from(b.querySelectorAll("svg"));
+      const r = b.getBoundingClientRect();
+      const svg = svgs[0];
+      const i = svg ? svg.getBoundingClientRect() : r;
+      const ink = svg ? svg.getBBox() : { x: 0, y: 0, width: 24, height: 24 };
+      const round = (n: number) => Math.round(n * 100) / 100;
+      return { name: b.getAttribute("aria-label") ?? "", text: (b.textContent ?? "").trim(), icons: svgs.length, dx: round(i.x + i.width / 2 - (r.x + r.width / 2)), dy: round(i.y + i.height / 2 - (r.y + r.height / 2)), inkX: round(ink.x + ink.width / 2), inkY: round(ink.y + ink.height / 2) };
+    });
+  });
+}
+
+describe("the bar's icons and their names", () => {
+  test("on a laptop each button is its icon alone, centered, named in Appendix G's words, and shows its name on hover and on keyboard focus, never taking the focus from the text", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "lore", "Saltmere");
+    await seedBody(made.id, EVERY_NODE);
+    const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${made.id}`, dm);
+    try {
+      await editorOf(page).getByText("The end.").waitFor();
+      await page.evaluate(() => (globalThis as unknown as { document: { fonts: { ready: Promise<unknown> } } }).document.fonts.ready);
+      const icons = await iconAlignment(page);
+      console.error(`e2e bar icons at ${LAPTOP.width} px: ${JSON.stringify(icons)}`);
+      assert.deepEqual(
+        icons.map((b) => b.name),
+        BAR_NAMES,
+      );
+      for (const b of icons) {
+        assert.equal(b.text, "", `${b.name} shows no words`);
+        assert.equal(b.icons, 1, `${b.name} shows one icon`);
+        assert.ok(Math.abs(b.dx) <= 0.5 && Math.abs(b.dy) <= 0.5, `${b.name}'s icon sits in the middle of its button (${b.dx}, ${b.dy})`);
+        assert.ok(Math.abs(b.inkX - 12) <= 1 && Math.abs(b.inkY - 12) <= 1, `${b.name}'s drawing is centered in its box (${b.inkX}, ${b.inkY})`);
+      }
+      for (const name of BAR_NAMES) assert.equal(await page.getByRole("button", { name, exact: true }).count(), 1, name);
+      const tip = page.getByRole("tooltip");
+
+      await editorOf(page).getByText("The end.").click();
+      // A pointer passing along the bar shows nothing.
+      const italic = page.getByRole("button", { name: "Italic", exact: true });
+      const italicBox = await italic.boundingBox();
+      assert.ok(italicBox);
+      await page.mouse.move(italicBox.x + 20, italicBox.y + 20);
+      await sleep(200);
+      await page.mouse.move(italicBox.x + 20, italicBox.y - 200);
+      await sleep(700);
+      assert.equal(await tip.count(), 0, "a pass shows no name");
+      // Undo with nothing to undo still names itself, and does nothing.
+      const undo = page.getByRole("button", { name: "Undo", exact: true });
+      assert.equal(await undo.getAttribute("aria-disabled"), "true");
+      await undo.hover();
+      await tip.waitFor();
+      assert.equal(await tip.textContent(), "Undo");
+      // Playwright waits for a button to be enabled before it clicks, and aria-disabled counts, so this click is forced.
+      await undo.click({ force: true });
+      assert.equal(await editorOf(page).getByText("The end.").count(), 1);
+      // A hover that stays shows the name, beside the button and never over it, and the text keeps the focus.
+      const bold = page.getByRole("button", { name: "Bold", exact: true });
+      await bold.hover();
+      await tip.waitFor();
+      assert.equal(await tip.textContent(), "Bold");
+      const boldBox = await bold.boundingBox();
+      const tipBox = await tip.boundingBox();
+      assert.ok(boldBox && tipBox && !overlap(boldBox, tipBox), "the name does not cover its button");
+      assert.equal(await editorFocused(page), true, "the text keeps the focus");
+      await shots.take(page, "bar-hover-1280", { fullPage: false });
+      // A click still works and puts the name away.
+      await bold.click();
+      assert.equal(await bold.getAttribute("aria-pressed"), "true");
+      assert.equal(await tip.count(), 0, "a click puts the name away");
+      await page.mouse.move(0, 0);
+      // Keyboard focus shows the name, and Escape puts it away.
+      await page.keyboard.press("Shift+Tab");
+      await tip.waitFor();
+      assert.equal(await tip.textContent(), "Divider");
+      await shots.take(page, "bar-focus-1280", { fullPage: false });
+      await page.keyboard.press("Escape");
+      await tip.waitFor({ state: "detached" });
+      await clean(page);
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("on a phone a long press shows a button's name level with it inside the bar, never over the text being written, and is not a tap, while a tap still runs the button and the text keeps the focus", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "lore", "Saltmere");
+    await seedBody(made.id, EVERY_NODE);
+    for (const size of [WIDTHS[0], PHONE]) {
+      const { context, page } = await open(size, `/c/${campaign.id}/pages/${made.id}`, dm);
+      try {
+        await editorOf(page).getByText("The end.").tap();
+        const bar = page.getByRole("toolbar", { name: "Formatting" });
+        await waitFor("the bar above the keyboard", async () => ((await bar.boundingBox())?.y ?? 0) > size.height / 2);
+        const icons = await iconAlignment(page);
+        console.error(`e2e bar icons at ${size.width} px: ${JSON.stringify(icons)}`);
+        for (const b of icons) assert.ok(Math.abs(b.dx) <= 0.5 && Math.abs(b.dy) <= 0.5, `${b.name}'s icon sits in the middle of its button at ${size.width} px (${b.dx}, ${b.dy})`);
+        const cdp = await context.newCDPSession(page);
+        const tip = page.getByRole("tooltip");
+        for (const name of ["Bold", "Divider"]) {
+          const button = page.getByRole("button", { name, exact: true });
+          const box = await button.boundingBox();
+          assert.ok(box);
+          const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+          await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [at] });
+          await tip.waitFor();
+          assert.equal(await tip.textContent(), name);
+          const tipBox = await tip.boundingBox();
+          const where = await caretAndBar(page);
+          assert.ok(tipBox, "the name shows");
+          assert.ok(tipBox.y >= box.y - 0.5 && tipBox.y + tipBox.height <= box.y + box.height + 0.5, `${name}'s name stays level with its button at ${size.width} px`);
+          assert.ok(tipBox.y >= where.bar.top - 0.5, `${name}'s name stays inside the bar, off the text above it, at ${size.width} px`);
+          assert.ok(!overlap(box, tipBox), `${name}'s name does not cover its button at ${size.width} px`);
+          assert.ok(tipBox.x >= 7.5 && tipBox.x + tipBox.width <= size.width - 7.5, `${name}'s name stays inside the window at ${size.width} px`);
+          await shots.take(page, `bar-long-press-${name.toLowerCase()}-${size.width}`, { fullPage: false });
+          await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+          await sleep(300);
+          assert.equal(await tip.count(), 1, "the name stays up a moment after the finger lifts");
+          assert.equal(await editorFocused(page), true, "the text keeps the focus");
+          await tip.waitFor({ state: "detached" });
+        }
+        assert.equal(await page.getByRole("button", { name: "Bold", exact: true }).getAttribute("aria-pressed"), "false", "a long press on Bold is not a tap");
+        assert.equal(await editorOf(page).locator("hr").count(), 1, "nor one on Divider");
+        await page.getByRole("button", { name: "Bold", exact: true }).tap();
+        await waitFor("Bold on", async () => (await page.getByRole("button", { name: "Bold", exact: true }).getAttribute("aria-pressed")) === "true");
+        assert.equal(await tip.count(), 0, "a tap shows no name");
+        assert.equal(await editorFocused(page), true);
+        await clean(page);
+      } finally {
+        await done(context);
+      }
+    }
+  });
+});
+
 describe("the pages' protections", () => {
   test("the bundle holds one prosemirror-view, so one ProseMirrorClipboard policy", () => {
     const assets = path.join(ROOT, "dist", "assets");
