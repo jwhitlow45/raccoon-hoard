@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import { color, font, leading, radius, space } from "../lib/theme.ts";
-import { placeBeside, placeTip, TipStage, TipTimer, tipMaxWidth, type TipClick, type TipClock } from "./tooltip.ts";
+import { hideFromTop, placeBeside, placeTip, showOnTop, TipStage, TipTimer, tipMaxWidth, type TipClick, type TipClock } from "./tooltip.ts";
 
 /*
  * A formatting bar button's name as a tooltip (D-261207-1), from
@@ -61,7 +61,7 @@ export function useTooltip(text: string, beside: boolean): { anchor: TipAnchor; 
     if (!at) return;
     const tip = tipRef.current;
     if (!tip) return;
-    tip.showPopover();
+    showOnTop(tip);
     const view = { width: window.innerWidth };
     // Capped before it is measured, so the width placed is the width drawn.
     tip.style.maxWidth = `${tipMaxWidth(view)}px`;
@@ -79,7 +79,7 @@ export function useTooltip(text: string, beside: boolean): { anchor: TipAnchor; 
     return () => {
       window.removeEventListener("keydown", close, true);
       window.removeEventListener("scroll", close, true);
-      if (tip.isConnected) tip.hidePopover();
+      if (tip.isConnected) hideFromTop(tip);
     };
   }, [at, timer]);
   const arm = (el: HTMLElement, e: Parameters<TipTimer["send"]>[0]) => {
@@ -111,6 +111,8 @@ export function useTooltip(text: string, beside: boolean): { anchor: TipAnchor; 
         style={{
           visibility: "hidden",
           position: "fixed",
+          // Above the bar riding over a phone's keyboard, for a browser that draws the tip outside the top layer.
+          zIndex: 30,
           inset: "auto",
           margin: 0,
           overflow: "visible",

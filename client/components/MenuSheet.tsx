@@ -1,7 +1,7 @@
 import { useEffect, useRef, type PointerEvent, type ReactNode } from "react";
 import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
 import { Icon } from "./Icon.tsx";
-import { pullCloses, pullOffset, swipeIntent } from "./sheetSwipe.ts";
+import { liftsClick, pullCloses, pullOffset, swipeIntent, type SheetClick } from "./sheetSwipe.ts";
 
 /** How long the sheet takes to slide in or out, as globals.css's slide in has it. */
 const SLIDE_MS = 200;
@@ -25,8 +25,8 @@ export function MenuSheet({ open, onClose, children }: { open: boolean; onClose:
   const ref = useRef<HTMLDialogElement>(null);
   const closing = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pull = useRef<Pull | null>(null);
-  // A pull's lift can still click what was under the finger, which is not a tap on it.
-  const pulled = useRef(false);
+  // When a pull's finger last let go, whose lift can still click what was under it, which is not a tap on it (liftsClick).
+  const lifted = useRef<number | null>(null);
 
   // Closed by the shell, as when a link in it opens another page, it goes at once, with the page it opened.
   useEffect(() => {
@@ -35,6 +35,7 @@ export function MenuSheet({ open, onClose, children }: { open: boolean; onClose:
     if (closing.current !== null) clearTimeout(closing.current);
     closing.current = null;
     if (open) {
+      lifted.current = null;
       settle(dialog);
       if (!dialog.open) dialog.showModal();
     } else if (dialog.open) {
@@ -68,6 +69,7 @@ export function MenuSheet({ open, onClose, children }: { open: boolean; onClose:
     if (!p || p.id !== e.pointerId) return;
     pull.current = null;
     if (p.intent !== "pull") return;
+    lifted.current = cancelled ? null : e.timeStamp;
     if (!cancelled && pullCloses(p.dx, e.timeStamp - p.at, e.currentTarget.getBoundingClientRect().width)) dismiss();
     else springBack(e.currentTarget);
   };
@@ -79,8 +81,9 @@ export function MenuSheet({ open, onClose, children }: { open: boolean; onClose:
       data-hoard-sheet="index"
       onClose={onClose}
       onClickCapture={(e) => {
-        if (!pulled.current) return;
-        pulled.current = false;
+        const lift = liftsClick(e.nativeEvent as unknown as SheetClick, lifted.current);
+        lifted.current = null;
+        if (!lift) return;
         e.preventDefault();
         e.stopPropagation();
       }}
@@ -89,10 +92,11 @@ export function MenuSheet({ open, onClose, children }: { open: boolean; onClose:
         if (e.target === e.currentTarget) dismiss();
       }}
       onPointerDown={(e) => {
-        // A finger or a pen pulls. A mouse clicks and scrolls as it always has.
-        if (e.pointerType === "mouse" || !e.isPrimary) return;
+        // A new press is no pull's lift, whatever it presses.
+        lifted.current = null;
+        // A finger or a pen pulls, unless the sheet is already sliding out. A mouse clicks and scrolls as it always has.
+        if (e.pointerType === "mouse" || !e.isPrimary || closing.current !== null) return;
         pull.current = { id: e.pointerId, x: e.clientX, y: e.clientY, at: e.timeStamp, intent: null, dx: 0 };
-        pulled.current = false;
       }}
       onPointerMove={(e) => {
         const p = pull.current;
@@ -102,7 +106,6 @@ export function MenuSheet({ open, onClose, children }: { open: boolean; onClose:
           p.intent = swipeIntent(dx, e.clientY - p.y);
           if (p.intent !== "pull") return;
           e.currentTarget.setPointerCapture(e.pointerId);
-          pulled.current = true;
         }
         if (p.intent !== "pull") return;
         p.dx = dx;

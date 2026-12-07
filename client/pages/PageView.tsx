@@ -98,7 +98,7 @@ function useWide(): boolean {
  * (M3B-SEC-01, M3B-ASTRA-09). The editor's body saves and reads go through
  * the same store, in the same queue (section 5.5).
  */
-export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, shown, retry }: { campaignId: string; pageId: string; role: Role; archived: boolean; dmCount: number; narrow: boolean; shown: (page: { type: PageType; title: string } | null) => void; retry: () => void }) {
+export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, shown, retry }: { campaignId: string; pageId: string; role: Role; archived: boolean; dmCount: number; narrow: boolean; shown: (page: { type: PageType; title: string } | "none" | null) => void; retry: () => void }) {
   const { store, state, calls, session } = usePageStore(campaignId, pageId, { role, archived }, retry);
   const [menuOpen, setMenuOpen] = useState(false);
   // **Restore** for a page in the trash, and whether the editor's own line already says the page went there (section 5.10).
@@ -108,7 +108,9 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   const [saveStatus, setSaveStatus] = useState<StatusLine | null>(null);
   const wide = useWide();
   const page = state === null ? null : shownPage(state);
-  useEffect(() => shown(page ? { type: page.type, title: page.title } : null), [page?.type, page?.title]);
+  // A page gone or that failed to load is of no section, which the shell then marks nowhere.
+  const lost = state?.view === "gone" || state?.view === "failed";
+  useEffect(() => shown(lost ? "none" : page ? { type: page.type, title: page.title } : null), [lost, page?.type, page?.title]);
   // Text an editor kept unsaved goes with the page once it is no longer there. Another sign-in taking this one over
   // clears all of it from the takeover itself (client/lib/keptText.ts).
   const keepKey = keptKey(campaignId, pageId);

@@ -32,3 +32,22 @@ export function pullCloses(dx: number, ms: number, width: number): boolean {
   if (pulled >= width * CLOSE_SHARE) return true;
   return pulled >= FLICK_LEAST && ms > 0 && pulled / ms >= FLICK_SPEED;
 }
+
+/** How long after a pull's finger lifts the click it can still make may come. */
+export const LIFT_CLICK_MS = 1000;
+
+/** What `liftsClick` reads of a click: `detail` 0 for Enter or Space, and the pointer, which some browsers do not name. */
+export type SheetClick = { detail: number; pointerType?: string; timeStamp: number };
+
+/**
+ * Whether `click` is the one a pull's lift made on whatever was under the
+ * finger, which is not a tap on it: a finger's, a pen's, or an unnamed
+ * pointer's, soon after a pull let go at `liftedAt`. A keyboard's, a
+ * mouse's or a screen reader's click always acts, and so does any click
+ * once a new press has begun, which clears `liftedAt`.
+ */
+export function liftsClick(click: SheetClick, liftedAt: number | null): boolean {
+  if (liftedAt === null || click.detail === 0) return false;
+  if (click.pointerType !== undefined && click.pointerType !== "touch" && click.pointerType !== "pen") return false;
+  return click.timeStamp - liftedAt <= LIFT_CLICK_MS;
+}

@@ -288,6 +288,24 @@ describe("the index while things load", () => {
         `drawn: ${JSON.stringify(seen)}`,
       );
 
+      // A page gone, or one that failed to load, marks and names no section.
+      await goInApp(page, `${home}/pages/${crypto.randomUUID()}`);
+      await page.getByText("This page isn't available. It may have been deleted.").waitFor();
+      assert.equal(await currentRow(page), null, "a gone page marks no section");
+      assert.equal(await trail(page), CAMPAIGN);
+      await goInApp(page, saltmere);
+      await waitFor("Lore marked", async () => (await currentRow(page)) === "Lore");
+      await context.route(`${server.origin}/api${mira.replace(/^\/c\//, "/campaigns/")}`, (route) => route.abort());
+      await goInApp(page, mira);
+      await page.getByRole("button", { name: "Try again" }).waitFor();
+      assert.equal(await currentRow(page), null, "a page that failed to load marks no section");
+      assert.equal(await trail(page), CAMPAIGN);
+      await context.unroute(`${server.origin}/api${mira.replace(/^\/c\//, "/campaigns/")}`);
+      // The browser logs the 404 and the aborted read these two asked for, and nothing else may log.
+      const asked = watch.errors.filter((e) => e.startsWith("Failed to load resource"));
+      assert.equal(asked.length, 2, asked.join("\n"));
+      watch.errors.splice(0, watch.errors.length, ...watch.errors.filter((e) => !asked.includes(e)));
+
       // A page opened fresh marks no section until it says its type.
       pageRead.on();
       await page.goto(`${server.origin}${mira}`);
@@ -392,10 +410,54 @@ describe("the index while things load", () => {
       assert.equal((await sheet.boundingBox())?.x, 0, "a mouse does not pull");
       await page.mouse.up();
 
+      // A pull let go short, or one the browser cancels, holds back no later click: Enter on a link, Space on Close, a
+      // mouse click and a finger's tap all act.
+      const cancelled = async () => {
+        await drag(200, 140, 40);
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
+        await waitFor("the sheet back in place", async () => (await sheet.boundingBox())?.x === 0);
+      };
+      const short = async () => {
+        await drag(200, 140, 60);
+        await lift();
+        await waitFor("the sheet back in place", async () => (await sheet.boundingBox())?.x === 0);
+        await sleep(300);
+      };
+      const reopen = async () => {
+        await page.goto(server.origin + home);
+        await page.getByRole("button", { name: "Menu" }).tap();
+        await waitFor("the sheet in place", async () => (await sheet.boundingBox())?.x === 0);
+      };
+      for (const pull of [short, cancelled]) {
+        await pull();
+        await sheet.getByRole("link", { name: /^Places/ }).focus();
+        await page.keyboard.press("Enter");
+        await page.waitForURL(`${server.origin}${home}/places`);
+        await reopen();
+        await pull();
+        await sheet.getByRole("button", { name: "Close" }).focus();
+        await page.keyboard.press("Space");
+        await sheet.waitFor({ state: "hidden" });
+        await reopen();
+        await pull();
+        await sheet.getByRole("link", { name: /^Items/ }).click();
+        await page.waitForURL(`${server.origin}${home}/items`);
+        await reopen();
+        // And a finger's tap soon after is a tap.
+        await pull();
+        await sheet.getByRole("link", { name: /^Maps/ }).tap();
+        await page.waitForURL(`${server.origin}${home}/maps`);
+        await reopen();
+      }
+
       // Past a third of its width, it closes.
       await drag(280, 120, 30);
       await lift();
+      // A finger that lands on it while it slides out starts no new pull, so it goes on out.
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 200, y }] });
+      for (const x of [190, 170]) await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y }] });
       assert.ok(((await sheet.boundingBox())?.x ?? 0) < -100, "it goes on out from where the finger let go");
+      await lift();
       await sheet.waitFor({ state: "hidden" });
       assert.equal(page.url(), url);
       await shots.take(page, `index-closed-${phone.width}`, { fullPage: false });

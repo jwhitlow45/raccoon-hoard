@@ -174,8 +174,9 @@ const buttonRow: CSSProperties = { display: "flex", flexWrap: "wrap", gap: space
 /**
  * The bar's own row of icons, with no gap between their 44 px targets,
  * since each icon already stands in room of its own. So the whole bar
- * fits one row on a laptop and two at 320 px, rather than leaving
- * Divider alone on a row of its own.
+ * fits one row on a laptop, and two at 320 px while it rides full width
+ * above the keyboard, rather than leaving Divider alone on a row of its
+ * own there. Inside the page's padding it takes three.
  */
 const iconRow: CSSProperties = { ...buttonRow, gap: 0 };
 
@@ -207,6 +208,8 @@ function BarButton({ icon, label, beside, pressed, disabled = false, onClick, on
         aria-disabled={disabled || undefined}
         {...tooltip.anchor}
         onMouseDown={onMouseDown}
+        // A long press is for the name: the system's menu, which Android opens at its own long-press time, would close it.
+        onContextMenu={(e) => e.preventDefault()}
         onClick={() => {
           if (!disabled) onClick();
         }}

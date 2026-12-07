@@ -2183,6 +2183,21 @@ describe("the bar's icons and their names", () => {
       // Playwright waits for a button to be enabled before it clicks, and aria-disabled counts, so this click is forced.
       await undo.click({ force: true });
       assert.equal(await editorOf(page).getByText("The end.").count(), 1);
+      // Enter and Space on a focused Undo or Redo with nothing to take back do nothing, so the focus stays on the button.
+      const before = await editorOf(page).innerHTML();
+      for (const name of ["Undo", "Redo"]) {
+        const button = page.getByRole("button", { name, exact: true });
+        assert.equal(await button.getAttribute("aria-disabled"), "true");
+        await button.focus();
+        for (const key of ["Enter", "Space"]) {
+          await page.keyboard.press(key);
+          await sleep(100);
+          assert.equal(await page.evaluate(() => (globalThis as unknown as { document: { activeElement: { getAttribute(n: string): string | null } | null } }).document.activeElement?.getAttribute("aria-label")), name, `${key} on ${name} does nothing`);
+        }
+      }
+      assert.equal(await editorOf(page).innerHTML(), before, "the text did not change");
+      await page.keyboard.press("Escape");
+      await editorOf(page).getByText("The end.").click();
       // A hover that stays shows the name, beside the button and never over it, and the text keeps the focus.
       const bold = page.getByRole("button", { name: "Bold", exact: true });
       await bold.hover();
@@ -2235,6 +2250,15 @@ describe("the bar's icons and their names", () => {
           await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [at] });
           await tip.waitFor();
           assert.equal(await tip.textContent(), name);
+          // Android opens its menu at its own long-press time, which the button refuses, so the name stays.
+          const refused = await button.evaluate((el) => {
+            const w = globalThis as unknown as { MouseEvent: new (type: string, init: object) => { defaultPrevented: boolean } };
+            const menu = new w.MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+            (el as unknown as { dispatchEvent(e: unknown): boolean }).dispatchEvent(menu);
+            return menu.defaultPrevented;
+          });
+          assert.equal(refused, true, `${name} refuses the system's menu`);
+          assert.equal(await tip.count(), 1, "the name stays through it");
           const tipBox = await tip.boundingBox();
           const where = await caretAndBar(page);
           assert.ok(tipBox, "the name shows");

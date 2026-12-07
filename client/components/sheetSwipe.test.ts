@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CLOSE_SHARE, FLICK_SPEED, pullCloses, pullOffset, SWIPE_SLOP, swipeIntent } from "./sheetSwipe.ts";
+import { CLOSE_SHARE, FLICK_SPEED, LIFT_CLICK_MS, liftsClick, pullCloses, pullOffset, SWIPE_SLOP, swipeIntent } from "./sheetSwipe.ts";
 
 test("a move inside the slop is still a tap, a move mostly to the left pulls the sheet, and any other move scrolls its list", () => {
   assert.equal(swipeIntent(-SWIPE_SLOP + 1, 3), null);
@@ -24,4 +24,17 @@ test("let go past a third of its width or as a flick, the sheet closes, and othe
   assert.equal(pullCloses(-60, 60 / FLICK_SPEED + 10, width), false, "too slow for a flick");
   assert.equal(pullCloses(-20, 5, width), false, "a fast wobble is not a flick");
   assert.equal(pullCloses(200, 50, width), false, "a move to the right never closes it");
+});
+
+test("only the click a pull's own lift makes is held back: never a keyboard's, a mouse's or a screen reader's, and never once no pull has just let go", () => {
+  const at = 5000;
+  assert.equal(liftsClick({ detail: 1, pointerType: "touch", timeStamp: at + 30 }, at), true, "the lift's own click");
+  assert.equal(liftsClick({ detail: 1, timeStamp: at + 30 }, at), true, "where the browser names no pointer");
+  assert.equal(liftsClick({ detail: 1, pointerType: "pen", timeStamp: at + 30 }, at), true);
+  assert.equal(liftsClick({ detail: 0, pointerType: "", timeStamp: at + 30 }, at), false, "Enter or Space");
+  assert.equal(liftsClick({ detail: 0, timeStamp: at + 30 }, at), false, "Enter or Space where the browser names no pointer");
+  assert.equal(liftsClick({ detail: 1, pointerType: "mouse", timeStamp: at + 30 }, at), false, "a mouse");
+  assert.equal(liftsClick({ detail: 1, pointerType: "", timeStamp: at + 30 }, at), false, "a screen reader");
+  assert.equal(liftsClick({ detail: 1, pointerType: "touch", timeStamp: at + LIFT_CLICK_MS + 1 }, at), false, "too late to be the lift's");
+  assert.equal(liftsClick({ detail: 1, pointerType: "touch", timeStamp: at + 30 }, null), false, "no pull just let go");
 });

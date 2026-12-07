@@ -228,7 +228,7 @@ function OpenLast() {
 function CampaignPage({ account, id, section, page, pathname, banner }: { account: AccountData; id: string; section: Section; page: PageRoute | null; pathname: string; banner: (narrow: boolean) => ReactNode }) {
   const takenOver = useSignInTakenOver();
   const { view, retry, change } = useCampaign(id, pathname, takenOver);
-  const [shown, setShown] = useState<{ type: PageType; title: string } | null>(null);
+  const [shown, setShown] = useState<{ type: PageType; title: string } | "none" | null>(null);
   if (takenOver) {
     return (
       <CampaignShell account={account} campaign={null} crumbs={[]} pathname={pathname}>
@@ -259,9 +259,9 @@ function CampaignPage({ account, id, section, page, pathname, banner }: { accoun
   }
   const { campaign, role, pageCounts, dmCount, onlyMePages } = view.membership;
   const opened = page?.kind === "page" ? shown : null;
-  // Until the page says its type, the shell keeps the section it showed before.
-  const shellSection = page?.kind === "page" ? (opened ? sectionOfType(opened.type) : null) : section;
-  const crumb = page?.kind === "page" ? opened?.title : page?.kind === "new" ? "New page" : undefined;
+  // Until the page says its type, the shell keeps the section it showed before, and a page gone or failed has none.
+  const shellSection = page?.kind === "page" ? (opened === "none" ? "none" : opened ? sectionOfType(opened.type) : null) : section;
+  const crumb = page?.kind === "page" ? (opened === "none" ? undefined : opened?.title) : page?.kind === "new" ? "New page" : undefined;
   return (
     <CampaignShell account={account} campaign={campaign} section={shellSection} page={crumb} counts={pageCounts} trash={role !== "viewer"} pathname={pathname}>
       {(narrow) => (

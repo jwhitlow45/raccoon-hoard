@@ -221,3 +221,20 @@ function inside(left: number, width: number, view: number): number {
 export function tipMaxWidth(view: { width: number }): number {
   return Math.min(240, view.width - 2 * MARGIN);
 }
+
+/** What the browser's top layer needs of a tip. A browser without the Popover API has neither method (D-261207-5). */
+type TopLayer = { showPopover?: () => void; hidePopover?: () => void };
+
+/**
+ * Puts a tip in the top layer where the browser can, over every pane and
+ * dialog. A browser without the Popover API, such as Safari before 17,
+ * draws it as the fixed box it also is, above the bar, rather than throw
+ * and take the page down with the text being written.
+ */
+export function showOnTop(tip: TopLayer): void {
+  if (typeof tip.showPopover === "function") tip.showPopover();
+}
+
+export function hideFromTop(tip: TopLayer): void {
+  if (typeof tip.hidePopover === "function") tip.hidePopover();
+}

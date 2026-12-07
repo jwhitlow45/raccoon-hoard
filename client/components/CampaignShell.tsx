@@ -23,6 +23,7 @@ import { UnsavedPages } from "./UnsavedPages.tsx";
  * when the index arrives. A page whose type is not known yet keeps the
  * section shown before it, in the index and the breadcrumb, until it is,
  * rather than marking Home, and its title joins the breadcrumb once known.
+ * A page gone or failed marks and names no section.
  */
 export function CampaignShell({
   account,
@@ -41,8 +42,8 @@ export function CampaignShell({
   campaign: IndexCampaign | null;
   /** A campaign whose index is still loading, which keeps the index's column on a wide screen. */
   loading?: boolean;
-  /** The campaign's section shown, or null for a page whose type is not known yet. */
-  section?: Section | null;
+  /** The campaign's section shown, null for a page whose type is not known yet, or "none" for a page gone or failed. */
+  section?: Section | null | "none";
   /** The breadcrumb outside a campaign. In one, it is the campaign's name and the section's. */
   crumbs?: readonly string[];
   /** A page's title, or New page's own words, after the section in the breadcrumb (docs/design/m3-pages.md, section 5.9). */
@@ -64,8 +65,8 @@ export function CampaignShell({
   if (openedAt !== pathname) setOpenedAt(pathname);
   // The section last shown in this campaign, which a page still loading keeps.
   const [shown, setShown] = useState<{ campaign: string; section: Section } | null>(null);
-  if (campaign && section && (shown?.campaign !== campaign.id || shown.section !== section)) setShown({ campaign: campaign.id, section });
-  const current = section ?? (campaign && shown?.campaign === campaign.id ? shown.section : null);
+  if (campaign && section && section !== "none" && (shown?.campaign !== campaign.id || shown.section !== section)) setShown({ campaign: campaign.id, section });
+  const current = section === "none" ? null : (section ?? (campaign && shown?.campaign === campaign.id ? shown.section : null));
   const inside = campaign !== null && section !== undefined;
   const index = campaign && inside ? <Index campaign={campaign} current={current} rowHeight={narrow ? 44 : 36} counts={counts} trash={trash} /> : null;
   const inCampaign = campaign && inside ? [campaign.name, ...(current === null || (current.label === "Home" && page !== undefined) ? [] : [current.label])] : null;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { FOCUS_MS, HOVER_MS, KEEP_MS, placeBeside, placeTip, PRESS_MS, TipStage, TipTimer, tipMaxWidth, type Box, type TipClick, type TipEvent } from "./tooltip.ts";
+import { FOCUS_MS, hideFromTop, HOVER_MS, KEEP_MS, placeBeside, placeTip, PRESS_MS, showOnTop, TipStage, TipTimer, tipMaxWidth, type Box, type TipClick, type TipEvent } from "./tooltip.ts";
 
 /*
  * The formatting bar's tooltips (D-261207-1), on a fake clock and with
@@ -405,5 +405,22 @@ describe("where a name shows", () => {
       const room = Math.max(view.width - 8 - (anchor.left + anchor.width + 6), anchor.left - 6 - 8);
       if (room >= tip.width) assert.equal(overlaps(phone, anchor), false, `seed ${seed}: a phone's name covers its button though a side had room`);
     }
+  });
+});
+
+describe("the top layer (D-261207-5)", () => {
+  test("a browser with the Popover API shows and hides the tip there", () => {
+    const calls: string[] = [];
+    const tip = { showPopover: () => calls.push("show"), hidePopover: () => calls.push("hide") };
+    showOnTop(tip);
+    hideFromTop(tip);
+    assert.deepEqual(calls, ["show", "hide"]);
+  });
+
+  test("a browser without it draws the tip as its fixed box and throws nothing", () => {
+    assert.doesNotThrow(() => {
+      showOnTop({});
+      hideFromTop({});
+    });
   });
 });
