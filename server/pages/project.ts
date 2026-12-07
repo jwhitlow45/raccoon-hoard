@@ -444,6 +444,54 @@ export async function projectTargets(q: Queryable, campaignId: string, ids: read
 }
 
 /**
+ * What **Duplicate** copies of a page its writer holds `for share`
+ * (docs/design/m4-audiences.md, section 5.6): its type, title and body,
+ * its fields as stored, and each attached link row by its part and handle
+ * with the target its writer may read, in the trash or not, or null for a
+ * target deleted for good and for one the policies hide alike, so the copy
+ * keeps no link to a page its writer cannot read and cannot tell the two
+ * apart (D-261206-48, OPUS-35). It goes only into its writer's own new
+ * page, never into an answer.
+ */
+export type PageCopySource = {
+  type: PageType;
+  title: string;
+  body: unknown;
+  fields: Array<{ key: string; value: unknown; matchKeys: string[] | null }>;
+  /** The readable target of each attached link row, or null, keyed by `linkKey()`. */
+  targets: Map<string, string | null>;
+};
+
+/** A link row's key in `PageCopySource.targets`: its part and its handle, since a handle is unique within its page and the part says where it sits. */
+export const linkKey = (part: string, handle: string): string => `${part} ${handle}`;
+
+/** What **Duplicate** copies of a page, read under the policies as its writer, or null when the scope reads no such page. */
+export async function copySource(q: Queryable, campaignId: string, pageId: string): Promise<PageCopySource | null> {
+  const { rows } = await q.query<{ type: PageType; title: string; body: unknown }>("select p.type, p.title, p.body from pages p where p.campaign_id = $1 and p.id = $2", [campaignId, pageId]);
+  const page = rows[0];
+  if (!page) return null;
+  const fields = await q.query<{ key: string; value: unknown; match_keys: string[] | null }>(
+    "select f.key, f.value, f.match_keys from page_fields f where f.campaign_id = $1 and f.page_id = $2 order by f.key",
+    [campaignId, pageId],
+  );
+  // The target joins under the pages policies, so a page the writer cannot read reads as no page, as a deleted one does.
+  const links = await q.query<{ handle: string; part: string; target: string | null }>(
+    `select l.id as handle, l.source_part as part, t.id as target
+       from page_links l
+       left join pages t on t.campaign_id = l.campaign_id and t.id = l.target_page_id
+      where l.campaign_id = $1 and l.source_page_id = $2 and l.detached_at is null`,
+    [campaignId, pageId],
+  );
+  return {
+    type: page.type,
+    title: page.title,
+    body: page.body,
+    fields: fields.rows.map((f) => ({ key: f.key, value: f.value, matchKeys: f.match_keys })),
+    targets: new Map(links.rows.map((l) => [linkKey(l.part, l.handle), l.target])),
+  };
+}
+
+/**
  * Whether a pages field's kept links already name any of `ids`, so a
  * write naming one again is refused as a repeat (D-261202-38). Only a
  * yes or no leaves here, never which target, and the IDs come from the

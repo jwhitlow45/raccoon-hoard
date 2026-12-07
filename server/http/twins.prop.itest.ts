@@ -201,7 +201,7 @@ describe("every catalog route answers alike in twins apart only in rows the view
       if (route.startsWith("HEAD")) continue;
       assert.ok(of("ash", route).some(ok), `a DM's ${route} succeeded`);
     }
-    for (const route of ["POST /api/campaigns/:id/pages/:pageId/body", "POST /api/campaigns/:id/pages/:pageId/properties", "DELETE /api/campaigns/:id/pages/:pageId"] as const) {
+    for (const route of ["POST /api/campaigns/:id/pages/:pageId/body", "POST /api/campaigns/:id/pages/:pageId/properties", "DELETE /api/campaigns/:id/pages/:pageId", "POST /api/campaigns/:id/pages/:pageId/duplicate"] as const) {
       assert.ok(of("bree", route).some(ok), `a Player's ${route} on their own page succeeded`);
       assert.ok(of("vale", route).every((s) => !ok(s)), `a Viewer's ${route} never succeeded`);
       assert.ok(of("lee", route).every((s) => !ok(s)), `the leaver's ${route} never succeeded`);
@@ -209,9 +209,11 @@ describe("every catalog route answers alike in twins apart only in rows the view
     assert.ok(of("bree", "GET /api/campaigns/:id/pages/:pageId").filter(ok).length >= 6, "a Player read the party's pages, those shared with her and her own");
     assert.ok(of("vale", "GET /api/campaigns/:id/pages/:pageId").some(ok), "a Viewer read the party's pages");
     assert.ok(of("bree", "POST /api/campaigns/:id/pages").includes(409), "a Player met their cap while the DMs' was passed in her twin");
+    // **Duplicate** past a Player's own cap, which the DMs' pages in her twin never reach.
+    assert.ok(of("bree", "POST /api/campaigns/:id/pages/:pageId/duplicate").includes(409), "a Player's copy met her cap while the DMs' was passed in her twin");
     // A reader's write on a page shared with them answers 403 read_only, where milestone 3's code answered 500 for a body save at its
     // revision and 404 for the rest (commit 2's report, "Leaks found", docs/design/m4-audiences.md, section 2, OPUS-26).
-    for (const route of ["POST /api/campaigns/:id/pages/:pageId/body", "POST /api/campaigns/:id/pages/:pageId/properties", "POST /api/campaigns/:id/pages/:pageId/type", "DELETE /api/campaigns/:id/pages/:pageId", "POST /api/campaigns/:id/pages/:pageId/restore", "POST /api/campaigns/:id/pages/:pageId/audience"] as const) {
+    for (const route of ["POST /api/campaigns/:id/pages/:pageId/body", "POST /api/campaigns/:id/pages/:pageId/properties", "POST /api/campaigns/:id/pages/:pageId/type", "DELETE /api/campaigns/:id/pages/:pageId", "POST /api/campaigns/:id/pages/:pageId/restore", "POST /api/campaigns/:id/pages/:pageId/audience", "POST /api/campaigns/:id/pages/:pageId/duplicate"] as const) {
       assert.ok(of("bree", route).includes(403) && of("corin", route).includes(403), `a Player's ${route} on a page shared with them answered 403`);
       assert.ok(of("vale", route).every((s) => s === 403 || s === 404) && of("vale", route).includes(403), `a Viewer's ${route} answered 403, or 404 for a path that names no page`);
     }

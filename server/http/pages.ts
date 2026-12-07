@@ -22,6 +22,7 @@ import { requireMember } from "../campaigns/membership.ts";
 import { isUuid, withScope } from "../campaigns/scope.ts";
 import type { FreeDisk } from "../disk.ts";
 import { isDataError, saveBody } from "../pages/body.ts";
+import { duplicatePage } from "../pages/duplicate.ts";
 import { retryIfLinksMoved } from "../pages/links.ts";
 import { changeType, createPage, retryIfRoleMoved, setProperties, type PageDeps } from "../pages/pages.ts";
 import { projectLinkedFrom, projectLinks, projectList, projectMatches, projectPage, projectPreview, projectProperties } from "../pages/project.ts";
@@ -35,8 +36,9 @@ import { registerTrashRoutes } from "./trash.ts";
 /**
  * Pages (docs/design/m3-pages.md, sections 4, 5.2, 5.3, 5.5, 5.7 to 5.9):
  * a type's list, a new page, one page, a writer's changes to its body, its
- * properties and its type, and the page menu's matches, a page's
- * preview and its Linked from. Every route first checks that the request
+ * properties and its type, a copy of a page (docs/design/m4-audiences.md,
+ * section 5.6), and the page menu's matches, a page's preview and its
+ * Linked from. Every route first checks that the request
  * names the session its cookie does (`409 session_changed`, D-261202-34),
  * then runs in one `withScope()` transaction in campaign
  * scope, reads start with `requireMember()`, and writes with
@@ -81,6 +83,23 @@ export async function registerPageRoutes(app: FastifyInstance, deps: AuthDeps, o
           const { pageId } = await createPage(tx, pageDeps, actor, input, req.log);
           afterCommit(tx, () => req.log.info({ campaignId: actor.campaign, pageId, accountId: actor.account, type: input.type }, "page created"));
           return readBack(await projectPage(tx, actor.campaign, pageId));
+        }),
+      );
+      return reply.code(201).send({ page });
+    });
+
+    // **Duplicate** (docs/design/m4-audiences.md, section 5.6): a copy on New page's path, against its daily budget and
+    // page:writes, which runs once more when a target it read was deleted for good before its row went in.
+    r.post("/api/campaigns/:id/pages/:pageId/duplicate", async (req, reply) => {
+      const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
+      const actor = actorOf(session.accountId, req);
+      const pageId = pageIdOf(req);
+      writes.take(session.sessionId, req.log);
+      const page = await retryIfLinksMoved(() =>
+        withScope(pool, actor, async (tx) => {
+          const copy = await duplicatePage(tx, pageDeps, actor, pageId, req.log);
+          afterCommit(tx, () => req.log.info({ campaignId: actor.campaign, pageId: copy.pageId, fromPageId: pageId, accountId: actor.account }, "page duplicated"));
+          return readBack(await projectPage(tx, actor.campaign, copy.pageId));
         }),
       );
       return reply.code(201).send({ page });

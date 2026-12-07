@@ -15,6 +15,9 @@ import { onNewSignIn, sessionGeneration, sessionState, signedOut, useSession } f
 /** The title saves 1 second after typing stops, as well as on Enter and on blur (docs/design/m3-pages.md, section 5.3). */
 export const TITLE_PAUSE_MS = 1_000;
 
+/** How long **Duplicate** waits for the page's last writes, the bound a closing editor waits for its last save. */
+const SETTLE_MS = 10_000;
+
 /** The page's four routes, as the store calls them. The model test gives its own. */
 export type PageTransport = {
   read(): Promise<Page>;
@@ -254,6 +257,50 @@ export class PageStore {
   beforeClose(run: () => void): () => void {
     this.#beforeClose.add(run);
     return () => this.#beforeClose.delete(run);
+  }
+
+  /** What sends the editor's last body edits at once, as the editor registers it, for **Duplicate** (`settle()`). */
+  readonly #beforeCopy = new Set<() => Promise<unknown>>();
+
+  /** Runs `finish` when the page is about to be copied, so the editor sends its last edits at once rather than after its pause. Answers how to stop. */
+  beforeCopy(finish: () => Promise<unknown>): () => void {
+    this.#beforeCopy.add(finish);
+    return () => this.#beforeCopy.delete(finish);
+  }
+
+  /**
+   * Sends the page's last writes before **Duplicate** copies it, so the
+   * copy holds what its writer last typed, as **Delete page** sends them
+   * before it moves the page (docs/design/m4-audiences.md, section 5.6,
+   * D-261202-33), while the screen stays open: the title's pause cut short,
+   * the editor's last edits sent at once, then every write queued or out
+   * answered. Settles once nothing is left to send, or after 10 seconds, the
+   * bound a closing editor waits for its last save, so a write held for the
+   * connection never holds the copy.
+   */
+  settle(): Promise<void> {
+    if (!this.#live()) return Promise.resolve();
+    if (this.#cancelTitle !== null) this.dispatch({ type: "submit", key: TITLE });
+    return new Promise((resolve) => {
+      let done = false;
+      let stop = () => {};
+      const finish = () => {
+        if (done) return;
+        done = true;
+        cancel();
+        stop();
+        resolve();
+      };
+      const cancel = this.#deps.schedule(finish, SETTLE_MS);
+      void Promise.all([...this.#beforeCopy].map((f) => f().catch(() => undefined))).then(() => {
+        if (done) return;
+        const check = () => {
+          if (this.#state.ended || !writing(this.#state)) finish();
+        };
+        stop = this.subscribe(check);
+        check();
+      });
+    });
   }
 
   /**

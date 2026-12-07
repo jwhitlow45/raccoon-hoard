@@ -339,6 +339,11 @@ export async function createPage(session: string, campaignId: string, body: NewP
   return (await request<{ page: Page }>("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages`, body, bound(session))).page;
 }
 
+/** **Duplicate**: a copy of a page its writer writes, of their narrowest audience (docs/design/m4-audiences.md, section 5.6). */
+export async function duplicatePage(session: string, campaignId: string, pageId: string): Promise<Page> {
+  return (await request<{ page: Page }>("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/duplicate`, {}, bound(session))).page;
+}
+
 /** One page as this account may read it. One it cannot read answers `404 not_found`, as a missing one does. */
 export async function getPage(session: string, campaignId: string, pageId: string, as: string | null = null): Promise<Page> {
   return (await request<{ page: Page }>("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}`, undefined, { ...bound(session), ...previewHeaders(as) })).page;

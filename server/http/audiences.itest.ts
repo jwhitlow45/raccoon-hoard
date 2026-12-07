@@ -539,6 +539,7 @@ describe("read only", () => {
     ["DELETE", `/api/campaigns/${campaign}/pages/${page}`, undefined],
     ["POST", `/api/campaigns/${campaign}/pages/${page}/restore`, {}],
     ["DELETE", `/api/campaigns/${campaign}/trash/${page}`, undefined],
+    ["POST", `/api/campaigns/${campaign}/pages/${page}/duplicate`, undefined],
   ];
 
   test("a Player meets 403 read_only at every write route of a page they read, the body save at its revision, past it and already applied included, with no revision in the answer and nothing of the page changed", async () => {

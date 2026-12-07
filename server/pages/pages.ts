@@ -32,7 +32,8 @@ export type PageDeps = {
 
 type Actor = { account: string; campaign: string };
 
-const DAY = 24 * 3_600;
+/** The daily budget's window, in seconds. */
+export const DAY = 24 * 3_600;
 
 /** The SQLSTATE of a foreign key that names a row that is gone. */
 const FOREIGN_KEY = "23503";
@@ -98,33 +99,55 @@ export async function createPage(tx: Queryable, deps: PageDeps, actor: Actor, in
   const role = await lockWriter(tx, actor);
   if (audienceOf(role) !== audience) throw new RoleMoved();
   const owner = audience === "author" ? actor.account : null;
-  await tx.query("select pg_advisory_xact_lock(hoard_page_cap_lock($1::uuid, $2::uuid))", [actor.campaign, owner]);
+  await lockCap(tx, actor.campaign, owner);
+  await checkCap(tx, deps, actor.campaign, owner);
+  const pageId = randomUUID();
+  await insertNewPage(tx, actor, { id: pageId, type: input.type, title: input.title, audience, ownerId: owner, body: EMPTY_BODY });
+  await storeBytes(tx, deps, actor.campaign, { id: pageId, ownerId: owner, textBytes: 0 });
+  return { pageId, audience };
+}
+
+/** The cap's lock (`hoard_page_cap_lock()`) for the pages of one owner, or the DMs' for none, held to the transaction's end (section 6, rule 2). */
+export async function lockCap(tx: Queryable, campaignId: string, ownerId: string | null): Promise<void> {
+  await tx.query("select pg_advisory_xact_lock(hoard_page_cap_lock($1::uuid, $2::uuid))", [campaignId, ownerId]);
+}
+
+/**
+ * `409 page_limit` when the pages of one owner, or the DMs' for none,
+ * already fill their cap, counted under the cap's lock and the policies,
+ * the trash included.
+ */
+export async function checkCap(tx: Queryable, deps: Pick<PageDeps, "config">, campaignId: string, ownerId: string | null): Promise<void> {
   // Each count is by who writes the pages, not by who reads them: R reads the party's pages and those shared
   // with a Player, so the owner filter alone keeps one owner's cap their own, and the DMs' pages count by
   // `owner_id is null`, so a page shared with the party still counts against the DMs' cap
   // (docs/design/m4-audiences.md, D-261206-8).
   const { rows } = await tx.query<{ n: number }>(
-    owner === null
+    ownerId === null
       ? "select count(*)::int as n from pages p where p.campaign_id = $1 and p.owner_id is null"
       : "select count(*)::int as n from pages p where p.campaign_id = $1 and p.audience = 'author' and p.owner_id = $2",
-    owner === null ? [actor.campaign] : [actor.campaign, owner],
+    ownerId === null ? [campaignId] : [campaignId, ownerId],
   );
-  const cap = capOf(owner, deps.config);
+  const cap = capOf(ownerId, deps.config);
   if ((rows[0]?.n ?? 0) >= cap.pages) throw new HttpError(409, "page_limit", { extra: { max: cap.pages, cap: cap.name } });
-  const pageId = randomUUID();
+}
+
+/** A new page's row as its maker writes it, before its counted bytes are stored. */
+export type NewPageRow = { id: string; type: PageType; title: string; audience: MadeAudience; ownerId: string | null; body: unknown };
+
+/** Inserts a new page made by the actor, with no counted bytes yet, which `storeBytes()` then sets. */
+export async function insertNewPage(tx: Queryable, actor: Actor, page: NewPageRow): Promise<void> {
   try {
     await tx.query(
       `insert into pages (id, campaign_id, type, title, title_keys, audience, owner_id, created_by, body, text_bytes)
        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0)`,
-      [pageId, actor.campaign, input.type, input.title, nameKeys(input.title), audience, owner, actor.account, JSON.stringify(EMPTY_BODY)],
+      [page.id, actor.campaign, page.type, page.title, nameKeys(page.title), page.audience, page.ownerId, actor.account, JSON.stringify(page.body)],
     );
   } catch (err) {
     // An account deleted since its session was read fails the insert's foreign key, as milestone 2's creation does (section 6, rule 5).
     if ((err as { code?: unknown }).code === FOREIGN_KEY) throw new HttpError(401, "no_session");
     throw err;
   }
-  await storeBytes(tx, deps, actor.campaign, { id: pageId, ownerId: owner, textBytes: 0 });
-  return { pageId, audience };
 }
 
 /**

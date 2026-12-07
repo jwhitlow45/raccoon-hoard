@@ -25,8 +25,10 @@ import { editable, shownPage, textOf, TITLE, typeChanging, type PageState } from
 import { closeNow, usePageStore, type PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
 import { changeTypeWords, markOf, PAGE_WORDS, pageRefusal, statusWords } from "../lib/pageWords.ts";
+import { duplicate, useAdded } from "../lib/duplicating.ts";
 import { deletePage } from "../lib/trashing.ts";
 import { TRASH_WORDS, trashedPageWords } from "../lib/trashWords.ts";
+import { pagePath } from "../lib/router.ts";
 import { sectionOfType, sectionPath } from "../lib/sections.ts";
 import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
 
@@ -115,6 +117,8 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   const [editorTrashLine, setEditorTrashLine] = useState(false);
   const [saveStatus, setSaveStatus] = useState<StatusLine | null>(null);
   const wide = useWide();
+  // "Mira Vell (copy) is added." on a copy just made, until the reader moves on (docs/design/m4-audiences.md, section 5.6).
+  const added = useAdded(campaignId, pageId);
   const page = state === null ? null : shownPage(state);
   // A page gone or that failed to load is of no section, which the shell then marks nowhere.
   const lost = state?.view === "gone" || state?.view === "failed";
@@ -263,6 +267,11 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
         </div>
         {/* An archived campaign's DM still reads the history, but no line with **Undo** shows there, as a share answered after the archive would leave one. */}
         <SharingNotice sharing={archived ? null : sharing} state={shared} />
+        {added !== null && (
+          <p role="status" style={{ margin: 0, lineHeight: leading.body, overflowWrap: "anywhere" }}>
+            {added}
+          </p>
+        )}
         {page.trashed && page.trash !== null && !editorTrashLine && (
           <TrashedLine words={trashedPageWords(page.trash.purgeAt)} restore={mayRestore ? () => void restore() : null} busy={restoring} />
         )}
@@ -377,18 +386,41 @@ function TrashedLine({ words, restore, busy }: { words: string; restore: (() => 
 }
 
 /**
- * The page's menu (⋯, "Page actions"), opened under the title: **Change
- * type**, which asks first when fields would go (section 5.3,
- * D-261202-17), and **Delete page**, which moves the page to the trash at
- * once and opens its type's list, which offers **Undo** (section 5.10).
- * The page's store closes first, so the page's last writes go before it
- * moves (D-261202-33).
+ * The page's menu (⋯, "Page actions"), opened under the title:
+ * **Duplicate**, which sends the page's last writes, copies it and opens
+ * the copy (docs/design/m4-audiences.md, section 5.6), **Change type**,
+ * which asks first when fields would go (section 5.3, D-261202-17), and
+ * **Delete page**, which moves the page to the trash at once and opens its
+ * type's list, which offers **Undo** (section 5.10). The page's store
+ * closes first, so the page's last writes go before it moves
+ * (D-261202-33).
  */
 function PageActions({ page, store, state, session, campaignId, moved, changed, previewAs }: { page: Page; store: PageStore; state: PageState; session: ScreenSession; campaignId: string; moved: () => void; changed: () => void; previewAs: ReactNode }) {
   const [to, setTo] = useState<PageType | null>(null);
   const busy = typeChanging(state);
   const error = state.typeError;
   const dropped = to === null ? [] : keptFields(page.type, to, page.fields).dropped;
+  const [copying, setCopying] = useState(false);
+  const [copyError, setCopyError] = useState<string | null>(null);
+
+  const copy = async () => {
+    if (copying) return;
+    setCopying(true);
+    setCopyError(null);
+    const done = await duplicate({ session, campaignId, pageId: page.id, settle: () => store.settle(), made: moved });
+    setCopying(false);
+    if (done === null) return;
+    if ("copy" in done) {
+      navigate(pagePath(campaignId, done.copy.id));
+      window.scrollTo(0, 0);
+      return;
+    }
+    setCopyError(done.refused);
+    if (done.again) {
+      store.dispatch({ type: "read" });
+      moved();
+    }
+  };
 
   const change = async (type: PageType) => {
     if (busy) return;
@@ -400,8 +432,18 @@ function PageActions({ page, store, state, session, campaignId, moved, changed, 
 
   return (
     <div id="page-actions" role="group" aria-label="Page actions" style={actions}>
-      {/* Apart from the page's own changes, so the list's highlighted row and Change type each lead an area of their own. */}
+      {/* Apart from the page's own changes, so the list's highlighted row and Duplicate each lead an area of their own. */}
       {previewAs !== null && <div style={{ borderBottom: `1px solid ${color.border}`, paddingBottom: space(3) }}>{previewAs}</div>}
+      <div style={{ display: "flex", flexDirection: "column", gap: space(3), borderBottom: `1px solid ${color.border}`, paddingBottom: space(3) }}>
+        <Button aria-busy={copying || undefined} onClick={() => void copy()} style={{ alignSelf: "flex-start" }}>
+          Duplicate
+        </Button>
+        {copyError !== null && (
+          <p role="status" style={{ margin: 0, color: color.dangerText, lineHeight: leading.body, overflowWrap: "anywhere" }}>
+            {copyError}
+          </p>
+        )}
+      </div>
           <label htmlFor="change-type" style={{ fontSize: font.small, color: color.textMuted }}>
             Change type
           </label>

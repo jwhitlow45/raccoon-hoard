@@ -476,7 +476,9 @@ fails, which the next run tries again.
 The page routes also take 120 page changes a minute from one device, in
 memory, so a restart starts the count again. Each page made writes `page
 created`, and each **Change type** `page type changed`, with IDs and the
-page's type. **Delete page**, **Restore** and **Delete now** write `page
+page's type. **Duplicate** counts as a new page and a page change, and
+writes `page duplicated` with `campaignId`, the copy's `pageId`, the page
+it copied as `fromPageId`, and `accountId`. **Delete page**, **Restore** and **Delete now** write `page
 trashed`, `page restored` and `page deleted`, with `campaignId`, `pageId`
 and `accountId` only. Sharing a page or hiding it again counts as a page
 change, and writes `audience changed` with those IDs, `item`, the

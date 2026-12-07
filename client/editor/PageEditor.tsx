@@ -393,6 +393,8 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   // The screen's store closes before this editor's cleanup runs, so the session hands its last save over then, while
   // the store still takes writes, and the save goes with the store's others (D-261202-33).
   useEffect(() => beforeClose(() => void sessionRef.current?.close()), []);
+  // **Duplicate** copies what is stored, so the session sends its last edits at once first, and the screen stays open.
+  useEffect(() => store.beforeCopy(() => sessionRef.current?.finish() ?? Promise.resolve(true)), []);
 
   // Another tab signed out or in, or this one signed out: this tab's copy and saves stop at once, before storage
   // is cleared, and the screen around the editor closes (section 5.6).

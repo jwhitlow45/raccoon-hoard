@@ -50,6 +50,7 @@ export const TWIN_ROUTES = [
   "HEAD /api/campaigns/:id/pages",
   "POST /api/campaigns/:id/pages",
   "POST /api/campaigns/:id/pages/match",
+  "POST /api/campaigns/:id/pages/:pageId/duplicate",
   "GET /api/campaigns/:id/pages/:pageId",
   "HEAD /api/campaigns/:id/pages/:pageId",
   "GET /api/campaigns/:id/pages/:pageId/preview",
@@ -169,14 +170,17 @@ type PageSpec = {
 /**
  * Pages of every audience, in the trash and out, with fields, mentions,
  * place fields, detached and dead links, written as each author could have
- * written them: a link names only a page its writer read. The spares are
- * pages nothing links to, which a twin leaves out when its viewer cannot
- * read them.
+ * written them: a link names only a page its writer read. Some name pages
+ * their writers no longer read, a page shared with a Player and hidden or
+ * moved to the trash since, and a DM page names a promoted DM's only-me
+ * page, which the other DM never reads, so **Duplicate** meets targets its
+ * copier cannot read. The spares are pages nothing links to, which a twin
+ * leaves out when its viewer cannot read them.
  */
 const PAGES: readonly PageSpec[] = [
   { name: "dms1", type: "person", audience: "dms", status: "dead", names: true, place: "partyPlace", mentions: ["party1", "dms2"], detached: "dms2" },
-  { name: "dms2", type: "place", audience: "dms" },
-  { name: "dmsPlace", type: "place", audience: "dms", mentions: ["party1"] },
+  { name: "dms2", type: "place", audience: "dms", mentions: ["wren1"] },
+  { name: "dmsPlace", type: "place", audience: "dms", mentions: ["party1", "dmsTrash"] },
   { name: "dmsTrash", type: "person", audience: "dms", trashedBy: "ash", mentions: ["party1"] },
   { name: "party1", type: "person", audience: "party", status: "alive", names: true, place: "dmsPlace", mentions: ["dms1", "chosenB", "partyPlace"], dead: true },
   { name: "partyPlace", type: "place", audience: "party", place: "dms2" },
@@ -187,10 +191,10 @@ const PAGES: readonly PageSpec[] = [
   { name: "chosenBC", type: "place", audience: "chosen", readers: ["bree", "corin"], mentions: ["chosenB"] },
   { name: "chosenTrash", type: "lore", audience: "chosen", readers: ["corin"], trashedBy: "ash" },
   { name: "spareDm", type: "person", audience: "dms" },
-  { name: "bree1", type: "character", owner: "bree", names: true, place: "partyPlace", mentions: ["party1", "chosenB"] },
+  { name: "bree1", type: "character", owner: "bree", names: true, place: "partyPlace", mentions: ["party1", "chosenB", "partyTrash"] },
   { name: "breeTrash", type: "person", owner: "bree", trashedBy: "bree" },
   { name: "spareBree", type: "item", owner: "bree" },
-  { name: "corin1", type: "person", owner: "corin", status: "alive", mentions: ["party1", "chosenC"] },
+  { name: "corin1", type: "person", owner: "corin", status: "alive", mentions: ["party1", "chosenC", "dmsPlace"] },
   { name: "corinPlace", type: "place", owner: "corin" },
   { name: "spareCorin", type: "lore", owner: "corin" },
   { name: "wren1", type: "lore", owner: "wren", names: true, mentions: ["party1"] },
@@ -1263,6 +1267,26 @@ export async function sweep(run: TwinRun, c: TwinCase, b: SeedWorld, rand: Rand,
 
   await reads(targets, true);
 
+  // **Duplicate** of every page (docs/design/m4-audiences.md, section 5.6), before the new pages below fill a Player's
+  // cap: a writer's copy keeps only the targets they read, and a reader's, a Viewer's and a stranger's copy is refused
+  // alike. Then the other campaign's pages by its own path, where the viewer's role differs.
+  const copies: string[] = [];
+  const duplicate = async (campaign: string, id: string) => {
+    const { a: res } = await run.call("POST /api/campaigns/:id/pages/:pageId/duplicate", `/api/campaigns/${campaign}/pages/${id}/duplicate`, writer());
+    if (res.statusCode === 201 && campaign === C) copies.push(res.json<{ page: { id: string } }>().page.id);
+  };
+  for (const id of narrow ? targets.slice(0, 2) : targets) await duplicate(C, id);
+  if (!narrow) for (const id of ofC2) await duplicate(C2, id);
+  // A copy saves and takes its pages field's kept links as any page does, every handle in it having a row (OPUS-35).
+  for (const id of copies) {
+    const { a: read } = await run.call("GET /api/campaigns/:id/pages/:pageId", `/api/campaigns/${C}/pages/${id}`, v.reads);
+    const copy = read.json<{ page: { type: PageType; body: unknown; bodyRev: number; fields: Record<string, unknown> } }>().page;
+    await run.call("POST /api/campaigns/:id/pages/:pageId/body", `/api/campaigns/${C}/pages/${id}/body`, writer(), { baseRev: copy.bodyRev, saveId: run.known(randomUUID()), doc: copy.body, newLinks: {} });
+    const key = placeField(copy.type);
+    const kept = key ? copy.fields[key] : undefined;
+    if (key && Array.isArray(kept)) await run.call("POST /api/campaigns/:id/pages/:pageId/properties", `/api/campaigns/${C}/pages/${id}/properties`, writer(), { fields: { [key]: (kept as Array<{ link: string }>).map((e) => ({ link: e.link })) } });
+  }
+
   // New pages: two where the viewer may be at their cap, one in the other campaign and one in none.
   const made: string[] = [];
   for (const id of narrow ? [C] : [C, C, C2, madeUpCampaign]) {
@@ -1315,7 +1339,7 @@ export async function sweep(run: TwinRun, c: TwinCase, b: SeedWorld, rand: Rand,
     await run.call("POST /api/campaigns/:id/pages/:pageId/properties", `/api/campaigns/${C}/pages/${id}/properties`, writer(), { otherNames: [`Made ${tag()}`], fields: { location: [{ pageId: placeSeen }] } });
   }
 
-  await reads(narrow ? targets : [...targets, ...made], false);
+  await reads(narrow ? targets : [...targets, ...made, ...copies], false);
 
   for (const path of ["/healthz", "/api/config", "/api/account", "/api/sessions", "/api/campaigns", `/api/campaigns/${C}/members`, `/api/campaigns/${C}/invites`, `/api/campaigns/${C2}/members`]) await run.outside(path, v.reads);
 

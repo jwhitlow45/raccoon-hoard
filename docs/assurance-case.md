@@ -1286,6 +1286,17 @@ These come from leaks found in other campaign tools
   them for its sample players, and an import keeps them for the
   placeholder members it creates. A real member gains a placeholder's
   reveals only by redeeming an invite a DM made for that placeholder.
+  **Duplicate** does this for a page: a DM page's copy is the DMs' alone
+  and an only-me page's stays its owner's, with no readers and no
+  history, and a link in it keeps its target only where the copier reads
+  that page, else it is dead, as a link to a page deleted for good is, so
+  a copy never points at a page its maker cannot read
+  ([duplicate.ts](../server/pages/duplicate.ts),
+  [route tests](../server/http/duplicate.itest.ts),
+  [random checks](../server/pages/duplicate.prop.itest.ts),
+  [D-261206-48](design/m4-audiences.md#15-decisions)). Copying secrets and
+  field values with it is milestone 4c's, and templates and copies of a
+  campaign come later.
 - **A spoiler check before an audience widens** (v1). A link renders as
   plain text for a reader who cannot open its page, so the name in it still
   shows. Before a page, block or field value reaches a wider audience, the
