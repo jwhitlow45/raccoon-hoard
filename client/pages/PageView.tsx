@@ -259,7 +259,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   const panel = <PropertiesPanel store={store} state={state} dmCount={dmCount} calls={calls} role={role} sharing={shared} />;
   // A DM's menu holds **Preview as…** whatever else it holds, a page they read but cannot change now included. A preview has no menu.
   const dmMenu = role === "dm" && !preview;
-  const previewAs = dmMenu ? <PreviewAsMenu campaignId={campaignId} chosen={() => setMenuOpen(false)} /> : null;
+  const previewAs = dmMenu ? <PreviewAsMenu campaignId={campaignId} chosen={() => setMenuOpen(false)} disabled={copying} /> : null;
   return (
     <div style={{ boxSizing: "border-box", padding: narrow ? `${space(6)}px ${space(4)}px ${space(8)}px` : `${space(8)}px ${space(9)}px ${space(10)}px`, display: "flex", flexWrap: wide ? "nowrap" : "wrap", gap: space(7), alignItems: "flex-start" }}>
       <article style={{ flex: "1 1 0", minWidth: 0, maxWidth: 760, display: "flex", flexDirection: "column", gap: space(4) }}>

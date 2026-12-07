@@ -63,16 +63,18 @@ type Players = { status: "loading" } | { status: "ready"; players: CampaignMembe
  * the pointer or the keyboard's focus drawn as the area's primary action.
  * The Players come from the members route, read again each time the list
  * opens, as the audience picker reads them. Choosing one puts the tab in
- * preview, on the screen it shows.
+ * preview, on the screen it shows. `disabled` holds it while a copy of the
+ * page is under way, which would otherwise be made during the preview
+ * (section 5.4).
  */
-export function PreviewAsMenu({ campaignId, chosen }: { campaignId: string; chosen: () => void }) {
+export function PreviewAsMenu({ campaignId, chosen, disabled = false }: { campaignId: string; chosen: () => void; disabled?: boolean }) {
   const [open, setOpen] = useState(false);
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: space(2), minWidth: 0 }}>
-      <Button aria-expanded={open} aria-controls="preview-as" onClick={() => setOpen(!open)} style={{ alignSelf: "flex-start" }}>
+      <Button aria-expanded={open && !disabled} aria-controls="preview-as" disabled={disabled} onClick={() => setOpen(!open)} style={{ alignSelf: "flex-start" }}>
         {PREVIEW_WORDS.menu}
       </Button>
-      {open && <PreviewAsList campaignId={campaignId} chosen={chosen} />}
+      {open && !disabled && <PreviewAsList campaignId={campaignId} chosen={chosen} />}
     </div>
   );
 }

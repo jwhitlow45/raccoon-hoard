@@ -4,6 +4,7 @@ import { ApiError, duplicatePage } from "./api.ts";
 import { fenceNow, forgetCopies, stands, type Fence } from "./fence.ts";
 import type { ScreenSession } from "./pageSession.ts";
 import { PAGE_WORDS, pageRefusal } from "./pageWords.ts";
+import { released } from "./preview.ts";
 import { signedOut } from "./session.ts";
 
 /*
@@ -80,6 +81,9 @@ async function copyOnce(opts: CopyAsk): Promise<Duplicated> {
   const stored = await opts.settle();
   if (!stands(fence)) return null;
   if (!stored) return { refused: NOT_COPIED_YET, again: false };
+  // A preview started meanwhile holds the copy until it ends, as it holds every write (docs/design/m4-audiences.md, section 5.4).
+  await released();
+  if (!stands(fence)) return null;
   try {
     const copy = await opts.session.run((id) => duplicatePage(id, opts.campaignId, opts.pageId));
     if (!stands(fence)) return null;

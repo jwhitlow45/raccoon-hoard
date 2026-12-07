@@ -4,6 +4,7 @@ import { PAGE_SESSION_HEADER, type Page } from "#shared/pages.ts";
 import { addedFor, addedWords, copying, duplicate, forgetAdded, NOT_COPIED_YET, showAdded } from "./duplicating.ts";
 import type { ScreenSession } from "./pageSession.ts";
 import { PAGE_WORDS } from "./pageWords.ts";
+import { endPreview, startPreview } from "./preview.ts";
 import { signedOut } from "./session.ts";
 
 /**
@@ -28,6 +29,7 @@ beforeEach(() => {
   Object.defineProperty(globalThis.navigator, "onLine", { get: () => online, configurable: true });
 });
 afterEach(() => {
+  endPreview();
   globalThis.fetch = realFetch;
   forgetAdded();
 });
@@ -189,4 +191,19 @@ test("a second Duplicate of a page whose copy is on its way asks for nothing, an
   // Once it answered, the page may be copied again.
   assert.deepEqual(await ask(), { copy });
   assert.equal(sent.length, 2);
+});
+
+test("a preview that starts while the page's writes settle holds the copy until it ends", async () => {
+  const sent = server(201, { page: copy });
+  const settled = deferred();
+  const done = duplicate({ session, campaignId: CAMPAIGN, pageId: PAGE, settle: () => settled.promise, made: () => undefined });
+  await tick();
+  startPreview(CAMPAIGN, { kind: "party" });
+  settled.resolve();
+  await tick();
+  await tick();
+  assert.equal(sent.length, 0, "nothing is posted while the tab previews");
+  endPreview();
+  assert.deepEqual(await done, { copy });
+  assert.equal(sent.length, 1);
 });
