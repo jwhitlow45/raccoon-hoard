@@ -441,16 +441,17 @@ limit deletes nothing. A campaign's page text is bounded by
 `PAGE_BYTES_DMS` + 2 × `MEMBERS_PER_CAMPAIGN` × `PAGE_BYTES_PER_PLAYER`,
 456 MiB at the defaults, which counts twice the members since members who
 left keep their only-me pages for a time. Each campaign also keeps a
-history of who could read each page, which takes at most 32 MiB more,
+history of who could read each page, which counts at most 32 MiB more,
 outside these limits and with no setting: each page keeps its newest 500
 changes and each campaign 32 MiB of them, and older changes go as new
 ones come. The 32 MiB is counted, not measured on disk: 256 bytes a
 change and 16 for each reader it names, which takes about 1.2 times as
 much on disk, about 39 MiB for a full history. So a campaign's text and
-history count at most 488 MiB at the defaults. Raise a setting and this sum rises with it. A campaign that was
-already past a limit when the limit was lowered, or when an upgrade began
-counting more of each page, keeps what it holds and refuses only changes
-that grow it, so it can sit above this sum until its pages shrink.
+history count at most 488 MiB at the defaults. Raise a setting and this
+sum rises with it. A campaign that was already past a limit when the
+limit was lowered, or when an upgrade began counting more of each page,
+keeps what it holds and refuses only changes that grow it, so it can sit
+above this sum until its pages shrink.
 
 Every change that would grow page text reads first how much the
 database's disk has free, once in 10 seconds, and under 2 GiB it is

@@ -559,6 +559,55 @@ describe("reader lists follow the members (Appendix I)", () => {
     assert.deepEqual((await owner.query("select audience, readers from pages where id = $1", [there])).rows, [{ audience: "chosen", readers: [a.w.p1] }]);
   });
 
+  test("a reader write and a removal or demotion of its reader, in either order on two connections, never leave a non-Player listed, through a rejoin or promotion after (D-261207-2)", async () => {
+    type Actor = { account: string; campaign: string };
+    type Change = { label: string; change: (w: World, dm: Actor) => (tx: pg.PoolClient) => Promise<unknown>; back: (w: World, dm: Actor) => Promise<unknown> };
+    const changes: Change[] = [
+      {
+        label: "removed, then rejoined",
+        change: (w, dm) => (tx) => removeMember(tx, dm, w.p1, false),
+        back: (w) => owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, 'player')", [w.campaign, w.p1]),
+      },
+      {
+        label: "made a Viewer, then a Player again",
+        change: (w, dm) => (tx) => changeRole(tx, dm, w.p1, "viewer"),
+        back: (w, dm) => withScope(app, dm, (tx) => changeRole(tx, dm, w.p1, "player")),
+      },
+    ];
+    // Direct SQL as the app's role, without the route's lock, so only the trigger's own lock orders the two.
+    const share = (w: World) => (tx: pg.PoolClient) => tx.query("update pages set audience = 'chosen', readers = $2 where id = $1", [w.pages[0], [w.p1]]);
+    const listed = async (w: World) => (await owner.query("select audience, readers from pages where id = $1", [w.pages[0]])).rows[0];
+    const hidden = { audience: "dms", readers: [] };
+    for (const { label, change, back } of changes) {
+      // The write first: the change waits for its commit, then takes the new reader out.
+      const first = await world();
+      const firstDm = { account: first.dm, campaign: first.campaign };
+      const writing = holdOpen({ account: first.dm2, campaign: first.campaign }, share(first));
+      await writing.pid;
+      const changing = started(firstDm, change(first, firstDm));
+      await waiting(await changing.pid, "advisory");
+      await writing.finish(true);
+      await changing.result;
+      assert.deepEqual(await listed(first), hidden, `${label}: after the write`);
+      await back(first, firstDm);
+      assert.deepEqual(await listed(first), hidden, `${label}: after the write, then back`);
+
+      // The change first: the write is refused at once, to retry, and lists no one.
+      const second = await world();
+      const secondDm = { account: second.dm, campaign: second.campaign };
+      const held = holdOpen(secondDm, change(second, secondDm));
+      await held.pid;
+      const code = await withScope(app, { account: second.dm2, campaign: second.campaign }, share(second)).then(
+        () => null,
+        (err: unknown) => (err as { code?: string }).code,
+      );
+      assert.equal(code, "55P03", `${label}: the write meets the change's lock without waiting`);
+      await held.finish(true);
+      await back(second, secondDm);
+      assert.deepEqual(await listed(second), hidden, `${label}: before the write, then back`);
+    }
+  });
+
   test("two Players made Viewers in one statement leave every list, since a list's check reads only the IDs a write adds (D-261207-2)", async () => {
     const { w, read } = await shared();
     // No route changes two roles at once, so the owner does, as a statement outside the app could.

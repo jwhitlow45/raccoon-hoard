@@ -956,10 +956,13 @@ create trigger campaign_member_forgotten after delete or update of role on campa
 -- read. It checks every ID a write adds, and every ID on an insert or a move to another campaign. An ID the
 -- page already listed was a Player when it was added and leaves through hoard_forget_reader() when it stops
 -- being one, so that trigger's removals, which can run while another member of the same statement is already
--- gone, are never refused. The audience route reads the members under the campaign's lock in shared mode,
--- which every membership change holds exclusively, so a reader checked here stays a Player until the write
--- commits. It runs as the owner, so it refuses any table but pages, and the app's role may not execute it.
--- A refusal is check_violation with the trigger's name as its constraint, as campaign_keeps_a_dm's is.
+-- gone, are never refused. It checks the added IDs under the campaign's lock in shared mode, which every
+-- membership change holds exclusively, so a removal or a demotion cannot commit between the check and the
+-- write's commit and miss an ID it never saw. The lock is only tried, never waited for, so it cannot be taken
+-- after the page's row against section 6's order: the audience route holds it already, and a write that meets a
+-- membership change holding it is refused as lock_not_available, to retry. A list it refuses is check_violation
+-- with the trigger's name as its constraint, as campaign_keeps_a_dm's is. It runs as the owner, so it refuses
+-- any table but pages, and the app's role may not execute it.
 create or replace function hoard_check_readers() returns trigger language plpgsql security definer
   set search_path = pg_catalog, public, pg_temp as $$
 declare
@@ -976,6 +979,10 @@ begin
   -- are distinct and not null, so they are all Players exactly when as many member rows match them, which one
   -- index scan finds.
   added := array(select unnest(new.readers) except select unnest(kept));
+  if cardinality(added) > 0 and not pg_try_advisory_xact_lock_shared(public.hoard_campaign_lock(new.campaign_id)) then
+    raise exception 'a membership change in the campaign holds its lock, so the reader list was not checked'
+      using errcode = 'lock_not_available';
+  end if;
   if cardinality(new.readers) <> (select count(distinct r) from unnest(new.readers) r)
      or cardinality(added) <> (select count(*) from public.campaign_members m
                                 where m.campaign_id = new.campaign_id and m.role = 'player' and m.account_id = any(added)) then
