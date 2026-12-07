@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { fencedAsk, fencedRequest, stands, type Fence } from "../lib/fence.ts";
 import { Hold } from "../lib/hold.ts";
 import { signedOut } from "../lib/session.ts";
+import { discardCopy } from "./deviceCopy.ts";
 import { PageLock, pageLockName, withPageLock } from "./pageLock.ts";
 
 /*
@@ -248,6 +249,57 @@ test("an editor of this tab's that asks just after this tab's own send asked wai
       finish();
       assert.notEqual(await taking, null, "the editor met this tab's own send, waited for it, and took the page");
       await sending;
+    } finally {
+      await editor.close();
+    }
+  });
+});
+
+test("an editor of this tab's closed while it waited for this tab's own send asks for nothing, so the editor that opens next takes the page, never meeting the closed one's moment with it as another tab's (E2E-FLAKE-1)", async () => {
+  await withLocks(new BrowserLocks(), async () => {
+    const owner = crypto.randomUUID();
+    const page = crypto.randomUUID();
+    const name = pageLockName(owner, page);
+    let finish: () => void = () => undefined;
+    let running = false;
+    const sending = withPageLock(owner, page, () => {
+      running = true;
+      return new Promise<void>((resolve) => (finish = resolve));
+    });
+    while (!running) await tick();
+    // A Player made a Viewer and back, with the tab shown again: the send goes, the page reads as writable, and its
+    // editor waits for the send. Then the shell hears of the role, so the page checks it again and that editor
+    // closes while it waits, and once the check answers the next editor opens and waits for the same send.
+    const closed = tab(name, []);
+    const closedTaking = closed.tryTake();
+    closed.closeAfter(Promise.resolve());
+    await tick();
+    const editor = tab(name, []);
+    try {
+      const taking = editor.tryTake();
+      await tick(30);
+      finish();
+      assert.equal(await closedTaking, null, "the closed editor takes nothing");
+      assert.notEqual(await taking, null, "the editor waited for this tab's own send and took the page");
+      assert.equal(editor.followedHere, true);
+      await sending;
+    } finally {
+      await editor.close();
+    }
+  });
+});
+
+test("Discard my changes holds the page as this tab's own, so an editor of this tab that opens meanwhile waits for it and takes the page (E2E-FLAKE-1)", async () => {
+  await withLocks(new BrowserLocks(), async () => {
+    const owner = crypto.randomUUID();
+    const page = crypto.randomUUID();
+    // Outside a browser the device keeps no copy, so the discard finds none and lets the page go, a moment later.
+    const discarding = discardCopy(owner, page);
+    const editor = tab(pageLockName(owner, page), []);
+    try {
+      assert.notEqual(await editor.tryTake(), null, "the editor waited for the discard and took the page");
+      assert.equal(editor.followedHere, true);
+      assert.equal(await discarding, false);
     } finally {
       await editor.close();
     }

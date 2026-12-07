@@ -5,7 +5,7 @@ import type { Edits, Guard, KeptField } from "../lib/deviceStore.ts";
 import { device } from "../lib/device.ts";
 import { fencedRequest, stands, type Fence } from "../lib/fence.ts";
 import { asText } from "../lib/pageState.ts";
-import { pageLockName } from "./pageLock.ts";
+import { holdHere, pageLockName } from "./pageLock.ts";
 
 /*
  * The editor's side of a page's copy on the device
@@ -78,13 +78,18 @@ export function readCopy(account: string, page: string): Edits | null {
 export async function discardCopy(account: string, page: string): Promise<boolean> {
   const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
   if (locks === undefined) return false;
-  const asked = fencedRequest(locks, pageLockName(account, page), { ifAvailable: true }, async (fence) => {
+  const name = pageLockName(account, page);
+  const asked = fencedRequest(locks, name, { ifAvailable: true }, async (fence) => {
     if (fence === null) return false;
     // Token-checked from the take-up on: a steal meanwhile leaves the copy to the stealer.
     const taken = await takeUpCopy(account, page, fence);
     if (taken === null) return false;
     return (await device().store.discard(taken.guard)) === "ok";
   });
+  // This tab's own hold from its request until the lock is back, as the copy sender's is, so an editor of this tab
+  // that opens the page meanwhile, as a role that writes again does, waits for it rather than meeting it as another
+  // tab's (E2E-FLAKE-1).
+  holdHere(name, asked);
   // A stolen lock's request rejects while its callback runs on, which then writes nothing.
   return asked.catch(() => false);
 }

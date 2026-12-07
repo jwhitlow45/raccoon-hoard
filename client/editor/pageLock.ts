@@ -82,9 +82,9 @@ async function leftHere(name: string): Promise<boolean> {
 
 /**
  * Marks a hold of the page's lock by this tab other than an editor's, as
- * the copy sender's (client/lib/sendCopies.ts), so an editor opening the
- * page here meanwhile waits for it, then reads the page again, rather than
- * meeting it as another tab's.
+ * the copy sender's (client/lib/sendCopies.ts) and **Discard my changes**'
+ * (`discardCopy()`), so an editor opening the page here meanwhile waits for
+ * it, then reads the page again, rather than meeting it as another tab's.
  */
 export function holdHere(name: string, until: Promise<unknown>): void {
   markHere(name, until);
@@ -252,6 +252,10 @@ export class PageLock {
 
   /** Asks for the lock, resolving the acquisition it got, or null. A queued request waits until `signal` ends it. */
   private request(options: LockOptions): Promise<Hold | null> {
+    // A lock closed while its editor waited for this tab's own hold asks for nothing once the wait ends. Granted, it
+    // would let the page go at once, but no mark covers that moment, so the next editor of this tab, asking beside it,
+    // would meet the page held and say another tab edits it (E2E-FLAKE-1).
+    if (this.closed) return Promise.resolve(null);
     return new Promise((resolve) => {
       const held = navigator.locks
         .request(this.name, options, (lock) => {
