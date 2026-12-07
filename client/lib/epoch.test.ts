@@ -177,3 +177,68 @@ test("a failed binding's cleanup waiting for hoard.storage behind another tab's 
   assert.equal(await leaving, "stale");
   assert.equal(store.epochRaw(), b.mine());
 });
+
+/*
+ * A tab that holds no epoch, as before it adopts its own, hears another
+ * tab's change take away the stored epoch it last read, so what it holds
+ * for the device's sign-in goes with it, a name held before the adoption
+ * included (M4-HELD-CROSS-TAB, D-261206-29).
+ */
+
+test("a tab that holds no epoch hears another tab's sign-out take the stored epoch away, once, though the server refused it and a new mark is stored at once (M4-HELD-CROSS-TAB)", async () => {
+  const { a, b, lost } = twoTabs();
+  await b.adopt(b.ticket(), BREE, S1);
+  assert.deepEqual(lost.a, [], "an epoch stored where there was none takes nothing away");
+  await b.retire();
+  assert.deepEqual(lost.a, [{ why: "gone", local: false }]);
+  // The refused sign-out publishes the same session again under a new mark, which takes nothing more away.
+  assert.equal(await b.adopt(b.ticket(), BREE, S1), "adopted");
+  assert.deepEqual(lost.a, [{ why: "gone", local: false }]);
+  assert.equal(a.mine(), null);
+});
+
+test("a tab that starts with an epoch stored that it never adopts hears that epoch go (M4-HELD-CROSS-TAB)", async () => {
+  const { store, b } = twoTabs();
+  await b.adopt(b.ticket(), BREE, S1);
+  const c = new EpochKeeper({ store, post: () => undefined });
+  const lost: Lost[] = [];
+  c.onLost((l) => lost.push(l));
+  await b.retire();
+  c.heard();
+  assert.deepEqual(lost, [{ why: "gone", local: false }]);
+});
+
+test("a tab's own sign-in, while it waits for its epoch, hears nothing of another tab's adoption over the epoch it left, and hears that one's sign-out (M4-HELD-CROSS-TAB)", async () => {
+  const { a, b, lost } = twoTabs();
+  await b.adopt(b.ticket(), BREE, S1);
+  a.forsake();
+  // Another tab adopts the new sign-in's session first, as a tab that loads meanwhile does.
+  await b.adopt(b.ticket(), CORIN, S2);
+  assert.deepEqual(lost.a, [], "the epoch it left was not its own");
+  await b.retire();
+  assert.deepEqual(lost.a, [{ why: "gone", local: false }]);
+});
+
+test("a sign-in whose epoch could not be adopted hears another tab's sign-out of the same account's epoch it kept (M4-HELD-CROSS-TAB)", async () => {
+  const { a, b, lost } = twoTabs();
+  await b.adopt(b.ticket(), BREE, S1);
+  a.forsake();
+  assert.equal(await a.leave(a.ticket(), BREE), "left");
+  assert.equal(a.mine(), null);
+  await b.retire();
+  assert.deepEqual(lost.a, [{ why: "gone", local: false }]);
+});
+
+test("a tab that signed out, or whose adoption the device refused, hears nothing of a later sign-in in another tab (M4-HELD-CROSS-TAB)", async () => {
+  const { storage, a, b, lost } = twoTabs();
+  await a.adopt(a.ticket(), BREE, S1);
+  await a.retire();
+  await b.adopt(b.ticket(), CORIN, S2);
+  assert.deepEqual(lost.a, [{ why: "gone", local: true }]);
+  // A full device removes the stored epoch and refuses the new one: the tab knows none is stored.
+  storage.full = true;
+  assert.equal(await a.adopt(a.ticket(), ESK, S1), "unavailable");
+  storage.full = false;
+  await b.adopt(b.ticket(), CORIN, S2);
+  assert.deepEqual(lost.a, [{ why: "gone", local: true }]);
+});

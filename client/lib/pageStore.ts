@@ -454,7 +454,9 @@ export class PageStore {
    * epoch part, so the epoch going, as a sign-out the server refused
    * retires it, would leave the name on an open screen. While it holds a
    * name the store hears that loss itself and lets the name go at once
-   * (D-261202-44, M3D-R9-OPUS-1). An ended store hears nothing, whatever
+   * (D-261202-44, M3D-R9-OPUS-1). Another tab's sign-out reaches it too,
+   * as the loss of the stored epoch this tab last read, though this tab
+   * held none (M4-HELD-CROSS-TAB). An ended store hears nothing, whatever
    * its fence says: its state takes no more events, and its fence stays
    * only so `closeStore()` can carry the name to the page's next screen
    * (ASTRA-TAIL-01).
@@ -768,6 +770,8 @@ const draining = new Map<string, PageStore>();
 const heldNames = new Map<string, { value: string; fence: Fence }>();
 // They go as this device's copies go: with a new sign-in, and as this tab's epoch is retired or lost, a sign-out
 // the server then refused included, which adopts a new mark under the same sign-in (M3D-ASTRA-36, M3D-SEC-23).
+// A tab that holds no epoch loses the stored one it last read, so another tab's sign-out clears them there too
+// (M4-HELD-CROSS-TAB).
 onNewSignIn(() => heldNames.clear());
 device().epochs.onLost(() => heldNames.clear());
 

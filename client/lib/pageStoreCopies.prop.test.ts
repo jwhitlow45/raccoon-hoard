@@ -1745,6 +1745,35 @@ test("a name held before this tab adopted its epoch goes at once with a sign-out
   assert.equal(m.store.snapshot().nameDraft, null, "it went with the epoch, though no step of the store came after");
 });
 
+test("a name held before this tab adopted its epoch goes when another tab's sign-out takes the stored epoch away, though the server refuses it, on an open screen and kept for the page's next one (M4-HELD-CROSS-TAB)", async () => {
+  // Outside a browser the device keeps no storage, so the epoch another tab stores and removes is read through a stand-in.
+  const { store, epochs } = device();
+  const other = JSON.stringify({ account: BREE_ID, session: "11111111-1111-4111-8111-111111111111", mark: "other tab" });
+  let stored: string | null = null;
+  store.epochRaw = () => stored;
+  try {
+    const { m: open } = await heldAsh();
+    const { m: closed } = await heldAsh();
+    const key = `0:${crypto.randomUUID()}:${PAGE_ID}`;
+    closeStore(key, closed.store);
+    assert.equal(heldNameWaiting(key), "Ash");
+    // Another tab adopts its epoch, which this tab never did, then signs out.
+    stored = other;
+    epochs.heard();
+    assert.equal(heldNameOf(open.store.snapshot()), "Ash", "an epoch stored takes nothing away");
+    assert.equal(epochs.mine(), null);
+    stored = null;
+    epochs.heard();
+    assert.equal(open.store.snapshot().nameDraft, null, "the open screen's name went");
+    assert.equal(heldNameWaiting(key), null, "and the one kept for the next screen");
+    const next = new Model();
+    carryHeldName(key, next.store);
+    assert.equal(next.store.snapshot().nameDraft, null);
+  } finally {
+    delete (store as { epochRaw?: unknown }).epochRaw;
+  }
+});
+
 /** Counts the listeners page stores add to this tab's epoch, which a store adds while it holds a name. */
 function countEpochListeners(): { active: () => number; restore: () => void } {
   const epochs = device().epochs;

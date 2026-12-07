@@ -18,6 +18,14 @@ import type { DeviceStore, Ticket } from "./deviceStore.ts";
  * that the epoch moved, this tab tells its editors first, which cancel
  * their pending writes and timers and clear their memory, and only then
  * does storage change.
+ *
+ * A tab that holds no epoch can still hold something that should go with
+ * the device's sign-in, as a name held before the tab adopted its epoch
+ * (docs/design/m3-pages.md, D-261202-43). So the tab keeps the stored
+ * epoch as it last read it (`#known`), and when another tab's change takes
+ * that one away, as a sign-out does even when the server then refuses it,
+ * its listeners hear of it as they would of their own (M4-HELD-CROSS-TAB,
+ * D-261206-29).
  */
 
 /** Why this tab's epoch went: no epoch is stored now (`gone`), or another one is (`moved`), and whether this tab did it. */
@@ -32,11 +40,18 @@ export type EpochDeps = {
 export class EpochKeeper {
   readonly #deps: EpochDeps;
   #mine: string | null = null;
+  /**
+   * The stored epoch as this tab last read it. It stands for nothing after
+   * this tab's own sign-in, until the tab reads storage again, since the
+   * epoch stored then is the sign-in it left, not one it holds anything for.
+   */
+  #known: string | null;
   #count = 0;
   readonly #listeners = new Set<(lost: Lost) => void>();
 
   constructor(deps: EpochDeps) {
     this.#deps = deps;
+    this.#known = deps.store.epochRaw();
   }
 
   /** The epoch this tab adopted, as stored, or null: signed out, not yet adopted, ended, or no storage. */
@@ -66,6 +81,7 @@ export class EpochKeeper {
    */
   forsake(): void {
     this.#count++;
+    this.#known = null;
     if (this.#mine === null) return;
     this.#mine = null;
     this.#tell({ why: "moved", local: true });
@@ -79,6 +95,7 @@ export class EpochKeeper {
   async leave(ticket: Ticket, account: string): Promise<"left" | "stale"> {
     const result = await this.#deps.store.leave(ticket, account, () => ticket.count === this.#count);
     if (result === "stale") return "stale";
+    this.#known = this.#deps.store.epochRaw();
     if (result) this.#deps.post();
     return "left";
   }
@@ -91,6 +108,7 @@ export class EpochKeeper {
    */
   async adopt(ticket: Ticket, account: string, session: string): Promise<"adopted" | "stale" | "unavailable"> {
     const result = await this.#deps.store.adopt(ticket, account, session, () => ticket.count === this.#count);
+    if (result.kind !== "stale") this.#known = this.#deps.store.epochRaw();
     if (result.kind === "adopted") {
       this.#mine = result.epoch;
       if (result.changed) this.#deps.post();
@@ -111,20 +129,24 @@ export class EpochKeeper {
     this.#mine = null;
     this.#tell({ why: "gone", local: true });
     await this.#deps.store.retire();
+    this.#known = this.#deps.store.epochRaw();
     this.#deps.post();
   }
 
   /**
    * A signal: another tab changed the epoch, or a writer here found the
    * stored one no longer this tab's. The count rises, and when the epoch
-   * this tab holds is no longer stored, its listeners hear why.
+   * this tab holds is no longer stored, its listeners hear why. A tab that
+   * holds none hears why the stored epoch it last read went, so what it
+   * holds for the device's sign-in goes too (M4-HELD-CROSS-TAB).
    */
   heard(): void {
     this.#count++;
-    const mine = this.#mine;
-    if (mine === null) return;
     const now = this.#deps.store.epochRaw();
-    if (now === mine) return;
+    const known = this.#known;
+    this.#known = now;
+    const lost = this.#mine ?? known;
+    if (lost === null || now === lost) return;
     this.#mine = null;
     this.#tell({ why: now === null ? "gone" : "moved", local: false });
   }

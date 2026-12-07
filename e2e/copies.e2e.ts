@@ -1388,6 +1388,70 @@ describe("unsaved edits kept on the device", () => {
     }
   });
 
+  test("a name held in a tab that adopted no epoch goes when another tab's sign-out takes the stored epoch away, though the server refuses it, and is never stored (M4-HELD-CROSS-TAB)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "lore", "Saltmere");
+    const context = await newContext(LAPTOP, null);
+    try {
+      // This tab signs in, and its binding request fails once, so it adopts no epoch and keeps no copies.
+      const page = await openPage(context, "/signin");
+      let bindings = 0;
+      await page.route("**/api/account", (route) => (route.request().method() === "GET" && ++bindings === 1 ? route.abort() : route.fallback()));
+      await signInHere(page, dm);
+      await waitFor("the failed binding", () => bindings > 0 || null);
+      assert.equal((await kept(page)).epoch, false, "this tab adopted nothing");
+      // Another tab opens the page under the same session, adopts the epoch, and holds the page.
+      const other = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await other.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await adopted(other);
+      await goWithin(page, `/c/${campaign.id}/pages/${made.id}`);
+      await page.getByText("This page is open for editing in another tab.").waitFor();
+      const properties = `${server.origin}/api/campaigns/${campaign.id}/pages/${made.id}/properties`;
+      const mine: string[] = [];
+      page.on("request", (r) => {
+        if (r.method() === "POST" && r.url() === properties && (r.postData() ?? "").includes("otherNames")) mine.push(r.postData() ?? "");
+      });
+      const panel = page.getByRole("complementary", { name: "Properties" });
+      await panel.getByRole("button", { name: "Add a name" }).click();
+      await panel.getByLabel("Other name").fill("Ash");
+      // The other tab adds Old, whose save waits, and its copy holds its list meanwhile: this tab's names lock over Ash.
+      let release = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      await other.route(properties, async (route) => {
+        await held;
+        await route.continue();
+      });
+      const theirs = other.getByRole("complementary", { name: "Properties" });
+      await theirs.getByRole("button", { name: "Add a name" }).click();
+      await theirs.getByLabel("Other name").fill("Old");
+      await theirs.getByLabel("Other name").press("Enter");
+      await panel.getByText("Ash isn't saved yet. It's added once these names can be changed.").waitFor();
+      // The other tab signs out, which deletes its copy and so opens these names, and the server refuses.
+      const epochOf = (tab: Page) => tab.evaluate(() => (globalThis as unknown as { localStorage: Storage }).localStorage.getItem("hoard.epoch"));
+      const before = await epochOf(other);
+      assert.notEqual(before, null);
+      await other.route("**/api/session", (route) => (route.request().method() === "DELETE" ? route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"internal"}' }) : route.continue()));
+      await other.getByRole("button", { name: "Account: Bree" }).click();
+      await other.getByRole("button", { name: "Sign out" }).click();
+      await other.getByRole("button", { name: "Sign out anyway" }).click();
+      await waitFor("the same account under a new mark", async () => {
+        const now = await epochOf(other);
+        return (now !== null && now !== before) || null;
+      });
+      // This tab heard the stored epoch go, as a tab that held it does: the name went with it, so the names opening
+      // with the copy gone add nothing, and the tab shows Sign in.
+      release();
+      await other.unrouteAll({ behavior: "wait" });
+      await sleep(1_500);
+      assert.deepEqual(mine, [], "nothing of Ash went");
+      assert.equal(JSON.stringify((await storedField(made.id, "other_names")) ?? []).includes("Ash"), false);
+      assert.equal(new URL(page.url()).pathname, "/signin");
+    } finally {
+      await context.close();
+    }
+  });
+
   for (const what of ["page", "campaign"] as const) {
     test(`a ${what} read answered 404 after a sign-out the server refused, which publishes the account again under a new mark, deletes none of the copies kept since (M3D-ASTRA-18)`, async () => {
       const dm = await signedUpAccount(server, { displayName: "Bree" });
