@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
 import { PAGE_SESSION_HEADER, type Page } from "#shared/pages.ts";
-import { addedFor, addedWords, duplicate, forgetAdded, showAdded } from "./duplicating.ts";
+import { addedFor, addedWords, duplicate, forgetAdded, NOT_COPIED_YET, showAdded } from "./duplicating.ts";
 import type { ScreenSession } from "./pageSession.ts";
 import { PAGE_WORDS } from "./pageWords.ts";
 import { signedOut } from "./session.ts";
@@ -9,8 +9,9 @@ import { signedOut } from "./session.ts";
 /**
  * **Duplicate** from the page's menu (docs/design/m4-audiences.md,
  * section 5.6, Appendix C): the copy waits for the page's last writes,
- * goes under the screen's session, opens saying "Mira Vell (copy) is
- * added." until the reader moves on, and a refusal has New page's words.
+ * goes only once they are stored, under the screen's session, opens saying
+ * "Mira Vell (copy) is added." until the reader moves on, and a refusal
+ * has New page's words.
  */
 
 const CAMPAIGN = "0f8e6b8a-3c1d-4e5f-9a7b-1c2d3e4f5a6b";
@@ -44,9 +45,9 @@ function server(status: number, body: unknown): Sent[] {
   return sent;
 }
 
-function deferred(): { promise: Promise<void>; resolve: () => void } {
-  let resolve = () => {};
-  const promise = new Promise<void>((r) => (resolve = r));
+function deferred(): { promise: Promise<boolean>; resolve: (stored?: boolean) => void } {
+  let resolve = (_stored?: boolean) => {};
+  const promise = new Promise<boolean>((r) => (resolve = (stored = true) => r(stored)));
   return { promise, resolve };
 }
 
@@ -73,7 +74,7 @@ test("the line stays while the copy's screen shows, through a second mount, and 
   server(201, { page: copy });
   // The page copied is open as the copy is made, then closes as the copy's screen opens.
   const source = showAdded(CAMPAIGN, PAGE);
-  await duplicate({ session, campaignId: CAMPAIGN, pageId: PAGE, settle: () => Promise.resolve(), made: () => undefined });
+  await duplicate({ session, campaignId: CAMPAIGN, pageId: PAGE, settle: () => Promise.resolve(true), made: () => undefined });
   source();
   let shown = showAdded(CAMPAIGN, COPY);
   await tick();
@@ -97,7 +98,7 @@ test("the line stays while the copy's screen shows, through a second mount, and 
 test("the line goes with the sign-in that made the copy", async () => {
   server(201, { page: copy });
   const shown = showAdded(CAMPAIGN, COPY);
-  await duplicate({ session, campaignId: CAMPAIGN, pageId: PAGE, settle: () => Promise.resolve(), made: () => undefined });
+  await duplicate({ session, campaignId: CAMPAIGN, pageId: PAGE, settle: () => Promise.resolve(true), made: () => undefined });
   assert.equal(addedFor(CAMPAIGN, COPY), "Mira Vell (copy) is added.");
   signedOut();
   assert.equal(addedFor(CAMPAIGN, COPY), null);
@@ -117,7 +118,7 @@ test("a refusal has New page's words, and one that says the page or the campaign
   for (const [status, body, words, again] of cases) {
     server(status, body);
     let made = 0;
-    const done = await duplicate({ session, campaignId: CAMPAIGN, pageId: PAGE, settle: () => Promise.resolve(), made: () => made++ });
+    const done = await duplicate({ session, campaignId: CAMPAIGN, pageId: PAGE, settle: () => Promise.resolve(true), made: () => made++ });
     assert.ok(done !== null && "refused" in done, JSON.stringify(body));
     if (words !== "") assert.equal(done.refused, words);
     assert.ok(done.refused.length > 0);
@@ -130,7 +131,7 @@ test("a refusal has New page's words, and one that says the page or the campaign
 test("offline says so and sends nothing, and a sign-in that changes while the page's writes go sends nothing for the one that began it", async () => {
   const sent = server(201, { page: copy });
   online = false;
-  assert.deepEqual(await duplicate({ session, campaignId: CAMPAIGN, pageId: PAGE, settle: () => Promise.resolve(), made: () => undefined }), { refused: "Connect to the internet to make a page.", again: false });
+  assert.deepEqual(await duplicate({ session, campaignId: CAMPAIGN, pageId: PAGE, settle: () => Promise.resolve(true), made: () => undefined }), { refused: "Connect to the internet to make a page.", again: false });
   online = true;
   const settled = deferred();
   let made = 0;
@@ -141,4 +142,17 @@ test("offline says so and sends nothing, and a sign-in that changes while the pa
   assert.equal(await done, null);
   assert.deepEqual(sent, []);
   assert.equal(made, 0);
+});
+
+test("a page whose last writes are not all stored is not copied: nothing is asked, and it says why", async () => {
+  const sent = server(201, { page: copy });
+  const settled = deferred();
+  let made = 0;
+  const done = duplicate({ session, campaignId: CAMPAIGN, pageId: PAGE, settle: () => settled.promise, made: () => made++ });
+  settled.resolve(false);
+  assert.deepEqual(await done, { refused: "Your last changes to this page aren't saved, so it isn't copied yet.", again: false });
+  assert.equal(NOT_COPIED_YET, "Your last changes to this page aren't saved, so it isn't copied yet.");
+  assert.deepEqual(sent, []);
+  assert.equal(made, 0);
+  assert.equal(addedFor(CAMPAIGN, COPY), null);
 });

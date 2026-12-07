@@ -25,7 +25,7 @@ import { editable, shownPage, textOf, TITLE, typeChanging, type PageState } from
 import { closeNow, usePageStore, type PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
 import { changeTypeWords, markOf, PAGE_WORDS, pageRefusal, statusWords } from "../lib/pageWords.ts";
-import { duplicate, useAdded } from "../lib/duplicating.ts";
+import { duplicate, DUPLICATING, useAdded } from "../lib/duplicating.ts";
 import { deletePage } from "../lib/trashing.ts";
 import { TRASH_WORDS, trashedPageWords } from "../lib/trashWords.ts";
 import { pagePath } from "../lib/router.ts";
@@ -119,6 +119,15 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   const wide = useWide();
   // "Mira Vell (copy) is added." on a copy just made, until the reader moves on (docs/design/m4-audiences.md, section 5.6).
   const added = useAdded(campaignId, pageId);
+  // Whether this page's screen is still open, so a copy that answers after the reader left opens nothing (hoard-m4-build6's OPUS-1).
+  // The screen is keyed by its page, and the menu closing alone keeps it open.
+  const onScreen = useRef(true);
+  useEffect(() => {
+    onScreen.current = true;
+    return () => {
+      onScreen.current = false;
+    };
+  }, []);
   const page = state === null ? null : shownPage(state);
   // A page gone or that failed to load is of no section, which the shell then marks nowhere.
   const lost = state?.view === "gone" || state?.view === "failed";
@@ -236,7 +245,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
           )}
         </div>
         {canEdit && menuOpen && session !== null && (
-          <PageActions page={page} store={store} state={state} session={session} campaignId={campaignId} moved={retry} changed={() => setMenuOpen(false)} previewAs={previewAs} />
+          <PageActions page={page} store={store} state={state} session={session} campaignId={campaignId} moved={retry} changed={() => setMenuOpen(false)} previewAs={previewAs} onScreen={() => onScreen.current} />
         )}
         {!canEdit && dmMenu && menuOpen && (
           <div id="page-actions" role="group" aria-label="Page actions" style={actions}>
@@ -393,9 +402,11 @@ function TrashedLine({ words, restore, busy }: { words: string; restore: (() => 
  * **Delete page**, which moves the page to the trash at once and opens its
  * type's list, which offers **Undo** (section 5.10). The page's store
  * closes first, so the page's last writes go before it moves
- * (D-261202-33).
+ * (D-261202-33). While a copy is made the menu's buttons do nothing, and
+ * a copy that answers after the reader left the page, as `onScreen` tells,
+ * is kept and counted but opens nothing (hoard-m4-build6's OPUS-1).
  */
-function PageActions({ page, store, state, session, campaignId, moved, changed, previewAs }: { page: Page; store: PageStore; state: PageState; session: ScreenSession; campaignId: string; moved: () => void; changed: () => void; previewAs: ReactNode }) {
+function PageActions({ page, store, state, session, campaignId, moved, changed, previewAs, onScreen }: { page: Page; store: PageStore; state: PageState; session: ScreenSession; campaignId: string; moved: () => void; changed: () => void; previewAs: ReactNode; onScreen: () => boolean }) {
   const [to, setTo] = useState<PageType | null>(null);
   const busy = typeChanging(state);
   const error = state.typeError;
@@ -410,6 +421,11 @@ function PageActions({ page, store, state, session, campaignId, moved, changed, 
     const done = await duplicate({ session, campaignId, pageId: page.id, settle: () => store.settle(), made: moved });
     setCopying(false);
     if (done === null) return;
+    // The reader moved on meanwhile: the copy, already counted by `made`, stays where it is, and the page left is not read.
+    if (!onScreen()) {
+      if ("refused" in done && done.again) moved();
+      return;
+    }
     if ("copy" in done) {
       navigate(pagePath(campaignId, done.copy.id));
       window.scrollTo(0, 0);
@@ -435,8 +451,9 @@ function PageActions({ page, store, state, session, campaignId, moved, changed, 
       {/* Apart from the page's own changes, so the list's highlighted row and Duplicate each lead an area of their own. */}
       {previewAs !== null && <div style={{ borderBottom: `1px solid ${color.border}`, paddingBottom: space(3) }}>{previewAs}</div>}
       <div style={{ display: "flex", flexDirection: "column", gap: space(3), borderBottom: `1px solid ${color.border}`, paddingBottom: space(3) }}>
-        <Button aria-busy={copying || undefined} onClick={() => void copy()} style={{ alignSelf: "flex-start" }}>
-          Duplicate
+        {/* Not `disabled`, so the button keeps the focus while it copies and the refusal is read beside it. */}
+        <Button aria-busy={copying || undefined} aria-disabled={copying || undefined} onClick={() => void copy()} style={{ alignSelf: "flex-start" }}>
+          {copying ? DUPLICATING : "Duplicate"}
         </Button>
         {copyError !== null && (
           <p role="status" style={{ margin: 0, color: color.dangerText, lineHeight: leading.body, overflowWrap: "anywhere" }}>
@@ -468,11 +485,12 @@ function PageActions({ page, store, state, session, campaignId, moved, changed, 
               {error}
             </p>
           )}
-      <Button kind="primary" disabled={to === null} aria-busy={busy || undefined} onClick={() => to !== null && void change(to)} style={{ alignSelf: "flex-start" }}>
+      <Button kind="primary" disabled={to === null || copying} aria-busy={busy || undefined} onClick={() => to !== null && void change(to)} style={{ alignSelf: "flex-start" }}>
         Change type
       </Button>
       <div style={{ borderTop: `1px solid ${color.border}`, paddingTop: space(3) }}>
         <Button
+          disabled={copying}
           onClick={() => {
             // A title typed and not yet answered goes before the page moves, so the list names the page by it.
             const title = pageTitle(textOf(state, TITLE)) ?? page.title;

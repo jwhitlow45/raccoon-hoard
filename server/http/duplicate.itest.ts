@@ -619,6 +619,72 @@ describe("races", () => {
     }
   });
 
+  test("a DM made a Player while the copy waits for the campaign's lock meets 403 read_only at a party page and 404 at a DMs' page, with nothing made or spent", async () => {
+    for (const [audience, status, error] of [
+      ["party", 403, "read_only"],
+      ["dms", 404, "not_found"],
+    ] as const) {
+      const { ash, campaign } = await table();
+      const source = await page(campaign, { audience });
+      const before = await pagesOf(campaign);
+      const spent = await budgetSpent();
+      const client = await owner.connect();
+      try {
+        await client.query("begin");
+        // A role change, which holds the campaign's lock exclusively until it commits.
+        await client.query("select pg_advisory_xact_lock(hoard_campaign_lock($1::uuid))", [campaign]);
+        let done = false;
+        const copying = duplicate(ash, campaign, source).then((res) => {
+          done = true;
+          return res;
+        });
+        await delay(300);
+        assert.equal(done, false, "the copy waits for the campaign's lock, its owner read and budget slot taken");
+        await client.query("update campaign_members set role = 'player' where campaign_id = $1 and account_id = $2", [campaign, ash.id]);
+        await client.query("commit");
+        const res = await copying;
+        assert.equal(res.statusCode, status, `${audience}: ${res.body}`);
+        assert.deepEqual(res.json(), { error });
+      } finally {
+        await client.query("rollback").catch(() => undefined);
+        client.release();
+      }
+      assert.deepEqual(await pagesOf(campaign), before, `${audience}: no page made`);
+      assert.equal(await budgetSpent(), spent, `${audience}: the budget slot rolled back`);
+      assert.equal((await owner.query("select 1 from rate_events where key = $1", [`pages:new:dms:${ash.id}`])).rowCount, 0);
+    }
+  });
+
+  test("a Player made a Viewer while her copy waits for the campaign's lock meets 403 read_only, with nothing made or spent", async () => {
+    const { bree, campaign } = await table();
+    const source = await page(campaign, { owner: bree.id });
+    const before = await pagesOf(campaign);
+    const spent = await budgetSpent();
+    const client = await owner.connect();
+    try {
+      await client.query("begin");
+      await client.query("select pg_advisory_xact_lock(hoard_campaign_lock($1::uuid))", [campaign]);
+      let done = false;
+      const copying = duplicate(bree, campaign, source).then((res) => {
+        done = true;
+        return res;
+      });
+      await delay(300);
+      assert.equal(done, false, "the copy waits for the campaign's lock");
+      await client.query("update campaign_members set role = 'viewer' where campaign_id = $1 and account_id = $2", [campaign, bree.id]);
+      await client.query("commit");
+      const res = await copying;
+      assert.equal(res.statusCode, 403, res.body);
+      assert.deepEqual(res.json(), { error: "read_only" });
+    } finally {
+      await client.query("rollback").catch(() => undefined);
+      client.release();
+    }
+    assert.deepEqual(await pagesOf(campaign), before);
+    assert.equal(await budgetSpent(), spent);
+    assert.equal((await owner.query("select 1 from rate_events where key = $1", [`pages:new:only-me:${bree.id}`])).rowCount, 0);
+  });
+
   test("a target deleted for good while its row goes in runs the copy once more, which leaves its row dead", async () => {
     const t = await table();
     const { ash, campaign } = t;

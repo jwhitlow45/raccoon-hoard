@@ -17,7 +17,8 @@ import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
  * link and its Location naming the same page. Each state is checked at
  * 320, 360 and 390 px, by taps, and at 768 and 1,280 px, for sideways
  * overflow, cut breadcrumbs and, on the phone, targets under 44 px. Then a
- * DM's last typing goes into the copy, a Player's copy of her own page
+ * DM's last typing goes into the copy, a DM who leaves the page while it
+ * copies stays where she went, a Player's copy of her own page
  * stays only hers and meets her cap with New page's words, and a Player
  * reading a page shared with her has no menu to copy it from. axe-core is
  * not a dependency of this app, so these checks and the controls'
@@ -245,6 +246,48 @@ describe("Duplicate, end to end", () => {
       await editorOf(page).getByText("Typed just before the copy").waitFor();
       const { rows } = await db.query<{ body: unknown }>("select body from pages where id = $1", [openedId(page)]);
       assert.ok(JSON.stringify(rows[0]?.body).includes("Typed just before the copy"));
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("a DM who leaves the page while its last writes go stays where she went, and the copy is still made", async () => {
+    await clearLoopbackLimits();
+    const dm = await signedUpAccount(server, { displayName: "Ash" });
+    const campaign = await newCampaign(server, dm, longCampaignName());
+    const notes = await newPage(dm, campaign.id, "lore", "Harbor notes");
+    const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${notes.id}`, dm);
+    try {
+      await editorReady(page);
+      // The title's write is held at the network, so the copy waits for it while the reader moves on.
+      let release = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      await page.route(`**/api/campaigns/${campaign.id}/pages/${notes.id}/properties`, async (route) => {
+        await held;
+        await route.continue();
+      });
+      const title = page.getByRole("textbox", { name: "Title" });
+      await title.click();
+      await page.keyboard.press("End");
+      await page.keyboard.type(" revised");
+      const group = await pageActions(page, LAPTOP);
+      await group.getByRole("button", { name: "Duplicate", exact: true }).click();
+      // While it copies, the button says so and the menu's other buttons do nothing.
+      const busy = group.getByRole("button", { name: "Duplicating…", exact: true });
+      await busy.waitFor();
+      assert.equal(await busy.getAttribute("aria-disabled"), "true");
+      assert.equal(await group.getByRole("button", { name: "Delete page", exact: true }).isDisabled(), true);
+      assert.equal(await group.getByRole("button", { name: "Change type", exact: true }).isDisabled(), true);
+
+      await page.locator("article").getByRole("link", { name: "Lore", exact: true }).click();
+      const went = `/c/${campaign.id}/lore`;
+      await waitFor("the Lore list", () => new URL(page.url()).pathname === went);
+      release();
+      const copy = await waitFor("the copy", async () => (await db.query<{ id: string }>("select id from pages where campaign_id = $1 and title = $2", [campaign.id, "Harbor notes revised (copy)"])).rows[0]);
+      await sleep(500);
+      assert.equal(new URL(page.url()).pathname, went, "the copy does not pull the reader to it");
+      assert.equal(await page.getByRole("status").filter({ hasText: "is added." }).count(), 0);
+      assert.notEqual(copy.id, notes.id);
     } finally {
       await done(context);
     }

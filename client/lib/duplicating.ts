@@ -10,7 +10,8 @@ import { signedOut } from "./session.ts";
  * **Duplicate**, in the page's menu (docs/design/m4-audiences.md, section
  * 5.6, Appendix C). The page's last writes go first, as **Delete page**
  * sends them before the page moves (D-261202-33), so the copy holds what
- * its writer last typed. Then the server makes the copy, and the new page
+ * its writer last typed, and no copy is made until they are all stored
+ * (D-261207-11). Then the server makes the copy, and the new page
  * opens saying "Mira Vell (copy) is added." until the reader moves on. A
  * refusal has New page's words. The line outlives the screen it was made
  * on, which closes as the copy opens, so it lives here, one at a time.
@@ -28,18 +29,26 @@ export function addedWords(title: string): string {
   return `${title} is added.`;
 }
 
+/** **Duplicate**'s label while it sends the page's last writes and copies the page. */
+export const DUPLICATING = "Duplicating…";
+
+/** What **Duplicate** says when the page's last writes are not all stored, so the copy would hold older text than the screen (D-261207-11). */
+export const NOT_COPIED_YET = "Your last changes to this page aren't saved, so it isn't copied yet.";
+
 /**
- * Copies a page once `settle()` says its screen's last writes have gone,
- * under the session the screen began with. `made` runs once the copy is
- * made, for the index's counts. A page this account can no longer read
- * takes its copies on this device with it, as any request that meets its
- * `404` does (docs/design/m3-pages.md, section 5.6).
+ * Copies a page once `settle()` says its screen's last writes are stored,
+ * under the session the screen began with. When they are not, nothing is
+ * asked, and the page stays open with its unsaved text. `made` runs once
+ * the copy is made, for the index's counts. A page this account can no
+ * longer read takes its copies on this device with it, as any request that
+ * meets its `404` does (docs/design/m3-pages.md, section 5.6).
  */
-export async function duplicate(opts: { session: ScreenSession; campaignId: string; pageId: string; settle: () => Promise<void>; made: () => void }): Promise<Duplicated> {
+export async function duplicate(opts: { session: ScreenSession; campaignId: string; pageId: string; settle: () => Promise<boolean>; made: () => void }): Promise<Duplicated> {
   if (!navigator.onLine) return { refused: PAGE_WORDS.offline, again: false };
   const fence = fenceNow();
-  await opts.settle();
+  const stored = await opts.settle();
   if (!stands(fence)) return null;
+  if (!stored) return { refused: NOT_COPIED_YET, again: false };
   try {
     const copy = await opts.session.run((id) => duplicatePage(id, opts.campaignId, opts.pageId));
     if (!stands(fence)) return null;

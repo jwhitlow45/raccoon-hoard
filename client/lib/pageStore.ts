@@ -260,10 +260,14 @@ export class PageStore {
   }
 
   /** What sends the editor's last body edits at once, as the editor registers it, for **Duplicate** (`settle()`). */
-  readonly #beforeCopy = new Set<() => Promise<unknown>>();
+  readonly #beforeCopy = new Set<() => Promise<boolean>>();
 
-  /** Runs `finish` when the page is about to be copied, so the editor sends its last edits at once rather than after its pause. Answers how to stop. */
-  beforeCopy(finish: () => Promise<unknown>): () => void {
+  /**
+   * Runs `finish` when the page is about to be copied, so the editor sends
+   * its last edits at once rather than after its pause. `finish` answers
+   * whether the editor's body is stored. Answers how to stop.
+   */
+  beforeCopy(finish: () => Promise<boolean>): () => void {
     this.#beforeCopy.add(finish);
     return () => this.#beforeCopy.delete(finish);
   }
@@ -273,31 +277,47 @@ export class PageStore {
    * copy holds what its writer last typed, as **Delete page** sends them
    * before it moves the page (docs/design/m4-audiences.md, section 5.6,
    * D-261202-33), while the screen stays open: the title's pause cut short,
-   * the editor's last edits sent at once, then every write queued or out
-   * answered. Settles once nothing is left to send, or after 10 seconds, the
-   * bound a closing editor waits for its last save, so a write held for the
-   * connection never holds the copy.
+   * the editor's last edits and the writes held for the connection sent at
+   * once, then every write queued or out answered. Answers whether all of
+   * them are stored (D-261207-11): false when the editor's last save is
+   * refused or in conflict, when a write is refused or keeps its error, or
+   * when one is still unsent after 10 seconds, the bound a closing editor
+   * waits for its last save. The copy is then not made, since it would
+   * hold older text than the screen shows.
    */
-  settle(): Promise<void> {
-    if (!this.#live()) return Promise.resolve();
+  settle(): Promise<boolean> {
+    if (!this.#live()) return Promise.resolve(false);
     if (this.#cancelTitle !== null) this.dispatch({ type: "submit", key: TITLE });
+    if (this.#state.held.length > 0) this.resend();
     return new Promise((resolve) => {
       let done = false;
-      let stop = () => {};
-      const finish = () => {
+      /** The kinds of write waited on, so a type or names refusal from before the copy was asked for never refuses it. */
+      const waited = new Set<Op["kind"]>();
+      /** Whether every `beforeCopy` hook answered true, once all have answered. */
+      let hooks: boolean | null = null;
+      /** Whether the store ended with writes left, which it drops unsent, as a closed screen's store does with writes it can no longer send. */
+      let dropped = false;
+      let seen = this.#state;
+      const finish = (ok: boolean) => {
         if (done) return;
         done = true;
         cancel();
         stop();
-        resolve();
+        resolve(ok && !dropped && stored(this.#state, waited));
       };
-      const cancel = this.#deps.schedule(finish, SETTLE_MS);
-      void Promise.all([...this.#beforeCopy].map((f) => f().catch(() => undefined))).then(() => {
-        if (done) return;
-        const check = () => {
-          if (this.#state.ended || !writing(this.#state)) finish();
-        };
-        stop = this.subscribe(check);
+      const check = () => {
+        const now = this.#state;
+        if (now.ended && !seen.ended && writing(seen)) dropped = true;
+        seen = now;
+        for (const op of [...now.sent, ...now.queue, ...now.held]) waited.add(op.kind);
+        if (hooks === false || dropped) finish(false);
+        else if (hooks === true && (now.ended || (!writing(now) && now.held.length === 0))) finish(true);
+      };
+      const stop = this.subscribe(check);
+      const cancel = this.#deps.schedule(() => finish(false), SETTLE_MS);
+      check();
+      void Promise.all([...this.#beforeCopy].map((f) => f().then((ok) => ok === true, () => false))).then((answers) => {
+        hooks = answers.every(Boolean);
         check();
       });
     });
@@ -773,6 +793,25 @@ export function drainingStore(key: string): PageStore | null {
 /** Whether `state` still has a write, a type change or a names edit, queued or out. */
 function writing(state: PageState): boolean {
   return [...state.sent, ...state.queue].some((op) => op.kind !== "read");
+}
+
+/**
+ * Whether the writes **Duplicate** waited on left the page stored as its
+ * screen shows it (D-261207-11): no other sign-in took the device over, no
+ * write is held for the connection, no name is held while the names are
+ * locked, and no title or field draft is left typed, waiting or refused
+ * with its words. A store that ended after its screen closed still counts
+ * when it sent everything first. A refused type or names write counts
+ * only when it was one of those waited on, since the screen then shows the
+ * server's type and names again, which the copy holds anyway. A draft
+ * refused with no words is a field another tab's **Change type** took
+ * away, which the page no longer has.
+ */
+function stored(state: PageState, waited: ReadonlySet<Op["kind"]>): boolean {
+  if (state.sessionChanged || state.held.length > 0 || heldNameOf(state) !== null) return false;
+  for (const draft of Object.values(state.drafts)) if (draft.state !== "saved" && !(draft.state === "refused" && draft.error === null)) return false;
+  if (waited.has("type") && state.typeError !== null) return false;
+  return !(waited.has("names") && state.namesError !== null);
 }
 
 /**

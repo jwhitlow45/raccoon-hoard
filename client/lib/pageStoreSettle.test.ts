@@ -1,22 +1,38 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { afterEach, test } from "node:test";
 import type { LinkMap, Page, PageProperties, PropertiesInput } from "#shared/pages.ts";
-import { PageStore } from "./pageStore.ts";
+import { editorSchema } from "#shared/editor/schema.ts";
+import { PageSession } from "../editor/session.ts";
+import { ApiError } from "./api.ts";
+import { duplicate, forgetAdded, NOT_COPIED_YET } from "./duplicating.ts";
+import type { ScreenSession } from "./pageSession.ts";
+import { PageStore, type PageTransport } from "./pageStore.ts";
 import { TITLE } from "./pageState.ts";
 
 /**
  * **Duplicate** sends the page's last writes first and waits for them,
  * with the screen still open, so the copy holds what its writer last
  * typed (docs/design/m4-audiences.md, section 5.6, as D-261202-33 has it
- * for **Delete page**).
+ * for **Delete page**). `settle()` answers whether they were all stored,
+ * and the copy is made only when they were (D-261207-11).
  */
 
+const quiet = () => undefined;
+// The editor's session listens to the connection and the tab's visibility, which these stand in for.
+Object.defineProperty(globalThis, "navigator", { value: { onLine: true }, configurable: true });
+Object.assign(globalThis, { addEventListener: quiet, removeEventListener: quiet, document: { visibilityState: "visible", addEventListener: quiet, removeEventListener: quiet } });
+
+const CAMPAIGN = "0f8e6b8a-3c1d-4e5f-9a7b-1c2d3e4f5a6b";
 const PAGE = "8f8a3c1e-2b4d-4e6f-9a0b-1c2d3e4f5a6b";
 
-const page = (title: string): Page => ({ id: PAGE, type: "place", title, audience: { kind: "dms", readers: [] }, fields: {}, body: { type: "doc", content: [{ type: "paragraph" }] }, bodyRev: 0, links: {}, updatedAt: "", canEdit: true, trashed: false, trash: null });
+const doc = (text: string) => ({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] });
+const page = (title: string): Page => ({ id: PAGE, type: "place", title, audience: { kind: "dms", readers: [] }, fields: {}, body: doc("A"), bodyRev: 1, links: {}, updatedAt: "", canEdit: true, trashed: false, trash: null });
+const properties = (body: PropertiesInput): { properties: PageProperties; links: LinkMap } => ({ properties: { id: PAGE, type: "place", title: String(body.title ?? "Saltmere"), fields: {}, updatedAt: "" }, links: {} });
 
-function store(): { store: PageStore; writes: Array<{ body: PropertiesInput; answer: () => void }>; timers: Array<{ ms: number; run: () => void }> } {
-  const writes: Array<{ body: PropertiesInput; answer: () => void }> = [];
+type Write = { body: PropertiesInput; answer: () => void; fail: (error: unknown) => void };
+
+function store(overrides: Partial<PageTransport> = {}): { store: PageStore; writes: Write[]; timers: Array<{ ms: number; run: () => void }> } {
+  const writes: Write[] = [];
   const timers: Array<{ ms: number; run: () => void }> = [];
   const made = new PageStore(
     { role: "dm", archived: false },
@@ -24,18 +40,20 @@ function store(): { store: PageStore; writes: Array<{ body: PropertiesInput; ans
       transport: {
         read: () => Promise.resolve(page("Saltmere")),
         write: (body) =>
-          new Promise<{ properties: PageProperties; links: LinkMap }>((resolve) => {
-            writes.push({ body, answer: () => resolve({ properties: { id: PAGE, type: "place", title: String(body.title), fields: {}, updatedAt: "" }, links: {} }) });
+          new Promise<{ properties: PageProperties; links: LinkMap }>((resolve, reject) => {
+            writes.push({ body, answer: () => resolve(properties(body)), fail: reject });
           }),
         retype: () => Promise.reject(new Error("not asked")),
         saveBody: () => Promise.reject(new Error("not asked")),
+        ...overrides,
       },
       generation: () => 0,
       schedule: (run, ms) => {
         const timer = { ms, run };
         timers.push(timer);
         return () => {
-          timers.splice(timers.indexOf(timer), 1);
+          const at = timers.indexOf(timer);
+          if (at !== -1) timers.splice(at, 1);
         };
       },
       signedOut: () => undefined,
@@ -47,20 +65,30 @@ function store(): { store: PageStore; writes: Array<{ body: PropertiesInput; ans
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
-test("settling sends the title typed just before without its pause, finishes the editor's edits, and answers once both are answered, the store still open", async () => {
+/** What `settle()` answered, or "waiting" while it has not. */
+function watch(answer: Promise<boolean>): { now: () => boolean | "waiting" } {
+  let got: boolean | "waiting" = "waiting";
+  void answer.then((value) => (got = value));
+  return { now: () => got };
+}
+
+const realFetch = globalThis.fetch;
+afterEach(() => {
+  globalThis.fetch = realFetch;
+  forgetAdded();
+});
+
+test("settling sends the title typed just before without its pause, finishes the editor's edits, and answers true once both are stored, the store still open", async () => {
   const { store: s, writes } = store();
   await tick();
   s.dispatch({ type: "type", key: TITLE, value: "Saltmere Ruins" });
-  let finished = () => {};
+  let finished = (_stored: boolean) => {};
   const order: string[] = [];
   s.beforeCopy(() => {
     order.push("editor");
-    return new Promise<void>((r) => (finished = r));
+    return new Promise<boolean>((r) => (finished = r));
   });
-  let settled = false;
-  const done = s.settle().then(() => {
-    settled = true;
-  });
+  const settled = watch(s.settle());
   await tick();
   assert.deepEqual(
     writes.map((w) => w.body),
@@ -70,29 +98,218 @@ test("settling sends the title typed just before without its pause, finishes the
   assert.deepEqual(order, ["editor"]);
   writes[0]?.answer();
   await tick();
-  assert.equal(settled, false, "the editor's last save is still out");
-  finished();
-  await done;
-  assert.equal(settled, true);
+  assert.equal(settled.now(), "waiting", "the editor's last save is still out");
+  finished(true);
+  await tick();
+  assert.equal(settled.now(), true);
   assert.equal(s.snapshot().ended, false, "the page stays open");
   assert.equal(s.snapshot().closing, false);
 });
 
-test("a store with nothing to send answers at once, and one whose write never answers gives up after 10 seconds", async () => {
+test("a store with nothing to send answers true at once, and one whose write is still unsent after 10 seconds answers false", async () => {
   const { store: s, writes, timers } = store();
   await tick();
-  await s.settle();
+  assert.equal(await s.settle(), true);
   s.dispatch({ type: "type", key: TITLE, value: "Saltmere Ruins" });
-  let settled = false;
-  const done = s.settle().then(() => {
-    settled = true;
-  });
+  const settled = watch(s.settle());
   await tick();
   assert.equal(writes.length, 1);
-  assert.equal(settled, false);
+  assert.equal(settled.now(), "waiting");
   const bound = timers.find((t) => t.ms === 10_000);
   assert.ok(bound, "a 10-second bound");
   bound.run();
-  await done;
-  assert.equal(settled, true);
+  await tick();
+  assert.equal(settled.now(), false, "the title was not stored by then");
+  // The write still lands later, as any write does, and the next settle finds it stored.
+  writes[0]?.answer();
+  await tick();
+  assert.equal(await s.settle(), true);
+});
+
+test("a refused title write makes settle answer false, and so does its words kept until the title is typed again", async () => {
+  const { store: s, writes } = store();
+  await tick();
+  s.dispatch({ type: "type", key: TITLE, value: "Saltmere Ruins" });
+  const settled = watch(s.settle());
+  await tick();
+  writes[0]?.fail(new ApiError(400, "invalid_body", null, { field: "title" }));
+  await tick();
+  assert.equal(settled.now(), false);
+  assert.equal(s.snapshot().drafts[TITLE]?.state, "refused", "the screen still shows the title as typed");
+  assert.equal(await s.settle(), false, "the refusal it keeps still says the title is not stored");
+  s.dispatch({ type: "type", key: TITLE, value: "Saltmere" });
+  const again = watch(s.settle());
+  await tick();
+  writes[1]?.answer();
+  await tick();
+  assert.equal(again.now(), true);
+});
+
+test("an editor whose last save is refused, in conflict or failed answers false, and settle answers so without waiting for the store", async () => {
+  for (const finish of [() => Promise.resolve(false), () => Promise.reject(new Error("the editor failed"))]) {
+    const { store: s, writes, timers } = store();
+    await tick();
+    s.dispatch({ type: "type", key: TITLE, value: "Saltmere Ruins" });
+    s.beforeCopy(() => Promise.resolve(true));
+    s.beforeCopy(finish);
+    const settled = watch(s.settle());
+    await tick();
+    assert.equal(writes.length, 1, "the title is out");
+    assert.equal(settled.now(), false);
+    assert.equal(timers.filter((t) => t.ms === 10_000).length, 0, "the bound is cancelled");
+  }
+});
+
+test("a write held for the connection goes again at once, and counts as stored only once it is", async () => {
+  for (const lands of [true, false]) {
+    const { store: s, writes, timers } = store();
+    await tick();
+    s.keepCopies({ sending: () => Promise.resolve(true), current: () => Promise.resolve(true) });
+    s.dispatch({ type: "type", key: TITLE, value: "Saltmere Ruins" });
+    s.dispatch({ type: "submit", key: TITLE });
+    await tick();
+    writes[0]?.fail(new ApiError(0, "network", null));
+    await tick();
+    assert.equal(s.snapshot().held.length, 1, "the title waits for the connection");
+    const settled = watch(s.settle());
+    await tick();
+    assert.equal(writes.length, 2, "it goes again with the settle, before its own retry");
+    if (lands) {
+      writes[1]?.answer();
+      await tick();
+      assert.equal(settled.now(), true);
+      continue;
+    }
+    writes[1]?.fail(new ApiError(0, "network", null));
+    await tick();
+    assert.equal(s.snapshot().held.length, 1);
+    assert.equal(settled.now(), "waiting", "a held write may still go within the bound");
+    timers.find((t) => t.ms === 10_000)?.run();
+    await tick();
+    assert.equal(settled.now(), false);
+  }
+});
+
+test("an editor whose last save is still unanswered after 10 seconds counts as not stored", async () => {
+  const { store: s, timers } = store();
+  await tick();
+  s.beforeCopy(() => new Promise<boolean>(() => undefined));
+  const settled = watch(s.settle());
+  await tick();
+  assert.equal(settled.now(), "waiting");
+  timers.find((t) => t.ms === 10_000)?.run();
+  await tick();
+  assert.equal(settled.now(), false);
+});
+
+test("a copy's properties still held for the connection as the page closes count as not stored", async () => {
+  const { store: s, writes } = store();
+  await tick();
+  s.keepCopies({ sending: () => Promise.resolve(true), current: () => Promise.resolve(true) });
+  void s.sendProperties({ title: "Saltmere Ruins" }).catch(() => undefined);
+  await tick();
+  writes[0]?.fail(new ApiError(0, "network", null));
+  await tick();
+  assert.equal(s.snapshot().held.length, 1, "the copy's write waits for the connection");
+  const settled = watch(s.settle());
+  await tick();
+  writes[1]?.fail(new ApiError(0, "network", null));
+  await tick();
+  assert.equal(settled.now(), "waiting");
+  // The reader leaves: the store ends with nothing left it can send, the copy's write still held.
+  s.close();
+  await tick();
+  assert.equal(s.snapshot().ended, true);
+  assert.equal(s.snapshot().held.length, 1);
+  assert.equal(settled.now(), false);
+});
+
+test("a Change type refused before the copy was asked for does not refuse it, and one it waited on does", async () => {
+  const retypes: Array<(error: unknown) => void> = [];
+  const { store: s } = store({ retype: () => new Promise((_resolve, reject) => retypes.push(reject)) });
+  await tick();
+  const first = s.changeType("lore");
+  await tick();
+  retypes[0]?.(new ApiError(409, "page_limit", null, { max: 100, cap: "campaign" }));
+  assert.equal(await first, false);
+  assert.notEqual(s.snapshot().typeError, null, "the screen says why, on the page's own type");
+  assert.equal(await s.settle(), true);
+  void s.changeType("lore");
+  const settled = watch(s.settle());
+  await tick();
+  retypes[1]?.(new ApiError(409, "page_limit", null, { max: 100, cap: "campaign" }));
+  await tick();
+  assert.equal(settled.now(), false);
+});
+
+test("a store whose sign-in ended, that ended with a write out, or that another sign-in took over answers false", async () => {
+  const { store: s } = store();
+  await tick();
+  s.end();
+  assert.equal(await s.settle(), false);
+  // A Change type out as the store ends is dropped unanswered, which leaves no draft or words to tell it by.
+  const { store: dropping } = store({ retype: () => new Promise(() => undefined) });
+  await tick();
+  const changing = dropping.changeType("lore");
+  const dropped = watch(dropping.settle());
+  await tick();
+  dropping.end();
+  await tick();
+  assert.equal(await changing, false);
+  assert.equal(dropped.now(), false);
+  const { store: taken, writes } = store();
+  await tick();
+  taken.dispatch({ type: "type", key: TITLE, value: "Saltmere Ruins" });
+  const settled = watch(taken.settle());
+  await tick();
+  writes[0]?.fail(new ApiError(409, "session_changed", null));
+  await tick();
+  assert.equal(settled.now(), false);
+  // Taken over while only a read is out, so no write is dropped, and the screen's drafts go with the sign-in.
+  let reads = 0;
+  let refuseRead = (_error: unknown) => {};
+  const { store: reading } = store({ read: () => (++reads === 1 ? Promise.resolve(page("Saltmere")) : new Promise<Page>((_resolve, reject) => (refuseRead = reject))) });
+  await tick();
+  let finished = (_stored: boolean) => {};
+  reading.beforeCopy(() => new Promise<boolean>((resolve) => (finished = resolve)));
+  reading.dispatch({ type: "read" });
+  const read = watch(reading.settle());
+  await tick();
+  refuseRead(new ApiError(409, "session_changed", null));
+  await tick();
+  assert.equal(reading.snapshot().sessionChanged, true);
+  finished(true);
+  await tick();
+  assert.equal(read.now(), false);
+});
+
+test("a final body save in conflict sends no copy: the page stays open with the editor's text and says it isn't copied yet", async () => {
+  // The real store and editor session, as the page's screen wires them, with the body route answering 409 page_changed.
+  let conflicts = 0;
+  const { store: s } = store({
+    saveBody: () => {
+      conflicts += 1;
+      return Promise.reject(new ApiError(409, "page_changed", null, { bodyRev: 2 }));
+    },
+  });
+  await tick();
+  const editor = new PageSession({ rev: 1, doc: editorSchema.nodeFromJSON(doc("A")), signedIn: () => true, signedOut: quiet, send: (req, signal, after) => s.saveBody(req, signal, after) });
+  s.beforeCopy(() => editor.finish());
+  editor.edited(editorSchema.nodeFromJSON(doc("Typed just before the copy")));
+  const asked: string[] = [];
+  globalThis.fetch = ((input: RequestInfo | URL) => {
+    asked.push(String(input));
+    return Promise.reject(new Error("no request should go"));
+  }) as typeof fetch;
+  const session: ScreenSession = { since: 0, startedBound: true, bind: () => Promise.resolve("s1"), run: (call) => call("s1") };
+  let made = 0;
+  const done = await duplicate({ session, campaignId: CAMPAIGN, pageId: PAGE, settle: () => s.settle(), made: () => made++ });
+  assert.deepEqual(done, { refused: NOT_COPIED_YET, again: false });
+  assert.equal(NOT_COPIED_YET, "Your last changes to this page aren't saved, so it isn't copied yet.");
+  assert.equal(conflicts, 1, "the editor's last save went at once and met the conflict");
+  assert.deepEqual(asked, [], "no copy was asked for");
+  assert.equal(made, 0);
+  assert.equal(editor.view().halt?.kind, "conflict", "the editor still shows the conflict");
+  assert.equal(s.snapshot().ended, false, "the page stays open");
+  editor.end();
 });
