@@ -14,7 +14,6 @@ export const PREVIEW_WORDS = {
   noPlayers: "No players yet. Preview as a Viewer to see what the party sees.",
   back: "Back to DM view",
   loading: "Loading players…",
-  cancel: "Cancel",
 } as const;
 
 /** The banner across the campaign's screens while a preview lasts. */
@@ -24,7 +23,12 @@ export function bannerWords(as: PreviewAs): string {
     : `Previewing as ${as.name}. This is exactly what ${as.name} sees. Editing is off while you preview`;
 }
 
-/** The line over the DM's view once the server said the previewed Player is no Player of the campaign now. */
+/**
+ * The line over the DM's view once the server said the previewed Player is
+ * no Player of the campaign now. A preview of the party never meets that
+ * refusal today, so its words are a deliberate default, kept so the type
+ * needs no case of its own should another refusal end one.
+ */
 export function endedWords(as: PreviewAs): string {
   return as.kind === "party" ? "The preview ended." : `${as.name} isn't a player here any more, so the preview ended.`;
 }

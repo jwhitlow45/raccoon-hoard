@@ -46,7 +46,9 @@ import { registerTrashRoutes } from "./trash.ts";
  * The reads run through `withViewer()`, so a DM's tab that previews a
  * Player or the party reads them as that viewer, in a transaction begun
  * read only (docs/design/m4-audiences.md, section 5.4), and every write
- * meets the global hook's `400 previewing` before it runs.
+ * sent with the header meets the global hook's `400 previewing` before it
+ * runs. The previewing tab sends its writes without it, and holds them
+ * until the preview ends.
  * Logs hold IDs only, once the transaction commits, never a title, name,
  * field, sentence or a match's text (section 9).
  */

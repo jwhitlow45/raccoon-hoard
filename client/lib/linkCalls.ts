@@ -47,13 +47,17 @@ export function keptPreview(key: string, ask: () => Promise<PagePreview>, now: n
   return answer;
 }
 
-/** The link calls of a page screen, under the screen's session. */
+/**
+ * The link calls of a page screen, under the screen's session. Each read
+ * takes the preview's header and read generation as it is asked, before
+ * the session binds, so they are the screen's (OPUS-2).
+ */
 export function linkCalls(session: ScreenSession, campaignId: string): LinkCalls {
   return {
     campaignId,
-    match: (q, types, signal) => session.run((id) => viewerRead(campaignId, (as) => matchPages(id, campaignId, { q, ...(types === undefined ? {} : { types: [...types] }) }, signal, as))),
+    match: (q, types, signal) => viewerRead(campaignId, (as) => session.run((id) => matchPages(id, campaignId, { q, ...(types === undefined ? {} : { types: [...types] }) }, signal, as))),
     create: (type, title) => session.run((id) => createPage(id, campaignId, { type, title })),
-    preview: (pageId) => keptPreview(`${sessionGeneration()}:${readGeneration()}:${campaignId}:${pageId}`, () => session.run((id) => viewerRead(campaignId, (as) => getPreview(id, campaignId, pageId, as)))),
-    linkedFrom: (pageId) => session.run((id) => viewerRead(campaignId, (as) => getLinkedFrom(id, campaignId, pageId, as))),
+    preview: (pageId) => keptPreview(`${sessionGeneration()}:${readGeneration()}:${campaignId}:${pageId}`, () => viewerRead(campaignId, (as) => session.run((id) => getPreview(id, campaignId, pageId, as)))),
+    linkedFrom: (pageId) => viewerRead(campaignId, (as) => session.run((id) => getLinkedFrom(id, campaignId, pageId, as))),
   };
 }

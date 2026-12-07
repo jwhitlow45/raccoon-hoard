@@ -9,7 +9,7 @@ import { CopyEnded, heldNameOf, initialPage, movedOn, nextToSend, reducePage, re
 import { saveFailure } from "./saveOutcome.ts";
 import { linkCalls, type LinkCalls } from "./linkCalls.ts";
 import { screenSession, type ScreenSession } from "./pageSession.ts";
-import { held, onReleased, viewerRead } from "./preview.ts";
+import { held, onPreviewChange, onReleased, viewerRead } from "./preview.ts";
 import { onNewSignIn, sessionGeneration, sessionState, signedOut, useSession } from "./session.ts";
 
 /** The title saves 1 second after typing stops, as well as on Enter and on blur (docs/design/m3-pages.md, section 5.3). */
@@ -429,6 +429,18 @@ export class PageStore {
     if (next.ended) this.#settleWaiters();
   }
 
+  /** Settles at once while writes may go, else once they may again (`held()`, `onReleased()`). */
+  #released(): Promise<void> {
+    const { held, onReleased } = this.#deps;
+    if (held === undefined || onReleased === undefined || !held()) return Promise.resolve();
+    return new Promise((resolve) => {
+      const stop = onReleased(() => {
+        stop();
+        resolve();
+      });
+    });
+  }
+
   /** A **Change type**, a read or a body save whose op left the queue without an answer was dropped. */
   #settleWaiters(): void {
     const waiting = (id: number) => this.#state.sent.some((o) => o.id === id) || this.#state.queue.some((o) => o.id === id);
@@ -459,7 +471,15 @@ export class PageStore {
     const copy = this.#copy;
     // The copy records the save as it goes before it goes, so a reload resends it rather than saving its edits again.
     // Checked again after that write, as the copy may have been let go or the store ended while it waited (M3D-ASTRA-13).
-    const raw = copy === null ? this.#deps.transport.saveBody(req, signal) : copy.sending(req).then((go) => (go && this.#copy === copy && this.#live() ? this.#deps.transport.saveBody(req, signal) : Promise.reject(noAnswer())));
+    // That write can wait on another tab's hold of the device's copies, so a preview may have started meanwhile, and
+    // the save waits for it to end before it checks (M4E-SOL-01).
+    const raw =
+      copy === null
+        ? this.#deps.transport.saveBody(req, signal)
+        : copy.sending(req).then(async (go) => {
+            if (go) await this.#released();
+            return go && this.#copy === copy && this.#live() ? this.#deps.transport.saveBody(req, signal) : Promise.reject(noAnswer());
+          });
     const settle = (done: (entry: BodyAsk) => void) => {
       const entry = this.#bodyAsks.get(ask);
       this.#bodyAsks.delete(ask);
@@ -493,6 +513,8 @@ export class PageStore {
       const abort = this.#copyAbort;
       if (copy === null || !this.#live()) throw copyEnded();
       const go = await copy.current();
+      // As a body save does, it waits out a preview that started while it asked, then checks again (M4E-SOL-01).
+      if (go) await this.#released();
       if (this.#copy !== copy && this.#copy !== null && !abort.signal.aborted) continue;
       if (!go || this.#copy !== copy || abort.signal.aborted || !this.#live()) throw copyEnded();
       return this.#deps.transport.write(body, abortable ? abort.signal : undefined);
@@ -617,6 +639,9 @@ export function storeKey(campaignId: string, pageId: string): string {
 /** Each screen's store's key, as it was made, so closing it early names the sign-in it began under. */
 const keys = new WeakMap<PageStore, string>();
 
+/** How long a delete waits for its page's last writes, as a closing editor waits for its last save. */
+const CLOSE_BOUND_MS = 10_000;
+
 /**
  * Closes the page's store before its screen does, as **Delete page** does
  * so the page's last writes go before it moves to the trash
@@ -624,22 +649,43 @@ const keys = new WeakMap<PageStore, string>();
  * store has ended, its last write answered, or after 10 seconds, the bound
  * a closing editor waits for its last save, so a write held for the
  * connection never holds the delete.
+ *
+ * The 10 seconds count only while writes may go. A preview holds the
+ * store's last writes (`held()`), so the bound waits with them, and they
+ * still go before the move once it ends (docs/design/m4-audiences.md,
+ * section 5.4, OPUS-4).
  */
 export function closeNow(campaignId: string, pageId: string, store: PageStore): Promise<void> {
   closeStore(keys.get(store) ?? storeKey(campaignId, pageId), store);
   if (store.snapshot().ended) return Promise.resolve();
   return new Promise((resolve) => {
-    const bound = setTimeout(done, 10_000);
+    let left = CLOSE_BOUND_MS;
+    let since = 0;
+    let bound: ReturnType<typeof setTimeout> | null = null;
+    const count = () => {
+      if (!held() && bound === null) {
+        since = Date.now();
+        bound = setTimeout(done, left);
+      } else if (held() && bound !== null) {
+        clearTimeout(bound);
+        bound = null;
+        left = Math.max(0, left - (Date.now() - since));
+      }
+    };
+    const stopHeld = onPreviewChange(count);
     const stop = store.subscribe(() => {
       if (store.snapshot().ended) done();
     });
+    count();
     function done() {
-      clearTimeout(bound);
+      if (bound !== null) clearTimeout(bound);
+      stopHeld();
       stop();
       resolve();
     }
   });
 }
+
 
 /** Stores whose screen closed with writes left, by sign-in, campaign and page, which the page's next store waits for. */
 const draining = new Map<string, PageStore>();
@@ -737,18 +783,19 @@ export function usePageStore(campaignId: string, pageId: string, membership: Mem
     const session = screenSession();
     const key = preview ? `preview:${storeKey(campaignId, pageId)}` : storeKey(campaignId, pageId);
     // A page this account can no longer read takes its copies on this device with it as the request that met the `404`
-    // is answered: those of the sign-in it began under, while its fence stands (section 5.6, M3D-ASTRA-18). A previewed
-    // read's `404` says only that the viewer cannot read it.
-    const asked = <T>(call: (sessionId: string) => Promise<T>): Promise<T> => {
+    // is answered: those of the sign-in it began under, while its fence stands (section 5.6, M3D-ASTRA-18). A read that
+    // went with the preview's header says only that the viewer cannot read it.
+    const asked = <T>(call: (sessionId: string) => Promise<T>, previewed = false): Promise<T> => {
       const fence = fenceNow();
       return session.run(call).catch((err: unknown) => {
-        if (err instanceof ApiError && err.code === "not_found" && !preview) forgetCopies({ page: pageId }, fence);
+        if (err instanceof ApiError && err.code === "not_found" && !previewed) forgetCopies({ page: pageId }, fence);
         throw err;
       });
     };
     const made = new PageStore(latest.current.membership, {
       transport: {
-        read: () => asked((id) => viewerRead(campaignId, (as) => getPage(id, campaignId, pageId, as))),
+        // The header and the read generation are the tab's as the store asks, not as the session binds (OPUS-2).
+        read: () => viewerRead(campaignId, (as) => asked((id) => getPage(id, campaignId, pageId, as), as !== null)),
         write: (body, signal) => asked((id) => setPageProperties(id, campaignId, pageId, body, signal)),
         retype: (to) => asked((id) => changePageType(id, campaignId, pageId, to)),
         saveBody: (req, signal) => asked((id) => savePageBody(id, campaignId, pageId, req, signal)),

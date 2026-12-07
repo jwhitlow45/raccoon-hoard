@@ -65,10 +65,18 @@ export function onPreviewChange(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-/** Calls `run` each time a preview ends, when the writes that waited may go. Answers how to stop. */
+/**
+ * Calls `run` each time a preview ends, when the writes that waited may
+ * go: only as `held()` goes from true to false, so another preview
+ * starting, or the ended words going, runs nothing (OPUS-6). Answers how
+ * to stop.
+ */
 export function onReleased(run: () => void): () => void {
+  let was = held();
   return onPreviewChange(() => {
-    if (state.preview === null) run();
+    const now = held();
+    if (was && !now) run();
+    was = now;
   });
 }
 

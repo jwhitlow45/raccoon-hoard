@@ -26,7 +26,12 @@ import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
  * preview lasts, neither the page's own held save nor the device copies'
  * sender, and each goes once it ends. A DM's kept copies, one stuck on
  * a conflict and one of a page the Player cannot read, stay as they were
- * through a preview, whose 404 deletes nothing (OPUS-27). axe-core is no
+ * through a preview, whose 404 deletes nothing (OPUS-27). A copy sender's
+ * run already going when a preview starts sends nothing more until it
+ * ends (OPUS-1). A campaign read held, then failed, as a preview starts
+ * still shows the banner (M4E-SOL-02). Leaving the campaign, and a
+ * sign-out then a sign-in again, each end a preview, and a title typed
+ * after saves (OPUS-3). axe-core is no
  * dependency of this app, so the layout checks and the controls'
  * accessible names, by which each step finds them, stand for an automated
  * accessibility scan. Every page records each `securitypolicyviolation`
@@ -424,6 +429,153 @@ describe("nothing sends while a preview lasts, and a DM's copies stay as they we
       await done(context);
     }
   });
+
+  test("a copy sender's run already going when a preview starts sends nothing more until it ends (OPUS-1)", async () => {
+    const w = await world(4);
+    const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
+    try {
+      await adopted(page);
+      await page.getByRole("textbox", { name: "Title" }).waitFor();
+      // The sender's own read of the Ledger, which carries no header, waits until the preview has started.
+      let release!: () => void;
+      const opened = new Promise<void>((r) => (release = r));
+      let reached!: () => void;
+      const waiting = new Promise<void>((r) => (reached = r));
+      await page.route(
+        (url) => url.pathname === `/api/campaigns/${w.id}/pages/${w.ledger.id}`,
+        async (route) => {
+          if (route.request().method() !== "GET" || route.request().headers()[PREVIEW_HEADER] !== undefined) return route.continue();
+          reached();
+          await opened;
+          await route.continue();
+        },
+      );
+      await seedCopy(page, w.ledger.id, w.id, { body: doc("Sent by a run begun before."), title: "Ledger" });
+      await page.evaluate(SHOWN_AGAIN);
+      await waiting;
+      const list = await previewList(page, LAPTOP);
+      await list.getByRole("button", { name: "Preview as Bree", exact: true }).click();
+      await page.getByRole("region", { name: "Preview" }).waitFor();
+      const writes = recordRequests(page);
+      release();
+      await new Promise((r) => setTimeout(r, 3_000));
+      assert.deepEqual(writes.filter((r) => r.method !== "GET" && !r.path.endsWith("/pages/match")), [], "the run stopped at its next check");
+      assert.equal((await storedBody(w.ledger.id)).text.includes("Sent by a run begun before."), false);
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await page.getByRole("region", { name: "Preview" }).getByRole("button", { name: "Back to DM view" }).click();
+      await page.evaluate(SHOWN_AGAIN);
+      await waitFor("the copy sent once the preview ended", async () => (await storedBody(w.ledger.id)).text.includes("Sent by a run begun before.") || null, 30_000);
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("a campaign read held, then failed, as a preview starts shows the banner with Back to DM view, and not the DM's unsaved pages (M4E-SOL-02)", async () => {
+    const w = await world(5);
+    const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${w.docks.id}`, w.dm);
+    try {
+      await adopted(page);
+      await seedCopy(page, w.plans.id, w.id, { body: doc("Plans kept on this device."), title: "The DMs' plans", stuck: "conflict" });
+      await page.reload();
+      const unsaved = page.getByRole("link", { name: "1 page not saved" });
+      await unsaved.waitFor();
+      await page.getByRole("textbox", { name: "Title" }).waitFor();
+      // The campaign's read under the preview waits, then fails.
+      let fail!: () => void;
+      const failing = new Promise<void>((r) => (fail = r));
+      await page.route(
+        (url) => url.pathname === `/api/campaigns/${w.id}`,
+        async (route) => {
+          if (route.request().headers()[PREVIEW_HEADER] === undefined) return route.continue();
+          await failing;
+          await route.fulfill({ status: 503, contentType: "application/json", body: '{"error":"internal"}' });
+        },
+      );
+      const list = await previewList(page, LAPTOP);
+      await list.getByRole("button", { name: "Preview as Bree", exact: true }).click();
+      const banner = page.getByRole("region", { name: "Preview" });
+      await banner.getByText(BANNER, { exact: true }).waitFor();
+      await banner.getByRole("button", { name: "Back to DM view" }).waitFor();
+      assert.equal(await unsaved.count(), 0, "no unsaved pages' line while the campaign loads");
+      fail();
+      await page.getByRole("button", { name: "Try again" }).waitFor();
+      await banner.getByRole("button", { name: "Back to DM view" }).waitFor();
+      assert.equal(await unsaved.count(), 0, "nor once its read failed");
+      await layoutOk(page, LAPTOP, "preview-failed", { fullPage: false });
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await banner.getByRole("button", { name: "Back to DM view" }).click();
+      await banner.waitFor({ state: "detached" });
+      await page.getByRole("textbox", { name: "Title" }).waitFor();
+      await unsaved.waitFor();
+    } finally {
+      await done(context);
+    }
+  });
+});
+
+async function storedTitle(pageId: string): Promise<string | null> {
+  const { rows } = await db.query<{ title: string }>("select title from pages where id = $1", [pageId]);
+  return rows[0]?.title ?? null;
+}
+
+describe("a preview ends as the tab leaves its campaign or its sign-in", () => {
+  test("leaving the campaign for Your campaigns ends a preview, and a title typed back in the campaign saves (OPUS-3)", async () => {
+    const w = await world(6);
+    const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
+    try {
+      const list = await previewList(page, LAPTOP);
+      await list.getByRole("button", { name: "Preview as Bree", exact: true }).click();
+      const banner = page.getByRole("region", { name: "Preview" });
+      await banner.waitFor();
+      await page.getByRole("button", { name: "Account: Ash" }).click();
+      await page.getByRole("link", { name: "Your campaigns", exact: true }).click();
+      await page.getByRole("heading", { level: 1, name: "Your campaigns" }).waitFor();
+      assert.equal(await banner.count(), 0);
+      await page.locator(`a[href="/c/${w.id}"]`).click();
+      await page.getByRole("navigation", { name: "Campaign" }).last().getByRole("link", { name: "Home" }).waitFor();
+      assert.equal(await banner.count(), 0, "the campaign opens as the DM's again");
+      await goWithin(page, `/c/${w.id}/pages/${w.mira.id}`);
+      const title = page.getByRole("textbox", { name: "Title" });
+      await title.fill("Mira the Elder");
+      await title.press("Enter");
+      await waitFor("the title saved", async () => (await storedTitle(w.mira.id)) === "Mira the Elder" || null, 30_000);
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("a sign-out and a sign-in again end a preview, and a title typed after saves (OPUS-3)", async () => {
+    // A DM of their own, since signing out ends the session the other tests' DM shares.
+    const c = await castOf();
+    const dm = await signedUpAccount(server, { displayName: "Rook" });
+    const campaign = await newCampaign(server, dm, longCampaignName());
+    await addMember(campaign.id, c.players[0]!.email, "player");
+    const mira = await newPage(dm, campaign.id, "person", "Mira");
+    await share(dm, campaign.id, mira.id, { audience: "party" });
+    const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${mira.id}`, dm);
+    try {
+      const list = await previewList(page, LAPTOP);
+      await list.getByRole("button", { name: "Preview as Bree", exact: true }).click();
+      const banner = page.getByRole("region", { name: "Preview" });
+      await banner.waitFor();
+      await page.getByRole("button", { name: "Account: Rook" }).click();
+      await page.getByRole("button", { name: "Sign out" }).click();
+      await page.getByRole("heading", { name: "Sign in" }).waitFor();
+      await page.getByLabel("Email", { exact: true }).fill(dm.email);
+      await page.getByLabel("Password", { exact: true }).fill(dm.password);
+      await page.getByRole("button", { name: "Sign in" }).click();
+      await page.waitForURL((url) => url.pathname !== "/signin");
+      await goWithin(page, `/c/${campaign.id}/pages/${mira.id}`);
+      const title = page.getByRole("textbox", { name: "Title" });
+      await title.waitFor();
+      assert.equal(await banner.count(), 0, "the new sign-in shows no preview");
+      await title.fill("Mira the Elder");
+      await title.press("Enter");
+      await waitFor("the title saved", async () => (await storedTitle(mira.id)) === "Mira the Elder" || null, 30_000);
+    } finally {
+      await done(context);
+    }
+  });
 });
 
 describe("Preview as's protections", () => {
@@ -432,7 +584,8 @@ describe("Preview as's protections", () => {
     assert.deepEqual(seenViolations, []);
     // A page the viewer cannot read answers 404, and so does a read under a preview whose Player left between two of its statements.
     const notFound = /^Failed to load resource: the server responded with a status of 404 \(Not Found\) \(\S+\/pages\/[^/]+(\/linked-from|\/preview)?\)$/;
-    const refusedSave = /^Failed to load resource: the server responded with a status of 503 \(Service Unavailable\) \(\S+\/body\)$/;
+    // The saves and the campaign read the tests refuse on purpose.
+    const refusedSave = /^Failed to load resource: the server responded with a status of 503 \(Service Unavailable\) \(\S+(\/body|\/api\/campaigns\/[^/]+)\)$/;
     const notAPlayer = /^Failed to load resource: the server responded with a status of 409 \(Conflict\) \(\S+\)$/;
     for (const watch of consoles) {
       assert.deepEqual(watch.errors.filter((e) => !notFound.test(e) && !refusedSave.test(e) && !notAPlayer.test(e)), []);

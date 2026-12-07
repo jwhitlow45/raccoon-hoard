@@ -42,6 +42,7 @@ export function startCopySender(): () => void {
     retry = null;
     const owner = account();
     // Copies that wait on the person go at their page's opening, so they alone load no sending code (M3D-R2-OPUS-3).
+    // A preview's check here is only an early exit: the run's own account check below stops a run already going.
     if (held() || owner === null || epochs.mine() === null || store.copies(owner).every(({ edits }) => waitsOnPerson(edits))) return;
     // Each run's requests name the session it began under, as a page screen's do (D-261202-34), and the run holds the
     // fence it began with: the sign-in, the epoch and its mark, and the account they name.
@@ -53,7 +54,9 @@ export function startCopySender(): () => void {
         const sender = new CopySender({
           store,
           epochs,
-          // A preview stops the run before its next request, as a sign-in's end does, and leaves each copy as it was.
+          // A preview stops the run before its next request, as a sign-in's end does, and leaves each copy as it was. This
+          // is the guard that stops a run already going when a preview starts, which the early exit above has passed
+          // (OPUS-1, e2e/preview.e2e.ts).
           account: () => (stands(fence) && !held() ? fence.account : null),
           withPageLock,
           net: {

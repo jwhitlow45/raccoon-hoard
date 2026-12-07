@@ -5,9 +5,10 @@ import { runSettings } from "#core/testing/property.ts";
 import type { LinkMap, Page, PageProperties, PropertiesInput } from "#shared/pages.ts";
 import { PREVIEW_HEADER } from "#shared/preview.ts";
 import { ApiError } from "./api.ts";
-import { PageStore } from "./pageStore.ts";
-import { TITLE } from "./pageState.ts";
+import type { SaveRequest } from "./autosave.ts";
 import type { ScreenSession } from "./pageSession.ts";
+import { closeNow, PageStore, type CopyHooks } from "./pageStore.ts";
+import { TITLE } from "./pageState.ts";
 import { endedSeen, endPreview, held, onReleased, previewHeaders, previewNow, previewState, readGeneration, ReadDropped, released, startPreview, viewerRead } from "./preview.ts";
 import { bannerWords, endedWords } from "./previewWords.ts";
 import { deletePage, forgetTrashing, showTrashing } from "./trashing.ts";
@@ -196,6 +197,13 @@ describe("the tab's preview", () => {
     endPreview();
     await wait;
     assert.equal(heard, 1);
+    // Words the server ended a preview with, and their going, are no release of their own (OPUS-6).
+    startPreview(CAMPAIGN, bree);
+    endPreview("Bree isn't a player here any more, so the preview ended.");
+    assert.equal(heard, 2);
+    endedSeen();
+    endPreview();
+    assert.equal(heard, 2, "only a preview's end releases");
     stop();
   });
 });
@@ -203,8 +211,10 @@ describe("the tab's preview", () => {
 describe("the page's store while the tab previews", () => {
   const page = (title: string): Page => ({ id: PAGE, type: "place", title, audience: { kind: "dms", readers: [] }, fields: {}, body: { type: "doc", content: [{ type: "paragraph" }] }, bodyRev: 0, links: {}, updatedAt: "", canEdit: true, trashed: false, trash: null });
 
-  function store() {
+  /** A store whose writes answer at once, or never with `hang`, keeping what each sent. */
+  function store(opts: { hang?: boolean } = {}) {
     const writes: PropertiesInput[] = [];
+    const bodies: SaveRequest[] = [];
     let reads = 0;
     const made = new PageStore(
       { role: "dm", archived: false },
@@ -216,10 +226,14 @@ describe("the page's store while the tab previews", () => {
           },
           write: (body) => {
             writes.push(body);
+            if (opts.hang === true) return new Promise(() => undefined);
             return Promise.resolve({ properties: { id: PAGE, type: "place", title: String(body.title), fields: {}, updatedAt: "" }, links: {} } as { properties: PageProperties; links: LinkMap });
           },
           retype: () => Promise.reject(new Error("not asked")),
-          saveBody: () => Promise.reject(new Error("not asked")),
+          saveBody: (req) => {
+            bodies.push(req);
+            return Promise.resolve({ bodyRev: 1, links: {} });
+          },
         },
         generation: () => 0,
         schedule: () => () => undefined,
@@ -229,8 +243,96 @@ describe("the page's store while the tab previews", () => {
         onReleased,
       },
     );
-    return { store: made, writes, reads: () => reads };
+    return { store: made, writes, bodies, reads: () => reads };
   }
+
+  /** A copy whose record of a body save, or whose check that it is still its hold's, waits until the test answers it. */
+  function pausedCopy(): { hooks: CopyHooks; sending: ReturnType<typeof pending<boolean>>; current: ReturnType<typeof pending<boolean>> } {
+    const sending = pending<boolean>();
+    const current = pending<boolean>();
+    return { hooks: { sending: () => sending.promise, current: () => current.promise }, sending, current };
+  }
+
+  test("a body save whose copy was still recording it as a preview started waits for the preview to end (M4E-SOL-01)", async () => {
+    const { store: s, bodies } = store();
+    await tick();
+    const copy = pausedCopy();
+    s.keepCopies(copy.hooks);
+    const saved = s.saveBody({ baseRev: 0, saveId: "s1", doc: { type: "doc", content: [{ type: "paragraph" }] }, newLinks: {} });
+    await tick();
+    startPreview(CAMPAIGN, bree);
+    copy.sending.resolve(true);
+    await tick();
+    assert.deepEqual(bodies, [], "nothing goes while the tab previews");
+    endPreview();
+    await saved;
+    assert.equal(bodies.length, 1, "it goes once the preview ends");
+    s.end();
+  });
+
+  test("a copy's properties whose hold check answered after a preview started wait for it to end (M4E-SOL-01)", async () => {
+    const { store: s, writes } = store();
+    await tick();
+    const copy = pausedCopy();
+    s.keepCopies(copy.hooks);
+    const sent = s.sendProperties({ title: "Saltmere Ruins" });
+    await tick();
+    startPreview(CAMPAIGN, bree);
+    copy.current.resolve(true);
+    await tick();
+    assert.deepEqual(writes, [], "nothing goes while the tab previews");
+    endPreview();
+    await sent;
+    assert.deepEqual(writes, [{ title: "Saltmere Ruins" }]);
+    s.end();
+  });
+
+  test("a delete's wait for the page's last writes does not count while a preview holds them, so they still go first (OPUS-4)", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    const turn = () => new Promise((r) => setImmediate(r));
+    let done = false;
+
+    // The preview started before the store closed: its last write waits, and the 10 seconds with it.
+    const first = store({ hang: true });
+    await turn();
+    first.store.dispatch({ type: "type", key: TITLE, value: "Saltmere Ruins" });
+    startPreview(CAMPAIGN, bree);
+    void closeNow(CAMPAIGN, PAGE, first.store).then(() => void (done = true));
+    t.mock.timers.tick(60_000);
+    await turn();
+    assert.equal(done, false, "a preview of a minute spends none of the wait");
+    assert.deepEqual(first.writes, []);
+    endPreview();
+    await turn();
+    assert.deepEqual(first.writes, [{ title: "Saltmere Ruins" }], "the last write goes once the preview ends");
+    t.mock.timers.tick(9_999);
+    await turn();
+    assert.equal(done, false);
+    t.mock.timers.tick(1);
+    await turn();
+    assert.equal(done, true, "then the wait counts its 10 seconds");
+
+    // Counting before the preview, it keeps what it had left through it.
+    done = false;
+    const second = store({ hang: true });
+    await turn();
+    second.store.dispatch({ type: "type", key: TITLE, value: "Saltmere Docks" });
+    void closeNow(CAMPAIGN, PAGE, second.store).then(() => void (done = true));
+    t.mock.timers.tick(4_000);
+    startPreview(CAMPAIGN, bree);
+    t.mock.timers.tick(60_000);
+    await turn();
+    assert.equal(done, false);
+    endPreview();
+    t.mock.timers.tick(5_999);
+    await turn();
+    assert.equal(done, false);
+    t.mock.timers.tick(1);
+    await turn();
+    assert.equal(done, true);
+    first.store.end();
+    second.store.end();
+  });
 
   test("a write waits while a preview lasts, a closed screen's last write included, and goes once it ends, the store ending after it (OPUS-13)", async () => {
     const { store: s, writes } = store();

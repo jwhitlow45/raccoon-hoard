@@ -250,6 +250,9 @@ function CampaignPage({ account, id, section, page, pathname, banner }: { accoun
   // The generation is this screen's key, so the preview it shows stays the same while it is mounted.
   const { preview: tabPreview, ended } = usePreviewState();
   const previewing = tabPreview !== null && tabPreview.campaign === id.toLowerCase() ? tabPreview : null;
+  // The banner stands on every screen of the preview, those that wait for, failed or lost the campaign's read too, so
+  // **Back to DM view** is always there and the DM's unsaved pages' line never shows in it (M4E-SOL-02).
+  const previewBanner = previewing === null ? null : <PreviewBanner as={previewing.as} />;
   // Why the server ended a preview of this campaign, said over the DM's view until the page moves.
   const [endedLine, setEndedLine] = useState(() => (ended !== null && ended.campaign === id.toLowerCase() ? ended.words : null));
   const [linePath] = useState(pathname);
@@ -257,7 +260,7 @@ function CampaignPage({ account, id, section, page, pathname, banner }: { accoun
   if (endedLine !== null && pathname !== linePath) setEndedLine(null);
   if (takenOver) {
     return (
-      <CampaignShell account={account} campaign={null} crumbs={[]} pathname={pathname}>
+      <CampaignShell account={account} campaign={null} crumbs={[]} preview={previewBanner} pathname={pathname}>
         {(narrow) => (
           <>
             {banner(narrow)}
@@ -273,7 +276,7 @@ function CampaignPage({ account, id, section, page, pathname, banner }: { accoun
   }
   if (view.status !== "ready") {
     return (
-      <CampaignShell account={account} campaign={null} loading={view.status === "loading"} crumbs={[]} pathname={pathname}>
+      <CampaignShell account={account} campaign={null} loading={view.status === "loading"} crumbs={[]} preview={previewBanner} pathname={pathname}>
         {(narrow) => (
           <>
             {banner(narrow)}
@@ -302,7 +305,7 @@ function CampaignPage({ account, id, section, page, pathname, banner }: { accoun
       counts={pageCounts}
       trash={previewing === null && role !== "viewer"}
       whoKnows={previewing === null && role === "dm"}
-      preview={previewing === null ? null : <PreviewBanner as={previewing.as} />}
+      preview={previewBanner}
       pathname={pathname}
     >
       {(narrow) => (

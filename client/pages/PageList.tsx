@@ -98,8 +98,8 @@ export function PageList({ campaign, role, section, type, count, narrow, retry, 
     const since = sessionGeneration();
     if (after === undefined) setListed({ status: "loading" });
     else setListed((l) => (l.status === "ready" ? { ...l, more: "loading" } : l));
-    session
-      .run((id) => viewerRead(campaign.id, (as) => listPages(id, campaign.id, type, sort, after, as)))
+    // The header and the read generation are the tab's as the list asks, not as the session binds (OPUS-2).
+    viewerRead(campaign.id, (as) => session.run((id) => listPages(id, campaign.id, type, sort, after, as)))
       .then(
         (answer) => {
           if (n !== asked.current || stopped.current) return;
@@ -123,7 +123,7 @@ export function PageList({ campaign, role, section, type, count, narrow, retry, 
     try {
       do {
         const from: string | undefined = after ?? undefined;
-        const answer: { pages: PageListRow[]; after: string | null } = await session.run((id) => viewerRead(campaign.id, (as) => listPages(id, campaign.id, type, sort, from, as)));
+        const answer: { pages: PageListRow[]; after: string | null } = await viewerRead(campaign.id, (as) => session.run((id) => listPages(id, campaign.id, type, sort, from, as)));
         if (n !== asked.current || stopped.current) return;
         rows = [...rows, ...answer.pages];
         after = answer.after;
