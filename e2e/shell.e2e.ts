@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, describe, test } from "node:test";
 import type { Browser, BrowserContext, Page } from "playwright-core";
+import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { newCampaign } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
-import { checkSideways, checkTargets } from "./layout.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
+import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 
 /**
  * The app's shell at the four widths docs/design/ux-pass.md names (rule 11),
@@ -98,6 +99,8 @@ for (const size of WIDTHS) {
           await page.getByRole("button", { name: "Menu" }).tap();
           const menu = page.getByRole("dialog", { name: "Index" });
           await menu.waitFor();
+          // Once it has slid in from the edge.
+          await waitFor("the sheet in place", async () => (await menu.boundingBox())?.x === 0);
           await shots.take(page, `menu-${size.width}`, { fullPage: false });
           assert.deepEqual(await checkSideways(page), []);
           assert.deepEqual(await checkTargets(page), []);
@@ -160,6 +163,245 @@ describe("the menu across a resize", () => {
       assert.equal(await sheet.evaluate((el) => (el as unknown as { open: boolean }).open), false, "the menu stays closed");
       await menuButton.tap();
       await page.getByRole("dialog", { name: "Index" }).waitFor();
+    } finally {
+      await context.close();
+    }
+  });
+});
+
+/** A page the account makes in the campaign at `campaignPath`, through its route. */
+async function newPage(campaignPath: string, type: string, title: string): Promise<string> {
+  const session = ((await (await fetch(`${server.origin}/api/account`, { headers: { cookie: `hoard=${account.cookie}` } })).json()) as { sessionId: string }).sessionId;
+  const res = await fetch(`${server.origin}/api${campaignPath.replace(/^\/c\//, "/campaigns/")}/pages`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: server.origin, cookie: `hoard=${account.cookie}`, [PAGE_SESSION_HEADER]: session },
+    body: JSON.stringify({ type, title }),
+  });
+  if (res.status !== 201) throw new Error(`a new page answered ${res.status}: ${await res.text()}`);
+  return `${campaignPath}/pages/${((await res.json()) as { page: { id: string } }).page.id}`;
+}
+
+/** Holds the browser's requests that `which` names while it is on, as a slow connection would, until `release()`. */
+async function holdRequests(context: BrowserContext, which: (path: string, method: string) => boolean) {
+  let on = false;
+  const waiting: Array<() => void> = [];
+  await context.route(`${server.origin}/api/**`, async (route) => {
+    const req = route.request();
+    if (on && which(new URL(req.url()).pathname, req.method())) await new Promise<void>((resolve) => waiting.push(resolve));
+    // On to the context's other holds, which Playwright asks first to last registered, and then to the server.
+    await route.fallback();
+  });
+  return {
+    on: () => void (on = true),
+    held: () => waiting.length,
+    release() {
+      on = false;
+      for (const go of waiting.splice(0)) go();
+    },
+  };
+}
+
+/** The index's row marked as the one shown, or null. */
+async function currentRow(page: Page): Promise<string | null> {
+  const row = page.getByRole("navigation", { name: "Campaign" }).locator('[aria-current="page"]');
+  return (await row.count()) === 0 ? null : ((await row.textContent()) ?? "").replace(/[\d,]+ pages?$/, "").trim();
+}
+
+async function trail(page: Page): Promise<string> {
+  return ((await page.getByRole("navigation", { name: "Breadcrumb" }).textContent()) ?? "").replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Records every breadcrumb and every marked index row the page draws from
+ * now on, however briefly, for `drawn()` to read.
+ */
+async function recordShell(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    type Node = { textContent: string | null; querySelector(s: string): Node | null };
+    const w = globalThis as unknown as { __drawn: string[]; document: Node & { body: unknown }; MutationObserver: new (f: () => void) => { observe(n: unknown, o: object): void } };
+    w.__drawn = [];
+    const note = () => {
+      const crumbs = (w.document.querySelector('nav[aria-label="Breadcrumb"]')?.textContent ?? "").replace(/\s+/g, " ").trim();
+      const row = (w.document.querySelector('nav[aria-label="Campaign"] [aria-current="page"]')?.textContent ?? "").replace(/[\d,]+ pages?$/, "").trim();
+      const seen = `${crumbs} | ${row}`;
+      if (w.__drawn.at(-1) !== seen) w.__drawn.push(seen);
+    };
+    note();
+    new w.MutationObserver(note).observe(w.document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+  });
+}
+
+async function drawn(page: Page): Promise<string[]> {
+  return page.evaluate(() => (globalThis as unknown as { __drawn: string[] }).__drawn);
+}
+
+/** Opens `path` in the app without a reload, as its links do. */
+async function goInApp(page: Page, path: string): Promise<void> {
+  await page.evaluate((to) => {
+    const w = globalThis as unknown as { history: { pushState(state: unknown, title: string, url: string): void }; dispatchEvent(e: unknown): boolean; PopStateEvent: new (type: string) => unknown };
+    w.history.pushState(null, "", to);
+    w.dispatchEvent(new w.PopStateEvent("popstate"));
+  }, path);
+}
+
+describe("the index while things load", () => {
+  test("a page still loading keeps the section shown before it in the index and the breadcrumb, never Home or a bare /, and a campaign still loading keeps the index's column, so nothing moves over as they arrive", async () => {
+    const mira = await newPage(home, "person", "Mira Vell");
+    const saltmere = await newPage(home, "lore", "Saltmere");
+    const laptop = WIDTHS[4];
+    const context = await browser.newContext({ viewport: { width: laptop.width, height: laptop.height }, deviceScaleFactor: 2 });
+    await useSession(context, server, account);
+    const pageRead = await holdRequests(context, (path, method) => method === "GET" && /\/pages\/[0-9a-f-]{36}$/.test(path));
+    const campaignRead = await holdRequests(context, (path, method) => method === "GET" && path === `/api${home.replace(/^\/c\//, "/campaigns/")}`);
+    try {
+      const page = await context.newPage();
+      const watch = new ConsoleWatch();
+      watch.attach(page);
+      consoles.push(watch);
+      await page.goto(`${server.origin}${home}/people`);
+      await page.getByRole("heading", { level: 1, name: "People" }).waitFor();
+
+      // From the list to a page of its type, and from it to a page of another type, never drawing Home or a bare "/".
+      await recordShell(page);
+      pageRead.on();
+      await page.getByRole("main").getByRole("link", { name: /Mira Vell/ }).click();
+      await waitFor("the page's read held", () => pageRead.held() > 0);
+      await shots.take(page, "index-page-loading-1280", { fullPage: false });
+      assert.equal(await currentRow(page), "People", "the list's section stays marked");
+      assert.equal(await trail(page), `${CAMPAIGN} / People`, "the breadcrumb names the section and no page yet");
+      assert.deepEqual(await checkCrumbs(page), []);
+      pageRead.release();
+      await waitFor("Mira Vell's crumb", async () => (await trail(page)) === `${CAMPAIGN} / People / Mira Vell`);
+      assert.equal(await currentRow(page), "People");
+      pageRead.on();
+      await goInApp(page, saltmere);
+      await waitFor("the page's read held", () => pageRead.held() > 0);
+      assert.equal(await currentRow(page), "People", "the page before keeps its section until the next says its type");
+      assert.equal(await trail(page), `${CAMPAIGN} / People`, "and its title goes at once");
+      pageRead.release();
+      await waitFor("Saltmere's crumb", async () => (await trail(page)) === `${CAMPAIGN} / Lore / Saltmere`);
+      assert.equal(await currentRow(page), "Lore");
+      const seen = await drawn(page);
+      assert.deepEqual(
+        seen.filter((d) => d.endsWith("| Home") || d.includes("/ |") || d.endsWith("/")),
+        [],
+        `drawn: ${JSON.stringify(seen)}`,
+      );
+
+      // A page opened fresh marks no section until it says its type.
+      pageRead.on();
+      await page.goto(`${server.origin}${mira}`);
+      await waitFor("the page's read held", () => pageRead.held() > 0);
+      await page.getByRole("navigation", { name: "Campaign" }).getByRole("link", { name: /^People/ }).waitFor();
+      assert.equal(await currentRow(page), null, "nothing marked, Home least of all");
+      assert.equal(await trail(page), CAMPAIGN);
+      pageRead.release();
+      await waitFor("People marked", async () => (await currentRow(page)) === "People");
+
+      // A campaign opened fresh keeps the index's column while it loads.
+      campaignRead.on();
+      await page.goto(`${server.origin}${saltmere}`);
+      await waitFor("the campaign's read held", () => campaignRead.held() > 0);
+      const loading = await page.locator("main").boundingBox();
+      assert.equal(await page.getByRole("navigation", { name: "Campaign" }).getAttribute("aria-busy"), "true");
+      await shots.take(page, "index-campaign-loading-1280", { fullPage: false });
+      campaignRead.release();
+      await page.getByRole("navigation", { name: "Campaign" }).getByRole("link", { name: /^Lore/ }).waitFor();
+      const loaded = await page.locator("main").boundingBox();
+      assert.ok(loading && loaded && loading.x === loaded.x && loaded.x >= 256, `the main column stays put (${loading?.x} then ${loaded?.x})`);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a wheel over the index that reaches its end leaves the page where it was", async () => {
+    const short = { width: 1280, height: 420 };
+    const context = await browser.newContext({ viewport: short, deviceScaleFactor: 2 });
+    await useSession(context, server, account);
+    try {
+      const page = await context.newPage();
+      const watch = new ConsoleWatch();
+      watch.attach(page);
+      consoles.push(watch);
+      await page.goto(server.origin + home);
+      await page.getByRole("heading", { level: 1 }).waitFor();
+      const tall = await page.evaluate(() => (globalThis as unknown as { document: { documentElement: { scrollHeight: number } } }).document.documentElement.scrollHeight);
+      assert.ok(tall > short.height + 200, `the page scrolls (${tall} px)`);
+      await page.mouse.move(100, 200);
+      for (let i = 0; i < 12; i++) {
+        await page.mouse.wheel(0, 200);
+        await sleep(40);
+      }
+      await sleep(400);
+      const where = await page.evaluate(() => {
+        const w = globalThis as unknown as { scrollY: number; document: { querySelector(s: string): { firstElementChild: { scrollTop: number } } } };
+        return { page: w.scrollY, index: w.document.querySelector('nav[aria-label="Campaign"]').firstElementChild.scrollTop };
+      });
+      assert.ok(where.index > 0, "the index scrolled");
+      assert.equal(where.page, 0, "the page did not");
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("on a phone the index slides in, follows a finger pulling it back toward the edge, springs back when let go short, closes when let go past a third of its width, and a pull that starts on a link opens nothing", async () => {
+    const phone = WIDTHS[2];
+    const { context, page } = await open(phone);
+    try {
+      const sheet = page.getByRole("dialog", { name: "Index" });
+      await page.getByRole("button", { name: "Menu" }).tap();
+      await sheet.waitFor();
+      assert.match(await sheet.evaluate((el) => (globalThis as unknown as { getComputedStyle(e: unknown): { transitionProperty: string } }).getComputedStyle(el).transitionProperty), /transform/, "it slides");
+      await waitFor("the sheet in place", async () => (await sheet.boundingBox())?.x === 0);
+      await shots.take(page, `index-open-${phone.width}`, { fullPage: false });
+      const people = await sheet.getByRole("link", { name: /^People/ }).boundingBox();
+      assert.ok(people);
+      const cdp = await context.newCDPSession(page);
+      const y = people.y + people.height / 2;
+      const drag = async (from: number, to: number, stepMs: number) => {
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: from, y }] });
+        for (let x = from; x >= to; x -= 10) {
+          await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y }] });
+          await sleep(stepMs);
+        }
+      };
+      const lift = () => cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      const url = page.url();
+
+      // A short, slow pull from People's row: the sheet follows, then springs back, and People does not open.
+      await drag(200, 140, 60);
+      const mid = await sheet.boundingBox();
+      assert.ok(mid && mid.x <= -50 && mid.x >= -70, `the sheet follows the finger (${mid?.x})`);
+      await shots.take(page, `index-mid-pull-${phone.width}`, { fullPage: false });
+      await lift();
+      await waitFor("the sheet back in place", async () => (await sheet.boundingBox())?.x === 0);
+      await sleep(300);
+      assert.equal(await sheet.isVisible(), true, "still open");
+      assert.equal(page.url(), url, "the pull opened nothing");
+
+      // A pull barely past the slop, which a browser can still take for a tap, opens nothing either.
+      await drag(200, 188, 60);
+      await lift();
+      await sleep(400);
+      assert.equal(page.url(), url, "a short pull opened nothing");
+      assert.equal(await sheet.isVisible(), true);
+      // A mouse clicks and selects as it always has, and never pulls.
+      await page.mouse.move(200, y);
+      await page.mouse.down();
+      await page.mouse.move(100, y, { steps: 8 });
+      assert.equal((await sheet.boundingBox())?.x, 0, "a mouse does not pull");
+      await page.mouse.up();
+
+      // Past a third of its width, it closes.
+      await drag(280, 120, 30);
+      await lift();
+      assert.ok(((await sheet.boundingBox())?.x ?? 0) < -100, "it goes on out from where the finger let go");
+      await sheet.waitFor({ state: "hidden" });
+      assert.equal(page.url(), url);
+      await shots.take(page, `index-closed-${phone.width}`, { fullPage: false });
+      // And opens again in place.
+      await page.getByRole("button", { name: "Menu" }).tap();
+      await waitFor("the sheet in place", async () => (await sheet.boundingBox())?.x === 0);
     } finally {
       await context.close();
     }

@@ -15,9 +15,9 @@ export type IndexCampaign = { id: string; name: string; memberCount: number };
  * list stands at the side on a wide screen and in the menu on a phone,
  * where each row is a full 44 px target. Its first row, the campaign with
  * its member count, opens **Your campaigns** (docs/design/m2-campaigns.md,
- * section 8).
+ * section 8). `current` is null while the shell knows no section to mark.
  */
-export function Index({ campaign, current, rowHeight, counts, trash = false }: { campaign: IndexCampaign; current: Section; rowHeight: number; counts: PageCounts | null; trash?: boolean }) {
+export function Index({ campaign, current, rowHeight, counts, trash = false }: { campaign: IndexCampaign; current: Section | null; rowHeight: number; counts: PageCounts | null; trash?: boolean }) {
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 2 }}>
       <Link
@@ -34,7 +34,7 @@ export function Index({ campaign, current, rowHeight, counts, trash = false }: {
       <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 2 }}>
         {[HOME, ...PAGE_TYPES].map((section) => (
           <li key={section.slug}>
-            <IndexRow href={sectionPath(campaign.id, section)} section={section} current={section.slug === current.slug} height={rowHeight} count={section.type && counts ? counts[section.type] : null} />
+            <IndexRow href={sectionPath(campaign.id, section)} section={section} current={section.slug === current?.slug} height={rowHeight} count={section.type && counts ? counts[section.type] : null} />
           </li>
         ))}
       </ul>
@@ -42,7 +42,7 @@ export function Index({ campaign, current, rowHeight, counts, trash = false }: {
       <ul style={{ listStyle: "none", margin: `${space(2)}px 0 0`, padding: `${space(2)}px 0 0`, borderTop: `1px solid ${color.border}`, display: "flex", flexDirection: "column", gap: 2 }}>
         {(trash ? [MEMBERS, SETTINGS, TRASH] : [MEMBERS, SETTINGS]).map((section) => (
           <li key={section.slug}>
-            <IndexRow href={sectionPath(campaign.id, section)} section={section} current={current.slug === section.slug} height={rowHeight} count={null} />
+            <IndexRow href={sectionPath(campaign.id, section)} section={section} current={current?.slug === section.slug} height={rowHeight} count={null} />
           </li>
         ))}
       </ul>

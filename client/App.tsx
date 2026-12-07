@@ -19,7 +19,7 @@ import { PAGE_WORDS } from "./lib/pageWords.ts";
 import type { PageType } from "#shared/pageTypes.ts";
 import { needsSession, parseRoute, signInPath, type PageRoute } from "./lib/router.ts";
 import { startCopySender } from "./lib/sendCopies.ts";
-import { HOME, MEMBERS, SETTINGS, sectionOfType, TRASH, type Section } from "./lib/sections.ts";
+import { MEMBERS, SETTINGS, sectionOfType, TRASH, type Section } from "./lib/sections.ts";
 import { loadSession, sessionGeneration, signedOut, useSession } from "./lib/session.ts";
 import { space } from "./lib/theme.ts";
 import { useCampaign } from "./lib/useCampaign.ts";
@@ -247,7 +247,7 @@ function CampaignPage({ account, id, section, page, pathname, banner }: { accoun
   }
   if (view.status !== "ready") {
     return (
-      <CampaignShell account={account} campaign={null} crumbs={[]} pathname={pathname}>
+      <CampaignShell account={account} campaign={null} loading={view.status === "loading"} crumbs={[]} pathname={pathname}>
         {(narrow) => (
           <>
             {banner(narrow)}
@@ -259,8 +259,9 @@ function CampaignPage({ account, id, section, page, pathname, banner }: { accoun
   }
   const { campaign, role, pageCounts, dmCount, onlyMePages } = view.membership;
   const opened = page?.kind === "page" ? shown : null;
-  const shellSection = page?.kind === "page" ? (opened ? sectionOfType(opened.type) : HOME) : section;
-  const crumb = page?.kind === "page" ? (opened?.title ?? "") : page?.kind === "new" ? "New page" : undefined;
+  // Until the page says its type, the shell keeps the section it showed before.
+  const shellSection = page?.kind === "page" ? (opened ? sectionOfType(opened.type) : null) : section;
+  const crumb = page?.kind === "page" ? opened?.title : page?.kind === "new" ? "New page" : undefined;
   return (
     <CampaignShell account={account} campaign={campaign} section={shellSection} page={crumb} counts={pageCounts} trash={role !== "viewer"} pathname={pathname}>
       {(narrow) => (

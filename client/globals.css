@@ -1,7 +1,7 @@
 /* Only what inline styles cannot express: the interface font's faces, the
    base document, native controls drawn in the page's font and dark scheme,
    the hidden attribute, focus rings, link hover, placeholders, selection,
-   the menu's backdrop, the boot message's delay, the wrap rules every
+   the menu's backdrop and slide, the boot message's delay, the wrap rules every
    heading and paragraph share, and reduced motion. Everything else is
    inline from lib/theme.ts, as in RaccoonVTT. */
 
@@ -115,6 +115,29 @@ dialog[data-hoard-sheet]::backdrop {
 
 dialog[data-hoard-sheet]:not([open]) {
   display: none !important;
+}
+
+/* The index on a phone slides in from the left edge as it opens, and its
+   backdrop fades in with it. MenuSheet.tsx slides it back out before it
+   closes, and fades the backdrop through --hoard-sheet-shown as a finger
+   pulls the sheet away. */
+dialog[data-hoard-sheet="index"][open] {
+  transition: transform 200ms ease-out;
+}
+
+dialog[data-hoard-sheet="index"]::backdrop {
+  opacity: var(--hoard-sheet-shown, 1);
+  transition: opacity 200ms ease-out;
+}
+
+@starting-style {
+  dialog[data-hoard-sheet="index"][open] {
+    transform: translateX(-100%);
+  }
+
+  dialog[data-hoard-sheet="index"][open]::backdrop {
+    opacity: 0;
+  }
 }
 
 /* Shown only after 300 ms, so a quick load never flashes it. */

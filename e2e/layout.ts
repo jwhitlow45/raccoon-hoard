@@ -154,7 +154,21 @@ export function crumbProblems(): string[] {
   return problems;
 }
 
-export function checkSideways(page: Page): Promise<string[]> {
+/**
+ * Waits for what is moving to settle, such as the phone's index sliding in
+ * from the edge, which stands past the window until it has. An animation
+ * that never ends, such as a blinking cursor, is not waited for.
+ */
+async function settled(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    type Moving = { finished: Promise<unknown>; effect: { getComputedTiming(): { endTime?: number | string } } | null };
+    const moving = (globalThis as unknown as { document: { getAnimations(): Moving[] } }).document.getAnimations();
+    return Promise.all(moving.filter((a) => Number.isFinite(Number(a.effect?.getComputedTiming().endTime))).map((a) => a.finished.catch(() => undefined)));
+  });
+}
+
+export async function checkSideways(page: Page): Promise<string[]> {
+  await settled(page);
   return page.evaluate(sidewaysOverflow);
 }
 

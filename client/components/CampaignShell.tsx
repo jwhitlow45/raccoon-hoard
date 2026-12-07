@@ -17,10 +17,17 @@ import { UnsavedPages } from "./UnsavedPages.tsx";
  * the main column keeps the whole width (docs/design/ux-pass.md, rule 11).
  * Outside a campaign, on Your campaigns, New campaign and Account, there
  * is no index, and the breadcrumb is `crumbs`.
+ *
+ * Nothing in it jumps while the campaign or a page loads. A campaign still
+ * loading keeps the index's column, empty, so the page does not move over
+ * when the index arrives. A page whose type is not known yet keeps the
+ * section shown before it, in the index and the breadcrumb, until it is,
+ * rather than marking Home, and its title joins the breadcrumb once known.
  */
 export function CampaignShell({
   account,
   campaign,
+  loading = false,
   section,
   crumbs,
   page,
@@ -32,8 +39,10 @@ export function CampaignShell({
   account: Account;
   /** The campaign shown, or null outside a campaign. */
   campaign: IndexCampaign | null;
-  /** The campaign's section shown. */
-  section?: Section;
+  /** A campaign whose index is still loading, which keeps the index's column on a wide screen. */
+  loading?: boolean;
+  /** The campaign's section shown, or null for a page whose type is not known yet. */
+  section?: Section | null;
   /** The breadcrumb outside a campaign. In one, it is the campaign's name and the section's. */
   crumbs?: readonly string[];
   /** A page's title, or New page's own words, after the section in the breadcrumb (docs/design/m3-pages.md, section 5.9). */
@@ -53,16 +62,22 @@ export function CampaignShell({
   // from it changes the path without loading the page, so that closes it too.
   if (menuOpen && (!narrow || openedAt !== pathname)) setMenuOpen(false);
   if (openedAt !== pathname) setOpenedAt(pathname);
-  const index = campaign && section ? <Index campaign={campaign} current={section} rowHeight={narrow ? 44 : 36} counts={counts} trash={trash} /> : null;
-  const inCampaign = campaign && section ? [campaign.name, ...(section.label === "Home" && page !== undefined ? [] : [section.label])] : null;
+  // The section last shown in this campaign, which a page still loading keeps.
+  const [shown, setShown] = useState<{ campaign: string; section: Section } | null>(null);
+  if (campaign && section && (shown?.campaign !== campaign.id || shown.section !== section)) setShown({ campaign: campaign.id, section });
+  const current = section ?? (campaign && shown?.campaign === campaign.id ? shown.section : null);
+  const inside = campaign !== null && section !== undefined;
+  const index = campaign && inside ? <Index campaign={campaign} current={current} rowHeight={narrow ? 44 : 36} counts={counts} trash={trash} /> : null;
+  const inCampaign = campaign && inside ? [campaign.name, ...(current === null || (current.label === "Home" && page !== undefined) ? [] : [current.label])] : null;
   const trail = inCampaign ? [...inCampaign, ...(page === undefined ? [] : [page])] : (crumbs ?? []);
 
   return (
     <div style={{ display: "flex", minHeight: "100dvh", background: color.bg, color: color.text }}>
-      {!narrow && index && (
+      {!narrow && (index || loading) && (
         // The column runs the page's full height with its ground, and the index inside it stays in view as the page scrolls.
-        <nav aria-label="Campaign" style={{ flex: `0 0 ${layout.sidebarWidth}px`, minWidth: 0, background: color.surface, borderRight: `1px solid ${color.border}` }}>
-          <div style={{ position: "sticky", top: 0, height: "100dvh", overflowY: "auto", boxSizing: "border-box", display: "flex", flexDirection: "column", padding: `${space(3.5)}px ${space(2.5)}px` }}>{index}</div>
+        // A scroll that reaches the index's end stops there rather than moving the page.
+        <nav aria-label="Campaign" aria-busy={index ? undefined : true} style={{ flex: `0 0 ${layout.sidebarWidth}px`, minWidth: 0, background: color.surface, borderRight: `1px solid ${color.border}` }}>
+          <div style={{ position: "sticky", top: 0, height: "100dvh", overflowY: "auto", overscrollBehavior: "contain", boxSizing: "border-box", display: "flex", flexDirection: "column", padding: `${space(3.5)}px ${space(2.5)}px` }}>{index}</div>
         </nav>
       )}
       <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
