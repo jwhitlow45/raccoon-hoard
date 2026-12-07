@@ -1,4 +1,4 @@
-import { parseEpoch, type DeviceStore, type Ticket } from "./deviceStore.ts";
+import { parseEpoch, type DeviceStore, type Seen, type Ticket } from "./deviceStore.ts";
 
 /*
  * This tab's side of the sign-in epoch (docs/design/m3-pages.md, section
@@ -70,8 +70,8 @@ export class EpochKeeper {
 
   constructor(deps: EpochDeps) {
     this.#deps = deps;
-    // The mark first, then the epoch, every time: a retirement between the two reads then leaves the older mark
-    // recorded, so the next signal still finds it moved (SOL-03).
+    // The mark before the epoch. A write between the two reads leaves the older mark beside the epoch read, and the
+    // next signal finds the mark moved and hears the loss, a torn read included (SOL-03, OPUS-8).
     this.#ended = deps.store.endedRaw();
     this.#known = deps.store.epochRaw();
   }
@@ -116,9 +116,11 @@ export class EpochKeeper {
    * since `ticket`, and then nothing goes (`stale`, M3D-SEC-07).
    */
   async leave(ticket: Ticket, account: string): Promise<"left" | "stale"> {
-    const result = await this.#deps.store.leave(ticket, account, () => ticket.count === this.#count);
+    let ended: string | null = null;
+    const result = await this.#deps.store.leave(ticket, account, () => ticket.count === this.#count, (mark) => (ended = mark));
     if (result === "stale") return "stale";
-    this.#read();
+    // The epoch the cleanup kept, the one its ticket saw, or none once it removed another account's.
+    this.#took(result ? null : ticket.stored, ended);
     if (result) this.#deps.post();
     return "left";
   }
@@ -130,8 +132,9 @@ export class EpochKeeper {
    * so this tab keeps no copies.
    */
   async adopt(ticket: Ticket, account: string, session: string): Promise<"adopted" | "stale" | "unavailable"> {
-    const result = await this.#deps.store.adopt(ticket, account, session, () => ticket.count === this.#count);
-    if (result.kind !== "stale") this.#read();
+    let ended: string | null = null;
+    const result = await this.#deps.store.adopt(ticket, account, session, () => ticket.count === this.#count, (mark) => (ended = mark));
+    if (result.kind !== "stale") this.#took(result.kind === "adopted" ? result.epoch : null, ended);
     if (result.kind === "adopted") {
       this.#mine = result.epoch;
       if (result.changed) this.#deps.post();
@@ -151,8 +154,9 @@ export class EpochKeeper {
     this.#count++;
     this.#mine = null;
     this.#tell({ why: "gone", local: true });
-    await this.#deps.store.retire();
-    this.#read();
+    let ended: string | null = null;
+    await this.#deps.store.retire((mark) => (ended = mark));
+    this.#took(null, ended);
     this.#deps.post();
   }
 
@@ -168,15 +172,20 @@ export class EpochKeeper {
    */
   heard(): void {
     this.#count++;
-    const endedNow = this.#deps.store.endedRaw();
-    const now = this.#deps.store.epochRaw();
+    const read = this.#snapshot();
+    // Another tab wrote between the reads. Its post and `storage` event bring a clean read next, so nothing is
+    // recorded from this one, which could pair an epoch with a mark that does not describe it (SOL-03, OPUS-8).
+    if (read === null) return;
+    const { ended: endedNow, epoch: now } = read;
     // No mark at all while the slot is empty may be a sign-out whose mark the device refused, so it counts as one: a
     // false loss drops a held name with words, a missed one keeps it past a sign-out (SOL-04).
     const ended = endedNow !== this.#ended || (endedNow === null && now === null);
     this.#ended = endedNow;
     const holding = this.#mine !== null;
     const lost = this.#mine ?? this.#known;
-    const why = lost === null || now === lost ? null : lossOf(lost, now, holding, ended);
+    // A moved mark over the very epoch a tab with none read means that read was torn, as a start that never read a
+    // settled state: no write moves the mark while an epoch stays stored, so it counts as a loss.
+    const why = lost === null || (now === lost && (holding || !ended)) ? null : lossOf(lost, now, holding, ended);
     if (why === null) {
       if (now !== null && now !== this.#left) this.#known = now;
       return;
@@ -192,12 +201,31 @@ export class EpochKeeper {
     return () => this.#listeners.delete(listener);
   }
 
-  /** This tab read storage itself, so what it knows is the stored epoch, and its own sign-in no longer waits. */
-  #read(): void {
+  /**
+   * This tab wrote storage itself, and `epoch` and `ended` are what its
+   * write left, read under `hoard.storage` as one state, so its own sign-in
+   * no longer waits. Read again after the write, a sign-out another tab
+   * made meanwhile could hide that epoch (SOL-03).
+   */
+  #took(epoch: string | null, ended: string | null): void {
     this.#left = null;
-    this.#ended = this.#deps.store.endedRaw();
-    this.#known = this.#deps.store.epochRaw();
+    this.#known = epoch;
+    this.#ended = ended;
   }
+
+  /**
+   * The end mark and the epoch as one state: the mark, the epoch, then the
+   * mark again, or null when the two marks differ because another tab
+   * wrote between the reads. Storage gives no lock to readers, and a
+   * retirement or an adoption between a mark read and an epoch read would
+   * otherwise record a mark that misses the end (SOL-03, OPUS-8).
+   */
+  #snapshot(): { ended: string | null; epoch: string | null } | null {
+    const ended = this.#deps.store.endedRaw();
+    const epoch = this.#deps.store.epochRaw();
+    return this.#deps.store.endedRaw() === ended ? { ended, epoch } : null;
+  }
+
 
   #tell(lost: Lost): void {
     for (const listener of [...this.#listeners]) listener(lost);

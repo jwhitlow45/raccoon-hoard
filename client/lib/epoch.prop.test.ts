@@ -45,8 +45,12 @@ type Step =
   | { kind: "republish"; tab: number }
   | { kind: "hold"; tab: number }
   | { kind: "deliver"; pick: number }
-  /** A signal delivered while another tab signs out between the receiving tab's two reads of storage (SOL-03). */
-  | { kind: "split"; pick: number; tab: number }
+  /**
+   * A signal delivered while another tab writes between two of the receiving tab's reads of storage, its `read`th
+   * and the one before: a sign-out, a sign-in as the same account or another, or a sign-out and a sign-in again
+   * (SOL-03, OPUS-8).
+   */
+  | { kind: "split"; pick: number; tab: number; read: number; writes: "retire" | "same" | "other" | "retireSame" }
   /** The device starts or stops refusing every write, as a full one does (SOL-04). */
   | { kind: "full" }
   | { kind: "again"; pick: number }
@@ -65,7 +69,7 @@ const STEP: fc.Arbitrary<Step> = fc.oneof(
   { weight: 2, arbitrary: fc.record({ kind: fc.constant("republish" as const), tab }) },
   { weight: 2, arbitrary: fc.record({ kind: fc.constant("hold" as const), tab }) },
   { weight: 2, arbitrary: fc.record({ kind: fc.constant("deliver" as const), pick }) },
-  { weight: 1, arbitrary: fc.record({ kind: fc.constant("split" as const), pick, tab }) },
+  { weight: 2, arbitrary: fc.record({ kind: fc.constant("split" as const), pick, tab, read: fc.integer({ min: 2, max: 3 }), writes: fc.constantFrom("retire" as const, "same" as const, "other" as const, "retireSame" as const) }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("full" as const) }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("again" as const), pick }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("drop" as const), pick }) },
@@ -163,8 +167,8 @@ class World {
     t.knew = this.stored();
   }
 
-  /** The signal at `at` to its tab, with `between`, if given, run just before that tab's second read of storage. */
-  deliver(at: number, keep: boolean, between?: (to: number) => void): void {
+  /** The signal at `at` to its tab, with `between`, if given, run just before that tab's `read`th read of storage. */
+  deliver(at: number, keep: boolean, between?: (to: number) => void, read = 2): void {
     const signal = this.queue[at];
     if (signal === undefined) return;
     if (!keep) this.queue.splice(at, 1);
@@ -172,19 +176,27 @@ class World {
     if (t === undefined || signal.page !== t.page) return;
     const told = this.#told[signal.to] ?? 0;
     this.#delivering = { index: signal.to, knew: t.knew, readAt: t.readAt };
+    // What storage held as the writes between the reads began, if they did.
+    let landed: { epoch: string | null; mark: string | undefined } | null = null;
     if (between !== undefined) {
       let reads = 0;
       this.storage.between = () => {
-        if (++reads !== 2) return;
+        if (++reads !== read) return;
         this.storage.between = null;
+        landed = { epoch: this.stored(), mark: this.storage.items.get("hoard.ended") };
         between(signal.to);
       };
     }
     t.keeper.heard();
     this.storage.between = null;
     this.#delivering = null;
+    // The hook set it while `heard()` ran, which the compiler cannot see.
+    const torn = landed as { epoch: string | null; mark: string | undefined } | null;
+    // A read the writes tore, the mark moving between the tab's two reads of it, records nothing: the writes' own
+    // signals bring the next read. One they did not tear read the epoch before them when they came last.
+    if (torn !== null && torn.mark !== this.storage.items.get("hoard.ended")) return;
     t.readAt = this.history.length - 1;
-    const now = this.stored();
+    const now = torn !== null && read === 3 ? torn.epoch : this.stored();
     // A pending sign-in's own left epoch is nothing it can lose, and an empty slot no sign-out made takes nothing.
     if ((this.#told[signal.to] ?? 0) !== told) t.knew = now;
     else if (now !== null && now !== t.binding?.left) t.knew = now;
@@ -368,19 +380,47 @@ async function run(steps: readonly Step[]): Promise<void> {
       const at = step.pick % world.queue.length;
       if (step.kind === "drop") world.drop(at);
       else if (step.kind === "split") {
-        const retiring = world.tabs[step.tab];
-        let signingOut: Promise<void> | null = null;
-        world.deliver(at, false, (to) => {
-          if (to === step.tab || retiring === undefined || retiring.on === null || retiring.binding !== null) return;
-          signingOut = world.change(
-            () => retiring.keeper.retire(),
-            () => true,
+        const writer = world.tabs[step.tab];
+        const writing: Array<Promise<void>> = [];
+        // Each write lands as it is asked for, since the lock runs it at once: all of them before the reader goes on.
+        const signIn = (other: boolean) => {
+          if (writer === undefined) return;
+          const mine = writer.on?.account ?? ACCOUNTS[0];
+          const account = other ? (ACCOUNTS.find((a) => a !== mine) ?? ACCOUNTS[1]) : mine;
+          const cookie = world.newSession(account);
+          world.cookie = cookie;
+          writer.on = cookie;
+          writer.refused = false;
+          // A sign-in here starts a new sign-in, which lets go of every name the tab held.
+          writer.held = null;
+          writing.push(
+            world.change(async () => {
+              if ((await writer.keeper.adopt(writer.keeper.ticket(), account, cookie.session)) === "adopted") writer.mine = writer.keeper.mine();
+            }, adoptionEnds(account)),
           );
-        });
-        if (signingOut !== null && retiring !== undefined) {
-          await signingOut;
+        };
+        world.deliver(
+          at,
+          false,
+          (to) => {
+            if (to === step.tab || writer === undefined || writer.binding !== null) return;
+            if (step.writes === "retire" || step.writes === "retireSame") {
+              if (writer.on === null) return;
+              writer.refused = true;
+              writing.push(
+                world.change(
+                  () => writer.keeper.retire(),
+                  () => true,
+                ),
+              );
+            }
+            if (step.writes !== "retire") signIn(step.writes === "other");
+          },
+          step.read,
+        );
+        if (writing.length > 0) {
+          await Promise.all(writing);
           world.read(step.tab);
-          retiring.refused = true;
         }
       } else world.deliver(at, step.kind === "again");
     }

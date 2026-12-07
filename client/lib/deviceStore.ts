@@ -34,6 +34,9 @@ export const EPOCH_KEY = "hoard.epoch";
  * count over.
  */
 export const ENDED_KEY = "hoard.ended";
+
+/** Told the end mark a write left, read under `hoard.storage` with the epoch it saw, so the two are one state. */
+export type Seen = (ended: string | null) => void;
 export const COPY_PREFIX = "hoard.draft.";
 /** At most this many pages keep copies on a device (section 7). */
 export const MAX_COPIES = 20;
@@ -542,7 +545,7 @@ export class DeviceStore {
    * sign-out that failed on the server gets a new mark no older tab holds.
    * A new epoch deletes the copies of every other account.
    */
-  async adopt(ticket: Ticket, account: string, session: string, current: () => boolean): Promise<AdoptResult> {
+  async adopt(ticket: Ticket, account: string, session: string, current: () => boolean, seen?: Seen): Promise<AdoptResult> {
     const result = await this.#deps.lock((): AdoptResult => {
       const storage = this.#storage();
       if (storage === null) return { kind: "unavailable" };
@@ -553,17 +556,21 @@ export class DeviceStore {
         return { kind: "unavailable" };
       }
       if (stored !== ticket.stored || !current()) return { kind: "stale" };
-      const seen = parseEpoch(stored);
-      if (stored !== null && seen !== null && seen.account === account && seen.session === session) return { kind: "adopted", epoch: stored, changed: false };
+      const was = parseEpoch(stored);
+      if (stored !== null && was !== null && was.account === account && was.session === session) {
+        seen?.(this.#get(ENDED_KEY));
+        return { kind: "adopted", epoch: stored, changed: false };
+      }
       // The epoch the ticket saw goes first, which fences its writers, then every other account's copies, even when
       // the device then refuses the new epoch, as a full one does.
       if (stored !== null) this.#remove(EPOCH_KEY);
       // A new end mark when another account's epoch ends here, but not the same account's other session, which may be
       // this sign-in's own, and when the slot is empty with no mark, as a sign-out whose mark the device refused leaves
       // it, so that end is not lost (SOL-04).
-      if ((stored !== null && seen?.account !== account) || (stored === null && this.#get(ENDED_KEY) === null)) this.#ended();
+      if ((stored !== null && was?.account !== account) || (stored === null && this.#get(ENDED_KEY) === null)) this.#ended();
       this.#removeRecords((owner) => owner !== account);
       const next = JSON.stringify({ account, session, mark: this.#deps.mark() } satisfies Epoch);
+      seen?.(this.#get(ENDED_KEY));
       if (!this.#set(EPOCH_KEY, next)) return { kind: "unavailable", changed: stored !== null };
       return { kind: "adopted", epoch: next, changed: true };
     });
@@ -581,7 +588,7 @@ export class DeviceStore {
    * the binding waited, deletes nothing, and the account is read again
    * (M3D-SEC-07). Answers whether the epoch went, or `stale`.
    */
-  async leave(ticket: Ticket, account: string, current: () => boolean): Promise<boolean | "stale"> {
+  async leave(ticket: Ticket, account: string, current: () => boolean, seen?: Seen): Promise<boolean | "stale"> {
     const result = await this.#deps.lock((): boolean | "stale" => {
       const stored = this.#get(EPOCH_KEY);
       if (stored !== ticket.stored || !current()) return "stale";
@@ -591,6 +598,7 @@ export class DeviceStore {
         this.#ended();
       }
       this.#removeRecords((other) => other !== account);
+      seen?.(this.#get(ENDED_KEY));
       return stored !== null && owner !== account;
     });
     if (result !== "stale") this.#changed();
@@ -602,11 +610,12 @@ export class DeviceStore {
    * no tab's write checks true after it, then every copy of every account.
    * The server's `Clear-Site-Data` clears the same again.
    */
-  async retire(): Promise<void> {
+  async retire(seen?: Seen): Promise<void> {
     await this.#deps.lock(() => {
       this.#remove(EPOCH_KEY);
       this.#removeRecords(() => true);
       this.#ended();
+      seen?.(this.#get(ENDED_KEY));
     });
     this.#changed();
   }

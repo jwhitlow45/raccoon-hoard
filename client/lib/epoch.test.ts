@@ -413,3 +413,79 @@ test("a sign-out whose mark the device refused, with no mark before, is heard as
     assert.deepEqual(lost, [{ why: "gone", local: false }], after);
   }
 });
+
+/** Runs `write` once, just before the `read`th read of storage from here on. */
+function before(storage: MemoryStorage, read: number, write: () => void): void {
+  let reads = 0;
+  storage.between = () => {
+    if (++reads !== read) return;
+    storage.between = null;
+    write();
+  };
+}
+
+test("a sign-out and the same account's sign-in again, both between this tab's two reads, are still heard as gone (SOL-03)", async () => {
+  const { storage, a, b, lost } = sleepingTabs();
+  await b.adopt(b.ticket(), BREE, S1);
+  a.forsake();
+  assert.equal(await a.leave(a.ticket(), BREE), "left");
+  before(storage, 2, () => {
+    // Both land at once: the lock runs each write as it is asked for, before the reader goes on.
+    void b.retire();
+    void b.adopt(b.ticket(), BREE, S2);
+  });
+  a.heard();
+  await Promise.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  a.heard();
+  a.heard();
+  assert.deepEqual(lost, [{ why: "gone", local: false }]);
+});
+
+test("another account's sign-in between this tab's two reads is heard as moved (OPUS-8)", async () => {
+  const { storage, a, b, lost } = sleepingTabs();
+  await b.adopt(b.ticket(), BREE, S1);
+  a.forsake();
+  assert.equal(await a.leave(a.ticket(), BREE), "left");
+  before(storage, 2, () => {
+    void b.adopt(b.ticket(), CORIN, S2);
+  });
+  a.heard();
+  await new Promise((resolve) => setImmediate(resolve));
+  a.heard();
+  a.heard();
+  assert.deepEqual(lost, [{ why: "moved", local: false }]);
+});
+
+test("a tab that starts while another signs out and in again between its two reads hears the sign-out (SOL-03)", async () => {
+  const storage = new MemoryStorage();
+  const store = new DeviceStore({ storage: () => storage, lock: new QueueLock().lock, mark: testMark });
+  const b = new EpochKeeper({ store, post: () => undefined });
+  await b.adopt(b.ticket(), BREE, S1);
+  before(storage, 2, () => {
+    // Both land at once: the lock runs each write as it is asked for, before the reader goes on.
+    void b.retire();
+    void b.adopt(b.ticket(), BREE, S2);
+  });
+  const c = new EpochKeeper({ store, post: () => undefined });
+  await new Promise((resolve) => setImmediate(resolve));
+  const lost: Lost[] = [];
+  c.onLost((l) => lost.push(l));
+  c.heard();
+  c.heard();
+  assert.deepEqual(lost, [{ why: "gone", local: false }]);
+});
+
+test("a sign-out in another tab just after this tab's own cleanup kept the epoch is heard, though this tab never read storage between (SOL-03)", async () => {
+  const { a, b, lost } = sleepingTabs();
+  await b.adopt(b.ticket(), BREE, S1);
+  a.forsake();
+  const leaving = a.leave(a.ticket(), BREE);
+  // B's sign-out lands after A's cleanup under the lock and before A goes on.
+  const retiring = b.retire();
+  assert.equal(await leaving, "left");
+  await retiring;
+  a.heard();
+  a.heard();
+  assert.deepEqual(lost, [{ why: "gone", local: false }]);
+});
