@@ -20,7 +20,8 @@ import { signedOut } from "./session.ts";
 /**
  * What **Duplicate** came to: the copy, or words for a refusal and whether
  * it says the page or the campaign moved on, which the screen then reads
- * again, or nothing to say, as after a sign-in that changed meanwhile.
+ * again, or nothing to say, as after a sign-in that changed meanwhile or
+ * for a page whose copy was already on its way.
  */
 export type Duplicated = { copy: Page } | { refused: string; again: boolean } | null;
 
@@ -41,9 +42,39 @@ export const NOT_COPIED_YET = "Your last changes to this page aren't saved, so i
  * asked, and the page stays open with its unsaved text. `made` runs once
  * the copy is made, for the index's counts. A page this account can no
  * longer read takes its copies on this device with it, as any request that
- * meets its `404` does (docs/design/m3-pages.md, section 5.6).
+ * meets its `404` does (docs/design/m3-pages.md, section 5.6). A second
+ * call for a page whose copy is on its way sends nothing and answers null.
  */
-export async function duplicate(opts: { session: ScreenSession; campaignId: string; pageId: string; settle: () => Promise<boolean>; made: () => void }): Promise<Duplicated> {
+export async function duplicate(opts: CopyAsk): Promise<Duplicated> {
+  // The copy already on its way is the one asked for, so a menu closed and opened again mid-copy makes no second
+  // (hoard-m4-build6's OPUS-5).
+  const key = flightKey(opts.campaignId, opts.pageId);
+  if (inFlight.has(key)) return null;
+  inFlight.add(key);
+  notify();
+  try {
+    return await copyOnce(opts);
+  } finally {
+    inFlight.delete(key);
+    notify();
+  }
+}
+
+type CopyAsk = { session: ScreenSession; campaignId: string; pageId: string; settle: () => Promise<boolean>; made: () => void };
+
+/** The pages a copy is being made of now, by campaign and page. */
+const inFlight = new Set<string>();
+
+function flightKey(campaignId: string, pageId: string): string {
+  return `${campaignId} ${pageId}`;
+}
+
+/** Whether a copy of `pageId` is being made now. */
+export function copying(campaignId: string, pageId: string): boolean {
+  return inFlight.has(flightKey(campaignId, pageId));
+}
+
+async function copyOnce(opts: CopyAsk): Promise<Duplicated> {
   if (!navigator.onLine) return { refused: PAGE_WORDS.offline, again: false };
   const fence = fenceNow();
   const stored = await opts.settle();
@@ -76,9 +107,18 @@ const listeners = new Set<() => void>();
 /** The page screens open now, so the line goes once none shows it. */
 let shownBy = 0;
 
+function notify(): void {
+  for (const listener of listeners) listener();
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
 function set(next: Added | null): void {
   current = next;
-  for (const listener of listeners) listener();
+  notify();
 }
 
 function noteAdded(campaignId: string, copy: Page, fence: Fence): void {
@@ -112,15 +152,14 @@ export function showAdded(campaignId: string, pageId: string): () => void {
 
 /** The line for `pageId`'s screen, kept current. */
 export function useAdded(campaignId: string, pageId: string): string | null {
-  const shown = useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    () => addedFor(campaignId, pageId),
-  );
+  const shown = useSyncExternalStore(subscribe, () => addedFor(campaignId, pageId));
   useEffect(() => showAdded(campaignId, pageId), [campaignId, pageId]);
   return shown;
+}
+
+/** Whether a copy of `pageId` is being made now, kept current, so the page's menu shows it busy however often it opens. */
+export function useCopying(campaignId: string, pageId: string): boolean {
+  return useSyncExternalStore(subscribe, () => copying(campaignId, pageId));
 }
 
 /** Forgets the last copy, for the tests. */

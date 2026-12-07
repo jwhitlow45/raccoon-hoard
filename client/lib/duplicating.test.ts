@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
 import { PAGE_SESSION_HEADER, type Page } from "#shared/pages.ts";
-import { addedFor, addedWords, duplicate, forgetAdded, NOT_COPIED_YET, showAdded } from "./duplicating.ts";
+import { addedFor, addedWords, copying, duplicate, forgetAdded, NOT_COPIED_YET, showAdded } from "./duplicating.ts";
 import type { ScreenSession } from "./pageSession.ts";
 import { PAGE_WORDS } from "./pageWords.ts";
 import { signedOut } from "./session.ts";
@@ -155,4 +155,38 @@ test("a page whose last writes are not all stored is not copied: nothing is aske
   assert.deepEqual(sent, []);
   assert.equal(made, 0);
   assert.equal(addedFor(CAMPAIGN, COPY), null);
+});
+
+test("a second Duplicate of a page whose copy is on its way asks for nothing, and the page reads as copying until the first answers", async () => {
+  const sent = server(201, { page: copy });
+  const settled = deferred();
+  let settles = 0;
+  let made = 0;
+  const ask = () =>
+    duplicate({
+      session,
+      campaignId: CAMPAIGN,
+      pageId: PAGE,
+      settle: () => {
+        settles += 1;
+        return settled.promise;
+      },
+      made: () => made++,
+    });
+  const first = ask();
+  assert.equal(copying(CAMPAIGN, PAGE), true);
+  assert.equal(copying(CAMPAIGN, COPY), false, "another page's copy is its own");
+  // Not awaited at once, since a second copy would wait on the same settle as the first.
+  const second = ask();
+  await tick();
+  assert.equal(settles, 1, "the menu opened again offers no second copy");
+  settled.resolve();
+  assert.deepEqual(await first, { copy });
+  assert.equal(await second, null);
+  assert.equal(sent.length, 1, "one copy asked for");
+  assert.equal(made, 1);
+  assert.equal(copying(CAMPAIGN, PAGE), false);
+  // Once it answered, the page may be copied again.
+  assert.deepEqual(await ask(), { copy });
+  assert.equal(sent.length, 2);
 });

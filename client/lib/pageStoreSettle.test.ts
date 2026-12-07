@@ -224,6 +224,38 @@ test("a copy's properties still held for the connection as the page closes count
   assert.equal(settled.now(), false);
 });
 
+test("an Other name left typed in its field counts as not stored, whether its own check or the server refused it, and a names refusal with nothing left typed does not", async () => {
+  const { store: s, writes } = store();
+  await tick();
+  // Past 80 characters its own check refuses it on blur, which sends nothing and leaves it typed (M4F-SOL-02).
+  s.dispatch({ type: "openName" });
+  s.dispatch({ type: "typeName", value: "N".repeat(81) });
+  s.dispatch({ type: "submitName" });
+  assert.notEqual(s.snapshot().namesError, null);
+  assert.equal(s.snapshot().nameDraft?.submitted, false);
+  assert.equal(await s.settle(), false);
+  assert.equal(writes.length, 0, "no names write was ever asked for");
+  // Emptied, the field adds nothing, and the words from before the tap no longer refuse the copy.
+  s.dispatch({ type: "typeName", value: "" });
+  s.dispatch({ type: "submitName" });
+  assert.equal(s.snapshot().nameDraft, null);
+  assert.notEqual(s.snapshot().namesError, null);
+  assert.equal(await s.settle(), true);
+  // A name the server refused before the tap stays typed in its field, so it still refuses the copy.
+  s.dispatch({ type: "openName" });
+  s.dispatch({ type: "typeName", value: "Harbormaster" });
+  s.dispatch({ type: "submitName" });
+  await tick();
+  assert.deepEqual(writes[0]?.body, { otherNames: ["Harbormaster"] });
+  writes[0]?.fail(new ApiError(400, "invalid_body", null, { field: "otherNames" }));
+  await tick();
+  assert.equal(s.snapshot().nameDraft?.value, "Harbormaster");
+  assert.equal(await s.settle(), false);
+  s.dispatch({ type: "typeName", value: "" });
+  s.dispatch({ type: "submitName" });
+  assert.equal(await s.settle(), true);
+});
+
 test("a Change type refused before the copy was asked for does not refuse it, and one it waited on does", async () => {
   const retypes: Array<(error: unknown) => void> = [];
   const { store: s } = store({ retype: () => new Promise((_resolve, reject) => retypes.push(reject)) });

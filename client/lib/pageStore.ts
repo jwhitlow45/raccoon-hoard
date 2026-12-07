@@ -798,17 +798,21 @@ function writing(state: PageState): boolean {
 /**
  * Whether the writes **Duplicate** waited on left the page stored as its
  * screen shows it (D-261207-11): no other sign-in took the device over, no
- * write is held for the connection, no name is held while the names are
- * locked, and no title or field draft is left typed, waiting or refused
- * with its words. A store that ended after its screen closed still counts
- * when it sent everything first. A refused type or names write counts
- * only when it was one of those waited on, since the screen then shows the
- * server's type and names again, which the copy holds anyway. A draft
- * refused with no words is a field another tab's **Change type** took
- * away, which the page no longer has.
+ * write is held for the connection, no Other name is left typed in its
+ * field, and no title or field draft is left typed, waiting or refused
+ * with its words. A name left typed counts whatever kept it there: its own
+ * check refused it, as for a name past 80 characters, which sends nothing,
+ * its write was refused, or it is held while the names are locked
+ * (hoard-m4-build6's M4F-SOL-02). A store that ended after its screen
+ * closed still counts when it sent everything first. A refused type or
+ * names write counts only when it was one of those waited on, since the
+ * screen then shows the server's type and names again, which the copy
+ * holds anyway. A draft refused with no words is a field another tab's
+ * **Change type** took away, which the page no longer has.
  */
 function stored(state: PageState, waited: ReadonlySet<Op["kind"]>): boolean {
-  if (state.sessionChanged || state.held.length > 0 || heldNameOf(state) !== null) return false;
+  if (state.sessionChanged || state.held.length > 0) return false;
+  if (state.nameDraft !== null && state.nameDraft.value.trim() !== "") return false;
   for (const draft of Object.values(state.drafts)) if (draft.state !== "saved" && !(draft.state === "refused" && draft.error === null)) return false;
   if (waited.has("type") && state.typeError !== null) return false;
   return !(waited.has("names") && state.namesError !== null);

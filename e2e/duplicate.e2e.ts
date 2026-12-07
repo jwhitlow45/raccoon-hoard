@@ -18,7 +18,8 @@ import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
  * 320, 360 and 390 px, by taps, and at 768 and 1,280 px, for sideways
  * overflow, cut breadcrumbs and, on the phone, targets under 44 px. Then a
  * DM's last typing goes into the copy, a DM who leaves the page while it
- * copies stays where she went, a Player's copy of her own page
+ * copies stays where she went and gets one copy however often the menu
+ * opened meanwhile, a Player's copy of her own page
  * stays only hers and meets her cap with New page's words, and a Player
  * reading a page shared with her has no menu to copy it from. axe-core is
  * not a dependency of this app, so these checks and the controls'
@@ -251,7 +252,7 @@ describe("Duplicate, end to end", () => {
     }
   });
 
-  test("a DM who leaves the page while its last writes go stays where she went, and the copy is still made", async () => {
+  test("a DM who leaves the page while its last writes go stays where she went, and the copy is still made, once however often the menu opens", async () => {
     await clearLoopbackLimits();
     const dm = await signedUpAccount(server, { displayName: "Ash" });
     const campaign = await newCampaign(server, dm, longCampaignName());
@@ -278,6 +279,14 @@ describe("Duplicate, end to end", () => {
       assert.equal(await busy.getAttribute("aria-disabled"), "true");
       assert.equal(await group.getByRole("button", { name: "Delete page", exact: true }).isDisabled(), true);
       assert.equal(await group.getByRole("button", { name: "Change type", exact: true }).isDisabled(), true);
+      // The menu closed and opened again still shows the copy busy, and a second tap asks for no second copy.
+      await page.getByRole("button", { name: "Page actions" }).click();
+      await group.waitFor({ state: "detached" });
+      await page.getByRole("button", { name: "Page actions" }).click();
+      await busy.waitFor();
+      assert.equal(await busy.getAttribute("aria-disabled"), "true");
+      assert.equal(await group.getByRole("button", { name: "Delete page", exact: true }).isDisabled(), true);
+      await busy.click({ force: true });
 
       await page.locator("article").getByRole("link", { name: "Lore", exact: true }).click();
       const went = `/c/${campaign.id}/lore`;
@@ -288,6 +297,7 @@ describe("Duplicate, end to end", () => {
       assert.equal(new URL(page.url()).pathname, went, "the copy does not pull the reader to it");
       assert.equal(await page.getByRole("status").filter({ hasText: "is added." }).count(), 0);
       assert.notEqual(copy.id, notes.id);
+      assert.equal((await db.query("select 1 from pages where campaign_id = $1 and title like '%(copy)'", [campaign.id])).rowCount, 1, "one copy");
     } finally {
       await done(context);
     }
