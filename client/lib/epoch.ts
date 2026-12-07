@@ -70,8 +70,10 @@ export class EpochKeeper {
 
   constructor(deps: EpochDeps) {
     this.#deps = deps;
-    this.#known = deps.store.epochRaw();
+    // The mark first, then the epoch, every time: a retirement between the two reads then leaves the older mark
+    // recorded, so the next signal still finds it moved (SOL-03).
     this.#ended = deps.store.endedRaw();
+    this.#known = deps.store.epochRaw();
   }
 
   /** The epoch this tab adopted, as stored, or null: signed out, not yet adopted, ended, or no storage. */
@@ -166,9 +168,11 @@ export class EpochKeeper {
    */
   heard(): void {
     this.#count++;
-    const now = this.#deps.store.epochRaw();
     const endedNow = this.#deps.store.endedRaw();
-    const ended = endedNow !== this.#ended;
+    const now = this.#deps.store.epochRaw();
+    // No mark at all while the slot is empty may be a sign-out whose mark the device refused, so it counts as one: a
+    // false loss drops a held name with words, a missed one keeps it past a sign-out (SOL-04).
+    const ended = endedNow !== this.#ended || (endedNow === null && now === null);
     this.#ended = endedNow;
     const holding = this.#mine !== null;
     const lost = this.#mine ?? this.#known;
@@ -191,8 +195,8 @@ export class EpochKeeper {
   /** This tab read storage itself, so what it knows is the stored epoch, and its own sign-in no longer waits. */
   #read(): void {
     this.#left = null;
-    this.#known = this.#deps.store.epochRaw();
     this.#ended = this.#deps.store.endedRaw();
+    this.#known = this.#deps.store.epochRaw();
   }
 
   #tell(lost: Lost): void {

@@ -45,6 +45,10 @@ type Step =
   | { kind: "republish"; tab: number }
   | { kind: "hold"; tab: number }
   | { kind: "deliver"; pick: number }
+  /** A signal delivered while another tab signs out between the receiving tab's two reads of storage (SOL-03). */
+  | { kind: "split"; pick: number; tab: number }
+  /** The device starts or stops refusing every write, as a full one does (SOL-04). */
+  | { kind: "full" }
   | { kind: "again"; pick: number }
   | { kind: "drop"; pick: number };
 
@@ -61,6 +65,8 @@ const STEP: fc.Arbitrary<Step> = fc.oneof(
   { weight: 2, arbitrary: fc.record({ kind: fc.constant("republish" as const), tab }) },
   { weight: 2, arbitrary: fc.record({ kind: fc.constant("hold" as const), tab }) },
   { weight: 2, arbitrary: fc.record({ kind: fc.constant("deliver" as const), pick }) },
+  { weight: 1, arbitrary: fc.record({ kind: fc.constant("split" as const), pick, tab }) },
+  { weight: 1, arbitrary: fc.record({ kind: fc.constant("full" as const) }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("again" as const), pick }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("drop" as const), pick }) },
 );
@@ -106,7 +112,8 @@ class World {
   /** Each tab's copies of a post already dropped, so the other copy always arrives. */
   readonly dropped = new Set<string>();
   #delivering: { index: number; knew: string | null; readAt: number } | null = null;
-  #told = 0;
+  /** Counts the losses told to each tab, so a delivery knows whether it told one to its own tab. */
+  readonly #told: number[] = [];
 
   constructor() {
     for (let i = 0; i < TABS; i++) {
@@ -156,20 +163,30 @@ class World {
     t.knew = this.stored();
   }
 
-  deliver(at: number, keep: boolean): void {
+  /** The signal at `at` to its tab, with `between`, if given, run just before that tab's second read of storage. */
+  deliver(at: number, keep: boolean, between?: (to: number) => void): void {
     const signal = this.queue[at];
     if (signal === undefined) return;
     if (!keep) this.queue.splice(at, 1);
     const t = this.tabs[signal.to];
     if (t === undefined || signal.page !== t.page) return;
-    const told = this.#told;
+    const told = this.#told[signal.to] ?? 0;
     this.#delivering = { index: signal.to, knew: t.knew, readAt: t.readAt };
+    if (between !== undefined) {
+      let reads = 0;
+      this.storage.between = () => {
+        if (++reads !== 2) return;
+        this.storage.between = null;
+        between(signal.to);
+      };
+    }
     t.keeper.heard();
+    this.storage.between = null;
     this.#delivering = null;
     t.readAt = this.history.length - 1;
     const now = this.stored();
     // A pending sign-in's own left epoch is nothing it can lose, and an empty slot no sign-out made takes nothing.
-    if (this.#told !== told) t.knew = now;
+    if ((this.#told[signal.to] ?? 0) !== told) t.knew = now;
     else if (now !== null && now !== t.binding?.left) t.knew = now;
   }
 
@@ -184,7 +201,7 @@ class World {
   }
 
   #lost(index: number, lost: Lost): void {
-    this.#told++;
+    this.#told[index] = (this.#told[index] ?? 0) + 1;
     const t = this.tabs[index];
     if (t === undefined) return;
     if (!lost.local) {
@@ -198,7 +215,8 @@ class World {
       // A loss is real, and told once.
       assert.ok((t.mine ?? delivering.knew) !== null, `told once: tab ${index} heard ${lost.why} with nothing it could lose`);
       if (t.mine !== null) assert.notEqual(now, t.mine, `a loss is real: tab ${index} still holds its epoch`);
-      else assert.ok(this.history.slice(delivering.readAt + 1).some((e) => e.ended), `a loss is real: no sign-in ended since tab ${index} last read`);
+      // A device that holds neither an epoch nor a mark may have refused a sign-out's mark, which counts as a sign-out.
+      else assert.ok(this.history.slice(delivering.readAt + 1).some((e) => e.ended) || (now === null && !this.storage.items.has("hoard.ended")), `a loss is real: no sign-in ended since tab ${index} last read`);
     }
     t.mine = null;
     t.held = null;
@@ -258,7 +276,7 @@ async function load(world: World, index: number): Promise<void> {
 async function run(steps: readonly Step[]): Promise<void> {
   const world = new World();
   for (const step of steps) {
-    if ("tab" in step) {
+    if ("tab" in step && step.kind !== "split") {
       const t = world.tabs[step.tab];
       if (t === undefined) continue;
       if (step.kind === "signIn" || step.kind === "signInUnbound") {
@@ -344,13 +362,31 @@ async function run(steps: readonly Step[]): Promise<void> {
           if (t.on !== null && t.binding === null && !t.refused && t.held === null) t.held = { from: t.readAt, mine: t.mine, knew: t.knew };
           break;
       }
+    } else if (step.kind === "full") {
+      world.storage.full = !world.storage.full;
     } else if (world.queue.length > 0) {
       const at = step.pick % world.queue.length;
       if (step.kind === "drop") world.drop(at);
-      else world.deliver(at, step.kind === "again");
+      else if (step.kind === "split") {
+        const retiring = world.tabs[step.tab];
+        let signingOut: Promise<void> | null = null;
+        world.deliver(at, false, (to) => {
+          if (to === step.tab || retiring === undefined || retiring.on === null || retiring.binding !== null) return;
+          signingOut = world.change(
+            () => retiring.keeper.retire(),
+            () => true,
+          );
+        });
+        if (signingOut !== null && retiring !== undefined) {
+          await signingOut;
+          world.read(step.tab);
+          retiring.refused = true;
+        }
+      } else world.deliver(at, step.kind === "again");
     }
   }
   // Every signal not dropped arrives in the end.
+  world.storage.full = false;
   while (world.queue.length > 0) world.deliver(0, false);
   for (let index = 0; index < TABS; index++) assert.ok(!world.mustDrop(index), `held names follow true losses: tab ${index} kept a name past a true loss`);
 }

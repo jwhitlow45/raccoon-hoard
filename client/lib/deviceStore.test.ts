@@ -129,11 +129,11 @@ test("sign-out removes the epoch, then every copy of every account", async () =>
   storage.items.set("hoard.lastCampaign", CAMPAIGN);
   await store.retire();
   // Only the end mark is written back, a random value that names no one (M4-HELD-CROSS-TAB).
-  assert.deepEqual([...storage.items.keys()], ["hoard.lastCampaign", "hoard.ended"]);
+  assert.deepEqual([...storage.items.keys()].sort(), ["hoard.ended", "hoard.lastCampaign"]);
   assert.equal(JSON.stringify(storage.items.get("hoard.ended")).includes(BREE), false);
 });
 
-test("the end mark moves at every sign-out, refused or not, and at a sign-in that ends another account's epoch, and at no other write (M4-HELD-CROSS-TAB, SOL-02)", async () => {
+test("the end mark moves at every sign-out, refused or not, at a sign-in that ends another account's epoch or finds no mark, and at no other write (M4-HELD-CROSS-TAB, SOL-02, SOL-04)", async () => {
   const { store } = device();
   const marks = [store.endedRaw()];
   const moved = () => {
@@ -143,7 +143,7 @@ test("the end mark moves at every sign-out, refused or not, and at a sign-in tha
     return changed;
   };
   await signIn(store, BREE, S1);
-  assert.equal(moved(), false, "a first sign-in ends nothing");
+  assert.equal(moved(), true, "a first sign-in finds no mark, which a refused one may have left, and writes one");
   await signIn(store, BREE, S2);
   assert.equal(moved(), false, "the same account's other session may be this sign-in's own");
   await store.retire();
@@ -169,6 +169,18 @@ test("a sign-out on a device that refuses every write still moves the end mark, 
   storage.full = true;
   await store.retire();
   assert.equal(store.endedRaw(), null);
+});
+
+test("a sign-out whose mark a device refused before any mark existed leaves an empty slot with no mark, and the next sign-in into that slot writes one (SOL-04)", async () => {
+  const { store, storage } = device();
+  storage.items.set(EPOCH_KEY, JSON.stringify({ account: BREE, session: S1, mark: "older build" }));
+  storage.full = true;
+  await store.retire();
+  assert.equal(store.epochRaw(), null);
+  assert.equal(store.endedRaw(), null);
+  storage.full = false;
+  await signIn(store, BREE, S2);
+  assert.notEqual(store.endedRaw(), null);
 });
 
 test("a write checks the epoch it started under and the holder token, under the lock", async () => {

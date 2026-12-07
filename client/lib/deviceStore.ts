@@ -558,8 +558,10 @@ export class DeviceStore {
       // The epoch the ticket saw goes first, which fences its writers, then every other account's copies, even when
       // the device then refuses the new epoch, as a full one does.
       if (stored !== null) this.#remove(EPOCH_KEY);
-      // Another account's epoch ends here. The same account's other session does not: it may be this sign-in's own.
-      if (stored !== null && seen?.account !== account) this.#ended();
+      // A new end mark when another account's epoch ends here, but not the same account's other session, which may be
+      // this sign-in's own, and when the slot is empty with no mark, as a sign-out whose mark the device refused leaves
+      // it, so that end is not lost (SOL-04).
+      if ((stored !== null && seen?.account !== account) || (stored === null && this.#get(ENDED_KEY) === null)) this.#ended();
       this.#removeRecords((owner) => owner !== account);
       const next = JSON.stringify({ account, session, mark: this.#deps.mark() } satisfies Epoch);
       if (!this.#set(EPOCH_KEY, next)) return { kind: "unavailable", changed: stored !== null };

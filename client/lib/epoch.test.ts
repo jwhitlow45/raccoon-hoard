@@ -378,3 +378,38 @@ test("a tab that starts after an earlier sign-out reads the end mark as it start
   c.heard();
   assert.deepEqual(lost, []);
 });
+
+test("a sign-out in another tab between this tab's two reads of storage is still heard, once, at the next signal (SOL-03)", async () => {
+  const { storage, a, b, lost } = sleepingTabs();
+  await b.adopt(b.ticket(), BREE, S1);
+  a.forsake();
+  assert.equal(await a.leave(a.ticket(), BREE), "left");
+  // B retires the epoch between A's first and second read, as another process may at any moment.
+  let reads = 0;
+  storage.between = () => {
+    if (++reads !== 2) return;
+    storage.between = null;
+    void b.retire();
+  };
+  a.heard();
+  a.heard();
+  a.heard();
+  assert.deepEqual(lost, [{ why: "gone", local: false }]);
+});
+
+test("a sign-out whose mark the device refused, with no mark before, is heard as gone by a tab with no epoch, at once or after storage recovers and another sign-in (SOL-04)", async () => {
+  for (const after of ["at once", "after a sign-in"] as const) {
+    const { storage, a, b, lost } = sleepingTabs();
+    // An epoch an older build stored, with no end mark on the device yet.
+    storage.items.set("hoard.epoch", JSON.stringify({ account: BREE, session: S1, mark: "older build" }));
+    a.forsake();
+    assert.equal(await a.leave(a.ticket(), BREE), "left");
+    storage.full = true;
+    await b.retire();
+    storage.full = false;
+    if (after === "after a sign-in") assert.equal(await b.adopt(b.ticket(), BREE, S2), "adopted");
+    a.heard();
+    a.heard();
+    assert.deepEqual(lost, [{ why: "gone", local: false }], after);
+  }
+});
