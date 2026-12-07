@@ -1,0 +1,668 @@
+# Milestone 4: who sees what
+
+Status: draft for its design review, 2026-12-06. It builds on milestone 3 (`main` at `be027ed8`), whose pages, R and W split, `project.ts` and device copies it extends, and splits the build plan's milestone 4 in two (D-261206-1): milestone 4 builds audiences on pages, the per-viewer projection, sharing and hiding again with each page's history, **Preview as**, **Who knows what**, **Duplicate** and two follow-ups of milestone 3, and milestone 4c, built after milestone 4b's images, builds secrets, alias names and DM-only field values on the same model. One review covers this whole note, and each milestone is its own reviewed stack. The owner decisions it relies on, D-261206-1 to D-261206-34, are in section 15. The Yjs anchors of section 1 were probed on 2026-12-06 ([Appendix A](#appendix-a-measured-numbers)).
+
+[build-plan.md](build-plan.md) gives the milestone as "Audiences, secrets stored apart from the body, alias names, DM-only field values, the per-viewer projection, Preview as, reveals and their history, Who knows what, Duplicate, and the property tests". The features come from [mvp.md section 5](mvp.md#5-secrets-reveals-and-who-sees-what), with the parts of sections 1, 3, 4, 6, 7, 13, 14, 17 and 19 that audiences touch, and from [exploration.md section 4](exploration.md#4-the-visibility-model)'s nine rules. The rules that bind them are the [assurance case](../assurance-case.md)'s What you can expect items 1 to 3, its sections Authorization on every row, The projection and its side channels, Edits, copies and audiences, Live co-editing (for what milestone 5 inherits) and Logs, its Security decision 1, and [development.md](../development.md)'s property tests for the projection and for permissions. [Appendix G](#appendix-g-the-assurance-cases-requirements) maps every requirement of the assurance case that names audiences, secrets, the projection, alias or true names, field values, reveals, **Preview as**, **Linked from**, mentions, counts, hidden pages, history or exports to the part of this note that builds it, or the milestone that does. Milestone 3's tables, locks, limits and same-answer rules carry over unless this note says otherwise, and its [Appendix H](m3-pages.md#appendix-h-hooks-for-later-milestones) rows for milestone 4 and **Duplicate** are each met here. RaccoonVTT at `282963d130ec` is the model for one projection per viewer and its tests (`shared/project.ts`, read for a viewer that owns nothing in `server/http/playerView.ts`, and `server/rooms/projection.itest.ts`, `previews.twin.test.ts` and `secretDoor.random.test.ts`), and [Appendix F](#appendix-f-departures-from-raccoonvtt) lists where Hoard departs from it.
+
+## Scope
+
+- **In, milestone 4:** the audiences of a DM's page, **Only you**, **The party** and chosen players (**Shared with Bree**), kept on the page with its list of readers, and the change that reads milestone 3's `dms` as only you and `author` as only me. The per-viewer projection over every answer that carries page content, with viewer functions in the policies so that **Preview as** reads through the same policies as the player's own device. Players and Viewers reading what is shared with them, read only. The audience chip as a button, the audience picker that shares a page and hides it again, each change recorded with its time and who made it, and **Undo**. A page's history and **Who knows what**, for DMs. **Preview as** a Player or a Viewer, with its banner. **Duplicate**. The property tests: the projection against a model for every viewer, the twin test through every route, the route catalog that fails a route left out of them, and canaries. The DMs' cap and byte budget counted by who writes a page rather than its audience. Milestone 3's follow-ups M4-NAMES-BASE (a base for Other names across writers) and M4-HELD-CROSS-TAB (a held name and another tab's refused sign-out).
+- **In, milestone 4c:** secrets stored apart from the body, each with its own audience, body and links, kept in place by a Yjs relative position into the body's Yjs state, which the server builds at each save, with **Add a secret**, `/secret`, **Make secret**, **Delete secret**, the secret borders and the chips that count them. Alias names and DM-only field values, stored as true values apart from the values every reader of the page sees, with their own keys, so a real name never matches for a reader who sees the alias, Status marks that follow the value each reader sees, and stored mention texts kept to names every reader may see. **Reveal…** and **Hide again** on a secret, a real name and a field value, with each item's history. **Duplicate**, **Preview as** and **Who knows what** grown to cover them, and the property tests grown to every new output.
+- **Out**, each with its hook in [section 11](#11-hooks-for-later-milestones): images and their serving rule (milestone 4b serves an image to readers of a page that uses it, and 4c adds a secret as a use), live delivery of a change and the reveal notice, Yjs documents for secrets and co-editing (milestone 5), a Player's own audiences, notes, party pages that players write, **New for you** and the homes (milestone 6), sessions, the session a reveal happened in and **Save for Session 12** (milestone 7), search, the jump box and **Mentioned without a link** (milestone 8), export and import (milestone 10), and the v1 spoiler check, **Why can't Bree see this?**, **Split into secrets**, folded secrets on the DM's phone, **Don't notify**, **Reset reveals** and version history per audience.
+- **Fixed by J** (mvp.md sections 1, 3 to 6, 13, 14 and 18, exploration.md section 4 and its decision 2, ux-pass.md and the assurance case): everything has an audience, **Only you** for the DM and **Only me** for a player, **The party**, and chosen players shown as **Shared with Bree**, each in words with its color and icon, amber with a lock, no tint with an eye, and blue with an eye, never color alone. "Only me" is for its author alone, never the DM. A DM's new page starts as only you. A row of chips under each title says who sees what, the first a button that changes it. A reader outside a secret's audience receives nothing of it, no gap, marker or count, a revealed secret reads as ordinary text, and a secret keeps its place when the text around it changes, falling back to the nearest position left. Alias names show players another title until the DM reveals the real one, and the real name never matches their search. A field can show players one value and the DM another, or stay DM only. **Reveal…** asks the party or chosen players, says what happens, and offers **Reveal now**, **Save for Session 12** or **Cancel**. Each reveal is recorded with its time and its session, **Hide again** says plainly that readers may remember, and revealing always asks who. **Preview as** shows exactly what that player's device receives, from the server, with its banner and editing off, a Viewer's preview shows what the party reads, and no preview shows a player's only-me notes. **Who knows what** is for DMs only. A page a player cannot read does not exist for them. A player who edits a party page never changes its audience, secrets or DM-only fields. **Duplicate** starts narrow, with no reveals and no notes. The server filters and the device never hides, through one projection per viewer built from an allowlist and tested with random campaigns.
+
+## 1. Data model
+
+These go into `db/schema.sql` after milestone 3's tables, in the same run, with the policies, functions and triggers of section 2 ([Appendix B](#appendix-b-the-schemas-security-sql)). No release has shipped, so the database format stays 1 (D-261206-9).
+
+```sql
+-- Milestone 4.
+alter table pages add column if not exists readers uuid[] not null default '{}';  -- the chosen players of 'chosen'
+-- A do block replaces milestone 3's pages_audience_check, by name and only when its text differs, with
+--   check (audience in ('author', 'dms', 'party', 'chosen'))
+-- and adds pages_readers_check once:
+--   check ((audience = 'chosen') = (cardinality(readers) > 0) and cardinality(readers) <= 500)
+
+-- Every change of an audience, newest last, written with the change (section 5.5).
+create table if not exists reveals (
+  campaign_id uuid not null,
+  page_id uuid not null,
+  id uuid primary key,
+  item text not null default 'page' check (item in ('page', 'secret', 'title', 'field')),  -- 4c adds the last three
+  from_audience text not null,
+  from_readers uuid[] not null default '{}',
+  to_audience text not null,
+  to_readers uuid[] not null default '{}',
+  by_id uuid references users on delete set null,
+  at timestamptz not null default now(),
+  foreign key (campaign_id, page_id) references pages (campaign_id, id) on delete cascade
+);
+create index if not exists reveals_page on reveals (page_id, at);
+create index if not exists reveals_campaign on reveals (campaign_id, at);
+create index if not exists reveals_by on reveals (by_id) where by_id is not null;
+
+-- Milestone 4c.
+alter table pages add column if not exists body_ydoc bytea;  -- the body's Yjs state, built at each save of a page with secrets
+
+create table if not exists page_secrets (
+  campaign_id uuid not null,
+  page_id uuid not null,
+  id uuid not null,                        -- made by the DM's editor, unique within its page only
+  audience text not null check (audience in ('dms', 'party', 'chosen')),
+  readers uuid[] not null default '{}',
+  body jsonb not null,                     -- its own checked ProseMirror document, at most 64 KiB
+  anchor bytea not null,                   -- a Yjs relative position into body_ydoc: after the top-level block before it
+  at int not null check (at >= 0),         -- the top-level index the anchor resolves to in the stored body
+  place int not null check (place >= 0),   -- its order among the secrets at the same index
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),  -- the newest change to its body
+  primary key (page_id, id),
+  foreign key (campaign_id, page_id) references pages (campaign_id, id) on delete cascade,
+  check ((audience = 'chosen') = (cardinality(readers) > 0) and cardinality(readers) <= 500)
+);
+
+-- A page's real name, or a field's value, that some of its readers do not read (section 5.10).
+create table if not exists page_true_values (
+  campaign_id uuid not null,
+  page_id uuid not null,
+  id uuid not null,
+  part text not null check (part ~ '^[a-z_]{1,32}$'),  -- 'title', or a key of the page's type (m3-pages.md Appendix B)
+  value jsonb not null,                    -- the title as a string, or the field kind's shape
+  keys text[] check (cardinality(keys) <= 160),  -- matchKey() keys of the title, or of each Other name
+  audience text not null check (audience in ('dms', 'party', 'chosen')),
+  readers uuid[] not null default '{}',
+  updated_at timestamptz not null default now(),
+  primary key (page_id, part),
+  unique (page_id, id),
+  foreign key (campaign_id, page_id) references pages (campaign_id, id) on delete cascade,
+  check ((audience = 'chosen') = (cardinality(readers) > 0) and cardinality(readers) <= 500)
+);
+
+alter table page_links add column if not exists source_secret uuid;  -- set for a link inside a secret
+alter table page_links add column if not exists source_value uuid;   -- set for a link in a true value's pages field
+-- A do block adds, once: foreign keys (source_page_id, source_secret) to page_secrets (page_id, id) and
+-- (source_page_id, source_value) to page_true_values (page_id, id), each on delete cascade, and
+--   check (source_secret is null or source_value is null)
+alter table reveals add column if not exists secret_id uuid;
+alter table reveals add column if not exists field_key text;
+-- and, once: a foreign key (page_id, secret_id) to page_secrets (page_id, id) on delete cascade, and
+--   check ((item = 'secret') = (secret_id is not null) and (item = 'field') = (field_key is not null))
+```
+
+**Audiences (D-261206-2).** `owner_id` says who writes a page and `audience` who else reads it. A DM's page has no owner, every DM writes it, and its audience is `dms` (**Only you**), `party` (**The party**) or `chosen` (**Shared with Bree**, the players in `readers`). A Player's page has its owner and stays `author` (**Only me**) in this milestone, which milestone 3's check `(audience = 'author') = (owner_id is not null)` keeps, and milestone 6 relaxes it when a Player's pages gain their own audiences. A secret and a true value take `dms`, `party` or `chosen` the same way, and their readers are their page's readers who are also theirs. "Only you" means every DM of the campaign, as D-261202-22 has it (D-261206-4).
+
+| Audience | DMs | The owner | Players | Viewers |
+| --- | --- | --- | --- | --- |
+| `author`, **Only me** | no | yes, while a member | no | no |
+| `dms`, **Only you** | yes | | no | no |
+| `party`, **The party** | yes | | yes, outside the trash | yes, outside the trash |
+| `chosen`, **Shared with Bree** | yes | | those in `readers`, outside the trash | no |
+
+**Readers are always current Players (D-261206-3).** `readers` holds account IDs, deduplicated and sorted, never a DM's or a Viewer's. A trigger on `campaign_members` takes an account out of every list in its campaign when it leaves, is removed or stops being a Player, and an item whose list empties falls back to `dms` (section 2). A rejoin or a role change back to Player starts in no list. A list is an array on the row, not rows of their own, so each policy reads it without a join and a list can never outlive its member's last role.
+
+**The change from milestone 3 (D-261206-9).** The run adds `readers` with its empty default, replaces the audience check and rewrites every pages policy in one transaction under the schema's lock, before the app's pool opens. Every stored page keeps its value: `dms` reads as only you and `author` as only me under the new policies exactly as under the old, and `party` and `chosen` exist only once a route writes them, so no stored page is ever readable by anyone the new rules refuse, before, during or after the change. A milestone 3 build started on the changed database runs milestone 3's schema again, whose policies give a `party` or `chosen` page to no one, the DMs included, so going back fails closed.
+
+**History (D-261206-11).** A row of `reveals` records each change of an audience: the item, the audience and readers before and after, who made it and when. Milestone 7 adds the session a change happened in. A row is never changed. It goes with its page, with its secret in 4c, and with the purge's trim to the newest 500 a page (section 5.10 of milestone 3 and section 7). A departure's removal from reader lists writes no row (section 5.1).
+
+**Secrets, 4c (D-261206-18 to D-261206-21).** A secret is a row of `page_secrets` with its own audience, readers and body, a ProseMirror document over milestone 3's schema without the secret node, checked by `checkBody()`. It is always a top-level block of its page. Its place is a Yjs relative position into the page body's Yjs state, `pages.body_ydoc`, which the server builds from the body at each save of a page that holds or held a secret, pointing after the top-level block before it, with `assoc` −1, or at the start. `at` is the index that position resolves to in the stored body, written with it, and `place` orders the secrets at one index. In this milestone every save comes from a DM who sees every secret, so each save writes every anchor afresh, and `at` is what reads use. `body_ydoc` never leaves the server in this milestone. Milestone 5 keeps `body_ydoc` and the anchors as they are and resolves the anchors itself, so no stored secret is rewritten (section 5.9).
+
+**True values, 4c (D-261206-22, D-261206-23).** The page row's `title` and the `page_fields` rows hold what every reader of the page reads. A row of `page_true_values` holds a narrower value of one part, the title or a field, with its own audience, at most one per part. A reader's value of a part is the true value when they read it, and the page-wide one otherwise. So an alias is the page row's title, and the real name is the true value of `title`, read by the DMs and by those it was revealed to. A field that stays DM only has a true value and no page-wide row. `keys` hold the true title's `matchKey()` keys, or each true Other name's, so the policies that hide the value hide its keys.
+
+**Links, 4c.** A link inside a secret, or in a true value's pages field, is a `page_links` row of the page with `source_secret` or `source_value` set, so its row, its target and its sentence are read under that item's audience (section 2). Handles stay unique within their page, so a handle moves between the body and a secret with its row.
+
+**Counted bytes (D-261206-12, D-261206-26).** `hoard_page_bytes()` also counts each of the page's history rows at 128 bytes, and in 4c each secret's body and each true value's value, `body_ydoc`'s length, and the link rows of both. Every one of them is written by DMs on a DM's page, so it counts against `PAGE_BYTES_DMS`, which every DM reads whole, as D-261202-29 asks.
+
+## 2. Row-level security
+
+**R widens and W stays (D-261206-5).** The pages policies keep milestone 3's two predicates apart and add a third, O, the page's writers by role whatever the archive, which the link and trash rules read. R and O read the viewer functions of the next paragraph, and W the actor alone.
+
+- R, who reads: `campaign_id = (select hoard_campaign_id()) and ((owner_id = (select hoard_account_id()) and (select hoard_preview()) = '' and (select hoard_role(hoard_campaign_id())) is not null) or (audience <> 'author' and (select hoard_viewer_role()) = 'dm') or (trashed_at is null and ((audience = 'party' and (select hoard_viewer_role()) in ('player', 'viewer')) or (audience = 'chosen' and (select hoard_viewer_role()) = 'player' and (select hoard_viewer_id()) = any(readers)))))`
+- O, who writes by role: `(owner_id is null and (select hoard_viewer_role()) = 'dm') or (owner_id = (select hoard_account_id()) and (select hoard_preview()) = '')`
+- W, who writes: `campaign_id = (select hoard_campaign_id()) and (select hoard_can_write()) and ((owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm') or owner_id = (select hoard_account_id()))`
+
+W reads `owner_id is null` where milestone 3 read `audience = 'dms'`, which admits the same pages today and keeps a shared page the DMs'. A page in the trash reads only to O, so a Player or Viewer never sees a shared page in the trash, its trash date or who moved it there, and meets it as missing (D-261206-32). No Player gains a write: a Player writes their own only-me pages, as in milestone 3 (SEC-03). A secret's and a true value's read policy is its page's R and its own audience read the same way, so neither ever reaches past its page's readers, and their writes are the page's W for a DM.
+
+**Viewer functions (D-261206-13).** `hoard_viewer_role()` and `hoard_viewer_id()` are definer functions that read the setting `hoard.preview`. Unset, they are the actor's role and account. Set to an account's ID, they are `player` and that account, but only while the actor is a DM of the scope's campaign and that account a Player there, and set to `party` they are `viewer` and null, only for a DM. Anything else reads as no one. `hoard_preview()` returns the setting, `''` when unset. Only the content tables' read policies use them: a preview never reads the actor's own only-me pages, writes nothing, and reads the campaign, members, invites and budgets as the actor does. Every check runs once a statement, so a DM demoted while a preview reads gets nothing from the next statement on.
+
+**Policies.** As milestone 3's, with these changes ([Appendix B](#appendix-b-the-schemas-security-sql)):
+
+| Table | Read | Insert | Update | Delete |
+| --- | --- | --- | --- | --- |
+| `pages` | R | milestone 3's: a DM's page as `dms`, a Player's as `author` | W: milestone 3's columns, and `audience` and `readers` | W |
+| `page_fields` | its page's R | its page's W | its page's W | its page's W |
+| `page_links` | its source's R and, in 4c, its source item's, and for a reader who is not O of the source only a row whose target is null or readable (D-261206-7) | its source's W | its source's W: milestone 3's columns, and in 4c `source_secret` and `source_value` | its source's W |
+| `reveals` | `hoard_viewer_role() = 'dm'` | a DM writer of the page, `by_id` the actor | none | none |
+| `page_secrets`, `page_true_values` (4c) | the page's R and their own audience | the page's W, for a DM | the page's W, for a DM: every column but `campaign_id`, `page_id`, `id` and a true value's `part` | the page's W, for a DM |
+
+The column grants let the app's role change `pages.audience` and `readers` for the first time, and the checks above keep a DM's page off `author` and a Player's on it. Every change of either goes through `server/audiences/` (section 5.2), which writes the history row in the same transaction, and a source test fails any other file that names them in an update.
+
+**Reader lists follow the members.** `hoard_forget_reader()`, a definer trigger after a delete or a change of role on `campaign_members`, refuses any table but its own as milestone 3's triggers do, takes the campaign's lock, and when the row was a Player's and is no longer one, removes that account from every `readers` in the campaign, setting an emptied `chosen` to `dms`, and in 4c does the same in `page_secrets` and `page_true_values`. It writes no history row and touches no `updated_at`. In the cascade of a campaign's deletion it finds no rows.
+
+**Requests.** As milestone 3's. A write to a page its asker reads but cannot write answers `403 read_only`, and one they cannot read `404 not_found`, so a Player at a shared page's write route learns nothing they could not read (D-261206-6). Milestone 3's `lockPage()` reads `for no key update`, which Postgres checks against the update policy, so a row it misses is read again under R alone to tell the two apart. The catalog test checks the new definer functions and the trigger, the no-scope test covers `reveals` and in 4c the two new tables, and the policy-text test of milestone 3's As built still finds `hoard_can_write()` in no read policy and all of W in every write policy.
+
+## 3. Settings
+
+None. Each new bound is fixed (section 7), as milestone 3's per-page bounds are, and each new row counts against `PAGE_BYTES_DMS`.
+
+## 4. Routes
+
+Under `/api/campaigns/:id/`, with milestone 3's headers, limits and session check. The routes that read page content also take `x-hoard-preview`, an account ID or `party` (section 5.4). Every other route answers it with `400 previewing`.
+
+| Route | Who | Body, then answer | Slow limits |
+| --- | --- | --- | --- |
+| `GET /api/campaigns/:id` (milestone 2's) | member, previewable | `pageCounts` as the viewer reads them | |
+| `GET .../pages`, `GET .../pages/:pageId`, `.../preview`, `.../linked-from`, `POST .../pages/match` (milestone 3's) | reader, previewable | as before, through the per-viewer projection. The page's `audience` becomes `{kind, readers?, you?}` (section 5.3), and `bodyRev` is null unless `canEdit` | |
+| `POST .../pages/:pageId/audience` | a DM writer | `{audience, readers?}`, in 4c with `item`, then `200 {audience}` | `page:writes` |
+| `GET .../pages/:pageId/history` | DM | `{changes: [{id, item, secretId?, key?, at, by, from, to}]}`, newest first, at most 500 | |
+| `GET .../who-knows-what?member=&after=` | DM | `{members: [{id, displayName, role}]}`, or for `member`, an account ID or `party`, `{entries: [...], after}`, 100 at a time (section 5.5) | |
+| `POST .../pages/:pageId/duplicate` | writer | `201 {page}` | `pages:new:*`, `page:writes` |
+| `POST .../pages/:pageId/properties` (milestone 3's) | writer | gains `otherNamesBase`, and in 4c `alias`, `trueValues` and `trueNamesBase`, answering `409 names_changed` with the stored list (section 5.8) | `page:writes` |
+| `POST .../pages/:pageId/body` (milestone 3's, 4c) | writer | `doc` may hold secrets, and gains `deleted: [secretId]` (section 5.9) | `page:writes` |
+
+In 4c the page answer gains `secrets: [{id, at, body, updatedAt, audience?, readers?, you?}]` and every title, Status and Other name in any answer is the viewer's (section 5.10), and a match row gains `text`, the name a mention stores (section 5.11). `shared/apiErrors.ts` gains the codes of [Appendix D](#appendix-d-error-codes).
+
+## 5. Flows
+
+### 5.1 Who reads what, and when members change
+
+The table in section 1 is the whole rule. A Player reads their own only-me pages, the party's pages and those shared with them, the last two read only. A Viewer reads the party's pages and any only-me pages left from a time it was a Player. A DM reads and writes every DM page and reads no Player's only-me page. A change of membership takes effect at the member's next request, as milestone 2's do:
+
+| Change | What it does to audiences |
+| --- | --- |
+| A Player leaves or is removed | Out of every reader list at once. Their only-me pages wait 30 days as in milestone 3 |
+| A Player made a Viewer | Out of every reader list. Reads the party's pages and their own only-me pages, read only |
+| A Player made a DM, as by a hand-over | Out of every reader list. Reads every DM page. Their only-me pages stay only me |
+| A DM made a Player or a Viewer | Reads only the party's pages as a Viewer, and as a Player those too and what a DM shares with them later |
+| A Viewer made a Player, or a rejoin | Starts in no reader list |
+| An account deleted | Its member rows go, which takes it out of every list, and its only-me pages go as in milestone 3 |
+| An archive | Reads stay, and no audience changes until a DM reopens it (`409 campaign_archived`) |
+
+A reader list is never put back. A DM who wants a returning player to read what they read before shares it again from **Who knows what**, which still lists their earlier access (section 5.5).
+
+### 5.2 Sharing a page and hiding it again
+
+A DM's chip under the title is a button: **Only you**, **The party sees this page** or **Shared with Bree** ("Shared with Bree and Corin", then "Shared with 3 players"). It opens the audience picker, which is the **Reveal…** panel for a page: **Only you**, **The party** and **Chosen players**, with each Player by display name as a box to tick, the picked audience's line, and **Share** for a widening or **Hide again** for a narrowing as the area's primary action. A widening says "Bree sees it the next time Bree opens a page or comes back to the app. You can hide it again, but anyone who read it will remember." (D-261206-10), and a narrowing "Hide Mira Vell from Corin? Anyone who already read it may remember it." A change that does both, from Bree to Corin, is a widening. In a campaign with no Players, **The party** and **Chosen players** say "No players yet. Invite them from Members." A Player and a Viewer see the chip as words, **The party sees this page** or **Shared with you**, never the other readers (D-261206-14).
+
+The route, `POST .../pages/:pageId/audience`, runs `requireWriter()` and the campaign's shared lock, reads the page `for no key update` under W, a Player meeting `403 read_only` as section 2 says, and refuses an `author` page with `400 invalid_body`. It checks under the lock that every reader is a Player of the campaign, refusing with `409 readers_changed` and the IDs that are not, since a member change waits for the lock and so cannot land between the check and the write. A change to the audience the page has answers `200` with no write and no history row, so the same request sent twice records one change. Otherwise `server/audiences/` updates `audience` and `readers`, inserts the history row, and ends with `storeBytes()`, where a narrowing never meets `409 page_space` (D-261206-12). It logs `audience changed`. `updated_at` stays, since sharing changes nothing a reader reads in the page (section 5.3). The page shows "Shared with the party." or "Hidden from Corin." with **Undo**, which sends the audience before it, a change of its own with its own history row, as ux-pass.md rule 8 asks.
+
+Two DMs who change one page's audience at once serialize on its row, and the later wins, both in the history. A Player removed while a share waits for the lock is refused, and one removed after it leaves the list through the trigger.
+
+### 5.3 The per-viewer projection
+
+`server/pages/project.ts` stays the one module that builds every answer carrying page content, and every query in it runs under the policies for the viewer of section 2, so one module and one set of predicates decide what each viewer receives: the actor, or the member or the party a DM previews. Each output reads per viewer:
+
+- **The page:** its title, type, fields, body and link map as R lets the viewer read them. `canEdit` is W, which reads the actor, so a preview answers it false, as the previewed Player's own answer would. `bodyRev` goes only to a writer, so a reader never sees a revision move for a change they cannot see, which secrets bring in 4c (D-261206-15). `audience` is `{kind, readers: [{id, displayName}]}` for a DM, `{kind: "chosen", you: true}` for a chosen reader and `{kind}` otherwise. `trash` goes only to O. `updatedAt` is the newest change among the parts the viewer reads: the page row's `updated_at` in milestone 4, and in 4c the greatest of it, each readable secret's and each readable true value's (section 5.9).
+- **Lists, counts, the menu's matches, previews and Linked from:** milestone 3's queries under the new R, so a shared page joins a Player's lists, counts, menu and **Linked from**, and a page hidden again leaves them at the next read. In 4c each title, Status mark and Other name in them is the viewer's, and the "changed" order uses the viewer's `updatedAt`.
+- **The trash:** the trashed pages O reads, so a Player's holds only their own.
+- **History and Who knows what:** DMs alone, through `reveals`' read policy.
+- **Answers to a device copy's sender:** a copy belongs only to a writer, so its reads and writes answer as above.
+- **Refusals:** every refusal a Player or Viewer can meet is milestone 3's or section 5.13's, each deciding on rows the asker reads.
+
+**How a change reaches a device (D-261206-10).** Milestone 4 pushes nothing, as milestones 2 and 3 do not. A reader's device reads again when it moves within the campaign, when its tab is shown again, and at each page it opens, so a share shows there and a hide takes the page away at the next of those. Milestone 5's WebSocket delivers a change at once with its notice, and milestone 6's player home lists it under **New for you**.
+
+**How a route that skips the projection is caught.** Three tests, section 12's Projection, Twins and Route catalog rows. Milestone 3's source test grows to every content column and table of this note, so no server file but `project.ts` reads a title, body, field value, reader list, history row, secret or true value for an answer. The twin test runs every catalog route for every viewer against two databases that differ only in rows that viewer cannot read and requires the same status, body and headers. The route catalog test reads the routes Fastify registered and fails when one under `/api/` is missing from the twin test's catalog, so a new route is tested or the suite fails.
+
+### 5.4 Preview as
+
+**Preview as…** in a DM's page menu lists each Player by display name and **A Viewer** ("What the party sees"). Choosing one puts the tab in preview: a banner across the campaign's screens reads "Previewing as Bree. This is exactly what Bree sees. Editing is off while you preview" with **Back to DM view**, and every read the page, the lists, the index's counts, previews and **Linked from** make carries `x-hoard-preview`. The banner says "Previewing as a Viewer. This is exactly what the party sees. ..." for a Viewer. The editor, the menus that change anything, Trash, Members and **Who knows what** are hidden while it lasts, the page draws read only, and nothing waiting on the device sends. The preview lives in the tab's memory, so a reload or **Back to DM view** ends it, and a tab never starts in one.
+
+The server runs a previewed read on the same route and through the same `project.ts` as Bree's own device would, in one transaction begun `repeatable read, read only`: `requireMember()` as the DM, a check that the account is a Player of the campaign (`409 not_a_player` otherwise, which the DM reads in Members), then `hoard.preview` set for the rest of it. The answer is Bree's own projection without her only-me pages, which section 12's Preview row checks for every random campaign (D-261206-13). A write route that meets the header answers `400 previewing`, and the read-only transaction refuses any statement that writes.
+
+### 5.5 A page's history and Who knows what
+
+The panel's **Who sees this** shows a DM the page's audience and its history, newest first: "Shared with the party · Dec 6, 9:41 pm · Corin", "Hidden from Bree · Dec 7 · Bree may remember", up to 500 changes. **Who knows what** (D-261206-16), in the index below Members for DMs, lists each Player, then **The party** for what every Player and Viewer reads. Opening one lists the changes that gave or took that member's access, newest first, 100 at a time: "Mira Vell · Shared with Bree · Dec 4", "The Docks · Shared with the party · Dec 2", "Ledger · Hidden from Bree · Dec 5 · may remember", each saying whether the member reads it now, with **Share again** beside an item they no longer read. A change to the party counts for every Player and Viewer, those who joined later included, since they read it now. A Player's list names their own changes and the party's, so a DM sees at a glance what Bree alone knows. It reads `reveals` and the pages as the DM, under the policies, and in 4c it lists secrets, real names and field values with their pages.
+
+### 5.6 Duplicate
+
+**Duplicate**, in the page's menu for a writer, makes a new page of the maker's narrowest audience, `dms` for a DM and `author` for a Player, as **New page** does: the same route steps, cap, daily budget, byte budget and free-disk check (milestone 3 section 5.2). Its title is the writer's title with " (copy)", the title cut to fit 80 code points, its type the same, its body the source's with a new handle for each link, and its page-wide fields with new handles for pages fields. Each link whose target its writer reads gets a new `page_links` row with that target, and any other link keeps its stored text as a dead link, as a paste does. It has no readers, no history and no detached links. In 4c each secret and each true value is copied with a new ID and audience `dms`, the alias stays the alias, and no reveal is copied (D-261206-17). The route logs `page duplicated` and the new page opens.
+
+### 5.7 Device copies, held names and offline saves
+
+Only a writer keeps a copy, and a Player writes only their own pages, so sharing and hiding change no Player's copies. A DM's copy of a DM page meets a narrowing of their own role: a removal answers `404`, which deletes it as milestone 3 does, and a demotion to Player answers the page read only, which keeps milestone 3's "You can't edit this page any more" with **Copy my text** in milestone 4, since the copy holds only text the page's readers read. In 4c a copy whose document holds a secret, or whose properties hold an alias, a real name or a DM-only value, is deleted at that answer instead, with "You're not a DM here any more, so your unsaved changes to this page were deleted from this device." (D-261206-27). A secret moved by a DM's edit moves in the copy's document, which the next save sends whole, and a copy built on an older revision meets milestone 3's conflict. Held names and offline property writes work as milestone 3 built them, with M4-HELD-CROSS-TAB's fix: `EpochKeeper.heard()` tells its listeners of a loss it sees while this tab holds no epoch, so a name held before the tab adopted its epoch, and the module's held names map, go when another tab's sign-out is refused (D-261206-29).
+
+### 5.8 Other names across writers
+
+M4-NAMES-BASE closes the loss D-261202-41 accepted (D-261206-28). A write of Other names carries `otherNamesBase`, the list the screen last read. Under the page's row lock, a stored list equal to the base is written over, one equal to the sent list answers `200` with no write, and any other answers `409 names_changed` with the stored list. The page's store then applies this screen's edits since the base (`namesEdits(base, intended)`) once to the stored list, in order, adds and removes by `matchKey()`, cut to 10, and sends again. A second `names_changed` shows the stored list with "Other names changed on another device. Check them, then add yours again." A device copy's list carries its base too, so a replay after another device's change merges rather than writes over. In 4c a true Other names list takes `trueNamesBase` the same way.
+
+### 5.9 Secrets (4c)
+
+**The DM's document.** A DM edits a page with its secrets in one editor and one document: the body's top-level blocks with each secret as a `secret` node among them, `{type: "secret", attrs: {id}, content: block+}`, allowed only at the top level and holding no secret. The save sends that document whole, as milestone 3's does, with its base revision, so one compare-and-set covers the body and every secret, and `body_rev` counts both, which only writers see. A reader's device never holds this document.
+
+**The split.** `checkBody()` checks the whole document first: at most 512 KiB, 100 secrets, 64 KiB of JSON for each secret's content and 500 handles across it, with milestone 3's depth and node bounds counted inside each secret as in the body. Then the server walks the top level once: each block goes to the public body, and each secret records its `at`, the number of public blocks before it, and its `place`, the number of secrets already at that index. The public body, an empty paragraph when none is left, and each secret's body pass `checkBody()` again on their own. In the save's transaction, after milestone 3's steps, a secret already stored has its body, `at`, `place` and anchor updated, its `updated_at` raised only when its body changed. A new ID is a new secret, audience `dms`. A stored secret the document does not hold stays, at its old index cut to the body's length and after the others there, unless the save names it in `deleted`, so no save, a stale or broken one included, deletes a secret by leaving it out (D-261206-20). The server then builds `body_ydoc` (D-261206-19) from the public body with `y-prosemirror` and writes each anchor, `Y.createRelativePositionFromTypeIndex(fragment, at, -1)`, encoded. `pages.updated_at` rises only when the public body changed. The link sync runs per source, the body and each secret, and normalizes mention texts (section 5.11). A deleted secret's links are detached first, as any link a save drops.
+
+**How a secret moves.** In this milestone only DMs write DM pages, and a DM's document holds every secret, so a secret moves as any block moves in the editor and each save stores where it is: text typed around it pushes it along, and deleting the blocks around it leaves it where they were. The anchors are written for milestone 5, which keeps `body_ydoc` as the body's Yjs document. There a writer who cannot see a secret, as a player on a party page in milestone 6, deletes text through Yjs, and an anchor whose block is deleted resolves to that block's place, the nearest position left, as the probe showed (Appendix A). A secret is deleted only by **Delete secret** on it (D-261206-31), which asks "Delete this secret? Its reveal history goes with it." and puts its ID in the next save's `deleted`, and the editor refuses any other step that would remove a secret node. **Undo** puts it back as a new secret with the same body, only you.
+
+**What a reader receives.** The page answer carries the public body and `secrets`, those the viewer reads, ordered by `at`, then `place`, each with its `at`, its body and its `updatedAt`, never its `place`. The client splices each in at its index. A secret the viewer cannot read leaves no gap, no index left out and no count: `at` counts public blocks only, and the order says nothing of secrets between. The DM receives every secret with its audience and readers. A secret revealed to the party reads to the party as ordinary text, and one shared with chosen players shows each of them a blue dashed border with "Shared with you" (D-261206-21). Previews take their excerpt from the viewer's spliced document, and **Linked from** reads a link inside a secret only for its readers.
+
+**Writing secrets.** **Add a secret**, in the last row, adds an empty secret after the last block with the cursor in it. `/secret` adds one after the block holding the cursor's top-level block. **Make secret**, in the formatting bar while text is selected, moves the top-level blocks the selection touches into a new secret, a list split at the first and last selected item and a table moved whole. A secret only the DMs read has an amber dashed border labeled **Only you**, one shared with chosen players a blue one labeled **Shared with Bree**, and one the party reads a plain border labeled **The party sees this**, each with **Reveal…** and the secret's menu. A secret whose audience reaches past the page's readers says so: "Bree sees this once Bree can read the page."
+
+### 5.10 Alias names and DM-only field values (4c)
+
+**An alias.** **Use an alias**, in a DM's **Who sees this**, asks for the title players see. The properties route, given `alias`, makes the page's current title the true value of `title`, audience `dms`, with its keys, and makes the alias the page row's title and keys, logging `alias set`. Everyone but the DMs then reads the alias, those who read the page already included, and the step says "Players who read Mira Vell see The Harbormaster from now on. Anyone who already read her name may remember it." (D-261206-23). A DM's heading shows the real name, and changing it changes the true value, with a chip **Players see The Harbormaster**. **Remove alias** gives the page its real name back, as a reveal to every reader of the page with its history row, after a step that says so when anyone but the DMs reads it. Revealing the real name to the party does the same and keeps the alias as an Other name when there is room.
+
+**A DM-only value.** Each field of a DM's page offers **Add a value only you see**, which writes the field's true value, audience `dms`, beside or instead of the page-wide one: Status Alive for the party, Dead for the DMs, or a Location only the DMs read. The panel shows the DM both, "Status: Alive · Only you: Dead". A field with only a true value shows to its readers alone, its label included. A reveal to the party replaces the page-wide value with the true one and deletes the true row, since no reader would see the page-wide one again, and a reveal to chosen players keeps both (D-261206-25).
+
+**Per viewer.** Every title, Status mark, Other name and field value in any answer is the viewer's: the true value when R reads it, else the page-wide one, in SQL as `coalesce` over a join the policies filter. So the Status mark follows the value each reader sees, a death the DM keeps secret marks nothing for players, and the menu's matches read title keys and Other names keys from the page row, `page_fields` and readable true values alone, so a real name or a hidden Other name never matches for a reader who sees the alias. A list's name order and cursor use the viewer's title. Changing a true value raises its own `updated_at`, never the page's.
+
+### 5.11 Names in text (4c)
+
+A mention stores its text in the body, which every reader of its source receives, and in milestone 5 every reader receives the same bytes. So a stored mention text is always a name every reader of its target may read: the target's page-wide title, or a page-wide Other name it was picked by (D-261206-24). The match route says which, in each row's `text`, and the menu stores it. A reader whose link map holds the handle sees their own title for the target, the real name included once it was revealed to them, and any other reader sees the stored text. Each body or secret save, each properties write of a pages field and each widening of a page or a secret normalizes the stored texts of what it writes or widens: a mention or pages field entry whose text's key is one of its target's hidden names becomes the target's page-wide title, and its sentence is rebuilt. This raises no revision, so an editor that still holds the old text renders the same link and sends it again, normalized again at its save. A text written before an alias stays until its page's next save or widening, since every reader of that page was already sent it. Text a writer typed and linked with a page link stays as typed, like all typed text, which the v1 spoiler check covers.
+
+### 5.12 Reveals of secrets, names and values (4c)
+
+**Reveal…** on a secret, on the alias chip and on a field's true value opens the same panel as a page's: **The party** or **Chosen players**, the line of section 5.2, **Reveal now** and **Cancel**, and **Save for Session 12** from milestone 7. **Hide again** narrows with its own words. The audience route takes `item` (`{page}`, `{secret: id}`, `{title}` or `{field: key}`) and runs the steps of section 5.2 on that row, under the page's row lock, recording `item`, `secret_id` or `field_key` in history. A reveal to someone who cannot yet read the page says "Bree can't read this page yet, so Bree sees this once you share the page." The chips under a DM's title count by audience: "1 secret only you see", "2 shared with Bree", "Real name only you see", "1 value only you see". **Who knows what** and each item's history read the same rows.
+
+### 5.13 Same answers
+
+| Flow | What is the same | How |
+| --- | --- | --- |
+| Any page route | `404 not_found` for a page the asker cannot read, a page in the trash for a reader who is not O, a missing one and one of another campaign | Read under R first |
+| A write to a readable page | `403 read_only` for any page the asker reads and cannot write | A miss under W is read again under R |
+| Lists, counts, matches, previews, Linked from, link maps | Nothing of a page, secret, true value or link the viewer cannot read, and the same answer whatever such rows hold | Every query under R, the link rows' target filter, through `project.ts` |
+| A page's `updatedAt`, `bodyRev` and order by last change | The same whatever changed in parts the viewer cannot read | `updatedAt` from readable parts, `bodyRev` to writers only (D-261206-15) |
+| A secret's place | No gap, index or count for a secret the reader cannot read | `at` counts public blocks, `place` never sent to readers |
+| Making, duplicating and writing pages | `409 page_limit`, `409 page_space` and the daily `429` on the asker's own audience | Counted by owner, as milestone 3's (section 7) |
+| Preview | Bree's own answers without her only-me pages | Viewer functions in the same policies |
+
+Every refusal of this note's routes reaches a DM, who reads every row it decides on, or a writer on their own audience.
+
+## 6. Locks and races
+
+1. The audience route, **Duplicate** and, in 4c, the save with secrets keep milestone 3's lock order: budget locks, the campaign's lock in shared mode, the cap's lock for a new page, then rows, a page's before its audience's `page_bytes` row. Role changes, removals, leaves and archives take the campaign's lock exclusively, so a reader checked under the shared lock stays a Player until the change commits, and `hoard_forget_reader()` runs inside the membership change, after every share that started before it.
+2. An audience change and a body save on one page serialize on its row (`for no key update`). A change of audience touches neither `body_rev` nor `updated_at`, so an open editor's next save neither conflicts with it nor undoes it. In 4c a secret's or a true value's audience change locks the page's row first, then its own, as a save does, so the two never deadlock.
+3. **Duplicate** reads its source `for share` after its cap's lock, so the copy's body, fields and links come from one state of the page while a save of it waits.
+4. A previewed read is one `repeatable read, read only` transaction: the DM's check and every statement after it see one snapshot, and the viewer functions check the DM again in each statement.
+5. A names write compares its base under the page's row lock, so two writes from one base make one write and one `409 names_changed`.
+6. The purge trims history in its per-campaign transaction under the campaign's lock, as it purges pages, setting the counted bytes of the pages it trimmed.
+
+Milestone 3's randomized saves test grows to shares, hides, Undo, previews and membership changes over two app instances, and checks after every commit that each page's audience and readers equal the replay of its history with departed and demoted players taken out, that every `readers` holds only current Players, that each page's `text_bytes` equals `hoard_page_bytes()` and each `page_bytes` row its audience's sum, and that no answer to any member carries a page outside the model. In 4c it adds saves with secrets and `deleted`, secret and true value audience changes, and checks that a stored secret goes only through `deleted` or its page and that every anchor resolves in `body_ydoc` to its `at`.
+
+## 7. Limits
+
+| Bound | Value | When reached |
+| --- | --- | --- |
+| A reader list | The campaign's Players, 500 at most, the largest `MEMBERS_PER_CAMPAIGN` allows | `409 readers_changed` for an ID that is not a Player |
+| History | The newest 500 changes a page, each counted 128 bytes against `PAGE_BYTES_DMS` | The hourly purge trims the oldest, which leave the history and **Who knows what** |
+| Audience changes | `page:writes`, 120 a minute per session | `429 rate_limited` |
+| **Duplicate** | New page's cap, daily budget, byte budget and free disk | milestone 3's `409 page_limit`, `429`, `409 page_space`, `507 storage_full` |
+| **Who knows what** | 100 entries a request | `after` |
+| Secrets (4c) | 100 a page, 64 KiB of JSON each, the DM's document 512 KiB, the public body 256 KiB, 500 handles across them all | `400 page_too_big` for a size, `400 invalid_body` for the rest |
+| A save's request (4c) | 768 KiB | `413 bad_request` |
+| True values (4c) | One for the title and one for each field, each within its field's bounds | `400 invalid_body` |
+
+**Caps and budgets (D-261206-8, D-261206-26).** Milestone 3's code chose a DM page's cap and budget by `audience = 'dms'`, which a shared page would leave: `createPage()`'s count and `capOf()` in `server/pages/pages.ts`. Both now read `owner_id is null`, as the trigger on `pages` already does, so a page counts against the DMs' cap and budget whatever its audience, and a test that shares pages at the cap kills either mutant. Every row this note adds, a history row, and in 4c a secret, a true value and `body_ydoc`, is written by DMs on a DM's page and counts in that page's `text_bytes`, so against `PAGE_BYTES_DMS`, which every DM reads whole. A narrowing never meets `409 page_space`, since hiding should never wait for space, and the 500-change trim bounds what it can add (D-261206-12). `body_ydoc` takes about 0.9 bytes for each byte of the body's JSON (Appendix A), so a page with secrets counts its body about twice. The defaults' bound stays 256 MiB plus 100 times 2 MiB, 456 MiB a campaign.
+
+**A Player's cap (D-261206-30).** OPUS-11's test needs a Player who reads another owner's page. Neither milestone lets one: a shared page has no owner, and a Player's pages stay only me. So the test stays with milestone 6, as milestone 3's Appendix H says, and section 12's Sharing row checks that a Player who reads shared DM pages still counts only their own toward their cap.
+
+## 8. Screens
+
+They follow ux-pass.md section 2 and milestones 2 and 3: one crest-yellow action per area, phones first, 44 px targets and 16 px fields, labels that never wrap, chip rows that scroll sideways, and every audience in words with its color and icon. [Appendix C](#appendix-c-screen-states-and-words) gives each state's words.
+
+- **The chips under the title:** for a DM the audience chip as a button, and in 4c the counts of secrets, values and a hidden real name by audience. For a Player and a Viewer the chip as words, and nothing about what they do not read.
+- **The audience picker** (a sheet on a phone, a popover from 1,024 px): the three audiences, the Players to tick, the line for a widening or a narrowing, **Share** or **Hide again**, **Cancel**, and for a DM the page's history below. It is the **Reveal…** panel of every item in 4c (D-261206-33).
+- **The page's menu:** **Preview as…**, **Duplicate**, **Change type** and **Delete page** for a DM, **Duplicate**, **Change type** and **Delete page** for a Player's own page.
+- **The preview banner,** fixed under the header on every campaign screen while it lasts, with **Back to DM view**, and the **Preview as** list.
+- **Who knows what,** in the index for DMs, below Members: the members, then one member's changes.
+- **A shared page read by a Player or a Viewer:** the read-only body, the panel without empty fields, the chip as words.
+- **In 4c:** secret blocks with their borders, labels, **Reveal…** and menus, **Add a secret** in the last row, `/secret`, **Make secret** in the bar, **Use an alias** and **Remove alias**, **Add a value only you see**, and the panel's two values.
+
+The browser tests take each new screen and state at 320, 360, 390 and 768 px and at 1,280 px, with an 80-character title, a 40-character display name and five chosen players, and fail on sideways overflow and a wrapped label.
+
+## 9. Logs
+
+Every event is one info line with IDs only, after its transaction commits ([Appendix E](#appendix-e-log-lines)): an audience change with its item, the audiences before and after and the number of readers, a duplicate, and in 4c an alias set or removed. A preview, a history read and **Who knows what** write nothing, and a save still writes no line. No line holds a title, an alias, a real name, a field value, a secret's text or a reader's display name. The log canaries add an alias, a real name, a DM-only value and a secret's text through every route.
+
+## 10. Where the code comes from
+
+**From RaccoonVTT at `282963d130ec`:** no file. Its model is followed as a pattern: one projection per viewer that every read path takes (`shared/project.ts`), a viewer that owns nothing for what the party sees (`server/http/playerView.ts`'s table display, here the `party` preview), and the twin test that drives two rooms differing only in what a player cannot see and checks the player's frames stay equal (`server/rooms/previews.twin.test.ts`, `previews.random.itest.ts`).
+
+**New in milestone 4:** the viewer functions, `hoard_forget_reader()`, the `reveals` table and policies, `server/audiences/`, the projection's audience output, history and **Who knows what** in `project.ts`, the preview's transaction in `server/campaigns/scope.ts`, the routes, the audience chip, picker, banner and screens, and the route catalog with the twin and canary tests.
+
+**New in milestone 4c:** the tables, the secret node in `shared/editor/`, the split and the anchors in `server/pages/secrets.ts`, true values in `server/pages/pages.ts` and `project.ts`, names in text in `server/pages/links.ts`, and the editor's secret blocks. Its dependencies, on the server only, since the client keeps sending JSON until milestone 5: `yjs` 13.6.33 (published 2026-09-23), `y-prosemirror` 1.3.7 (2025-07-03) and its peer `y-protocols` 1.0.6, each pinned exactly under `minimumReleaseAge`, with `lib0` in the lockfile. RaccoonVTT has none of them. Appendix A's probe loaded them under Node with no DOM.
+
+## 11. Hooks for later milestones
+
+[Appendix H](#appendix-h-hooks-for-later-milestones) says where images, co-editing, players' audiences and party pages, sessions, search, export and the v1 features hook into this note.
+
+## 12. Tests
+
+Milestone 3's suites and file names. Rows marked 4c belong to milestone 4c's commits.
+
+| Requirement | Test | Suite |
+| --- | --- | --- |
+| Schema | Applies twice to a fresh database and once to milestone 3's (`server/fixtures/schema-m3.sql`), the format stays 1, and the checks refuse an `author` page with readers, a `chosen` one without, readers on `dms` or `party`, 501 readers and a history row of another campaign's page. 4c: once to milestone 4's, and the checks of section 1's new tables | integration |
+| Migration | A milestone 3 database with DM and only-me pages, fields and links in two campaigns: after the run, every member, a departed one included, reads exactly the pages, fields and links they read before, and an old build's schema run afterwards gives a `party` page to no one | integration |
+| Catalog and no scope | `reveals`, and in 4c `page_secrets` and `page_true_values`, in `rls.itest.ts`, the viewer functions and `hoard_forget_reader()` checked as every definer is, the trigger attached to a temporary copy of `campaign_members` refused, and no scope reading none of the new rows | integration |
+| Page access | Random campaigns, roles, role changes, removals, rejoins, hand-overs, archives, trash states and pages of every audience against a model: R, O and W for every role, a Player and a Viewer writing nothing shared, the column grants refusing a DM's page made `author` and a Player's widened, a preview setting read as no one unless the actor is a DM, and after every step every reader list holding only current Players, an emptied `chosen` read as `dms` | property, integration |
+| Projection | From commit 1, grown in each commit: every output of `project.ts` for every viewer, each member, each Player previewed and the party, equals an independent model's, and a change confined to rows a viewer cannot read changes none of that viewer's outputs. 4c adds secrets, true values, the viewer's titles, Status marks and Other names, and `updatedAt` from readable parts | property, integration |
+| Twins | Every route in the catalog, for every viewer, against two databases that differ only in rows that viewer cannot read: the same status, body and headers but `Date`, with RaccoonVTT's twin pattern | property, integration |
+| Route catalog | Every route Fastify registers under `/api/` is in the twin test's catalog or on a list of routes that carry no page content, each with its reason, so a new route fails until it is placed | integration |
+| Canaries | Hidden titles, bodies, field values, sentences, reader IDs and history, and in 4c secret text, aliases' real names and DM-only values, in rows each viewer cannot read, found in no answer of any catalog route for that viewer | integration |
+| Sharing | The audience route as each role and another campaign's member, a widening, a narrowing, both, the same audience twice writing one change, `readers_changed`, an archive, **Undo**, a narrowing past the budget passing and a widening refused, the DMs' cap and budget counting shared pages, and a Player who reads shared pages counting only their own (D-261206-8, D-261206-30) | integration |
+| Read only | A Player and a Viewer at every write route of a page they read answer `403 read_only` and change nothing of its body, fields, links, audience or history, and at a page they cannot read `404 not_found` (SEC-03) | integration |
+| Trash | A shared page in the trash answers a Player and a Viewer `404`, leaves their lists, counts and menu, and stays out of their trash, while the DMs' trash is unchanged | integration |
+| Members | Leave, removal, each role change, hand-over, rejoin and account deletion take the account out of every reader list in the same transaction, write no history, raise no `updated_at`, and a share waiting for the lock is refused after a removal | integration, property |
+| Preview | For every random campaign, a preview as each Player equals that Player's own projection without their only-me pages, and as `party` a Viewer's without its own, through every previewable route. The header at every other route answers `400 previewing`, a non-DM's header reads nothing, a Player removed answers `409 not_a_player`, a DM demoted while a preview reads gets nothing from the next statement, and a write inside the transaction fails | property, integration |
+| History and Who knows what | Each change's row, DMs alone reading them, the party's changes counted for a Player who joined later, **Share again**, the 500 newest kept with a shifted clock and the trimmed pages' bytes set again | integration |
+| Duplicate | A narrow copy with new handles, readable targets linked, unreadable ones dead, page-wide fields, no readers or history, its cap, budgets and disk, and a save to the source while it copies. 4c: secrets and true values copied as only you, the alias kept | integration |
+| Names base | A stored list equal to the base written, equal to the sent list unwritten, any other `409 names_changed`, the store's one merge and its second refusal, and a copy's replay after another device's change merging, with a two-device model test | integration, property |
+| Held names across tabs | A name held before a tab adopts its epoch goes when another tab's sign-out is refused, in the store and the module's map (M4-HELD-CROSS-TAB) | unit, browser |
+| Device copies | A DM demoted to Player keeps a copy of a shared page read only, and one removed loses it. 4c: a demoted DM's copy holding a secret, an alias, a real name or a DM-only value is deleted with its words | unit, browser |
+| Secrets (4c) | Random DM documents with secrets split and spliced back equal to themselves, a reader's spliced document equal to the DM's without the secrets they cannot read, no `place` and no count to a reader, each check's bound, `deleted`, a secret left out kept at its index, the editor refusing any step that removes a secret but **Delete secret**, and anchors that resolve to `at` after each save and, after a Yjs update that deletes the block before one, to that block's place | property, integration, browser |
+| True values (4c) | Every title, Status mark, Other name and field value in every answer is the viewer's, a real name and a hidden Other name never matching for a viewer of the alias, a reveal to the party replacing the page-wide value, **Remove alias**, and a true value's change leaving the page's `updatedAt` | property, integration |
+| Names in text (4c) | The menu's `text`, a stored text normalized at a save, a properties write and a widening without a revision raised, its sentence rebuilt, and an editor sending the old text again normalized again | integration, unit |
+| Reveals (4c) | The audience route for each item, its history row and key, the chips' counts, and a reveal to a reader who cannot yet read the page | integration |
+| Saves | Section 6's randomized test, and in 4c the save with secrets past each bound and as a data error | property, integration |
+| Every route, every role | Each new route as DM, Player, Viewer, another campaign's member, signed out, with a made-up ID and previewing | integration |
+| Logs, CSRF | The canaries of section 9 through every new flow, and every new route that changes anything refusing a cross-site request and `text/plain` | integration |
+| Flows end to end | A DM shares a page with the party and with Bree, Bree reads it read only, the DM hides it again and undoes that, reads its history and **Who knows what**, previews as Bree and as a Viewer and goes back, and duplicates a page. 4c: the DM adds secrets with **Add a secret**, `/secret` and **Make secret**, deletes and undoes one, sets an alias and a DM-only Status, and reveals each to Bree, who sees only those | browser |
+| Narrow screens | Every state of Appendix C at the four widths and 1,280 px | browser |
+
+## 13. Build plan
+
+One commit per creation point, each with its tests, FEATURES.md, docs/operations.md where it changes and the assurance case's claims it makes true, from "must" to "does", with links. No commit adds a setting.
+
+**Milestone 4**, on the bookmark `m4-audiences`:
+
+1. `feat(db): page audiences and their history under row-level security`, with `readers`, the audience values, the viewer functions, R, O and W rewritten, the link rows' target filter, `reveals` with its policies and grants, `hoard_forget_reader()` and its trigger, the purge's trim, `hoard_page_bytes()` counting history, `createPage()` and `capOf()` by owner, `server/fixtures/schema-m3.sql` with the Schema, Migration, Catalog and no scope and Page access rows, and the Projection row grown to audiences seeded as the owner
+2. `feat(pages): share a page with the party or chosen players`, with `server/audiences/`, the audience route, its history rows and **Undo**, `read_only` for a readable page, the trash for O alone, `bodyRev` for writers, the page's audience output, the chip as a button, the picker with each Player, the readers' read-only page and words, the page's history in the panel, Day one's hint, the Twins, Route catalog and Canaries rows, and the Sharing, Read only, Trash and Members rows
+3. `feat(pages): see who knows what`, with the route, the screen in the index and **Share again**
+4. `feat(pages): preview a page as a player or a viewer`, with the preview header, its transaction, the banner and the list, and the Preview row
+5. `feat(pages): duplicate a page`
+6. `fix(pages): keep an Other name another device added when this one saves`, M4-NAMES-BASE
+7. `fix(pages): drop a held name when another tab's sign-out is refused`, M4-HELD-CROSS-TAB
+
+**Milestone 4c**, after milestone 4b, on its own bookmark:
+
+1. `feat(db): secrets and true values under row-level security`, with both tables, the link rows' sources, `body_ydoc`, history's new columns, the policies, the trigger grown, `hoard_page_bytes()` grown, and the Schema, Catalog and no scope and Page access rows grown
+2. `feat(secrets): keep secrets in a page that only their audience reads`, with the dependencies, the secret node, the whole-document check, the split, `deleted`, the anchors, the readers' secrets, the link sync per source, **Add a secret**, `/secret`, **Make secret**, **Delete secret**, the borders, excerpts and **Linked from** from secrets, **Duplicate** copying them, the demoted DM's copy, and the Secrets row
+3. `feat(pages): give a page an alias and a field a value only you see`, with the properties route's `alias`, `trueValues` and `trueNamesBase`, the viewer's titles, Status marks and Other names everywhere, the match's keys and `text`, names in text, the panel's values, **Duplicate** copying them, and the True values and Names in text rows
+4. `feat(reveals): reveal and hide again a secret, a real name or a field value`, with the route's `item`, the collapse, the panel on each item, the chips' counts, each item's history and **Who knows what** grown, and the Reveals row
+
+## 14. Choices the sources leave open
+
+Where the sources leave room and no owner decision was needed, the design chooses in these places, each explained where it is made: the 500 readers a list holds (1), a list kept as an array (1), the history's 128 bytes a change and 500 changes a page (7), the words of a widening before milestone 5 (5.2), a change of both directions counted as a widening (5.2), the same audience twice writing nothing (5.2), **Undo** after a share (5.2), the preview held in the tab's memory (5.4), **Who knows what** below Members and 100 entries at a time (5.5), the copy's " (copy)" (5.6), the secret's bounds (7), **Make secret** splitting a list and moving a table whole (5.9), a secret only you see restored by **Undo** after its deletion (5.9), a revealed real name keeping the alias as an Other name (5.10), and the chips' words (Appendix C). It adds **Share again** in **Who knows what**, beyond mvp.md's list.
+
+## 15. Decisions
+
+Decided as the owner would, from the sources and earlier decisions, on 2026-12-06. Each names what it rejected and why.
+
+- **D-261206-1. Milestone 4 splits in two: milestone 4 builds audiences on pages, and milestone 4c, after milestone 4b, builds secrets, alias names and DM-only field values.** Milestone 4 delivers the owner's first ask, a public and a private version of the DM's notes, with the projection, the property tests, **Preview as**, **Who knows what**, **Duplicate** and milestone 3's two follow-ups, in seven commits. Milestone 4c adds the finer grain in four, on the same tables, functions, panel and tests. Images stay milestone 4b, right after milestone 4 as D-261202-26 placed them, serving an image to readers of a page that uses it, and 4c adds a secret as a use. Rejected: one stack of eleven commits, past the nine one review carries well, with secrets as heavy as milestone 3's editor and device copies together. Also rejected: 4c before 4b, which reads out of order and breaks D-261202-26's "right after milestone 4". Also rejected: renaming images, which the brief keeps at 4b. Why: each stack ships something whole and stays reviewable, and the generic picker and history built for pages take the new items without rework.
+- **D-261206-2. An audience is a value and a list of readers on the item's own row, and `owner_id` says who writes.** Rejected: rows in an `audience_members` table, which every policy must join, with one table or one untyped key per kind of item, and an `audiences` table each item points to, a join for every page in every list. Why: each policy reads the row it checks, a list is bounded by the campaign's members, and keeping "who writes" in `owner_id` lets a shared page stay the DMs' without a new column.
+- **D-261206-3. Reader lists hold only current Players, kept so by a trigger, and are never put back.** Leaving, removal and any role change away from Player take an account out of every list, and an emptied `chosen` becomes `dms`. Rejected: keeping a departed player's places for a rejoin, which hands a removed person everything again through any later invite, and keeping them while filtering by role, a state the DM cannot see that comes back by itself. Why: "A removed member, or one whose role narrows, loses access at once" stays true after a rejoin, and **Who knows what** shows the DM what to share again.
+- **D-261206-4. Only you means every DM of the campaign**, the chip still saying **Only you** and the panel naming the other DMs, as D-261202-22 has it. Rejected: a DM's own audience apart from the other DMs. Why: mvp.md section 1 makes co-DMs equals who read each other's secrets.
+- **D-261206-5. R widens to party and chosen pages outside the trash, W stays who writes by owner, and a Player gains no write.** Rejected: letting a Player edit a page shared with them, which is milestone 6's party pages. Why: SEC-03 and milestone 3's split, built for this.
+- **D-261206-6. A write to a page its asker reads but cannot write answers `403 read_only`.** Rejected: `404 not_found`, which contradicts a page the asker just read, and `403 dm_only`, whose words promise a DM can. Why: the asker reads the page, so the refusal tells them nothing new, and D-261202-24 already words it for a role that writes nothing.
+- **D-261206-7. A link row reaches a reader who does not write its source only when its target is null or readable.** Rejected: leaving `page_links`' read policy on the source alone, which milestone 3 kept while only writers read a page's links. Why: Players now read DM pages, and a target's ID is a pointer to a page they cannot read, which the assurance case's "Things that point at a page" keeps from them even if a query outside `project.ts` slipped through.
+- **D-261206-8. The DMs' cap and byte budget follow `owner_id is null`, not `audience = 'dms'`.** Rejected: leaving `createPage()`'s count and `capOf()` on the audience, which lets shared pages escape the cap and checks a shared page's writes against a Player's 2 MiB. Why: who writes a page decides whose room it takes, as the trigger on `pages` already reads.
+- **D-261206-9. The database format stays 1, and the change keeps every stored value.** Rejected: raising the format, which matters only once a release has shipped, and rewriting `dms` and `author` to new names. Why: no release has shipped, the old values mean what they meant, and an older build fails closed on the new values.
+- **D-261206-10. Milestone 4 pushes nothing: a reader sees a change at their next read, and the words say so.** Rejected: a narrow push now, Server-Sent Events or a socket, which designs a second live channel's authorization, limits and reconnection a milestone before milestone 5's WebSocket and its checks, and polling, which mvp.md section 19 rules out. Why: the WebSocket is milestone 5's with its per-message checks, and words that promise "right away" before then would be false. Milestone 5 makes the reveal notice true and changes the words, and milestone 6 lists reveals under **New for you**.
+- **D-261206-11. Every change of an audience goes through one module, `server/audiences/`, which writes the history row in the same transaction, and a source test keeps every other file from writing an audience.** Until milestone 7, a row records its time and who made it and no session, and **Save for Session 12** waits for milestone 7's plan. Rejected: a trigger that writes history from any update, which records a member's departure as a hide and cannot tell a reveal from a collapse. Why: one path, as `project.ts` is one path for reads, with the history and the change committed together.
+- **D-261206-12. A history row counts 128 bytes against the DMs' budget, a narrowing never meets `409 page_space`, and the purge keeps the newest 500 changes a page.** Rejected: uncounted history, which grows without bound under a rate limit, and refusing a hide for space, which keeps a page shared because the campaign is full. Why: storage stays bounded and hiding always works.
+- **D-261206-13. Preview as keeps the DM as the actor and reads through viewer functions in the content policies, in one read-only transaction, on the same routes, with a header.** Rejected: setting the actor to the previewed player, which would read their only-me pages and let any slip write as them, a separate preview projection, which is not "the same server path", and rendering the preview from the DM's data on the device, which the assurance case forbids. Why: the preview then equals what the player's device receives by construction, minus only-me pages, and nothing it runs can write.
+- **D-261206-14. A chosen player reads "Shared with you", never who else it is shared with.** Rejected: naming the other readers, which tells Bree what the DM told Corin. Why: who else knows is part of what the DM reveals, and the DM can say it at the table.
+- **D-261206-15. `bodyRev` goes only to a writer.** Rejected: sending it to every reader, which in 4c counts secret edits a reader cannot see. Why: a reader never needs it, and a number that moves for hidden changes is a side channel.
+- **D-261206-16. Who knows what lists, per Player and for the party, the changes that gave or took access, newest first, each saying whether the member reads it now.** Rejected: a single list of current access, which loses "may remember" and grows with every shared page. Why: mvp.md asks for when, and what was hidden again matters as much as what is shared.
+- **D-261206-17. Duplicate is for a page's writers, starts as its maker's narrowest audience, and turns links its maker cannot read into plain text.** Rejected: letting a Player duplicate a DM page they read into their own pages, which copying text by hand already does, and copying reveals. Why: the assurance case's "Copies start narrow", and a link names only pages its writer reads.
+- **D-261206-18. A secret is a top-level block.** Rejected: secrets inside lists and tables, and inline secrets inside a paragraph. Why: a top-level block maps to one child of the body's Yjs fragment, so an anchor needs no ProseMirror mapping, and a block a player cannot see reads the same whether it sits between paragraphs or list items.
+- **D-261206-19. Milestone 4c builds `body_ydoc` at each save of a page with secrets and anchors each secret by a Yjs relative position, and keeps `at` beside it for reads.** Rejected: carrying JSON positions through whole-body saves until milestone 5, which must then rewrite every stored secret's anchor at each page's first open, with both forms alive for pages nobody opens. Why: milestone 5 builds on the stored state and anchors as they are, and the probe measured the build at 3.8 ms and a resolve at 3.2 ms for a body larger than 256 KiB (Appendix A).
+- **D-261206-20. A DM edits a page and its secrets in one document, which the server splits, and a save deletes a secret only by naming it.** Rejected: secrets edited apart from the body in this milestone, which needs a second revision check and anchors the editor cannot see, and deleting a secret a save leaves out, which lets a stale or broken save delete one. Why: one editor and one compare-and-set in the one-editor world of milestone 3, and the assurance case's "Deleting a secret is an action of its own".
+- **D-261206-21. A reader receives their secrets in order with their index and nothing else of where they sit, a secret revealed to the party reads as ordinary text, and one shared with chosen players shows them "Shared with you" with its border.** Rejected: a `place` counted over every secret, which shows how many hidden secrets sit at an index, and plain text for chosen readers too, which lets Bree read a private clue aloud by mistake. Why: no gap, marker or count, and mvp.md's ordinary text for the party.
+- **D-261206-22. Narrower values live in `page_true_values`, one table for real names and field values, and `page_fields` keeps its key.** Rejected: widening `page_fields`' key to `(page_id, key, audience)`, as milestone 3's Appendix H suggested, which leaves the title apart and makes every field read pick a row, and an alias column on `pages`, which every reader of the page would receive. Why: one table and one policy hide every narrower value, and the page row and `page_fields` keep meaning what every reader reads.
+- **D-261206-23. The alias is the page row's title and the real name a true value, and a new alias hides the real name from everyone but the DMs.** Rejected: the real name on the page row with the alias apart, which sends the real name to every reader of the page, and keeping current readers in the real name's audience, which makes an alias added late hide nothing. Why: the policies then keep the real name, and the step tells the DM who may remember.
+- **D-261206-24. A stored mention text is a name every reader of its target may read, normalized at each save and widening without raising a revision.** Rejected: storing the name as picked, which puts a real name in text every reader of the source receives, rewriting every page that names a page when its alias is set, which rewrites hundreds of bodies and meets every open editor, and a different text for each reader, which milestone 5's shared documents cannot carry. Why: what is stored is safe for every reader, a reader of the target still sees their own title from the link map, and milestone 5 replaces the save-time step with its own update when a name is hidden.
+- **D-261206-25. A real name or a value revealed to the party replaces the page-wide one, a revealed real name keeps the alias as an Other name when there is room, and a reveal to chosen players keeps both.** Rejected: keeping a page-wide value nobody can see again, and dropping the alias, by which players found the page. Why: a value with no reader is dead weight, and the `@` menu still finds "Harbormaster".
+- **D-261206-26. Secrets, true values, `body_ydoc` and history count against the DMs' budget, and a page holds 100 secrets of 64 KiB, in a DM's document of 512 KiB.** Rejected: budgets of their own, which a Player could not be refused by anyway, and no per-page bound. Why: D-261202-29's rule holds, since every DM reads every row it counts, and every collection has a bound.
+- **D-261206-27. In 4c a demoted DM's copy that holds a secret, an alias, a real name or a DM-only value is deleted at the page's next answer, with words.** Rejected: milestone 3's read-only copy with **Copy my text**, which keeps on the device what its reader no longer reads. Why: mvp.md section 19 drops what a device kept when its access narrows, and the typed text it loses was written as a DM.
+- **D-261206-28. M4-NAMES-BASE lands in milestone 4 as its own commit.** Rejected: waiting for 4c's properties. Why: D-261202-41 named milestone 4, and 4c's true Other names then take the same base.
+- **D-261206-29. M4-HELD-CROSS-TAB lands in milestone 4 as its own commit.** Rejected: leaving it to milestone 5, which replaces the copies. Why: milestone 5 keeps the sign-in epoch, and the fix is small.
+- **D-261206-30. OPUS-11's cap test stays with milestone 6.** Rejected: a test now, which cannot kill the mutant while no Player reads another owner's page. Why: neither milestone 4 nor 4c lets one, as section 7 says.
+- **D-261206-31. Delete secret is the only way a secret goes, after a confirm step, and Undo brings it back as only you.** Rejected: deleting a secret with the text around it, and bringing back its audience on Undo, which would re-share it without the DM choosing. Why: the assurance case's rule, and nothing reaches a wider audience by accident.
+- **D-261206-32. A page in the trash reads only to its writers by role.** Rejected: letting readers open a trashed shared page, which shows them its trash date and who deleted it. Why: a page a player cannot use does not exist for them, as mvp.md section 5 says.
+- **D-261206-33. The audience picker is the Reveal… panel of every item.** Rejected: a picker for pages and a panel for the rest. Why: the assurance case's "One audience picker everywhere".
+- **D-261206-34. A preview lasts across the campaign's screens in one tab, until Back to DM view or a reload.** Rejected: a preview of one page, which checks nothing of the lists and links around it, and a preview in the address, which a shared link or a reload would carry. Why: ux-pass.md's first moderated task is to check what a player sees, and a tab that never starts in a preview is the safe default.
+
+## Appendix A. Measured numbers
+
+**Yjs anchors**, measured on 2026-12-06 on the design machine with Node 26.12.1, `yjs` 13.6.33, `y-prosemirror` 1.3.7 and `prosemirror-model` 1.25.13, installed with `--ignore-scripts` in an empty folder outside the repository, over ProseMirror's basic schema, whose paragraphs and bold marks Hoard's schema shares. Each body is that many top-level paragraphs of 116 characters with a bold name. The build is `prosemirrorJSONToYDoc()`, the state `Y.encodeStateAsUpdate()`, the anchor `Y.createRelativePositionFromTypeIndex(fragment, n / 2, -1)` encoded, and the resolve a fresh `Y.Doc` given the state, then `Y.createAbsolutePositionFromRelativePosition()`, each the mean of 5 runs. `y-prosemirror` loaded with no DOM.
+
+| Paragraphs | Body JSON | Build | State | Anchor | Decode and resolve |
+| --- | --- | --- | --- | --- | --- |
+| 10 | 2,326 bytes | 0.52 ms | 2,035 bytes | 9 bytes | 0.22 ms |
+| 200 | 46,316 bytes | 0.77 ms | 41,287 bytes | 9 bytes | 0.54 ms |
+| 1,700 | 395,016 bytes | 3.76 ms | 358,487 bytes | 10 bytes | 3.20 ms |
+
+Deleting the block before an anchor at index n resolved it to n − 1, the deleted block's place, and inserting a block at the start then resolved it to n, one further on. Turning the fragment back into a ProseMirror document gave every block back. So a state takes about 0.9 bytes for each byte of the body's JSON, and a 256 KiB body builds and resolves in a few milliseconds.
+
+**For the build to measure**, as the app's role on a throwaway database with milestone 3's 5,000-page campaign of Appendix A, half its DM pages shared with the party and a tenth with chosen players: the index's counts, a type's list by name and by last change, the link map, **Linked from** for the page 1,904 pages link and the match query as a DM, a Player and a Viewer, before and after the new R and the link rows' target filter, each against milestone 3's medians. **Who knows what** for a Player with 2,500 changes. In 4c, a list by name with the viewer's title, and a save of a 256 KiB document with 100 secrets, against milestone 3's save. Commit 1 of each milestone records them in its As built, and a query past twice its milestone 3 median gets an index or a rewrite before the commit lands.
+
+## Appendix B. The schema's security SQL
+
+R, O and W are section 2's, written out in full in every policy that uses them. Milestone 4:
+
+```sql
+-- The preview a DM set for this transaction (section 5.4), '' when none.
+create or replace function hoard_preview() returns text language sql stable
+  as $$ select coalesce(current_setting('hoard.preview', true), '') $$;
+-- The account the content policies read for: the actor, or the Player a DM of the scope's campaign previews.
+-- Null for the party's preview, and for a preview anyone else set.
+create or replace function hoard_viewer_id() returns uuid language sql stable security definer
+  set search_path = pg_catalog, public, pg_temp
+  as $$ select case
+         when public.hoard_preview() = '' then public.hoard_account_id()
+         when public.hoard_preview() !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then null
+         when (public.hoard_role(public.hoard_campaign_id()) = 'dm') is not true then null
+         else (select m.account_id from public.campaign_members m
+                where m.campaign_id = public.hoard_campaign_id() and m.account_id = public.hoard_preview()::uuid
+                  and m.role = 'player') end $$;
+-- The role the content policies read for, on the same terms.
+create or replace function hoard_viewer_role() returns text language sql stable security definer
+  set search_path = pg_catalog, public, pg_temp
+  as $$ select case
+         when public.hoard_preview() = '' then public.hoard_role(public.hoard_campaign_id())
+         when (public.hoard_role(public.hoard_campaign_id()) = 'dm') is not true then null
+         when public.hoard_preview() = 'party' then 'viewer'
+         when public.hoard_viewer_id() is not null then 'player' end $$;
+
+drop policy if exists pages_read on pages;
+create policy pages_read on pages for select using (R);
+-- pages_make keeps milestone 3's text. pages_change (using and check) and pages_delete use W.
+-- fields_read keeps milestone 3's text, and fields_make, fields_change and fields_delete use W on p.
+
+drop policy if exists links_read on page_links;
+create policy links_read on page_links for select using (
+  campaign_id = (select hoard_campaign_id())
+  and exists (select 1 from pages p where p.campaign_id = page_links.campaign_id and p.id = page_links.source_page_id
+                and ((p.owner_id is null and (select hoard_viewer_role()) = 'dm')
+                  or (p.owner_id = (select hoard_account_id()) and (select hoard_preview()) = '')
+                  or page_links.target_page_id is null
+                  or exists (select 1 from pages t where t.campaign_id = page_links.campaign_id
+                                                    and t.id = page_links.target_page_id))));
+-- links_make, links_change and links_delete use W on the source, as in milestone 3.
+
+alter table reveals enable row level security;
+drop policy if exists reveals_read on reveals;
+create policy reveals_read on reveals for select using (
+  campaign_id = (select hoard_campaign_id()) and (select hoard_viewer_role()) = 'dm');
+drop policy if exists reveals_make on reveals;
+create policy reveals_make on reveals for insert with check (
+  campaign_id = (select hoard_campaign_id()) and by_id = (select hoard_account_id())
+  and exists (select 1 from pages p where p.campaign_id = reveals.campaign_id and p.id = reveals.page_id
+                and p.owner_id is null and (select hoard_can_write())
+                and (select hoard_role(hoard_campaign_id())) = 'dm'));
+
+-- Takes a Player who leaves, is removed or stops being a Player out of every reader list in the campaign,
+-- an emptied list falling back to only you (D-261206-3). It writes no history and no updated_at. It runs as the
+-- owner, so it refuses any table but campaign_members, and the app's role may not execute it.
+create or replace function hoard_forget_reader() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+begin
+  if tg_relid is distinct from 'public.campaign_members'::regclass then
+    raise exception 'hoard_forget_reader() runs only as the trigger on campaign_members' using errcode = 'insufficient_privilege';
+  end if;
+  if old.role is distinct from 'player' or (tg_op = 'UPDATE' and new.role = 'player') then
+    return null;
+  end if;
+  perform pg_advisory_xact_lock(public.hoard_campaign_lock(old.campaign_id));
+  update public.pages
+     set readers = array_remove(readers, old.account_id),
+         audience = case when audience = 'chosen' and cardinality(array_remove(readers, old.account_id)) = 0
+                         then 'dms' else audience end
+   where campaign_id = old.campaign_id and old.account_id = any(readers);
+  return null;
+end $$;
+drop trigger if exists campaign_member_forgotten on campaign_members;
+create trigger campaign_member_forgotten after delete or update of role on campaign_members
+  for each row execute function hoard_forget_reader();
+
+-- hoard_page_bytes(page) adds:  + coalesce((select count(*) * 128 from public.reveals r where r.page_id = p.id), 0)
+-- hoard_purge_due() adds:       union select campaign_id from public.reveals group by campaign_id, page_id
+--                                     having count(*) > 500
+-- hoard_purge_campaign(c), after its pages, deletes at most 5,000 changes past each page's newest 500, by `at`
+-- then `id`, and sets those pages' text_bytes again, reporting the count as changes_trimmed.
+
+-- In the grants block: pages gains update (audience, readers). reveals: select, and insert (campaign_id, page_id,
+-- id, item, from_audience, from_readers, to_audience, to_readers, by_id). The functions loop takes hoard_preview(),
+-- hoard_viewer_id() and hoard_viewer_role(), and the trigger loop revokes all on hoard_forget_reader().
+```
+
+Milestone 4c, beside the tables of section 1:
+
+```sql
+-- A secret or a true value: its page's R, then its own audience read as R reads a page's.
+create policy secrets_read on page_secrets for select using (
+  campaign_id = (select hoard_campaign_id())
+  and exists (select 1 from pages p where p.campaign_id = page_secrets.campaign_id and p.id = page_secrets.page_id)
+  and ((select hoard_viewer_role()) = 'dm'
+    or (audience = 'party' and (select hoard_viewer_role()) in ('player', 'viewer'))
+    or (audience = 'chosen' and (select hoard_viewer_role()) = 'player' and (select hoard_viewer_id()) = any(readers))));
+-- secrets_make, secrets_change and secrets_delete: campaign_id = scope and exists (pages p ... p.owner_id is null
+-- and W on p). page_true_values takes the same four with its own name.
+
+-- links_read adds, beside its exists on the source page:
+--   and (source_secret is null or exists (select 1 from page_secrets s
+--          where s.page_id = page_links.source_page_id and s.id = page_links.source_secret))
+--   and (source_value is null or exists (select 1 from page_true_values v
+--          where v.page_id = page_links.source_page_id and v.id = page_links.source_value))
+
+-- hoard_forget_reader() runs its update on page_secrets and on page_true_values too.
+-- hoard_page_bytes(page) adds each secret's octet_length(body::text), each true value's octet_length(value::text),
+-- and octet_length(body_ydoc).
+-- Grants: page_secrets select, delete, insert (every column), update (audience, readers, body, anchor, at, place,
+-- updated_at). page_true_values select, delete, insert (every column), update (value, keys, audience, readers,
+-- updated_at). page_links insert and update gain source_secret and source_value, pages update gains body_ydoc,
+-- and reveals insert gains secret_id and field_key.
+```
+
+## Appendix C. Screen states and words
+
+Every screen can also meet milestone 3's words. A page that answers `404` after it was hidden says milestone 3's "This page isn't available. It may have been deleted."
+
+| Screen | Primary action | States, with their words |
+| --- | --- | --- |
+| The chips, for a DM | None | **Only you**, **The party sees this page**, **Shared with Bree**, **Shared with Bree and Corin**, **Shared with 3 players**, each a button. 4c: "1 secret only you see", "2 secrets only you see", "1 shared with Bree", "Real name only you see", "1 value only you see", **Players see The Harbormaster** |
+| The chips, for a reader | None | **The party sees this page**, **Shared with you**, **Only me** for a Player's own page |
+| Who sees this, in the panel | None | For a DM: "Only you see this page.", "Only you and the other DMs see this page.", "Every player and Viewer sees this page.", "Bree, Corin and the DMs see this page." For a reader: "Every player in this campaign sees this page.", "The DM shared this page with you." History: "Shared with the party · Dec 6, 9:41 pm · Corin", "Hidden from Bree · Dec 7 · Bree may remember", "by a former member". None yet: "Not shared yet." |
+| The audience picker | **Share** or **Hide again** | "Who sees Mira Vell". **Only you**, "Only you see it." or "Only you and the other DMs see it." **The party**, "Every player and Viewer sees it." **Chosen players**, a box for each Player. Widening: "Bree sees it the next time Bree opens a page or comes back to the app. You can hide it again, but anyone who read it will remember." ("The party sees it the next time each player opens a page or comes back to the app. ...") Narrowing: "Hide Mira Vell from Corin? Anyone who already read it may remember it." No players: "No players yet. Invite them from Members." Done: "Shared with the party.", "Shared with Bree.", "Hidden from Corin.", each with **Undo**, then "Mira Vell is back as it was." Refused: "Bree isn't a player here any more. Pick again." **Cancel** |
+| Who knows what | None | "Who knows what", "What each player can read, and what was hidden from them again." Rows: "Bree · Player", "The party · every player and Viewer". A member's list: "Mira Vell · Shared with Bree · Dec 4 · reads it now", "The Docks · Shared with the party · Dec 2", "Ledger · Hidden from Bree · Dec 5 · may remember" with **Share again**. Empty: "Nothing is shared with Bree yet." More: **Show more** |
+| Preview as | The highlighted row | Menu: **Preview as…**. List: "Preview as", each Player, "A Viewer · what the party sees". No players: "No players yet. Preview as a Viewer to see what the party sees." |
+| The preview banner | **Back to DM view** | "Previewing as Bree. This is exactly what Bree sees. Editing is off while you preview", "Previewing as a Viewer. This is exactly what the party sees. Editing is off while you preview". Ended: "Bree isn't a player here any more, so the preview ended." |
+| Duplicate | None | Menu: **Duplicate**. Done: "Mira Vell (copy) is added." Refused: New page's words |
+| A write refused as read only | None | "You can read this page but not change it." |
+| Other names | as milestone 3 | A second refusal: "Other names changed on another device. Check them, then add yours again." |
+| Day one, step 2 | as milestone 3 | "Only you see a new page. Share it from the chip under its title when the party should read it." ("Only you and the other DMs see a new page. ...") |
+| Secrets (4c) | None | Labels **Only you**, **Shared with Bree**, **The party sees this**, and for a chosen reader "Shared with you". The last row: "Click any text to edit it. Type / for blocks, @ to link a page" with **Add text** and **Add a secret**. `/` row: "Secret". Bar: **Make secret**. A secret's menu: **Reveal…**, **Delete secret**, whose step reads "Delete this secret? Its reveal history goes with it." with **Delete secret**, a danger button, then "Secret deleted." with **Undo**. Past the page: "Bree sees this once Bree can read the page." Bounds: "This page holds 100 secrets, the most a page may hold.", "This secret is 70.2 KiB, over the 64 KiB a secret may hold." A demoted DM's copy: "You're not a DM here any more, so your unsaved changes to this page were deleted from this device." |
+| Alias and values (4c) | **Use alias** | **Use an alias**, "Title players see", placeholder "The Harbormaster", step: "Players who read Mira Vell see The Harbormaster from now on. Anyone who already read her name may remember it." **Remove alias**, step: "Players who read this page see Mira Vell from now on." **Add a value only you see**, a row "Status: Alive · Only you: Dead" |
+| Reveal… (4c) | **Reveal now** | "Reveal this secret", "Reveal her real name", "Reveal Status", with the picker's lines. Not yet readable: "Bree can't read this page yet, so Bree sees this once you share the page." |
+
+The words, beside ux-pass.md's glossary and milestone 3's:
+
+| Say | Not |
+| --- | --- |
+| Shared with you | Revealed to you, granted |
+| Hide again | Unshare, revoke, unreveal |
+| Alias, the title players see | Fake name, AKA |
+| Real name | True title |
+| A value only you see | True value, DM-only field |
+| Who knows what | Access report, permissions |
+
+## Appendix D. Error codes
+
+| Code | Status | When |
+| --- | --- | --- |
+| `read_only` | 403 | Milestone 3's, and now a write to a page its asker reads but cannot write |
+| `readers_changed` | 409 | An audience naming an account that is not a Player of the campaign, with `ids` |
+| `previewing` | 400 | `x-hoard-preview` on a route that does not read page content |
+| `not_a_player` | 409 | A preview of an account that is not a Player of the campaign |
+| `names_changed` | 409 | `otherNamesBase` or, in 4c, `trueNamesBase` that is not the stored list, with `names` |
+
+A secret past its bounds answers milestone 3's `page_too_big` with `part: "secret"` or `invalid_body`.
+
+## Appendix E. Log lines
+
+| Message | Fields |
+| --- | --- |
+| `audience changed` | `campaignId`, `pageId`, `accountId`, `item`, `from`, `to`, `readers` (a count), and in 4c `secretId` or `key` |
+| `page duplicated` | `campaignId`, `pageId`, `fromPageId`, `accountId` |
+| `alias set`, `alias removed` (4c) | `campaignId`, `pageId`, `accountId` |
+| `pages purged` | milestone 3's fields and `changesTrimmed`, written when any count is over 0 |
+
+## Appendix F. Departures from RaccoonVTT
+
+| Area | RaccoonVTT | Hoard | Why |
+| --- | --- | --- | --- |
+| The projection | `projectState(state, viewer)`, a function over the room's snapshot | Queries in `project.ts` under row-level security, with the viewer in the policies | Hoard keeps rows and filters them in Postgres (exploration.md section 7) |
+| What the party sees | A table display, a viewer that owns nothing | The `party` preview | The same idea, in the policies |
+| Secrets | Objects in the room's snapshot with a visibility, left out by the projection | Rows of their own with an audience, anchored by a Yjs position into the body's state | Milestone 5 sends every reader the same body bytes |
+| Twin tests | Two rooms in one process, ephemeral frames compared | Two databases, every catalog route compared over HTTP | Hoard's projection is SQL behind routes |
+| Delivery | Pushed over the socket at once | At the reader's next read until milestone 5 | D-261206-10 |
+
+## Appendix G. The assurance case's requirements
+
+| Requirement | Where it is met |
+| --- | --- |
+| What you can expect 1: a page, secret block, DM-only field value or true name outside a viewer's audience, and links, backlinks, counts and timestamps that point at it | Pages: sections 2 and 5.3. Secrets, values and names: 4c, sections 5.9 to 5.11. Search results: milestone 8. Notifications: milestone 5's live updates and v1. History: section 5.5 for DMs, version history v1. Exports: milestone 10. Notes: milestone 6. Log entries: milestone 7. Map pins and images: 4b and later |
+| What you can expect 2: only me | R's owner clause, which no preview reads (sections 2 and 5.4) |
+| What you can expect 3: a removed or narrowed member loses access at once | Section 5.1 and `hoard_forget_reader()` |
+| Authorization: an ID the request names, a member in an audience or a secret in an update, belongs to the campaign and the caller | Readers checked under the lock (5.2), secret IDs unique within their page (5.9) |
+| Reading and writing are separate rights (SEC-03) | Section 2, the Read only row |
+| A row the caller cannot read answers as a missing one | Section 5.13 |
+| Projection: links and mentions, an alias wherever its reader sees the title | Sections 5.10 and 5.11 |
+| Projection: backlinks per source block, a link inside a secret stays secret | Section 1's links, the link rows' read policy |
+| Projection: search per audience, a true name never matching | Milestone 8 for search. The menu's matches: section 5.10 |
+| Projection: mention suggestions, the quick switcher and stubs | Sections 5.3 and 5.10. The jump box: milestone 8 |
+| Projection: counts, tags, sort positions and activity | Section 5.3. Tags: v1. Activity: milestone 6 |
+| Projection: timestamps | `updatedAt` from readable parts (5.3) |
+| Projection: notifications, digests and emails | Milestone 5's live updates, then v1 |
+| Projection: history per audience | Section 5.5. Version history: v1 |
+| Projection: View as | Section 5.4 |
+| Projection: exports and printouts | Milestone 10 and v1, from each member's projection |
+| Projection: images | Milestone 4b, then 4c for secrets |
+| Projection: errors, limits and timing | Sections 5.13 and 7 |
+| Projection: presence, the shared document | Milestone 5. The body holds no marker of a secret: section 5.9 |
+| Projection: views built from other content | **Who knows what** for DMs (5.5). Homes and **New for you**: milestone 6 |
+| Projection: groupings and labels around hidden content | Counts per type under R (5.3). A field read by no one shows no label, and secret chips go to DMs alone (5.10, section 8) |
+| Projection: things that point at a page | The link rows' target filter (D-261206-7) and Status marks from the reader's value (5.10) |
+| Projection: copies kept on a device | Section 5.7 |
+| Edits: a player's edit cannot delete a secret | Section 5.9, with anchors for milestone 6's writers |
+| Edits: only a note's author changes its audiences | Milestone 6. Here only DMs change a DM page's audience (W) |
+| Edits: copies start narrow | Section 5.6 |
+| Edits: a spoiler check | v1, reading stored mention texts and plain text |
+| Live co-editing: audiences, roles and anchors in rows the server writes | Section 1 |
+| Live co-editing and WebSocket: a widened or narrowed audience starts or ends a subscription | Milestone 5 |
+| Secure design principles: one projection, an allowlist, the narrowest start, one picker, View as | Sections 5.3, 5.4 and 5.6, D-261206-33 |
+| Uploads and quotas: every collection has a bound | Section 7 |
+| Logs | Section 9 |
+| Security decision 1: a secret's place kept off the page body | Sections 1 and 5.9 |
+
+## Appendix H. Hooks for later milestones
+
+| Later work | Where it hooks in |
+| --- | --- |
+| Images (milestone 4b) | `asset_uses` rows follow `page_links`' pattern of handles per source, read under R, so an image serves to readers of a page that uses it. Milestone 4c adds `source_secret` to them as it does to links |
+| Co-editing (milestone 5) | `body_ydoc` is built on first open for a page without secrets, and kept as stored for one with them, whose anchors resolve as they are. Each secret gets a Yjs document of its own, built from its JSON. A connection syncs only the documents R and the secret's audience let its viewer read, and an audience change starts or ends subscriptions. A change reaches devices at once, the reveal notice shows, and the panel's widening words say "right away, with a notice". When a name becomes hidden, the server updates the stored mention texts that name it in each document, which replaces section 5.11's step at a save. `bodyRev` retires with the revision check |
+| Players (milestone 6) | A Player's pages gain **Me and the DM** (`dms` with an owner), **The party** and chosen players, and the check `(audience = 'author') = (owner_id is not null)` becomes `audience <> 'author' or owner_id is not null`. R already gives the DMs every audience but `author`. Only a page's owner changes its audience, which W already says. Party pages widen W for the party on those pages alone. A secret or a DM-only value on a Player's Character page counts against the DMs' budget through a count of its own, not the page's `text_bytes`, which its owner cannot read whole. OPUS-11's cap test. **New for you** reads `reveals`. Pins and favorites follow R |
+| Sessions (milestone 7) | `reveals` gains `session_id`. **Save for Session 12** puts the item on that session's plan, and the session's **Reveal** tab lists its changes |
+| Search (milestone 8) | The index keeps each page's public text, each secret and each true value apart, under their audiences, the jump box matches the viewer's keys, and **Mentioned without a link** reads only text the viewer reads |
+| Export (milestone 10) | A member's export is their projection. A DM's carries audiences, readers as placeholders and history. An import starts every page, secret and value as only you, but for the placeholders' reveals the assurance case allows |
+| v1 | The spoiler check lists stored mention texts and plain text that name hidden pages or real names. **Why can't Bree see this?** reads R's clauses. **Split into secrets**, folded secrets on the DM's phone, **Don't notify**, **Reset reveals**, which clears reader lists and history in a copy, and version history per audience |
