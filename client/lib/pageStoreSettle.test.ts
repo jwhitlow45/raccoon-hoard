@@ -246,7 +246,7 @@ test("an Other name left typed in its field counts as not stored, whether its ow
   s.dispatch({ type: "typeName", value: "Harbormaster" });
   s.dispatch({ type: "submitName" });
   await tick();
-  assert.deepEqual(writes[0]?.body, { otherNames: ["Harbormaster"] });
+  assert.deepEqual(writes[0]?.body, { otherNames: ["Harbormaster"], otherNamesBase: [] });
   writes[0]?.fail(new ApiError(400, "invalid_body", null, { field: "otherNames" }));
   await tick();
   assert.equal(s.snapshot().nameDraft?.value, "Harbormaster");

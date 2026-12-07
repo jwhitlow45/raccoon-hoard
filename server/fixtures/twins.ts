@@ -110,6 +110,12 @@ function shuffled<T>(rand: Rand, xs: readonly T[]): T[] {
 /** Text no other row, request or answer holds, so finding it anywhere means it came from its row. */
 const tag = () => randomBytes(5).toString("hex");
 
+/** A page's Other names in an answer's fields, as a names write sends them for its base. */
+function namesIn(fields: Record<string, unknown>): string[] {
+  const names = fields.other_names;
+  return Array.isArray(names) ? names.filter((n): n is string => typeof n === "string") : [];
+}
+
 /** Title words the world's pages share, so the menu's matches and the lists by name mix pages each viewer reads with pages they do not. */
 const WORDS = ["Mira", "Harbor", "Vault", "Saltmere", "Ledger", "Docks"] as const;
 
@@ -1300,6 +1306,9 @@ export async function sweep(run: TwinRun, c: TwinCase, b: SeedWorld, rand: Rand,
     const { a: read } = await run.call("GET /api/campaigns/:id/pages/:pageId", `/api/campaigns/${C}/pages/${id}`, v.reads);
     // A reader receives no revision (D-261206-15), so a save from one starts from none.
     const baseRev = read.statusCode === 200 ? (read.json<{ page: { bodyRev: number | null } }>().page.bodyRev ?? 0) : 0;
+    // A names write carries the list stored before it as its base (docs/design/m4-audiences.md, section 5.8): the list read
+    // here, then the first write's once it stored one.
+    const readNames = read.statusCode === 200 ? namesIn(read.json<{ page: { fields: Record<string, unknown> } }>().page.fields) : [];
     const save = (target: string) => {
       const handle = run.known(randomUUID());
       return { baseRev, saveId: run.known(randomUUID()), doc: doc(paragraph(text(`Saved ${tag()} `), mention(handle), text("."))), newLinks: { [handle]: target } };
@@ -1310,10 +1319,12 @@ export async function sweep(run: TwinRun, c: TwinCase, b: SeedWorld, rand: Rand,
     const key = placeField(type);
     const placeHidden = placesHidden[i % placesHidden.length]!;
     if (key) placesSent.add(placeHidden);
-    await run.call("POST /api/campaigns/:id/pages/:pageId/properties", `/api/campaigns/${C}/pages/${id}/properties`, writer(), key ? { fields: { [key]: [{ pageId: placeHidden }] } } : { otherNames: [`Name ${tag()}`] });
+    const named = [`Name ${tag()}`];
+    const { a: first } = await run.call("POST /api/campaigns/:id/pages/:pageId/properties", `/api/campaigns/${C}/pages/${id}/properties`, writer(), key ? { fields: { [key]: [{ pageId: placeHidden }] } } : { otherNames: named, otherNamesBase: readNames });
     await run.call("POST /api/campaigns/:id/pages/:pageId/properties", `/api/campaigns/${C}/pages/${id}/properties`, writer(), {
       title: `${pick(rand, WORDS)} renamed ${tag()}`,
       otherNames: [`Renamed ${tag()}`],
+      otherNamesBase: !key && first.statusCode === 200 ? named : readNames,
       ...(key ? { fields: { [key]: [{ pageId: placeSeen }] } } : {}),
     });
     await run.call("POST /api/campaigns/:id/pages/:pageId/type", `/api/campaigns/${C}/pages/${id}/type`, writer(), { type: type === "person" ? "character" : type === "character" ? "person" : type === "lore" ? "handout" : "lore" });
@@ -1336,7 +1347,7 @@ export async function sweep(run: TwinRun, c: TwinCase, b: SeedWorld, rand: Rand,
     assert.deepEqual([...placesSent].sort(), [...placesHidden].sort(), `${v.label}: every hidden place reached the properties route`);
   }
   for (const id of made) {
-    await run.call("POST /api/campaigns/:id/pages/:pageId/properties", `/api/campaigns/${C}/pages/${id}/properties`, writer(), { otherNames: [`Made ${tag()}`], fields: { location: [{ pageId: placeSeen }] } });
+    await run.call("POST /api/campaigns/:id/pages/:pageId/properties", `/api/campaigns/${C}/pages/${id}/properties`, writer(), { otherNames: [`Made ${tag()}`], otherNamesBase: [], fields: { location: [{ pageId: placeSeen }] } });
   }
 
   await reads(narrow ? targets : [...targets, ...made, ...copies], false);
