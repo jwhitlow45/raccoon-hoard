@@ -1,4 +1,4 @@
-import type { DeviceStore, Ticket } from "./deviceStore.ts";
+import { parseEpoch, type DeviceStore, type Ticket } from "./deviceStore.ts";
 
 /*
  * This tab's side of the sign-in epoch (docs/design/m3-pages.md, section
@@ -25,10 +25,17 @@ import type { DeviceStore, Ticket } from "./deviceStore.ts";
  * epoch as it last read it (`#known`), and when another tab's change takes
  * that one away, as a sign-out does even when the server then refuses it,
  * its listeners hear of it as they would of their own (M4-HELD-CROSS-TAB,
- * D-261206-29).
+ * D-261206-29). Such a tab cannot tell its own sign-in's session from
+ * another of the same account, so only another account's epoch, or none,
+ * takes the one it read away (OPUS-1).
  */
 
-/** Why this tab's epoch went: no epoch is stored now (`gone`), or another one is (`moved`), and whether this tab did it. */
+/**
+ * Why this tab's epoch went, or while it holds none the stored one it last
+ * read: no epoch is stored now, or the same session's under a new mark,
+ * which a sign-out the server refused publishes (`gone`), or another
+ * session's is (`moved`), and whether this tab did it.
+ */
 export type Lost = { why: "gone" | "moved"; local: boolean };
 
 export type EpochDeps = {
@@ -46,6 +53,12 @@ export class EpochKeeper {
    * epoch stored then is the sign-in it left, not one it holds anything for.
    */
   #known: string | null;
+  /**
+   * The epoch stored as this tab's own sign-in began, which no late signal
+   * makes `#known` again while that sign-in waits for its own: a signal
+   * sent before the sign-in still reads it (SOL-01).
+   */
+  #left: string | null = null;
   #count = 0;
   readonly #listeners = new Set<(lost: Lost) => void>();
 
@@ -81,6 +94,7 @@ export class EpochKeeper {
    */
   forsake(): void {
     this.#count++;
+    this.#left = this.#deps.store.epochRaw();
     this.#known = null;
     if (this.#mine === null) return;
     this.#mine = null;
@@ -95,7 +109,7 @@ export class EpochKeeper {
   async leave(ticket: Ticket, account: string): Promise<"left" | "stale"> {
     const result = await this.#deps.store.leave(ticket, account, () => ticket.count === this.#count);
     if (result === "stale") return "stale";
-    this.#known = this.#deps.store.epochRaw();
+    this.#read();
     if (result) this.#deps.post();
     return "left";
   }
@@ -108,7 +122,7 @@ export class EpochKeeper {
    */
   async adopt(ticket: Ticket, account: string, session: string): Promise<"adopted" | "stale" | "unavailable"> {
     const result = await this.#deps.store.adopt(ticket, account, session, () => ticket.count === this.#count);
-    if (result.kind !== "stale") this.#known = this.#deps.store.epochRaw();
+    if (result.kind !== "stale") this.#read();
     if (result.kind === "adopted") {
       this.#mine = result.epoch;
       if (result.changed) this.#deps.post();
@@ -129,7 +143,7 @@ export class EpochKeeper {
     this.#mine = null;
     this.#tell({ why: "gone", local: true });
     await this.#deps.store.retire();
-    this.#known = this.#deps.store.epochRaw();
+    this.#read();
     this.#deps.post();
   }
 
@@ -143,21 +157,49 @@ export class EpochKeeper {
   heard(): void {
     this.#count++;
     const now = this.#deps.store.epochRaw();
-    const known = this.#known;
-    this.#known = now;
-    const lost = this.#mine ?? known;
+    const holding = this.#mine !== null;
+    const lost = this.#mine ?? this.#known;
+    if (this.#left === null || now !== this.#left) this.#known = now;
     if (lost === null || now === lost) return;
+    const why = lossOf(lost, now, holding);
+    if (why === null) return;
     this.#mine = null;
-    this.#tell({ why: now === null ? "gone" : "moved", local: false });
+    this.#tell({ why, local: false });
   }
 
-  /** Tells `listener` each time this tab's epoch goes. Answers how to stop. */
+  /** Tells `listener` each time this tab's epoch goes, or while it holds none, the stored one it last read. Answers how to stop. */
   onLost(listener: (lost: Lost) => void): () => void {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
   }
 
+  /** This tab read storage itself, so what it knows is the stored epoch, and its own sign-in no longer waits. */
+  #read(): void {
+    this.#left = null;
+    this.#known = this.#deps.store.epochRaw();
+  }
+
   #tell(lost: Lost): void {
     for (const listener of [...this.#listeners]) listener(lost);
   }
+}
+
+/**
+ * How the epoch `lost` went, now that `now` is stored, or null when that
+ * is no loss to a tab that holds no epoch. The same session under a new
+ * mark means the epoch was retired between the two reads, as a sign-out
+ * the server refused does, so it went (`gone`) and no other sign-in came.
+ * A tab that holds none cannot tell its own sign-in's new session from
+ * another of the same account, as one another tab adopted for it after
+ * its binding failed, so that is no loss to it (OPUS-1).
+ */
+function lossOf(lost: string, now: string | null, holding: boolean): Lost["why"] | null {
+  if (now === null) return "gone";
+  const was = parseEpoch(lost);
+  const is = parseEpoch(now);
+  if (was !== null && is !== null && was.account === is.account) {
+    if (was.session === is.session) return "gone";
+    if (!holding) return null;
+  }
+  return "moved";
 }

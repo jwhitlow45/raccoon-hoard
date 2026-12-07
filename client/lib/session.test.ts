@@ -3,7 +3,7 @@ import { afterEach, test } from "node:test";
 import type { Account } from "#shared/accounts.ts";
 import { ApiError } from "./api.ts";
 import { device } from "./device.ts";
-import { accountChanged, accountFieldsChanged, addressConfirmed, loadSession, reloadAccount, sessionGeneration, sessionState as snapshot, signedIn, signedOut, signOutFailed } from "./session.ts";
+import { accountChanged, accountFieldsChanged, addressConfirmed, loadSession, onSignInMoved, reloadAccount, sessionGeneration, sessionState as snapshot, signedIn, signedOut, signOutFailed } from "./session.ts";
 import { accountDeleted, signOutDevice, signOutRotated } from "./signOut.ts";
 
 /**
@@ -264,5 +264,41 @@ test("a sign-out whose success is answered after a newer sign-in here still show
     const now = snapshot();
     assert.equal(now.status === "ready" && now.account, answer === 204 ? null : CORIN, String(answer));
     assert.equal(result, answer === 204 ? undefined : "refused");
+  }
+});
+
+test("a tab signed in with no epoch of its own follows the stored one it last read: the same account's new session is no takeover, another account's is, and none stored signs it out (M4-HELD-CROSS-TAB, OPUS-1, OPUS-3)", async () => {
+  // Outside a browser the tab adopts no epoch, as one whose binding failed. The epoch other tabs store is read through a stand-in.
+  await ready(BREE);
+  const { store, epochs } = device();
+  const epoch = (account: Account, session: string, mark: string) => JSON.stringify({ account: account.id, session, mark });
+  let stored: string | null = null;
+  store.epochRaw = () => stored;
+  let moved = 0;
+  const stop = onSignInMoved(() => moved++);
+  try {
+    const since = sessionGeneration();
+    stored = epoch(BREE, "11111111-1111-4111-8111-111111111111", "m1");
+    epochs.heard();
+    // Another tab reads the account again and adopts the cookie's newer session, which may be this tab's own.
+    stored = epoch(BREE, "22222222-2222-4222-8222-222222222222", "m2");
+    epochs.heard();
+    assert.equal(sessionGeneration(), since, "no takeover");
+    assert.equal(moved, 0);
+    // Another account signs in in another tab.
+    stored = epoch(CORIN, "33333333-3333-4333-8333-333333333333", "m3");
+    epochs.heard();
+    assert.equal(moved, 1, "taken over");
+    assert.equal(sessionGeneration(), since + 1);
+    const now = snapshot();
+    assert.equal(now.status === "ready" && now.account?.id, BREE.id, "still shown until the page stops");
+    // That sign-in signs out: this tab shows the device signed out.
+    stored = null;
+    epochs.heard();
+    const after = snapshot();
+    assert.equal(after.status === "ready" && after.account, null);
+  } finally {
+    stop();
+    delete (store as { epochRaw?: unknown }).epochRaw;
   }
 });

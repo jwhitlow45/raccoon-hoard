@@ -242,3 +242,63 @@ test("a tab that signed out, or whose adoption the device refused, hears nothing
   await b.adopt(b.ticket(), CORIN, S2);
   assert.deepEqual(lost.a, [{ why: "gone", local: true }]);
 });
+
+test("a sign-in whose binding failed, keeping the same account's older epoch, hears nothing when another tab adopts its own new session, and a sign-out after (OPUS-1)", async () => {
+  const { a, b, lost } = twoTabs();
+  await b.adopt(b.ticket(), BREE, S1);
+  // Tab A signs in as Bree again, under S2, and its binding fails: Bree's epoch for S1 stays.
+  a.forsake();
+  assert.equal(await a.leave(a.ticket(), BREE), "left");
+  // Tab B reads the account again and adopts the cookie's session, which is A's own.
+  assert.equal(await b.adopt(b.ticket(), BREE, S2), "adopted");
+  assert.deepEqual(lost.a, [], "no other sign-in took the device");
+  await b.retire();
+  assert.deepEqual(lost.a, [{ why: "gone", local: false }]);
+});
+
+test("a sign-in whose binding failed hears another account's sign-in replace the epoch it kept as moved (OPUS-3)", async () => {
+  const { a, b, lost } = twoTabs();
+  await b.adopt(b.ticket(), BREE, S1);
+  a.forsake();
+  assert.equal(await a.leave(a.ticket(), BREE), "left");
+  assert.equal(await b.adopt(b.ticket(), CORIN, S2), "adopted");
+  assert.deepEqual(lost.a, [{ why: "moved", local: false }]);
+});
+
+test("a late signal after this tab's own sign-in never makes the epoch it left known again, so another tab's adoption of the new sign-in is no takeover (SOL-01)", async () => {
+  const { a, b, lost } = twoTabs();
+  await b.adopt(b.ticket(), BREE, S1);
+  // Tab A signs in as Corin. A signal sent before it, as a storage event behind the channel's message, arrives after.
+  a.forsake();
+  a.heard();
+  assert.equal(await b.adopt(b.ticket(), CORIN, S2), "adopted");
+  assert.deepEqual(lost.a, [], "the new session is A's own sign-in's");
+});
+
+test("a refused sign-out in another tab heard only after its new mark is a loss, gone, not another sign-in, to a tab that holds the epoch and to one that holds none (M4-HELD-CROSS-TAB)", async () => {
+  const storage = new MemoryStorage();
+  const store = new DeviceStore({ storage: () => storage, lock: new QueueLock().lock, mark: testMark });
+  // Signals are delivered by hand here, so both reach the tabs only after the new mark.
+  const a = new EpochKeeper({ store, post: () => undefined });
+  const b = new EpochKeeper({ store, post: () => undefined });
+  await a.adopt(a.ticket(), BREE, S1);
+  await b.adopt(b.ticket(), BREE, S1);
+  const c = new EpochKeeper({ store, post: () => undefined });
+  const lost = { a: [] as Lost[], c: [] as Lost[] };
+  a.onLost((l) => lost.a.push(l));
+  c.onLost((l) => lost.c.push(l));
+  await b.retire();
+  assert.equal(await b.adopt(b.ticket(), BREE, S1), "adopted");
+  a.heard();
+  c.heard();
+  a.heard();
+  c.heard();
+  assert.deepEqual(lost, { a: [{ why: "gone", local: false }], c: [{ why: "gone", local: false }] });
+});
+
+test("a tab that holds its epoch hears another tab's sign-in as the same account under a new session as moved, as milestone 3 had it", async () => {
+  const { a, b, lost } = twoTabs();
+  await a.adopt(a.ticket(), BREE, S1);
+  await b.adopt(b.ticket(), BREE, S2);
+  assert.deepEqual(lost.a, [{ why: "moved", local: false }]);
+});

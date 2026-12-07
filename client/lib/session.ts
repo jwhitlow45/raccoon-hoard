@@ -224,7 +224,7 @@ function tellAdopted(): void {
 
 const movedListeners = new Set<() => void>();
 
-/** Tells `listener` when another tab's sign-in replaced this tab's epoch, after the sign-in it began under ended here. */
+/** Tells `listener` when another tab's sign-in replaced this tab's epoch, or while it holds none the stored one it last read, after the sign-in it began under ended here. */
 export function onSignInMoved(listener: () => void): () => void {
   movedListeners.add(listener);
   return () => movedListeners.delete(listener);
