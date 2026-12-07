@@ -1,0 +1,170 @@
+import assert from "node:assert/strict";
+import diagnostics from "node:diagnostics_channel";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { after, before, describe, test } from "node:test";
+import type { FastifyInstance, RouteOptions } from "fastify";
+import { buildApp } from "../app.ts";
+import { TWIN_ROUTES } from "../fixtures/twins.ts";
+import { FakeTransport } from "../fixtures/mailFakes.ts";
+import { deadPool, testConfig } from "../testing.ts";
+
+/**
+ * The route catalog (docs/design/m4-audiences.md, section 12's Route
+ * catalog row, OPUS-21): every route Fastify registers, read from the
+ * built app, is in the twin test's catalog (server/fixtures/twins.ts's
+ * `TWIN_ROUTES`, which server/http/twins.prop.itest.ts calls for every
+ * viewer) or on the list below of routes that carry no page content, each
+ * with its reason, or is a file of the client's build. A route added
+ * anywhere then fails here until it is placed, and an entry whose route is
+ * gone fails too. The app is built with email and without, since some
+ * routes exist only on one, and with a small build of files.
+ *
+ * The routes come from an `onRoute` hook that Fastify's
+ * `fastify.initialization` diagnostics channel lets a test add before
+ * `buildApp()` registers anything, so the list is what the app holds and
+ * not what a test expects it to.
+ */
+
+/** A GET route and the HEAD route Fastify adds beside it, for the same reason. */
+const read = (route: string, why: string): Array<[string, string]> => [
+  [`GET ${route}`, why],
+  [`HEAD ${route}`, why],
+];
+
+const ACCOUNT = "the account's own record, never a campaign's";
+const SESSIONS = "the account's own sessions";
+const SIGN_IN = "signing in or up, before any campaign is read";
+const EMAIL = "an email link's own state, before any campaign is read";
+const CAMPAIGN = "a DM's change to the campaign itself, answered with the campaign's name, state and member count, or 204";
+const MEMBERS =
+  "members by display name and role, and a DM's held seats, which come from departure rows alone (docs/design/m3-pages.md, section 5.11). A leave, removal or role change takes reader lists and only-me pages as Appendix I says, which the Members row checks, and answers 204, the member, or a refusal decided on membership alone";
+const INVITES = "a campaign's invites, read and made by its DMs, or redeemed by their holder, naming the campaign and a role";
+
+/**
+ * Every route that carries no page content, with why. A route here answers
+ * nothing a page row decides, so the twin test need not call it, though it
+ * reads a few of the GETs for each viewer to check that none holds a
+ * canary.
+ */
+const NO_PAGE_CONTENT = new Map<string, string>([
+  ...read("/healthz", "the database's state, never a row"),
+  ...read("/api/config", "the server's settings, which the sign-in screens read"),
+  ...read("/api/account", ACCOUNT),
+  ["POST /api/account/name", ACCOUNT],
+  ["POST /api/account/password", ACCOUNT],
+  ["POST /api/account/email", ACCOUNT],
+  ["DELETE /api/account", `${ACCOUNT}. Deleting it takes its only-me pages and answers 204, or 409 only_dm naming the campaigns it alone runs`],
+  ["DELETE /api/session", SESSIONS],
+  ...read("/api/sessions", SESSIONS),
+  ["DELETE /api/sessions/:id", SESSIONS],
+  ["POST /api/sessions/sign-out-others", SESSIONS],
+  ["POST /api/sign-in", SIGN_IN],
+  ["POST /api/sign-up", SIGN_IN],
+  ["POST /api/sign-up/finish", SIGN_IN],
+  ["POST /api/sign-up/invite", SIGN_IN],
+  ["POST /api/sign-up-invites/check", SIGN_IN],
+  ["POST /api/email-links/check", EMAIL],
+  ["POST /api/password/reset", EMAIL],
+  ["POST /api/password/forgot", EMAIL],
+  ["POST /api/email/confirm", EMAIL],
+  ["POST /api/email/confirm/send", EMAIL],
+  ...read("/api/campaigns", "the account's campaigns by name and role, read in account scope, where no page is"),
+  ["POST /api/campaigns", "a new campaign, which holds no page yet"],
+  ["POST /api/campaigns/:id/name", CAMPAIGN],
+  ["POST /api/campaigns/:id/archive", CAMPAIGN],
+  ["POST /api/campaigns/:id/reopen", CAMPAIGN],
+  ["DELETE /api/campaigns/:id", `${CAMPAIGN}. Deleting it takes its pages with it, after the typed name matches`],
+  ...read("/api/campaigns/:id/members", MEMBERS),
+  ["POST /api/campaigns/:id/members/:accountId/role", MEMBERS],
+  ["DELETE /api/campaigns/:id/members/:accountId", MEMBERS],
+  ["POST /api/campaigns/:id/leave", MEMBERS],
+  ["DELETE /api/campaigns/:id/held-seats/:departureId", `${MEMBERS}. Freeing a seat answers 204 whatever it found (server/http/seats.itest.ts)`],
+  ...read("/api/campaigns/:id/invites", INVITES),
+  ["POST /api/campaigns/:id/invites", INVITES],
+  ["POST /api/campaigns/:id/invites/email", INVITES],
+  ["POST /api/campaigns/:id/invites/:inviteId/code", INVITES],
+  ["DELETE /api/campaigns/:id/invites/:inviteId", INVITES],
+  ["POST /api/campaign-invites/check", INVITES],
+  ["POST /api/campaign-invites/join", INVITES],
+]);
+
+type Registered = { key: string; staticFile: boolean };
+
+/**
+ * Every route an app holds, as `METHOD /path`, with whether it is one of
+ * the build's files, which server/http/static.ts marks. `extra` runs on the
+ * new app before anything else, as a route added by any module would.
+ */
+async function registeredRoutes(build: () => Promise<FastifyInstance>, extra?: (app: FastifyInstance) => void): Promise<Registered[]> {
+  const seen: RouteOptions[] = [];
+  const listen = (message: unknown) => {
+    const { fastify } = message as { fastify: FastifyInstance };
+    fastify.addHook("onRoute", (route) => void seen.push(route));
+    extra?.(fastify);
+  };
+  diagnostics.subscribe("fastify.initialization", listen);
+  let app: FastifyInstance;
+  try {
+    app = await build();
+  } finally {
+    diagnostics.unsubscribe("fastify.initialization", listen);
+  }
+  // The static files' mark is set by a later onRoute hook on the same options, so it is read once the app is ready.
+  await app.ready();
+  await app.close();
+  return seen.flatMap((r) => (Array.isArray(r.method) ? r.method : [r.method]).map((m) => ({ key: `${m} ${r.url}`, staticFile: r.config?.staticFile === true })));
+}
+
+/** Routes in neither list, and not a file of the build. */
+function unplaced(routes: readonly Registered[]): string[] {
+  const twins = new Set<string>(TWIN_ROUTES);
+  return [...new Set(routes.filter((r) => !r.staticFile && !twins.has(r.key) && !NO_PAGE_CONTENT.has(r.key)).map((r) => r.key))].sort();
+}
+
+let dist: string;
+const builds = {
+  plain: () => buildApp({ config: testConfig(), pool: deadPool(), dist }),
+  email: () => buildApp({ config: testConfig({ DEV_MAIL_DIR: "unused-with-a-test-transport", PUBLIC_ORIGIN: "https://hoard.example.com" }), pool: deadPool(), dist, transport: new FakeTransport() }),
+};
+
+before(() => {
+  dist = mkdtempSync(path.join(tmpdir(), "hoard-routes-"));
+  mkdirSync(path.join(dist, "assets"));
+  mkdirSync(path.join(dist, "fonts"));
+  writeFileSync(path.join(dist, "index.html"), "<!doctype html>");
+  writeFileSync(path.join(dist, "assets", "index-AbCdEf12.js"), "");
+  writeFileSync(path.join(dist, "fonts", "InterVariable-0123abcd.woff2"), "");
+});
+
+after(() => {
+  rmSync(dist, { recursive: true, force: true });
+});
+
+describe("the route catalog", () => {
+  test("every route the app registers, with email and without, is in the twin catalog, carries no page content with its reason, or is a file of the build", async () => {
+    const routes = [...(await registeredRoutes(builds.plain)), ...(await registeredRoutes(builds.email))];
+    assert.deepEqual(unplaced(routes), []);
+    for (const [key, why] of NO_PAGE_CONTENT) assert.ok(why.length > 20, `${key} has its reason`);
+    const files = routes.filter((r) => r.staticFile);
+    assert.ok(files.length >= 6, "the build's files are found by their mark");
+    for (const r of files) assert.match(r.key, /^(GET|HEAD) \/(index\.html|assets\/|fonts\/|$)/, `${r.key} is a file of the build`);
+  });
+
+  test("every entry names a route the app registers, and none is on both lists", async () => {
+    const keys = new Set([...(await registeredRoutes(builds.plain)), ...(await registeredRoutes(builds.email))].map((r) => r.key));
+    for (const key of [...TWIN_ROUTES, ...NO_PAGE_CONTENT.keys()]) assert.ok(keys.has(key), `${key} is registered`);
+    for (const key of TWIN_ROUTES) assert.ok(!NO_PAGE_CONTENT.has(key), `${key} is on one list`);
+  });
+
+  test("a route added anywhere fails until it is placed, a GET with its HEAD", async () => {
+    const routes = await registeredRoutes(builds.plain, (app) => {
+      void app.register(async (r) => {
+        r.get("/api/campaigns/:id/pages/:pageId/new-view", async () => ({}));
+        r.post("/api/account/new-thing", async () => ({}));
+      });
+    });
+    assert.deepEqual(unplaced(routes), ["GET /api/campaigns/:id/pages/:pageId/new-view", "HEAD /api/campaigns/:id/pages/:pageId/new-view", "POST /api/account/new-thing"]);
+  });
+});

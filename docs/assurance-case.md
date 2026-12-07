@@ -1000,8 +1000,20 @@ fields and links, the lists, the counts, the matches, the previews,
 **Linked from** and the trash, with an independent model of who reads what, for every
 member of random campaigns, and finds that a change to rows a member
 cannot read changes none of that member's answers
-([project.prop.itest.ts](../server/pages/project.prop.itest.ts)). Beside
-the content itself, these must not leak:
+([project.prop.itest.ts](../server/pages/project.prop.itest.ts)). The
+same holds through the routes: every route that carries page content is
+called as each DM, each Player, a Viewer, a member who left and no
+session, against two databases that differ only in rows that viewer
+cannot read, and gives the same status, body and headers but `Date`, and
+the same spend against every rate limit. No answer holds a title, body,
+field value, sentence, page ID, reader ID or history row planted in those
+rows, and a route Fastify registers that is neither in that test nor on
+the list of routes that carry no page content, each with its reason,
+fails the suite ([twin test](../server/http/twins.prop.itest.ts),
+[harness](../server/fixtures/twins.ts),
+[route catalog](../server/http/routes.itest.ts), OPUS-21 and OPUS-22 in
+[m4-audiences.md](design/m4-audiences.md#12-tests)). Beside the content
+itself, these must not leak:
 
 - **Links and mentions.** A link or mention in a body or a field holds a
   random handle, and the page ID it names sits in a row of its own, which

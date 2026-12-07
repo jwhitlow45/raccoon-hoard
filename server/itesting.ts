@@ -3,6 +3,8 @@ import { verify } from "@node-rs/argon2";
 import type { FastifyInstance } from "fastify";
 import pg from "pg";
 import { DEFAULT_HASHING_QUEUE, PasswordHasher, type HashingQueue } from "#core/server/passwords.ts";
+import { sha256 } from "#core/server/tokens.ts";
+import { nameKeys } from "#shared/pages.ts";
 import { mailQueueOf } from "./app.ts";
 import { hashPassword } from "./auth/passwords.ts";
 import { DEVELOPMENT_SECRET_KEY, loadConfig, type Config } from "./config.ts";
@@ -403,4 +405,98 @@ export function linkToken(mail: OutgoingMail | undefined, path: string, name = "
 export async function mailSettled(app: FastifyInstance): Promise<void> {
   await new Promise((resolve) => setImmediate(resolve));
   await mailQueueOf(app)?.idle();
+}
+
+/**
+ * A campaign world as the twin test seeds it, row for row, into each of
+ * its two databases (docs/design/m4-audiences.md, section 12, Twins). Every
+ * ID, time, revision and counted byte is the world's own, never a default
+ * of the database, so two databases seeded from one world hold the same
+ * rows, and a twin seeded from a changed copy differs only where the copy
+ * does.
+ */
+export type SeedWorld = {
+  accounts: Array<{ id: string; email: string; displayName: string }>;
+  /** Signed-in devices, by the token their cookie holds. */
+  sessions: Array<{ id: string; account: string; token: string }>;
+  campaigns: Array<{ id: string; name: string; createdBy: string; createdAt: Date }>;
+  members: Array<{ campaign: string; account: string; role: "dm" | "player" | "viewer"; joinedAt: Date }>;
+  /** Members who left, whose only-me pages wait for the purge (docs/design/m3-pages.md, section 5.11). */
+  departures: Array<{ campaign: string; account: string; id: string; departedAt: Date }>;
+  pages: SeedPage[];
+  fields: Array<{ campaign: string; page: string; key: string; value: unknown; matchKeys: string[] | null; updatedAt: Date }>;
+  links: Array<{ campaign: string; source: string; id: string; part: string; target: string | null; sentence: string; at: number; len: number; detachedAt: Date | null }>;
+  reveals: Array<{ campaign: string; page: string; id: string; from: string; fromReaders: string[]; to: string; toReaders: string[]; by: string | null; seq: number; at: Date }>;
+};
+
+export type SeedPage = {
+  id: string;
+  campaign: string;
+  type: string;
+  title: string;
+  audience: "dms" | "party" | "chosen" | "author";
+  owner: string | null;
+  /** Current Players of the campaign, each once, for `chosen` alone. */
+  readers: string[];
+  createdBy: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+  body: unknown;
+  bodyRev: number;
+  textBytes: number;
+  trashedAt: Date | null;
+  trashedBy: string | null;
+};
+
+/**
+ * Seeds a world as the owner, past the policies, in the order its foreign
+ * keys need. A session expires 180 days on and was last used now, so no
+ * request slides or touches it while a test runs. Each page's title keys
+ * are `nameKeys()` of its title, as the routes store them.
+ */
+export async function seedWorld(owner: pg.Pool, world: SeedWorld): Promise<void> {
+  for (const a of world.accounts) await owner.query("insert into users (id, email, display_name, password_hash) values ($1, $2, $3, 'not-a-hash')", [a.id, a.email, a.displayName]);
+  for (const s of world.sessions) {
+    await owner.query("insert into auth_sessions (id, user_id, token_hash, device_label, expires_at) values ($1, $2, $3, 'Test device', now() + interval '180 days')", [
+      s.id,
+      s.account,
+      sha256(s.token),
+    ]);
+  }
+  for (const c of world.campaigns) await owner.query("insert into campaigns (id, name, created_by, created_at) values ($1, $2, $3, $4)", [c.id, c.name, c.createdBy, c.createdAt]);
+  for (const m of world.members) await owner.query("insert into campaign_members (campaign_id, account_id, role, joined_at) values ($1, $2, $3, $4)", [m.campaign, m.account, m.role, m.joinedAt]);
+  for (const d of world.departures) {
+    await owner.query("insert into page_owner_departures (campaign_id, account_id, id, departed_at) values ($1, $2, $3, $4)", [d.campaign, d.account, d.id, d.departedAt]);
+  }
+  for (const p of world.pages) {
+    await owner.query(
+      `insert into pages (id, campaign_id, type, title, title_keys, audience, owner_id, readers, created_by, created_at, updated_at, body, body_rev, text_bytes, trashed_at, trashed_by)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+      [p.id, p.campaign, p.type, p.title, nameKeys(p.title), p.audience, p.owner, [...p.readers].sort(), p.createdBy, p.createdAt, p.updatedAt, JSON.stringify(p.body), p.bodyRev, p.textBytes, p.trashedAt, p.trashedBy],
+    );
+  }
+  for (const f of world.fields) {
+    await owner.query("insert into page_fields (campaign_id, page_id, key, value, match_keys, updated_at) values ($1, $2, $3, $4, $5, $6)", [
+      f.campaign,
+      f.page,
+      f.key,
+      JSON.stringify(f.value),
+      f.matchKeys,
+      f.updatedAt,
+    ]);
+  }
+  for (const l of world.links) {
+    await owner.query(
+      `insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, detached_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [l.source, l.id, l.campaign, l.part, l.target, l.sentence, l.at, l.len, l.detachedAt],
+    );
+  }
+  for (const r of world.reveals) {
+    await owner.query(
+      `insert into reveals (campaign_id, page_id, id, item, from_audience, from_readers, to_audience, to_readers, by_id, seq, at)
+       values ($1, $2, $3, 'page', $4, $5, $6, $7, $8, $9, $10)`,
+      [r.campaign, r.page, r.id, r.from, [...r.fromReaders].sort(), r.to, [...r.toReaders].sort(), r.by, r.seq, r.at],
+    );
+  }
 }
