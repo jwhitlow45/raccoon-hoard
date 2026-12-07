@@ -139,7 +139,8 @@ export const HARMLESS_SETTINGS: Readonly<Record<string, string>> = {
   default_tablespace: NO_TABLES,
   default_toast_compression: NO_TABLES,
   default_text_search_config: "the text search functions without a configuration, which no query of the app's calls",
-  default_transaction_deferrable: "serializable read-only transactions only, and the isolation level is pinned and no BEGIN names another",
+  // A previewed read begins read only, at the pinned level, so this still moves nothing (server/source.test.ts).
+  default_transaction_deferrable: "serializable read-only transactions only, and the isolation level is pinned and no BEGIN or SET TRANSACTION names another, a previewed read's read-only one included",
   escape_string_warning: "warns only while standard_conforming_strings is off, which is pinned on",
   icu_validation_level: "CREATE COLLATION and CREATE DATABASE only, which the app never runs",
   lc_monetary: NO_LOCALE_FORMATS,

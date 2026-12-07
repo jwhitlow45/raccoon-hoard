@@ -1112,7 +1112,31 @@ itself, these must not leak:
   [tests](../server/pages/history.itest.ts),
   [route tests](../server/http/audiences.itest.ts)).
 - **View as**, which uses the same server path as the player's own device,
-  minus that player's "only me" notes and journal.
+  minus that player's "only me" notes and journal. A DM's **Preview as**
+  sends a header naming a Player or the party, which one global hook lets
+  through only to the routes that read page content and answers anywhere
+  else with `400 previewing` before the route runs. Those routes read it
+  in one transaction begun read only at read committed, as the Player's
+  own reads run, through the same projection, with the content policies'
+  viewer functions reading for the Player or the party, so the answer is
+  the Player's own without any only-me page, with `canEdit` false and no
+  revision, and the party's a Viewer's. Anyone but a DM of the campaign
+  meets `403 dm_only`, an account that is no Player now `409
+  not_a_player`, a write inside the transaction fails, and a DM demoted
+  between two of its statements reads nothing from the next on. A
+  previewed answer changes only the preview's view: the tab's role, its
+  device copies and their marks read only answers sent without the
+  header, an answer sent before the preview started or ended is dropped,
+  and every queued write and the copies' sender wait while it lasts
+  ([preview.ts](../server/http/preview.ts),
+  [scope.ts](../server/campaigns/scope.ts),
+  [tests](../server/http/preview.itest.ts),
+  [random checks against the Player's own answers](../server/http/preview.prop.itest.ts),
+  [twins](../server/http/twins.prop.itest.ts),
+  [the projection's](../server/pages/project.prop.itest.ts),
+  [the tab's preview](../client/lib/preview.ts),
+  [unit tests](../client/lib/preview.test.ts),
+  [browser tests](../e2e/preview.e2e.ts)).
 - **Exports and printouts.** A member's export is their own projection. A
   DM's campaign export carries nothing a player marked "only me", and
   no member's email address, password hash, session, invite or token.

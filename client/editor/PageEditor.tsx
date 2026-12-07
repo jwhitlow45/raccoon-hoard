@@ -120,6 +120,12 @@ export type PageEditorProps = {
   /** The page's key for text kept in this tab (client/lib/keptText.ts), which this editor shows when it opens. */
   keepKey: string;
   /**
+   * Whether a page shown read only shows a copy this device keeps of it.
+   * False while the tab previews (docs/design/m4-audiences.md, section 5.4,
+   * OPUS-27): the copy is the DM's, whose own view shows it again.
+   */
+  copies?: boolean;
+  /**
    * Keeps what this editor held unsaved as it closes, for the page's next
    * editor, or drops the page's entry (null), under the sign-in the editor
    * opened under, which an ended one never is (M3C-ASTRA-01, M3C-ASTRA-08).
@@ -159,7 +165,7 @@ function copyHeld(pageId: string): boolean {
   return account !== null && readCopy(account, pageId) !== null;
 }
 
-export default function PageEditor({ page: latest, campaignId, canEdit, readOnly, narrow, store, read, saveBody, beforeClose, onStatus, campaignMoved, keepKey, keep, calls, canCreate, audience, restore = null, trashLine }: PageEditorProps) {
+export default function PageEditor({ page: latest, campaignId, canEdit, readOnly, narrow, store, read, saveBody, beforeClose, onStatus, campaignMoved, keepKey, copies = true, keep, calls, canCreate, audience, restore = null, trashLine }: PageEditorProps) {
   // The sign-in this editor opened under: what it keeps is that sign-in's, and nothing of it outlives it (M3C-ASTRA-08).
   const [signIn] = useState(sessionGeneration);
   // The page's link map and the links made here, which every view of a link reads (section 5.7), and its previews (section 5.8).
@@ -540,8 +546,8 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   // A page shown read only that keeps a copy says so, with its text to copy or discard.
   useEffect(() => {
     const account = accountId();
-    setReadCopy(canEdit || account === null ? null : readCopy(account, latest.id));
-  }, [canEdit, latest.id]);
+    setReadCopy(canEdit || account === null || !copies ? null : readCopy(account, latest.id));
+  }, [canEdit, latest.id, copies]);
 
   // A newer body the page screen read, as it does when the tab is shown again, loads here, so a laptop left open meets
   // no conflict at its first keystroke. While the lock changes hands, Edit here reads and loads the page itself.

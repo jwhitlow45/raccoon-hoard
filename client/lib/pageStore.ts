@@ -9,6 +9,7 @@ import { CopyEnded, heldNameOf, initialPage, movedOn, nextToSend, reducePage, re
 import { saveFailure } from "./saveOutcome.ts";
 import { linkCalls, type LinkCalls } from "./linkCalls.ts";
 import { screenSession, type ScreenSession } from "./pageSession.ts";
+import { held, onReleased, viewerRead } from "./preview.ts";
 import { onNewSignIn, sessionGeneration, sessionState, signedOut, useSession } from "./session.ts";
 
 /** The title saves 1 second after typing stops, as well as on Enter and on blur (docs/design/m3-pages.md, section 5.3). */
@@ -87,6 +88,14 @@ export type PageStoreDeps = {
    * nothing (OPUS-23).
    */
   after?: PageStore | null;
+  /**
+   * Whether writes wait now: true while the tab previews a campaign, when
+   * only reads go (docs/design/m4-audiences.md, section 5.4, OPUS-13).
+   * Unset, nothing waits.
+   */
+  held?: () => boolean;
+  /** Calls `run` each time writes may go again, answering how to stop, so the writes that waited go then. */
+  onReleased?: (run: () => void) => () => void;
 };
 
 /**
@@ -126,11 +135,14 @@ export class PageStore {
   /** The next try of the writes held for the connection, and how many tries met no answer in a row (M3D-ASTRA-08). */
   #retryHeld: (() => void) | null = null;
   #heldTries = 0;
+  /** Stops hearing that writes may go again, once the store ends. */
+  #stopReleased: (() => void) | null = null;
 
   constructor(membership: Membership, deps: PageStoreDeps) {
     this.#deps = deps;
     this.#since = deps.generation();
     this.#state = initialPage(membership);
+    this.#stopReleased = deps.onReleased?.(() => this.#pump()) ?? null;
     const before = deps.after;
     if (before && !before.snapshot().ended) {
       this.#waiting = true;
@@ -345,6 +357,8 @@ export class PageStore {
     this.#cancelTitle = null;
     this.#retryHeld?.();
     this.#retryHeld = null;
+    this.#stopReleased?.();
+    this.#stopReleased = null;
     this.#copyAbort.abort();
     // The step that ends the store also stops it hearing this tab's epoch (`#hearLost()`).
     this.#step({ type: "end" });
@@ -512,6 +526,9 @@ export class PageStore {
       if (this.#waiting) break;
       const op = nextToSend(this.#state);
       if (op === null) break;
+      // While the tab previews, a write waits in its turn, and the reads behind it with it, until the preview ends: a
+      // closed screen's last writes, held ones and a copy's included (OPUS-13). A previewing screen's store sends reads alone.
+      if (op.kind !== "read" && this.#deps.held?.() === true) break;
       const request = requestOf(this.#state, op);
       if (request === null) {
         // A copy's write with nothing left to send, as one whose keys the person wrote over, was stored as far as it goes.
@@ -700,8 +717,15 @@ export function closeStore(key: string, store: PageStore): void {
  * account's role and the campaign's archive, and asked to read again when
  * the tab is shown again. A store reopened while the last one for the page
  * still sends waits for it. Null until the first effect has run.
+ *
+ * Every write waits while the tab previews (`held()`). A screen that
+ * previews the page (`preview`, docs/design/m4-audiences.md, section 5.4)
+ * reads it through the preview's read helper, and its answers change only
+ * that screen (OPUS-27): its `404` deletes no copy, it neither takes up
+ * nor waits for this page's names, held names or closing store of the
+ * DM's own screen, and it closes under a key of its own.
  */
-export function usePageStore(campaignId: string, pageId: string, membership: Membership, retry: () => void): { store: PageStore | null; state: PageState | null; calls: LinkCalls | null; session: ScreenSession | null } {
+export function usePageStore(campaignId: string, pageId: string, membership: Membership, retry: () => void, preview = false): { store: PageStore | null; state: PageState | null; calls: LinkCalls | null; session: ScreenSession | null } {
   const [store, setStore] = useState<PageStore | null>(null);
   const [calls, setCalls] = useState<LinkCalls | null>(null);
   const [screen, setScreen] = useState<ScreenSession | null>(null);
@@ -711,19 +735,20 @@ export function usePageStore(campaignId: string, pageId: string, membership: Mem
   useEffect(() => {
     // The session this screen starts under, named on each of its requests, which the server holds it to (D-261202-34).
     const session = screenSession();
-    const key = storeKey(campaignId, pageId);
+    const key = preview ? `preview:${storeKey(campaignId, pageId)}` : storeKey(campaignId, pageId);
     // A page this account can no longer read takes its copies on this device with it as the request that met the `404`
-    // is answered: those of the sign-in it began under, while its fence stands (section 5.6, M3D-ASTRA-18).
+    // is answered: those of the sign-in it began under, while its fence stands (section 5.6, M3D-ASTRA-18). A previewed
+    // read's `404` says only that the viewer cannot read it.
     const asked = <T>(call: (sessionId: string) => Promise<T>): Promise<T> => {
       const fence = fenceNow();
       return session.run(call).catch((err: unknown) => {
-        if (err instanceof ApiError && err.code === "not_found") forgetCopies({ page: pageId }, fence);
+        if (err instanceof ApiError && err.code === "not_found" && !preview) forgetCopies({ page: pageId }, fence);
         throw err;
       });
     };
     const made = new PageStore(latest.current.membership, {
       transport: {
-        read: () => asked((id) => getPage(id, campaignId, pageId)),
+        read: () => asked((id) => viewerRead(campaignId, (as) => getPage(id, campaignId, pageId, as))),
         write: (body, signal) => asked((id) => setPageProperties(id, campaignId, pageId, body, signal)),
         retype: (to) => asked((id) => changePageType(id, campaignId, pageId, to)),
         saveBody: (req, signal) => asked((id) => savePageBody(id, campaignId, pageId, req, signal)),
@@ -737,19 +762,22 @@ export function usePageStore(campaignId: string, pageId: string, membership: Mem
       retry: () => latest.current.retry(),
       superseded: (by) => {
         const fence = fenceNow();
-        if (fence.account !== null && fence.epoch !== null) void device().store.strip(fence.account, fence.epoch, pageId, by);
+        if (fence.account !== null && fence.epoch !== null && !preview) void device().store.strip(fence.account, fence.epoch, pageId, by);
       },
-      after: drainingStore(key),
+      after: preview ? null : drainingStore(key),
+      held,
+      onReleased,
     });
     // The names wait from the start while this device holds a copy's list of them (D-261202-42), and a name typed as
-    // they locked on this page's last screen here is typed again (D-261202-43).
+    // they locked on this page's last screen here is typed again (D-261202-43). A preview takes up neither.
     const owner = sessionState();
-    const account = owner.status === "ready" ? (owner.account?.id ?? null) : null;
+    const account = owner.status === "ready" && !preview ? (owner.account?.id ?? null) : null;
     made.dispatch({ type: "deviceNames", list: account === null ? null : device().store.waitingNames(account, pageId) });
-    carryHeldName(key, made);
+    if (!preview) carryHeldName(key, made);
     keys.set(made, key);
     setStore(made);
-    // The page's link calls name the same session as its reads and writes (docs/design/m3-pages.md, sections 5.7 and 5.8).
+    // The page's link calls name the same session as its reads and writes (docs/design/m3-pages.md, sections 5.7 and 5.8),
+    // and read as the preview's viewer while the tab previews.
     setCalls(linkCalls(session, campaignId));
     // The trash's calls name it too (section 5.10).
     setScreen(session);
@@ -766,13 +794,13 @@ export function usePageStore(campaignId: string, pageId: string, membership: Mem
       removeEventListener("online", online);
       closeStore(key, made);
     };
-  }, [campaignId, pageId]);
+  }, [campaignId, pageId, preview]);
 
   useEffect(() => store?.dispatch({ type: "membership", role: membership.role, archived: membership.archived }), [store, membership.role, membership.archived]);
 
   // The names wait while this device holds a copy's list of them that this screen has not taken up (D-261202-42).
   const session = useSession();
-  const waiting = useWaitingNames(session.status === "ready" ? (session.account?.id ?? null) : null, pageId);
+  const waiting = useWaitingNames(session.status === "ready" && !preview ? (session.account?.id ?? null) : null, pageId);
   useEffect(() => store?.dispatch({ type: "deviceNames", list: waiting }), [store, waiting]);
 
   const state = useSyncExternalStore(store?.subscribe ?? noSubscribe, store?.snapshot ?? noState);

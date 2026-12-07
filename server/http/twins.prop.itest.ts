@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 import { runSettings } from "#core/testing/property.ts";
 import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
-import { withScope } from "../campaigns/scope.ts";
+import { setPreview, withReadOnlyScope, withScope } from "../campaigns/scope.ts";
 import {
   buildCase,
   canariesFor,
@@ -26,6 +26,7 @@ import {
   type TwinRoute,
 } from "../fixtures/twins.ts";
 import { seedWorld, type SeedWorld } from "../itesting.ts";
+import { PREVIEW_ROUTES } from "./preview.ts";
 
 /**
  * Every route for every viewer against twin campaigns
@@ -65,13 +66,20 @@ after(async () => {
   await Promise.all(opened.map(closeTwin));
 });
 
-/** Every row the viewer's scope reads in one twin, in each campaign of the case, read as the app's role under the policies. */
+/**
+ * Every row the viewer's scope reads in one twin, in each campaign of the
+ * case, read as the app's role under the policies, a preview's in its
+ * read-only transaction with the preview set, as `withViewer()` sets it.
+ */
 async function readAsViewer(t: Twin, c: TwinCase): Promise<unknown> {
   const account = c.viewer.account;
   if (account === null) return null;
+  const preview = c.viewer.reads.preview;
   const out: Record<string, unknown> = {};
   for (const campaign of [c.campaign, c.other]) {
-    out[campaign] = await withScope(t.pool, { account, campaign }, async (tx) => {
+    const read = preview === undefined ? withScope : withReadOnlyScope;
+    out[campaign] = await read(t.pool, { account, campaign }, async (tx) => {
+      if (preview !== undefined) await setPreview(tx, preview);
       const rows = async (sql: string) => (await tx.query(sql)).rows;
       return {
         campaigns: await rows("select * from campaigns order by id"),
@@ -81,7 +89,8 @@ async function readAsViewer(t: Twin, c: TwinCase): Promise<unknown> {
         fields: await rows("select * from page_fields order by page_id, key"),
         links: await rows("select * from page_links order by source_page_id, id"),
         reveals: await rows("select * from reveals order by id"),
-        bytes: await rows("select * from page_bytes order by campaign_id, owner_id nulls first"),
+        // A preview's routes read no budget, as visibleTo() says.
+        bytes: preview === undefined ? await rows("select * from page_bytes order by campaign_id, owner_id nulls first") : [],
       };
     });
   }
@@ -95,9 +104,8 @@ async function readAsViewer(t: Twin, c: TwinCase): Promise<unknown> {
  * reads, and a policy stricter than section 2 fails too.
  */
 function asModelSays(read: unknown, world: SeedWorld, c: TwinCase, which: string): void {
-  const account = c.viewer.account;
-  if (account === null) return;
-  const model = visibleTo(world, account);
+  if (c.viewer.account === null) return;
+  const model = visibleTo(world, c.viewer.reader);
   for (const campaign of [c.campaign, c.other]) {
     const rows = (read as Record<string, { pages: Array<{ id: string }>; fields: Array<{ page_id: string; key: string }>; links: Array<{ source_page_id: string; id: string }> }>)[campaign]!;
     const pagesOf = new Set(world.pages.filter((p) => p.campaign === campaign).map((p) => p.id));
@@ -118,6 +126,22 @@ function asModelSays(read: unknown, world: SeedWorld, c: TwinCase, which: string
   }
 }
 
+/** Every row a route could change in the case's campaigns, as the owner reads it, apart from the limits' and the sessions'. */
+async function rowsOf(t: Twin, c: TwinCase): Promise<unknown> {
+  const rows = async (sql: string) => (await t.owner.query(sql, [[c.campaign, c.other]])).rows;
+  return {
+    campaigns: await rows("select * from campaigns where id = any($1) order by id"),
+    members: await rows("select * from campaign_members where campaign_id = any($1) order by campaign_id, account_id"),
+    pages: await rows("select * from pages where campaign_id = any($1) order by id"),
+    fields: await rows("select * from page_fields where campaign_id = any($1) order by page_id, key"),
+    links: await rows("select * from page_links where campaign_id = any($1) order by source_page_id, id"),
+    reveals: await rows("select * from reveals where campaign_id = any($1) order by id"),
+    bytes: await rows("select * from page_bytes where campaign_id = any($1) order by campaign_id, owner_id nulls first"),
+    history: await rows("select * from history_bytes where campaign_id = any($1) order by campaign_id"),
+    invites: await rows("select * from campaign_invites where campaign_id = any($1) order by id"),
+  };
+}
+
 /** Statuses by route across every viewer and seed, for the check that the runs reached what they test. */
 const outcomes = new Map<string, Map<TwinRoute, number[]>>();
 const timings: Array<{ viewer: string; ms: number; steps: number }> = [];
@@ -129,6 +153,7 @@ describe("every catalog route answers alike in twins apart only in rows the view
         const started = performance.now();
         const rand = seeded(seed + run * VIEWERS.length + i);
         const c = buildCase(name, rand);
+        const previewing = c.viewer.reads.preview !== undefined;
         const twin = hiddenTwin(c, rand);
         const kept = new Map(c.world.pages.map((p) => [p.id, p.title]));
         assert.ok(twin.pages.filter((p) => kept.get(p.id) !== p.title).length >= 8, "the twins are apart in many pages");
@@ -137,12 +162,14 @@ describe("every catalog route answers alike in twins apart only in rows the view
         assert.deepStrictEqual(readB, readA, "the viewer's scope reads every row alike in both twins");
         asModelSays(readA, c.world, c, "twin A");
         asModelSays(readB, twin, c, "twin B");
-        const canaries = canariesFor([c.world, twin], c.viewer.account);
+        const canaries = canariesFor([c.world, twin], c.viewer.reader);
         const planted = new Set([...canaries.text.values(), ...canaries.ids.values(), ...[...canaries.readers.values()].flatMap((m) => [...m.values()])].map((what) => what.split(" of ")[0]));
         for (const what of ["the title", "body text", "a other_names value", "the sentence", "the ID", "a history row's ID", "a history row's time"]) assert.ok(planted.has(what), `${what} is planted`);
         if (name !== "ash") assert.ok(planted.has("a reader's account ID"), "reader IDs are planted");
-        if (name !== "ash" && name !== "bree") assert.ok(planted.has("the name"), "the other campaign's name is planted");
+        if (name !== "ash" && name !== "bree" && !previewing) assert.ok(planted.has("the name"), "the other campaign's name is planted");
         const r = new TwinRun(a, b, VIEWER_LABELS[name], [c.world, twin], canaries);
+        // A preview writes nothing: every row the routes could change stands as it was in twin A, whose rows no change between steps touches.
+        const before = previewing ? await rowsOf(a, c) : null;
         let changes = 0;
         await sweep(r, c, twin, rand, {
           // A change to a row the viewer cannot read lands in twin B alone between steps, and every later answer must still match. Before
@@ -158,6 +185,7 @@ describe("every catalog route answers alike in twins apart only in rows the view
             asModelSays(againB, twin, c, "twin B after a change between steps");
           },
         });
+        if (before !== null) assert.deepStrictEqual(await rowsOf(a, c), before, "a preview changed nothing");
         // With no session the run calls each route over a few pages, so fewer steps take a change between them.
         assert.ok(changes >= (name === "none" ? 4 : 30), `rows the viewer cannot read changed between steps (${changes})`);
         outcomes.set(`${name} ${run}`, r.outcomes);
@@ -192,6 +220,18 @@ describe("every catalog route answers alike in twins apart only in rows the view
     assert.ok(of("ash", "POST /api/campaigns/:id/pages/:pageId/audience").includes(409), "a DM's list naming a Viewer met readers_changed");
     assert.ok(of("bree", "GET /api/campaigns/:id/pages/:pageId/history").every((s) => s === 403 || s === 404), "a Player reads no history");
     assert.ok(of("none", "GET /api/campaigns/:id/pages/:pageId").every((s) => s === 401), "no session reads nothing");
+    // Under a preview, every route the hook lets the header through reads as the Player or the party, and every other answers 400 previewing
+    // (docs/design/m4-audiences.md, sections 4 and 5.4, OPUS-13). So a route added to the catalog and missed by the hook fails here, or in the
+    // twins' answers when it reads as the DM.
+    for (const viewer of ["ashAsBree", "ashAsParty"]) {
+      for (const route of TWIN_ROUTES) {
+        const seen = of(viewer, route);
+        if (!PREVIEW_ROUTES.has(route)) assert.ok(seen.length > 0 && seen.every((s) => s === 400), `${viewer}'s ${route} answered 400 previewing (${seen.join(", ")})`);
+        else if (!route.startsWith("HEAD")) assert.ok(seen.some(ok), `${viewer}'s ${route} succeeded`);
+      }
+      assert.ok(of(viewer, "GET /api/campaigns/:id").includes(403), `${viewer} met dm_only in a campaign where Ash is a Player`);
+    }
+    assert.ok(of("ashAsBree", "GET /api/campaigns/:id/pages/:pageId").filter(ok).length < of("ash", "GET /api/campaigns/:id/pages/:pageId").filter(ok).length, "a preview reads fewer pages than its DM");
     for (const t of timings) ctx.diagnostic(`${t.viewer}: ${t.steps} steps in ${Math.round(t.ms)} ms`);
   });
 });

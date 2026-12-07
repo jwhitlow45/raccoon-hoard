@@ -28,7 +28,7 @@ import {
 import { PAGE_TYPE_KEYS, type PageType } from "#shared/pageTypes.ts";
 import { HttpError } from "../auth/http.ts";
 import type { SlowLimits } from "../auth/ratelimit.ts";
-import { withScope } from "../campaigns/scope.ts";
+import { setPreview, withReadOnlyScope, withScope } from "../campaigns/scope.ts";
 import { FreeDisk } from "../disk.ts";
 import { EMPTY_BODY, insertAccount, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
 import { setProperties, type PageDeps } from "./pages.ts";
@@ -58,6 +58,11 @@ import { projectAudience, projectCounts, projectLinkedFrom, projectList, project
  * from the database but the handles a write makes: it is written from
  * section 2's R, section 4's answers and section 5.3's field rules alone,
  * with milestone 4's R and W (docs/design/m4-audiences.md, section 2).
+ * A DM of each campaign also previews each Player and the party there, in
+ * the read-only transaction a previewed route runs (section 5.4): every
+ * output must equal the model's for that Player, or for a Viewer who owns
+ * nothing, with every only-me page as if it were gone, their own included
+ * (D-261206-13, D-261206-36).
  */
 
 const { seed, runs } = runSettings(process.env);
@@ -420,12 +425,43 @@ const QUERIES: Array<[string, PageType[] | undefined]> = [
   ["a", ["place", "character"]],
 ];
 
-/** Every answer of the projection one account receives in one campaign's scope, as the projection and as the model give it. */
-async function answers(w: World, account: number, campaign: number, cursors: string[], ids: string[]): Promise<{ got: unknown; want: unknown }> {
+/**
+ * The world a DM's preview reads by the model (docs/design/m4-audiences.md,
+ * section 5.4): every only-me page unreadable, as if it were gone, so no
+ * link reaches one and no list holds one, and for the party an account
+ * past the others, a Viewer of the campaign who owns nothing.
+ */
+function previewed(w: World, campaign: number): World {
+  return {
+    campaigns: w.campaigns.map((c, i) => (i === campaign ? { ...c, roles: [...c.roles, "viewer"] } : c)),
+    pages: w.pages.map((p) => (p.owner === null ? p : { ...p, campaign: -1 })),
+    links: w.links,
+  };
+}
+
+/** Whom a preview reads as: a Player by account, or the party. */
+type PreviewAs = number | "party";
+
+/**
+ * Every answer of the projection one account receives in one campaign's
+ * scope, as the projection and as the model give it, or with `preview` the
+ * answers of a DM's preview of that Player or the party, in the
+ * read-only transaction a previewed route runs, against the model's for
+ * the Player or a Viewer in the world the preview reads.
+ */
+async function answers(w: World, account: number, campaign: number, cursors: string[], ids: string[], preview?: PreviewAs): Promise<{ got: unknown; want: unknown }> {
   const lists: Array<[PageType, PageSort, string | undefined]> = [];
   for (const type of TYPES) for (const sort of ["name", "changed"] as const) for (const after of [undefined, ...cursors]) lists.push([type, sort, after]);
+  const scope = { account: accounts[account]!, campaign: w.campaigns[campaign]!.id };
   // One statement at a time, as a route runs them on its transaction's one connection.
-  const got = await withScope(app, { account: accounts[account]!, campaign: w.campaigns[campaign]!.id }, async (tx) => {
+  const read = preview === undefined
+    ? <T>(fn: (tx: pg.PoolClient) => Promise<T>) => withScope(app, scope, fn)
+    : <T>(fn: (tx: pg.PoolClient) => Promise<T>) =>
+        withReadOnlyScope(app, scope, async (tx) => {
+          await setPreview(tx, preview === "party" ? "party" : accounts[preview]!);
+          return fn(tx);
+        });
+  const got = await read(async (tx) => {
     const id = w.campaigns[campaign]!.id;
     const pages: unknown[] = [];
     for (const pageId of ids) pages.push([await projectPage(tx, id, pageId), await projectProperties(tx, id, pageId), await projectAudience(tx, id, pageId)]);
@@ -438,6 +474,10 @@ async function answers(w: World, account: number, campaign: number, cursors: str
     for (const pageId of ids) around.push([await projectPreview(tx, id, pageId), await projectLinkedFrom(tx, id, pageId)]);
     return { pages, counts, lists: listed, matches, around, trash: await projectTrash(tx, id) };
   });
+  if (preview !== undefined) {
+    w = previewed(w, campaign);
+    account = preview === "party" ? ACCOUNTS : preview;
+  }
   const want = {
     pages: ids.map((id) => {
       const page = pageOf(w, account, campaign, id);
@@ -788,6 +828,16 @@ test("every output of the projection equals the model's for every account in eve
         for (let campaign = 0; campaign < 2; campaign++) {
           const { got, want } = await answers(w, account, campaign, cursors, ids());
           assert.deepEqual(got, want, `account ${account} in campaign ${campaign}`);
+        }
+      }
+      // A DM of each campaign previews each Player there and the party. One DM is enough: the viewer functions read only that the actor is one.
+      for (let campaign = 0; campaign < 2; campaign++) {
+        const roles = w.campaigns[campaign]!.roles;
+        const dm = roles.indexOf("dm");
+        if (dm < 0) continue;
+        for (const as of [...roles.flatMap((r, i) => (r === "player" ? [i] : [])), "party" as const]) {
+          const { got, want } = await answers(w, dm, campaign, cursors, ids(), as);
+          assert.deepEqual(got, want, `account ${dm} in campaign ${campaign} previewing ${as}`);
         }
       }
       for (const [n, write] of writes.entries()) await writeLocation(w, write, n);

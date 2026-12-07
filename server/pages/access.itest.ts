@@ -5,7 +5,7 @@ import pg from "pg";
 import { withTx } from "../auth/tx.ts";
 import { withScope, type Scope } from "../campaigns/scope.ts";
 import { insertAccount, insertPage, insertPlayers, ownerPool, prepareTestDatabase, refusalOf, scratchDatabase, testPool } from "../itesting.ts";
-import { CAN_EDIT, projectCounts, projectLinkedFrom, projectLinks, projectList, projectMatches, projectPage } from "./project.ts";
+import { CAN_EDIT, WRITES, projectCounts, projectLinkedFrom, projectLinks, projectList, projectMatches, projectPage } from "./project.ts";
 
 /**
  * Who reads and writes which page, as the app's role (docs/design/m3-pages.md,
@@ -605,10 +605,11 @@ describe("the policies' predicates", () => {
     for (const r of writes.rows) assert.doesNotMatch(`${r.qual ?? ""} ${r.check ?? ""}`, /hoard_viewer_|hoard_preview/, r.policy);
   });
 
-  test("CAN_EDIT is W as pages_change writes it, and says for each member what an update would touch (OPUS-3)", async () => {
+  test("CAN_EDIT is W as pages_change writes it with no preview, says for each member what an update would touch (OPUS-3), and reads false in a preview (D-261206-36)", async () => {
+    assert.equal(CAN_EDIT, `(${WRITES} and (select hoard_preview()) = '')`, "canEdit is W with no preview");
     const client = await owner.connect();
     try {
-      await client.query(`create temporary view can_edit as select ${CAN_EDIT} as can_edit from pages p`);
+      await client.query(`create temporary view can_edit as select ${WRITES} as can_edit from pages p`);
       const view = (await client.query<{ def: string }>("select pg_get_viewdef('can_edit'::regclass) as def")).rows[0]!.def;
       const change = (await client.query<{ qual: string }>("select qual from pg_policies where policyname = 'pages_change'")).rows[0]!.qual;
       // The answer reads W's null as false, as the policy does.
@@ -626,6 +627,17 @@ describe("the policies' predicates", () => {
         await tx.query("rollback to savepoint u");
         assert.deepEqual(editable, updated, account);
       });
+    }
+    // A DM who previews still holds W, which reads the actor, so only the preview's clause keeps canEdit false.
+    for (const preview of [w.p1, "party"]) {
+      await as(
+        { account: w.dm1, campaign: w.one },
+        async (tx) => {
+          assert.ok((await ids(tx, `select p.id from pages p where ${WRITES}`)).length > 0, "W still holds for the DM");
+          assert.deepEqual(await ids(tx, `select p.id from pages p where ${CAN_EDIT}`), [], `canEdit in a preview of ${preview}`);
+        },
+        preview,
+      );
     }
   });
 });

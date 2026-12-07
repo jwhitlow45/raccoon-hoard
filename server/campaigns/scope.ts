@@ -7,6 +7,8 @@ import { inTx, withTx, type Queryable, type TxOptions } from "../auth/tx.ts";
  * section 2, D-261201-2). Row-level security reads it from two settings
  * local to the transaction, so a pooled connection never hands them to its
  * next borrower, and a query outside a scope reads no campaign row at all.
+ * A previewed read adds a third, `hoard.preview`, in a transaction of its
+ * own begun read only (docs/design/m4-audiences.md, section 5.4).
  */
 
 /**
@@ -34,6 +36,52 @@ export async function withScope<T>(pool: pg.Pool, scope: Scope, fn: (tx: pg.Pool
     },
     opts,
   );
+}
+
+/** The transactions `withReadOnlyScope()` began, the only ones a preview may be set in. */
+const readOnly = new WeakSet<object>();
+
+/**
+ * `fn` in one withTx() transaction begun read only, at the read committed
+ * level the connection pins, whose next statement sets the scope: a
+ * previewed read (docs/design/m4-audiences.md, section 5.4, D-261206-37).
+ * Postgres then refuses any statement in it that writes. It names no
+ * isolation level, so server/db.ts's reason for
+ * `default_transaction_deferrable` still holds.
+ */
+export async function withReadOnlyScope<T>(pool: pg.Pool, scope: Scope, fn: (tx: pg.PoolClient) => Promise<T>, opts: TxOptions = {}): Promise<T> {
+  checkScope(scope);
+  return withTx(
+    pool,
+    async (tx) => {
+      await tx.query("set transaction read only");
+      readOnly.add(tx);
+      try {
+        await setScope(tx, scope);
+        return await fn(tx);
+      } finally {
+        readOnly.delete(tx);
+      }
+    },
+    opts,
+  );
+}
+
+/** What the server sets `hoard.preview` to: a Player's account ID in lower case, or the party. */
+const PREVIEW = /^(party|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+
+/**
+ * Sets the preview for the rest of a `withReadOnlyScope()` transaction, so
+ * the content policies read for that Player or the party
+ * (docs/design/m4-audiences.md, section 2, viewer functions). Local to the
+ * transaction, and cleared by the next `setScope()`, so it reaches no
+ * later borrower of the connection. Refused in any other transaction, so a
+ * preview never runs where a statement could write.
+ */
+export async function setPreview(tx: Queryable, preview: string): Promise<void> {
+  if (!readOnly.has(tx)) throw new Error("setPreview needs a transaction from withReadOnlyScope, since a preview writes nothing");
+  if (!PREVIEW.test(preview)) throw new Error("a preview is a lower-case account ID or party");
+  await tx.query("select set_config('hoard.preview', $1, true)", [preview]);
 }
 
 /**

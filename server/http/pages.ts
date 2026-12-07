@@ -29,6 +29,7 @@ import { PageWrites } from "../pages/writes.ts";
 import { registerAudienceRoutes } from "./audiences.ts";
 import type { AuthDeps } from "./deps.ts";
 import { actorOf, pageIdOf } from "./pagePaths.ts";
+import { withViewer } from "./preview.ts";
 import { registerTrashRoutes } from "./trash.ts";
 
 /**
@@ -42,6 +43,10 @@ import { registerTrashRoutes } from "./trash.ts";
  * `requireWriter()`, the campaign's lock in shared mode and the write
  * right read again (server/pages/writer.ts). Every answer that carries
  * page content comes from server/pages/project.ts, under the policies.
+ * The reads run through `withViewer()`, so a DM's tab that previews a
+ * Player or the party reads them as that viewer, in a transaction begun
+ * read only (docs/design/m4-audiences.md, section 5.4), and every write
+ * meets the global hook's `400 previewing` before it runs.
  * Logs hold IDs only, once the transaction commits, never a title, name,
  * field, sentence or a match's text (section 9).
  */
@@ -56,7 +61,7 @@ export async function registerPageRoutes(app: FastifyInstance, deps: AuthDeps, o
       if (query.after !== undefined && !isUuid(query.after)) throw new HttpError(400, "invalid_body", { extra: { field: "after" } });
       const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       const actor = actorOf(session.accountId, req);
-      return withScope(pool, actor, async (tx) => {
+      return withViewer(pool, actor, req, async (tx) => {
         await requireMember(tx, actor);
         const list = await projectList(tx, actor.campaign, { type: query.type, sort: query.sort, after: query.after?.toLowerCase() });
         // A cursor the actor cannot read answers as a missing one, so it says nothing about which pages exist.
@@ -85,7 +90,7 @@ export async function registerPageRoutes(app: FastifyInstance, deps: AuthDeps, o
       const input = parseBody(MatchBody, req.body);
       const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       const actor = actorOf(session.accountId, req);
-      return withScope(pool, actor, async (tx) => {
+      return withViewer(pool, actor, req, async (tx) => {
         await requireMember(tx, actor);
         return projectMatches(tx, actor.campaign, input.q, input.types);
       });
@@ -95,7 +100,7 @@ export async function registerPageRoutes(app: FastifyInstance, deps: AuthDeps, o
       const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       const actor = actorOf(session.accountId, req);
       const pageId = pageIdOf(req);
-      return withScope(pool, actor, async (tx) => {
+      return withViewer(pool, actor, req, async (tx) => {
         await requireMember(tx, actor);
         const preview = await projectPreview(tx, actor.campaign, pageId);
         if (!preview) throw new HttpError(404, "not_found");
@@ -107,7 +112,7 @@ export async function registerPageRoutes(app: FastifyInstance, deps: AuthDeps, o
       const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       const actor = actorOf(session.accountId, req);
       const pageId = pageIdOf(req);
-      return withScope(pool, actor, async (tx) => {
+      return withViewer(pool, actor, req, async (tx) => {
         await requireMember(tx, actor);
         const answer = await projectLinkedFrom(tx, actor.campaign, pageId);
         if (!answer) throw new HttpError(404, "not_found");
@@ -119,7 +124,7 @@ export async function registerPageRoutes(app: FastifyInstance, deps: AuthDeps, o
       const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       const actor = actorOf(session.accountId, req);
       const pageId = pageIdOf(req);
-      return withScope(pool, actor, async (tx) => {
+      return withViewer(pool, actor, req, async (tx) => {
         await requireMember(tx, actor);
         const page = await projectPage(tx, actor.campaign, pageId);
         if (!page) throw new HttpError(404, "not_found");

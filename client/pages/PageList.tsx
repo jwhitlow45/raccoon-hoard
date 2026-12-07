@@ -6,6 +6,7 @@ import { Button } from "../components/Button.tsx";
 import { Link } from "../components/Link.tsx";
 import { MarkedName } from "../components/MarkedName.tsx";
 import { ApiError, listPages } from "../lib/api.ts";
+import { ReadDropped, viewerRead } from "../lib/preview.ts";
 import { changedWords, markOf, newOfTypeWords, PAGE_WORDS, pageCountWords, pageReadWords, pageRefusal, statusWords } from "../lib/pageWords.ts";
 import { screenSession } from "../lib/pageSession.ts";
 import { newPagePath, pagePath } from "../lib/router.ts";
@@ -41,7 +42,7 @@ type Listed = { status: "loading" } | { status: "failed"; error: unknown } | { s
  * rows again once the page has moved and again once it is back
  * (docs/design/m3-pages.md, section 5.10, Appendix G).
  */
-export function PageList({ campaign, role, section, type, count, narrow, retry }: { campaign: Pick<Campaign, "id" | "archived">; role: Role; section: Section; type: PageType; count: number; narrow: boolean; retry: () => void }) {
+export function PageList({ campaign, role, section, type, count, narrow, retry, preview = false }: { campaign: Pick<Campaign, "id" | "archived">; role: Role; section: Section; type: PageType; count: number; narrow: boolean; retry: () => void; preview?: boolean }) {
   const [sort, setSort] = useState<PageSort>("name");
   const [listed, setListed] = useState<Listed>({ status: "loading" });
   const [restarted, setRestarted] = useState(false);
@@ -98,14 +99,14 @@ export function PageList({ campaign, role, section, type, count, narrow, retry }
     if (after === undefined) setListed({ status: "loading" });
     else setListed((l) => (l.status === "ready" ? { ...l, more: "loading" } : l));
     session
-      .run((id) => listPages(id, campaign.id, type, sort, after))
+      .run((id) => viewerRead(campaign.id, (as) => listPages(id, campaign.id, type, sort, after, as)))
       .then(
         (answer) => {
           if (n !== asked.current || stopped.current) return;
           setListed((l) => ({ status: "ready", rows: after !== undefined && l.status === "ready" ? [...l.rows, ...answer.pages] : answer.pages, after: answer.after, more: "idle" }));
         },
         (error: unknown) => {
-          if (stopped.current || stopsOn(error) || n !== asked.current || settled(error, since)) return;
+          if (error instanceof ReadDropped || stopped.current || stopsOn(error) || n !== asked.current || settled(error, since)) return;
           setListed((l) => (after !== undefined && l.status === "ready" ? { ...l, more: { error } } : { status: "failed", error }));
         },
       );
@@ -122,14 +123,14 @@ export function PageList({ campaign, role, section, type, count, narrow, retry }
     try {
       do {
         const from: string | undefined = after ?? undefined;
-        const answer: { pages: PageListRow[]; after: string | null } = await session.run((id) => listPages(id, campaign.id, type, sort, from));
+        const answer: { pages: PageListRow[]; after: string | null } = await session.run((id) => viewerRead(campaign.id, (as) => listPages(id, campaign.id, type, sort, from, as)));
         if (n !== asked.current || stopped.current) return;
         rows = [...rows, ...answer.pages];
         after = answer.after;
       } while (after !== null && rows.length < want);
     } catch (error) {
       // A failure keeps the rows shown, which were right a moment ago, as the campaign's own read does.
-      if (stopped.current || stopsOn(error)) return;
+      if (error instanceof ReadDropped || stopped.current || stopsOn(error)) return;
       if (n === asked.current && !settled(error, since)) setListed((l) => (l.status === "ready" ? { ...l, more: "idle" } : { status: "failed", error }));
       return;
     }
@@ -149,7 +150,8 @@ export function PageList({ campaign, role, section, type, count, narrow, retry }
     // A new type, sort or campaign starts the list again.
   }, [campaign.id, type, sort]);
 
-  const writer = role !== "viewer";
+  // A preview reads as the Player or the party, and changes nothing (docs/design/m4-audiences.md, section 5.4).
+  const writer = role !== "viewer" && !preview;
   const column: CSSProperties = { boxSizing: "border-box", padding: narrow ? `${space(6)}px ${space(4)}px ${space(8)}px` : `${space(8)}px ${space(9)}px ${space(10)}px`, display: "flex", flexDirection: "column", gap: space(4), maxWidth: 760 };
   if (listed.status === "stopped") {
     return (
@@ -193,7 +195,7 @@ export function PageList({ campaign, role, section, type, count, narrow, retry }
           </button>
         ))}
       </div>
-      {trashing !== null && <TrashNotice trashing={trashing} undo={() => void undoDelete(session, retry)} />}
+      {trashing !== null && !preview && <TrashNotice trashing={trashing} undo={() => void undoDelete(session, retry)} />}
       {restarted && (
         <p role="status" style={muted}>
           {PAGE_WORDS.listChanged}

@@ -5,6 +5,7 @@ import { PAGE_TYPE_KEYS } from "#shared/pageTypes.ts";
 import { ApiError, getCampaign } from "./api.ts";
 import { answered, asked, type Answer, type CampaignView, type LoadState } from "./campaignLoad.ts";
 import { fenceNow, forgetCopies } from "./fence.ts";
+import { previewOf, ReadDropped, viewerRead } from "./preview.ts";
 import { forgetCampaign, rememberCampaign } from "./lastCampaign.ts";
 import { sessionGeneration, signedOut } from "./session.ts";
 
@@ -20,6 +21,14 @@ import { sessionGeneration, signedOut } from "./session.ts";
  * one `/` opens. While `stopped`, as once another sign-in took this tab's
  * over (docs/design/m3-pages.md, D-261202-34, M3B-SEC-12), it drops what it
  * read, the index's counts included, asks nothing and answers loading.
+ *
+ * While the tab previews the campaign (docs/design/m4-audiences.md,
+ * section 5.4), each ask is a previewed read (client/lib/preview.ts), whose
+ * answer is the viewer's and changes only the preview's view: it is not
+ * the campaign `/` opens, and its `404` forgets neither the campaign nor a
+ * copy, since only answers sent without the header move what the tab
+ * keeps (OPUS-27). The screens around it start again at each start and end
+ * of a preview, so an answer of the other side's is dropped (OPUS-24).
  */
 export function useCampaign(id: string, pathname: string, stopped = false): { view: CampaignView; retry: () => void; change: (send: () => Promise<Campaign>) => Promise<Campaign> } {
   const [state, setState] = useState<LoadState | null>(null);
@@ -49,15 +58,16 @@ export function useCampaign(id: string, pathname: string, stopped = false): { vi
     return next.n;
   }, [id]);
 
-  /** Request `n`'s answer, for a request made under the sign-in `since`. */
+  /** Request `n`'s answer, for a request made under the sign-in `since`, previewed or not. */
   const settle = useCallback(
-    (n: number, since: number, answer: Answer) => {
+    (n: number, since: number, answer: Answer, previewed = false) => {
       // An answer from before a sign-in or sign-out is about an account no longer on screen.
       if (!mounted.current || halted.current || since !== sessionGeneration() || !current.current) return;
       const after = answered(current.current, id, n, answer);
       if (after === current.current) return;
       current.current = after;
       setState(after);
+      if (previewed) return;
       if ("ok" in answer) rememberCampaign(answer.ok.campaign.id);
       else if ("gone" in answer) forgetCampaign(id.toLowerCase());
     },
@@ -71,15 +81,17 @@ export function useCampaign(id: string, pathname: string, stopped = false): { vi
     // A campaign this account can no longer read takes its pages' copies on this device with it, those of the sign-in
     // that asked while its fence stands (docs/design/m3-pages.md, section 5.6, M3D-ASTRA-18).
     const fence = fenceNow();
+    const previewed = previewOf(id) !== null;
     const n = reserve();
-    getCampaign(id).then(
-      (ok) => settle(n, since, { ok }),
+    viewerRead(id, (as) => getCampaign(id, as)).then(
+      (ok) => settle(n, since, { ok }, previewed),
       (err: unknown) => {
+        if (err instanceof ReadDropped) return;
         if (err instanceof ApiError && err.code === "no_session") signedOut(since);
         else if (err instanceof ApiError && err.code === "not_found") {
-          forgetCopies({ campaign: id }, fence);
-          settle(n, since, { gone: true });
-        } else settle(n, since, { error: err });
+          if (!previewed) forgetCopies({ campaign: id }, fence);
+          settle(n, since, { gone: true }, previewed);
+        } else settle(n, since, { error: err }, previewed);
       },
     );
   }, [id, reserve, settle]);

@@ -2,6 +2,7 @@ import type { LinkedFromAnswer, MatchAnswer, Page, PagePreview } from "#shared/p
 import type { PageType } from "#shared/pageTypes.ts";
 import { createPage, getLinkedFrom, getPreview, matchPages } from "./api.ts";
 import type { ScreenSession } from "./pageSession.ts";
+import { readGeneration, viewerRead } from "./preview.ts";
 import { sessionGeneration } from "./session.ts";
 
 /*
@@ -9,6 +10,9 @@ import { sessionGeneration } from "./session.ts";
  * and 5.8): the match route, a page made from the create row, previews and
  * Linked from. Each names the session the screen began under, as every
  * page request does (D-261202-34), so none goes out under another sign-in.
+ * The reads go through the preview's read helper, so while the tab
+ * previews they read as its viewer and an answer from before a switch is
+ * dropped (docs/design/m4-audiences.md, section 5.4).
  */
 
 export type LinkCalls = {
@@ -22,13 +26,14 @@ export type LinkCalls = {
 /** How long the client keeps a preview it read (section 5.8). */
 export const PREVIEW_KEEP_MS = 60_000;
 
-/** Previews read lately, by sign-in, campaign and page, each with when it was asked. A failed one is not kept. */
+/** Previews read lately, by sign-in, read generation, campaign and page, each with when it was asked. A failed one is not kept. */
 const previews = new Map<string, { at: number; answer: Promise<PagePreview> }>();
 
 /**
  * A preview from the cache while it is under 60 seconds old, else asked
  * again. The key holds the sign-in, so another account never reads a
- * preview this one was sent.
+ * preview this one was sent, and the read generation, so a DM's card
+ * never shows in a preview of the campaign, nor a preview's after it.
  */
 export function keptPreview(key: string, ask: () => Promise<PagePreview>, now: number = Date.now()): Promise<PagePreview> {
   const kept = previews.get(key);
@@ -46,9 +51,9 @@ export function keptPreview(key: string, ask: () => Promise<PagePreview>, now: n
 export function linkCalls(session: ScreenSession, campaignId: string): LinkCalls {
   return {
     campaignId,
-    match: (q, types, signal) => session.run((id) => matchPages(id, campaignId, { q, ...(types === undefined ? {} : { types: [...types] }) }, signal)),
+    match: (q, types, signal) => session.run((id) => viewerRead(campaignId, (as) => matchPages(id, campaignId, { q, ...(types === undefined ? {} : { types: [...types] }) }, signal, as))),
     create: (type, title) => session.run((id) => createPage(id, campaignId, { type, title })),
-    preview: (pageId) => keptPreview(`${sessionGeneration()}:${campaignId}:${pageId}`, () => session.run((id) => getPreview(id, campaignId, pageId))),
-    linkedFrom: (pageId) => session.run((id) => getLinkedFrom(id, campaignId, pageId)),
+    preview: (pageId) => keptPreview(`${sessionGeneration()}:${readGeneration()}:${campaignId}:${pageId}`, () => session.run((id) => viewerRead(campaignId, (as) => getPreview(id, campaignId, pageId, as)))),
+    linkedFrom: (pageId) => session.run((id) => viewerRead(campaignId, (as) => getLinkedFrom(id, campaignId, pageId, as))),
   };
 }

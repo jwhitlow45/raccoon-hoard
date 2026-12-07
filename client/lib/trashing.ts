@@ -1,6 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import type { PageType } from "#shared/pageTypes.ts";
 import { ApiError, restorePage, trashPage } from "./api.ts";
+import { released } from "./preview.ts";
 import { fenceNow, forgetCopies, stands, type Fence } from "./fence.ts";
 import type { ScreenSession } from "./pageSession.ts";
 
@@ -61,6 +62,8 @@ export async function deletePage(opts: { session: ScreenSession; campaignId: str
   const started: Trashing = { campaignId: opts.campaignId, pageId: opts.pageId, title: opts.title, type: opts.type, fence: fenceNow(), serial: ++serials, status: "sending", error: null };
   set(started);
   await opts.drained;
+  // A preview started meanwhile holds the move until it ends, as it holds every write (docs/design/m4-audiences.md, section 5.4).
+  await released();
   // The drain can take 10 seconds, and a sign-in that changed meanwhile sends nothing for the one that began it.
   if (!stands(started.fence)) {
     if (current === started) set(null);

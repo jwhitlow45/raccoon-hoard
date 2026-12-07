@@ -5,6 +5,7 @@ import type { SaveBodyAnswer, SaveBodyInput } from "#shared/editor/save.ts";
 import { PAGE_SESSION_HEADER, type AudienceAnswer, type AudienceInput, type HistoryAnswer, type LinkedFromAnswer, type LinkMap, type MatchAnswer, type MatchInput, type NewPageInput, type Page, type PageCounts, type PageListRow, type PagePreview, type PageProperties, type PageSort, type PropertiesInput, type TrashRow } from "#shared/pages.ts";
 import type { PageType } from "#shared/pageTypes.ts";
 import type { KnowsEntriesAnswer, KnowsMembersAnswer } from "#shared/whoKnows.ts";
+import { previewHeaders } from "./preview.ts";
 
 /**
  * Typed calls to the HTTP routes of docs/design/m1-accounts.md, section 3.
@@ -213,9 +214,15 @@ export async function createCampaign(name: string): Promise<Campaign> {
  * the pages it can read, how many DMs the campaign has and how many
  * only-me pages the account owns here, the trash included. A campaign it
  * is not a member of answers `404 not_found`, as a missing one does.
+ *
+ * `as`, here and on each read of page content below, is the preview's
+ * header, a Player's account ID or `party`, which only the read helpers
+ * of client/lib/preview.ts pass (docs/design/m4-audiences.md, section
+ * 5.4): the answer is then that viewer's, with the viewer's role and no
+ * only-me pages.
  */
-export function getCampaign(id: string): Promise<{ campaign: Campaign; role: Role; pageCounts: PageCounts; dmCount: number; onlyMePages: number }> {
-  return request("GET", `/api/campaigns/${encodeURIComponent(id)}`);
+export function getCampaign(id: string, as: string | null = null): Promise<{ campaign: Campaign; role: Role; pageCounts: PageCounts; dmCount: number; onlyMePages: number }> {
+  return request("GET", `/api/campaigns/${encodeURIComponent(id)}`, undefined, previewHeaders(as));
 }
 
 /** A DM's new name for an open campaign. An archived one answers `409 campaign_archived`. */
@@ -322,9 +329,9 @@ function bound(session: string): Record<string, string> {
 }
 
 /** A type's list, 100 pages at a time, by name or last change, after the last page shown. */
-export function listPages(session: string, campaignId: string, type: PageType, sort: PageSort, after?: string): Promise<{ pages: PageListRow[]; after: string | null }> {
+export function listPages(session: string, campaignId: string, type: PageType, sort: PageSort, after?: string, as: string | null = null): Promise<{ pages: PageListRow[]; after: string | null }> {
   const query = new URLSearchParams({ type, sort, ...(after === undefined ? {} : { after }) });
-  return request("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/pages?${query.toString()}`, undefined, bound(session));
+  return request("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/pages?${query.toString()}`, undefined, { ...bound(session), ...previewHeaders(as) });
 }
 
 /** A new page of the writer's audience, with an empty body. */
@@ -333,8 +340,8 @@ export async function createPage(session: string, campaignId: string, body: NewP
 }
 
 /** One page as this account may read it. One it cannot read answers `404 not_found`, as a missing one does. */
-export async function getPage(session: string, campaignId: string, pageId: string): Promise<Page> {
-  return (await request<{ page: Page }>("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}`, undefined, bound(session))).page;
+export async function getPage(session: string, campaignId: string, pageId: string, as: string | null = null): Promise<Page> {
+  return (await request<{ page: Page }>("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}`, undefined, { ...bound(session), ...previewHeaders(as) })).page;
 }
 
 /** A writer's change to the title, Other names or fields, which answers the properties and the link map. */
@@ -363,18 +370,18 @@ export function savePageBody(session: string, campaignId: string, pageId: string
  * most 8, in the body so the text never reaches a proxy's log. `signal`
  * cancels an ask a newer letter replaced.
  */
-export function matchPages(session: string, campaignId: string, body: MatchInput, signal?: AbortSignal): Promise<MatchAnswer> {
-  return request<MatchAnswer>("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/match`, body, bound(session), signal);
+export function matchPages(session: string, campaignId: string, body: MatchInput, signal?: AbortSignal, as: string | null = null): Promise<MatchAnswer> {
+  return request<MatchAnswer>("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/match`, body, { ...bound(session), ...previewHeaders(as) }, signal);
 }
 
 /** A page as a hover card shows it, read from the page as this account may read it (section 5.8). A page in the trash answers `404`. */
-export async function getPreview(session: string, campaignId: string, pageId: string): Promise<PagePreview> {
-  return (await request<{ preview: PagePreview }>("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/preview`, undefined, bound(session))).preview;
+export async function getPreview(session: string, campaignId: string, pageId: string, as: string | null = null): Promise<PagePreview> {
+  return (await request<{ preview: PagePreview }>("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/preview`, undefined, { ...bound(session), ...previewHeaders(as) })).preview;
 }
 
 /** The readable pages that link here, with the sentence around each link (section 5.8). */
-export function getLinkedFrom(session: string, campaignId: string, pageId: string): Promise<LinkedFromAnswer> {
-  return request("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/linked-from`, undefined, bound(session));
+export function getLinkedFrom(session: string, campaignId: string, pageId: string, as: string | null = null): Promise<LinkedFromAnswer> {
+  return request("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/linked-from`, undefined, { ...bound(session), ...previewHeaders(as) });
 }
 
 /** **Delete page**: moves a page to the trash, where it stays 30 days (section 5.10). A page already there answers the same. */

@@ -9,6 +9,7 @@ import { Icon } from "../components/Icon.tsx";
 import { Link } from "../components/Link.tsx";
 import { MARK_ICONS } from "../components/MarkedName.tsx";
 import { PageBody } from "../components/PageBody.tsx";
+import { PreviewAsMenu } from "../components/Preview.tsx";
 import { PropertiesPanel } from "../components/PropertiesPanel.tsx";
 import { AudienceControl, SharingNotice, useSharing } from "../components/Sharing.tsx";
 import type { StatusLine } from "../editor/PageEditor.tsx";
@@ -97,9 +98,16 @@ function useWide(): boolean {
  * read again, and a change that keeps the page writable keeps its drafts
  * (M3B-SEC-01, M3B-ASTRA-09). The editor's body saves and reads go through
  * the same store, in the same queue (section 5.5).
+ *
+ * A DM's menu offers **Preview as…** (docs/design/m4-audiences.md,
+ * section 5.4). While the tab previews, `preview` is set and `role` is the
+ * viewer's: the page reads as that Player or the party and draws as their
+ * device draws it, read only, with no menu, and the screen neither takes
+ * up, shows nor deletes a copy or text kept on this device, which stay the
+ * DM's for the DM's own view (OPUS-27).
  */
-export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, shown, retry }: { campaignId: string; pageId: string; role: Role; archived: boolean; dmCount: number; narrow: boolean; shown: (page: { type: PageType; title: string } | "none" | null) => void; retry: () => void }) {
-  const { store, state, calls, session } = usePageStore(campaignId, pageId, { role, archived }, retry);
+export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, shown, retry, preview = false }: { campaignId: string; pageId: string; role: Role; archived: boolean; dmCount: number; narrow: boolean; shown: (page: { type: PageType; title: string } | "none" | null) => void; retry: () => void; preview?: boolean }) {
+  const { store, state, calls, session } = usePageStore(campaignId, pageId, { role, archived }, retry, preview);
   const [menuOpen, setMenuOpen] = useState(false);
   // **Restore** for a page in the trash, and whether the editor's own line already says the page went there (section 5.10).
   const [restoring, setRestoring] = useState(false);
@@ -125,7 +133,8 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   }, [archived, sharing]);
   // Text an editor kept unsaved goes with the page once it is no longer there. Another sign-in taking this one over
   // clears all of it from the takeover itself (client/lib/keptText.ts).
-  const keepKey = keptKey(campaignId, pageId);
+  // A preview keeps its own key, so it neither shows nor drops text the DM's editor kept in this tab.
+  const keepKey = preview ? `preview:${keptKey(campaignId, pageId)}` : keptKey(campaignId, pageId);
   const gone = state?.view === "gone";
   useEffect(() => {
     if (gone) dropKept(keepKey, sessionGeneration());
@@ -135,12 +144,12 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   // (docs/design/m3-pages.md, section 5.6).
   const [copyDeleted, setCopyDeleted] = useState(false);
   useEffect(() => {
-    if (!gone) return;
+    if (!gone || preview) return;
     // Said once: the note goes with these words, so a later 404 that finds no copy says only that the page isn't
     // available. Kept in state, so React's second run of an effect in development still shows them.
     setCopyDeleted((shown) => shown || wasForgotten(pageId));
     return () => forgottenSeen(pageId);
-  }, [gone, pageId]);
+  }, [gone, pageId, preview]);
 
   if (state?.sessionChanged) {
     return (
@@ -208,19 +217,27 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   const mark = markOf(page.type, typeof page.fields.status === "string" ? page.fields.status : null);
   const status = statusWords(page.type, typeof page.fields.status === "string" ? page.fields.status : null);
   const panel = <PropertiesPanel store={store} state={state} dmCount={dmCount} calls={calls} role={role} sharing={shared} />;
+  // A DM's menu holds **Preview as…** whatever else it holds, a page they read but cannot change now included. A preview has no menu.
+  const dmMenu = role === "dm" && !preview;
+  const previewAs = dmMenu ? <PreviewAsMenu campaignId={campaignId} chosen={() => setMenuOpen(false)} /> : null;
   return (
     <div style={{ boxSizing: "border-box", padding: narrow ? `${space(6)}px ${space(4)}px ${space(8)}px` : `${space(8)}px ${space(9)}px ${space(10)}px`, display: "flex", flexWrap: wide ? "nowrap" : "wrap", gap: space(7), alignItems: "flex-start" }}>
       <article style={{ flex: "1 1 0", minWidth: 0, maxWidth: 760, display: "flex", flexDirection: "column", gap: space(4) }}>
         <div style={{ display: "flex", alignItems: "flex-start", gap: space(2) }}>
           <div style={{ flex: 1, minWidth: 0 }}>{canEdit ? <TitleField store={store} state={state} /> : <h1 style={heading}>{page.title}</h1>}</div>
-          {canEdit && (
+          {(canEdit || dmMenu) && (
             <button type="button" aria-label="Page actions" aria-expanded={menuOpen} aria-controls="page-actions" onClick={() => setMenuOpen(!menuOpen)} style={menuButton}>
               <Icon name="ellipsis" size={20} />
             </button>
           )}
         </div>
         {canEdit && menuOpen && session !== null && (
-          <PageActions page={page} store={store} state={state} session={session} campaignId={campaignId} moved={retry} changed={() => setMenuOpen(false)} />
+          <PageActions page={page} store={store} state={state} session={session} campaignId={campaignId} moved={retry} changed={() => setMenuOpen(false)} previewAs={previewAs} />
+        )}
+        {!canEdit && dmMenu && menuOpen && (
+          <div id="page-actions" role="group" aria-label="Page actions" style={actions}>
+            {previewAs}
+          </div>
         )}
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: space(3), color: color.textMuted, fontSize: font.small }}>
           {/* At least a touch target wide, since "Map" and "Lore" alone are narrower. */}
@@ -270,12 +287,14 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
               onStatus={setSaveStatus}
               campaignMoved={retry}
               keepKey={keepKey}
+              copies={!preview}
               calls={calls}
-              canCreate={makesPages(role, archived)}
+              canCreate={!preview && makesPages(role, archived)}
               audience={role === "dm" ? "dms" : "author"}
               restore={mayRestore ? { run: () => void restore(), busy: restoring } : null}
               trashLine={setEditorTrashLine}
               keep={(entry, signIn) => {
+                if (preview) return;
                 // Asked as the editor closes, once its last saves are answered: the store says then whether the page is still there.
                 const now = store.snapshot();
                 if (entry === null || now.sessionChanged || now.view === "gone") dropKept(keepKey, signIn);
@@ -365,7 +384,7 @@ function TrashedLine({ words, restore, busy }: { words: string; restore: (() => 
  * The page's store closes first, so the page's last writes go before it
  * moves (D-261202-33).
  */
-function PageActions({ page, store, state, session, campaignId, moved, changed }: { page: Page; store: PageStore; state: PageState; session: ScreenSession; campaignId: string; moved: () => void; changed: () => void }) {
+function PageActions({ page, store, state, session, campaignId, moved, changed, previewAs }: { page: Page; store: PageStore; state: PageState; session: ScreenSession; campaignId: string; moved: () => void; changed: () => void; previewAs: ReactNode }) {
   const [to, setTo] = useState<PageType | null>(null);
   const busy = typeChanging(state);
   const error = state.typeError;
@@ -380,7 +399,9 @@ function PageActions({ page, store, state, session, campaignId, moved, changed }
   };
 
   return (
-    <div id="page-actions" role="group" aria-label="Page actions" style={{ maxWidth: 400, boxSizing: "border-box", padding: space(3), borderRadius: radius.lg, background: color.surfaceRaised, border: `1px solid ${color.border}`, display: "flex", flexDirection: "column", gap: space(3) }}>
+    <div id="page-actions" role="group" aria-label="Page actions" style={actions}>
+      {/* Apart from the page's own changes, so the list's highlighted row and Change type each lead an area of their own. */}
+      {previewAs !== null && <div style={{ borderBottom: `1px solid ${color.border}`, paddingBottom: space(3) }}>{previewAs}</div>}
           <label htmlFor="change-type" style={{ fontSize: font.small, color: color.textMuted }}>
             Change type
           </label>
@@ -424,6 +445,9 @@ function PageActions({ page, store, state, session, campaignId, moved, changed }
     </div>
   );
 }
+
+/** The page's menu, opened under the title. */
+const actions: CSSProperties = { maxWidth: 400, boxSizing: "border-box", padding: space(3), borderRadius: radius.lg, background: color.surfaceRaised, border: `1px solid ${color.border}`, display: "flex", flexDirection: "column", gap: space(3) };
 
 const menuButton: CSSProperties = {
   cursor: "pointer",

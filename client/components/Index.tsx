@@ -12,13 +12,14 @@ export type IndexCampaign = { id: string; name: string; memberCount: number };
  * mark and the count of its pages the reader can read outside the trash
  * (docs/design/m3-pages.md, section 5.9), and below them **Members**,
  * for a DM **Who knows what** (docs/design/m4-audiences.md, section 5.5),
- * **Settings** and, for a DM or Player, **Trash**. The same
+ * **Settings** and, for a DM or Player, **Trash**, none of which a
+ * preview shows (`own` false, docs/design/m4-audiences.md, section 5.4). The same
  * list stands at the side on a wide screen and in the menu on a phone,
  * where each row is a full 44 px target. Its first row, the campaign with
  * its member count, opens **Your campaigns** (docs/design/m2-campaigns.md,
  * section 8). `current` is null while the shell knows no section to mark.
  */
-export function Index({ campaign, current, rowHeight, counts, trash = false, whoKnows = false }: { campaign: IndexCampaign; current: Section | null; rowHeight: number; counts: PageCounts | null; trash?: boolean; whoKnows?: boolean }) {
+export function Index({ campaign, current, rowHeight, counts, trash = false, whoKnows = false, own = true }: { campaign: IndexCampaign; current: Section | null; rowHeight: number; counts: PageCounts | null; trash?: boolean; whoKnows?: boolean; own?: boolean }) {
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 2 }}>
       <Link
@@ -40,13 +41,13 @@ export function Index({ campaign, current, rowHeight, counts, trash = false, who
         ))}
       </ul>
       {/* The campaign's own pages, apart from the page types. */}
-      <ul style={{ listStyle: "none", margin: `${space(2)}px 0 0`, padding: `${space(2)}px 0 0`, borderTop: `1px solid ${color.border}`, display: "flex", flexDirection: "column", gap: 2 }}>
+      {own && <ul style={{ listStyle: "none", margin: `${space(2)}px 0 0`, padding: `${space(2)}px 0 0`, borderTop: `1px solid ${color.border}`, display: "flex", flexDirection: "column", gap: 2 }}>
         {[MEMBERS, ...(whoKnows ? [WHO_KNOWS] : []), SETTINGS, ...(trash ? [TRASH] : [])].map((section) => (
           <li key={section.slug}>
             <IndexRow href={sectionPath(campaign.id, section)} section={section} current={current?.slug === section.slug} height={rowHeight} count={null} />
           </li>
         ))}
-      </ul>
+      </ul>}
       <p style={{ margin: "auto 0 0", padding: `${space(3)}px ${space(2.5)}px 0`, fontSize: 12, color: color.textMuted, lineHeight: 1.5 }}>
         Empty sections fill in as you add pages. Nothing to set up first.
       </p>

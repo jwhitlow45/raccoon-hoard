@@ -6,9 +6,11 @@ import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import type { FastifyInstance, RouteOptions } from "fastify";
 import { buildApp } from "../app.ts";
+import { PREVIEW_HEADER } from "#shared/preview.ts";
 import { TWIN_ROUTES } from "../fixtures/twins.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
 import { deadPool, testConfig } from "../testing.ts";
+import { PREVIEW_ROUTES } from "./preview.ts";
 
 /**
  * The route catalog (docs/design/m4-audiences.md, section 12's Route
@@ -20,6 +22,12 @@ import { deadPool, testConfig } from "../testing.ts";
  * anywhere then fails here until it is placed, and an entry whose route is
  * gone fails too. The app is built with email and without, since some
  * routes exist only on one, and with a small build of files.
+ *
+ * The preview's header (docs/design/m4-audiences.md, sections 4 and 5.4,
+ * OPUS-13) reaches only the routes of server/http/preview.ts's
+ * `PREVIEW_ROUTES`, each one in the twin catalog, where the twin test
+ * calls it under a preview, and every other route the app registers, a
+ * route added anywhere included, answers it `400 previewing` before it runs.
  *
  * The routes come from an `onRoute` hook that Fastify's
  * `fastify.initialization` diagnostics channel lets a test add before
@@ -166,5 +174,46 @@ describe("the route catalog", () => {
       });
     });
     assert.deepEqual(unplaced(routes), ["GET /api/campaigns/:id/pages/:pageId/new-view", "HEAD /api/campaigns/:id/pages/:pageId/new-view", "POST /api/account/new-thing"]);
+  });
+
+  test("the preview's header reaches only the hook's routes, each in the twin catalog, and every other route, one added anywhere included, answers 400 previewing before it runs (OPUS-13)", async () => {
+    for (const route of PREVIEW_ROUTES) assert.ok((TWIN_ROUTES as readonly string[]).includes(route), `${route} is in the twin catalog, which calls it under a preview`);
+    const seen: RouteOptions[] = [];
+    const listen = (message: unknown) => {
+      const { fastify } = message as { fastify: FastifyInstance };
+      fastify.addHook("onRoute", (route) => void seen.push(route));
+      void fastify.register(async (r) => {
+        r.get("/api/campaigns/:id/pages/:pageId/new-view", async () => ({ leaked: true }));
+        r.post("/api/account/new-thing", async () => ({ leaked: true }));
+      });
+    };
+    diagnostics.subscribe("fastify.initialization", listen);
+    let app: FastifyInstance;
+    try {
+      app = await builds.plain();
+    } finally {
+      diagnostics.unsubscribe("fastify.initialization", listen);
+    }
+    try {
+      await app.ready();
+      const keys = [...new Set(seen.flatMap((r) => (Array.isArray(r.method) ? r.method : [r.method]).map((m) => `${m} ${r.url}`)))];
+      assert.ok(keys.includes("GET /api/campaigns/:id/pages/:pageId/new-view"), "the added route is among them");
+      for (const key of keys) {
+        const [method, route] = key.split(" ") as [string, string];
+        // A list's query is asked for before the session, so it is given, and every other route ignores it.
+        const url = `${route.replace(/:[A-Za-z]+/g, "00000000-0000-4000-8000-000000000000").replace("*", "anything")}?type=person&sort=name`;
+        const res = await app.inject({ method: method as "GET", url, headers: { "sec-fetch-site": "same-origin", [PREVIEW_HEADER]: "party", ...(method === "GET" || method === "HEAD" ? {} : { "content-type": "application/json" }) }, ...(method === "GET" || method === "HEAD" ? {} : { payload: key.endsWith("/pages/match") ? '{"q":""}' : "{}" }) });
+        if (PREVIEW_ROUTES.has(key)) {
+          assert.equal(res.statusCode, 401, `${key} lets the header through to its session check: ${res.body}`);
+          continue;
+        }
+        assert.equal(res.statusCode, 400, `${key}: ${res.body}`);
+        if (method !== "HEAD") assert.deepEqual(res.json(), { error: "previewing" }, key);
+      }
+      const unknown = await app.inject({ method: "GET", url: "/api/no-such-route", headers: { [PREVIEW_HEADER]: "party" } });
+      assert.equal(unknown.statusCode, 400, "a path no route has");
+    } finally {
+      await app.close();
+    }
   });
 });

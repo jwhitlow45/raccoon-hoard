@@ -24,6 +24,7 @@ import { registerEmailLinkRoutes } from "./http/emailLinks.ts";
 import { registerInviteRoutes } from "./http/invites.ts";
 import { registerMemberRoutes } from "./http/members.ts";
 import { registerPageRoutes } from "./http/pages.ts";
+import { registerPreview } from "./http/preview.ts";
 import { registerSecurity, securityHeaders } from "./http/security.ts";
 import { registerSessionRoutes } from "./http/sessions.ts";
 import { registerSignInRoutes } from "./http/signIn.ts";
@@ -197,6 +198,11 @@ export async function buildApp({
   await app.register(fastifyCookie);
   // Before every route, since the limiter covers only routes added after it.
   await registerRequestLimits(app, { config, session: async (req) => (await sessions.lookup(req))?.id ?? null });
+  // A DM's preview reaches only the routes that read page content, and any
+  // other answers `400 previewing` before it runs (docs/design/m4-audiences.md,
+  // section 4, OPUS-13). Before every route too, and after the limiter, so a
+  // refused preview spends a request as any request does.
+  registerPreview(app);
 
   // Slow-limit rows older than every window, expired sessions, spent or
   // expired email links, sign-up and campaign invites that ended over a

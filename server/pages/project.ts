@@ -60,17 +60,25 @@ type PageRow = {
 /**
  * W, who writes a page (section 2, Appendix D, and
  * docs/design/m4-audiences.md, section 2), as the pages_change policy
- * writes it, so `canEdit` says what an update would do: a DM a page with no
- * owner, whatever its audience, and an owner their own only-me page, in an
- * open campaign. R now reads past it, since a Player or Viewer reads the
- * party's pages and those shared with them and writes none of them, and
- * the access tests hold it to the policy (OPUS-3). W is null for such a
- * reader of a page with no owner, which a policy reads as false, so the
- * answer does too.
+ * writes it: a DM a page with no owner, whatever its audience, and an
+ * owner their own only-me page, in an open campaign. R now reads past it,
+ * since a Player or Viewer reads the party's pages and those shared with
+ * them and writes none of them, and the access tests hold it to the policy
+ * (OPUS-3). W is null for such a reader of a page with no owner, which a
+ * policy reads as false, so this does too.
  */
-export const CAN_EDIT = `coalesce((select hoard_can_write())
+export const WRITES = `coalesce((select hoard_can_write())
        and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
          or p.owner_id = (select hoard_account_id())), false)`;
+
+/**
+ * `canEdit`: W with no preview (docs/design/m4-audiences.md, section 5.3,
+ * D-261206-36). W reads the actor, who is still the DM in a preview, so a
+ * preview answers false, as the previewed Player's own answer would, and
+ * `bodyRev` and every writer's field go with it. An update would do what
+ * it says with no preview, and a preview's transaction writes nothing.
+ */
+export const CAN_EDIT = `(${WRITES} and (select hoard_preview()) = '')`;
 
 /**
  * O, who writes a page by role whatever the archive

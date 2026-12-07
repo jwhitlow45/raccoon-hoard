@@ -11,6 +11,7 @@ import { lockAsMember } from "../campaigns/membership.ts";
 import { withScope } from "../campaigns/scope.ts";
 import { projectCounts, projectOnlyMePages } from "../pages/project.ts";
 import type { AuthDeps } from "./deps.ts";
+import { previewOf, viewerRole, withViewer } from "./preview.ts";
 
 const DAY = 24 * 3_600;
 const DM_ONLY: readonly Role[] = ["dm"];
@@ -77,16 +78,27 @@ export async function registerCampaignRoutes(app: FastifyInstance, deps: AuthDep
     // how many DMs the campaign has, which says whether a DM's page is
     // theirs alone or every DM's (section 5.1, D-261202-22), and how many
     // only-me pages the account owns here, which Leave's words name
-    // (section 5.11).
+    // (section 5.11). A DM's preview reads it as the Player or the party
+    // (docs/design/m4-audiences.md, section 5.4): the counts under the
+    // policies for that viewer, the viewer's role, and no only-me pages,
+    // which a preview never reads (D-261206-36).
     r.get("/api/campaigns/:id", async (req): Promise<{ campaign: Campaign; role: Role; pageCounts: PageCounts; dmCount: number; onlyMePages: number }> => {
       const session = await requireSession(sessions, req);
       const actor = actorOf(session, req);
-      return withScope(pool, actor, async (tx) => {
+      const previewing = previewOf(req) !== null;
+      return withViewer(pool, actor, req, async (tx) => {
         // The membership check and the campaign in one read, so a deletion
         // committed while the route runs answers as a missing campaign does.
         const found = await readMembership(tx, actor.campaign, actor.account);
         if (!found) throw new HttpError(404, "not_found");
-        return { ...found, pageCounts: await projectCounts(tx, actor.campaign), dmCount: await dmCount(tx, actor.campaign), onlyMePages: await projectOnlyMePages(tx, actor.campaign, actor.account) };
+        const role = previewing ? await viewerRole(tx, actor) : found.role;
+        return {
+          campaign: found.campaign,
+          role,
+          pageCounts: await projectCounts(tx, actor.campaign),
+          dmCount: await dmCount(tx, actor.campaign),
+          onlyMePages: previewing ? 0 : await projectOnlyMePages(tx, actor.campaign, actor.account),
+        };
       });
     });
 

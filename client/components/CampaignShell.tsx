@@ -24,6 +24,11 @@ import { UnsavedPages } from "./UnsavedPages.tsx";
  * section shown before it, in the index and the breadcrumb, until it is,
  * rather than marking Home, and its title joins the breadcrumb once known.
  * A page gone or failed marks and names no section.
+ *
+ * While the tab previews the campaign, `preview` is the banner, fixed
+ * under the header in place of the unsaved pages' line, and the index
+ * keeps to the page types (docs/design/m4-audiences.md, sections 5.4 and
+ * 8).
  */
 export function CampaignShell({
   account,
@@ -35,6 +40,7 @@ export function CampaignShell({
   counts = null,
   trash = false,
   whoKnows = false,
+  preview = null,
   pathname,
   children,
 }: {
@@ -55,6 +61,8 @@ export function CampaignShell({
   trash?: boolean;
   /** Whether the index shows **Who knows what**, as it does for a DM alone (docs/design/m4-audiences.md, section 5.5). */
   whoKnows?: boolean;
+  /** The preview's banner while the tab previews the campaign, else null (docs/design/m4-audiences.md, section 5.4). */
+  preview?: ReactNode;
   pathname: string;
   children: (narrow: boolean) => ReactNode;
 }) {
@@ -73,7 +81,7 @@ export function CampaignShell({
   if (section === "none" && shown !== null) setShown(null);
   const current = section === "none" ? null : (section ?? (campaign && shown?.campaign === campaign.id ? shown.section : null));
   const inside = campaign !== null && section !== undefined;
-  const index = campaign && inside ? <Index campaign={campaign} current={current} rowHeight={narrow ? 44 : 36} counts={counts} trash={trash} whoKnows={whoKnows} /> : null;
+  const index = campaign && inside ? <Index campaign={campaign} current={current} rowHeight={narrow ? 44 : 36} counts={counts} trash={trash} whoKnows={whoKnows} own={preview === null} /> : null;
   const inCampaign = campaign && inside ? [campaign.name, ...(current === null || (current.label === "Home" && page !== undefined) ? [] : [current.label])] : null;
   const trail = inCampaign ? [...inCampaign, ...(page === undefined ? [] : [page])] : (crumbs ?? []);
 
@@ -88,7 +96,7 @@ export function CampaignShell({
       )}
       <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
         <Header crumbs={trail} narrow={narrow} onMenu={index ? () => setMenuOpen(true) : null} account={<AccountMenu account={account} />} />
-        <UnsavedPages account={account.id} narrow={narrow} />
+        {preview ?? <UnsavedPages account={account.id} narrow={narrow} />}
         <main style={{ flex: 1, minWidth: 0 }}>{children(narrow)}</main>
       </div>
       {narrow && index && (

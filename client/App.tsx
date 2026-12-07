@@ -4,6 +4,7 @@ import { ArchivedBanner } from "./components/ArchivedBanner.tsx";
 import { Button } from "./components/Button.tsx";
 import { CampaignGone, CampaignLoading, CampaignLoadingColumn, MemberHome } from "./components/CampaignHome.tsx";
 import { CampaignShell } from "./components/CampaignShell.tsx";
+import { PreviewBanner, PreviewEnded } from "./components/Preview.tsx";
 import { ConfirmBanner } from "./components/ConfirmBanner.tsx";
 import { DayOne } from "./components/DayOne.tsx";
 import { card, muted, pageHeading } from "./components/Form.tsx";
@@ -20,7 +21,8 @@ import type { PageType } from "#shared/pageTypes.ts";
 import { needsSession, parseRoute, signInPath, type PageRoute } from "./lib/router.ts";
 import { startCopySender } from "./lib/sendCopies.ts";
 import { HOME, MEMBERS, SETTINGS, sectionOfType, TRASH, WHO_KNOWS, type Section } from "./lib/sections.ts";
-import { loadSession, sessionGeneration, signedOut, useSession } from "./lib/session.ts";
+import { endedSeen, endPreview, usePreviewState } from "./lib/preview.ts";
+import { loadSession, onNewSignIn, sessionGeneration, signedOut, useSession } from "./lib/session.ts";
 import { space } from "./lib/theme.ts";
 import { useCampaign } from "./lib/useCampaign.ts";
 import { Account } from "./pages/Account.tsx";
@@ -61,9 +63,17 @@ export function App() {
   }, []);
   // Copies of unsaved edits kept on this device go when the app starts signed in, online again and shown again (docs/design/m3-pages.md, section 5.6).
   useEffect(() => startCopySender(), []);
+  // A preview is the sign-in's that started it, and ends with it (docs/design/m4-audiences.md, section 5.4).
+  useEffect(() => onNewSignIn(() => endPreview()), []);
+  const { preview, generation } = usePreviewState();
 
   const route = parseRoute(pathname, search);
   const account = session.status === "ready" ? session.account : null;
+  // A preview lasts across its campaign's screens, and ends once the tab leaves the campaign (D-261206-34).
+  const leftPreview = preview !== null && (route.name !== "campaign" || route.id.toLowerCase() !== preview.campaign);
+  useEffect(() => {
+    if (leftPreview) endPreview();
+  }, [leftPreview]);
   // Where the page belongs, now that the device is known. The address
   // changes before paint, so it never shows a page it is about to leave.
   let redirect: string | null = null;
@@ -163,8 +173,9 @@ export function App() {
         </div>
       ));
     case "campaign":
-      // Keyed by the campaign, so another campaign starts from its own load.
-      return <CampaignPage key={route.id} account={account} id={route.id} section={route.section} page={route.page} pathname={pathname} banner={banner} />;
+      // Keyed by the campaign, so another campaign starts from its own load, and by the read generation, so a preview's
+      // start and end each start the campaign's screens again from their own reads, as a role change does (OPUS-24).
+      return <CampaignPage key={`${route.id}:${generation}`} account={account} id={route.id} section={route.section} page={route.page} pathname={pathname} banner={banner} />;
     default:
       return null;
   }
@@ -225,11 +236,25 @@ function OpenLast() {
  * because another sign-in took this tab's over, the whole campaign stops:
  * its name, index and counts go with the page, since they were read as the
  * account before, and it says so with **Reload** (D-261202-34, M3B-SEC-12).
+ *
+ * While the tab previews the campaign (docs/design/m4-audiences.md,
+ * section 5.4), every screen reads as the Player or the party, under the
+ * banner, with the role they read: the index keeps to the page types,
+ * Trash, Members, Settings, **Who knows what** and New page read the Home
+ * at their paths, and nothing offers a change.
  */
 function CampaignPage({ account, id, section, page, pathname, banner }: { account: AccountData; id: string; section: Section; page: PageRoute | null; pathname: string; banner: (narrow: boolean) => ReactNode }) {
   const takenOver = useSignInTakenOver();
   const { view, retry, change } = useCampaign(id, pathname, takenOver);
   const [shown, setShown] = useState<{ type: PageType; title: string } | "none" | null>(null);
+  // The generation is this screen's key, so the preview it shows stays the same while it is mounted.
+  const { preview: tabPreview, ended } = usePreviewState();
+  const previewing = tabPreview !== null && tabPreview.campaign === id.toLowerCase() ? tabPreview : null;
+  // Why the server ended a preview of this campaign, said over the DM's view until the page moves.
+  const [endedLine, setEndedLine] = useState(() => (ended !== null && ended.campaign === id.toLowerCase() ? ended.words : null));
+  const [linePath] = useState(pathname);
+  useEffect(() => endedSeen(), []);
+  if (endedLine !== null && pathname !== linePath) setEndedLine(null);
   if (takenOver) {
     return (
       <CampaignShell account={account} campaign={null} crumbs={[]} pathname={pathname}>
@@ -261,25 +286,39 @@ function CampaignPage({ account, id, section, page, pathname, banner }: { accoun
   const { campaign, role, pageCounts, dmCount, onlyMePages } = view.membership;
   const opened = page?.kind === "page" ? shown : null;
   // **Who knows what** is the DMs' alone (docs/design/m4-audiences.md, section 5.5): anyone else at its path reads their Home, as at any other unknown section.
-  const at = section === WHO_KNOWS && role !== "dm" ? HOME : section;
+  // A preview shows none of the campaign's own screens, and makes no page, so their paths read the Home too (section 5.4).
+  const hidden = previewing !== null && (page?.kind === "new" || section === TRASH || section === MEMBERS || section === SETTINGS || section === WHO_KNOWS);
+  const at = hidden || (section === WHO_KNOWS && role !== "dm") ? HOME : section;
+  if (hidden) page = null;
   // Until the page says its type, the shell keeps the section it showed before, and a page gone or failed has none.
   const shellSection = page?.kind === "page" ? (opened === "none" ? "none" : opened ? sectionOfType(opened.type) : null) : at;
   const crumb = page?.kind === "page" ? (opened === "none" ? undefined : opened?.title) : page?.kind === "new" ? "New page" : undefined;
   return (
-    <CampaignShell account={account} campaign={campaign} section={shellSection} page={crumb} counts={pageCounts} trash={role !== "viewer"} whoKnows={role === "dm"} pathname={pathname}>
+    <CampaignShell
+      account={account}
+      campaign={campaign}
+      section={shellSection}
+      page={crumb}
+      counts={pageCounts}
+      trash={previewing === null && role !== "viewer"}
+      whoKnows={previewing === null && role === "dm"}
+      preview={previewing === null ? null : <PreviewBanner as={previewing.as} />}
+      pathname={pathname}
+    >
       {(narrow) => (
         <>
           {banner(narrow)}
+          {endedLine !== null && <PreviewEnded words={endedLine} narrow={narrow} />}
           {/* Keyed by the path, so its "Campaign reopened." stays only until the page moves. */}
           <ArchivedBanner key={pathname} campaign={campaign} role={role} narrow={narrow} change={change} />
           {page?.kind === "new" ? (
             <NewPage campaign={campaign} role={role} dmCount={dmCount} startType={page.type} narrow={narrow} retry={retry} />
           ) : page?.kind === "page" ? (
             // The page's store takes the role and the archive, so a change that keeps the page writable keeps its drafts (M3B-ASTRA-09).
-            <PageView key={page.id} campaignId={campaign.id} pageId={page.id} role={role} archived={campaign.archived} dmCount={dmCount} narrow={narrow} shown={setShown} retry={retry} />
+            <PageView key={page.id} campaignId={campaign.id} pageId={page.id} role={role} archived={campaign.archived} dmCount={dmCount} narrow={narrow} shown={setShown} retry={retry} preview={previewing !== null} />
           ) : at.type !== undefined ? (
             // Keyed by the role and the archive too, so a change to either drops the rows at once and reads again (M3B-SEC-01).
-            <PageList key={`${at.slug}:${role}:${campaign.archived}`} campaign={campaign} role={role} section={at} type={at.type} count={pageCounts[at.type]} narrow={narrow} retry={retry} />
+            <PageList key={`${at.slug}:${role}:${campaign.archived}`} campaign={campaign} role={role} section={at} type={at.type} count={pageCounts[at.type]} narrow={narrow} retry={retry} preview={previewing !== null} />
           ) : at === SETTINGS ? (
             <CampaignSettings campaign={campaign} role={role} onlyMePages={onlyMePages} narrow={narrow} change={change} retry={retry} />
           ) : at === TRASH ? (

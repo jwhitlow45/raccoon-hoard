@@ -44,3 +44,50 @@ describe("switching roles", () => {
     }
   });
 });
+
+/**
+ * server/db.ts pins `default_transaction_isolation` to read committed and
+ * gives `default_transaction_deferrable` no pin, since that setting moves
+ * only a serializable read-only transaction, and no transaction the app
+ * begins names another level. A previewed read begins read only
+ * (docs/design/m4-audiences.md, section 5.4, D-261206-37), which a
+ * deferrable default could only reach at the serializable level, so this
+ * scan keeps every BEGIN and SET TRANSACTION in server/ to no level and
+ * no deferrable mode.
+ */
+const LEVELS = [
+  /\b(?:begin|start\s+transaction|set\s+transaction|set\s+session\s+characteristics\s+as\s+transaction)\b[^;`"']*\b(?:isolation|serializable|repeatable|deferrable)\b/i,
+  /\bset(?:_config\s*\(\s*'|\s+(?:local\s+|session\s+)?)(?:default_)?transaction_(?:isolation|deferrable)\b/i,
+];
+
+function levels(text: string): string[] {
+  return LEVELS.filter((pattern) => pattern.test(text)).map(String);
+}
+
+describe("transaction levels", () => {
+  test("no file in server/ but the tests begins a transaction at another isolation level or deferrable, so db.ts's reason for leaving default_transaction_deferrable unpinned holds", () => {
+    const files = sources(SERVER);
+    assert.ok(files.some((f) => f.endsWith(`${path.sep}scope.ts`)), "the scan reaches the preview's transaction");
+    for (const file of files) assert.deepEqual(levels(readFileSync(file, "utf8")), [], path.relative(SERVER, file));
+  });
+
+  test("each statement that names a level or a deferrable mode is caught, and a read-only one and the pins are not", () => {
+    for (const sql of [
+      "BEGIN ISOLATION LEVEL SERIALIZABLE",
+      "begin transaction isolation level repeatable read",
+      "start transaction read only, deferrable",
+      "set transaction isolation level serializable",
+      "SET TRANSACTION SERIALIZABLE",
+      "set session characteristics as transaction isolation level serializable",
+      "set default_transaction_deferrable = on",
+      "set local transaction_isolation = 'serializable'",
+      "select set_config('default_transaction_isolation', 'serializable', false)",
+      "select set_config('transaction_deferrable', 'on', true)",
+    ]) {
+      assert.notDeepEqual(levels(sql), [], sql);
+    }
+    for (const text of ["set transaction read only", "begin", "default_transaction_isolation: \"read committed\"", "default_transaction_deferrable: \"serializable read-only transactions only\""]) {
+      assert.deepEqual(levels(text), [], text);
+    }
+  });
+});

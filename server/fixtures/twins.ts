@@ -4,6 +4,7 @@ import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from "fas
 import type pg from "pg";
 import { nameKeys, PAGE_SESSION_HEADER, PURGE_DAYS } from "#shared/pages.ts";
 import { PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
+import { PREVIEW_HEADER, PREVIEW_PARTY } from "#shared/preview.ts";
 import { buildApp } from "../app.ts";
 import { loadConfig } from "../config.ts";
 import { freshIp, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool, type SeedPage, type SeedWorld } from "../itesting.ts";
@@ -213,7 +214,15 @@ const HISTORY: ReadonlyArray<readonly [string, Account, string, Account[], strin
   ["c2party", "kit", "dms", [], "party", []],
 ];
 
-export const VIEWERS = ["ash", "wren", "bree", "corin", "vale", "lee", "none"] as const;
+/**
+ * The viewers, each a member of every role, one who left and no session,
+ * and a DM who previews Bree and one who previews the party
+ * (docs/design/m4-audiences.md, section 5.4), whose every request carries
+ * the preview's header, so each catalog route is called under a preview
+ * too, a read answering as the Player or the party and every other route
+ * `400 previewing`.
+ */
+export const VIEWERS = ["ash", "wren", "bree", "corin", "vale", "lee", "none", "ashAsBree", "ashAsParty"] as const;
 export type ViewerName = (typeof VIEWERS)[number];
 export const VIEWER_LABELS: Readonly<Record<ViewerName, string>> = {
   ash: "Ash, a DM",
@@ -223,13 +232,42 @@ export const VIEWER_LABELS: Readonly<Record<ViewerName, string>> = {
   vale: "Vale, a Viewer who was a Player",
   lee: "Lee, a Player who left",
   none: "no session",
+  ashAsBree: "Ash, a DM, previewing Bree",
+  ashAsParty: "Ash, a DM, previewing the party",
 };
 
-/** A device a viewer sends from: a signed-in session, or none, and the address it comes from. */
-export type Device = { session: { id: string; token: string } | null; ip: string };
+/** A device a viewer sends from: a signed-in session, or none, the address it comes from, and the preview its reads name, if any. */
+export type Device = { session: { id: string; token: string } | null; ip: string; preview?: string };
 
-/** One device for reads, and writes spread over devices so none passes `page:writes`' 120 a minute. */
-export type Viewer = { name: ViewerName; label: string; account: string | null; reads: Device; writes: Device[] };
+/**
+ * Who the model reads for: an account, no one, or a DM's preview of a
+ * Player, or of the party (`as` null), in one campaign. A preview reads
+ * pages, fields, links and history as the viewer functions do, and the
+ * campaigns, members, departures and budgets as its DM does
+ * (docs/design/m4-audiences.md, section 2, viewer functions).
+ */
+export type Reader = string | null | { dm: string; campaign: string; as: string | null };
+
+function isPreview(r: Reader): r is { dm: string; campaign: string; as: string | null } {
+  return typeof r === "object" && r !== null;
+}
+
+/** The account a reader's requests come from: a preview's DM. */
+export function actorOf(r: Reader): string | null {
+  return isPreview(r) ? r.dm : r;
+}
+
+/** The account a reader reads as: a preview's Player, or none for the party. */
+export function accountOf(r: Reader): string | null {
+  return isPreview(r) ? r.as : r;
+}
+
+/**
+ * One device for reads, and writes spread over devices so none passes
+ * `page:writes`' 120 a minute. `account` is whom they are signed in as, and
+ * `reader` whom the model reads for.
+ */
+export type Viewer = { name: ViewerName; label: string; account: string | null; reader: Reader; reads: Device; writes: Device[] };
 
 /** A viewer's world before its twin is made, with every page, account and campaign by name. */
 export type TwinCase = {
@@ -336,38 +374,51 @@ export function buildCase(name: ViewerName, rand: Rand): TwinCase {
     });
   }
 
-  const account = name === "none" ? null : accounts[name];
+  const preview = name === "ashAsBree" ? accounts.bree : name === "ashAsParty" ? PREVIEW_PARTY : null;
+  const account = name === "none" ? null : name === "ashAsBree" || name === "ashAsParty" ? accounts.ash : accounts[name];
+  const reader: Reader = preview === null ? account : { dm: accounts.ash, campaign: campaigns.c, as: preview === PREVIEW_PARTY ? null : preview };
   const device = (): Device => {
     if (account === null) return { session: null, ip: freshIp() };
     const session = { id: randomUUID(), token: randomBytes(32).toString("base64url") };
     world.sessions.push({ ...session, account });
-    return { session, ip: freshIp() };
+    return { session, ip: freshIp(), ...(preview === null ? {} : { preview }) };
   };
   const reads = device();
   const writes = Array.from({ length: WRITE_DEVICES }, device);
-  return { world, viewer: { name, label: VIEWER_LABELS[name], account, reads, writes }, campaign: campaigns.c, other: campaigns.c2, pages, accounts };
+  return { world, viewer: { name, label: VIEWER_LABELS[name], account, reader, reads, writes }, campaign: campaigns.c, other: campaigns.c2, pages, accounts };
 }
 
-// The model: section 2's R, O and the link rows' filter, with no preview.
+// The model: section 2's R, O and the link rows' filter, and the viewer functions of a preview.
 
-export function roleOf(w: SeedWorld, account: string | null, campaign: string): Role | null {
-  return w.members.find((m) => m.campaign === campaign && m.account === account)?.role ?? null;
+/**
+ * The role the content policies read for: an account's own, or a preview's
+ * viewer role, `player` while its Player is one and `viewer` for the party,
+ * in the preview's campaign while its DM is a DM there, and none anywhere
+ * else, as `hoard_viewer_role()` reads it.
+ */
+export function roleOf(w: SeedWorld, reader: Reader, campaign: string): Role | null {
+  const own = (account: string | null) => w.members.find((m) => m.campaign === campaign && m.account === account)?.role ?? null;
+  if (!isPreview(reader)) return own(reader);
+  if (campaign !== reader.campaign || own(reader.dm) !== "dm") return null;
+  if (reader.as === null) return "viewer";
+  return own(reader.as) === "player" ? "player" : null;
 }
 
-/** R. */
-export function readsPage(w: SeedWorld, account: string | null, p: SeedPage): boolean {
-  const role = roleOf(w, account, p.campaign);
+/** R. A preview reads no only-me page, its own Player's included. */
+export function readsPage(w: SeedWorld, reader: Reader, p: SeedPage): boolean {
+  const role = roleOf(w, reader, p.campaign);
   if (role === null) return false;
-  if (p.owner !== null) return p.owner === account;
+  if (p.owner !== null) return !isPreview(reader) && p.owner === reader;
   if (role === "dm") return true;
   if (p.trashedAt !== null) return false;
-  return p.audience === "party" || (p.audience === "chosen" && role === "player" && p.readers.includes(account!));
+  return p.audience === "party" || (p.audience === "chosen" && role === "player" && p.readers.includes(accountOf(reader)!));
 }
 
-/** O: who writes a page by role, whatever the archive. */
-function writesByRole(w: SeedWorld, account: string | null, p: SeedPage): boolean {
-  const role = roleOf(w, account, p.campaign);
-  return role !== null && ((p.owner === null && role === "dm") || p.owner === account);
+/** O: who writes a page by role, whatever the archive. A preview writes nothing. */
+function writesByRole(w: SeedWorld, reader: Reader, p: SeedPage): boolean {
+  if (isPreview(reader)) return false;
+  const role = roleOf(w, reader, p.campaign);
+  return role !== null && ((p.owner === null && role === "dm") || p.owner === reader);
 }
 
 type SeedLink = SeedWorld["links"][number];
@@ -375,19 +426,19 @@ type SeedField = SeedWorld["fields"][number];
 type SeedReveal = SeedWorld["reveals"][number];
 
 /** A link row: its source's R, and for a reader who is not O of the source, a target that is no page or one they read (D-261206-7). */
-export function readsLink(w: SeedWorld, account: string | null, l: SeedLink): boolean {
+export function readsLink(w: SeedWorld, reader: Reader, l: SeedLink): boolean {
   const source = w.pages.find((p) => p.id === l.source);
-  if (!source || !readsPage(w, account, source)) return false;
-  if (writesByRole(w, account, source) || l.target === null) return true;
+  if (!source || !readsPage(w, reader, source)) return false;
+  if (writesByRole(w, reader, source) || l.target === null) return true;
   const target = w.pages.find((p) => p.id === l.target);
-  return target !== undefined && readsPage(w, account, target);
+  return target !== undefined && readsPage(w, reader, target);
 }
 
-const readsField = (w: SeedWorld, account: string | null, f: SeedField) => {
+const readsField = (w: SeedWorld, reader: Reader, f: SeedField) => {
   const page = w.pages.find((p) => p.id === f.page);
-  return page !== undefined && readsPage(w, account, page);
+  return page !== undefined && readsPage(w, reader, page);
 };
-const readsReveal = (w: SeedWorld, account: string | null, r: SeedReveal) => roleOf(w, account, r.campaign) === "dm";
+const readsReveal = (w: SeedWorld, reader: Reader, r: SeedReveal) => roleOf(w, reader, r.campaign) === "dm";
 
 /** What an account reads of a world by the model. */
 export type Visible = {
@@ -402,7 +453,9 @@ export type Visible = {
 };
 
 /** Every row of a world the account reads by the model, each table in a fixed order, with the budgets' rows it reads. */
-export function visibleTo(w: SeedWorld, account: string | null): Visible {
+export function visibleTo(w: SeedWorld, reader: Reader): Visible {
+  // The campaign, its members, departures and budgets read as the account asking does, a preview's DM included.
+  const account = actorOf(reader);
   const member = (campaign: string) => roleOf(w, account, campaign) !== null;
   const byId = <T extends { id: string }>(xs: T[]) => [...xs].sort((a, b) => (a.id < b.id ? -1 : 1));
   const bytes = new Map<string, number>();
@@ -414,11 +467,13 @@ export function visibleTo(w: SeedWorld, account: string | null): Visible {
     campaigns: byId(w.campaigns.filter((c) => member(c.id))),
     members: w.members.filter((m) => member(m.campaign)),
     departures: w.departures.filter((d) => d.account === account),
-    pages: byId(w.pages.filter((p) => readsPage(w, account, p))),
-    fields: w.fields.filter((f) => readsField(w, account, f)),
-    links: byId(w.links.filter((l) => readsLink(w, account, l))),
-    reveals: byId(w.reveals.filter((r) => readsReveal(w, account, r))),
-    bytes: [...bytes.entries()].sort(),
+    pages: byId(w.pages.filter((p) => readsPage(w, reader, p))),
+    fields: w.fields.filter((f) => readsField(w, reader, f)),
+    links: byId(w.links.filter((l) => readsLink(w, reader, l))),
+    reveals: byId(w.reveals.filter((r) => readsReveal(w, reader, r))),
+    // Only a write reads a budget, and every write meets the hook's `400 previewing` before it runs, so a preview's twins
+    // may differ in the DM's budgets, as in the DM pages they hold past its cap.
+    bytes: isPreview(reader) ? [] : [...bytes.entries()].sort(),
   };
 }
 
@@ -434,7 +489,8 @@ export function visibleTo(w: SeedWorld, account: string | null): Visible {
  */
 export function hiddenTwin(c: TwinCase, rand: Rand): SeedWorld {
   const a = c.world;
-  const v = c.viewer.account;
+  const v = c.viewer.reader;
+  const me = accountOf(v);
   const b = structuredClone(a);
   const hidden = (p: SeedPage) => !readsPage(a, v, p);
   const players = (campaign: string) => a.members.filter((m) => m.campaign === campaign && m.role === "player").map((m) => m.account);
@@ -540,14 +596,14 @@ export function hiddenTwin(c: TwinCase, rand: Rand): SeedWorld {
   // Past the DMs' cap, and past each other Player's, so a count of pages the viewer cannot read would refuse their own new page.
   if (role !== "dm") {
     const dmPages = b.pages.filter((p) => p.campaign === c.campaign && p.owner === null).length;
-    const others = players(c.campaign).filter((q) => q !== v);
+    const others = players(c.campaign).filter((q) => q !== me);
     for (let n = dmPages; n <= TWIN_CAPS.PAGES_PER_CAMPAIGN; n++) {
       const readers = rand() < 0.5 ? others.filter(() => rand() < 0.6) : [];
       add(c.campaign, { type: pick(rand, ["person", "place", "lore"] as const), ...(readers.length > 0 ? { audience: "chosen", readers } : {}) });
     }
   }
   for (const player of players(c.campaign)) {
-    if (player === v) continue;
+    if (player === me) continue;
     const own = b.pages.filter((p) => p.campaign === c.campaign && p.owner === player).length;
     for (let n = own; n <= TWIN_CAPS.PAGES_PER_PLAYER; n++) add(c.campaign, { type: "lore", owner: player, audience: "author", createdBy: player });
   }
@@ -565,7 +621,8 @@ export function hiddenTwin(c: TwinCase, rand: Rand): SeedWorld {
       b.reveals.push({ campaign, page: page.id, id: randomUUID(), from: "dms", fromReaders: [], to: "chosen", toReaders: ps.slice(0, 1), by: c.accounts.wren, seq, at: new Date(BASE + 90 * 60_000 + b.reveals.length * 1_009 + 7) });
     }
   }
-  for (const campaign of b.campaigns) if (roleOf(a, v, campaign.id) === null) campaign.name = `Hidden campaign ${tag()}`;
+  // A campaign's name reads as the account asking reads it, a preview's DM included.
+  for (const campaign of b.campaigns) if (roleOf(a, actorOf(v), campaign.id) === null) campaign.name = `Hidden campaign ${tag()}`;
 
   assertTwins(a, b, v);
   return b;
@@ -576,8 +633,8 @@ export function hiddenTwin(c: TwinCase, rand: Rand): SeedWorld {
  * model, and that every reader list holds only current Players of its
  * campaign, each once (D-261207-2), as the database will check again.
  */
-export function assertTwins(a: SeedWorld, b: SeedWorld, account: string | null): void {
-  assert.deepStrictEqual(visibleTo(b, account), visibleTo(a, account), "the twins differ only in rows the viewer cannot read");
+export function assertTwins(a: SeedWorld, b: SeedWorld, reader: Reader): void {
+  assert.deepStrictEqual(visibleTo(b, reader), visibleTo(a, reader), "the twins differ only in rows the viewer cannot read");
   for (const w of [a, b]) {
     for (const p of w.pages) {
       assert.equal(new Set(p.readers).size, p.readers.length, "a reader is listed once");
@@ -598,7 +655,7 @@ export function assertTwins(a: SeedWorld, b: SeedWorld, account: string | null):
  * for the canaries, or null when no page the viewer cannot read is left.
  */
 export async function hiddenChange(c: TwinCase, b: SeedWorld, owner: pg.Pool, rand: Rand): Promise<HiddenChange | null> {
-  const v = c.viewer.account;
+  const v = c.viewer.reader;
   const hidden = b.pages.filter((p) => !readsPage(b, v, p));
   if (hidden.length === 0) return null;
   const page = pick(rand, hidden);
@@ -642,7 +699,7 @@ export async function hiddenChange(c: TwinCase, b: SeedWorld, owner: pg.Pool, ra
   );
   b.reveals.push(row);
   // History reads only to the campaign's DMs, and a DM reads every page with no owner, so this row is one the viewer cannot read.
-  return { campaign: page.campaign, text: [], ids: [row.id, row.at.toISOString()], readers: to.readers.filter((r) => r !== v) };
+  return { campaign: page.campaign, text: [], ids: [row.id, row.at.toISOString()], readers: to.readers.filter((r) => r !== accountOf(v)) };
 }
 
 /** What a hidden change planted: text and IDs no answer may hold, and reader IDs no answer of its campaign may hold. */
@@ -690,34 +747,35 @@ function bodyTexts(body: unknown): string[] {
  * who is no DM there, every other account's ID in a reader list, and each
  * history row's ID and time (section 12, Canaries).
  */
-export function canariesFor(worlds: readonly SeedWorld[], account: string | null): Canaries {
+export function canariesFor(worlds: readonly SeedWorld[], reader: Reader): Canaries {
+  const account = accountOf(reader);
   const text = new Map<string, string>();
   const ids = new Map<string, string>();
   const readers = new Map<string, Map<string, string>>();
   for (const w of worlds) {
     for (const p of w.pages) {
-      if (roleOf(w, account, p.campaign) !== "dm") {
+      if (roleOf(w, reader, p.campaign) !== "dm") {
         const own = readers.get(p.campaign) ?? new Map<string, string>();
         readers.set(p.campaign, own);
         for (const r of p.readers) if (r !== account) own.set(r, "a reader's account ID");
       }
-      if (readsPage(w, account, p)) continue;
+      if (readsPage(w, reader, p)) continue;
       text.set(p.title, "the title of a page it cannot read");
       ids.set(p.id, "the ID of a page it cannot read");
       for (const t of bodyTexts(p.body)) text.set(t, "body text of a page it cannot read");
     }
     for (const f of w.fields) {
-      if (readsField(w, account, f) || f.key === "status") continue;
+      if (readsField(w, reader, f) || f.key === "status") continue;
       const values = Array.isArray(f.value) ? f.value.map((e) => (typeof e === "string" ? e : (e as { text: string }).text)) : [String(f.value)];
       for (const v of values) text.set(v, `a ${f.key} value of a page it cannot read`);
     }
-    for (const l of w.links) if (!readsLink(w, account, l)) text.set(l.sentence, "the sentence of a link it cannot read");
+    for (const l of w.links) if (!readsLink(w, reader, l)) text.set(l.sentence, "the sentence of a link it cannot read");
     for (const r of w.reveals) {
-      if (readsReveal(w, account, r)) continue;
+      if (readsReveal(w, reader, r)) continue;
       ids.set(r.id, "a history row's ID");
       ids.set(r.at.toISOString(), "a history row's time");
     }
-    for (const c of w.campaigns) if (roleOf(w, account, c.id) === null) text.set(c.name, "the name of a campaign it is no member of");
+    for (const c of w.campaigns) if (roleOf(w, actorOf(reader), c.id) === null) text.set(c.name, "the name of a campaign it is no member of");
   }
   return { text, ids, readers };
 }
@@ -1017,8 +1075,11 @@ export class TwinRun {
   async drain(device: Device, kind: "requests" | "writes", campaign: string): Promise<number> {
     const [method, path, body] = kind === "writes" ? (["POST", `/api/campaigns/${campaign}/pages/${randomUUID()}/type`, JSON.stringify({ type: "person" })] as const) : (["GET", "/api/config", undefined] as const);
     const most = kind === "writes" ? 121 : device.session ? 601 : 121;
+    // A previewing device's writes met `400 previewing` before they could spend `page:writes`, so its drains go without
+    // the header, and both twins must then have the same left.
+    const bare: Device = { session: device.session, ip: device.ip };
     for (let n = 0; n <= most; n++) {
-      const [a, b] = await Promise.all([this.#a.app.inject(request(method, path, device, body)), this.#b.app.inject(request(method, path, device, body))]);
+      const [a, b] = await Promise.all([this.#a.app.inject(request(method, path, bare, body)), this.#b.app.inject(request(method, path, bare, body))]);
       const where = `${this.#label}: ${kind} left on a device, request ${n}`;
       assert.ok(a.statusCode !== 500 && b.statusCode !== 500, `${where}: no answer is a server error`);
       this.#same(where, a, b);
@@ -1055,6 +1116,7 @@ function request(method: InjectOptions["method"], path: string, device: Device, 
     headers.cookie = `hoard=${device.session.token}`;
     headers[PAGE_SESSION_HEADER] = device.session.id;
   }
+  if (device.preview !== undefined) headers[PREVIEW_HEADER] = device.preview;
   return { method, url: path, remoteAddress: device.ip, headers, ...(payload === undefined ? {} : { payload }) };
 }
 
@@ -1100,10 +1162,10 @@ export async function sweep(run: TwinRun, c: TwinCase, b: SeedWorld, rand: Rand,
   const ofC = a.pages.filter((p) => p.campaign === C).map((p) => p.id);
   const ofC2 = a.pages.filter((p) => p.campaign === C2).map((p) => p.id);
   const targets = narrow ? [c.pages.party1!, c.pages.dms1!, onlyB[0]!.id, madeUp] : [...ofC, ...onlyB.slice(0, 4).map((p) => p.id), ...ofC2.slice(0, 2), madeUp, "not-a-page"];
-  const readsBoth = (p: SeedPage | undefined) => p !== undefined && readsPage(a, v.account, p) && b.pages.some((q) => q.id === p.id && readsPage(b, v.account, q));
+  const readsBoth = (p: SeedPage | undefined) => p !== undefined && readsPage(a, v.reader, p) && b.pages.some((q) => q.id === p.id && readsPage(b, v.reader, q));
   const hiddenBoth = (id: string) => {
     const [pa, pb] = [a.pages.find((p) => p.id === id), b.pages.find((p) => p.id === id)];
-    return (pa === undefined || !readsPage(a, v.account, pa)) && (pb === undefined || !readsPage(b, v.account, pb));
+    return (pa === undefined || !readsPage(a, v.reader, pa)) && (pb === undefined || !readsPage(b, v.reader, pb));
   };
   const seen = a.pages.filter((p) => p.campaign === C && p.trashedAt === null && readsBoth(p));
   const linkTo = seen[0]?.id ?? c.pages.party1!;
@@ -1240,7 +1302,7 @@ export async function sweep(run: TwinRun, c: TwinCase, b: SeedWorld, rand: Rand,
   // Every place the viewer cannot read reaches the properties route, on a page with a place field the viewer writes where there is one, so
   // each kind of hidden place is answered for (OPUS-8).
   if (!narrow) {
-    const placeTarget = [...a.pages].find((p) => p.campaign === C && placeField(p.type as PageType) !== null && p.trashedAt === null && writesByRole(a, v.account, p) && readsBoth(p)) ?? a.pages.find((p) => p.campaign === C && placeField(p.type as PageType) !== null)!;
+    const placeTarget = [...a.pages].find((p) => p.campaign === C && placeField(p.type as PageType) !== null && p.trashedAt === null && writesByRole(a, v.reader, p) && readsBoth(p)) ?? a.pages.find((p) => p.campaign === C && placeField(p.type as PageType) !== null)!;
     const key = placeField(placeTarget.type as PageType)!;
     for (const place of placesHidden) {
       if (placesSent.has(place)) continue;

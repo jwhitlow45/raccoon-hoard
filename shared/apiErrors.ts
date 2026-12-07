@@ -4,7 +4,7 @@
  * code the server never sends fails the typecheck instead of quietly never
  * matching. Each milestone adds the codes its routes answer.
  */
-export const API_ERROR_CODES = ["audience_changed", "bad_request", "busy", "campaign_archived", "campaign_full", "campaign_limit", "cannot_remove_self", "cross_origin", "dm_only", "email_taken", "email_unconfirmed", "internal", "invalid_body", "invalid_hand_to", "invite_gone", "last_dm", "link_gone", "link_refused", "name_mismatch", "no_code", "no_session", "not_a_player", "not_found", "not_in_trash", "only_dm", "page_changed", "page_in_trash", "page_limit", "page_space", "page_too_big", "password_rejected", "rate_limited", "read_only", "readers_changed", "session_changed", "signup_closed", "storage_full", "too_many_invites", "turnstile_failed", "turnstile_required", "turnstile_unavailable", "wrong_password", "wrong_sign_in"] as const;
+export const API_ERROR_CODES = ["audience_changed", "bad_request", "busy", "campaign_archived", "campaign_full", "campaign_limit", "cannot_remove_self", "cross_origin", "dm_only", "email_taken", "email_unconfirmed", "internal", "invalid_body", "invalid_hand_to", "invite_gone", "last_dm", "link_gone", "link_refused", "name_mismatch", "no_code", "no_session", "not_a_player", "not_found", "not_in_trash", "only_dm", "page_changed", "page_in_trash", "page_limit", "page_space", "page_too_big", "password_rejected", "previewing", "rate_limited", "read_only", "readers_changed", "session_changed", "signup_closed", "storage_full", "too_many_invites", "turnstile_failed", "turnstile_required", "turnstile_unavailable", "wrong_password", "wrong_sign_in"] as const;
 
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
 

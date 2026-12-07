@@ -5,6 +5,7 @@ import { copyForgotten, device } from "./device.ts";
 import { waitsOnPerson } from "./deviceStore.ts";
 import { fenceNow, stands } from "./fence.ts";
 import { screenSession } from "./pageSession.ts";
+import { held, onReleased } from "./preview.ts";
 import { onAdopted, sessionState, signedOut } from "./session.ts";
 
 /*
@@ -13,7 +14,11 @@ import { onAdopted, sessionState, signedOut } from "./session.ts";
  * sign-in's epoch, at start or after a sign-in, when the browser comes back
  * online, and when the tab becomes visible. The sender checks each body
  * with the editor's schema, so it loads, with the editor's code, only when
- * a copy waits to be sent.
+ * a copy waits to be sent. While the tab previews a campaign it sends
+ * nothing, a run already going stopping at its next check, and it runs
+ * again once the preview ends (docs/design/m4-audiences.md, section 5.4,
+ * OPUS-13). Its reads never carry the preview's header, so no previewed
+ * answer marks or deletes a copy (OPUS-27).
  */
 
 function account(): string | null {
@@ -37,7 +42,7 @@ export function startCopySender(): () => void {
     retry = null;
     const owner = account();
     // Copies that wait on the person go at their page's opening, so they alone load no sending code (M3D-R2-OPUS-3).
-    if (owner === null || epochs.mine() === null || store.copies(owner).every(({ edits }) => waitsOnPerson(edits))) return;
+    if (held() || owner === null || epochs.mine() === null || store.copies(owner).every(({ edits }) => waitsOnPerson(edits))) return;
     // Each run's requests name the session it began under, as a page screen's do (D-261202-34), and the run holds the
     // fence it began with: the sign-in, the epoch and its mark, and the account they name.
     const fence = fenceNow();
@@ -48,7 +53,8 @@ export function startCopySender(): () => void {
         const sender = new CopySender({
           store,
           epochs,
-          account: () => (stands(fence) ? fence.account : null),
+          // A preview stops the run before its next request, as a sign-in's end does, and leaves each copy as it was.
+          account: () => (stands(fence) && !held() ? fence.account : null),
           withPageLock,
           net: {
             read: (campaign, page) => session.run((id) => getPage(id, campaign, page)),
@@ -80,6 +86,7 @@ export function startCopySender(): () => void {
     if (document.visibilityState === "visible") go();
   };
   const stopAdopted = onAdopted(go);
+  const stopReleased = onReleased(go);
   addEventListener("online", go);
   document.addEventListener("visibilitychange", visible);
   return () => {
@@ -87,6 +94,7 @@ export function startCopySender(): () => void {
     if (retry !== null) clearTimeout(retry);
     retry = null;
     stopAdopted();
+    stopReleased();
     removeEventListener("online", go);
     document.removeEventListener("visibilitychange", visible);
   };
