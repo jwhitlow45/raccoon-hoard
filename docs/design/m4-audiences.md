@@ -492,6 +492,11 @@ Where the build departs from this note, commit by commit, and why.
 - **"Nothing is shared with Bree now."** shows when there are pages they no longer read, as FEATURES.md now says (OPUS-4).
 - **Show more in the browser (OPUS-5).** `e2e/whoKnows.e2e.ts` lists 205 party pages, presses **Show more** for the next 100, deletes the page the cursor then names and presses it again, which reads the list from the top. Two more browser tests make a list stale before **Share again**: another DM hides the page from Corin, and Corin leaves a page shared with Dana. Each is refused, and the next tap shares with Bree and never with Corin.
 
+### Commit 4's review fixes, round 2
+
+- **A late refusal stays with its own list (M4D-SOL-02).** **Share again**'s refusal handling closed the open list, said the not-a-Player words and could end the open controller, even when the refusal answered a share started on another member's list the DM had since left. It now acts only while its controller is still the screen's own, and otherwise only passes the refusal on. A browser test holds Bree's share in the network, opens Corin's list and shares there, then lets Bree's refusal land: Corin's list, its line and its **Undo** stay.
+- **FEATURES.md** says a stale share is refused when who sees the page changed since the list was read, which a chosen Player leaving does too, not only another DM (OPUS-6).
+
 ## Appendix A. Measured numbers
 
 **Yjs anchors**, measured on 2026-12-06 on the design machine with Node 26.12.1, `yjs` 13.6.33, `y-prosemirror` 1.3.7 and `prosemirror-model` 1.25.13, installed with `--ignore-scripts` in an empty folder outside the repository, over ProseMirror's basic schema, whose paragraphs and bold marks Hoard's schema shares. Each body is that many top-level paragraphs of 116 characters with a bold name. The build is `prosemirrorJSONToYDoc()`, the state `Y.encodeStateAsUpdate()`, the anchor `Y.createRelativePositionFromTypeIndex(fragment, n / 2, -1)` encoded, on the fragment named `prosemirror`, which Hoard pins, and the resolve a fresh `Y.Doc` given the state, then `Y.createAbsolutePositionFromRelativePosition()`, each the mean of 5 runs. `y-prosemirror` loaded with no DOM.

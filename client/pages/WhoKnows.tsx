@@ -178,6 +178,9 @@ export function WhoKnows({ campaign, narrow, retry }: { campaign: Pick<Campaign,
             return audience;
           } catch (err) {
             if (stopsOn(err) || !stands(fence) || !(err instanceof ApiError)) throw err;
+            // A refusal that lands after the screen moved on, to the members or another member's list, belongs to a list
+            // no longer shown, so it touches nothing there: not the list open now, its words or its controller.
+            if (sharingRef.current !== made) throw err;
             if (err.code === "readers_changed" && open.kind === "player" && Array.isArray(err.detail.ids) && err.detail.ids.includes(open.id)) {
               // The member opened is no Player now: back to the members, read again, as a refused read of their list does.
               close();

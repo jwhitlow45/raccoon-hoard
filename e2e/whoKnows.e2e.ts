@@ -23,11 +23,13 @@ import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
  * 44 px. Then, at one width each, a Player who left meets the audience
  * route's refusal, **Share again** built on a list another DM or a
  * departure has made stale is refused and builds on the list read again
- * (D-261207-7), **Show more** goes on and starts again from the top once
- * its cursor's page is deleted, a Player and a Viewer never see the
- * index's row nor the screen at its path, and a page's line with **Undo**
- * goes with an archive and stays gone when the campaign reopens (commit
- * 3's review, OPUS-5). axe-core is not a dependency of this app, so these checks and
+ * (D-261207-7), a refusal that lands after the DM moved on to another
+ * member's list leaves that list as it was, **Show more** goes on and
+ * starts again from the top once its cursor's page is deleted, a Player
+ * and a Viewer never see the index's row nor the screen at its path, and a
+ * page's line with **Undo** goes with an archive and stays gone when the
+ * campaign reopens (commit 3's review, OPUS-5). axe-core is not a
+ * dependency of this app, so these checks and
  * the controls' accessible names, which every step finds them by, stand
  * for an automated accessibility scan. Every page records each
  * `securitypolicyviolation` and console error, which the last test fails
@@ -307,6 +309,50 @@ describe("Who knows what, refused and gated", () => {
       await page.getByRole("button", { name: "Bree · Player", exact: true }).waitFor();
       assert.equal(await page.getByRole("button", { name: "Corin · Player", exact: true }).count(), 0);
       await layoutOk(page, PHONE, "who-knows-what-left");
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("a refusal that lands after the DM moved on to another member's list leaves that list, its words and its line with Undo as they were", async () => {
+    const w = await campaignWithCast();
+    const p = await seedPages(w, 2);
+    // A page only Corin no longer reads, so his Share again changes another page than Bree's.
+    const map = await newPage(w.dm, w.id, "map", "Corin's Map");
+    await share(w.dm, w.id, map.id, { audience: "chosen", readers: [p.ids[1]!] });
+    await share(w.dm, w.id, map.id, { audience: "dms" });
+    const { context, page } = await open(LAPTOP, `/c/${w.id}/who-knows-what`, w.dm);
+    try {
+      // Bree's Share again of the Ledger is held in the network until the test lets it go.
+      let release: () => void = () => undefined;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      await page.route((url) => url.pathname.endsWith(`/pages/${p.ledger.id}/audience`), async (route) => {
+        await released;
+        await route.continue();
+      });
+      await page.getByRole("button", { name: "Bree · Player", exact: true }).click();
+      await page.getByRole("button", { name: "Share again: Ledger", exact: true }).click();
+      // Bree leaves, so the held share will be refused naming her.
+      const removed = await api(w.dm, "DELETE", `/api/campaigns/${w.id}/members/${p.ids[0]!}`);
+      assert.equal(removed.status, 204, await removed.clone().text());
+      await page.getByRole("button", { name: "Back to Who knows what", exact: true }).click();
+      await page.getByRole("button", { name: "Corin · Player", exact: true }).click();
+      await page.getByRole("heading", { level: 2, name: "Corin" }).waitFor();
+      await page.getByRole("button", { name: "Share again: Corin's Map", exact: true }).click();
+      const line = page.getByRole("status").filter({ hasText: "Shared with Corin." });
+      await line.getByRole("button", { name: "Undo" }).waitFor();
+      const refused = page.waitForResponse((res) => res.url().endsWith(`/pages/${p.ledger.id}/audience`));
+      release();
+      assert.equal((await refused).status(), 409);
+      // Long enough for the refusal's handlers to run, which a wrong one does at once.
+      await page.waitForTimeout(500);
+      assert.equal(await page.getByRole("heading", { level: 2, name: "Corin" }).count(), 1, "Corin's list stays open");
+      assert.equal(await page.getByText("Bree isn't a player here any more.").count(), 0, "no words of Bree's refusal");
+      // Corin's controller still stands: its Undo sends and lands.
+      await line.getByRole("button", { name: "Undo" }).click();
+      await page.getByRole("status").filter({ hasText: "Corin's Map is back as it was." }).waitFor();
+      assert.deepEqual(await stored(map.id), { audience: "dms", readers: 0 });
+      assert.deepEqual(await stored(p.ledger.id), { audience: "dms", readers: 0 });
     } finally {
       await done(context);
     }
