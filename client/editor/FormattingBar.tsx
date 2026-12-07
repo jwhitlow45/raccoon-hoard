@@ -1,7 +1,7 @@
 import type { Editor } from "@tiptap/core";
 import type { Selection } from "@tiptap/pm/state";
 import { useEditorState } from "@tiptap/react";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { TABLE_MAX_COLUMNS, TABLE_MAX_ROWS } from "#shared/editor/extensions.ts";
 import { linkProblem, outsideHref } from "#shared/editor/links.ts";
 import type { Audience, MatchRow } from "#shared/pages.ts";
@@ -27,10 +27,12 @@ export type BarLinks = { view: LinkView; calls: LinkCalls; canCreate: boolean; a
  * The formatting bar (docs/design/m3-pages.md, sections 5.4 and 8,
  * Appendix G): **Undo**, **Redo**, the text style, bold, italic, the three
  * lists, quote, link, table and divider, each by its words. It sits above
- * the body on a laptop and above the keyboard on a phone, following the
- * visual viewport, and scrolls sideways when it does not fit. Under it, a
- * link's address with **Open**, **Edit** and **Remove**, the link field,
- * and the table's menu while the cursor is in a table.
+ * the body on a laptop, where it sticks to the window's top as the page
+ * scrolls, and above the keyboard on a phone, following the visual
+ * viewport. Its buttons wrap onto another row when they do not fit, so
+ * none hides past the edge. Under it, a link's address with
+ * **Open**, **Edit** and **Remove**, the link field, and the table's menu
+ * while the cursor is in a table.
  */
 
 /** How far the on-screen keyboard reaches up from the bottom of the layout viewport, so a bar fixed to the bottom sits above it. */
@@ -55,11 +57,20 @@ function useKeyboardInset(): number {
   );
 }
 
-/** The bar's height on a phone, which the body keeps clear below the cursor. */
-export const PHONE_BAR_SPACE = 2 * touch + space(3);
+/**
+ * How much of the window's top and bottom the bar covers, in pixels: its
+ * height at the top on a laptop, where it sticks once the page scrolls,
+ * and at the bottom on a phone while it rides above the keyboard. The
+ * editor keeps the cursor clear of it.
+ */
+export type BarCover = { top: number; bottom: number };
 
-export function FormattingBar({ editor, narrow, focused, links }: { editor: Editor; narrow: boolean; focused: boolean; links: BarLinks | null }) {
+export function FormattingBar({ editor, narrow, focused, links, cover }: { editor: Editor; narrow: boolean; focused: boolean; links: BarLinks | null; cover: (covered: BarCover) => void }) {
   const inset = useKeyboardInset();
+  const bar = useRef<HTMLDivElement>(null);
+  // The bar's height where it stood in the page, which it leaves behind as room when it rides above a phone's keyboard,
+  // so the text under the finger stays where it was tapped rather than jumping up by the bar's height.
+  const [inFlow, setInFlow] = useState(0);
   const [linkOpen, setLinkOpen] = useState(false);
   const state = useEditorState({
     editor,
@@ -82,52 +93,76 @@ export function FormattingBar({ editor, narrow, focused, links }: { editor: Edit
   const floating = narrow && focused;
   const showLink = linkOpen || ((state.link || state.pageLink) && state.empty);
   const keep = (e: { preventDefault: () => void }) => e.preventDefault();
+  const coverRef = useRef(cover);
+  coverRef.current = cover;
+  // The bar's height changes as it wraps, as the link field or the table's menu opens under it, and as it moves.
+  useLayoutEffect(() => {
+    const el = bar.current;
+    if (!el) return;
+    const measure = () => {
+      const height = el.getBoundingClientRect().height;
+      if (!floating) setInFlow(height);
+      coverRef.current(floating ? { top: 0, bottom: height } : { top: height, bottom: 0 });
+    };
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [floating]);
+  useEffect(() => () => coverRef.current({ top: 0, bottom: 0 }), []);
 
   return (
-    <div
-      role="toolbar"
-      aria-label="Formatting"
-      style={{
-        ...(floating ? { position: "fixed", left: 0, right: 0, bottom: inset, zIndex: 20, paddingBottom: "env(safe-area-inset-bottom)" } : { position: "sticky", top: 0, zIndex: 5 }),
-        background: color.surface,
-        borderBlock: `1px solid ${color.border}`,
-        display: "flex",
-        flexDirection: "column",
-      }}
-    >
-      {showLink && <LinkRow editor={editor} href={state.link ? state.href : ""} handle={state.pageLink ? state.handle : null} links={links} editing={linkOpen} close={() => setLinkOpen(false)} edit={() => setLinkOpen(true)} />}
-      {state.table && <TableRow editor={editor} />}
-      <div data-scrolls-sideways style={{ display: "flex", gap: space(1), overflowX: "auto", padding: space(1), scrollbarWidth: "thin" }}>
-        <BarButton label="Undo" disabled={!state.canUndo} onMouseDown={keep} onClick={() => editor.chain().focus().undo().run()} />
-        <BarButton label="Redo" disabled={!state.canRedo} onMouseDown={keep} onClick={() => editor.chain().focus().redo().run()} />
-        <select
-          aria-label="Text style"
-          value={state.style}
-          onChange={(e) => {
-            const item = TEXT_STYLES.find((b) => b.key === e.target.value);
-            if (item) makeBlock(editor, item);
-          }}
-          style={{ ...fieldStyle, width: "auto", flex: "0 0 auto", minHeight: touch }}
-        >
-          {TEXT_STYLES.map((b) => (
-            <option key={b.key} value={b.key}>
-              {b.label}
-            </option>
+    <>
+      {floating && <div aria-hidden="true" style={{ height: inFlow, flex: "0 0 auto" }} />}
+      <div
+        ref={bar}
+        role="toolbar"
+        aria-label="Formatting"
+        style={{
+          ...(floating ? { position: "fixed", left: 0, right: 0, bottom: inset, zIndex: 20, paddingBottom: "env(safe-area-inset-bottom)" } : { position: "sticky", top: 0, zIndex: 5 }),
+          background: color.surface,
+          borderBlock: `1px solid ${color.border}`,
+          display: "flex",
+          flexDirection: "column",
+        }}
+      >
+        {showLink && <LinkRow editor={editor} href={state.link ? state.href : ""} handle={state.pageLink ? state.handle : null} links={links} editing={linkOpen} close={() => setLinkOpen(false)} edit={() => setLinkOpen(true)} />}
+        {state.table && <TableRow editor={editor} />}
+        <div style={buttonRow}>
+          <BarButton label="Undo" disabled={!state.canUndo} onMouseDown={keep} onClick={() => editor.chain().focus().undo().run()} />
+          <BarButton label="Redo" disabled={!state.canRedo} onMouseDown={keep} onClick={() => editor.chain().focus().redo().run()} />
+          <select
+            aria-label="Text style"
+            value={state.style}
+            onChange={(e) => {
+              const item = TEXT_STYLES.find((b) => b.key === e.target.value);
+              if (item) makeBlock(editor, item);
+            }}
+            style={{ ...fieldStyle, width: "auto", flex: "0 0 auto", minHeight: touch }}
+          >
+            {TEXT_STYLES.map((b) => (
+              <option key={b.key} value={b.key}>
+                {b.label}
+              </option>
+            ))}
+          </select>
+          <BarButton label="Bold" pressed={state.bold} onMouseDown={keep} onClick={() => editor.chain().focus().toggleBold().run()} style={{ fontWeight: weight.bold }} />
+          <BarButton label="Italic" pressed={state.italic} onMouseDown={keep} onClick={() => editor.chain().focus().toggleItalic().run()} style={{ fontStyle: "italic" }} />
+          {BLOCKS.filter((b) => !TEXT_STYLES.includes(b) && b.key !== "table" && b.key !== "divider").map((b) => (
+            <BarButton key={b.key} label={b.label} pressed={state.active[b.key]} onMouseDown={keep} onClick={() => makeBlock(editor, b)} />
           ))}
-        </select>
-        <BarButton label="Bold" pressed={state.bold} onMouseDown={keep} onClick={() => editor.chain().focus().toggleBold().run()} style={{ fontWeight: weight.bold }} />
-        <BarButton label="Italic" pressed={state.italic} onMouseDown={keep} onClick={() => editor.chain().focus().toggleItalic().run()} style={{ fontStyle: "italic" }} />
-        {BLOCKS.filter((b) => !TEXT_STYLES.includes(b) && b.key !== "table" && b.key !== "divider").map((b) => (
-          <BarButton key={b.key} label={b.label} pressed={state.active[b.key]} onMouseDown={keep} onClick={() => makeBlock(editor, b)} />
-        ))}
-        <BarButton label="Link" pressed={state.link || state.pageLink || linkOpen} onMouseDown={keep} onClick={() => setLinkOpen(!linkOpen)} />
-        {BLOCKS.filter((b) => b.key === "table" || b.key === "divider").map((b) => (
-          <BarButton key={b.key} label={b.label} onMouseDown={keep} onClick={() => makeBlock(editor, b)} />
-        ))}
+          <BarButton label="Link" pressed={state.link || state.pageLink || linkOpen} onMouseDown={keep} onClick={() => setLinkOpen(!linkOpen)} />
+          {BLOCKS.filter((b) => b.key === "table" || b.key === "divider").map((b) => (
+            <BarButton key={b.key} label={b.label} onMouseDown={keep} onClick={() => makeBlock(editor, b)} />
+          ))}
+        </div>
       </div>
-    </div>
+    </>
   );
 }
+
+/** The bar's buttons and the table's menu, which wrap rather than scroll sideways, so every button is in sight. */
+const buttonRow: CSSProperties = { display: "flex", flexWrap: "wrap", gap: space(1), padding: space(1) };
 
 function BarButton({ label, pressed, style, ...rest }: { label: string; pressed?: boolean; disabled?: boolean; style?: CSSProperties; onClick: () => void; onMouseDown?: (e: { preventDefault: () => void }) => void }) {
   return (
@@ -428,7 +463,7 @@ function TableRow({ editor }: { editor: Editor }) {
     <BarButton key={label} label={label} disabled={!allowed} onMouseDown={(e) => e.preventDefault()} onClick={() => allowed && run()} />
   ));
   return (
-    <div role="group" aria-label="Table" data-scrolls-sideways style={{ display: "flex", gap: space(1), overflowX: "auto", padding: space(1), borderBottom: `1px solid ${color.border}` }}>
+    <div role="group" aria-label="Table" style={{ ...buttonRow, borderBottom: `1px solid ${color.border}` }}>
       {children}
     </div>
   );

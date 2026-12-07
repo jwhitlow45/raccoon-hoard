@@ -1,7 +1,7 @@
 import type { Editor } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { EditorContent, useEditor } from "@tiptap/react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { editorExtensions } from "#shared/editor/extensions.ts";
 import type { BodyJson } from "#shared/editor/check.ts";
 import type { Audience, LinkMap, Page } from "#shared/pages.ts";
@@ -31,7 +31,7 @@ import "../editor.css";
 import { addTextAtEnd, startingContent } from "./content.ts";
 import { followProps, type Replay } from "../lib/copyProps.ts";
 import { copyBody, discardCopy, keptBody, keptText, nodeOf, readCopy, takeUpCopy, type TakenCopy } from "./deviceCopy.ts";
-import { FormattingBar, PHONE_BAR_SPACE, type BarLinks } from "./FormattingBar.tsx";
+import { FormattingBar, type BarCover, type BarLinks } from "./FormattingBar.tsx";
 import { MentionMenuView } from "./MentionMenuView.tsx";
 import { LinkView } from "./linkView.ts";
 import { linkExtensions, MentionMenuStore, unlinkInEditor, type LinkActions } from "./pageLinks.ts";
@@ -884,6 +884,14 @@ function EditorSurface({
   const [copied, setCopied] = useState(false);
   const [focused, setFocused] = useState(false);
   const touchScreen = useMemo(() => typeof matchMedia !== "undefined" && matchMedia("(pointer: coarse)").matches, []);
+  // What the formatting bar covers of the window. ProseMirror reads the scroll threshold and margin below each time it
+  // brings the cursor into view, so their getters follow the bar as it sticks, rides above a keyboard, wraps or grows.
+  const barCover = useRef<BarCover>({ top: 0, bottom: 0 });
+  const [barBelow, setBarBelow] = useState(0);
+  const coverBy = useCallback((covered: BarCover) => {
+    barCover.current = covered;
+    setBarBelow(covered.bottom);
+  }, []);
 
   const editor = useEditor(
     {
@@ -898,8 +906,28 @@ function EditorSurface({
       enablePasteRules: false,
       editorProps: {
         attributes: { class: "hoard-editor", "aria-label": "Page text", "aria-multiline": "true", role: "textbox", spellcheck: "true" },
-        // On a phone the bar rides above the keyboard, so the cursor stays clear of it.
-        scrollMargin: { top: 8, left: 8, right: 8, bottom: narrow ? PHONE_BAR_SPACE + 8 : 8 },
+        // The cursor stays clear of the bar: under it where the bar sticks to the window's top, and above it where it rides
+        // above a phone's keyboard. A cursor the bar covers counts as out of view, so typing there scrolls it out.
+        scrollThreshold: {
+          left: 0,
+          right: 0,
+          get top() {
+            return barCover.current.top;
+          },
+          get bottom() {
+            return barCover.current.bottom;
+          },
+        },
+        scrollMargin: {
+          left: 8,
+          right: 8,
+          get top() {
+            return barCover.current.top + 8;
+          },
+          get bottom() {
+            return barCover.current.bottom + 8;
+          },
+        },
       },
       onUpdate: ({ editor: e, transaction }) => {
         // A paste's line stays through the paste's own update, and the next edit clears it.
@@ -1015,8 +1043,8 @@ function EditorSurface({
           {pasted === "image" ? EDITOR_WORDS.image : EDITOR_WORDS.tooMuch}
         </p>
       )}
-      {editable && <FormattingBar editor={editor} narrow={narrow} focused={focused} links={links} />}
-      <div role="region" aria-label="Page text" style={{ minHeight: 96, color: color.text, lineHeight: leading.body, paddingBottom: editable && narrow && focused ? PHONE_BAR_SPACE : 0 }}>
+      {editable && <FormattingBar editor={editor} narrow={narrow} focused={focused} links={links} cover={coverBy} />}
+      <div role="region" aria-label="Page text" style={{ minHeight: 96, color: color.text, lineHeight: leading.body, paddingBottom: editable ? barBelow : 0 }}>
         <EditorContent editor={editor} />
       </div>
       {editable && (

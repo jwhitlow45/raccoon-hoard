@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import pg from "pg";
-import type { Browser, BrowserContext, Page } from "playwright-core";
+import type { Browser, BrowserContext, Keyboard, Page } from "playwright-core";
 import { BODY_MAX_BYTES, checkBody } from "#shared/editor/check.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
@@ -154,6 +154,16 @@ async function stored(pageId: string): Promise<{ body: unknown; rev: number }> {
   const { rows } = await db.query<{ body: unknown; body_rev: number }>("select body, body_rev from pages where id = $1", [pageId]);
   assert.ok(rows[0]);
   return { body: rows[0].body, rev: rows[0].body_rev };
+}
+
+/**
+ * Moves the cursor to the end of its line. On a Mac, Playwright sends End
+ * as the system's scroll to the end of the document, which moves the
+ * cursor only once the page cannot scroll any further, so a long page
+ * kept the cursor where it was. Cmd+Right is the Mac's end of the line.
+ */
+async function lineEnd(keyboard: Keyboard): Promise<void> {
+  await keyboard.press(process.platform === "darwin" ? "Meta+ArrowRight" : "End");
 }
 
 /** The editor's own text box. */
@@ -366,7 +376,7 @@ describe("writing a page", () => {
       const copied = await clip(page, "copy");
       assert.match(copied.html, /<strong>Mira<\/strong>/);
       assert.equal(copied.text, "Mira");
-      await page.keyboard.press("End");
+      await lineEnd(page.keyboard);
       await paste(page, copied);
       await waitFor("the copy pasted", async () => (await editorOf(page).locator("strong", { hasText: "Mira" }).count()) === 2);
       await editorOf(page).locator("strong", { hasText: "Mira" }).nth(1).dblclick();
@@ -759,7 +769,7 @@ describe("one person at a time", () => {
       // the first may take it.
       await refuseCopies(second);
       await editorOf(second).click();
-      await second.keyboard.press("End");
+      await lineEnd(second.keyboard);
       await second.route("**/body", (route) => route.fulfill({ status: 503, contentType: "application/json", body: '{"error":"internal"}' }));
       await second.keyboard.type(" Lost in the second.");
       await first.getByRole("button", { name: "Edit here" }).click();
@@ -778,7 +788,7 @@ describe("one person at a time", () => {
       await keepCopies(second);
       // The first tab writes, then freezes for 5 seconds, as a busy tab cannot answer: after 2 the second offers to take the page.
       await editorOf(first).click();
-      await first.keyboard.press("End");
+      await lineEnd(first.keyboard);
       await first.keyboard.type(" Back in the first.");
       await saved(first);
       const frozen = first.evaluate(() => {
@@ -938,13 +948,13 @@ describe("one person at a time", () => {
       await editorOf(a.page).getByText("Ash's words.").waitFor();
       // Shown again with nothing unsaved, a tab loads what another saved meanwhile, so its next keystroke meets no conflict.
       await editorOf(b.page).tap();
-      await b.page.keyboard.press("End");
+      await lineEnd(b.page.keyboard);
       await b.page.keyboard.type(" Ash again.");
       await saved(b.page);
       await shownAgain(a.page);
       await editorOf(a.page).getByText("Ash again.", { exact: false }).waitFor();
       await editorOf(a.page).click();
-      await a.page.keyboard.press("End");
+      await lineEnd(a.page.keyboard);
       await a.page.keyboard.type(" Bree after.");
       await saved(a.page);
       assert.equal((await stored(made.id)).rev, 4);
@@ -1979,7 +1989,7 @@ describe("narrow screens", () => {
         if (size.phone) {
           // The cursor at the end of the body, where the bar rides.
           await editorOf(page).getByText("The end.").click();
-          await page.keyboard.press("End");
+          await lineEnd(page.keyboard);
           await page.keyboard.press("Enter");
           await page.keyboard.type("/");
           await page.getByRole("listbox", { name: "Blocks" }).waitFor();
@@ -1995,6 +2005,99 @@ describe("narrow screens", () => {
           assert.ok(bar.y + bar.height >= size.height - 2, "the bar sits at the bottom of the visual viewport");
           assert.ok(caret.bottom <= bar.y, `the bar does not cover the cursor (${caret.bottom} > ${bar.y})`);
         }
+        await clean(page);
+      } finally {
+        await done(context);
+      }
+    }
+  });
+});
+
+/** A body longer than any window, so the page scrolls well past the bar. */
+const LONG_BODY = {
+  type: "doc",
+  content: Array.from({ length: 120 }, (_, i) => ({ type: "paragraph", content: [{ type: "text", text: `Paragraph ${i + 1}. The docks smell of tar, and the lanterns burn low over the drowned bells.` }] })),
+};
+
+type Box = { top: number; bottom: number; left: number; right: number };
+
+type Scroller = { scrollBy(x: number, y: number): void; scrollTo(x: number, y: number): void; scrollY: number };
+
+/** The cursor's box and the bar's, as the window shows them. */
+async function caretAndBar(page: Page): Promise<{ caret: Box; bar: Box }> {
+  return page.evaluate(() => {
+    type R = { top: number; bottom: number; left: number; right: number };
+    const w = globalThis as unknown as { getSelection(): { getRangeAt(i: number): { getBoundingClientRect(): R } }; document: { querySelector(s: string): { getBoundingClientRect(): R } } };
+    const box = (r: R) => ({ top: r.top, bottom: r.bottom, left: r.left, right: r.right });
+    return { caret: box(w.getSelection().getRangeAt(0).getBoundingClientRect()), bar: box(w.document.querySelector('[role="toolbar"][aria-label="Formatting"]').getBoundingClientRect()) };
+  });
+}
+
+/** Every control of the bar that reaches past the bar or the window, and every part of it that scrolls its content sideways. */
+async function barOverflow(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    type R = { left: number; right: number; top: number; bottom: number };
+    type E = { tagName: string; scrollWidth: number; clientWidth: number; getAttribute(n: string): string | null; getBoundingClientRect(): R; querySelectorAll(s: string): ArrayLike<E> };
+    const w = globalThis as unknown as { innerWidth: number; document: { querySelector(s: string): E } };
+    const bar = w.document.querySelector('[role="toolbar"][aria-label="Formatting"]');
+    const outer = bar.getBoundingClientRect();
+    const problems: string[] = [];
+    for (const el of Array.from(bar.querySelectorAll("button, select"))) {
+      const r = el.getBoundingClientRect();
+      const name = el.getAttribute("aria-label") ?? el.tagName;
+      if (r.left < Math.max(0, outer.left) - 0.5 || r.right > Math.min(w.innerWidth, outer.right) + 0.5) problems.push(`${name} runs from ${Math.round(r.left)} to ${Math.round(r.right)}`);
+    }
+    for (const el of [bar, ...Array.from(bar.querySelectorAll("div"))]) if (el.scrollWidth > el.clientWidth + 1) problems.push(`a row holds ${el.scrollWidth} px in ${el.clientWidth} px`);
+    return problems;
+  });
+}
+
+describe("the bar in view", () => {
+  test("the bar's buttons wrap rather than scroll sideways, the bar stays at the window's top as a long page scrolls, a phone's text stays under the finger as the bar moves above the keyboard, and typing never leaves the cursor under the bar", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "lore", "Saltmere");
+    await seedBody(made.id, LONG_BODY);
+    for (const size of [WIDTHS[0], PHONE, WIDTHS[3], LAPTOP]) {
+      const { context, page } = await open(size, `/c/${campaign.id}/pages/${made.id}`, dm);
+      try {
+        const text = editorOf(page);
+        await text.getByText("Paragraph 120.").waitFor();
+        const bar = page.getByRole("toolbar", { name: "Formatting" });
+        assert.deepEqual(await barOverflow(page), [], `the bar at ${size.width} px`);
+        await layoutOk(page, size, "bar-long-page");
+        await page.evaluate(() => (globalThis as unknown as Scroller).scrollBy(0, 1200));
+        await waitFor("the page scrolled", () => page.evaluate(() => (globalThis as unknown as Scroller).scrollY >= 1200));
+        const stuck = await bar.boundingBox();
+        assert.ok(stuck && Math.abs(stuck.y) <= 1, `the bar sticks to the window's top at ${size.width} px (${stuck?.y})`);
+        await shots.take(page, `bar-scrolled-${size.width}`, { fullPage: false });
+        if (size.phone) {
+          await page.evaluate(() => (globalThis as unknown as Scroller).scrollTo(0, 0));
+          const tapped = text.getByText("Paragraph 3.");
+          const before = await tapped.boundingBox();
+          await tapped.tap();
+          await waitFor("the bar above the keyboard", async () => ((await bar.boundingBox())?.y ?? 0) > size.height / 2);
+          const after = await tapped.boundingBox();
+          assert.ok(before && after && Math.abs(after.y - before.y) <= 1, `the tapped text stays put at ${size.width} px (${before?.y} then ${after?.y})`);
+        } else {
+          await text.getByText("Paragraph 60.").click();
+        }
+        // The cursor at the end of a line, then the page scrolled so the bar covers that line.
+        await text.getByText("Paragraph 60.").click();
+        await lineEnd(page.keyboard);
+        // The editor settles the selection the key moved before the page scrolls under it.
+        await sleep(300);
+        const at = await caretAndBar(page);
+        const to = size.phone ? at.bar.top + 4 - (at.caret.bottom - at.caret.top) : at.bar.bottom - 24;
+        await page.evaluate((dy) => (globalThis as unknown as Scroller).scrollBy(0, dy), at.caret.top - to);
+        const covered = await caretAndBar(page);
+        assert.ok(size.phone ? covered.caret.bottom > covered.bar.top : covered.caret.top < covered.bar.bottom, `the bar covers the cursor before typing at ${size.width} px: ${JSON.stringify({ at, covered })}`);
+        await page.keyboard.type("x");
+        await waitFor(`the cursor clear of the bar at ${size.width} px`, async () => {
+          const now = await caretAndBar(page);
+          return size.phone ? now.caret.bottom <= now.bar.top : now.caret.top >= now.bar.bottom;
+        });
+        await shots.take(page, `bar-cursor-clear-${size.width}`, { fullPage: false });
         await clean(page);
       } finally {
         await done(context);
