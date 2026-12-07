@@ -686,7 +686,6 @@ export function closeNow(campaignId: string, pageId: string, store: PageStore): 
   });
 }
 
-
 /** Stores whose screen closed with writes left, by sign-in, campaign and page, which the page's next store waits for. */
 const draining = new Map<string, PageStore>();
 
@@ -783,19 +782,35 @@ export function usePageStore(campaignId: string, pageId: string, membership: Mem
     const session = screenSession();
     const key = preview ? `preview:${storeKey(campaignId, pageId)}` : storeKey(campaignId, pageId);
     // A page this account can no longer read takes its copies on this device with it as the request that met the `404`
-    // is answered: those of the sign-in it began under, while its fence stands (section 5.6, M3D-ASTRA-18). A read that
-    // went with the preview's header says only that the viewer cannot read it.
-    const asked = <T>(call: (sessionId: string) => Promise<T>, previewed = false): Promise<T> => {
+    // is answered: those of the sign-in it began under, while its fence stands (section 5.6, M3D-ASTRA-18).
+    const gone = (err: unknown, fence: Fence) => {
+      if (err instanceof ApiError && err.code === "not_found") forgetCopies({ page: pageId }, fence);
+    };
+    const asked = <T>(call: (sessionId: string) => Promise<T>): Promise<T> => {
       const fence = fenceNow();
       return session.run(call).catch((err: unknown) => {
-        if (err instanceof ApiError && err.code === "not_found" && !previewed) forgetCopies({ page: pageId }, fence);
+        gone(err, fence);
+        throw err;
+      });
+    };
+    // A read takes the header and the read generation as the store asks, not as the session binds (OPUS-2). Its `404`
+    // acts on the device only once `viewerRead()` has kept the answer: one it drops, sent before a preview started or
+    // ended, changes nothing, and a read that went with the header says only that the viewer cannot read the page
+    // (D-261207-12). The header and the fence are those of the read as it began.
+    const read = () => {
+      const fence = fenceNow();
+      let previewed = false;
+      return viewerRead(campaignId, (as) => {
+        previewed = as !== null;
+        return session.run((id) => getPage(id, campaignId, pageId, as));
+      }).catch((err: unknown) => {
+        if (!previewed) gone(err, fence);
         throw err;
       });
     };
     const made = new PageStore(latest.current.membership, {
       transport: {
-        // The header and the read generation are the tab's as the store asks, not as the session binds (OPUS-2).
-        read: () => viewerRead(campaignId, (as) => asked((id) => getPage(id, campaignId, pageId, as), as !== null)),
+        read,
         write: (body, signal) => asked((id) => setPageProperties(id, campaignId, pageId, body, signal)),
         retype: (to) => asked((id) => changePageType(id, campaignId, pageId, to)),
         saveBody: (req, signal) => asked((id) => savePageBody(id, campaignId, pageId, req, signal)),

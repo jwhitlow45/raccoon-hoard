@@ -26,7 +26,10 @@ import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
  * preview lasts, neither the page's own held save nor the device copies'
  * sender, and each goes once it ends. A DM's kept copies, one stuck on
  * a conflict and one of a page the Player cannot read, stay as they were
- * through a preview, whose 404 deletes nothing (OPUS-27). A copy sender's
+ * through a preview, whose 404 deletes nothing (OPUS-27), and so does a
+ * DM's own read answered 404 after the preview started, which the tab
+ * drops, until the copy sender meets the same 404 once the preview ends
+ * (D-261207-12). A copy sender's
  * run already going when a preview starts sends nothing more until it
  * ends (OPUS-1). A campaign read held, then failed, as a preview starts
  * still shows the banner (M4E-SOL-02). Leaving the campaign, and a
@@ -465,6 +468,53 @@ describe("nothing sends while a preview lasts, and a DM's copies stay as they we
       await page.getByRole("region", { name: "Preview" }).getByRole("button", { name: "Back to DM view" }).click();
       await page.evaluate(SHOWN_AGAIN);
       await waitFor("the copy sent once the preview ended", async () => (await storedBody(w.ledger.id)).text.includes("Sent by a run begun before.") || null, 30_000);
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("a DM's reread held across a preview's start and answered 404 deletes no copy, and the copy sender deletes it once the preview ends (D-261207-12)", async () => {
+    const w = await world(7);
+    const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${w.plans.id}`, w.dm);
+    try {
+      await adopted(page);
+      await page.getByRole("textbox", { name: "Title" }).waitFor();
+      const kept = async () => Object.entries(await records(page)).filter(([key]) => key.endsWith(`.${w.plans.id}`));
+      // The open page's editor claims the page's record first, so the copy written after it stands as another tab's would.
+      await waitFor("the editor's claim", async () => (await kept()).length === 1 || null);
+      await seedCopy(page, w.plans.id, w.id, { body: doc("Plans kept on this device."), title: "The DMs' plans" });
+      const copy = async () => (await kept()).filter(([, text]) => text.includes("Plans kept on this device."));
+      assert.equal((await copy()).length, 1);
+      // Every read of the plans without the header waits: the page's own reread as the tab is shown again, and the sender's.
+      let release!: () => void;
+      const opened = new Promise<void>((r) => (release = r));
+      let reached!: () => void;
+      const waiting = new Promise<void>((r) => (reached = r));
+      await page.route(
+        (url) => url.pathname === `/api/campaigns/${w.id}/pages/${w.plans.id}`,
+        async (route) => {
+          if (route.request().method() !== "GET" || route.request().headers()[PREVIEW_HEADER] !== undefined) return route.continue();
+          reached();
+          await opened;
+          await route.continue();
+        },
+      );
+      await page.evaluate(`document.dispatchEvent(new Event("visibilitychange"))`);
+      await waiting;
+      // The page goes for good meanwhile, so each of those reads answers 404 once it goes on.
+      await db.query("delete from pages where id = $1", [w.plans.id]);
+      const list = await previewList(page, LAPTOP);
+      await list.getByRole("button", { name: "Preview as Bree", exact: true }).click();
+      await page.getByRole("region", { name: "Preview" }).waitFor();
+      await page.getByText(NOT_AVAILABLE, { exact: true }).waitFor();
+      release();
+      await new Promise((r) => setTimeout(r, 2_000));
+      assert.equal((await copy()).length, 1, "a 404 the tab dropped deleted no copy");
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      // Away from the page, so the copy sender alone reads it again once the preview ends.
+      await goWithin(page, `/c/${w.id}`);
+      await page.getByRole("region", { name: "Preview" }).getByRole("button", { name: "Back to DM view" }).click();
+      await waitFor("the copy sender deleted the copy", async () => (await copy()).length === 0 || null, 30_000);
     } finally {
       await done(context);
     }
