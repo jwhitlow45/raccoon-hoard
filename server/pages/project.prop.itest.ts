@@ -37,24 +37,27 @@ import { projectCounts, projectLinkedFrom, projectList, projectMatches, projectP
 /**
  * The projection against an independent visibility model
  * (docs/design/m3-pages.md, section 12, Projection, M3-ASTRA-06, SEC-05,
- * OPUS-6), as commits 2, 5 and 6 build it: the page answer with its
+ * OPUS-6, grown to audiences by docs/design/m4-audiences.md, section 12's
+ * Projection row, from its commit 1), as commits 2, 5 and 6 build it: the page answer with its
  * fields, link map and trash, the properties answer, the counts, the lists
  * with their cursors, the page menu's matches, previews, Linked from and
  * the trash with who moved each page there, by name while they are still a
  * member, and when it goes for good. Random
  * campaigns, members of every role or none, archives,
- * pages of both audiences owned by members, former members and members
- * whose role changed since, in the trash or not, with Status and Other
+ * DM pages only the DMs read, shared with the party or with chosen
+ * Players, and only-me pages owned by members, former members and members
+ * whose role changed since, all seeded as the owner, in the trash or not, with Status and Other
  * names, and links from readable sources to unreadable, trashed, deleted
  * and detached targets. Every output of project.ts, run as the app's role,
  * must equal the model's for every account in every campaign scope, and a
  * change confined to rows an account cannot read must change none of its
- * answers. Writers then change Location fields through the properties
+ * answers, a change of a hidden page's audience or readers among them. Writers then change Location fields through the properties
  * write, keeping entries by handle and adding pages (D-261202-38): each
  * keep or refusal must be the model's, a kept link whatever its target,
  * and every answer must still equal the model's. The model reads nothing
  * from the database but the handles a write makes: it is written from
- * section 2's R, section 4's answers and section 5.3's field rules alone.
+ * section 2's R, section 4's answers and section 5.3's field rules alone,
+ * with milestone 4's R and W (docs/design/m4-audiences.md, section 2).
  */
 
 const { seed, runs } = runSettings(process.env);
@@ -90,12 +93,17 @@ function nameOf(account: number): string {
   return `Account ${account}`;
 }
 
+type Audience = "dms" | "party" | "chosen" | "author";
 type PageModel = {
   id: string;
   campaign: number;
   type: PageType;
   title: string;
   owner: number | null;
+  /** `author` exactly when `owner` is set, as the checks hold it. */
+  audience: Audience;
+  /** The chosen Players of `chosen`, by account. */
+  readers: number[];
   trashed: boolean;
   /** When it went to the trash, and who moved it there, or null for an account since deleted. Read only while `trashed`. */
   trashedAt: number;
@@ -112,6 +120,9 @@ const pageShape = fc.record({
   type: fc.constantFrom(...TYPES),
   title: titleShape,
   owner: fc.option(fc.nat({ max: ACCOUNTS - 1 }), { nil: null }),
+  // A DM page's audience, and the accounts a chosen one names, kept to the campaign's Players as the route keeps them.
+  audience: fc.constantFrom<Exclude<Audience, "author">>("dms", "party", "chosen"),
+  readers: fc.array(fc.boolean(), { minLength: ACCOUNTS, maxLength: ACCOUNTS }),
   trashed: fc.boolean(),
   // Few times, so the trash holds ties its ID order settles.
   trashedAt: fc.nat({ max: 3 }),
@@ -135,7 +146,12 @@ type Shape<A> = A extends fc.Arbitrary<infer T> ? T : never;
 const writeShape = fc.record({ account: fc.nat({ max: ACCOUNTS - 1 }), page: fc.nat(), keep: fc.array(fc.boolean(), { maxLength: 3 }), add: fc.option(fc.nat(), { nil: null }) });
 
 /** A change to rows one account cannot read: which page by place, and what. */
-const changeShape = fc.record({ account: fc.nat({ max: ACCOUNTS - 1 }), campaign: fc.nat({ max: 1 }), pick: fc.nat(), what: fc.constantFrom("retitle", "trash", "untrash", "retype", "field", "delete", "add", "link") });
+const changeShape = fc.record({
+  account: fc.nat({ max: ACCOUNTS - 1 }),
+  campaign: fc.nat({ max: 1 }),
+  pick: fc.nat(),
+  what: fc.constantFrom("retitle", "trash", "untrash", "retype", "field", "delete", "add", "link", "share", "readers"),
+});
 
 /** Seeds a world as the owner, in two new campaigns, and returns its model. */
 async function seedWorld(shape: Shape<typeof worldShape>): Promise<World> {
@@ -149,7 +165,10 @@ async function seedWorld(shape: Shape<typeof worldShape>): Promise<World> {
     const fields: Record<string, FieldValue> = {};
     if (p.status !== null && p.type !== "place") fields.status = p.status;
     if (p.otherNames !== null) fields.other_names = p.otherNames;
-    const page: PageModel = { id: randomUUID(), campaign: p.campaign, type: p.type, title: p.title, owner: p.owner, trashed: p.trashed, trashedAt: BASE + p.trashedAt * 1_000, trashedBy: p.trashedBy, updatedAt: BASE + p.updatedAt * 1_000, fields };
+    const roles = campaigns[p.campaign]!.roles;
+    const readers = p.owner === null && p.audience === "chosen" ? p.readers.flatMap((on, i) => (on && roles[i] === "player" ? [i] : [])) : [];
+    const audience: Audience = p.owner !== null ? "author" : p.audience === "chosen" && readers.length === 0 ? "dms" : p.audience;
+    const page: PageModel = { id: randomUUID(), campaign: p.campaign, type: p.type, title: p.title, owner: p.owner, audience, readers, trashed: p.trashed, trashedAt: BASE + p.trashedAt * 1_000, trashedBy: p.trashedBy, updatedAt: BASE + p.updatedAt * 1_000, fields };
     await insertModelPage(campaigns, page);
     pages.push(page);
   }
@@ -180,14 +199,14 @@ const LOCATED: readonly PageType[] = ["person", "character"];
 
 async function insertModelPage(campaigns: World["campaigns"], page: PageModel): Promise<void> {
   await owner.query(
-    `insert into pages (id, campaign_id, type, title, title_keys, audience, owner_id, created_by, body, updated_at, trashed_at, trashed_by)
-     values ($1, $2, $3, $4, $10, $5, $6, $6, $7, $8, case when $9 then $11::timestamptz end, case when $9 then $12::uuid end)`,
+    `insert into pages (id, campaign_id, type, title, title_keys, audience, owner_id, created_by, body, updated_at, trashed_at, trashed_by, readers)
+     values ($1, $2, $3, $4, $10, $5, $6, $6, $7, $8, case when $9 then $11::timestamptz end, case when $9 then $12::uuid end, $13)`,
     [
       page.id,
       campaigns[page.campaign]!.id,
       page.type,
       page.title,
-      page.owner === null ? "dms" : "author",
+      page.audience,
       page.owner === null ? null : accounts[page.owner],
       JSON.stringify(EMPTY_BODY),
       new Date(page.updatedAt),
@@ -195,6 +214,7 @@ async function insertModelPage(campaigns: World["campaigns"], page: PageModel): 
       nameKeys(page.title),
       new Date(page.trashedAt),
       page.trashedBy === null ? null : accounts[page.trashedBy],
+      page.readers.map((r) => accounts[r]!).sort(),
     ],
   );
   for (const [key, value] of Object.entries(page.fields)) {
@@ -216,7 +236,7 @@ async function insertModelLink(campaigns: World["campaigns"], pages: PageModel[]
   );
 }
 
-// The model: section 2's R, and section 4's answers built from it.
+// The model: milestone 4's R and W (docs/design/m4-audiences.md, section 2), and section 4's answers built from them.
 
 function roleOf(w: World, account: number, campaign: number): Role | null {
   return w.campaigns[campaign]!.roles[account] ?? null;
@@ -225,12 +245,16 @@ function roleOf(w: World, account: number, campaign: number): Role | null {
 function readable(w: World, account: number, campaign: number, p: PageModel): boolean {
   if (p.campaign !== campaign) return false;
   const role = roleOf(w, account, campaign);
-  return p.owner === null ? role === "dm" : p.owner === account && role !== null;
+  if (p.owner !== null) return p.owner === account && role !== null;
+  if (role === "dm") return true;
+  if (p.trashed) return false;
+  return (p.audience === "party" && (role === "player" || role === "viewer")) || (p.audience === "chosen" && role === "player" && p.readers.includes(account));
 }
 
 function writable(w: World, account: number, campaign: number, p: PageModel): boolean {
   const role = roleOf(w, account, campaign);
-  return readable(w, account, campaign, p) && (role === "dm" || role === "player") && !w.campaigns[campaign]!.archived;
+  if (p.campaign !== campaign || w.campaigns[campaign]!.archived || (role !== "dm" && role !== "player")) return false;
+  return p.owner === null ? role === "dm" : p.owner === account;
 }
 
 function linkMapOf(w: World, account: number, campaign: number, source: number): LinkMap {
@@ -252,7 +276,9 @@ function pageOf(w: World, account: number, campaign: number, id: string): PageAn
     id: p.id,
     type: p.type,
     title: p.title,
-    audience: p.owner === null ? "dms" : "author",
+    // Commit 3 gives the page's audience its per-viewer shape. Until then the answer carries the stored value, which no route but the
+    // owner's seeding sets past milestone 3's two.
+    audience: p.audience as PageAnswer["audience"],
     fields: Object.fromEntries(Object.entries(p.fields).sort(([a], [b]) => (a < b ? -1 : 1))),
     body: EMPTY_BODY,
     bodyRev: 0,
@@ -479,11 +505,31 @@ async function changeUnreadable(w: World, change: Shape<typeof changeShape>): Pr
   // A deleted page has no row left to change. Its ID stays in the model, so the reads still ask for it and must find nothing.
   const hidden = w.pages.map((p, i) => [p, i] as const).filter(([p]) => p.campaign >= 0 && !readable(w, change.account, change.campaign, p));
   const c = w.campaigns;
+  /** The campaign's Players other than the account, any of whom a page the account cannot read may name. */
+  const othersIn = (campaign: number) => c[campaign]!.roles.flatMap((r, i) => (r === "player" && i !== change.account ? [i] : []));
   if (change.what === "add") {
-    // A page in an audience the account cannot read: another account's only-me page, or a DM page for an account that is no DM there.
+    // A page in an audience the account cannot read: another account's only-me page, or for an account that is no DM there a DM page
+    // only the DMs read, one shared with another Player, or a party page in the trash.
     const role = roleOf(w, change.account, change.campaign);
     const ownerOf = role === "dm" ? (change.account + 1 + (change.pick % (ACCOUNTS - 1))) % ACCOUNTS : null;
-    const page: PageModel = { id: randomUUID(), campaign: change.campaign, type: TYPES[change.pick % TYPES.length]!, title: "ab", owner: ownerOf, trashed: false, trashedAt: BASE, trashedBy: null, updatedAt: BASE + 5_000, fields: { status: "dead" } };
+    const others = othersIn(change.campaign);
+    const kind = ownerOf !== null ? "author" : (["dms", "chosen", "party"] as const)[change.pick % 3]!;
+    const audience: Audience = kind === "chosen" && others.length === 0 ? "dms" : kind;
+    const trashed = audience === "party";
+    const page: PageModel = {
+      id: randomUUID(),
+      campaign: change.campaign,
+      type: TYPES[change.pick % TYPES.length]!,
+      title: "ab",
+      owner: ownerOf,
+      audience,
+      readers: audience === "chosen" ? [others[change.pick % others.length]!] : [],
+      trashed,
+      trashedAt: BASE,
+      trashedBy: null,
+      updatedAt: BASE + 5_000,
+      fields: { status: "dead" },
+    };
     if (readable(w, change.account, change.campaign, page)) return false;
     await insertModelPage(c, page);
     w.pages.push(page);
@@ -493,6 +539,8 @@ async function changeUnreadable(w: World, change: Shape<typeof changeShape>): Pr
   if (!picked) return false;
   const [page, index] = picked;
   const campaignId = c[page.campaign]!.id;
+  /** Whether the page stays one the account cannot read once `next` applies, so the change is confined to rows it cannot read. */
+  const staysHidden = (next: Partial<PageModel>) => !readable(w, change.account, change.campaign, { ...page, ...next });
   switch (change.what) {
     case "retitle":
       page.title = page.title === "a" ? "b" : "a";
@@ -501,7 +549,9 @@ async function changeUnreadable(w: World, change: Shape<typeof changeShape>): Pr
       return true;
     case "trash":
     case "untrash":
-      // Moved there by any account, a member who reads it or not, and back out, as Restore clears who moved it.
+      // Moved there by any account, a member who reads it or not, and back out, as Restore clears who moved it. A shared page out of the
+      // trash is one its readers read, so it is not a change this account cannot see.
+      if (!staysHidden({ trashed: change.what === "trash" })) return false;
       page.trashed = change.what === "trash";
       page.trashedAt = BASE + 9_000;
       page.trashedBy = page.trashed ? change.pick % ACCOUNTS : null;
@@ -526,6 +576,21 @@ async function changeUnreadable(w: World, change: Shape<typeof changeShape>): Pr
       w.links = w.links.filter((l) => l.source !== index).map((l) => (l.target === index ? { ...l, target: null } : l));
       page.campaign = -1;
       return true;
+    case "share":
+    case "readers": {
+      // Another audience, or other readers, for a DM page the account still cannot read after it: as a DM's share or hide would leave it.
+      if (page.owner !== null) return false;
+      const others = othersIn(page.campaign);
+      const options: Array<Pick<PageModel, "audience" | "readers">> =
+        change.what === "share"
+          ? [{ audience: "dms", readers: [] }, { audience: "party", readers: [] }, ...others.map((r) => ({ audience: "chosen" as const, readers: [r] }))]
+          : others.length === 0 ? [] : [{ audience: "chosen", readers: others.filter((_, i) => ((change.pick >> i) & 1) === 1 || i === change.pick % others.length) }];
+      const next = options[change.pick % Math.max(1, options.length)];
+      if (!next || !staysHidden(next) || (next.audience === page.audience && next.readers.join() === page.readers.join())) return false;
+      Object.assign(page, next);
+      await owner.query("update pages set audience = $2, readers = $3 where id = $1", [page.id, page.audience, page.readers.map((r) => accounts[r]!).sort()]);
+      return true;
+    }
     case "link": {
       const target = w.pages.findIndex((p) => p.campaign === page.campaign && p.id !== page.id);
       const handle = randomUUID();
@@ -538,6 +603,9 @@ async function changeUnreadable(w: World, change: Shape<typeof changeShape>): Pr
   return false;
 }
 
+/** No account picked as a reader, for the examples' pages. */
+const NONE = [false, false, false, false, false];
+
 /** Two DM pages that account 0 cannot read: delete the first, then add a field and a link by the pick that found it. */
 type Example = [Shape<typeof worldShape>, number[], Array<Shape<typeof changeShape>>, Array<Shape<typeof writeShape>>];
 
@@ -548,8 +616,8 @@ const DELETE_THEN_CHANGE: Example = [
       { roles: ["dm", null, null, null, null], archived: false },
     ],
     pages: [
-      { campaign: 0, type: "person", title: "a", owner: null, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 1, status: "dead", otherNames: null },
-      { campaign: 0, type: "person", title: "b", owner: null, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 2, status: null, otherNames: ["ab"] },
+      { campaign: 0, type: "person", title: "a", owner: null, audience: "dms", readers: NONE, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 1, status: "dead", otherNames: null },
+      { campaign: 0, type: "person", title: "b", owner: null, audience: "dms", readers: NONE, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 2, status: null, otherNames: ["ab"] },
     ],
     links: [{ source: 1, target: 0, part: "body", detached: false }],
   },
@@ -570,10 +638,10 @@ const LINKED_FROM_EXAMPLE: Example = [
       { roles: [null, null, null, null, null], archived: false },
     ],
     pages: [
-      { campaign: 0, type: "person", title: "a", owner: null, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 1, status: "dead", otherNames: ["ba"] },
-      { campaign: 0, type: "person", title: "b", owner: null, trashed: true, trashedAt: 0, trashedBy: 0, updatedAt: 2, status: null, otherNames: null },
-      { campaign: 0, type: "place", title: "ab", owner: null, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 3, status: null, otherNames: null },
-      { campaign: 0, type: "person", title: "bb", owner: 1, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 4, status: null, otherNames: null },
+      { campaign: 0, type: "person", title: "a", owner: null, audience: "dms", readers: NONE, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 1, status: "dead", otherNames: ["ba"] },
+      { campaign: 0, type: "person", title: "b", owner: null, audience: "dms", readers: NONE, trashed: true, trashedAt: 0, trashedBy: 0, updatedAt: 2, status: null, otherNames: null },
+      { campaign: 0, type: "place", title: "ab", owner: null, audience: "dms", readers: NONE, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 3, status: null, otherNames: null },
+      { campaign: 0, type: "person", title: "bb", owner: 1, audience: "dms", readers: NONE, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 4, status: null, otherNames: null },
     ],
     links: [
       { source: 1, target: 0, part: "body", detached: false },
@@ -601,12 +669,12 @@ const KEPT_EXAMPLE: Example = [
       { roles: [null, null, null, null, null], archived: false },
     ],
     pages: [
-      { campaign: 0, type: "person", title: "a", owner: null, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 1, status: null, otherNames: null },
-      { campaign: 0, type: "place", title: "b", owner: 1, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 2, status: null, otherNames: null },
-      { campaign: 0, type: "place", title: "ab", owner: null, trashed: true, trashedAt: 0, trashedBy: 0, updatedAt: 3, status: null, otherNames: null },
-      { campaign: 0, type: "character", title: "bb", owner: 1, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 4, status: null, otherNames: null },
-      { campaign: 0, type: "person", title: "ba", owner: 1, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 5, status: null, otherNames: null },
-      { campaign: 0, type: "character", title: "aa", owner: null, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 6, status: null, otherNames: null },
+      { campaign: 0, type: "person", title: "a", owner: null, audience: "dms", readers: NONE, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 1, status: null, otherNames: null },
+      { campaign: 0, type: "place", title: "b", owner: 1, audience: "dms", readers: NONE, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 2, status: null, otherNames: null },
+      { campaign: 0, type: "place", title: "ab", owner: null, audience: "dms", readers: NONE, trashed: true, trashedAt: 0, trashedBy: 0, updatedAt: 3, status: null, otherNames: null },
+      { campaign: 0, type: "character", title: "bb", owner: 1, audience: "dms", readers: NONE, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 4, status: null, otherNames: null },
+      { campaign: 0, type: "person", title: "ba", owner: 1, audience: "dms", readers: NONE, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 5, status: null, otherNames: null },
+      { campaign: 0, type: "character", title: "aa", owner: null, audience: "dms", readers: NONE, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 6, status: null, otherNames: null },
     ],
     links: [
       { source: 0, target: 1, part: "location", detached: false },
@@ -639,10 +707,10 @@ const TRASH_EXAMPLE: Example = [
       { roles: ["dm", null, null, null, null], archived: true },
     ],
     pages: [
-      { campaign: 0, type: "person", title: "a", owner: null, trashed: true, trashedAt: 1, trashedBy: 3, updatedAt: 1, status: null, otherNames: null },
-      { campaign: 0, type: "place", title: "b", owner: null, trashed: true, trashedAt: 1, trashedBy: 2, updatedAt: 2, status: null, otherNames: null },
-      { campaign: 0, type: "person", title: "ab", owner: 1, trashed: true, trashedAt: 2, trashedBy: 1, updatedAt: 3, status: "dead", otherNames: null },
-      { campaign: 1, type: "person", title: "ba", owner: null, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 4, status: null, otherNames: null },
+      { campaign: 0, type: "person", title: "a", owner: null, audience: "dms", readers: NONE, trashed: true, trashedAt: 1, trashedBy: 3, updatedAt: 1, status: null, otherNames: null },
+      { campaign: 0, type: "place", title: "b", owner: null, audience: "dms", readers: NONE, trashed: true, trashedAt: 1, trashedBy: 2, updatedAt: 2, status: null, otherNames: null },
+      { campaign: 0, type: "person", title: "ab", owner: 1, audience: "dms", readers: NONE, trashed: true, trashedAt: 2, trashedBy: 1, updatedAt: 3, status: "dead", otherNames: null },
+      { campaign: 1, type: "person", title: "ba", owner: null, audience: "dms", readers: NONE, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 4, status: null, otherNames: null },
     ],
     links: [{ source: 0, target: 1, part: "body", detached: false }],
   },
@@ -652,6 +720,42 @@ const TRASH_EXAMPLE: Example = [
     { account: 1, campaign: 1, pick: 0, what: "untrash" },
   ],
   [],
+];
+
+/**
+ * Pages shared with the party, with Player 1 alone and with the party in the trash, linking each other, a page only the DMs read and
+ * Player 2's own page, read by every role, then shared, given readers and taken out of the trash where Player 2 or the Viewer cannot see.
+ */
+const SHARED_EXAMPLE: Example = [
+  {
+    campaigns: [
+      { roles: ["dm", "player", "player", "viewer", null], archived: false },
+      { roles: ["dm", null, "player", null, null], archived: false },
+    ],
+    pages: [
+      { campaign: 0, type: "place", title: "a", owner: null, audience: "party", readers: NONE, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 1, status: null, otherNames: ["b"] },
+      { campaign: 0, type: "person", title: "b", owner: null, audience: "chosen", readers: [false, true, false, false, false], trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 2, status: "dead", otherNames: null },
+      { campaign: 0, type: "person", title: "ab", owner: null, audience: "party", readers: NONE, trashed: true, trashedAt: 1, trashedBy: 0, updatedAt: 3, status: null, otherNames: null },
+      { campaign: 0, type: "character", title: "ba", owner: null, audience: "dms", readers: NONE, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 4, status: null, otherNames: null },
+      { campaign: 0, type: "person", title: "aa", owner: 2, audience: "dms", readers: NONE, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 5, status: null, otherNames: null },
+      { campaign: 1, type: "place", title: "bb", owner: null, audience: "party", readers: NONE, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 6, status: null, otherNames: null },
+    ],
+    links: [
+      { source: 0, target: 1, part: "body", detached: false },
+      { source: 0, target: 3, part: "body", detached: false },
+      { source: 0, target: 4, part: "body", detached: false },
+      { source: 1, target: 0, part: "location", detached: false },
+      { source: 2, target: 0, part: "body", detached: false },
+    ],
+  },
+  [1],
+  [
+    { account: 2, campaign: 0, pick: 0, what: "share" },
+    { account: 2, campaign: 0, pick: 1, what: "readers" },
+    { account: 2, campaign: 0, pick: 2, what: "untrash" },
+    { account: 3, campaign: 0, pick: 1, what: "share" },
+  ],
+  [{ account: 1, page: 1, keep: [true], add: null }],
 ];
 
 test("every output of the projection equals the model's for every account in every scope, after Location writes that keep links by handle, and changes to rows an account cannot read change none of its answers", async () => {
@@ -686,6 +790,6 @@ test("every output of the projection equals the model's for every account in eve
         assert.deepEqual(now.got, now.want, `account ${change.account} after a ${change.what}`);
       }
     }),
-    { seed, numRuns: runs ?? 25, examples: [DELETE_THEN_CHANGE, LINKED_FROM_EXAMPLE, KEPT_EXAMPLE, TRASH_EXAMPLE] },
+    { seed, numRuns: runs ?? 25, examples: [DELETE_THEN_CHANGE, LINKED_FROM_EXAMPLE, KEPT_EXAMPLE, TRASH_EXAMPLE, SHARED_EXAMPLE] },
   );
 });

@@ -224,33 +224,47 @@ export const EMPTY_BODY = { type: "doc", content: [{ type: "paragraph" }] };
 
 /**
  * A page made straight in SQL, for tests of what the policies let each role
- * read and write before any route makes one. A DM's page is `dms`, with no
- * owner, and an only-me page is `author`, owned by `owner`, who made it
- * unless `createdBy` says otherwise. Its one title key is the title's
- * letters and digits in lower case, which matches no real matchKey() rule
- * beyond the simplest names.
+ * read and write before any route makes one. A DM's page has no owner and
+ * is `dms` unless `audience` says `party`, or `chosen` with its `readers`
+ * (docs/design/m4-audiences.md, section 1), and an only-me page is
+ * `author`, owned by `owner`, who made it unless `createdBy` says
+ * otherwise. Its one title key is the title's letters and digits in lower
+ * case, which matches no real matchKey() rule beyond the simplest names.
  */
 export async function insertPage(
   q: { query(text: string, values?: unknown[]): Promise<unknown> },
-  opts: { campaign: string; owner?: string; createdBy?: string | null; type?: string; title?: string; body?: unknown; textBytes?: number; trashedAt?: Date | null },
+  opts: {
+    campaign: string;
+    owner?: string;
+    audience?: "dms" | "party" | "chosen";
+    readers?: string[];
+    createdBy?: string | null;
+    type?: string;
+    title?: string;
+    body?: unknown;
+    textBytes?: number;
+    trashedAt?: Date | null;
+  },
 ): Promise<string> {
   const id = randomUUID();
   const title = opts.title ?? "Test page";
+  // `readers` is named only when given, so a milestone 3 database, which lacks the column, takes the rest.
   await q.query(
-    `insert into pages (id, campaign_id, type, title, title_keys, audience, owner_id, created_by, body, text_bytes, trashed_at)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+    `insert into pages (id, campaign_id, type, title, title_keys, audience, owner_id, created_by, body, text_bytes, trashed_at${opts.readers ? ", readers" : ""})
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11${opts.readers ? ", $12" : ""})`,
     [
       id,
       opts.campaign,
       opts.type ?? "person",
       title,
       [title.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "")],
-      opts.owner === undefined ? "dms" : "author",
+      opts.owner === undefined ? (opts.audience ?? "dms") : "author",
       opts.owner ?? null,
       opts.createdBy === undefined ? (opts.owner ?? null) : opts.createdBy,
       JSON.stringify(opts.body ?? EMPTY_BODY),
       opts.textBytes ?? 0,
       opts.trashedAt ?? null,
+      ...(opts.readers ? [[...opts.readers].sort()] : []),
     ],
   );
   return id;

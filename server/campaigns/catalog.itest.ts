@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { describe, test } from "node:test";
 import type pg from "pg";
 import { DEVELOPMENT_SECRET_KEY } from "../config.ts";
 import { prepareDatabase } from "../db.ts";
-import { asOwner, DATABASE_URL, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, Throwaways } from "../itesting.ts";
+import { asOwner, DATABASE_URL, insertAccount, insertPage, ownerPool, prepareTestDatabase, refusalOf, scratchDatabase, TEST_APP_ROLE, testPool, Throwaways } from "../itesting.ts";
 
 /**
  * The catalog test (docs/design/m2-campaigns.md, sections 2 and 12): what
@@ -166,6 +167,100 @@ describe("the catalog", () => {
       }
     } finally {
       await throwaways.cleanup();
+    }
+  });
+});
+
+describe("milestone 4's functions (docs/design/m4-audiences.md, section 12, Catalog and no scope)", () => {
+  /** Each trigger function milestone 4 adds, the table it runs for, how a copy of that table attaches it, and a statement on the copy that fires it. */
+  const REVEAL = "insert into spoof (campaign_id, page_id, id, from_audience, to_audience, seq) values ($1, $2, gen_random_uuid(), 'dms', 'party', 1)";
+  const TRIGGERS = [
+    { fn: "hoard_trim_history", table: "reveals", on: "after insert", each: "for each row", fire: REVEAL },
+    { fn: "hoard_history_gone", table: "reveals", on: "after delete", each: "referencing old table as gone for each statement", fire: REVEAL },
+    { fn: "hoard_lock_history", table: "pages", on: "before delete", each: "for each row", fire: "insert into spoof (id, campaign_id, owner_id) values (gen_random_uuid(), $1, $2)" },
+    { fn: "hoard_forget_reader", table: "campaign_members", on: "after delete or update of role", each: "for each row", fire: "insert into spoof (campaign_id, account_id, role) values ($1, $2, 'player')" },
+  ] as const;
+
+  test("the viewer functions and hoard_owns_only_me() are definers the app's role executes, hoard_preview() is not, and the history and reader triggers are definers no one but the owner executes", async () => {
+    const db = await scratchDatabase();
+    await prepareTestDatabase(db.url);
+    const owner = ownerPool(db.url);
+    try {
+      const { rows } = await owner.query<{ name: string; definer: boolean; app: boolean; everyone: boolean }>(
+        `select p.proname as name, p.prosecdef as definer, has_function_privilege($1, p.oid, 'EXECUTE') as app,
+                (p.proacl is null or exists (select 1 from aclexplode(p.proacl) a where a.grantee = 0 and a.privilege_type = 'EXECUTE')) as everyone
+           from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any($2) order by 1`,
+        [TEST_APP_ROLE, ["hoard_preview", "hoard_viewer_id", "hoard_viewer_role", "hoard_owns_only_me", ...TRIGGERS.map((t) => t.fn)]],
+      );
+      const row = (definer: boolean, app: boolean) => ({ definer, app, everyone: false });
+      assert.deepEqual(Object.fromEntries(rows.map(({ name, ...rest }) => [name, rest])), {
+        hoard_forget_reader: row(true, false),
+        hoard_history_gone: row(true, false),
+        hoard_lock_history: row(true, false),
+        hoard_owns_only_me: row(true, true),
+        hoard_preview: row(false, true),
+        hoard_trim_history: row(true, false),
+        hoard_viewer_id: row(true, true),
+        hoard_viewer_role: row(true, true),
+      });
+      assert.deepEqual(await catalogProblems(owner, TEST_APP_ROLE), [], "and the catalog's rules hold for each");
+    } finally {
+      await owner.end();
+      await db.drop();
+    }
+  });
+
+  test("each trigger runs for its own table alone: the app's role cannot attach its function to a temporary copy, and the function refuses one the owner attaches, before it changes anything", async () => {
+    const db = await scratchDatabase();
+    await prepareTestDatabase(db.url);
+    const owner = ownerPool(db.url);
+    const app = testPool({ connectionString: db.url, max: 1 });
+    try {
+      const [dm, player] = [await insertAccount(owner), await insertAccount(owner)];
+      const campaign = randomUUID();
+      await owner.query("insert into campaigns (id, name, created_by) values ($1, 'One', $2)", [campaign, dm]);
+      await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, 'dm'), ($1, $3, 'player')", [campaign, dm, player]);
+      const page = await insertPage(owner, { campaign, createdBy: dm, audience: "chosen", readers: [player] });
+      await owner.query("insert into reveals (campaign_id, page_id, id, from_audience, to_audience, to_readers, by_id, seq) values ($1, $2, $3, 'dms', 'chosen', $4, $5, 1)", [campaign, page, randomUUID(), [player], dm]);
+      const state = async () => ({
+        history: (await owner.query("select campaign_id, bytes from history_bytes order by 1")).rows,
+        reveals: (await owner.query("select id from reveals order by 1")).rows,
+        pages: (await owner.query("select id, audience, readers from pages order by 1")).rows,
+      });
+      const before = await state();
+      assert.equal(before.history.length, 1);
+      for (const t of TRIGGERS) {
+        const attach = `create trigger spoof_trigger ${t.on} on spoof ${t.each} execute function public.${t.fn}()`;
+        const appClient = await app.connect();
+        try {
+          await appClient.query(`create temporary table spoof as select * from public.${t.table} with no data`);
+          await assert.rejects(appClient.query(attach), (err: unknown) => refusalOf(err) === "no privilege", t.fn);
+        } finally {
+          // Destroyed rather than returned, so its temporary table goes with it.
+          appClient.release(true);
+        }
+        const ownerClient = await owner.connect();
+        try {
+          await ownerClient.query(`create temporary table spoof as select * from public.${t.table} with no data`);
+          await ownerClient.query(attach);
+          const refused = (err: { code?: string; message?: string }) => err.code === "42501" && new RegExp(`^${t.fn}\\(\\) runs only as the trigger on ${t.table}`).test(err.message ?? "");
+          // The spoofed rows name the real campaign and its Player, as an attack would.
+          if (t.on === "after insert") await assert.rejects(ownerClient.query(t.fire, [campaign, page]), refused, t.fn);
+          else {
+            await ownerClient.query(t.fire, [campaign, t.table === "reveals" ? page : player]);
+            const change = t.on.includes("update") ? "update spoof set role = 'viewer'" : "delete from spoof";
+            await assert.rejects(ownerClient.query(change), refused, t.fn);
+            if (t.on.includes("update")) await assert.rejects(ownerClient.query("delete from spoof"), refused, `${t.fn} on a delete`);
+          }
+        } finally {
+          ownerClient.release(true);
+        }
+      }
+      assert.deepEqual(await state(), before, "no total, change or reader list moved");
+    } finally {
+      await app.end();
+      await owner.end();
+      await db.drop();
     }
   });
 });

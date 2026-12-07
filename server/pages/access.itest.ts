@@ -5,13 +5,15 @@ import pg from "pg";
 import { withTx } from "../auth/tx.ts";
 import { withScope, type Scope } from "../campaigns/scope.ts";
 import { insertAccount, insertPage, ownerPool, prepareTestDatabase, refusalOf, scratchDatabase, testPool } from "../itesting.ts";
+import { CAN_EDIT, projectCounts, projectLinkedFrom, projectLinks, projectList, projectMatches, projectPage } from "./project.ts";
 
 /**
  * Who reads and writes which page, as the app's role (docs/design/m3-pages.md,
  * section 2, section 5.1 and Appendix A's "Access, read as the app's
- * role"): the checks the design was probed with, run as tests. The rows
- * are seeded as the owner, and every statement under test runs as
- * hoard_test_app in the scope a route would set.
+ * role", grown by docs/design/m4-audiences.md, sections 1 and 2): the
+ * checks the designs were probed with, run as tests, over pages of every
+ * audience. The rows are seeded as the owner, and every statement under
+ * test runs as hoard_test_app in the scope a route would set.
  */
 
 let db: Awaited<ReturnType<typeof scratchDatabase>>;
@@ -28,16 +30,30 @@ type World = {
   p2: string;
   viewer: string;
   dm3: string;
-  /** One's DM pages, Mira Vell first. */
+  /** One's pages only the DMs read, Mira Vell first. */
   dmPages: string[];
   p1Pages: string[];
   p2Pages: string[];
+  /** One's DM pages shared with the party, The Docks first. */
+  party: string[];
+  /** A DM page shared with Cael, and one with Cael and Edda. */
+  ledger: string;
+  ballad: string;
+  /** A party page in the trash. */
+  oldPier: string;
   /** Two's page. */
   elsewhere: string;
   /** The DM pages of One that link Cael's first page, each by the handle here. */
   toP1: Map<string, string>;
+  /** The Docks' links: to a page only the DMs read, to Saltmere, to no page, and to Cael's first page. */
+  docks: { toDm: string; toSaltmere: string; dead: string; toCael: string };
 };
 let w: World;
+
+/** Every DM page of One, shared or in the trash or not: what a DM of One reads. */
+const dmReads = () => sorted([...w.dmPages, ...w.party, w.ledger, w.ballad, w.oldPier]);
+const p1Reads = () => sorted([...w.p1Pages, ...w.party, w.ledger, w.ballad]);
+const p2Reads = () => sorted([...w.p2Pages, ...w.party, w.ballad]);
 
 before(async () => {
   db = await scratchDatabase();
@@ -60,22 +76,29 @@ before(async () => {
   const p2Pages: string[] = [];
   for (let i = 0; i < 12; i++) p1Pages.push(await insertPage(owner, { campaign: one, owner: p1, title: i === 0 ? "Corin" : `Clue ${i}` }));
   for (let i = 0; i < 3; i++) p2Pages.push(await insertPage(owner, { campaign: one, owner: p2, title: `Rumor ${i}` }));
+  const party = [await insertPage(owner, { campaign: one, createdBy: dm1, audience: "party", title: "The Docks", type: "place" }), await insertPage(owner, { campaign: one, createdBy: dm2, audience: "party", title: "Saltmere", type: "place" })];
+  const ledger = await insertPage(owner, { campaign: one, createdBy: dm1, audience: "chosen", readers: [p1], title: "Ledger", type: "item" });
+  const ballad = await insertPage(owner, { campaign: one, createdBy: dm1, audience: "chosen", readers: [p1, p2], title: "Ballad", type: "lore" });
+  const oldPier = await insertPage(owner, { campaign: one, createdBy: dm1, audience: "party", title: "Old Pier", type: "place", trashedAt: new Date() });
   const elsewhere = await insertPage(owner, { campaign: two, createdBy: dm3, title: "Mira Vell" });
-  for (const page of [...dmPages, ...p1Pages, ...p2Pages]) {
+  for (const page of [...dmPages, ...p1Pages, ...p2Pages, ...party, ledger, ballad, oldPier]) {
     await owner.query(`insert into page_fields (campaign_id, page_id, key, value) values ($1, $2, 'status', '"alive"')`, [one, page]);
   }
-  const link = (source: string, target: string) =>
+  const link = (source: string, target: string | null) =>
     owner.query("insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len) values ($1, $2, $3, 'body', $4, 'Met them at the docks.', 0, 3) returning id", [
       source,
       randomUUID(),
       one,
       target,
     ]);
+  const handle = async (source: string, target: string | null) => (await link(source, target)).rows[0].id as string;
   // Cael's first page is linked from 5 DM pages, and Mira, a DM page, from 10 of Cael's.
   const toP1 = new Map<string, string>();
-  for (const source of dmPages.slice(1, 6)) toP1.set(source, (await link(source, p1Pages[0]!)).rows[0].id as string);
+  for (const source of dmPages.slice(1, 6)) toP1.set(source, await handle(source, p1Pages[0]!));
   for (const source of p1Pages.slice(1, 11)) await link(source, dmPages[0]!);
-  w = { one, two, dm1, dm2, p1, p2, viewer, dm3, dmPages, p1Pages, p2Pages, elsewhere, toP1 };
+  const docks = { toDm: await handle(party[0]!, dmPages[1]!), toSaltmere: await handle(party[0]!, party[1]!), dead: await handle(party[0]!, null), toCael: await handle(party[0]!, p1Pages[0]!) };
+  await owner.query("insert into reveals (campaign_id, page_id, id, from_audience, to_audience, by_id, seq) values ($1, $2, $3, 'dms', 'party', $4, 1)", [one, party[0], randomUUID(), dm1]);
+  w = { one, two, dm1, dm2, p1, p2, viewer, dm3, dmPages, p1Pages, p2Pages, party, ledger, ballad, oldPier, elsewhere, toP1, docks };
 });
 
 after(async () => {
@@ -84,11 +107,15 @@ after(async () => {
   await db?.drop();
 });
 
-/** `fn` as the app's role in `scope`, or with no scope at all, rolled back after, so no test changes the world for the next. */
-async function as<T>(scope: Scope | null, fn: (tx: pg.PoolClient) => Promise<T>): Promise<T> {
+/**
+ * `fn` as the app's role in `scope`, or with no scope at all, rolled back after, so no test changes the world for the next.
+ * With `preview`, the transaction sets `hoard.preview` after the scope, as a previewed read will (docs/design/m4-audiences.md, section 5.4).
+ */
+async function as<T>(scope: Scope | null, fn: (tx: pg.PoolClient) => Promise<T>, preview?: string): Promise<T> {
   const rollback = new Error("roll back");
   let out: T | undefined;
   const run = async (tx: pg.PoolClient) => {
+    if (preview !== undefined) await tx.query("select set_config('hoard.preview', $1, true)", [preview]);
     out = await fn(tx);
     throw rollback;
   };
@@ -114,17 +141,18 @@ async function attempt(tx: pg.ClientBase, sql: string, values: unknown[] = []): 
   }
 }
 
+const CHECK = "23514";
 const insertPageSql = "insert into pages (id, campaign_id, type, title, title_keys, audience, owner_id, created_by, body) values ($1, $2, 'person', 'New', '{new}', $3, $4, $5, '{}')";
 
 describe("reading pages", () => {
-  test("no scope reads no page, field or link", async () => {
-    const counts = await as(null, async (tx) => (await tx.query("select (select count(*) from pages) + (select count(*) from page_fields) + (select count(*) from page_links) as n")).rows[0].n);
+  test("no scope reads no page, field, link or change of history", async () => {
+    const counts = await as(null, async (tx) => (await tx.query("select (select count(*) from pages) + (select count(*) from page_fields) + (select count(*) from page_links) + (select count(*) from reveals) as n")).rows[0].n);
     assert.equal(Number(counts), 0);
   });
 
-  test("a DM reads every DM page and no only-me page, and a DM of One naming Two reads nothing", async () => {
+  test("a DM reads every page that is not only me, shared or in the trash, and no only-me page, and a DM of One naming Two reads nothing", async () => {
     for (const dm of [w.dm1, w.dm2]) {
-      assert.deepEqual(await as({ account: dm, campaign: w.one }, (tx) => ids(tx, "select id from pages")), sorted(w.dmPages));
+      assert.deepEqual(await as({ account: dm, campaign: w.one }, (tx) => ids(tx, "select id from pages")), dmReads());
     }
     assert.deepEqual(await as({ account: w.dm1, campaign: w.two }, (tx) => ids(tx, "select id from pages")), [], "a scope naming a campaign the DM is not in");
     assert.deepEqual(await as({ account: w.dm3, campaign: w.one }, (tx) => ids(tx, "select id from pages")), [], "Two's DM naming One");
@@ -132,23 +160,25 @@ describe("reading pages", () => {
     assert.deepEqual(await as({ account: w.dm1, campaign: w.one }, (tx) => ids(tx, "select id from pages where id = any($1)", [[w.p1Pages[0], w.elsewhere]])), [], "named by ID");
   });
 
-  test("a Player reads their own only-me pages alone, even named by ID, and a Viewer reads none it did not write", async () => {
-    assert.deepEqual(await as({ account: w.p1, campaign: w.one }, (tx) => ids(tx, "select id from pages")), sorted(w.p1Pages));
-    assert.deepEqual(await as({ account: w.p2, campaign: w.one }, (tx) => ids(tx, "select id from pages")), sorted(w.p2Pages));
-    assert.deepEqual(await as({ account: w.p1, campaign: w.one }, (tx) => ids(tx, "select id from pages where id = any($1)", [[w.dmPages[0], w.p2Pages[0]]])), []);
-    assert.deepEqual(await as({ account: w.p2, campaign: w.one }, (tx) => ids(tx, "select id from pages where id = any($1)", [w.p1Pages])), []);
-    assert.deepEqual(await as({ account: w.viewer, campaign: w.one }, (tx) => ids(tx, "select id from pages")), []);
-    assert.equal(await as({ account: w.p1, campaign: w.one }, async (tx) => (await tx.query("select 1 from page_fields where page_id = $1", [w.dmPages[0]])).rowCount), 0, "no field of a DM page");
+  test("a Player reads their own only-me pages, the party's outside the trash and those shared with them, a Viewer the party's, and none reads another page even named by ID", async () => {
+    assert.deepEqual(await as({ account: w.p1, campaign: w.one }, (tx) => ids(tx, "select id from pages")), p1Reads());
+    assert.deepEqual(await as({ account: w.p2, campaign: w.one }, (tx) => ids(tx, "select id from pages")), p2Reads());
+    assert.deepEqual(await as({ account: w.viewer, campaign: w.one }, (tx) => ids(tx, "select id from pages")), sorted(w.party));
+    const named = [w.dmPages[0], w.p2Pages[0], w.oldPier, w.elsewhere];
+    assert.deepEqual(await as({ account: w.p1, campaign: w.one }, (tx) => ids(tx, "select id from pages where id = any($1)", [named])), [], "a DM page, another's only-me page, a party page in the trash and another campaign's");
+    assert.deepEqual(await as({ account: w.p2, campaign: w.one }, (tx) => ids(tx, "select id from pages where id = any($1)", [[...w.p1Pages, w.ledger]])), [], "nor a page shared with another Player");
+    assert.deepEqual(await as({ account: w.viewer, campaign: w.one }, (tx) => ids(tx, "select id from pages where id = any($1)", [[w.ledger, w.ballad, w.oldPier]])), [], "a Viewer reads no chosen page");
+    assert.equal(await as({ account: w.p1, campaign: w.one }, async (tx) => (await tx.query("select 1 from page_fields where page_id = any($1)", [[w.dmPages[0], w.oldPier]])).rowCount), 0, "no field of a page it cannot read");
   });
 
-  test("fields and links follow their page, and a link's read follows its source alone", async () => {
-    const own = (pages: string[]) => sorted(pages);
-    assert.deepEqual(await as({ account: w.p1, campaign: w.one }, (tx) => ids(tx, "select page_id as id from page_fields")), own(w.p1Pages));
-    assert.deepEqual(await as({ account: w.dm2, campaign: w.one }, (tx) => ids(tx, "select page_id as id from page_fields")), own(w.dmPages));
-    // Linked from, links first: Cael's page is linked from 5 DM pages, none of which Cael reads, and Mira from 10 of Cael's, none of which a DM reads.
+  test("fields follow their page, and a link row reaches a reader who does not write its source only when its target is null or one they read (D-261206-7)", async () => {
+    assert.deepEqual(await as({ account: w.p1, campaign: w.one }, (tx) => ids(tx, "select page_id as id from page_fields")), p1Reads());
+    assert.deepEqual(await as({ account: w.dm2, campaign: w.one }, (tx) => ids(tx, "select page_id as id from page_fields")), dmReads());
+    assert.deepEqual(await as({ account: w.viewer, campaign: w.one }, (tx) => ids(tx, "select page_id as id from page_fields")), sorted(w.party));
+    // Linked from, links first: Cael's page is linked from 5 DM pages, none of which Cael reads, and from The Docks, which he reads.
     const linkedFrom = (tx: pg.ClientBase, target: string) =>
       ids(tx, "with l as materialized (select source_page_id from page_links where target_page_id = $1 and detached_at is null) select p.id from l join pages p on p.id = l.source_page_id", [target]);
-    assert.deepEqual(await as({ account: w.p1, campaign: w.one }, (tx) => linkedFrom(tx, w.p1Pages[0]!)), []);
+    assert.deepEqual(await as({ account: w.p1, campaign: w.one }, (tx) => linkedFrom(tx, w.p1Pages[0]!)), [w.party[0]]);
     assert.deepEqual(await as({ account: w.dm1, campaign: w.one }, (tx) => linkedFrom(tx, w.dmPages[0]!)), []);
     assert.equal(await as({ account: w.dm1, campaign: w.one }, async (tx) => (await tx.query("select 1 from page_links where target_page_id = $1", [w.dmPages[0]])).rowCount), 0, "nor their link rows");
     // A co-DM reads the DM pages' raw link rows to Cael's page, and joining the target under the policies gives no entry for a link map.
@@ -156,6 +186,15 @@ describe("reading pages", () => {
     assert.deepEqual(new Map(raw.map((r) => [r.id, r.target_page_id])), new Map([...w.toP1.values()].map((handle) => [handle, w.p1Pages[0]])));
     const map = await as({ account: w.dm2, campaign: w.one }, (tx) => ids(tx, "select l.id from page_links l join pages t on t.campaign_id = l.campaign_id and t.id = l.target_page_id where l.source_page_id = any($1)", [[...w.toP1.keys()]]));
     assert.deepEqual(map, []);
+
+    // The Docks' rows, by who reads them: its writers all four, and each reader those whose target is none or one they read.
+    const docksRows = (scope: Scope) => as(scope, (tx) => ids(tx, "select id from page_links where source_page_id = $1", [w.party[0]]));
+    const { toDm, toSaltmere, dead, toCael } = w.docks;
+    assert.deepEqual(await docksRows({ account: w.dm2, campaign: w.one }), sorted([toDm, toSaltmere, dead, toCael]));
+    assert.deepEqual(await docksRows({ account: w.p1, campaign: w.one }), sorted([toSaltmere, dead, toCael]), "Cael reads his own page");
+    assert.deepEqual(await docksRows({ account: w.p2, campaign: w.one }), sorted([toSaltmere, dead]));
+    assert.deepEqual(await docksRows({ account: w.viewer, campaign: w.one }), sorted([toSaltmere, dead]));
+    assert.equal(await as({ account: w.p2, campaign: w.one }, async (tx) => (await tx.query("select 1 from page_links where target_page_id = any($1)", [[w.dmPages[1], w.p1Pages[0]]])).rowCount), 0, "no row names those targets to Edda");
   });
 
   test("an account reads its own departures in every scope and no one else's, a DM's of their campaign included", async () => {
@@ -177,27 +216,68 @@ describe("reading pages", () => {
     }
   });
 
-  test("a match by title key finds a Player's page for that Player and not for a DM", async () => {
+  test("a match by title key finds a Player's page for that Player and not for a DM, and a party page for a Player and a Viewer", async () => {
     const match = (tx: pg.ClientBase, key: string) => ids(tx, "select id from pages where exists (select 1 from unnest(title_keys) k where starts_with(k, $1))", [key]);
     assert.deepEqual(await as({ account: w.p1, campaign: w.one }, (tx) => match(tx, "cor")), [w.p1Pages[0]]);
     assert.deepEqual(await as({ account: w.dm1, campaign: w.one }, (tx) => match(tx, "cor")), []);
     assert.deepEqual(await as({ account: w.dm1, campaign: w.one }, (tx) => match(tx, "mira")), [w.dmPages[0]], "not Two's Mira Vell");
+    for (const account of [w.p2, w.viewer]) assert.deepEqual(await as({ account, campaign: w.one }, (tx) => match(tx, "thedocks")), [w.party[0]]);
+    assert.deepEqual(await as({ account: w.p2, campaign: w.one }, (tx) => match(tx, "ledger")), [], "not a page shared with another Player");
+    assert.deepEqual(await as({ account: w.p1, campaign: w.one }, (tx) => match(tx, "oldpier")), [], "nor a party page in the trash");
+  });
+
+  test("the DMs read the campaign's changes of audience, and a Player, a Viewer and another campaign's DM read none", async () => {
+    const read = (account: string, campaign: string) => as({ account, campaign }, async (tx) => (await tx.query("select 1 from reveals")).rowCount);
+    assert.equal(await read(w.dm2, w.one), 1);
+    for (const [account, campaign] of [[w.p1, w.one], [w.viewer, w.one], [w.dm3, w.two], [w.dm3, w.one]] as const) assert.equal(await read(account, campaign), 0);
+  });
+});
+
+describe("reading pages through project.ts (docs/design/m4-audiences.md, Appendix A)", () => {
+  test("the counts, a type's list, a link map, Linked from and the menu's matches each hold what their reader reads and nothing more", async () => {
+    const one = w.one;
+    const places = (account: string) => as({ account, campaign: one }, async (tx) => (await projectCounts(tx, one)).place);
+    assert.deepEqual([await places(w.dm1), await places(w.p1), await places(w.viewer)], [9, 2, 2], "seven DM places and two party places, the one in the trash left out");
+    const listed = (account: string) =>
+      as({ account, campaign: one }, async (tx) => {
+        const list = await projectList(tx, one, { type: "place", sort: "name" });
+        return list === "no_cursor" ? [] : list.pages.map((p) => p.title);
+      });
+    assert.deepEqual(await listed(w.p2), ["Saltmere", "The Docks"]);
+    assert.deepEqual(await as({ account: w.p2, campaign: one }, async (tx) => Object.keys(await projectLinks(tx, one, w.party[0]!))), [w.docks.toSaltmere]);
+    assert.deepEqual(await as({ account: w.p1, campaign: one }, async (tx) => Object.keys(await projectLinks(tx, one, w.party[0]!)).sort()), sorted([w.docks.toSaltmere, w.docks.toCael]));
+    const from = await as({ account: w.viewer, campaign: one }, (tx) => projectLinkedFrom(tx, one, w.party[1]!));
+    assert.deepEqual(from?.links.map((l) => l.pageId), [w.party[0]]);
+    assert.deepEqual(await as({ account: w.p1, campaign: one }, async (tx) => (await projectMatches(tx, one, "led", undefined)).pages.map((p) => p.id)), [w.ledger]);
+    assert.deepEqual(await as({ account: w.p2, campaign: one }, async (tx) => (await projectMatches(tx, one, "led", undefined)).pages), []);
+    const page = await as({ account: w.p2, campaign: one }, (tx) => projectPage(tx, one, w.ballad));
+    assert.equal(page?.canEdit, false, "a Player reads a page shared with them and writes none of it");
+    assert.equal(await as({ account: w.p2, campaign: one }, (tx) => projectPage(tx, one, w.ledger)), null);
   });
 });
 
 describe("writing pages", () => {
-  test("a Player's update of a DM page and delete of another Player's page touch nothing, and each writer changes only what W admits", async () => {
+  test("a Player's and a Viewer's writes touch no DM page they read or not, nor another Player's, and each writer changes only what W admits", async () => {
     await as({ account: w.p1, campaign: w.one }, async (tx) => {
-      assert.equal(await attempt(tx, "update pages set title = 'Mine' where id = $1", [w.dmPages[0]]), 0);
+      for (const page of [w.dmPages[0], w.party[0], w.ledger, w.ballad]) {
+        assert.equal(await attempt(tx, "update pages set title = 'Mine' where id = $1", [page]), 0, page);
+        assert.equal(await attempt(tx, "update page_fields set value = '\"dead\"' where page_id = $1", [page]), 0, page);
+        assert.equal(await attempt(tx, "delete from page_links where source_page_id = $1", [page]), 0, page);
+        assert.equal(await attempt(tx, "delete from pages where id = $1", [page]), 0, page);
+      }
       assert.equal(await attempt(tx, "delete from pages where id = $1", [w.p2Pages[0]]), 0);
-      assert.equal(await attempt(tx, "update page_fields set value = '\"dead\"' where page_id = $1", [w.dmPages[0]]), 0);
       assert.equal(await attempt(tx, "delete from page_links where source_page_id = any($1)", [[...w.toP1.keys()]]), 0);
       assert.equal(await attempt(tx, "update pages set title = title"), w.p1Pages.length);
       assert.equal(await attempt(tx, "delete from page_links"), 10, "the links of their own pages");
     });
+    await as({ account: w.viewer, campaign: w.one }, async (tx) => {
+      assert.equal(await attempt(tx, "update pages set title = title"), 0);
+      assert.equal(await attempt(tx, "delete from page_fields"), 0);
+      assert.equal(await attempt(tx, "delete from pages"), 0);
+    });
     await as({ account: w.dm2, campaign: w.one }, async (tx) => {
-      assert.equal(await attempt(tx, "update pages set title = title"), w.dmPages.length, "a DM writes every DM page, a co-DM's included");
-      assert.equal(await attempt(tx, "delete from page_fields"), w.dmPages.length);
+      assert.equal(await attempt(tx, "update pages set title = title"), dmReads().length, "a DM writes every DM page, shared or a co-DM's");
+      assert.equal(await attempt(tx, "delete from page_fields"), dmReads().length);
       assert.equal(await attempt(tx, "delete from pages where id = any($1)", [w.p1Pages]), 0);
     });
   });
@@ -205,6 +285,7 @@ describe("writing pages", () => {
   test("a Player's DM page, a Viewer's only-me page, a DM's only-me page and a page in another's name are refused, and each maker's own goes in", async () => {
     await as({ account: w.p1, campaign: w.one }, async (tx) => {
       assert.equal(await attempt(tx, insertPageSql, [randomUUID(), w.one, "dms", null, w.p1]), "refused");
+      assert.equal(await attempt(tx, insertPageSql, [randomUUID(), w.one, "party", null, w.p1]), "refused", "a shared page");
       assert.equal(await attempt(tx, insertPageSql, [randomUUID(), w.one, "author", w.p2, w.p1]), "refused", "owned by another");
       assert.equal(await attempt(tx, insertPageSql, [randomUUID(), w.one, "author", w.p1, w.p2]), "refused", "made in another's name");
       assert.equal(await attempt(tx, insertPageSql, [randomUUID(), w.two, "author", w.p1, w.p1]), "refused", "in another campaign than the scope's");
@@ -214,20 +295,48 @@ describe("writing pages", () => {
       assert.equal(await attempt(tx, insertPageSql, [randomUUID(), w.one, "author", w.viewer, w.viewer]), "refused");
     });
     await as({ account: w.dm1, campaign: w.one }, async (tx) => {
-      assert.equal(await attempt(tx, insertPageSql, [randomUUID(), w.one, "author", w.dm1, w.dm1]), "refused");
+      assert.equal(await attempt(tx, insertPageSql, [randomUUID(), w.one, "author", w.dm1, w.dm1]), "refused", "a DM who owns no only-me page here");
+      assert.equal(await attempt(tx, insertPageSql, [randomUUID(), w.one, "party", null, w.dm1]), "refused", "a new page starts only you");
       assert.equal(await attempt(tx, insertPageSql, [randomUUID(), w.one, "dms", null, w.dm1]), 1);
     });
+  });
+
+  test("a DM makes an only-me page only while they own one in the campaign, as a promoted DM's Duplicate does, and only in their own name (D-261206-45)", async () => {
+    const kept = await insertPage(owner, { campaign: w.one, owner: w.dm2, title: "Dana's notes" });
+    const elsewhere = await insertPage(owner, { campaign: w.two, owner: w.dm1, title: "Bree's notes in Two" });
+    try {
+      await as({ account: w.dm2, campaign: w.one }, async (tx) => {
+        assert.deepEqual(await ids(tx, "select id from pages where owner_id is not null"), [kept], "and reads it alone of the only-me pages");
+        assert.equal(await attempt(tx, insertPageSql, [randomUUID(), w.one, "author", w.dm2, w.dm2]), 1);
+        assert.equal(await attempt(tx, insertPageSql, [randomUUID(), w.one, "author", w.dm1, w.dm2]), "refused", "owned by a DM who owns none");
+      });
+      await as({ account: w.dm1, campaign: w.one }, async (tx) => {
+        assert.equal(await attempt(tx, insertPageSql, [randomUUID(), w.one, "author", w.dm1, w.dm1]), "refused", "one owned in another campaign counts for nothing here");
+      });
+      await owner.query("update campaigns set archived_at = now() where id = $1", [w.one]);
+      await as({ account: w.dm2, campaign: w.one }, async (tx) => {
+        assert.equal(await attempt(tx, insertPageSql, [randomUUID(), w.one, "author", w.dm2, w.dm2]), "refused", "an archived campaign");
+      });
+    } finally {
+      await owner.query("update campaigns set archived_at = null where id = $1", [w.one]);
+      await owner.query("delete from pages where id = any($1)", [[kept, elsewhere]]);
+    }
   });
 
   test("a field or link goes in only on a page its writer may write", async () => {
     const field = "insert into page_fields (campaign_id, page_id, key, value) values ($1, $2, 'location', '[]')";
     const link = "insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len) values ($1, $2, $3, 'body', $4, '', 0, 0)";
     await as({ account: w.p1, campaign: w.one }, async (tx) => {
-      assert.equal(await attempt(tx, field, [w.one, w.dmPages[0]]), "refused");
-      assert.equal(await attempt(tx, link, [w.dmPages[0], randomUUID(), w.one, w.p1Pages[0]]), "refused");
+      for (const page of [w.dmPages[0]!, w.party[1]!, w.ledger]) {
+        assert.equal(await attempt(tx, field, [w.one, page]), "refused", page);
+        assert.equal(await attempt(tx, link, [page, randomUUID(), w.one, w.p1Pages[0]]), "refused", page);
+      }
       assert.equal(await attempt(tx, field, [w.one, w.p1Pages[0]]), 1);
       // A link's target needs no read of it in the policies: the route reads it first, since foreign keys bypass them.
       assert.equal(await attempt(tx, link, [w.p1Pages[0], randomUUID(), w.one, w.dmPages[0]]), 1);
+    });
+    await as({ account: w.dm1, campaign: w.one }, async (tx) => {
+      assert.equal(await attempt(tx, link, [w.party[1], randomUUID(), w.one, w.dmPages[0]]), 1, "a DM writes a shared page's links");
     });
   });
 
@@ -253,10 +362,9 @@ describe("writing pages", () => {
     });
   });
 
-  test("the column privileges keep a page's campaign, audience, owner and maker, a field's page and key, and a link's source and target, for a DM too", async () => {
+  test("the column privileges keep a page's campaign, owner and maker, a field's page and key, and a link's source and target, for a DM too", async () => {
     await as({ account: w.dm1, campaign: w.one }, async (tx) => {
       for (const sql of [
-        "update pages set audience = 'dms'",
         "update pages set owner_id = null",
         "update pages set campaign_id = campaign_id",
         "update pages set created_by = null",
@@ -270,19 +378,44 @@ describe("writing pages", () => {
         "update page_links set source_part = source_part",
         "update page_links set id = id",
         "insert into pages (id, campaign_id, type, title, title_keys, audience, created_by, body, body_rev) values (gen_random_uuid(), hoard_campaign_id(), 'lore', 'x', '{}', 'dms', hoard_account_id(), '{}', 5)",
+        "insert into pages (id, campaign_id, type, title, title_keys, audience, readers, created_by, body) values (gen_random_uuid(), hoard_campaign_id(), 'lore', 'x', '{}', 'dms', '{}', hoard_account_id(), '{}')",
       ]) {
         assert.equal(await attempt(tx, sql), "no privilege", sql);
       }
     });
   });
+
+  test("a page's audience and readers change only under W, and the checks keep a DM's page off only me, a Player's on it, and readers on chosen pages alone (docs/design/m4-audiences.md, section 2)", async () => {
+    await as({ account: w.dm1, campaign: w.one }, async (tx) => {
+      assert.equal(await attempt(tx, "update pages set audience = audience, readers = readers"), dmReads().length, "every DM page, and no only-me page");
+      assert.equal(await attempt(tx, "update pages set audience = 'party' where id = $1", [w.dmPages[0]]), 1);
+      assert.equal(await attempt(tx, "update pages set audience = 'chosen', readers = $2 where id = $1", [w.dmPages[1], [w.p2]]), 1);
+      assert.equal(await attempt(tx, "update pages set audience = 'dms', readers = '{}' where id = $1", [w.ledger]), 1);
+      // The new row must stay one the DM reads, so R refuses it before the check does.
+      assert.equal(await attempt(tx, "update pages set audience = 'author' where id = $1", [w.dmPages[2]]), "refused", "a DM's page made only me");
+      assert.equal(await attempt(tx, "update pages set audience = 'chosen' where id = $1", [w.dmPages[2]]), CHECK, "chosen without readers");
+      assert.equal(await attempt(tx, "update pages set readers = $2 where id = $1", [w.dmPages[2], [w.p1]]), CHECK, "readers on an only-you page");
+      assert.equal(await attempt(tx, "update pages set readers = $2 where id = $1", [w.party[1], [w.p1]]), CHECK, "readers on a party page");
+      const many = Array.from({ length: 501 }, () => randomUUID());
+      assert.equal(await attempt(tx, "update pages set readers = $2 where id = $1", [w.ballad, many]), CHECK, "501 readers");
+      assert.equal(await attempt(tx, "update pages set readers = $2 where id = $1", [w.ballad, many.slice(0, 500)]), 1, "500");
+      assert.equal(await attempt(tx, "update pages set audience = 'party' where id = $1", [w.p1Pages[0]]), 0, "no only-me page of another");
+    });
+    await as({ account: w.p1, campaign: w.one }, async (tx) => {
+      assert.equal(await attempt(tx, "update pages set audience = 'party' where id = $1", [w.p1Pages[0]]), CHECK, "a Player's page widened");
+      assert.equal(await attempt(tx, "update pages set audience = 'dms' where id = $1", [w.p1Pages[0]]), CHECK);
+      assert.equal(await attempt(tx, "update pages set readers = $2 where id = $1", [w.p1Pages[0], [w.p2]]), CHECK, "readers on an only-me page");
+      assert.equal(await attempt(tx, "update pages set audience = 'party' where id = any($1)", [[w.ledger, w.ballad]]), 0, "nor a page shared with them");
+    });
+  });
 });
 
 describe("roles and archives", () => {
-  test("a Viewer reads the only-me pages it made as a Player and writes none, and an archived campaign's DM still reads and writes nothing", async () => {
+  test("a Viewer reads the only-me pages it made as a Player and the party's, and writes none, and an archived campaign's DM still reads and writes nothing", async () => {
     const mine = await insertPage(owner, { campaign: w.one, owner: w.viewer, title: "Old notes" });
     try {
       await as({ account: w.viewer, campaign: w.one }, async (tx) => {
-        assert.deepEqual(await ids(tx, "select id from pages"), [mine]);
+        assert.deepEqual(await ids(tx, "select id from pages"), sorted([mine, ...w.party]));
         assert.equal(await attempt(tx, "update pages set title = 'x'"), 0);
         assert.equal(await attempt(tx, "delete from pages"), 0);
       });
@@ -292,27 +425,36 @@ describe("roles and archives", () => {
     await owner.query("update campaigns set archived_at = now() where id = $1", [w.one]);
     try {
       await as({ account: w.dm1, campaign: w.one }, async (tx) => {
-        assert.deepEqual(await ids(tx, "select id from pages"), sorted(w.dmPages), "reads still");
+        assert.deepEqual(await ids(tx, "select id from pages"), dmReads(), "reads still");
         assert.equal(await attempt(tx, "update pages set title = title"), 0);
+        assert.equal(await attempt(tx, "update pages set audience = 'party' where id = $1", [w.dmPages[0]]), 0, "nor shares one");
         assert.equal(await attempt(tx, "delete from page_fields"), 0);
         assert.equal(await attempt(tx, insertPageSql, [randomUUID(), w.one, "dms", null, w.dm1]), "refused");
       });
+      assert.deepEqual(await as({ account: w.p1, campaign: w.one }, (tx) => ids(tx, "select id from pages")), p1Reads(), "a Player still reads what is shared with them");
     } finally {
       await owner.query("update campaigns set archived_at = null where id = $1", [w.one]);
     }
   });
 
-  test("a role change reads by the new role at the next statement: a Player made a DM reads the DM pages and keeps their own, and a DM made a Player loses the DM pages they wrote", async () => {
+  test("a role change reads by the new role at the next statement: a Player made a DM reads the DM pages, keeps their own and leaves every reader list, and a DM made a Player reads the party's pages alone", async () => {
+    const lists = async () => (await owner.query<{ id: string; audience: string; readers: string[] }>("select id, audience, readers from pages where id = any($1) order by id", [[w.ledger, w.ballad]])).rows;
+    const before = await lists();
     await owner.query("update campaign_members set role = case account_id when $2 then 'dm' else 'player' end where campaign_id = $1 and account_id in ($2, $3)", [w.one, w.p1, w.dm1]);
     try {
-      assert.deepEqual(await as({ account: w.p1, campaign: w.one }, (tx) => ids(tx, "select id from pages")), sorted([...w.dmPages, ...w.p1Pages]));
-      assert.deepEqual(await as({ account: w.dm1, campaign: w.one }, (tx) => ids(tx, "select id from pages")), []);
+      assert.deepEqual(await as({ account: w.p1, campaign: w.one }, (tx) => ids(tx, "select id from pages")), sorted([...dmReads(), ...w.p1Pages]));
+      assert.deepEqual(await as({ account: w.dm1, campaign: w.one }, (tx) => ids(tx, "select id from pages")), sorted(w.party), "no reader list names a Player who was a DM");
+      const after = new Map((await lists()).map((r) => [r.id, r]));
+      assert.deepEqual([after.get(w.ledger)?.audience, after.get(w.ledger)?.readers], ["dms", []], "an emptied list falls back to only you");
+      assert.deepEqual([after.get(w.ballad)?.audience, after.get(w.ballad)?.readers], ["chosen", [w.p2]]);
       await as({ account: w.p1, campaign: w.one }, async (tx) => {
         assert.equal(await attempt(tx, "update pages set title = title where owner_id = $1", [w.p1]), w.p1Pages.length, "still writes their own only-me pages");
-        assert.equal(await attempt(tx, insertPageSql, [randomUUID(), w.one, "author", w.p1, w.p1]), "refused", "and makes DM pages from now on");
+        assert.equal(await attempt(tx, insertPageSql, [randomUUID(), w.one, "author", w.p1, w.p1]), 1, "and copies one, owning some (D-261206-45)");
+        assert.equal(await attempt(tx, insertPageSql, [randomUUID(), w.one, "dms", null, w.p1]), 1, "and makes DM pages from now on");
       });
     } finally {
       await owner.query("update campaign_members set role = case account_id when $2 then 'player' else 'dm' end where campaign_id = $1 and account_id in ($2, $3)", [w.one, w.p1, w.dm1]);
+      for (const row of before) await owner.query("update pages set audience = $2, readers = $3 where id = $1", [row.id, row.audience, row.readers]);
     }
   });
 
@@ -338,18 +480,64 @@ describe("roles and archives", () => {
   });
 });
 
+describe("the viewer functions (docs/design/m4-audiences.md, section 2)", () => {
+  type Viewer = { preview: string; role: string | null; id: string | null };
+  const viewer = (scope: Scope | null, preview?: string) => as(scope, async (tx) => (await tx.query<Viewer>("select hoard_preview() as preview, hoard_viewer_role() as role, hoard_viewer_id() as id")).rows[0], preview);
+
+  test("read the actor with no preview, a Player or the party for a DM of the scope's campaign, and anything else as no one", async () => {
+    const one = (account: string) => ({ account, campaign: w.one });
+    assert.deepEqual(await viewer(one(w.dm1)), { preview: "", role: "dm", id: w.dm1 });
+    assert.deepEqual(await viewer(one(w.viewer)), { preview: "", role: "viewer", id: w.viewer });
+    assert.deepEqual(await viewer(one(w.dm1), w.p1), { preview: w.p1, role: "player", id: w.p1 });
+    assert.deepEqual(await viewer(one(w.dm1), w.p1.toUpperCase()), { preview: w.p1.toUpperCase(), role: "player", id: w.p1 }, "an ID in upper case reads as its lower-case form");
+    assert.deepEqual(await viewer(one(w.dm2), "party"), { preview: "party", role: "viewer", id: null });
+    for (const preview of [w.viewer, w.dm2, w.dm1, randomUUID(), "Party", "", " ", "not-a-uuid", `${w.p1} `]) {
+      if (preview === "") continue;
+      assert.deepEqual(await viewer(one(w.dm1), preview), { preview, role: null, id: null }, `a DM's preview of ${JSON.stringify(preview)}`);
+    }
+    for (const account of [w.p2, w.viewer]) {
+      for (const preview of [w.p1, "party"]) assert.deepEqual(await viewer(one(account), preview), { preview, role: null, id: null }, "a preview set by someone who is no DM");
+    }
+    assert.deepEqual(await viewer({ account: w.dm3, campaign: w.two }, w.p1), { preview: w.p1, role: null, id: null }, "a Player of another campaign");
+    assert.deepEqual(await viewer({ account: w.dm3, campaign: w.one }, "party"), { preview: "party", role: null, id: null }, "a DM of another campaign naming this one");
+    assert.deepEqual(await viewer({ account: w.dm1 }, "party"), { preview: "party", role: null, id: null }, "no campaign in scope");
+    assert.deepEqual(await viewer(null, "party"), { preview: "party", role: null, id: null }, "no scope");
+    assert.deepEqual(await viewer(null), { preview: "", role: null, id: null });
+  });
+
+  test("a DM's preview reads what that Player or the party reads, never the DM's own only-me pages, and a preview anyone else sets reads nothing, not even their own pages", async () => {
+    const kept = await insertPage(owner, { campaign: w.one, owner: w.dm2, title: "Dana's notes" });
+    try {
+      const read = (account: string, preview: string, sql = "select id from pages") => as({ account, campaign: w.one }, (tx) => ids(tx, sql), preview);
+      assert.deepEqual(await read(w.dm2, w.p1), sorted([...w.party, w.ledger, w.ballad]), "Cael's own reads without his only-me pages");
+      assert.deepEqual(await read(w.dm2, w.p2), sorted([...w.party, w.ballad]));
+      assert.deepEqual(await read(w.dm2, "party"), sorted(w.party), "what a Viewer reads, with no only-me page");
+      assert.deepEqual(await read(w.dm2, w.p1, "select page_id as id from page_fields"), sorted([...w.party, w.ledger, w.ballad]));
+      assert.deepEqual(await read(w.dm2, w.p2, "select id from page_links where source_page_id = any(array(select id from pages))"), sorted([w.docks.toSaltmere, w.docks.dead]), "link rows as Edda reads them");
+      assert.deepEqual(await read(w.dm2, w.p1, "select id from reveals"), [], "and no history");
+      for (const preview of [w.viewer, w.dm1, randomUUID(), "nobody"]) assert.deepEqual(await read(w.dm2, preview), [], `a preview of ${preview}`);
+      for (const account of [w.p1, w.viewer]) {
+        assert.deepEqual(await read(account, "party"), [], "a Player or Viewer who sets one reads nothing");
+        assert.deepEqual(await read(account, account), []);
+      }
+    } finally {
+      await owner.query("delete from pages where id = $1", [kept]);
+    }
+  });
+});
+
 describe("the policies' predicates", () => {
-  test("R and W are written apart: no read policy calls hoard_can_write(), and every write policy holds all of W, a field's and a link's applied to their page", async () => {
+  test("R, O and W are written apart: no read policy calls hoard_can_write(), every write policy holds all of W on owner_id, a field's and a link's applied to their page, and no insert, update or delete policy calls a viewer function (OPUS-3, OPUS-14)", async () => {
     const { rows } = await owner.query<{ table: string; policy: string; cmd: string; qual: string | null; check: string | null }>(
       "select tablename as table, policyname as policy, cmd, qual, with_check as check from pg_policies where tablename in ('pages', 'page_fields', 'page_links') order by 1, 2",
     );
     assert.equal(rows.length, 12, "four policies on each table");
-    // W's audience part as Postgres writes pages_change's: R holds the same members with a role check of its own, so only the text tells a child
-    // policy that reads its page under R from one that applies W to it, until milestone 4 widens R.
+    // W's writer part as Postgres writes pages_change's. R reads past it, so only the text tells a child policy that reads its page under R
+    // from one that applies W to it.
     const change = rows.find((r) => r.policy === "pages_change")?.qual ?? "";
-    const audience = change.slice(change.indexOf("(((audience = 'dms'"), -1);
-    assert.match(audience, /^\(\(\(audience = 'dms'.*owner_id = \( SELECT hoard_account_id\(\) AS hoard_account_id\)\)\)\)$/s);
-    const onPage = audience.replaceAll("(audience", "(p.audience").replaceAll("(owner_id", "(p.owner_id");
+    const writers = change.slice(change.indexOf("(((owner_id IS NULL)"), -1);
+    assert.match(writers, /^\(\(\(owner_id IS NULL\) AND \(\( SELECT hoard_role\(hoard_campaign_id\(\)\) AS hoard_role\) = 'dm'::text\)\) OR \(owner_id = \( SELECT hoard_account_id\(\) AS hoard_account_id\)\)\)$/s);
+    const onPage = writers.replaceAll("(owner_id", "(p.owner_id");
     for (const r of rows) {
       const parts = r.cmd === "SELECT" ? [r.qual] : r.cmd === "INSERT" ? [r.check] : r.cmd === "UPDATE" ? [r.qual, r.check] : [r.qual];
       for (const [i, text] of parts.entries()) {
@@ -361,8 +549,36 @@ describe("the policies' predicates", () => {
         }
         assert.match(text, /\( SELECT hoard_can_write\(\) AS hoard_can_write\)/, label);
         if (r.table !== "pages") assert.ok(text.includes(onPage) && text.includes("(p.campaign_id = ( SELECT hoard_campaign_id() AS hoard_campaign_id))"), `${label} applies W to its page`);
-        else if (r.cmd !== "INSERT") assert.ok(text.includes(audience), `${label} holds W`);
+        else if (r.cmd !== "INSERT") assert.ok(text.includes(writers), `${label} holds W`);
       }
+    }
+    // Every table's: a viewer function reads for a preview, which never writes (D-261206-13).
+    const writes = await owner.query<{ policy: string; qual: string | null; check: string | null }>("select policyname as policy, qual, with_check as check from pg_policies where schemaname = 'public' and cmd <> 'SELECT'");
+    assert.ok(["pages_make", "pages_change", "fields_make", "links_delete", "reveals_make", "members_role"].every((name) => writes.rows.some((r) => r.policy === name)), "the write policies of every table");
+    for (const r of writes.rows) assert.doesNotMatch(`${r.qual ?? ""} ${r.check ?? ""}`, /hoard_viewer_|hoard_preview/, r.policy);
+  });
+
+  test("CAN_EDIT is W as pages_change writes it, and says for each member what an update would touch (OPUS-3)", async () => {
+    const client = await owner.connect();
+    try {
+      await client.query(`create temporary view can_edit as select ${CAN_EDIT} as can_edit from pages p`);
+      const view = (await client.query<{ def: string }>("select pg_get_viewdef('can_edit'::regclass) as def")).rows[0]!.def;
+      const change = (await client.query<{ qual: string }>("select qual from pg_policies where policyname = 'pages_change'")).rows[0]!.qual;
+      // The answer reads W's null as false, as the policy does.
+      const expression = /^\s*SELECT COALESCE\((.*), false\) AS can_edit\s+FROM pages p;?\s*$/s.exec(view)?.[1];
+      assert.ok(expression, view);
+      assert.ok(change.endsWith(`AND ${expression.slice(1, -1)})`), `${expression} closes ${change}`);
+    } finally {
+      client.release(true);
+    }
+    for (const account of [w.dm1, w.p1, w.p2, w.viewer, w.dm3]) {
+      await as({ account, campaign: w.one }, async (tx) => {
+        const editable = await ids(tx, `select p.id from pages p where ${CAN_EDIT}`);
+        await tx.query("savepoint u");
+        const updated = sorted((await tx.query<{ id: string }>("update pages set title = title returning id")).rows.map((r) => r.id));
+        await tx.query("rollback to savepoint u");
+        assert.deepEqual(editable, updated, account);
+      });
     }
   });
 });

@@ -18,8 +18,8 @@ import { lockWriter, requireWriter, writerRole, type WriterRole } from "./writer
  * campaign-scope transaction as the app's role, takes the campaign's lock
  * in shared mode before any page lock and reads the write right again
  * under it, checks that each statement touched the rows it expected, and
- * ends by storing the page's counted bytes and checking its audience's
- * byte budget. Nothing here builds an answer: the routes read what they
+ * ends by storing the page's counted bytes and checking its writers' byte
+ * budget. Nothing here builds an answer: the routes read what they
  * send back through server/pages/project.ts.
  */
 
@@ -99,15 +99,17 @@ export async function createPage(tx: Queryable, deps: PageDeps, actor: Actor, in
   if (audienceOf(role) !== audience) throw new RoleMoved();
   const owner = audience === "author" ? actor.account : null;
   await tx.query("select pg_advisory_xact_lock(hoard_page_cap_lock($1::uuid, $2::uuid))", [actor.campaign, owner]);
-  // The owner filter must stay whatever R becomes: today a Player reads only their own only-me pages, so the
-  // count would agree without it, but once milestone 4 or 6 widens R it alone keeps one owner's cap their own.
+  // Each count is by who writes the pages, not by who reads them: R reads the party's pages and those shared
+  // with a Player, so the owner filter alone keeps one owner's cap their own, and the DMs' pages count by
+  // `owner_id is null`, so a page shared with the party still counts against the DMs' cap
+  // (docs/design/m4-audiences.md, D-261206-8).
   const { rows } = await tx.query<{ n: number }>(
-    audience === "dms"
-      ? "select count(*)::int as n from pages p where p.campaign_id = $1 and p.audience = 'dms'"
+    owner === null
+      ? "select count(*)::int as n from pages p where p.campaign_id = $1 and p.owner_id is null"
       : "select count(*)::int as n from pages p where p.campaign_id = $1 and p.audience = 'author' and p.owner_id = $2",
-    audience === "dms" ? [actor.campaign] : [actor.campaign, actor.account],
+    owner === null ? [actor.campaign] : [actor.campaign, owner],
   );
-  const cap = capOf(audience, deps.config);
+  const cap = capOf(owner, deps.config);
   if ((rows[0]?.n ?? 0) >= cap.pages) throw new HttpError(409, "page_limit", { extra: { max: cap.pages, cap: cap.name } });
   const pageId = randomUUID();
   try {
@@ -121,13 +123,18 @@ export async function createPage(tx: Queryable, deps: PageDeps, actor: Actor, in
     if ((err as { code?: unknown }).code === FOREIGN_KEY) throw new HttpError(401, "no_session");
     throw err;
   }
-  await storeBytes(tx, deps, actor.campaign, { id: pageId, audience, ownerId: owner, textBytes: 0 });
+  await storeBytes(tx, deps, actor.campaign, { id: pageId, ownerId: owner, textBytes: 0 });
   return { pageId, audience };
 }
 
-/** The cap a new page of this audience counts against, and its name in the refusal. */
-function capOf(audience: Audience, config: PageDeps["config"]): { pages: number; bytes: number; name: PageCap } {
-  return audience === "dms"
+/**
+ * The cap and budget the pages of this owner count against, and their name
+ * in the refusal: the DMs' for a page with no owner, whatever its audience,
+ * as the trigger on `pages` counts its bytes, and the owner's own for an
+ * only-me page (docs/design/m4-audiences.md, D-261206-8).
+ */
+function capOf(ownerId: string | null, config: PageDeps["config"]): { pages: number; bytes: number; name: PageCap } {
+  return ownerId === null
     ? { pages: config.PAGES_PER_CAMPAIGN, bytes: config.PAGE_BYTES_DMS, name: "campaign" }
     : { pages: config.PAGES_PER_PLAYER, bytes: config.PAGE_BYTES_PER_PLAYER, name: "player" };
 }
@@ -165,19 +172,20 @@ async function storedFields(tx: Queryable, campaignId: string, pageId: string): 
 /**
  * Ends every write of a page (section 7): stores its counted bytes,
  * `hoard_page_bytes()` under the policies, which the trigger on `pages`
- * adds to its audience's `page_bytes` row, then reads that row. A write
- * that made the page larger and left its audience past its budget rolls
+ * adds to its writers' `page_bytes` row, then reads that row. A write
+ * that made the page larger and left its writers past their budget rolls
  * back with `409 page_space`, so a write that shrinks a page always passes
- * and the refusal counts only the asker's own audience (D-261202-29).
+ * and the refusal counts only the asker's own pages (D-261202-29), the
+ * DMs' whatever their audience (docs/design/m4-audiences.md, D-261206-8).
  */
-export async function storeBytes(tx: Queryable, deps: PageDeps, campaignId: string, page: Pick<LockedPage, "id" | "audience" | "ownerId" | "textBytes">): Promise<void> {
+export async function storeBytes(tx: Queryable, deps: PageDeps, campaignId: string, page: Pick<LockedPage, "id" | "ownerId" | "textBytes">): Promise<void> {
   const stored = await tx.query<{ text_bytes: number }>("update pages set text_bytes = hoard_page_bytes(id) where campaign_id = $1 and id = $2 returning text_bytes", [campaignId, page.id]);
   const after = stored.rows[0]?.text_bytes;
   // The page is this transaction's own or held under its row's lock, so the update touches it.
   if (stored.rowCount !== 1 || after === undefined) throw new Error("a page held by its write was not updated");
   if (after <= page.textBytes) return;
   const { rows } = await tx.query<{ bytes: string }>("select b.bytes from page_bytes b where b.campaign_id = $1 and b.owner_id is not distinct from $2", [campaignId, page.ownerId]);
-  const cap = capOf(page.audience, deps.config);
+  const cap = capOf(page.ownerId, deps.config);
   if (Number(rows[0]?.bytes ?? 0) > cap.bytes) throw new HttpError(409, "page_space", { extra: { max: cap.bytes, cap: cap.name } });
 }
 

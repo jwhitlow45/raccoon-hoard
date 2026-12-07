@@ -875,11 +875,17 @@ The app follows the classic principles of Saltzer and Schroeder:
 - Reading and writing are separate rights. A player who can edit a party
   page, which milestone 6 brings, may change its body but must never be
   able to change its audience, its secrets or its DM-only fields, so
-  editing a page never widens what the editor reads. Today the pages
-  policies write the two apart, so that later audience can widen who reads
-  a page without widening who writes it. A DM reads and writes the DMs' pages and a
-  Player their own only-me pages, while a Viewer, and every member of an
-  archived campaign, writes none. Every page route that writes starts
+  editing a page never widens what the editor reads. The pages policies
+  write the two apart: who reads a page widens with its audience, so the
+  party reads a DM's page shared with it and a chosen Player one shared
+  with them, outside the trash, while who writes it follows its owner
+  alone, so every DM writes a page with no owner whatever its audience, a
+  member writes their own only-me pages, and no Player or Viewer writes a
+  page shared with them ([schema.sql](../db/schema.sql),
+  [tests](../server/pages/access.itest.ts),
+  [random checks](../server/pages/access.prop.itest.ts),
+  [m4-audiences.md](design/m4-audiences.md#2-row-level-security)). A
+  Viewer, and every member of an archived campaign, writes none. Every page route that writes starts
   with `requireWriter()`, which answers a Viewer `403 read_only`, then
   takes the campaign's lock in shared mode and reads the write right
   again, so a role change, a removal or an archive waits for a page write
@@ -888,10 +894,23 @@ The app follows the classic principles of Saltzer and Schroeder:
   [pages.ts](../server/pages/pages.ts),
   [tests](../server/http/pages.itest.ts)). Fields and links follow
   their page's rights, and the app's database role cannot change a page's
-  campaign, audience, owner or maker, or a link's source or target, after
-  the insert ([schema.sql](../db/schema.sql),
+  campaign, owner or maker, or a link's source or target, after the
+  insert. It changes a page's audience and readers only where it writes
+  the page, and the checks keep a DM's page off only me and a Player's on
+  it, so no write widens a Player's own page or gives a DM's page an owner
+  ([schema.sql](../db/schema.sql),
   [tests](../server/pages/access.itest.ts),
   [random checks](../server/pages/access.prop.itest.ts)).
+- A Player who leaves, is removed or stops being a Player leaves every
+  reader list in the campaign in the same transaction, through a trigger
+  the app's database role cannot run or attach to a table of its own, and
+  a list left empty falls back to only you. So a removed or narrowed
+  member reads nothing that was shared with them from their next request,
+  and one who rejoins, or becomes a Player again, starts in no list
+  ([schema.sql](../db/schema.sql),
+  [tests](../server/pages/history.itest.ts),
+  [random checks](../server/pages/access.prop.itest.ts),
+  [D-261206-3](design/m4-audiences.md#15-decisions)).
 - A member who leaves or is removed holds a seat, and their only-me pages
   stay, read by no one, for 30 days. The app's database role cannot write
   those departures: a trigger records one, under a new ID, each time a
@@ -1023,7 +1042,9 @@ the content itself, these must not leak:
 - **History**, per audience as exploration.md's
   [rule 6](design/exploration.md#rules) sets out. A secret's text lives in
   its own document, so it never sits in the history of the page that shows
-  it.
+  it. The changes of a page's audience read to its campaign's DMs alone,
+  and no preview reads them ([schema.sql](../db/schema.sql),
+  [tests](../server/pages/history.itest.ts)).
 - **View as**, which uses the same server path as the player's own device,
   minus that player's "only me" notes and journal.
 - **Exports and printouts.** A member's export is their own projection. A
@@ -1080,7 +1101,14 @@ the content itself, these must not leak:
   item and the page, as RaccoonVTT's map pins do (Kanka hides a reminder
   whose target is hidden). A calendar shows a player only the in-world
   dates and events revealed to them. A link's marks, such as a Dead mark
-  beside a name, come only from the field values its reader can read.
+  beside a name, come only from the field values its reader can read. A
+  link's row reaches a reader who does not write its source only when its
+  target is no page or one they read, so even a query outside the
+  projection reads no pointer to a page its reader cannot read
+  ([schema.sql](../db/schema.sql),
+  [tests](../server/pages/access.itest.ts),
+  [random checks](../server/pages/access.prop.itest.ts),
+  [D-261206-7](design/m4-audiences.md#15-decisions)).
 - **Copies kept on a device.** The edits a device keeps while a save
   waits hold only what that device was sent and what its reader wrote: a
   page's body as its editor held it, the save in flight and the fields
@@ -1449,17 +1477,20 @@ network that the two stacks share.
   [tests](../server/http/campaigns.itest.ts),
   [D-261201-16](design/m2-campaigns.md#15-decisions)). The other defaults
   will be 1 GiB of storage per campaign, and uploads limited per session,
-  per address and per campaign. Page text counts against that 1 GiB by
-  audience: the DMs' pages share one budget, 256 MiB by default
-  (`PAGE_BYTES_DMS`), and each member's only-me pages have their own, 2 MiB
-  by default (`PAGE_BYTES_PER_PLAYER`), so a save is never refused for what
-  another member stored. A page counts its body, its field values and each
+  per address and per campaign. Page text counts against that 1 GiB by who
+  writes it: the DMs' pages, whatever their audience, share one budget,
+  256 MiB by default (`PAGE_BYTES_DMS`), and each member's only-me pages
+  have their own, 2 MiB by default (`PAGE_BYTES_PER_PLAYER`), so a save is
+  never refused for what another member stored, and sharing a page moves
+  none of its bytes ([pages.ts](../server/pages/pages.ts),
+  [tests](../server/pages/caps.itest.ts),
+  [D-261206-8](design/m4-audiences.md#15-decisions)). A page counts its body, its field values and each
   of its link rows, the sentence kept for **Linked from** and 256 bytes for
   the row, and keeps at most 500 links in its body, 500 detached ones and
   128 KiB of sentences ([links.ts](../server/pages/links.ts),
   [sentences.ts](../server/pages/sentences.ts),
   [tests](../server/http/pageLinks.itest.ts)). Each write stores the page's counted bytes, and
-  one that grows its audience past its budget rolls back, while one that
+  one that grows its writers' bytes past their budget rolls back, while one that
   shrinks a page always passes ([pages.ts](../server/pages/pages.ts),
   [operations.md](operations.md#pages),
   [tests](../server/http/pages.itest.ts),
@@ -1468,7 +1499,17 @@ network that the two stacks share.
   page writes that grow page text do stop, when the database's disk has
   under 2 GiB free, read once in 10 seconds, failing closed when it cannot
   be read ([disk.ts](../server/disk.ts), [tests](../server/disk.test.ts)).
-  A campaign holds 5,000 DM pages and each member 100 only-me pages, the
+  A campaign's history of audience changes has an allowance of its own,
+  32 MiB outside every page budget, each change counting 256 bytes and 16
+  for each reader it names, and each page keeps its newest 500 changes.
+  The change that would pass either bound deletes the oldest in its own
+  transaction, through a trigger the app's database role can neither call
+  nor attach to a table of its own, and the role deletes no history row
+  itself, so both bounds hold at every commit and no change of an
+  audience is refused for space ([schema.sql](../db/schema.sql),
+  [tests](../server/pages/history.itest.ts),
+  [D-261206-44](design/m4-audiences.md#15-decisions)).
+  A campaign holds 5,000 DM pages, shared or not, and each member 100 only-me pages, the
   trash included, and an account makes 500 of each a day, by default
   (`PAGES_PER_CAMPAIGN`, `PAGES_PER_PLAYER`, `NEW_PAGES_PER_DAY`), each
   counted under its own lock, so parallel creations at a cap make one page.

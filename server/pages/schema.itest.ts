@@ -168,7 +168,8 @@ describe("the page tables", () => {
       refusal("insert into pages (id, campaign_id, type, title, title_keys, audience, owner_id, body) values ($1, $2, $3, 'Mira', $4, $5, $6, '{}')", [randomUUID(), w.one, type, keys, audience, ownerId]);
     assert.equal((await page("author", null)).code, CHECK, "an only-me page with no owner");
     assert.equal((await page("dms", w.dm)).code, CHECK, "a DM page with an owner");
-    assert.equal((await page("party", null)).code, CHECK, "an audience milestone 4 adds");
+    assert.equal((await page("party", w.dm)).code, CHECK, "a shared page with an owner, which milestone 6 brings");
+    assert.equal((await page("everyone", null)).code, CHECK, "an audience outside milestone 4's");
     assert.equal((await page("dms", null, "npc")).code, CHECK);
     const keys = Array.from({ length: 17 }, (_, i) => `k${i}`);
     assert.equal((await page("dms", null, "person", keys)).code, CHECK, "17 title keys");

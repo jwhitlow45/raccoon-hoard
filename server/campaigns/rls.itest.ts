@@ -155,8 +155,10 @@ async function untouched(tables: string[]): Promise<Record<string, Record<string
 /**
  * In both of the world's campaigns, a DM's page and an only-me page (the
  * Viewer's in One, the Player's in Two), each with a field and a link to
- * the other, the `page_bytes` rows the trigger keeps for them, and a
- * departure.
+ * the other, the `page_bytes` rows the trigger keeps for them, a
+ * departure, and a change of the DM page's audience, with the
+ * `history_bytes` row its trigger keeps (docs/design/m4-audiences.md,
+ * section 12, Catalog and no scope).
  */
 async function seedPages(world: World): Promise<void> {
   for (const [campaign, dm, player] of [
@@ -176,6 +178,8 @@ async function seedPages(world: World): Promise<void> {
       );
     }
     await owner.query("insert into page_owner_departures (campaign_id, account_id, id) values ($1, $2, $3)", [campaign, await insertAccount(owner), randomUUID()]);
+    await owner.query("update pages set audience = 'party' where id = $1", [dms]);
+    await owner.query("insert into reveals (campaign_id, page_id, id, from_audience, to_audience, by_id, seq) values ($1, $2, $3, 'dms', 'party', $4, 1)", [campaign, dms, randomUUID(), dm]);
   }
 }
 
@@ -184,12 +188,15 @@ describe("no scope reads nothing", () => {
     const world = await seed();
     await seedPages(world);
     const tables = await campaignTables();
-    assert.deepEqual(tables, ["campaign_invites", "campaign_members", "campaigns", "page_bytes", "page_fields", "page_links", "page_owner_departures", "pages"]);
+    assert.deepEqual(tables, ["campaign_invites", "campaign_members", "campaigns", "history_bytes", "page_bytes", "page_fields", "page_links", "page_owner_departures", "pages", "reveals"]);
     const before = await Promise.all(tables.map(ownerCount));
     assert.ok(before.every((n) => n > 0), "every table holds rows to hide");
     for (const table of ["page_owner_departures", "page_bytes"]) {
       assert.deepEqual(await grantsOf(table), { select: true, insert: null, update: null, delete: false }, `${table} is read alone, and only a trigger writes it`);
     }
+    // A change of history is put in whole and never changed, and only its triggers delete one or touch the totals (OPUS-25).
+    assert.deepEqual(await grantsOf("reveals"), { select: true, insert: "campaign_id", update: null, delete: false });
+    assert.deepEqual(await grantsOf("history_bytes"), { select: false, insert: null, update: null, delete: false });
     const none = await untouched(tables);
 
     const client = await app.connect();
@@ -268,6 +275,25 @@ describe("scopes", () => {
       return { first, second, third };
     });
     assert.deepEqual(reads, { first: 1, second: 2, third: [{ id: world.two }] });
+  });
+
+  test("setScope() clears a preview an earlier statement on the connection set, or one the transaction set before it (OPUS-12)", async () => {
+    const world = await seed();
+    const single = testPool({ connectionString: db.url, max: 1 });
+    try {
+      // For the session, as a value stored on the role would read, and then for the transaction alone.
+      await single.query("select set_config('hoard.preview', 'party', false)");
+      const reads = await withScope(single, { account: world.a, campaign: world.one }, async (tx) => {
+        const first = (await tx.query<{ preview: string; role: string | null }>("select hoard_preview() as preview, hoard_viewer_role() as role")).rows[0];
+        await tx.query("select set_config('hoard.preview', 'party', true)");
+        await setScope(tx, { account: world.a, campaign: world.one });
+        const second = (await tx.query<{ preview: string; role: string | null }>("select hoard_preview() as preview, hoard_viewer_role() as role")).rows[0];
+        return { first, second };
+      });
+      assert.deepEqual(reads, { first: { preview: "", role: "dm" }, second: { preview: "", role: "dm" } });
+    } finally {
+      await single.end();
+    }
   });
 
   test("a campaign that is not a UUID answers as a missing one before any statement, and the scope needs a transaction", async () => {

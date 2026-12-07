@@ -417,11 +417,13 @@ around it.
 
 ## Pages
 
-Every page belongs to an audience: a DM's pages are read and changed by
-every DM of the campaign, and a Player's only-me pages by that Player
-alone. Each audience has its own limits, so a refusal never depends on
-pages its asker cannot read. You can set them in `.env`, then recreate the
-containers with `docker compose -f docker-compose.server.yml up -d`:
+Every page belongs to those who write it: a DM's pages are changed by
+every DM of the campaign, whoever else reads them, and a Player's only-me
+pages by that Player alone. The DMs' pages and each member's own pages
+have their own limits, so a refusal never depends on pages its asker
+cannot read, and sharing a page with players moves nothing between them.
+You can set them in `.env`, then recreate the containers with
+`docker compose -f docker-compose.server.yml up -d`:
 
 | Setting | Value |
 | --- | --- |
@@ -433,13 +435,20 @@ containers with `docker compose -f docker-compose.server.yml up -d`:
 | `DATABASE_DISK_DIR` | a folder on the disk that holds the database. Unset, the app's own folder, which is right while both share one disk. A folder the server cannot read stops the start |
 
 A page's bytes are its text, its fields and its links, counted as stored.
-A change that makes a page larger is refused once its audience is past
-its limit, and one that makes it smaller always saves. Lowering a limit
-deletes nothing. A campaign's page text is bounded by `PAGE_BYTES_DMS` +
-2 × `MEMBERS_PER_CAMPAIGN` × `PAGE_BYTES_PER_PLAYER`, 456 MiB at the
-defaults, which counts twice the members since members who left keep
-their only-me pages for a time. Raise a setting and this sum rises with
-it.
+A change that makes a page larger is refused once its writers' pages are
+past their limit, and one that makes it smaller always saves. Lowering a
+limit deletes nothing. A campaign's page text is bounded by
+`PAGE_BYTES_DMS` + 2 × `MEMBERS_PER_CAMPAIGN` × `PAGE_BYTES_PER_PLAYER`,
+456 MiB at the defaults, which counts twice the members since members who
+left keep their only-me pages for a time. Each campaign also keeps a
+history of who could read each page, which takes at most 32 MiB more,
+outside these limits and with no setting: each page keeps its newest 500
+changes and each campaign 32 MiB of them, and older changes go as new
+ones come. So a campaign's text and history take at most 488 MiB at the
+defaults. Raise a setting and this sum rises with it. A campaign that was
+already past a limit when the limit was lowered, or when an upgrade began
+counting more of each page, keeps what it holds and refuses only changes
+that grow it, so it can sit above this sum until its pages shrink.
 
 Every change that would grow page text reads first how much the
 database's disk has free, once in 10 seconds, and under 2 GiB it is

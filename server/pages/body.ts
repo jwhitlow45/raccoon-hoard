@@ -49,7 +49,7 @@ function applied(page: SavedPage, save: BodySave): boolean {
  * the archive, the trash, the page's row locked, its link rows planned,
  * each new link's target read under the policies, the free disk, the
  * update from `baseRev`, the link sync, and the page's counted bytes with
- * its audience's budget. Returns the revision the body now has.
+ * its writers' budget. Returns the revision the body now has.
  *
  * The page's row is locked `for no key update` once the archive and the
  * trash are read, so the properties route, which changes its field rows
@@ -88,7 +88,7 @@ export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, page
   const row = saved.rows[0];
   if (saved.rowCount !== 1 || !row) return whyNotSaved(tx, actor.campaign, pageId, save);
   await applyLinks(tx, actor.campaign, pageId, plan);
-  await storeBytes(tx, deps, actor.campaign, { id: pageId, audience: page.audience, ownerId: page.ownerId, textBytes: row.text_bytes });
+  await storeBytes(tx, deps, actor.campaign, { id: pageId, ownerId: page.ownerId, textBytes: row.text_bytes });
   return row.body_rev;
 }
 

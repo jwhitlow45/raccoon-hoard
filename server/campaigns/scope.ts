@@ -40,11 +40,19 @@ export async function withScope<T>(pool: pg.Pool, scope: Scope, fn: (tx: pg.Pool
  * The scope, set inside a transaction already open, as the mail worker and
  * the sign-up finish need, or changed partway through one, as creating a
  * campaign does once it has its ID. Account scope clears the campaign.
+ *
+ * It clears the preview too (`hoard.preview`, docs/design/m4-audiences.md,
+ * section 2), so a preview reads only where the transaction that sets it
+ * asks, never from a value an earlier statement on the connection or the
+ * app's role left behind (OPUS-12).
  */
 export async function setScope(tx: Queryable, scope: Scope): Promise<void> {
   if (!inTx(tx)) throw new Error("setScope needs a transaction from withTx, since its settings end with the transaction");
   checkScope(scope);
-  await tx.query("select set_config('hoard.account_id', $1, true), set_config('hoard.campaign_id', $2, true)", [scope.account, scope.campaign ?? ""]);
+  await tx.query("select set_config('hoard.account_id', $1, true), set_config('hoard.campaign_id', $2, true), set_config('hoard.preview', '', true)", [
+    scope.account,
+    scope.campaign ?? "",
+  ]);
 }
 
 /**
