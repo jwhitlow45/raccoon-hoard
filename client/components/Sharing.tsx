@@ -7,7 +7,7 @@ import { fenceNow, stands } from "../lib/fence.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
 import { signedOut } from "../lib/session.ts";
-import { idsOf, namesFrom, pickerPlace, Sharing, type PickerPlace, type SharingState } from "../lib/sharing.ts";
+import { idsOf, namesFrom, pickerPlace, readsHistory, Sharing, sharesPage, type PickerPlace, type SharingState } from "../lib/sharing.ts";
 import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { AudienceChip } from "./AudienceChip.tsx";
 import { Button } from "./Button.tsx";
@@ -21,25 +21,21 @@ import { Checkbox } from "./Form.tsx";
  * what they say.
  */
 
-/** Whether the reader may change the page's audience: a DM who writes it, as its answer carries the chosen Players only for a DM. An only-me page stays its owner's. */
-export function sharesPage(page: Page): boolean {
-  return page.canEdit && page.audience.readers !== undefined && page.audience.kind !== "author";
-}
-
 /**
- * One page screen's sharing: made for a DM who writes the page, with its
- * history read at once and again when the tab is shown, and null for
- * anyone else, who reads the chip as words and no history.
+ * One page screen's sharing: made for a DM on any page but an only-me
+ * one, with its history read at once and again when the tab is shown, and
+ * null for anyone else, who reads the chip as words and no history. Only a
+ * DM who writes the page gets the picker (`sharesPage`).
  */
 export function useSharing({ campaignId, page, store, session, moved }: { campaignId: string; page: Page | null; store: PageStore | null; session: ScreenSession | null; moved: () => void }): { sharing: Sharing | null; state: SharingState | null } {
-  const shares = page !== null && sharesPage(page);
+  const reads = page !== null && readsHistory(page);
   const latest = useRef({ page, store, moved });
   latest.current = { page, store, moved };
   const [sharing, setSharing] = useState<Sharing | null>(null);
   const pageId = page?.id ?? null;
 
   useEffect(() => {
-    if (!shares || session === null || pageId === null) return;
+    if (!reads || session === null || pageId === null) return;
     const fence = fenceNow();
     const made = new Sharing({
       transport: {
@@ -68,7 +64,7 @@ export function useSharing({ campaignId, page, store, session, moved }: { campai
       made.end();
       setSharing(null);
     };
-  }, [shares, session, campaignId, pageId]);
+  }, [reads, session, campaignId, pageId]);
 
   const state = useSyncExternalStore(sharing?.subscribe ?? noSubscribe, sharing?.snapshot ?? noState);
   return { sharing, state };
@@ -210,13 +206,20 @@ function AudiencePicker({ page, sharing, state, dmCount, wide, anchor, onClose }
   }, [wide, anchor]);
 
   const players = state.players ?? [];
-  const to: AudienceIds = { kind, readers: kind === "chosen" ? [...picked].sort() : [] };
   const names = namesFrom(page.audience, state.players);
-  const what = kind === "chosen" && picked.length === 0 ? null : changeKind(from, to);
-  const line = what === null ? null : changeLine(from, to, names, page.title);
   const noPlayers = state.players !== null && players.length === 0;
   // A chosen reader the members list no longer names stays listed, ticked, so the DM sees who the page names until they pick again.
   const listed: Array<Pick<CampaignMember, "accountId" | "displayName">> = [...players, ...(page.audience.readers ?? []).filter((r) => !players.some((p) => p.accountId === r.id)).map((r) => ({ accountId: r.id, displayName: r.displayName }))];
+  const listedIds = new Set(listed.map((p) => p.accountId));
+  // A Player who left since they were picked drops out once the Players are read again, as after `409 readers_changed`, so the
+  // next **Share** sends only Players the picker shows (M4C-SOL-03).
+  const stillPicked = picked.filter((id) => listedIds.has(id));
+  useEffect(() => {
+    if (state.players !== null) setPicked((now) => now.filter((id) => listedIds.has(id)));
+  }, [state.players]);
+  const to: AudienceIds = { kind, readers: kind === "chosen" ? [...stillPicked].sort() : [] };
+  const what = kind === "chosen" && stillPicked.length === 0 ? null : changeKind(from, to);
+  const line = what === null ? null : changeLine(from, to, names, page.title);
 
   const share = async () => {
     if (what === null) return;
@@ -256,7 +259,7 @@ function AudiencePicker({ page, sharing, state, dmCount, wide, anchor, onClose }
           {kind === "chosen" && listed.length > 0 && (
             <div role="group" aria-label={AUDIENCE_WORDS.chosenPlayers} style={{ display: "flex", flexDirection: "column", gap: space(1), paddingLeft: space(6), minWidth: 0 }}>
               {listed.map((p) => (
-                <Checkbox key={p.accountId} id={`${titleId}-${p.accountId}`} checked={picked.includes(p.accountId)} onChange={(on) => setPicked((now) => (on ? [...now.filter((id) => id !== p.accountId), p.accountId] : now.filter((id) => id !== p.accountId)))}>
+                <Checkbox key={p.accountId} id={`${titleId}-${p.accountId}`} checked={stillPicked.includes(p.accountId)} onChange={(on) => setPicked((now) => (on ? [...now.filter((id) => id !== p.accountId), p.accountId] : now.filter((id) => id !== p.accountId)))}>
                   {p.displayName}
                 </Checkbox>
               ))}

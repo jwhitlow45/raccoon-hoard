@@ -111,7 +111,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   // A page gone or that failed to load is of no section, which the shell then marks nowhere.
   const lost = state?.view === "gone" || state?.view === "failed";
   useEffect(() => shown(lost ? "none" : page ? { type: page.type, title: page.title } : null), [lost, page?.type, page?.title]);
-  // A DM who writes the page shares it from the chip, and reads its history (docs/design/m4-audiences.md, section 5.2).
+  // A DM reads the page's history, and one who writes it shares it from the chip (docs/design/m4-audiences.md, sections 5.2 and 5.5).
   const { sharing, state: shared } = useSharing({ campaignId, page, store, session, moved: retry });
   // Text an editor kept unsaved goes with the page once it is no longer there. Another sign-in taking this one over
   // clears all of it from the takeover itself (client/lib/keptText.ts).
@@ -234,7 +234,8 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
             {saveStatus?.detail && <span>{saveStatus.detail}</span>}
           </span>
         </div>
-        <SharingNotice sharing={sharing} state={shared} />
+        {/* An archived campaign's DM still reads the history, but no line with **Undo** shows there, as a share answered after the archive would leave one. */}
+        <SharingNotice sharing={archived ? null : sharing} state={shared} />
         {page.trashed && page.trash !== null && !editorTrashLine && (
           <TrashedLine words={trashedPageWords(page.trash.purgeAt)} restore={mayRestore ? () => void restore() : null} busy={restoring} />
         )}

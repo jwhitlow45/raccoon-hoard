@@ -4,6 +4,7 @@ import type { FieldValue } from "#shared/pages.ts";
 import { PAGE_TYPES, type Field as TypeField } from "#shared/pageTypes.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
 import { linkedFromHeading } from "../lib/linkWords.ts";
+import { makesPages } from "../lib/newPage.ts";
 import { editable, heldNameOf, namesLocked, namesOf, textOf, type PageState } from "../lib/pageState.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import type { SharingState } from "../lib/sharing.ts";
@@ -70,7 +71,7 @@ export function PropertiesPanel({ store, state, dmCount, calls, role, sharing }:
         <WhoSeesThis page={page} words={whoSeesWords(page.audience, dmCount)} state={sharing} />
       </Group>
       <Group title={linkedTitle}>
-        <LinkedFrom pageId={page.id} calls={calls} heading={setLinkedTitle} />
+        <LinkedFrom pageId={page.id} calls={calls} heading={setLinkedTitle} writesPages={makesPages(state.membership.role, state.membership.archived)} />
       </Group>
     </aside>
   );

@@ -16,13 +16,23 @@ export const LINK_WORDS = {
   createType: "Type of the new page",
   previewFailed: "The preview couldn't load.",
   nothingWritten: "Nothing written yet.",
-  linkedFromEmpty: "No page links here yet. Type @ on another page to link this one.",
+  linkedFromEmpty: "No page links here yet.",
+  linkedFromHint: "Type @ on another page to link this one.",
   // Appendix G leaves these out: Linked from while it loads, and when it could not.
   linkedFromLoading: "Loading…",
   linkedFromFailed: "Linked from couldn't load.",
   addressOrPage: "Address or page",
   addressOrPageHint: "An https:// or mailto: address, or a page's name.",
 } as const;
+
+/**
+ * An empty **Linked from**: how to link the page only for a viewer who can
+ * write some page of the campaign, a DM or a Player while it is not
+ * archived, since a Viewer types no `@` anywhere (OPUS-4).
+ */
+export function linkedFromEmptyWords(writesPages: boolean): string {
+  return writesPages ? `${LINK_WORDS.linkedFromEmpty} ${LINK_WORDS.linkedFromHint}` : LINK_WORDS.linkedFromEmpty;
+}
 
 /** Words Appendix G leaves out, for a page a pages field cannot take: gone, unreadable, or of another type. */
 export const PAGE_REFUSED = "That page can't go in this field.";

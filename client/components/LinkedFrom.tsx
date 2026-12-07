@@ -3,7 +3,7 @@ import type { LinkedFromAnswer } from "#shared/pages.ts";
 import { PAGE_TYPES } from "#shared/pageTypes.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
 import { LinkedFromReads, sentenceParts, sourcesOf } from "../lib/linkedFrom.ts";
-import { LINK_WORDS, linkedFromHeading, morePagesWords } from "../lib/linkWords.ts";
+import { LINK_WORDS, linkedFromEmptyWords, linkedFromHeading, morePagesWords } from "../lib/linkWords.ts";
 import { markOf } from "../lib/pageWords.ts";
 import { pagePath } from "../lib/router.ts";
 import { sectionOfType } from "../lib/sections.ts";
@@ -16,9 +16,10 @@ import { MarkedName } from "./MarkedName.tsx";
  * readable page outside the trash that links here, by title, with its type
  * and Status marks and the sentence of each link, the link's words in bold,
  * at most 3 sentences a page and 500 pages, then "and 40 more pages". It
- * reads again when the page opens and when the tab is shown again.
+ * reads again when the page opens and when the tab is shown again. Empty,
+ * it says how to link the page only when `writesPages`.
  */
-export function LinkedFrom({ pageId, calls, heading }: { pageId: string; calls: LinkCalls; heading: (words: string) => void }) {
+export function LinkedFrom({ pageId, calls, heading, writesPages }: { pageId: string; calls: LinkCalls; heading: (words: string) => void; writesPages: boolean }) {
   const [answer, setAnswer] = useState<LinkedFromAnswer | "loading" | "failed">("loading");
   useEffect(() => {
     const reads = new LinkedFromReads(
@@ -43,7 +44,7 @@ export function LinkedFrom({ pageId, calls, heading }: { pageId: string; calls: 
 
   if (answer === "loading") return <p style={muted}>{LINK_WORDS.linkedFromLoading}</p>;
   if (answer === "failed") return <p style={muted}>{LINK_WORDS.linkedFromFailed}</p>;
-  if (sources === null || sources.length === 0) return <p style={muted}>{LINK_WORDS.linkedFromEmpty}</p>;
+  if (sources === null || sources.length === 0) return <p style={muted}>{linkedFromEmptyWords(writesPages)}</p>;
   return (
     <>
       <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: space(3), width: "100%", minWidth: 0 }}>

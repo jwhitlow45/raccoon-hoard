@@ -44,9 +44,12 @@ function statements(text: string): string[] {
 export function audienceOnly(sql: string): string | null {
   const update = /\bupdate\s+(?:only\s+)?(?:public\.)?pages\b([\s\S]*)$/.exec(sql);
   if (update) {
-    // The set clause, up to a from, a where or a returning, is where a column is written.
+    // The set clause, up to a from, a where or a returning, is where a column is written. Any naming of either column there
+    // counts, the row form `set (audience, readers) = (...)` included (OPUS-2). A qualified name such as `p.audience` only
+    // reads, since a target column in a set clause takes no table name.
     const set = /\bset\b([\s\S]*?)(?:\bfrom\b|\bwhere\b|\breturning\b|$)/.exec(update[1] ?? "");
-    if (set && /\b(audience|readers)\s*=/.test(set[1] ?? "")) return "writes a page's audience or readers";
+    const written = (set?.[1] ?? "").replace(/\w+\s*\.\s*(?:audience|readers)\b/g, "");
+    if (/\b(audience|readers)\b/.test(written)) return "writes a page's audience or readers";
   }
   if (/\binsert\s+into\s+(?:public\.)?reveals\b/.test(sql)) return "writes a history row";
   if (/\bdelete\s+from\s+(?:public\.)?reveals\b/.test(sql)) return "deletes a history row";
@@ -79,6 +82,9 @@ describe("the audience's one writer", () => {
       "update public.pages set readers = '{}' where id = $1",
       "update pages p set title = $2, audience = 'party' where p.id = $1",
       "update only pages set audience='dms' where id = $1",
+      "update pages set (audience, readers) = ($3, $4) where id = $1",
+      "update pages set (title, readers) = (select $2, array[$3::uuid]) where id = $1",
+      'update pages set "readers" = $2 where id = $1',
       "insert into reveals (campaign_id, page_id) values ($1, $2)",
       "insert into public.reveals select * from reveals",
       "delete from reveals where id = $1",
@@ -94,6 +100,8 @@ describe("the audience's one writer", () => {
       "select p.audience from pages p where p.id = $1",
       "update page_fields set value = $2 from pages p where p.audience = 'dms'",
       "select coalesce(max(r.seq), 0) + 1 from reveals r where r.page_id = $1",
+      "update pages p set updated_at = now() where p.id = $1 and p.audience = 'party'",
+      "update pages p set text_bytes = case when p.readers = '{}' then 0 else p.text_bytes end where p.id = $1",
     ]) {
       assert.equal(audienceOnly(sql), null, sql);
     }

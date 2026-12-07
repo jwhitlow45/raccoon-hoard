@@ -685,7 +685,10 @@ function reduceEvent(state: PageState, event: PageEvent): PageState {
     case "membership":
       return membershipChanged(state, event.role, event.archived);
     case "audience": {
-      if (state.server === null || state.closing) return state;
+      // Only over a writer's DM-shaped answer: a share answered after a read under a role that no longer writes the
+      // page, or no longer sees its readers' names, must not put them back before React ends the screen's sharing
+      // (M4C-SOL-01).
+      if (state.server === null || state.closing || !state.server.canEdit || state.server.audience.readers === undefined) return state;
       return reducePage({ ...state, server: { ...state.server, audience: event.audience } }, { type: "read" });
     }
     case "close": {

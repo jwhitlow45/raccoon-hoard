@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { linkedFromHeading, morePagesWords, unlinkedWords } from "./linkWords.ts";
+import { linkedFromEmptyWords, linkedFromHeading, morePagesWords, unlinkedWords } from "./linkWords.ts";
 
 /*
  * The words of links that change with what they name (docs/design/m3-pages.md,
@@ -21,4 +21,9 @@ test("Linked from's heading counts its pages, and the line past 500 counts the r
   assert.equal(linkedFromHeading(2040), "Linked from 2,040 pages");
   assert.equal(morePagesWords(1), "and 1 more page");
   assert.equal(morePagesWords(1540), "and 1,540 more pages");
+});
+
+test("an empty Linked from says how to link the page only to a viewer who writes pages", () => {
+  assert.equal(linkedFromEmptyWords(true), "No page links here yet. Type @ on another page to link this one.");
+  assert.equal(linkedFromEmptyWords(false), "No page links here yet.");
 });

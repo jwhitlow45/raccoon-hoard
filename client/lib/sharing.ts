@@ -1,5 +1,5 @@
 import type { CampaignMember } from "#shared/campaigns.ts";
-import type { AudienceIds, AudienceInput, HistoryChange, PageAudience } from "#shared/pages.ts";
+import type { AudienceIds, AudienceInput, HistoryChange, Page, PageAudience } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
 import { AUDIENCE_WORDS, doneWords, pickedGoneWords, undoneWords, type Names } from "./audienceWords.ts";
 import { pageReadWords, pageRefusal } from "./pageWords.ts";
@@ -10,8 +10,9 @@ import { pageReadWords, pageRefusal } from "./pageWords.ts";
  * audience through the audience route, the line it leaves by the chip with
  * **Undo**, which sends the audience before as a change of its own, the
  * page's history, read again after each change, and the campaign's
- * Players for the picker. Only a DM who writes the page uses it, and the
- * server decides every change again under its lock.
+ * Players for the picker. Only a DM uses it: one who writes the page to
+ * change its audience, and any DM to read its history. The server decides
+ * every change again under its lock.
  */
 
 /** What the screen shows of sharing. */
@@ -53,6 +54,21 @@ export type SharingDeps = {
   /** A refusal that means the account is signed out. */
   signedOut: () => void;
 };
+
+/**
+ * Whether the reader sees the page's history: a DM, as only a DM's answer
+ * carries the chosen Players, on any page but an only-me one, in an
+ * archived campaign too, where the DM changes nothing but still reads who
+ * was shown the page (M4C-SOL-02).
+ */
+export function readsHistory(page: Page): boolean {
+  return page.audience.readers !== undefined && page.audience.kind !== "author";
+}
+
+/** Whether the reader may change the page's audience: a DM who reads its history and writes it, so not in an archived campaign. */
+export function sharesPage(page: Page): boolean {
+  return readsHistory(page) && page.canEdit;
+}
 
 /** An audience in the form a change compares and sends: its kind and its Players' IDs, sorted. */
 export function idsOf(audience: PageAudience): AudienceIds {
@@ -106,10 +122,20 @@ export class Sharing {
     for (const listener of this.#listeners) listener();
   }
 
-  /** The screen closed: nothing more shows. */
+  /** The screen closed, or the page's DM is a DM no more: nothing more shows or reaches the page. */
   end(): void {
     this.#ended = true;
     this.#listeners.clear();
+  }
+
+  /**
+   * Whether an answer may still show. An answer that lands after `end()`
+   * reaches nothing, not the page's audience either: the screen may since
+   * have read the page under a role that must not see its readers' names
+   * (M4C-SOL-01).
+   */
+  #stands(): boolean {
+    return !this.#ended && this.#deps.stands();
   }
 
   /** Reads the page's history again. Only the newest read's answer shows. */
@@ -117,9 +143,9 @@ export class Sharing {
     const ask = ++this.#historyAsk;
     try {
       const history = await this.#deps.transport.history();
-      if (ask === this.#historyAsk && this.#deps.stands()) this.#set({ history, historyError: null });
+      if (ask === this.#historyAsk && this.#stands()) this.#set({ history, historyError: null });
     } catch (err) {
-      if (ask !== this.#historyAsk || !this.#deps.stands()) return;
+      if (ask !== this.#historyAsk || !this.#stands()) return;
       this.#set({ historyError: pageReadWords(err) });
     }
   }
@@ -128,9 +154,9 @@ export class Sharing {
   async readPlayers(): Promise<void> {
     try {
       const members = await this.#deps.transport.members();
-      if (this.#deps.stands()) this.#set({ players: members.filter((m) => m.role === "player"), playersError: null });
+      if (this.#stands()) this.#set({ players: members.filter((m) => m.role === "player"), playersError: null });
     } catch (err) {
-      if (this.#deps.stands()) this.#set({ playersError: pageReadWords(err) });
+      if (this.#stands()) this.#set({ playersError: pageReadWords(err) });
     }
   }
 
@@ -164,14 +190,14 @@ export class Sharing {
     this.#set({ busy: true, error: null });
     try {
       const audience = await this.#deps.transport.change(bodyOf(to));
-      if (!this.#deps.stands()) return false;
+      if (!this.#stands()) return false;
       const words = notice();
       this.#deps.changed(audience);
       this.#set({ busy: false, notice: words });
       void this.readHistory();
       return true;
     } catch (err) {
-      if (!this.#deps.stands()) return false;
+      if (!this.#stands()) return false;
       this.#set({ busy: false, error: this.#refusal(err, names) });
       if (err instanceof ApiError && err.code === "no_session") this.#deps.signedOut();
       else if (err instanceof ApiError && err.code === "readers_changed") void this.readPlayers();

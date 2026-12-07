@@ -17,10 +17,12 @@ import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
  * display name. Bree, one of them, reads it read only: no editor bar, no
  * page actions, the chip in words that name no one else. The DM hides it
  * from Bree, undoes that, and reads the page's history in the panel. A
- * Viewer reads a party page read only. Each state is checked at 320, 360
- * and 390 px, by taps, and at 768 and 1,280 px, for sideways overflow, cut
- * breadcrumbs and, on the phone, targets under 44 px and fields under
- * 16 px. axe-core is not a dependency of this app, so these checks and
+ * Viewer reads a party page read only. Each of their states is checked at
+ * 320, 360 and 390 px, by taps, and at 768 and 1,280 px, for sideways
+ * overflow, cut breadcrumbs and, on the phone, targets under 44 px and
+ * fields under 16 px. Then, at one width each, a DM of an archived
+ * campaign reads the history with no picker, and a DM whose picked Player
+ * left picks again in the same picker. axe-core is not a dependency of this app, so these checks and
  * the controls' accessible names, which every step finds them by, stand
  * for an automated accessibility scan. Every page records each
  * `securitypolicyviolation` and console error, which the last test fails
@@ -267,6 +269,9 @@ describe("sharing a page, end to end", () => {
         assert.equal(await page.getByRole("button", { name: "Page actions" }).count(), 0);
         assert.equal(await page.getByRole("toolbar", { name: "Formatting" }).count(), 0);
         assert.equal(await page.getByRole("button", { name: /^Who sees this page/ }).count(), 0);
+        // A Viewer writes no page, so an empty Linked from says nothing of typing @ (OPUS-4).
+        await page.getByRole("complementary", { name: "Properties" }).getByText("No page links here yet.", { exact: true }).waitFor();
+        assert.equal(await page.getByText(/Type @ on another page/).count(), 0);
         await layoutOk(page, size, "viewer");
       } finally {
         await done(context);
@@ -296,12 +301,68 @@ describe("sharing a page, end to end", () => {
   });
 });
 
+describe("sharing's review fixes", () => {
+  test("a DM of an archived campaign reads a page's history in the panel, with the chip as words and no hint to link the page", async () => {
+    const w = await campaignWithCast();
+    const made = await newPage(w.dm, w.id, "lore", "Ledger");
+    const res = await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${made.id}/audience`, { audience: "party" });
+    assert.equal(res.status, 200, await res.clone().text());
+    await db.query("update campaigns set archived_at = now() where id = $1", [w.id]);
+    const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${made.id}`, w.dm);
+    try {
+      await page.getByRole("heading", { level: 1, name: "Ledger" }).waitFor();
+      // History reads for any DM, and the picker only for one who writes the page (M4C-SOL-02, OPUS-1).
+      const panel = page.getByRole("complementary", { name: "Properties" });
+      const history = panel.getByRole("list", { name: "History" });
+      await history.getByRole("listitem").first().waitFor();
+      assert.deepEqual((await history.getByRole("listitem").allTextContents()).map((line) => line.replace(/ · .* · /, " · ")), ["Shared with the party · Ash"]);
+      await page.getByText("The party sees this page", { exact: true }).first().waitFor();
+      assert.equal(await page.getByRole("button", { name: /^Who sees this page/ }).count(), 0, "no picker in an archived campaign");
+      await panel.getByText("No page links here yet.", { exact: true }).waitFor();
+      await layoutOk(page, LAPTOP, "archived-history");
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("after a picked Player leaves, the DM picks another and shares without closing the picker", async () => {
+    const w = await campaignWithCast();
+    const made = await newPage(w.dm, w.id, "quest", "The Drowned Bells");
+    const { context, page } = await open(PHONE, `/c/${w.id}/pages/${made.id}`, w.dm);
+    try {
+      const picker = await openPicker(page, PHONE, "Only you", "The Drowned Bells");
+      await press(PHONE, picker.getByRole("radio", { name: "Chosen players" }));
+      await press(PHONE, picker.getByRole("checkbox", { name: "Corin", exact: true }));
+      // Corin leaves while the picker is open.
+      const { rows } = await db.query<{ id: string }>("select id from users where email = $1", [w.players[1]!.email]);
+      const removed = await api(w.dm, "DELETE", `/api/campaigns/${w.id}/members/${rows[0]!.id}`);
+      assert.equal(removed.status, 204, await removed.clone().text());
+      await press(PHONE, picker.getByRole("button", { name: "Share", exact: true }));
+      await picker.getByText("Corin isn't a player here any more. Pick again.").waitFor();
+      // The Players read again: Corin's box goes, and so does the pick, so Share sends only Players the picker shows (M4C-SOL-03).
+      await picker.getByRole("checkbox", { name: "Corin", exact: true }).waitFor({ state: "detached" });
+      assert.equal(await picker.getByRole("button", { name: "Share", exact: true }).isDisabled(), true, "no Player is picked now");
+      await press(PHONE, picker.getByRole("checkbox", { name: "Dana", exact: true }));
+      await layoutOk(page, PHONE, "picker-pick-again", { dialog: true });
+      await press(PHONE, picker.getByRole("button", { name: "Share", exact: true }));
+      await picker.waitFor({ state: "hidden" });
+      await page.getByRole("status").filter({ hasText: "Shared with Dana." }).waitFor();
+      await chipButton(page, "Shared with Dana").waitFor();
+      assert.deepEqual(await stored(made.id), { audience: "chosen", readers: 1 });
+    } finally {
+      await done(context);
+    }
+  });
+});
+
 describe("sharing's protections", () => {
-  test("no page met a Content Security Policy violation, and none logged an error or a warning", () => {
+  test("no page met a Content Security Policy violation, and none logged an error or a warning but the refused share's", () => {
     assert.ok(watched.length >= 5, "the suite watched its pages");
     assert.deepEqual(seenViolations, []);
+    // Chrome logs every answer of 400 or more as a failed resource, such as the 409 of the share naming a Player who left.
+    const refusedShare = /^Failed to load resource: the server responded with a status of 409 \(Conflict\) \(\S+\/audience\)$/;
     for (const watch of consoles) {
-      assert.deepEqual(watch.errors, []);
+      assert.deepEqual(watch.errors.filter((e) => !refusedShare.test(e)), []);
       assert.deepEqual(watch.warnings, []);
     }
   });

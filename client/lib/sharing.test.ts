@@ -4,7 +4,7 @@ import type { CampaignMember } from "#shared/campaigns.ts";
 import type { AudienceInput, HistoryChange, Page, PageAudience } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
 import { initialPage, reducePage } from "./pageState.ts";
-import { bodyOf, idsOf, namesFrom, pickerPlace, Sharing, type SharingDeps } from "./sharing.ts";
+import { bodyOf, idsOf, namesFrom, pickerPlace, readsHistory, Sharing, sharesPage, type SharingDeps } from "./sharing.ts";
 
 /**
  * Sharing a page and hiding it again on one page screen
@@ -18,10 +18,10 @@ import { bodyOf, idsOf, namesFrom, pickerPlace, Sharing, type SharingDeps } from
 
 const member = (accountId: string, displayName: string, role: CampaignMember["role"] = "player"): CampaignMember => ({ accountId, displayName, role, you: false });
 
-type Calls = { sent: AudienceInput[]; changed: PageAudience[]; moved: number; signedOut: number; histories: number };
+type Calls = { sent: AudienceInput[]; changed: PageAudience[]; moved: number; signedOut: number; histories: number; memberReads: number };
 
 function harness(opts: { audience?: PageAudience; change?: (body: AudienceInput) => Promise<PageAudience>; history?: () => Promise<readonly HistoryChange[]>; stands?: () => boolean } = {}) {
-  const calls: Calls = { sent: [], changed: [], moved: 0, signedOut: 0, histories: 0 };
+  const calls: Calls = { sent: [], changed: [], moved: 0, signedOut: 0, histories: 0, memberReads: 0 };
   let audience: PageAudience = opts.audience ?? { kind: "dms", readers: [] };
   const players = [member("b", "Bree"), member("c", "Corin"), member("d", "Dana", "dm")];
   const deps: SharingDeps = {
@@ -34,7 +34,10 @@ function harness(opts: { audience?: PageAudience; change?: (body: AudienceInput)
         calls.histories += 1;
         return opts.history ? opts.history() : Promise.resolve([]);
       },
-      members: () => Promise.resolve(players),
+      members: () => {
+        calls.memberReads += 1;
+        return Promise.resolve(players);
+      },
     },
     audience: () => audience,
     title: () => "Mira Vell",
@@ -46,7 +49,7 @@ function harness(opts: { audience?: PageAudience; change?: (body: AudienceInput)
     stands: opts.stands ?? (() => true),
     signedOut: () => void (calls.signedOut += 1),
   };
-  return { sharing: new Sharing(deps), calls };
+  return { sharing: new Sharing(deps), calls, audience: () => audience, read: (next: PageAudience) => void (audience = next) };
 }
 
 const names: Record<string, string> = { b: "Bree", c: "Corin" };
@@ -126,6 +129,35 @@ test("an answer after the screen's sign-in ended shows nothing", async () => {
   assert.equal(sharing.snapshot().notice, null);
 });
 
+test("an answer after the screen's sharing ended, as a demotion ends it, reaches nothing, the page's audience included", async () => {
+  // The DM shares, then a read under the role of a Player answers before the share does (M4C-SOL-01).
+  const asPlayer: PageAudience = { kind: "chosen", you: true };
+  let answer: (a: PageAudience) => void = () => undefined;
+  const shared = harness({ change: () => new Promise((resolve) => (answer = resolve)) });
+  const out = shared.sharing.share({ kind: "chosen", readers: ["b", "c"] });
+  shared.read(asPlayer);
+  shared.sharing.end();
+  answer({ kind: "chosen", readers: [{ id: "b", displayName: "Bree" }, { id: "c", displayName: "Corin" }] });
+  assert.equal(await out, false);
+  assert.deepEqual(shared.calls.changed, [], "the DM's answer, naming the readers, never reaches the page");
+  assert.deepEqual(shared.audience(), asPlayer);
+  assert.equal(shared.calls.histories, 0, "no history read follows");
+
+  for (const [error, what] of [
+    [new ApiError(404, "not_found", null), "moved"],
+    [new ApiError(401, "no_session", null), "signedOut"],
+    [new ApiError(409, "readers_changed", null, { error: "readers_changed", ids: ["c"] }), "memberReads"],
+  ] as const) {
+    let refuse: (err: unknown) => void = () => undefined;
+    const refused = harness({ change: () => new Promise((_, reject) => (refuse = reject)) });
+    const sent = refused.sharing.share({ kind: "party", readers: [] });
+    refused.sharing.end();
+    refuse(error);
+    assert.equal(await sent, false);
+    assert.equal(refused.calls[what], 0, `${error.code} after the end calls nothing`);
+  }
+});
+
 test("only the newest history read shows", async () => {
   const answers: Array<(h: readonly HistoryChange[]) => void> = [];
   const { sharing } = harness({ history: () => new Promise((resolve) => answers.push(resolve)) });
@@ -162,6 +194,47 @@ test("the page shows the audience a change answered, with a read queued behind a
   assert.deepEqual(next.queue.map((op) => op.kind), ["read"]);
   assert.equal(reducePage(reducePage(state, { type: "close" }), { type: "audience", audience: shared }).server?.audience.kind, "dms");
   assert.equal(reducePage(initialPage({ role: "dm", archived: false }), { type: "audience", audience: shared }).server, null);
+});
+
+test("a share answered after a read that no longer writes the page, or names no readers, leaves that read's audience", () => {
+  const dmPage: Page = { id: "p", type: "place", title: "Saltmere", audience: { kind: "dms", readers: [] }, fields: {}, body: { type: "doc", content: [{ type: "paragraph" }] }, bodyRev: 2, links: {}, updatedAt: "", canEdit: true, trashed: false, trash: null };
+  const answered = (page: Page, membership: { role: "dm" | "player"; archived: boolean }) => {
+    let state = initialPage({ role: "dm", archived: false });
+    let read = state.queue[0]!;
+    state = reducePage(state, { type: "sending", id: read.id });
+    state = reducePage(state, { type: "answer", id: read.id, outcome: { page: dmPage } });
+    // The membership changes while a share is out, and its read answers first.
+    state = reducePage(state, { type: "membership", ...membership });
+    read = state.queue[0]!;
+    state = reducePage(state, { type: "sending", id: read.id });
+    return reducePage(state, { type: "answer", id: read.id, outcome: { page } });
+  };
+  const late: PageAudience = { kind: "chosen", readers: [{ id: "b", displayName: "Bree" }, { id: "c", displayName: "Corin" }] };
+
+  // Demoted to Player: the page shared with the party reads in a Player's shape, which the DM's answer must not replace (M4C-SOL-01).
+  const demoted = answered({ ...dmPage, audience: { kind: "party" }, bodyRev: null, canEdit: false }, { role: "player", archived: false });
+  assert.deepEqual(demoted.server?.audience, { kind: "party" });
+  assert.equal(reducePage(demoted, { type: "audience", audience: late }), demoted, "a Player's page takes no DM's answer");
+
+  // Archived: still a DM's shape, but nothing is written, so a late answer waits for the next read instead.
+  const archived = answered({ ...dmPage, audience: { kind: "party", readers: [] }, bodyRev: null, canEdit: false }, { role: "dm", archived: true });
+  assert.equal(reducePage(archived, { type: "audience", audience: late }), archived, "a page no longer written takes no answer");
+
+  // Written, but in a shape that names no readers: only a DM's answer carries them, so no DM's answer goes over it.
+  const unnamed = answered({ ...dmPage, audience: { kind: "author" } }, { role: "player", archived: false });
+  assert.equal(reducePage(unnamed, { type: "audience", audience: late }), unnamed, "a shape with no readers takes no DM's answer");
+});
+
+test("a DM reads the history of any page but an only-me one, and shares it only while writing it", () => {
+  const page = (audience: PageAudience, canEdit: boolean): Page => ({ id: "p", type: "place", title: "Saltmere", audience, fields: {}, body: null, bodyRev: canEdit ? 1 : null, links: {}, updatedAt: "", canEdit, trashed: false, trash: null });
+  const dm = page({ kind: "party", readers: [] }, true);
+  assert.deepEqual([readsHistory(dm), sharesPage(dm)], [true, true]);
+  // A DM of an archived campaign reads the history and changes nothing (M4C-SOL-02).
+  const archived = page({ kind: "chosen", readers: [{ id: "b", displayName: "Bree" }] }, false);
+  assert.deepEqual([readsHistory(archived), sharesPage(archived)], [true, false]);
+  for (const reader of [page({ kind: "party" }, false), page({ kind: "chosen", you: true }, false), page({ kind: "author" }, true)]) {
+    assert.deepEqual([readsHistory(reader), sharesPage(reader)], [false, false], JSON.stringify(reader.audience));
+  }
 });
 
 test("the picker from 1,024 px: under the chip while it fits, moved up as far as its content needs, inside the window", () => {
