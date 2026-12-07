@@ -25,7 +25,7 @@ import { LogCapture } from "../testing.ts";
  * only in what a player cannot see and compares the player's frames after
  * every step. Hoard's projection is SQL behind routes, so its twins are two
  * databases compared over HTTP (Appendix F). As in RaccoonVTT, the twins
- * share every ID, and a time the run makes compares by the step that made
+ * share the ID of every row both hold, and a time the run makes compares by the step that made
  * it, as RaccoonVTT's twins read one fake clock.
  *
  * The model below reads who may read each row from section 2 alone (R, O
@@ -383,8 +383,20 @@ const readsField = (w: SeedWorld, account: string | null, f: SeedField) => {
 };
 const readsReveal = (w: SeedWorld, account: string | null, r: SeedReveal) => roleOf(w, account, r.campaign) === "dm";
 
+/** What an account reads of a world by the model. */
+export type Visible = {
+  campaigns: SeedWorld["campaigns"];
+  members: SeedWorld["members"];
+  departures: SeedWorld["departures"];
+  pages: SeedPage[];
+  fields: SeedField[];
+  links: SeedLink[];
+  reveals: SeedReveal[];
+  bytes: Array<[string, number]>;
+};
+
 /** Every row of a world the account reads by the model, each table in a fixed order, with the budgets' rows it reads. */
-export function visibleTo(w: SeedWorld, account: string | null): unknown {
+export function visibleTo(w: SeedWorld, account: string | null): Visible {
   const member = (campaign: string) => roleOf(w, account, campaign) !== null;
   const byId = <T extends { id: string }>(xs: T[]) => [...xs].sort((a, b) => (a.id < b.id ? -1 : 1));
   const bytes = new Map<string, number>();
@@ -504,6 +516,8 @@ export function hiddenTwin(c: TwinCase, rand: Rand): SeedWorld {
       : role === "viewer"
         ? add(c.campaign, { type: "person", audience: "chosen", readers: [c.accounts.bree] })
         : add(c.campaign, { type: "person", audience: role === "player" ? "dms" : "party" });
+  // A place the viewer cannot read that only the twin holds, so a pages field naming it meets one that is missing in the other twin.
+  add(c.campaign, { ...linker, id: randomUUID(), type: "place", title: `${pick(rand, WORDS)} ${tag()}`, body: doc(paragraph(text(`Added body ${tag()}`))) });
   const seen = a.pages.filter((p) => p.campaign === c.campaign && readsPage(a, v, p) && p.trashedAt === null);
   const place = seen.find((p) => p.type === "place");
   for (const target of seen.slice(0, 3)) b.links.push({ campaign: c.campaign, source: linker.id, id: randomUUID(), part: "body", target: target.id, sentence: `Hidden sentence ${tag()}`, at: 0, len: 6, detachedAt: null });
@@ -623,16 +637,26 @@ export function canariesFor(worlds: readonly SeedWorld[], account: string | null
 /** One twin: its scratch database, an owner's pool to seed it, the app's own pool, and an app that logs to a capture. */
 export type Twin = { url: string; owner: pg.Pool; pool: pg.Pool; app: FastifyInstance; log: LogCapture; drop: () => Promise<void> };
 
+/** A twin, or none: a setup that fails ends what it opened and drops its database, so no failed run leaves one behind. */
 export async function openTwin(): Promise<Twin> {
   const db = await scratchDatabase();
-  await prepareTestDatabase(db.url);
-  const owner = ownerPool(db.url);
-  const pool = testPool({ connectionString: db.url });
-  const log = new LogCapture();
-  const caps = Object.fromEntries(Object.entries(TWIN_CAPS).map(([k, v]) => [k, String(v)]));
-  const config = loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE, ...caps });
-  const app = await buildApp({ config, pool, log, dist: null });
-  return { url: db.url, owner, pool, app, log, drop: db.drop };
+  let owner: pg.Pool | undefined;
+  let pool: pg.Pool | undefined;
+  try {
+    await prepareTestDatabase(db.url);
+    owner = ownerPool(db.url);
+    pool = testPool({ connectionString: db.url });
+    const log = new LogCapture();
+    const caps = Object.fromEntries(Object.entries(TWIN_CAPS).map(([k, v]) => [k, String(v)]));
+    const config = loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE, ...caps });
+    const app = await buildApp({ config, pool, log, dist: null });
+    return { url: db.url, owner, pool, app, log, drop: db.drop };
+  } catch (err) {
+    await pool?.end();
+    await owner?.end();
+    await db.drop();
+    throw err;
+  }
 }
 
 export async function closeTwin(t: Twin | undefined): Promise<void> {
@@ -671,17 +695,22 @@ function uuidsIn(value: unknown, out: Set<string>): void {
 }
 
 type Res = LightMyRequestResponse;
+/** What the comparison reads of an answer. */
+export type Answer = Pick<Res, "statusCode" | "headers" | "body">;
 
 /**
  * One viewer's run over a pair of twins. Each call goes to both apps at
  * once, as the same request from the same device, and the two answers
  * must be the same, but for what each database makes fresh: an ID a route
  * makes compares by the order it first appeared in that twin's answers,
- * and a time a route writes by the step that wrote it, read off the
- * database's clock before each step, so a time that moved in one twin
- * alone, or in a later step, still fails. Retry-After counts seconds left
- * of a window each app opened at its own first request, so it may differ
- * by one.
+ * and a time a route writes by the step that wrote it and its order among
+ * that step's times in the answer. Each step's window is read off each
+ * twin's own clock before its request and after both answers, so a time
+ * outside every window, a purge time not exactly 30 days on from one, a
+ * time that moved in one twin alone or to another step, and two times of
+ * one step in another order all fail. Retry-After counts seconds left of a
+ * window each app opened at its own first request, so it may differ by
+ * one.
  */
 export class TwinRun {
   readonly covered = new Set<TwinRoute>();
@@ -692,7 +721,10 @@ export class TwinRun {
   readonly #label: string;
   readonly #known = new Set<string>();
   readonly #fresh: [string[], string[]] = [[], []];
-  readonly #marks: number[] = [];
+  /** Each step's window on each twin's clock, `[start, end]` in milliseconds with their fraction. */
+  readonly #windows: [Array<[number, number]>, Array<[number, number]>] = [[], []];
+  /** Every device a step used, and those that sent a page write, which the drains spend to the end. */
+  readonly #used = new Set<Device>();
   readonly #canaries: Canaries;
   #step = 0;
 
@@ -722,10 +754,14 @@ export class TwinRun {
 
   async call(route: TwinRoute, path: string, device: Device, body?: unknown): Promise<{ a: Res; b: Res }> {
     const method = route.split(" ")[0] as InjectOptions["method"];
-    this.#marks.push(await clock(this.#a.owner));
+    const starts = await Promise.all([this.#start(0), this.#start(1)]);
     const step = this.#step++;
     const payload = body === undefined ? undefined : JSON.stringify(body);
+    this.#used.add(device);
     const [a, b] = await Promise.all([this.#a.app.inject(request(method, path, device, payload)), this.#b.app.inject(request(method, this.#toB(path), device, payload && this.#toB(payload)))]);
+    const ends = await Promise.all([clock(this.#a.owner), clock(this.#b.owner)]);
+    this.#windows[0].push([starts[0], ends[0]]);
+    this.#windows[1].push([starts[1], ends[1]]);
     const where = `${this.#label}, step ${step}: ${route} ${path}`;
     this.#same(where, a, b);
     this.#clean(where, a, "ids");
@@ -743,6 +779,7 @@ export class TwinRun {
    * a session's last use.
    */
   async outside(path: string, device: Device): Promise<void> {
+    this.#used.add(device);
     const [a, b] = await Promise.all([this.#a.app.inject(request("GET", path, device)), this.#b.app.inject(request("GET", path, device))]);
     this.#clean(`${this.#label}: GET ${path}`, a, "text");
     this.#clean(`${this.#label}: GET ${path}`, b, "text");
@@ -756,9 +793,35 @@ export class TwinRun {
     }
   }
 
-  #same(where: string, a: Res, b: Res): void {
+  /**
+   * A step's start on one twin's clock, at least a millisecond after the
+   * last step's end, so no millisecond an answer's time keeps falls in two
+   * windows. The work between steps nearly always takes longer, so this
+   * rarely reads the clock twice.
+   */
+  async #start(side: 0 | 1): Promise<number> {
+    const pool = side === 0 ? this.#a.owner : this.#b.owner;
+    const last = this.#windows[side].at(-1);
+    let t = await clock(pool);
+    while (last !== undefined && t < last[1] + 1) t = await clock(pool);
+    return t;
+  }
+
+  /** A step's window on one twin's clock, for the harness's own tests. */
+  window(side: 0 | 1, step: number): readonly [number, number] {
+    const w = this.#windows[side][step];
+    if (!w) throw new Error(`no step ${step}`);
+    return w;
+  }
+
+  /** Two answers compared as two of a step's, for the harness's own tests of what the comparison allows. */
+  compare(where: string, a: Answer, b: Answer): void {
+    this.#same(where, a, b);
+  }
+
+  #same(where: string, a: Answer, b: Answer): void {
     assert.equal(b.statusCode, a.statusCode, `${where}: the same status (${a.body} / ${b.body})`);
-    const headers = (res: Res) => {
+    const headers = (res: Answer) => {
       const rest = Object.fromEntries(Object.entries(res.headers).filter(([k]) => k !== "date" && k !== "retry-after"));
       const retry = res.headers["retry-after"];
       return { rest, retry: retry === undefined ? undefined : Number(retry) };
@@ -776,10 +839,51 @@ export class TwinRun {
       assert.equal(b.body, a.body, `${where}: the same body`);
       return;
     }
-    assert.deepStrictEqual(this.#canon(1, jb), this.#canon(0, ja), `${where}: the same body`);
+    assert.deepStrictEqual(this.#canon(1, jb, this.#times(1, jb)), this.#canon(0, ja, this.#times(0, ja)), `${where}: the same body`);
   }
 
-  #canon(side: 0 | 1, value: unknown): unknown {
+  /**
+   * How each time in an answer compares: as written when no step's window
+   * holds it, or by its step and its order among the distinct times of that
+   * step in the answer, a purge time by the step that holds it less 30 days.
+   */
+  #times(side: 0 | 1, value: unknown): Map<string, string> {
+    const texts = new Set<string>();
+    const collect = (v: unknown): void => {
+      if (typeof v === "string" && ISO_TIME.test(v)) texts.add(v);
+      else if (Array.isArray(v)) v.forEach(collect);
+      else if (typeof v === "object" && v !== null) Object.values(v).forEach(collect);
+    };
+    collect(value);
+    const located = [...texts].map((text) => ({ text, at: this.#locate(side, Date.parse(text)) }));
+    const tags = new Map<string, string>();
+    for (const { text, at } of located) {
+      if (at === null) {
+        tags.set(text, `time ${text}`);
+        continue;
+      }
+      const same = [...new Set(located.flatMap((o) => (o.at?.step === at.step ? [o.at.base] : [])))].sort((x, y) => x - y);
+      tags.set(text, `step ${at.step}, rank ${same.indexOf(at.base)}${at.purge ? " and 30 days" : ""}`);
+    }
+    return tags;
+  }
+
+  /**
+   * The step whose window on this twin's clock holds a time, itself or 30
+   * days before as a purge time, or null. An answer's time keeps only its
+   * milliseconds, so a time `t` of the window `[start, end]` reads as
+   * `start - 1 < t < end`, and windows a millisecond apart never share one.
+   */
+  #locate(side: 0 | 1, t: number): { step: number; base: number; purge: boolean } | null {
+    for (const purge of [false, true]) {
+      const base = purge ? t - PURGE_MS : t;
+      const step = this.#windows[side].findIndex(([start, end]) => start - 1 < base && base < end);
+      if (step >= 0) return { step, base, purge };
+    }
+    return null;
+  }
+
+  #canon(side: 0 | 1, value: unknown, times: ReadonlyMap<string, string>): unknown {
     if (typeof value === "string") {
       if (UUID.test(value)) {
         const id = value.toLowerCase();
@@ -788,30 +892,13 @@ export class TwinRun {
         if (!fresh.includes(id)) fresh.push(id);
         return `fresh ID ${fresh.indexOf(id)}`;
       }
-      if (ISO_TIME.test(value)) return this.#when(Date.parse(value), value);
-      return value;
+      return times.get(value) ?? value;
     }
-    if (Array.isArray(value)) return value.map((v) => this.#canon(side, v));
+    if (Array.isArray(value)) return value.map((v) => this.#canon(side, v, times));
     // A link map is keyed by handle, so keys are read as values are. An answer names a fresh handle in its fields before its link map,
     // so a handle is numbered where both twins order it alike. Object keys compare in any order.
-    if (typeof value === "object" && value !== null) return Object.fromEntries(Object.entries(value).map(([k, v]) => [String(this.#canon(side, k)), this.#canon(side, v)]));
+    if (typeof value === "object" && value !== null) return Object.fromEntries(Object.entries(value).map(([k, v]) => [String(this.#canon(side, k, times)), this.#canon(side, v, times)]));
     return value;
-  }
-
-  /**
-   * A time an answer holds: as seeded, or the step whose window holds it,
-   * a purge time 30 days on from such a step. A time keeps only its
-   * milliseconds, so it belongs to the last step that began before its
-   * next millisecond.
-   */
-  #when(t: number, text: string): string {
-    const first = this.#marks[0];
-    if (first === undefined || t + 1 <= first) return `time ${text}`;
-    const shift = t - PURGE_MS + 1 > first ? PURGE_MS : 0;
-    const u = t - shift;
-    let k = 0;
-    while (k + 1 < this.#marks.length && this.#marks[k + 1]! < u + 1) k++;
-    return `step ${k}${shift ? " and 30 days" : ""}`;
   }
 
   /**
@@ -831,6 +918,17 @@ export class TwinRun {
       if (a.statusCode === 429) return n;
     }
     assert.fail(`${this.#label}: ${kind} never ran out`);
+  }
+
+  /**
+   * Spends every device the run used to the end: `page:writes` on each
+   * signed-in device, then the request limiter on each, signed in or not,
+   * since each session, and each address with no session, has a counter of
+   * its own.
+   */
+  async drainAll(campaign: string): Promise<void> {
+    for (const device of this.#used) if (device.session) await this.drain(device, "writes", campaign);
+    for (const device of this.#used) await this.drain(device, "requests", campaign);
   }
 
   /** That no log line of either twin holds a canary's text (section 9). */
@@ -904,7 +1002,12 @@ export async function sweep(run: TwinRun, c: TwinCase, b: SeedWorld, rand: Rand)
   const linkTo = seen[0]?.id ?? c.pages.party1!;
   const hiddenLinks = [...a.pages, ...b.pages].filter((p) => p.campaign === C && hiddenBoth(p.id)).map((p) => p.id);
   const placeSeen = seen.find((p) => p.type === "place")?.id ?? c.pages.partyPlace!;
-  const placeHidden = [...a.pages, ...b.pages].find((p) => p.campaign === C && p.type === "place" && hiddenBoth(p.id))?.id ?? madeUp;
+  // Places the viewer cannot read in both twins, one only the twin holds, and one that is nowhere, taken in turn as body saves take hiddenLinks.
+  const placesHidden = [
+    ...a.pages.filter((p) => p.campaign === C && p.type === "place" && hiddenBoth(p.id)).map((p) => p.id),
+    ...onlyB.filter((p) => p.type === "place").slice(0, 1).map((p) => p.id),
+    madeUp,
+  ];
 
   let device = 0;
   let writes = 0;
@@ -965,7 +1068,7 @@ export async function sweep(run: TwinRun, c: TwinCase, b: SeedWorld, rand: Rand)
     await run.call("POST /api/campaigns/:id/pages/:pageId/body", `/api/campaigns/${C}/pages/${id}/body`, writer(), save(hidden));
     await run.call("POST /api/campaigns/:id/pages/:pageId/body", `/api/campaigns/${C}/pages/${id}/body`, writer(), save(linkTo));
     const key = placeField(type);
-    await run.call("POST /api/campaigns/:id/pages/:pageId/properties", `/api/campaigns/${C}/pages/${id}/properties`, writer(), key ? { fields: { [key]: [{ pageId: placeHidden }] } } : { otherNames: [`Name ${tag()}`] });
+    await run.call("POST /api/campaigns/:id/pages/:pageId/properties", `/api/campaigns/${C}/pages/${id}/properties`, writer(), key ? { fields: { [key]: [{ pageId: placesHidden[i % placesHidden.length]! }] } } : { otherNames: [`Name ${tag()}`] });
     await run.call("POST /api/campaigns/:id/pages/:pageId/properties", `/api/campaigns/${C}/pages/${id}/properties`, writer(), {
       title: `${pick(rand, WORDS)} renamed ${tag()}`,
       otherNames: [`Renamed ${tag()}`],
@@ -984,9 +1087,7 @@ export async function sweep(run: TwinRun, c: TwinCase, b: SeedWorld, rand: Rand)
 
   for (const path of ["/healthz", "/api/config", "/api/account", "/api/sessions", "/api/campaigns", `/api/campaigns/${C}/members`, `/api/campaigns/${C}/invites`, `/api/campaigns/${C2}/members`]) await run.outside(path, v.reads);
 
-  // Each device's limits, spent to the end in both twins.
-  for (const [n, d] of v.writes.entries()) if (n <= device && d.session) await run.drain(d, "writes", C);
-  await run.drain(v.reads, "requests", C);
+  await run.drainAll(C);
   run.logsClean();
 
   for (const route of TWIN_ROUTES) assert.ok(run.covered.has(route), `${v.label}: ${route} was called`);

@@ -17,6 +17,8 @@ import {
   VIEWERS,
   VIEWER_LABELS,
   assertTwins,
+  visibleTo,
+  type Answer,
   type Twin,
   type TwinCase,
   type TwinRoute,
@@ -46,12 +48,19 @@ const SEEDS = runs ?? 1;
 let a: Twin;
 let b: Twin;
 
+let opened: Twin[] = [];
+
+// Each twin that opened is closed, and its database dropped, even when the other failed to open.
 before(async () => {
-  [a, b] = await Promise.all([openTwin(), openTwin()]);
+  const settled = await Promise.allSettled([openTwin(), openTwin()]);
+  opened = settled.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+  const failed = settled.find((r) => r.status === "rejected");
+  if (failed) throw failed.reason;
+  [a, b] = opened as [Twin, Twin];
 });
 
 after(async () => {
-  await Promise.all([closeTwin(a), closeTwin(b)]);
+  await Promise.all(opened.map(closeTwin));
 });
 
 /** Every row the viewer's scope reads in one twin, in each campaign of the case, read as the app's role under the policies. */
@@ -77,6 +86,36 @@ async function readAsViewer(t: Twin, c: TwinCase): Promise<unknown> {
   return out;
 }
 
+/**
+ * That a twin's scoped reads name exactly the pages, fields and links the
+ * model gives the viewer in each campaign, none where it gives none, so
+ * the check of the two twins against each other cannot pass on two empty
+ * reads, and a policy stricter than section 2 fails too.
+ */
+function asModelSays(read: unknown, world: SeedWorld, c: TwinCase, which: string): void {
+  const account = c.viewer.account;
+  if (account === null) return;
+  const model = visibleTo(world, account);
+  for (const campaign of [c.campaign, c.other]) {
+    const rows = (read as Record<string, { pages: Array<{ id: string }>; fields: Array<{ page_id: string; key: string }>; links: Array<{ source_page_id: string; id: string }> }>)[campaign]!;
+    const pagesOf = new Set(world.pages.filter((p) => p.campaign === campaign).map((p) => p.id));
+    const sorted = (xs: string[]) => [...xs].sort();
+    assert.deepStrictEqual(
+      {
+        pages: sorted(rows.pages.map((p) => p.id)),
+        fields: sorted(rows.fields.map((f) => `${f.page_id} ${f.key}`)),
+        links: sorted(rows.links.map((l) => `${l.source_page_id} ${l.id}`)),
+      },
+      {
+        pages: sorted(model.pages.filter((p) => p.campaign === campaign).map((p) => p.id)),
+        fields: sorted(model.fields.filter((f) => pagesOf.has(f.page)).map((f) => `${f.page} ${f.key}`)),
+        links: sorted(model.links.filter((l) => l.campaign === campaign).map((l) => `${l.source} ${l.id}`)),
+      },
+      `${which}: the viewer's scope reads what the model gives it`,
+    );
+  }
+}
+
 /** Statuses by route across every viewer and seed, for the check that the runs reached what they test. */
 const outcomes = new Map<string, Map<TwinRoute, number[]>>();
 const timings: Array<{ viewer: string; ms: number; steps: number }> = [];
@@ -92,7 +131,10 @@ describe("every catalog route answers alike in twins apart only in rows the view
         const kept = new Map(c.world.pages.map((p) => [p.id, p.title]));
         assert.ok(twin.pages.filter((p) => kept.get(p.id) !== p.title).length >= 8, "the twins are apart in many pages");
         await Promise.all([seedWorld(a.owner, c.world), seedWorld(b.owner, twin)]);
-        assert.deepStrictEqual(await readAsViewer(b, c), await readAsViewer(a, c), "the viewer's scope reads every row alike in both twins");
+        const [readA, readB] = [await readAsViewer(a, c), await readAsViewer(b, c)];
+        assert.deepStrictEqual(readB, readA, "the viewer's scope reads every row alike in both twins");
+        asModelSays(readA, c.world, c, "twin A");
+        asModelSays(readB, twin, c, "twin B");
         const canaries = canariesFor([c.world, twin], c.viewer.account);
         const planted = new Set([...canaries.text.values(), ...canaries.ids.values()].map((what) => what.split(" of ")[0]));
         for (const what of ["the title", "body text", "a other_names value", "the sentence", "the ID", "a history row's ID", "a history row's time"]) assert.ok(planted.has(what), `${what} is planted`);
@@ -153,7 +195,7 @@ describe("the harness fails twins that differ where the viewer can see", () => {
     await assert.rejects(same.call("GET /api/campaigns/:id/pages/:pageId", page(d, "party1"), d.viewer.reads), /the same body/);
   });
 
-  test("a time a step writes in one twin alone fails, as does a time moved to a later step", async () => {
+  test("a time written in one twin alone, before the first step or between two steps, fails", async () => {
     const { c, run } = await ready();
     await b.owner.query("update pages set updated_at = now() where id = $1", [c.pages.party1]);
     await assert.rejects(run.call("GET /api/campaigns/:id/pages/:pageId", page(c, "party1"), c.viewer.reads), /the same body/);
@@ -172,6 +214,43 @@ describe("the harness fails twins that differ where the viewer can see", () => {
     canaries.text.set(title, "a planted title");
     const run = new TwinRun(a, b, "Bree", [c.world, twin], canaries);
     await assert.rejects(run.call("GET /api/campaigns/:id/pages/:pageId", page(c, "party1"), c.viewer.reads), /holds a planted title/);
+  });
+
+  test("a page ID the viewer cannot read, named in an answer, is a canary", async () => {
+    const { c, twin } = await ready();
+    const canaries = canariesFor([c.world, twin], c.viewer.account);
+    canaries.ids.set(c.pages.party1!, "a planted page ID");
+    const run = new TwinRun(a, b, "Bree", [c.world, twin], canaries);
+    await assert.rejects(run.call("GET /api/campaigns/:id/pages/:pageId", page(c, "party1"), c.viewer.reads), /holds a planted page ID/);
+  });
+
+  test("a time outside every step, a purge time a day off, a time of another step and two times of one step swapped fail, and times anywhere in their step pass", async () => {
+    const { c, run } = await ready();
+    await run.call("POST /api/campaigns/:id/pages/:pageId/type", `${page(c, "bree1")}/type`, c.viewer.writes[0]!, { type: "person" });
+    await run.call("POST /api/campaigns/:id/pages/:pageId/type", `${page(c, "bree1")}/type`, c.viewer.writes[0]!, { type: "character" });
+    const [wa, wb, next] = [run.window(0, 0), run.window(1, 0), run.window(1, 1)];
+    assert.ok(wa[1] - wa[0] > 3 && wb[1] - wb[0] > 3, "a write's step lasts a few milliseconds");
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const [a1, a2, b1, b2] = [Math.ceil(wa[0]), Math.ceil(wa[0]) + 1, Math.ceil(wb[0]), Math.ceil(wb[0]) + 1];
+    const answer = (body: unknown): Answer => ({ statusCode: 200, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const DAY = 86_400_000;
+    const PURGE = 30 * DAY;
+    run.compare("in step", answer({ x: iso(a1), purge: iso(a1 + PURGE) }), answer({ x: iso(b2), purge: iso(b2 + PURGE) }));
+    run.compare("in order", answer({ x: iso(a1), y: iso(a2) }), answer({ x: iso(b1), y: iso(b2) }));
+    assert.throws(() => run.compare("an hour on", answer({ x: iso(a1) }), answer({ x: iso(b1 + 3_600_000) })), /the same body/);
+    assert.throws(() => run.compare("a purge a day off", answer({ x: iso(a1), purge: iso(a1 + PURGE) }), answer({ x: iso(b1), purge: iso(b1 + PURGE + DAY) })), /the same body/);
+    assert.throws(() => run.compare("a purge alone a day off", answer({ purge: iso(a1 + PURGE) }), answer({ purge: iso(b1 + PURGE + DAY) })), /the same body/);
+    assert.throws(() => run.compare("another step", answer({ x: iso(a1) }), answer({ x: iso(Math.ceil(next[0])) })), /the same body/);
+    assert.throws(() => run.compare("swapped", answer({ x: iso(a1), y: iso(a2) }), answer({ x: iso(b2), y: iso(b1) })), /the same body/);
+  });
+
+  test("a request spent on a write device in one twin alone fails the drains of every device used", async () => {
+    const { c, run } = await ready();
+    await run.call("GET /api/campaigns/:id", `/api/campaigns/${c.campaign}`, c.viewer.reads);
+    const device = c.viewer.writes[1]!;
+    await run.call("POST /api/campaigns/:id/pages/:pageId/type", `${page(c, "bree1")}/type`, device, { type: "person" });
+    await a.app.inject({ method: "GET", url: "/api/config", remoteAddress: device.ip, headers: { cookie: `hoard=${device.session!.token}` } });
+    await assert.rejects(run.drainAll(c.campaign), /requests left on a device/);
   });
 
   test("a write spent in one twin alone, or a request, fails the drain", async () => {
