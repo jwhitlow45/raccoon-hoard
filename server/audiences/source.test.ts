@@ -1,0 +1,101 @@
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+/**
+ * Every change of an audience goes through server/audiences/
+ * (docs/design/m4-audiences.md, sections 2 and 5.2, D-261206-11), which
+ * writes the history row in the same transaction, so no other file of the
+ * server names `audience` or `readers` in an update of a page, or writes a
+ * history row, and none deletes one, which only the trim trigger does. A
+ * page's audience is set when it is made, which an insert names, and the
+ * policies' column grants keep it a DM's or its owner's. The tests and the
+ * files the image leaves out, which seed rows as the owner on purpose, are
+ * left out.
+ */
+
+const SERVER = fileURLToPath(new URL("..", import.meta.url));
+const AUDIENCES = path.join(SERVER, "audiences");
+/** Files the image leaves out (.dockerignore), which seed and change rows as the owner for the tests. */
+const TEST_ONLY = [path.join(SERVER, "testing.ts"), path.join(SERVER, "itesting.ts"), path.join(SERVER, "fixtures")];
+
+function sources(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(dir, entry.name);
+    if (TEST_ONLY.some((t) => full === t || full.startsWith(`${t}${path.sep}`))) return [];
+    if (entry.isDirectory()) return sources(full);
+    return entry.name.endsWith(".ts") && !/\.(?:test|itest)\.ts$/.test(entry.name) && !entry.name.endsWith(".d.ts") ? [full] : [];
+  });
+}
+
+/**
+ * The SQL a file holds, read as server/pages/projectSource.test.ts reads
+ * it: each string or template literal that reads like a statement, in
+ * lower case. Importing that file would run its tests here again.
+ */
+function statements(text: string): string[] {
+  const literals = [...text.matchAll(/`([^`]*)`|"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'/g)].map((m) => (m[1] ?? m[2] ?? m[3] ?? "").toLowerCase());
+  return literals.filter((s) => /\b(select|insert|update|delete|with)\b/.test(s));
+}
+
+/** Why a statement may run only in server/audiences/, or null when it may run anywhere. */
+export function audienceOnly(sql: string): string | null {
+  const update = /\bupdate\s+(?:only\s+)?(?:public\.)?pages\b([\s\S]*)$/.exec(sql);
+  if (update) {
+    // The set clause, up to a from, a where or a returning, is where a column is written.
+    const set = /\bset\b([\s\S]*?)(?:\bfrom\b|\bwhere\b|\breturning\b|$)/.exec(update[1] ?? "");
+    if (set && /\b(audience|readers)\s*=/.test(set[1] ?? "")) return "writes a page's audience or readers";
+  }
+  if (/\binsert\s+into\s+(?:public\.)?reveals\b/.test(sql)) return "writes a history row";
+  if (/\bdelete\s+from\s+(?:public\.)?reveals\b/.test(sql)) return "deletes a history row";
+  if (/\bupdate\s+(?:only\s+)?(?:public\.)?reveals\b/.test(sql)) return "changes a history row";
+  return null;
+}
+
+describe("the audience's one writer", () => {
+  test("no file of the server but server/audiences/ writes a page's audience or readers, or a history row", () => {
+    const files = sources(SERVER);
+    assert.ok(files.some((f) => f.startsWith(AUDIENCES)), "the scan reaches server/audiences/");
+    assert.ok(files.some((f) => f.endsWith(`${path.sep}pages${path.sep}pages.ts`)), "the scan reaches the page writes");
+    let own = 0;
+    for (const file of files) {
+      for (const sql of statements(readFileSync(file, "utf8"))) {
+        const why = audienceOnly(sql);
+        if (file.startsWith(`${AUDIENCES}${path.sep}`)) {
+          if (why !== null) own++;
+          continue;
+        }
+        assert.equal(why, null, `${path.relative(SERVER, file)}: ${sql}`);
+      }
+    }
+    assert.ok(own >= 2, "server/audiences/ writes the audience and the history row, which the rule catches");
+  });
+
+  test("the rule catches every way to write them, and leaves the other writes of a page alone", () => {
+    for (const sql of [
+      "update pages set audience = $3, readers = $4 where id = $1",
+      "update public.pages set readers = '{}' where id = $1",
+      "update pages p set title = $2, audience = 'party' where p.id = $1",
+      "update only pages set audience='dms' where id = $1",
+      "insert into reveals (campaign_id, page_id) values ($1, $2)",
+      "insert into public.reveals select * from reveals",
+      "delete from reveals where id = $1",
+      "update reveals set at = now()",
+    ]) {
+      assert.notEqual(audienceOnly(sql), null, sql);
+    }
+    for (const sql of [
+      "update pages set title = $3, title_keys = $4 where campaign_id = $1 and id = $2 and title is distinct from $3",
+      "update pages set updated_at = now() where id = $1",
+      "update pages set text_bytes = hoard_page_bytes(id) where id = $1 returning text_bytes",
+      "insert into pages (id, campaign_id, type, title, title_keys, audience, owner_id) values ($1, $2, $3, $4, $5, $6, $7)",
+      "select p.audience from pages p where p.id = $1",
+      "update page_fields set value = $2 from pages p where p.audience = 'dms'",
+      "select coalesce(max(r.seq), 0) + 1 from reveals r where r.page_id = $1",
+    ]) {
+      assert.equal(audienceOnly(sql), null, sql);
+    }
+  });
+});

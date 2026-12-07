@@ -2,7 +2,6 @@ import { Component, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState
 import type { Role } from "#shared/campaigns.ts";
 import { keptFields, pageTitle, type LinkMap, type Page } from "#shared/pages.ts";
 import { PAGE_TYPE_KEYS, PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
-import { AudienceChip } from "../components/AudienceChip.tsx";
 import { Button } from "../components/Button.tsx";
 import { CampaignLoadingColumn } from "../components/CampaignHome.tsx";
 import { fieldStyle } from "../components/Field.tsx";
@@ -11,6 +10,7 @@ import { Link } from "../components/Link.tsx";
 import { MARK_ICONS } from "../components/MarkedName.tsx";
 import { PageBody } from "../components/PageBody.tsx";
 import { PropertiesPanel } from "../components/PropertiesPanel.tsx";
+import { AudienceControl, SharingNotice, useSharing } from "../components/Sharing.tsx";
 import type { StatusLine } from "../editor/PageEditor.tsx";
 import { commonWords } from "../lib/accountWords.ts";
 import { ApiError, restorePage } from "../lib/api.ts";
@@ -23,7 +23,7 @@ import { sessionGeneration, signedOut } from "../lib/session.ts";
 import { editable, shownPage, textOf, TITLE, typeChanging, type PageState } from "../lib/pageState.ts";
 import { closeNow, usePageStore, type PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
-import { changeTypeWords, chipWords, markOf, PAGE_WORDS, pageRefusal, statusWords } from "../lib/pageWords.ts";
+import { changeTypeWords, markOf, PAGE_WORDS, pageRefusal, statusWords } from "../lib/pageWords.ts";
 import { deletePage } from "../lib/trashing.ts";
 import { TRASH_WORDS, trashedPageWords } from "../lib/trashWords.ts";
 import { sectionOfType, sectionPath } from "../lib/sections.ts";
@@ -111,6 +111,8 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   // A page gone or that failed to load is of no section, which the shell then marks nowhere.
   const lost = state?.view === "gone" || state?.view === "failed";
   useEffect(() => shown(lost ? "none" : page ? { type: page.type, title: page.title } : null), [lost, page?.type, page?.title]);
+  // A DM who writes the page shares it from the chip, and reads its history (docs/design/m4-audiences.md, section 5.2).
+  const { sharing, state: shared } = useSharing({ campaignId, page, store, session, moved: retry });
   // Text an editor kept unsaved goes with the page once it is no longer there. Another sign-in taking this one over
   // clears all of it from the takeover itself (client/lib/keptText.ts).
   const keepKey = keptKey(campaignId, pageId);
@@ -195,7 +197,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   };
   const mark = markOf(page.type, typeof page.fields.status === "string" ? page.fields.status : null);
   const status = statusWords(page.type, typeof page.fields.status === "string" ? page.fields.status : null);
-  const panel = <PropertiesPanel store={store} state={state} dmCount={dmCount} calls={calls} role={role} />;
+  const panel = <PropertiesPanel store={store} state={state} dmCount={dmCount} calls={calls} role={role} sharing={shared} />;
   return (
     <div style={{ boxSizing: "border-box", padding: narrow ? `${space(6)}px ${space(4)}px ${space(8)}px` : `${space(8)}px ${space(9)}px ${space(10)}px`, display: "flex", flexWrap: wide ? "nowrap" : "wrap", gap: space(7), alignItems: "flex-start" }}>
       <article style={{ flex: "1 1 0", minWidth: 0, maxWidth: 760, display: "flex", flexDirection: "column", gap: space(4) }}>
@@ -223,7 +225,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
               {mark !== null && <Icon name={MARK_ICONS[mark]} size={14} />}
             </span>
           )}
-          <AudienceChip kind="only">{chipWords(page.audience)}</AudienceChip>
+          <AudienceControl page={page} sharing={archived ? null : sharing} state={shared} dmCount={dmCount} wide={wide} />
           {/* The save status (section 5.5), read out as it changes. Its name says what it is without "Status", the field's label. */}
           <span role="status" aria-label="Autosave" style={{ marginLeft: "auto", display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: space(2), color: saveStatus?.tone === "warning" ? color.dangerText : color.textMuted }}>
             {/* The words wrap: the line for a device that keeps no copy is longer than a phone is wide. As a flex item they
@@ -232,6 +234,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
             {saveStatus?.detail && <span>{saveStatus.detail}</span>}
           </span>
         </div>
+        <SharingNotice sharing={sharing} state={shared} />
         {page.trashed && page.trash !== null && !editorTrashLine && (
           <TrashedLine words={trashedPageWords(page.trash.purgeAt)} restore={mayRestore ? () => void restore() : null} busy={restoring} />
         )}

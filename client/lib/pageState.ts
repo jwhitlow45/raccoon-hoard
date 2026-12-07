@@ -1,5 +1,5 @@
 import type { Role } from "#shared/campaigns.ts";
-import { cleanTitle, fieldValue, pageTitleProblem, textFieldProblem, type FieldValue, type LinkMap, type Page, type PageProperties, type PropertiesInput } from "#shared/pages.ts";
+import { cleanTitle, fieldValue, pageTitleProblem, textFieldProblem, type FieldValue, type LinkMap, type Page, type PageAudience, type PageProperties, type PropertiesInput } from "#shared/pages.ts";
 import { fieldOf, OTHER_NAMES, type PageType } from "#shared/pageTypes.ts";
 import { wellFormed } from "#shared/wellFormed.ts";
 import { ApiError } from "./api.ts";
@@ -222,6 +222,12 @@ export type PageEvent =
   | { type: "dropName" }
   /** This tab took or let go of the page's copy on the device. */
   | { type: "keep"; on: boolean }
+  /**
+   * The page's audience a DM's change answered (docs/design/m4-audiences.md,
+   * section 5.2), shown at once, with a read queued behind any out now, so
+   * an answer to a read sent before the change never leaves the old one.
+   */
+  | { type: "audience"; audience: PageAudience }
   /** The connection came back, or the tab was shown again: held writes go again. */
   | { type: "resend" }
   | { type: "membership"; role: Role; archived: boolean }
@@ -678,6 +684,10 @@ function reduceEvent(state: PageState, event: PageEvent): PageState {
       return { ...state, queue: [...state.held, ...state.queue], held: [] };
     case "membership":
       return membershipChanged(state, event.role, event.archived);
+    case "audience": {
+      if (state.server === null || state.closing) return state;
+      return reducePage({ ...state, server: { ...state.server, audience: event.audience } }, { type: "read" });
+    }
     case "close": {
       let next: PageState = { ...state, closing: true };
       for (const [key, draft] of Object.entries(next.drafts)) if (draft.state === "typing") next = submit(next, key);

@@ -1,6 +1,6 @@
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
-import { requireWriter } from "./writer.ts";
+import { refusedWrite, requireWriter } from "./writer.ts";
 
 /*
  * The trash (docs/design/m3-pages.md, sections 5.10 and 6, D-261202-16):
@@ -19,10 +19,20 @@ import { requireWriter } from "./writer.ts";
 
 type Actor = { account: string; campaign: string };
 
-/** Whether the page is in the trash, under its row's lock, or null when the scope cannot write it: missing, unreadable, another campaign's or one W refuses alike. */
-async function lockForTrash(tx: Queryable, campaignId: string, pageId: string): Promise<{ trashed: boolean } | null> {
+/**
+ * Whether the page is in the trash, under its row's lock. A page the scope
+ * cannot write answers before its trash state is read: `403 read_only` for
+ * one it reads, `404 not_found` for one missing, unreadable or another
+ * campaign's (`refusedWrite()`, docs/design/m4-audiences.md, section 2), so
+ * a Player at a shared page's trash, restore or Delete now learns nothing
+ * they could not read, and the trash of a page they cannot read stays
+ * theirs to never meet (D-261206-32).
+ */
+async function lockForTrash(tx: Queryable, campaignId: string, pageId: string): Promise<{ trashed: boolean }> {
   const { rows } = await tx.query<{ trashed: boolean }>("select p.trashed_at is not null as trashed from pages p where p.campaign_id = $1 and p.id = $2 for no key update", [campaignId, pageId]);
-  return rows[0] ?? null;
+  const row = rows[0];
+  if (!row) throw await refusedWrite(tx, campaignId, pageId);
+  return row;
 }
 
 /**
@@ -35,7 +45,6 @@ async function lockForTrash(tx: Queryable, campaignId: string, pageId: string): 
 export async function trashPage(tx: Queryable, actor: Actor, pageId: string): Promise<boolean> {
   await requireWriter(tx, actor);
   const page = await lockForTrash(tx, actor.campaign, pageId);
-  if (!page) throw new HttpError(404, "not_found");
   if (page.trashed) return false;
   const moved = await tx.query("update pages set trashed_at = now(), trashed_by = $3 where campaign_id = $1 and id = $2 and trashed_at is null", [actor.campaign, pageId, actor.account]);
   if (moved.rowCount !== 1) throw new Error("a page held by its write was not moved to the trash");
@@ -51,7 +60,6 @@ export async function trashPage(tx: Queryable, actor: Actor, pageId: string): Pr
 export async function restorePage(tx: Queryable, actor: Actor, pageId: string): Promise<boolean> {
   await requireWriter(tx, actor);
   const page = await lockForTrash(tx, actor.campaign, pageId);
-  if (!page) throw new HttpError(404, "not_found");
   if (!page.trashed) return false;
   const back = await tx.query("update pages set trashed_at = null, trashed_by = null where campaign_id = $1 and id = $2 and trashed_at is not null", [actor.campaign, pageId]);
   if (back.rowCount !== 1) throw new Error("a page held by its write was not restored");
@@ -66,7 +74,6 @@ export async function restorePage(tx: Queryable, actor: Actor, pageId: string): 
 export async function deleteForGood(tx: Queryable, actor: Actor, pageId: string): Promise<void> {
   await requireWriter(tx, actor);
   const page = await lockForTrash(tx, actor.campaign, pageId);
-  if (!page) throw new HttpError(404, "not_found");
   if (!page.trashed) throw new HttpError(409, "not_in_trash");
   const gone = await tx.query("delete from pages where campaign_id = $1 and id = $2 and trashed_at is not null", [actor.campaign, pageId]);
   if (gone.rowCount !== 1) throw new Error("a page held by its write was not deleted");

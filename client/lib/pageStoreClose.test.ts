@@ -13,7 +13,7 @@ import { TITLE } from "./pageState.ts";
 const CAMPAIGN = "0f8e6b8a-3c1d-4e5f-9a7b-1c2d3e4f5a6b";
 const PAGE = "8f8a3c1e-2b4d-4e6f-9a0b-1c2d3e4f5a6b";
 
-const page = (title: string): Page => ({ id: PAGE, type: "place", title, audience: "dms", fields: {}, body: { type: "doc", content: [{ type: "paragraph" }] }, bodyRev: 0, links: {}, updatedAt: "", canEdit: true, trashed: false, trash: null });
+const page = (title: string): Page => ({ id: PAGE, type: "place", title, audience: { kind: "dms", readers: [] }, fields: {}, body: { type: "doc", content: [{ type: "paragraph" }] }, bodyRev: 0, links: {}, updatedAt: "", canEdit: true, trashed: false, trash: null });
 
 function store(): { store: PageStore; writes: Array<{ body: PropertiesInput; answer: () => void }> } {
   const writes: Array<{ body: PropertiesInput; answer: () => void }> = [];

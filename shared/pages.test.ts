@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { cleanTitle, fieldValue, isRealDate, keptFields, matchKey, nameKeys, NewPageBody, pageTitle, pageTitleProblem, PropertiesBody, textFieldProblem } from "./pages.ts";
+import { AudienceBody, cleanTitle, fieldValue, isRealDate, keptFields, matchKey, nameKeys, narrows, NewPageBody, pageTitle, pageTitleProblem, PropertiesBody, textFieldProblem, widens, type AudienceIds } from "./pages.ts";
 import { fieldOf } from "./pageTypes.ts";
 
 /** Titles, names, keys and field values (docs/design/m3-pages.md, section 1, Appendix A and Appendix B, and section 12's Titles and keys and Types and fields rows). */
@@ -127,5 +127,45 @@ describe("field values", () => {
     assert.equal(PropertiesBody.safeParse({ fields: Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`k${"a".repeat(i)}`, null])) }).success, false);
     assert.equal(PropertiesBody.safeParse({ otherNames: Array.from({ length: 11 }, () => "Mira") }).success, false);
     assert.equal(PropertiesBody.safeParse({ fields: { leaders: [{ pageId: "x" }] } }).success, false);
+  });
+});
+
+describe("audiences (docs/design/m4-audiences.md, section 5.2)", () => {
+  const dms: AudienceIds = { kind: "dms", readers: [] };
+  const party: AudienceIds = { kind: "party", readers: [] };
+  const chosen = (...readers: string[]): AudienceIds => ({ kind: "chosen", readers: readers.sort() });
+
+  test("a change widens when anyone reads the page who did not, a change of both directions included, and narrows when anyone loses it", () => {
+    const cases: Array<[AudienceIds, AudienceIds, boolean, boolean]> = [
+      [dms, party, true, false],
+      [dms, chosen("b"), true, false],
+      [party, dms, false, true],
+      [chosen("b"), dms, false, true],
+      [chosen("b"), party, true, false],
+      // Chosen Players read the party's pages already, so the party to chosen Players widens for no one.
+      [party, chosen("b"), false, true],
+      [chosen("b"), chosen("b", "c"), true, false],
+      [chosen("b", "c"), chosen("b"), false, true],
+      // Bree to Corin does both, which counts as a widening.
+      [chosen("b"), chosen("c"), true, true],
+      [dms, dms, false, false],
+      [party, party, false, false],
+      [chosen("b", "c"), chosen("b", "c"), false, false],
+    ];
+    for (const [from, to, wider, narrower] of cases) {
+      assert.equal(widens(from, to), wider, `${JSON.stringify(from)} to ${JSON.stringify(to)} widens`);
+      assert.equal(narrows(from, to), narrower, `${JSON.stringify(from)} to ${JSON.stringify(to)} narrows`);
+    }
+  });
+
+  test("the route's body names chosen Players with chosen alone, at least one and at most 500, as IDs in any case", () => {
+    const id = "0F8FAD5B-D9CB-469F-A165-70867728950E";
+    assert.deepEqual(AudienceBody.parse({ audience: "chosen", readers: [id] }), { audience: "chosen", readers: [id.toLowerCase()] });
+    assert.deepEqual(AudienceBody.parse({ audience: "party" }), { audience: "party" });
+    assert.deepEqual(AudienceBody.parse({ audience: "dms", readers: [] }), { audience: "dms", readers: [] });
+    for (const body of [{}, { audience: "author" }, { audience: "chosen" }, { audience: "chosen", readers: [] }, { audience: "party", readers: [id] }, { audience: "chosen", readers: ["no"] }, { audience: "chosen", readers: Array(501).fill(id) }]) {
+      assert.equal(AudienceBody.safeParse(body).success, false, JSON.stringify(body).slice(0, 80));
+    }
+    assert.equal(AudienceBody.safeParse({ audience: "chosen", readers: Array(500).fill(id) }).success, true);
   });
 });

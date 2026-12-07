@@ -2,6 +2,7 @@ import type { BodyJson } from "#shared/editor/check.ts";
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
 import { applyLinks, linksRefused, planLinks, refusedTargets, type LinkPlan } from "./links.ts";
+import { WRITES_BY_ROLE } from "./project.ts";
 import { storeBytes, type PageDeps } from "./pages.ts";
 import { lockWriterRole, writerRole } from "./writer.ts";
 
@@ -20,18 +21,38 @@ type Actor = { account: string; campaign: string };
 /** A save as the route passes it: the revision it starts from, its ID, the body in its canonical form, and each new link's target by its handle. */
 export type BodySave = { baseRev: number; saveId: string; doc: BodyJson; newLinks: Readonly<Record<string, string>> };
 
-/** What the save reads of its page before it writes. Never its text: answers come from project.ts. */
-type SavedPage = { bodyRev: number; bodySave: string | null; trashed: boolean; ownerId: string | null; textBytes: number };
+/**
+ * What the save reads of its page before it writes. Never its text:
+ * answers come from project.ts. `writes` is O, whether the actor writes the
+ * page by role whatever the archive (docs/design/m4-audiences.md, section
+ * 2), which decides before anything else of it is used.
+ */
+type SavedPage = { writes: boolean; bodyRev: number; bodySave: string | null; trashed: boolean; ownerId: string | null; textBytes: number };
 
 /** The page under the policies, or null when the scope reads no such page: missing, unreadable or another campaign's alike. */
 async function readPage(tx: Queryable, campaignId: string, pageId: string): Promise<SavedPage | null> {
-  const { rows } = await tx.query<{ body_rev: number; body_save: string | null; trashed: boolean; owner_id: string | null; text_bytes: number }>(
-    `select p.body_rev, p.body_save, p.trashed_at is not null as trashed, p.owner_id, p.text_bytes
+  const { rows } = await tx.query<{ writes: boolean; body_rev: number; body_save: string | null; trashed: boolean; owner_id: string | null; text_bytes: number }>(
+    `select ${WRITES_BY_ROLE} as writes, p.body_rev, p.body_save, p.trashed_at is not null as trashed, p.owner_id, p.text_bytes
        from pages p where p.campaign_id = $1 and p.id = $2`,
     [campaignId, pageId],
   );
   const row = rows[0];
-  return row ? { bodyRev: row.body_rev, bodySave: row.body_save, trashed: row.trashed, ownerId: row.owner_id, textBytes: row.text_bytes } : null;
+  return row ? { writes: row.writes, bodyRev: row.body_rev, bodySave: row.body_save, trashed: row.trashed, ownerId: row.owner_id, textBytes: row.text_bytes } : null;
+}
+
+/**
+ * The page under the policies, for the save to decide on: `404 not_found`
+ * when the scope reads no such page, and `403 read_only` for a page it
+ * reads but does not write by role, before its revision, its save ID or
+ * its trash state is used, so a Player's save on a page shared with them
+ * answers the same whatever its base and says nothing of the page's
+ * revision (docs/design/m4-audiences.md, section 2, OPUS-26).
+ */
+async function writablePage(tx: Queryable, campaignId: string, pageId: string): Promise<SavedPage> {
+  const page = await readPage(tx, campaignId, pageId);
+  if (!page) throw new HttpError(404, "not_found");
+  if (!page.writes) throw new HttpError(403, "read_only");
+  return page;
 }
 
 /** Whether the page's body is this save's: its save ID at the revision after its base, so a retry answers as the first try did. */
@@ -42,7 +63,9 @@ function applied(page: SavedPage, save: BodySave): boolean {
 /**
  * Saves a page's body (section 5.5), in this order: the write right, the
  * campaign's lock in shared mode and the role read again under it, the
- * page under the policies, then a save already applied, which answers its
+ * page under the policies with O, so a reader who does not write it meets
+ * `403 read_only` (docs/design/m4-audiences.md, OPUS-26), then a save
+ * already applied, which answers its
  * revision before the archive, the trash or any target is read, so a lost
  * answer stays a success whatever happened since (OPUS-2, SEC-09). Then
  * the archive, the trash, the page's row locked, its link rows planned,
@@ -66,8 +89,7 @@ function applied(page: SavedPage, save: BodySave): boolean {
 export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, pageId: string, save: BodySave): Promise<number> {
   await writerRole(tx, actor);
   const { archived } = await lockWriterRole(tx, actor);
-  const page = await readPage(tx, actor.campaign, pageId);
-  if (!page) throw new HttpError(404, "not_found");
+  const page = await writablePage(tx, actor.campaign, pageId);
   if (applied(page, save)) return page.bodyRev;
   if (archived) throw new HttpError(409, "campaign_archived");
   if (page.trashed) throw new HttpError(409, "page_in_trash");
@@ -109,16 +131,15 @@ async function grows(tx: Queryable, campaignId: string, pageId: string, doc: str
 }
 
 /**
- * Why the update touched no row, read in the route's order: the page
- * gone or unreadable, this same save applied meanwhile by a retry that
- * raced it, which answers as a success since the body is this save's,
- * the page in the trash, then another revision. A role change or an
- * archive cannot land meanwhile, since each waits for the shared lock this
- * save holds.
+ * Why the lock or the update touched no row, read in the route's order:
+ * the page gone or unreadable, one the actor reads but does not write,
+ * this same save applied meanwhile by a retry that raced it, which answers
+ * as a success since the body is this save's, the page in the trash, then
+ * another revision. A role change or an archive cannot land meanwhile,
+ * since each waits for the shared lock this save holds.
  */
 async function whyNotSaved(tx: Queryable, campaignId: string, pageId: string, save: BodySave): Promise<number> {
-  const page = await readPage(tx, campaignId, pageId);
-  if (!page) throw new HttpError(404, "not_found");
+  const page = await writablePage(tx, campaignId, pageId);
   if (applied(page, save)) return page.bodyRev;
   if (page.trashed) throw new HttpError(409, "page_in_trash");
   if (page.bodyRev !== save.baseRev) throw new HttpError(409, "page_changed", { extra: { bodyRev: page.bodyRev } });

@@ -1,0 +1,333 @@
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import type { CampaignMember } from "#shared/campaigns.ts";
+import type { AudienceIds, HistoryChange, Page } from "#shared/pages.ts";
+import { changeAudience, getPageHistory, listMembers } from "../lib/api.ts";
+import { AUDIENCE_WORDS, audienceChipWords, audienceLook, changeKind, changeLine, chipButtonName, historyLine, onlyYouLine, pickerHeading } from "../lib/audienceWords.ts";
+import { fenceNow, stands } from "../lib/fence.ts";
+import type { PageStore } from "../lib/pageStore.ts";
+import type { ScreenSession } from "../lib/pageSession.ts";
+import { signedOut } from "../lib/session.ts";
+import { idsOf, namesFrom, pickerPlace, Sharing, type PickerPlace, type SharingState } from "../lib/sharing.ts";
+import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { AudienceChip } from "./AudienceChip.tsx";
+import { Button } from "./Button.tsx";
+import { Checkbox } from "./Form.tsx";
+
+/*
+ * The audience chip under a page's title, the audience picker it opens for
+ * a DM, the line a change leaves with **Undo**, and the page's history
+ * (docs/design/m4-audiences.md, sections 5.2, 5.5 and 8, Appendix C).
+ * client/lib/sharing.ts holds what they do, and client/lib/audienceWords.ts
+ * what they say.
+ */
+
+/** Whether the reader may change the page's audience: a DM who writes it, as its answer carries the chosen Players only for a DM. An only-me page stays its owner's. */
+export function sharesPage(page: Page): boolean {
+  return page.canEdit && page.audience.readers !== undefined && page.audience.kind !== "author";
+}
+
+/**
+ * One page screen's sharing: made for a DM who writes the page, with its
+ * history read at once and again when the tab is shown, and null for
+ * anyone else, who reads the chip as words and no history.
+ */
+export function useSharing({ campaignId, page, store, session, moved }: { campaignId: string; page: Page | null; store: PageStore | null; session: ScreenSession | null; moved: () => void }): { sharing: Sharing | null; state: SharingState | null } {
+  const shares = page !== null && sharesPage(page);
+  const latest = useRef({ page, store, moved });
+  latest.current = { page, store, moved };
+  const [sharing, setSharing] = useState<Sharing | null>(null);
+  const pageId = page?.id ?? null;
+
+  useEffect(() => {
+    if (!shares || session === null || pageId === null) return;
+    const fence = fenceNow();
+    const made = new Sharing({
+      transport: {
+        change: (body) => session.run((id) => changeAudience(id, campaignId, pageId, body)),
+        history: () => session.run((id) => getPageHistory(id, campaignId, pageId)),
+        members: () => listMembers(campaignId),
+      },
+      audience: () => latest.current.page?.audience ?? null,
+      title: () => latest.current.page?.title ?? "",
+      changed: (audience) => latest.current.store?.dispatch({ type: "audience", audience }),
+      moved: () => {
+        latest.current.store?.dispatch({ type: "read" });
+        latest.current.moved();
+      },
+      stands: () => stands(fence),
+      signedOut: () => signedOut(fence.since),
+    });
+    setSharing(made);
+    void made.readHistory();
+    const again = () => {
+      if (document.visibilityState === "visible") void made.readHistory();
+    };
+    document.addEventListener("visibilitychange", again);
+    return () => {
+      document.removeEventListener("visibilitychange", again);
+      made.end();
+      setSharing(null);
+    };
+  }, [shares, session, campaignId, pageId]);
+
+  const state = useSyncExternalStore(sharing?.subscribe ?? noSubscribe, sharing?.snapshot ?? noState);
+  return { sharing, state };
+}
+
+function noSubscribe(): () => void {
+  return () => {};
+}
+
+function noState(): null {
+  return null;
+}
+
+/**
+ * The chip under the title: for a DM who writes the page a button that
+ * opens the audience picker, and for anyone else the audience in words,
+ * never naming the other readers (D-261206-14).
+ */
+export function AudienceControl({ page, sharing, state, dmCount, wide }: { page: Page; sharing: Sharing | null; state: SharingState | null; dmCount: number; wide: boolean }) {
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const chip = <AudienceChip kind={audienceLook(page.audience.kind)}>{audienceChipWords(page.audience)}</AudienceChip>;
+  if (sharing === null || state === null || !sharesPage(page)) return chip;
+  return (
+    <>
+      <button
+        ref={button}
+        type="button"
+        aria-label={chipButtonName(page.audience)}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => {
+          sharing.dismiss();
+          void sharing.readPlayers();
+          setOpen(true);
+        }}
+        style={{ cursor: "pointer", display: "inline-flex", alignItems: "center", minHeight: touch, minWidth: touch, maxWidth: "100%", padding: 0, border: 0, borderRadius: radius.pill, background: "transparent", color: "inherit", font: "inherit" }}
+      >
+        {chip}
+      </button>
+      {open && <AudiencePicker page={page} sharing={sharing} state={state} dmCount={dmCount} wide={wide} anchor={button.current} onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
+/** The line a change left by the chip, with **Undo** while it can still be undone, or why a change was refused. */
+export function SharingNotice({ sharing, state }: { sharing: Sharing | null; state: SharingState | null }) {
+  if (sharing === null || state === null) return null;
+  if (state.error !== null) {
+    return (
+      <p role="status" style={{ margin: 0, color: color.dangerText, lineHeight: leading.body, overflowWrap: "anywhere" }}>
+        {state.error}
+      </p>
+    );
+  }
+  if (state.notice === null) return null;
+  return (
+    <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: space(3), padding: space(3), borderRadius: radius.md, border: `1px solid ${color.controlBorder}`, background: color.surfaceRaised }}>
+      <p style={{ margin: 0, flex: "1 1 200px", minWidth: 0, lineHeight: leading.body, overflowWrap: "anywhere" }}>{state.notice.words}</p>
+      {state.notice.undo !== null && (
+        <Button aria-busy={state.busy || undefined} onClick={() => void sharing.undo()}>
+          Undo
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/** How many changes the history shows before **Show more**. */
+const HISTORY_SHOWN = 5;
+
+/** A page's history, newest first, for a DM: in the panel's **Who sees this** and below the picker. */
+export function HistoryList({ state }: { state: SharingState }) {
+  const [all, setAll] = useState(false);
+  const changes: readonly HistoryChange[] = state.history ?? [];
+  if (state.history === null) {
+    return state.historyError === null ? null : <p style={{ ...muted, color: color.dangerText }}>{state.historyError}</p>;
+  }
+  if (changes.length === 0) return <p style={muted}>{AUDIENCE_WORDS.notShared}</p>;
+  const shown = all ? changes : changes.slice(0, HISTORY_SHOWN);
+  return (
+    <>
+      <ul aria-label="History" style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: space(1.5), width: "100%", minWidth: 0 }}>
+        {shown.map((c) => (
+          <li key={c.id} style={{ ...muted, fontSize: font.small, overflowWrap: "anywhere" }}>
+            {historyLine(c)}
+          </li>
+        ))}
+      </ul>
+      {!all && changes.length > HISTORY_SHOWN && <Button onClick={() => setAll(true)}>Show more</Button>}
+    </>
+  );
+}
+
+/**
+ * The audience picker (section 8): a sheet from the bottom on a phone and
+ * a popover under the chip from 1,024 px, a modal dialog either way, so it
+ * takes the browser's own focus trap and Escape. **Only you**, **The
+ * party** and **Chosen players** with a box for each Player, the line for
+ * the audience picked, **Share** for a widening or **Hide again** for a
+ * narrowing, **Cancel**, and the page's history below.
+ */
+function AudiencePicker({ page, sharing, state, dmCount, wide, anchor, onClose }: { page: Page; sharing: Sharing; state: SharingState; dmCount: number; wide: boolean; anchor: HTMLElement | null; onClose: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const from = idsOf(page.audience);
+  const [kind, setKind] = useState<AudienceIds["kind"]>(from.kind);
+  const [picked, setPicked] = useState<readonly string[]>(from.readers);
+  const [place, setPlace] = useState<PickerPlace | null>(null);
+
+  useEffect(() => {
+    const dialog = ref.current;
+    if (dialog && !dialog.open) dialog.showModal();
+  }, []);
+
+  // From 1,024 px the picker hangs under the chip, kept inside the window, moving up over the chip as far as its
+  // content needs, and follows the chip when the window moves or its content grows.
+  const content = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!wide || anchor === null) {
+      setPlace(null);
+      return;
+    }
+    const follow = () => {
+      const box = anchor.getBoundingClientRect();
+      // The dialog's border-box holds its 1 px border around the content.
+      setPlace(pickerPlace(box, (content.current?.scrollHeight ?? 0) + 2, { width: innerWidth, height: innerHeight }, PICKER_WIDTH, space(4)));
+    };
+    follow();
+    const grows = new ResizeObserver(follow);
+    if (content.current) grows.observe(content.current);
+    addEventListener("resize", follow);
+    addEventListener("scroll", follow, true);
+    return () => {
+      grows.disconnect();
+      removeEventListener("resize", follow);
+      removeEventListener("scroll", follow, true);
+    };
+  }, [wide, anchor]);
+
+  const players = state.players ?? [];
+  const to: AudienceIds = { kind, readers: kind === "chosen" ? [...picked].sort() : [] };
+  const names = namesFrom(page.audience, state.players);
+  const what = kind === "chosen" && picked.length === 0 ? null : changeKind(from, to);
+  const line = what === null ? null : changeLine(from, to, names, page.title);
+  const noPlayers = state.players !== null && players.length === 0;
+  // A chosen reader the members list no longer names stays listed, ticked, so the DM sees who the page names until they pick again.
+  const listed: Array<Pick<CampaignMember, "accountId" | "displayName">> = [...players, ...(page.audience.readers ?? []).filter((r) => !players.some((p) => p.accountId === r.id)).map((r) => ({ accountId: r.id, displayName: r.displayName }))];
+
+  const share = async () => {
+    if (what === null) return;
+    if (await sharing.share(to)) onClose();
+  };
+
+  const sheet: CSSProperties = wide
+    ? { position: "fixed", top: place?.top ?? 0, left: place?.left ?? 0, margin: 0, width: `min(${PICKER_WIDTH}px, calc(100vw - ${2 * space(4)}px))`, maxHeight: place?.maxHeight ?? "none", borderRadius: radius.lg }
+    : { position: "fixed", top: "auto", right: 0, bottom: 0, left: 0, margin: 0, width: "100%", maxWidth: "none", maxHeight: "85dvh", borderRadius: `${radius.lg}px ${radius.lg}px 0 0` };
+
+  return (
+    <dialog
+      ref={ref}
+      aria-labelledby={titleId}
+      data-hoard-sheet=""
+      onClose={onClose}
+      onClick={(e) => {
+        // A click on the dialog's own box rather than its content is the backdrop.
+        if (e.target === e.currentTarget) onClose();
+      }}
+      style={{ boxSizing: "border-box", padding: 0, border: `1px solid ${color.border}`, background: color.surface, color: color.text, overflowY: "auto", ...sheet }}
+    >
+      <div ref={content} style={{ display: "flex", flexDirection: "column", gap: space(4), padding: `${space(5)}px ${space(5)}px calc(${space(5)}px + env(safe-area-inset-bottom, 0px))` }}>
+        <h2 id={titleId} style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, lineHeight: leading.tight, overflowWrap: "anywhere" }}>
+          {pickerHeading(page.title)}
+        </h2>
+        <fieldset aria-labelledby={titleId} style={{ margin: 0, padding: 0, border: 0, display: "flex", flexDirection: "column", gap: space(3), minWidth: 0 }}>
+          <Choice name={titleId} kind="dms" checked={kind === "dms"} onPick={() => setKind("dms")} line={onlyYouLine(dmCount)}>
+            {AUDIENCE_WORDS.onlyYou}
+          </Choice>
+          <Choice name={titleId} kind="party" checked={kind === "party"} onPick={() => setKind("party")} line={AUDIENCE_WORDS.partySees}>
+            {AUDIENCE_WORDS.theParty}
+          </Choice>
+          <Choice name={titleId} kind="chosen" checked={kind === "chosen"} disabled={noPlayers && listed.length === 0} onPick={() => setKind("chosen")}>
+            {AUDIENCE_WORDS.chosenPlayers}
+          </Choice>
+          {kind === "chosen" && listed.length > 0 && (
+            <div role="group" aria-label={AUDIENCE_WORDS.chosenPlayers} style={{ display: "flex", flexDirection: "column", gap: space(1), paddingLeft: space(6), minWidth: 0 }}>
+              {listed.map((p) => (
+                <Checkbox key={p.accountId} id={`${titleId}-${p.accountId}`} checked={picked.includes(p.accountId)} onChange={(on) => setPicked((now) => (on ? [...now.filter((id) => id !== p.accountId), p.accountId] : now.filter((id) => id !== p.accountId)))}>
+                  {p.displayName}
+                </Checkbox>
+              ))}
+            </div>
+          )}
+        </fieldset>
+        {noPlayers && <p style={muted}>{AUDIENCE_WORDS.noPlayers}</p>}
+        {state.playersError !== null && <p style={{ ...muted, color: color.dangerText }}>{state.playersError}</p>}
+        {line !== null && <p style={{ margin: 0, lineHeight: leading.body, overflowWrap: "anywhere" }}>{line}</p>}
+        {state.error !== null && (
+          <p role="status" style={{ margin: 0, color: color.dangerText, lineHeight: leading.body, overflowWrap: "anywhere" }}>
+            {state.error}
+          </p>
+        )}
+        <div style={{ display: "flex", flexWrap: "wrap", gap: space(3) }}>
+          <Button kind="primary" disabled={what === null} aria-busy={state.busy || undefined} onClick={() => void share()}>
+            {what === "hide" ? AUDIENCE_WORDS.hideAgain : AUDIENCE_WORDS.share}
+          </Button>
+          <Button onClick={onClose}>Cancel</Button>
+        </div>
+        <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: space(2), borderTop: `1px solid ${color.border}`, paddingTop: space(3), minWidth: 0 }}>
+          <HistoryList state={state} />
+        </div>
+      </div>
+    </dialog>
+  );
+}
+
+/** The picker's width from 1,024 px. */
+const PICKER_WIDTH = 400;
+
+/**
+ * One audience in the picker: a radio whose whole 44 px square takes the
+ * tap, as `Checkbox` draws its box, the audience as its chip with its
+ * color and icon, and the line under it.
+ */
+function Choice({ name, kind, checked, disabled = false, onPick, line, children }: { name: string; kind: AudienceIds["kind"]; checked: boolean; disabled?: boolean; onPick: () => void; line?: string; children: string }) {
+  const id = `${name}-${kind}`;
+  return (
+    <label htmlFor={id} style={{ display: "flex", alignItems: "flex-start", gap: space(2), cursor: disabled ? "default" : "pointer", opacity: disabled ? 0.6 : 1, minWidth: 0 }}>
+      <span style={{ position: "relative", flex: "0 0 auto", width: touch, height: touch, display: "grid", placeItems: "center" }}>
+        <span aria-hidden="true" style={{ boxSizing: "border-box", width: 22, height: 22, borderRadius: "50%", border: `2px solid ${checked ? color.crest : color.controlBorder}`, background: color.bg, display: "grid", placeItems: "center" }}>
+          {checked && <span style={{ width: 10, height: 10, borderRadius: "50%", background: color.crest }} />}
+        </span>
+        <input
+          id={id}
+          type="radio"
+          name={name}
+          checked={checked}
+          disabled={disabled}
+          onChange={() => onPick()}
+          style={{ appearance: "none", WebkitAppearance: "none", position: "absolute", inset: 0, width: touch, height: touch, margin: 0, border: 0, borderRadius: radius.md, background: "transparent", cursor: "inherit", fontSize: font.input }}
+        />
+      </span>
+      <span style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: space(1), minWidth: 0, paddingTop: (touch - 28) / 2 }}>
+        <AudienceChip kind={kind === "dms" ? "only" : kind === "party" ? "party" : "chosen"}>{children}</AudienceChip>
+        {line !== undefined && <span style={{ ...muted, fontSize: font.small }}>{line}</span>}
+      </span>
+    </label>
+  );
+}
+
+const muted: CSSProperties = { margin: 0, color: color.textMuted, lineHeight: leading.body };
+
+/** Who sees this, in the properties panel: the chip, its line, and for a DM the page's history. */
+export function WhoSeesThis({ page, words, state }: { page: Page; words: string; state: SharingState | null }): ReactNode {
+  return (
+    <>
+      <AudienceChip kind={audienceLook(page.audience.kind)}>{audienceChipWords(page.audience)}</AudienceChip>
+      <p style={{ ...muted, overflowWrap: "anywhere" }}>{words}</p>
+      {state !== null && <HistoryList state={state} />}
+    </>
+  );
+}

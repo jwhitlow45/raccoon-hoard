@@ -26,6 +26,7 @@ import { retryIfLinksMoved } from "../pages/links.ts";
 import { changeType, createPage, retryIfRoleMoved, setProperties, type PageDeps } from "../pages/pages.ts";
 import { projectLinkedFrom, projectLinks, projectList, projectMatches, projectPage, projectPreview, projectProperties } from "../pages/project.ts";
 import { PageWrites } from "../pages/writes.ts";
+import { registerAudienceRoutes } from "./audiences.ts";
 import type { AuthDeps } from "./deps.ts";
 import { actorOf, pageIdOf } from "./pagePaths.ts";
 import { registerTrashRoutes } from "./trash.ts";
@@ -188,6 +189,8 @@ export async function registerPageRoutes(app: FastifyInstance, deps: AuthDeps, o
 
   // Delete page, Restore, the trash and Delete now, which count against the same page:writes.
   await registerTrashRoutes(app, deps, { writes });
+  // Sharing a page and hiding it again, against the same page:writes, and its history (docs/design/m4-audiences.md).
+  await registerAudienceRoutes(app, deps, { writes, pageDeps });
 }
 
 /** A page this transaction just wrote, read back through the projection, which its writer can read. */

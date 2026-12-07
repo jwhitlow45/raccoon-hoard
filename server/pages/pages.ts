@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyBaseLogger } from "fastify";
-import { EMPTY_BODY, fieldValue, keptFields, nameKeys, SENTENCES_MAX_BYTES, type Audience, type NewPageInput, type PageCap, type PagesFieldEntry, type PropertiesInput } from "#shared/pages.ts";
+import { EMPTY_BODY, fieldValue, keptFields, nameKeys, SENTENCES_MAX_BYTES, type MadeAudience, type NewPageInput, type PageCap, type PagesFieldEntry, type PropertiesInput } from "#shared/pages.ts";
 import { fieldOf, OTHER_NAMES, PAGE_TYPES, type Field, type PageType } from "#shared/pageTypes.ts";
 import { enforceNamed, HttpError } from "../auth/http.ts";
 import type { SlowLimits } from "../auth/ratelimit.ts";
@@ -10,7 +10,7 @@ import type { FreeDisk } from "../disk.ts";
 import { LINK_ROW_BYTES } from "./links.ts";
 import { fieldRowsNaming, keptLinksName, projectTargets } from "./project.ts";
 import { chargeSentences, fieldSentences, utf8Bytes, type Sentence } from "./sentences.ts";
-import { lockWriter, requireWriter, writerRole, type WriterRole } from "./writer.ts";
+import { lockWriter, refusedWrite, requireWriter, writerRole, type WriterRole } from "./writer.ts";
 
 /*
  * Making pages and changing their properties and type
@@ -38,7 +38,7 @@ const DAY = 24 * 3_600;
 const FOREIGN_KEY = "23503";
 
 /** A page's audience from its maker's role: a DM's pages are every DM's, a Player's their own (section 5.1, D-261202-1). */
-export function audienceOf(role: WriterRole): Audience {
+export function audienceOf(role: WriterRole): MadeAudience {
   return role === "dm" ? "dms" : "author";
 }
 
@@ -47,7 +47,7 @@ export function audienceOf(role: WriterRole): Audience {
  * D-261202-25): DM pages and only-me pages each have their own, so a
  * refusal never counts pages of the other audience.
  */
-export function newPagesKey(audience: Audience, accountId: string): string {
+export function newPagesKey(audience: MadeAudience, accountId: string): string {
   return `pages:new:${audience === "dms" ? "dms" : "only-me"}:${accountId}`;
 }
 
@@ -90,7 +90,7 @@ export async function retryIfRoleMoved<T>(attempt: () => Promise<T>): Promise<T>
  * on a page its asker cannot read (D-261202-25). Returns the new page's ID
  * and its audience.
  */
-export async function createPage(tx: Queryable, deps: PageDeps, actor: Actor, input: Pick<NewPageInput, "type" | "title">, log: Pick<FastifyBaseLogger, "info">): Promise<{ pageId: string; audience: Audience }> {
+export async function createPage(tx: Queryable, deps: PageDeps, actor: Actor, input: Pick<NewPageInput, "type" | "title">, log: Pick<FastifyBaseLogger, "info">): Promise<{ pageId: string; audience: MadeAudience }> {
   const before = await writerRole(tx, actor);
   if (!(await deps.disk.free())) throw new HttpError(507, "storage_full");
   const audience = audienceOf(before);
@@ -147,9 +147,10 @@ export type LockedPage = { id: string; type: PageType; ownerId: string | null; t
  * serialize on its row while a link's foreign key check, which takes
  * `for key share`, never waits on them (section 6, rule 4). The write
  * right was read under the campaign's lock first, so a row missing here is
- * a page this actor cannot read, another campaign's, or one gone, all
- * answering `404 not_found`, and a page in the trash answers
- * `409 page_in_trash`.
+ * a page this actor reads but cannot write, answering `403 read_only`, or
+ * one they cannot read, another campaign's or one gone, all answering
+ * `404 not_found` (`refusedWrite()`, docs/design/m4-audiences.md, section
+ * 2), and a page in the trash answers `409 page_in_trash`.
  */
 async function lockPage(tx: Queryable, campaignId: string, pageId: string): Promise<LockedPage> {
   const { rows } = await tx.query<{ id: string; type: PageType; owner_id: string | null; text_bytes: number; trashed: boolean }>(
@@ -158,7 +159,7 @@ async function lockPage(tx: Queryable, campaignId: string, pageId: string): Prom
     [campaignId, pageId],
   );
   const row = rows[0];
-  if (!row) throw new HttpError(404, "not_found");
+  if (!row) throw await refusedWrite(tx, campaignId, pageId);
   if (row.trashed) throw new HttpError(409, "page_in_trash");
   return { id: row.id, type: row.type, ownerId: row.owner_id, textBytes: row.text_bytes, trashed: row.trashed };
 }

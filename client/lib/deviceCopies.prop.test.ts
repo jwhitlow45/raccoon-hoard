@@ -93,7 +93,7 @@ class Server {
 
   read(bound: string | null): Page {
     this.#admit(bound);
-    return { id: PAGE, type: "place", title: "Saltmere", audience: "author", fields: {}, body: asBody(this.body), bodyRev: this.rev, links: {}, updatedAt: "", canEdit: true, trashed: false, trash: null };
+    return { id: PAGE, type: "place", title: "Saltmere", audience: { kind: "author" }, fields: {}, body: asBody(this.body), bodyRev: this.rev, links: {}, updatedAt: "", canEdit: true, trashed: false, trash: null };
   }
 
   save(bound: string | null, req: SaveRequest): { bodyRev: number } {
@@ -263,7 +263,7 @@ class Tab {
       expectFirst: pending,
       otherSince: false,
       auto: new Autosave<string>({
-        rev: resuming && edits ? edits.ackRev : page.bodyRev,
+        rev: resuming && edits ? edits.ackRev : (page.bodyRev ?? 0),
         doc: resuming ? text : textOf(page.body),
         same: (a, b) => a === b,
         prepare: (t) => ({ ok: true, doc: asBody(t), newLinks: {} }),
@@ -285,7 +285,7 @@ class Tab {
           changed: () => undefined,
         },
         {
-          ackRev: resuming && edits ? edits.ackRev : page.bodyRev,
+          ackRev: resuming && edits ? edits.ackRev : (page.bodyRev ?? 0),
           ackDoc: resuming ? null : textOf(page.body),
           pending,
           pendingDoc: pending ? textOf(pending.doc) : null,

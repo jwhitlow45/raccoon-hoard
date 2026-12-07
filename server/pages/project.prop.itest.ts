@@ -32,7 +32,7 @@ import { withScope } from "../campaigns/scope.ts";
 import { FreeDisk } from "../disk.ts";
 import { EMPTY_BODY, insertAccount, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
 import { setProperties, type PageDeps } from "./pages.ts";
-import { projectCounts, projectLinkedFrom, projectList, projectMatches, projectPage, projectPreview, projectProperties, projectTrash, type ListAnswer } from "./project.ts";
+import { projectAudience, projectCounts, projectLinkedFrom, projectList, projectMatches, projectPage, projectPreview, projectProperties, projectTrash, type ListAnswer } from "./project.ts";
 
 /**
  * The projection against an independent visibility model
@@ -276,18 +276,37 @@ function pageOf(w: World, account: number, campaign: number, id: string): PageAn
     id: p.id,
     type: p.type,
     title: p.title,
-    // Commit 3 gives the page's audience its per-viewer shape. Until then the answer carries the stored value, which no route but the
-    // owner's seeding sets past milestone 3's two.
-    audience: p.audience as PageAnswer["audience"],
+    audience: audienceOf(w, account, campaign, p),
     fields: Object.fromEntries(Object.entries(p.fields).sort(([a], [b]) => (a < b ? -1 : 1))),
     body: EMPTY_BODY,
-    bodyRev: 0,
+    // Every seeded body is at its first revision, which goes only to a writer (D-261206-15).
+    bodyRev: writable(w, account, campaign, p) ? 0 : null,
     links: linkMapOf(w, account, campaign, i),
     updatedAt: new Date(p.updatedAt).toISOString(),
     canEdit: writable(w, account, campaign, p),
     trashed: p.trashed,
-    trash: p.trashed ? { by: trasherOf(w, p), purgeAt: new Date(p.trashedAt + PURGE_DAYS * DAY).toISOString() } : null,
+    trash: p.trashed && writesByRole(w, account, campaign, p) ? { by: trasherOf(w, p), purgeAt: new Date(p.trashedAt + PURGE_DAYS * DAY).toISOString() } : null,
   };
+}
+
+/** O: who writes a page by role, whatever the archive (docs/design/m4-audiences.md, section 2). */
+function writesByRole(w: World, account: number, campaign: number, p: PageModel): boolean {
+  const role = roleOf(w, account, campaign);
+  return p.campaign === campaign && role !== null && ((p.owner === null && role === "dm") || p.owner === account);
+}
+
+/**
+ * A page's audience as its reader receives it (docs/design/m4-audiences.md, section 5.3): a DM reads the chosen
+ * Players by name, in name order, a chosen Player only that it is shared with them, and anyone else its kind.
+ */
+function audienceOf(w: World, account: number, campaign: number, p: PageModel): PageAnswer["audience"] {
+  const role = roleOf(w, account, campaign);
+  if (role === "dm") {
+    const readers = [...p.readers].sort((a, b) => (nameOf(a) < nameOf(b) ? -1 : nameOf(a) > nameOf(b) ? 1 : accounts[a]! < accounts[b]! ? -1 : 1));
+    return { kind: p.audience, readers: readers.map((r) => ({ id: accounts[r]!, displayName: nameOf(r) })) };
+  }
+  if (p.audience === "chosen" && role === "player" && p.readers.includes(account)) return { kind: "chosen", you: true };
+  return { kind: p.audience };
 }
 
 const DAY = 86_400_000;
@@ -300,7 +319,7 @@ function trasherOf(w: World, p: PageModel): string | null {
 /** The trash (section 5.10): the reader's readable pages in the trash, newest first, then by ID, newest too. */
 function trashOf(w: World, account: number, campaign: number): TrashRow[] {
   return w.pages
-    .filter((p) => readable(w, account, campaign, p) && p.trashed)
+    .filter((p) => readable(w, account, campaign, p) && p.trashed && writesByRole(w, account, campaign, p))
     .sort((a, b) => b.trashedAt - a.trashedAt || (a.id < b.id ? 1 : -1))
     .map((p) => ({ id: p.id, title: p.title, type: p.type, trashedAt: new Date(p.trashedAt).toISOString(), trashedBy: trasherOf(w, p), purgeAt: new Date(p.trashedAt + PURGE_DAYS * DAY).toISOString() }));
 }
@@ -409,7 +428,7 @@ async function answers(w: World, account: number, campaign: number, cursors: str
   const got = await withScope(app, { account: accounts[account]!, campaign: w.campaigns[campaign]!.id }, async (tx) => {
     const id = w.campaigns[campaign]!.id;
     const pages: unknown[] = [];
-    for (const pageId of ids) pages.push([await projectPage(tx, id, pageId), await projectProperties(tx, id, pageId)]);
+    for (const pageId of ids) pages.push([await projectPage(tx, id, pageId), await projectProperties(tx, id, pageId), await projectAudience(tx, id, pageId)]);
     const counts = await projectCounts(tx, id);
     const listed: ListAnswer[] = [];
     for (const [type, sort, after] of lists) listed.push(await projectList(tx, id, { type, sort, after }));
@@ -422,7 +441,7 @@ async function answers(w: World, account: number, campaign: number, cursors: str
   const want = {
     pages: ids.map((id) => {
       const page = pageOf(w, account, campaign, id);
-      return [page, page && { properties: { id: page.id, type: page.type, title: page.title, fields: page.fields, updatedAt: page.updatedAt }, links: page.links }];
+      return [page, page && { properties: { id: page.id, type: page.type, title: page.title, fields: page.fields, updatedAt: page.updatedAt }, links: page.links }, page && page.audience];
     }),
     counts: countsOf(w, account, campaign),
     lists: lists.map(([type, sort, after]) => listOf(w, account, campaign, type, sort, after)),

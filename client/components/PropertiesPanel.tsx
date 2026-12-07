@@ -6,14 +6,16 @@ import type { LinkCalls } from "../lib/linkCalls.ts";
 import { linkedFromHeading } from "../lib/linkWords.ts";
 import { editable, heldNameOf, namesLocked, namesOf, textOf, type PageState } from "../lib/pageState.ts";
 import type { PageStore } from "../lib/pageStore.ts";
-import { chipWords, heldNameWords, PAGE_WORDS, whoSeesWords } from "../lib/pageWords.ts";
+import type { SharingState } from "../lib/sharing.ts";
+import { whoSeesWords } from "../lib/audienceWords.ts";
+import { heldNameWords, PAGE_WORDS } from "../lib/pageWords.ts";
 import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
-import { AudienceChip } from "./AudienceChip.tsx";
 import { Button } from "./Button.tsx";
 import { fieldStyle } from "./Field.tsx";
 import { Icon } from "./Icon.tsx";
 import { LinkedFrom } from "./LinkedFrom.tsx";
 import { PagesField } from "./PagesField.tsx";
+import { WhoSeesThis } from "./Sharing.tsx";
 
 /**
  * The properties panel (docs/design/m3-pages.md, sections 5.3 and 8,
@@ -26,9 +28,10 @@ import { PagesField } from "./PagesField.tsx";
  * that link here (LinkedFrom.tsx). The store's
  * `notice` is a refusal that outlives the field it was about, such as one
  * the type no longer has, and `readError` says the read that would tell
- * failed.
+ * failed. **Who sees this** shows the page's audience, and a DM its
+ * history (docs/design/m4-audiences.md, section 5.5).
  */
-export function PropertiesPanel({ store, state, dmCount, calls, role }: { store: PageStore; state: PageState; dmCount: number; calls: LinkCalls; role: Role }) {
+export function PropertiesPanel({ store, state, dmCount, calls, role, sharing }: { store: PageStore; state: PageState; dmCount: number; calls: LinkCalls; role: Role; sharing: SharingState | null }) {
   const [linkedTitle, setLinkedTitle] = useState(linkedFromHeading(null));
   const page = state.server;
   if (page === null) return null;
@@ -64,8 +67,7 @@ export function PropertiesPanel({ store, state, dmCount, calls, role }: { store:
         </Group>
       )}
       <Group title="Who sees this">
-        <AudienceChip kind="only">{chipWords(page.audience)}</AudienceChip>
-        <p style={muted}>{whoSeesWords(page.audience, dmCount)}</p>
+        <WhoSeesThis page={page} words={whoSeesWords(page.audience, dmCount)} state={sharing} />
       </Group>
       <Group title={linkedTitle}>
         <LinkedFrom pageId={page.id} calls={calls} heading={setLinkedTitle} />

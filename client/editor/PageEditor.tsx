@@ -195,8 +195,8 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   const keptBase = useRef<number | null>(restored?.baseRev ?? null);
   // The newest revision this editor has had, from the body it loaded or a session's answers, kept once a session ends.
   // Revisions only rise, so the highest is the one to compare a read with.
-  const known = useRef(latest.bodyRev);
-  known.current = Math.max(known.current, current.page.bodyRev);
+  const known = useRef(revisionOf(latest));
+  known.current = Math.max(known.current, revisionOf(current.page));
   const [mode, setMode] = useState<Mode>(canEdit ? "taking" : "read");
   const [session, setSession] = useState<PageSession | null>(null);
   const [confirming, setConfirming] = useState<"use_newer" | "discard" | null>(null);
@@ -416,7 +416,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     // revision it builds on, so a page that moved on meanwhile meets it as a conflict (M3C-OPUS-7). A copy taken up
     // with edits to send stands in for both: autosave resumes from it instead.
     const kept = stoppedRef.current !== null;
-    const behind = kept || known.current > current.page.bodyRev;
+    const behind = kept || known.current > revisionOf(current.page);
     let stored = surface.state.doc;
     if (behind) {
       try {
@@ -425,7 +425,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
         // The page's body passed the server's check, so this does not happen. The editor's own then stands for it.
       }
     }
-    const rev = kept && keptBase.current !== null ? keptBase.current : behind ? latest.bodyRev : current.page.bodyRev;
+    const rev = kept && keptBase.current !== null ? keptBase.current : behind ? revisionOf(latest) : revisionOf(current.page);
     keptBase.current = null;
     setStopped(null);
     let made: PageSession | null = null;
@@ -549,10 +549,12 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   useEffect(() => {
     if (mode === "taking" || mode === "asking") return;
     const unsaved = (mode === "edit" && !sessionRef.current?.settled()) || stopped !== null;
-    if (!loadsShownBody(latest.bodyRev, Math.max(known.current, sessionRef.current?.revision() ?? 0), unsaved)) return;
+    // A reader's page carries no revision, so each body a read brings shows, as long as nothing unsaved is on screen.
+    const newer = latest.bodyRev === null ? !unsaved && JSON.stringify(latest.body) !== JSON.stringify(current.page.body) : loadsShownBody(latest.bodyRev, Math.max(known.current, sessionRef.current?.revision() ?? 0), unsaved);
+    if (!newer) return;
     serverBody.current = latest.body;
     setCurrent((c) => ({ page: latest, generation: c.generation + 1 }));
-  }, [latest.bodyRev, mode, session, stopped]);
+  }, [latest.bodyRev, latest.body, mode, session, stopped]);
 
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -688,6 +690,16 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       onEditor={(editor) => setSurface(editor === null ? null : { editor, generation: current.generation })}
     />
   );
+}
+
+/**
+ * A page's body revision as this editor compares and saves from it. Only a
+ * writer receives one (docs/design/m4-audiences.md, section 5.3), and a
+ * page without one never saves, so 0 stands in: below every stored
+ * revision, it never makes a read look newer than one this editor had.
+ */
+function revisionOf(page: Page): number {
+  return page.bodyRev ?? 0;
 }
 
 /** Why a page shows read only, for the line over a copy it keeps. */

@@ -61,3 +61,17 @@ export async function requireWriter(tx: Queryable, actor: { account: string; cam
   await writerRole(tx, actor);
   return lockWriter(tx, actor);
 }
+
+/**
+ * Why a write's lock missed a page (docs/design/m4-audiences.md, section 2,
+ * Requests, OPUS-4): Postgres checks a row-locking read against the update
+ * policy, so a page outside W misses there. Read again under R alone, a
+ * page the actor reads answers `403 read_only`, and one they cannot read,
+ * missing or another campaign's `404 not_found`, so a Player at a shared
+ * page's write learns nothing they could not read. Nothing of the page's
+ * revision or trash state is read first, and the answer says none of it.
+ */
+export async function refusedWrite(tx: Queryable, campaignId: string, pageId: string): Promise<HttpError> {
+  const { rowCount } = await tx.query("select 1 from pages p where p.campaign_id = $1 and p.id = $2", [campaignId, pageId]);
+  return rowCount === 1 ? new HttpError(403, "read_only") : new HttpError(404, "not_found");
+}

@@ -63,6 +63,9 @@ export const TWIN_ROUTES = [
   "GET /api/campaigns/:id/trash",
   "HEAD /api/campaigns/:id/trash",
   "DELETE /api/campaigns/:id/trash/:pageId",
+  "POST /api/campaigns/:id/pages/:pageId/audience",
+  "GET /api/campaigns/:id/pages/:pageId/history",
+  "HEAD /api/campaigns/:id/pages/:pageId/history",
 ] as const;
 export type TwinRoute = (typeof TWIN_ROUTES)[number];
 
@@ -236,7 +239,8 @@ export type TwinCase = {
   accounts: Readonly<Record<Account, string>>;
 };
 
-const WRITE_DEVICES = 3;
+/** Enough sessions that none passes `page:writes`' 120 a minute, with each page's sharing among its writes. */
+const WRITE_DEVICES = 5;
 
 const text = (t: string) => ({ type: "text", text: t });
 const mention = (link: string) => ({ type: "pageMention", attrs: { link, text: "a link" } });
@@ -581,10 +585,89 @@ export function assertTwins(a: SeedWorld, b: SeedWorld, account: string | null):
   }
 }
 
+/**
+ * One change to a row the viewer cannot read, made in twin B alone as the
+ * owner between two steps, as RaccoonVTT's random twin test runs a
+ * player's unseen operations between frames (Appendix F, commit 2's As
+ * built): a hidden page retitled, its body rewritten, moved to the trash
+ * or out, or for a page with no owner its audience and readers changed
+ * with a history row beside it, each only where the page stays one the
+ * viewer cannot read. `b` follows the database. Answers what it planted,
+ * for the canaries, or null when no page the viewer cannot read is left.
+ */
+export async function hiddenChange(c: TwinCase, b: SeedWorld, owner: pg.Pool, rand: Rand): Promise<HiddenChange | null> {
+  const v = c.viewer.account;
+  const hidden = b.pages.filter((p) => !readsPage(b, v, p));
+  if (hidden.length === 0) return null;
+  const page = pick(rand, hidden);
+  const stays = (q: Partial<SeedPage>) => !readsPage(b, v, { ...page, ...q });
+  const kinds = ["title", "body", "trash", ...(page.owner === null ? ["audience"] : [])] as const;
+  const kind = pick(rand, kinds);
+  if (kind === "title") {
+    page.title = `${pick(rand, WORDS)} ${tag()}`;
+    await owner.query("update pages set title = $2, title_keys = $3 where id = $1", [page.id, page.title, nameKeys(page.title)]);
+    return { campaign: page.campaign, text: [page.title], ids: [], readers: [] };
+  }
+  if (kind === "body") {
+    const words = `Changed body ${tag()}`;
+    page.body = doc(paragraph(text(words)));
+    page.bodyRev += 1;
+    await owner.query("update pages set body = $2, body_rev = $3 where id = $1", [page.id, JSON.stringify(page.body), page.bodyRev]);
+    return { campaign: page.campaign, text: [words], ids: [], readers: [] };
+  }
+  if (kind === "trash") {
+    const moved = page.trashedAt === null ? { trashedAt: minute(1_100), trashedBy: page.owner ?? c.accounts.wren } : { trashedAt: null, trashedBy: null };
+    if (!stays(moved)) return { campaign: page.campaign, text: [], ids: [], readers: [] };
+    Object.assign(page, moved);
+    await owner.query("update pages set trashed_at = $2, trashed_by = $3 where id = $1", [page.id, page.trashedAt, page.trashedBy]);
+    return { campaign: page.campaign, text: [], ids: [], readers: [] };
+  }
+  const ps = b.members.filter((m) => m.campaign === page.campaign && m.role === "player").map((m) => m.account);
+  const options: Array<Pick<SeedPage, "audience" | "readers">> = [{ audience: "dms", readers: [] }, { audience: "party", readers: [] }];
+  for (let mask = 1; mask < 1 << ps.length; mask++) options.push({ audience: "chosen", readers: ps.filter((_, k) => mask & (1 << k)).sort() });
+  const kept = options.filter((o) => stays(o) && (o.audience !== page.audience || o.readers.join() !== page.readers.join()));
+  if (kept.length === 0) return { campaign: page.campaign, text: [], ids: [], readers: [] };
+  const to = pick(rand, kept);
+  const seq = Math.max(0, ...b.reveals.filter((r) => r.page === page.id).map((r) => r.seq)) + 1;
+  // A time apart from every seeded one, and from any a run's step can hold, since it sits in 2025.
+  const row = { campaign: page.campaign, page: page.id, id: randomUUID(), from: page.audience, fromReaders: page.readers, to: to.audience, toReaders: to.readers, by: c.accounts.wren, seq, at: new Date(BASE + 120 * 60_000 + b.reveals.length * 1_013 + 11) };
+  Object.assign(page, to);
+  await owner.query("update pages set audience = $2, readers = $3 where id = $1", [page.id, page.audience, page.readers]);
+  await owner.query(
+    `insert into reveals (campaign_id, page_id, id, item, from_audience, from_readers, to_audience, to_readers, by_id, seq, at)
+     values ($1, $2, $3, 'page', $4, $5, $6, $7, $8, $9, $10)`,
+    [row.campaign, row.page, row.id, row.from, row.fromReaders, row.to, row.toReaders, row.by, row.seq, row.at],
+  );
+  b.reveals.push(row);
+  // History reads only to the campaign's DMs, and a DM reads every page with no owner, so this row is one the viewer cannot read.
+  return { campaign: page.campaign, text: [], ids: [row.id, row.at.toISOString()], readers: to.readers.filter((r) => r !== v) };
+}
+
+/** What a hidden change planted: text and IDs no answer may hold, and reader IDs no answer of its campaign may hold. */
+export type HiddenChange = { campaign: string; text: string[]; ids: string[]; readers: string[] };
+
+/** Adds what a hidden change planted to the canaries a run checks. */
+export function plant(canaries: Canaries, change: HiddenChange): void {
+  for (const t of change.text) canaries.text.set(t, "text a change between steps wrote to a row the viewer cannot read");
+  for (const id of change.ids) canaries.ids.set(id, "a history row a change between steps wrote");
+  const own = canaries.readers.get(change.campaign) ?? new Map<string, string>();
+  canaries.readers.set(change.campaign, own);
+  for (const r of change.readers) own.set(r, "a reader's account ID a change between steps wrote");
+}
+
 // What a viewer must never receive.
 
-/** A canary's kind: text a page carries, or an ID or time that points at a row. Routes that carry no page content are checked for text alone, since they name members by ID. */
-export type Canaries = { text: Map<string, string>; ids: Map<string, string> };
+/**
+ * A canary's kind: text a page carries, or an ID or time that points at a
+ * row, and by campaign the account IDs in reader lists the viewer may not
+ * read there. Routes that carry no page content are checked for text
+ * alone, since they name members by ID. A reader's ID is a canary only in
+ * the answers of its own campaign's routes, since a member may read
+ * another's ID as a fellow member of another campaign, as a DM reads a
+ * Player's in an audience, and no answer of one campaign's scope can read
+ * another's reader lists.
+ */
+export type Canaries = { text: Map<string, string>; ids: Map<string, string>; readers: Map<string, Map<string, string>> };
 
 function bodyTexts(body: unknown): string[] {
   const out: string[] = [];
@@ -608,9 +691,14 @@ function bodyTexts(body: unknown): string[] {
 export function canariesFor(worlds: readonly SeedWorld[], account: string | null): Canaries {
   const text = new Map<string, string>();
   const ids = new Map<string, string>();
+  const readers = new Map<string, Map<string, string>>();
   for (const w of worlds) {
     for (const p of w.pages) {
-      if (roleOf(w, account, p.campaign) !== "dm") for (const r of p.readers) if (r !== account) ids.set(r, "a reader's account ID");
+      if (roleOf(w, account, p.campaign) !== "dm") {
+        const own = readers.get(p.campaign) ?? new Map<string, string>();
+        readers.set(p.campaign, own);
+        for (const r of p.readers) if (r !== account) own.set(r, "a reader's account ID");
+      }
       if (readsPage(w, account, p)) continue;
       text.set(p.title, "the title of a page it cannot read");
       ids.set(p.id, "the ID of a page it cannot read");
@@ -629,7 +717,7 @@ export function canariesFor(worlds: readonly SeedWorld[], account: string | null
     }
     for (const c of w.campaigns) if (roleOf(w, account, c.id) === null) text.set(c.name, "the name of a campaign it is no member of");
   }
-  return { text, ids };
+  return { text, ids, readers };
 }
 
 // The twins' databases and apps.
@@ -670,6 +758,8 @@ export async function closeTwin(t: Twin | undefined): Promise<void> {
 // The run.
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** The campaign a request's path names, for the reader IDs that are canaries there. */
+const CAMPAIGN_PATH = /^\/api\/campaigns\/([0-9a-f-]{36})(?:[/?]|$)/i;
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const PURGE_MS = PURGE_DAYS * 86_400_000;
 
@@ -763,9 +853,12 @@ export class TwinRun {
     this.#windows[0].push([starts[0], ends[0]]);
     this.#windows[1].push([starts[1], ends[1]]);
     const where = `${this.#label}, step ${step}: ${route} ${path}`;
+    // No catalog route may fail as a server error for any viewer, whatever the rows it meets (commit 2's report, "Leaks found").
+    assert.ok(a.statusCode !== 500 && b.statusCode !== 500, `${where}: no answer is a server error (${a.body} / ${b.body})`);
     this.#same(where, a, b);
-    this.#clean(where, a, "ids");
-    this.#clean(where, b, "ids");
+    const campaign = CAMPAIGN_PATH.exec(path)?.[1]?.toLowerCase() ?? null;
+    this.#clean(where, a, "ids", campaign);
+    this.#clean(where, b, "ids", campaign);
     assert.deepStrictEqual(await slowSpend(this.#b.owner), await slowSpend(this.#a.owner), `${where}: the twins' slow limits spent alike`);
     this.covered.add(route);
     this.outcomes.set(route, [...(this.outcomes.get(route) ?? []), a.statusCode]);
@@ -785,10 +878,11 @@ export class TwinRun {
     this.#clean(`${this.#label}: GET ${path}`, b, "text");
   }
 
-  /** That an answer holds no canary: text alone, or text and IDs. */
-  #clean(where: string, res: Res, kinds: "text" | "ids"): void {
+  /** That an answer holds no canary: text alone, or text and IDs, with the reader IDs of the campaign the request names. */
+  #clean(where: string, res: Res, kinds: "text" | "ids", campaign: string | null = null): void {
     const seen = `${res.body}\n${JSON.stringify(res.headers)}`;
-    for (const map of kinds === "ids" ? [this.#canaries.text, this.#canaries.ids] : [this.#canaries.text]) {
+    const maps = kinds === "ids" ? [this.#canaries.text, this.#canaries.ids, ...(campaign === null ? [] : [this.#canaries.readers.get(campaign) ?? new Map<string, string>()])] : [this.#canaries.text];
+    for (const map of maps) {
       for (const [canary, what] of map) assert.ok(!seen.includes(canary), `${where}: the answer holds ${what} (${canary})`);
     }
   }
@@ -812,6 +906,16 @@ export class TwinRun {
     const w = this.#windows[side][step];
     if (!w) throw new Error(`no step ${step}`);
     return w;
+  }
+
+  /**
+   * Steps' windows set by hand, `[start, end]` on each twin's clock, for
+   * the harness's own tests of the comparison, which then need no request
+   * to last any length of time (M4B-SOL-03).
+   */
+  craftWindows(windows: readonly [ReadonlyArray<readonly [number, number]>, ReadonlyArray<readonly [number, number]>]): void {
+    this.#windows[0].splice(0, Infinity, ...windows[0].map(([x, y]): [number, number] => [x, y]));
+    this.#windows[1].splice(0, Infinity, ...windows[1].map(([x, y]): [number, number] => [x, y]));
   }
 
   /** Two answers compared as two of a step's, for the harness's own tests of what the comparison allows. */
@@ -914,6 +1018,7 @@ export class TwinRun {
     for (let n = 0; n <= most; n++) {
       const [a, b] = await Promise.all([this.#a.app.inject(request(method, path, device, body)), this.#b.app.inject(request(method, path, device, body))]);
       const where = `${this.#label}: ${kind} left on a device, request ${n}`;
+      assert.ok(a.statusCode !== 500 && b.statusCode !== 500, `${where}: no answer is a server error`);
       this.#same(where, a, b);
       if (a.statusCode === 429) return n;
     }
@@ -979,7 +1084,7 @@ const WRITES_PER_DEVICE = 110;
  * session, every route is called over a few pages, since one address's
  * 120 requests a minute must cover the run.
  */
-export async function sweep(run: TwinRun, c: TwinCase, b: SeedWorld, rand: Rand): Promise<void> {
+export async function sweep(run: TwinRun, c: TwinCase, b: SeedWorld, rand: Rand, opts: { between?: (phase: "reads" | "writes") => Promise<void> } = {}): Promise<void> {
   const v = c.viewer;
   const a = c.world;
   const C = c.campaign;
@@ -1009,6 +1114,30 @@ export async function sweep(run: TwinRun, c: TwinCase, b: SeedWorld, rand: Rand)
     madeUp,
   ];
 
+  const placesSent = new Set<string>();
+  /** The campaign's Players, and a Viewer, whom no reader list may name, for the audience route. */
+  const players = [c.accounts.bree, c.accounts.corin];
+  /**
+   * The audience route on a page (docs/design/m4-audiences.md, section
+   * 5.2): the party, chosen Players, a list naming a Viewer, the same
+   * audience twice, and back to the page's own, which for anyone but a DM
+   * of the page are each refused alike, and for a DM each change and its
+   * history row land alike in both twins. With no session, one request.
+   */
+  const share = async (id: string, page: SeedPage | undefined) => {
+    const path = `/api/campaigns/${C}/pages/${id}/audience`;
+    if (narrow) {
+      await run.call("POST /api/campaigns/:id/pages/:pageId/audience", path, writer(), { audience: "party" });
+      return;
+    }
+    const chosen = shuffled(rand, players).slice(0, 1 + Math.floor(rand() * players.length));
+    for (const body of [{ audience: "party" }, { audience: "chosen", readers: chosen }, { audience: "chosen", readers: chosen }, { audience: "chosen", readers: [...chosen, c.accounts.vale] }]) {
+      await run.call("POST /api/campaigns/:id/pages/:pageId/audience", path, writer(), body);
+    }
+    const back = page && page.audience !== "author" ? (page.audience === "chosen" ? { audience: "chosen", readers: page.readers } : { audience: page.audience }) : { audience: "dms" };
+    await run.call("POST /api/campaigns/:id/pages/:pageId/audience", path, writer(), back);
+  };
+
   let device = 0;
   let writes = 0;
   const writer = (): Device => {
@@ -1022,7 +1151,8 @@ export async function sweep(run: TwinRun, c: TwinCase, b: SeedWorld, rand: Rand)
     return d;
   };
 
-  const reads = async (ids: readonly string[]) => {
+  const between = opts.between ?? (async () => {});
+  const reads = async (ids: readonly string[], first: boolean) => {
     const r = v.reads;
     for (const id of narrow ? [C] : [C, C2, madeUpCampaign]) await run.call("GET /api/campaigns/:id", `/api/campaigns/${id}`, r);
     await run.call("HEAD /api/campaigns/:id", `/api/campaigns/${C}`, r);
@@ -1035,18 +1165,22 @@ export async function sweep(run: TwinRun, c: TwinCase, b: SeedWorld, rand: Rand)
       await run.call("GET /api/campaigns/:id/pages/:pageId", `/api/campaigns/${C}/pages/${id}`, r);
       await run.call("GET /api/campaigns/:id/pages/:pageId/preview", `/api/campaigns/${C}/pages/${id}/preview`, r);
       await run.call("GET /api/campaigns/:id/pages/:pageId/linked-from", `/api/campaigns/${C}/pages/${id}/linked-from`, r);
+      await run.call("GET /api/campaigns/:id/pages/:pageId/history", `/api/campaigns/${C}/pages/${id}/history`, r);
+      // Before any route has written, a change to rows the viewer cannot read lands in twin B alone between steps.
+      if (first) await between("reads");
     }
     for (const id of ids.slice(0, narrow ? 1 : 4)) {
       await run.call("HEAD /api/campaigns/:id/pages/:pageId", `/api/campaigns/${C}/pages/${id}`, r);
       await run.call("HEAD /api/campaigns/:id/pages/:pageId/preview", `/api/campaigns/${C}/pages/${id}/preview`, r);
       await run.call("HEAD /api/campaigns/:id/pages/:pageId/linked-from", `/api/campaigns/${C}/pages/${id}/linked-from`, r);
+      await run.call("HEAD /api/campaigns/:id/pages/:pageId/history", `/api/campaigns/${C}/pages/${id}/history`, r);
     }
     for (const id of narrow ? [C] : [C, C2, madeUpCampaign]) await run.call("GET /api/campaigns/:id/trash", `/api/campaigns/${id}/trash`, r);
     await run.call("HEAD /api/campaigns/:id/trash", `/api/campaigns/${C}/trash`, r);
     if (!narrow) for (const id of ofC2) await run.call("GET /api/campaigns/:id/pages/:pageId", `/api/campaigns/${C2}/pages/${id}`, r);
   };
 
-  await reads(targets);
+  await reads(targets, true);
 
   // New pages: two where the viewer may be at their cap, one in the other campaign and one in none.
   const made: string[] = [];
@@ -1059,7 +1193,8 @@ export async function sweep(run: TwinRun, c: TwinCase, b: SeedWorld, rand: Rand)
     const page = pageOf(id);
     const type = (page?.type ?? "person") as PageType;
     const { a: read } = await run.call("GET /api/campaigns/:id/pages/:pageId", `/api/campaigns/${C}/pages/${id}`, v.reads);
-    const baseRev = read.statusCode === 200 ? read.json<{ page: { bodyRev: number } }>().page.bodyRev : 0;
+    // A reader receives no revision (D-261206-15), so a save from one starts from none.
+    const baseRev = read.statusCode === 200 ? (read.json<{ page: { bodyRev: number | null } }>().page.bodyRev ?? 0) : 0;
     const save = (target: string) => {
       const handle = run.known(randomUUID());
       return { baseRev, saveId: run.known(randomUUID()), doc: doc(paragraph(text(`Saved ${tag()} `), mention(handle), text("."))), newLinks: { [handle]: target } };
@@ -1068,7 +1203,9 @@ export async function sweep(run: TwinRun, c: TwinCase, b: SeedWorld, rand: Rand)
     await run.call("POST /api/campaigns/:id/pages/:pageId/body", `/api/campaigns/${C}/pages/${id}/body`, writer(), save(hidden));
     await run.call("POST /api/campaigns/:id/pages/:pageId/body", `/api/campaigns/${C}/pages/${id}/body`, writer(), save(linkTo));
     const key = placeField(type);
-    await run.call("POST /api/campaigns/:id/pages/:pageId/properties", `/api/campaigns/${C}/pages/${id}/properties`, writer(), key ? { fields: { [key]: [{ pageId: placesHidden[i % placesHidden.length]! }] } } : { otherNames: [`Name ${tag()}`] });
+    const placeHidden = placesHidden[i % placesHidden.length]!;
+    if (key) placesSent.add(placeHidden);
+    await run.call("POST /api/campaigns/:id/pages/:pageId/properties", `/api/campaigns/${C}/pages/${id}/properties`, writer(), key ? { fields: { [key]: [{ pageId: placeHidden }] } } : { otherNames: [`Name ${tag()}`] });
     await run.call("POST /api/campaigns/:id/pages/:pageId/properties", `/api/campaigns/${C}/pages/${id}/properties`, writer(), {
       title: `${pick(rand, WORDS)} renamed ${tag()}`,
       otherNames: [`Renamed ${tag()}`],
@@ -1078,12 +1215,26 @@ export async function sweep(run: TwinRun, c: TwinCase, b: SeedWorld, rand: Rand)
     await run.call("DELETE /api/campaigns/:id/trash/:pageId", `/api/campaigns/${C}/trash/${id}`, writer());
     await run.call("DELETE /api/campaigns/:id/pages/:pageId", `/api/campaigns/${C}/pages/${id}`, writer());
     await run.call("POST /api/campaigns/:id/pages/:pageId/restore", `/api/campaigns/${C}/pages/${id}/restore`, writer());
+    await share(id, page);
+    await between("writes");
+  }
+  // Every place the viewer cannot read reaches the properties route, on a page with a place field the viewer writes where there is one, so
+  // each kind of hidden place is answered for (OPUS-8).
+  if (!narrow) {
+    const placeTarget = [...a.pages].find((p) => p.campaign === C && placeField(p.type as PageType) !== null && p.trashedAt === null && writesByRole(a, v.account, p) && readsBoth(p)) ?? a.pages.find((p) => p.campaign === C && placeField(p.type as PageType) !== null)!;
+    const key = placeField(placeTarget.type as PageType)!;
+    for (const place of placesHidden) {
+      if (placesSent.has(place)) continue;
+      placesSent.add(place);
+      await run.call("POST /api/campaigns/:id/pages/:pageId/properties", `/api/campaigns/${C}/pages/${placeTarget.id}/properties`, writer(), { fields: { [key]: [{ pageId: place }] } });
+    }
+    assert.deepEqual([...placesSent].sort(), [...placesHidden].sort(), `${v.label}: every hidden place reached the properties route`);
   }
   for (const id of made) {
     await run.call("POST /api/campaigns/:id/pages/:pageId/properties", `/api/campaigns/${C}/pages/${id}/properties`, writer(), { otherNames: [`Made ${tag()}`], fields: { location: [{ pageId: placeSeen }] } });
   }
 
-  await reads(narrow ? targets : [...targets, ...made]);
+  await reads(narrow ? targets : [...targets, ...made], false);
 
   for (const path of ["/healthz", "/api/config", "/api/account", "/api/sessions", "/api/campaigns", `/api/campaigns/${C}/members`, `/api/campaigns/${C}/invites`, `/api/campaigns/${C2}/members`]) await run.outside(path, v.reads);
 

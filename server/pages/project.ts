@@ -7,12 +7,16 @@ import {
   PAGE_LIST_SIZE,
   PREVIEW_EXCERPT_MAX,
   PURGE_DAYS,
+  HISTORY_MAX,
   type Audience,
   type FieldValue,
+  type HistoryAudience,
+  type HistoryChange,
   type LinkedFromAnswer,
   type LinkMap,
   type MatchAnswer,
   type Page,
+  type PageAudience,
   type PageCounts,
   type PageListRow,
   type PagePreview,
@@ -43,15 +47,14 @@ type PageRow = {
   id: string;
   type: PageType;
   title: string;
-  audience: Audience;
   body: unknown;
-  body_rev: number;
+  body_rev: number | null;
   updated_at: Date;
   trashed: boolean;
   can_edit: boolean;
   trashed_by: string | null;
   purge_at: Date | null;
-};
+} & AudienceRow;
 
 /**
  * W, who writes a page (section 2, Appendix D, and
@@ -69,6 +72,49 @@ export const CAN_EDIT = `coalesce((select hoard_can_write())
          or p.owner_id = (select hoard_account_id())), false)`;
 
 /**
+ * O, who writes a page by role whatever the archive
+ * (docs/design/m4-audiences.md, section 2): the DMs, as the viewer
+ * functions read them, a page with no owner, and its owner their own
+ * only-me page while no preview runs. The trash and its state go to O
+ * alone (D-261206-32), and the body save checks it before anything of the
+ * page's revision (OPUS-26). An expression over `p`.
+ */
+export const WRITES_BY_ROLE = `((p.owner_id is null and (select hoard_viewer_role()) = 'dm')
+       or (p.owner_id = (select hoard_account_id()) and (select hoard_preview()) = ''))`;
+
+/**
+ * A page's audience as its reader may read it (section 5.3), shaped by
+ * `hoard_viewer_role()` in the statement, so the shape follows the viewer
+ * the policies read for: the chosen Players by name for a DM, each a
+ * current Player and so a member, `you` for a chosen Player, and the kind
+ * alone for anyone else. A reader who is no DM never receives a reader's
+ * ID, nor whether anyone else reads it (D-261206-14). Columns over `p`.
+ */
+const AUDIENCE = `p.audience,
+            (select hoard_viewer_role()) = 'dm' as audience_dm,
+            (p.audience = 'chosen' and (select hoard_viewer_role()) = 'player' and (select hoard_viewer_id()) = any(p.readers)) as audience_you,
+            case when (select hoard_viewer_role()) = 'dm' then
+              (select coalesce(json_agg(json_build_object('id', m.account_id, 'displayName', u.display_name) order by u.display_name, m.account_id), '[]'::json)
+                 from campaign_members m join users u on u.id = m.account_id
+                where m.campaign_id = p.campaign_id and m.account_id = any(p.readers))
+            end as audience_readers`;
+
+type AudienceRow = { audience: Audience; audience_dm: boolean; audience_you: boolean; audience_readers: Array<{ id: string; displayName: string }> | null };
+
+function audienceOf(row: AudienceRow): PageAudience {
+  if (row.audience_dm) return { kind: row.audience, readers: row.audience_readers ?? [] };
+  if (row.audience_you) return { kind: "chosen", you: true };
+  return { kind: row.audience };
+}
+
+/** A page's audience alone, as the audience route answers it, or null when the scope reads no such page. */
+export async function projectAudience(q: Queryable, campaignId: string, pageId: string): Promise<PageAudience | null> {
+  const { rows } = await q.query<AudienceRow>(`select ${AUDIENCE} from pages p where p.campaign_id = $1 and p.id = $2`, [campaignId, pageId]);
+  const row = rows[0];
+  return row ? audienceOf(row) : null;
+}
+
+/**
  * Who moved a trashed page there, by display name while they are still a
  * member of its campaign, as every member reads in the member list, else
  * null for "a former member" (section 5.10, Appendix G). An expression
@@ -82,9 +128,13 @@ const PURGE_AT = `p.trashed_at + interval '${PURGE_DAYS} days'`;
 
 /** A page as its reader receives it, or null when the scope reads no such page in this campaign: missing, unreadable or another campaign's alike. */
 export async function projectPage(q: Queryable, campaignId: string, pageId: string): Promise<Page | null> {
+  // `bodyRev` goes only with `canEdit`, and the trash's state only to O, each decided in the statement, so neither
+  // leaves the database for anyone else (section 5.3, D-261206-15, D-261206-32).
   const { rows } = await q.query<PageRow>(
-    `select p.id, p.type, p.title, p.audience, p.body, p.body_rev, p.updated_at, p.trashed_at is not null as trashed, ${CAN_EDIT} as can_edit,
-            ${TRASHED_BY} as trashed_by, ${PURGE_AT} as purge_at
+    `select p.id, p.type, p.title, p.body, case when ${CAN_EDIT} then p.body_rev end as body_rev, p.updated_at,
+            p.trashed_at is not null as trashed, ${CAN_EDIT} as can_edit,
+            case when ${WRITES_BY_ROLE} then ${TRASHED_BY} end as trashed_by, case when ${WRITES_BY_ROLE} then ${PURGE_AT} end as purge_at,
+            ${AUDIENCE}
        from pages p where p.campaign_id = $1 and p.id = $2`,
     [campaignId, pageId],
   );
@@ -94,7 +144,7 @@ export async function projectPage(q: Queryable, campaignId: string, pageId: stri
     id: row.id,
     type: row.type,
     title: row.title,
-    audience: row.audience,
+    audience: audienceOf(row),
     fields: await projectFields(q, campaignId, pageId),
     body: row.body,
     bodyRev: row.body_rev,
@@ -147,18 +197,50 @@ export async function projectLinks(q: Queryable, campaignId: string, pageId: str
 }
 
 /**
- * The trash (section 5.10): the trashed pages the reader can read, newest
- * first, then by ID, each with who moved it there and when the purge
- * deletes it for good.
+ * The trash (section 5.10): the trashed pages the reader writes by role, O,
+ * newest first, then by ID, each with who moved it there and when the
+ * purge deletes it for good. R already reads a trashed page only to O, and
+ * the filter says so here too, so a Player's trash holds only their own
+ * (docs/design/m4-audiences.md, sections 2 and 5.3, D-261206-32).
  */
 export async function projectTrash(q: Queryable, campaignId: string): Promise<TrashRow[]> {
   const { rows } = await q.query<{ id: string; title: string; type: PageType; trashed_at: Date; trashed_by: string | null; purge_at: Date }>(
     `select p.id, p.title, p.type, p.trashed_at, ${TRASHED_BY} as trashed_by, ${PURGE_AT} as purge_at
-       from pages p where p.campaign_id = $1 and p.trashed_at is not null
+       from pages p where p.campaign_id = $1 and p.trashed_at is not null and ${WRITES_BY_ROLE}
       order by p.trashed_at desc, p.id desc`,
     [campaignId],
   );
   return rows.map((r) => ({ id: r.id, title: r.title, type: r.type, trashedAt: r.trashed_at.toISOString(), trashedBy: r.trashed_by, purgeAt: r.purge_at.toISOString() }));
+}
+
+/** Who an account is in a campaign's history: their display name while they are still a member of it, else null. An expression over an account ID and `r`. */
+const MEMBER_NAME = (id: string) => `(select u.display_name from campaign_members m join users u on u.id = m.account_id
+                                       where m.campaign_id = r.campaign_id and m.account_id = ${id})`;
+
+/** A history row's reader list, each ID with its name while a member, in the order stored. An expression over `r`. */
+const HISTORY_READERS = (column: "from_readers" | "to_readers") =>
+  `(select coalesce(json_agg(json_build_object('id', x.id, 'displayName', ${MEMBER_NAME("x.id")}) order by x.n), '[]'::json)
+      from unnest(r.${column}) with ordinality as x (id, n))`;
+
+/**
+ * A page's history for a DM (docs/design/m4-audiences.md, section 5.5):
+ * its changes of audience, newest first by `seq`, the order they took the
+ * page's lock (OPUS-30), at most 500, each with who made it and the
+ * Players on each side by name while they are still members, else null
+ * for "a former member". History reads only to a DM, as its read policy
+ * says, and the page under R. Null when the scope reads no such page.
+ */
+export async function projectHistory(q: Queryable, campaignId: string, pageId: string): Promise<HistoryChange[] | null> {
+  const { rowCount } = await q.query("select 1 from pages p where p.campaign_id = $1 and p.id = $2", [campaignId, pageId]);
+  if (rowCount !== 1) return null;
+  const { rows } = await q.query<{ id: string; item: "page"; at: Date; by: string | null; from_audience: Audience; to_audience: Audience; from_readers: HistoryAudience["readers"]; to_readers: HistoryAudience["readers"] }>(
+    `select r.id, r.item, r.at, ${MEMBER_NAME("r.by_id")} as by, r.from_audience, r.to_audience,
+            ${HISTORY_READERS("from_readers")} as from_readers, ${HISTORY_READERS("to_readers")} as to_readers
+       from reveals r where r.campaign_id = $1 and r.page_id = $2 and r.item = 'page'
+      order by r.seq desc limit ${HISTORY_MAX}`,
+    [campaignId, pageId],
+  );
+  return rows.map((r) => ({ id: r.id, item: r.item, at: r.at.toISOString(), by: r.by, from: { kind: r.from_audience, readers: r.from_readers }, to: { kind: r.to_audience, readers: r.to_readers } }));
 }
 
 /**

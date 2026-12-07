@@ -1,20 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ApiError } from "./api.ts";
-import { bytesWords, changedWords, changeTypeWords, chipWords, dayOneHint, fieldGoneWords, markedNameWords, markOf, newOfTypeWords, newPageAudienceWords, pageCountWords, pageReadWords, pageRefusal, statusWords, titleProblemWords, whoSeesWords } from "./pageWords.ts";
+import { bytesWords, changedWords, changeTypeWords, chipWords, dayOneHint, fieldGoneWords, markedNameWords, markOf, newOfTypeWords, newPageAudienceWords, pageCountWords, pageReadWords, pageRefusal, statusWords, titleProblemWords } from "./pageWords.ts";
 
 /** The page screens' words (docs/design/m3-pages.md, Appendix G). */
 
-test("the audience's words: Only you for a DM page, naming the other DMs when there are any, and Only me for a Player's", () => {
+test("a new page's audience: Only you for a DM page, naming the other DMs when there are any, and Only me for a Player's", () => {
   assert.deepEqual([chipWords("dms"), chipWords("author")], ["Only you", "Only me"]);
-  assert.equal(whoSeesWords("dms", 1), "Only you see this page.");
-  assert.equal(whoSeesWords("dms", 2), "Only you and the other DMs see this page.");
-  assert.equal(whoSeesWords("author", 3), "Only you see this page. Not even the DM sees it.");
   assert.equal(newPageAudienceWords("dm", 1), "Only you see a new page.");
   assert.equal(newPageAudienceWords("dm", 2), "Only you and the other DMs see a new page.");
   assert.equal(newPageAudienceWords("player", 2), "Only you see a new page. Not even the DM sees it.");
-  assert.equal(dayOneHint(1), "Only you see a new page. Type @ and a new name on any page to add one as you write.");
-  assert.equal(dayOneHint(2), "Only you and the other DMs see a new page. Type @ and a new name on any page to add one as you write.");
+  assert.equal(dayOneHint(1), "Only you see a new page. Share it from the chip under its title when the party should read it.");
+  assert.equal(dayOneHint(2), "Only you and the other DMs see a new page. Share it from the chip under its title when the party should read it.");
 });
 
 test("a title's refusals, a list's words and a marked name", () => {

@@ -2,7 +2,7 @@ import type { Account, FinishSignUpInput, InviteSignUpInput, LinkInfo, LinkKind,
 import { isApiErrorCode, type ApiErrorCode } from "#shared/apiErrors.ts";
 import type { Campaign, CampaignInvite, CampaignListing, CampaignMember, InviteByEmailInput, InvitePreview, InvitePreviewInput, JoinCampaignInput, MadeInvite, MembersAnswer, NewInviteInput, Role } from "#shared/campaigns.ts";
 import type { SaveBodyAnswer, SaveBodyInput } from "#shared/editor/save.ts";
-import { PAGE_SESSION_HEADER, type LinkedFromAnswer, type LinkMap, type MatchAnswer, type MatchInput, type NewPageInput, type Page, type PageCounts, type PageListRow, type PagePreview, type PageProperties, type PageSort, type PropertiesInput, type TrashRow } from "#shared/pages.ts";
+import { PAGE_SESSION_HEADER, type AudienceAnswer, type AudienceInput, type HistoryAnswer, type LinkedFromAnswer, type LinkMap, type MatchAnswer, type MatchInput, type NewPageInput, type Page, type PageCounts, type PageListRow, type PagePreview, type PageProperties, type PageSort, type PropertiesInput, type TrashRow } from "#shared/pages.ts";
 import type { PageType } from "#shared/pageTypes.ts";
 
 /**
@@ -394,4 +394,19 @@ export async function listTrash(session: string, campaignId: string): Promise<Tr
 /** **Delete now**: deletes a trashed page for good, and links to it become plain text. A page out of the trash answers `409 not_in_trash`. */
 export function deletePageForGood(session: string, campaignId: string, pageId: string): Promise<void> {
   return request("DELETE", `/api/campaigns/${encodeURIComponent(campaignId)}/trash/${encodeURIComponent(pageId)}`, undefined, bound(session));
+}
+
+/**
+ * Shares a page with the party or chosen Players, hides it again, or undoes
+ * either (docs/design/m4-audiences.md, section 5.2), which answers the
+ * page's audience as its DM now reads it. The same audience twice changes
+ * nothing.
+ */
+export async function changeAudience(session: string, campaignId: string, pageId: string, body: AudienceInput): Promise<AudienceAnswer["audience"]> {
+  return (await request<AudienceAnswer>("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/audience`, body, bound(session))).audience;
+}
+
+/** A page's changes of audience, newest first, for its DMs (section 5.5). */
+export async function getPageHistory(session: string, campaignId: string, pageId: string): Promise<HistoryAnswer["changes"]> {
+  return (await request<HistoryAnswer>("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/history`, undefined, bound(session))).changes;
 }

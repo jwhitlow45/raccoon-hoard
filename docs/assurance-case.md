@@ -892,7 +892,19 @@ The app follows the classic principles of Saltzer and Schroeder:
   in flight, and a write that starts after one is refused
   ([writer.ts](../server/pages/writer.ts),
   [pages.ts](../server/pages/pages.ts),
-  [tests](../server/http/pages.itest.ts)). Fields and links follow
+  [tests](../server/http/pages.itest.ts)). A write to a page its asker
+  reads but does not write answers `403 read_only`, and one they cannot
+  read `404 not_found`, decided before the page's revision or trash state
+  is read: each write path's lock misses a page outside the write policy
+  and reads it again under the read policy alone, and the body save checks
+  who writes the page by role before it looks for a save already applied,
+  so a Player's save on a page shared with them answers the same at any
+  revision and carries no revision back
+  ([writer.ts](../server/pages/writer.ts),
+  [body.ts](../server/pages/body.ts),
+  [trash.ts](../server/pages/trash.ts),
+  [tests](../server/http/audiences.itest.ts), OPUS-4 and OPUS-26 in
+  [m4-audiences.md](design/m4-audiences.md#2-row-level-security)). Fields and links follow
   their page's rights, and the app's database role cannot change a page's
   campaign, owner or maker, or a link's source or target, after the
   insert. It changes a page's audience and readers only where it writes
@@ -914,6 +926,21 @@ The app follows the classic principles of Saltzer and Schroeder:
   [tests](../server/pages/history.itest.ts),
   [random checks](../server/pages/access.prop.itest.ts),
   [D-261206-3](design/m4-audiences.md#15-decisions)).
+- Every change of a page's audience goes through one module, which writes
+  the change and its history row in one transaction, under the campaign's
+  lock in shared mode, the page's row lock and the note's lock order, and
+  a source test fails any other file that writes an audience, a reader list
+  or a history row. Only a DM who writes the page changes it: a Player at
+  a page shared with them meets `403 read_only`, and an only-me page keeps
+  its owner's audience. Each reader it names is read again under the lock
+  as a current Player of the campaign, or the change answers `409
+  readers_changed` with those IDs, so a share that waited behind a removal
+  is refused. The same audience sent twice records one change, a change
+  moves neither the page's time nor its revision, and hiding a page never
+  waits for space ([audiences.ts](../server/audiences/audiences.ts),
+  [source test](../server/audiences/source.test.ts),
+  [tests](../server/http/audiences.itest.ts),
+  [m4-audiences.md](design/m4-audiences.md#52-sharing-a-page-and-hiding-it-again)).
 - A reader list holds only current Players of its page's campaign, each
   once. The database refuses any other ID a write puts in a list, a
   Viewer's, a DM's, a stranger's or another campaign's member's, so no
@@ -1058,15 +1085,32 @@ itself, these must not leak:
   answers as a missing one ([project.ts](../server/pages/project.ts),
   [tests](../server/http/pages.itest.ts)).
 - **Timestamps.** A page's "edited" time for a viewer is the newest change
-  among the parts they can read.
+  among the parts they can read. A change of its audience moves no time,
+  and a page's body revision goes only to those who may write it, so a
+  reader never sees a number move for a change they cannot see
+  ([project.ts](../server/pages/project.ts),
+  [tests](../server/http/audiences.itest.ts),
+  [D-261206-15](design/m4-audiences.md#15-decisions)).
+- **Who else reads a page.** A DM reads a page's chosen Players by name. A
+  chosen Player reads only that the page is shared with them, never who
+  else reads it, and anyone else its audience's kind alone, each shaped in
+  the statement by the viewer the policies read for. A page in the trash,
+  and when it goes for good, read only to those who write it by role
+  ([project.ts](../server/pages/project.ts),
+  [random checks](../server/pages/project.prop.itest.ts),
+  [D-261206-14 and D-261206-32](design/m4-audiences.md#15-decisions)).
 - **Notifications, digests and emails**, built through the projection when
   they are sent.
 - **History**, per audience as exploration.md's
   [rule 6](design/exploration.md#rules) sets out. A secret's text lives in
   its own document, so it never sits in the history of the page that shows
   it. The changes of a page's audience read to its campaign's DMs alone,
-  and no preview reads them ([schema.sql](../db/schema.sql),
-  [tests](../server/pages/history.itest.ts)).
+  and no preview reads them. A page's history route answers anyone but a
+  DM `403 dm_only` before it reads the page, and names each Player and the
+  DM who made a change only while they are still members
+  ([schema.sql](../db/schema.sql),
+  [tests](../server/pages/history.itest.ts),
+  [route tests](../server/http/audiences.itest.ts)).
 - **View as**, which uses the same server path as the player's own device,
   minus that player's "only me" notes and journal.
 - **Exports and printouts.** A member's export is their own projection. A

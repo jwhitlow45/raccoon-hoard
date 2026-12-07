@@ -202,8 +202,102 @@ export const EMPTY_BODY = { type: "doc", content: [{ type: "paragraph" }] } as c
  */
 export const PAGE_SESSION_HEADER = "x-hoard-session";
 
-/** Who reads and writes a page before milestone 4: every DM (`dms`, **Only you**), or its owner alone (`author`, **Only me**) (section 5.1, D-261202-1). */
-export type Audience = "dms" | "author";
+/**
+ * Who reads a page besides its writers (docs/design/m4-audiences.md,
+ * section 1, D-261206-2): a DM's page is every DM's (`dms`, **Only you**),
+ * the party's (`party`, **The party**) or chosen Players' (`chosen`,
+ * **Shared with Bree**), and a Player's own page is theirs alone (`author`,
+ * **Only me**).
+ */
+export const AUDIENCES = ["author", "dms", "party", "chosen"] as const;
+export type Audience = (typeof AUDIENCES)[number];
+
+/** The audience a new page starts with, its maker's narrowest: `dms` for a DM, `author` for a Player (section 5.1, D-261202-1). */
+export type MadeAudience = Extract<Audience, "dms" | "author">;
+
+/** A Player a DM's page is shared with, as a DM reads the list. */
+export type AudienceReader = { id: string; displayName: string };
+
+/**
+ * A page's audience as its reader receives it (docs/design/m4-audiences.md,
+ * section 5.3), shaped by who reads: a DM gets the chosen Players by name,
+ * `readers`, empty for any other audience, a chosen Player `you` and never
+ * the other readers (D-261206-14), and anyone else the kind alone.
+ */
+export type PageAudience = { kind: Audience; readers?: AudienceReader[]; you?: true };
+
+/** The audiences a DM may give a page through the audience route: the narrowest, the party's, or chosen Players'. */
+export const SHARED_AUDIENCES = ["dms", "party", "chosen"] as const;
+export type SharedAudience = (typeof SHARED_AUDIENCES)[number];
+
+/** The most Players a page is shared with, the largest `MEMBERS_PER_CAMPAIGN` allows (docs/design/m4-audiences.md, section 7). */
+export const READERS_MAX = 500;
+
+/**
+ * `POST .../pages/:pageId/audience` (docs/design/m4-audiences.md, section
+ * 5.2): the audience the page should have, with its Players for `chosen`,
+ * as account IDs in any order and any case. Readers go with `chosen`
+ * alone, at least one, and no other audience names any.
+ */
+export const AudienceBody = z
+  .object({
+    audience: z.enum(SHARED_AUDIENCES),
+    readers: z
+      .array(
+        z
+          .string()
+          .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)
+          .transform((id) => id.toLowerCase()),
+      )
+      .max(READERS_MAX)
+      .optional(),
+  })
+  .refine((body) => (body.audience === "chosen") === (body.readers !== undefined && body.readers.length > 0), { message: "chosen Players go with chosen alone", path: ["readers"] });
+export type AudienceInput = z.input<typeof AudienceBody>;
+
+/** An audience as the audience route and history compare them: its kind and its Players' IDs, sorted, empty unless `chosen`. */
+export type AudienceIds = { kind: Audience; readers: readonly string[] };
+
+/**
+ * Whether a change of audience lets anyone read the page who did not
+ * (docs/design/m4-audiences.md, section 5.2): the party from anything
+ * narrower, chosen Players from only you, or a Player not chosen before.
+ * A change that also takes someone away, from Bree to Corin, still widens.
+ * Chosen Players read the party's pages already, so the party to chosen
+ * Players widens for no one.
+ */
+export function widens(from: AudienceIds, to: AudienceIds): boolean {
+  if (to.kind === "party") return from.kind !== "party";
+  if (to.kind !== "chosen") return false;
+  if (from.kind === "chosen") return to.readers.some((r) => !from.readers.includes(r));
+  return from.kind !== "party";
+}
+
+/** Whether a change of audience takes the page from anyone who read it: the reverse of `widens()`. */
+export function narrows(from: AudienceIds, to: AudienceIds): boolean {
+  return widens(to, from);
+}
+
+/** The audience route's answer: the page's audience as its DM now reads it. */
+export type AudienceAnswer = { audience: PageAudience };
+
+/** An audience as a change of it recorded it, each Player by display name while still a member of the campaign, else null for "a former member". */
+export type HistoryAudience = { kind: Audience; readers: Array<{ id: string; displayName: string | null }> };
+
+/**
+ * One change of a page's audience, as its history lists it for a DM
+ * (docs/design/m4-audiences.md, section 5.5): when, who made it, by display
+ * name while still a member of the campaign, else null, and the audience
+ * before and after. `item` is `page` until milestone 4c's secrets and
+ * true values.
+ */
+export type HistoryChange = { id: string; item: "page"; at: string; by: string | null; from: HistoryAudience; to: HistoryAudience };
+
+/** `GET .../pages/:pageId/history`: a page's changes of audience, newest first, at most 500. */
+export type HistoryAnswer = { changes: HistoryChange[] };
+
+/** The most changes a page's history keeps and lists (docs/design/m4-audiences.md, section 7). */
+export const HISTORY_MAX = 500;
 
 /** A field's stored value, as its kind shapes it. */
 export type FieldValue = string | number | string[] | Array<{ link: string; text: string }>;
@@ -219,22 +313,29 @@ export type Page = {
   id: string;
   type: PageType;
   title: string;
-  audience: Audience;
+  audience: PageAudience;
   /** `{key: value}` for each field with a value, Other names as `other_names`. */
   fields: Record<string, FieldValue>;
   body: unknown;
-  bodyRev: number;
+  /**
+   * The body's revision, for its writers alone: null unless `canEdit`, so a
+   * reader never sees a revision move for a change they cannot see
+   * (docs/design/m4-audiences.md, section 5.3, D-261206-15).
+   */
+  bodyRev: number | null;
   links: LinkMap;
   /** ISO 8601. */
   updatedAt: string;
-  /** Whether the reader may write it: a DM's `dms` page or a member's own only-me page, in an open campaign, as a Viewer never does. */
+  /** Whether the reader may write it now: a DM a page with no owner, whatever its audience, and a member their own only-me page, in an open campaign, as a Viewer never does. */
   canEdit: boolean;
   trashed: boolean;
   /**
    * While the page is in the trash: who moved it there, by display name
    * while they are still a member of the campaign, else null for "a former
    * member", and when the purge deletes it for good, 30 days after it went
-   * (section 5.10). Null outside the trash.
+   * (section 5.10). Null outside the trash, and for anyone but the page's
+   * writers by role, who alone read it there (docs/design/m4-audiences.md,
+   * D-261206-32).
    */
   trash: { by: string | null; purgeAt: string } | null;
 };

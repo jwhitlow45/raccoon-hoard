@@ -1,0 +1,208 @@
+import type { CampaignMember } from "#shared/campaigns.ts";
+import type { AudienceIds, AudienceInput, HistoryChange, PageAudience } from "#shared/pages.ts";
+import { ApiError } from "./api.ts";
+import { AUDIENCE_WORDS, doneWords, pickedGoneWords, undoneWords, type Names } from "./audienceWords.ts";
+import { pageReadWords, pageRefusal } from "./pageWords.ts";
+
+/*
+ * Sharing a page and hiding it again, as one page screen does it
+ * (docs/design/m4-audiences.md, sections 5.2 and 5.5): the DM's change of
+ * audience through the audience route, the line it leaves by the chip with
+ * **Undo**, which sends the audience before as a change of its own, the
+ * page's history, read again after each change, and the campaign's
+ * Players for the picker. Only a DM who writes the page uses it, and the
+ * server decides every change again under its lock.
+ */
+
+/** What the screen shows of sharing. */
+export type SharingState = {
+  /** A change out now, so a second tap sends nothing. */
+  busy: boolean;
+  /** The line a change left, and the audience **Undo** sends back, or null after an undo. */
+  notice: { words: string; undo: AudienceIds | null } | null;
+  /** Why the last change was refused, in words. */
+  error: string | null;
+  /** The page's history, newest first, while it was read, else null. */
+  history: readonly HistoryChange[] | null;
+  /** Why the history's last read failed. */
+  historyError: string | null;
+  /** The campaign's Players by display name, once read, for the picker's boxes. */
+  players: readonly CampaignMember[] | null;
+  playersError: string | null;
+};
+
+/** How sharing reaches the server, each call under the page screen's session (client/lib/api.ts). */
+export type SharingTransport = {
+  change: (body: AudienceInput) => Promise<PageAudience>;
+  history: () => Promise<readonly HistoryChange[]>;
+  members: () => Promise<readonly CampaignMember[]>;
+};
+
+export type SharingDeps = {
+  transport: SharingTransport;
+  /** The page's audience as the screen shows it now, in a DM's shape. */
+  audience: () => PageAudience | null;
+  /** The page's title, for the words. */
+  title: () => string;
+  /** Shows the audience a change answered, with a read of the page behind it (the page store's `audience` event). */
+  changed: (audience: PageAudience) => void;
+  /** A refusal that means the page or the campaign changed: the page and the campaign read again and show why. */
+  moved: () => void;
+  /** Whether an answer still belongs to the sign-in and the screen it was asked under. */
+  stands: () => boolean;
+  /** A refusal that means the account is signed out. */
+  signedOut: () => void;
+};
+
+/** An audience in the form a change compares and sends: its kind and its Players' IDs, sorted. */
+export function idsOf(audience: PageAudience): AudienceIds {
+  return { kind: audience.kind, readers: (audience.readers ?? []).map((r) => r.id).sort() };
+}
+
+/** The request a change sends for an audience. */
+export function bodyOf(to: AudienceIds): AudienceInput {
+  if (to.kind === "author") throw new Error("an only-me page's audience is its owner's");
+  return to.kind === "chosen" ? { audience: "chosen", readers: [...to.readers] } : { audience: to.kind };
+}
+
+/** Each account's display name the picker and the page's own readers know of. */
+export function namesFrom(audience: PageAudience | null, players: readonly CampaignMember[] | null): Map<string, string> {
+  const names = new Map<string, string>();
+  for (const r of audience?.readers ?? []) names.set(r.id, r.displayName);
+  for (const p of players ?? []) names.set(p.accountId, p.displayName);
+  return names;
+}
+
+/** The refusals that mean the page or the campaign changed under the screen, which then reads both again. */
+const MOVED = ["not_found", "read_only", "campaign_archived", "page_in_trash"];
+
+/**
+ * One page screen's sharing, as an external store for React
+ * (`useSyncExternalStore`). Answers that arrive after the screen's
+ * sign-in ended, or out of order for the history, are dropped.
+ */
+export class Sharing {
+  #state: SharingState = { busy: false, notice: null, error: null, history: null, historyError: null, players: null, playersError: null };
+  readonly #listeners = new Set<() => void>();
+  readonly #deps: SharingDeps;
+  /** Raised by each history read, so only the newest answer shows. */
+  #historyAsk = 0;
+  #ended = false;
+
+  constructor(deps: SharingDeps) {
+    this.#deps = deps;
+  }
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  };
+
+  readonly snapshot = (): SharingState => this.#state;
+
+  #set(next: Partial<SharingState>): void {
+    if (this.#ended) return;
+    this.#state = { ...this.#state, ...next };
+    for (const listener of this.#listeners) listener();
+  }
+
+  /** The screen closed: nothing more shows. */
+  end(): void {
+    this.#ended = true;
+    this.#listeners.clear();
+  }
+
+  /** Reads the page's history again. Only the newest read's answer shows. */
+  async readHistory(): Promise<void> {
+    const ask = ++this.#historyAsk;
+    try {
+      const history = await this.#deps.transport.history();
+      if (ask === this.#historyAsk && this.#deps.stands()) this.#set({ history, historyError: null });
+    } catch (err) {
+      if (ask !== this.#historyAsk || !this.#deps.stands()) return;
+      this.#set({ historyError: pageReadWords(err) });
+    }
+  }
+
+  /** Reads the campaign's Players for the picker, again each time it opens, so a Player who left is not offered. */
+  async readPlayers(): Promise<void> {
+    try {
+      const members = await this.#deps.transport.members();
+      if (this.#deps.stands()) this.#set({ players: members.filter((m) => m.role === "player"), playersError: null });
+    } catch (err) {
+      if (this.#deps.stands()) this.#set({ playersError: pageReadWords(err) });
+    }
+  }
+
+  /** Clears the line by the chip, as when the picker opens again. */
+  dismiss(): void {
+    this.#set({ notice: null, error: null });
+  }
+
+  /**
+   * Changes the page's audience to `to`. True when the change was stored
+   * or the page already had it, so the picker closes. The line it leaves
+   * says what changed, with **Undo** back to the audience before.
+   */
+  async share(to: AudienceIds): Promise<boolean> {
+    const before = this.#deps.audience();
+    if (this.#state.busy || before === null) return false;
+    const from = idsOf(before);
+    const names: Names = namesFrom(before, this.#state.players);
+    return this.#send(to, () => ({ words: doneWords(from, to, names), undo: from }));
+  }
+
+  /** **Undo**: sends the audience before the last change, as a change of its own, with its own history row. */
+  async undo(): Promise<boolean> {
+    const back = this.#state.notice?.undo;
+    if (this.#state.busy || back === undefined || back === null) return false;
+    return this.#send(back, () => ({ words: undoneWords(this.#deps.title()), undo: null }));
+  }
+
+  async #send(to: AudienceIds, notice: () => { words: string; undo: AudienceIds | null }): Promise<boolean> {
+    const names = namesFrom(this.#deps.audience(), this.#state.players);
+    this.#set({ busy: true, error: null });
+    try {
+      const audience = await this.#deps.transport.change(bodyOf(to));
+      if (!this.#deps.stands()) return false;
+      const words = notice();
+      this.#deps.changed(audience);
+      this.#set({ busy: false, notice: words });
+      void this.readHistory();
+      return true;
+    } catch (err) {
+      if (!this.#deps.stands()) return false;
+      this.#set({ busy: false, error: this.#refusal(err, names) });
+      if (err instanceof ApiError && err.code === "no_session") this.#deps.signedOut();
+      else if (err instanceof ApiError && err.code === "readers_changed") void this.readPlayers();
+      else if (err instanceof ApiError && MOVED.includes(err.code ?? "")) this.#deps.moved();
+      return false;
+    }
+  }
+
+  #refusal(err: unknown, names: Names): string {
+    if (err instanceof ApiError && err.code === "readers_changed") {
+      const ids = Array.isArray(err.detail.ids) ? err.detail.ids.filter((id): id is string => typeof id === "string") : [];
+      return pickedGoneWords(ids, names);
+    }
+    if (err instanceof ApiError && err.code === "read_only") return AUDIENCE_WORDS.readOnly;
+    return pageRefusal(err, { change: true });
+  }
+}
+
+/** Where the picker stands from 1,024 px: its top and left edges and its tallest, in CSS pixels. */
+export type PickerPlace = { top: number; left: number; maxHeight: number };
+
+/**
+ * The picker as a popover (docs/design/m4-audiences.md, section 8): under
+ * the chip, its left edge at the chip's, and kept `margin` inside the
+ * window. Content taller than the room under the chip moves it up, over
+ * the chip if it must, so the whole picker shows without scrolling when
+ * the window holds it, and scrolls inside the window when it does not.
+ */
+export function pickerPlace(chip: { bottom: number; left: number }, contentHeight: number, view: { width: number; height: number }, width: number, margin: number): PickerPlace {
+  const shown = Math.min(width, view.width - 2 * margin);
+  const left = Math.max(margin, Math.min(chip.left, view.width - shown - margin));
+  const top = Math.max(margin, Math.min(chip.bottom + margin / 2, view.height - margin - contentHeight));
+  return { top, left, maxHeight: view.height - margin - top };
+}

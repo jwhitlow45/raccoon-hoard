@@ -187,10 +187,10 @@ describe("making a page", () => {
     assert.deepEqual(Object.keys(page).sort(), ["audience", "body", "bodyRev", "canEdit", "fields", "id", "links", "title", "trash", "trashed", "type", "updatedAt"]);
     assert.deepEqual(
       { ...page, id: "", updatedAt: "" },
-      { id: "", type: "place", title: `Caf\u00e9 Noir ${tag}`, audience: "dms", fields: {}, body: { type: "doc", content: [{ type: "paragraph" }] }, bodyRev: 0, links: {}, updatedAt: "", canEdit: true, trashed: false, trash: null },
+      { id: "", type: "place", title: `Caf\u00e9 Noir ${tag}`, audience: { kind: "dms", readers: [] }, fields: {}, body: { type: "doc", content: [{ type: "paragraph" }] }, bodyRev: 0, links: {}, updatedAt: "", canEdit: true, trashed: false, trash: null },
     );
     const mine = await made(player, campaign, "character");
-    assert.equal(mine.audience, "author");
+    assert.deepEqual(mine.audience, { kind: "author" });
     const rows = await pageRows(campaign);
     assert.deepEqual(
       rows.map((r) => [r.audience, r.owner_id]),
@@ -253,7 +253,7 @@ describe("making a page", () => {
       await holder.query("commit");
       const res = await pending;
       assert.equal(res.statusCode, 201, res.body);
-      assert.equal(res.json<{ page: Page }>().page.audience, "dms");
+      assert.deepEqual(res.json<{ page: Page }>().page.audience, { kind: "dms", readers: [] });
     } finally {
       holder.release();
     }
@@ -692,14 +692,14 @@ describe("byte budgets", () => {
     assert.deepEqual(full.json(), { error: "page_space", max: TIGHT.PAGE_BYTES_DMS, cap: "campaign" });
     assert.deepEqual((await properties(dm, campaign, dmPage.id, { fields: { status: "dead" } }, tight)).json(), { error: "page_space", max: TIGHT.PAGE_BYTES_DMS, cap: "campaign" });
     assert.equal((await properties(dm, campaign, dmPage.id, { title: canary() }, tight)).statusCode, 200, "a title counts no bytes");
-    assert.equal((await made(other, campaign, "person", canary(), tight)).audience, "author");
+    assert.deepEqual((await made(other, campaign, "person", canary(), tight)).audience, { kind: "author" });
     // The Player's own bytes over theirs: a growth is refused, a shrink and a change of the same size pass.
     await insertPage(owner, { campaign, owner: player.id, title: "Big", textBytes: TIGHT.PAGE_BYTES_PER_PLAYER });
     assert.deepEqual((await properties(player, campaign, mine.id, { fields: { status: "dead" } }, tight)).json(), { error: "page_space", max: TIGHT.PAGE_BYTES_PER_PLAYER, cap: "player" });
     assert.equal((await properties(player, campaign, mine.id, { otherNames: [canary("Vell")] }, tight)).statusCode, 200, "the same size");
     assert.equal((await properties(player, campaign, mine.id, { otherNames: [] }, tight)).statusCode, 200, "a shrink");
     assert.equal((await retype(player, campaign, mine.id, "place", tight)).statusCode, 200);
-    assert.equal((await made(other, campaign, "person", canary(), tight)).audience, "author");
+    assert.deepEqual((await made(other, campaign, "person", canary(), tight)).audience, { kind: "author" });
     for (const row of await pageRows(campaign)) if (row.title !== "Big") assert.equal(row.text_bytes, row.counted, row.id);
   });
 });

@@ -478,7 +478,11 @@ memory, so a restart starts the count again. Each page made writes `page
 created`, and each **Change type** `page type changed`, with IDs and the
 page's type. **Delete page**, **Restore** and **Delete now** write `page
 trashed`, `page restored` and `page deleted`, with `campaignId`, `pageId`
-and `accountId` only. None names a title, a name or a field. A refusal by a limit writes `rate limited` with the family
+and `accountId` only. Sharing a page or hiding it again counts as a page
+change, and writes `audience changed` with those IDs, `item`, the
+audiences before and after (`from`, `to`) and how many Players it is
+shared with now (`readers`), never who they are. Sending the audience a
+page already has writes nothing. None names a title, a name or a field. A refusal by a limit writes `rate limited` with the family
 `pages:new` or `page:writes`.
 
 ## Turnstile

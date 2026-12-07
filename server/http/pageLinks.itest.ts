@@ -595,7 +595,7 @@ describe("matching names", () => {
     assert.deepEqual((await match(dm, campaign, { q: name })).json(), { pages: [], exact: false });
     const dmStub = await made(dm, campaign, "faction", name);
     const playerStub = await made(player, campaign, "faction", name);
-    assert.deepEqual([dmStub.audience, playerStub.audience], ["dms", "author"]);
+    assert.deepEqual([dmStub.audience, playerStub.audience], [{ kind: "dms", readers: [] }, { kind: "author" }]);
     assert.deepEqual((await match(dm, campaign, { q: name })).json<{ pages: MatchRow[] }>().pages.map((p) => p.id), [dmStub.id]);
     assert.deepEqual((await match(player, campaign, { q: name })).json<{ pages: MatchRow[] }>().pages.map((p) => p.id), [playerStub.id]);
   });

@@ -226,7 +226,7 @@ describe("a DM's pages, end to end", () => {
     const { context, page } = await open(PHONE, `/c/${campaign.id}`, dm);
     try {
       await page.getByText("0 of 3 done").waitFor();
-      await page.getByText("Only you see a new page. Type @ and a new name on any page to add one as you write.").waitFor();
+      await page.getByText("Only you see a new page. Share it from the chip under its title when the party should read it.").waitFor();
       await page.getByRole("button", { name: "Add page" }).tap();
       await page.locator("#day-one-name-error").getByText("Give the page a name.").waitFor();
       await page.getByLabel("Name", { exact: true }).fill("Maren Vosk");

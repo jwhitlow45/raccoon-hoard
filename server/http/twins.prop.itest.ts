@@ -8,8 +8,10 @@ import {
   buildCase,
   canariesFor,
   closeTwin,
+  hiddenChange,
   hiddenTwin,
   openTwin,
+  plant,
   seeded,
   sweep,
   TWIN_ROUTES,
@@ -136,12 +138,28 @@ describe("every catalog route answers alike in twins apart only in rows the view
         asModelSays(readA, c.world, c, "twin A");
         asModelSays(readB, twin, c, "twin B");
         const canaries = canariesFor([c.world, twin], c.viewer.account);
-        const planted = new Set([...canaries.text.values(), ...canaries.ids.values()].map((what) => what.split(" of ")[0]));
+        const planted = new Set([...canaries.text.values(), ...canaries.ids.values(), ...[...canaries.readers.values()].flatMap((m) => [...m.values()])].map((what) => what.split(" of ")[0]));
         for (const what of ["the title", "body text", "a other_names value", "the sentence", "the ID", "a history row's ID", "a history row's time"]) assert.ok(planted.has(what), `${what} is planted`);
         if (name !== "ash") assert.ok(planted.has("a reader's account ID"), "reader IDs are planted");
         if (name !== "ash" && name !== "bree") assert.ok(planted.has("the name"), "the other campaign's name is planted");
         const r = new TwinRun(a, b, VIEWER_LABELS[name], [c.world, twin], canaries);
-        await sweep(r, c, twin, rand);
+        let changes = 0;
+        await sweep(r, c, twin, rand, {
+          // A change to a row the viewer cannot read lands in twin B alone between steps, and every later answer must still match. Before
+          // any route has written, the twins' scoped reads must still match each other and the model (commit 2's As built, OPUS-5).
+          between: async (phase) => {
+            const change = await hiddenChange(c, twin, b.owner, rand);
+            if (change === null) return;
+            changes++;
+            plant(canaries, change);
+            if (phase !== "reads") return;
+            const [againA, againB] = [await readAsViewer(a, c), await readAsViewer(b, c)];
+            assert.deepStrictEqual(againB, againA, "after a change between steps, the viewer's scope still reads every row alike in both twins");
+            asModelSays(againB, twin, c, "twin B after a change between steps");
+          },
+        });
+        // With no session the run calls each route over a few pages, so fewer steps take a change between them.
+        assert.ok(changes >= (name === "none" ? 4 : 30), `rows the viewer cannot read changed between steps (${changes})`);
         outcomes.set(`${name} ${run}`, r.outcomes);
         timings.push({ viewer: name, ms: performance.now() - started, steps: [...r.outcomes.values()].reduce((n, s) => n + s.length, 0) });
       });
@@ -163,6 +181,16 @@ describe("every catalog route answers alike in twins apart only in rows the view
     assert.ok(of("bree", "GET /api/campaigns/:id/pages/:pageId").filter(ok).length >= 6, "a Player read the party's pages, those shared with her and her own");
     assert.ok(of("vale", "GET /api/campaigns/:id/pages/:pageId").some(ok), "a Viewer read the party's pages");
     assert.ok(of("bree", "POST /api/campaigns/:id/pages").includes(409), "a Player met their cap while the DMs' was passed in her twin");
+    // A reader's write on a page shared with them answers 403 read_only, where milestone 3's code answered 500 for a body save at its
+    // revision and 404 for the rest (commit 2's report, "Leaks found", docs/design/m4-audiences.md, section 2, OPUS-26).
+    for (const route of ["POST /api/campaigns/:id/pages/:pageId/body", "POST /api/campaigns/:id/pages/:pageId/properties", "POST /api/campaigns/:id/pages/:pageId/type", "DELETE /api/campaigns/:id/pages/:pageId", "POST /api/campaigns/:id/pages/:pageId/restore", "POST /api/campaigns/:id/pages/:pageId/audience"] as const) {
+      assert.ok(of("bree", route).includes(403) && of("corin", route).includes(403), `a Player's ${route} on a page shared with them answered 403`);
+      assert.ok(of("vale", route).every((s) => s === 403 || s === 404) && of("vale", route).includes(403), `a Viewer's ${route} answered 403, or 404 for a path that names no page`);
+    }
+    for (const viewer of ["bree", "corin", "vale", "lee", "none"]) assert.ok(of(viewer, "POST /api/campaigns/:id/pages/:pageId/audience").every((s) => !ok(s)), `${viewer} changed no audience`);
+    assert.ok(of("bree", "POST /api/campaigns/:id/pages/:pageId/audience").includes(400), "a Player's own only-me page keeps its audience (400)");
+    assert.ok(of("ash", "POST /api/campaigns/:id/pages/:pageId/audience").includes(409), "a DM's list naming a Viewer met readers_changed");
+    assert.ok(of("bree", "GET /api/campaigns/:id/pages/:pageId/history").every((s) => s === 403 || s === 404), "a Player reads no history");
     assert.ok(of("none", "GET /api/campaigns/:id/pages/:pageId").every((s) => s === 401), "no session reads nothing");
     for (const t of timings) ctx.diagnostic(`${t.viewer}: ${t.steps} steps in ${Math.round(t.ms)} ms`);
   });
@@ -225,11 +253,14 @@ describe("the harness fails twins that differ where the viewer can see", () => {
   });
 
   test("a time outside every step, a purge time a day off, a time of another step and two times of one step swapped fail, and times anywhere in their step pass", async () => {
-    const { c, run } = await ready();
-    await run.call("POST /api/campaigns/:id/pages/:pageId/type", `${page(c, "bree1")}/type`, c.viewer.writes[0]!, { type: "person" });
-    await run.call("POST /api/campaigns/:id/pages/:pageId/type", `${page(c, "bree1")}/type`, c.viewer.writes[0]!, { type: "character" });
+    const { run } = await ready();
+    // Windows set by hand, a few milliseconds each and the twins' clocks apart, so the test asks nothing of how long a request takes (M4B-SOL-03).
+    const T = Date.parse("2026-12-07T12:00:00.000Z") + 0.25;
+    run.craftWindows([
+      [[T, T + 6], [T + 20, T + 26]],
+      [[T + 1_000.5, T + 1_007], [T + 1_020, T + 1_027]],
+    ]);
     const [wa, wb, next] = [run.window(0, 0), run.window(1, 0), run.window(1, 1)];
-    assert.ok(wa[1] - wa[0] > 3 && wb[1] - wb[0] > 3, "a write's step lasts a few milliseconds");
     const iso = (ms: number) => new Date(ms).toISOString();
     const [a1, a2, b1, b2] = [Math.ceil(wa[0]), Math.ceil(wa[0]) + 1, Math.ceil(wb[0]), Math.ceil(wb[0]) + 1];
     const answer = (body: unknown): Answer => ({ statusCode: 200, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });

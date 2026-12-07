@@ -20,6 +20,8 @@ import { fileURLToPath } from "node:url";
 
 const SERVER = fileURLToPath(new URL("..", import.meta.url));
 const PROJECTION = path.join(SERVER, "pages", "project.ts");
+/** The audience's one writer, which reads a page's audience and readers, and its history's last `seq`, to write the change (docs/design/m4-audiences.md, section 5.3). */
+const AUDIENCES = path.join(SERVER, "audiences");
 
 function sources(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -83,6 +85,25 @@ export function projectionOnly(sql: string): string | null {
   if (/\b(insert\s+into|update|delete\s+from|from|join|using)\s+(public\.)?pages\b/.test(sql) || /,\s*(public\.)?pages\b/.test(sql)) {
     const returning = /\breturning\b([\s\S]*)$/.exec(sql);
     if (returning && PAGE_TEXT_COLUMNS.test(returning[1] ?? "")) return "returns a page's title or body";
+  }
+  return null;
+}
+
+/**
+ * Why a statement may run only in project.ts or server/audiences/: it
+ * selects a page's reader list, or reads history, which reach a device only
+ * through the projection (docs/design/m4-audiences.md, section 5.3), and
+ * which the audience's writer reads to decide and record a change. Every
+ * column with `*` is the rule above's.
+ */
+export function audienceReads(sql: string): string | null {
+  if (/\b(from|join|using)\s+(public\.)?reveals\b/.test(sql) || /,\s*(public\.)?reveals\b/.test(sql)) return "reads history";
+  if (/\bselect\b/.test(sql) && /\b(from|join)\s+(public\.)?pages\b/.test(sql)) {
+    for (const list of selectLists(sql)) if (/\breaders\b/.test(list)) return "selects a page's readers";
+  }
+  if (/\b(insert\s+into|update|delete\s+from)\s+(public\.)?pages\b/.test(sql)) {
+    const returning = /\breturning\b([\s\S]*)$/.exec(sql);
+    if (returning && /\breaders\b/.test(returning[1] ?? "")) return "returns a page's readers";
   }
   return null;
 }
@@ -156,6 +177,38 @@ describe("the projection's reads", () => {
       "insert into page_links (source_page_id, id, target_page_id) values ($1, $2, $3) on conflict (source_page_id, id) do update set target_page_id = excluded.target_page_id",
     ]) {
       assert.notEqual(projectionOnly(sql), null, sql);
+    }
+  });
+
+  test("no file of the server but project.ts and server/audiences/ selects a page's readers or reads history", () => {
+    const files = sources(SERVER);
+    let caught = 0;
+    for (const file of files) {
+      const own = file === PROJECTION || file.startsWith(`${AUDIENCES}${path.sep}`);
+      for (const sql of statements(readFileSync(file, "utf8"))) {
+        const why = audienceReads(sql);
+        if (own) {
+          if (why !== null) caught++;
+          continue;
+        }
+        assert.equal(why, null, `${path.relative(SERVER, file)}: ${sql}`);
+      }
+    }
+    assert.ok(caught >= 3, "the projection's and the audience writer's own reads are what the rule catches");
+    for (const sql of [
+      "select p.readers from pages p",
+      "select p.id, p.audience, p.readers from public.pages p where p.id = $1",
+      "select 1 from pages p join campaign_members m on m.account_id = any(p.readers) where (select array_length(p.readers, 1)) > 0 and p.id in (select q.id from pages q)",
+      "update pages set title = $2 where id = $1 returning readers",
+      "select r.id from reveals r",
+      "select count(*) from public.reveals where page_id = $1",
+      "select 1 from pages p join reveals r on r.page_id = p.id",
+      "delete from page_links l using reveals r where r.page_id = l.source_page_id",
+    ]) {
+      assert.notEqual(audienceReads(sql), null, sql);
+    }
+    for (const sql of ["select p.audience, p.owner_id from pages p where p.id = $1", "select 1 from pages p where p.audience = 'chosen'", "update pages set audience = $3, readers = $4 where id = $1", "select m.account_id from campaign_members m"]) {
+      assert.equal(audienceReads(sql), null, sql);
     }
   });
 
