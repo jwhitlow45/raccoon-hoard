@@ -1,7 +1,7 @@
 import { ApiError } from "./api.ts";
 import { KEPT_TEXT_MAX, keptValue, type CopyDrafts, type CopyProps, type KeptField } from "./deviceStore.ts";
 import { PAGE_REFUSED } from "./linkWords.ts";
-import { keptLabel } from "./pageCopy.ts";
+import { keptLabel, keptNames } from "./pageCopy.ts";
 import { OTHER_NAMES } from "#shared/pageTypes.ts";
 import { namesEdits, otherNamesOf, parseDraft, supersedeInput, TITLE, unsentDrafts, unsentProperties, withoutKeys, type PageState, type Superseded } from "./pageState.ts";
 import type { PageStore } from "./pageStore.ts";
@@ -171,12 +171,20 @@ export function followProps(store: PageStore, copy: PropsCopy, taken: CopyReplay
   const replay = carried ?? new Replay(input, names !== null);
   // On the base the copy kept with them, so a list another device changed since merges rather than goes over it (M4-NAMES-BASE).
   const base = taken.props?.otherNamesBase;
-  if (names !== null) store.dispatch({ type: "adoptNames", list: names, ...(base === undefined ? {} : { base }) });
+  const sent = taken.props?.otherNamesSent;
+  if (names !== null) store.dispatch({ type: "adoptNames", list: names, ...(base === undefined ? {} : { base }), ...(sent === undefined ? {} : { sent }) });
   let stopped = false;
   const follow = () => {
     if (stopped) return;
     const state = store.snapshot();
     if (!copyFollows(state)) return;
+    // Other names the store gave up go apart in the copy, as values to add or remove again, once (M4-NAMES-BASE).
+    const aside = state.namesAside;
+    if (aside.length > 0) {
+      for (const { edit, why } of aside) replay.keep(keptNames([edit], why));
+      store.dispatch({ type: "namesAsideKept", count: aside.length });
+      return;
+    }
     const props = mergeProps(replay.input(), storeProps(state));
     copy.props(props);
     copy.titles?.(pagesTitles(store, props, taken.titles ?? null));
@@ -267,14 +275,9 @@ function linkRefusedField(err: unknown): string | null {
  */
 export function namesKept(state: PageState, why: string): KeptField[] {
   if (state.names === null || state.server === null) return [];
-  const label = keptLabel(OTHER_NAMES);
   const edits = namesEdits(state.namesBase, state.names);
-  const adds = edits.flatMap((edit) => ("add" in edit ? [edit.add] : []));
-  const removes = edits.flatMap((edit) => ("remove" in edit ? [edit.remove] : []));
-  return [
-    ...adds.map((name, i): KeptField => ({ key: i === 0 ? OTHER_NAMES : `${OTHER_NAMES}_${i + 1}`, label, value: name, why })),
-    ...removes.map((name, i): KeptField => ({ key: `${OTHER_NAMES}_removed_${i + 1}`, label, value: null, removed: name, why })),
-  ];
+  // Adds first, then removes, as the page lists them.
+  return keptNames([...edits.filter((edit) => "add" in edit), ...edits.filter((edit) => "remove" in edit)], why);
 }
 
 /** A draft as a copy restored it to the store: the key, or the name, and the version the store gave it. */

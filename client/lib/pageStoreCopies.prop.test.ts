@@ -260,6 +260,8 @@ class Model {
       await flush();
       return;
     }
+    // The lists a device keeps of its own sends never go to the server (M4-NAMES-BASE).
+    assert.equal((p.body as CopyProps | undefined)?.otherNamesSent, undefined, "a copy's sent lists went to the server");
     // A base never goes without its list, which the route refuses (M4-NAMES-BASE).
     if (p.kind === "write" && p.body?.otherNamesBase !== undefined && p.body.otherNames === undefined && how !== "network" && how !== "server" && this.online) {
       p.reject(new ApiError(400, "invalid_body", null, { field: "otherNamesBase" }));
@@ -669,6 +671,77 @@ test("a copy's Other names the server holds already go nowhere, and its title go
   assert.equal(copy.props, null);
 });
 
+test("ASTRA-01: a name stored with its answer lost, then removed offline, stays removed after a reload, as the copy keeps the list that went (M4-NAMES-BASE)", async () => {
+  const m = await opened();
+  const copy = new FakeCopy();
+  followProps(m.store, copy.hooks(), { props: null, drafts: null });
+  m.addName("Ash");
+  await m.answer("lost");
+  assert.deepEqual(m.names, ["Ash"], "stored");
+  m.removeName("Ash");
+  for (let i = 0; i < 3; i++) await flush();
+  // The list that met no answer, and the removal's write out now, are both kept as sent.
+  assert.deepEqual(copy.props, { otherNames: [], otherNamesBase: [], otherNamesSent: [["Ash"], []] });
+  // The page is reloaded: a new screen reads the page as stored and takes the copy up.
+  m.store.end();
+  const again = new Model();
+  again.names = ["Ash"];
+  again.keep(true);
+  await again.answer("ok");
+  const next = new FakeCopy();
+  followProps(again.store, next.hooks(), { props: copy.props, drafts: null });
+  for (let i = 0; i < 4; i++) await again.answer("ok");
+  for (let i = 0; i < 3; i++) await flush();
+  assert.deepEqual(again.names, [], "the removal stuck");
+  assert.deepEqual(namesOf(again.store.snapshot()), []);
+  assert.equal(next.props, null);
+});
+
+test("OPUS-1: a copy's Other names given up at a second names_changed are kept apart in the copy with the words, while its title goes (M4-NAMES-BASE)", async () => {
+  const m = await opened();
+  m.names = ["Vell"];
+  const copy = new FakeCopy();
+  followProps(m.store, copy.hooks(), { props: { title: "Birch", otherNames: ["Mira"], otherNamesBase: [] }, drafts: null });
+  await flush();
+  await m.answer("ok");
+  for (let i = 0; i < 3; i++) await flush();
+  m.names = ["Vell", "Corin"];
+  await m.answer("ok");
+  for (let i = 0; i < 3; i++) await flush();
+  await m.answer("ok");
+  for (let i = 0; i < 3; i++) await flush();
+  assert.equal(m.namesChanged, 2);
+  assert.equal(m.title, "Birch");
+  assert.deepEqual(m.names, ["Vell", "Corin"]);
+  assert.deepEqual(
+    copy.kept.map((k) => [k.value, k.why]),
+    [["Mira", PAGE_WORDS.namesChanged]],
+  );
+  assert.equal(copy.props, null);
+  assert.deepEqual(m.store.snapshot().namesAside, [], "the copy took them");
+  assert.equal(
+    keptFieldWords("Other names", "person", PAGE_WORDS.namesChanged, false, undefined, "Mira"),
+    "Adding Mira to Other names wasn't saved. Other names changed on another device. Check them, then add yours again. It's kept on this device.",
+  );
+});
+
+test("a copy's list past the bound once joined with this screen's names keeps the names that did not fit apart with Up to 10 names (M4-NAMES-BASE)", async () => {
+  const m = new Model();
+  m.names = ["N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9"];
+  m.keep(true);
+  await m.answer("ok");
+  const copy = new FakeCopy();
+  // Built on none: two names to add onto a list with room for one.
+  followProps(m.store, copy.hooks(), { props: { otherNames: ["Mine", "Yours"], otherNamesBase: [] }, drafts: null });
+  for (let i = 0; i < 3; i++) await m.answer("ok");
+  for (let i = 0; i < 3; i++) await flush();
+  assert.deepEqual(m.names, ["N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9", "Mine"]);
+  assert.deepEqual(
+    copy.kept.map((k) => [k.value, k.why]),
+    [["Yours", PAGE_WORDS.upToTen]],
+  );
+});
+
 for (const [name, error] of [["read_only", new ApiError(403, "read_only", null)]] as const) {
   test(`a copy's properties sent again and refused with ${name} stay in the copy for the page's next opening (M3D-ASTRA-04)`, async () => {
     const m = await opened();
@@ -710,8 +783,9 @@ for (const [name, error] of [
     const s = m.store.snapshot();
     assert.equal(s.held.length, 1, "held, not dropped");
     assert.deepEqual(namesOf(s), ["Old"], "the copy's names still show");
-    // On the list the screen read, as the copy kept no base of its own (M4-NAMES-BASE).
-    assert.deepEqual(copy.props, { title: "Birch", otherNames: ["Old"], otherNamesBase: [] });
+    // On the list the screen read, as the copy kept no base of its own, and recorded as sent, since a write that met
+    // no answer may be stored (M4-NAMES-BASE).
+    assert.deepEqual(copy.props, { title: "Birch", otherNames: ["Old"], otherNamesBase: [], otherNamesSent: [["Old"]] });
     assert.equal(m.timers.length > 0, true, "the store's clock tries again");
     m.timers.shift()?.run();
     await flush();
@@ -2018,8 +2092,8 @@ test("a copy's properties refused by a refusal no edit fixes keep a field cleare
     [
       ["title", "Birch of the Long Road", undefined],
       ["class", null, undefined],
-      [OTHER_NAMES, "Elm", undefined],
-      [`${OTHER_NAMES}_removed_1`, null, "Ash"],
+      [`${OTHER_NAMES}+elm`, "Elm", undefined],
+      [`${OTHER_NAMES}-ash`, null, "Ash"],
     ],
   );
   assert.ok(copy.kept.every((k) => /the most this server allows/.test(k.why ?? "")), "each says why");

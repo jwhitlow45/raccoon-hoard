@@ -5,7 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { editorExtensions } from "#shared/editor/extensions.ts";
 import type { BodyJson } from "#shared/editor/check.ts";
 import type { Audience, LinkMap, Page } from "#shared/pages.ts";
-import type { PageType } from "#shared/pageTypes.ts";
+import { OTHER_NAMES, type PageType } from "#shared/pageTypes.ts";
 import { Button } from "../components/Button.tsx";
 import { LinkPreviewCard } from "../components/LinkPreview.tsx";
 import { EDIT_FIXES, loadsShownBody, type Halt, type SaveOutcome, type SaveRequest } from "../lib/autosave.ts";
@@ -1097,7 +1097,9 @@ function KeptLine({ field, type, drop }: { field: KeptField; type: PageType; dro
   const [copied, setCopied] = useState(false);
   // A refused clear has no text to copy, only **Discard** (M3D-ASTRA-20).
   const cleared = field.value === null;
-  const words = keptFieldWords(field.label, type, field.why, cleared, field.removed);
+  // An Other name kept apart to add again (`keptNames()`), said by its name.
+  const added = field.key.startsWith(`${OTHER_NAMES}+`) && typeof field.value === "string" ? field.value : undefined;
+  const words = keptFieldWords(field.label, type, field.why, cleared, field.removed, added);
   return (
     <Line
       actions={

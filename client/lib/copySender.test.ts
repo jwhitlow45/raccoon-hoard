@@ -35,8 +35,8 @@ function textOf(doc: unknown): string {
 
 /**
  * A server of one campaign's pages, as the routes answer: saves by revision
- * and save ID, properties last write wins but Other names, which go only
- * over the list they were built on (M4-NAMES-BASE).
+ * and save ID, and properties last write wins, except Other names, which go
+ * only over the list they were built on (M4-NAMES-BASE).
  */
 class Server {
   readonly pages = new Map<string, { rev: number; body: string; lastSave: string | null; type: string; fields: Record<string, unknown>; title: string; names: string[]; canEdit: boolean }>();
@@ -530,7 +530,8 @@ test("a copy whose merge meets another names_changed waits for its page, marked,
   assert.deepEqual(server.pages.get(P1)?.names, ["Vell", "Corin"]);
   const left = store.record(BREE, P1)?.edits;
   assert.equal(left?.stuck, "refused");
-  assert.deepEqual(left?.props, { otherNames: ["Vell", "Mira"], otherNamesBase: ["Vell"] });
+  // The list the refused write sent stays recorded as sent, which the server's answer says it does not hold.
+  assert.deepEqual(left?.props, { otherNames: ["Vell", "Mira"], otherNamesBase: ["Vell"], otherNamesSent: [["Vell", "Mira"]] });
 });
 
 test("a copy's Other names the server holds already, as after an answer lost, store nothing more, and a merge that changes nothing sends no names (M4-NAMES-BASE)", async () => {
@@ -553,10 +554,89 @@ test("a copy's Other names the server holds already, as after an answer lost, st
   assert.equal(store.record(BREE, P2), null);
 });
 
-test("a list a copy gained while its last list was out stays with the base it was built on (M4-NAMES-BASE)", () => {
-  assert.deepEqual(unsent({ title: "Birch", otherNames: ["Ash", "Vell"], otherNamesBase: ["Ash"] }, { title: "Birch", otherNames: ["Ash"], otherNamesBase: [] }), { otherNames: ["Ash", "Vell"], otherNamesBase: ["Ash"] });
+test("a list a copy gained while its last list was out stays with the base it was built on and the lists it sent (M4-NAMES-BASE)", () => {
+  assert.deepEqual(unsent({ title: "Birch", otherNames: ["Ash", "Vell"], otherNamesBase: ["Ash"], otherNamesSent: [["Ash", "Mira"]] }, { title: "Birch", otherNames: ["Ash"], otherNamesBase: [] }), { otherNames: ["Ash", "Vell"], otherNamesBase: ["Ash"], otherNamesSent: [["Ash", "Mira"]] });
   assert.equal(unsent({ otherNames: ["Ash"], otherNamesBase: [] }, { otherNames: ["Ash"], otherNamesBase: [] }), null);
 });
+
+test("ASTRA-01: a copy whose list was stored with its answer lost, then emptied offline and reloaded, removes the name, as its own list is known (M4-NAMES-BASE)", async () => {
+  const { store, epochs, server, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  // Ash was added and stored, its answer lost, then removed offline. The copy kept the list that went.
+  server.pages.get(P1)!.names = ["Ash"];
+  await keep(store, epochs, P1, edits({ props: { otherNames: [], otherNamesBase: [], otherNamesSent: [["Ash"]] } }));
+  await sender.run();
+  assert.deepEqual(server.sent.filter((line) => line.startsWith("props")), [`props ${P1} {"otherNames":[],"otherNamesBase":[]}`, `props ${P1} {"otherNames":[],"otherNamesBase":["Ash"]}`], "the sent lists never go to the server");
+  assert.deepEqual(server.pages.get(P1)?.names, []);
+  assert.equal(store.record(BREE, P1), null);
+});
+
+test("a copy whose lost write was stored and then changed by another device, and whose name was removed since, removes it in the merge (M4-NAMES-BASE)", async () => {
+  const { store, epochs, server, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  // Vell went and was stored, its answer lost. Another device added Ash. The person removed Vell offline.
+  server.pages.get(P1)!.names = ["Vell", "Ash"];
+  await keep(store, epochs, P1, edits({ props: { otherNames: [], otherNamesBase: [], otherNamesSent: [["Vell"]] } }));
+  await sender.run();
+  assert.deepEqual(server.pages.get(P1)?.names, ["Ash"]);
+  assert.equal(store.record(BREE, P1), null);
+});
+
+test("a refusal that meets the copy's own list counts as no merge, so the next change by another device still merges once (M4-NAMES-BASE)", async () => {
+  const { store, epochs, server, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  server.pages.get(P1)!.names = ["Ash"];
+  let calls = 0;
+  server.beforeProps = () => {
+    if (++calls === 2) server.pages.get(P1)!.names = ["Ash", "Vell"];
+  };
+  await keep(store, epochs, P1, edits({ props: { otherNames: [], otherNamesBase: [], otherNamesSent: [["Ash"]] } }));
+  await sender.run();
+  assert.equal(calls, 3);
+  assert.deepEqual(server.pages.get(P1)?.names, ["Vell"]);
+  assert.equal(store.record(BREE, P1), null);
+});
+
+test("a list the sender sends is recorded as sent before it goes, so an answer lost then is known at the next run (M4-NAMES-BASE)", async () => {
+  const { store, epochs, server, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  await keep(store, epochs, P1, edits({ props: { otherNames: ["Ash"], otherNamesBase: [] } }));
+  // Stored, and the answer lost on its way back.
+  server.beforeProps = () => {
+    server.beforeProps = null;
+    server.pages.get(P1)!.names = ["Ash"];
+    throw new ApiError(0, "network", null);
+  };
+  await sender.run();
+  assert.deepEqual(store.record(BREE, P1)?.edits?.props, { otherNames: ["Ash"], otherNamesBase: [], otherNamesSent: [["Ash"]] });
+});
+
+for (const [name, stored, mine, sent, over] of [
+  ["a full list", ["N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9", "N10"], ["Mine"], null, ["Mine"]],
+  ["a list with room for one of two", ["N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9"], ["Mine", "Yours"], ["N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9", "Mine"], ["Yours"]],
+] as const) {
+  test(`ASTRA-02: a copy's names merged onto ${name} another device left keep those past the bound apart with words, and the copy waits for its page (M4-NAMES-BASE)`, async () => {
+    const { store, epochs, server, sender } = setUp();
+    await epochs.adopt(epochs.ticket(), BREE, S1);
+    server.add(P1);
+    server.pages.get(P1)!.names = [...stored];
+    await keep(store, epochs, P1, edits({ props: { title: "Birch", otherNames: [...mine], otherNamesBase: [] } }));
+    await sender.run();
+    assert.equal(server.sent.filter((line) => line.startsWith("props")).length, 1, "nothing more went");
+    assert.deepEqual(server.pages.get(P1)?.names, stored);
+    const left = store.record(BREE, P1)?.edits;
+    assert.equal(left?.stuck, "refused");
+    assert.deepEqual(
+      left?.kept.map((k) => [k.value, k.why]),
+      over.map((n) => [n, "Up to 10 names."]),
+    );
+    assert.deepEqual(left?.props, { title: "Birch", ...(sent === null ? {} : { otherNames: [...sent], otherNamesBase: [...stored] }) });
+  });
+}
 
 test("a copy's Other names, sent and stored, leave the copy, which goes (M3D-OWNER-5)", async () => {
   const { store, epochs, server, sender } = setUp();

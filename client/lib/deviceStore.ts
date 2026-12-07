@@ -64,10 +64,34 @@ export const KEPT_TEXT_MAX = 1_024;
  * The title, Other names and fields not yet acknowledged, as the properties
  * route takes them, a pages field's list included (B5-OPUS-16). Other names
  * keep the list they were built on, `otherNamesBase`, so a replay after
- * another device's change merges rather than writes over it
- * (docs/design/m4-audiences.md, section 5.8).
+ * another device's change merges rather than writes over it, and the lists
+ * a write sent that may have been stored without an answer reaching this
+ * device, `otherNamesSent`, so a replay after a reload knows its own list
+ * from another writer's (docs/design/m4-audiences.md, section 5.8).
+ * `otherNamesSent` never goes to the server (`propertiesInput()`).
  */
-export type CopyProps = { title?: string; otherNames?: string[]; otherNamesBase?: string[]; fields?: Record<string, FieldInputValue> };
+export type CopyProps = { title?: string; otherNames?: string[]; otherNamesBase?: string[]; otherNamesSent?: string[][]; fields?: Record<string, FieldInputValue> };
+
+/** The most lists `otherNamesSent` keeps, the newest, as a device offline for long sends its list again and again. */
+export const SENT_MAX = 10;
+
+/** `lists` with `list` as the newest, once, within `SENT_MAX`. */
+export function withSent(lists: readonly (readonly string[])[], list: readonly string[]): string[][] {
+  const same = (a: readonly string[]) => a.length === list.length && a.every((n, i) => n === list[i]);
+  return [...lists.filter((l) => !same(l)).map((l) => [...l]), [...list]].slice(-SENT_MAX);
+}
+
+/** A copy's properties as the route takes them: without the lists this device keeps for itself. */
+export function propertiesInput(props: CopyProps): CopyProps {
+  const { otherNamesSent: _sent, ...input } = props;
+  return input;
+}
+
+/** The Other names a `409 names_changed` answers, the list stored now (docs/design/m4-audiences.md, section 5.8). */
+export function changedNames(detail: Readonly<Record<string, unknown>>): string[] {
+  const names = detail.names;
+  return Array.isArray(names) ? names.filter((n): n is string => typeof n === "string") : [];
+}
 
 /**
  * A field value from the copy's properties as a kept value: a pages
@@ -131,6 +155,30 @@ export function mergeNames(names: readonly string[], edits: readonly NamesEdit[]
     }
   }
   return list;
+}
+
+/**
+ * This device's edits of Other names to make again on a stored list another
+ * writer changed: those from the base the intended list was built on, then
+ * one for each key a list this device sent, whose answer never came, may
+ * have changed on the server, made to match the intended list. Without the
+ * second part, a name a lost write added and the person then removed, or
+ * the reverse, would be no edit from the base, and the stored list would
+ * keep the lost write's change without a word (M4-NAMES-BASE). Applied by
+ * `mergeNames()`, which takes each by key, so an edit the list holds
+ * already changes nothing.
+ */
+export function ownEdits(base: readonly string[], sent: ReadonlyArray<readonly string[]>, intended: readonly string[]): NamesEdit[] {
+  const edits = namesEdits(base, intended);
+  const has = (list: readonly string[], name: string) => list.some((n) => sameName(n, name));
+  for (const list of sent) {
+    const changed = [...list.filter((n) => !has(base, n)), ...base.filter((n) => !has(list, n))];
+    for (const name of changed) {
+      const mine = intended.find((n) => sameName(n, name));
+      edits.push(mine === undefined ? { remove: name } : { add: mine });
+    }
+  }
+  return edits;
 }
 
 /** Two Other names are one by their key, or, for a name of no letters or digits, whose key is empty, as written. */
@@ -228,6 +276,7 @@ const EditsShape = z.object({
       title: z.string().max(1_024).optional(),
       otherNames: z.array(z.string().max(1_024)).max(NAMES_MAX).optional(),
       otherNamesBase: z.array(z.string().max(1_024)).max(NAMES_MAX).optional(),
+      otherNamesSent: z.array(z.array(z.string().max(1_024)).max(NAMES_MAX)).max(SENT_MAX).optional(),
       fields: z.record(z.string(), z.union([z.string().max(1_024), z.number(), z.null(), PagesShape])).optional(),
     })
     .nullable(),

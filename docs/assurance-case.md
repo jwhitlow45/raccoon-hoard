@@ -1237,17 +1237,7 @@ itself, these must not leak:
   held while it kept a page's copy asks that copy before it goes, and goes
   with it. A background send reads the copy's properties under
   `hoard.storage` just before each request, after any change a page
-  screen made to them there. Other names, from a screen or a copy, go
-  only over the stored list they were built on, compared under the page's
-  row lock, so a copy sent days later never writes over a name another
-  device added or removed since: the server answers a stale base with the
-  stored list, the client makes its own adds and removes once on it, and a
-  second refusal shows the stored list rather than merging again
-  ([pages.ts](../server/pages/pages.ts),
-  [route tests](../server/http/pages.itest.ts),
-  [pageState.ts](../client/lib/pageState.ts),
-  [two-device model](../client/lib/namesBase.prop.test.ts)). Each of
-  these deletions, like
+  screen made to them there. Each of these deletions, like
   every write, take-up and send that waited on an answer or a lock, asks
   it just before it acts and again under `hoard.storage`, so a late
   answer never deletes or writes the next sign-in's copies, the same
@@ -1257,7 +1247,21 @@ itself, these must not leak:
   [device.ts](../client/lib/device.ts),
   [copySender.ts](../client/lib/copySender.ts),
   [tests](../client/lib/copySender.test.ts), and the browser tests,
-  [copies.e2e.ts](../e2e/copies.e2e.ts)). A role narrowed to one that
+  [copies.e2e.ts](../e2e/copies.e2e.ts)). Other names, from a screen or a
+  copy, go only over the stored list they were built on, compared under
+  the page's row lock, so a copy sent days later never writes over a name
+  another device added or removed since: the server answers a stale base
+  with the stored list, and the client makes its own adds and removes
+  once on it. A copy keeps the lists its writes sent with no answer, so a
+  reload or a background send still tells its own stored list from
+  another writer's. A second refusal, or a merge past 10 names, keeps the
+  names that could not be saved apart as values to add or remove again,
+  with words, so no name a person typed goes without one
+  ([pages.ts](../server/pages/pages.ts),
+  [route tests](../server/http/pages.itest.ts),
+  [pageState.ts](../client/lib/pageState.ts),
+  [two-device model](../client/lib/namesBase.prop.test.ts)). A role
+  narrowed to one that
   still reads the page keeps the reader's own text, read only, to copy or
   discard. Pages kept for reading without a connection are not built: when
   they are, they must hold only what the device was sent, and go the same

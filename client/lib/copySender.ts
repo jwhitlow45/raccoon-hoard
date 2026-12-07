@@ -4,10 +4,11 @@ import type { Page } from "#shared/pages.ts";
 import { OTHER_NAMES } from "#shared/pageTypes.ts";
 import { ApiError } from "./api.ts";
 import type { SaveRequest } from "./autosave.ts";
-import { holdsEdits, keptValue, mergeNames, NAMES_MAX, namesEdits, waitsOnPerson, type CopyProps, type DeviceStore, type Edits, type Guard, type KeptField } from "./deviceStore.ts";
+import { changedNames, holdsEdits, keptValue, MAX_KEPT, mergeNames, NAMES_MAX, ownEdits, propertiesInput, waitsOnPerson, withSent, type CopyProps, type DeviceStore, type Edits, type Guard, type KeptField } from "./deviceStore.ts";
 import type { EpochKeeper } from "./epoch.ts";
 import { unlinkedWords } from "./linkWords.ts";
-import { keptLabel, stuckBy } from "./pageCopy.ts";
+import { keptLabel, keptNames, stuckBy } from "./pageCopy.ts";
+import { PAGE_WORDS } from "./pageWords.ts";
 import { saveFailure } from "./saveOutcome.ts";
 
 /*
@@ -320,7 +321,13 @@ export class CopySender {
    * since that base go once onto the list the answer gives, which becomes
    * the copy's base, and the properties go again. A second such refusal
    * leaves the copy marked for the page's next opening, as any refusal
-   * does, rather than merging without end (M4-NAMES-BASE).
+   * does, rather than merging without end (M4-NAMES-BASE). Each list is
+   * recorded in the copy as sent before it goes, so a stored list this
+   * device sent, whose answer a lost connection or a reload took, is known
+   * as its own and goes on as the base with no merge. A merge that would
+   * put names past the bound keeps those apart, with "Up to 10 names.",
+   * and leaves the copy for the page to resolve, so no name goes without
+   * a word.
    */
   async #sendProps(guard: Guard, held: () => boolean, edits: Edits, page: Page): Promise<{ next: Next; edits: Edits } | { next: null; edits: Edits }> {
     let current = edits;
@@ -331,11 +338,17 @@ export class CopySender {
       current = { ...current, props: stored.props };
       if (stored.props === null) return { next: null, edits: current };
       const input = withNamesBase(stored.props, page);
+      const written = { edits: current };
+      const list = input.otherNames;
+      if (list !== undefined) {
+        const recorded = (props: CopyProps | null, titles: Titles): Edits => (written.edits = withTitles({ ...current, props: props === null ? null : sentNames(props, list) }, titles));
+        if (!(await this.#write(guard, recorded))) return { next: "next", edits: written.edits };
+        current = written.edits;
+      }
       const fenced = this.#fence(guard, held);
       if (fenced !== null) return { next: fenced, edits: current };
-      const written = { edits: current };
       try {
-        await this.#deps.net.setProperties(current.campaign, guard.page, input);
+        await this.#deps.net.setProperties(current.campaign, guard.page, propertiesInput(input));
       } catch (err) {
         if (!(err instanceof ApiError)) return { next: this.#stopFor(err), edits: current };
         if (err.code === "not_found") {
@@ -348,12 +361,27 @@ export class CopySender {
         }
         if (err.code === "session_changed") return { next: "stop", edits: current };
         if (saveFailure(err).kind === "temporary") return { next: this.#stopFor(err), edits: current };
-        if (err.code === "names_changed" && !merged && input.otherNames !== undefined) {
+        const now = err.code === "names_changed" ? changedNames(err.detail) : null;
+        // The stored list is one this device sent before, which no other writer changed since: it is the base.
+        if (now !== null && list !== undefined && (input.otherNamesSent ?? []).some((l) => sameValue(l, now))) {
+          const own = (props: CopyProps | null, titles: Titles): Edits => (written.edits = withTitles({ ...current, props: props === null ? null : namesOn(props, now) }, titles));
+          if (!(await this.#write(guard, own))) return { next: "next", edits: written.edits };
+          current = written.edits;
+          continue;
+        }
+        if (now !== null && !merged && list !== undefined) {
           merged = true;
-          const now = Array.isArray(err.detail.names) ? err.detail.names.filter((n): n is string => typeof n === "string") : [];
-          const onto = (props: CopyProps | null, titles: Titles): Edits => (written.edits = withTitles({ ...current, props: props === null ? null : namesOnto(props, input.otherNamesBase ?? [], now) }, titles));
+          let over: string[] = [];
+          const onto = (props: CopyProps | null, titles: Titles): Edits => {
+            const result = props === null ? { props: null, over: [] } : namesOnto(props, input.otherNamesBase ?? [], now);
+            over = result.over;
+            const aside = keptNames(over.map((add) => ({ add })), PAGE_WORDS.upToTen);
+            const kept = over.length === 0 ? current.kept : [...current.kept.filter((k) => !aside.some((a) => a.key === k.key)), ...aside].slice(-MAX_KEPT);
+            return (written.edits = withTitles({ ...current, props: result.props, kept, ...(over.length === 0 ? {} : { stuck: "refused" as const }) }, titles));
+          };
           if (!(await this.#write(guard, onto))) return { next: "next", edits: written.edits };
           current = written.edits;
+          if (over.length > 0) return { next: "next", edits: current };
           continue;
         }
         const field = err.code === "invalid_body" ? err.detail.field : undefined;
@@ -404,19 +432,36 @@ function withNamesBase(props: CopyProps, page: Page): CopyProps {
   return { ...props, otherNamesBase: Array.isArray(names) ? names.filter((n): n is string => typeof n === "string") : [] };
 }
 
+/** `props` with `list` recorded as sent, while it is still the copy's list, since its write may be stored with no answer. */
+function sentNames(props: CopyProps, list: readonly string[]): CopyProps {
+  if (props.otherNames === undefined || !sameValue(props.otherNames, list)) return props;
+  return { ...props, otherNamesSent: withSent(props.otherNamesSent ?? [], list) };
+}
+
+/**
+ * The copy's Other names going on `now`, a stored list known now, as their
+ * base: none left to send when they are that list, and no list sent before
+ * kept, since the server's answer said which it holds.
+ */
+function namesOn(props: CopyProps, now: readonly string[]): CopyProps | null {
+  if (props.otherNames === undefined) return props;
+  const { otherNames, otherNamesBase: _base, otherNamesSent: _sent, ...rest } = props;
+  const left: CopyProps = sameValue(otherNames, now) ? rest : { ...rest, otherNames, otherNamesBase: [...now] };
+  return Object.keys(left).length === 0 ? null : left;
+}
+
 /**
  * The copy's Other names after `409 names_changed`: its edits since the
- * base go once onto the stored list `now`, by `matchKey()` and within the
- * bound, on `now` as the new base, and none are left to send when that
- * changes nothing (M4-NAMES-BASE). Edits are taken from the base the copy
- * keeps, or the one the refused write sent.
+ * base go once onto the stored list `now`, by `matchKey()`, on `now` as the
+ * new base, and none are left to send when that changes nothing
+ * (M4-NAMES-BASE). Edits are taken from the base the copy keeps, or the
+ * one the refused write sent. Names past the bound are cut and answered in
+ * `over`, for the caller to keep apart.
  */
-export function namesOnto(props: CopyProps, sentBase: readonly string[], now: readonly string[]): CopyProps | null {
-  if (props.otherNames === undefined) return props;
-  const { otherNames, otherNamesBase, ...rest } = props;
-  const merged = mergeNames(now, namesEdits(otherNamesBase ?? sentBase, otherNames)).slice(0, NAMES_MAX);
-  const left: CopyProps = merged.length === now.length && merged.every((n, i) => n === now[i]) ? rest : { ...rest, otherNames: merged, otherNamesBase: [...now] };
-  return Object.keys(left).length === 0 ? null : left;
+export function namesOnto(props: CopyProps, sentBase: readonly string[], now: readonly string[]): { props: CopyProps | null; over: string[] } {
+  if (props.otherNames === undefined) return { props, over: [] };
+  const merged = mergeNames(now, ownEdits(props.otherNamesBase ?? sentBase, props.otherNamesSent ?? [], props.otherNames));
+  return { props: namesOn({ ...props, otherNames: merged.slice(0, NAMES_MAX) }, now), over: merged.slice(NAMES_MAX) };
 }
 
 /** `props` without the field `key`, or null once nothing is left. */
@@ -435,10 +480,11 @@ function withoutField(props: CopyProps, key: string): CopyProps | null {
 export function unsent(props: CopyProps, sent: CopyProps): CopyProps | null {
   const left: CopyProps = {};
   if (props.title !== undefined && props.title !== sent.title) left.title = props.title;
-  // A list goes with the base it was built on.
+  // A list goes with the base it was built on, and the lists sent before it that may be stored.
   if (props.otherNames !== undefined && !sameValue(props.otherNames, sent.otherNames)) {
     left.otherNames = props.otherNames;
     if (props.otherNamesBase !== undefined) left.otherNamesBase = props.otherNamesBase;
+    if (props.otherNamesSent !== undefined) left.otherNamesSent = props.otherNamesSent;
   }
   const fields = Object.fromEntries(Object.entries(props.fields ?? {}).filter(([key, value]) => !(key in (sent.fields ?? {})) || !sameValue(sent.fields?.[key], value)));
   if (Object.keys(fields).length > 0) left.fields = fields;

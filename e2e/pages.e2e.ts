@@ -1152,6 +1152,8 @@ describe("Other names across writers", () => {
       await panel.getByRole("button", { name: "Remove Wren" }).waitFor();
       assert.equal(await panel.getByRole("button", { name: "Remove Mira" }).count(), 0, "this screen's name waits for the person");
       assert.equal(writes, 2, "no third write");
+      // The name this screen could not save waits on the page, kept on this device, to add again or discard.
+      await page.getByText("Adding Mira to Other names wasn't saved. Other names changed on another device. Check them, then add yours again. It's kept on this device.").waitFor();
       assert.deepEqual((await storedPage(corin.id))?.fields?.other_names, ["Harbormaster", "Ash", "Velma", "Wren"]);
       await layoutOk(page, PHONE, "m4-names-changed");
       await page.unrouteAll({ behavior: "wait" });

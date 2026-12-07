@@ -1,8 +1,9 @@
 import type { BodyJson } from "#shared/editor/check.ts";
-import { fieldOf, PAGE_TYPE_KEYS } from "#shared/pageTypes.ts";
+import { matchKey } from "#shared/pages.ts";
+import { fieldOf, OTHER_NAMES, PAGE_TYPE_KEYS } from "#shared/pageTypes.ts";
 import type { SaveOutcome, SaveRequest } from "./autosave.ts";
 import { EDITOR_WORDS } from "./editorWords.ts";
-import { holdsEdits, MAX_KEPT, MAX_LINES, type CopyDrafts, type CopyProps, type DeviceStore, type Edits, type Guard, type KeptField, type Stuck, type WriteResult } from "./deviceStore.ts";
+import { holdsEdits, MAX_KEPT, MAX_LINES, type CopyDrafts, type CopyProps, type DeviceStore, type Edits, type Guard, type KeptField, type NamesEdit, type Stuck, type WriteResult } from "./deviceStore.ts";
 
 /*
  * One open page's copy on the device, kept by the tab that holds the page's
@@ -381,4 +382,17 @@ export function keptLabel(key: string): string {
   }
   const words = key.replace(/_/g, " ");
   return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/**
+ * Other names that could not be saved, as values kept apart with `why`:
+ * each name to add as a value, and each name to remove as a clear that
+ * names it (M3D-R4-OPUS-4). Each is keyed by its name's key, so keeping a
+ * name apart again replaces it rather than a different name's, and a
+ * second refusal never drops the first's (M4-NAMES-BASE).
+ */
+export function keptNames(edits: readonly NamesEdit[], why: string): KeptField[] {
+  const label = keptLabel(OTHER_NAMES);
+  const keyOf = (name: string) => (matchKey(name) || name).slice(0, 18);
+  return edits.map((edit): KeptField => ("add" in edit ? { key: `${OTHER_NAMES}+${keyOf(edit.add)}`, label, value: edit.add, why } : { key: `${OTHER_NAMES}-${keyOf(edit.remove)}`, label, value: null, removed: edit.remove, why }));
 }

@@ -4,7 +4,7 @@ import { fieldOf, OTHER_NAMES, type PageType } from "#shared/pageTypes.ts";
 import { wellFormed } from "#shared/wellFormed.ts";
 import { ApiError } from "./api.ts";
 import type { SaveRequest } from "./autosave.ts";
-import { applyNames, DRAFT_MAX, mergeNames, NAMES_MAX, namesEdits, type CopyDrafts, type CopyProps, type NamesEdit } from "./deviceStore.ts";
+import { applyNames, changedNames, DRAFT_MAX, mergeNames, NAMES_MAX, namesEdits, ownEdits, withSent, type CopyDrafts, type CopyProps, type NamesEdit } from "./deviceStore.ts";
 import { fieldGoneWords, PAGE_WORDS, pageReadWords, pageRefusal, textProblemWords, titleProblemWords } from "./pageWords.ts";
 import { saveFailure } from "./saveOutcome.ts";
 
@@ -181,7 +181,15 @@ export type PageState = {
    * intended list goes on it as its base rather than merging this
    * screen's edits again (M4-NAMES-BASE).
    */
-  namesMaybe: ReadonlyArray<readonly string[]>;
+  namesSent: ReadonlyArray<readonly string[]>;
+  /**
+   * Other names edits this screen gave up, each with why, waiting for the
+   * page's copy to keep them apart as values to add or remove again: the
+   * names a merge or a copy's list put past the bound, and every edit a
+   * second `names_changed` stopped. So no name the person typed goes
+   * without a word (M4-NAMES-BASE). The copy takes them (`namesAsideKept`).
+   */
+  namesAside: ReadonlyArray<{ edit: NamesEdit; why: string }>;
   /**
    * Why the Other names wait, read only, showing `list` (D-261202-42): a
    * copy of this page on the device holds that list and this screen has not
@@ -239,8 +247,14 @@ export type PageEvent =
   | { type: "changeType"; to: PageType }
   | { type: "saveBody"; req: SaveRequest; ask: number; follows?: string }
   | { type: "sendProps"; input: PropertiesInput; ask: number; names?: boolean }
-  /** A copy's Other names, taken up again, join the list this screen intends, on the base the copy kept with them, if any. */
-  | { type: "adoptNames"; list: readonly string[]; base?: readonly string[] }
+  /**
+   * A copy's Other names, taken up again, join the list this screen
+   * intends, on the base the copy kept with them, if any, and with the
+   * lists its writes sent that may have been stored without an answer.
+   */
+  | { type: "adoptNames"; list: readonly string[]; base?: readonly string[]; sent?: ReadonlyArray<readonly string[]> }
+  /** The page's copy kept the first `count` of `namesAside` apart. */
+  | { type: "namesAsideKept"; count: number }
   /** A copy's Other names were refused for good and kept apart: the list goes back to the server's. */
   | { type: "dropNames" }
   /** The Other names list this device's copy of the page holds now, or null for none (D-261202-42). */
@@ -293,7 +307,8 @@ export function initialPage(membership: Membership): PageState {
     namesOutBase: null,
     namesMerged: false,
     namesUnsure: false,
-    namesMaybe: [],
+    namesSent: [],
+    namesAside: [],
     namesWait: null,
     namesOwn: false,
     namesError: null,
@@ -448,6 +463,9 @@ export function unsentProperties(state: PageState): CopyProps | null {
   if (state.names !== null && state.server !== null) {
     props.otherNames = [...state.names];
     props.otherNamesBase = [...state.namesBase];
+    // A write out now may be stored with its answer lost to a reload, so its list is kept as one this screen sent.
+    const sent = state.namesOut === null ? state.namesSent : withSent(state.namesSent, state.namesOut);
+    if (sent.length > 0) props.otherNamesSent = sent.map((list) => [...list]);
   }
   if (Object.keys(fields).length > 0) props.fields = fields;
   return Object.keys(props).length === 0 ? null : props;
@@ -513,6 +531,7 @@ export function withoutKeys(input: CopyProps, keys: readonly string[]): CopyProp
   if (keys.includes(OTHER_NAMES)) {
     delete left.otherNames;
     delete left.otherNamesBase;
+    delete left.otherNamesSent;
   }
   if (left.fields !== undefined) {
     const fields = { ...left.fields };
@@ -586,7 +605,9 @@ function intend(state: PageState, list: readonly string[], base?: readonly strin
   const namesBase = base ?? (fresh ? serverNames(state) : state.namesBase);
   // A name being added closes once nothing is left to send for it, as when it was removed before its write went.
   const closed = settled && state.nameDraft?.submitted === true ? { nameDraft: null } : {};
-  return { ...state, names: settled ? null : names, namesBase, ...closed, ...(fresh || settled ? { namesMerged: false } : {}), ...(over ? { namesError: PAGE_WORDS.upToTen } : {}) };
+  // The names past the bound are kept apart, never dropped without a word.
+  const aside = over ? { namesError: PAGE_WORDS.upToTen, namesAside: [...state.namesAside, ...list.slice(NAMES_MAX).map((name) => ({ edit: { add: name }, why: PAGE_WORDS.upToTen }))] } : {};
+  return { ...state, names: settled ? null : names, namesBase, ...closed, ...(fresh || settled ? { namesMerged: false } : {}), ...aside };
 }
 
 /** A names write's turn, unless one already waits in the queue, which then sends the newer list. */
@@ -700,8 +721,10 @@ function reduceEvent(state: PageState, event: PageEvent): PageState {
       // device held a list for the page, as a copy's list keeps the names read only until it is taken up (D-261202-42).
       const mine = state.names === null ? [] : namesEdits(state.namesBase, state.names);
       // The copy's list becomes the one the screen intends, and the names open on it, in one step (M3D-ASTRA-37). It
-      // goes on the base the copy kept, or, from a copy that kept none, on the list this screen read.
-      return intend({ ...state, namesOwn: true, namesMerged: false }, applyNames(event.list, mine), event.base ?? serverNames(state));
+      // goes on the base the copy kept, or, from a copy that kept none, on the list this screen read, with the lists the
+      // copy's writes sent that may be stored, which a refusal then tells from another writer's list.
+      const sent = [...state.namesSent, ...(event.sent ?? [])].reduce<string[][]>((lists, list) => withSent(lists, list), []);
+      return intend({ ...state, namesOwn: true, namesMerged: false, namesSent: sent }, applyNames(event.list, mine), event.base ?? serverNames(state));
     }
     case "deviceNames": {
       // A list that appears in the copy this screen holds, with none waiting, is the one it wrote there.
@@ -721,6 +744,8 @@ function reduceEvent(state: PageState, event: PageEvent): PageState {
       return { ...state, next: state.next + 1, nameDraft: { value: event.value, version: state.next + 1, submitted: false, held: true } };
     case "dropName":
       return state.nameDraft === null || state.nameDraft.submitted ? state : { ...state, nameDraft: null };
+    case "namesAsideKept":
+      return { ...state, namesAside: state.namesAside.slice(event.count) };
     case "dropNames":
       return { ...state, names: null };
     case "keep":
@@ -904,14 +929,16 @@ function withServer(state: PageState, page: Page, names = true): PageState {
   const stored = otherNamesOf(page);
   const settled = state.names !== null && state.namesOut === null && sameNames(state.names, stored);
   // A write that met no answer and stored its list after all: the intended list, made since that list, goes on it.
-  const landed = !settled && state.names !== null && state.namesMaybe.some((list) => sameNames(list, stored));
+  const landed = !settled && state.names !== null && state.namesSent.some((list) => sameNames(list, stored));
   // A name being added closes once the server holds the list it joined (M3D-ASTRA-14).
   return {
     ...state,
     server: page,
     drafts,
     namesUnsure: false,
-    namesMaybe: [],
+    // A list sent with no answer that this read does not show may have been stored and changed since by another
+    // writer, so it is kept while the intended list waits, for the merge to make its keys as the person left them.
+    namesSent: landed || settled || state.names === null ? [] : state.namesSent,
     ...(landed ? { namesBase: stored } : {}),
     ...(settled ? { names: null, ...(state.nameDraft?.submitted === true ? { nameDraft: null } : {}) } : {}),
   };
@@ -1010,12 +1037,6 @@ function namesFailed(state: PageState): PageState {
   return since.length === 0 ? { ...next, names: null } : intend(next, applyNames(serverNames(state), since), serverNames(state));
 }
 
-/** The Other names a `409 names_changed` answers, the list stored now. */
-function changedNames(error: ApiError): string[] {
-  const names = error.detail.names;
-  return Array.isArray(names) ? names.filter((n): n is string => typeof n === "string") : [];
-}
-
 /**
  * A names write refused because another writer changed the list since its
  * base (`409 names_changed`, M4-NAMES-BASE). Nothing of the write was
@@ -1030,21 +1051,23 @@ function changedNames(error: ApiError): string[] {
  * without once the names were given up.
  */
 function namesChanged(state: PageState, op: Extract<Op, { kind: "names" | "props" }>, error: ApiError): PageState {
-  const stored = changedNames(error);
+  const stored = changedNames(error.detail);
   const base = state.namesOutBase ?? state.namesBase;
   const intended = state.names;
   // A list this screen sent with no answer is stored: no other writer came between, so the intended list, made
   // since it, goes on it whole, as no merge is needed and none counts.
-  const own = state.namesMaybe.some((list) => sameNames(list, stored));
-  let next: PageState = { ...state, namesOut: null, namesOutBase: null, namesUnsure: false, namesMaybe: [], namesError: null, server: state.server === null ? null : withNames(state.server, stored) };
+  const own = state.namesSent.some((list) => sameNames(list, stored));
+  let next: PageState = { ...state, namesOut: null, namesOutBase: null, namesUnsure: false, namesSent: [], namesError: null, server: state.server === null ? null : withNames(state.server, stored) };
   const merge = intended !== null && (own || !state.namesMerged);
   if (intended !== null && own) {
     next = intend(next, intended, stored);
   } else if (intended !== null && merge) {
-    next = intend(next, mergeNames(stored, namesEdits(base, intended)), stored);
+    next = intend(next, mergeNames(stored, ownEdits(base, state.namesSent, intended)), stored);
     next = { ...next, namesMerged: next.names !== null };
   } else if (intended !== null) {
-    next = { ...next, names: null, namesMerged: false, namesError: PAGE_WORDS.namesChanged };
+    // This screen's edits since the base, a copy's typed offline among them, are kept apart to make again.
+    const aside = ownEdits(base, state.namesSent, intended).map((edit) => ({ edit, why: PAGE_WORDS.namesChanged }));
+    next = { ...next, names: null, namesMerged: false, namesError: PAGE_WORDS.namesChanged, namesAside: [...next.namesAside, ...aside] };
   }
   // A name being added closes once nothing is left to send: the stored list holds it, or the person adds it again.
   if (next.names === null && next.nameDraft?.submitted === true) next = { ...next, nameDraft: null };
@@ -1062,14 +1085,11 @@ function withNames(page: Page, names: readonly string[]): Page {
   return { ...page, fields: names.length === 0 ? fields : { ...fields, [OTHER_NAMES]: [...names] } };
 }
 
-/** The most lists `namesMaybe` keeps, the newest, as a device offline for long sends its list again and again. */
-const MAYBE_MAX = 10;
-
-/** The names write out met no answer: the server may hold its list (`namesMaybe`). */
+/** The names write out met no answer: the server may hold its list (`namesSent`). */
 function mayHaveStored(state: PageState): PageState {
   const out = state.namesOut;
   if (out === null) return state;
-  return { ...state, namesMaybe: [...state.namesMaybe.filter((list) => !sameNames(list, out)), out].slice(-MAYBE_MAX) };
+  return { ...state, namesSent: withSent(state.namesSent, out) };
 }
 
 /** Whether a write that failed may have been stored all the same: no answer, a refusal for now, or an answer that could not be read. */

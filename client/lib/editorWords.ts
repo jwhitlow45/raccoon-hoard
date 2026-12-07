@@ -124,10 +124,12 @@ export function haltWords(halt: Halt, kept = true): string {
  * change to it wasn't saved. It's kept on this device." Or a copy's property a refusal kept, with its words
  * (M3D-R2-OPUS-2): "Your change to Status wasn't saved. This campaign's DM pages hold 256 MB, ... It's kept on this device."
  */
-export function keptFieldWords(label: string, type: PageType, why?: string, cleared = false, removed?: string): string {
+export function keptFieldWords(label: string, type: PageType, why?: string, cleared = false, removed?: string, added?: string): string {
   const because = why === undefined ? "" : ` ${why}`;
   // An Other name that was to be removed, so a refused removal is said too (M3D-R4-OPUS-4).
   if (removed !== undefined) return `Removing ${removed} from ${label} wasn't saved.${because} It's kept on this device until you discard it.`;
+  // An Other name that was to be added says which, as a list can keep several apart (M4-NAMES-BASE).
+  if (added !== undefined) return `Adding ${added} to ${label} wasn't saved.${because} It's kept on this device.`;
   if (cleared) return `Clearing ${label} wasn't saved.${because} It's kept on this device until you discard it.`;
   if (why !== undefined) return `Your change to ${label} wasn't saved. ${why} It's kept on this device.`;
   return `${fieldGoneWords(label, type)} It's kept on this device.`;

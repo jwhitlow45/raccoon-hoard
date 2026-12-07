@@ -668,8 +668,9 @@ export class PageStore {
     const heldBefore = this.#state.held.length;
     this.#step({ type: "answer", id: op.id, outcome });
     // A copy's properties held for the connection, or queued again after another device changed the Other names they
-    // carried (M4-NAMES-BASE), still go, and their call waits for that answer.
-    if (op.kind === "props" && "error" in outcome && !this.#state.held.some((o) => o.id === op.id) && !this.#state.queue.some((o) => o.id === op.id)) this.#settleAsk(op.ask, (entry) => entry.reject(outcome.error));
+    // carried (M4-NAMES-BASE), still go, and their call waits for that answer. Queued again, they may be out already,
+    // as a listener of the step above can send them.
+    if (op.kind === "props" && "error" in outcome && ![...this.#state.held, ...this.#state.queue, ...this.#state.sent].some((o) => o.id === op.id)) this.#settleAsk(op.ask, (entry) => entry.reject(outcome.error));
     if (!("error" in outcome)) this.#heldTries = 0;
     if (!("error" in outcome) && this.#state.held.length > 0 && !this.#state.closing) this.resend();
     // A write held for the connection tries again on autosave's steps, even while the browser says it is online and
