@@ -1119,6 +1119,16 @@ export class TwinRun {
   }
 }
 
+/**
+ * Fails when a names write sent with the base the run itself read was refused as `names_changed`. The twins compare each answer with
+ * its twin's, so a base that is always wrong (`[]` over stored names) agrees in both and passes unless it is asserted here.
+ */
+function namesBaseHeld(where: string, { a, b }: { a: Res; b: Res }): void {
+  for (const res of [a, b]) {
+    assert.ok(!(res.statusCode === 409 && res.json<{ error?: unknown }>().error === "names_changed"), `${where} (${res.body})`);
+  }
+}
+
 function request(method: InjectOptions["method"], path: string, device: Device, payload?: string): InjectOptions {
   const headers: Record<string, string> = { "sec-fetch-site": "same-origin" };
   if (payload !== undefined) headers["content-type"] = "application/json";
@@ -1320,13 +1330,16 @@ export async function sweep(run: TwinRun, c: TwinCase, b: SeedWorld, rand: Rand,
     const placeHidden = placesHidden[i % placesHidden.length]!;
     if (key) placesSent.add(placeHidden);
     const named = [`Name ${tag()}`];
-    const { a: first } = await run.call("POST /api/campaigns/:id/pages/:pageId/properties", `/api/campaigns/${C}/pages/${id}/properties`, writer(), key ? { fields: { [key]: [{ pageId: placeHidden }] } } : { otherNames: named, otherNamesBase: readNames });
-    await run.call("POST /api/campaigns/:id/pages/:pageId/properties", `/api/campaigns/${C}/pages/${id}/properties`, writer(), {
+    const firstWrite = await run.call("POST /api/campaigns/:id/pages/:pageId/properties", `/api/campaigns/${C}/pages/${id}/properties`, writer(), key ? { fields: { [key]: [{ pageId: placeHidden }] } } : { otherNames: named, otherNamesBase: readNames });
+    const { a: first } = firstWrite;
+    namesBaseHeld(`${v.label}: the run's own names base was refused on the first write to ${id}`, firstWrite);
+    const secondWrite = await run.call("POST /api/campaigns/:id/pages/:pageId/properties", `/api/campaigns/${C}/pages/${id}/properties`, writer(), {
       title: `${pick(rand, WORDS)} renamed ${tag()}`,
       otherNames: [`Renamed ${tag()}`],
       otherNamesBase: !key && first.statusCode === 200 ? named : readNames,
       ...(key ? { fields: { [key]: [{ pageId: placeSeen }] } } : {}),
     });
+    namesBaseHeld(`${v.label}: the run's own names base was refused on the second write to ${id}`, secondWrite);
     await run.call("POST /api/campaigns/:id/pages/:pageId/type", `/api/campaigns/${C}/pages/${id}/type`, writer(), { type: type === "person" ? "character" : type === "character" ? "person" : type === "lore" ? "handout" : "lore" });
     await run.call("DELETE /api/campaigns/:id/trash/:pageId", `/api/campaigns/${C}/trash/${id}`, writer());
     await run.call("DELETE /api/campaigns/:id/pages/:pageId", `/api/campaigns/${C}/pages/${id}`, writer());
@@ -1347,7 +1360,8 @@ export async function sweep(run: TwinRun, c: TwinCase, b: SeedWorld, rand: Rand,
     assert.deepEqual([...placesSent].sort(), [...placesHidden].sort(), `${v.label}: every hidden place reached the properties route`);
   }
   for (const id of made) {
-    await run.call("POST /api/campaigns/:id/pages/:pageId/properties", `/api/campaigns/${C}/pages/${id}/properties`, writer(), { otherNames: [`Made ${tag()}`], otherNamesBase: [], fields: { location: [{ pageId: placeSeen }] } });
+    const write = await run.call("POST /api/campaigns/:id/pages/:pageId/properties", `/api/campaigns/${C}/pages/${id}/properties`, writer(), { otherNames: [`Made ${tag()}`], otherNamesBase: [], fields: { location: [{ pageId: placeSeen }] } });
+    namesBaseHeld(`${v.label}: the run's own names base was refused on the new page ${id}`, write);
   }
 
   await reads(narrow ? targets : [...targets, ...made, ...copies], false);

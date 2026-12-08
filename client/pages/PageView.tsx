@@ -423,8 +423,10 @@ function TrashedLine({ words, restore, busy }: { words: string; restore: (() => 
 
 /**
  * The page's menu (⋯, "Page actions"), opened under the title:
- * **Duplicate**, which sends the page's last writes, copies it and opens
- * the copy (docs/design/m4-audiences.md, section 5.6), **Change type**,
+ * a DM's **Preview as…** (`previewAs`, section 5.4), disabled while a copy
+ * is under way (D-261208-1), then **Duplicate**, which sends the page's
+ * last writes, copies it and opens the copy
+ * (docs/design/m4-audiences.md, section 5.6), **Change type**,
  * which asks first when fields would go (section 5.3, D-261202-17), and
  * **Delete page**, which moves the page to the trash at once and opens its
  * type's list, which offers **Undo** (section 5.10). The page's store
