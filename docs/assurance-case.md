@@ -1627,7 +1627,10 @@ network that the two stacks share.
   most 200 MiB of the whole copy a progressive JPEG or an interlaced PNG
   needs, 50 million for GIF and 32 million for WebP, with at most 16,384 px
   on the longer side for PNG and GIF and a JPEG of 1, 3 or 4 channels.
-  Every passing input the reviews tried peaked under 450 MiB when
+  Every structure a format lets a file repeat, such as JPEG segments, PNG
+  chunks and GIF or WebP frames, is counted and capped at 4,096 before
+  decoding ([D-261208-145](design/m4b-images.md#15-decisions)). Every
+  input the reviews tried that these rules pass peaked under 450 MiB when
   measured, a measurement and not a limit: the bound the kernel enforces is
   the container's memory, with the decoder the first process it ends
   ([m4b-images.md](design/m4b-images.md#appendix-a-measured-numbers),
@@ -1860,7 +1863,9 @@ network that the two stacks share.
   containment and this record from the start: account deletion records the
   account's ID through a trigger on `users` and in a file on the image
   volume, and the dump leaves out sessions, email links and rate counts. A
-  restore runs as the app's user, and before the app serves anything it
+  restore runs as the app's user and marks itself unfinished, in a file and
+  in a table the dump leaves out, before it touches the database, so the
+  server refuses to start until it is done. Before the app serves anything it
   deletes every session and unspent email link, revokes every invite and
   deletes those accounts again. It never deletes a campaign with other
   members, or makes anyone a DM, without the operator's choice in that run
