@@ -168,8 +168,10 @@ async function paste(page: Page, html: string): Promise<void> {
   }, html);
 }
 
-/** Types at the end of the body, as a writer adding a line does. */
+/** Types at the end of the body, as a writer adding a line does, once the editor is writable. */
 async function typeAtEnd(page: Page, text: string): Promise<void> {
+  // The text shows read only until the editor takes the page's lock, and a focus or a key before then reaches nothing.
+  await editorReady(page);
   // Focus, not a click: a click on the body could land on a link and open its page.
   await editorOf(page).focus();
   await page.keyboard.press("ControlOrMeta+End");
@@ -397,6 +399,8 @@ describe("links, mentions and stubs", () => {
     }
     const second = await open(LAPTOP, `/c/${campaign.id}/pages/${other.id}`, dm);
     try {
+      // The editor takes no paste while it shows the page read only.
+      await editorReady(second.page);
       await editorOf(second.page).click();
       const page = second.page;
       const html = `<p>Ask <span data-type="pageMention" data-hoard-page="${mira.id}">Mira Vell</span> now</p>`;
