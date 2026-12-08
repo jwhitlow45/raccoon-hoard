@@ -1575,9 +1575,10 @@ network that the two stacks share.
   465 and 587), `challenges.cloudflare.com` when Turnstile is configured,
   the Pwned Passwords range API when the owner turns on the breached-password
   check, from milestone 4b `cloudflare-dns.com`, for image fetches' lookups,
-  and from v1 the D&D Beyond character service, until the operator
-  removes it. The relay's name comes from the same setting the app reads,
-  checked by the proxy's entrypoint as the app checks it, so it is always
+  unless the operator turns fetch by address off (`IMAGE_FETCH=0`), and
+  from v1 the D&D Beyond character service, until the operator removes it.
+  The relay's name comes from the same setting the app reads, checked by
+  the proxy's entrypoint as the app checks it, so it is always
   one exact DNS name, and the proxy matches names only, never an IP
   address by its reverse lookup. It refuses private addresses before it
   allows the relay, so a relay on the LAN or on the host is refused
@@ -1589,10 +1590,10 @@ network that the two stacks share.
 - The public-image port will allow any public host on port 443, for images
   fetched by URL, and refuse every private, loopback, link-local, CGNAT,
   multicast and reserved range, from the IANA special-purpose registries.
-  The app will look each name up itself by DNS over HTTPS through the
-  strict port, reading a JSON answer of bounded size and count and failing
-  closed on anything else, refuse the name when any address it answers is
-  reserved, and send
+  The app will look each name's IPv4 addresses up itself by DNS over HTTPS
+  through the strict port, reading a JSON answer of bounded size and count
+  and failing closed on anything else, refuse the name when any address it
+  answers is reserved or it answers none, and send
   the public port a `CONNECT` to the address it checked, with TLS checking
   the name, so squid never resolves a name there and no answer can change
   between the check and the connect
@@ -1600,7 +1601,11 @@ network that the two stacks share.
   must be `https:` on port 443, with no userinfo and a URL of at most
   2 KB. It follows at most 3 redirects, each
   checked again, stops after 10 seconds or 10 MiB, and passes the
-  magic-byte check before the image pipeline.
+  magic-byte check before the image pipeline. The operator docs will give a
+  host firewall rule that keeps the egress bridge from the host's own
+  addresses, as a required step, and an operator who wants no outbound
+  fetches turns fetch by address off, which leaves the public port refusing
+  everything ([D-261208-142](design/m4b-images.md#15-decisions)).
 - Link previews show Hoard pages only, from the projection: the preview
   route reads the page under the pages policies and answers nothing for a
   page in the trash. The app never fetches an outside page to preview it
@@ -1609,22 +1614,24 @@ network that the two stacks share.
 
 ### Uploads and quotas
 
-- Images follow RaccoonVTT's pipeline. They are recognized by their bytes
-  (`file-type`), never their names, and decoded only by sharp's JPEG, PNG,
-  WebP, GIF and AVIF loaders, in a child process of its own, with SVG always
-  refused and `failOn: 'warning'`. Each is held, before any pixel is
-  decoded, to a pixel limit set by what its header says of its encoding:
-  100 million for JPEG and PNG, at most 200 MiB of the whole copy a
-  progressive JPEG or an interlaced PNG needs, 50 million for GIF, 32
-  million for WebP, and for AVIF 12.6 million at 8 bits without alpha and
-  6 million with alpha or more bits. An AVIF must be one plain coded
-  image, read from its own boxes before the header: a grid, an overlay
-  or a crop is refused, since libheif decodes every coded frame whole
-  whatever size the header gives, and the editor redraws every AVIF the
-  browser can decode before it sends it. Every image that passes peaked
-  under 450 MiB when measured
+- Images follow RaccoonVTT's pipeline, with Hoard's departures. Each is
+  recognized by its first bytes, never its name, in a child process of its
+  own, and decoded there only by sharp's JPEG, PNG, WebP and GIF loaders,
+  with SVG always refused and `failOn: 'warning'`. The server decodes no
+  AVIF: an AVIF or HEIC file is refused with words, and the editor redraws
+  every AVIF the browser can decode before it sends it
+  ([D-261208-139](design/m4b-images.md#15-decisions)). A PNG is decoded
+  from a copy that keeps only its image chunks, so no compressed text is
+  inflated. Each is held, before any pixel is decoded, to a pixel limit set
+  by what its header says of its encoding: 100 million for JPEG and PNG, at
+  most 200 MiB of the whole copy a progressive JPEG or an interlaced PNG
+  needs, 50 million for GIF and 32 million for WebP, with at most 16,384 px
+  on the longer side for PNG and GIF and a JPEG of 1, 3 or 4 channels.
+  Every passing input the reviews tried peaked under 450 MiB when
+  measured, a measurement and not a limit: the bound the kernel enforces is
+  the container's memory, with the decoder the first process it ends
   ([m4b-images.md](design/m4b-images.md#appendix-a-measured-numbers),
-  [D-261208-138](design/m4b-images.md#15-decisions)). Each
+  [D-261208-143](design/m4b-images.md#15-decisions)). Each
   is oriented, re-encoded to WebP without metadata and stored under a name
   the server makes from the image's random ID, so no file name a user sends
   reaches the disk. They are served under a fixed type with `nosniff`.
@@ -1666,10 +1673,11 @@ network that the two stacks share.
   [operations.md](operations.md#pages),
   [tests](../server/http/pages.itest.ts),
   [m3-pages.md](design/m3-pages.md#7-limits),
-  [D-261202-29](design/m3-pages.md#15-decisions)). Uploads will stop, and
-  page writes that grow page text do stop, when the database's disk has
-  under 2 GiB free, read once in 10 seconds, failing closed when it cannot
-  be read ([disk.ts](../server/disk.ts), [tests](../server/disk.test.ts)).
+  [D-261202-29](design/m3-pages.md#15-decisions)). Page writes that grow
+  page text stop when the database's disk has under 2 GiB free, and
+  uploads will stop when `IMAGE_DIR`'s disk has under 2 GiB free, each
+  read once in 10 seconds, failing closed when it cannot be read
+  ([disk.ts](../server/disk.ts), [tests](../server/disk.test.ts)).
   A campaign's history of audience changes has an allowance of its own,
   32 MiB outside every page budget, each change counting 256 bytes and 16
   for each reader it names, and each page keeps its newest 500 changes.
@@ -1850,10 +1858,15 @@ network that the two stacks share.
 - Milestone 4b's backup and restore of the database with its image files,
   which milestone 10's service will run nightly, comes with this
   containment and this record from the start: account deletion records the
-  account's ID through a trigger on `users`, and a restore deletes those
-  accounts again before the app serves anything
-  ([m4b-images.md](design/m4b-images.md#510-cleanup),
-  [D-261208-137](design/m4b-images.md#15-decisions)).
+  account's ID through a trigger on `users` and in a file on the image
+  volume, and the dump leaves out sessions, email links and rate counts. A
+  restore runs as the app's user, and before the app serves anything it
+  deletes every session and unspent email link, revokes every invite and
+  deletes those accounts again. It never deletes a campaign with other
+  members, or makes anyone a DM, without the operator's choice in that run
+  ([m4b-images.md](design/m4b-images.md#appendix-j-the-backup-and-the-restore),
+  [D-261208-137](design/m4b-images.md#15-decisions),
+  [D-261208-140](design/m4b-images.md#15-decisions)).
 
 ### Logs
 
@@ -2044,7 +2057,8 @@ operator:
   resets passwords with the admin command and no address is ever
   confirmed.
 - **The egress proxy** as the app's only way out, with its strict port's
-  list kept to the hosts the server uses.
+  list kept to the hosts the server uses, and from milestone 4b the host
+  firewall rule for its bridge while fetch by address is on.
 - **Quotas** set for the server's disk.
 - **Backups**, with every copy that leaves the server encrypted, and a
   restore tested.
