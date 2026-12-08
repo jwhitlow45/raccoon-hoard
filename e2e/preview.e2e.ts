@@ -632,8 +632,9 @@ describe("Preview as's protections", () => {
   test("no page met a Content Security Policy violation, and none logged an error or a warning but the 404s a preview reads and the saves refused on purpose", () => {
     assert.ok(watched.length >= 4, "the suite watched its pages");
     assert.deepEqual(seenViolations, []);
-    // A page the viewer cannot read answers 404, and so does a read under a preview whose Player left between two of its statements.
-    const notFound = /^Failed to load resource: the server responded with a status of 404 \(Not Found\) \(\S+\/pages\/[^/]+(\/linked-from|\/preview)?\)$/;
+    // A page the viewer cannot read answers 404, and so does a read under a preview whose Player left between two of its statements,
+    // and the DM's own read of a page's history that a test deleted while it was out.
+    const notFound = /^Failed to load resource: the server responded with a status of 404 \(Not Found\) \(\S+\/pages\/[^/]+(\/linked-from|\/preview|\/history)?\)$/;
     // The saves and the campaign read the tests refuse on purpose.
     const refusedSave = /^Failed to load resource: the server responded with a status of 503 \(Service Unavailable\) \(\S+(\/body|\/api\/campaigns\/[^/]+)\)$/;
     const notAPlayer = /^Failed to load resource: the server responded with a status of 409 \(Conflict\) \(\S+\)$/;
