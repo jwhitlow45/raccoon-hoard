@@ -276,9 +276,11 @@ The app follows the classic principles of Saltzer and Schroeder:
 - **Hashing** uses argon2id at OWASP's minimum (m=19456 KiB, t=2, p=1),
   behind a queue of 2 hashes at once and 8 waiting. Beyond the queue the
   answer is `429 busy`, before any work, so a flood of sign-ins cannot
-  starve the event loop or the thread pool that sharp shares
+  starve the event loop or the thread pool
   ([app.ts](../server/app.ts),
-  [tests](../server/http/signIn.itest.ts)).
+  [tests](../server/http/signIn.itest.ts)). sharp will not share that pool:
+  it will decode in a child process with a pool of its own
+  ([m4b-images.md](design/m4b-images.md#54-the-pipeline)).
 - **Sign-in failures** are limited per address, with an IPv6 /64 counted as
   one: 20 per 10 minutes, then delays that grow up to 15 minutes, as
   RaccoonVTT's join limits do. When Turnstile is configured, a typed address
@@ -536,6 +538,16 @@ The app follows the classic principles of Saltzer and Schroeder:
 - Every `/api/` answer, a refusal included, is `Cache-Control: no-store`,
   since any of them can carry campaign content or account data
   ([app.ts](../server/app.ts), [tests](../server/auth/http.test.ts)).
+  Milestone 4b will make one exception: an image's bytes, cached privately
+  for a year since an image's ID never names other bytes, with
+  `Vary: Cookie`, while the image route's refusals and previews stay
+  `no-store`. A device that already read an image keeps it in its cache
+  after **Hide again**, a removal, a role change, a session's expiry,
+  **Sign out all other devices** or a password reset, until sign-out
+  clears it or its next request with a cookie that names no live session
+  meets a `401` that also sends `Clear-Site-Data: "cache"`
+  ([m4b-images.md](design/m4b-images.md#51-who-reads-an-image),
+  [D-261208-133](design/m4b-images.md#15-decisions)).
 
 ### Rate limits
 
@@ -560,9 +572,9 @@ The app follows the classic principles of Saltzer and Schroeder:
   only when its cookie names a live one, so an invented cookie counts
   against its address like none at all
   ([sessions.itest.ts](../server/auth/sessions.itest.ts)).
-- Every expensive action also has a limit per address and per campaign
-  that a new session does not reset. A new campaign counts against its
-  account's daily budget, `NEW_CAMPAIGNS_PER_DAY`, under that budget's
+- Every expensive action also has a limit per address, account or
+  campaign that a new session does not reset. A new campaign counts
+  against its account's daily budget, `NEW_CAMPAIGNS_PER_DAY`, under that budget's
   lock, so parallel requests cannot pass the cap of campaigns an account
   is a DM of either ([campaigns.ts](../server/http/campaigns.ts),
   [tests](../server/http/campaigns.itest.ts)). Invites and new codes count
@@ -1141,8 +1153,13 @@ itself, these must not leak:
   DM's campaign export carries nothing a player marked "only me", and
   no member's email address, password hash, session, invite or token.
 - **Images**, served only to a viewer who can read a page or block that
-  uses them, under random IDs. Uploading an image the campaign already
-  holds answers nothing that reveals the reuse.
+  uses them, or who writes the budget they belong to, under random IDs.
+  The budget's writers are a stated exception to exploration.md's rule 5,
+  "Images follow their page", so an upload shows before a save uses it.
+  No reader gains by it, since a budget's writers read every page that
+  could use its images. An upload is reused only within its own budget,
+  whose writers read all of it, so a reuse reveals nothing
+  ([m4b-images.md](design/m4b-images.md#2-row-level-security)).
 - **Errors, limits and timing.** A request costs the same against a rate
   limit, and answers the same, whether or not hidden content changed. A
   new page counts against its writers' cap and daily budget, and a write
@@ -1557,7 +1574,8 @@ network that the two stacks share.
 - The strict port allows only the SMTP relay named in the settings (ports
   465 and 587), `challenges.cloudflare.com` when Turnstile is configured,
   the Pwned Passwords range API when the owner turns on the breached-password
-  check, and from v1 the D&D Beyond character service, until the operator
+  check, from milestone 4b `cloudflare-dns.com`, for image fetches' lookups,
+  and from v1 the D&D Beyond character service, until the operator
   removes it. The relay's name comes from the same setting the app reads,
   checked by the proxy's entrypoint as the app checks it, so it is always
   one exact DNS name, and the proxy matches names only, never an IP
@@ -1568,10 +1586,17 @@ network that the two stacks share.
   [tests](../server/egress.test.ts), and one email, Cloudflare's host and
   the range API's through the pinned squid image in
   [egress.itest.ts](../server/egress.itest.ts)).
-- The public-image port allows any host on port 443, for images fetched by
-  URL, and refuses every private, loopback, link-local, CGNAT, multicast
-  and reserved range. Each fetch must be `https:` on port 443, with no
-  userinfo and a URL of at most 2 KB. It follows at most 3 redirects, each
+- The public-image port will allow any public host on port 443, for images
+  fetched by URL, and refuse every private, loopback, link-local, CGNAT,
+  multicast and reserved range, from the IANA special-purpose registries.
+  The app will look each name up itself by DNS over HTTPS through the
+  strict port, refuse it when any address it answers is reserved, and send
+  the public port a `CONNECT` to the address it checked, with TLS checking
+  the name, so squid never resolves a name there and no answer can change
+  between the check and the connect
+  ([m4b-images.md](design/m4b-images.md#55-fetch-by-address)). Each fetch
+  must be `https:` on port 443, with no userinfo and a URL of at most
+  2 KB. It follows at most 3 redirects, each
   checked again, stops after 10 seconds or 10 MiB, and passes the
   magic-byte check before the image pipeline.
 - Link previews show Hoard pages only, from the projection: the preview
@@ -1585,10 +1610,13 @@ network that the two stacks share.
 - Images follow RaccoonVTT's pipeline. They are recognized by their bytes
   (`file-type`), never their names, and decoded only by sharp's JPEG, PNG,
   WebP, GIF and AVIF loaders, in a child process of its own, with SVG always
-  refused, `failOn: 'warning'`, and at most 100 million input pixels for
-  JPEG and PNG, 50 million for GIF, 32 million for WebP and 12 million for
-  AVIF, read from the header before any pixel is decoded, since GIF, WebP
-  and AVIF decoders hold the whole image in memory
+  refused and `failOn: 'warning'`. Each is held, before any pixel is
+  decoded, to a pixel limit set by what its header says of its encoding:
+  100 million for JPEG and PNG, at most 200 MiB of the whole copy a
+  progressive JPEG or an interlaced PNG needs, 50 million for GIF, 32
+  million for WebP, and for AVIF 12.6 million at 8 bits without alpha and
+  6 million with alpha or more bits. Every image that passes peaked under
+  450 MiB when measured
   ([m4b-images.md](design/m4b-images.md#appendix-a-measured-numbers)). Each
   is oriented, re-encoded to WebP without metadata and stored under a name
   the server makes from the image's random ID, so no file name a user sends
@@ -1606,8 +1634,9 @@ network that the two stacks share.
   [tests](../server/http/campaigns.itest.ts),
   [D-261201-16](design/m2-campaigns.md#15-decisions)). The other defaults
   will be 1 GiB of storage per campaign, and uploads limited per account and,
-  for DM pages, per campaign, never per address, so a Player's upload never
-  waits on what another member uploads. Images will count by who writes the
+  for DM pages, per campaign, never per address, so a Player's hourly limits
+  and budget never depend on another member's uploads, while the intake
+  slots and the queue are shared load. Images will count by who writes the
   page they are added for, as page text does: the DMs' 336 MiB
   (`IMAGE_BYTES_DMS`) and each member's own 2 MiB
   (`IMAGE_BYTES_PER_PLAYER`), which with page text and history fill the
@@ -1977,7 +2006,7 @@ for a web app like this one, as RaccoonVTT's does.
 | Cross-site request forgery (CWE-352) and WebSocket hijacking (CWE-1385) | Every request that changes anything, sign-in and sign-up included, must come from the site itself, so another site cannot sign a visitor into an account it controls. The WebSocket upgrade needs an exact Origin match, and bearer-token routes take no cookies ([Browser protections](#browser-protections)). |
 | Clickjacking (CWE-1021) | `frame-ancestors 'none'`. |
 | Open redirect (CWE-601) | The address after sign-in is a same-origin path ([safeNext.ts](../shared/safeNext.ts)). |
-| Unrestricted upload (CWE-434) | Images are recognized by their bytes, SVG is refused, and each is re-encoded and stored by its hash. PDFs never reach the server ([Uploads and quotas](#uploads-and-quotas)). |
+| Unrestricted upload (CWE-434) | Images are recognized by their bytes, SVG is refused, and each is re-encoded and stored under a name the server makes from its random ID. PDFs never reach the server ([Uploads and quotas](#uploads-and-quotas)). |
 | Resource exhaustion (CWE-400) | Body limits on every route, quotas and bounds on every collection and document, bounded co-editing updates, a bounded hashing queue, email limits, socket caps, and counted entries and bytes when a zip is read. |
 | Input validation (CWE-20) | Every request body, message, setting, import and outside response is checked against a zod schema with explicit bounds before it is used. The same schemas type the client, so the two never drift apart. |
 

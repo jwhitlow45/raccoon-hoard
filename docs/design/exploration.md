@@ -354,7 +354,7 @@ would add a second server model with nothing to share.
 | Editor | TipTap 3 (MIT) on ProseMirror (MIT) | Custom nodes for secret blocks, mentions, dice and stat blocks. TipTap's paid extensions are not used |
 | Co-editing | Yjs (MIT) with `y-prosemirror` | One document per page body and one per secret block, so a connection only syncs documents its viewer may read. The body holds no marker of a secret ([section 4](#4-the-visibility-model), rule 2) |
 | Auth | RaccoonVTT's `tokens.ts`, `passwords.ts`, `SlowLimits`, `security.ts` plus a `users` table | Hashed session tokens in a `__Host-` cookie, argon2id, CSRF by Sec-Fetch-Site and Origin, strict CSP. SMTP through nodemailer (MIT-0) when configured |
-| Images | RaccoonVTT's `sharp` and `file-type` pipeline | Content-addressed WebP variants |
+| Images | RaccoonVTT's `sharp` and `file-type` pipeline | WebP variants, kept once per budget by their hash and named by each image's random ID ([D-261208-128](m4b-images.md#15-decisions)) |
 | Icons | Lucide (ISC) path data, as RaccoonVTT does, and game-icons.net for game concepts | Credited in CREDITS.md |
 | Tests | `node --test`, fast-check, integration tests on Postgres, playwright-core | Same layout and names as RaccoonVTT |
 | Operations | Dockerfile, compose with squid egress, nightly backup, self-host compose | Copied from RaccoonVTT and renamed |

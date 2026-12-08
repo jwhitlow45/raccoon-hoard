@@ -19,7 +19,10 @@ UX rules in [ux-pass.md](ux-pass.md).
 - Every change adds tests that fail without it. CI must pass, from the first
   milestone that adds CI.
 - Shared code comes from raccoon-core's `core/` folder at a pinned tag, never
-  edited in place.
+  edited in place. The image pipeline is the one exception until after
+  milestone 10: milestone 4b copies its modules into Hoard, each with a
+  header naming RaccoonVTT's commit
+  ([D-261208-102](m4b-images.md#15-decisions)).
 
 ## Milestones to the first release
 
