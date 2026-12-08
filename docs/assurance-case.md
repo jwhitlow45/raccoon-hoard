@@ -1590,7 +1590,9 @@ network that the two stacks share.
   fetched by URL, and refuse every private, loopback, link-local, CGNAT,
   multicast and reserved range, from the IANA special-purpose registries.
   The app will look each name up itself by DNS over HTTPS through the
-  strict port, refuse it when any address it answers is reserved, and send
+  strict port, reading a JSON answer of bounded size and count and failing
+  closed on anything else, refuse the name when any address it answers is
+  reserved, and send
   the public port a `CONNECT` to the address it checked, with TLS checking
   the name, so squid never resolves a name there and no answer can change
   between the check and the connect
@@ -1615,9 +1617,14 @@ network that the two stacks share.
   100 million for JPEG and PNG, at most 200 MiB of the whole copy a
   progressive JPEG or an interlaced PNG needs, 50 million for GIF, 32
   million for WebP, and for AVIF 12.6 million at 8 bits without alpha and
-  6 million with alpha or more bits. Every image that passes peaked under
-  450 MiB when measured
-  ([m4b-images.md](design/m4b-images.md#appendix-a-measured-numbers)). Each
+  6 million with alpha or more bits. An AVIF must be one plain coded
+  image, read from its own boxes before the header: a grid, an overlay
+  or a crop is refused, since libheif decodes every coded frame whole
+  whatever size the header gives, and the editor redraws every AVIF the
+  browser can decode before it sends it. Every image that passes peaked
+  under 450 MiB when measured
+  ([m4b-images.md](design/m4b-images.md#appendix-a-measured-numbers),
+  [D-261208-138](design/m4b-images.md#15-decisions)). Each
   is oriented, re-encoded to WebP without metadata and stored under a name
   the server makes from the image's random ID, so no file name a user sends
   reaches the disk. They are served under a fixed type with `nosniff`.
@@ -1840,6 +1847,13 @@ network that the two stacks share.
 - A deleted account stays in older dumps until they rotate out, about five
   weeks. Deletions are recorded by account ID beside the backups, and a
   restore deletes those accounts again.
+- Milestone 4b's backup and restore of the database with its image files,
+  which milestone 10's service will run nightly, comes with this
+  containment and this record from the start: account deletion records the
+  account's ID through a trigger on `users`, and a restore deletes those
+  accounts again before the app serves anything
+  ([m4b-images.md](design/m4b-images.md#510-cleanup),
+  [D-261208-137](design/m4b-images.md#15-decisions)).
 
 ### Logs
 

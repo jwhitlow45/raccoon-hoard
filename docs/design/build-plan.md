@@ -33,7 +33,7 @@ UX rules in [ux-pass.md](ux-pass.md).
 | 2 | Campaigns | Campaigns, invites with a role, joining, roles, leaving and removal, handing a campaign to another DM, row-level security |
 | 3 | Pages | Page types and fields, the editor for one person at a time, `@` and `[[` links with stub pages, Linked from, the sidebar index, autosave and the trash |
 | 4 | Who sees what | Audiences on pages, the per-viewer projection, sharing and hiding again with each page's history, Preview as, Who knows what, Duplicate, and the property tests |
-| 4b | Images | Upload, paste and fetch by address through the egress proxy, re-encoding, storage, quotas, the cleanup of images no page uses, and serving each image only to readers of a page that uses it, and from milestone 4c of a secret that uses it |
+| 4b | Images | Upload, paste and fetch by address through the egress proxy, re-encoding, storage, quotas, the cleanup of images no page uses, a backup and restore of the database with its image files, and serving each image only to readers of a page that uses it, and from milestone 4c of a secret that uses it |
 | 4c | Secrets and true values | Secrets stored apart from the body, alias names, DM-only field values, their reveals and history, and the property tests grown to them |
 | 5 | Live co-editing | Yjs documents for page bodies and secrets, sync over the WebSocket with a permission check on every message, presence, and storage |
 | 6 | Players | Player notes and their audiences, the journal, party pages, Pin and Favorite, and the DM's and players' homes |
