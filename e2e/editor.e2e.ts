@@ -1233,7 +1233,9 @@ describe("autosave", () => {
         await editorOf(page).getByText("Draining.").waitFor();
         assert.ok((await storedJson(made.id)).includes("Draining."));
         assert.equal((await stored(made.id)).rev, 1, "the closed screen's save was stored once");
-        // The new editor opened on that revision, so its save goes on top of it, with no conflict.
+        // The new editor opened on that revision, so its save goes on top of it, with no conflict. It writes once it takes the
+        // page's lock, after its text shows.
+        await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
         await editorOf(page).click();
         await page.keyboard.press("ControlOrMeta+End");
         await page.keyboard.type(" Then more.");
@@ -2064,7 +2066,9 @@ describe("the bar in view", () => {
       try {
         const text = editorOf(page);
         await text.getByText("Paragraph 120.").waitFor();
+        // The text shows read only until the editor takes the page's lock, and the bar comes with the editing.
         const bar = page.getByRole("toolbar", { name: "Formatting" });
+        await bar.waitFor();
         assert.deepEqual(await barOverflow(page), [], `the bar at ${size.width} px`);
         await layoutOk(page, size, "bar-long-page");
         await page.evaluate(() => (globalThis as unknown as Scroller).scrollBy(0, 1200));
@@ -2149,6 +2153,8 @@ describe("the bar's icons and their names", () => {
     const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${made.id}`, dm);
     try {
       await editorOf(page).getByText("The end.").waitFor();
+      // The bar comes once the editor takes the page's lock, after the text shows read only.
+      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
       await page.evaluate(() => (globalThis as unknown as { document: { fonts: { ready: Promise<unknown> } } }).document.fonts.ready);
       const icons = await iconAlignment(page);
       console.error(`e2e bar icons at ${LAPTOP.width} px: ${JSON.stringify(icons)}`);
@@ -2235,8 +2241,10 @@ describe("the bar's icons and their names", () => {
     for (const size of [WIDTHS[0], PHONE]) {
       const { context, page } = await open(size, `/c/${campaign.id}/pages/${made.id}`, dm);
       try {
-        await editorOf(page).getByText("The end.").tap();
+        // A tap on the text puts the cursor there only once the editor takes the page's lock, which the bar shows.
         const bar = page.getByRole("toolbar", { name: "Formatting" });
+        await bar.waitFor();
+        await editorOf(page).getByText("The end.").tap();
         await waitFor("the bar above the keyboard", async () => ((await bar.boundingBox())?.y ?? 0) > size.height / 2);
         const icons = await iconAlignment(page);
         console.error(`e2e bar icons at ${size.width} px: ${JSON.stringify(icons)}`);
