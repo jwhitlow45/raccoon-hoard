@@ -1584,11 +1584,15 @@ network that the two stacks share.
 
 - Images follow RaccoonVTT's pipeline. They are recognized by their bytes
   (`file-type`), never their names, and decoded only by sharp's JPEG, PNG,
-  WebP, GIF and AVIF loaders, with SVG always refused, at most 100 million
-  input pixels and `failOn: 'warning'`. Each is oriented, re-encoded to WebP
-  without metadata and stored under a name made from its hash, so no file
-  name a user sends reaches the disk. They are served under a fixed type
-  with `nosniff`.
+  WebP, GIF and AVIF loaders, in a child process of its own, with SVG always
+  refused, `failOn: 'warning'`, and at most 100 million input pixels for
+  JPEG and PNG, 50 million for GIF, 32 million for WebP and 12 million for
+  AVIF, read from the header before any pixel is decoded, since GIF, WebP
+  and AVIF decoders hold the whole image in memory
+  ([m4b-images.md](design/m4b-images.md#appendix-a-measured-numbers)). Each
+  is oriented, re-encoded to WebP without metadata and stored under a name
+  the server makes from the image's random ID, so no file name a user sends
+  reaches the disk. They are served under a fixed type with `nosniff`.
 - PDF handouts follow RaccoonVTT's: the browser draws each page as an image
   and uploads it, so the server never stores or serves a PDF.
 - Uploads take one of a few server-wide intake slots, run through a bounded
@@ -1601,8 +1605,14 @@ network that the two stacks share.
   ([config.ts](../server/config.ts), [operations.md](operations.md#campaigns),
   [tests](../server/http/campaigns.itest.ts),
   [D-261201-16](design/m2-campaigns.md#15-decisions)). The other defaults
-  will be 1 GiB of storage per campaign, and uploads limited per session,
-  per address and per campaign. Page text counts against that 1 GiB by who
+  will be 1 GiB of storage per campaign, and uploads limited per account and,
+  for DM pages, per campaign, never per address, so a Player's upload never
+  waits on what another member uploads. Images will count by who writes the
+  page they are added for, as page text does: the DMs' 336 MiB
+  (`IMAGE_BYTES_DMS`) and each member's own 2 MiB
+  (`IMAGE_BYTES_PER_PLAYER`), which with page text and history fill the
+  1 GiB at the defaults
+  ([m4b-images.md](design/m4b-images.md#7-limits)). Page text counts against that 1 GiB by who
   writes it: the DMs' pages, whatever their audience, share one budget,
   256 MiB by default (`PAGE_BYTES_DMS`), and each member's only-me pages
   have their own, 2 MiB by default (`PAGE_BYTES_PER_PLAYER`), so a save is

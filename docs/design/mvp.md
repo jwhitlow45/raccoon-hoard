@@ -584,8 +584,9 @@ Maps with tokens, initiative, combat and dice everyone sees belong to RaccoonVTT
   - The operator docs give the command to encrypt a copy that leaves the server, and a restore drill.
   - A restore deletes again every account deleted since its dump.
   - Backups restore a whole server. Moving one campaign to another server is an export and an import (section 17).
-- Quotas the owner sets: 1 GiB of storage per campaign by default, 5 new campaigns a day and 20 in all per account, and upload limits per session, address and campaign. Uploads stop when the disk has under 2 GiB free.
-- Uploaded images are recognized by their bytes, re-encoded to WebP without metadata, and stored under their hash. SVG is refused.
+- Quotas the owner sets: 1 GiB of storage per campaign by default, 5 new campaigns a day and 20 in all per account, and upload limits per account and campaign. Uploads stop when the disk has under 2 GiB free.
+- Uploaded images are recognized by their bytes, re-encoded to WebP without metadata, kept once per budget by their hash, and stored under names the server makes. SVG is refused.
+- Images no page uses are deleted 48 hours after they fall out of use, and their files wait 48 hours more, so a backup running meanwhile still copies them.
 - Structured logs that never hold passwords, tokens, email addresses or note text, resource limits on every container, and a health check.
 - No analytics and no third-party script, apart from Turnstile where the owner turns it on.
 - Signed releases: the image, the source archive and the SBOM are signed in GitHub Actions and carry build provenance.
@@ -597,7 +598,6 @@ Maps with tokens, initiative, combat and dice everyone sees belong to RaccoonVTT
   - It suspends an account, which ends its sessions at once.
   - It opens a private campaign only with a reason typed in and records each opening, and it never shows "only me" notes or Journals.
 - A breached-password check through the Pwned Passwords range API, off by default, for the owner to turn on. Only a prefix of the password's hash leaves the server.
-- A weekly cleanup of image files that no page or block uses, 48 hours after they fall out of use, so a backup running meanwhile still copies them.
 
 ## 22. Skipped, and why
 
