@@ -402,7 +402,13 @@ describe("the index while things load", () => {
           await sleep(stepMs);
         }
       };
-      const lift = () => cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      // Each finger rests before it lifts. One lifted while it moves is a flick, and Chrome on Linux and ChromeOS takes a
+      // tap soon after a flick as one that stops its scroll, with no click, so Menu tapped next could open nothing.
+      // Chrome counts a finger still for 80 ms before it lifts as stopped.
+      const lift = async () => {
+        await sleep(150);
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      };
       const url = page.url();
 
       // A short, slow pull from People's row: the sheet follows, then springs back, and People does not open.
