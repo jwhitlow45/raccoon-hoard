@@ -226,7 +226,6 @@ export class EpochKeeper {
     return this.#deps.store.endedRaw() === ended ? { ended, epoch } : null;
   }
 
-
   #tell(lost: Lost): void {
     for (const listener of [...this.#listeners]) listener(lost);
   }
@@ -241,8 +240,11 @@ export class EpochKeeper {
  * account (OPUS-1), and the slot may already hold a later sign-in's epoch
  * when it reads (SOL-02, OPUS-4). The same account's epoch after an end,
  * or the same session's under a new mark, which only a retirement in
- * between allows, means a sign-out came and no other sign-in took over
- * (`gone`).
+ * between allows, is `gone`: usually a sign-out came and no other sign-in
+ * took over. A tab that holds its epoch also hears `gone` when the end
+ * mark moved and the stored epoch is the same account's under another
+ * session, as when it missed two other sign-ins. That is a real loss too,
+ * though no sign-out of its own made it.
  */
 function lossOf(lost: string, now: string | null, holding: boolean, ended: boolean): Lost["why"] | null {
   if (!holding && !ended) return null;
