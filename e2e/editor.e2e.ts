@@ -8,6 +8,7 @@ import { BODY_MAX_BYTES, checkBody } from "#shared/editor/check.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { contentSecurityPolicy } from "../server/http/security.ts";
+import { flat } from "../server/images/testing.ts";
 import { clearLoopbackLimits, newAddress, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, ROOT, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
@@ -493,11 +494,13 @@ describe("paste", () => {
       await shots.take(page, "m3c-pasted-1280");
 
       const rev = (await stored(made.id)).rev;
+      // A file that is no picture goes up and the server refuses it, and an outside picture is dropped with words, since
+      // fetching by address comes later (docs/design/m4b-images.md, section 13). e2e/images.e2e.ts tests pictures.
       await paste(page, { image: true });
-      await page.getByText("Images can't go in a page yet.").waitFor();
+      await page.getByText("That file type isn't supported. Use a JPEG, PNG, WebP or GIF image.").waitFor();
       await paste(page, { html: '<p>Kept text <img src="https://example.com/a.png"></p>', text: "Kept text" });
       await editorOf(page).getByText("Kept text").waitFor();
-      await page.getByText("Images can't go in a page yet.").waitFor();
+      await page.getByText("Some pasted images couldn't be added. Upload them instead.").waitFor();
       await saved(page);
       await paste(page, { text: "x".repeat(300_000) });
       await page.getByText("That's too much to paste into one page.").waitFor();
@@ -1837,6 +1840,24 @@ const EVERY_SHAPE = {
   ],
 };
 
+/** EVERY_SHAPE with an image after its quote, described, as the body route takes it once the image is the page's. */
+function everyShapeWith(image: string): typeof EVERY_SHAPE {
+  const content: unknown[] = [...EVERY_SHAPE.content];
+  content.splice(content.length - 1, 0, { type: "image", attrs: { asset: image, alt: "The harbor at dusk" } });
+  return { ...EVERY_SHAPE, content } as typeof EVERY_SHAPE;
+}
+
+/** An image uploaded for a page through its route, for a body that holds it. */
+async function uploadedImage(account: TestAccount, campaignId: string, pageId: string): Promise<string> {
+  const res = await fetch(`${server.origin}/api/campaigns/${campaignId}/pages/${pageId}/images`, {
+    method: "POST",
+    headers: { "content-type": "image/png", origin: server.origin, "sec-fetch-site": "same-origin", cookie: `hoard=${account.cookie}`, [PAGE_SESSION_HEADER]: await sessionOf(account) },
+    body: new Uint8Array(await flat(480, 240, { color: { r: 30, g: 90, b: 140 } }).png().toBuffer()),
+  });
+  if (res.status !== 200) throw new Error(`an upload answered ${res.status}: ${await res.text()}`);
+  return ((await res.json()) as { image: { id: string } }).image.id;
+}
+
 /** Each node and mark type a body holds. */
 function typesIn(node: unknown, into = new Set<string>()): Set<string> {
   const n = node as { type?: string; content?: unknown[]; marks?: Array<{ type: string }> };
@@ -1853,7 +1874,9 @@ type Drawn = { tag?: string; text?: string; attrs?: Record<string, unknown>; sty
  * A body as drawn: each element's tag, the attributes that change what it
  * shows, its look and its box against the body's own, in order. What only
  * the editor's DOM holds for its own work is left out: Chrome's separator
- * image and the hidden span TipTap gives a checklist's box its name with.
+ * image, the hidden span TipTap gives a checklist's box its name with, and
+ * the wrapper TipTap puts around a React node view, an image's, whose
+ * children stand in its place.
  */
 async function drawnBody(page: Page, selector: string): Promise<{ width: number; tree: Drawn[] }> {
   return page.evaluate((sel) => {
@@ -1877,10 +1900,11 @@ async function drawnBody(page: Page, selector: string): Promise<{ width: number;
     const root = doc.querySelector(sel)!;
     const origin = root.getBoundingClientRect();
     const LOOK = ["display", "color", "fontSize", "fontWeight", "fontStyle", "lineHeight", "whiteSpace", "textDecorationLine", "listStyleType", "marginTop", "paddingLeft", "borderTopWidth", "borderTopColor", "borderLeftWidth", "borderLeftColor", "backgroundColor", "opacity"];
-    const visit = (node: HTMLElementLike): Drawn | null => {
+    const visit = (node: HTMLElementLike): Drawn | Drawn[] | null => {
       if (node.nodeType === 3) return node.data === "" ? null : { text: node.data };
       if (node.nodeType !== 1) return null;
       const tag = node.tagName.toLowerCase();
+      if (node.classList.contains("react-renderer")) return Array.from(node.childNodes).flatMap((child) => visit(child) ?? []);
       if (tag === "img" && node.classList.contains("ProseMirror-separator")) return null;
       if (tag === "span" && node.parentElement?.tagName === "LABEL") return null;
       const attrs: Record<string, unknown> = {};
@@ -1916,14 +1940,15 @@ function sameDrawing(actual: { width: number; tree: Drawn[] }, expected: { width
 
 describe("the body without the editor", () => {
   test("the body drawn before the editor arrives, and in its place when its code fails to load, draws every node and mark as the editor does, hard breaks and checklist boxes included, element by element and box by box (M3C-OWNER-1, D-261202-35)", async () => {
-    assert.deepEqual([...typesIn(EVERY_SHAPE)].sort(), [...Object.keys(editorSchema.nodes), ...Object.keys(editorSchema.marks)].sort(), "the body holds every node and mark of the schema");
+    assert.deepEqual([...typesIn(everyShapeWith(crypto.randomUUID()))].sort(), [...Object.keys(editorSchema.nodes), ...Object.keys(editorSchema.marks)].sort(), "the body holds every node and mark of the schema");
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
     const made = await newPage(dm, campaign.id, "lore", "Every shape");
     // The live links need their rows and a target with a Status mark, so the body goes through the routes.
     const mira = await newPage(dm, campaign.id, "person", "Mira Vell");
     await pageRoute(dm, `/api/campaigns/${campaign.id}/pages/${mira.id}/properties`, { fields: { status: "dead" } });
-    await pageRoute(dm, `/api/campaigns/${campaign.id}/pages/${made.id}/body`, { baseRev: 0, saveId: "e0e0e0e0-0000-4000-8000-000000000001", doc: EVERY_SHAPE, newLinks: { [LINKED.mention]: mira.id, [LINKED.pageLink]: mira.id, [LINKED.inner]: mira.id } });
+    const image = await uploadedImage(dm, campaign.id, made.id);
+    await pageRoute(dm, `/api/campaigns/${campaign.id}/pages/${made.id}/body`, { baseRev: 0, saveId: "e0e0e0e0-0000-4000-8000-000000000001", doc: everyShapeWith(image), newLinks: { [LINKED.mention]: mira.id, [LINKED.pageLink]: mira.id, [LINKED.inner]: mira.id } });
     const path = `/c/${campaign.id}/pages/${made.id}`;
     const context = await newContext(LAPTOP, dm);
     try {
@@ -2112,7 +2137,7 @@ describe("the bar in view", () => {
 });
 
 /** The bar's buttons, by their names, in Appendix G's words and order. */
-const BAR_NAMES = ["Undo", "Redo", "Bold", "Italic", "Bulleted list", "Numbered list", "Checklist", "Quote", "Link", "Table", "Divider"];
+const BAR_NAMES = ["Undo", "Redo", "Bold", "Italic", "Bulleted list", "Numbered list", "Checklist", "Quote", "Link", "Table", "Image", "Divider"];
 
 type Rect = { x: number; y: number; width: number; height: number };
 

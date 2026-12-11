@@ -1,6 +1,7 @@
 import { z } from "zod";
 // Sets zod's jitless mode before the schemas below are made (shared/accounts.ts says why).
 import "../accounts.ts";
+import type { PageImage } from "../images.ts";
 import type { LinkMap } from "../pages.ts";
 import { BODY_MAX_HANDLES } from "./check.ts";
 
@@ -32,8 +33,13 @@ export const SaveBodyRequest = z.object({
 });
 export type SaveBodyInput = z.input<typeof SaveBodyRequest>;
 
-/** The save route's answer: the revision the body now has, and the page's link map, projected when it answers. */
-export type SaveBodyAnswer = { bodyRev: number; links: LinkMap };
+/**
+ * The save route's answer: the revision the body now has, and the page's
+ * link map and the facts of the images its body uses, projected when it
+ * answers, so an image pasted by its ID is sized as the page's own are
+ * (docs/design/m4b-images.md, section 5.3).
+ */
+export type SaveBodyAnswer = { bodyRev: number; links: LinkMap; images: PageImage[] };
 
 /**
  * The save route's body limit (section 7): a body at its most, with room

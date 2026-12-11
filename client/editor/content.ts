@@ -71,6 +71,26 @@ export function followRange(editor: Editor, range: Range): { now: () => Range | 
   };
 }
 
+/**
+ * **Remove image**, for a save held because the page cannot use an image
+ * (docs/design/m4b-images.md, section 5.7): every image of the given IDs
+ * goes from the body in one change, which the next save carries.
+ */
+export function removeImages(editor: Editor, ids: ReadonlySet<string>): boolean {
+  const { state } = editor;
+  const found: Array<[number, number]> = [];
+  state.doc.descendants((node, pos) => {
+    if (node.type.name !== "image") return !node.isTextblock;
+    if (ids.has(String(node.attrs.asset))) found.push([pos, pos + node.nodeSize]);
+    return false;
+  });
+  if (found.length === 0) return false;
+  const tr = state.tr;
+  for (const [from, to] of found.reverse()) tr.delete(from, to);
+  editor.view.dispatch(tr);
+  return true;
+}
+
 /** **Add text**: an empty paragraph at the end of the body, with the cursor in it. */
 export function addTextAtEnd(editor: Editor): boolean {
   const end = editor.state.doc.content.size;

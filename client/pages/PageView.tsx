@@ -1,5 +1,6 @@
-import { Component, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { Component, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import type { Role } from "#shared/campaigns.ts";
+import type { PageImage } from "#shared/images.ts";
 import { keptFields, pageTitle, type LinkMap, type Page } from "#shared/pages.ts";
 import { PAGE_TYPE_KEYS, PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
 import { Button } from "../components/Button.tsx";
@@ -16,6 +17,7 @@ import type { StatusLine } from "../editor/PageEditor.tsx";
 import { commonWords } from "../lib/accountWords.ts";
 import { ApiError, restorePage } from "../lib/api.ts";
 import { forgottenSeen, wasForgotten } from "../lib/device.ts";
+import { imageCalls } from "../lib/imageCalls.ts";
 import { fenceNow, forgetCopies, stands } from "../lib/fence.ts";
 import { dropKept, keepText, keptKey } from "../lib/keptText.ts";
 import { makesPages } from "../lib/newPage.ts";
@@ -51,7 +53,7 @@ const EDITOR_FAILED = "The editor couldn't load, so this page shows read only. R
  * chunk failed, only a reload brings the editor back: `lazy()` keeps its
  * failed load, so another page's boundary meets the same failure.
  */
-class EditorBoundary extends Component<{ body: unknown; links: LinkMap; campaignId: string; children: ReactNode }, { failed: boolean }> {
+class EditorBoundary extends Component<{ body: unknown; links: LinkMap; images: readonly PageImage[]; campaignId: string; children: ReactNode }, { failed: boolean }> {
   override state = { failed: false };
 
   static getDerivedStateFromError(): { failed: boolean } {
@@ -66,7 +68,7 @@ class EditorBoundary extends Component<{ body: unknown; links: LinkMap; campaign
           <p style={{ margin: 0, flex: "1 1 240px", lineHeight: leading.body, overflowWrap: "anywhere" }}>{EDITOR_FAILED}</p>
           <Button onClick={() => location.reload()}>Reload</Button>
         </div>
-        <PageBody body={this.props.body} links={this.props.links} campaignId={this.props.campaignId} />
+        <PageBody body={this.props.body} links={this.props.links} images={this.props.images} campaignId={this.props.campaignId} />
       </div>
     );
   }
@@ -110,6 +112,8 @@ function useWide(): boolean {
  */
 export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, shown, retry, preview = false }: { campaignId: string; pageId: string; role: Role; archived: boolean; dmCount: number; narrow: boolean; shown: (page: { type: PageType; title: string } | "none" | null) => void; retry: () => void; preview?: boolean }) {
   const { store, state, calls, session } = usePageStore(campaignId, pageId, { role, archived }, retry, preview);
+  // The page's uploads name the same session as its reads and writes, and a tab that previews adds no image (docs/design/m4b-images.md, section 5.8).
+  const uploads = useMemo(() => (session === null || preview ? null : imageCalls(session, campaignId, pageId)), [session, preview, campaignId, pageId]);
   const [menuOpen, setMenuOpen] = useState(false);
   // **Restore** for a page in the trash, and whether the editor's own line already says the page went there (section 5.10).
   const [restoring, setRestoring] = useState(false);
@@ -316,8 +320,8 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
             {restoreError}
           </p>
         )}
-        <EditorBoundary key={page.id} body={page.body} links={page.links} campaignId={campaignId}>
-          <Suspense fallback={<PageBody body={page.body} links={page.links} campaignId={campaignId} />}>
+        <EditorBoundary key={page.id} body={page.body} links={page.links} images={page.images} campaignId={campaignId}>
+          <Suspense fallback={<PageBody body={page.body} links={page.links} images={page.images} campaignId={campaignId} />}>
             <PageEditor
               key={page.id}
               page={page}
@@ -338,6 +342,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
               audience={role === "dm" ? "dms" : "author"}
               restore={mayRestore ? { run: () => void restore(), busy: restoring } : null}
               trashLine={setEditorTrashLine}
+              images={uploads}
               keep={(entry, signIn) => {
                 if (preview) return;
                 // Asked as the editor closes, once its last saves are answered: the store says then whether the page is still there.

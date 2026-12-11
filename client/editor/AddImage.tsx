@@ -1,0 +1,128 @@
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { Button } from "../components/Button.tsx";
+import { PICKER_TYPES } from "../lib/imageUpload.ts";
+import { IMAGE_WORDS } from "../lib/imageWords.ts";
+import { color, font, leading, radius, space, weight } from "../lib/theme.ts";
+
+/*
+ * **Add an image** (docs/design/m4b-images.md, sections 5.6 and 8,
+ * Appendix C): **Choose a picture**, which opens the device's picker, the
+ * types and the size it takes, and **Cancel**. A sheet from the bottom on
+ * a phone and a tablet, and a row under the formatting bar from 1,024 px,
+ * as the link field is. Words that refuse a file before it is sent show
+ * here. Commit 4 adds **Or paste its address** with **Add** below the
+ * picker, where `children` stands.
+ */
+
+/** Where Add an image stops being a sheet and sits under the bar (section 8). */
+const POPOVER_FROM = "(width >= 1024px)";
+
+function subscribe(onChange: () => void): () => void {
+  const list = matchMedia(POPOVER_FROM);
+  list.addEventListener("change", onChange);
+  return () => list.removeEventListener("change", onChange);
+}
+
+/** Whether the window is wide enough for Add an image under the bar. */
+export function usePopover(): boolean {
+  return useSyncExternalStore(subscribe, () => matchMedia(POPOVER_FROM).matches);
+}
+
+/**
+ * Add an image's content. `choose` takes the file picked and answers the
+ * words that refuse it before it is sent, or null when it went on its way,
+ * and Add an image closes.
+ */
+export function AddImage({ close, choose, children }: { close: () => void; choose: (file: File) => string | null; children?: ReactNode }) {
+  const popover = usePopover();
+  const input = useRef<HTMLInputElement>(null);
+  const [error, setError] = useState<string | null>(null);
+  const content = (
+    <>
+      <p style={{ margin: 0, fontWeight: weight.strong, fontSize: font.body14 }}>{IMAGE_WORDS.addTitle}</p>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: space(2), alignItems: "center" }}>
+        <Button kind="primary" onClick={() => input.current?.click()}>
+          {IMAGE_WORDS.choose}
+        </Button>
+        <Button onClick={close}>{IMAGE_WORDS.cancel}</Button>
+      </div>
+      <p id="add-image-hint" role={error ? "status" : undefined} style={{ margin: 0, fontSize: font.small, lineHeight: leading.body, color: error ? color.dangerText : color.textMuted }}>
+        {error ?? IMAGE_WORDS.kinds}
+      </p>
+      {children}
+      <input
+        ref={input}
+        type="file"
+        accept={PICKER_TYPES}
+        hidden
+        aria-describedby="add-image-hint"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          // The same file picked again after a refusal is a change too.
+          e.target.value = "";
+          if (file === undefined) return;
+          const words = choose(file);
+          if (words === null) close();
+          else setError(words);
+        }}
+      />
+    </>
+  );
+  if (popover) {
+    return (
+      <div role="group" aria-label={IMAGE_WORDS.addTitle} style={row}>
+        {content}
+      </div>
+    );
+  }
+  return <Sheet close={close}>{content}</Sheet>;
+}
+
+const row: CSSProperties = { display: "flex", flexDirection: "column", gap: space(2), padding: `${space(2)}px ${space(3)}px`, borderBottom: `1px solid ${color.border}` };
+
+/**
+ * A modal sheet from the window's bottom: showModal gives it the browser's
+ * focus trap, Escape and top layer, its backdrop is styled in editor.css,
+ * which an inline style cannot reach, and a tap on the backdrop closes it.
+ */
+function Sheet({ close, children }: { close: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    if (dialog !== null && !dialog.open) dialog.showModal();
+    return () => dialog?.close();
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      className="hoard-image-sheet"
+      aria-label={IMAGE_WORDS.addTitle}
+      onCancel={(e) => {
+        e.preventDefault();
+        close();
+      }}
+      onClick={(e) => {
+        // A click on the backdrop lands on the dialog itself, outside its box.
+        const box = e.currentTarget.getBoundingClientRect();
+        if (e.target === e.currentTarget && (e.clientY < box.top || e.clientY > box.bottom || e.clientX < box.left || e.clientX > box.right)) close();
+      }}
+      style={{
+        position: "fixed",
+        inset: "auto 0 0 0",
+        margin: 0,
+        width: "100%",
+        maxWidth: "100%",
+        boxSizing: "border-box",
+        padding: `${space(4)}px ${space(4)}px calc(${space(4)}px + env(safe-area-inset-bottom))`,
+        borderWidth: "1px 0 0",
+        borderStyle: "solid",
+        borderColor: color.border,
+        borderRadius: `${radius.lg}px ${radius.lg}px 0 0`,
+        background: color.surfaceRaised,
+        color: color.text,
+      }}
+    >
+      <div style={{ display: "flex", flexDirection: "column", gap: space(3) }}>{children}</div>
+    </dialog>
+  );
+}

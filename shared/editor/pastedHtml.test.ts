@@ -44,8 +44,9 @@ const ALLOWED: Record<string, readonly string[]> = {
   th: ["colspan", "rowspan", "colwidth"],
   div: [],
   span: ["data-type", "data-hoard-page"],
+  img: ["alt", "src", "data-hoard-image", "data-hoard-campaign", "data-hoard-owner"],
 };
-const VOID = new Set(["br", "hr"]);
+const VOID = new Set(["br", "hr", "img"]);
 
 /**
  * Reads the cleaner's output strictly: every `<` starts a tag of the
@@ -100,8 +101,7 @@ describe("pasted HTML", () => {
     const hostile =
       '<p onclick="steal()" style="color:red" class="x" id="y" title="t">Hello <img src=x onerror="steal()"> <a href="javascript:steal()" target="_blank" rel="opener" onmouseover=steal()>link</a></p><script>steal()</script><style>*{background:url(https://evil.example/)}</style><iframe srcdoc="<script>steal()</script>">inside</iframe><svg><script>steal()</script><a href="x">svg link</a></svg><base href="https://evil.example/"><link rel="stylesheet" href="https://evil.example/s.css"><form action="https://evil.example/"><input name="q" value="v"><button formaction="x">Go</button></form><math><mi xlink:href="javascript:steal()">m</mi></math><object data="x">obj</object><template><p>t</p></template><noscript><p>ns</p></noscript><textarea><p>ta</p></textarea>';
     const out = cleanPastedHtml(hostile);
-    assert.equal(out.html, '<p>Hello  <a href="javascript:steal()">link</a></p>');
-    assert.equal(out.image, true);
+    assert.equal(out.html, '<p>Hello  <a href="javascript:steal()">link</a></p><img src="x">');
     wellFormed(out.html);
   });
 
@@ -135,7 +135,7 @@ describe("pasted HTML", () => {
     const kept = (value: string) => clean(`<p data-pm-slice="${value.replace(/"/g, "&quot;")}">x</p>`);
     assert.equal(kept('2 2 ["bulletList",null,"listItem",null]'), '<p data-pm-slice="2 2 [&quot;bulletList&quot;,null,&quot;listItem&quot;,null]">x</p>');
     assert.equal(kept('1 1 -3 ["heading",{"level":2}]'), '<p data-pm-slice="1 1 -3 [&quot;heading&quot;,{&quot;level&quot;:2}]">x</p>');
-    for (const hostile of ["0 0 null", "0 0 {}", "0 0 [1,2]", '0 0 ["doc",null]', '0 0 ["text",null]', '0 0 ["constructor",null]', '0 0 ["__proto__",null]', '0 0 ["heading",{"level":9}]', '0 0 ["paragraph",{"x":1}]', '0 0 ["bulletList"]', "21 0 []", "0 21 []", "1 1 -4 []", "1 1", "x 1 []", `0 0 ${JSON.stringify(Array.from({ length: 21 }, () => ["blockquote", null]).flat())}`]) {
+    for (const hostile of ["0 0 null", "0 0 {}", '0 0 ["image",null]', '0 0 ["image",{}]', "0 0 [1,2]", '0 0 ["doc",null]', '0 0 ["text",null]', '0 0 ["constructor",null]', '0 0 ["__proto__",null]', '0 0 ["heading",{"level":9}]', '0 0 ["paragraph",{"x":1}]', '0 0 ["bulletList"]', "21 0 []", "0 21 []", "1 1 -4 []", "1 1", "x 1 []", `0 0 ${JSON.stringify(Array.from({ length: 21 }, () => ["blockquote", null]).flat())}`]) {
       assert.equal(kept(hostile), "<p>x</p>", hostile);
     }
   });
@@ -148,9 +148,25 @@ describe("pasted HTML", () => {
     assert.equal(cleanPastedHtml(`<a href="https://example.com/" data-hoard-page="${page}">x</a>`).html, '<a href="https://example.com/">x</a>');
   });
 
-  test("an image alone is noted, so the editor can say images can't go in a page yet", () => {
-    assert.deepEqual(cleanPastedHtml('<img src="https://example.com/a.png">'), { html: "", image: true });
-    assert.deepEqual(cleanPastedHtml("<p>no image</p>"), { html: "<p>no image</p>", image: false });
+  test("a picture keeps its description, its address and Hoard's own marks of a copied image, and nothing else, srcset among them (docs/design/m4b-images.md, section 5.6)", () => {
+    const id = "5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f";
+    assert.equal(
+      clean(`<p>A<img src="https://example.com/a.png" srcset="https://evil.example/b.png 2x" alt="A rusted key" width="640" class="photo" onerror="steal()" style="x" loading="eager" data-hoard-image="${id}" data-hoard-campaign="${id}" data-hoard-owner="dms" data-x="y"></p>`),
+      `<p>A</p><img alt="A rusted key" src="https://example.com/a.png" data-hoard-image="${id}" data-hoard-campaign="${id}" data-hoard-owner="dms">`,
+    );
+    assert.equal(clean('<img src="data:image/png;base64,iVBOR" alt=\'"><script>\'>'), '<img alt="&quot;&gt;&lt;script&gt;" src="data:image/png;base64,iVBOR">');
+    // A picture has no end tag, so one written with an end tag closes nothing that follows it.
+    assert.equal(clean('<img src="x"></img><p>after</p>'), '<img src="x"><p>after</p>');
+  });
+
+  test("a picture inside a line of text is written after the line, so it becomes a block after its paragraph and the paragraph stays whole", () => {
+    assert.equal(clean('<p>Before <b>bold<img src="a"></b> after</p><p>next</p>'), '<p>Before <b>bold</b> after</p><img src="a"><p>next</p>');
+    assert.equal(clean('<h2>Map <img alt="m" src="b"> of <img src="c">Vel</h2>'), '<h2>Map  of Vel</h2><img alt="m" src="b"><img src="c">');
+    assert.equal(clean('<p>open <img src="d">'), '<p>open </p><img src="d">', "a line never closed still ends before its pictures");
+    // In a list item or a cell with no paragraph of its own, the picture stays where it stood, inside the item.
+    assert.equal(clean('<ul><li>item <img src="e"> rest</li></ul>'), '<ul><li>item <img src="e"> rest</li></ul>');
+    // A b of normal weight writes no tag of its own, so a picture inside it still follows its paragraph.
+    assert.equal(clean('<b style="font-weight:normal"><p>x<img src="f"></p></b>'), '<p>x</p><img src="f">');
   });
 
   test("a large hostile clipboard is read in one pass", () => {
@@ -165,7 +181,7 @@ describe("pasted HTML", () => {
     // Names an object inherits, so a lookup that reads them from a plain object fails here (M3C-ASTRA-05).
     const inherited = ["constructor", "__proto__", "toString", "hasOwnProperty"];
     const names = [...Object.keys(ALLOWED), "script", "style", "iframe", "svg", "math", "img", "textarea", "title", "button", "select", "base", "meta", "object", "template", "noscript", "x-y", "scriptx", "P", "SCRIPT", ...inherited];
-    const attrNames = ["href", "src", "onclick", "onerror", "style", "class", "start", "colspan", "data-type", "data-checked", "data-pm-slice", "data-hoard-page", "xlink:href", "=", "/", "id", ...inherited];
+    const attrNames = ["href", "src", "srcset", "alt", "onclick", "onerror", "style", "class", "start", "colspan", "data-type", "data-checked", "data-pm-slice", "data-hoard-page", "data-hoard-image", "data-hoard-campaign", "data-hoard-owner", "xlink:href", "=", "/", "id", ...inherited];
     const values = fc.oneof(
       fc.string({ maxLength: 12 }),
       fc.constantFrom("javascript:alert(1)", "font-weight:bold", "font-style:italic", "font-weight:normal", "https://example.com/?a=1&amp;b=2", '">', "'", "<script>", "&quot;", "4", "taskList", "0 0 null", "1 1 []", "1 1 [&quot;bulletList&quot;,null]"),

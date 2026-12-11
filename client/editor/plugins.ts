@@ -1,24 +1,45 @@
 import { combineTransactionSteps, Extension, getChangedRanges } from "@tiptap/core";
 import { DOMParser, Fragment, Slice, type Mark, type Node as ProseMirrorNode, type Schema } from "@tiptap/pm/model";
 import { Plugin, PluginKey, type EditorState, type Transaction } from "@tiptap/pm/state";
-import { ReplaceAroundStep, ReplaceStep } from "@tiptap/pm/transform";
+import { dropPoint, ReplaceAroundStep, ReplaceStep } from "@tiptap/pm/transform";
 import type { EditorView } from "@tiptap/pm/view";
-import { BODY_MAX_DEPTH, checkBody } from "#shared/editor/check.ts";
+import { BODY_MAX_DEPTH, BODY_MAX_IMAGES, checkBody } from "#shared/editor/check.ts";
 import { TABLE_MAX_COLUMNS, TABLE_MAX_ROWS } from "#shared/editor/extensions.ts";
 import { outsideHref } from "#shared/editor/links.ts";
 import { bodyText, markdownBlocks } from "#shared/editor/markdown.ts";
 import { cleanPastedHtml } from "#shared/editor/pastedHtml.ts";
+import { EDITOR_WORDS } from "../lib/editorWords.ts";
+import type { ImageSource } from "../lib/imageAdds.ts";
+import { checkImageFile, PickError } from "../lib/imageUpload.ts";
+import { IMAGE_WORDS } from "../lib/imageWords.ts";
+import { placeAt, placeAtCursor, type AddingPlace } from "./imageAdding.ts";
+import { takeMarkers, type PastedImages, type PastedPlace } from "./pastedImages.ts";
 
 /*
  * What the editor does on this side beyond the schema
  * (docs/design/m3-pages.md, sections 5.4 and 5.5): it keeps the body
  * inside what `checkBody()` takes as it is typed, pasted or dropped, so
  * autosave never meets a body it cannot send, and it reads pasted text as
- * Markdown and pasted HTML through ProseMirror's own parser.
+ * Markdown and pasted HTML through ProseMirror's own parser. Pictures
+ * pasted or dropped, as files or in HTML, are added as images
+ * (docs/design/m4b-images.md, section 5.6).
  */
 
-/** Lines the editor shows after a paste (Appendix G). */
-export type PasteLine = "image" | "too_much";
+/** The most images one paste or drop adds (section 5.6). */
+export const PASTE_MAX_IMAGES = 10;
+
+/** An image to add, where it goes, its description, and whether its description field takes the focus once it is placed. */
+export type ImageToAdd = { place: AddingPlace; source: ImageSource; alt: string; focus: boolean };
+
+/** What a paste or a drop of pictures needs of the editor: the paste's markers, and its adds. */
+export type EditorImages = {
+  pasted: PastedImages;
+  /** Dispatches `tr` with the adding states of `images` at their places, which are in `tr`'s document, then sends them. */
+  add(view: EditorView, tr: Transaction, images: readonly ImageToAdd[]): void;
+  /** How many images are on their way, which a body's 100 count. */
+  pending(): number;
+  online(): boolean;
+};
 
 /** The textblocks a set of transactions touched, by their positions in the new document. */
 function touchedTextblocks(transactions: readonly Transaction[], state: EditorState): Array<{ node: ProseMirrorNode; pos: number }> {
@@ -218,19 +239,120 @@ function textSlice(text: string, plain: boolean, schema: Schema): Slice {
  * A plugin that refuses the paste, as the bounds do, refuses it here too.
  */
 function pasteFits(view: EditorView, slice: Slice): boolean {
-  const { state, transactions } = view.state.applyTransaction(view.state.tr.replaceSelection(slice).setMeta("paste", true));
-  return transactions.length > 0 && checkBody(state.doc.toJSON()).ok;
+  return fits(view, view.state.tr.replaceSelection(slice).setMeta("paste", true), 0);
+}
+
+/**
+ * Whether a transaction leaves a body autosave can send, as `pasteFits()`
+ * asks, with `adding` more images still to come counted against the
+ * body's 100 beside those on their way, so a paste of pictures past them
+ * sends nothing (docs/design/m4b-images.md, section 5.6).
+ */
+function fits(view: EditorView, tr: Transaction, adding: number, pending = 0): boolean {
+  const { state, transactions } = view.state.applyTransaction(tr);
+  return transactions.length > 0 && checkBody(state.doc.toJSON()).ok && imagesIn(state.doc) + pending + adding <= BODY_MAX_IMAGES;
+}
+
+/** How many image nodes a document holds. */
+export function imagesIn(doc: ProseMirrorNode): number {
+  let n = 0;
+  doc.descendants((node) => {
+    if (node.type.name === "image") n++;
+    return !node.isTextblock;
+  });
+  return n;
+}
+
+/** The image files of a paste or a drop, SVG included, which the check before sending refuses with words. */
+function imageFiles(files: FileList | null | undefined): File[] {
+  return files ? [...files].filter((f) => f.type.startsWith("image/")) : [];
+}
+
+/** A pasted picture's source as the editor adds it, or null for one that is dropped: an address elsewhere, until the server fetches them, or no picture. */
+function addable(place: PastedPlace): ImageSource | null {
+  switch (place.source.kind) {
+    case "copy":
+      return { kind: "copy", campaign: place.source.campaign, id: place.source.id };
+    case "data":
+      return { kind: "data", image: place.source.image };
+    case "address":
+    case "none":
+      return null;
+  }
+}
+
+/**
+ * Files pasted or dropped as images (section 5.6): at most 10, each
+ * checked before it is sent, at one place, none while offline, and none
+ * when they would take the body past 100 images. Answers the words for
+ * the status line, or null.
+ */
+function addFiles(view: EditorView, images: EditorImages, files: readonly File[], place: AddingPlace, note: (words: string | null) => void): void {
+  if (!images.online()) return note(IMAGE_WORDS.offlinePaste);
+  let words: string | null = files.length > PASTE_MAX_IMAGES ? IMAGE_WORDS.firstTen : null;
+  const sent: File[] = [];
+  for (const file of files.slice(0, PASTE_MAX_IMAGES)) {
+    try {
+      checkImageFile(file);
+      sent.push(file);
+    } catch (err) {
+      if (!(err instanceof PickError)) throw err;
+      words = err.message;
+    }
+  }
+  if (sent.length > 0 && imagesIn(view.state.doc) + images.pending() + sent.length > BODY_MAX_IMAGES) return note(EDITOR_WORDS.tooMuch);
+  images.add(
+    view,
+    view.state.tr,
+    sent.map((file) => ({ place, source: { kind: "file", file }, alt: "", focus: false })),
+  );
+  note(words);
+}
+
+/**
+ * A paste's or a drop's one transaction once its slice went in, with
+ * pictures in it (section 5.6): each marker taken out where it stood, the
+ * other plugins' filters and `checkBody()` run on the document it leaves,
+ * the images on their way counted, then dispatched once with the adding
+ * states of the pictures to add at their places, and only then sent, so a
+ * paste the bounds refuse sends nothing. Answers false when `tr` held no
+ * marker, so the editor pastes as it always did.
+ */
+function addPasted(view: EditorView, images: EditorImages, tr: Transaction, note: (words: string | null) => void): boolean {
+  const places = takeMarkers(tr, (asset) => images.pasted.source(asset));
+  if (places.length === 0) return false;
+  const kept = places.flatMap((place) => {
+    const source = addable(place);
+    return source === null ? [] : [{ place: { pos: place.pos, replaceEmpty: false }, source, alt: place.alt, focus: false }];
+  });
+  let words: string | null = kept.length < places.length ? IMAGE_WORDS.someDropped : null;
+  let adds: ImageToAdd[] = kept;
+  if (adds.length > 0 && !images.online()) {
+    adds = [];
+    words = IMAGE_WORDS.offlinePaste;
+  } else if (adds.length > PASTE_MAX_IMAGES) {
+    adds = adds.slice(0, PASTE_MAX_IMAGES);
+    words = IMAGE_WORDS.firstTen;
+  }
+  if (!fits(view, tr, adds.length, images.pending())) {
+    note(EDITOR_WORDS.tooMuch);
+    return true;
+  }
+  images.add(view, tr, adds);
+  note(words);
+  return true;
 }
 
 /**
  * Paste (section 5.4): HTML cut to what the schema reads
  * (shared/editor/pastedHtml.ts says why), then through ProseMirror's
- * parser into the schema, text without HTML as Markdown, Ctrl+Shift+V as plain paragraphs, an
- * image alone dropped with a line, and a paste past the page's bounds
- * refused whole with a line.
+ * parser into the schema, text without HTML as Markdown, Ctrl+Shift+V as
+ * plain paragraphs, and a paste past the page's bounds refused whole with
+ * a line. Image files, and pictures in HTML, are added as images at their
+ * places (docs/design/m4b-images.md, section 5.6), and a drop does the
+ * same at the drop point.
  */
-function pastePlugin(line: (which: PasteLine | null) => void, schema: Schema): Plugin {
-  let imageInHtml = false;
+function pastePlugin(note: (words: string | null) => void, schema: Schema, images: EditorImages | null): Plugin {
   // Set when reading the clipboard threw: the paste then puts nothing in, with words, and the browser's own paste,
   // which would take the clipboard's HTML as it is, never runs, since ProseMirror stops it only once it has a slice.
   let failed = false;
@@ -240,17 +362,16 @@ function pastePlugin(line: (which: PasteLine | null) => void, schema: Schema): P
       clipboardParser: clipboardParser(schema),
       transformPastedHTML(html) {
         failed = false;
+        // A paste's markers are its own, made as its HTML is parsed next.
+        images?.pasted.begin();
         try {
-          const cleaned = cleanPastedHtml(html);
-          imageInHtml = cleaned.image;
-          return cleaned.html;
+          return cleanPastedHtml(html).html;
         } catch {
           failed = true;
           return "";
         }
       },
       clipboardTextParser(text, _context, plain) {
-        imageInHtml = false;
         failed = false;
         try {
           return textSlice(text, plain, schema);
@@ -266,10 +387,21 @@ function pastePlugin(line: (which: PasteLine | null) => void, schema: Schema): P
       },
       handlePaste(view, event, slice) {
         const data = event.clipboardData;
-        const onlyImages = data !== null && data.getData("text/plain") === "" && data.getData("text/html") === "" && [...data.files].some((f) => f.type.startsWith("image/"));
-        if (onlyImages) {
-          line("image");
+        // Image files with no text, as a screenshot or a browser's Copy image, which may hold the picture's address as
+        // HTML too: the file's bytes are what is added.
+        const files = imageFiles(data?.files);
+        if (images !== null && files.length > 0 && data?.getData("text/plain") === "") {
+          failed = false;
+          addFiles(view, images, files, placeAtCursor(view.state), note);
           return true;
+        }
+        if (!failed && images !== null) {
+          try {
+            const tr = view.state.tr.replaceSelection(slice).scrollIntoView().setMeta("paste", true).setMeta("uiEvent", "paste");
+            if (addPasted(view, images, tr, note)) return true;
+          } catch {
+            failed = true;
+          }
         }
         let fits = false;
         try {
@@ -279,7 +411,7 @@ function pastePlugin(line: (which: PasteLine | null) => void, schema: Schema): P
             const plain = plainSlice(data.getData("text/plain"), schema);
             if (pasteFits(view, plain)) {
               view.dispatch(view.state.tr.replaceSelection(plain).scrollIntoView().setMeta("paste", true).setMeta("uiEvent", "paste"));
-              line(null);
+              note(null);
               return true;
             }
           }
@@ -288,27 +420,45 @@ function pastePlugin(line: (which: PasteLine | null) => void, schema: Schema): P
         }
         failed = false;
         if (!fits) {
-          imageInHtml = false;
-          line("too_much");
+          note(EDITOR_WORDS.tooMuch);
           return true;
         }
         // Each paste replaces the last one's line. The editor keeps this one through the paste's own update.
-        line(imageInHtml ? "image" : null);
-        imageInHtml = false;
+        note(null);
         return false;
+      },
+      // A drop of image files adds them at the drop point, and dropped HTML with pictures adds them where they stood. A
+      // drag within the page moves its own nodes, images included, as ProseMirror does.
+      handleDrop(view, event, slice, moved) {
+        if (moved || images === null) return false;
+        const at = view.posAtCoords({ left: event.clientX, top: event.clientY });
+        const files = imageFiles(event.dataTransfer?.files);
+        if (files.length > 0) {
+          if (at !== null) addFiles(view, images, files, placeAt(view.state.doc, at.pos, schema.nodes.image!), note);
+          return true;
+        }
+        if (at === null || slice.size === 0) return false;
+        try {
+          const pos = dropPoint(view.state.doc, at.pos, slice) ?? at.pos;
+          const tr = view.state.tr.replaceRange(pos, pos, slice).scrollIntoView().setMeta("uiEvent", "drop");
+          return addPasted(view, images, tr, note);
+        } catch {
+          note(EDITOR_WORDS.tooMuch);
+          return true;
+        }
       },
     },
   });
 }
 
 /** The editor's rules on this side, before every other extension's, so a paste past its bounds is refused before anything else reads it. */
-export const HoardEditor = Extension.create<{ onPasteLine: (which: PasteLine | null) => void }>({
+export const HoardEditor = Extension.create<{ onNote: (words: string | null) => void; images: EditorImages | null }>({
   name: "hoardEditor",
   priority: 1_100,
   addOptions() {
-    return { onPasteLine: () => undefined };
+    return { onNote: () => undefined, images: null };
   },
   addProseMirrorPlugins() {
-    return [tidyPlugin(), boundsPlugin(), pastePlugin((which) => this.options.onPasteLine(which), this.editor.schema)];
+    return [tidyPlugin(), boundsPlugin(), pastePlugin((words) => this.options.onNote(words), this.editor.schema, this.options.images)];
   },
 });

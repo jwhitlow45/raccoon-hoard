@@ -3,6 +3,7 @@ import { storable } from "#core/rules/text.ts";
 import { campaignNameProblem, type CampaignNameProblem } from "./campaigns.ts";
 import type { PageImage } from "./images.ts";
 import { fieldOf, OTHER_NAMES, PAGE_TYPE_KEYS, type Field, type PageType } from "./pageTypes.ts";
+import { wellFormed } from "./wellFormed.ts";
 
 /**
  * What the server and the client agree on about pages
@@ -48,6 +49,20 @@ export function cleanTitle(text: string): string {
     .replace(/[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, "")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+/** An image's description's most code points (docs/design/m4b-images.md, section 1, D-261208-123). */
+export const IMAGE_ALT_MAX = 300;
+
+/**
+ * An image's description as typed, pasted or fetched, made one that a save
+ * always takes (docs/design/m4b-images.md, section 5.6): cleaned as a
+ * title is, half characters made whole, and cut to 300 code points, so a
+ * pasted `alt` never refuses a save. A ZWJ, a ZWNJ and a stray U+200B stay,
+ * since none is a control character or a line break.
+ */
+export function cleanDescription(text: string): string {
+  return [...cleanTitle(wellFormed(text))].slice(0, IMAGE_ALT_MAX).join("").trimEnd();
 }
 
 /**

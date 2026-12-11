@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import fc from "fast-check";
 import { holds } from "#core/testing/property.ts";
-import { BODY_MAX_DEPTH, checkBody } from "./check.ts";
+import { BODY_MAX_DEPTH, BODY_MAX_IMAGES, checkBody } from "./check.ts";
 import { markdownBlocks } from "./markdown.ts";
 
 /*
@@ -29,11 +29,17 @@ const mentionText = fc.array(fc.constantFrom(...CHARS.filter((c) => c !== "\t"))
 const mention: fc.Arbitrary<Json> = fc.tuple(handle, mentionText, fc.uniqueArray(fc.constantFrom({ type: "bold" }, { type: "italic" }), { maxLength: 2, selector: (m) => m.type })).map(([link, text, m]) => ({ type: "pageMention", attrs: { link, text }, ...(m.length > 0 ? { marks: m } : {}) }));
 const inline = fc.array(fc.oneof({ weight: 6, arbitrary: textNode }, { weight: 1, arbitrary: fc.constant<Json>({ type: "hardBreak" }) }, { weight: 1, arbitrary: mention }), { maxLength: 6 });
 const paragraph = inline.map((content): Json => (content.length > 0 ? { type: "paragraph", content } : { type: "paragraph" }));
+/** An image's ID, a UUID version 4 in lower case, from a few, so a body holds one image twice now and then. */
+const imageId = fc.constantFrom("9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", "1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e");
+/** Descriptions, a ZWJ emoji, a ZWNJ and a stray U+200B among them, which pass (D-261208-123). */
+const ALT_CHARS = ["a", " ", "é", "\u{1F600}", "\u{1F468}\u200D\u{1F469}", "\u200C", "\u200B", "א", "東", "<", "&"];
+const alt = fc.array(fc.constantFrom(...ALT_CHARS), { maxLength: 12 }).map((parts) => parts.join(""));
+const image: fc.Arbitrary<Json> = fc.tuple(imageId, fc.option(alt, { nil: undefined })).map(([asset, a]) => ({ type: "image", attrs: a === undefined ? { asset } : { asset, alt: a } }));
 const heading = fc.tuple(fc.constantFrom(1, 2, 3), inline).map(([level, content]): Json => ({ type: "heading", attrs: { level }, ...(content.length > 0 ? { content } : {}) }));
 
 /** Blocks nested at most `depth` more levels, so a document stays inside its 20 levels. */
 function blocks(depth: number): fc.Arbitrary<Json[]> {
-  const leaf = fc.oneof(paragraph, heading, fc.constant<Json>({ type: "horizontalRule" }));
+  const leaf = fc.oneof(paragraph, heading, fc.constant<Json>({ type: "horizontalRule" }), image);
   if (depth <= 0) return fc.array(leaf, { minLength: 1, maxLength: 3 });
   const inner = blocks(depth - 2);
   const item = (type: "listItem" | "taskItem") =>
@@ -110,7 +116,7 @@ function nodesOf(doc: Json): Json[] {
 type Mutation = (node: Json) => boolean;
 
 const MUTATIONS: Record<string, Mutation> = {
-  "an unknown node": (n) => (n.content ? (n.content.push({ type: "image" }), true) : false),
+  "an unknown node": (n) => (n.content ? (n.content.push({ type: "video" }), true) : false),
   "an unknown mark": (n) => (n.type === "text" ? ((n.marks = [...(n.marks ?? []), { type: "strike" }]), true) : false),
   "an unknown attribute": (n) => ((n.attrs = { ...n.attrs, data: "x" }), true),
   "a style": (n) => ((n.attrs = { ...n.attrs, style: "color:red" }), true),
@@ -146,6 +152,19 @@ const MUTATIONS: Record<string, Mutation> = {
   "an empty mention": (n) => (n.type === "pageMention" ? ((n.attrs = { ...n.attrs, text: "" }), true) : false),
   "a page link beside an outside link": (n) => (n.type === "text" ? ((n.marks = [{ type: "link", attrs: { href: "https://example.com/" } }, { type: "pageLink", attrs: { link: "5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f" } }]), true) : false),
   "a mention holding content": (n) => (n.type === "pageMention" ? ((n.content = [{ type: "text", text: "x" }]), true) : false),
+  "past 100 images": (n) => (n.type === "doc" ? ((n.content = [...(n.content ?? []), ...Array.from({ length: BODY_MAX_IMAGES + 1 }, (_, i): Json => ({ type: "image", attrs: { asset: `${i.toString(16).padStart(8, "0")}-0000-4000-8000-000000000000`, alt: "" } }))]), true) : false),
+  "a description past 300 code points": (n) => (n.type === "image" ? ((n.attrs = { ...n.attrs, alt: "\u{1F600}".repeat(301) }), true) : false),
+  "a control character in a description": (n) => (n.type === "image" ? ((n.attrs = { ...n.attrs, alt: "a\u0007b" }), true) : false),
+  "a line break in a description": (n) => (n.type === "image" ? ((n.attrs = { ...n.attrs, alt: "a\nb" }), true) : false),
+  "U+2028 in a description": (n) => (n.type === "image" ? ((n.attrs = { ...n.attrs, alt: "a\u2028b" }), true) : false),
+  "U+2029 in a description": (n) => (n.type === "image" ? ((n.attrs = { ...n.attrs, alt: "a\u2029b" }), true) : false),
+  "an image ID that is no UUID version 4": (n) => (n.type === "image" ? ((n.attrs = { ...n.attrs, asset: "5b0f7e2c-1d3a-1c8e-9f21-7a6b5c4d3e2f" }), true) : false),
+  "an image ID in upper case": (n) => (n.type === "image" ? ((n.attrs = { ...n.attrs, asset: String(n.attrs?.asset).toUpperCase() }), true) : false),
+  "a paste's marker as an image ID": (n) => (n.type === "image" ? ((n.attrs = { ...n.attrs, asset: "paste-1" }), true) : false),
+  "an image without an ID": (n) => (n.type === "image" ? ((n.attrs = { alt: "x" }), true) : false),
+  "an image holding content": (n) => (n.type === "image" ? ((n.content = [{ type: "paragraph" }]), true) : false),
+  "an image with marks": (n) => (n.type === "image" ? ((n.marks = [{ type: "bold" }]), true) : false),
+  "an image inline": (n) => (n.type === "paragraph" ? ((n.content = [...(n.content ?? []), { type: "image", attrs: { asset: "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", alt: "" } }]), true) : false),
 };
 
 test("every mutation outside the schema is refused, and none makes the check throw", () => {

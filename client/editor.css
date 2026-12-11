@@ -108,3 +108,113 @@ img.ProseMirror-separator {
   border-radius: 3px;
   background: rgba(247, 223, 0, 0.14);
 }
+
+/* A writer's image (docs/design/m4b-images.md, sections 5.6 and 8): its
+   bar under it, Description and Remove image once a tap selects it, the
+   chip Add a description while it has none, and its description's field. */
+/* ProseMirror marks the node view's own element, TipTap's wrapper around
+   .hoard-image, so the outline moves from the whole wrapper, bar and all,
+   to the picture. */
+.hoard-editor .node-image.ProseMirror-selectednode {
+  outline: none;
+}
+
+.hoard-editor .node-image.ProseMirror-selectednode .hoard-image-picture,
+.hoard-editor .node-image.ProseMirror-selectednode .hoard-image-missing {
+  outline: 2px solid #f7df00;
+  outline-offset: 2px;
+}
+
+.hoard-image-bar,
+.hoard-image-describe-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.hoard-image-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px dashed #76747f;
+  border-radius: 999px;
+  background: #2a2a32;
+  color: #f1efe9;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.hoard-image-describe {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  white-space: normal;
+}
+
+.hoard-image-describe-label,
+.hoard-image-describe-count {
+  font-size: 14px;
+  color: #a7a5ad;
+}
+
+.hoard-image-describe-count {
+  flex: 1 1 auto;
+}
+
+/* An image on its way: the picture dimmed at its place, with its words and Cancel. */
+.hoard-image-adding {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 0.75em;
+  padding: 8px;
+  border: 1px dashed #76747f;
+  border-radius: 6px;
+  white-space: normal;
+}
+
+.hoard-image-adding-picture {
+  display: block;
+  flex: 0 1 160px;
+  min-width: 0;
+  max-width: 100%;
+  max-height: 160px;
+  object-fit: contain;
+  opacity: 0.45;
+  border-radius: 4px;
+}
+
+.hoard-image-adding-words {
+  flex: 1 1 120px;
+  margin: 0;
+  color: #a7a5ad;
+  font-size: 14px;
+}
+
+.hoard-image-adding-cancel {
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid #3a3a44;
+  border-radius: 6px;
+  background: #2a2a32;
+  color: #f1efe9;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+/* Add an image as a sheet on a phone: the page behind it dimmed. */
+.hoard-image-sheet::backdrop {
+  background: rgba(0, 0, 0, 0.55);
+}

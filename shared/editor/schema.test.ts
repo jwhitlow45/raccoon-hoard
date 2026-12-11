@@ -33,6 +33,7 @@ const PINNED = {
     tableHeader: { ...plain, content: "block+", attrs: { colspan: 1, rowspan: 1, colwidth: null } },
     tableCell: { ...plain, content: "block+", attrs: { colspan: 1, rowspan: 1, colwidth: null } },
     pageMention: { ...plain, group: "inline", inline: true, atom: true, content: "", attrs: { link: null, text: null } },
+    image: { ...block, atom: true, content: "", attrs: { asset: null, alt: "" } },
   },
   marks: {
     bold: { excludes: null, attrs: {} },
@@ -58,9 +59,19 @@ test("a page link and an outside link never mark the same text, either way round
   assert.doesNotThrow(() => editorSchema.nodeFromJSON(text([pageLink])).check());
 });
 
-test("the server's schema reads no pasted mention or page link, so only the client's, which makes each a new handle, can", () => {
+test("the server's schema reads no pasted mention, page link or picture, so only the client's, which makes each a new handle or an image to add, can", () => {
   assert.deepEqual(editorSchema.nodes.pageMention?.spec.parseDOM ?? [], []);
   assert.deepEqual(editorSchema.marks.pageLink?.spec.parseDOM ?? [], []);
+  assert.deepEqual(editorSchema.nodes.image?.spec.parseDOM ?? [], []);
+});
+
+test("an image is a block a writer may drag, and its ID has no default, so a node made without one is refused (docs/design/m4b-images.md, section 1)", () => {
+  const image = editorSchema.nodes.image!;
+  assert.equal(image.spec.draggable, true);
+  assert.equal(image.isBlock, true);
+  assert.ok(image.spec.attrs?.asset && !("default" in image.spec.attrs.asset), "the ID is required");
+  assert.throws(() => image.create({ alt: "x" }), /asset/);
+  assert.doesNotThrow(() => editorSchema.nodeFromJSON({ type: "doc", content: [{ type: "bulletList", content: [{ type: "listItem", content: [{ type: "paragraph" }, { type: "image", attrs: { asset: "5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f", alt: "" } }] }] }] }).check());
 });
 
 test("the schema loads with no DOM, as the server needs", () => {

@@ -15,7 +15,7 @@ import { withTx } from "../auth/tx.ts";
 import { seedCampaign } from "../campaigns/fixtures.ts";
 import { withScope } from "../campaigns/scope.ts";
 import { loadConfig } from "../config.ts";
-import { freshIp, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
+import { freshIp, insertImage, insertUse, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
 import { projectLinkedFrom, projectLinks } from "../pages/project.ts";
 import { purgePages } from "../pages/purge.ts";
 import { LogCapture } from "../testing.ts";
@@ -45,6 +45,19 @@ import { LogCapture } from "../testing.ts";
  * - **Link maps and Linked from name only readable pages outside the
  *   trash**, for every member and every page they read.
  *
+ * It grows to images (docs/design/m4b-images.md, section 6): each run
+ * seeds images in the DMs' budget and two Players' own, saves add and
+ * remove them, another budget's and a swept one among them, **Duplicate**
+ * copies a page's uses, and sweeps run with the clock moved. After every
+ * commit, read in one statement as the counts are:
+ *
+ * - **Uses follow the bodies**: each page's uses are the image IDs its
+ *   stored body holds, so no image in use was swept.
+ * - **Images count their uses**: each image's `uses` equals its rows, and
+ *   `unused_since` is set exactly when they are none.
+ * - **No use joins two budgets**, and each budget's `image_bytes` equals
+ *   the sum of its images' counted bytes.
+ *
  * No request answers a `5xx`.
  */
 
@@ -52,6 +65,8 @@ const { seed, runs } = runSettings(process.env);
 const PASSWORD = "otter-lantern-maple-harbor-kettle";
 const PEOPLE = 4;
 const PAGES = 4;
+/** Two images of the DMs' budget, then one of person 1's own and one of person 2's. */
+const IMAGES = 4;
 const DAY = 86_400_000;
 
 let db: Awaited<ReturnType<typeof scratchDatabase>>;
@@ -98,7 +113,9 @@ async function people(): Promise<Who[]> {
 }
 
 type Op =
-  | { kind: "save"; who: number | null; page: number; mention: number | null; stale: boolean }
+  | { kind: "save"; who: number | null; page: number; mention: number | null; stale: boolean; images: number[] }
+  | { kind: "duplicate"; who: number | null; page: number }
+  | { kind: "sweep" }
   | { kind: "title"; who: number | null; page: number }
   | { kind: "location"; who: number | null; page: number; target: number }
   | { kind: "trash" | "restore" | "deleteNow"; who: number | null; page: number }
@@ -117,8 +134,12 @@ const person = fc.nat({ max: PEOPLE - 1 });
 const writer = fc.oneof({ weight: 4, arbitrary: fc.constant(null) }, { weight: 1, arbitrary: person });
 const other = fc.integer({ min: 1, max: PEOPLE - 1 });
 const page = fc.nat({ max: PAGES - 1 });
+/** The images a save's body holds, by place among the run's, a repeat and another budget's among them. */
+const imagesOf = fc.array(fc.nat({ max: IMAGES - 1 }), { maxLength: 3 });
 const op: fc.Arbitrary<Op> = fc.oneof(
-  { weight: 8, arbitrary: fc.record({ kind: fc.constant("save" as const), who: writer, page, mention: fc.option(page, { nil: null }), stale: fc.constantFrom(false, false, false, true) }) },
+  { weight: 8, arbitrary: fc.record({ kind: fc.constant("save" as const), who: writer, page, mention: fc.option(page, { nil: null }), stale: fc.constantFrom(false, false, false, true), images: imagesOf }) },
+  { weight: 1, arbitrary: fc.record({ kind: fc.constant("duplicate" as const), who: writer, page }) },
+  { weight: 1, arbitrary: fc.record({ kind: fc.constant("sweep" as const) }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("title" as const), who: writer, page }) },
   { weight: 2, arbitrary: fc.record({ kind: fc.constant("location" as const), who: writer, page, target: page }) },
   { weight: 3, arbitrary: fc.record({ kind: fc.constantFrom("trash" as const, "restore" as const, "deleteNow" as const), who: writer, page }) },
@@ -140,8 +161,11 @@ const setup = fc.record({ one: fc.constantFrom<Role>("dm", "player"), three: fc.
 /** An accepted body save: its page, the revision it answered and the marker its text carries. */
 type Accepted = { page: string; rev: number; saveId: string; marker: string };
 
-/** What one run starts from: its accounts, campaign and pages with each page's maker, and the accepted saves its requests collect. */
-type Run = { who: Who[]; campaign: string; name: string; pages: string[]; makers: number[]; revs: number[]; accepted: Accepted[]; problems: string[] };
+/** How often the runs met each image path, so a test that never reached one fails rather than passes. */
+const reached = { imagesSaved: 0, refused: 0, duplicated: 0, swept: 0 };
+
+/** What one run starts from: its accounts, campaign, pages with each page's maker and images, and the accepted saves its requests collect. */
+type Run = { who: Who[]; campaign: string; name: string; pages: string[]; makers: number[]; images: string[]; revs: number[]; accepted: Accepted[]; problems: string[] };
 
 async function makePage(on: FastifyInstance, who: Who, campaign: string, type: string, title: string): Promise<string> {
   const res = await on.inject({
@@ -155,12 +179,16 @@ async function makePage(on: FastifyInstance, who: Who, campaign: string, type: s
   return res.json<{ page: Page }>().page.id;
 }
 
-/** A body of one paragraph that carries `marker`, with a mention under a new handle when `target` is given. */
-function bodyOf(marker: string, target: string | null): { doc: unknown; newLinks: Record<string, string> } {
-  if (target === null) return { doc: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: marker }] }] }, newLinks: {} };
+/** A body of one paragraph that carries `marker`, with a mention under a new handle when `target` is given, then `images`, one in a list item. */
+function bodyOf(marker: string, target: string | null, images: readonly string[] = []): { doc: unknown; newLinks: Record<string, string> } {
+  const blocks = images.map((asset, i) => {
+    const image = { type: "image", attrs: { asset, alt: `Image ${i}` } };
+    return i === 1 ? { type: "bulletList", content: [{ type: "listItem", content: [{ type: "paragraph" }, image] }] } : image;
+  });
+  if (target === null) return { doc: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: marker }] }, ...blocks] }, newLinks: {} };
   const handle = randomUUID();
   return {
-    doc: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: `${marker} met ` }, { type: "pageMention", attrs: { link: handle, text: "Someone" } }] }] },
+    doc: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: `${marker} met ` }, { type: "pageMention", attrs: { link: handle, text: "Someone" } }] }, ...blocks] },
     newLinks: { [handle]: target },
   };
 }
@@ -183,9 +211,15 @@ async function send(o: Op, on: FastifyInstance, pool: pg.Pool, run: Run): Promis
       const marker = `m${saveId.slice(0, 8)}`;
       const base = run.revs[o.page]!;
       const baseRev = o.stale ? Math.max(0, base - 1) + (base === 0 ? 1 : 0) : base;
-      const { doc, newLinks } = bodyOf(marker, o.mention === null ? null : pages[o.mention]!);
+      const { doc, newLinks } = bodyOf(
+        marker,
+        o.mention === null ? null : pages[o.mention]!,
+        o.images.map((i) => run.images[i]!),
+      );
       const res = await inject(by(o.who, o.page), "POST", `${at(o.page)}/body`, { baseRev, saveId, doc, newLinks });
+      if (res.statusCode === 400 && res.json<{ error: string }>().error === "image_refused") reached.refused++;
       if (res.statusCode === 200) {
+        if (o.images.length > 0) reached.imagesSaved++;
         const rev = res.json<{ bodyRev: number }>().bodyRev;
         run.accepted.push({ page: pages[o.page]!, rev, saveId, marker });
         run.revs[o.page] = Math.max(run.revs[o.page]!, rev);
@@ -194,6 +228,16 @@ async function send(o: Op, on: FastifyInstance, pool: pg.Pool, run: Run): Promis
       }
       return res;
     }
+    case "duplicate": {
+      const res = await inject(by(o.who, o.page), "POST", `${at(o.page)}/duplicate`, {});
+      if (res.statusCode === 201) reached.duplicated++;
+      return res;
+    }
+    case "sweep":
+      // Two days on, every image no page uses is due, and the sweep deletes it.
+      await owner.query("update assets set unused_since = now() - interval '49 hours' where campaign_id = $1 and unused_since is not null", [campaign]);
+      reached.swept += (await owner.query("select hoard_sweep_images($1)", [campaign])).rowCount ?? 0;
+      return null;
     case "title":
       return inject(by(o.who, o.page), "POST", `${at(o.page)}/properties`, { title: `Title ${randomUUID().slice(0, 4)}` });
     case "location":
@@ -236,7 +280,7 @@ async function send(o: Op, on: FastifyInstance, pool: pg.Pool, run: Run): Promis
     case "deleteCampaign":
       return inject(who[0]!, "DELETE", `/api/campaigns/${campaign}`, { name: run.name });
     case "check":
-      run.problems.push(...(await countProblems(campaign)));
+      run.problems.push(...(await countProblems(campaign)), ...(await imageProblems(campaign)));
       return null;
   }
 }
@@ -265,6 +309,36 @@ async function countProblems(campaign: string): Promise<string[]> {
      select 'no page_bytes row for ' || coalesce(s.owner_id::text, 'the DMs') || ', whose pages count ' || s.bytes
        from (select p.owner_id, sum(p.text_bytes) as bytes from pages p where p.campaign_id = $1 group by p.owner_id) s
       where s.bytes <> 0 and not exists (select 1 from page_bytes b where b.campaign_id = $1 and b.owner_id is not distinct from s.owner_id)`,
+    [campaign],
+  );
+  return rows.map((r) => r.problem);
+}
+
+/**
+ * **Uses follow the bodies**, **images count their uses** and **no use
+ * joins two budgets**, with each budget's `image_bytes`, read in one
+ * statement as the owner.
+ */
+async function imageProblems(campaign: string): Promise<string[]> {
+  const { rows } = await owner.query<{ problem: string }>(
+    `select 'page ' || p.id || ' holds images {' || array_to_string(b.ids, ',') || '} but uses {' || array_to_string(u.ids, ',') || '}' as problem
+       from pages p
+       left join lateral (select array_agg(distinct x #>> '{}' order by x #>> '{}') as ids
+                            from jsonb_path_query(p.body, 'strict $.** ? (@.type == "image").attrs.asset') x) b on true
+       left join lateral (select array_agg(n.asset_id::text order by n.asset_id::text) as ids from asset_uses n where n.page_id = p.id) u on true
+      where p.campaign_id = $1 and coalesce(b.ids, '{}'::text[]) is distinct from coalesce(u.ids, '{}'::text[])
+     union all
+     select 'image ' || a.id || ' counts ' || a.uses || ' uses, has ' || r.n || ', unused since ' || coalesce(a.unused_since::text, 'never')
+       from assets a cross join lateral (select count(*)::int as n from asset_uses n where n.asset_id = a.id) r
+      where a.campaign_id = $1 and (a.uses <> r.n or (a.unused_since is not null) <> (r.n = 0))
+     union all
+     select 'a use of ' || n.asset_id || ' on page ' || n.page_id || ' joins two budgets'
+       from asset_uses n join pages p on p.id = n.page_id join assets a on a.id = n.asset_id
+      where n.campaign_id = $1 and p.owner_id is distinct from a.owner_id
+     union all
+     select 'image_bytes of ' || coalesce(b.owner_id::text, 'the DMs') || ' holds ' || b.bytes || ' but its images count ' || s.sum
+       from image_bytes b cross join lateral (select coalesce(sum(a.bytes), 0) as sum from assets a where a.campaign_id = b.campaign_id and a.owner_id is not distinct from b.owner_id) s
+      where b.campaign_id = $1 and b.bytes <> s.sum`,
     [campaign],
   );
   return rows.map((r) => r.problem);
@@ -352,7 +426,13 @@ test("body saves, properties, the trash, the purge, departures, seats, account a
         await makePage(apps[1]!, who[2]!, campaign, "person", "Corin"),
         await makePage(apps[1]!, who[1]!, campaign, "place", "Vel"),
       ];
-      const run: Run = { who, campaign, name, pages, makers: [0, 0, 2, 1], revs: pages.map(() => 0), accepted: [], problems: [] };
+      const images = [
+        await insertImage(owner, { campaign, createdBy: who[0]!.id }),
+        await insertImage(owner, { campaign, createdBy: who[0]!.id }),
+        await insertImage(owner, { campaign, owner: who[1]!.id }),
+        await insertImage(owner, { campaign, owner: who[2]!.id }),
+      ];
+      const run: Run = { who, campaign, name, pages, makers: [0, 0, 2, 1], images, revs: pages.map(() => 0), accepted: [], problems: [] };
       const answers = await Promise.all(
         requests.map(async (r) => {
           await delay(r.wait);
@@ -361,11 +441,12 @@ test("body saves, properties, the trash, the purge, departures, seats, account a
       );
       for (const [i, res] of answers.entries()) {
         if (res === null) continue;
-        assert.ok([200, 204, 400, 401, 403, 404, 409, 429].includes(res.statusCode), `${requests[i]!.op.kind}: ${res.statusCode} ${res.body}`);
+        assert.ok([200, 201, 204, 400, 401, 403, 404, 409, 429].includes(res.statusCode), `${requests[i]!.op.kind}: ${res.statusCode} ${res.body}`);
       }
       // Counts hold after every commit, while the requests ran and after them.
       assert.deepEqual(run.problems, [], "counts while the requests ran");
       assert.deepEqual(await countProblems(campaign), [], "counts after them");
+      assert.deepEqual(await imageProblems(campaign), [], "images after them");
       assert.deepEqual(await saveProblems(run.accepted, pages), []);
       assert.deepEqual(await linkProblems(campaign), []);
       assert.deepEqual(await projectionProblems(campaign, pools[0]!), []);
@@ -377,10 +458,14 @@ test("body saves, properties, the trash, the purge, departures, seats, account a
       await owner.query("update page_owner_departures set departed_at = $2 where campaign_id = $1", [campaign, long]);
       await purgePages(pools[1]!, { info: () => undefined, warn: () => undefined });
       assert.deepEqual(await countProblems(campaign), [], "counts after a last purge");
+      await owner.query("update assets set unused_since = now() - interval '49 hours' where campaign_id = $1 and unused_since is not null", [campaign]);
+      await owner.query("select hoard_sweep_images($1)", [campaign]);
+      assert.deepEqual(await imageProblems(campaign), [], "images after a last purge and sweep");
       assert.deepEqual(await linkProblems(campaign), []);
     }),
     { seed, numRuns: runs ?? 60 },
   );
+  for (const [path, count] of Object.entries(reached)) assert.ok(count > 0, `no run reached ${path}`);
 });
 
 test("each invariant's check finds a planted fault", async () => {
@@ -395,6 +480,38 @@ test("each invariant's check finds a planted fault", async () => {
   assert.deepEqual(await saveProblems([], [dmPage]), []);
   assert.deepEqual(await linkProblems(campaign), []);
   assert.deepEqual(await projectionProblems(campaign, pools[0]!), []);
+  assert.deepEqual(await imageProblems(campaign), []);
+
+  // Images: a use the body does not hold, a body image with no use, uses off by one, a use joining two budgets and a
+  // budget's bytes off by one, each planted as the owner and put right after. The table's own check keeps unused_since
+  // set exactly when uses is 0, so that half of the invariant cannot be planted.
+  const image = await insertImage(owner, { campaign, createdBy: who[0]!.id });
+  const theirs = await insertImage(owner, { campaign, owner: who[1]!.id });
+  const bodyWith = (ids: string[]) => owner.query("update pages set body = $2::jsonb where id = $1", [dmPage, JSON.stringify(bodyOf("m", null, ids).doc)]);
+  await insertUse(owner, campaign, dmPage, image);
+  assert.equal((await imageProblems(campaign)).length, 1, "a use the body does not hold");
+  await bodyWith([image, image]);
+  assert.deepEqual(await imageProblems(campaign), [], "one image held twice is one use");
+  await bodyWith([image, theirs]);
+  assert.equal((await imageProblems(campaign)).length, 1, "a body image with no use");
+  await bodyWith([image]);
+  await owner.query("update assets set uses = uses + 1 where id = $1", [image]);
+  assert.equal((await imageProblems(campaign)).length, 1, "uses off by one");
+  await owner.query("update assets set uses = uses - 1 where id = $1", [image]);
+  // The owner passes by the policy that refuses the app such a use.
+  await insertUse(owner, campaign, dmPage, theirs);
+  await bodyWith([image, theirs]);
+  assert.ok((await imageProblems(campaign)).some((p) => p.includes("joins two budgets")), "a use joining two budgets");
+  await owner.query("delete from asset_uses where asset_id = $1", [theirs]);
+  await bodyWith([image]);
+  await owner.query("update image_bytes set bytes = bytes + 1 where campaign_id = $1 and owner_id is null", [campaign]);
+  assert.equal((await imageProblems(campaign)).length, 1, "image_bytes off by one");
+  await owner.query("update image_bytes set bytes = bytes - 1 where campaign_id = $1 and owner_id is null", [campaign]);
+  assert.deepEqual(await imageProblems(campaign), []);
+  await owner.query("delete from asset_uses where asset_id = $1", [image]);
+  await bodyWith([]);
+  await owner.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [dmPage]);
+  assert.deepEqual(await countProblems(campaign), []);
 
   // Counts: a page's stored bytes off by one, then a page_bytes row off by one, then a row missing.
   await owner.query("update pages set text_bytes = text_bytes + 1 where id = $1", [dmPage]);

@@ -241,7 +241,7 @@ describe("saving links", () => {
     assert.deepEqual(both.json(), { error: "link_refused", links: [x, y] });
     // A link to a page in the trash is kept and allowed (D-261202-16), and reads as text until the page comes back.
     const res = await save(dm, campaign, page.id, newSave(0, linking(ok), { [ok]: trashed.id }));
-    assert.deepEqual(res.json(), { bodyRev: 1, links: {} });
+    assert.deepEqual(res.json(), { bodyRev: 1, links: {}, images: [] });
     assert.equal((await linkRows(page.id))[0]?.target_page_id, trashed.id);
   });
 
@@ -289,7 +289,7 @@ describe("saving links", () => {
     await bytesHold(campaign);
     // Undo: the co-DM's editor holds the handle again, with no target to send, and the row comes back with its target.
     const undone = await save(codm, campaign, page.id, newSave(2, withLink));
-    assert.deepEqual(undone.json(), { bodyRev: 3, links: {} }, "still text for the co-DM");
+    assert.deepEqual(undone.json(), { bodyRev: 3, links: {}, images: [] }, "still text for the co-DM");
     const back = (await linkRows(page.id))[0]!;
     assert.deepEqual([back.detached, back.target_page_id], [false, secret.id]);
     assert.ok(back.sentence.length > 0, "its sentence rebuilt");
@@ -352,7 +352,7 @@ describe("saving links", () => {
     assert.equal((await save(dm, campaign, page.id, newSave(1, doc(paragraph(text("Dropped.")))))).statusCode, 200);
     hook = { match: /^update page_links l set detached_at = null/, run: async () => void (await owner.query("delete from page_links where source_page_id = $1 and id = $2", [page.id, c])) };
     const again = await save(dm, campaign, page.id, newSave(2, linking(c)), hooked);
-    assert.deepEqual([again.statusCode, again.json()], [200, { bodyRev: 3, links: {} }]);
+    assert.deepEqual([again.statusCode, again.json()], [200, { bodyRev: 3, links: {}, images: [] }]);
     assert.equal(hook, null, "the interference ran");
     assert.deepEqual(await linkRows(page.id), []);
     await bytesHold(campaign);

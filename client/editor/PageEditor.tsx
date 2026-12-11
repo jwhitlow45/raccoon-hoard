@@ -17,6 +17,12 @@ import { EDITOR_WORDS, haltWords, keptFieldWords, statusWords, waitingWords } fr
 import { dropKept, onKept, peekKept, type Kept } from "../lib/keptText.ts";
 import { PageCopy, type Carried } from "../lib/pageCopy.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
+import { BODY_MAX_IMAGES } from "#shared/editor/check.ts";
+import { imageAddress, previewQuery } from "../lib/imageAddress.ts";
+import { ImageAdds, type ImageSource } from "../lib/imageAdds.ts";
+import { sendImage, type ImageCalls } from "../lib/imageCalls.ts";
+import { checkImageFile, PickError } from "../lib/imageUpload.ts";
+import { IMAGE_WORDS, imageRefusalWords } from "../lib/imageWords.ts";
 import { LinkPreviews } from "../lib/linkPreview.ts";
 import { unlinkedWords } from "../lib/linkWords.ts";
 import { navigate } from "../lib/navigation.ts";
@@ -28,15 +34,19 @@ import type { PageStore } from "../lib/pageStore.ts";
 import { sessionGeneration, sessionState, signedOut } from "../lib/session.ts";
 import { color, font, leading, radius, space, touch } from "../lib/theme.ts";
 import "../editor.css";
-import { addTextAtEnd, startingContent } from "./content.ts";
+import { addTextAtEnd, removeImages, startingContent } from "./content.ts";
 import { followProps, type Replay } from "../lib/copyProps.ts";
 import { copyBody, discardCopy, keptBody, keptText, nodeOf, readCopy, takeUpCopy, type TakenCopy } from "./deviceCopy.ts";
-import { FormattingBar, type BarCover, type BarLinks } from "./FormattingBar.tsx";
+import { FormattingBar, type BarCover, type BarImage, type BarLinks } from "./FormattingBar.tsx";
+import { dropAdding, ImageAdding, placeAdded, placeAtCursor, withAdding } from "./imageAdding.ts";
+import { ImageFacts } from "./imageFacts.ts";
+import { imageExtension, type ImageViewDeps } from "./imageNode.tsx";
+import { PastedImages } from "./pastedImages.ts";
 import { MentionMenuView } from "./MentionMenuView.tsx";
 import { LinkView } from "./linkView.ts";
 import { linkExtensions, MentionMenuStore, unlinkInEditor, type LinkActions } from "./pageLinks.ts";
 import { locksSupported, PageLock, pageLockName } from "./pageLock.ts";
-import { HoardEditor, type PasteLine } from "./plugins.ts";
+import { HoardEditor, imagesIn, type EditorImages, type ImageToAdd } from "./plugins.ts";
 import { PageSession, type SessionView } from "./session.ts";
 import { SlashMenu, SlashStore } from "./slash.ts";
 import { SlashMenuView } from "./SlashMenuView.tsx";
@@ -146,6 +156,8 @@ export type PageEditorProps = {
   restore?: { run: () => void; busy: boolean } | null;
   /** Tells the page screen whether the line over the text says the page went to the trash, so the screen shows no second line. */
   trashLine?: (shown: boolean) => void;
+  /** The page screen's upload for this page, or null where this tab adds no image, as while it previews (docs/design/m4b-images.md, section 5.6). */
+  images?: ImageCalls | null;
 };
 
 /** Why text kept as an editor closed was not saved: the refusal of its last save, or the line it already showed, or words that say to reload. */
@@ -165,7 +177,7 @@ function copyHeld(pageId: string): boolean {
   return account !== null && readCopy(account, pageId) !== null;
 }
 
-export default function PageEditor({ page: latest, campaignId, canEdit, readOnly, narrow, store, read, saveBody, beforeClose, onStatus, campaignMoved, keepKey, copies = true, keep, calls, canCreate, audience, restore = null, trashLine }: PageEditorProps) {
+export default function PageEditor({ page: latest, campaignId, canEdit, readOnly, narrow, store, read, saveBody, beforeClose, onStatus, campaignMoved, keepKey, copies = true, keep, calls, canCreate, audience, restore = null, trashLine, images = null }: PageEditorProps) {
   // The sign-in this editor opened under: what it keeps is that sign-in's, and nothing of it outlives it (M3C-ASTRA-08).
   const [signIn] = useState(sessionGeneration);
   // The page's link map and the links made here, which every view of a link reads (section 5.7), and its previews (section 5.8).
@@ -183,6 +195,9 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   );
   useEffect(() => () => previews.end(), []);
   const [unlinked, setUnlinked] = useState<string[]>([]);
+  // The facts of the images the page shows, from its reads, its saves' answers and each upload's (docs/design/m4b-images.md, section 5.3).
+  const [facts] = useState(() => new ImageFacts(latest.images));
+  useEffect(() => facts.set(latest.images), [latest.images]);
   // One object while its parts stay, so the link field's menu, made from it, lives across renders.
   const barLinks = useMemo(() => ({ view: linkView, calls, canCreate, audience, open: openPage(campaignId) }), [calls, canCreate, audience, campaignId]);
   // Text the page's last editor in this tab could not save opens here again, read only with the line that says why,
@@ -489,6 +504,8 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       saved: (req, answer) => {
         const links = (answer as { links?: unknown } | undefined)?.links;
         linkView.acknowledged(req.newLinks, typeof links === "object" && links !== null ? (links as LinkMap) : null);
+        const shown = (answer as { images?: unknown } | undefined)?.images;
+        if (Array.isArray(shown)) facts.set(shown);
       },
       unlink: (handles) => {
         const words = unlinkInEditor(surface, new Set(handles));
@@ -674,6 +691,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       kept={shownKept}
       links={barLinks}
       previews={previews}
+      images={{ facts, calls: images, campaignId, budget: latest.audience.kind === "author" ? (accountId() ?? "") : "dms" }}
       type={latest.type}
       dropField={readOnlyCopy === null ? (key) => {
         copyRef.current?.dropKept(key);
@@ -828,6 +846,7 @@ function EditorSurface({
   editable,
   links,
   previews,
+  images,
   narrow,
   session,
   notice,
@@ -851,6 +870,8 @@ function EditorSurface({
   /** The page's links and calls, for mentions, page links and the menu (section 5.7). */
   links: BarLinks;
   previews: LinkPreviews;
+  /** The page's images: their facts, its upload, or null where this tab adds none, its campaign and its budget. */
+  images: SurfaceImages;
   narrow: boolean;
   session: PageSession | null;
   notice: ReactNode;
@@ -900,7 +921,15 @@ function EditorSurface({
   }, []);
   const sessionRef = useRef(session);
   sessionRef.current = session;
-  const [pasted, setPasted] = useState<PasteLine | null>(null);
+  // The status line under the halts: a paste's words, an image's refusal, the offline words (Appendix C).
+  const [said, setSaid] = useState<string | null>(null);
+  const [addOpen, setAddOpen] = useState(false);
+  const imagesRef = useRef(images);
+  imagesRef.current = images;
+  const editorRef = useRef<Editor | null>(null);
+  const kit = useMemo(() => imageKit(images, () => imagesRef.current, () => editorRef.current, setSaid), []);
+  useEffect(() => () => kit.adds.close(), []);
+  const busy = useSyncExternalStore(kit.subscribe, () => kit.adds.retrying());
   const [copied, setCopied] = useState(false);
   const [focused, setFocused] = useState(false);
   const touchScreen = useMemo(() => typeof matchMedia !== "undefined" && matchMedia("(pointer: coarse)").matches, []);
@@ -916,7 +945,21 @@ function EditorSurface({
   const editor = useEditor(
     {
       // The shared mention and page link give way to the client's, which hold the same schema with their views and menus.
-      extensions: [...editorExtensions.filter((e) => e.name !== "pageMention" && e.name !== "pageLink"), ...linkKit, HoardEditor.configure({ onPasteLine: (which: PasteLine | null) => setPasted(which) }), SlashMenu.configure({ store: slash })],
+      // The shared image gives way to the client's, which holds the same schema with its view, its paste rule and its copy.
+      extensions: [
+        ...editorExtensions.filter((e) => e.name !== "pageMention" && e.name !== "pageLink" && e.name !== "image"),
+        ...linkKit,
+        imageExtension(kit.deps),
+        ImageAdding,
+        HoardEditor.configure({ onNote: (words: string | null) => setSaid(words), images: kit.editorImages }),
+        SlashMenu.configure({
+          store: slash,
+          image: () => {
+            if (!navigator.onLine) setSaid(IMAGE_WORDS.offline);
+            else if (imagesRef.current.calls !== null) setAddOpen(true);
+          },
+        }),
+      ],
       content: startingContent(body),
       editable,
       injectCSS: false,
@@ -951,7 +994,7 @@ function EditorSurface({
       },
       onUpdate: ({ editor: e, transaction }) => {
         // A paste's line stays through the paste's own update, and the next edit clears it.
-        if (transaction.getMeta("paste") !== true) setPasted(null);
+        if (transaction.getMeta("paste") !== true) setSaid(null);
         sessionRef.current?.edited(e.state.doc);
       },
       onFocus: () => setFocused(true),
@@ -968,6 +1011,29 @@ function EditorSurface({
     onEditor(editor);
     return () => onEditor(null);
   }, [editor]);
+  editorRef.current = editor;
+  const online = useSyncExternalStore(onConnection, () => navigator.onLine);
+  const barImage: BarImage | null =
+    images.calls === null
+      ? null
+      : {
+          open: addOpen,
+          setOpen: setAddOpen,
+          offline: !online,
+          offlineNote: () => setSaid(IMAGE_WORDS.offline),
+          choose: (file) => {
+            try {
+              checkImageFile(file);
+            } catch (err) {
+              if (err instanceof PickError) return err.message;
+              throw err;
+            }
+            if (!navigator.onLine) return IMAGE_WORDS.offline;
+            if (imagesIn(editor.state.doc) + kit.adds.pending() + 1 > BODY_MAX_IMAGES) return EDITOR_WORDS.tooMuch;
+            kit.editorImages.add(editor.view, editor.state.tr, [{ place: placeAtCursor(editor.state), source: { kind: "file", file }, alt: "", focus: true }]);
+            return null;
+          },
+        };
 
   const halt = view?.halt ?? stopped;
   const onDevice = view !== null ? view.copy !== "unkept" : stoppedKept;
@@ -1027,6 +1093,10 @@ function EditorSurface({
         {copied ? `${words} ${EDITOR_WORDS.copied}` : words}
       </Line>
     );
+  } else if (halt?.kind === "refused" && halt.code === "image_refused") {
+    // An image the page cannot use holds the save until the writer removes it, and no client turns it into anything else (D-261208-121).
+    const refused = new Set(Array.isArray(halt.detail.ids) ? halt.detail.ids.filter((id): id is string => typeof id === "string") : []);
+    haltLine = <Line actions={editable ? <Button onClick={() => removeImages(editor, refused)}>{EDITOR_WORDS.removeImage}</Button> : undefined}>{haltWords(halt, onDevice)}</Line>;
   } else if (halt) {
     haltLine = <Line>{haltWords(halt, onDevice)}</Line>;
   } else if (copyLine !== null) {
@@ -1058,12 +1128,12 @@ function EditorSurface({
         <KeptLine key={field.key} field={field} type={type} drop={dropField} />
       ))}
       {note && !halt && <Line tone={note.over ? "warning" : "quiet"}>{note.text}</Line>}
-      {pasted && (
+      {(said !== null || busy) && (
         <p role="status" style={{ margin: 0, color: color.textMuted, fontSize: font.small, lineHeight: leading.body }}>
-          {pasted === "image" ? EDITOR_WORDS.image : EDITOR_WORDS.tooMuch}
+          {busy ? IMAGE_WORDS.busyRetrying : said}
         </p>
       )}
-      {editable && <FormattingBar editor={editor} narrow={narrow} focused={focused} links={links} cover={coverBy} />}
+      {editable && <FormattingBar editor={editor} narrow={narrow} focused={focused} links={links} image={barImage} cover={coverBy} />}
       <div role="region" aria-label="Page text" style={{ minHeight: 96, color: color.text, lineHeight: leading.body, paddingBottom: editable ? barBelow : 0 }}>
         <EditorContent editor={editor} />
       </div>
@@ -1080,6 +1150,94 @@ function EditorSurface({
       <LinkPreviewCard previews={previews} />
     </div>
   );
+}
+
+/** What the editor's images need from the page: their facts, its upload, its campaign and its budget. */
+type SurfaceImages = { facts: ImageFacts; calls: ImageCalls | null; campaignId: string; budget: string };
+
+/** An image to add's picture while it is on its way: a `blob:` address of the device's bytes, revoked when it ends, or an image's own address. */
+function pictureOf(source: ImageSource): { url: string; blob: boolean } {
+  if (source.kind === "copy") return { url: imageAddress(source.campaign, source.id, "phone", null), blob: false };
+  return { url: URL.createObjectURL(source.kind === "file" ? source.file : source.image), blob: true };
+}
+
+/**
+ * One editor's images (docs/design/m4b-images.md, sections 5.6 to 5.8):
+ * the paste's markers, the images to ask a description of, and the queue
+ * that sends each image to add, one at a time. Each image ends once: placed
+ * at its adding state's place with its facts, its description field asked
+ * for, refused with words in the status line, cancelled, or closed with the
+ * editor, and its `blob:` address is revoked as it ends.
+ */
+function imageKit(first: SurfaceImages, current: () => SurfaceImages, editor: () => Editor | null, note: (words: string | null) => void) {
+  const asks = new Map<string, { focus: boolean }>();
+  const pasted = new PastedImages({ campaign: first.campaignId, budget: () => current().budget });
+  const items = new Map<number, { alt: string; focus: boolean; picture: { url: string; blob: boolean } }>();
+  const listeners = new Set<() => void>();
+  const view = () => {
+    const e = editor();
+    return e === null || e.isDestroyed ? null : e.view;
+  };
+  const adds = new ImageAdds({
+    send: (source, signal) => {
+      const calls = current().calls;
+      return calls === null ? Promise.reject(new PickError(IMAGE_WORDS.interrupted)) : sendImage(source, signal, calls);
+    },
+    ended: (id, end) => {
+      const item = items.get(id);
+      items.delete(id);
+      if (item?.picture.blob) URL.revokeObjectURL(item.picture.url);
+      const pm = view();
+      if (pm === null || end.kind === "closed") return;
+      if (end.kind === "placed") {
+        current().facts.set([end.image]);
+        asks.set(end.image.id, { focus: item?.focus ?? false });
+        placeAdded(pm, id, { id: end.image.id, alt: item?.alt ?? "" });
+        if (end.image.still) note(IMAGE_WORDS.animated);
+        return;
+      }
+      dropAdding(pm, id);
+      if (end.kind === "refused") note(end.words);
+    },
+    words: (err) => (err instanceof PickError ? err.message : imageRefusalWords(err)),
+    schedule: (run, ms) => {
+      const timer = setTimeout(run, ms);
+      return () => clearTimeout(timer);
+    },
+    now: () => Date.now(),
+    changed: () => {
+      for (const listener of [...listeners]) listener();
+    },
+  });
+  const editorImages: EditorImages = {
+    pasted,
+    add: (pm, tr, list: readonly ImageToAdd[]) => {
+      if (list.length === 0) {
+        pm.dispatch(tr);
+        return;
+      }
+      adds.add(
+        list.map((item) => item.source),
+        (ids) => {
+          const shown = ids.map((id, i) => {
+            const item = list[i]!;
+            const picture = pictureOf(item.source);
+            items.set(id, { alt: item.alt, focus: item.focus, picture });
+            return { place: item.place, adding: { id, picture: picture.url, cancel: () => adds.cancel(id) } };
+          });
+          pm.dispatch(withAdding(tr, shown));
+        },
+      );
+    },
+    pending: () => adds.pending(),
+    online: () => navigator.onLine,
+  };
+  const deps: ImageViewDeps = { facts: first.facts, campaignId: first.campaignId, budget: () => current().budget, preview: () => previewQuery(first.campaignId), pasted, asks };
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  };
+  return { adds, editorImages, deps, subscribe };
 }
 
 /** Tells `change` each time the browser's connection comes or goes. */

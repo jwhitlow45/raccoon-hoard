@@ -17,8 +17,10 @@ import { fileURLToPath } from "node:url";
  * need, and may write and delete links. The tests are left out, since
  * they read rows as the owner on purpose. Grown to images
  * (docs/design/m4b-images.md, section 5.11): only project.ts reads image
- * facts for an answer, and server/images/ reads what a write decides on,
- * a budget's rows for reuse and its counted bytes, and no page's uses.
+ * facts for an answer, server/images/ reads what a write decides on,
+ * a budget's rows for reuse and its counted bytes, and no page's uses, and
+ * the save's use sync, server/pages/images.ts, reads image IDs alone: a
+ * page's stored uses and which new IDs are of its budget.
  */
 
 const SERVER = fileURLToPath(new URL("..", import.meta.url));
@@ -113,6 +115,8 @@ export function audienceReads(sql: string): string | null {
 
 /** Where the image pipeline's writes read what they decide on: a budget's rows for reuse, its counted bytes and the IDs a save checks (docs/design/m4b-images.md, section 5.11). */
 const IMAGES = path.join(SERVER, "images");
+/** The body save's use sync, which reads the IDs a save checks and nothing else of an image (docs/design/m4b-images.md, section 5.7). */
+const USE_SYNC = path.join(SERVER, "pages", "images.ts");
 /** Test helpers, which seed and read rows as the owner on purpose, as the tests do. */
 const TEST_HELPERS = [path.join(SERVER, "itesting.ts"), path.join(SERVER, "testing.ts"), path.join(SERVER, "fixtures")];
 
@@ -230,6 +234,7 @@ describe("the projection's reads", () => {
 
   test("image facts reach an answer only through project.ts, and server/images/ reads only what a write decides on (docs/design/m4b-images.md, section 5.11)", () => {
     let own = 0;
+    let sync = 0;
     for (const file of sources(SERVER)) {
       if (TEST_HELPERS.some((h) => file === h || file.startsWith(`${h}${path.sep}`))) continue;
       for (const sql of statements(readFileSync(file, "utf8"))) {
@@ -240,11 +245,17 @@ describe("the projection's reads", () => {
           own++;
           continue;
         }
+        if (file === USE_SYNC) {
+          for (const list of selectLists(sql)) assert.match(list.trim(), /^(?:[a-z_]+\.)?(?:id|asset_id)$/, `the use sync reads image IDs alone: ${where}`);
+          sync++;
+          continue;
+        }
         assert.ok(file.startsWith(`${IMAGES}${path.sep}`), `only project.ts and server/images/ read the image tables: ${where}`);
         assert.ok(!read.has("asset_uses"), `server/images/ reads no page's uses: ${where}`);
       }
     }
     assert.ok(own >= 2, "the projection's own image reads are what the rule catches");
+    assert.ok(sync >= 2, "the use sync's reads of uses and of new IDs are what the rule catches");
     assert.deepEqual([...imageReads("select a.id from asset_uses u join assets a on a.id = u.asset_id")].sort(), ["asset_uses", "assets"]);
     assert.deepEqual([...imageReads("select b.bytes from public.image_bytes b")], ["image_bytes"]);
     assert.deepEqual([...imageReads("insert into assets (id) values ($1) returning id, width")], ["assets"]);

@@ -189,6 +189,27 @@ test("a mention holds a handle and its text, and a page link a handle, each boun
   refused(doc(p(text("docks", [{ type: "pageLink", attrs: { link: A } }, { type: "link", attrs: { href: "https://example.com/" } }]))), /content rules/);
 });
 
+test("an image holds its ID and a description of one line, as docs/design/m4b-images.md, section 1, bounds them, and a body holds at most 100", () => {
+  const A = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+  const image = (attrs: Record<string, unknown>) => doc(p(text("before")), { type: "image", attrs });
+  const ok = checkBody(image({ asset: A }));
+  assert.ok(ok.ok);
+  assert.deepEqual(JSON.parse(JSON.stringify((ok.doc.content as unknown[])[1])), { type: "image", attrs: { asset: A, alt: "" } }, "the description defaults to none");
+  for (const alt of ["", "A rusted key on a velvet cushion", "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}", "half\u200Cjoined", "stray\u200Bspace", "\u{1F600}".repeat(300), "x".repeat(300)]) assert.ok(checkBody(image({ asset: A, alt })).ok, JSON.stringify(alt));
+  refused(image({ asset: A, alt: "x".repeat(301) }), /node outside/);
+  for (const alt of ["a\nb", "a\tb", "a\u0007b", "a\u2028b", "a\u2029b", "a\u0085b"]) refused(image({ asset: A, alt }), /node outside/);
+  for (const asset of [A.toUpperCase(), "5b0f7e2c-1d3a-1c8e-9f21-7a6b5c4d3e2f", "paste-1", "", 7]) refused(image({ asset, alt: "" }), /node outside/);
+  refused(image({ alt: "x" }), /node outside/);
+  refused(image({ asset: A, alt: "", src: "https://example.com/a.png" }), /node outside/);
+  refused(image({ asset: A, alt: "", width: 640 }), /node outside/);
+  refused(doc(p({ type: "image", attrs: { asset: A, alt: "" } })), /content rules/);
+  refused(doc({ type: "image", attrs: { asset: A, alt: "" }, content: [p()] }), /node outside/);
+  refused(doc({ type: "image", attrs: { asset: A, alt: "" }, marks: [{ type: "bold" }] }), /node outside/);
+  const many = (n: number) => doc(...Array.from({ length: n }, () => ({ type: "image", attrs: { asset: A, alt: "" } })));
+  assert.ok(checkBody(many(100)).ok, "100 images, one picture used 100 times");
+  refused(many(101), /too many images/);
+});
+
 test("a body holds at most 500 distinct handles, mentions' and page links' together, and a handle used twice counts once", () => {
   const handle = (i: number) => `${i.toString(16).padStart(8, "0")}-0000-4000-8000-000000000000`;
   const body = (n: number, twice = false) => doc(p(...Array.from({ length: n }, (_, i) => (i % 2 === 0 ? { type: "pageMention", attrs: { link: handle(twice ? 0 : i), text: "M" } } : text(`l${i}`, [{ type: "pageLink", attrs: { link: handle(twice ? 0 : i) } }])))));

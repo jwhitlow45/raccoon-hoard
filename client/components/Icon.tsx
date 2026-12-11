@@ -16,10 +16,10 @@ import { MARK_SHAPES, type Shape } from "./markIcons.ts";
  * accessible name, and shows in a tooltip on hover, on keyboard focus and
  * on a long press (editor/useTooltip.tsx), since a phone has no hover.
  */
-export type IconName = "lock" | "eye" | "menu" | "close" | "skull" | "shield-off" | "circle-question-mark" | "ellipsis" | BarIconName;
+export type IconName = "lock" | "eye" | "menu" | "close" | "skull" | "shield-off" | "circle-question-mark" | "ellipsis" | "pencil" | BarIconName;
 
 /** The formatting bar's icons, one for each of its buttons. */
-export type BarIconName = "undo-2" | "redo-2" | "bold" | "italic" | "list" | "list-ordered" | "list-todo" | "quote" | "link" | "table" | "minus";
+export type BarIconName = "undo-2" | "redo-2" | "bold" | "italic" | "list" | "list-ordered" | "list-todo" | "quote" | "link" | "table" | "image" | "minus";
 
 /** The Status marks' shapes as elements, from markIcons.ts, which the editor's links draw from too. */
 function shapes(list: readonly Shape[]): ReactNode {
@@ -133,8 +133,23 @@ const PATHS: Record<IconName, ReactNode> = {
       <path d="M3 15h18" />
     </>
   ),
+  // A picture in a frame, for Image (docs/design/m4b-images.md, section 5.6).
+  image: (
+    <>
+      <rect width="18" height="18" x="3" y="3" rx="2" ry="2" />
+      <circle cx="9" cy="9" r="2" />
+      <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
+    </>
+  ),
   // A rule across the text, for Divider. Lucide tags `minus` as a divider and horizontal rule.
   minus: <path d="M5 12h14" />,
+  // An image's Add a description, beside its words.
+  pencil: (
+    <>
+      <path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" />
+      <path d="m15 5 4 4" />
+    </>
+  ),
 };
 
 export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {

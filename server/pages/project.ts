@@ -483,8 +483,10 @@ export async function projectTargets(q: Queryable, campaignId: string, ids: read
  * with the target its writer may read, in the trash or not, or null for a
  * target deleted for good and for one the policies hide alike, so the copy
  * keeps no link to a page its writer cannot read and cannot tell the two
- * apart (D-261206-48, OPUS-35). It goes only into its writer's own new
- * page, never into an answer.
+ * apart (D-261206-48, OPUS-35), and the images its body uses, by their
+ * uses, which a save keeps equal to the body's images
+ * (docs/design/m4b-images.md, section 5.7). It goes only into its writer's
+ * own new page, never into an answer.
  */
 export type PageCopySource = {
   type: PageType;
@@ -493,6 +495,8 @@ export type PageCopySource = {
   fields: Array<{ key: string; value: unknown; matchKeys: string[] | null }>;
   /** The readable target of each attached link row, or null, keyed by `linkKey()`. */
   targets: Map<string, string | null>;
+  /** The IDs of the images the page uses, sorted, each of the page's own budget, so of its copy's. */
+  images: string[];
 };
 
 /** A link row's key in `PageCopySource.targets`: its part and its handle, since a handle is unique within its page and the part says where it sits. */
@@ -515,12 +519,14 @@ export async function copySource(q: Queryable, campaignId: string, pageId: strin
       where l.campaign_id = $1 and l.source_page_id = $2 and l.detached_at is null`,
     [campaignId, pageId],
   );
+  const uses = await q.query<{ asset_id: string }>("select u.asset_id from asset_uses u where u.campaign_id = $1 and u.page_id = $2 order by u.asset_id", [campaignId, pageId]);
   return {
     type: page.type,
     title: page.title,
     body: page.body,
     fields: fields.rows.map((f) => ({ key: f.key, value: f.value, matchKeys: f.match_keys })),
     targets: new Map(links.rows.map((l) => [linkKey(l.part, l.handle), l.target])),
+    images: uses.rows.map((u) => u.asset_id),
   };
 }
 

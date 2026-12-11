@@ -127,3 +127,25 @@ test("a mention or page link the map names among the body's draws as a link to i
   assert.equal(marked.match(/hoard-link-mark/g)?.length, 1);
   assert.ok(/ docks<\/a><span class="hoard-link-mark">.*?<\/span><\/span><\/span><\/strong>/.test(marked), "inside the link's span, where the editor's widget lands");
 });
+
+test("an image draws as the editor's image does for a reader: sized from its facts with both files in srcset, its description as alt, and the preview's viewer in its addresses", async () => {
+  const { endPreview, startPreview } = await import("../lib/preview.ts");
+  const campaign = "6f1e2d3c-4b5a-4c6d-8e7f-9a0b1c2d3e4f";
+  const [a, b] = ["9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", "1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e"];
+  const drawn = (body: unknown) => renderToStaticMarkup(createElement("div", null, bodyElements(body, { links: {}, campaignId: campaign, images: [{ id: a, width: 2048, height: 1024, phone: true }] })));
+  const body = doc({ type: "image", attrs: { asset: a, alt: "A rusted key" } }, { type: "image", attrs: { asset: b, alt: "" } });
+  const base = `/api/campaigns/${campaign}/images`;
+  assert.equal(
+    drawn(body),
+    `<div><div class="hoard-image" data-hoard-image="${a}"><img class="hoard-image-picture" alt="A rusted key" src="${base}/${a}/full" width="2048" height="1024" srcSet="${base}/${a}/phone 1024w, ${base}/${a}/full 2048w" sizes="(max-width: 800px) 100vw, 760px" loading="lazy" decoding="async"/></div>` +
+      `<div class="hoard-image" data-hoard-image="${b}"><img class="hoard-image-picture" alt="" src="${base}/${b}/full" loading="lazy" decoding="async"/></div></div>`,
+  );
+  startPreview(campaign, { kind: "party" });
+  try {
+    assert.match(drawn(body), new RegExp(`src="${base}/${a}/full\\?preview=party"`));
+  } finally {
+    endPreview();
+  }
+  // Without the page's campaign, as before its links arrive, an image draws nothing rather than an address it cannot build.
+  assert.equal(html(body), "<div></div>");
+});

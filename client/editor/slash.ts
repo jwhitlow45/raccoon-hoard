@@ -46,19 +46,21 @@ function rectOf(props: SuggestionProps<BlockItem, BlockItem>): { left: number; t
   return rect ? { left: rect.left, top: rect.top, bottom: rect.bottom } : { left: 0, top: 0, bottom: 0 };
 }
 
-/** Deletes the slash and what was typed after it, then makes the block. */
-function choose(editor: Editor, range: Range, item: BlockItem): void {
+/** Deletes the slash and what was typed after it, then makes the block, or for Image opens **Add an image**. */
+function choose(editor: Editor, range: Range, item: BlockItem, image: () => void): void {
   editor.chain().focus().deleteRange(range).run();
-  makeBlock(editor, item);
+  if (item.key === "image") image();
+  else makeBlock(editor, item);
 }
 
-export const SlashMenu = Extension.create<{ store: SlashStore }>({
+export const SlashMenu = Extension.create<{ store: SlashStore; image: () => void }>({
   name: "hoardSlash",
   addOptions() {
-    return { store: new SlashStore() };
+    return { store: new SlashStore(), image: () => undefined };
   },
   addProseMirrorPlugins() {
     const store = this.options.store;
+    const image = () => this.options.image();
     return [
       Suggestion<BlockItem, BlockItem>({
         pluginKey: new PluginKey("hoardSlash"),
@@ -67,7 +69,7 @@ export const SlashMenu = Extension.create<{ store: SlashStore }>({
         allowedPrefixes: [" ", " "],
         allow: ({ editor }) => editor.isEditable,
         items: ({ query }) => matchingBlocks(query),
-        command: ({ editor, range, props }) => choose(editor, range, props),
+        command: ({ editor, range, props }) => choose(editor, range, props, image),
         render: () => {
           const open = (props: SuggestionProps<BlockItem, BlockItem>, keep: boolean) => {
             const before = store.get();

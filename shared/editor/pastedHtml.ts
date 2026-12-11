@@ -54,6 +54,10 @@ const KEPT: ReadonlyMap<string, readonly string[]> = new Map<string, readonly st
   ["div", []],
   // A mention or a page link copied from Hoard names its target, which the client's parse rule reads as a new handle (section 5.7).
   ["span", ["data-type", "data-hoard-page"]],
+  // A picture keeps its description, its address and Hoard's own marks of an image copied in Hoard, its ID, campaign and
+  // budget, and drops every other attribute, `srcset` among them (docs/design/m4b-images.md, section 5.6). The client's
+  // parse rule reads each as a marker of an image to add, and nothing loads in the detached document it is parsed in.
+  ["img", ["alt", "src", "data-hoard-image", "data-hoard-campaign", "data-hoard-owner"]],
 ]);
 
 /** Elements whose content the browser reads as raw text up to their end tag, so a tag inside one is no tag. They go whole. */
@@ -172,13 +176,24 @@ function styleMarks(style: string): { bold: boolean | null; italic: boolean | nu
   return { bold, italic };
 }
 
-/** An open element: its tag, and what it wrote that its end tag closes, innermost last. */
-type Open = { name: string; closes: string[] };
+/** An open element: its tag, what it wrote that its end tag closes, innermost last, and the pictures that follow its end. */
+type Open = { name: string; closes: string[]; after: string };
 
-/** Pasted HTML cut to the elements and attributes the schema reads, and whether it held an image, which the editor drops with words. */
-export function cleanPastedHtml(html: string): { html: string; image: boolean } {
+/**
+ * Elements of a line of text, a picture inside which is written after the
+ * element ends, so it becomes a block after its paragraph rather than
+ * splitting it (docs/design/m4b-images.md, section 5.6).
+ */
+const TEXT_LINES = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6"]);
+
+/** An element's end tags, then the pictures held for after it. */
+function closing(element: Open): string {
+  return element.closes.reverse().map((name) => `</${name}>`).join("") + element.after;
+}
+
+/** Pasted HTML cut to the elements and attributes the schema reads. */
+export function cleanPastedHtml(html: string): { html: string } {
   let out = "";
-  let image = false;
   const open: Open[] = [];
   /** The dropped element being skipped, and how deep in it the reader is. */
   let dropping: { name: string; depth: number } | null = null;
@@ -214,7 +229,6 @@ export function cleanPastedHtml(html: string): { html: string; image: boolean } 
       continue;
     }
     if (tag.kind === "start") {
-      if (tag.name === "img") image = true;
       if (RAW_TEXT.has(tag.name)) {
         // Raw text runs to its end tag, whatever it holds. The names are this file's own, so safe in a pattern.
         const end = new RegExp(`</${tag.name}`, "ig");
@@ -239,7 +253,12 @@ export function cleanPastedHtml(html: string): { html: string; image: boolean } 
         // ProseMirror's own slice data stays only in a form it can read and the body's bounds allow.
         const slice = tag.attrs.has(PM_SLICE) ? cleanSliceData(decoded(tag.attrs.get(PM_SLICE)!)) : null;
         if (slice !== null) attrs.push(` ${PM_SLICE}="${escapeAttr(slice)}"`);
-        out += `<${tag.name}${attrs.join("")}>`;
+        const written = `<${tag.name}${attrs.join("")}>`;
+        // The outermost line holds it, so a picture in lines nested by a careless source still follows them all, and a second
+        // cleaning moves nothing.
+        const line = tag.name === "img" ? open.find((o) => TEXT_LINES.has(o.name) && o.closes.includes(o.name)) : undefined;
+        if (line !== undefined) line.after += written;
+        else out += written;
         if (!VOID.has(tag.name)) closes.push(tag.name);
       }
       // A `/>` closes nothing in HTML outside SVG and MathML, which go whole, so only a void element has no end.
@@ -252,14 +271,14 @@ export function cleanPastedHtml(html: string): { html: string; image: boolean } 
         out += "<em>";
         closes.push("em");
       }
-      open.push({ name: tag.name, closes });
+      open.push({ name: tag.name, closes, after: "" });
       continue;
     }
     // An end tag closes the innermost open element of its name, and everything opened inside it.
     const at = open.map((o) => o.name).lastIndexOf(tag.name);
     if (at === -1) continue;
-    for (const element of open.splice(at).reverse()) out += element.closes.reverse().map((name) => `</${name}>`).join("");
+    for (const element of open.splice(at).reverse()) out += closing(element);
   }
-  for (const element of open.reverse()) out += element.closes.reverse().map((name) => `</${name}>`).join("");
-  return { html: out, image };
+  for (const element of open.reverse()) out += closing(element);
+  return { html: out };
 }

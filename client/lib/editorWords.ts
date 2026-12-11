@@ -52,7 +52,8 @@ export const EDITOR_WORDS = {
   copied: "Your text is copied.",
   invalid: "This page holds something it can't save. Undo your last change, then keep writing.",
   reload: "Your last changes can't be saved. Copy your text, then reload the page.",
-  image: "Images can't go in a page yet.",
+  imageHeld: "An image here isn't available to this page, so your changes aren't saved. Remove the image to save them.",
+  removeImage: "Remove image",
   tooMuch: "That's too much to paste into one page.",
   shortOfSpace: "The server is short of space, so your changes wait on this device.",
   shortOfSpaceInTab: "The server is short of space, so your changes wait in this tab.",
@@ -108,6 +109,8 @@ export function haltWords(halt: Halt, kept = true): string {
           return kept ? EDITOR_WORDS.readOnlyKept : EDITOR_WORDS.readOnly;
         case "page_space":
           return pageSpaceWords(new ApiError(409, "page_space", null, halt.detail), true);
+        case "image_refused":
+          return EDITOR_WORDS.imageHeld;
         case "page_too_big": {
           const bytes = halt.detail.bytes;
           return pageTooBig(typeof bytes === "number" ? bytes : 262_145);

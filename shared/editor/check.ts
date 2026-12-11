@@ -3,6 +3,7 @@ import { z } from "zod";
 import { storable } from "#core/rules/text.ts";
 // Sets zod's jitless mode before the schemas below are made (shared/accounts.ts says why).
 import "../accounts.ts";
+import { IMAGE_ALT_MAX } from "../pages.ts";
 import { COLUMN_WIDTH_MAX, COLUMN_WIDTH_MIN, LIST_START_MAX, MENTION_TEXT_MAX, TABLE_MAX_COLUMNS, TABLE_MAX_ROWS } from "./extensions.ts";
 import { isStoredHref, LINK_MAX } from "./links.ts";
 import { editorSchema } from "./schema.ts";
@@ -15,8 +16,8 @@ import { editorSchema } from "./schema.ts";
  * stack somewhere between 1,600 and 3,000 levels deep (Appendix A):
  *
  * 1. An iterative walk, so no recursion meets a deep document, bounds its
- *    depth, its nodes and its link handles, and passes every string, keys
- *    included, through core's `storable()`. It runs before the size,
+ *    depth, its nodes, its link handles and its images, and passes every
+ *    string, keys included, through core's `storable()`. It runs before the size,
  *    since measuring the size writes the JSON out, which recurses.
  * 2. The document's JSON is at most 256 KiB.
  * 3. Each node and mark passes a strict zod schema of its own: a closed
@@ -36,6 +37,8 @@ export const BODY_MAX_DEPTH = 20;
 export const BODY_MAX_NODES = 20_000;
 /** The most distinct link handles a body holds (section 5.7). */
 export const BODY_MAX_HANDLES = 500;
+/** The most images a body holds (docs/design/m4b-images.md, section 1, D-261208-124). */
+export const BODY_MAX_IMAGES = 100;
 
 /**
  * How deep any JSON value may sit. A node at the deepest allowed depth is
@@ -70,6 +73,7 @@ function walk(doc: unknown): Walked {
   const nodes: Plain[] = [];
   const marks: Plain[] = [];
   const handles = new Set<string>();
+  let images = 0;
   // Each entry: a value, its JSON depth, and its node depth when it is a node, else -1, or -2 for a mark.
   const stack: Array<[unknown, number, number]> = [[doc, 0, 0]];
   while (stack.length > 0) {
@@ -88,6 +92,7 @@ function walk(doc: unknown): Walked {
       if (nodeDepth > BODY_MAX_DEPTH) return { ok: false, why: "nodes nest too deep" };
       nodes.push(value);
       if (nodes.length > BODY_MAX_NODES) return { ok: false, why: "too many nodes" };
+      if (value.type === "image" && ++images > BODY_MAX_IMAGES) return { ok: false, why: "too many images" };
     } else if (nodeDepth === -2) {
       marks.push(value);
     }
@@ -123,6 +128,17 @@ const MentionText = z
   .min(1)
   .regex(/^[^\p{Cc}]*$/u)
   .refine((text) => [...text].length <= MENTION_TEXT_MAX, "at most 200 code points");
+
+/**
+ * An image's description (docs/design/m4b-images.md, section 1,
+ * D-261208-123): 0 to 300 code points on one line, refusing what a
+ * mention's text refuses and the two Unicode line breaks, so a ZWJ emoji,
+ * a ZWNJ and a stray U+200B pass.
+ */
+const ImageAlt = z
+  .string()
+  .regex(/^[^\p{Cc}\u2028\u2029]*$/u)
+  .refine((text) => [...text].length <= IMAGE_ALT_MAX, "at most 300 code points");
 
 /** A node that holds others and has no attributes. */
 function container<T extends string>(type: T) {
@@ -233,6 +249,8 @@ const NODES: Readonly<Record<string, z.ZodType>> = {
   tableCell: cell("tableCell"),
   text: z.strictObject({ type: z.literal("text"), text: z.string().min(1).regex(TEXT_CHARACTERS), marks: MarkList.optional() }),
   pageMention: z.strictObject({ type: z.literal("pageMention"), attrs: z.strictObject({ link: Handle, text: MentionText }), marks: MarkList.optional() }),
+  // An image's ID is a UUID version 4 in lower case, as the server makes it, so a paste's marker never passes.
+  image: z.strictObject({ type: z.literal("image"), attrs: z.strictObject({ asset: Handle, alt: ImageAlt.optional() }) }),
 };
 
 /** Each node type's attributes, for a node with any. */
@@ -276,7 +294,8 @@ export function cleanSliceData(value: string): string | null {
   for (let i = 0; i < context.length; i += 2) {
     const type: unknown = context[i];
     const attrs: unknown = context[i + 1];
-    if (typeof type !== "string" || type === "doc" || type === "text" || !Object.hasOwn(NODES, type)) return null;
+    // An image is a leaf whose ID has no default, so ProseMirror would throw building it as a context node.
+    if (typeof type !== "string" || type === "doc" || type === "text" || type === "image" || !Object.hasOwn(NODES, type)) return null;
     if (attrs === null || (isPlain(attrs) && Object.keys(attrs).length === 0)) continue;
     if (!NODE_ATTRS.get(type)?.safeParse(attrs).success) return null;
   }

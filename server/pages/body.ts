@@ -1,6 +1,7 @@
 import type { BodyJson } from "#shared/editor/check.ts";
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
+import { applyImages, IMAGE_USE_BYTES, planImages, type ImagePlan } from "./images.ts";
 import { applyLinks, linksRefused, planLinks, refusedTargets, type LinkPlan } from "./links.ts";
 import { WRITES_BY_ROLE } from "./project.ts";
 import { storeBytes, type PageDeps } from "./pages.ts";
@@ -13,7 +14,9 @@ import { lockWriterRole, writerRole } from "./writer.ts";
  * `checkBody()` before this runs, outside the transaction, and answers
  * from server/pages/project.ts once this returns. The body's links are
  * synced with its page's link rows in the same transaction
- * (server/pages/links.ts), so no body commits beside stale links.
+ * (server/pages/links.ts), and its images with its page's uses
+ * (server/pages/images.ts, docs/design/m4b-images.md, section 5.7), so no
+ * body commits beside stale links or uses.
  */
 
 type Actor = { account: string; campaign: string };
@@ -69,9 +72,11 @@ function applied(page: SavedPage, save: BodySave): boolean {
  * revision before the archive, the trash or any target is read, so a lost
  * answer stays a success whatever happened since (OPUS-2, SEC-09). Then
  * the archive, the trash, the page's row locked, its link rows planned,
- * each new link's target read under the policies, the free disk, the
- * update from `baseRev`, the link sync, and the page's counted bytes with
- * its writers' budget. Returns the revision the body now has.
+ * each new link's target read under the policies, its image uses planned,
+ * each new image read under I as one of the page's own budget, the free
+ * disk, the update from `baseRev`, the link sync, the use sync, and the
+ * page's counted bytes with its writers' budget. Returns the revision the
+ * body now has.
  *
  * The page's row is locked `for no key update` once the archive and the
  * trash are read, so the properties route, which changes its field rows
@@ -98,8 +103,9 @@ export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, page
   const plan = await planLinks(tx, actor.campaign, pageId, save.doc, save.newLinks);
   const refused = await refusedTargets(tx, actor.campaign, plan);
   if (refused.length > 0) throw linksRefused(refused);
+  const images = await planImages(tx, actor.campaign, pageId, page.ownerId, save.doc);
   const doc = JSON.stringify(save.doc);
-  if (!(await deps.disk.free()) && (await grows(tx, actor.campaign, pageId, doc, plan))) throw new HttpError(507, "storage_full");
+  if (!(await deps.disk.free()) && (await grows(tx, actor.campaign, pageId, doc, plan, images))) throw new HttpError(507, "storage_full");
   const saved = await tx.query<{ body_rev: number; text_bytes: number }>(
     `update pages set body = $3::jsonb, body_rev = body_rev + 1, body_save = $4, updated_at = now()
       where campaign_id = $1 and id = $2 and body_rev = $5 and trashed_at is null
@@ -109,23 +115,26 @@ export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, page
   const row = saved.rows[0];
   if (saved.rowCount !== 1 || !row) return whyNotSaved(tx, actor.campaign, pageId, save);
   await applyLinks(tx, actor.campaign, pageId, plan);
+  await applyImages(tx, actor.campaign, pageId, images);
   await storeBytes(tx, deps, actor.campaign, { id: pageId, ownerId: page.ownerId, textBytes: row.text_bytes });
   return row.body_rev;
 }
 
 /**
- * Whether storing `doc` with its planned link rows would make the page
- * count more bytes, by `hoard_page_bytes()`'s rule, in one read (section
- * 7, M3-ASTRA-13): the new body's text, the fields' values as they are,
- * and the link rows as the plan leaves them.
+ * Whether storing `doc` with its planned link rows and uses would make the
+ * page count more bytes, by `hoard_page_bytes()`'s rule, in one read
+ * (section 7, M3-ASTRA-13): the new body's text, the fields' values as
+ * they are, the link rows as the plan leaves them, and 128 bytes for each
+ * image the body holds, so a save that only adds images meets the free-disk
+ * stop as added text does (docs/design/m4b-images.md, section 5.7).
  */
-async function grows(tx: Queryable, campaignId: string, pageId: string, doc: string, plan: LinkPlan): Promise<boolean> {
+async function grows(tx: Queryable, campaignId: string, pageId: string, doc: string, plan: LinkPlan, images: ImagePlan): Promise<boolean> {
   const { rowCount } = await tx.query(
     `select 1 from pages p where p.campaign_id = $1 and p.id = $2
         and octet_length($3::jsonb::text)
             + coalesce((select sum(octet_length(f.value::text)) from page_fields f where f.campaign_id = $1 and f.page_id = $2), 0)
             + $4::bigint > p.text_bytes`,
-    [campaignId, pageId, doc, plan.bytes],
+    [campaignId, pageId, doc, plan.bytes + images.ids.length * IMAGE_USE_BYTES],
   );
   return rowCount === 1;
 }

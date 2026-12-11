@@ -189,7 +189,7 @@ describe("saving a body", () => {
       const res = await save(who, campaign, page.id, first);
       assert.equal(res.statusCode, 200, res.body);
       assert.equal(res.headers["cache-control"], "no-store");
-      assert.deepEqual(res.json<SaveBodyAnswer>(), { bodyRev: 1, links: {} });
+      assert.deepEqual(res.json<SaveBodyAnswer>(), { bodyRev: 1, links: {}, images: [] });
       const after = await stored(page.id);
       const canonical = checkBody(doc);
       assert.ok(canonical.ok);
@@ -200,7 +200,7 @@ describe("saving a body", () => {
       const read = await call("GET", `/api/campaigns/${campaign}/pages/${page.id}`, who);
       assert.deepEqual({ body: read.json<{ page: Page }>().page.body, bodyRev: read.json<{ page: Page }>().page.bodyRev }, { body: canonical.doc, bodyRev: 1 });
       const second = await save(who, campaign, page.id, newSave(1, body(canary())));
-      assert.deepEqual(second.json(), { bodyRev: 2, links: {} });
+      assert.deepEqual(second.json(), { bodyRev: 2, links: {}, images: [] });
       await bytesHold(campaign);
     }
   });
@@ -224,7 +224,7 @@ describe("saving a body", () => {
     assert.equal(after.body_rev, 1);
     // Keep my version: the loser saves from the newer revision, still by compare-and-set.
     const kept = newSave(1, b.doc);
-    assert.deepEqual((await save(codm, campaign, page.id, kept)).json(), { bodyRev: 2, links: {} });
+    assert.deepEqual((await save(codm, campaign, page.id, kept)).json(), { bodyRev: 2, links: {}, images: [] });
     assert.equal((await save(dm, campaign, page.id, newSave(1, body(canary())))).statusCode, 409, "a save that landed meanwhile conflicts again");
     await bytesHold(campaign);
   });
@@ -254,17 +254,17 @@ describe("saving a body", () => {
     assert.equal((await save(dm, campaign, page.id, later)).statusCode, 200);
     // Its target in the trash, then the page in the trash, then the campaign archived.
     await owner.query("update pages set trashed_at = now() where id = $1", [target.id]);
-    assert.deepEqual((await save(dm, campaign, page.id, later)).json(), { bodyRev: 3, links: {} }, "the link map is projected now");
+    assert.deepEqual((await save(dm, campaign, page.id, later)).json(), { bodyRev: 3, links: {}, images: [] }, "the link map is projected now");
     await owner.query("update pages set trashed_at = now() where id = $1", [page.id]);
-    assert.deepEqual((await save(dm, campaign, page.id, later)).json(), { bodyRev: 3, links: {} });
+    assert.deepEqual((await save(dm, campaign, page.id, later)).json(), { bodyRev: 3, links: {}, images: [] });
     await owner.query("update campaigns set archived_at = now() where id = $1", [campaign]);
-    assert.deepEqual((await save(dm, campaign, page.id, later)).json(), { bodyRev: 3, links: {} });
+    assert.deepEqual((await save(dm, campaign, page.id, later)).json(), { bodyRev: 3, links: {}, images: [] });
     // Its target deleted for good, as Delete now and the purge do.
     await owner.query("update campaigns set archived_at = null where id = $1", [campaign]);
     await owner.query("update pages set trashed_at = null where id = $1", [target.id]);
     assert.deepEqual(Object.keys((await save(dm, campaign, page.id, later)).json<SaveBodyAnswer>().links), [handle]);
     await owner.query("delete from pages where id = $1", [target.id]);
-    assert.deepEqual((await save(dm, campaign, page.id, later)).json(), { bodyRev: 3, links: {} });
+    assert.deepEqual((await save(dm, campaign, page.id, later)).json(), { bodyRev: 3, links: {}, images: [] });
     const after = await stored(page.id);
     assert.deepEqual([after.body_rev, after.body_save], [3, later.saveId]);
   });

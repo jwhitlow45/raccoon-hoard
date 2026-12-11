@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { AudienceBody, cleanTitle, fieldValue, isRealDate, keptFields, matchKey, nameKeys, narrows, NewPageBody, pageTitle, pageTitleProblem, PropertiesBody, textFieldProblem, widens, type AudienceIds } from "./pages.ts";
+import { AudienceBody, cleanDescription, cleanTitle, fieldValue, IMAGE_ALT_MAX, isRealDate, keptFields, matchKey, nameKeys, narrows, NewPageBody, pageTitle, pageTitleProblem, PropertiesBody, textFieldProblem, widens, type AudienceIds } from "./pages.ts";
 import { fieldOf } from "./pageTypes.ts";
 
 /** Titles, names, keys and field values (docs/design/m3-pages.md, section 1, Appendix A and Appendix B, and section 12's Titles and keys and Types and fields rows). */
@@ -30,6 +30,22 @@ describe("titles", () => {
     assert.deepEqual(NewPageBody.safeParse({ type: "person", title: "" }).error?.issues[0]?.path, ["title"]);
     assert.deepEqual(NewPageBody.safeParse({ type: "note", title: "Mira" }).error?.issues[0]?.path, ["type"]);
     assert.deepEqual(NewPageBody.safeParse({ type: "person", title: "x".repeat(1_025) }).error?.issues[0]?.path, ["title"]);
+  });
+});
+
+describe("image descriptions", () => {
+  test("are cleaned as a title is and cut to 300 code points, so a pasted description never refuses a save (docs/design/m4b-images.md, section 5.6)", async () => {
+    const { checkBody } = await import("./editor/check.ts");
+    assert.equal(cleanDescription("  A rusted\nkey\ton a\u2028velvet\u2029cushion\u0000 "), "A rusted key on a velvet cushion");
+    assert.equal(cleanDescription("\u200Eright\u202Eto left\u2066"), "rightto left");
+    assert.equal(cleanDescription("zero\u200Bwidth \u{1F468}\u200D\u{1F469} half\u200Cjoined"), "zero\u200Bwidth \u{1F468}\u200D\u{1F469} half\u200Cjoined", "a stray U+200B, a ZWJ and a ZWNJ stay");
+    assert.equal(cleanDescription("half \uD83D character"), "half \uFFFD character");
+    assert.equal([...cleanDescription("\u{1F600}".repeat(400))].length, IMAGE_ALT_MAX);
+    assert.equal(cleanDescription(`${"x".repeat(299)} y`), "x".repeat(299), "a cut that ends on a space leaves none");
+    for (const raw of ["a\u0085b", "\u{1F600}".repeat(301), "\uDC00", "line\r\nbreak", "\t\t", "x".repeat(1_000)]) {
+      const body = { type: "doc", content: [{ type: "image", attrs: { asset: "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", alt: cleanDescription(raw) } }] };
+      assert.ok(checkBody(body).ok, JSON.stringify(raw));
+    }
   });
 });
 

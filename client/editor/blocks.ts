@@ -3,10 +3,13 @@ import type { ChainedCommands, Editor } from "@tiptap/core";
 /*
  * The blocks a writer can make (docs/design/m3-pages.md, section 5.4,
  * Appendix G): the formatting bar's text style and buttons and the `/`
- * menu offer the same ones, by the same words.
+ * menu offer the same ones, by the same words. **Image** opens **Add an
+ * image** rather than making a block itself, since its block comes once
+ * the server answers (docs/design/m4b-images.md, section 5.6), so the bar
+ * and the menu each open it their own way.
  */
 
-export type BlockKey = "text" | "heading1" | "heading2" | "heading3" | "bulletList" | "orderedList" | "taskList" | "blockquote" | "table" | "divider";
+export type BlockKey = "text" | "heading1" | "heading2" | "heading3" | "bulletList" | "orderedList" | "taskList" | "blockquote" | "table" | "image" | "divider";
 
 export type BlockItem = { key: BlockKey; label: string; run: (chain: ChainedCommands) => ChainedCommands; active: (editor: Editor) => boolean };
 
@@ -23,6 +26,7 @@ export const BLOCKS: readonly BlockItem[] = [
   { key: "taskList", label: "Checklist", run: (c) => c.toggleTaskList(), active: (e) => e.isActive("taskList") },
   { key: "blockquote", label: "Quote", run: (c) => c.toggleBlockquote(), active: (e) => e.isActive("blockquote") },
   { key: "table", label: "Table", run: (c) => c.insertTable(NEW_TABLE), active: (e) => e.isActive("table") },
+  { key: "image", label: "Image", run: (c) => c, active: () => false },
   { key: "divider", label: "Divider", run: (c) => c.setHorizontalRule(), active: () => false },
 ];
 

@@ -1,9 +1,12 @@
 import { createElement, Fragment, type MouseEvent, type ReactNode } from "react";
 import { outsideHref } from "#shared/editor/links.ts";
+import type { PageImage } from "#shared/images.ts";
 import type { LinkMap, LinkTarget } from "#shared/pages.ts";
+import { previewQuery } from "../lib/imageAddress.ts";
 import { navigate } from "../lib/navigation.ts";
 import { pagePath } from "../lib/router.ts";
 import { markOf } from "../lib/pageWords.ts";
+import { BodyImage } from "./bodyImage.ts";
 import { markIconElement } from "./markIcons.ts";
 
 /*
@@ -19,11 +22,14 @@ import { markIconElement } from "./markIcons.ts";
  * may not open draws as text. A mention or a page link draws as the
  * editor's views of them do (client/editor/pageLinks.ts): a link to its
  * target with its Status mark when the page's link map names it among the
- * body's, else its stored text with nothing to click (section 5.7).
+ * body's, else its stored text with nothing to click (section 5.7). An
+ * image draws as the editor's image does for a reader, sized from the
+ * page's facts, with the preview's viewer in its address while the tab
+ * previews (docs/design/m4b-images.md, section 5.3).
  */
 
 /** Every node type this draws, which are the schema's (`bodyElements.test.ts` holds them to it). */
-export const DRAWN_NODES = ["doc", "paragraph", "text", "hardBreak", "heading", "blockquote", "bulletList", "orderedList", "listItem", "taskList", "taskItem", "horizontalRule", "table", "tableRow", "tableHeader", "tableCell", "pageMention"] as const;
+export const DRAWN_NODES = ["doc", "paragraph", "text", "hardBreak", "heading", "blockquote", "bulletList", "orderedList", "listItem", "taskList", "taskItem", "horizontalRule", "table", "tableRow", "tableHeader", "tableCell", "pageMention", "image"] as const;
 
 /** The marks, outermost first, in the order ProseMirror nests them: the schema's order, since TipTap's link has the higher priority. */
 export const MARK_ORDER = ["link", "bold", "italic", "pageLink"] as const;
@@ -39,8 +45,8 @@ type MarkName = (typeof MARK_ORDER)[number];
 /** A mark as it draws: an outside link's address, or a page link's handle. */
 type Mark = { type: MarkName; href: string | null; handle?: string };
 
-/** How a body's links draw: the targets its reader may read, and their pages' paths in the app. */
-export type BodyLinks = { links: LinkMap; campaignId: string };
+/** How a body's links and images draw: the targets its reader may read, their pages' paths in the app, and its images' facts. */
+export type BodyLinks = { links: LinkMap; campaignId: string; images?: readonly PageImage[] };
 
 /**
  * The links of the body being drawn. Drawing is synchronous, so the one
@@ -168,9 +174,20 @@ function block(node: Json, key: number, depth: number): ReactNode {
       return createElement("hr", { key });
     case "table":
       return table(node, key, depth);
+    case "image":
+      return image(node, key);
     default:
       return null;
   }
+}
+
+/** An image, from the page's facts of it, or nothing when its ID is no string or no campaign is known. */
+function image(node: Json, key: number): ReactNode {
+  const id = attrOf(node, "asset");
+  const alt = attrOf(node, "alt");
+  if (typeof id !== "string" || drawing === null) return null;
+  const facts = drawing.images?.find((i) => i.id === id) ?? null;
+  return createElement(BodyImage, { key, campaignId: drawing.campaignId, id, alt: typeof alt === "string" ? alt : "", facts, preview: previewQuery(drawing.campaignId) });
 }
 
 /** A node's text, all of it, as ProseMirror's `textContent` reads it, where a hard break adds nothing. */

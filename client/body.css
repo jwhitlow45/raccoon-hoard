@@ -232,3 +232,48 @@
   color: #a7a5ad;
   text-decoration: line-through;
 }
+
+/* An image (docs/design/m4b-images.md, sections 5.3 and 8): as wide as the
+   column at most and never wider than its full file, whose width and
+   height its facts set before its bytes come, so its height is kept. */
+:is(.hoard-editor, .hoard-body) .hoard-image {
+  white-space: normal;
+}
+
+/* The editor wraps an image's view in an element of TipTap's, which would
+   take the space between blocks, so the image inside it takes it, as the
+   read-only body's image does. The two margins collapse alike. */
+.hoard-editor > .node-image {
+  margin-top: 0;
+}
+
+.hoard-editor > * + .node-image > .hoard-image {
+  margin-top: 0.75em;
+}
+
+:is(.hoard-editor, .hoard-body) .hoard-image-picture {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+}
+
+/* An image that cannot load: its description, or "Image", in a box that says so. */
+:is(.hoard-editor, .hoard-body) .hoard-image-missing {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: 12px;
+  border: 1px dashed #76747f;
+  border-radius: 6px;
+  background: #1f1f25;
+  color: #a7a5ad;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+:is(.hoard-editor, .hoard-body) .hoard-image-missing-name {
+  color: #f1efe9;
+}

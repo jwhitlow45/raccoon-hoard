@@ -17,6 +17,8 @@ import { LINK_WORDS } from "../lib/linkWords.ts";
 import { PageMenu, rememberType } from "../lib/pageMenu.ts";
 import { markOf, pageRefusal } from "../lib/pageWords.ts";
 import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { IMAGE_WORDS } from "../lib/imageWords.ts";
+import { AddImage } from "./AddImage.tsx";
 import { BLOCKS, makeBlock, TEXT_STYLES, type BlockItem, type BlockKey } from "./blocks.ts";
 import { insertLinkedAddress, insertLinkedPage } from "./content.ts";
 import type { LinkView } from "./linkView.ts";
@@ -25,17 +27,26 @@ import { useTooltip } from "./useTooltip.tsx";
 /** What the link field needs to link a page as well as an address (section 5.7): the page's links, its calls, and whether a page can be made here. */
 export type BarLinks = { view: LinkView; calls: LinkCalls; canCreate: boolean; audience: Audience; open: (pageId: string) => void };
 
+/**
+ * **Image** and **Add an image** (docs/design/m4b-images.md, section 5.6):
+ * whether Add an image is open, whether the browser is offline, when
+ * **Image** is off and says why, and what a picked file does, which
+ * answers the words that refuse it before it is sent, or null.
+ */
+export type BarImage = { open: boolean; setOpen: (open: boolean) => void; offline: boolean; offlineNote: () => void; choose: (file: File) => string | null };
+
 /*
  * The formatting bar (docs/design/m3-pages.md, sections 5.4 and 8,
  * Appendix G): **Undo**, **Redo**, the text style, bold, italic, the three
- * lists, quote, link, table and divider, each button an icon with its
+ * lists, quote, link, table, image (docs/design/m4b-images.md, section
+ * 5.6) and divider, each button an icon with its
  * words as its name and in a tooltip (D-261207-1). It sits above
  * the body on a laptop, where it sticks to the window's top as the page
  * scrolls, and above the keyboard on a phone, following the visual
  * viewport. Its buttons wrap onto another row when they do not fit, so
  * none hides past the edge. Under it, a link's address with
- * **Open**, **Edit** and **Remove**, the link field, and the table's menu
- * while the cursor is in a table.
+ * **Open**, **Edit** and **Remove**, the link field, **Add an image** from
+ * 1,024 px, and the table's menu while the cursor is in a table.
  */
 
 /** How far the on-screen keyboard reaches up from the bottom of the layout viewport, so a bar fixed to the bottom sits above it. */
@@ -68,7 +79,7 @@ function useKeyboardInset(): number {
  */
 export type BarCover = { top: number; bottom: number };
 
-export function FormattingBar({ editor, narrow, focused, links, cover }: { editor: Editor; narrow: boolean; focused: boolean; links: BarLinks | null; cover: (covered: BarCover) => void }) {
+export function FormattingBar({ editor, narrow, focused, links, image = null, cover }: { editor: Editor; narrow: boolean; focused: boolean; links: BarLinks | null; image?: BarImage | null; cover: (covered: BarCover) => void }) {
   const inset = useKeyboardInset();
   const bar = useRef<HTMLDivElement>(null);
   // The bar's height where it stood in the page, which it leaves behind as room when it rides above a phone's keyboard,
@@ -130,6 +141,7 @@ export function FormattingBar({ editor, narrow, focused, links, cover }: { edito
         }}
       >
         {showLink && <LinkRow editor={editor} href={state.link ? state.href : ""} handle={state.pageLink ? state.handle : null} links={links} editing={linkOpen} close={() => setLinkOpen(false)} edit={() => setLinkOpen(true)} />}
+        {image?.open && <AddImage close={() => image.setOpen(false)} choose={image.choose} />}
         {state.table && <TableRow editor={editor} />}
         <div style={iconRow}>
           <BarButton icon="undo-2" label="Undo" beside={narrow} disabled={!state.canUndo} onMouseDown={keep} onClick={() => editor.chain().focus().undo().run()} />
@@ -158,7 +170,15 @@ export function FormattingBar({ editor, narrow, focused, links, cover }: { edito
             ))}
           <BarButton icon="link" label="Link" beside={narrow} pressed={state.link || state.pageLink || linkOpen} onMouseDown={keep} onClick={() => setLinkOpen(!linkOpen)} />
           {BLOCKS.filter(hasIcon)
-            .filter((b) => b.key === "table" || b.key === "divider")
+            .filter((b) => b.key === "table")
+            .map((b) => (
+              <BarButton key={b.key} icon={BLOCK_ICONS[b.key]} label={b.label} beside={narrow} onMouseDown={keep} onClick={() => makeBlock(editor, b)} />
+            ))}
+          {image !== null && (
+            <BarButton icon="image" label={IMAGE_WORDS.image} beside={narrow} pressed={image.open} disabled={image.offline} whenOff={image.offlineNote} onMouseDown={keep} onClick={() => image.setOpen(!image.open)} />
+          )}
+          {BLOCKS.filter(hasIcon)
+            .filter((b) => b.key === "divider")
             .map((b) => (
               <BarButton key={b.key} icon={BLOCK_ICONS[b.key]} label={b.label} beside={narrow} onMouseDown={keep} onClick={() => makeBlock(editor, b)} />
             ))}
@@ -173,10 +193,10 @@ const buttonRow: CSSProperties = { display: "flex", flexWrap: "wrap", gap: space
 
 /**
  * The bar's own row of icons, with no gap between their 44 px targets,
- * since each icon already stands in room of its own. So the whole bar
- * fits one row on a laptop, and two at 320 px while it rides full width
- * above the keyboard, rather than leaving Divider alone on a row of its
- * own there. Inside the page's padding it takes three.
+ * since each icon already stands in room of its own, so the whole bar
+ * takes as few rows as it can, at 320 px and beside the page's panel
+ * alike. Since **Image** joined it, the column beside the panel at 1,280
+ * px is too narrow for one row, and Divider wraps to a second.
  */
 const iconRow: CSSProperties = { ...buttonRow, gap: 0 };
 
@@ -194,10 +214,10 @@ function hasIcon(block: BlockItem): block is IconBlock {
  * in a tooltip (D-261207-1). Undo and Redo with nothing to take back stay
  * focusable and named, `aria-disabled` rather than `disabled`, so their
  * names still show on hover, focus and a long press, and a click does
- * nothing. A long press is for the name, so it neither selects nor calls
- * up the system's menu.
+ * nothing, or `whenOff`, as Image offline says why. A long press is for the
+ * name, so it neither selects nor calls up the system's menu.
  */
-function BarButton({ icon, label, beside, pressed, disabled = false, onClick, onMouseDown }: { icon: BarIconName; label: string; beside: boolean; pressed?: boolean; disabled?: boolean; onClick: () => void; onMouseDown: (e: { preventDefault: () => void }) => void }) {
+function BarButton({ icon, label, beside, pressed, disabled = false, whenOff, onClick, onMouseDown }: { icon: BarIconName; label: string; beside: boolean; pressed?: boolean; disabled?: boolean; whenOff?: () => void; onClick: () => void; onMouseDown: (e: { preventDefault: () => void }) => void }) {
   const tooltip = useTooltip(label, beside);
   return (
     <>
@@ -212,6 +232,7 @@ function BarButton({ icon, label, beside, pressed, disabled = false, onClick, on
         onContextMenu={(e) => e.preventDefault()}
         onClick={() => {
           if (!disabled) onClick();
+          else whenOff?.();
         }}
         style={{
           cursor: disabled ? "default" : "pointer",

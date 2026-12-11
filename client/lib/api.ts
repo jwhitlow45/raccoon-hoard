@@ -2,6 +2,7 @@ import type { Account, FinishSignUpInput, InviteSignUpInput, LinkInfo, LinkKind,
 import { isApiErrorCode, type ApiErrorCode } from "#shared/apiErrors.ts";
 import type { Campaign, CampaignInvite, CampaignListing, CampaignMember, InviteByEmailInput, InvitePreview, InvitePreviewInput, JoinCampaignInput, MadeInvite, MembersAnswer, NewInviteInput, Role } from "#shared/campaigns.ts";
 import type { SaveBodyAnswer, SaveBodyInput } from "#shared/editor/save.ts";
+import type { ImageAnswer, ImageFacts } from "#shared/images.ts";
 import { PAGE_SESSION_HEADER, type AudienceAnswer, type AudienceInput, type HistoryAnswer, type LinkedFromAnswer, type LinkMap, type MatchAnswer, type MatchInput, type NewPageInput, type Page, type PageCounts, type PageListRow, type PagePreview, type PageProperties, type PageSort, type PropertiesInput, type TrashRow } from "#shared/pages.ts";
 import type { PageType } from "#shared/pageTypes.ts";
 import type { KnowsEntriesAnswer, KnowsMembersAnswer } from "#shared/whoKnows.ts";
@@ -367,6 +368,31 @@ export function changePageType(session: string, campaignId: string, pageId: stri
  */
 export function savePageBody(session: string, campaignId: string, pageId: string, body: SaveBodyInput, signal?: AbortSignal): Promise<SaveBodyAnswer> {
   return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/body`, body, bound(session), signal);
+}
+
+/**
+ * An image's upload for a page (docs/design/m4b-images.md, sections 4 and
+ * 5.2): the picture's bytes as the browser prepared them, sent as they
+ * are with their type, which the server never trusts, answered with the
+ * image's facts. A request that ends with no answer, as when the
+ * connection drops or `signal` aborts it, throws as `network`.
+ */
+export async function uploadImage(session: string, campaignId: string, pageId: string, picture: Blob, signal?: AbortSignal): Promise<ImageFacts> {
+  let res: Response;
+  try {
+    res = await fetch(`/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/images`, {
+      method: "POST",
+      headers: { accept: "application/json", "content-type": picture.type, ...bound(session) },
+      body: picture,
+      mode: "same-origin",
+      credentials: "same-origin",
+      ...(signal ? { signal } : {}),
+    });
+  } catch {
+    throw new ApiError(0, "network", null);
+  }
+  if (!res.ok) throw await toApiError(res);
+  return ((await res.json()) as ImageAnswer).image;
 }
 
 /**

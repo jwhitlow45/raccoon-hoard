@@ -25,7 +25,7 @@ import { isDataError, saveBody } from "../pages/body.ts";
 import { duplicatePage } from "../pages/duplicate.ts";
 import { retryIfLinksMoved } from "../pages/links.ts";
 import { changeType, createPage, retryIfRoleMoved, setProperties, type PageDeps } from "../pages/pages.ts";
-import { projectLinkedFrom, projectLinks, projectList, projectMatches, projectPage, projectPreview, projectProperties } from "../pages/project.ts";
+import { projectImages, projectLinkedFrom, projectLinks, projectList, projectMatches, projectPage, projectPreview, projectProperties } from "../pages/project.ts";
 import { PageWrites } from "../pages/writes.ts";
 import { registerAudienceRoutes } from "./audiences.ts";
 import type { AuthDeps } from "./deps.ts";
@@ -175,11 +175,12 @@ export async function registerPageRoutes(app: FastifyInstance, deps: AuthDeps, o
         return await retryIfLinksMoved(() =>
           withScope(pool, actor, async (tx) => {
             const bodyRev = await saveBody(tx, pageDeps, actor, pageId, { baseRev: input.baseRev, saveId: input.saveId, doc: checked.doc, newLinks: input.newLinks });
-            return { bodyRev, links: await projectLinks(tx, actor.campaign, pageId) };
+            return { bodyRev, links: await projectLinks(tx, actor.campaign, pageId), images: await projectImages(tx, actor.campaign, pageId) };
           }),
         );
       } catch (err) {
-        // The check keeps every string storable, so a data error means one
+        // An image the page cannot use answers `400 image_refused` from the save itself (server/pages/images.ts). The
+        // check keeps every string storable, so a data error means one
         // got past it. It is the body's fault, so it answers as a refusal,
         // which the editor never sends again (D-261201-99).
         if (isDataError(err)) throw new HttpError(400, "invalid_body", { extra: { field: "doc" } });

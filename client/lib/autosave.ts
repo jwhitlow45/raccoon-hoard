@@ -65,12 +65,15 @@ export type Prepared = { ok: true; doc: BodyJson; newLinks: Record<string, strin
 /**
  * Refusals the next edit clears, since an edit can fix them: a page past
  * its size, its audience's bytes spent, a body the server's check refused,
- * a request past the route's bound (`413 bad_request`), or a link to a page
+ * a request past the route's bound (`413 bad_request`), a link to a page
  * that is gone (`400 link_refused`), which the editor turns into plain text
- * itself (section 5.7). An edit makes a new body, worth one more try
- * (M3C-OPUS-5). The page's words say to reload for any other refusal.
+ * itself (section 5.7), or an image the page cannot use (`400
+ * image_refused`), which the editor holds until the writer removes it
+ * (docs/design/m4b-images.md, section 5.7, D-261208-121). An edit makes a
+ * new body, worth one more try (M3C-OPUS-5). The page's words say to
+ * reload for any other refusal.
  */
-export const EDIT_FIXES: ReadonlySet<string> = new Set(["page_too_big", "page_space", "invalid_body", "bad_request", "link_refused"]);
+export const EDIT_FIXES: ReadonlySet<string> = new Set(["page_too_big", "page_space", "invalid_body", "bad_request", "link_refused", "image_refused"]);
 
 export type AutosaveOptions<D> = {
   /** The revision and body the server stored last, as the page was read. */

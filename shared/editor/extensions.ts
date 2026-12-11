@@ -1,4 +1,4 @@
-import { Mark, type AnyExtension } from "@tiptap/core";
+import { Mark, Node, type AnyExtension } from "@tiptap/core";
 import { Link } from "@tiptap/extension-link";
 import { OrderedList, TaskItem, TaskList } from "@tiptap/extension-list";
 import { Mention } from "@tiptap/extension-mention";
@@ -167,6 +167,38 @@ export const PageLink = Mark.create({
 });
 
 /**
+ * An image (docs/design/m4b-images.md, sections 1 and 5.6, D-261208-108,
+ * D-261208-124): a block, so it may stand wherever a block may, an atom
+ * with no content that a writer may drag, holding the image's ID and its
+ * description. `asset` has no default, so ProseMirror refuses a node made
+ * without one, and `checkBody()` takes only a UUID version 4 in lower case
+ * there, so a paste's transient marker, which holds no such ID, can never
+ * be saved. It reads no pasted HTML here: the client's image reads Hoard's
+ * own copies and every other pasted picture, and draws the picture itself.
+ */
+export const HoardImage = Node.create({
+  name: "image",
+  group: "block",
+  atom: true,
+  draggable: true,
+  selectable: true,
+  addAttributes() {
+    // TipTap reads each attribute from a pasted element by its name on top of a parse rule's own, which would put a
+    // description back as pasted, uncleaned, so neither reads anything: the client's parse rule decides both.
+    return { asset: { default: undefined, isRequired: true, parseHTML: () => null }, alt: { default: "", parseHTML: () => null } };
+  },
+  parseHTML() {
+    return [];
+  },
+  renderHTML({ node }) {
+    return ["img", { "data-hoard-image": String(node.attrs.asset ?? ""), alt: String(node.attrs.alt ?? "") }];
+  },
+  renderText({ node }) {
+    return String(node.attrs.alt ?? "");
+  },
+});
+
+/**
  * Appendix C's extensions. TrailingNode is left out, since its empty
  * paragraph after a closing table or list would change a page by opening
  * it, and **Add text** gives a way to write after one.
@@ -201,4 +233,5 @@ export const editorExtensions: readonly AnyExtension[] = [
   plainCell(TableCell),
   PageMention,
   PageLink,
+  HoardImage,
 ];

@@ -899,7 +899,18 @@ The app follows the classic principles of Saltzer and Schroeder:
   ([schema.sql](../db/schema.sql),
   [schema tests](../server/pages/imageSchema.itest.ts),
   [image tests](../server/images/access.itest.ts),
-  [random checks](../server/images/access.prop.itest.ts)).
+  [random checks](../server/images/access.prop.itest.ts)). A save names
+  its images by the IDs its body holds, and one naming an image that is
+  missing, swept, of another budget or of another campaign answers `400
+  image_refused` alike, with the refused IDs sorted, and writes nothing.
+  Every save writes the page's uses from its body under the images'
+  locks, taken in ID order, so uses follow the body, and **Duplicate**
+  copies them under the same locks
+  ([images.ts](../server/pages/images.ts),
+  [body.ts](../server/pages/body.ts),
+  [duplicate.ts](../server/pages/duplicate.ts),
+  [tests](../server/http/pageImages.itest.ts),
+  [random saves](../server/http/saves.prop.itest.ts)).
 - Reading and writing are separate rights. A player who can edit a party
   page, which milestone 6 brings, may change its body but must never be
   able to change its audience, its secrets or its DM-only fields, so
@@ -1265,7 +1276,11 @@ itself, these must not leak:
   waits hold only what that device was sent and what its reader wrote: a
   page's body as its editor held it, the save in flight and the fields
   changed or being typed, under the account and the sign-in that wrote
-  them. No tab writes, sends or replays a copy once that sign-in's epoch
+  them. A body names its images by their IDs and descriptions alone, so no
+  picture, address or adding state reaches a copy, a save or another tab,
+  and every `blob:` address an upload made is revoked as it ends
+  ([imageAdding.ts](../client/editor/imageAdding.ts),
+  [browser tests](../e2e/images.e2e.ts)). No tab writes, sends or replays a copy once that sign-in's epoch
   is gone, another account signed in, or another tab holds the page, and
   a writer whose page's record went writes nothing, since only taking the
   page makes a record. A sign-in fences the copies until its own epoch is
@@ -1444,11 +1459,29 @@ Lines and veils and the X-card (v1) must not reveal who said what.
   names for the server to check, a page its writer cannot read turning
   into plain text ([pageLinks.ts](../client/editor/pageLinks.ts),
   [pastedHtml.ts](../shared/editor/pastedHtml.ts)).
-- Images can't go in a page yet, and a pasted image is refused with
-  words. When they come, an image in a document will be an asset ID. An
-  image pasted by URL will be fetched through the egress proxy and
-  re-encoded, never linked from its host, since a hotlinked image would
-  tell that host who reads the page.
+- An image in a document is its image's ID and its description, a UUID
+  version 4 and at most 300 code points with no control character, and a
+  body holds at most 100 ([extensions.ts](../shared/editor/extensions.ts),
+  [check.ts](../shared/editor/check.ts),
+  [tests](../shared/editor/check.test.ts),
+  [property tests](../shared/editor/check.prop.test.ts)). Pasted HTML
+  keeps an `img` with its `alt`, `src` and Hoard's own three attributes
+  alone, and ProseMirror parses it in a detached document, where nothing
+  loads. A picture pasted or dropped is uploaded from its bytes and
+  re-encoded, a paste's pictures become transient markers that
+  `handlePaste` takes out in the one transaction it checks and
+  dispatches, so no state, save or copy holds one, and uploads start only
+  after it, so a refused paste sends nothing. A picture pasted by its
+  address is dropped with words and never requested: fetching it through
+  the egress proxy, never linking it from its host, comes with the
+  server's fetch ([pastedHtml.ts](../shared/editor/pastedHtml.ts),
+  [pastedImages.ts](../client/editor/pastedImages.ts),
+  [plugins.ts](../client/editor/plugins.ts),
+  [imageUpload.ts](../client/lib/imageUpload.ts),
+  [browser tests](../e2e/images.e2e.ts)). A copy of an image holds its
+  ID, its campaign and its budget, never its address, so a paste into
+  another budget or campaign reads the picture as its copier and uploads
+  it again as a new image there.
 - TipTap runs with `injectCSS: false`, and its CSS ships as a file with
   the editor's own chunk, so `style-src 'self'` holds
   ([editor.css](../client/editor.css)).
