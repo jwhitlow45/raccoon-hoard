@@ -60,6 +60,9 @@ Tiers:
 **MVP**
 
 - A new campaign opens on **Day one**: three numbered steps (invite players, add who they'll meet first, plan session 1), a "Who sees what" card that teaches the three audiences, and links to the demo campaign and to import (section 17).
+- **Start with three questions** on **Day one**, each optional: what the world is like in a sentence, what the villain wants, and where the story begins (ScribesBlade's setup interview, Sly Flourish's campaign pitch).
+  - The answers fill a Lore page, "The campaign", which starts as only you like any DM's new page.
+  - They offer a stub page for the villain and one for the starting place, and nothing is created until the DM accepts.
 - Hints sit where the action is ("Type / for blocks, @ to link a page"), and an empty section says what goes there.
 - The demo campaign ships with the app: a short invented campaign with every feature filled in, so a new DM or player sees how Hoard is used before starting their own.
   - Its content is invented text and SRD 5.2.1 creatures only, with no third-party art.
@@ -86,6 +89,13 @@ Tiers:
 - Fields hold text, a number, a choice, a date or links to other pages. Each type starts with a few, such as a Person's Location, Faction and Status. An empty field shows only to people who can edit the page.
   - A date field takes a real date. In-world dates are text until the calendar arrives (section 9).
 - A Status of Dead, Missing or Destroyed marks the page's name wherever it appears: links, lists and search (Fantasia Archive). The mark follows the value each reader sees, so a death the DM keeps secret shows no mark to players.
+- Every page can have one cover image, set from the page's header by an upload, a paste, an image's address, or an image already on the page. It appears wherever the page appears, as an image dropped on an element does in ScribesBlade.
+  - Its shape follows the type: a round portrait for a Person, Character or Creature, a wide banner for a Place, Faction, Quest, Lore or Session, a square picture for an Item, and the map or handout itself for a Map or Handout.
+  - It shows as a small avatar in index rows and link chips, and in the `@` menu, link previews, search results, both homes and **Who knows what**.
+  - Whoever may edit the page drags the cover to set its focal point, so a crop keeps a face in view.
+  - Only the page's readers see it, as with every image on a page (section 4).
+  - An alias name can carry its own cover, so a disguised person shows the party a different face, and the real cover never reaches them until the DM reveals the name (section 5).
+  - A creature's or NPC's cover is its portrait, the one **Send to RaccoonVTT** carries with its stat block (section 20).
 - Tabs under the title hold the parts of a page. A Person has Overview, Stat block and Notes, and Relations and History join them in v1. A tab appears to a reader only when it holds something they may read, and editors add one from the **+** beside the tabs.
 - The properties panel on the right holds the fields, the page's audience, **Linked from** and **Mentioned without a link**. On a phone they follow the page's text.
 - The sidebar index lists the types, each with its colored mark beside its name and a count of the pages the reader can see.
@@ -236,6 +246,8 @@ Tiers:
 - Sessions sit in a lane of chips that name their state: **Played**, **Tonight** and **Planned**. Each session is a page with a number, a real date and a title.
 - A session page has the tabs **Plan**, **Log**, **Reveal** and **Recap**, and a side panel with the party and **End session**. In v1 the panel adds attendance, lines and veils, and open threads.
 - **Plan** holds the **Opening scene**, the scenes, the people and places in play as links, and a **Secrets and clues** checklist (Sly Flourish).
+  - The scenes drag into order, and one can be marked the main encounter (ScribesBlade's session beats).
+  - **Where we stop** holds the cliffhanger the DM aims to end the session on (ScribesBlade).
 - Secrets and clues:
   - Each item is a secret on the plan, or a link to a secret, page, handout or map elsewhere in the campaign.
   - **Save for Session 12** in any **Reveal…** panel adds that item to Session 12's checklist.
@@ -322,20 +334,33 @@ Tiers:
 - Events: dated pages and entries show on the calendar and on a timeline list, which filters by page ("everything with Mira"). Yearly events, such as a festival, repeat on their own (Calendarium).
 - Date fog: players see only the dates and events revealed to them, and a future event starts as only you (Calendaria).
 - An event that points at a page shows only to readers of that page (Kanka).
+- Eras: named spans of years, such as "the Age of Ash", shown on the calendar and the timeline (ScribesBlade).
 
 **Later**
 
-- Moons with phases, seasons, eras, and events that repeat by a rule such as "every full moon" (Kanka, Calendaria). Later, because Kanka's own docs call its calendar its most complex feature.
+- Moons with phases, seasons, and events that repeat by a rule such as "every full moon" (Kanka, Calendaria). Later, because Kanka's own docs call its calendar its most complex feature.
 - Timeline lanes per character or faction, and a timeline joined to a map (World Anvil's Chronicles).
 - A feed of planned sessions for a member's own calendar app.
+- A world several campaigns share, with one history and one calendar, so a DM running two groups in one setting writes its places once (ScribesBlade). Later, because it changes what a campaign owns.
 
 ## 10. Maps, handouts and pins
 
 **MVP**
 
-- A Map page shows an uploaded region or world map with pan and zoom, and is revealed like any page.
+- A Map page shows an uploaded region or world map, as large as RaccoonVTT's maps (8,192 px on its long side), with pan and zoom, and is revealed like any page.
 - A Handout page holds an image and text, such as a letter the party found, and is revealed like any page.
 - Both can be items in a session's secrets and clues, and a reveal brings them to the players' **New for you** with a notice.
+- Pins (exploration.md section 5, v1), moved up because J asked for a world map whose pins lead to other maps and to pages:
+  - The DM taps the map to place a pin with a label, a linked page, an icon and a color (ScribesBlade), and it starts as only you.
+  - A pin reaches a player only when its audience includes them and its linked page is one they may read, so hiding a page hides its pins (Foundry, Saga20).
+  - **Place on a map** on a Place page puts a pin linked to it.
+  - A pin can open another Map page, so a world map leads to a region map and a region map to a city map (ScribesBlade, LegendKeeper).
+  - A player can pin their own notes, with a note's audiences ("Our camp" for the party).
+  - Pins show in search (section 13).
+- Paths with distance and travel time at a chosen pace (LegendKeeper, Kanka, ScribesBlade):
+  - The DM sets the map's scale once by marking a known distance on it.
+  - The DM draws a path and sees its length and the days it takes at the 2024 rules' slow, normal and fast paces, and on horseback or by wagon (ScribesBlade).
+  - A path starts as only you and is revealed like a pin.
 
 **v1**
 
@@ -343,20 +368,13 @@ Tiers:
   - The DM picks pages of a PDF, and the DM's browser draws each one as an image and uploads it, as RaccoonVTT does, so the server never stores a PDF. Players page through the result.
   - An image inside a page can be its own secret, so a page can show the party a portrait and keep the map behind it.
   - **Show now** during a session opens a handout on the screens of the players it is revealed to, as a view they close (Foundry's Show Players, RaccoonVTT's handouts).
-- Pins (exploration.md section 5, v1):
-  - The DM taps the map to place a pin with a label, a linked page and an icon, and it starts as only you.
-  - A pin reaches a player only when its audience includes them and its linked page is one they may read, so hiding a page hides its pins (Foundry, Saga20).
-  - **Place on a map** on a Place page puts a pin linked to it.
-  - A pin can open another Map page, so a region map leads to a city map (ScribesBlade, LegendKeeper).
-  - A player can pin their own notes, with a note's audiences ("Our camp" for the party).
-  - Pins show in search.
 - A Map page can hold a marked-up image only you see beside the one players see (Sly Flourish's location template).
+- Regions for territories: a faction's borders outlined and colored on a map and linked to its Faction page (World Anvil, LegendKeeper, ScribesBlade). A region has an audience and follows a pin's rule, so it reaches only players who may read that page.
 
 **Later**
 
 - Fog on a region map, revealed with a brush, with pins under the fog hidden (LegendKeeper). Fog on a battle map stays RaccoonVTT's.
-- Paths with distance and travel time at a chosen pace (LegendKeeper, Kanka, ScribesBlade).
-- Pin groups as layers a player switches on, and regions for territories (World Anvil, LegendKeeper).
+- Pin groups as layers a player switches on (World Anvil, LegendKeeper).
 - Hexes the party explored, marked on a hex map (Chronica, Hexroll).
 
 ## 11. Stat blocks, bestiary and encounters
@@ -414,11 +432,14 @@ Tiers:
   - The last recap.
   - The people they've met and the places they've been: Person and Place pages shared with them.
   - Active quests and pinned pages.
+- Pins in search (section 10).
+- **Open beside**: `⌘`-click (Ctrl-click) on a link, or **Open beside** in the page menu, opens a page in a column next to the current one. It is built for live play, so a session's plan and the person the party is talking to sit side by side (ScribesBlade's split screen).
+  - Up to three columns fit from 1,600 px wide, and two from 1,024 px. Narrower, as on a phone, the page opens as a sheet over the current one.
+  - Each device remembers its columns.
 
 **v1**
 
 - Tag filters with AND and NOT, such as everything tagged Saltmere and not Past (Campaign Logger).
-- Pins in search (section 10).
 
 ## 14. Collaboration and notifications
 
@@ -523,10 +544,8 @@ J: "each campaign should support a data export so people own their data even if 
 - 4.5:1 text contrast, icons with color, the system's reduced motion setting respected, every action reachable by keyboard and by touch, and audiences read out to screen readers in words ("Secret, only you").
 - Every image that ships comes from an openly licensed source and is credited in the app and in CREDITS.md. None of the art is AI generated.
 - The first release waits on the moderated test with three DMs and three players in ux-pass.md section 4.
-
-**v1**
-
 - An interface size setting (85%, 100%, 115% or 130%), as RaccoonVTT has, and an easy-read font (ScribesBlade).
+  - The font is Atkinson Hyperlegible or OpenDyslexic, both under the SIL Open Font License, and is credited in CREDITS.md.
 
 **Later**
 
@@ -546,7 +565,9 @@ J: "each campaign should support a data export so people own their data even if 
 **Later**
 
 - Reading recently opened pages without a connection. The device keeps only what it was sent, and drops it on sign out and when its access narrows. (exploration.md section 5, Later)
-- The desktop app, reusing RaccoonVTT's Electron runtime to run Hoard on the DM's own computer. (exploration.md section 5, Later)
+- A desktop app, reusing RaccoonVTT's Electron runtime, that keeps the campaigns a member can read on their own computer, lets them edit with no connection, and syncs with their server when back online (ScribesBlade works offline from local files). (exploration.md section 5, Later)
+  - It holds only what that member may read, as a device copy does, and every change it sends passes the server's usual checks.
+  - Edits made on two devices merge through the live co-editing of milestone 5 (section 14).
 
 ## 20. RaccoonVTT handoff
 
@@ -554,7 +575,7 @@ Maps with tokens, initiative, combat and dice everyone sees belong to RaccoonVTT
 
 **v1**
 
-- **Send to RaccoonVTT** saves a creature's or NPC's stat block and portrait as a file that RaccoonVTT's monster editor imports, with no network or setup between the two (moved up from Later in exploration.md section 5: the block is already stored in RaccoonVTT's shape, so the file is a download, and a group that plays in RaccoonVTT needs its monsters there early). RaccoonVTT needs an import button for the file.
+- **Send to RaccoonVTT** saves a creature's or NPC's stat block and portrait (its cover image, section 3) as a file that RaccoonVTT's monster editor imports, with no network or setup between the two (moved up from Later in exploration.md section 5: the block is already stored in RaccoonVTT's shape, so the file is a download, and a group that plays in RaccoonVTT needs its monsters there early). RaccoonVTT needs an import button for the file.
 
 **Later**
 
