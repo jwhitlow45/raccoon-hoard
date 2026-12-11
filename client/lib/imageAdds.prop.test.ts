@@ -8,7 +8,8 @@ import { BUSY_RETRY_MS, ImageAdds, type AddEnd, type ImageSource } from "./image
 
 /*
  * The images an editor adds, over random sequences of adds, cancels,
- * answers, late answers, busy servers, waits and a close
+ * answers, late answers, busy servers, waits, a tab that stops editing,
+ * a close and a reopen, as StrictMode makes
  * (docs/design/m4b-images.md, sections 5.6, 5.8 and 12's Paste and drop
  * and Device copies and offline rows). The named invariants:
  *
@@ -24,7 +25,8 @@ import { BUSY_RETRY_MS, ImageAdds, type AddEnd, type ImageSource } from "./image
  * - **Ended requests are aborted**: an image that ended while its request
  *   was out has that request aborted.
  * - **Busy for a minute**: a busy answer is asked again after its wait for
- *   a minute from the image's first, and then refused with busy words.
+ *   a minute from the image's first, and then refused with busy words, a
+ *   wait never running past that minute by more than its 1 s floor.
  * - **At rest**: once the editor closes and every request is answered,
  *   every image has ended, no wait to ask again is left, and nothing is
  *   pending.
@@ -34,17 +36,21 @@ type Op =
   | { kind: "add"; count: number }
   | { kind: "cancel"; pick: number }
   | { kind: "answer"; with: "ok" | "busy" | "refused" | "network"; retryAfter: number | null }
-  | { kind: "late"; pick: number; with: "ok" | "refused" }
+  | { kind: "late"; pick: number; with: "ok" | "refused" | "busy" | "network" }
   | { kind: "tick"; ms: number }
-  | { kind: "close" };
+  | { kind: "stop" }
+  | { kind: "close" }
+  | { kind: "open" };
 
 const op: fc.Arbitrary<Op> = fc.oneof(
   { weight: 3, arbitrary: fc.record({ kind: fc.constant("add" as const), count: fc.integer({ min: 1, max: 3 }) }) },
   { weight: 2, arbitrary: fc.record({ kind: fc.constant("cancel" as const), pick: fc.nat() }) },
-  { weight: 5, arbitrary: fc.record({ kind: fc.constant("answer" as const), with: fc.constantFrom("ok" as const, "busy" as const, "busy" as const, "refused" as const, "network" as const), retryAfter: fc.option(fc.integer({ min: 0, max: 30 }), { nil: null }) }) },
-  { weight: 1, arbitrary: fc.record({ kind: fc.constant("late" as const), pick: fc.nat(), with: fc.constantFrom("ok" as const, "refused" as const) }) },
+  { weight: 5, arbitrary: fc.record({ kind: fc.constant("answer" as const), with: fc.constantFrom("ok" as const, "busy" as const, "busy" as const, "refused" as const, "network" as const), retryAfter: fc.option(fc.oneof(fc.integer({ min: 0, max: 30 }), fc.constant(3_600)), { nil: null }) }) },
+  { weight: 2, arbitrary: fc.record({ kind: fc.constant("late" as const), pick: fc.nat(), with: fc.constantFrom("ok" as const, "refused" as const, "busy" as const, "network" as const) }) },
   { weight: 3, arbitrary: fc.record({ kind: fc.constant("tick" as const), ms: fc.constantFrom(500, 2_000, 5_000, 20_000, 61_000) }) },
+  { weight: 1, arbitrary: fc.record({ kind: fc.constant("stop" as const) }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("close" as const) }) },
+  { weight: 1, arbitrary: fc.record({ kind: fc.constant("open" as const) }) },
 );
 
 const facts = (n: number): ImageFacts => ({ id: `image-${n}`, width: 10, height: 10, phone: false, still: false });
@@ -117,6 +123,7 @@ async function run(ops: readonly Op[]): Promise<void> {
           const ids = adds.add(sources);
           assert.deepEqual(ids, expected);
           if (closed) for (const id of ids) assert.deepEqual(endings.get(id), [{ kind: "closed" }]);
+          else for (const id of ids) assert.notEqual(endings.get(id)?.[0]?.kind, "closed", "an open queue, a reopened one included, takes what is added");
           break;
         }
         case "cancel": {
@@ -143,9 +150,12 @@ async function run(ops: readonly Op[]): Promise<void> {
           const end = endings.get(out.id)?.[0];
           if (o.with === "ok") assert.equal(end?.kind, "placed");
           if (o.with === "busy") {
-            // Busy for a minute: asked again within it, refused with busy words after it.
-            if (now - firstBusy.get(out.id)! < BUSY_RETRY_MS) assert.equal(end, undefined, "a busy answer within the minute is asked again");
-            else assert.deepEqual(end, { kind: "refused", words: "words:busy" });
+            // Busy for a minute: asked again within it, refused with busy words after it, and never waiting past it.
+            if (now - firstBusy.get(out.id)! < BUSY_RETRY_MS) {
+              assert.equal(end, undefined, "a busy answer within the minute is asked again");
+              const wait = timers.filter((t) => t.live).at(-1)!;
+              assert.ok(wait.at <= Math.max(now + 1_000, firstBusy.get(out.id)! + BUSY_RETRY_MS), `a wait of ${wait.at - now} ms runs past the minute`);
+            } else assert.deepEqual(end, { kind: "refused", words: "words:busy" });
           }
           if (o.with === "refused") assert.deepEqual(end, { kind: "refused", words: "words:bad_image" });
           break;
@@ -157,10 +167,14 @@ async function run(ops: readonly Op[]): Promise<void> {
           const s = old[o.pick % old.length]!;
           s.answered = true;
           const before = JSON.stringify(endings.get(s.id));
+          const liveTimers = timers.filter((t) => t.live).length;
           if (o.with === "ok") s.resolve(facts(s.id));
+          else if (o.with === "busy") s.reject(new ApiError(503, "busy", 1));
+          else if (o.with === "network") s.reject(new ApiError(0, "network", null));
           else s.reject(new ApiError(422, "bad_image", null));
           await settle();
           assert.equal(JSON.stringify(endings.get(s.id)), before, "a late answer changes nothing");
+          assert.equal(timers.filter((t) => t.live).length, liveTimers, "a late answer sets no wait to ask again");
           break;
         }
         case "tick": {
@@ -171,9 +185,21 @@ async function run(ops: readonly Op[]): Promise<void> {
           }
           break;
         }
+        case "stop": {
+          // The tab stops editing: every image on its way is refused, and nothing places later.
+          const open = added.filter((id) => !endings.has(id));
+          for (const id of open) stopped.add(id);
+          adds.stopAll("words:stopped");
+          for (const id of open) assert.deepEqual(endings.get(id), [{ kind: "refused", words: "words:stopped" }]);
+          break;
+        }
         case "close":
           closed = true;
           adds.close();
+          break;
+        case "open":
+          closed = false;
+          adds.open();
           break;
       }
       await settle();

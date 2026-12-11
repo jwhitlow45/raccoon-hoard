@@ -18,11 +18,9 @@ import { dropKept, onKept, peekKept, type Kept } from "../lib/keptText.ts";
 import { PageCopy, type Carried } from "../lib/pageCopy.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
 import { BODY_MAX_IMAGES } from "#shared/editor/check.ts";
-import { imageAddress, previewQuery } from "../lib/imageAddress.ts";
-import { ImageAdds, type ImageSource } from "../lib/imageAdds.ts";
-import { sendImage, type ImageCalls } from "../lib/imageCalls.ts";
+import type { ImageCalls } from "../lib/imageCalls.ts";
 import { checkImageFile, PickError } from "../lib/imageUpload.ts";
-import { IMAGE_WORDS, imageRefusalWords } from "../lib/imageWords.ts";
+import { IMAGE_WORDS } from "../lib/imageWords.ts";
 import { LinkPreviews } from "../lib/linkPreview.ts";
 import { unlinkedWords } from "../lib/linkWords.ts";
 import { navigate } from "../lib/navigation.ts";
@@ -38,15 +36,15 @@ import { addTextAtEnd, removeImages, startingContent } from "./content.ts";
 import { followProps, type Replay } from "../lib/copyProps.ts";
 import { copyBody, discardCopy, keptBody, keptText, nodeOf, readCopy, takeUpCopy, type TakenCopy } from "./deviceCopy.ts";
 import { FormattingBar, type BarCover, type BarImage, type BarLinks } from "./FormattingBar.tsx";
-import { dropAdding, ImageAdding, placeAdded, placeAtCursor, withAdding } from "./imageAdding.ts";
+import { ImageAdding, imagesIn, isPlacement, placeAtCursor } from "./imageAdding.ts";
 import { ImageFacts } from "./imageFacts.ts";
-import { imageExtension, type ImageViewDeps } from "./imageNode.tsx";
-import { PastedImages } from "./pastedImages.ts";
+import { imageKit, leaveWords, takeWords, useImageQueue, useStopWhenNotEditing, type SurfaceImages } from "./imageKit.ts";
+import { imageExtension } from "./imageNode.tsx";
 import { MentionMenuView } from "./MentionMenuView.tsx";
 import { LinkView } from "./linkView.ts";
 import { linkExtensions, MentionMenuStore, unlinkInEditor, type LinkActions } from "./pageLinks.ts";
 import { locksSupported, PageLock, pageLockName } from "./pageLock.ts";
-import { HoardEditor, imagesIn, type EditorImages, type ImageToAdd } from "./plugins.ts";
+import { HoardEditor } from "./plugins.ts";
 import { PageSession, type SessionView } from "./session.ts";
 import { SlashMenu, SlashStore } from "./slash.ts";
 import { SlashMenuView } from "./SlashMenuView.tsx";
@@ -713,6 +711,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
         const acquisition = held?.lock.acquisition() ?? null;
         if (held !== null && acquisition !== null) void reload(true, fenceNow(new Hold(held.here, acquisition)));
       }}
+      pageId={latest.id}
       onEditor={(editor) => setSurface(editor === null ? null : { editor, generation: current.generation })}
     />
   );
@@ -864,6 +863,7 @@ function EditorSurface({
   setConfirming,
   useNewer,
   onEditor,
+  pageId,
 }: {
   body: BodyJson;
   editable: boolean;
@@ -898,6 +898,8 @@ function EditorSurface({
   useNewer: () => void;
   /** Tells the page which editor shows the body, once it exists, and when it goes. */
   onEditor: (editor: Editor | null) => void;
+  /** The page's ID, under which an editor that goes leaves its status line's words for the next. */
+  pageId: string;
 }) {
   const slash = useMemo(() => new SlashStore(), []);
   const mentionMenu = useMemo(() => new MentionMenuStore(), []);
@@ -924,11 +926,47 @@ function EditorSurface({
   // The status line under the halts: a paste's words, an image's refusal, the offline words (Appendix C).
   const [said, setSaid] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
+  // A halt can show the page again in a new editor, so the status line's words go with the old one to the next, and an
+  // image the halt stopped still says why (D-261211-23). The images' words reach the ref at once, since the old editor
+  // can go before it draws them.
+  const saidRef = useRef(said);
+  saidRef.current = said;
+  const say = (words: string | null) => {
+    saidRef.current = words;
+    setSaid(words);
+  };
+  useEffect(() => {
+    // say(), not setSaid(), so StrictMode's second mount in development finds the words left again.
+    const left = takeWords(pageId);
+    if (left !== null) say(left);
+    return () => {
+      if (saidRef.current !== null) leaveWords(pageId, saidRef.current);
+    };
+  }, []);
   const imagesRef = useRef(images);
   imagesRef.current = images;
   const editorRef = useRef<Editor | null>(null);
-  const kit = useMemo(() => imageKit(images, () => imagesRef.current, () => editorRef.current, setSaid), []);
-  useEffect(() => () => kit.adds.close(), []);
+  const editingRef = useRef(false);
+  editingRef.current = editable && session !== null;
+  const kit = useMemo(
+    () =>
+      imageKit(
+        images,
+        () => imagesRef.current,
+        {
+          view: () => {
+            const e = editorRef.current;
+            return e === null || e.isDestroyed ? null : e.view;
+          },
+          editing: () => editingRef.current,
+        },
+        (words) => say(words),
+      ),
+    [],
+  );
+  // Images still on their way end with their editor, and say so in the next one's status line.
+  useImageQueue(kit.adds, () => leaveWords(pageId, IMAGE_WORDS.interrupted));
+  useStopWhenNotEditing(kit.adds, editable && session !== null);
   const busy = useSyncExternalStore(kit.subscribe, () => kit.adds.retrying());
   const [copied, setCopied] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -993,8 +1031,11 @@ function EditorSurface({
         },
       },
       onUpdate: ({ editor: e, transaction }) => {
-        // A paste's line stays through the paste's own update, and the next edit clears it.
-        if (transaction.getMeta("paste") !== true) setSaid(null);
+        // A paste's line stays through the paste's own update and an image's landing, and the writer's next edit clears it once
+        // no image is on its way, so an image's words outlast the images after it (M4B3-FABLE-04). TipTap also says the
+        // editor updated when only whether it edits changed, and a body shown read only after a halt changes the text, neither
+        // the writer's edit, so both keep the words a stop just said.
+        if (editingRef.current && transaction.docChanged && transaction.getMeta("paste") !== true && !isPlacement(transaction) && kit.adds.pending() === 0) setSaid(null);
         sessionRef.current?.edited(e.state.doc);
       },
       onFocus: () => setFocused(true),
@@ -1029,7 +1070,11 @@ function EditorSurface({
               throw err;
             }
             if (!navigator.onLine) return IMAGE_WORDS.offline;
-            if (imagesIn(editor.state.doc) + kit.adds.pending() + 1 > BODY_MAX_IMAGES) return EDITOR_WORDS.tooMuch;
+            if (imagesIn(editor.state.doc) + kit.adds.pending() + 1 > BODY_MAX_IMAGES) return IMAGE_WORDS.tooMany;
+            // The text takes the focus back from Add an image, so the picture's description takes it when it lands, unless the
+            // writer moves on meanwhile (D-261211-22).
+            editor.view.focus();
+            setSaid(null);
             kit.editorImages.add(editor.view, editor.state.tr, [{ place: placeAtCursor(editor.state), source: { kind: "file", file }, alt: "", focus: true }]);
             return null;
           },
@@ -1150,94 +1195,6 @@ function EditorSurface({
       <LinkPreviewCard previews={previews} />
     </div>
   );
-}
-
-/** What the editor's images need from the page: their facts, its upload, its campaign and its budget. */
-type SurfaceImages = { facts: ImageFacts; calls: ImageCalls | null; campaignId: string; budget: string };
-
-/** An image to add's picture while it is on its way: a `blob:` address of the device's bytes, revoked when it ends, or an image's own address. */
-function pictureOf(source: ImageSource): { url: string; blob: boolean } {
-  if (source.kind === "copy") return { url: imageAddress(source.campaign, source.id, "phone", null), blob: false };
-  return { url: URL.createObjectURL(source.kind === "file" ? source.file : source.image), blob: true };
-}
-
-/**
- * One editor's images (docs/design/m4b-images.md, sections 5.6 to 5.8):
- * the paste's markers, the images to ask a description of, and the queue
- * that sends each image to add, one at a time. Each image ends once: placed
- * at its adding state's place with its facts, its description field asked
- * for, refused with words in the status line, cancelled, or closed with the
- * editor, and its `blob:` address is revoked as it ends.
- */
-function imageKit(first: SurfaceImages, current: () => SurfaceImages, editor: () => Editor | null, note: (words: string | null) => void) {
-  const asks = new Map<string, { focus: boolean }>();
-  const pasted = new PastedImages({ campaign: first.campaignId, budget: () => current().budget });
-  const items = new Map<number, { alt: string; focus: boolean; picture: { url: string; blob: boolean } }>();
-  const listeners = new Set<() => void>();
-  const view = () => {
-    const e = editor();
-    return e === null || e.isDestroyed ? null : e.view;
-  };
-  const adds = new ImageAdds({
-    send: (source, signal) => {
-      const calls = current().calls;
-      return calls === null ? Promise.reject(new PickError(IMAGE_WORDS.interrupted)) : sendImage(source, signal, calls);
-    },
-    ended: (id, end) => {
-      const item = items.get(id);
-      items.delete(id);
-      if (item?.picture.blob) URL.revokeObjectURL(item.picture.url);
-      const pm = view();
-      if (pm === null || end.kind === "closed") return;
-      if (end.kind === "placed") {
-        current().facts.set([end.image]);
-        asks.set(end.image.id, { focus: item?.focus ?? false });
-        placeAdded(pm, id, { id: end.image.id, alt: item?.alt ?? "" });
-        if (end.image.still) note(IMAGE_WORDS.animated);
-        return;
-      }
-      dropAdding(pm, id);
-      if (end.kind === "refused") note(end.words);
-    },
-    words: (err) => (err instanceof PickError ? err.message : imageRefusalWords(err)),
-    schedule: (run, ms) => {
-      const timer = setTimeout(run, ms);
-      return () => clearTimeout(timer);
-    },
-    now: () => Date.now(),
-    changed: () => {
-      for (const listener of [...listeners]) listener();
-    },
-  });
-  const editorImages: EditorImages = {
-    pasted,
-    add: (pm, tr, list: readonly ImageToAdd[]) => {
-      if (list.length === 0) {
-        pm.dispatch(tr);
-        return;
-      }
-      adds.add(
-        list.map((item) => item.source),
-        (ids) => {
-          const shown = ids.map((id, i) => {
-            const item = list[i]!;
-            const picture = pictureOf(item.source);
-            items.set(id, { alt: item.alt, focus: item.focus, picture });
-            return { place: item.place, adding: { id, picture: picture.url, cancel: () => adds.cancel(id) } };
-          });
-          pm.dispatch(withAdding(tr, shown));
-        },
-      );
-    },
-    pending: () => adds.pending(),
-    online: () => navigator.onLine,
-  };
-  const deps: ImageViewDeps = { facts: first.facts, campaignId: first.campaignId, budget: () => current().budget, preview: () => previewQuery(first.campaignId), pasted, asks };
-  const subscribe = (listener: () => void) => {
-    listeners.add(listener);
-    return () => listeners.delete(listener);
-  };
-  return { adds, editorImages, deps, subscribe };
 }
 
 /** Tells `change` each time the browser's connection comes or goes. */

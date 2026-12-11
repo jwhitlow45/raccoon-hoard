@@ -31,6 +31,7 @@ export const IMAGE_WORDS = {
   save: "Save",
   unavailable: "This image isn't available.",
   firstTen: "Only the first 10 images were added.",
+  tooMany: "A page holds up to 100 images.",
   someDropped: "Some pasted images couldn't be added. Upload them instead.",
   offlinePaste: "You're offline, so the image wasn't added.",
   busyRetrying: "The server is busy. Trying again…",

@@ -109,9 +109,11 @@ img.ProseMirror-separator {
   background: rgba(247, 223, 0, 0.14);
 }
 
-/* A writer's image (docs/design/m4b-images.md, sections 5.6 and 8): its
-   bar under it, Description and Remove image once a tap selects it, the
-   chip Add a description while it has none, and its description's field. */
+/* A writer's image (docs/design/m4b-images.md, sections 5.6 and 8). Its
+   bar, chip and description field are React's and take inline styles
+   from the theme. What stays here is what no inline style reaches: the
+   outline of a selected image, which ProseMirror marks by a class, the
+   adding state, a widget built outside React, and the sheet's backdrop. */
 /* ProseMirror marks the node view's own element, TipTap's wrapper around
    .hoard-image, so the outline moves from the whole wrapper, bar and all,
    to the picture. */
@@ -123,50 +125,6 @@ img.ProseMirror-separator {
 .hoard-editor .node-image.ProseMirror-selectednode .hoard-image-missing {
   outline: 2px solid #f7df00;
   outline-offset: 2px;
-}
-
-.hoard-image-bar,
-.hoard-image-describe-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.hoard-image-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 44px;
-  padding: 0 14px;
-  border: 1px dashed #76747f;
-  border-radius: 999px;
-  background: #2a2a32;
-  color: #f1efe9;
-  font: inherit;
-  font-size: 14px;
-  font-weight: 600;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.hoard-image-describe {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-top: 8px;
-  white-space: normal;
-}
-
-.hoard-image-describe-label,
-.hoard-image-describe-count {
-  font-size: 14px;
-  color: #a7a5ad;
-}
-
-.hoard-image-describe-count {
-  flex: 1 1 auto;
 }
 
 /* An image on its way: the picture dimmed at its place, with its words and Cancel. */

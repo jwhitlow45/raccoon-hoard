@@ -1,0 +1,155 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { EditorState, TextSelection, type Transaction } from "@tiptap/pm/state";
+import type { ImageFacts as Facts } from "#shared/images.ts";
+import { editorSchema } from "#shared/editor/schema.ts";
+import { ImageAdds } from "../lib/imageAdds.ts";
+import { IMAGE_WORDS } from "../lib/imageWords.ts";
+import { addingIds, imageAddingPlugin } from "./imageAdding.ts";
+import { ImageFacts } from "./imageFacts.ts";
+import { imageKit, leaveWords, takeWords, useImageQueue, useStopWhenNotEditing } from "./imageKit.ts";
+
+/*
+ * One editor's images over its life (docs/design/m4b-images.md, sections
+ * 5.6 and 5.8, D-261211-23, and the review's M4B3-FABLE-05,
+ * M4B3-ASTRA-04 and M4B3-OPUS-03): the queue kept open while the editor is
+ * mounted, StrictMode's second mount in development included, every
+ * image on its way ended once this tab stops editing the page, and an
+ * answer that lands after that placing nothing.
+ */
+
+const ID = "00000000-0000-4000-8000-000000000001";
+const facts: Facts = { id: ID, width: 10, height: 10, phone: false, still: false };
+
+/** React's development build, as `pnpm dev` runs it, mounted on a container that stands in for the DOM, which these components never touch. */
+function reactRoot() {
+  const require = createRequire(import.meta.url);
+  const listeners = { addEventListener: () => undefined, removeEventListener: () => undefined };
+  const doc: Record<string, unknown> = { ...listeners, nodeType: 9, createElement: () => ({ ...listeners, style: {}, setAttribute: () => undefined, appendChild: () => undefined }), documentElement: { style: {} }, activeElement: null, body: null, getSelection: () => null };
+  const g = globalThis as Record<string, unknown>;
+  g.window ??= globalThis;
+  g.document ??= doc;
+  doc.defaultView = globalThis;
+  g.HTMLIFrameElement ??= class {};
+  const container = { ...listeners, nodeType: 1, nodeName: "DIV", tagName: "DIV", ownerDocument: doc, namespaceURI: "http://www.w3.org/1999/xhtml", firstChild: null, lastChild: null, childNodes: [], appendChild: () => undefined, removeChild: () => undefined, insertBefore: () => undefined };
+  const React = require("react") as typeof import("react");
+  const { createRoot } = require("react-dom/client") as typeof import("react-dom/client");
+  return { React, root: createRoot(container as unknown as Element) };
+}
+
+/** A queue whose requests never answer, and the endings it tells. */
+function queue() {
+  const ended: Array<{ id: number; kind: string; words?: string }> = [];
+  const adds = new ImageAdds({
+    send: () => new Promise<Facts>(() => undefined),
+    ended: (id, end) => ended.push({ id, kind: end.kind, ...(end.kind === "refused" ? { words: end.words } : {}) }),
+    words: () => "",
+    schedule: () => () => undefined,
+    now: () => 0,
+  });
+  return { adds, ended };
+}
+
+test("under StrictMode, whose second mount runs the effect's cleanup first, the queue is open once the editor shows, and closed as it goes (M4B3-FABLE-05)", async () => {
+  const { React, root } = reactRoot();
+  const { adds, ended } = queue();
+  function Surface() {
+    useImageQueue(adds);
+    return null;
+  }
+  root.render(React.createElement(React.StrictMode, null, React.createElement(Surface)));
+  await delay(50);
+  let shown = false;
+  adds.add([{ kind: "file", file: new Blob(["x"]) }], () => (shown = true));
+  assert.equal(shown, true, "the adding state shows, so the paste's transaction is dispatched");
+  assert.equal(adds.pending(), 1);
+  root.unmount();
+  await delay(10);
+  assert.deepEqual(ended, [{ id: 1, kind: "closed" }]);
+});
+
+test("once this tab stops editing the page, every image on its way ends with the interrupted words, and the queue takes new ones when it edits again (D-261211-23)", async () => {
+  const { React, root } = reactRoot();
+  const { adds, ended } = queue();
+  function Surface({ editing }: { editing: boolean }) {
+    useImageQueue(adds);
+    useStopWhenNotEditing(adds, editing);
+    return null;
+  }
+  root.render(React.createElement(Surface, { editing: true }));
+  await delay(20);
+  adds.add([{ kind: "file", file: new Blob(["x"]) }, { kind: "file", file: new Blob(["y"]) }]);
+  root.render(React.createElement(Surface, { editing: false }));
+  await delay(20);
+  assert.deepEqual(ended, [
+    { id: 1, kind: "refused", words: IMAGE_WORDS.interrupted },
+    { id: 2, kind: "refused", words: IMAGE_WORDS.interrupted },
+  ]);
+  root.render(React.createElement(Surface, { editing: true }));
+  await delay(20);
+  adds.add([{ kind: "file", file: new Blob(["z"]) }]);
+  assert.equal(adds.pending(), 1);
+  root.unmount();
+});
+
+/** An editor's state with the adding states' plugin, a view that applies what it is sent, and a kit whose uploads answer when told. */
+function kitOf(editing: () => boolean) {
+  let state = EditorState.create({ schema: editorSchema, doc: editorSchema.nodeFromJSON({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "One" }] }] }), plugins: [imageAddingPlugin()] });
+  state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, 2)));
+  const view = {
+    get state() {
+      return state;
+    },
+    dispatch(tr: Transaction) {
+      state = state.apply(tr);
+    },
+    hasFocus: () => true,
+  };
+  const answers: Array<(f: Facts) => void> = [];
+  const notes: Array<string | null> = [];
+  const images = { facts: new ImageFacts(), calls: { upload: () => Promise.reject(new Error("unused")) }, campaignId: "11111111-1111-4111-8111-111111111111", budget: "dms" };
+  const kit = imageKit(images, () => images, { view: () => view, editing }, (w) => notes.push(w), () => new Promise<Facts>((resolve) => answers.push(resolve)));
+  kit.adds.open();
+  kit.editorImages.add(view, view.state.tr, [{ place: { pos: 5 }, source: { kind: "file", file: new Blob(["x"], { type: "image/png" }) }, alt: "", focus: true }]);
+  const placed = () => view.state.doc.content.content.filter((n) => n.type.name === "image").length;
+  return { view, answers, notes, kit, placed };
+}
+
+test("an answer that lands while this tab no longer edits the page places nothing and says the upload was interrupted", async () => {
+  let editing = true;
+  const run = kitOf(() => editing);
+  assert.deepEqual(addingIds(run.view.state), [1]);
+  editing = false;
+  run.answers[0]!(facts);
+  await delay(10);
+  assert.equal(run.placed(), 0);
+  assert.deepEqual(addingIds(run.view.state), []);
+  assert.deepEqual(run.notes, [IMAGE_WORDS.interrupted]);
+});
+
+test("an answer that lands while the tab edits places the image, and a picked one asks for its description with the focus", async () => {
+  const run = kitOf(() => true);
+  run.answers[0]!(facts);
+  await delay(10);
+  assert.equal(run.placed(), 1);
+  assert.deepEqual(run.kit.deps.asks.get(ID), { focus: true });
+  assert.deepEqual(run.notes, []);
+});
+
+test("words an editor leaves as it goes reach the next editor of the same page once, and only a moment after (D-261211-23)", () => {
+  const page = "22222222-2222-4222-8222-222222222222";
+  leaveWords(page, IMAGE_WORDS.interrupted);
+  assert.equal(takeWords("33333333-3333-4333-8333-333333333333"), null, "another page's editor");
+  assert.equal(takeWords(page), IMAGE_WORDS.interrupted);
+  assert.equal(takeWords(page), null, "taken once");
+  const real = Date.now;
+  leaveWords(page, IMAGE_WORDS.interrupted);
+  Date.now = () => real() + 6_000;
+  try {
+    assert.equal(takeWords(page), null, "an editor made long after, as when the writer comes back to the page");
+  } finally {
+    Date.now = real;
+  }
+});

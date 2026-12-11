@@ -76,37 +76,133 @@ function fourcc(bytes: Uint8Array, at: number): string {
   return String.fromCharCode(bytes[at]!, bytes[at + 1]!, bytes[at + 2]!, bytes[at + 3]!);
 }
 
-/** Whether the chunks from `start` to `end` hold a `VP8L` chunk or an `ALPH` chunk whose compression is not 0, looking inside `ANMF` frames. */
-function unreadChunks(bytes: Uint8Array, start: number, end: number): boolean {
-  for (let at = start; at + 8 <= end; ) {
-    const size = (bytes[at + 4]! | (bytes[at + 5]! << 8) | (bytes[at + 6]! << 16)) + bytes[at + 7]! * 0x1000000;
-    const type = fourcc(bytes, at);
-    const data = at + 8;
-    const stop = Math.min(end, data + size);
-    if (type === "VP8L") return true;
-    // ALPH's first byte ends in its two compression bits: 0 is raw, 1 is the lossless bitstream VP8L's decoder reads.
-    if (type === "ALPH" && data < stop && (bytes[data]! & 0x03) !== 0) return true;
-    // A frame's 16 bytes of position, size, duration and flags come before its own chunks.
-    if (type === "ANMF" && unreadChunks(bytes, data + 16, stop)) return true;
-    at = data + size + (size & 1);
-  }
-  return false;
+function u32le(bytes: Uint8Array, at: number): number {
+  return (bytes[at]! | (bytes[at + 1]! << 8) | (bytes[at + 2]! << 16)) + bytes[at + 3]! * 0x1000000;
+}
+
+/** The RIFF chunk at `at`: its FourCC, where its data starts, its size, and where the next chunk starts, padded to an even length. Null when its header runs past `end`. */
+function chunkAt(bytes: Uint8Array, at: number, end: number): { type: string; data: number; size: number; next: number } | null {
+  if (at + 8 > end) return null;
+  const size = u32le(bytes, at + 4);
+  return { type: fourcc(bytes, at), data: at + 8, size, next: at + 8 + size + (size & 1) };
 }
 
 /**
- * Whether a file is a WebP the server never decodes (D-261211-13): one
- * holding a `VP8L` chunk, or an `ALPH` chunk whose compression bits are
- * not 0, at its top level or inside an `ANMF` frame, as every lossless
- * WebP and a browser's or Hoard's own WebP with transparency do. Read from
- * the bytes, whatever the file's type says. A walk that misses one is
- * caught by the server's `unsupported_webp`, and the picture is then drawn
- * and sent once more (client/lib/imageCalls.ts).
+ * Whether the server reads an `ANMF` frame whose own chunks run from
+ * `start` to `end`, its padded end: the shape libwebp's encoder writes, at
+ * most one raw `ALPH`, then one lossy `VP8 ` bitstream ending at the
+ * frame's end. The server refuses every other shape, a lossless bitstream,
+ * a chunk after the bitstream or a frame in the frame among them
+ * (D-261211-20, D-261211-21), so the browser draws such a file. Only this
+ * one level is read, as the server reads it, so no nesting reaches the
+ * call stack (M4B3-FABLE-12).
+ */
+function frameRead(bytes: Uint8Array, start: number, end: number): boolean {
+  let chunk = chunkAt(bytes, start, end);
+  if (chunk === null) return false;
+  if (chunk.type === "ALPH") {
+    if (chunk.size === 0 || chunk.data >= bytes.length || (bytes[chunk.data]! & 0x03) !== 0) return false;
+    chunk = chunkAt(bytes, chunk.next, end);
+    if (chunk === null) return false;
+  }
+  return chunk.type === "VP8 " && chunk.next === end;
+}
+
+/** Whether the chunks from `start` to `end` hold a `VP8L` chunk, an `ALPH` chunk whose compression is not 0, or a frame the server does not read. */
+function unreadChunks(bytes: Uint8Array, start: number, end: number): boolean {
+  for (let at = start; ; ) {
+    const chunk = chunkAt(bytes, at, end);
+    if (chunk === null) return false;
+    const stop = Math.min(end, chunk.data + chunk.size);
+    if (chunk.type === "VP8L") return true;
+    // ALPH's first byte ends in its two compression bits: 0 is raw, 1 is the lossless bitstream VP8L's decoder reads.
+    if (chunk.type === "ALPH" && chunk.data < stop && (bytes[chunk.data]! & 0x03) !== 0) return true;
+    // A frame's 16 bytes of position, size, duration and flags come before its own chunks.
+    if (chunk.type === "ANMF" && (chunk.size < 16 || chunk.next > end || !frameRead(bytes, chunk.data + 16, chunk.next))) return true;
+    at = chunk.next;
+  }
+}
+
+/**
+ * Whether a file is a WebP the server never decodes (D-261211-13,
+ * D-261211-20): one holding a `VP8L` chunk, or an `ALPH` chunk whose
+ * compression bits are not 0, at its top level, or a frame outside the
+ * encoder's shape, a lossless one among them, as every lossless WebP and
+ * a browser's or Hoard's own WebP with transparency are. Read from the
+ * bytes, whatever the file's type says. A walk that misses one is caught
+ * by the server's `unsupported_webp`, and the picture is then drawn and
+ * sent once more (client/lib/imageCalls.ts).
  */
 export async function webpUnread(file: Blob): Promise<boolean> {
   const head = new Uint8Array(await file.slice(0, 12).arrayBuffer());
   if (head.length < 12 || fourcc(head, 0) !== "RIFF" || fourcc(head, 8) !== "WEBP") return false;
   const bytes = new Uint8Array(await file.arrayBuffer());
   return unreadChunks(bytes, 12, bytes.length);
+}
+
+/** How many frames a GIF holds, counted by a walk of its blocks and stopping at 2, which is all `animated()` asks. */
+function gifFrames(bytes: Uint8Array): number {
+  let at = 13;
+  // A color table's flag and size are in the descriptor's packed byte: 3 bytes for each of 2^(n + 1) colors.
+  const table = (packed: number) => (packed & 0x80 ? 3 * 2 ** ((packed & 0x07) + 1) : 0);
+  at += table(bytes[10] ?? 0);
+  const subBlocks = (): boolean => {
+    while (at < bytes.length) {
+      const length = bytes[at++]!;
+      if (length === 0) return true;
+      at += length;
+    }
+    return false;
+  };
+  let frames = 0;
+  while (at < bytes.length && frames < 2) {
+    const kind = bytes[at++];
+    if (kind === 0x21) {
+      at++;
+      if (!subBlocks()) break;
+    } else if (kind === 0x2c) {
+      frames++;
+      if (at + 9 > bytes.length) break;
+      at += 9 + table(bytes[at + 8]!) + 1;
+      if (!subBlocks()) break;
+    } else break;
+  }
+  return frames;
+}
+
+/**
+ * Whether a picture is animated, read from its bytes: a GIF of more than
+ * one frame, a PNG with `acTL` before its pixels, a WebP whose `VP8X`
+ * flags animation or that holds a frame, or an AVIF image sequence. The
+ * browser draws only the first frame, so a drawing of one is a still, and
+ * the editor says so as the server does (M4B3-FABLE-14).
+ */
+export async function animated(file: Blob): Promise<boolean> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (bytes.length >= 13 && fourcc(bytes, 0) === "GIF8") return gifFrames(bytes) > 1;
+  if (bytes.length >= 8 && bytes[0] === 0x89 && fourcc(bytes, 1) === "PNG\r") {
+    for (let at = 8; at + 8 <= bytes.length; ) {
+      const type = fourcc(bytes, at + 4);
+      if (type === "acTL") return true;
+      if (type === "IDAT") return false;
+      at += 12 + ((bytes[at]! << 24) >>> 0) + (bytes[at + 1]! << 16) + (bytes[at + 2]! << 8) + bytes[at + 3]!;
+    }
+    return false;
+  }
+  if (bytes.length >= 12 && fourcc(bytes, 0) === "RIFF" && fourcc(bytes, 8) === "WEBP") {
+    for (let at = 12; ; ) {
+      const chunk = chunkAt(bytes, at, bytes.length);
+      if (chunk === null) return false;
+      if (chunk.type === "ANMF" || (chunk.type === "VP8X" && chunk.data < bytes.length && (bytes[chunk.data]! & 0x02) !== 0)) return true;
+      at = chunk.next;
+    }
+  }
+  // An AVIF image sequence names the brand `avis` in its first `ftyp` box.
+  if (bytes.length >= 16 && fourcc(bytes, 4) === "ftyp") {
+    const end = Math.min(bytes.length, ((bytes[0]! << 24) >>> 0) + (bytes[1]! << 16) + (bytes[2]! << 8) + bytes[3]!);
+    for (let at = 8; at + 4 <= end; at += 4) if (fourcc(bytes, at) === "avis") return true;
+  }
+  return false;
 }
 
 /** How much smaller each drawing past 10 MiB is drawn again. */

@@ -4,7 +4,7 @@ import sharp from "sharp";
 import { IMAGE_UPLOAD_MAX_BYTES, type ImageFacts } from "#shared/images.ts";
 import { ApiError } from "./api.ts";
 import { sendImage } from "./imageCalls.ts";
-import { checkImageFile, dataImage, fitWithin, outputType, PickError, prepareImageUpload, smaller, webpUnread, type Decoded, type Drawing } from "./imageUpload.ts";
+import { animated, checkImageFile, dataImage, fitWithin, outputType, PickError, prepareImageUpload, smaller, webpUnread, type Decoded, type Drawing } from "./imageUpload.ts";
 import { IMAGE_WORDS } from "./imageWords.ts";
 
 /*
@@ -190,6 +190,22 @@ describe("a WebP the server never decodes (D-261211-13)", () => {
     assert.equal(await webpUnread(webp(chunk("ICCP", [..."ALPH\x01\0\0\0\x01"].map((c) => c.charCodeAt(0))), vp8)), false, "ALPH inside ICCP");
   });
 
+  test("is one whose frame is outside the encoder's shape, which the server refuses, read one level deep (D-261211-20, M4B3-FABLE-12)", async () => {
+    const anim = chunk("ANIM", [0, 0, 0, 0, 0, 0]);
+    assert.equal(await webpUnread(webp(vp8x, anim, frame(vp8), frame(chunk("ALPH", [0x00]), vp8))), false, "frames in the encoder's shape");
+    assert.equal(await webpUnread(webp(vp8x, anim, frame(vp8, chunk("ZZZZ", [1])))), true, "an unknown chunk after the bitstream");
+    assert.equal(await webpUnread(webp(vp8x, anim, frame(chunk("ALPH", [0x00])))), true, "no bitstream");
+    assert.equal(await webpUnread(webp(vp8x, anim, frame(vp8, vp8))), true, "two bitstreams");
+    assert.equal(await webpUnread(webp(vp8x, anim, frame(chunk("ALPH", [0x00]), chunk("ALPH", [0x00]), vp8))), true, "two ALPH");
+    assert.equal(await webpUnread(webp(vp8x, anim, frame(chunk("EXIF", [1]), vp8))), true, "another chunk before the bitstream");
+    assert.equal(await webpUnread(webp(vp8x, anim, frame(frame(vp8)))), true, "a frame in a frame");
+    assert.equal(await webpUnread(webp(vp8x, anim, chunk("ANMF", [0, 0, 0]))), true, "a frame shorter than its header");
+    // A frame nested 20,000 deep, which a walk into every frame would follow until the stack ran out.
+    let deep = vp8;
+    for (let i = 0; i < 20_000; i++) deep = frame(deep);
+    assert.equal(await webpUnread(webp(vp8x, anim, deep)), true);
+  });
+
   test("is told by its bytes, a cut file read as far as it goes, and nothing else is one", async () => {
     const cut = new Uint8Array(await webp(vp8x, chunk("VP8L", new Array<number>(50).fill(0))).arrayBuffer()).slice(0, 40);
     assert.equal(await webpUnread(new Blob([cut])), true, "a chunk past the end still names itself");
@@ -223,7 +239,7 @@ describe("an upload the server refuses as a WebP it never decodes", () => {
       return redraw ? drawn : picture;
     };
     const once = { upload: async (picture: Blob) => (sent.push(picture), sent.length === 1 ? Promise.reject(refused) : facts) };
-    assert.equal(await sendImage({ kind: "file", file: original }, new AbortController().signal, once, prepare), facts);
+    assert.deepEqual(await sendImage({ kind: "file", file: original }, new AbortController().signal, once, prepare), facts);
     assert.deepEqual(asked, [false, true]);
     assert.deepEqual(sent, [original, drawn]);
 
@@ -245,6 +261,63 @@ describe("an upload the server refuses as a WebP it never decodes", () => {
     const other = new ApiError(422, "unsupported_avif", null);
     await assert.rejects(sendImage({ kind: "file", file: original }, new AbortController().signal, { upload: async (p: Blob) => (sent.push(p), Promise.reject(other)) }, async (p) => p), other);
     assert.deepEqual(sent, [original]);
+  });
+
+  test("is not sent twice as the same bytes when the browser cannot draw it (M4B3-FABLE-13)", async () => {
+    const original = new Blob([new Uint8Array([1, 2, 3])], { type: "image/webp" });
+    const sent: Blob[] = [];
+    const upload = async (picture: Blob) => (sent.push(picture), Promise.reject(refused));
+    // The browser cannot draw it, so a redraw answers the original.
+    await assert.rejects(sendImage({ kind: "file", file: original }, new AbortController().signal, { upload }, async (p) => p), refused);
+    assert.deepEqual(sent, [original]);
+  });
+});
+
+describe("an animated picture", () => {
+  const facts: ImageFacts = { id: "00000000-0000-4000-8000-000000000001", width: 1, height: 1, phone: false, still: false };
+  /** A 1 × 1 GIF of `frames` frames, written out byte by byte: header, screen with a 2-color table, then each frame's descriptor and data. */
+  const gif = (frames: number) => {
+    const frame = [0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0x02, 0x02, 0x44, 0x01, 0x00];
+    return Buffer.from([...Buffer.from("GIF89a", "latin1"), 1, 0, 1, 0, 0x80, 0, 0, 0, 0, 0, 255, 255, 255, ...[0x21, 0xfe, 3, 0x21, 0x2c, 0x3b, 0], ...Array.from({ length: frames }, () => frame).flat(), 0x3b]);
+  };
+  const animatedGif = async () => gif(2);
+
+  test("is told by its bytes: a GIF of two frames, a PNG with acTL, a WebP with frames or VP8X's flag, an AVIF sequence", async () => {
+    assert.equal(await animated(new Blob([gif(1)])), false, "a GIF of one frame");
+    assert.equal(await animated(new Blob([await sharp({ create: { width: 8, height: 8, channels: 3, background: "#123" } }).gif().toBuffer()])), false, "a GIF sharp wrote");
+    assert.equal(await animated(new Blob([await animatedGif()])), true, "a GIF of two frames");
+    const png = await sharp({ create: { width: 4, height: 4, channels: 3, background: "#123" } }).png().toBuffer();
+    assert.equal(await animated(new Blob([png])), false, "a PNG");
+    // An APNG's acTL comes after IHDR and before the first IDAT.
+    const ihdrEnd = 8 + 12 + 13;
+    const actl = Buffer.concat([Buffer.from([0, 0, 0, 8]), Buffer.from("acTL", "latin1"), Buffer.alloc(8), Buffer.alloc(4)]);
+    assert.equal(await animated(new Blob([Buffer.concat([png.subarray(0, ihdrEnd), actl, png.subarray(ihdrEnd)])])), true, "an APNG");
+    assert.equal(await animated(new Blob([Buffer.concat([png, actl])])), false, "acTL after the pixels names no animation");
+    const vp8 = chunk("VP8 ", [1, 2, 3]);
+    assert.equal(await animated(webp(vp8)), false, "a still WebP");
+    assert.equal(await animated(webp(chunk("VP8X", [0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0]), vp8)), true, "VP8X's animation flag");
+    assert.equal(await animated(webp(chunk("VP8X", [0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0]), frame(vp8))), true, "a frame");
+    const ftyp = (brands: string[]) => {
+      const box = Buffer.alloc(16 + 4 * brands.length);
+      box.writeUInt32BE(box.length, 0);
+      box.write("ftyp", 4, "latin1");
+      box.write("avif", 8, "latin1");
+      brands.forEach((b, i) => box.write(b, 16 + 4 * i, "latin1"));
+      return new Blob([box]);
+    };
+    assert.equal(await animated(ftyp(["mif1", "avis"])), true, "an AVIF sequence");
+    assert.equal(await animated(ftyp(["mif1", "miaf"])), false, "an AVIF still");
+    assert.equal(await animated(new Blob([])), false);
+  });
+
+  test("sent as a drawing answers as a still, as the server answers one it read, and one sent as it is keeps the server's answer", async () => {
+    const gif = new Blob([await animatedGif()], { type: "image/gif" });
+    const drawn = new Blob([new Uint8Array([1])], { type: "image/png" });
+    const upload = async () => facts;
+    assert.equal((await sendImage({ kind: "file", file: gif }, new AbortController().signal, { upload }, async () => drawn)).still, true);
+    assert.equal((await sendImage({ kind: "file", file: gif }, new AbortController().signal, { upload }, async (p) => p)).still, false);
+    const png = new Blob([await sharp({ create: { width: 4, height: 4, channels: 3, background: "#123" } }).png().toBuffer()], { type: "image/png" });
+    assert.equal((await sendImage({ kind: "file", file: png }, new AbortController().signal, { upload }, async () => drawn)).still, false);
   });
 });
 

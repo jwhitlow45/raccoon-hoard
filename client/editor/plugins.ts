@@ -12,8 +12,8 @@ import { EDITOR_WORDS } from "../lib/editorWords.ts";
 import type { ImageSource } from "../lib/imageAdds.ts";
 import { checkImageFile, PickError } from "../lib/imageUpload.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
-import { placeAt, placeAtCursor, type AddingPlace } from "./imageAdding.ts";
-import { takeMarkers, type PastedImages, type PastedPlace } from "./pastedImages.ts";
+import { imagesIn, placeAt, placeAtCursor, type AddingPlace } from "./imageAdding.ts";
+import { PastedImages, takeMarkers, type PastedPlace } from "./pastedImages.ts";
 
 /*
  * What the editor does on this side beyond the schema
@@ -31,11 +31,14 @@ export const PASTE_MAX_IMAGES = 10;
 /** An image to add, where it goes, its description, and whether its description field takes the focus once it is placed. */
 export type ImageToAdd = { place: AddingPlace; source: ImageSource; alt: string; focus: boolean };
 
+/** What the image steps read and dispatch through: an editor's view, or a test's stand-in. */
+export type ViewLike = Pick<EditorView, "state" | "dispatch">;
+
 /** What a paste or a drop of pictures needs of the editor: the paste's markers, and its adds. */
 export type EditorImages = {
   pasted: PastedImages;
   /** Dispatches `tr` with the adding states of `images` at their places, which are in `tr`'s document, then sends them. */
-  add(view: EditorView, tr: Transaction, images: readonly ImageToAdd[]): void;
+  add(view: ViewLike, tr: Transaction, images: readonly ImageToAdd[]): void;
   /** How many images are on their way, which a body's 100 count. */
   pending(): number;
   online(): boolean;
@@ -238,29 +241,20 @@ function textSlice(text: string, plain: boolean, schema: Schema): Slice {
  * its marks, its tables or its slice data built (M3C-ASTRA-04, M3C-OPUS-3).
  * A plugin that refuses the paste, as the bounds do, refuses it here too.
  */
-function pasteFits(view: EditorView, slice: Slice): boolean {
-  return fits(view, view.state.tr.replaceSelection(slice).setMeta("paste", true), 0);
+export function pasteFits(view: ViewLike, slice: Slice, pending: number): boolean {
+  return fits(view, view.state.tr.replaceSelection(slice).setMeta("paste", true), 0, pending);
 }
 
 /**
  * Whether a transaction leaves a body autosave can send, as `pasteFits()`
- * asks, with `adding` more images still to come counted against the
- * body's 100 beside those on their way, so a paste of pictures past them
- * sends nothing (docs/design/m4b-images.md, section 5.6).
+ * asks, with `adding` more images still to come and the `pending` ones on
+ * their way counted against the body's 100, so no paste or drop, of
+ * pictures or of copies kept by their IDs, takes the body past them
+ * (docs/design/m4b-images.md, section 5.6, M4B3-ASTRA-03).
  */
-function fits(view: EditorView, tr: Transaction, adding: number, pending = 0): boolean {
+function fits(view: ViewLike, tr: Transaction, adding: number, pending: number): boolean {
   const { state, transactions } = view.state.applyTransaction(tr);
   return transactions.length > 0 && checkBody(state.doc.toJSON()).ok && imagesIn(state.doc) + pending + adding <= BODY_MAX_IMAGES;
-}
-
-/** How many image nodes a document holds. */
-export function imagesIn(doc: ProseMirrorNode): number {
-  let n = 0;
-  doc.descendants((node) => {
-    if (node.type.name === "image") n++;
-    return !node.isTextblock;
-  });
-  return n;
 }
 
 /** The image files of a paste or a drop, SVG included, which the check before sending refuses with words. */
@@ -284,10 +278,10 @@ function addable(place: PastedPlace): ImageSource | null {
 /**
  * Files pasted or dropped as images (section 5.6): at most 10, each
  * checked before it is sent, at one place, none while offline, and none
- * when they would take the body past 100 images. Answers the words for
- * the status line, or null.
+ * when they would take the body past 100 images. Says its words in the
+ * status line through `note`, null clearing it.
  */
-function addFiles(view: EditorView, images: EditorImages, files: readonly File[], place: AddingPlace, note: (words: string | null) => void): void {
+export function addFiles(view: ViewLike, images: EditorImages, files: readonly File[], place: AddingPlace, note: (words: string | null) => void): void {
   if (!images.online()) return note(IMAGE_WORDS.offlinePaste);
   let words: string | null = files.length > PASTE_MAX_IMAGES ? IMAGE_WORDS.firstTen : null;
   const sent: File[] = [];
@@ -318,12 +312,17 @@ function addFiles(view: EditorView, images: EditorImages, files: readonly File[]
  * paste the bounds refuse sends nothing. Answers false when `tr` held no
  * marker, so the editor pastes as it always did.
  */
-function addPasted(view: EditorView, images: EditorImages, tr: Transaction, note: (words: string | null) => void): boolean {
+export function addPasted(view: ViewLike, images: EditorImages, tr: Transaction, note: (words: string | null) => void): boolean {
   const places = takeMarkers(tr, (asset) => images.pasted.source(asset));
   if (places.length === 0) return false;
+  return sendAdds(view, images, tr, places, note);
+}
+
+/** The pictures of `places` added with `tr`, which they stand in: at most 10, none offline, and words for any dropped. */
+function sendAdds(view: ViewLike, images: EditorImages, tr: Transaction, places: readonly PastedPlace[], note: (words: string | null) => void): boolean {
   const kept = places.flatMap((place) => {
     const source = addable(place);
-    return source === null ? [] : [{ place: { pos: place.pos, replaceEmpty: false }, source, alt: place.alt, focus: false }];
+    return source === null ? [] : [{ place: { pos: place.pos }, source, alt: place.alt, focus: false }];
   });
   let words: string | null = kept.length < places.length ? IMAGE_WORDS.someDropped : null;
   let adds: ImageToAdd[] = kept;
@@ -334,6 +333,11 @@ function addPasted(view: EditorView, images: EditorImages, tr: Transaction, note
     adds = adds.slice(0, PASTE_MAX_IMAGES);
     words = IMAGE_WORDS.firstTen;
   }
+  // A paste of pictures alone that adds none changes nothing, so the line stays whole (M4B3-OPUS-05).
+  if (adds.length === 0 && !tr.docChanged) {
+    note(words);
+    return true;
+  }
   if (!fits(view, tr, adds.length, images.pending())) {
     note(EDITOR_WORDS.tooMuch);
     return true;
@@ -341,6 +345,40 @@ function addPasted(view: EditorView, images: EditorImages, tr: Transaction, note
   images.add(view, tr, adds);
   note(words);
   return true;
+}
+
+/** The image nodes of a slice that holds pictures and nothing else, no text and no other leaf, in order, or null. */
+function picturesOnly(slice: Slice): ProseMirrorNode[] | null {
+  const found: ProseMirrorNode[] = [];
+  let other = false;
+  slice.content.descendants((node) => {
+    if (node.type.name === "image") {
+      found.push(node);
+      return false;
+    }
+    if (node.isLeaf) other = true;
+    return !other;
+  });
+  return other || found.length === 0 ? null : found;
+}
+
+/**
+ * A paste of pictures and nothing else, as one copied from a web page:
+ * they go where pasted files go, after the line that holds the cursor, in
+ * order, and the line is not split (M4B3-OPUS-05). Hoard's copies kept by
+ * their IDs go in at once, and the rest are added there.
+ */
+export function addPictures(view: ViewLike, images: EditorImages, pictures: readonly ProseMirrorNode[], note: (words: string | null) => void): boolean {
+  const tr = view.state.tr.scrollIntoView().setMeta("paste", true).setMeta("uiEvent", "paste");
+  let at = placeAtCursor(view.state).pos;
+  const places: PastedPlace[] = [];
+  for (const node of pictures) {
+    if (!PastedImages.isMarker(node.attrs.asset)) {
+      tr.insert(at, node);
+      at += node.nodeSize;
+    } else places.push({ pos: at, source: images.pasted.source(node.attrs.asset) ?? { kind: "none" }, alt: String(node.attrs.alt ?? "") });
+  }
+  return sendAdds(view, images, tr, places, note);
 }
 
 /**
@@ -390,26 +428,31 @@ function pastePlugin(note: (words: string | null) => void, schema: Schema, image
         // Image files with no text, as a screenshot or a browser's Copy image, which may hold the picture's address as
         // HTML too: the file's bytes are what is added.
         const files = imageFiles(data?.files);
-        if (images !== null && files.length > 0 && data?.getData("text/plain") === "") {
+        // Image files with no text or with no HTML count as files (D-261211-24): a file copied in Finder carries its name
+        // as text and no HTML, a browser's Copy image the reverse, while a word processor's picture comes with both.
+        if (images !== null && files.length > 0 && (data?.getData("text/plain") === "" || data?.getData("text/html") === "")) {
           failed = false;
           addFiles(view, images, files, placeAtCursor(view.state), note);
           return true;
         }
         if (!failed && images !== null) {
           try {
+            const pictures = picturesOnly(slice);
+            if (pictures !== null) return addPictures(view, images, pictures, note);
             const tr = view.state.tr.replaceSelection(slice).scrollIntoView().setMeta("paste", true).setMeta("uiEvent", "paste");
             if (addPasted(view, images, tr, note)) return true;
           } catch {
             failed = true;
           }
         }
+        const pending = images?.pending() ?? 0;
         let fits = false;
         try {
-          fits = !failed && pasteFits(view, slice);
+          fits = !failed && pasteFits(view, slice, pending);
           // Text the check refuses as Markdown goes in as typed, when that fits.
           if (!fits && !failed && data !== null && data.getData("text/html") === "") {
             const plain = plainSlice(data.getData("text/plain"), schema);
-            if (pasteFits(view, plain)) {
+            if (pasteFits(view, plain, pending)) {
               view.dispatch(view.state.tr.replaceSelection(plain).scrollIntoView().setMeta("paste", true).setMeta("uiEvent", "paste"));
               note(null);
               return true;
@@ -441,7 +484,12 @@ function pastePlugin(note: (words: string | null) => void, schema: Schema, image
         try {
           const pos = dropPoint(view.state.doc, at.pos, slice) ?? at.pos;
           const tr = view.state.tr.replaceRange(pos, pos, slice).scrollIntoView().setMeta("uiEvent", "drop");
-          return addPasted(view, images, tr, note);
+          if (addPasted(view, images, tr, note)) return true;
+          // Nothing to add, as a drag copy of an image or Hoard's copies from another tab: ProseMirror drops it once the
+          // body fits, the images on their way counted (M4B3-OPUS-04).
+          if (fits(view, tr, 0, images.pending())) return false;
+          note(EDITOR_WORDS.tooMuch);
+          return true;
         } catch {
           note(EDITOR_WORDS.tooMuch);
           return true;

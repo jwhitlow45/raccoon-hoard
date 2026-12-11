@@ -85,6 +85,17 @@ export class ImageAdds {
     this.#changed();
   }
 
+  /** The editor shows again after a close, as StrictMode remounts it in development: images added from now are sent. */
+  open(): void {
+    this.#closed = false;
+  }
+
+  /** The tab stops editing the page: every image on its way ends refused with `words`, and the queue stays open for when it edits again (D-261211-23). */
+  stopAll(words: string): void {
+    for (const item of [...this.#items]) this.#end(item, { kind: "refused", words });
+    this.#changed();
+  }
+
   /** How many images are still to be added, which a body's 100 images count. */
   pending(): number {
     return this.#items.length;
@@ -93,11 +104,6 @@ export class ImageAdds {
   /** Whether the image being sent waits to ask a busy server again, for the status line's words. */
   retrying(): boolean {
     return this.#items.some((i) => i.state === "retrying");
-  }
-
-  /** The IDs of the images still to be added, in order, with their states, for the tests. */
-  states(): Array<{ id: number; state: Item["state"] }> {
-    return this.#items.map((i) => ({ id: i.id, state: i.state }));
   }
 
   #changed(): void {
@@ -135,7 +141,10 @@ export class ImageAdds {
     if ("image" in answer) {
       this.#end(item, { kind: "placed", image: answer.image });
     } else if (answer.err instanceof ApiError && answer.err.code === "busy" && this.#waitsOnBusy(item)) {
-      const wait = answer.err.retryAfter !== null ? Math.max(1, answer.err.retryAfter) * 1_000 : BUSY_WAIT_MS;
+      // A Retry-After past the minute, as a proxy may send, is held to what is left of it, so the image is refused on time.
+      const asked = answer.err.retryAfter !== null ? answer.err.retryAfter * 1_000 : BUSY_WAIT_MS;
+      const left = BUSY_RETRY_MS - (this.#deps.now() - item.busySince!);
+      const wait = Math.max(1_000, Math.min(asked, left));
       item.state = "retrying";
       item.cancelRetry = this.#deps.schedule(() => {
         item.cancelRetry = null;

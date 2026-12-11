@@ -4,7 +4,7 @@ import pg from "pg";
 import type { Browser, BrowserContext, Locator, Page, Request } from "playwright-core";
 import sharp from "sharp";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
-import { flat, ftypFile, noise } from "../server/images/testing.ts";
+import { animatedWebp, flat, ftypFile, noise } from "../server/images/testing.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, newCampaign } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
@@ -285,11 +285,6 @@ function uploadsOf(page: Page): { list: Array<{ start: number; end: number | nul
   };
 }
 
-/** The pictures the editor shows, by their image IDs, once each has loaded. */
-async function shownImages(page: Page): Promise<string[]> {
-  return editorOf(page).locator(".hoard-image").evaluateAll((els) => els.map((el) => el.getAttribute("data-hoard-image") ?? ""));
-}
-
 async function layoutOk(page: Page, size: Size, name: string): Promise<void> {
   await page.evaluate(() => (globalThis as unknown as { document: { fonts: { ready: Promise<unknown> } } }).document.fonts.ready);
   await shots.take(page, `m4b3-${name}-${size.width}`);
@@ -485,15 +480,19 @@ describe("pasting and dropping pictures", () => {
       assert.equal(await page.getByLabel("Describe this image for someone who can't see it").count(), 10);
       for (let i = 0; i < 10; i++) await page.getByRole("button", { name: "Cancel" }).first().click();
 
-      // A drop at the second line's place puts the picture there.
+      // A drop inside the second line, near its start, puts the picture before that line, never at the page's end
+      // (M4B3-FABLE-03).
       const second = await editorOf(page).getByText("Second line.").boundingBox();
       assert.ok(second);
-      await drop(page, { files: [fileOf("dropped.png", "image/png", png)] }, { x: second.x + 4, y: second.y + second.height - 2 });
+      await drop(page, { files: [fileOf("dropped.png", "image/png", png)] }, { x: second.x + 12, y: second.y + second.height / 2 });
       await waitFor("11 images", async () => (await editorOf(page).locator(".hoard-image-picture").count()) === 11, 15_000);
       await saved(page);
-      const after = (await stored(made.id)).body as { content: Array<{ type: string }> };
-      assert.equal(after.content.length, 13);
-      assert.equal(after.content.filter((n) => n.type === "image").length, 11);
+      const after = (await stored(made.id)).body as { content: Array<{ type: string; content?: Array<{ text?: string }> }> };
+      assert.deepEqual(
+        after.content.map((n) => (n.type === "paragraph" ? n.content?.[0]?.text : n.type)),
+        ["First line.", ...Array.from({ length: 11 }, () => "image"), "Second line."],
+        "the dropped picture stands before its line, the page ending with the line",
+      );
       // An SVG file is refused before it is sent.
       const sent = uploads.list.length;
       await paste(page, { files: [fileOf("x.svg", "image/svg+xml", Buffer.from("<svg/>"))] });
@@ -948,6 +947,310 @@ describe("flows end to end", () => {
     } finally {
       await done(breeTab.context);
       await done(mira.context);
+    }
+  });
+});
+
+/** The stored body's blocks, a paragraph by its text and an image as "image". */
+async function blocks(pageId: string): Promise<string[]> {
+  const body = (await stored(pageId)).body as { content: Array<{ type: string; content?: Array<{ text?: string }> }> };
+  return body.content.map((n) => (n.type === "paragraph" ? (n.content?.map((c) => c.text ?? "").join("") ?? "") : n.type));
+}
+
+/** The status line's words above the bar. */
+function statusLine(page: Page, words: string): Locator {
+  return page.getByRole("status").filter({ hasText: words });
+}
+
+describe("where images land and what they say (review round 1)", () => {
+  test("a picture picked on an empty page goes before the empty line, and after its description the next key types below it (D-261211-25)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Mira" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "Saltmere");
+    const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${made.id}`, dm);
+    try {
+      await editing(page);
+      await press(LAPTOP, editorOf(page));
+      await press(LAPTOP, page.getByRole("button", { name: "Image", exact: true }));
+      await page.locator('input[type="file"]').setInputFiles({ name: "harbor.png", mimeType: "image/png", buffer: await picture(64, 48) });
+      await page.getByLabel(DESCRIBE).fill("The harbor");
+      await press(LAPTOP, page.getByRole("button", { name: "Save", exact: true }));
+      // Save gives the text the focus back on the next frame, with the cursor in the line below the image.
+      await waitFor("the text focused", () => editorOf(page).evaluate((el) => (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement === el) || null);
+      await page.keyboard.type("Below.");
+      await editorOf(page).getByText("Below.").waitFor();
+      await saved(page);
+      assert.deepEqual(await blocks(made.id), ["image", "Below."]);
+      assert.deepEqual(await storedImages(made.id).then((i) => i.map((x) => x.alt)), ["The harbor"]);
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("on a phone, a picture picked on an empty page goes before the empty line, which a tap then types in", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Mira" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "Saltmere");
+    const { context, page } = await open(PHONE, `/c/${campaign.id}/pages/${made.id}`, dm);
+    try {
+      await editing(page);
+      await press(PHONE, editorOf(page));
+      await press(PHONE, page.getByRole("button", { name: "Image", exact: true }));
+      await page.getByRole("dialog", { name: "Add an image" }).waitFor();
+      await page.locator('input[type="file"]').setInputFiles({ name: "harbor.png", mimeType: "image/png", buffer: await picture(64, 48) });
+      await page.getByLabel(DESCRIBE).fill("The harbor");
+      await press(PHONE, page.getByRole("button", { name: "Save", exact: true }));
+      await press(PHONE, editorOf(page).locator("p").last());
+      await sleep(200);
+      await page.keyboard.type("Below.");
+      await editorOf(page).getByText("Below.").waitFor();
+      await saved(page);
+      assert.deepEqual(await blocks(made.id), ["image", "Below."]);
+      assert.deepEqual(await storedImages(made.id).then((i) => i.map((x) => x.alt)), ["The harbor"]);
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("three files pasted on an empty line all land before it, in order, and typing goes below them (M4B3-FABLE-02)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Mira" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "Saltmere");
+    const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${made.id}`, dm);
+    try {
+      await editing(page);
+      await editorOf(page).click();
+      const files = await Promise.all([0, 1, 2].map(async (i) => fileOf(`p${i}.png`, "image/png", await flat(30 + i, 20, { color: { r: 60 * i, g: 90, b: 140 } }).png().toBuffer())));
+      await paste(page, { files });
+      await waitFor("3 images", async () => (await editorOf(page).locator(".hoard-image-picture").count()) === 3 || null, 30_000);
+      await editorOf(page).locator("p").last().click();
+      await page.keyboard.type("Below.");
+      await saved(page);
+      assert.deepEqual(await blocks(made.id), ["image", "image", "image", "Below."]);
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("words outlast the images that land after them: the first ten's, a refusal's, the busy wait's, and an animated picture the browser drew (M4B3-FABLE-04, M4B3-FABLE-14)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Mira" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "Saltmere");
+    const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${made.id}`, dm);
+    try {
+      await editing(page);
+      await editorOf(page).click();
+      await page.keyboard.type("Pictures.");
+      await saved(page);
+      const files = await Promise.all(Array.from({ length: 11 }, async (_, i) => fileOf(`p${i}.png`, "image/png", await flat(20 + i, 20, { color: { r: i * 20, g: 30, b: 90 } }).png().toBuffer())));
+      await paste(page, { files });
+      await waitFor("10 images", async () => (await editorOf(page).locator(".hoard-image-picture").count()) === 10 || null, 30_000);
+      assert.equal(await statusLine(page, "Only the first 10 images were added.").count(), 1, "the words stay once all ten landed");
+      for (let i = 0; i < 10; i++) await page.getByRole("button", { name: "Cancel" }).first().click();
+
+      // The second of three is refused, and its words stay as the third lands.
+      let n = 0;
+      await page.route("**/pages/*/images", async (route) => {
+        if (++n === 2) await route.fulfill({ status: 413, contentType: "application/json", body: JSON.stringify({ error: "too_large" }) });
+        else await route.continue();
+      });
+      const three = await Promise.all([0, 1, 2].map(async (i) => fileOf(`q${i}.png`, "image/png", await flat(40 + i, 20, { color: { r: 200, g: i * 60, b: 10 } }).png().toBuffer())));
+      await paste(page, { files: three });
+      await waitFor("12 images", async () => (await editorOf(page).locator(".hoard-image-picture").count()) === 12 || null, 30_000);
+      await statusLine(page, "That image is over 10 MB. Try a smaller one.").waitFor();
+      await page.unrouteAll();
+      for (let i = 0; i < 2; i++) await page.getByRole("button", { name: "Cancel" }).first().click();
+
+      // A busy server is asked again, and the status line says so while it waits.
+      let busy = true;
+      await page.route("**/pages/*/images", async (route) => {
+        if (busy) {
+          busy = false;
+          await route.fulfill({ status: 503, contentType: "application/json", headers: { "retry-after": "2" }, body: JSON.stringify({ error: "busy" }) });
+        } else await route.continue();
+      });
+      await choose(page, { name: "busy.png", mimeType: "image/png", buffer: await picture(33, 21) });
+      await statusLine(page, "The server is busy. Trying again…").waitFor();
+      await waitFor("13 images", async () => (await editorOf(page).locator(".hoard-image-picture").count()) === 13 || null, 30_000);
+      await page.unrouteAll();
+      await page.getByRole("button", { name: "Cancel" }).first().click();
+
+      // An animated WebP of lossless frames, which the browser draws as its first frame, says so as the server would.
+      await choose(page, { name: "lanterns.webp", mimeType: "image/webp", buffer: await animatedWebp(2, 16, 16, "lossless") });
+      await statusLine(page, "An animated image keeps its first frame.").waitFor();
+      await waitFor("14 images", async () => (await editorOf(page).locator(".hoard-image-picture").count()) === 14 || null, 30_000);
+      const sent = await sentPictures(page);
+      assert.equal(sent.at(-1)!.head.subarray(0, 4).toString("latin1") === "RIFF", false, "sent as the browser's drawing");
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("Image from / adds a picture online and says why it can't offline", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Mira" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "Saltmere");
+    const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${made.id}`, dm);
+    try {
+      await editing(page);
+      await editorOf(page).click();
+      await page.keyboard.type("/");
+      await page.getByRole("option", { name: "Image" }).click();
+      await page.getByRole("group", { name: "Add an image" }).getByRole("button", { name: "Choose a picture" }).waitFor();
+      await page.locator('input[type="file"]').setInputFiles({ name: "slash.png", mimeType: "image/png", buffer: await picture(40, 30) });
+      await editorOf(page).locator(".hoard-image-picture").waitFor();
+      await page.getByRole("button", { name: "Cancel" }).first().click();
+      await saved(page);
+      assert.equal((await storedImages(made.id)).length, 1);
+
+      await context.setOffline(true);
+      await editorOf(page).locator("p").last().click();
+      await page.keyboard.type("/");
+      await page.getByRole("option", { name: "Image" }).click();
+      await statusLine(page, "You can add images once you're back online.").waitFor();
+      assert.equal(await page.getByRole("group", { name: "Add an image" }).count(), 0);
+      await context.setOffline(false);
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("a clipboard of files counts its files with no text or no HTML, so a Finder copy adds the picture, while Word's text and picture pastes text (D-261211-24)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Mira" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "Saltmere");
+    const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${made.id}`, dm);
+    try {
+      await editing(page);
+      await editorOf(page).click();
+      await page.keyboard.type("Start.");
+      const uploads = uploadsOf(page);
+      const png = fileOf("harbor.png", "image/png", await picture(30, 20));
+      // Finder: the file with its name as text and no HTML.
+      await paste(page, { files: [png], text: "harbor.png" });
+      await waitFor("1 image", async () => (await editorOf(page).locator(".hoard-image-picture").count()) === 1 || null, 15_000);
+      // A browser's Copy image: the file with HTML and no text.
+      await paste(page, { files: [fileOf("other.png", "image/png", await picture(31, 20))], html: '<img src="https://example.com/other.png">' });
+      await waitFor("2 images", async () => (await editorOf(page).locator(".hoard-image-picture").count()) === 2 || null, 15_000);
+      // Word: text and HTML beside the picture, so the text is what goes in.
+      await editorOf(page).getByText("Start.").click();
+      await page.keyboard.press("End");
+      await paste(page, { files: [fileOf("word.png", "image/png", await picture(32, 20))], html: "<p>From Word</p>", text: "From Word" });
+      await editorOf(page).getByText("From Word").waitFor();
+      await sleep(500);
+      assert.equal(uploads.list.length, 2);
+      await saved(page);
+      assert.equal((await blocks(made.id)).filter((b) => b === "image").length, 2);
+      assert.ok(!(await blocks(made.id)).some((b) => b.includes("harbor.png")), "no file name as text");
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("a picture alone pasted inside a line leaves the line whole, added after it or dropped with words (M4B3-OPUS-05)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Mira" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "Saltmere");
+    const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${made.id}`, dm);
+    try {
+      await editing(page);
+      await editorOf(page).click();
+      await page.keyboard.type("Hello");
+      await saved(page);
+      await page.keyboard.press("ArrowLeft");
+      await page.keyboard.press("ArrowLeft");
+      await paste(page, { html: '<img src="https://example.com/a.png">', text: "" });
+      await statusLine(page, "Some pasted images couldn't be added. Upload them instead.").waitFor();
+      await sleep(300);
+      assert.deepEqual(await blocks(made.id), ["Hello"]);
+      assert.equal(await editorOf(page).locator("p").count(), 1, "the line is not split");
+      const data = `data:image/png;base64,${(await picture(12, 12)).toString("base64")}`;
+      await paste(page, { html: `<img src="${data}">`, text: "" });
+      await editorOf(page).locator(".hoard-image-picture").waitFor();
+      await saved(page);
+      assert.deepEqual(await blocks(made.id), ["Hello", "image"]);
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("a picked file past the page's 100 images says so in words about images", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Mira" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "Saltmere");
+    const { rows } = await db.query<{ id: string }>(
+      `insert into assets (campaign_id, id, owner_id, sha256, pipeline, width, height, phone, still, bytes, created_by)
+       select $1, gen_random_uuid(), null, sha256(gen_random_uuid()::text::bytea), 1, 10, 10, false, false, 9216, null from generate_series(1, 100)
+       returning id`,
+      [campaign.id],
+    );
+    await savedBody(dm, campaign.id, made.id, { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Full." }] }, ...rows.map((r) => ({ type: "image", attrs: { asset: r.id, alt: "" } }))] });
+    const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${made.id}`, dm);
+    try {
+      await editing(page);
+      await editorOf(page).getByText("Full.").click();
+      const uploads = uploadsOf(page);
+      await choose(page, { name: "one-more.png", mimeType: "image/png", buffer: await picture(20, 20) });
+      await page.getByText("A page holds up to 100 images.").waitFor();
+      assert.equal(uploads.list.length, 0);
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("an upload still on its way when another tab takes the page, or when the editor halts, ends with the interrupted words and places nothing (D-261211-23)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Mira" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "Saltmere");
+    const path = `/c/${campaign.id}/pages/${made.id}`;
+    const context = await newContext(LAPTOP, dm);
+    try {
+      const first = await openPage(context, path);
+      await editing(first);
+      await editorOf(first).click();
+      await first.keyboard.type("Moving.");
+      await saved(first);
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      await first.route("**/pages/*/images", async (route) => {
+        await held;
+        await route.continue().catch(() => undefined);
+      });
+      await choose(first, { name: "a.png", mimeType: "image/png", buffer: await picture(30, 20) });
+      await editorOf(first).locator(".hoard-image-adding").waitFor();
+      const second = await openPage(context, path);
+      await second.getByText("This page is open for editing in another tab.").waitFor();
+      await second.getByRole("button", { name: "Edit here" }).click();
+      await first.getByText("Editing moved to another tab.").waitFor();
+      await statusLine(first, "The upload was interrupted. Try again.").waitFor();
+      assert.equal(await editorOf(first).locator(".hoard-image-adding").count(), 0);
+      release();
+      await sleep(500);
+      assert.equal(await editorOf(first).locator(".hoard-image-picture").count(), 0, "the answer placed nothing");
+      assert.deepEqual(await storedImages(made.id), []);
+      await first.close();
+
+      // The editor halts as the campaign is archived under it.
+      await editing(second);
+      let again!: () => void;
+      const waiting = new Promise<void>((resolve) => (again = resolve));
+      await second.route("**/pages/*/images", async (route) => {
+        await waiting;
+        await route.continue().catch(() => undefined);
+      });
+      await choose(second, { name: "b.png", mimeType: "image/png", buffer: await picture(31, 20) });
+      await editorOf(second).locator(".hoard-image-adding").waitFor();
+      await db.query("update campaigns set archived_at = now() where id = $1", [campaign.id]);
+      await editorOf(second).getByText("Moving.").click();
+      await second.keyboard.press("End");
+      await second.keyboard.type(" Halted.");
+      await statusLine(second, "The upload was interrupted. Try again.").waitFor({ timeout: 20_000 });
+      again();
+      await sleep(500);
+      assert.equal(await editorOf(second).locator(".hoard-image-picture").count(), 0);
+      assert.deepEqual(await storedImages(made.id), []);
+    } finally {
+      await done(context);
     }
   });
 });

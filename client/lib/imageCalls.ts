@@ -2,7 +2,7 @@ import type { ImageFacts } from "#shared/images.ts";
 import { ApiError, uploadImage } from "./api.ts";
 import { imageAddress } from "./imageAddress.ts";
 import type { ImageSource } from "./imageAdds.ts";
-import { BROWSER_DRAWING, PickError, prepareImageUpload } from "./imageUpload.ts";
+import { animated, BROWSER_DRAWING, PickError, prepareImageUpload } from "./imageUpload.ts";
 import { IMAGE_WORDS } from "./imageWords.ts";
 import type { ScreenSession } from "./pageSession.ts";
 
@@ -45,17 +45,23 @@ export async function readImage(campaignId: string, id: string, signal: AbortSig
  * the client does first, then uploaded. When the server answers
  * `unsupported_webp` for bytes sent as they were, as when its walk of a
  * WebP's chunks finds what `webpUnread()` missed, the picture is drawn and
- * sent once more (D-261211-13).
+ * sent once more, unless the browser cannot draw it, when the same bytes
+ * would meet the same refusal (D-261211-13, M4B3-FABLE-13). An animated
+ * picture sent as a drawing of its first frame answers as a still, as the
+ * server answers for one it read (M4B3-FABLE-14).
  */
 export async function sendImage(source: ImageSource, signal: AbortSignal, calls: ImageCalls, prepare = browserPrepare): Promise<ImageFacts> {
   const picture = source.kind === "copy" ? await readImage(source.campaign, source.id, signal) : source.kind === "data" ? source.image : source.file;
+  const drawn = async (sent: Blob) => ({ ...(await calls.upload(sent, signal)), ...(sent !== picture && (await animated(picture)) ? { still: true } : {}) });
   const sent = await prepare(picture, false);
   try {
-    return await calls.upload(sent, signal);
+    return await drawn(sent);
   } catch (err) {
     // A drawing the server refuses is refused again however it is drawn.
     if (!(err instanceof ApiError && err.code === "unsupported_webp") || sent !== picture) throw err;
-    return calls.upload(await prepare(picture, true), signal);
+    const again = await prepare(picture, true);
+    if (again === picture) throw err;
+    return drawn(again);
   }
 }
 

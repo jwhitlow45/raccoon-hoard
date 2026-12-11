@@ -1,5 +1,5 @@
 import { NodeViewWrapper, ReactNodeViewRenderer, useEditorState, type ReactNodeViewProps } from "@tiptap/react";
-import { useEffect, useId, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { HoardImage } from "#shared/editor/extensions.ts";
 import { cleanDescription } from "#shared/pages.ts";
 import { Button } from "../components/Button.tsx";
@@ -7,6 +7,7 @@ import { fieldStyle } from "../components/Field.tsx";
 import { Icon } from "../components/Icon.tsx";
 import { imageAttributes } from "../lib/imageAddress.ts";
 import { descriptionCount, IMAGE_WORDS } from "../lib/imageWords.ts";
+import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
 import type { ImageFacts } from "./imageFacts.ts";
 import type { PastedImages } from "./pastedImages.ts";
 
@@ -91,9 +92,9 @@ function ImageView({ node, editor, selected, updateAttributes, deleteNode, deps 
         <img className="hoard-image-picture" alt={alt} {...shown} loading="lazy" decoding="async" draggable={false} onError={() => setFailed(true)} />
       )}
       {editable && describing === null && (selected || alt === "") && (
-        <div className="hoard-image-bar" role="group" aria-label={IMAGE_WORDS.image}>
+        <div role="group" aria-label={IMAGE_WORDS.image} style={row}>
           {alt === "" ? (
-            <button type="button" className="hoard-image-chip" onClick={() => setDescribing({ focus: true })}>
+            <button type="button" onClick={() => setDescribing({ focus: true })} style={chip}>
               <Icon name="pencil" size={16} />
               {IMAGE_WORDS.addDescription}
             </button>
@@ -125,13 +126,13 @@ function DescriptionField({ initial, focus, save, cancel }: { initial: string; f
   const count = descriptionCount(text);
   return (
     <form
-      className="hoard-image-describe"
+      style={describe}
       onSubmit={(e) => {
         e.preventDefault();
         save(text);
       }}
     >
-      <label htmlFor={field} className="hoard-image-describe-label">
+      <label htmlFor={field} style={muted}>
         {IMAGE_WORDS.describe}
       </label>
       <input
@@ -151,9 +152,9 @@ function DescriptionField({ initial, focus, save, cancel }: { initial: string; f
         }}
         style={fieldStyle}
       />
-      <div className="hoard-image-describe-actions">
+      <div style={row}>
         {count !== null && (
-          <span id={counted} className="hoard-image-describe-count" aria-live="polite">
+          <span id={counted} aria-live="polite" style={{ ...muted, flex: "1 1 auto" }}>
             {count}
           </span>
         )}
@@ -165,3 +166,28 @@ function DescriptionField({ initial, focus, save, cancel }: { initial: string; f
     </form>
   );
 }
+
+/** The image's bar and its description's actions: a row that wraps under the picture. */
+const row: CSSProperties = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: space(2), marginTop: space(2) };
+
+/** **Add a description**: a dashed pill, so it reads as a prompt rather than a part of the page. */
+const chip: CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: space(1.5),
+  minHeight: touch,
+  padding: `0 ${space(3.5)}px`,
+  border: `1px dashed ${color.controlBorder}`,
+  borderRadius: radius.pill,
+  background: color.surfaceRaised,
+  color: color.text,
+  fontFamily: "inherit",
+  fontSize: font.body14,
+  fontWeight: weight.strong,
+  whiteSpace: "nowrap",
+  cursor: "pointer",
+};
+
+const describe: CSSProperties = { display: "flex", flexDirection: "column", gap: space(1.5), marginTop: space(2), whiteSpace: "normal" };
+
+const muted: CSSProperties = { fontSize: font.body14, color: color.textMuted };
