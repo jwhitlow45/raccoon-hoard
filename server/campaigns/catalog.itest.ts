@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { describe, test } from "node:test";
 import type pg from "pg";
+import { withTx } from "../auth/tx.ts";
 import { DEVELOPMENT_SECRET_KEY } from "../config.ts";
 import { prepareDatabase } from "../db.ts";
-import { asOwner, DATABASE_URL, insertAccount, insertPage, ownerPool, prepareTestDatabase, refusalOf, scratchDatabase, TEST_APP_ROLE, testPool, Throwaways } from "../itesting.ts";
+import { asOwner, DATABASE_URL, insertAccount, insertImage, insertPage, insertUse, ownerPool, prepareTestDatabase, refusalOf, scratchDatabase, SMALL_IMAGE_BYTES, TEST_APP_ROLE, testPool, Throwaways } from "../itesting.ts";
+import { withScope } from "./scope.ts";
 
 /**
  * The catalog test (docs/design/m2-campaigns.md, sections 2 and 12): what
@@ -274,6 +276,245 @@ describe("milestone 4's functions (docs/design/m4-audiences.md, section 12, Cata
         }
       }
       assert.deepEqual(await state(), before, "no total, change or reader list moved");
+    } finally {
+      await app.end();
+      await owner.end();
+      await db.drop();
+    }
+  });
+});
+
+describe("milestone 4b's functions (docs/design/m4b-images.md, section 12, Catalog and no scope)", () => {
+  /** What the app's role calls, each a guarded definer: the save's and Duplicate's, the reuse's, and the cleanup's with no scope. */
+  const CALLED = ["hoard_campaign_rows", "hoard_files_gone", "hoard_files_moved", "hoard_image_in_budget", "hoard_image_rows", "hoard_keep_image", "hoard_lock_images", "hoard_sweep_images"];
+  /**
+   * Each trigger function milestone 4b adds, the table it runs for, how a copy of that table attaches it, and an insert of a
+   * row into the copy, its values from the real campaign, page and image, as an attack would name them.
+   */
+  const IMAGE_ROW = "insert into spoof (campaign_id, id, sha256, pipeline, width, height, phone, still, bytes, uses, unused_since) values ($1, gen_random_uuid(), $2, 1, 1, 1, false, false, 5120, 0, now())";
+  const TRIGGERS: ReadonlyArray<{ fn: string; table: string; on: string; fire: string; values: (w: { campaign: string; page: string; image: string }) => unknown[] }> = [
+    { fn: "hoard_image_bytes_moved", table: "assets", on: "after insert or delete", fire: IMAGE_ROW, values: (w) => [w.campaign, randomBytes(32)] },
+    { fn: "hoard_image_gone", table: "assets", on: "after delete", fire: IMAGE_ROW, values: (w) => [w.campaign, randomBytes(32)] },
+    { fn: "hoard_campaign_images_gone", table: "campaigns", on: "after delete", fire: "insert into spoof (id, name) values ($1, 'Spoof')", values: (w) => [w.campaign] },
+    { fn: "hoard_image_use_counted", table: "asset_uses", on: "after insert or delete", fire: "insert into spoof (campaign_id, page_id, asset_id) values ($1, $2, $3)", values: (w) => [w.campaign, w.page, w.image] },
+    { fn: "hoard_lock_page_images", table: "pages", on: "before delete", fire: "insert into spoof (id, campaign_id, owner_id) values ($2, $1, null)", values: (w) => [w.campaign, w.page] },
+  ];
+
+  test("the functions the app's role calls are definers it executes, and the image triggers are definers no one but the owner executes", async () => {
+    const db = await scratchDatabase();
+    await prepareTestDatabase(db.url);
+    const owner = ownerPool(db.url);
+    try {
+      const { rows } = await owner.query<{ name: string; definer: boolean; app: boolean; everyone: boolean }>(
+        `select p.proname as name, p.prosecdef as definer, has_function_privilege($1, p.oid, 'EXECUTE') as app,
+                (p.proacl is null or exists (select 1 from aclexplode(p.proacl) a where a.grantee = 0 and a.privilege_type = 'EXECUTE')) as everyone
+           from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any($2) order by 1`,
+        [TEST_APP_ROLE, [...CALLED, ...TRIGGERS.map((t) => t.fn)]],
+      );
+      const row = (app: boolean) => ({ definer: true, app, everyone: false });
+      assert.deepEqual(Object.fromEntries(rows.map(({ name, ...rest }) => [name, rest])), {
+        ...Object.fromEntries(CALLED.map((name) => [name, row(true)])),
+        ...Object.fromEntries(TRIGGERS.map((t) => [t.fn, row(false)])),
+      });
+      assert.deepEqual(await catalogProblems(owner, TEST_APP_ROLE), [], "and the catalog's rules hold for each");
+    } finally {
+      await owner.end();
+      await db.drop();
+    }
+  });
+
+  test("each image trigger runs for its own table alone: the app's role cannot attach its function to a temporary copy, and the function refuses one the owner attaches, before it changes anything", async () => {
+    const db = await scratchDatabase();
+    await prepareTestDatabase(db.url);
+    const owner = ownerPool(db.url);
+    const app = testPool({ connectionString: db.url, max: 1 });
+    try {
+      const dm = await insertAccount(owner);
+      const campaign = randomUUID();
+      await owner.query("insert into campaigns (id, name, created_by) values ($1, 'One', $2)", [campaign, dm]);
+      await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, 'dm')", [campaign, dm]);
+      const page = await insertPage(owner, { campaign, createdBy: dm });
+      const image = await insertImage(owner, { campaign });
+      await insertUse(owner, campaign, page, image);
+      const w = { campaign, page, image };
+      const state = async () => ({
+        budgets: (await owner.query("select campaign_id, owner_id, bytes from image_bytes order by 1")).rows,
+        queue: (await owner.query("select campaign_id, id from image_files_gone order by 1")).rows,
+        images: (await owner.query("select id, uses, unused_since from assets order by 1")).rows,
+      });
+      const before = await state();
+      assert.deepEqual(before.budgets, [{ campaign_id: campaign, owner_id: null, bytes: String(SMALL_IMAGE_BYTES) }]);
+      for (const t of TRIGGERS) {
+        const attach = `create trigger spoof_trigger ${t.on} on spoof for each row execute function public.${t.fn}()`;
+        const appClient = await app.connect();
+        try {
+          await appClient.query(`create temporary table spoof as select * from public.${t.table} with no data`);
+          await assert.rejects(appClient.query(attach), (err: unknown) => refusalOf(err) === "no privilege", t.fn);
+        } finally {
+          // Destroyed rather than returned, so its temporary table goes with it.
+          appClient.release(true);
+        }
+        const ownerClient = await owner.connect();
+        try {
+          await ownerClient.query(`create temporary table spoof as select * from public.${t.table} with no data`);
+          // One row goes in before the trigger, for the deletes that fire it.
+          await ownerClient.query(t.fire, t.values(w));
+          await ownerClient.query(attach);
+          const refused = (err: { code?: string; message?: string }) => err.code === "42501" && new RegExp(`^${t.fn}\\(\\) runs only as the trigger on ${t.table}`).test(err.message ?? "");
+          if (t.on.includes("insert")) await assert.rejects(ownerClient.query(t.fire, t.values(w)), refused, `${t.fn} on an insert`);
+          if (t.on.includes("delete")) await assert.rejects(ownerClient.query("delete from spoof"), refused, `${t.fn} on a delete`);
+        } finally {
+          ownerClient.release(true);
+        }
+      }
+      assert.deepEqual(await state(), before, "no budget, queue row or count moved");
+    } finally {
+      await app.end();
+      await owner.end();
+      await db.drop();
+    }
+  });
+
+  test("hoard_image_in_budget(), hoard_lock_images() and hoard_keep_image() answer only a writer of the image's budget in the scope's open campaign with no preview, and nothing for a Viewer, a reader who does not write the budget, a preview, an archived campaign, another campaign or another budget", async () => {
+    const db = await scratchDatabase();
+    await prepareTestDatabase(db.url);
+    const owner = ownerPool(db.url);
+    const app = testPool({ connectionString: db.url, max: 2 });
+    try {
+      const [dm, player, viewer, dm2] = [await insertAccount(owner), await insertAccount(owner), await insertAccount(owner), await insertAccount(owner)];
+      const [one, two] = [randomUUID(), randomUUID()];
+      await owner.query("insert into campaigns (id, name, created_by) values ($1, 'One', $3), ($2, 'Two', $4)", [one, two, dm, dm2]);
+      await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $3, 'dm'), ($1, $4, 'player'), ($1, $5, 'viewer'), ($2, $6, 'dm'), ($2, $3, 'dm')", [one, two, dm, player, viewer, dm2]);
+      await insertPage(owner, { campaign: one, owner: player });
+      // The DM also owns an only-me page, as a promoted DM may, so a refusal of the Player's budget is about whose it is.
+      await insertPage(owner, { campaign: one, owner: dm });
+      // An image a page uses, which a DM locks but never keeps, since its 48 hours are not running.
+      const used = await insertImage(owner, { campaign: one, createdBy: dm });
+      await insertUse(owner, one, await insertPage(owner, { campaign: one, createdBy: dm }), used);
+      const dms = await insertImage(owner, { campaign: one, createdBy: dm });
+      const players = await insertImage(owner, { campaign: one, owner: player });
+      const viewers = await insertImage(owner, { campaign: one, owner: viewer });
+      const theirs = await insertImage(owner, { campaign: two, createdBy: dm2 });
+      const all = [dms, players, viewers, theirs, used];
+      const since = async () => (await owner.query("select id, unused_since from assets order by id")).rows;
+      const unchanged = await since();
+
+      type Answers = { inBudget: Record<string, boolean>; locked: number; kept: string[] };
+      const ask = (account: string, campaign: string, preview?: string): Promise<Answers> => {
+        const rollback = new Error("roll back");
+        let out: Answers | undefined;
+        return withScope(app, { account, campaign }, async (tx) => {
+          if (preview !== undefined) await tx.query("select set_config('hoard.preview', $1, true)", [preview]);
+          const inBudget: Record<string, boolean> = {};
+          for (const [name, image, pageOwner] of [
+            ["dms as the DMs'", dms, null],
+            ["dms as the Player's", dms, player],
+            ["players as the Player's", players, player],
+            ["players as the DMs'", players, null],
+            ["viewers as the Viewer's", viewers, viewer],
+            ["theirs as the DMs'", theirs, null],
+          ] as const) {
+            inBudget[name] = (await tx.query<{ yes: boolean }>("select hoard_image_in_budget($1, $2) as yes", [image, pageOwner])).rows[0]!.yes;
+          }
+          const locked = (await tx.query<{ n: number }>("select hoard_lock_images($1::uuid[]) as n", [all])).rows[0]!.n;
+          const kept: string[] = [];
+          for (const image of all) if ((await tx.query<{ yes: boolean }>("select hoard_keep_image($1) as yes", [image])).rows[0]!.yes) kept.push(image);
+          out = { inBudget, locked, kept };
+          throw rollback;
+        }).then(
+          () => out!,
+          (err: unknown) => {
+            if (err !== rollback) throw err;
+            return out!;
+          },
+        );
+      };
+      const none = (inBudget: Partial<Record<string, boolean>> = {}): Answers => ({
+        inBudget: { "dms as the DMs'": false, "dms as the Player's": false, "players as the Player's": false, "players as the DMs'": false, "viewers as the Viewer's": false, "theirs as the DMs'": false, ...inBudget },
+        locked: 0,
+        kept: [],
+      });
+
+      assert.deepEqual(await ask(dm, one), { ...none({ "dms as the DMs'": true }), locked: 2, kept: [dms] }, "a DM writes the DMs' budget alone, and keeps only an unused image");
+      assert.deepEqual(await ask(player, one), { ...none({ "players as the Player's": true }), locked: 1, kept: [players] }, "a Player writes their own alone");
+      assert.deepEqual(await ask(viewer, one), none(), "a Viewer writes nothing, their own budget from when they played included");
+      assert.deepEqual(await ask(dm, one, player), none(), "a DM's preview of the Player");
+      assert.deepEqual(await ask(dm, one, "party"), none(), "a DM's preview of the party");
+      assert.deepEqual(await ask(dm2, one), none(), "another campaign's DM naming this one");
+      assert.deepEqual(await ask(dm, two), { ...none({ "theirs as the DMs'": true }), locked: 1, kept: [theirs] }, "in its own scope the other campaign's image is the DM's to write, and this one's are not");
+      await owner.query("update campaigns set archived_at = now() where id = $1", [one]);
+      assert.deepEqual(await ask(dm, one), none(), "an archived campaign's DM");
+      assert.deepEqual(await ask(player, one), none(), "and its Player");
+      assert.deepEqual(await since(), unchanged, "each ask rolled back what it kept");
+    } finally {
+      await app.end();
+      await owner.end();
+      await db.drop();
+    }
+  });
+
+  test("the cleanup's definers answer and change nothing in a scope or for a null campaign, and with no scope sweep an image unused for 48 hours, name its queued files, move them off the queue and say which IDs still have rows", async () => {
+    const db = await scratchDatabase();
+    await prepareTestDatabase(db.url);
+    const owner = ownerPool(db.url);
+    const app = testPool({ connectionString: db.url, max: 2 });
+    try {
+      const dm = await insertAccount(owner);
+      const campaign = randomUUID();
+      await owner.query("insert into campaigns (id, name, created_by) values ($1, 'One', $2)", [campaign, dm]);
+      await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, 'dm')", [campaign, dm]);
+      const [old, recent, gone] = [await insertImage(owner, { campaign }), await insertImage(owner, { campaign }), await insertImage(owner, { campaign })];
+      await owner.query("update assets set unused_since = now() - interval '49 hours' where id = $1", [old]);
+      await owner.query("update assets set unused_since = now() - interval '47 hours' where id = $1", [recent]);
+      await owner.query("delete from assets where id = $1", [gone]);
+      const state = async () => ({
+        images: (await owner.query("select id from assets order by id")).rows,
+        queue: (await owner.query("select id, pipeline, phone from image_files_gone order by id")).rows,
+        budget: (await owner.query("select bytes from image_bytes")).rows,
+      });
+      const before = await state();
+      assert.deepEqual(before.queue, [{ id: gone, pipeline: 1, phone: true }], "the deletion queued its files");
+      assert.deepEqual(before.budget, [{ bytes: String(2 * SMALL_IMAGE_BYTES) }], "and took its bytes from its budget");
+
+      const asks = async (tx: pg.ClientBase) => ({
+        swept: (await tx.query("select * from hoard_sweep_images($1)", [campaign])).rows,
+        queued: (await tx.query("select * from hoard_files_gone($1)", [campaign])).rows,
+        moved: (await tx.query<{ n: number }>("select hoard_files_moved($1, $2::uuid[]) as n", [campaign, [gone]])).rows[0]!.n,
+        rows: (await tx.query("select r as id from hoard_image_rows($1, $2::uuid[]) r", [campaign, [old, recent, gone]])).rows,
+        folders: (await tx.query("select r as id from hoard_campaign_rows($1::uuid[]) r", [[campaign, randomUUID()]])).rows,
+      });
+      const nothing = { swept: [], queued: [], moved: 0, rows: [], folders: [] };
+      assert.deepEqual(await withScope(app, { account: dm, campaign }, asks), nothing, "in the DM's campaign scope");
+      assert.deepEqual(await withScope(app, { account: dm }, asks), nothing, "in the DM's account scope");
+      assert.deepEqual(await state(), before);
+      assert.deepEqual(
+        await withTx(app, async (tx) => ({
+          swept: (await tx.query("select * from hoard_sweep_images(null)")).rows,
+          queued: (await tx.query("select * from hoard_files_gone(null)")).rows,
+          moved: (await tx.query<{ n: number }>("select hoard_files_moved(null, null) as n")).rows[0]!.n,
+        })),
+        { swept: [], queued: [], moved: 0 },
+        "a null campaign",
+      );
+      assert.deepEqual(await state(), before);
+
+      const answered = await withTx(app, asks);
+      assert.deepEqual(answered.swept, [{ image_id: old, pipeline: 1, phone: true, bytes: SMALL_IMAGE_BYTES }], "the image unused for 49 hours goes, and the one unused for 47 stays");
+      assert.deepEqual(answered.queued, [gone, old].sort().map((id) => ({ image_id: id, pipeline: 1, phone: true })), "the queue, which the sweep's own deletion joined");
+      assert.equal(answered.moved, 1);
+      assert.deepEqual(answered.rows, [{ id: recent }]);
+      assert.deepEqual(answered.folders, [{ id: campaign }]);
+      assert.deepEqual(await state(), {
+        images: [{ id: recent }],
+        queue: [{ id: old, pipeline: 1, phone: true }],
+        budget: [{ bytes: String(SMALL_IMAGE_BYTES) }],
+      }, "the sweep's own deletion queued its files and took its bytes");
+      // A campaign's deletion leaves one row for its folder, in place of its images' own.
+      await owner.query("delete from campaigns where id = $1", [campaign]);
+      assert.deepEqual((await owner.query("select campaign_id, id from image_files_gone")).rows, [{ campaign_id: campaign, id: null }]);
+      assert.deepEqual((await withTx(app, (tx) => tx.query("select * from hoard_files_gone($1)", [campaign]))).rows, [{ image_id: null, pipeline: null, phone: null }]);
+      assert.equal((await withTx(app, (tx) => tx.query<{ n: number }>("select hoard_files_moved($1, null) as n", [campaign]))).rows[0]!.n, 1, "a null list moves the folder's row");
+      assert.equal((await owner.query("select 1 from image_files_gone")).rowCount, 0);
     } finally {
       await app.end();
       await owner.end();

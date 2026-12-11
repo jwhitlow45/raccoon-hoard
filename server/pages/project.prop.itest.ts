@@ -30,7 +30,7 @@ import { HttpError } from "../auth/http.ts";
 import type { SlowLimits } from "../auth/ratelimit.ts";
 import { setPreview, withReadOnlyScope, withScope } from "../campaigns/scope.ts";
 import { FreeDisk } from "../disk.ts";
-import { EMPTY_BODY, insertAccount, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
+import { EMPTY_BODY, insertAccount, insertImage, insertUse, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
 import { setProperties, type PageDeps } from "./pages.ts";
 import { projectAudience, projectCounts, projectLinkedFrom, projectList, projectMatches, projectPage, projectPreview, projectProperties, projectTrash, type ListAnswer } from "./project.ts";
 
@@ -62,7 +62,13 @@ import { projectAudience, projectCounts, projectLinkedFrom, projectList, project
  * the read-only transaction a previewed route runs (section 5.4): every
  * output must equal the model's for that Player, or for a Viewer who owns
  * nothing, with every only-me page as if it were gone, their own included
- * (D-261206-13, D-261206-36).
+ * (D-261206-13, D-261206-36). Grown to images by docs/design/m4b-images.md,
+ * section 12's Projection row, from its commit 1: images of both budgets
+ * and their uses, seeded as the owner, each scope's and each preview's
+ * images and uses equal I's and R's in the model, and a new image or use
+ * the account cannot read changes none of its answers. Until commit 2's
+ * `projectImage()` and `projectImages()`, the images answer is what the
+ * scope reads from the table under I.
  */
 
 const { seed, runs } = runSettings(process.env);
@@ -117,7 +123,9 @@ type PageModel = {
   fields: Record<string, FieldValue>;
 };
 type LinkModel = { source: number; handle: string; target: number | null; part: string; detached: boolean; sentence: string; at: number; length: number };
-type World = { campaigns: Array<{ id: string; roles: Array<Role | null>; archived: boolean }>; pages: PageModel[]; links: LinkModel[] };
+/** An image of a campaign, in the DMs' budget or an account's own, and the pages of that budget that use it, by place (docs/design/m4b-images.md, section 1). */
+type ImageModel = { id: string; campaign: number; owner: number | null; uses: number[] };
+type World = { campaigns: Array<{ id: string; roles: Array<Role | null>; archived: boolean }>; pages: PageModel[]; links: LinkModel[]; images: ImageModel[] };
 
 const titleShape = fc.array(fc.constantFrom("a", "b"), { minLength: 1, maxLength: 2 }).map((t) => t.join(""));
 const pageShape = fc.record({
@@ -143,6 +151,7 @@ const worldShape = fc.record({
   ),
   pages: fc.array(pageShape, { minLength: 1, maxLength: 12 }),
   links: fc.array(fc.record({ source: fc.nat(), target: fc.option(fc.nat(), { nil: null }), part: fc.constantFrom("body", "location"), detached: fc.boolean() }), { maxLength: 8 }),
+  images: fc.array(fc.record({ campaign: fc.nat({ max: 1 }), owner: fc.option(fc.nat({ max: ACCOUNTS - 1 }), { nil: null }), uses: fc.array(fc.nat(), { maxLength: 3 }) }), { maxLength: 5 }),
 });
 
 type Shape<A> = A extends fc.Arbitrary<infer T> ? T : never;
@@ -155,7 +164,7 @@ const changeShape = fc.record({
   account: fc.nat({ max: ACCOUNTS - 1 }),
   campaign: fc.nat({ max: 1 }),
   pick: fc.nat(),
-  what: fc.constantFrom("retitle", "trash", "untrash", "retype", "field", "delete", "add", "link", "share", "readers"),
+  what: fc.constantFrom("retitle", "trash", "untrash", "retype", "field", "delete", "add", "link", "share", "readers", "image", "use"),
 });
 
 /** Seeds a world as the owner, in two new campaigns, and returns its model. */
@@ -196,7 +205,19 @@ async function seedWorld(shape: Shape<typeof worldShape>): Promise<World> {
     page.fields.location = entries;
     await owner.query("insert into page_fields (campaign_id, page_id, key, value) values ($1, $2, 'location', $3)", [campaigns[page.campaign]!.id, page.id, JSON.stringify(entries)]);
   }
-  return { campaigns, pages, links };
+  // Images seeded as the owner, each used only by pages of its own budget in its campaign, as the policy keeps them (D-261208-110).
+  const images: ImageModel[] = [];
+  for (const i of shape.images) {
+    const image: ImageModel = { id: "", campaign: i.campaign, owner: i.owner, uses: [] };
+    const budget = pages.flatMap((p, n) => (p.campaign === i.campaign && p.owner === i.owner ? [n] : []));
+    for (const u of i.uses) {
+      const n = budget[u % Math.max(1, budget.length)];
+      if (n !== undefined && !image.uses.includes(n)) image.uses.push(n);
+    }
+    await insertModelImage(campaigns, pages, image);
+    images.push(image);
+  }
+  return { campaigns, pages, links, images };
 }
 
 /** The types with a Location field of one place (Appendix B). */
@@ -241,6 +262,13 @@ async function insertModelLink(campaigns: World["campaigns"], pages: PageModel[]
   );
 }
 
+/** An image and its uses, as the owner, its ID set from the row. */
+async function insertModelImage(campaigns: World["campaigns"], pages: PageModel[], image: ImageModel): Promise<void> {
+  const campaign = campaigns[image.campaign]!.id;
+  image.id = await insertImage(owner, { campaign, owner: image.owner === null ? undefined : accounts[image.owner], createdBy: accounts[0] });
+  for (const n of image.uses) await insertUse(owner, campaign, pages[n]!.id, image.id);
+}
+
 // The model: milestone 4's R and W (docs/design/m4-audiences.md, section 2), and section 4's answers built from them.
 
 function roleOf(w: World, account: number, campaign: number): Role | null {
@@ -254,6 +282,23 @@ function readable(w: World, account: number, campaign: number, p: PageModel): bo
   if (role === "dm") return true;
   if (p.trashed) return false;
   return (p.audience === "party" && (role === "player" || role === "viewer")) || (p.audience === "chosen" && role === "player" && p.readers.includes(account));
+}
+
+/**
+ * I (docs/design/m4b-images.md, section 2): an image of the campaign whose budget the account writes by role, the
+ * DMs' for a DM and its own for a member, or one a page the account reads uses. Until commit 2's projectImage(), the
+ * answer is the IDs the account's scope reads from the table under I.
+ */
+function readsImage(w: World, account: number, campaign: number, image: ImageModel): boolean {
+  if (image.campaign !== campaign) return false;
+  const role = roleOf(w, account, campaign);
+  if (image.owner === null ? role === "dm" : image.owner === account && role !== null) return true;
+  return image.uses.some((n) => readable(w, account, campaign, w.pages[n]!));
+}
+
+/** The uses the account's scope reads, each under its page's R, as `page image`. */
+function usesOf(w: World, account: number, campaign: number): string[] {
+  return w.images.flatMap((i) => i.uses.filter((n) => readable(w, account, campaign, w.pages[n]!)).map((n) => `${w.pages[n]!.id} ${i.id}`)).sort();
 }
 
 function writable(w: World, account: number, campaign: number, p: PageModel): boolean {
@@ -436,6 +481,9 @@ function previewed(w: World, campaign: number): World {
     campaigns: w.campaigns.map((c, i) => (i === campaign ? { ...c, roles: [...c.roles, "viewer"] } : c)),
     pages: w.pages.map((p) => (p.owner === null ? p : { ...p, campaign: -1 })),
     links: w.links,
+    // No preview reads an image by its budget: the Player's or party's own role is no DM's, and a member's own images are
+    // read by their owner only with no preview (D-261206-13), so the budget's owner is no one here.
+    images: w.images.map((i) => (i.owner === null ? i : { ...i, owner: -1 })),
   };
 }
 
@@ -472,7 +520,9 @@ async function answers(w: World, account: number, campaign: number, cursors: str
     for (const [q, types] of QUERIES) matches.push(await projectMatches(tx, id, q, types));
     const around: unknown[] = [];
     for (const pageId of ids) around.push([await projectPreview(tx, id, pageId), await projectLinkedFrom(tx, id, pageId)]);
-    return { pages, counts, lists: listed, matches, around, trash: await projectTrash(tx, id) };
+    const images = (await tx.query<{ id: string }>("select id from assets")).rows.map((r) => r.id).sort();
+    const uses = (await tx.query<{ u: string }>("select page_id || ' ' || asset_id as u from asset_uses")).rows.map((r) => r.u).sort();
+    return { pages, counts, lists: listed, matches, around, trash: await projectTrash(tx, id), images, uses };
   });
   if (preview !== undefined) {
     w = previewed(w, campaign);
@@ -488,6 +538,8 @@ async function answers(w: World, account: number, campaign: number, cursors: str
     matches: QUERIES.map(([q, types]) => matchesOf(w, account, campaign, q, types)),
     around: ids.map((id) => [previewOf(w, account, campaign, id), linkedFromOf(w, account, campaign, id)]),
     trash: trashOf(w, account, campaign),
+    images: w.images.filter((i) => readsImage(w, account, campaign, i)).map((i) => i.id).sort(),
+    uses: usesOf(w, account, campaign),
   };
   return { got, want };
 }
@@ -594,6 +646,28 @@ async function changeUnreadable(w: World, change: Shape<typeof changeShape>): Pr
     w.pages.push(page);
     return true;
   }
+  if (change.what === "image") {
+    // An image of a budget the account does not write, another account's own, or for an account that is no DM the DMs',
+    // used by one of that budget's pages the account cannot read, or by none.
+    const role = roleOf(w, change.account, change.campaign);
+    const budget = role !== "dm" && change.pick % 2 === 0 ? null : (change.account + 1 + (change.pick % (ACCOUNTS - 1))) % ACCOUNTS;
+    const pages = hidden.filter(([p]) => p.campaign === change.campaign && p.owner === budget).map(([, n]) => n);
+    const image: ImageModel = { id: "", campaign: change.campaign, owner: budget, uses: pages.length === 0 || change.pick % 3 === 0 ? [] : [pages[change.pick % pages.length]!] };
+    if (readsImage(w, change.account, change.campaign, image)) return false;
+    await insertModelImage(c, w.pages, image);
+    w.images.push(image);
+    return true;
+  }
+  if (change.what === "use") {
+    // A use on a page the account cannot read, of an image of that page's own budget, whether the account reads the image or not.
+    const pairs = hidden.flatMap(([p, n]) => w.images.filter((i) => i.campaign === p.campaign && i.owner === p.owner && !i.uses.includes(n)).map((i) => [i, n] as const));
+    const pair = pairs[change.pick % Math.max(1, pairs.length)];
+    if (!pair) return false;
+    const [image, n] = pair;
+    await insertUse(owner, c[image.campaign]!.id, w.pages[n]!.id, image.id);
+    image.uses.push(n);
+    return true;
+  }
   const picked = hidden[change.pick % Math.max(1, hidden.length)];
   if (!picked) return false;
   const [page, index] = picked;
@@ -633,6 +707,8 @@ async function changeUnreadable(w: World, change: Shape<typeof changeShape>): Pr
       await owner.query("delete from pages where id = $1", [page.id]);
       // The cascade takes its own fields and links, and a link to it keeps its row with no target.
       w.links = w.links.filter((l) => l.source !== index).map((l) => (l.target === index ? { ...l, target: null } : l));
+      // Its images' uses go with it.
+      for (const i of w.images) i.uses = i.uses.filter((n) => n !== index);
       page.campaign = -1;
       return true;
     case "share":
@@ -679,6 +755,7 @@ const DELETE_THEN_CHANGE: Example = [
       { campaign: 0, type: "person", title: "b", owner: null, audience: "dms", readers: NONE, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 2, status: null, otherNames: ["ab"] },
     ],
     links: [{ source: 1, target: 0, part: "body", detached: false }],
+    images: [],
   },
   [0],
   [
@@ -709,6 +786,7 @@ const LINKED_FROM_EXAMPLE: Example = [
       { source: 2, target: 0, part: "location", detached: false },
       { source: 3, target: 0, part: "body", detached: false },
     ],
+    images: [],
   },
   [],
   [{ account: 0, campaign: 0, pick: 0, what: "link" }],
@@ -741,6 +819,7 @@ const KEPT_EXAMPLE: Example = [
       { source: 4, target: null, part: "location", detached: false },
       { source: 5, target: 2, part: "location", detached: true },
     ],
+    images: [],
   },
   [],
   [{ account: 0, campaign: 0, pick: 1, what: "retitle" }],
@@ -772,6 +851,7 @@ const TRASH_EXAMPLE: Example = [
       { campaign: 1, type: "person", title: "ba", owner: null, audience: "dms", readers: NONE, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 4, status: null, otherNames: null },
     ],
     links: [{ source: 0, target: 1, part: "body", detached: false }],
+    images: [],
   },
   [2],
   [
@@ -784,6 +864,8 @@ const TRASH_EXAMPLE: Example = [
 /**
  * Pages shared with the party, with Player 1 alone and with the party in the trash, linking each other, a page only the DMs read and
  * Player 2's own page, read by every role, then shared, given readers and taken out of the trash where Player 2 or the Viewer cannot see.
+ * Images of both budgets, used by a shared page, the DMs' page and Player 2's own, one unused, and one of the other campaign, then an
+ * image and a use where Player 2, Player 1 and the DM cannot see them.
  */
 const SHARED_EXAMPLE: Example = [
   {
@@ -806,6 +888,12 @@ const SHARED_EXAMPLE: Example = [
       { source: 1, target: 0, part: "location", detached: false },
       { source: 2, target: 0, part: "body", detached: false },
     ],
+    images: [
+      { campaign: 0, owner: null, uses: [0, 1] },
+      { campaign: 0, owner: 2, uses: [0] },
+      { campaign: 0, owner: null, uses: [] },
+      { campaign: 1, owner: null, uses: [0] },
+    ],
   },
   [1],
   [
@@ -813,6 +901,9 @@ const SHARED_EXAMPLE: Example = [
     { account: 2, campaign: 0, pick: 1, what: "readers" },
     { account: 2, campaign: 0, pick: 2, what: "untrash" },
     { account: 3, campaign: 0, pick: 1, what: "share" },
+    { account: 2, campaign: 0, pick: 1, what: "image" },
+    { account: 1, campaign: 0, pick: 0, what: "use" },
+    { account: 0, campaign: 0, pick: 3, what: "image" },
   ],
   [{ account: 1, page: 1, keep: [true], add: null }],
 ];

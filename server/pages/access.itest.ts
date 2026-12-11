@@ -605,6 +605,37 @@ describe("the policies' predicates", () => {
     for (const r of writes.rows) assert.doesNotMatch(`${r.qual ?? ""} ${r.check ?? ""}`, /hoard_viewer_|hoard_preview/, r.policy);
   });
 
+  test("an image's use applies its page's W to write and its page's R to read, an image goes in only as its budget's writer, and I alone of the image policies reads the viewer functions (docs/design/m4b-images.md, section 2)", async () => {
+    const { rows } = await owner.query<{ table: string; policy: string; cmd: string; qual: string | null; check: string | null }>(
+      "select tablename as table, policyname as policy, cmd, qual, with_check as check from pg_policies where tablename in ('pages', 'assets', 'asset_uses', 'image_bytes') order by 2",
+    );
+    const text = (policy: string) => {
+      const r = rows.find((row) => row.policy === policy);
+      assert.ok(r, policy);
+      return `${r.qual ?? ""} ${r.check ?? ""}`;
+    };
+    assert.deepEqual(
+      rows.filter((r) => r.table !== "pages").map((r) => `${r.table} ${r.policy} ${r.cmd}`),
+      ["assets assets_make INSERT", "assets assets_read SELECT", "image_bytes image_bytes_read SELECT", "asset_uses uses_delete DELETE", "asset_uses uses_make INSERT", "asset_uses uses_read SELECT"],
+      "no update policy and no delete policy on images, and none at all on the budgets but their read",
+    );
+    const change = rows.find((r) => r.policy === "pages_change")?.qual ?? "";
+    const onPage = change.slice(change.indexOf("(((owner_id IS NULL)"), -1).replaceAll("(owner_id", "(p.owner_id");
+    for (const policy of ["uses_make", "uses_delete"]) {
+      assert.ok(text(policy).includes(onPage), `${policy} applies W's writers to its page`);
+      assert.ok(text(policy).includes("( SELECT hoard_can_write() AS hoard_can_write)") && text(policy).includes("(p.campaign_id = ( SELECT hoard_campaign_id() AS hoard_campaign_id))"), `${policy} applies the rest of W`);
+    }
+    assert.match(text("uses_make"), /AND hoard_image_in_budget\(asset_uses\.asset_id, p\.owner_id\)\)\)\)\)\s*$/, "and a use goes in only for an image of its page's own budget");
+    assert.match(text("uses_read"), /EXISTS \( SELECT 1\s+FROM pages p\s+WHERE \(\(p\.campaign_id = asset_uses\.campaign_id\) AND \(p\.id = asset_uses\.page_id\)\)\)/, "a use reads under its page's R");
+    assert.match(text("assets_make"), /\( SELECT hoard_can_write\(\) AS hoard_can_write\) AND \(created_by = \( SELECT hoard_account_id\(\) AS hoard_account_id\)\)/, "an image goes in as its writer, who writes");
+    for (const r of rows.filter((row) => row.table !== "pages")) {
+      const all = `${r.qual ?? ""} ${r.check ?? ""}`;
+      if (r.cmd === "SELECT") assert.doesNotMatch(all, /hoard_can_write/, r.policy);
+      if (r.policy === "assets_read") assert.match(all, /hoard_viewer_role\(\).*hoard_preview\(\)/s, "I reads for the viewer, so a preview reads as its Player");
+      else assert.doesNotMatch(all, /hoard_viewer_|hoard_preview/, `${r.policy} reads the actor alone`);
+    }
+  });
+
   test("CAN_EDIT is W as pages_change writes it with no preview, says for each member what an update would touch (OPUS-3), and reads false in a preview (D-261206-36)", async () => {
     assert.equal(CAN_EDIT, `(${WRITES} and (select hoard_preview()) = '')`, "canEdit is W with no preview");
     const client = await owner.connect();

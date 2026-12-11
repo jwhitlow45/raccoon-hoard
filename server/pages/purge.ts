@@ -5,14 +5,15 @@ import { withTx } from "../auth/tx.ts";
 /*
  * The purge (docs/design/m3-pages.md, sections 5.10, 5.11 and 6): pages in
  * the trash over 30 days, departed members' only-me pages once their 30
- * days end or their seat is freed, and link rows detached over 30 days. It
- * runs with no scope as the app's role, through two definer functions the
- * role alone may call: `hoard_purge_due()` names the campaigns with
- * something to purge, in ascending ID order, and `hoard_purge_campaign()`
- * purges one of them in a transaction of its own, under that campaign's
- * lock taken exclusively before any row, so the purge never holds two
- * campaigns' locks, and no page mutation of that campaign is in flight
- * meanwhile (OPUS-22, M3-ASTRA-07, SEC-06).
+ * days end or their seat is freed, with their images once the departure's
+ * last page is gone (docs/design/m4b-images.md, section 5.9), and link
+ * rows detached over 30 days. It runs with no scope as the app's role,
+ * through two definer functions the role alone may call: `hoard_purge_due()`
+ * names the campaigns with something to purge, in ascending ID order, and
+ * `hoard_purge_campaign()` purges one of them in a transaction of its own,
+ * under that campaign's lock taken exclusively before any row, so the
+ * purge never holds two campaigns' locks, and no page mutation of that
+ * campaign is in flight meanwhile (OPUS-22, M3-ASTRA-07, SEC-06).
  */
 
 /** The most pages and detached link rows one call purges. A call that fills either is followed by another (M3-ASTRA-12, SEC-13). */

@@ -5,7 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 import { HttpError } from "../auth/http.ts";
 import { withTx } from "../auth/tx.ts";
-import { insertAccount, insertPage, latch, ownerPool, prepareTestDatabase, refusalOf, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
+import { insertAccount, insertImage, insertPage, insertUse, latch, ownerPool, prepareTestDatabase, refusalOf, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
 import { lockCampaign, lockCampaignShared, setScope, withScope } from "./scope.ts";
 
 /**
@@ -158,7 +158,10 @@ async function untouched(tables: string[]): Promise<Record<string, Record<string
  * the other, the `page_bytes` rows the trigger keeps for them, a
  * departure, and a change of the DM page's audience, with the
  * `history_bytes` row its trigger keeps (docs/design/m4-audiences.md,
- * section 12, Catalog and no scope).
+ * section 12, Catalog and no scope), and an image of each budget, each
+ * used by its budget's page, with the `image_bytes` rows their trigger
+ * keeps, and a third image deleted, whose files wait in the queue
+ * (docs/design/m4b-images.md, section 12, Catalog and no scope).
  */
 async function seedPages(world: World): Promise<void> {
   for (const [campaign, dm, player] of [
@@ -180,6 +183,9 @@ async function seedPages(world: World): Promise<void> {
     await owner.query("insert into page_owner_departures (campaign_id, account_id, id) values ($1, $2, $3)", [campaign, await insertAccount(owner), randomUUID()]);
     await owner.query("update pages set audience = 'party' where id = $1", [dms]);
     await owner.query("insert into reveals (campaign_id, page_id, id, from_audience, to_audience, by_id, seq) values ($1, $2, $3, 'dms', 'party', $4, 1)", [campaign, dms, randomUUID(), dm]);
+    await insertUse(owner, campaign, dms, await insertImage(owner, { campaign, createdBy: dm }));
+    await insertUse(owner, campaign, mine, await insertImage(owner, { campaign, owner: player }));
+    await owner.query("delete from assets where id = $1", [await insertImage(owner, { campaign, createdBy: dm })]);
   }
 }
 
@@ -188,7 +194,22 @@ describe("no scope reads nothing", () => {
     const world = await seed();
     await seedPages(world);
     const tables = await campaignTables();
-    assert.deepEqual(tables, ["campaign_invites", "campaign_members", "campaigns", "history_bytes", "page_bytes", "page_fields", "page_links", "page_owner_departures", "pages", "reveals"]);
+    assert.deepEqual(tables, [
+      "asset_uses",
+      "assets",
+      "campaign_invites",
+      "campaign_members",
+      "campaigns",
+      "history_bytes",
+      "image_bytes",
+      "image_files_gone",
+      "page_bytes",
+      "page_fields",
+      "page_links",
+      "page_owner_departures",
+      "pages",
+      "reveals",
+    ]);
     const before = await Promise.all(tables.map(ownerCount));
     assert.ok(before.every((n) => n > 0), "every table holds rows to hide");
     for (const table of ["page_owner_departures", "page_bytes"]) {
@@ -207,6 +228,36 @@ describe("no scope reads nothing", () => {
       "every column of a change but its time, which the database sets",
     );
     assert.deepEqual(await grantsOf("history_bytes"), { select: false, insert: null, update: null, delete: false });
+    // An image is put in whole and never changed or deleted by the app's role, a use is put in and deleted whole, a
+    // budget is read alone, and the queue is neither read nor written (docs/design/m4b-images.md, Appendix B).
+    assert.deepEqual(await grantsOf("assets"), { select: true, insert: "campaign_id", update: null, delete: false });
+    assert.deepEqual(await grantsOf("asset_uses"), { select: true, insert: "campaign_id", update: null, delete: true });
+    assert.deepEqual(await grantsOf("image_bytes"), { select: true, insert: null, update: null, delete: false });
+    assert.deepEqual(await grantsOf("image_files_gone"), { select: false, insert: null, update: null, delete: false });
+    const columns = await owner.query<{ table: string; privilege: string; columns: string[] }>(
+      `select c.relname as table, p.privilege, array_agg(a.attname::text order by a.attname) as columns
+         from pg_class c join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+         cross join (values ('SELECT'), ('INSERT'), ('UPDATE'), ('REFERENCES')) as p(privilege)
+        where c.relname in ('assets', 'asset_uses', 'image_bytes', 'image_files_gone') and c.relnamespace = 'public'::regnamespace
+          and has_column_privilege($1, c.oid, a.attnum, p.privilege)
+        group by 1, 2 order by 1, 2`,
+      [TEST_APP_ROLE],
+    );
+    assert.deepEqual(
+      columns.rows,
+      [
+        { table: "asset_uses", privilege: "INSERT", columns: ["asset_id", "campaign_id", "page_id"] },
+        { table: "asset_uses", privilege: "SELECT", columns: ["asset_id", "campaign_id", "page_id"] },
+        { table: "assets", privilege: "INSERT", columns: ["bytes", "campaign_id", "created_by", "height", "id", "owner_id", "phone", "pipeline", "sha256", "still", "width"] },
+        {
+          table: "assets",
+          privilege: "SELECT",
+          columns: ["bytes", "campaign_id", "created_at", "created_by", "height", "id", "owner_id", "phone", "pipeline", "sha256", "still", "unused_since", "uses", "width"],
+        },
+        { table: "image_bytes", privilege: "SELECT", columns: ["bytes", "campaign_id", "owner_id"] },
+      ],
+      "no column grant beyond Appendix B's: an image's counts, time and maker's time are the database's own",
+    );
     const none = await untouched(tables);
 
     const client = await app.connect();

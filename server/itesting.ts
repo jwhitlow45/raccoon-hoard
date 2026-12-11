@@ -289,6 +289,44 @@ export async function insertPage(
   return id;
 }
 
+/** The counted bytes of an image whose two files take one 4 KiB block each, with 1 KiB for its row (docs/design/m4b-images.md, section 1). */
+export const SMALL_IMAGE_BYTES = 2 * 4096 + 1024;
+
+/**
+ * An image made straight in SQL, as an upload's commit would leave its row
+ * (docs/design/m4b-images.md, section 1), for tests of what the policies
+ * let each role read and write before any route makes one. The DMs' unless
+ * `owner` names a member's own budget, made by `createdBy` or else the
+ * owner, a random digest, and 1,024 × 768 with a phone file. It starts
+ * unused, as every new image does, so its uses come from `insertUse()`,
+ * whose trigger counts them.
+ */
+export async function insertImage(
+  q: { query(text: string, values?: unknown[]): Promise<unknown> },
+  opts: { campaign: string; owner?: string; createdBy?: string | null; sha256?: Buffer; bytes?: number; still?: boolean },
+): Promise<string> {
+  const id = randomUUID();
+  await q.query(
+    `insert into assets (campaign_id, id, owner_id, sha256, pipeline, width, height, phone, still, bytes, created_by)
+     values ($1, $2, $3, $4, 1, 1024, 768, true, $5, $6, $7)`,
+    [
+      opts.campaign,
+      id,
+      opts.owner ?? null,
+      opts.sha256 ?? randomBytes(32),
+      opts.still ?? false,
+      opts.bytes ?? SMALL_IMAGE_BYTES,
+      opts.createdBy === undefined ? (opts.owner ?? null) : opts.createdBy,
+    ],
+  );
+  return id;
+}
+
+/** A use of `image` by `page`'s body, made straight in SQL, as a save's uses sync would write it. */
+export async function insertUse(q: { query(text: string, values?: unknown[]): Promise<unknown> }, campaign: string, page: string, image: string): Promise<void> {
+  await q.query("insert into asset_uses (campaign_id, page_id, asset_id) values ($1, $2, $3)", [campaign, page, image]);
+}
+
 /**
  * The real argon2id queue, counting each hash and verify as it starts, and
  * holding every verify that starts while `hold` is set until it resolves.

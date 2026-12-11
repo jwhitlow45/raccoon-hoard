@@ -12,7 +12,15 @@ import { refusedWrite, requireWriter } from "./writer.ts";
  * `requireWriter()`, the campaign's lock in shared mode and the write right
  * read again under it, then the page's row `for no key update`, so these
  * serialize with the page's other writes while a link's foreign key check
- * never waits on them. The write policy decides who may: a DM any DM page,
+ * never waits on them. **Delete now** takes the campaign's lock exclusively
+ * instead, before any page, link or image lock: a save holds a link row
+ * from `applyLinks()` before it locks its images, while a page's delete
+ * locks its images in its before-delete trigger and then waits on that
+ * link through `on delete set null`, a cycle no order of image IDs breaks,
+ * so no other write of the campaign runs beside it
+ * (docs/design/m4b-images.md, section 5.7, M4B-ASTRA-10, OPUS-5). The
+ * purge and every other delete of many pages already lock this way. The
+ * write policy decides who may: a DM any DM page,
  * a member their own only-me pages. Nothing here builds an answer: the
  * routes read what they send back through server/pages/project.ts.
  */
@@ -68,11 +76,12 @@ export async function restorePage(tx: Queryable, actor: Actor, pageId: string): 
 
 /**
  * **Delete now** (section 5.10): deletes a page in the trash for good, its
- * fields and its links with it, and every link to it keeps its row with no
- * target, a dead link. A page outside the trash answers `409 not_in_trash`.
+ * fields, its links and its images' uses with it, and every link to it
+ * keeps its row with no target, a dead link. A page outside the trash
+ * answers `409 not_in_trash`. It holds the campaign's lock exclusively.
  */
 export async function deleteForGood(tx: Queryable, actor: Actor, pageId: string): Promise<void> {
-  await requireWriter(tx, actor);
+  await requireWriter(tx, actor, "exclusive");
   const page = await lockForTrash(tx, actor.campaign, pageId);
   if (!page.trashed) throw new HttpError(409, "not_in_trash");
   const gone = await tx.query("delete from pages where campaign_id = $1 and id = $2 and trashed_at is not null", [actor.campaign, pageId]);

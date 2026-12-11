@@ -883,7 +883,16 @@ The app follows the classic principles of Saltzer and Schroeder:
   another campaign's page fails as one to a missing page does, with no key
   values in the error ([schema.sql](../db/schema.sql),
   [tests](../server/pages/schema.itest.ts),
-  [access tests](../server/pages/access.itest.ts)).
+  [access tests](../server/pages/access.itest.ts)). An image's use names
+  its page and its image together with their campaign in the same way,
+  and the database takes a use only on a page its writer writes and only
+  of an image of that page's own budget, the DMs' on a DM page and a
+  member's own on their only-me pages, whatever a route checked, so no use
+  joins two budgets or two campaigns
+  ([schema.sql](../db/schema.sql),
+  [schema tests](../server/pages/imageSchema.itest.ts),
+  [image tests](../server/images/access.itest.ts),
+  [random checks](../server/images/access.prop.itest.ts)).
 - Reading and writing are separate rights. A player who can edit a party
   page, which milestone 6 brings, may change its body but must never be
   able to change its audience, its secrets or its DM-only fields, so
@@ -899,9 +908,10 @@ The app follows the classic principles of Saltzer and Schroeder:
   [m4-audiences.md](design/m4-audiences.md#2-row-level-security)). A
   Viewer, and every member of an archived campaign, writes none. Every page route that writes starts
   with `requireWriter()`, which answers a Viewer `403 read_only`, then
-  takes the campaign's lock in shared mode and reads the write right
-  again, so a role change, a removal or an archive waits for a page write
-  in flight, and a write that starts after one is refused
+  takes the campaign's lock in shared mode, or for **Delete now**
+  exclusively in its place, and reads the write right again, so a role
+  change, a removal or an archive waits for a page write in flight, and a
+  write that starts after one is refused
   ([writer.ts](../server/pages/writer.ts),
   [pages.ts](../server/pages/pages.ts),
   [tests](../server/http/pages.itest.ts)). A write to a page its asker
@@ -1159,7 +1169,17 @@ itself, these must not leak:
   No reader gains by it, since a budget's writers read every page that
   could use its images. An upload is reused only within its own budget,
   whose writers read all of it, so a reuse reveals nothing
-  ([m4b-images.md](design/m4b-images.md#2-row-level-security)).
+  ([m4b-images.md](design/m4b-images.md#2-row-level-security)). The
+  images policy already holds the rule for every query the app's database
+  role runs: a member reads an image of their campaign only while they
+  write its budget, the DMs' for a DM and their own for themselves, or
+  read a page that uses it under that page's read policy, so a page in the
+  trash, hidden again or of a departed owner counts for nothing, and a
+  DM's preview reads as the Player or the party it names, never by budget
+  ([schema.sql](../db/schema.sql),
+  [tests](../server/images/access.itest.ts),
+  [random checks](../server/images/access.prop.itest.ts),
+  [the projection's](../server/pages/project.prop.itest.ts)).
 - **Errors, limits and timing.** A request costs the same against a rate
   limit, and answers the same, whether or not hidden content changed. A
   new page counts against its writers' cap and daily budget, and a write
@@ -1653,9 +1673,15 @@ network that the two stacks share.
   will be 1 GiB of storage per campaign, and uploads limited per account and,
   for DM pages, per campaign, never per address, so a Player's hourly limits
   and budget never depend on another member's uploads, while the intake
-  slots and the queue are shared load. Images will count by who writes the
-  page they are added for, as page text does: the DMs' 336 MiB
-  (`IMAGE_BYTES_DMS`) and each member's own 2 MiB
+  slots and the queue are shared load. Images count by who writes the
+  page they are added for, as page text does, each image its files
+  rounded up to 4 KiB and 1 KiB for its row, in a total per budget that a
+  trigger keeps at every commit, which the app's database role cannot
+  write and which only the DMs read for the DMs' budget and each member
+  for their own ([schema.sql](../db/schema.sql),
+  [catalog tests](../server/campaigns/catalog.itest.ts),
+  [random checks](../server/images/access.prop.itest.ts)). Their limits will be
+  the DMs' 336 MiB (`IMAGE_BYTES_DMS`) and each member's own 2 MiB
   (`IMAGE_BYTES_PER_PLAYER`), which with page text and history fill the
   1 GiB at the defaults
   ([m4b-images.md](design/m4b-images.md#7-limits)). Page text counts against that 1 GiB by who
@@ -1665,9 +1691,10 @@ network that the two stacks share.
   never refused for what another member stored, and sharing a page moves
   none of its bytes ([pages.ts](../server/pages/pages.ts),
   [tests](../server/pages/caps.itest.ts),
-  [D-261206-8](design/m4-audiences.md#15-decisions)). A page counts its body, its field values and each
+  [D-261206-8](design/m4-audiences.md#15-decisions)). A page counts its body, its field values, each
   of its link rows, the sentence kept for **Linked from** and 256 bytes for
-  the row, and keeps at most 500 links in its body, 500 detached ones and
+  the row, and 128 bytes for each image its body uses
+  ([schema tests](../server/pages/imageSchema.itest.ts)), and keeps at most 500 links in its body, 500 detached ones and
   128 KiB of sentences ([links.ts](../server/pages/links.ts),
   [sentences.ts](../server/pages/sentences.ts),
   [tests](../server/http/pageLinks.itest.ts)). Each write stores the page's counted bytes, and
@@ -1800,6 +1827,10 @@ network that the two stacks share.
   transaction, in the trash or not, with their fields and links, and a link
   to one of them from another page keeps its row with no target, a dead link
   ([schema.sql](../db/schema.sql), [tests](../server/pages/schema.itest.ts)).
+  The images of its own budget go with them, their files queued for the
+  trash in the same transaction, and an image it added to the DMs' budget
+  stays, with no maker
+  ([image tests](../server/images/access.itest.ts)).
   Campaign content the person wrote stays for the campaign's DMs to keep
   or delete, no longer linked to the account. A
   person who is the only DM of a campaign, a campaign of one included,
@@ -1807,7 +1838,8 @@ network that the two stacks share.
   admin command's `delete-account` refuse with every such campaign named,
   before the current password and again once the deletion has locked every
   campaign the account belongs to, holds a departure in, or is named in by
-  a page it made or moved to the trash, read through a function that
+  a page it made or moved to the trash, or an image of its budget or that
+  it made, read through a function that
   answers campaign IDs alone and only to the account itself or the owner,
   and then the account itself, so the purge never crosses its cascade and no
   promotion, step-down or new membership slips between the check and the
@@ -1820,8 +1852,10 @@ network that the two stacks share.
 - Data stays until its owner deletes it. A DM deletes a campaign once
   its name is typed as it is, and the campaign, its members, its invites
   and the sign-up links that carry them go at once, in one transaction,
-  with no trash, and so do its pages with their fields and links
-  ([page tests](../server/pages/schema.itest.ts)). The server's owner
+  with no trash, and so do its pages with their fields and links, and its
+  images, whose folder is queued for the image trash in the same
+  transaction ([page tests](../server/pages/schema.itest.ts),
+  [image tests](../server/images/access.itest.ts)). The server's owner
   deletes one the same way, through the same function, with the admin
   command
   ([deletion.ts](../server/campaigns/deletion.ts),
@@ -1831,14 +1865,21 @@ network that the two stacks share.
   [D-261201-18](design/m2-campaigns.md#15-decisions)).
 - A deleted page goes to the trash, which its readers can restore it from
   with its links. The server deletes it for good 30 days on, archived
-  campaigns included, or at once with **Delete now**, with its fields and
-  links, and a link to it from another page keeps its row with no target.
+  campaigns included, or at once with **Delete now**, with its fields,
+  links and images' uses, and a link to it from another page keeps its row
+  with no target. **Delete now** holds the campaign's lock exclusively, as
+  the purge does, so it never meets a page write in flight, and two of
+  them in one campaign wait for each other
+  ([lock tests](../server/pages/imageLocks.itest.ts)).
   A member who leaves or is removed loses their only-me pages there 30
   days on, unless they rejoin, or at the next purge once a DM or they
   themselves free their seat, and a rejoin after that never brings them
-  back. The purge runs hourly and a minute after each start, one campaign
-  a transaction under that campaign's lock, so it never meets a page
-  write in flight ([trash.ts](../server/pages/trash.ts),
+  back. The images of their own budget stay as long as those pages and go
+  with the departure's last one, or at a rejoin after a freed seat
+  ([image tests](../server/images/access.itest.ts)). The purge runs hourly
+  and a minute after each start, one campaign a transaction under that
+  campaign's lock, so it never meets a page write in flight
+  ([trash.ts](../server/pages/trash.ts),
   [purge.ts](../server/pages/purge.ts), [schema.sql](../db/schema.sql),
   [tests](../server/http/trash.itest.ts),
   [purge tests](../server/pages/purge.itest.ts),

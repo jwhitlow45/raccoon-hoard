@@ -387,7 +387,8 @@ describe("the lock order of section 6, rule 6, on two connections", () => {
     const deleting = holdOpen(deleter, (tx) => deleteForGood(tx, deleter, w.pages[0]!));
     await deleting.pid;
     const sharing = started(sharer, (tx) => change(tx, sharer, w.pages[1]!, "chosen", crowd));
-    await waiting(await sharing.pid, "transactionid");
+    // Delete now holds the campaign's lock exclusively (docs/design/m4b-images.md, OPUS-5), so the change waits there.
+    await waiting(await sharing.pid, "advisory");
     await deleting.finish(false);
     await sharing.result;
     const t = await totals(w.campaign);
@@ -397,7 +398,7 @@ describe("the lock order of section 6, rule 6, on two connections", () => {
     assert.equal((await owner.query("select count(*)::int as n from reveals where page_id = $1", [w.pages[0]])).rows[0].n, 399, "and the trim took its oldest change");
   });
 
-  test("Delete now beside a change of audience locks the total before its cascade reaches a history row, so neither waits on the other's rows (M4D-ASTRA-16)", async () => {
+  test("Delete now beside a change of audience waits for it on the campaign's lock, holding no row, so neither waits on the other's rows (M4D-ASTRA-16, docs/design/m4b-images.md, OPUS-5)", async () => {
     const w = await world(8);
     const [sharer, deleter] = [{ account: w.dm, campaign: w.campaign }, { account: w.dm2, campaign: w.campaign }];
     await seedHistory(w, [w.pages[0]!], 50, 500);
@@ -415,8 +416,8 @@ describe("the lock order of section 6, rule 6, on two connections", () => {
     try {
       await first.wait;
       const deleting = started(deleter, (tx) => deleteForGood(tx, deleter, w.pages[0]!));
-      await waiting(await deleting.pid, "transactionid");
-      // The deletion waits with the page's row and no history row: the trim can still lock each of the trashed page's changes.
+      await waiting(await deleting.pid, "advisory");
+      // The deletion waits on the campaign's lock with no row: the trim can still lock each of the trashed page's changes.
       const free = await owner.connect();
       try {
         await free.query("begin");

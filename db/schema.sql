@@ -305,6 +305,66 @@ create table if not exists history_bytes (
   bytes bigint not null default 0
 );
 
+-- Images (docs/design/m4b-images.md, section 1). Every table here is new, so the format stays 1. An image belongs
+-- to the budget of the page it is added for, as a page's text does. A row that names a page or an image does so
+-- with its campaign, so no use can point into another campaign.
+
+-- An image of a campaign, counted in one budget: the DMs' (owner_id null) or one member's own.
+create table if not exists assets (
+  campaign_id uuid not null references campaigns on delete cascade,
+  id uuid primary key,                     -- random, made by the server: the ID in bodies and in the image's address
+  owner_id uuid references users on delete cascade,  -- whose budget: null for the DMs', else the only-me pages' owner
+  sha256 bytea not null check (octet_length(sha256) = 32),  -- of the bytes received, for reuse inside its budget only
+  pipeline int not null check (pipeline between 1 and 999), -- the recipe that made its files, part of their names
+  width int not null check (width between 1 and 2048),      -- the full file's, after orientation
+  height int not null check (height between 1 and 2048),
+  phone boolean not null,                  -- a 1,024 px file beside the full one, made when the full one is larger
+  still boolean not null,                  -- the source had more than one frame, so its first frame was kept
+  bytes int not null check (bytes > 0),    -- counted: each file rounded up to 4 KiB, and 1 KiB for the row
+  uses int not null default 0 check (uses >= 0),       -- its rows in asset_uses, kept by their trigger
+  unused_since timestamptz default now(),  -- since when no page has used it, null while one does
+  created_by uuid references users on delete set null,
+  created_at timestamptz not null default now(),
+  unique (campaign_id, id),
+  unique nulls not distinct (campaign_id, owner_id, sha256),
+  check ((uses = 0) = (unused_since is not null))
+);
+create index if not exists assets_unused on assets (unused_since) where unused_since is not null;
+create index if not exists assets_owner on assets (owner_id) where owner_id is not null;
+create index if not exists assets_created_by on assets (created_by) where created_by is not null;
+
+-- Which page's body uses which image, written by the server from the body at every save (section 5.7).
+create table if not exists asset_uses (
+  campaign_id uuid not null,
+  page_id uuid not null,
+  asset_id uuid not null,
+  primary key (page_id, asset_id),
+  foreign key (campaign_id, page_id) references pages (campaign_id, id) on delete cascade,
+  foreign key (campaign_id, asset_id) references assets (campaign_id, id) on delete cascade
+);
+create index if not exists asset_uses_asset on asset_uses (asset_id);
+
+-- The bytes each budget's images count (section 7), moved only by the trigger on assets.
+create table if not exists image_bytes (
+  campaign_id uuid not null references campaigns on delete cascade,
+  owner_id uuid references users on delete cascade,
+  bytes bigint not null default 0,
+  unique nulls not distinct (campaign_id, owner_id)
+);
+create index if not exists image_bytes_owner on image_bytes (owner_id) where owner_id is not null;
+
+-- Files whose rows are gone, for the mover to take to the trash (section 5.10). Only the delete triggers write it, in
+-- the deleting transaction, so only a deletion that committed is ever moved. A null id stands for a campaign's folder.
+create table if not exists image_files_gone (
+  campaign_id uuid not null,
+  id uuid,
+  pipeline int,
+  phone boolean,
+  gone_at timestamptz not null default now(),
+  unique nulls not distinct (campaign_id, id),
+  check ((id is null) = (pipeline is null) and (id is null) = (phone is null))
+);
+
 -- Row-level security under the app's own login (section 2 and Appendix C
 -- of the same note). server/db.ts sets hoard.app_role for the session that
 -- runs this file, so a run without it stops at the first current_setting().
@@ -518,8 +578,9 @@ create or replace function hoard_signup_invite_preview(link_hash bytea)
 -- freed, and at twice cap counting the freed ones too, whose pages wait for
 -- the purge, with one error for both (D-261202-29, M3-ASTRA-18). Before its
 -- insert it ends the joiner's own departure, deleting its only-me pages
--- here first when that departure was freed, so they never come back, and
--- keeping them when it was not (OPUS-31).
+-- and its own images here first when that departure was freed, so they
+-- never come back, and keeping them when it was not (OPUS-31,
+-- docs/design/m4b-images.md, section 5.9).
 create or replace function hoard_join_campaign(invite uuid, c uuid, cap int)
   returns table (invite_id uuid, member_role text, joined boolean)
   language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
@@ -555,6 +616,9 @@ begin
       using errcode = 'check_violation', constraint = 'campaign_full';
   end if;
   delete from public.pages p where p.campaign_id = c and p.audience = 'author' and p.owner_id = actor
+     and exists (select 1 from public.page_owner_departures d
+                  where d.campaign_id = c and d.account_id = actor and d.freed_at is not null);
+  delete from public.assets a where a.campaign_id = c and a.owner_id = actor
      and exists (select 1 from public.page_owner_departures d
                   where d.campaign_id = c and d.account_id = actor and d.freed_at is not null);
   delete from public.page_owner_departures d where d.campaign_id = c and d.account_id = actor;
@@ -666,14 +730,16 @@ create or replace function hoard_viewer_role() returns text language sql stable 
 create or replace function hoard_page_cap_lock(c uuid, owner uuid) returns bigint language sql immutable
   as $$ select ('x' || encode(substr(sha256(convert_to('raccoon-hoard page cap ' || c::text || ' '
                  || coalesce(owner::text, 'dms'), 'UTF8')), 1, 8), 'hex'))::bit(64)::bigint $$;
--- A page's counted bytes (section 7), under the policies: its body's text, its field values, and each link
--- row's sentence with 256 bytes for the row and its index entries. Only a write counts them, for a page its
--- writer reads whole, since a reader who is not O of a page reads only some of its link rows.
+-- A page's counted bytes (section 7), under the policies: its body's text, its field values, each link
+-- row's sentence with 256 bytes for the row and its index entries, and 128 bytes for each image its body uses
+-- (docs/design/m4b-images.md, section 1, D-261208-107). Only a write counts them, for a page its writer reads
+-- whole, since a reader who is not O of a page reads only some of its link rows.
 create or replace function hoard_page_bytes(page uuid) returns int language sql stable
   as $$ select (octet_length(p.body::text)
               + coalesce((select sum(octet_length(f.value::text)) from public.page_fields f where f.page_id = p.id), 0)
               + coalesce((select sum(octet_length(l.sentence) + 256) from public.page_links l
-                           where l.source_page_id = p.id), 0))::int
+                           where l.source_page_id = p.id), 0)
+              + coalesce((select count(*) * 128 from public.asset_uses u where u.page_id = p.id), 0))::int
           from public.pages p where p.id = page $$;
 -- Moves a page's change of counted bytes into its writers' row, in the writer's transaction, except in the
 -- cascade of an account's or a campaign's deletion, which deletes that row (D-261202-29). The app's role may
@@ -998,6 +1064,252 @@ drop trigger if exists pages_readers_players on pages;
 create trigger pages_readers_players before insert or update of readers, campaign_id on pages
   for each row execute function hoard_check_readers();
 
+-- Images' row-level security (docs/design/m4b-images.md, section 2 and Appendix B). An image serves to a writer
+-- of its budget, as O reads them, and to a member who reads a page that uses it (I, D-261208-109). A use follows
+-- its page: R to read it, W to write it, and only an image of the page's own budget (D-261208-110). Only the
+-- triggers below change an image's counts and budgets, and only the sweep, the purge and the cascades of a
+-- campaign's or an account's deletion delete one.
+
+alter table assets enable row level security;
+-- I. The use is read under asset_uses' own policy, its page's R, so a use on a page the viewer cannot read, in
+-- the trash for a reader, of a departed owner or hidden again, counts for nothing. Every clause reads the viewer
+-- functions or the preview as R does, so Preview as reads images as the previewed Player or the party.
+drop policy if exists assets_read on assets;
+create policy assets_read on assets for select using (
+  campaign_id = (select hoard_campaign_id())
+  and ((owner_id is null and (select hoard_viewer_role()) = 'dm')
+    or (owner_id = (select hoard_account_id()) and (select hoard_preview()) = ''
+        and (select hoard_role(hoard_campaign_id())) is not null)
+    or exists (select 1 from asset_uses u where u.campaign_id = assets.campaign_id and u.asset_id = assets.id)));
+-- A writer of its budget, as themselves: a DM for the DMs', or the actor for their own while they own an only-me
+-- page here, so a Player and a promoted DM add to their own pages and a Viewer to none.
+drop policy if exists assets_make on assets;
+create policy assets_make on assets for insert with check (
+  campaign_id = (select hoard_campaign_id()) and (select hoard_can_write()) and created_by = (select hoard_account_id())
+  and ((owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
+    or (owner_id = (select hoard_account_id()) and (select hoard_owns_only_me()))));
+
+-- Whether an image is of a page's own budget, for uses_make, which cannot read assets under I: I reads asset_uses,
+-- and Postgres refuses that as infinite recursion. The app's role may call it directly, so it answers true only to a
+-- writer of that budget in the scope's open campaign with no preview, and false for everything else.
+create or replace function hoard_image_in_budget(image uuid, page_owner uuid) returns boolean language sql stable security definer
+  set search_path = pg_catalog, public, pg_temp
+  as $$ select coalesce(public.hoard_can_write() and public.hoard_preview() = ''
+           and ((page_owner is null and public.hoard_role(public.hoard_campaign_id()) = 'dm')
+             or page_owner = public.hoard_account_id())
+           and exists (select 1 from public.assets a where a.id = image and a.campaign_id = public.hoard_campaign_id()
+                         and a.owner_id is not distinct from page_owner), false) $$;
+
+alter table asset_uses enable row level security;
+drop policy if exists uses_read on asset_uses;
+create policy uses_read on asset_uses for select using (
+  campaign_id = (select hoard_campaign_id())
+  and exists (select 1 from pages p where p.campaign_id = asset_uses.campaign_id and p.id = asset_uses.page_id));
+-- Its page's W, and an image of the page's own budget (D-261208-110).
+drop policy if exists uses_make on asset_uses;
+create policy uses_make on asset_uses for insert with check (
+  campaign_id = (select hoard_campaign_id())
+  and exists (select 1 from pages p where p.campaign_id = asset_uses.campaign_id and p.id = asset_uses.page_id
+                and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+                and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
+                  or p.owner_id = (select hoard_account_id()))
+                and hoard_image_in_budget(asset_uses.asset_id, p.owner_id)));
+drop policy if exists uses_delete on asset_uses;
+create policy uses_delete on asset_uses for delete using (
+  campaign_id = (select hoard_campaign_id())
+  and exists (select 1 from pages p where p.campaign_id = asset_uses.campaign_id and p.id = asset_uses.page_id
+                and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+                and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
+                  or p.owner_id = (select hoard_account_id()))));
+
+-- Each budget is read only by its writers, as page_bytes is, so no refusal depends on images its asker cannot read.
+alter table image_bytes enable row level security;
+drop policy if exists image_bytes_read on image_bytes;
+create policy image_bytes_read on image_bytes for select using (
+  campaign_id = (select hoard_campaign_id())
+  and ((owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
+    or (owner_id = (select hoard_account_id()) and (select hoard_role(hoard_campaign_id())) is not null)));
+
+-- No policy and no grant: only the delete triggers write it and the purge definers read it.
+alter table image_files_gone enable row level security;
+
+-- Moves an image's counted bytes into its budget's row, in the writer's transaction, except in the cascade of an
+-- account's or a campaign's deletion, which deletes that row. It runs as the owner on the row it is given, so it
+-- refuses any table but assets before it reads that row, and the app's role may not execute it.
+create or replace function hoard_image_bytes_moved() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+declare
+  a public.assets;
+  delta bigint;
+begin
+  if tg_relid is distinct from 'public.assets'::regclass then
+    raise exception 'hoard_image_bytes_moved() runs only as the trigger on assets' using errcode = 'insufficient_privilege';
+  end if;
+  if tg_op = 'DELETE' then
+    a := old;
+    delta := -old.bytes;
+  else
+    a := new;
+    delta := new.bytes;
+  end if;
+  if exists (select 1 from public.campaigns where id = a.campaign_id)
+     and (a.owner_id is null or exists (select 1 from public.users where id = a.owner_id)) then
+    insert into public.image_bytes as b (campaign_id, owner_id, bytes) values (a.campaign_id, a.owner_id, delta)
+      on conflict (campaign_id, owner_id) do update set bytes = b.bytes + excluded.bytes;
+  end if;
+  return null;
+end $$;
+drop trigger if exists assets_bytes_moved on assets;
+create trigger assets_bytes_moved after insert or delete on assets
+  for each row execute function hoard_image_bytes_moved();
+
+-- Queues a deleted image's files for the mover (section 5.10), in the deleting transaction, so only a deletion that
+-- committed is ever moved. In a campaign's deletion the campaign's own trigger queues its folder instead.
+create or replace function hoard_image_gone() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+begin
+  if tg_relid is distinct from 'public.assets'::regclass then
+    raise exception 'hoard_image_gone() runs only as the trigger on assets' using errcode = 'insufficient_privilege';
+  end if;
+  if exists (select 1 from public.campaigns where id = old.campaign_id) then
+    insert into public.image_files_gone (campaign_id, id, pipeline, phone) values (old.campaign_id, old.id, old.pipeline, old.phone)
+      on conflict (campaign_id, id) do nothing;
+  end if;
+  return null;
+end $$;
+drop trigger if exists assets_gone on assets;
+create trigger assets_gone after delete on assets for each row execute function hoard_image_gone();
+
+-- A deleted campaign's files go as one folder, so its images' own rows in the queue give way to one row for it.
+create or replace function hoard_campaign_images_gone() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+begin
+  if tg_relid is distinct from 'public.campaigns'::regclass then
+    raise exception 'hoard_campaign_images_gone() runs only as the trigger on campaigns' using errcode = 'insufficient_privilege';
+  end if;
+  delete from public.image_files_gone where campaign_id = old.id;
+  insert into public.image_files_gone (campaign_id) values (old.id) on conflict (campaign_id, id) do nothing;
+  return null;
+end $$;
+drop trigger if exists campaign_images_gone on campaigns;
+create trigger campaign_images_gone after delete on campaigns for each row execute function hoard_campaign_images_gone();
+
+-- Counts an image's uses under its row's lock, and marks when it last lost one (section 6, rule 2). A use whose
+-- image a cascade already deleted updates nothing.
+create or replace function hoard_image_use_counted() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+begin
+  if tg_relid is distinct from 'public.asset_uses'::regclass then
+    raise exception 'hoard_image_use_counted() runs only as the trigger on asset_uses' using errcode = 'insufficient_privilege';
+  end if;
+  if tg_op = 'INSERT' then
+    update public.assets set uses = uses + 1, unused_since = null where id = new.asset_id;
+  else
+    update public.assets set uses = uses - 1, unused_since = case when uses = 1 then now() else unused_since end
+     where id = old.asset_id;
+  end if;
+  return null;
+end $$;
+drop trigger if exists asset_use_counted on asset_uses;
+create trigger asset_use_counted after insert or delete on asset_uses
+  for each row execute function hoard_image_use_counted();
+
+-- Before a page's delete, its images' rows in ID order, so Delete now, the purge and every cascade take them in the
+-- order a save does (section 6, rule 1). Its name sorts after page_deleting, so the history total is locked first
+-- (rule 6).
+create or replace function hoard_lock_page_images() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+begin
+  if tg_relid is distinct from 'public.pages'::regclass then
+    raise exception 'hoard_lock_page_images() runs only as the trigger on pages' using errcode = 'insufficient_privilege';
+  end if;
+  perform 1 from public.assets a
+   where a.id in (select u.asset_id from public.asset_uses u where u.page_id = old.id)
+   order by a.id for no key update;
+  return old;
+end $$;
+drop trigger if exists page_deleting_images on pages;
+create trigger page_deleting_images before delete on pages for each row execute function hoard_lock_page_images();
+
+-- For a save and Duplicate: the given images of budgets the caller writes, locked in ID order before any use changes,
+-- since the app's role may not lock assets rows itself. It answers how many it locked.
+create or replace function hoard_lock_images(images uuid[]) returns int language plpgsql volatile security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+declare
+  n int;
+begin
+  if public.hoard_preview() <> '' or not public.hoard_can_write() then
+    return 0;
+  end if;
+  perform 1 from public.assets a
+   where a.campaign_id = public.hoard_campaign_id() and a.id = any(images)
+     and ((a.owner_id is null and public.hoard_role(a.campaign_id) = 'dm') or a.owner_id = public.hoard_account_id())
+   order by a.id for no key update;
+  get diagnostics n = row_count;
+  return n;
+end $$;
+
+-- A reused image's 48 hours start again (section 5.2), for a writer of its budget in an open campaign.
+create or replace function hoard_keep_image(image uuid) returns boolean language plpgsql volatile security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+begin
+  update public.assets a set unused_since = now()
+   where a.id = image and a.campaign_id = public.hoard_campaign_id() and a.uses = 0
+     and public.hoard_can_write() and public.hoard_preview() = ''
+     and ((a.owner_id is null and public.hoard_role(a.campaign_id) = 'dm') or a.owner_id = public.hoard_account_id());
+  return found;
+end $$;
+
+-- One campaign's sweep (section 5.10), with no scope, under the campaign's lock taken exclusively before any row:
+-- at most 1,000 images unused for 48 hours, and the budgets of departed owners left at 0. It answers each image it
+-- deleted with what names its files, which its trigger also queued, and its counted bytes for the log line. A null
+-- campaign, or a caller in a scope, touches nothing.
+create or replace function hoard_sweep_images(c uuid) returns table (image_id uuid, pipeline int, phone boolean, bytes int)
+  language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+begin
+  if c is null or public.hoard_account_id() is not null then
+    return;
+  end if;
+  perform pg_advisory_xact_lock(public.hoard_campaign_lock(c));
+  return query
+    delete from public.assets a where a.id in (
+      select x.id from public.assets x
+       where x.campaign_id = c and x.uses = 0 and x.unused_since < now() - interval '48 hours'
+       order by x.id limit 1000)
+    returning a.id, a.pipeline, a.phone, a.bytes;
+  delete from public.image_bytes b where b.campaign_id = c and b.owner_id is not null and b.bytes = 0
+     and not exists (select 1 from public.campaign_members m where m.campaign_id = c and m.account_id = b.owner_id);
+end $$;
+
+-- The mover's queue, with no scope: a campaign's folder first, then at most 1,000 files, and the rows it moved,
+-- the folder's by a null list.
+create or replace function hoard_files_gone(c uuid) returns table (image_id uuid, pipeline int, phone boolean)
+  language sql stable security definer set search_path = pg_catalog, public, pg_temp
+  as $$ select g.id, g.pipeline, g.phone from public.image_files_gone g
+         where public.hoard_account_id() is null and g.campaign_id = c
+         order by g.id nulls first limit 1000 $$;
+create or replace function hoard_files_moved(c uuid, images uuid[]) returns int language plpgsql volatile security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+declare
+  n int;
+begin
+  if c is null or public.hoard_account_id() is not null then
+    return 0;
+  end if;
+  delete from public.image_files_gone g where g.campaign_id = c and (g.id = any(images) or (g.id is null and images is null));
+  get diagnostics n = row_count;
+  return n;
+end $$;
+
+-- The orphan sweep's two questions, with no scope: which of a folder's image IDs, and which campaign folders,
+-- still have rows. Each answers only IDs the caller named.
+create or replace function hoard_image_rows(c uuid, ids uuid[]) returns setof uuid language sql stable security definer
+  set search_path = pg_catalog, public, pg_temp
+  as $$ select a.id from public.assets a where public.hoard_account_id() is null and a.campaign_id = c and a.id = any(ids) $$;
+create or replace function hoard_campaign_rows(ids uuid[]) returns setof uuid language sql stable security definer
+  set search_path = pg_catalog, public, pg_temp
+  as $$ select x.id from public.campaigns x where public.hoard_account_id() is null and x.id = any(ids) $$;
+
 -- Departures, held seats and the purge (docs/design/m3-pages.md, sections 5.10 and 5.11, Appendix D).
 
 -- Records a departure whenever a member row goes by a leave or a removal, never in the cascade of an account's
@@ -1062,6 +1374,8 @@ create or replace function hoard_held_seats() returns table (id uuid, display_na
 
 -- The hourly cleanup, with no scope: the campaigns with something to purge, in ascending ID order, then each in a
 -- transaction of its own, whose lock it takes before any row, so it never holds two campaigns' locks (section 6).
+-- Since milestone 4b that includes a campaign with an image no page has used for 48 hours or image files queued for
+-- the trash (docs/design/m4b-images.md, section 5.10).
 create or replace function hoard_purge_due() returns setof uuid language sql stable security definer
   set search_path = pg_catalog, public, pg_temp
   as $$ select campaign_id from public.pages where trashed_at < now() - interval '30 days'
@@ -1070,12 +1384,16 @@ create or replace function hoard_purge_due() returns setof uuid language sql sta
                where d.freed_at is not null or d.departed_at < now() - interval '30 days'
                   or exists (select 1 from public.campaign_members m
                               where m.campaign_id = d.campaign_id and m.account_id = d.account_id)
+        union select campaign_id from public.assets where unused_since < now() - interval '48 hours'
+        union select campaign_id from public.image_files_gone
         order by 1 $$;
 
 -- One campaign's purge, under its lock, taken exclusively before any row: pages trashed over 30 days ago, archived
 -- campaigns included, the only-me pages of departures freed or over 30 days old, those departures once their pages
 -- are gone, departures of members again, and link rows detached over 30 days ago, with their pages' counted bytes
--- set again. It never deletes the pages of an account that is a member, whatever departure names it, since only-me
+-- set again. Once a departure's row is gone, its owner's images go in the same transaction, with no 48 hours, so a
+-- departure's images leave the campaign's bound when its row does (docs/design/m4b-images.md, section 5.9). It
+-- never deletes the pages or images of an account that is a member, whatever departure names it, since only-me
 -- pages never go for a departure while their owner is a member (D-261202-40). At most 1,000 pages and 5,000 detached
 -- link rows a call, and the cleanup calls again while either count is full (M3-ASTRA-12, SEC-13). A null campaign
 -- touches nothing.
@@ -1103,7 +1421,16 @@ begin
   delete from public.page_owner_departures d where d.campaign_id = c
      and (d.freed_at is not null or d.departed_at < now() - interval '30 days')
      and not exists (select 1 from public.pages p where p.campaign_id = c and p.audience = 'author' and p.owner_id = d.account_id);
+  perform 1 from public.assets a where a.campaign_id = c and a.owner_id is not null
+     and not exists (select 1 from public.campaign_members m where m.campaign_id = c and m.account_id = a.owner_id)
+     and not exists (select 1 from public.page_owner_departures d where d.campaign_id = c and d.account_id = a.owner_id)
+   order by a.id for no key update;
+  delete from public.assets a where a.campaign_id = c and a.owner_id is not null
+     and not exists (select 1 from public.campaign_members m where m.campaign_id = c and m.account_id = a.owner_id)
+     and not exists (select 1 from public.page_owner_departures d where d.campaign_id = c and d.account_id = a.owner_id);
   delete from public.page_bytes b where b.campaign_id = c and b.owner_id is not null and b.bytes = 0
+     and not exists (select 1 from public.campaign_members m where m.campaign_id = c and m.account_id = b.owner_id);
+  delete from public.image_bytes b where b.campaign_id = c and b.owner_id is not null and b.bytes = 0
      and not exists (select 1 from public.campaign_members m where m.campaign_id = c and m.account_id = b.owner_id);
   with gone as (delete from public.page_links where (source_page_id, id) in (
                   select l.source_page_id, l.id from public.page_links l
@@ -1116,8 +1443,9 @@ begin
   return next;
 end $$;
 
--- The campaigns whose pages, counted bytes or history name an account, as an only-me page's owner, a page's maker,
--- who moved it to the trash or who changed an audience: every campaign whose rows the account's deletion writes,
+-- The campaigns whose pages, counted bytes, history or images name an account, as an only-me page's owner, a page's
+-- maker, who moved it to the trash, who changed an audience, or an image's budget or maker (docs/design/m4b-images.md,
+-- section 6, rule 6): every campaign whose rows the account's deletion writes,
 -- so the deletion locks them all first, in ascending order beside its memberships and departures, and never
 -- crosses the purge (M3F-SEC-01) or a change of history there (docs/design/m4-audiences.md, OPUS-34). Row-level
 -- security hides a former campaign's pages and history, so this reads them as the owner, answering campaign IDs
@@ -1132,6 +1460,9 @@ create or replace function hoard_named_campaigns(account uuid) returns setof uui
          where (account = public.hoard_account_id() or session_user = current_user) is true and b.owner_id = account
         union select r.campaign_id from public.reveals r
          where (account = public.hoard_account_id() or session_user = current_user) is true and r.by_id = account
+        union select a.campaign_id from public.assets a
+         where (account = public.hoard_account_id() or session_user = current_user) is true
+           and (a.owner_id = account or a.created_by = account)
         order by 1 $$;
 
 -- The app's grants, by the role's name. The definer functions are granted the same way.
@@ -1166,13 +1497,23 @@ begin
   execute format('revoke all on reveals, history_bytes from %I', app);
   execute format('grant select, insert (campaign_id, page_id, id, item, from_audience, from_readers, to_audience, to_readers, by_id, seq) '
                  'on reveals to %I', app);
+  -- An image is inserted whole and never changed or deleted by the app's role: its counts move by the use trigger
+  -- and hoard_keep_image(), and only the sweep, the purge and the cascades delete one. Uses are inserted and
+  -- deleted whole. Only the triggers write the budgets and the queue (docs/design/m4b-images.md, section 2).
+  execute format('revoke all on assets, asset_uses, image_bytes, image_files_gone from %I', app);
+  execute format('grant select, insert (campaign_id, id, owner_id, sha256, pipeline, width, height, phone, still, bytes, created_by) '
+                 'on assets to %I', app);
+  execute format('grant select, insert (campaign_id, page_id, asset_id), delete on asset_uses to %I', app);
+  execute format('grant select on image_bytes to %I', app);
   foreach f in array array['hoard_account_id()', 'hoard_campaign_id()', 'hoard_campaign_lock(uuid)', 'hoard_role(uuid)',
                            'hoard_campaign_unclaimed(uuid)', 'hoard_invite_preview(bytea, boolean)', 'hoard_redeem_invite(bytea, boolean, uuid, int)',
                            'hoard_redeem_signup_invite(bytea, int)', 'hoard_invite_live(uuid)', 'hoard_signup_invite_preview(bytea)',
                            'hoard_prune_campaign_invites()', 'hoard_can_write()', 'hoard_page_cap_lock(uuid, uuid)',
                            'hoard_page_bytes(uuid)', 'hoard_free_seat(uuid)', 'hoard_held_seats()', 'hoard_purge_due()',
                            'hoard_purge_campaign(uuid)', 'hoard_named_campaigns(uuid)', 'hoard_preview()', 'hoard_viewer_id()',
-                           'hoard_viewer_role()', 'hoard_owns_only_me()'] loop
+                           'hoard_viewer_role()', 'hoard_owns_only_me()', 'hoard_image_in_budget(uuid, uuid)',
+                           'hoard_lock_images(uuid[])', 'hoard_keep_image(uuid)', 'hoard_sweep_images(uuid)', 'hoard_files_gone(uuid)',
+                           'hoard_files_moved(uuid, uuid[])', 'hoard_image_rows(uuid, uuid[])', 'hoard_campaign_rows(uuid[])'] loop
     execute format('revoke all on function %s from public', f);
     execute format('grant execute on function %s to %I', f, app);
   end loop;
@@ -1180,7 +1521,9 @@ begin
   -- role could attach it to a temporary table of its own and run it as the owner on rows it made up. The
   -- revoke names the role too, since milestone 2's schema granted it hoard_keep_a_dm().
   foreach f in array array['hoard_keep_a_dm()', 'hoard_page_bytes_moved()', 'hoard_record_departure()', 'hoard_forget_reader()',
-                           'hoard_trim_history()', 'hoard_history_gone()', 'hoard_lock_history()', 'hoard_check_readers()'] loop
+                           'hoard_trim_history()', 'hoard_history_gone()', 'hoard_lock_history()', 'hoard_check_readers()',
+                           'hoard_image_bytes_moved()', 'hoard_image_gone()', 'hoard_campaign_images_gone()',
+                           'hoard_image_use_counted()', 'hoard_lock_page_images()'] loop
     execute format('revoke all on function %s from public, %I', f, app);
   end loop;
   revoke all on function hoard_join_campaign(uuid, uuid, int) from public;

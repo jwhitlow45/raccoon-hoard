@@ -434,7 +434,8 @@ You can set them in `.env`, then recreate the containers with
 | `PAGE_BYTES_PER_PLAYER` | how many bytes of text each member's only-me pages hold in one campaign, the trash included, from 1 MiB to 1 GiB (`1073741824`). 2 MiB (`2097152`) by default |
 | `DATABASE_DISK_DIR` | a folder on the disk that holds the database. Unset, the app's own folder, which is right while both share one disk. A folder the server cannot read stops the start |
 
-A page's bytes are its text, its fields and its links, counted as stored.
+A page's bytes are its text, its fields and its links, counted as stored,
+and 128 bytes for each image it shows.
 A change that makes a page larger is refused once its writers' pages are
 past their limit, and one that makes it smaller always saves. Lowering a
 limit deletes nothing. A campaign's page text is bounded by
@@ -464,8 +465,9 @@ after each start, the server deletes for good the pages that have been in
 the trash for 30 days, archived campaigns included, the links a save
 dropped 30 days ago, and the only-me pages of members who left or were
 removed 30 days ago, or sooner once their seat was freed, by a DM's
-**Free this seat now** or by the box in **Leave campaign**. It never
-deletes the pages of someone who is a member again. It works one
+**Free this seat now** or by the box in **Leave campaign**, with the
+images they added to their own pages. It never deletes the pages or
+images of someone who is a member again. It works one
 campaign at a time, at most 1,000 pages and 5,000 links in one
 transaction, and goes on until nothing is due, so a server that was down
 for a while catches up in one run. It writes `pages purged` with
