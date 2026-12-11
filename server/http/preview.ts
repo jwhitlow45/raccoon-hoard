@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type pg from "pg";
 import type { Role } from "#shared/campaigns.ts";
+import { IMAGE_PREVIEW_QUERY } from "#shared/images.ts";
 import { PREVIEW_HEADER, PREVIEW_PARTY } from "#shared/preview.ts";
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
@@ -45,6 +46,15 @@ export const PREVIEW_ROUTES: ReadonlySet<string> = new Set([
   "HEAD /api/campaigns/:id/pages/:pageId/linked-from",
 ]);
 
+/**
+ * The image route, the one route that takes its preview from its
+ * `preview` query, since an `<img>` sends no header of its own
+ * (docs/design/m4b-images.md, section 4, D-261208-117), each GET with its
+ * HEAD. The header there, and the query on any other route, answer `400
+ * previewing`.
+ */
+export const QUERY_PREVIEW_ROUTES: ReadonlySet<string> = new Set(["GET /api/campaigns/:id/images/:imageId/:size", "HEAD /api/campaigns/:id/images/:imageId/:size"]);
+
 /** Each request's preview, as the hook read it, by request, so it lives exactly as long as the request. */
 const previews = new WeakMap<FastifyRequest, string>();
 
@@ -54,12 +64,27 @@ const previews = new WeakMap<FastifyRequest, string>();
  * limiter, so a refused preview spends a request like any other. The
  * value is read in lower case, so an upper-case ID reads as the same
  * account, and checked only once the route's transaction knows who asks.
+ * On the image route the preview comes from the `preview` query alone,
+ * which must be one string that is not empty, so a malformed one is never
+ * served as an ordinary request.
  */
 export function registerPreview(app: FastifyInstance): void {
   app.addHook("onRequest", async (req) => {
     const raw = req.headers[PREVIEW_HEADER];
+    const query = req.query as Record<string, unknown> | undefined;
+    const asked = query !== undefined && Object.hasOwn(query, IMAGE_PREVIEW_QUERY);
+    const route = `${req.method} ${req.routeOptions.url ?? ""}`;
+    if (QUERY_PREVIEW_ROUTES.has(route)) {
+      if (raw !== undefined) throw new HttpError(400, "previewing");
+      if (!asked) return;
+      const value = query[IMAGE_PREVIEW_QUERY];
+      if (typeof value !== "string" || value === "") throw new HttpError(400, "previewing");
+      previews.set(req, value.toLowerCase());
+      return;
+    }
+    if (asked) throw new HttpError(400, "previewing");
     if (raw === undefined) return;
-    if (!PREVIEW_ROUTES.has(`${req.method} ${req.routeOptions.url ?? ""}`)) throw new HttpError(400, "previewing");
+    if (!PREVIEW_ROUTES.has(route)) throw new HttpError(400, "previewing");
     // Node joins a header sent twice, which then names no account.
     previews.set(req, (Array.isArray(raw) ? raw.join(", ") : raw).toLowerCase());
   });

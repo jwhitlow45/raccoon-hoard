@@ -13,6 +13,9 @@ dist/
 .env.local
 .env.*.local
 
+# development images, IMAGE_DIR's default outside the container
+/data/
+
 # test and tool output, the browser tests' screenshots included
 test-results/
 *.log

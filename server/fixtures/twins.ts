@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { deflateSync } from "node:zlib";
 import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from "fastify";
 import type pg from "pg";
 import { nameKeys, PAGE_SESSION_HEADER, PURGE_DAYS } from "#shared/pages.ts";
@@ -7,7 +11,9 @@ import { PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
 import { PREVIEW_HEADER, PREVIEW_PARTY } from "#shared/preview.ts";
 import { buildApp } from "../app.ts";
 import { loadConfig } from "../config.ts";
-import { freshIp, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool, type SeedPage, type SeedWorld } from "../itesting.ts";
+import { storedImagePaths } from "../images/paths.ts";
+import { ihdr, pngOf } from "../images/testing.ts";
+import { freshIp, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool, type SeedImage, type SeedPage, type SeedWorld } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
 /*
@@ -70,6 +76,9 @@ export const TWIN_ROUTES = [
   "HEAD /api/campaigns/:id/pages/:pageId/history",
   "GET /api/campaigns/:id/who-knows-what",
   "HEAD /api/campaigns/:id/who-knows-what",
+  "POST /api/campaigns/:id/pages/:pageId/images",
+  "GET /api/campaigns/:id/images/:imageId/:size",
+  "HEAD /api/campaigns/:id/images/:imageId/:size",
 ] as const;
 export type TwinRoute = (typeof TWIN_ROUTES)[number];
 
@@ -225,6 +234,43 @@ const HISTORY: ReadonlyArray<readonly [string, Account, string, Account[], strin
 ];
 
 /**
+ * Images of each budget (docs/design/m4b-images.md, sections 1 and 2): the
+ * DMs' used on party, DM, chosen and trashed pages and one unused, each
+ * member's own used on their only-me page or unused, a departed Player's,
+ * and the other campaign's, so I decides each viewer's reads differently.
+ * The uses name pages of the image's own budget, as a save makes them.
+ */
+const IMAGES: ReadonlyArray<{ name: string; campaign?: "c2"; owner?: Account; uses: string[] }> = [
+  { name: "dmParty", uses: ["party1", "partyLore"] },
+  { name: "dmHidden", uses: ["dms1"] },
+  { name: "dmUnused", uses: [] },
+  { name: "dmChosen", uses: ["chosenB"] },
+  { name: "dmTrash", uses: ["partyTrash"] },
+  { name: "breeOwn", owner: "bree", uses: ["bree1"] },
+  { name: "breeUnused", owner: "bree", uses: [] },
+  { name: "corinOwn", owner: "corin", uses: ["corin1"] },
+  { name: "wrenOwn", owner: "wren", uses: ["wren1"] },
+  { name: "valeOwn", owner: "vale", uses: [] },
+  { name: "leeOwn", owner: "lee", uses: ["lee1"] },
+  { name: "c2Party", campaign: "c2", uses: ["c2party"] },
+  { name: "c2Dms", campaign: "c2", uses: ["c2dms"] },
+  { name: "c2Ash", campaign: "c2", owner: "ash", uses: ["c2ash"] },
+];
+
+/** A PNG of one pixel of a seeded color, made by hand, which the decoder reads as it reads any upload. */
+function pixelPng(rand: Rand): Buffer {
+  const rgb = [0, 1, 2].map(() => Math.floor(rand() * 256));
+  return pngOf([
+    { type: "IHDR", data: ihdr(1, 1) },
+    { type: "IDAT", data: deflateSync(Buffer.from([0, ...rgb])) },
+    { type: "IEND", data: Buffer.alloc(0) },
+  ]);
+}
+
+/** The counted bytes of an image whose files take `blocks` 4 KiB blocks, with its row's 1 KiB. */
+const counted = (blocks: number) => blocks * 4_096 + 1_024;
+
+/**
  * The viewers, each a member of every role, one who left and no session,
  * and a DM who previews Bree and one who previews the party
  * (docs/design/m4-audiences.md, section 5.4), whose every request carries
@@ -287,10 +333,13 @@ export type TwinCase = {
   other: string;
   pages: Readonly<Record<string, string>>;
   accounts: Readonly<Record<Account, string>>;
+  images: Readonly<Record<string, string>>;
+  /** PNGs the run uploads, base64: the bytes of `dmHidden`, the DMs' image only a DM page uses, and one no world holds. */
+  uploads: { hidden: string; fresh: string[] };
 };
 
-/** Enough sessions that none passes `page:writes`' 120 a minute, with each page's sharing among its writes. */
-const WRITE_DEVICES = 5;
+/** Enough sessions that none passes `page:writes` 120 a minute, with each page's sharing and uploads among its writes. */
+const WRITE_DEVICES = 6;
 
 const text = (t: string) => ({ type: "text", text: t });
 const mention = (link: string) => ({ type: "pageMention", attrs: { link, text: "a link" } });
@@ -312,7 +361,7 @@ function statuses(type: PageType): string[] {
 /** The world one viewer is tested in, with that viewer's devices. Mention labels and place texts are neutral, as a writer may type anything there. */
 export function buildCase(name: ViewerName, rand: Rand): TwinCase {
   const accounts = Object.fromEntries(ACCOUNTS.map((a) => [a, randomUUID()])) as Record<Account, string>;
-  const world: SeedWorld = { accounts: [], sessions: [], campaigns: [], members: [], departures: [], pages: [], fields: [], links: [], reveals: [] };
+  const world: SeedWorld = { accounts: [], sessions: [], campaigns: [], members: [], departures: [], pages: [], fields: [], links: [], reveals: [], images: [], uses: [] };
   for (const a of ACCOUNTS) world.accounts.push({ id: accounts[a], email: `${a}-${tag()}@example.com`, displayName: `${a[0]!.toUpperCase()}${a.slice(1)} ${tag()}` });
   const campaigns = { c: randomUUID(), c2: randomUUID() };
   world.campaigns.push({ id: campaigns.c, name: `Twin campaign ${tag()}`, createdBy: accounts.ash, createdAt: minute(0) });
@@ -384,6 +433,36 @@ export function buildCase(name: ViewerName, rand: Rand): TwinCase {
     });
   }
 
+  const hiddenPng = pixelPng(rand);
+  const fresh: string[] = [];
+  while (fresh.length < PAGES.length) {
+    const png = pixelPng(rand).toString("base64");
+    if (png !== hiddenPng.toString("base64") && !fresh.includes(png)) fresh.push(png);
+  }
+  const images = Object.fromEntries(IMAGES.map((i) => [i.name, randomUUID()])) as Record<string, string>;
+  for (const [i, spec] of IMAGES.entries()) {
+    const campaign = campaigns[spec.campaign ?? "c"];
+    const width = 1 + Math.floor(rand() * 2_048);
+    const height = 1 + Math.floor(rand() * 2_048);
+    const phone = width > 1_024 || height > 1_024;
+    world.images!.push({
+      id: images[spec.name]!,
+      campaign,
+      owner: spec.owner ? accounts[spec.owner] : null,
+      sha256: spec.name === "dmHidden" ? createHash("sha256").update(hiddenPng).digest("hex") : randomBytes(32).toString("hex"),
+      width,
+      height,
+      phone,
+      still: rand() < 0.3,
+      bytes: counted(1 + Math.floor(rand() * 4) + (phone ? 1 : 0)),
+      createdBy: accounts[spec.owner ?? (spec.campaign ? "kit" : "ash")],
+      createdAt: minute(30 + i),
+      unusedSince: minute(60 + i),
+      file: randomBytes(64 + Math.floor(rand() * 512)).toString("base64"),
+    });
+    for (const page of spec.uses) world.uses!.push({ campaign, page: pages[page]!, image: images[spec.name]! });
+  }
+
   const preview = name === "ashAsBree" ? accounts.bree : name === "ashAsParty" ? PREVIEW_PARTY : null;
   const account = name === "none" ? null : name === "ashAsBree" || name === "ashAsParty" ? accounts.ash : accounts[name];
   const reader: Reader = preview === null ? account : { dm: accounts.ash, campaign: campaigns.c, as: preview === PREVIEW_PARTY ? null : preview };
@@ -395,7 +474,16 @@ export function buildCase(name: ViewerName, rand: Rand): TwinCase {
   };
   const reads = device();
   const writes = Array.from({ length: WRITE_DEVICES }, device);
-  return { world, viewer: { name, label: VIEWER_LABELS[name], account, reader, reads, writes }, campaign: campaigns.c, other: campaigns.c2, pages, accounts };
+  return {
+    world,
+    viewer: { name, label: VIEWER_LABELS[name], account, reader, reads, writes },
+    campaign: campaigns.c,
+    other: campaigns.c2,
+    pages,
+    accounts,
+    images,
+    uploads: { hidden: hiddenPng.toString("base64"), fresh },
+  };
 }
 
 // The model: section 2's R, O and the link rows' filter, and the viewer functions of a preview.
@@ -450,6 +538,27 @@ const readsField = (w: SeedWorld, reader: Reader, f: SeedField) => {
 };
 const readsReveal = (w: SeedWorld, reader: Reader, r: SeedReveal) => roleOf(w, reader, r.campaign) === "dm";
 
+type SeedUse = NonNullable<SeedWorld["uses"]>[number];
+
+/**
+ * I (docs/design/m4b-images.md, section 2): a writer of the image's budget,
+ * the DMs for theirs by the viewer role and a member for their own outside
+ * a preview, or a reader of a page that uses it.
+ */
+export function readsImage(w: SeedWorld, reader: Reader, image: SeedImage): boolean {
+  const role = roleOf(w, reader, image.campaign);
+  if (role === null) return false;
+  if (image.owner === null && role === "dm") return true;
+  if (!isPreview(reader) && image.owner === reader) return true;
+  return (w.uses ?? []).some((u) => u.image === image.id && readsUse(w, reader, u));
+}
+
+/** A use, read under its page's R. */
+function readsUse(w: SeedWorld, reader: Reader, u: SeedUse): boolean {
+  const page = w.pages.find((p) => p.id === u.page);
+  return page !== undefined && readsPage(w, reader, page);
+}
+
 /** What an account reads of a world by the model. */
 export type Visible = {
   campaigns: SeedWorld["campaigns"];
@@ -460,6 +569,9 @@ export type Visible = {
   links: SeedLink[];
   reveals: SeedReveal[];
   bytes: Array<[string, number]>;
+  images: SeedImage[];
+  uses: SeedUse[];
+  imageBytes: Array<[string, number]>;
 };
 
 /** Every row of a world the account reads by the model, each table in a fixed order, with the budgets' rows it reads. */
@@ -473,6 +585,12 @@ export function visibleTo(w: SeedWorld, reader: Reader): Visible {
     const role = roleOf(w, account, p.campaign);
     if ((p.owner === null && role === "dm") || (p.owner !== null && p.owner === account && role !== null)) bytes.set(`${p.campaign} ${p.owner}`, (bytes.get(`${p.campaign} ${p.owner}`) ?? 0) + p.textBytes);
   }
+  // An image budget reads to its writers, by the account's own role.
+  const imageBytes = new Map<string, number>();
+  for (const i of w.images ?? []) {
+    const role = roleOf(w, account, i.campaign);
+    if ((i.owner === null && role === "dm") || (i.owner !== null && i.owner === account && role !== null)) imageBytes.set(`${i.campaign} ${i.owner}`, (imageBytes.get(`${i.campaign} ${i.owner}`) ?? 0) + i.bytes);
+  }
   return {
     campaigns: byId(w.campaigns.filter((c) => member(c.id))),
     members: w.members.filter((m) => member(m.campaign)),
@@ -484,6 +602,9 @@ export function visibleTo(w: SeedWorld, reader: Reader): Visible {
     // Only a write reads a budget, and every write meets the hook's `400 previewing` before it runs, so a preview's twins
     // may differ in the DM's budgets, as in the DM pages they hold past its cap.
     bytes: isPreview(reader) ? [] : [...bytes.entries()].sort(),
+    images: byId((w.images ?? []).filter((i) => readsImage(w, reader, i))),
+    uses: (w.uses ?? []).filter((u) => readsUse(w, reader, u)).sort((x, y) => (`${x.page} ${x.image}` < `${y.page} ${y.image}` ? -1 : 1)),
+    imageBytes: isPreview(reader) ? [] : [...imageBytes.entries()].sort(),
   };
 }
 
@@ -617,6 +738,50 @@ export function hiddenTwin(c: TwinCase, rand: Rand): SeedWorld {
     const own = b.pages.filter((p) => p.campaign === c.campaign && p.owner === player).length;
     for (let n = own; n <= TWIN_CAPS.PAGES_PER_PLAYER; n++) add(c.campaign, { type: "lore", owner: player, audience: "author", createdBy: player });
   }
+
+  // Images (docs/design/m4b-images.md, section 12, Twins): each one the viewer cannot read left out or changed, its bytes,
+  // sizes, digest, times and files, its uses on pages the viewer cannot read moved, and images only the twin holds,
+  // among them a DMs' one past the DMs' whole limit where the viewer is no DM, so an upload that counted the DMs'
+  // budget for a Player, or a reuse that looked past its own budget, answers otherwise in this twin alone.
+  const imageHidden = (i: SeedImage) => !readsImage(a, v, i);
+  const left = new Set((a.images ?? []).filter((i) => imageHidden(i) && rand() < 0.3).map((i) => i.id));
+  b.images = (b.images ?? []).filter((i) => !left.has(i.id));
+  b.uses = (b.uses ?? []).filter((u) => !left.has(u.image) && !gone.has(u.page));
+  const hiddenImage = (i: SeedImage) => {
+    i.sha256 = randomBytes(32).toString("hex");
+    i.width = 1 + Math.floor(rand() * 2_048);
+    i.height = 1 + Math.floor(rand() * 2_048);
+    i.phone = !i.phone;
+    i.still = !i.still;
+    // Nine digits, so a canary of its counted bytes cannot match by chance.
+    i.bytes = 100_000_000 + Math.floor(rand() * 900_000_000);
+    i.createdAt = minute(1_200);
+    i.unusedSince = minute(1_201);
+    i.file = randomBytes(64 + Math.floor(rand() * 512)).toString("base64");
+  };
+  for (const i of b.images) if (imageHidden(i)) hiddenImage(i);
+  const pagesOfBudget = (campaign: string, owner: string | null) => b.pages.filter((p) => p.campaign === campaign && p.owner === owner && !readsPage(b, v, p));
+  for (const i of b.images) {
+    if (!imageHidden(i) || rand() < 0.5) continue;
+    const page = pick(rand, [...pagesOfBudget(i.campaign, i.owner), null]);
+    if (page) {
+      b.uses = b.uses.filter((u) => u.image !== i.id);
+      b.uses.push({ campaign: i.campaign, page: page.id, image: i.id });
+    }
+  }
+  const only = (owner: string | null, page: SeedPage | null): void => {
+    const image: SeedImage = { id: randomUUID(), campaign: c.campaign, owner, sha256: "", width: 1, height: 1, phone: false, still: false, bytes: 1, createdBy: owner ?? c.accounts.wren, createdAt: minute(1_210), unusedSince: minute(1_211), file: "" };
+    hiddenImage(image);
+    b.images!.push(image);
+    if (page) b.uses!.push({ campaign: c.campaign, page: page.id, image: image.id });
+    assert.ok(!readsImage(b, v, image), "an image only the twin holds is one its viewer cannot read");
+  };
+  only(linker.owner, linker);
+  if (role !== "dm") {
+    only(null, null);
+    b.images.at(-1)!.bytes = 400 * MIB;
+  }
+  for (const player of players(c.campaign)) if (player !== me) only(player, null);
 
   // History, which only a campaign's DMs read.
   for (const campaign of [c.campaign, c.other]) {
@@ -786,6 +951,11 @@ export function canariesFor(worlds: readonly SeedWorld[], reader: Reader): Canar
       ids.set(r.at.toISOString(), "a history row's time");
     }
     for (const c of w.campaigns) if (roleOf(w, actorOf(reader), c.id) === null) text.set(c.name, "the name of a campaign it is no member of");
+    for (const i of w.images ?? []) {
+      if (readsImage(w, reader, i)) continue;
+      ids.set(i.id, "the ID of an image it cannot read");
+      if (i.bytes >= 100_000_000) text.set(String(i.bytes), "the counted bytes of an image it cannot read");
+    }
   }
   return { text, ids, readers };
 }
@@ -793,11 +963,12 @@ export function canariesFor(worlds: readonly SeedWorld[], reader: Reader): Canar
 // The twins' databases and apps.
 
 /** One twin: its scratch database, an owner's pool to seed it, the app's own pool, and an app that logs to a capture. */
-export type Twin = { url: string; owner: pg.Pool; pool: pg.Pool; app: FastifyInstance; log: LogCapture; drop: () => Promise<void> };
+export type Twin = { url: string; owner: pg.Pool; pool: pg.Pool; app: FastifyInstance; log: LogCapture; imageDir: string; drop: () => Promise<void> };
 
 /** A twin, or none: a setup that fails ends what it opened and drops its database, so no failed run leaves one behind. */
 export async function openTwin(): Promise<Twin> {
   const db = await scratchDatabase();
+  const imageDir = mkdtempSync(join(tmpdir(), "hoard-twin-images-"));
   let owner: pg.Pool | undefined;
   let pool: pg.Pool | undefined;
   try {
@@ -806,13 +977,14 @@ export async function openTwin(): Promise<Twin> {
     pool = testPool({ connectionString: db.url });
     const log = new LogCapture();
     const caps = Object.fromEntries(Object.entries(TWIN_CAPS).map(([k, v]) => [k, String(v)]));
-    const config = loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE, ...caps });
+    const config = loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE, IMAGE_DIR: imageDir, ...caps });
     const app = await buildApp({ config, pool, log, dist: null });
-    return { url: db.url, owner, pool, app, log, drop: db.drop };
+    return { url: db.url, owner, pool, app, log, imageDir, drop: db.drop };
   } catch (err) {
     await pool?.end();
     await owner?.end();
     await db.drop();
+    rmSync(imageDir, { recursive: true, force: true });
     throw err;
   }
 }
@@ -823,6 +995,18 @@ export async function closeTwin(t: Twin | undefined): Promise<void> {
   await t.pool.end();
   await t.owner.end();
   await t.drop();
+  rmSync(t.imageDir, { recursive: true, force: true });
+}
+
+/** Each seeded image's files under a twin's IMAGE_DIR: the full file as seeded, and a phone file of its first half. */
+export function writeImageFiles(t: Twin, w: SeedWorld): void {
+  for (const i of w.images ?? []) {
+    const paths = storedImagePaths(t.imageDir, { campaignId: i.campaign, id: i.id, pipeline: 1, phone: i.phone });
+    const full = Buffer.from(i.file, "base64");
+    mkdirSync(dirname(paths.full), { recursive: true });
+    writeFileSync(paths.full, full);
+    if (paths.phone) writeFileSync(paths.phone, full.subarray(0, Math.ceil(full.length / 2)));
+  }
 }
 
 // The run.
@@ -916,9 +1100,14 @@ export class TwinRun {
     const method = route.split(" ")[0] as InjectOptions["method"];
     const starts = await Promise.all([this.#start(0), this.#start(1)]);
     const step = this.#step++;
-    const payload = body === undefined ? undefined : JSON.stringify(body);
+    // An upload's body is the image's own bytes, the same to both twins.
+    const raw = body instanceof Upload ? body : null;
+    const payload = body === undefined || raw ? undefined : JSON.stringify(body);
     this.#used.add(device);
-    const [a, b] = await Promise.all([this.#a.app.inject(request(method, path, device, payload)), this.#b.app.inject(request(method, this.#toB(path), device, payload && this.#toB(payload)))]);
+    const [a, b] = await Promise.all([
+      this.#a.app.inject(raw ? upload(path, device, raw) : request(method, path, device, payload)),
+      this.#b.app.inject(raw ? upload(this.#toB(path), device, raw) : request(method, this.#toB(path), device, payload && this.#toB(payload))),
+    ]);
     const ends = await Promise.all([clock(this.#a.owner), clock(this.#b.owner)]);
     this.#windows[0].push([starts[0], ends[0]]);
     this.#windows[1].push([starts[1], ends[1]]);
@@ -1129,6 +1318,22 @@ function namesBaseHeld(where: string, { a, b }: { a: Res; b: Res }): void {
   }
 }
 
+/** An upload's body: an image's bytes and the type it is sent as. */
+export class Upload {
+  readonly bytes: Buffer;
+  readonly type: string;
+  constructor(bytes: Buffer, type = "image/png") {
+    this.bytes = bytes;
+    this.type = type;
+  }
+}
+
+/** An upload's request, as `request()` makes the rest, with the image's bytes and type. */
+function upload(path: string, device: Device, body: Upload): InjectOptions {
+  const options = request("POST", path, device);
+  return { ...options, headers: { ...options.headers, "content-type": body.type }, payload: body.bytes };
+}
+
 function request(method: InjectOptions["method"], path: string, device: Device, payload?: string): InjectOptions {
   const headers: Record<string, string> = { "sec-fetch-site": "same-origin" };
   if (payload !== undefined) headers["content-type"] = "application/json";
@@ -1240,6 +1445,43 @@ export async function sweep(run: TwinRun, c: TwinCase, b: SeedWorld, rand: Rand,
   };
 
   const between = opts.between ?? (async () => {});
+
+  // Images (docs/design/m4b-images.md, section 12, Twins): every image either twin holds, of both campaigns, a made-up
+  // one and one that is no ID, in each size, by the campaign's path and by the other's, and the images the run uploaded.
+  // An image's read takes a preview by its query, since an <img> sends no header, and the header there answers 400.
+  const imageReader: Device = v.reads.preview === undefined ? v.reads : { session: v.reads.session, ip: v.reads.ip };
+  const previewQuery = v.reads.preview === undefined ? "" : `?preview=${v.reads.preview}`;
+  const uploaded: string[] = [];
+  const imagesBoth = [...new Map([...(a.images ?? []), ...(b.images ?? [])].map((i) => [i.id, i])).values()];
+  const imageReads = async () => {
+    const read = (route: "GET" | "HEAD", campaign: string, id: string, size: string) =>
+      run.call(`${route} /api/campaigns/:id/images/:imageId/:size`, `/api/campaigns/${campaign}/images/${id}/${size}${previewQuery}`, imageReader);
+    if (v.reads.preview !== undefined) await run.call("GET /api/campaigns/:id/images/:imageId/:size", `/api/campaigns/${C}/images/${c.images.dmParty}/full`, v.reads);
+    if (narrow) {
+      for (const id of [c.images.dmParty!, c.images.dmHidden!, madeUp]) await read("GET", C, id, "full");
+      await read("HEAD", C, c.images.dmParty!, "full");
+      return;
+    }
+    for (const image of imagesBoth) {
+      for (const size of ["full", "phone"]) await read("GET", C, image.id, size);
+      if (image.campaign === C2) await read("GET", C2, image.id, "full");
+    }
+    for (const id of [...uploaded, madeUp, "not-an-id"]) for (const size of ["full", "phone"]) await read("GET", C, id, size);
+    await read("GET", C, c.images.dmParty!, "thumb");
+    for (const id of [c.images.dmParty!, c.images.breeOwn!, c.images.dmHidden!, ...uploaded.slice(0, 1)]) await read("HEAD", C, id, "phone");
+  };
+  // Uploads to a page: the bytes of the DMs' image only a DM page uses, which a writer of the DMs' budget reuses and
+  // anyone else adds anew in their own, whatever the twin holds, and a picture no world holds.
+  const hiddenPng = new Upload(Buffer.from(c.uploads.hidden, "base64"));
+  let freshUsed = 0;
+  const uploads = async (id: string) => {
+    const path = `/api/campaigns/${C}/pages/${id}/images`;
+    await run.call("POST /api/campaigns/:id/pages/:pageId/images", path, writer(), hiddenPng);
+    const fresh = c.uploads.fresh[freshUsed++ % c.uploads.fresh.length]!;
+    const { a: res } = await run.call("POST /api/campaigns/:id/pages/:pageId/images", path, writer(), new Upload(Buffer.from(fresh, "base64")));
+    if (res.statusCode === 200) uploaded.push(res.json<{ image: { id: string } }>().image.id);
+  };
+
   const reads = async (ids: readonly string[], first: boolean) => {
     const r = v.reads;
     for (const id of narrow ? [C] : [C, C2, madeUpCampaign]) await run.call("GET /api/campaigns/:id", `/api/campaigns/${id}`, r);
@@ -1279,6 +1521,7 @@ export async function sweep(run: TwinRun, c: TwinCase, b: SeedWorld, rand: Rand,
     for (const id of narrow ? [C] : [C, C2, madeUpCampaign]) await run.call("GET /api/campaigns/:id/trash", `/api/campaigns/${id}/trash`, r);
     await run.call("HEAD /api/campaigns/:id/trash", `/api/campaigns/${C}/trash`, r);
     if (!narrow) for (const id of ofC2) await run.call("GET /api/campaigns/:id/pages/:pageId", `/api/campaigns/${C2}/pages/${id}`, r);
+    await imageReads();
   };
 
   await reads(targets, true);
@@ -1341,6 +1584,7 @@ export async function sweep(run: TwinRun, c: TwinCase, b: SeedWorld, rand: Rand,
     });
     namesBaseHeld(`${v.label}: the run's own names base was refused on the second write to ${id}`, secondWrite);
     await run.call("POST /api/campaigns/:id/pages/:pageId/type", `/api/campaigns/${C}/pages/${id}/type`, writer(), { type: type === "person" ? "character" : type === "character" ? "person" : type === "lore" ? "handout" : "lore" });
+    await uploads(id);
     await run.call("DELETE /api/campaigns/:id/trash/:pageId", `/api/campaigns/${C}/trash/${id}`, writer());
     await run.call("DELETE /api/campaigns/:id/pages/:pageId", `/api/campaigns/${C}/pages/${id}`, writer());
     await run.call("POST /api/campaigns/:id/pages/:pageId/restore", `/api/campaigns/${C}/pages/${id}/restore`, writer());

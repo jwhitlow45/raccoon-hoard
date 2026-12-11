@@ -1,0 +1,271 @@
+import { fork, type ForkOptions } from "node:child_process";
+import { unlink } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import type { ImageFormat } from "./recognize.ts";
+import type { DecodeCode, DecodeReply, ProbeReply } from "./decoder.ts";
+import { ImageError } from "./errors.ts";
+import { tempFile } from "./paths.ts";
+import { ProcessingQueue } from "./queue.ts";
+
+/*
+ * The decoder's parent (docs/design/m4b-images.md, sections 5.4 and 6,
+ * D-261208-111): RaccoonVTT's queue in front of one child, which holds 8
+ * jobs counting the running one, so one runs and at most 7 wait. The child
+ * starts at the first image with an empty environment and ends after 5
+ * minutes idle. Each job has 30 seconds, its child's start included: past
+ * them the parent kills the child, answers `503 busy` with Retry-After 5,
+ * since the server may be the one that is slow, and the next job starts a
+ * new child. A child that ends during a job answers `422 bad_image` and
+ * logs `image decoder ended`. However a job ends, it is answered once, and
+ * its outputs are deleted unless it succeeded, so no temporary file
+ * outlives its job.
+ */
+
+/** The child's module. */
+export const DECODER_MODULE = fileURLToPath(new URL("./decoder.ts", import.meta.url));
+
+/** How long a job may take, its child's start included (section 5.4). */
+export const JOB_MS = 30_000;
+
+/** How long the child lives without a job. */
+export const IDLE_MS = 5 * 60_000;
+
+/** How long a client is asked to wait after a decode past its time. */
+export const SLOW_RETRY_SECONDS = 5;
+
+/** util-linux's prlimit, by its full path, since the child's empty environment holds no PATH to find it by. */
+export const PRLIMIT = "/usr/bin/prlimit";
+
+/** What the parent needs of a child process, which the tests stand in for. */
+export type DecoderChild = {
+  send(message: unknown): boolean;
+  kill(signal?: NodeJS.Signals): boolean;
+  on(event: "message", listener: (message: unknown) => void): unknown;
+  on(event: "exit", listener: (code: number | null, signal: NodeJS.Signals | null) => void): unknown;
+  on(event: "error", listener: (err: Error) => void): unknown;
+  removeAllListeners(): unknown;
+};
+
+export type StartChild = () => DecoderChild;
+
+/** Timers the parent uses, which the randomized test drives by hand. */
+export type Timers = { set(fn: () => void, ms: number): unknown; clear(handle: unknown): void };
+
+const REAL_TIMERS: Timers = {
+  set: (fn, ms) => {
+    const t = setTimeout(fn, ms);
+    t.unref();
+    return t;
+  },
+  clear: (handle) => clearTimeout(handle as NodeJS.Timeout),
+};
+
+export type DecoderLog = { warn(fields: Record<string, unknown>, msg: string): void };
+
+/** A decoded image: its format, the full file and the phone file in `tmp/`, now the caller's, and whether it had more than one frame. */
+export type Decoded = {
+  format: ImageFormat;
+  width: number;
+  height: number;
+  full: { path: string; bytes: number };
+  phone: { path: string; bytes: number } | null;
+  still: boolean;
+};
+
+/**
+ * Starts the child as `node server/images/decoder.ts`, with an empty
+ * environment, none of the server's own flags and nothing on its standard
+ * streams, so it holds no setting or secret and writes no line of its own.
+ * With `dataLimit`, through `prlimit` with `RLIMIT_DATA` set before node
+ * starts, so the header's read is under it too (D-261208-143).
+ */
+export function startDecoder(dataLimit: number | null = null, prlimit = PRLIMIT): DecoderChild {
+  const options: ForkOptions = { env: {}, stdio: ["ignore", "ignore", "ignore", "ipc"], serialization: "json" };
+  if (dataLimit === null) return fork(DECODER_MODULE, [], { ...options, execArgv: [] });
+  return fork(DECODER_MODULE, [], { ...options, execPath: prlimit, execArgv: [`--data=${dataLimit}`, "--", process.execPath] });
+}
+
+const REFUSALS: Readonly<Record<DecodeCode, () => ImageError>> = {
+  unsupported_type: () => new ImageError(415, "unsupported_type"),
+  unsupported_avif: () => new ImageError(422, "unsupported_avif"),
+  image_too_big: () => new ImageError(422, "image_too_big"),
+  bad_image: () => new ImageError(422, "bad_image"),
+  busy: () => new ImageError(503, "busy", { retryAfter: SLOW_RETRY_SECONDS }),
+};
+
+type Live = { child: DecoderChild; ready: Promise<void>; idle: unknown; ended: boolean };
+
+export class Decoder {
+  readonly queue: ProcessingQueue;
+  readonly #start: StartChild;
+  readonly #timers: Timers;
+  readonly #log: DecoderLog;
+  /** How long a job may take. Tests shorten it, and lengthen it again. */
+  jobMs: number;
+  readonly #idleMs: number;
+  #live: Live | null = null;
+  #nextId = 1;
+  /** The running job's handlers, which the child's messages and exit reach. */
+  #onReply: ((reply: DecodeReply | ProbeReply) => void) | null = null;
+  #onEnd: ((code: number | null, signal: NodeJS.Signals | null) => void) | null = null;
+  #closed = false;
+
+  constructor(opts: { start?: StartChild; timers?: Timers; log?: DecoderLog; jobMs?: number; idleMs?: number; maxJobs?: number } = {}) {
+    this.#start = opts.start ?? (() => startDecoder());
+    this.#timers = opts.timers ?? REAL_TIMERS;
+    this.#log = opts.log ?? { warn: () => undefined };
+    this.jobMs = opts.jobMs ?? JOB_MS;
+    this.#idleMs = opts.idleMs ?? IDLE_MS;
+    this.queue = new ProcessingQueue(opts.maxJobs ?? 8);
+  }
+
+  /** Whether a child is alive, for the tests' checks that the parent comes to rest. */
+  get childAlive(): boolean {
+    return this.#live !== null;
+  }
+
+  /**
+   * Decodes `input` into two new files in `tmpDir`. A job aborted while it
+   * waits never starts, and one aborted while it runs finishes and is
+   * cleaned up by its caller, as any answer is.
+   */
+  decode(input: string, tmpDir: string, signal?: AbortSignal): Promise<Decoded> {
+    if (this.#closed) return Promise.reject(new ImageError(503, "busy", { retryAfter: SLOW_RETRY_SECONDS }));
+    return this.queue.run(() => this.#job(input, tmpDir), { signal });
+  }
+
+  /** The child's own state, for the tests (section 12, The decoder). */
+  probe(): Promise<ProbeReply> {
+    return this.queue.run(async () => {
+      const live = await this.#child();
+      return new Promise<ProbeReply>((resolve, reject) => {
+        if (live.ended) {
+          reject(new ImageError(422, "bad_image"));
+          return;
+        }
+        this.#onReply = (reply) => {
+          if ("probe" in reply) resolve(reply);
+        };
+        this.#onEnd = () => reject(new ImageError(422, "bad_image"));
+        live.child.send({ probe: true });
+      }).finally(() => this.#settled());
+    });
+  }
+
+  /** Ends the child. Jobs still waiting answer `503 busy`. */
+  async close(): Promise<void> {
+    this.#closed = true;
+    this.#stop("SIGKILL");
+  }
+
+  async #job(input: string, tmpDir: string): Promise<Decoded> {
+    if (this.#closed) throw new ImageError(503, "busy", { retryAfter: SLOW_RETRY_SECONDS });
+    const id = this.#nextId++;
+    const request = { id, input, copy: tempFile(tmpDir, "copy"), full: tempFile(tmpDir, "full"), phone: tempFile(tmpDir, "phone") };
+    let answered = false;
+    try {
+      const reply = await new Promise<DecodeReply>((resolve, reject) => {
+        const timer = this.#timers.set(() => {
+          // Past its time: the child goes, and the next job starts a new one.
+          this.#stop("SIGKILL");
+          reject(REFUSALS.busy());
+        }, this.jobMs);
+        const done = (fn: () => void) => {
+          this.#timers.clear(timer);
+          fn();
+        };
+        this.#onReply = (reply) => {
+          if ("id" in reply && reply.id === id) done(() => resolve(reply));
+        };
+        this.#onEnd = (code, signal) => {
+          this.#log.warn({ code, signal }, "image decoder ended");
+          done(() => reject(REFUSALS.bad_image()));
+        };
+        this.#child().then(
+          (live) => {
+            if (!live.ended) live.child.send(request);
+          },
+          (err: unknown) => done(() => reject(err)),
+        );
+      });
+      if (!reply.ok) throw REFUSALS[reply.code]();
+      answered = true;
+      return {
+        format: reply.format,
+        width: reply.width,
+        height: reply.height,
+        full: { path: request.full, bytes: reply.fullBytes },
+        phone: reply.phoneBytes === null ? null : { path: request.phone, bytes: reply.phoneBytes },
+        still: reply.still,
+      };
+    } finally {
+      this.#settled();
+      // The child deletes what it wrote when a job fails, but one killed or crashed midway cannot.
+      const gone = answered ? [request.copy] : [request.copy, request.full, request.phone];
+      await Promise.all(gone.map((p) => unlink(p).catch(() => undefined)));
+    }
+  }
+
+  /** The live child, started and ready, or a new one. */
+  #child(): Promise<Live> {
+    if (this.#live) {
+      this.#timers.clear(this.#live.idle);
+      this.#live.idle = null;
+      const live = this.#live;
+      return live.ready.then(() => live);
+    }
+    const child = this.#start();
+    const live: Live = { child, ready: Promise.resolve(), idle: null, ended: false };
+    this.#live = live;
+    let readied: () => void = () => undefined;
+    live.ready = new Promise<void>((resolve) => {
+      readied = resolve;
+    });
+    child.on("message", (message) => {
+      if (typeof message === "object" && message !== null && (message as { ready?: unknown }).ready === true) {
+        readied();
+        return;
+      }
+      this.#onReply?.(message as DecodeReply | ProbeReply);
+    });
+    const ended = (code: number | null, signal: NodeJS.Signals | null) => {
+      if (live.ended) return;
+      live.ended = true;
+      child.removeAllListeners();
+      child.on("error", () => undefined);
+      this.#timers.clear(live.idle);
+      if (this.#live === live) this.#live = null;
+      // A child that ends before it is ready ends the job waiting on it.
+      readied();
+      this.#onEnd?.(code, signal);
+    };
+    child.on("exit", ended);
+    // A child that could not start at all answers as one that ended.
+    child.on("error", () => ended(null, null));
+    return live.ready.then(() => live);
+  }
+
+  /** A job or probe is over: the child waits idle for the next, and ends after 5 minutes without one. */
+  #settled(): void {
+    this.#onReply = null;
+    this.#onEnd = null;
+    const live = this.#live;
+    if (!live || live.ended) return;
+    live.idle = this.#timers.set(() => {
+      if (this.#live === live && this.#onEnd === null) this.#stop("SIGTERM");
+    }, this.#idleMs);
+  }
+
+  /** Ends the live child now, before its exit arrives, so a job that follows starts a new one. */
+  #stop(signal: NodeJS.Signals): void {
+    const live = this.#live;
+    if (!live) return;
+    this.#live = null;
+    live.ended = true;
+    this.#timers.clear(live.idle);
+    live.child.removeAllListeners();
+    // An error from a child already gone must not reach the process as an unhandled event.
+    live.child.on("error", () => undefined);
+    live.child.kill(signal);
+  }
+}

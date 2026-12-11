@@ -1,0 +1,259 @@
+import type { FileHandle } from "node:fs/promises";
+
+/*
+ * Every structure a format lets a file repeat is counted before decoding
+ * (docs/design/m4b-images.md, section 5.4, D-261208-145): each review found
+ * one more that took a decoder's memory or time, so each is counted and
+ * capped, and past its cap the file answers `422 bad_image`.
+ *
+ * - JPEG: each kind of segment counted as its marker's byte pairs in the
+ *   whole file, pairs entropy-coded data never holds, so a count can only
+ *   overcount. Restart markers and stuffed bytes are never counted, and the
+ *   count does not stop at the first `FF D9`, since an EXIF thumbnail has
+ *   its own (FABLE-45).
+ * - GIF: a walk of its blocks, counting frames and extension introducers,
+ *   never the data sub-blocks of 255 bytes, since `0x21` is common in LZW
+ *   data (OPUS-15). The child then refuses a file whose frame count
+ *   disagrees with `metadata()`'s `pages`, so the walk and the decoder
+ *   frame the file alike.
+ * - WebP: a walk of its top-level chunks, counting them and `ANMF` frames,
+ *   and the bytes `ANMF` counted anywhere in the file as well, which can
+ *   only overcount, so a walker that frames the file differently from
+ *   libwebp still meets the cap.
+ * - PNG: its chunks, in the walk server/images/png.ts makes as it copies.
+ *
+ * Every walk reads through a fixed buffer, so a file of 10 MiB costs the
+ * child no more memory than a small one.
+ */
+
+/** The most of each repeated structure a file may hold (D-261208-145). */
+export const STRUCTURE_CAP = 4_096;
+
+/**
+ * The most JPEG scans (`SOS`) a file may hold. A scan's cost is a
+ * progressive decode's time, which runs over every block of its component
+ * whatever the scan holds, so the cap sits far below 4,096, set against
+ * the 30-second kill by commit 2's probe (Appendix A): on Linux a grey
+ * progressive JPEG of 100 MP took 6.2 to 10.4 seconds at 256 scans and
+ * 12.4 to 19.8 at 512. It stays above the pairs that appear by chance in
+ * appended data, 16 a MiB and so about 160 in a whole body of 10 MiB, so a
+ * phone's motion photo with several MiB of video after its picture passes
+ * (FABLE-45, FSEC-24).
+ */
+export const JPEG_SCAN_CAP = 256;
+
+/** How much each walk reads at a time. */
+const CHUNK = 64 * 1_024;
+
+/** The marker pairs a JPEG's count reads, by kind. */
+export type JpegCounts = { app: number; com: number; dqt: number; dht: number; sos: number };
+
+/**
+ * A JPEG's segments by kind, counted as their markers' byte pairs over the
+ * whole file: `FF E0` to `FF EF` for APPn, `FF FE` for COM, `FF DB` for
+ * DQT, `FF C4` for DHT and `FF DA` for SOS.
+ */
+export async function countJpeg(file: FileHandle): Promise<JpegCounts> {
+  const counts: JpegCounts = { app: 0, com: 0, dqt: 0, dht: 0, sos: 0 };
+  const buf = Buffer.allocUnsafe(CHUNK);
+  let position = 0;
+  // Whether the last byte of the previous read was FF, so a pair split across two reads still counts.
+  let carried = false;
+  for (;;) {
+    const { bytesRead } = await file.read(buf, 0, CHUNK, position);
+    if (bytesRead === 0) break;
+    position += bytesRead;
+    let i = 0;
+    if (carried) {
+      classify(counts, buf[0]!);
+      // FF FF: the second FF opens the next pair.
+    }
+    for (;;) {
+      const at = buf.indexOf(0xff, i);
+      if (at < 0 || at >= bytesRead) {
+        carried = false;
+        break;
+      }
+      if (at === bytesRead - 1) {
+        carried = true;
+        break;
+      }
+      classify(counts, buf[at + 1]!);
+      i = at + 1;
+    }
+  }
+  return counts;
+}
+
+function classify(counts: JpegCounts, marker: number): void {
+  if (marker >= 0xe0 && marker <= 0xef) counts.app++;
+  else if (marker === 0xfe) counts.com++;
+  else if (marker === 0xdb) counts.dqt++;
+  else if (marker === 0xc4) counts.dht++;
+  else if (marker === 0xda) counts.sos++;
+}
+
+/** Whether a JPEG's counts pass their caps. */
+export function jpegCountsPass(counts: JpegCounts): boolean {
+  return counts.app <= STRUCTURE_CAP && counts.com <= STRUCTURE_CAP && counts.dqt <= STRUCTURE_CAP && counts.dht <= STRUCTURE_CAP && counts.sos <= JPEG_SCAN_CAP;
+}
+
+/** A sequential reader over a file through one fixed buffer, for the walks. */
+export class ByteReader {
+  readonly #file: FileHandle;
+  readonly #buf = Buffer.allocUnsafe(CHUNK);
+  /** The file's offset of the buffer's first byte, and how many bytes it holds. */
+  #start = 0;
+  #length = 0;
+  /** The next byte's offset in the file. */
+  position = 0;
+
+  constructor(file: FileHandle) {
+    this.#file = file;
+  }
+
+  async #fill(): Promise<boolean> {
+    if (this.position >= this.#start && this.position < this.#start + this.#length) return true;
+    const { bytesRead } = await this.#file.read(this.#buf, 0, CHUNK, this.position);
+    this.#start = this.position;
+    this.#length = bytesRead;
+    return bytesRead > 0;
+  }
+
+  /** The next byte, or null at the file's end. */
+  async byte(): Promise<number | null> {
+    if (!(await this.#fill())) return null;
+    const b = this.#buf[this.position - this.#start]!;
+    this.position++;
+    return b;
+  }
+
+  /** The next `n` bytes, at most a buffer's worth, or null when the file ends first. */
+  async bytes(n: number): Promise<Buffer | null> {
+    if (n > CHUNK) throw new Error("a walk reads at most one buffer at a time");
+    const out = Buffer.allocUnsafe(n);
+    let got = 0;
+    while (got < n) {
+      if (!(await this.#fill())) return null;
+      const from = this.position - this.#start;
+      const take = Math.min(n - got, this.#length - from);
+      this.#buf.copy(out, got, from, from + take);
+      got += take;
+      this.position += take;
+    }
+    return out;
+  }
+
+  skip(n: number): void {
+    this.position += n;
+  }
+}
+
+/** What a GIF's walk found: its frames, its extension introducers, and whether it reached the trailer. */
+export type GifWalk = { frames: number; extensions: number; trailer: boolean };
+
+/**
+ * Walks a GIF's blocks after its header: the logical screen and its color
+ * table, then extensions (`0x21`, a label and data sub-blocks), images
+ * (`0x2C`, a descriptor, a local color table, the LZW code size and data
+ * sub-blocks) and the trailer (`0x3B`). Each data sub-block is skipped by
+ * its length byte, never read. Null for a block that is none of these, a
+ * walk past a cap stops there with the count just past it, and a file that
+ * ends early answers what was walked, which the frame count's check against
+ * `metadata()` then holds to the decoder's reading.
+ */
+export async function walkGif(file: FileHandle): Promise<GifWalk | null> {
+  const r = new ByteReader(file);
+  const header = await r.bytes(13);
+  if (!header) return null;
+  const packed = header[10]!;
+  if (packed & 0x80) r.skip(3 * 2 ** ((packed & 0x07) + 1));
+  const walk: GifWalk = { frames: 0, extensions: 0, trailer: false };
+  const subBlocks = async (): Promise<boolean> => {
+    for (;;) {
+      const length = await r.byte();
+      if (length === null) return false;
+      if (length === 0) return true;
+      r.skip(length);
+    }
+  };
+  for (;;) {
+    const introducer = await r.byte();
+    if (introducer === null) return walk;
+    if (introducer === 0x3b) {
+      walk.trailer = true;
+      return walk;
+    }
+    if (introducer === 0x21) {
+      if (++walk.extensions > STRUCTURE_CAP) return walk;
+      if ((await r.byte()) === null || !(await subBlocks())) return walk;
+    } else if (introducer === 0x2c) {
+      if (++walk.frames > STRUCTURE_CAP) return walk;
+      const descriptor = await r.bytes(9);
+      if (!descriptor) return walk;
+      const local = descriptor[8]!;
+      if (local & 0x80) r.skip(3 * 2 ** ((local & 0x07) + 1));
+      if ((await r.byte()) === null || !(await subBlocks())) return walk;
+    } else {
+      return null;
+    }
+  }
+}
+
+/** Whether a GIF's walk passes its caps. */
+export function gifWalkPasses(walk: GifWalk): boolean {
+  return walk.frames <= STRUCTURE_CAP && walk.extensions <= STRUCTURE_CAP;
+}
+
+/** What a WebP's walk found: its top-level chunks, the `ANMF` frames among them, and the bytes `ANMF` anywhere in the file. */
+export type WebpWalk = { chunks: number; frames: number; anmfBytes: number };
+
+/**
+ * Walks a WebP's top-level chunks after its 12-byte RIFF header, each a
+ * FourCC, a little-endian size and its payload padded to an even length,
+ * reading only the headers, and counts the bytes `ANMF` across the whole
+ * file. Null for a chunk that runs past the file's end or the RIFF's size,
+ * which libwebp refuses too, and a walk past a cap stops there.
+ */
+export async function walkWebp(file: FileHandle, size: number): Promise<WebpWalk | null> {
+  const r = new ByteReader(file);
+  const header = await r.bytes(12);
+  if (!header) return null;
+  const end = Math.min(size, header.readUInt32LE(4) + 8);
+  const walk: WebpWalk = { chunks: 0, frames: 0, anmfBytes: await countBytes(file, "ANMF") };
+  while (r.position < end) {
+    const chunk = await r.bytes(8);
+    if (!chunk || r.position > end) return null;
+    if (++walk.chunks > STRUCTURE_CAP) return walk;
+    if (chunk.toString("latin1", 0, 4) === "ANMF" && ++walk.frames > STRUCTURE_CAP) return walk;
+    const length = chunk.readUInt32LE(4);
+    r.skip(length + (length & 1));
+    if (r.position > end + (length & 1)) return null;
+  }
+  return walk;
+}
+
+/** Whether a WebP's walk passes its caps. */
+export function webpWalkPasses(walk: WebpWalk): boolean {
+  return walk.chunks <= STRUCTURE_CAP && walk.frames <= STRUCTURE_CAP && walk.anmfBytes <= STRUCTURE_CAP;
+}
+
+/** How many times four ASCII bytes appear in a file, overlaps aside, through the fixed buffer. */
+async function countBytes(file: FileHandle, word: string): Promise<number> {
+  const needle = Buffer.from(word, "latin1");
+  const buf = Buffer.allocUnsafe(CHUNK + needle.length - 1);
+  let kept = 0;
+  let position = 0;
+  let n = 0;
+  for (;;) {
+    const { bytesRead } = await file.read(buf, kept, CHUNK, position);
+    if (bytesRead === 0) break;
+    position += bytesRead;
+    const filled = kept + bytesRead;
+    for (let at = buf.indexOf(needle, 0); at >= 0 && at + needle.length <= filled; at = buf.indexOf(needle, at + needle.length)) n++;
+    // The last few bytes go to the front, so a word split across two reads still counts, and none counts twice.
+    kept = Math.min(needle.length - 1, filled);
+    buf.copy(buf, 0, filled - kept, filled);
+  }
+  return n;
+}

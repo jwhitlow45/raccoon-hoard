@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import path from "node:path";
 import { describe, test } from "node:test";
-import { DEVELOPMENT_ORIGIN, DEVELOPMENT_SECRET_KEY, hasEmail, isSmtpHost, loadConfig } from "./config.ts";
+import { DEVELOPMENT_IMAGE_DIR, DEVELOPMENT_ORIGIN, DEVELOPMENT_SECRET_KEY, hasEmail, isSmtpHost, loadConfig } from "./config.ts";
 
 const base = { NODE_ENV: "test", DATABASE_URL: "postgres://x@localhost/x" };
 const key = Buffer.alloc(32, 7).toString("base64");
@@ -135,6 +136,25 @@ describe("loadConfig", () => {
       ["PAGE_BYTES_PER_PLAYER", ["1048575", "1073741825", "2MiB", "-1"]],
     ] as const) {
       for (const value of values) assert.throws(() => loadConfig({ ...base, [name]: value }), (err: Error) => err.message.includes(name), `${name}=${value}`);
+    }
+  });
+
+  test("the image budgets are 1 MiB to 64 GiB and 1 MiB to 1 GiB of bytes, 336 MiB and 2 MiB by default, and IMAGE_DIR is development's folder unless set", () => {
+    const c = loadConfig({ ...base, IMAGE_BYTES_DMS: "", IMAGE_BYTES_PER_PLAYER: "", IMAGE_DIR: "" });
+    assert.deepEqual([c.IMAGE_BYTES_DMS, c.IMAGE_BYTES_PER_PLAYER], [352_321_536, 2_097_152]);
+    assert.equal(c.IMAGE_DIR, DEVELOPMENT_IMAGE_DIR);
+    assert.ok(path.isAbsolute(DEVELOPMENT_IMAGE_DIR) && DEVELOPMENT_IMAGE_DIR.endsWith(path.join("data", "images")));
+    assert.equal(loadConfig({ ...base, IMAGE_DIR: "relative/images" }).IMAGE_DIR, path.resolve("relative/images"), "a relative folder is resolved once, at the boot");
+    const least = loadConfig({ ...base, IMAGE_BYTES_DMS: "1048576", IMAGE_BYTES_PER_PLAYER: "1048576" });
+    assert.deepEqual([least.IMAGE_BYTES_DMS, least.IMAGE_BYTES_PER_PLAYER], [1_048_576, 1_048_576]);
+    const most = loadConfig({ ...base, IMAGE_BYTES_DMS: "68719476736", IMAGE_BYTES_PER_PLAYER: "1073741824" });
+    assert.deepEqual([most.IMAGE_BYTES_DMS, most.IMAGE_BYTES_PER_PLAYER], [68_719_476_736, 1_073_741_824]);
+    for (const [name, values] of [
+      ["IMAGE_BYTES_DMS", ["1048575", "68719476737", "336MiB", "3.5e8", "0x100000", " 1048576"]],
+      ["IMAGE_BYTES_PER_PLAYER", ["1048575", "1073741825", "2MiB", "-1"]],
+      ["IMAGE_DIR", ["x".repeat(4_097)]],
+    ] as const) {
+      for (const value of values) assert.throws(() => loadConfig({ ...base, [name]: value }), (err: Error) => err.message.includes(name), `${name}=${value.slice(0, 20)}`);
     }
   });
 

@@ -21,15 +21,17 @@ import { registerAccountRoutes } from "./http/account.ts";
 import { registerCampaignRoutes } from "./http/campaigns.ts";
 import type { AuthDeps } from "./http/deps.ts";
 import { registerEmailLinkRoutes } from "./http/emailLinks.ts";
+import { registerImageRoutes } from "./http/images.ts";
 import { registerInviteRoutes } from "./http/invites.ts";
 import { registerMemberRoutes } from "./http/members.ts";
 import { registerPageRoutes } from "./http/pages.ts";
 import { registerPreview } from "./http/preview.ts";
 import { registerSecurity, securityHeaders } from "./http/security.ts";
-import { registerSessionRoutes } from "./http/sessions.ts";
+import { registerDeadCookieClear, registerSessionRoutes } from "./http/sessions.ts";
 import { registerSignInRoutes } from "./http/signIn.ts";
 import { registerSignUpRoutes } from "./http/signUp.ts";
 import { registerStatic } from "./http/static.ts";
+import { Images, type ImagesOptions } from "./images/upload.ts";
 import { loggerOptions, type LogDestination } from "./log.ts";
 import { purgePages } from "./pages/purge.ts";
 import { MailQueue } from "./mail/queue.ts";
@@ -70,6 +72,12 @@ export type AppDeps = {
    * cleanup passes the times it needs.
    */
   cleanupTimes?: { afterBootMs: number; everyMs: number };
+  /**
+   * The image service's parts (docs/design/m4b-images.md): its decoder,
+   * slots, hourly counts, body limits and clock. Unset, the server's own.
+   * Tests pass a decoder they drive, shorter limits or a clock they move.
+   */
+  images?: Pick<ImagesOptions, "decoder" | "slots" | "hourly" | "body" | "now">;
 };
 
 /** How long /healthz waits for the database before it reports it unreachable. */
@@ -121,6 +129,7 @@ export async function buildApp({
   strict,
   measureDisk,
   cleanupTimes,
+  images: imageParts,
 }: AppDeps): Promise<FastifyInstance> {
   // Row-level security binds every role but the owner, so an app handed the
   // owner's pool would read every campaign (docs/design/m2-campaigns.md,
@@ -196,6 +205,8 @@ export async function buildApp({
   // The cookie parser before the limiter, which counts a request by the
   // session its cookie names.
   await app.register(fastifyCookie);
+  // A 401 to a cookie that names no live session clears the browser's cache of images (docs/design/m4b-images.md, section 5.1).
+  registerDeadCookieClear(app, cookie.name);
   // Before every route, since the limiter covers only routes added after it.
   await registerRequestLimits(app, { config, session: async (req) => (await sessions.lookup(req))?.id ?? null });
   // A DM's preview reaches only the routes that read page content, and any
@@ -267,6 +278,10 @@ export async function buildApp({
   await registerMemberRoutes(app, auth);
   await registerInviteRoutes(app, auth);
   await registerPageRoutes(app, auth, { disk: new FreeDisk(config.DATABASE_DISK_DIR, measureDisk) });
+  // Images: a folder the server cannot write stops the build, as a start (docs/design/m4b-images.md, section 3).
+  const images = await Images.open({ config, pool, log: app.log, measureDisk, ...imageParts });
+  app.addHook("onClose", () => images.close());
+  await registerImageRoutes(app, auth, images);
 
   // The built SPA, when there is one. In development Vite serves it instead.
   const root = dist === undefined ? (existsSync(DIST) ? DIST : null) : dist;

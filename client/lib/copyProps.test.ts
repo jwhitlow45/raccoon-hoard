@@ -10,7 +10,7 @@ import { initialPage, type PageState } from "./pageState.ts";
 const WHY = "The server refused it.";
 
 function stateWith(stored: string[], base: string[], intended: string[]): PageState {
-  const server = { id: "p", type: "person", title: "Mira Vell", audience: { kind: "dms", readers: [] }, fields: { [OTHER_NAMES]: stored }, body: { type: "doc", content: [] }, bodyRev: 0, links: {}, updatedAt: "", canEdit: true, trashed: false, trash: null } as Page;
+  const server = { id: "p", type: "person", title: "Mira Vell", audience: { kind: "dms", readers: [] }, fields: { [OTHER_NAMES]: stored }, body: { type: "doc", content: [] }, bodyRev: 0, links: {}, updatedAt: "", canEdit: true, trashed: false, trash: null, images: [] } as Page;
   return { ...initialPage({ role: "dm", archived: false }), server, namesBase: base, names: intended };
 }
 

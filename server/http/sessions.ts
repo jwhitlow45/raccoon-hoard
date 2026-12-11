@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import type { SessionInfo } from "#shared/accounts.ts";
+import type { ApiErrorCode } from "#shared/apiErrors.ts";
 import { lockForChange } from "../accounts/reauth.ts";
 import { HttpError, requireSession } from "../auth/http.ts";
 import { endSessions } from "../auth/sessions.ts";
@@ -63,4 +64,33 @@ export async function registerSessionRoutes(app: FastifyInstance, deps: AuthDeps
       return reply.code(204).send();
     });
   });
+}
+
+/** What a `401` to a cookie that names no live session clears: the browser's cache, where a session's images stay (docs/design/m4b-images.md, section 5.1). */
+export const DEAD_COOKIE_CLEAR = '"cache"';
+
+/**
+ * A `401 no_session` to a request whose cookie names no live session also
+ * sends `Clear-Site-Data: "cache"`, so a device whose session ended
+ * elsewhere, by **Sign out all other devices**, a password reset, a
+ * removal or its expiry, clears the images it kept at its next request
+ * (docs/design/m4b-images.md, section 5.1, D-261208-133). A request with
+ * no cookie at all has nothing of the app's to clear, so it gets none.
+ * Every route answers that refusal alike, so the hook reads the answer
+ * rather than each route setting it.
+ */
+export function registerDeadCookieClear(app: FastifyInstance, cookieName: string): void {
+  app.addHook("onSend", async (req, reply, payload) => {
+    if (reply.statusCode !== 401 || req.cookies?.[cookieName] === undefined || typeof payload !== "string") return payload;
+    if (errorOf(payload) === ("no_session" satisfies ApiErrorCode)) reply.header("clear-site-data", DEAD_COOKIE_CLEAR);
+    return payload;
+  });
+}
+
+function errorOf(payload: string): unknown {
+  try {
+    return (JSON.parse(payload) as { error?: unknown }).error;
+  } catch {
+    return undefined;
+  }
 }

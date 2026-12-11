@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { storable } from "#core/rules/text.ts";
 import { campaignNameProblem, type CampaignNameProblem } from "./campaigns.ts";
+import type { PageImage } from "./images.ts";
 import { fieldOf, OTHER_NAMES, PAGE_TYPE_KEYS, type Field, type PageType } from "./pageTypes.ts";
 
 /**
@@ -343,6 +344,12 @@ export type Page = {
    * D-261206-32).
    */
   trash: { by: string | null; purgeAt: string } | null;
+  /**
+   * The images its body uses, each one's ID, size and phone flag, read
+   * through the page's uses under the policies, so the client sizes each
+   * picture before its bytes come (docs/design/m4b-images.md, section 5.3).
+   */
+  images: PageImage[];
 };
 
 /** A page's properties, without its body, as the properties and type routes answer them. */

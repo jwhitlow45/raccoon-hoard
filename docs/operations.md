@@ -491,6 +491,88 @@ what** writes no line, and costs a DM one request, as any read does. None
 names a title, a name or a field. A refusal by a limit writes `rate limited` with the family
 `pages:new` or `page:writes`.
 
+## Images
+
+A page's writers add images to it: JPEG, PNG, GIF and WebP, each read by
+its own bytes, whatever its name or the type it was sent as. The server
+decodes each one, turns it upright and writes it again as WebP, at most
+2,048 px on its longer side, with a copy of 1,024 px for phones when it is
+larger, and keeps nothing else of the file: no location, camera details,
+comments or color profile, and of an animated GIF or WebP its first frame
+alone. SVG, AVIF and HEIC are refused, and so is any other file.
+
+Images live in one folder, `IMAGE_DIR`, on the `hoard-images` volume at
+`/data/images` in the container. The server makes `campaigns/`, `tmp/`
+and `trash/` there and refuses to start when it cannot write the folder.
+Each image's files are named by a random ID under their campaign's
+folder, never by a name anyone sent. `tmp/` holds uploads and decodes in
+flight, and each start deletes what is older than 24 hours there. In
+development the folder is `data/images` under the app's folder, which git
+ignores. Images are not in any backup yet, so keep the volume with the
+database's until the backup that holds both comes.
+
+| Setting | Value |
+| --- | --- |
+| `IMAGE_DIR` | the folder images live in, which the server must be able to write. `/data/images` in the image, and `data/images` under the app's folder elsewhere |
+| `IMAGE_BYTES_DMS` | how many bytes a campaign's DM pages' images hold, from 1 MiB (`1048576`) to 64 GiB (`68719476736`). 336 MiB (`352321536`) by default |
+| `IMAGE_BYTES_PER_PLAYER` | how many bytes each member's only-me pages' images hold in one campaign, from 1 MiB to 1 GiB (`1073741824`). 2 MiB (`2097152`) by default |
+
+An image counts its files, each rounded up to 4 KiB, and 1 KiB for its
+row, in the budget of whoever writes the page it was added for: the DMs'
+for a DM page, a member's own for their only-me pages. The same bytes
+added again to the same budget make no new image and count nothing, even
+past the limit. A new image past the limit is refused, and lowering a
+limit deletes nothing and refuses only new images. At the defaults a
+campaign's page text, images and history count at most 1 GiB:
+256 + 336 + 100 × (2 + 2) + 32 MiB, with 50 members. For now an image
+stays when no page uses it: the cleanup of unused images comes in a later
+update.
+
+Each upload is at most 10 MiB, and its body must arrive within 60
+seconds, at 32 KiB a second or more after its first 10 seconds, so a body
+of 10 MiB needs about 171 KiB a second. The server takes 4 uploads at
+once, 2 in a campaign and 1 from an account, and answers the rest "busy"
+to try again in 2 seconds. An account adds 120 images an hour, and a
+campaign's DM pages 240, in memory, so a restart starts the count again.
+An upload whose body took more than 15 seconds, or whose decode took more
+than 10, counts as 10. Uploads stop when `IMAGE_DIR`'s disk has less than
+2 GiB free, read once in 10 seconds, and go on by themselves once there is
+room.
+
+The decoder is a child process of the server, started at the first image
+and ended after 5 minutes idle, with an empty environment and a lower
+priority than the server. It decodes one image at a time, with 7 more
+waiting, and a decode that takes more than 30 seconds is killed and
+answered "busy". Each image is held to a limit read from its header before
+any pixel is decoded: 100 million pixels for JPEG and PNG, 40 million for
+GIF and 32 million for WebP, at most 10,240 px on the longer side for PNG
+and GIF, 200 MiB for the whole copy a progressive JPEG or an interlaced
+PNG needs, at most 4,096 frames, and at most 4,096 of each structure a
+format lets a file repeat. Every input the reviews tried that these rules
+pass peaked under 450 MiB in the decoder, so the `hoard` container's
+memory limit is 1,024 MiB. The decoder sets its own `oom_score_adj` to
+1000, so if the container nears that limit anyway, the kernel ends the
+decoder, not the server. The decode fails, the server logs `image decoder
+ended` at warn with its exit code and signal, and the next image starts a
+new decoder.
+
+An image is served only to those who read a page that uses it and to the
+writers of its budget, with `Cache-Control: private` for a year, since an
+image's ID never names other bytes. A device keeps an image it already
+read until it signs out, or until its next request with a session that
+has ended answers `401` with `Clear-Site-Data: "cache"`. Image reads count
+3,000 a minute for each session, apart from the 600 requests every other
+route shares.
+
+Each image added writes `image added` with `campaignId`, `pageId`,
+`accountId`, `imageId`, its counted `bytes`, `fetched` and `reused`. An
+upload the decoder refused writes `image refused` with `campaignId`,
+`pageId`, `accountId` and its `code`, and a row whose file is gone writes `image file missing` at warn
+with `campaignId` and `imageId` when it is read, which happens only when
+a file was removed by hand. A refusal by a limit writes `rate limited`
+with `images:new` or `images:read`. None names a file, a title or an
+address.
+
 ## Turnstile
 
 With Cloudflare Turnstile keys, the server asks for Cloudflare's check

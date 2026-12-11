@@ -28,12 +28,27 @@ import { inTx, type Queryable } from "./tx.ts";
  */
 const SESSION_PER_MINUTE = 600;
 const IP_PER_MINUTE = 120;
+/** Image reads with a live session, on a key of their own, as RaccoonVTT's `IMAGE_READS_PER_MINUTE` (docs/design/m4b-images.md, section 4). */
+const IMAGE_READS_PER_MINUTE = 3_000;
 
 declare module "fastify" {
   interface FastifyContextConfig {
     /** Set on the routes of the build's files alone (server/http/static.ts), the only reads the request limiter exempts. */
     staticFile?: boolean;
+    /** Set on the image route alone (server/http/images.ts), whose reads with a session count on `images:read`. */
+    imageRead?: boolean;
   }
+}
+
+/**
+ * A read of an image's file. A page of pictures fetches dozens at once, so
+ * a signed-in device's image reads get an allowance of their own, far above
+ * the 600, and never spend what an autosave needs. It is still a limit:
+ * the policies are read only inside the route, so an unlimited read would
+ * let any session send the database unlimited lookups of made-up IDs.
+ */
+function isImageRead(req: FastifyRequest): boolean {
+  return (req.method === "GET" || req.method === "HEAD") && req.routeOptions.config.imageRead === true;
 }
 
 /**
@@ -77,17 +92,18 @@ export async function registerRequestLimits(app: FastifyInstance, deps: { config
   await app.register(rateLimit, {
     global: true,
     timeWindow: 60_000,
-    max: (_req, key) => (key.startsWith("s:") ? SESSION_PER_MINUTE : IP_PER_MINUTE),
+    max: (_req, key) => (key.startsWith("images:read:") ? IMAGE_READS_PER_MINUTE : key.startsWith("s:") ? SESSION_PER_MINUTE : IP_PER_MINUTE),
     keyGenerator: async (req) => {
       if (isStatic(req)) return "static";
       const id = await session(req);
+      if (id && isImageRead(req)) return `images:read:${id}`;
       return id ? `s:${id}` : `ip:${ipKey(clientIp(req, trust))}`;
     },
     allowList: (_req, key) => key === "static",
     addHeaders: { "x-ratelimit-limit": false, "x-ratelimit-remaining": false, "x-ratelimit-reset": false, "retry-after": true },
     addHeadersOnExceeding: { "x-ratelimit-limit": false, "x-ratelimit-remaining": false, "x-ratelimit-reset": false },
     // The key's family only, never the key, which holds an address or a session ID.
-    onExceeded: (req, key) => req.log.info({ limit: key.split(":")[0] }, "rate limited"),
+    onExceeded: (req, key) => req.log.info({ limit: key.startsWith("images:read:") ? "images:read" : key.split(":")[0] }, "rate limited"),
     errorResponseBuilder: () => new RequestLimited(),
   });
 }

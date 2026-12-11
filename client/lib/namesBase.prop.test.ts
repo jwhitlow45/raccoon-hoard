@@ -65,6 +65,7 @@ class Server {
       canEdit: true,
       trashed: false,
       trash: null,
+      images: [],
     };
   }
 

@@ -1,0 +1,163 @@
+import assert from "node:assert/strict";
+import { fork, type ChildProcess } from "node:child_process";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { getPriority, tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, test } from "node:test";
+import { Decoder, startDecoder } from "./decode.ts";
+import { ImageError } from "./errors.ts";
+import { flat, noise } from "./testing.ts";
+
+/*
+ * The decoder child as it runs (docs/design/m4b-images.md, section 5.4,
+ * section 12's Decoder row): an empty environment, a lower priority than
+ * the server and, on Linux, the first place in line for the OOM killer,
+ * and a child killed mid-job, one past its time, one that exits at start
+ * and one that ends idle, each answered with its code while the next job
+ * runs on a new child. The random sequences of the same events are
+ * server/images/decode.prop.test.ts's.
+ */
+
+const dir = mkdtempSync(join(tmpdir(), "hoard-decode-"));
+after(() => rmSync(dir, { recursive: true, force: true }));
+
+const small = join(dir, "small.png");
+writeFileSync(small, await flat(64, 48).png().toBuffer());
+const big = join(dir, "big.jpg");
+writeFileSync(big, await noise(6_000, 4_000).jpeg({ quality: 95 }).toBuffer());
+
+/** A start that keeps each child it makes, so a test can kill one. */
+function kept(): { start: () => ChildProcess; children: ChildProcess[] } {
+  const children: ChildProcess[] = [];
+  return { children, start: () => children[children.push(startDecoder() as ChildProcess) - 1]! };
+}
+
+const noLeftovers = (tmp: string) => assert.deepEqual(readdirSync(tmp).filter((f) => /^(copy|full|phone)-/.test(f)), [], "no temporary file is left");
+
+describe("the decoder child", () => {
+  test("holds none of the server's environment, runs at a lower priority, and on Linux goes first at the memory limit", async () => {
+    process.env.HOARD_CANARY_SECRET = "canary-secret-value";
+    const decoder = new Decoder();
+    try {
+      const probe = await decoder.probe();
+      // VIPSHOME is libvips's own, which it sets as it loads, and macOS adds one of its own to every process.
+      assert.deepEqual(
+        probe.env.filter((k) => k !== "VIPSHOME" && !k.startsWith("__CF")),
+        [],
+        `the child's environment: ${probe.env.join(", ")}`,
+      );
+      assert.ok(probe.niceness > getPriority(), `niceness ${probe.niceness} above the server's ${getPriority()}`);
+      assert.equal(probe.niceness, 10);
+      if (process.platform === "linux") assert.equal(probe.oomScoreAdj, "1000");
+    } finally {
+      delete process.env.HOARD_CANARY_SECRET;
+      await decoder.close();
+    }
+  });
+
+  test("a child killed mid-job answers bad_image and logs its end, and the next job runs on a new child", async () => {
+    const { start, children } = kept();
+    const ended: unknown[] = [];
+    const decoder = new Decoder({ start, log: { warn: (fields, msg) => void ended.push([msg, fields]) } });
+    try {
+      const job = decoder.decode(big, dir);
+      // Once the job is under way, as a decoder flaw or the kernel would end it: the child has started and taken it.
+      while (children.length === 0) await new Promise((r) => setTimeout(r, 5));
+      await new Promise((r) => setTimeout(r, 200));
+      children[0]!.kill("SIGKILL");
+      await assert.rejects(job, (err: unknown) => err instanceof ImageError && err.status === 422 && err.code === "bad_image");
+      assert.deepEqual(ended, [["image decoder ended", { code: null, signal: "SIGKILL" }]]);
+      noLeftovers(dir);
+      const next = await decoder.decode(small, dir);
+      assert.equal(next.width, 64);
+      assert.equal(children.length, 2, "a new child");
+      rmSync(next.full.path);
+    } finally {
+      await decoder.close();
+    }
+  });
+
+  test("a job past its time answers 503 busy with Retry-After 5, the child is killed, and the next job runs", async () => {
+    // A child that settles and then never answers, as a decode stuck in a loop would.
+    const hanger = join(dir, "hanger.mjs");
+    writeFileSync(hanger, "process.send({ ready: true }); process.on('message', () => undefined);\n");
+    const children: ChildProcess[] = [];
+    let first = true;
+    const decoder = new Decoder({
+      jobMs: 150,
+      start: () => {
+        const child = first ? fork(hanger, [], { env: {}, execArgv: [], stdio: ["ignore", "ignore", "ignore", "ipc"] }) : (startDecoder() as ChildProcess);
+        first = false;
+        return children[children.push(child) - 1]!;
+      },
+    });
+    try {
+      await assert.rejects(decoder.decode(small, dir), (err: unknown) => err instanceof ImageError && err.status === 503 && err.code === "busy" && err.retryAfter === 5);
+      noLeftovers(dir);
+      await new Promise((r) => setTimeout(r, 100));
+      assert.equal(children[0]!.signalCode, "SIGKILL", "the stuck child is killed");
+      decoder.jobMs = 30_000;
+      const next = await decoder.decode(small, dir);
+      assert.equal(next.height, 48);
+      assert.equal(children.length, 2, "on a new child");
+      rmSync(next.full.path);
+    } finally {
+      await decoder.close();
+    }
+  });
+
+  test("a child that exits at start answers bad_image, and the next job starts a working one", async () => {
+    const quitter = join(dir, "quitter.mjs");
+    writeFileSync(quitter, "process.exit(3);\n");
+    let first = true;
+    const ended: unknown[] = [];
+    const decoder = new Decoder({
+      start: () => {
+        if (!first) return startDecoder();
+        first = false;
+        return fork(quitter, [], { env: {}, execArgv: [], stdio: ["ignore", "ignore", "ignore", "ipc"] });
+      },
+      log: { warn: (fields, msg) => void ended.push([msg, fields]) },
+    });
+    try {
+      await assert.rejects(decoder.decode(small, dir), (err: unknown) => err instanceof ImageError && err.code === "bad_image");
+      assert.deepEqual(ended, [["image decoder ended", { code: 3, signal: null }]]);
+      const next = await decoder.decode(small, dir);
+      assert.equal(next.width, 64);
+      rmSync(next.full.path);
+    } finally {
+      await decoder.close();
+    }
+  });
+
+  test("a child idle past its time ends, and the next job starts a new one", async () => {
+    const { start, children } = kept();
+    const decoder = new Decoder({ start, idleMs: 100 });
+    try {
+      rmSync((await decoder.decode(small, dir)).full.path);
+      assert.ok(decoder.childAlive);
+      await new Promise((r) => setTimeout(r, 400));
+      assert.equal(decoder.childAlive, false);
+      assert.ok(children[0]!.exitCode !== null || children[0]!.signalCode !== null, "the first child exited");
+      rmSync((await decoder.decode(small, dir)).full.path);
+      assert.equal(children.length, 2);
+    } finally {
+      await decoder.close();
+    }
+  });
+
+  test("a decode answered while 7 wait: the eighth waits its turn and the ninth is refused busy", async () => {
+    const decoder = new Decoder();
+    try {
+      const started = performance.now();
+      const jobs = Array.from({ length: 8 }, () => decoder.decode(small, dir));
+      await assert.rejects(decoder.decode(small, dir), (err: unknown) => err instanceof ImageError && err.status === 503 && err.retryAfter === 5);
+      const done = await Promise.all(jobs);
+      assert.equal(done.length, 8);
+      for (const d of done) rmSync(d.full.path);
+      assert.ok(performance.now() - started < 30_000);
+    } finally {
+      await decoder.close();
+    }
+  });
+});

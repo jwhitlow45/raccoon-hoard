@@ -51,6 +51,9 @@ services:
     read_only: true
     tmpfs:
       - /tmp:mode=1777,size=64m
+    volumes:
+      # The image's IMAGE_DIR, which a read-only root could not hold.
+      - hoard-dev-images:/data/images
     init: true
     stop_grace_period: 30s
     security_opt:
@@ -60,3 +63,4 @@ services:
 
 volumes:
   hoard-dev-db:
+  hoard-dev-images:

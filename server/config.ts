@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
+import { join, resolve } from "node:path";
 import ConnectionParameters from "pg/lib/connection-parameters.js";
 import { z } from "zod";
 import { normalizeEmail } from "#shared/accounts.ts";
-import { checkDatabaseDisk } from "./disk.ts";
+import { APP_DIR, checkDatabaseDisk } from "./disk.ts";
 
 /**
  * Every environment variable the server reads, validated once at boot.
@@ -60,6 +61,9 @@ function byteCount(min: number, max: number, bounds: string) {
 
 const MIB = 1_048_576;
 const GIB = 1_024 * MIB;
+
+/** IMAGE_DIR in development: `data/images` under the app's folder, which .gitignore holds. */
+export const DEVELOPMENT_IMAGE_DIR = join(APP_DIR, "data", "images");
 
 const proxyUrl = z
   .string()
@@ -138,6 +142,23 @@ const Env = z.object({
    * at boot.
    */
   DATABASE_DISK_DIR: z.string().min(1).max(4_096).optional(),
+  /**
+   * Where images live (docs/design/m4b-images.md, section 3): the server
+   * makes `campaigns/`, `tmp/` and `trash/` there and refuses to start when
+   * it cannot write it. `/data/images` in the image, and `data/images` under
+   * the app's folder in development. A relative folder is read from where
+   * the server starts.
+   */
+  IMAGE_DIR: z
+    .string()
+    .min(1)
+    .max(4_096)
+    .transform((dir) => resolve(dir))
+    .default(DEVELOPMENT_IMAGE_DIR),
+  /** The counted bytes a campaign's DM pages' images hold (section 7, D-261208-106). 336 MiB by default. */
+  IMAGE_BYTES_DMS: byteCount(MIB, 64 * GIB, "1 MiB (1048576) to 64 GiB (68719476736)").default(336 * MIB),
+  /** The counted bytes each member's own only-me pages' images hold in one campaign. 2 MiB by default (D-261208-132). */
+  IMAGE_BYTES_PER_PLAYER: byteCount(MIB, GIB, "1 MiB (1048576) to 1 GiB (1073741824)").default(2 * MIB),
   /** The SMTP relay. Set, the server has email (docs/design/m1-accounts.md, section 2). */
   SMTP_HOST: z.string().refine(isSmtpHost, "must be a lowercase DNS name such as smtp.example.com, with no IP address, port, scheme or leading dot").optional(),
   /** 465 for TLS from the start, 587 for STARTTLS, which the transport then requires. */

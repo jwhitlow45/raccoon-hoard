@@ -32,7 +32,7 @@ import { setPreview, withReadOnlyScope, withScope } from "../campaigns/scope.ts"
 import { FreeDisk } from "../disk.ts";
 import { EMPTY_BODY, insertAccount, insertImage, insertUse, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
 import { setProperties, type PageDeps } from "./pages.ts";
-import { projectAudience, projectCounts, projectLinkedFrom, projectList, projectMatches, projectPage, projectPreview, projectProperties, projectTrash, type ListAnswer } from "./project.ts";
+import { projectAudience, projectCounts, projectImage, projectLinkedFrom, projectList, projectMatches, projectPage, projectPreview, projectProperties, projectTrash, type ListAnswer } from "./project.ts";
 
 /**
  * The projection against an independent visibility model
@@ -66,9 +66,10 @@ import { projectAudience, projectCounts, projectLinkedFrom, projectList, project
  * section 12's Projection row, from its commit 1: images of both budgets
  * and their uses, seeded as the owner, each scope's and each preview's
  * images and uses equal I's and R's in the model, and a new image or use
- * the account cannot read changes none of its answers. Until commit 2's
- * `projectImage()` and `projectImages()`, the images answer is what the
- * scope reads from the table under I.
+ * the account cannot read changes none of its answers. From its commit 2,
+ * the image route's read, `projectImage()`, for every image of both
+ * campaigns and a made-up one, and each page answer's `images`
+ * (`projectImages()`), each image with a size and phone flag of its own.
  */
 
 const { seed, runs } = runSettings(process.env);
@@ -78,6 +79,8 @@ type Role = (typeof ROLES)[number];
 /** Few types and two-letter titles, so lists hold ties and pages of other types, and the database's collation and the model's order agree. */
 const TYPES = ["person", "place", "character"] as const satisfies readonly PageType[];
 const BASE = Date.parse("2026-11-01T00:00:00.000Z");
+/** An image ID no world holds, which the image route's read must answer as one the viewer cannot read. */
+const MADE_UP_IMAGE = "00000000-0000-4000-8000-0000000000aa";
 
 let db: Awaited<ReturnType<typeof scratchDatabase>>;
 let owner: pg.Pool;
@@ -124,7 +127,7 @@ type PageModel = {
 };
 type LinkModel = { source: number; handle: string; target: number | null; part: string; detached: boolean; sentence: string; at: number; length: number };
 /** An image of a campaign, in the DMs' budget or an account's own, and the pages of that budget that use it, by place (docs/design/m4b-images.md, section 1). */
-type ImageModel = { id: string; campaign: number; owner: number | null; uses: number[] };
+type ImageModel = { id: string; campaign: number; owner: number | null; uses: number[]; width?: number; height?: number; phone?: boolean };
 type World = { campaigns: Array<{ id: string; roles: Array<Role | null>; archived: boolean }>; pages: PageModel[]; links: LinkModel[]; images: ImageModel[] };
 
 const titleShape = fc.array(fc.constantFrom("a", "b"), { minLength: 1, maxLength: 2 }).map((t) => t.join(""));
@@ -262,10 +265,17 @@ async function insertModelLink(campaigns: World["campaigns"], pages: PageModel[]
   );
 }
 
+let imagesMade = 0;
+
 /** An image and its uses, as the owner, its ID set from the row. */
 async function insertModelImage(campaigns: World["campaigns"], pages: PageModel[], image: ImageModel): Promise<void> {
   const campaign = campaigns[image.campaign]!.id;
-  image.id = await insertImage(owner, { campaign, owner: image.owner === null ? undefined : accounts[image.owner], createdBy: accounts[0] });
+  // Each image a size and phone flag of its own, so an answer that gave one image's facts for another fails.
+  const n = ++imagesMade;
+  image.width = 1 + ((n * 389) % 2048);
+  image.height = 1 + ((n * 733) % 2048);
+  image.phone = n % 2 === 0;
+  image.id = await insertImage(owner, { campaign, owner: image.owner === null ? undefined : accounts[image.owner], createdBy: accounts[0], width: image.width, height: image.height, phone: image.phone });
   for (const n of image.uses) await insertUse(owner, campaign, pages[n]!.id, image.id);
 }
 
@@ -286,8 +296,7 @@ function readable(w: World, account: number, campaign: number, p: PageModel): bo
 
 /**
  * I (docs/design/m4b-images.md, section 2): an image of the campaign whose budget the account writes by role, the
- * DMs' for a DM and its own for a member, or one a page the account reads uses. Until commit 2's projectImage(), the
- * answer is the IDs the account's scope reads from the table under I.
+ * DMs' for a DM and its own for a member, or one a page the account reads uses, as `projectImage()` reads it.
  */
 function readsImage(w: World, account: number, campaign: number, image: ImageModel): boolean {
   if (image.campaign !== campaign) return false;
@@ -336,6 +345,11 @@ function pageOf(w: World, account: number, campaign: number, id: string): PageAn
     canEdit: writable(w, account, campaign, p),
     trashed: p.trashed,
     trash: p.trashed && writesByRole(w, account, campaign, p) ? { by: trasherOf(w, p), purgeAt: new Date(p.trashedAt + PURGE_DAYS * DAY).toISOString() } : null,
+    // A readable page's uses are read under its R, and each image through its use (docs/design/m4b-images.md, section 5.3).
+    images: w.images
+      .filter((m) => m.uses.includes(i))
+      .map((m) => ({ id: m.id, width: m.width!, height: m.height!, phone: m.phone! }))
+      .sort((x, y) => (x.id < y.id ? -1 : 1)),
   };
 }
 
@@ -520,7 +534,13 @@ async function answers(w: World, account: number, campaign: number, cursors: str
     for (const [q, types] of QUERIES) matches.push(await projectMatches(tx, id, q, types));
     const around: unknown[] = [];
     for (const pageId of ids) around.push([await projectPreview(tx, id, pageId), await projectLinkedFrom(tx, id, pageId)]);
-    const images = (await tx.query<{ id: string }>("select id from assets")).rows.map((r) => r.id).sort();
+    // The image route's read, for every image of both campaigns and a made-up one (docs/design/m4b-images.md, section 5.3).
+    const images: string[] = [];
+    for (const imageId of [...w.images.map((m) => m.id), MADE_UP_IMAGE]) {
+      const image = await projectImage(tx, id, imageId);
+      if (image) images.push(`${image.id} ${image.campaignId} ${image.pipeline} ${image.phone}`);
+    }
+    images.sort();
     const uses = (await tx.query<{ u: string }>("select page_id || ' ' || asset_id as u from asset_uses")).rows.map((r) => r.u).sort();
     return { pages, counts, lists: listed, matches, around, trash: await projectTrash(tx, id), images, uses };
   });
@@ -538,7 +558,10 @@ async function answers(w: World, account: number, campaign: number, cursors: str
     matches: QUERIES.map(([q, types]) => matchesOf(w, account, campaign, q, types)),
     around: ids.map((id) => [previewOf(w, account, campaign, id), linkedFromOf(w, account, campaign, id)]),
     trash: trashOf(w, account, campaign),
-    images: w.images.filter((i) => readsImage(w, account, campaign, i)).map((i) => i.id).sort(),
+    images: w.images
+      .filter((i) => readsImage(w, account, campaign, i))
+      .map((i) => `${i.id} ${w.campaigns[i.campaign]!.id} 1 ${i.phone}`)
+      .sort(),
     uses: usesOf(w, account, campaign),
   };
   return { got, want };

@@ -99,6 +99,13 @@ COPY core ./core
 COPY db ./db
 COPY --from=build /app/dist ./dist
 
+# The image volume's mount point, owned by `node` before `USER node`, so a
+# new named volume starts writable by the server and by nothing else
+# (docs/design/m4b-images.md, section 10). The server makes `campaigns/`,
+# `tmp/` and `trash/` inside it and refuses to start when it cannot write it.
+RUN mkdir -p /data/images && chown node:node /data/images && chmod 700 /data/images
+ENV IMAGE_DIR=/data/images
+
 USER node
 EXPOSE 3000
 

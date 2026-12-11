@@ -209,7 +209,7 @@ describe("the tab's preview", () => {
 });
 
 describe("the page's store while the tab previews", () => {
-  const page = (title: string): Page => ({ id: PAGE, type: "place", title, audience: { kind: "dms", readers: [] }, fields: {}, body: { type: "doc", content: [{ type: "paragraph" }] }, bodyRev: 0, links: {}, updatedAt: "", canEdit: true, trashed: false, trash: null });
+  const page = (title: string): Page => ({ id: PAGE, type: "place", title, audience: { kind: "dms", readers: [] }, fields: {}, body: { type: "doc", content: [{ type: "paragraph" }] }, bodyRev: 0, links: {}, updatedAt: "", canEdit: true, trashed: false, trash: null, images: [] });
 
   /** A store whose writes answer at once, or never with `hang`, keeping what each sent. */
   function store(opts: { hang?: boolean } = {}) {

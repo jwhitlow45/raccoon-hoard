@@ -208,6 +208,13 @@ This page lists what Raccoon Hoard does today, grouped by area. [docs/design/bui
 - Signing out stops every save at once, in every tab. Nothing waiting to save is sent afterward, not under the next account to sign in either, and text kept unsaved in the tab goes with the sign-out.
 - The editor loads with the first page you open, not with the app, so the rest of the app stays quick to start.
 
+## Images
+
+- The server takes images for a page from those who can change the page: a DM for a DM page, a member for their own only-me pages. For now they arrive through the server's API alone, and a page's editor gains images in the next update, so pasting an image into a page still says "Images can't go in a page yet."
+- JPEG, PNG, GIF and WebP work, each read by its own bytes whatever its name, up to 10 MiB. Each is turned upright and written again as WebP, at most 2,048 px on its longer side, with a smaller copy for phones, and keeps no location, camera details or comments. An animated GIF or WebP keeps its first frame. SVG, AVIF and HEIC are refused, and so is a picture too large to decode safely: more than 100 million pixels for JPEG and PNG, 40 million for GIF and 32 million for WebP, or a PNG or GIF more than 10,240 px on a side.
+- An image shows to everyone who reads a page that uses it, and to those who add images to its pages: the DMs for a DM page's images, and a member for their own pages'. Hiding a page again, moving it to the trash, a member leaving and a change of role take effect at the next request. **Preview as…** shows images as the Player or the party would see them.
+- A campaign's DM pages hold 336 MiB of images and each member's own pages 2 MiB, unless the server sets other limits, counted by who writes the page. The same picture added again to the same pages is the same image and costs nothing. An account adds 120 images an hour, and a campaign's DM pages 240.
+
 ## Links between pages
 
 - Typing `@` or `[[` and a few letters in a page's text lists up to 8 pages you can read whose title or other name starts with what you typed, whatever its case, accents, apostrophes and spacing, so "ser ald" finds "Ser Aldríc of Vel" and "vel" finds it too. Each row shows the page's type and its Status mark, and a page found by another name reads "Mira Vell · also Harbormaster".

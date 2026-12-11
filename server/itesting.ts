@@ -297,18 +297,19 @@ export const SMALL_IMAGE_BYTES = 2 * 4096 + 1024;
  * (docs/design/m4b-images.md, section 1), for tests of what the policies
  * let each role read and write before any route makes one. The DMs' unless
  * `owner` names a member's own budget, made by `createdBy` or else the
- * owner, a random digest, and 1,024 × 768 with a phone file. It starts
+ * owner, a random digest, and 1,024 × 768 with a phone file unless the
+ * options give its ID, size and phone flag. It starts
  * unused, as every new image does, so its uses come from `insertUse()`,
  * whose trigger counts them.
  */
 export async function insertImage(
   q: { query(text: string, values?: unknown[]): Promise<unknown> },
-  opts: { campaign: string; owner?: string; createdBy?: string | null; sha256?: Buffer; bytes?: number; still?: boolean },
+  opts: { campaign: string; owner?: string; createdBy?: string | null; sha256?: Buffer; bytes?: number; still?: boolean; id?: string; width?: number; height?: number; phone?: boolean },
 ): Promise<string> {
-  const id = randomUUID();
+  const id = opts.id ?? randomUUID();
   await q.query(
     `insert into assets (campaign_id, id, owner_id, sha256, pipeline, width, height, phone, still, bytes, created_by)
-     values ($1, $2, $3, $4, 1, 1024, 768, true, $5, $6, $7)`,
+     values ($1, $2, $3, $4, 1, $8, $9, $10, $5, $6, $7)`,
     [
       opts.campaign,
       id,
@@ -317,6 +318,9 @@ export async function insertImage(
       opts.still ?? false,
       opts.bytes ?? SMALL_IMAGE_BYTES,
       opts.createdBy === undefined ? (opts.owner ?? null) : opts.createdBy,
+      opts.width ?? 1024,
+      opts.height ?? 768,
+      opts.phone ?? true,
     ],
   );
   return id;
@@ -465,6 +469,30 @@ export type SeedWorld = {
   fields: Array<{ campaign: string; page: string; key: string; value: unknown; matchKeys: string[] | null; updatedAt: Date }>;
   links: Array<{ campaign: string; source: string; id: string; part: string; target: string | null; sentence: string; at: number; len: number; detachedAt: Date | null }>;
   reveals: Array<{ campaign: string; page: string; id: string; from: string; fromReaders: string[]; to: string; toReaders: string[]; by: string | null; seq: number; at: Date }>;
+  /** Images and the pages that use them (docs/design/m4b-images.md, section 1), for the worlds that hold any. */
+  images?: SeedImage[];
+  uses?: Array<{ campaign: string; page: string; image: string }>;
+};
+
+/**
+ * An image's row, with what its files hold, base64, which a twin writes
+ * under its own IMAGE_DIR. Its digest is hex, so a clone of the world keeps
+ * it as it was.
+ */
+export type SeedImage = {
+  id: string;
+  campaign: string;
+  owner: string | null;
+  sha256: string;
+  width: number;
+  height: number;
+  phone: boolean;
+  still: boolean;
+  bytes: number;
+  createdBy: string | null;
+  createdAt: Date;
+  unusedSince: Date;
+  file: string;
 };
 
 export type SeedPage = {
@@ -537,4 +565,13 @@ export async function seedWorld(owner: pg.Pool, world: SeedWorld): Promise<void>
       [r.campaign, r.page, r.id, r.from, [...r.fromReaders].sort(), r.to, [...r.toReaders].sort(), r.by, r.seq, r.at],
     );
   }
+  // Each image unused at first, its time given, so the use trigger's own change to it is the same in every world seeded alike.
+  for (const i of world.images ?? []) {
+    await owner.query(
+      `insert into assets (campaign_id, id, owner_id, sha256, pipeline, width, height, phone, still, bytes, created_by, created_at, unused_since)
+       values ($1, $2, $3, $4, 1, $5, $6, $7, $8, $9, $10, $11, $12)`,
+      [i.campaign, i.id, i.owner, Buffer.from(i.sha256, "hex"), i.width, i.height, i.phone, i.still, i.bytes, i.createdBy, i.createdAt, i.unusedSince],
+    );
+  }
+  for (const u of world.uses ?? []) await insertUse(owner, u.campaign, u.page, u.image);
 }

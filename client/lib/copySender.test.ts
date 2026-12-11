@@ -66,7 +66,7 @@ class Server {
     if (this.offline) throw new ApiError(0, "network", null);
     const p = this.pages.get(id);
     if (!p) throw new ApiError(404, "not_found", null);
-    return { id, type: "place", title: p.title, audience: { kind: "dms", readers: [] }, fields: p.names.length === 0 ? {} : { other_names: [...p.names] }, body: body(p.body), bodyRev: p.canEdit ? p.rev : null, links: {}, updatedAt: "", canEdit: p.canEdit, trashed: false, trash: null };
+    return { id, type: "place", title: p.title, audience: { kind: "dms", readers: [] }, fields: p.names.length === 0 ? {} : { other_names: [...p.names] }, body: body(p.body), bodyRev: p.canEdit ? p.rev : null, links: {}, updatedAt: "", canEdit: p.canEdit, trashed: false, trash: null, images: [] };
   }
 
   save(id: string, req: SaveRequest): { bodyRev: number } {

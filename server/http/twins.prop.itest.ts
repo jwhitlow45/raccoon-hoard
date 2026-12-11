@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { writeFileSync } from "node:fs";
 import { after, before, describe, test } from "node:test";
 import { runSettings } from "#core/testing/property.ts";
 import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { setPreview, withReadOnlyScope, withScope } from "../campaigns/scope.ts";
+import { storedImagePaths } from "../images/paths.ts";
 import {
   buildCase,
   canariesFor,
@@ -20,13 +22,14 @@ import {
   VIEWER_LABELS,
   assertTwins,
   visibleTo,
+  writeImageFiles,
   type Answer,
   type Twin,
   type TwinCase,
   type TwinRoute,
 } from "../fixtures/twins.ts";
 import { seedWorld, type SeedWorld } from "../itesting.ts";
-import { PREVIEW_ROUTES } from "./preview.ts";
+import { PREVIEW_ROUTES, QUERY_PREVIEW_ROUTES } from "./preview.ts";
 
 /**
  * Every route for every viewer against twin campaigns
@@ -91,6 +94,9 @@ async function readAsViewer(t: Twin, c: TwinCase): Promise<unknown> {
         reveals: await rows("select * from reveals order by id"),
         // A preview's routes read no budget, as visibleTo() says.
         bytes: preview === undefined ? await rows("select * from page_bytes order by campaign_id, owner_id nulls first") : [],
+        images: await rows("select * from assets order by id"),
+        uses: await rows("select * from asset_uses order by page_id, asset_id"),
+        imageBytes: preview === undefined ? await rows("select * from image_bytes order by campaign_id, owner_id nulls first") : [],
       };
     });
   }
@@ -107,7 +113,9 @@ function asModelSays(read: unknown, world: SeedWorld, c: TwinCase, which: string
   if (c.viewer.account === null) return;
   const model = visibleTo(world, c.viewer.reader);
   for (const campaign of [c.campaign, c.other]) {
-    const rows = (read as Record<string, { pages: Array<{ id: string }>; fields: Array<{ page_id: string; key: string }>; links: Array<{ source_page_id: string; id: string }> }>)[campaign]!;
+    const rows = (
+      read as Record<string, { pages: Array<{ id: string }>; fields: Array<{ page_id: string; key: string }>; links: Array<{ source_page_id: string; id: string }>; images: Array<{ id: string }>; uses: Array<{ page_id: string; asset_id: string }> }>
+    )[campaign]!;
     const pagesOf = new Set(world.pages.filter((p) => p.campaign === campaign).map((p) => p.id));
     const sorted = (xs: string[]) => [...xs].sort();
     assert.deepStrictEqual(
@@ -115,11 +123,15 @@ function asModelSays(read: unknown, world: SeedWorld, c: TwinCase, which: string
         pages: sorted(rows.pages.map((p) => p.id)),
         fields: sorted(rows.fields.map((f) => `${f.page_id} ${f.key}`)),
         links: sorted(rows.links.map((l) => `${l.source_page_id} ${l.id}`)),
+        images: sorted(rows.images.map((i) => i.id)),
+        uses: sorted(rows.uses.map((u) => `${u.page_id} ${u.asset_id}`)),
       },
       {
         pages: sorted(model.pages.filter((p) => p.campaign === campaign).map((p) => p.id)),
         fields: sorted(model.fields.filter((f) => pagesOf.has(f.page)).map((f) => `${f.page} ${f.key}`)),
         links: sorted(model.links.filter((l) => l.campaign === campaign).map((l) => `${l.source} ${l.id}`)),
+        images: sorted(model.images.filter((i) => i.campaign === campaign).map((i) => i.id)),
+        uses: sorted(model.uses.filter((u) => u.campaign === campaign).map((u) => `${u.page} ${u.image}`)),
       },
       `${which}: the viewer's scope reads what the model gives it`,
     );
@@ -139,6 +151,9 @@ async function rowsOf(t: Twin, c: TwinCase): Promise<unknown> {
     bytes: await rows("select * from page_bytes where campaign_id = any($1) order by campaign_id, owner_id nulls first"),
     history: await rows("select * from history_bytes where campaign_id = any($1) order by campaign_id"),
     invites: await rows("select * from campaign_invites where campaign_id = any($1) order by id"),
+    images: await rows("select * from assets where campaign_id = any($1) order by id"),
+    uses: await rows("select * from asset_uses where campaign_id = any($1) order by page_id, asset_id"),
+    imageBytes: await rows("select * from image_bytes where campaign_id = any($1) order by campaign_id, owner_id nulls first"),
   };
 }
 
@@ -158,13 +173,16 @@ describe("every catalog route answers alike in twins apart only in rows the view
         const kept = new Map(c.world.pages.map((p) => [p.id, p.title]));
         assert.ok(twin.pages.filter((p) => kept.get(p.id) !== p.title).length >= 8, "the twins are apart in many pages");
         await Promise.all([seedWorld(a.owner, c.world), seedWorld(b.owner, twin)]);
+        writeImageFiles(a, c.world);
+        writeImageFiles(b, twin);
         const [readA, readB] = [await readAsViewer(a, c), await readAsViewer(b, c)];
         assert.deepStrictEqual(readB, readA, "the viewer's scope reads every row alike in both twins");
         asModelSays(readA, c.world, c, "twin A");
         asModelSays(readB, twin, c, "twin B");
         const canaries = canariesFor([c.world, twin], c.viewer.reader);
         const planted = new Set([...canaries.text.values(), ...canaries.ids.values(), ...[...canaries.readers.values()].flatMap((m) => [...m.values()])].map((what) => what.split(" of ")[0]));
-        for (const what of ["the title", "body text", "a other_names value", "the sentence", "the ID", "a history row's ID", "a history row's time"]) assert.ok(planted.has(what), `${what} is planted`);
+        for (const what of ["the title", "body text", "a other_names value", "the sentence", "the ID", "a history row's ID", "a history row's time", "the counted bytes"]) assert.ok(planted.has(what), `${what} is planted`);
+        assert.ok([...canaries.ids.values()].includes("the ID of an image it cannot read"), "image IDs are planted");
         if (name !== "ash") assert.ok(planted.has("a reader's account ID"), "reader IDs are planted");
         if (name !== "ash" && name !== "bree" && !previewing) assert.ok(planted.has("the name"), "the other campaign's name is planted");
         const r = new TwinRun(a, b, VIEWER_LABELS[name], [c.world, twin], canaries);
@@ -218,6 +236,15 @@ describe("every catalog route answers alike in twins apart only in rows the view
       assert.ok(of("vale", route).every((s) => s === 403 || s === 404) && of("vale", route).includes(403), `a Viewer's ${route} answered 403, or 404 for a path that names no page`);
     }
     for (const viewer of ["bree", "corin", "vale", "lee", "none"]) assert.ok(of(viewer, "POST /api/campaigns/:id/pages/:pageId/audience").every((s) => !ok(s)), `${viewer} changed no audience`);
+    // Images (docs/design/m4b-images.md, section 12, Twins and Every route, every role).
+    const upload = "POST /api/campaigns/:id/pages/:pageId/images" as const;
+    const image = "GET /api/campaigns/:id/images/:imageId/:size" as const;
+    assert.ok(of("bree", upload).some(ok) && of("bree", upload).includes(403) && of("bree", upload).includes(404), "a Player added images to her own pages alone, refused 403 on pages she reads and 404 on the rest");
+    for (const viewer of ["vale", "lee", "none"]) assert.ok(of(viewer, upload).every((s) => !ok(s)), `${viewer} added no image`);
+    assert.ok(of("ash", upload).includes(404), "a DM's upload to a Player's own page answered 404");
+    for (const viewer of ["ash", "bree", "vale", "ashAsBree", "ashAsParty"]) assert.ok(of(viewer, image).some(ok) && of(viewer, image).includes(404), `${viewer} read some images and met 404 for others`);
+    for (const viewer of ["lee"]) assert.ok(of(viewer, image).every((s) => s === 404), `${viewer} read no image`);
+    assert.ok(of("none", image).every((s) => s === 401), "no session reads no image");
     assert.ok(of("bree", "POST /api/campaigns/:id/pages/:pageId/audience").includes(400), "a Player's own only-me page keeps its audience (400)");
     assert.ok(of("ash", "POST /api/campaigns/:id/pages/:pageId/audience").includes(409), "a DM's list naming a Viewer met readers_changed");
     assert.ok(of("bree", "GET /api/campaigns/:id/pages/:pageId/history").every((s) => s === 403 || s === 404), "a Player reads no history");
@@ -228,7 +255,9 @@ describe("every catalog route answers alike in twins apart only in rows the view
     for (const viewer of ["ashAsBree", "ashAsParty"]) {
       for (const route of TWIN_ROUTES) {
         const seen = of(viewer, route);
-        if (!PREVIEW_ROUTES.has(route)) assert.ok(seen.length > 0 && seen.every((s) => s === 400), `${viewer}'s ${route} answered 400 previewing (${seen.join(", ")})`);
+        // The image route takes the preview by its query and answers its header with 400 previewing (docs/design/m4b-images.md, section 5.3).
+        if (QUERY_PREVIEW_ROUTES.has(route)) assert.ok(seen.some(ok) && (route.startsWith("HEAD") || seen.includes(400)), `${viewer}'s ${route} read by the query and refused the header (${seen.join(", ")})`);
+        else if (!PREVIEW_ROUTES.has(route)) assert.ok(seen.length > 0 && seen.every((s) => s === 400), `${viewer}'s ${route} answered 400 previewing (${seen.join(", ")})`);
         else if (!route.startsWith("HEAD")) assert.ok(seen.some(ok), `${viewer}'s ${route} succeeded`);
       }
       assert.ok(of(viewer, "GET /api/campaigns/:id").includes(403), `${viewer} met dm_only in a campaign where Ash is a Player`);
@@ -246,6 +275,8 @@ describe("the harness fails twins that differ where the viewer can see", () => {
     const twin = hiddenTwin(c, rand);
     change?.(twin, c);
     await Promise.all([seedWorld(a.owner, c.world), seedWorld(b.owner, twin)]);
+    writeImageFiles(a, c.world);
+    writeImageFiles(b, twin);
     return { c, twin, run: new TwinRun(a, b, "Bree", [c.world, twin], canariesFor([c.world, twin], c.viewer.account)) };
   }
   const page = (c: TwinCase, name: string) => `/api/campaigns/${c.campaign}/pages/${c.pages[name]}`;
@@ -284,6 +315,18 @@ describe("the harness fails twins that differ where the viewer can see", () => {
     canaries.text.set(title, "a planted title");
     const run = new TwinRun(a, b, "Bree", [c.world, twin], canaries);
     await assert.rejects(run.call("GET /api/campaigns/:id/pages/:pageId", page(c, "party1"), c.viewer.reads), /holds a planted title/);
+  });
+
+  test("an image the viewer reads, its file changed in one twin, fails, and one it cannot read is a canary", async () => {
+    const { c, twin, run } = await ready();
+    const image = twin.images!.find((i) => i.id === c.images.dmParty)!;
+    writeFileSync(storedImagePaths(b.imageDir, { campaignId: image.campaign, id: image.id, pipeline: 1, phone: image.phone }).full, Buffer.from("Changed where Bree reads it"));
+    await assert.rejects(run.call("GET /api/campaigns/:id/images/:imageId/:size", `/api/campaigns/${c.campaign}/images/${image.id}/full`, c.viewer.reads), /the same headers but Date/);
+    const canaries = canariesFor([c.world, twin], c.viewer.account);
+    assert.equal(canaries.ids.get(c.images.dmHidden!), "the ID of an image it cannot read");
+    canaries.ids.set(c.images.dmParty!, "a planted image ID");
+    const page = await new TwinRun(a, b, "Bree", [c.world, twin], canaries).call("GET /api/campaigns/:id/pages/:pageId", `/api/campaigns/${c.campaign}/pages/${c.pages.party1}`, c.viewer.reads).catch((err: Error) => err);
+    assert.match(String(page), /holds a planted image ID/);
   });
 
   test("a page ID the viewer cannot read, named in an answer, is a canary", async () => {

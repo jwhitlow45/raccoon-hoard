@@ -15,7 +15,10 @@ import { fileURLToPath } from "node:url";
  * when it was detached, and the bytes its sentence counts
  * (`octet_length(sentence)`), which the link sync and the byte budgets
  * need, and may write and delete links. The tests are left out, since
- * they read rows as the owner on purpose.
+ * they read rows as the owner on purpose. Grown to images
+ * (docs/design/m4b-images.md, section 5.11): only project.ts reads image
+ * facts for an answer, and server/images/ reads what a write decides on,
+ * a budget's rows for reuse and its counted bytes, and no page's uses.
  */
 
 const SERVER = fileURLToPath(new URL("..", import.meta.url));
@@ -106,6 +109,19 @@ export function audienceReads(sql: string): string | null {
     if (returning && /\breaders\b/.test(returning[1] ?? "")) return "returns a page's readers";
   }
   return null;
+}
+
+/** Where the image pipeline's writes read what they decide on: a budget's rows for reuse, its counted bytes and the IDs a save checks (docs/design/m4b-images.md, section 5.11). */
+const IMAGES = path.join(SERVER, "images");
+/** Test helpers, which seed and read rows as the owner on purpose, as the tests do. */
+const TEST_HELPERS = [path.join(SERVER, "itesting.ts"), path.join(SERVER, "testing.ts"), path.join(SERVER, "fixtures")];
+
+/** The image tables a statement reads, from, joined or used, and a write's `returning` reads too. */
+export function imageReads(sql: string): Set<string> {
+  const read = new Set<string>();
+  for (const m of sql.matchAll(/\b(?:from|join|using)\s+(?:public\.)?(assets|asset_uses|image_bytes)\b|,\s*(?:public\.)?(assets|asset_uses|image_bytes)\b/g)) read.add((m[1] ?? m[2])!);
+  for (const m of sql.matchAll(/\b(?:insert\s+into|update|delete\s+from)\s+(?:public\.)?(assets|asset_uses|image_bytes)\b[\s\S]*\breturning\b/g)) read.add(m[1]!);
+  return read;
 }
 
 describe("the projection's reads", () => {
@@ -210,6 +226,31 @@ describe("the projection's reads", () => {
     for (const sql of ["select p.audience, p.owner_id from pages p where p.id = $1", "select 1 from pages p where p.audience = 'chosen'", "update pages set audience = $3, readers = $4 where id = $1", "select m.account_id from campaign_members m"]) {
       assert.equal(audienceReads(sql), null, sql);
     }
+  });
+
+  test("image facts reach an answer only through project.ts, and server/images/ reads only what a write decides on (docs/design/m4b-images.md, section 5.11)", () => {
+    let own = 0;
+    for (const file of sources(SERVER)) {
+      if (TEST_HELPERS.some((h) => file === h || file.startsWith(`${h}${path.sep}`))) continue;
+      for (const sql of statements(readFileSync(file, "utf8"))) {
+        const read = imageReads(sql);
+        if (read.size === 0) continue;
+        const where = `${path.relative(SERVER, file)}: ${sql}`;
+        if (file === PROJECTION) {
+          own++;
+          continue;
+        }
+        assert.ok(file.startsWith(`${IMAGES}${path.sep}`), `only project.ts and server/images/ read the image tables: ${where}`);
+        assert.ok(!read.has("asset_uses"), `server/images/ reads no page's uses: ${where}`);
+      }
+    }
+    assert.ok(own >= 2, "the projection's own image reads are what the rule catches");
+    assert.deepEqual([...imageReads("select a.id from asset_uses u join assets a on a.id = u.asset_id")].sort(), ["asset_uses", "assets"]);
+    assert.deepEqual([...imageReads("select b.bytes from public.image_bytes b")], ["image_bytes"]);
+    assert.deepEqual([...imageReads("insert into assets (id) values ($1) returning id, width")], ["assets"]);
+    assert.deepEqual([...imageReads("insert into asset_uses (campaign_id, page_id, asset_id) values ($1, $2, $3)")], []);
+    assert.deepEqual([...imageReads("select hoard_keep_image($1)")], []);
+    assert.deepEqual([...imageReads("select 1 from pages p, asset_uses u where u.page_id = p.id")], ["asset_uses"]);
   });
 
   test("single-quoted strings are read as well as double and back quotes", () => {

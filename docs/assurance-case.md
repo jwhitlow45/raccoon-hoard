@@ -278,9 +278,13 @@ The app follows the classic principles of Saltzer and Schroeder:
   answer is `429 busy`, before any work, so a flood of sign-ins cannot
   starve the event loop or the thread pool
   ([app.ts](../server/app.ts),
-  [tests](../server/http/signIn.itest.ts)). sharp will not share that pool:
-  it will decode in a child process with a pool of its own
-  ([m4b-images.md](design/m4b-images.md#54-the-pipeline)).
+  [tests](../server/http/signIn.itest.ts)). sharp does not share that pool:
+  it decodes in a child process with a pool of its own, one image at a
+  time behind a queue of 8, at a lower priority than the server
+  ([decode.ts](../server/images/decode.ts),
+  [decoder.ts](../server/images/decoder.ts),
+  [tests](../server/images/decode.test.ts),
+  [m4b-images.md](design/m4b-images.md#54-the-pipeline)).
 - **Sign-in failures** are limited per address, with an IPv6 /64 counted as
   one: 20 per 10 minutes, then delays that grow up to 15 minutes, as
   RaccoonVTT's join limits do. When Turnstile is configured, a typed address
@@ -538,7 +542,7 @@ The app follows the classic principles of Saltzer and Schroeder:
 - Every `/api/` answer, a refusal included, is `Cache-Control: no-store`,
   since any of them can carry campaign content or account data
   ([app.ts](../server/app.ts), [tests](../server/auth/http.test.ts)).
-  Milestone 4b will make one exception: an image's bytes, cached privately
+  Milestone 4b makes one exception: an image's bytes, cached privately
   for a year since an image's ID never names other bytes, with
   `Vary: Cookie`, while the image route's refusals and previews stay
   `no-store`. A device that already read an image keeps it in its cache
@@ -546,7 +550,10 @@ The app follows the classic principles of Saltzer and Schroeder:
   **Sign out all other devices** or a password reset, until sign-out
   clears it or its next request with a cookie that names no live session
   meets a `401` that also sends `Clear-Site-Data: "cache"`
-  ([m4b-images.md](design/m4b-images.md#51-who-reads-an-image),
+  ([serve.ts](../server/images/serve.ts),
+  [sessions.ts](../server/http/sessions.ts),
+  [tests](../server/http/images.itest.ts),
+  [m4b-images.md](design/m4b-images.md#51-who-reads-an-image),
   [D-261208-133](design/m4b-images.md#15-decisions)).
 
 ### Rate limits
@@ -1179,7 +1186,15 @@ itself, these must not leak:
   ([schema.sql](../db/schema.sql),
   [tests](../server/images/access.itest.ts),
   [random checks](../server/images/access.prop.itest.ts),
-  [the projection's](../server/pages/project.prop.itest.ts)).
+  [the projection's](../server/pages/project.prop.itest.ts)). The image
+  route serves a file only for an image `projectImage()` read under that
+  policy, from a path only that read can make, and answers every miss,
+  a missing file included, with one `404`. Twin campaigns apart only in
+  the images a viewer cannot read answer that viewer alike on every route
+  ([images.ts](../server/http/images.ts),
+  [paths.ts](../server/images/paths.ts),
+  [tests](../server/http/images.itest.ts),
+  [twin tests](../server/http/twins.prop.itest.ts)).
 - **Errors, limits and timing.** A request costs the same against a rate
   limit, and answers the same, whether or not hidden content changed. A
   new page counts against its writers' cap and daily budget, and a write
@@ -1645,24 +1660,40 @@ network that the two stacks share.
   inflated. Each is held, before any pixel is decoded, to a pixel limit set
   by what its header says of its encoding: 100 million for JPEG and PNG, at
   most 200 MiB of the whole copy a progressive JPEG or an interlaced PNG
-  needs, 50 million for GIF and 32 million for WebP, with at most 16,384 px
+  needs, 40 million for GIF and 32 million for WebP, with at most 10,240 px
   on the longer side for PNG and GIF and a JPEG of 1, 3 or 4 channels.
   Every structure a format lets a file repeat, such as JPEG segments, PNG
   chunks and GIF or WebP frames, is counted and capped at 4,096 before
-  decoding ([D-261208-145](design/m4b-images.md#15-decisions)). Every
+  decoding, and a JPEG's scans at 256
+  ([D-261208-145](design/m4b-images.md#15-decisions)). Every
   input the reviews tried that these rules pass peaked under 450 MiB when
-  measured, a measurement and not a limit: the bound the kernel enforces is
-  the container's memory, with the decoder the first process it ends
-  ([m4b-images.md](design/m4b-images.md#appendix-a-measured-numbers),
+  measured on Linux in the app's image, a measurement and not a limit: the
+  bound the kernel enforces is the container's memory, with the decoder
+  the first process it ends
+  ([recognize.ts](../server/images/recognize.ts),
+  [structures.ts](../server/images/structures.ts),
+  [png.ts](../server/images/png.ts),
+  [encoding.ts](../server/images/encoding.ts),
+  [decoder.ts](../server/images/decoder.ts),
+  [tests](../server/images/decoder.test.ts),
+  [m4b-images.md](design/m4b-images.md#appendix-a-measured-numbers),
   [D-261208-143](design/m4b-images.md#15-decisions)). Each
   is oriented, re-encoded to WebP without metadata and stored under a name
   the server makes from the image's random ID, so no file name a user sends
-  reaches the disk. They are served under a fixed type with `nosniff`.
+  reaches the disk ([paths.ts](../server/images/paths.ts)). They are
+  served under a fixed type with `nosniff` and a sandboxing CSP
+  ([serve.ts](../server/images/serve.ts)).
 - PDF handouts follow RaccoonVTT's: the browser draws each page as an image
   and uploads it, so the server never stores or serves a PDF.
 - Uploads take one of a few server-wide intake slots, run through a bounded
   processing queue, and are aborted when their bytes trickle in, as in
-  RaccoonVTT.
+  RaccoonVTT: 4 slots, 2 a campaign and 1 an account, a queue of 8, and a
+  body of at most 10 MiB that must arrive within 60 seconds at 32 KiB a
+  second after its first 10, with the connection closed on every refusal
+  ([slots.ts](../server/images/slots.ts),
+  [queue.ts](../server/images/queue.ts),
+  [intake.ts](../server/images/intake.ts),
+  [tests](../server/http/images.itest.ts)).
 - The server's owner sets quotas per account and per campaign for storage,
   campaigns, members and uploads. Campaigns have theirs: an account starts
   at most 5 a day and may be a DM of at most 20 when it starts one, by
@@ -1670,21 +1701,27 @@ network that the two stacks share.
   ([config.ts](../server/config.ts), [operations.md](operations.md#campaigns),
   [tests](../server/http/campaigns.itest.ts),
   [D-261201-16](design/m2-campaigns.md#15-decisions)). The other defaults
-  will be 1 GiB of storage per campaign, and uploads limited per account and,
-  for DM pages, per campaign, never per address, so a Player's hourly limits
-  and budget never depend on another member's uploads, while the intake
-  slots and the queue are shared load. Images count by who writes the
+  are 1 GiB of storage per campaign, and uploads limited per account, 120
+  an hour, and for DM pages per campaign, 240 an hour, never per address,
+  so a Player's hourly limits and budget never depend on another member's
+  uploads, while the intake slots and the queue are shared load
+  ([limits.ts](../server/images/limits.ts),
+  [tests](../server/http/images.itest.ts)). Images count by who writes the
   page they are added for, as page text does, each image its files
   rounded up to 4 KiB and 1 KiB for its row, in a total per budget that a
   trigger keeps at every commit, which the app's database role cannot
   write and which only the DMs read for the DMs' budget and each member
   for their own ([schema.sql](../db/schema.sql),
   [catalog tests](../server/campaigns/catalog.itest.ts),
-  [random checks](../server/images/access.prop.itest.ts)). Their limits will be
+  [random checks](../server/images/access.prop.itest.ts)). Their limits are
   the DMs' 336 MiB (`IMAGE_BYTES_DMS`) and each member's own 2 MiB
   (`IMAGE_BYTES_PER_PLAYER`), which with page text and history fill the
-  1 GiB at the defaults
-  ([m4b-images.md](design/m4b-images.md#7-limits)). Page text counts against that 1 GiB by who
+  1 GiB at the defaults, checked before the decode and again in the
+  commit, while the same bytes again in one budget cost nothing
+  ([upload.ts](../server/images/upload.ts),
+  [operations.md](operations.md#images),
+  [tests](../server/images/budgets.itest.ts),
+  [m4b-images.md](design/m4b-images.md#7-limits)). Page text counts against that 1 GiB by who
   writes it: the DMs' pages, whatever their audience, share one budget,
   256 MiB by default (`PAGE_BYTES_DMS`), and each member's only-me pages
   have their own, 2 MiB by default (`PAGE_BYTES_PER_PLAYER`), so a save is
@@ -1705,7 +1742,7 @@ network that the two stacks share.
   [m3-pages.md](design/m3-pages.md#7-limits),
   [D-261202-29](design/m3-pages.md#15-decisions)). Page writes that grow
   page text stop when the database's disk has under 2 GiB free, and
-  uploads will stop when `IMAGE_DIR`'s disk has under 2 GiB free, each
+  uploads stop when `IMAGE_DIR`'s disk has under 2 GiB free, each
   read once in 10 seconds, failing closed when it cannot be read
   ([disk.ts](../server/disk.ts), [tests](../server/disk.test.ts)).
   A campaign's history of audience changes has an allowance of its own,

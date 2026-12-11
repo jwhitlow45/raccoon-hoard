@@ -115,6 +115,13 @@ services:
       - PAGE_BYTES_DMS=${PAGE_BYTES_DMS:-}
       - PAGE_BYTES_PER_PLAYER=${PAGE_BYTES_PER_PLAYER:-}
       - DATABASE_DISK_DIR=${DATABASE_DISK_DIR:-}
+      # Images (docs/operations.md, Images): the folder they live in, on the
+      # hoard-images volume below, and the counted bytes a campaign's DM
+      # pages' images hold, 336 MiB by default, and each member's only-me
+      # pages' images in a campaign, 2 MiB by default.
+      - IMAGE_DIR=/data/images
+      - IMAGE_BYTES_DMS=${IMAGE_BYTES_DMS:-}
+      - IMAGE_BYTES_PER_PLAYER=${IMAGE_BYTES_PER_PLAYER:-}
       # Email, through the strict egress port (docs/operations.md, Email).
       # Unset, the server sends none. SMTP_HOST also reaches `egress`, which
       # allows that name alone on the SMTP ports. SMTP_PORT is 465 or 587,
@@ -152,13 +159,22 @@ services:
     read_only: true
     tmpfs:
       - /tmp:mode=1777,size=64m
+    volumes:
+      # Every image's files, and the uploads and decodes in flight under
+      # tmp/. The image makes the folder, owned by the app's user.
+      - hoard-images:/data/images
     logging:
       driver: local
     deploy:
       resources:
         limits:
           cpus: "1.0"
-          memory: 768m
+          # The image decoder runs as a child process in this container, at
+          # most one decode at a time, and every input the reviews tried that
+          # passes the limits peaked under 450 MiB on Linux. The child sets
+          # its own oom_score_adj to 1000, so near this limit the kernel ends
+          # the decoder, not the server (docs/operations.md, Images).
+          memory: 1024m
           # The cap stops a runaway, nothing more.
           pids: 256
 
@@ -360,3 +376,4 @@ networks:
 
 volumes:
   hoard-db:
+  hoard-images:

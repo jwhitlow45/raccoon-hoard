@@ -24,9 +24,11 @@ import {
   type PageSort,
   type TrashRow,
 } from "#shared/pages.ts";
+import type { PageImage } from "#shared/images.ts";
 import { PAGE_TYPE_KEYS, type PageType } from "#shared/pageTypes.ts";
 import { KNOWS_PAGE_SIZE, type KnowsEntriesAnswer, type KnowsEntry, type KnowsMember } from "#shared/whoKnows.ts";
 import type { Queryable } from "../auth/tx.ts";
+import { readableImage, type ReadableImage } from "../images/paths.ts";
 
 /*
  * The projection's first part (docs/design/m3-pages.md, section 2): every
@@ -162,7 +164,38 @@ export async function projectPage(q: Queryable, campaignId: string, pageId: stri
     canEdit: row.can_edit,
     trashed: row.trashed,
     trash: row.trashed && row.purge_at !== null ? { by: row.trashed_by, purgeAt: row.purge_at.toISOString() } : null,
+    images: await projectImages(q, campaignId, pageId),
   };
+}
+
+/**
+ * The images a readable page's body uses (docs/design/m4b-images.md,
+ * section 5.3): each one's ID, size and phone flag, read through the
+ * page's uses under R, whose images I then reads, by ID. Uses are rows the
+ * server writes from each saved body, so the list holds only images its
+ * readable body holds.
+ */
+export async function projectImages(q: Queryable, campaignId: string, pageId: string): Promise<PageImage[]> {
+  const { rows } = await q.query<{ id: string; width: number; height: number; phone: boolean }>(
+    `select a.id, a.width, a.height, a.phone
+       from asset_uses u join assets a on a.campaign_id = u.campaign_id and a.id = u.asset_id
+      where u.campaign_id = $1 and u.page_id = $2
+      order by a.id`,
+    [campaignId, pageId],
+  );
+  return rows.map((r) => ({ id: r.id, width: r.width, height: r.height, phone: r.phone }));
+}
+
+/**
+ * One image for the image route (section 5.3), read under I, or null when
+ * the scope reads no such image: missing, another campaign's and one the
+ * viewer cannot read alike. Its answer is the only value server/images/
+ * paths.ts builds a read's path from (section 5.11).
+ */
+export async function projectImage(q: Queryable, campaignId: string, imageId: string): Promise<ReadableImage | null> {
+  const { rows } = await q.query<{ campaign_id: string; id: string; pipeline: number; phone: boolean }>("select a.campaign_id, a.id, a.pipeline, a.phone from assets a where a.campaign_id = $1 and a.id = $2", [campaignId, imageId]);
+  const row = rows[0];
+  return row ? readableImage({ campaignId: row.campaign_id, id: row.id, pipeline: row.pipeline, phone: row.phone }) : null;
 }
 
 /** A page's properties and link map without its body, as a write of them answers, or null when the scope reads no such page. */
