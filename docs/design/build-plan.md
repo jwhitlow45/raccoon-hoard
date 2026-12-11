@@ -34,11 +34,11 @@ UX rules in [ux-pass.md](ux-pass.md).
 | 3 | Pages | Page types and fields, the editor for one person at a time, `@` and `[[` links with stub pages, Linked from, the sidebar index, autosave and the trash |
 | 4 | Who sees what | Audiences on pages, the per-viewer projection, sharing and hiding again with each page's history, Preview as, Who knows what, Duplicate, and the property tests |
 | 4b | Images | Upload, paste and fetch by address through the egress proxy, re-encoding, storage, quotas, cover images for every page type, the cleanup of images no page uses, a backup and restore of the database with its image files, and serving each image only to readers of a page that uses it, and from milestone 4c of a secret that uses it |
-| 4c | Secrets and true values | Secrets stored apart from the body, alias names, DM-only field values, their reveals and history, and the property tests grown to them |
+| 4c | Secrets and true values | Secrets stored apart from the body, alias names with an alias's own cover image, DM-only field values, their reveals and history, and the property tests grown to them |
 | 5 | Live co-editing | Yjs documents for page bodies and secrets, sync over the WebSocket with a permission check on every message, presence, and storage |
 | 6 | Players | Player notes and their audiences, the journal, party pages, Pin and Favorite, the DM's and players' homes with Day one's three questions, and the interface size and easy-read font settings |
 | 7 | Sessions | The session lane, plan with its scenes in order, a main encounter and Where we stop, live log with its audience switch, reveals that roll forward, the recap drafted from the log, Start session and Complete session, and Open beside |
-| 7b | Maps | Map pages with a large image and pan and zoom, pins that link a page or another map with a label, an icon and a color, pin audiences that follow the linked page, Place on a map, players' own pins, and paths with distance and travel time |
+| 7b | Maps | Map pages with an image up to 8,192 px under its own pipeline limits, and pan and zoom, pins that link a page or another map with a label, an icon and a color, pin audiences that follow the linked page, Place on a map, players' own pins, and paths with distance and travel time |
 | 8 | Search | Full text search of pages and pins per audience, the `⌘K` jump box, and Mentioned without a link |
 | 9 | Bestiary | The SRD 5.2.1 monsters with their notice, stat blocks, and the paste parser, from core |
 | 10 | First release | Export and import, the demo campaign, backups, the self-hosting guide, and release signing |

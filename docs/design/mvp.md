@@ -545,7 +545,7 @@ J: "each campaign should support a data export so people own their data even if 
 - Every image that ships comes from an openly licensed source and is credited in the app and in CREDITS.md. None of the art is AI generated.
 - The first release waits on the moderated test with three DMs and three players in ux-pass.md section 4.
 - An interface size setting (85%, 100%, 115% or 130%), as RaccoonVTT has, and an easy-read font (ScribesBlade).
-  - The font is Atkinson Hyperlegible or OpenDyslexic, both under the SIL Open Font License, and is credited in CREDITS.md.
+  - The font is one of Atkinson Hyperlegible or OpenDyslexic, both under the SIL Open Font License, picked by milestone 6's design and credited in CREDITS.md.
 
 **Later**
 
