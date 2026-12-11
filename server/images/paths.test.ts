@@ -8,18 +8,25 @@ import { imageFolder, imagePath, instanceTmpDir, readableImage, storedImagePaths
 /*
  * Every path under IMAGE_DIR (docs/design/m4b-images.md, sections 1 and
  * 5.11, section 12's Route catalog and sources row): each part checked
- * before it is joined, and two source tests. One fails any file of the
+ * before it is joined, and three source tests. One fails any file of the
  * server but server/images/paths.ts that builds a path under `campaigns/`
- * or `trash/`, and the other any file but server/images/serve.ts that
- * opens one there for reading, so a new route cannot serve a file without
- * a row read under I. The intake and the decoder child read their own
- * `tmp/` files, which neither rule touches.
+ * or `trash/`, another any file but server/images/serve.ts that opens one
+ * there for reading, so a new route cannot serve a file without a row read
+ * under I, and the third any file but the three that place, sweep and name
+ * the files that calls `storedImagePaths()` or `imageFolder()` at all,
+ * which no rule of reading need then follow (SEC-5). The intake and the
+ * decoder child read their own `tmp/` files, which no rule touches.
  */
 
 const SERVER = fileURLToPath(new URL("..", import.meta.url));
 const PATHS = path.join(SERVER, "images", "paths.ts");
 const SERVE = path.join(SERVER, "images", "serve.ts");
 const PROJECTION = path.join(SERVER, "pages", "project.ts");
+/** The files that place, sweep and name an image's files, the only ones that may find a stored file without a row read under I. */
+const PLACERS = ["paths.ts", "store.ts", "upload.ts"].map((name) => path.join(SERVER, "images", name));
+/** Sources that only the tests load: the twins' fixtures, the test helpers and the Linux probe. */
+const TEST_ONLY = [path.join(SERVER, "fixtures") + path.sep, path.join(SERVER, "testing.ts"), path.join(SERVER, "itesting.ts"), path.join(SERVER, "images", "testing.ts"), path.join(SERVER, "images", "probe.ts")];
+const testOnly = (file: string) => TEST_ONLY.some((p) => (p.endsWith(path.sep) ? file.startsWith(p) : file === p));
 
 const C = "aaaaaaaa-1111-4111-8111-11111111111b";
 const I = "22cccccc-2222-4222-8222-22222222222d";
@@ -95,8 +102,8 @@ export function buildsImagePath(text: string): string | null {
 export function readsImageFile(text: string): string | null {
   const body = code(text);
   if (/\bimagePath\s*\(/.test(body)) return "builds a read's path";
-  // fs's open called as a function, not a method of the same name.
-  const reads = /\b(createReadStream|readFile|readFileSync|openSync)\b|(?:\bawait\s+|=\s*|\bfs\.|\bpromises\.)open\s*\(/.test(body);
+  // fs's open called as a function, not a method of the same name, and sharp, which reads the file it is given.
+  const reads = /\b(createReadStream|readFile|readFileSync|openSync|copyFile|copyFileSync)\b|\bsharp\s*\(|(?:\bawait\s+|=\s*|\bfs\.|\bpromises\.)open\s*\(/.test(body);
   if (reads && /\b(storedImagePaths|imageFolder)\s*\(/.test(body)) return "opens a file it found under IMAGE_DIR";
   return null;
 }
@@ -119,6 +126,13 @@ describe("the image paths' sources", () => {
       if (file !== PROJECTION && file !== PATHS) assert.ok(!/\breadableImage\s*\(/.test(code(text)), `${path.relative(SERVER, file)} makes a readable image`);
     }
     assert.notEqual(readsImageFile(readFileSync(SERVE, "utf8")), null, "serve.ts's own read is what the rule catches");
+  });
+
+  test("no file of the server but paths.ts, store.ts and upload.ts finds a stored file, whatever it then does with it", () => {
+    const files = sources(SERVER);
+    for (const file of PLACERS) assert.ok(files.includes(file), path.relative(SERVER, file));
+    const finders = files.filter((file) => !testOnly(file) && /\b(storedImagePaths|imageFolder)\s*\(/.test(code(readFileSync(file, "utf8"))));
+    assert.deepEqual(finders.sort(), [...PLACERS].sort());
   });
 
   test("the rules catch what they must and leave the rest", () => {
@@ -145,6 +159,9 @@ describe("the image paths' sources", () => {
     assert.notEqual(readsImageFile("const s = createReadStream(imagePath(dir, image, 'full'))"), null);
     assert.notEqual(readsImageFile("const { full } = storedImagePaths(dir, row); await readFile(full)"), null);
     assert.notEqual(readsImageFile("const h = await open(storedImagePaths(dir, row).full, 'r')"), null);
+    assert.notEqual(readsImageFile("const meta = await sharp(storedImagePaths(dir, row).full).metadata()"), null);
+    assert.notEqual(readsImageFile("const { full } = storedImagePaths(dir, row); await copyFile(full, out)"), null);
+    assert.notEqual(readsImageFile("copyFileSync(join(imageFolder(dir, 'trash'), name), out)"), null);
     assert.equal(readsImageFile("const { full } = storedImagePaths(dir, row); await rename(tmp, full)"), null);
     assert.equal(readsImageFile("const file = await open(job.input, 'r')"), null);
     assert.equal(readsImageFile("const images = await Images.open(opts); await mkdir(imageFolder(dir, 'trash'))"), null);

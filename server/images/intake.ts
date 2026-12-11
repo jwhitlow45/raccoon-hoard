@@ -100,7 +100,7 @@ export function receiveToFile(source: Readable, out: FileHandle, limits: BodyLim
     const onData = (chunk: Buffer): void => {
       size += chunk.length;
       if (size > limits.maxBytes) {
-        fail(new ImageError(413, "too_large", { closeConnection: true }));
+        fail(new ImageError(413, "too_large"));
         return;
       }
       hash.update(chunk);
@@ -116,11 +116,11 @@ export function receiveToFile(source: Readable, out: FileHandle, limits: BodyLim
       stream.end();
     };
     // The client's side failing is the client's: an upload cut short.
-    const onSourceError = (err: unknown): void => fail(new ImageError(400, "upload_aborted", { cause: err, closeConnection: true }));
+    const onSourceError = (err: unknown): void => fail(new ImageError(400, "upload_aborted", { cause: err }));
     // The disk failing is the server's, and answers as any failure of the server does.
     const onDiskError = (err: unknown): void => fail(err);
     const onClose = (): void => {
-      if (!ended) fail(new ImageError(400, "upload_aborted", { closeConnection: true }));
+      if (!ended) fail(new ImageError(400, "upload_aborted"));
     };
     const onFinish = (): void => {
       if (settled) return;
@@ -131,9 +131,9 @@ export function receiveToFile(source: Readable, out: FileHandle, limits: BodyLim
     const timer = setInterval(() => {
       const elapsed = Date.now() - started;
       if (elapsed >= limits.deadlineMs) {
-        fail(new ImageError(408, "too_slow", { closeConnection: true }));
+        fail(new ImageError(408, "too_slow"));
       } else if (elapsed >= limits.graceMs && size < (limits.minBytesPerSec * elapsed) / 1000) {
-        fail(new ImageError(408, "too_slow", { closeConnection: true }));
+        fail(new ImageError(408, "too_slow"));
       }
     }, limits.checkEveryMs ?? 1000);
 
@@ -143,6 +143,11 @@ export function receiveToFile(source: Readable, out: FileHandle, limits: BodyLim
     source.on("close", onClose);
     stream.on("error", onDiskError);
     stream.on("finish", onFinish);
+    // A client gone before the body's turn came has already closed its source, which then sends no event at all.
+    if (source.destroyed) {
+      fail(new ImageError(400, "upload_aborted"));
+      return;
+    }
     source.resume();
   });
 }

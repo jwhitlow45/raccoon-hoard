@@ -22,8 +22,8 @@ import { previewOf, withViewer } from "./preview.ts";
  *   a pass-through for `image/*`, so the handler reads the raw stream
  *   itself once it holds a slot and Fastify buffers nothing, as
  *   RaccoonVTT's does. SVG is refused before a byte is read, and every
- *   refusal before the body was read closes the connection, so Node never
- *   drains the rest.
+ *   refusal before the body was read closes the connection through the
+ *   app's own hook (server/app.ts), so Node never drains the rest.
  * - `GET /api/campaigns/:id/images/:imageId/:size` serves the full or the
  *   phone file to a member who reads the image under I, through
  *   `withViewer()`, so a DM's `preview` query reads as its viewer, and
@@ -64,12 +64,12 @@ function campaignOf(req: FastifyRequest): string {
 
 /**
  * The upload scope's refusals: Fastify's own for a type no parser takes
- * answers `415 unsupported_type`, as RaccoonVTT's does, and any refusal
- * before the whole body was read closes the connection. Everything else
- * goes up to the app's handler, which answers it.
+ * answers `415 unsupported_type`, as RaccoonVTT's does. Everything else
+ * goes up to the app's handler, which answers it. Any refusal before the
+ * whole body was read closes the connection, by the app's own hook
+ * (server/app.ts), as every route's does.
  */
-function uploadErrors(err: FastifyError, req: FastifyRequest, reply: FastifyReply): FastifyReply {
-  if (!req.raw.complete) reply.header("connection", "close");
+function uploadErrors(err: FastifyError, _req: FastifyRequest, reply: FastifyReply): FastifyReply {
   if (!(err instanceof HttpError) && err.statusCode === 415) return reply.code(415).send({ error: "unsupported_type" satisfies ApiErrorCode });
   throw err;
 }
@@ -95,9 +95,9 @@ export async function registerImageRoutes(app: FastifyInstance, deps: AuthDeps, 
         const pageId = pageIdOf(req);
         const type = mediaType(req);
         // SVG is image/* too, but it is a document that can run script, so it is refused before a byte is read.
-        if (!type.startsWith("image/") || type.startsWith("image/svg")) throw new ImageError(415, "unsupported_type", { closeConnection: true });
+        if (!type.startsWith("image/") || type.startsWith("image/svg")) throw new ImageError(415, "unsupported_type");
         const declared = contentLength(req);
-        if (declared !== undefined && declared > IMAGE_UPLOAD_MAX_BYTES) throw new ImageError(413, "too_large", { closeConnection: true });
+        if (declared !== undefined && declared > IMAGE_UPLOAD_MAX_BYTES) throw new ImageError(413, "too_large");
         const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
         const actor = { account: session.accountId, campaign };
         Object.assign(ids, { campaignId: campaign, pageId, accountId: session.accountId });
@@ -105,7 +105,6 @@ export async function registerImageRoutes(app: FastifyInstance, deps: AuthDeps, 
         req.log.info({ ...ids, imageId: added.facts.id, bytes: added.bytes, fetched: false, reused: added.reused }, "image added");
         return { image: added.facts };
       } catch (err) {
-        if (!req.raw.complete) reply.header("connection", "close");
         if (err instanceof ImageError && PIPELINE_CODES.has(err.code) && ids.accountId !== undefined) req.log.info({ ...ids, code: err.code }, "image refused");
         throw err;
       }

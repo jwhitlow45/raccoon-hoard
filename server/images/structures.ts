@@ -19,7 +19,10 @@ import type { FileHandle } from "node:fs/promises";
  * - WebP: a walk of its top-level chunks, counting them and `ANMF` frames,
  *   and the bytes `ANMF` counted anywhere in the file as well, which can
  *   only overcount, so a walker that frames the file differently from
- *   libwebp still meets the cap.
+ *   libwebp still meets the cap. The walk also finds every lossless
+ *   bitstream, which the child refuses (D-261211-13): a lossless bitstream
+ *   names up to 65,536 Huffman groups that libwebp allocates in one table,
+ *   a repeated structure no count of chunks sees.
  * - PNG: its chunks, in the walk server/images/png.ts makes as it copies.
  *
  * Every walk reads through a fixed buffer, so a file of 10 MiB costs the
@@ -34,7 +37,7 @@ export const STRUCTURE_CAP = 4_096;
  * progressive decode's time, which runs over every block of its component
  * whatever the scan holds, so the cap sits far below 4,096, set against
  * the 30-second kill by commit 2's probe (Appendix A): on Linux a grey
- * progressive JPEG of 100 MP took 6.2 to 10.4 seconds at 256 scans and
+ * progressive JPEG of 100 MP took 6.0 to 10.4 seconds at 256 scans and
  * 12.4 to 19.8 at 512. It stays above the pairs that appear by chance in
  * appended data, 16 a MiB and so about 160 in a whole body of 10 MiB, so a
  * phone's motion photo with several MiB of video after its picture passes
@@ -205,30 +208,71 @@ export function gifWalkPasses(walk: GifWalk): boolean {
   return walk.frames <= STRUCTURE_CAP && walk.extensions <= STRUCTURE_CAP;
 }
 
-/** What a WebP's walk found: its top-level chunks, the `ANMF` frames among them, and the bytes `ANMF` anywhere in the file. */
-export type WebpWalk = { chunks: number; frames: number; anmfBytes: number };
+/**
+ * What a WebP's walk found: its top-level chunks, the `ANMF` frames among
+ * them, the bytes `ANMF` anywhere in the file, and whether any image in it,
+ * the file's own or a frame's, carries a lossless bitstream.
+ */
+export type WebpWalk = { chunks: number; frames: number; anmfBytes: number; lossless: boolean };
+
+/** The size of an `ANMF` frame's header, before its own chunks: position, size, duration and flags. */
+const ANMF_HEADER = 16;
+
+/**
+ * Whether a chunk carries a lossless bitstream (D-261211-13): a `VP8L`
+ * chunk, or an `ALPH` chunk whose compression, the low two bits of its
+ * first byte, is anything but 0, raw. Compression 1 is a lossless
+ * bitstream, and 2 and 3 are reserved, which libwebp refuses anyway.
+ */
+function carriesLossless(type: string, first: number | null): boolean {
+  if (type === "VP8L") return true;
+  return type === "ALPH" && (first === null || (first & 0x03) !== 0);
+}
 
 /**
  * Walks a WebP's top-level chunks after its 12-byte RIFF header, each a
  * FourCC, a little-endian size and its payload padded to an even length,
  * reading only the headers, and counts the bytes `ANMF` across the whole
- * file. Null for a chunk that runs past the file's end or the RIFF's size,
- * which libwebp refuses too, and a walk past a cap stops there.
+ * file. Each `ALPH` chunk's first byte is read for its compression, and
+ * each `ANMF` frame's own chunks are walked the same way, so a lossless
+ * bitstream inside a frame is found too. Null for a chunk that runs past
+ * the file's end, the RIFF's size or its frame, which libwebp refuses too,
+ * and a walk past a cap stops there.
  */
 export async function walkWebp(file: FileHandle, size: number): Promise<WebpWalk | null> {
   const r = new ByteReader(file);
   const header = await r.bytes(12);
   if (!header) return null;
   const end = Math.min(size, header.readUInt32LE(4) + 8);
-  const walk: WebpWalk = { chunks: 0, frames: 0, anmfBytes: await countBytes(file, "ANMF") };
+  const walk: WebpWalk = { chunks: 0, frames: 0, anmfBytes: await countBytes(file, "ANMF"), lossless: false };
   while (r.position < end) {
     const chunk = await r.bytes(8);
     if (!chunk || r.position > end) return null;
     if (++walk.chunks > STRUCTURE_CAP) return walk;
-    if (chunk.toString("latin1", 0, 4) === "ANMF" && ++walk.frames > STRUCTURE_CAP) return walk;
+    const type = chunk.toString("latin1", 0, 4);
     const length = chunk.readUInt32LE(4);
-    r.skip(length + (length & 1));
-    if (r.position > end + (length & 1)) return null;
+    const next = r.position + length + (length & 1);
+    if (next > end + (length & 1)) return null;
+    if (type === "ANMF") {
+      if (++walk.frames > STRUCTURE_CAP) return walk;
+      if (length < ANMF_HEADER) return null;
+      r.skip(ANMF_HEADER);
+      // A frame's own chunks: an optional ALPH, its bitstream, and any unknown chunk, which libwebp skips.
+      const frameEnd = r.position - ANMF_HEADER + length;
+      while (r.position < frameEnd) {
+        const sub = await r.bytes(8);
+        if (!sub) return null;
+        const subLength = sub.readUInt32LE(4);
+        const subEnd = r.position + subLength + (subLength & 1);
+        if (subEnd > frameEnd + (subLength & 1)) return null;
+        const subType = sub.toString("latin1", 0, 4);
+        if (carriesLossless(subType, subType === "ALPH" && subLength > 0 ? await r.byte() : null)) walk.lossless = true;
+        r.position = subEnd;
+      }
+    } else if (carriesLossless(type, type === "ALPH" && length > 0 ? await r.byte() : null)) {
+      walk.lossless = true;
+    }
+    r.position = next;
   }
   return walk;
 }

@@ -1665,7 +1665,12 @@ network that the two stacks share.
   Every structure a format lets a file repeat, such as JPEG segments, PNG
   chunks and GIF or WebP frames, is counted and capped at 4,096 before
   decoding, and a JPEG's scans at 256
-  ([D-261208-145](design/m4b-images.md#15-decisions)). Every
+  ([D-261208-145](design/m4b-images.md#15-decisions)). A WebP's lossless
+  bitstream repeats Huffman groups that no count sees, so the server
+  decodes none: a WebP that carries one, in a `VP8L` chunk or a compressed
+  `ALPH` chunk, at the top level or in any frame, is refused before its
+  header is read, and the editor redraws it before upload
+  ([D-261211-13](design/m4b-images.md#15-decisions)). Every
   input the reviews tried that these rules pass peaked under 450 MiB when
   measured on Linux in the app's image, a measurement and not a limit: the
   bound the kernel enforces is the container's memory, with the decoder
@@ -1689,8 +1694,11 @@ network that the two stacks share.
   processing queue, and are aborted when their bytes trickle in, as in
   RaccoonVTT: 4 slots, 2 a campaign and 1 an account, a queue of 8, and a
   body of at most 10 MiB that must arrive within 60 seconds at 32 KiB a
-  second after its first 10, with the connection closed on every refusal
-  ([slots.ts](../server/images/slots.ts),
+  second after its first 10, with the connection closed on every answer
+  sent before a request's body was read, whichever hook or route sent it,
+  and every request ended within 2 minutes, its body included
+  ([app.ts](../server/app.ts),
+  [slots.ts](../server/images/slots.ts),
   [queue.ts](../server/images/queue.ts),
   [intake.ts](../server/images/intake.ts),
   [tests](../server/http/images.itest.ts)).

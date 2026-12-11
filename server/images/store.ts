@@ -67,7 +67,8 @@ export async function placeFiles(dir: string, campaignId: string, decoded: Decod
   const stored: StoredImage = { campaignId, id: randomUUID(), pipeline: PIPELINE, phone: decoded.phone !== null };
   const target = storedImagePaths(dir, stored);
   const paths: string[] = [];
-  await mkdir(dirname(target.full), { recursive: true });
+  // Owner only, as every folder the server makes under IMAGE_DIR.
+  await mkdir(dirname(target.full), { recursive: true, mode: 0o700 });
   try {
     await rename(decoded.full.path, target.full);
     paths.push(target.full);

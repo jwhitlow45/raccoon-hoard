@@ -15,11 +15,11 @@ import { ImageError } from "./errors.ts";
  * section 6's randomized test, section 12's Decoder row): jobs submitted,
  * aborted while they wait, children that start, answer, refuse, crash, exit
  * at start or hang past their time, and idle children ended, in a seeded
- * order, against children and timers this test drives by hand. Its
- * invariants: each job is answered once, with the code its ending calls
- * for; no child holds two jobs at once; no temporary file outlives its job;
- * and the queue, the timers and the child come back to rest. FC_SEED picks
- * other sequences and FC_RUNS sets how many.
+ * order, against children and timers this test drives by hand. It holds
+ * four invariants. Each job is answered once, with the code its ending
+ * calls for. No child holds two jobs at once. No temporary file outlives
+ * its job. The queue, the timers and the child come back to rest. FC_SEED
+ * picks other sequences and FC_RUNS sets how many.
  */
 
 const { seed, runs } = runSettings(process.env);

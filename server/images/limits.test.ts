@@ -24,7 +24,7 @@ describe("intake slots", () => {
     assert.equal(slots.tryAcquire({ campaignId: "c3", accountId: "a5" }), null, "the server holds four");
     assert.throws(
       () => slots.acquire({ campaignId: "c3", accountId: "a5" }),
-      (err: unknown) => err instanceof ImageError && err.status === 503 && err.code === "busy" && err.retryAfter === 2 && err.closeConnection,
+      (err: unknown) => err instanceof ImageError && err.status === 503 && err.code === "busy" && err.retryAfter === 2,
     );
     a();
     a();

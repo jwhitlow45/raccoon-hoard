@@ -45,7 +45,7 @@ describe("receiving a body", () => {
     const source = new PassThrough();
     const done = receiveToFile(source, await openIntakeFile(fresh()), limits);
     source.write(Buffer.alloc(1_001));
-    await assert.rejects(done, (err: unknown) => err instanceof ImageError && err.status === 413 && err.code === "too_large" && err.closeConnection);
+    await assert.rejects(done, (err: unknown) => err instanceof ImageError && err.status === 413 && err.code === "too_large");
     assert.equal(source.destroyed, false);
     assert.equal(source.isPaused(), true);
   });
@@ -75,6 +75,17 @@ describe("receiving a body", () => {
     const failed = receiveToFile(failing, await openIntakeFile(fresh()), limits);
     failing.destroy(new Error("socket hang up"));
     await assert.rejects(failed, (err: unknown) => err instanceof ImageError && err.code === "upload_aborted");
+  });
+
+  test("a body already destroyed before its turn is an aborted upload at once, not at the rate check after the grace", async () => {
+    const gone = new PassThrough();
+    gone.destroy();
+    await new Promise((r) => setImmediate(r));
+    const started = performance.now();
+    // A grace and a deadline far past the test's own time, so only the check of the source itself can answer.
+    const done = receiveToFile(gone, await openIntakeFile(fresh()), { ...limits, graceMs: 5_000, deadlineMs: 5_000 });
+    await assert.rejects(done, (err: unknown) => err instanceof ImageError && err.status === 400 && err.code === "upload_aborted");
+    assert.ok(performance.now() - started < 1_000, `${performance.now() - started} ms`);
   });
 });
 

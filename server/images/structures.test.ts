@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { IMAGE_UPLOAD_MAX_BYTES } from "#shared/images.ts";
 import { countJpeg, gifWalkPasses, JPEG_SCAN_CAP, jpegCountsPass, STRUCTURE_CAP, walkGif, walkWebp, webpWalkPasses, type JpegCounts } from "./structures.ts";
-import { animatedWebp, flat, gifWithBlocks, handJpeg, noise, progressiveJpeg, webpWithChunks, withPairs, withSegments } from "./testing.ts";
+import { alphGroupsWebp, animatedWebp, animatedWebpWith, anmfGroupsWebp, flat, gifWithBlocks, handJpeg, noise, progressiveJpeg, riff, stillWebp, vp8lGroupsWebp, webpImageChunks, webpWithChunks, withPairs, withSegments } from "./testing.ts";
 
 /*
  * The counts of repeated structures (docs/design/m4b-images.md, section
@@ -141,10 +141,44 @@ describe("GIF frames and extensions, by a walk of the blocks", () => {
 });
 
 describe("WebP chunks and frames, by a walk of the top-level chunks", () => {
+  test("every lossless bitstream is found: a VP8L chunk, an ALPH chunk not raw, and either inside any ANMF frame (D-261211-13)", async () => {
+    const lossless = async (bytes: Buffer) => (await withFile(bytes, (f, size) => walkWebp(f, size)))?.lossless;
+    for (const kind of ["lossless", "packedAlpha"] as const) {
+      assert.equal(await lossless(await stillWebp(kind)), true, `a still ${kind}`);
+      assert.equal(await lossless(await animatedWebp(2, 32, 32, kind)), true, `every frame ${kind}`);
+      assert.equal(await lossless(await animatedWebpWith(kind)), true, `only the second frame ${kind}`);
+    }
+    for (const kind of ["lossy", "rawAlpha"] as const) {
+      assert.equal(await lossless(await stillWebp(kind)), false, `a still ${kind}`);
+      assert.equal(await lossless(await animatedWebpWith(kind)), false, `frames ${kind}`);
+    }
+    assert.equal(await lossless(await flat(16, 16).webp().toBuffer()), false, "sharp's own lossy file");
+    // The reviews' files: 65,536 Huffman groups in a VP8L chunk, an ALPH chunk and an ANMF frame.
+    for (const file of [vp8lGroupsWebp("simple"), await alphGroupsWebp(), anmfGroupsWebp()]) assert.equal(await lossless(file), true);
+    // An ALPH chunk of compression 2 or 3, which no encoder writes, or with no header byte at all.
+    const [alph, vp8] = await webpImageChunks("rawAlpha");
+    for (const header of [2, 3]) {
+      const odd = Buffer.from(alph!);
+      odd[8] = header;
+      assert.equal(await lossless(riff([odd, vp8!])), true, `compression ${header}`);
+    }
+    const empty = Buffer.from("ALPH\0\0\0\0", "latin1");
+    assert.equal(await lossless(riff([empty, vp8!])), true, "an ALPH chunk with no header");
+  });
+
+  test("a frame whose own chunks run past it is refused", async () => {
+    const good = await animatedWebpWith("lossy");
+    const broken = Buffer.from(good);
+    // The second frame's bitstream claims more bytes than its frame holds.
+    const at = broken.lastIndexOf(Buffer.from("VP8 ", "latin1"));
+    broken.writeUInt32LE(broken.readUInt32LE(at + 4) + 64, at + 4);
+    assert.equal(await withFile(broken, (f, size) => walkWebp(f, size)), null);
+  });
+
   test("an animated WebP's frames count, and at the cap pass, past it fail", async () => {
     const walk = (bytes: Buffer) => withFile(bytes, (f, size) => walkWebp(f, size));
     const three = await walk(await animatedWebp(3));
-    assert.deepEqual(three, { chunks: 5, frames: 3, anmfBytes: 3 });
+    assert.deepEqual(three, { chunks: 5, frames: 3, anmfBytes: 3, lossless: false });
     const atCap = await walk(await animatedWebp(STRUCTURE_CAP - 2));
     assert.ok(atCap && webpWalkPasses(atCap), JSON.stringify(atCap));
     const past = await walk(await animatedWebp(STRUCTURE_CAP + 1));

@@ -32,12 +32,12 @@ type Outcome =
   | { ok: true; format: string; width: number; height: number; phone: boolean; still: boolean; full: Buffer; fullPath: string; phonePath: string | null; ms: number }
   | { ok: false; code: DecodeCode; ms: number };
 
-async function decode(bytes: Buffer): Promise<Outcome> {
+async function decode(bytes: Buffer, timeoutSeconds?: number): Promise<Outcome> {
   const job = { input: join(dir, `in${n}`), copy: join(dir, `copy${n}`), full: join(dir, `full${n}`), phone: join(dir, `phone${n++}`) };
   writeFileSync(job.input, bytes);
   const started = performance.now();
   try {
-    const done = await decodeFile(job);
+    const done = await decodeFile(job, timeoutSeconds);
     const ms = performance.now() - started;
     assert.ok(!existsSync(job.copy), "the copy is deleted");
     return { ok: true, format: done.format, width: done.width, height: done.height, phone: done.phoneBytes !== null, still: done.still, full: readFileSync(job.full), fullPath: job.full, phonePath: done.phoneBytes === null ? null : job.phone, ms };
@@ -48,8 +48,8 @@ async function decode(bytes: Buffer): Promise<Outcome> {
   }
 }
 
-const refused = async (bytes: Buffer, code: DecodeCode, why: string) => {
-  const out = await decode(bytes);
+const refused = async (bytes: Buffer, code: DecodeCode, why: string, timeoutSeconds?: number) => {
+  const out = await decode(bytes, timeoutSeconds);
   assert.ok(!out.ok, `${why}: refused`);
   assert.equal(out.code, code, why);
   return out;
@@ -137,6 +137,31 @@ describe("recognition and decoding", () => {
     }
   });
 
+  test("a WebP carrying a lossless bitstream anywhere is unsupported before a pixel is decoded, and a lossy WebP with raw alpha or none passes (D-261211-13)", async () => {
+    for (const kind of ["lossless", "packedAlpha"] as const) {
+      await refused(await t.stillWebp(kind), "unsupported_webp", `a still, ${kind}`);
+      await refused(await t.animatedWebp(3, 16, 16, kind), "unsupported_webp", `every frame ${kind}`);
+      await refused(await t.animatedWebpWith(kind), "unsupported_webp", `only the second frame ${kind}`);
+    }
+    // SEC-1's files: decoded, they hold 110 to 969 MiB of Huffman tables, so only a refusal before the decode ends in milliseconds.
+    for (const [name, bytes] of [
+      ["VP8L, simple codes", t.vp8lGroupsWebp("simple")],
+      ["VP8L, long codes", t.vp8lGroupsWebp("long")],
+      ["ALPH", await t.alphGroupsWebp()],
+      ["ANMF", t.anmfGroupsWebp()],
+    ] as const) {
+      const out = await refused(bytes, "unsupported_webp", name);
+      assert.ok(out.ms < 2_000, `${name}: ${out.ms} ms`);
+    }
+    for (const kind of ["lossy", "rawAlpha"] as const) {
+      const still = await decode(await t.stillWebp(kind, 40, 30));
+      assert.ok(still.ok && still.format === "webp" && still.width === 40 && !still.still, `a still, ${kind}`);
+      assert.equal((await sharp(still.fullPath).metadata()).hasAlpha, kind === "rawAlpha", `${kind} keeps its alpha or has none`);
+      const moving = await decode(await t.animatedWebp(3, 16, 16, kind));
+      assert.ok(moving.ok && moving.still, `every frame ${kind}`);
+    }
+  });
+
   test("a JPEG with a restart interval of one block, one with several MiB appended, a GIF of several MiB and scans at their cap pass", async () => {
     const restart = await decode(t.handJpeg({ widthBlocks: 256, heightBlocks: 256, restart: true }));
     assert.ok(restart.ok && restart.width === 2_048 && restart.phone);
@@ -146,6 +171,12 @@ describe("recognition and decoding", () => {
     assert.ok(scans.ok, "scans at their cap");
     const big = await decode(await t.noise(1_600, 1_600).gif().toBuffer());
     assert.ok(big.ok && big.width === 1_600);
+  });
+
+  test("sharp's own timeout answers busy and leaves no file", async () => {
+    // A grey progressive JPEG of 64 MP with scans at their cap takes some seconds, well past a bound of one.
+    const out = await refused(t.progressiveJpeg(8_000, 8_000, JPEG_SCAN_CAP), "busy", "past sharp's bound of one second", 1);
+    assert.ok(out.ms < 20_000, `${out.ms} ms`);
   });
 
   test("a JPEG of 1, 3 or 4 components passes and of 2, 5 or 6 is a bad image", async () => {

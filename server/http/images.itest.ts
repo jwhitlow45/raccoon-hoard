@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
-import type { AddressInfo } from "node:net";
+import { connect, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -13,14 +13,18 @@ import sharp from "sharp";
 import { IMAGE_UPLOAD_MAX_BYTES } from "#shared/images.ts";
 import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { PREVIEW_HEADER } from "#shared/preview.ts";
-import { buildApp } from "../app.ts";
+import { buildApp, REQUEST_TIMEOUT_MS } from "../app.ts";
 import { SessionStore } from "../auth/sessions.ts";
 import { withTx } from "../auth/tx.ts";
 import { loadConfig } from "../config.ts";
 import { countedBytes } from "../images/budget.ts";
+import { Decoder } from "../images/decode.ts";
+import { ImageError } from "../images/errors.ts";
 import { WindowLimiter } from "../images/limits.ts";
 import { storedImagePaths } from "../images/paths.ts";
-import { animatedWebp, flat, ftypFile, NOT_IMAGES, pngWith, withSegments } from "../images/testing.ts";
+import { IntakeSlots } from "../images/slots.ts";
+import { animatedWebp, flat, ftypFile, NOT_IMAGES, pngWith, stillWebp, withSegments } from "../images/testing.ts";
+import type { ImageDecoder } from "../images/upload.ts";
 import { freshIp, insertAccount, insertPage, insertUse, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
@@ -128,6 +132,15 @@ async function world(opts: { archived?: boolean } = {}) {
   return { dm, player, viewer, stranger, campaign, dmPage, partyPage, ownPage };
 }
 
+/** Resolves once `ready()` holds, so a test waits on the state it needs rather than a guess of its time. */
+async function until(ready: () => boolean, why: string): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  while (!ready()) {
+    if (Date.now() > deadline) assert.fail(`never: ${why}`);
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
 const ok = (res: LightMyRequestResponse, why: string) => assert.equal(res.statusCode, 200, `${why}: ${res.body}`);
 const refused = (res: LightMyRequestResponse, status: number, code: string, why: string) => {
   assert.equal(res.statusCode, status, `${why}: ${res.body}`);
@@ -194,10 +207,8 @@ describe("uploads", () => {
     ];
     const archived = await world({ archived: true });
     cases.push([await upload(archived.dm, archived.campaign, archived.dmPage, bytes), 409, "campaign_archived", "an archived campaign"]);
-    for (const [res, status, code, why] of cases) {
-      refused(res, status, code, why);
-      assert.equal(res.headers.connection, "close", `${why}: the unread body is never drained`);
-    }
+    // The connection's close on each, with a body still coming, is the real socket's, under "connections".
+    for (const [res, status, code, why] of cases) refused(res, status, code, why);
     const { rows } = await owner.query("select count(*)::int as n from assets where campaign_id = any($1)", [[w.campaign, archived.campaign]]);
     assert.equal(rows[0].n, 0);
   });
@@ -206,9 +217,7 @@ describe("uploads", () => {
     const w = await world();
     const bytes = await picture();
     for (const type of ["image/svg+xml", "IMAGE/SVG+XML; charset=utf-8", "text/plain", "application/json", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x", "video/mp4"]) {
-      const res = await upload(w.dm, w.campaign, w.dmPage, bytes, { type });
-      refused(res, 415, "unsupported_type", type);
-      assert.equal(res.headers.connection, "close", type);
+      refused(await upload(w.dm, w.campaign, w.dmPage, bytes, { type }), 415, "unsupported_type", type);
     }
     const noType = await call("POST", `/api/campaigns/${w.campaign}/pages/${w.dmPage}/images`, { who: w.dm });
     refused(noType, 415, "unsupported_type", "no type");
@@ -220,6 +229,7 @@ describe("uploads", () => {
     refused(crossSite, 403, "cross_origin", "a cross-site request");
     const noFetchSite = await upload(w.dm, w.campaign, w.dmPage, bytes, { headers: { "sec-fetch-site": "", origin: "https://evil.example" } });
     assert.equal(noFetchSite.statusCode, 403, "a foreign origin");
+    // An injected request has no `complete`, so these answers keep their connection here. A real socket's are under "connections".
     // SVG sent as a PNG reaches the decoder, which refuses it by its bytes.
     refused(await upload(w.dm, w.campaign, w.dmPage, NOT_IMAGES.svg!), 415, "unsupported_type", "SVG by its bytes");
   });
@@ -230,12 +240,14 @@ describe("uploads", () => {
     refused(await upload(w.dm, w.campaign, w.dmPage, NOT_IMAGES.pdf!), 415, "unsupported_type", "a PDF");
     refused(await upload(w.dm, w.campaign, w.dmPage, await flat(32, 32).avif().toBuffer(), { type: "image/avif" }), 422, "unsupported_avif", "an AVIF");
     refused(await upload(w.dm, w.campaign, w.dmPage, ftypFile("heic", ["mif1"])), 422, "unsupported_avif", "a HEIC");
+    refused(await upload(w.dm, w.campaign, w.dmPage, await stillWebp("lossless"), { type: "image/webp" }), 422, "unsupported_webp", "a lossless WebP");
+    refused(await upload(w.dm, w.campaign, w.dmPage, await stillWebp("packedAlpha"), { type: "image/webp" }), 422, "unsupported_webp", "a WebP whose alpha is a lossless bitstream");
     refused(await upload(w.dm, w.campaign, w.dmPage, await flat(16_385, 1).png().toBuffer()), 422, "image_too_big", "past the longest side");
     refused(await upload(w.dm, w.campaign, w.dmPage, withSegments(await picture(16, 16, "jpeg"), 0xe1, 5_000)), 422, "bad_image", "past a count");
     const lines = log.entries().slice(before).filter((e) => e.msg === "image refused");
     assert.deepEqual(
       lines.map((e) => e.code),
-      ["unsupported_type", "unsupported_avif", "unsupported_avif", "image_too_big", "bad_image"],
+      ["unsupported_type", "unsupported_avif", "unsupported_avif", "unsupported_webp", "unsupported_webp", "image_too_big", "bad_image"],
     );
     for (const l of lines) assert.deepEqual(Object.keys(l).filter((k) => !["level", "time", "pid", "hostname", "reqId", "msg"].includes(k)).sort(), ["accountId", "campaignId", "code", "pageId"]);
     // A PNG of 10 MiB less its text: well past the 64 KiB any parser of the app's would take.
@@ -248,9 +260,7 @@ describe("uploads", () => {
     const w = await world();
     const short = await buildApp({ config: config(), pool, log, dist: null, measureDisk: async () => ({ bavail: 1_024, bsize: 1_024 }) });
     try {
-      const res = await upload(w.dm, w.campaign, w.dmPage, await picture(), { on: short });
-      refused(res, 507, "storage_full", "a disk under 2 GiB free");
-      assert.equal(res.headers.connection, "close");
+      refused(await upload(w.dm, w.campaign, w.dmPage, await picture(), { on: short }), 507, "storage_full", "a disk under 2 GiB free");
     } finally {
       await short.close();
     }
@@ -258,7 +268,8 @@ describe("uploads", () => {
 
   test("slots: one an account, two a campaign and four on the server, refused busy with Retry-After 2, and the hour spent only once a slot is held", async () => {
     const hourly = new WindowLimiter(3_600_000);
-    const held = await buildApp({ config: config(), pool, log, dist: null, images: { hourly } });
+    const slots = new IntakeSlots();
+    const held = await buildApp({ config: config(), pool, log, dist: null, images: { hourly, slots } });
     try {
       const a = await world();
       const b = await world();
@@ -277,19 +288,18 @@ describe("uploads", () => {
         const r = await res;
         refused(r, 503, "busy", why);
         assert.equal(r.headers["retry-after"], "2", why);
-        assert.equal(r.headers.connection, "close", why);
       };
       // A campaign of a.dm's own where nothing is held, so only the account's own slot can refuse there.
       const solo = await campaignOf([[a.dm, "dm"]]);
       const soloPage = await insertPage(owner, { campaign: solo, createdBy: a.dm.id });
       const waiting = [open(a.dm, a), open(dm2, a)];
-      await new Promise((r) => setTimeout(r, 200));
+      await until(() => slots.inUse === 2, "two uploads hold their slots");
       const spent = hourly.count(`images:new:${a.dm.id}`);
       await busy(upload(a.dm, solo, soloPage, await picture(), { on: held }), "a second upload of one account, in another campaign");
       assert.equal(hourly.count(`images:new:${a.dm.id}`), spent, "a refusal for a slot spends no hour");
       await busy(upload(dm3, a.campaign, a.dmPage, await picture(), { on: held }), "a third in one campaign");
       waiting.push(open(b.dm, b), open(b.player, { campaign: b.campaign, dmPage: b.ownPage }));
-      await new Promise((r) => setTimeout(r, 200));
+      await until(() => slots.inUse === 4, "four uploads hold their slots");
       const c = await world();
       await busy(upload(c.dm, c.campaign, c.dmPage, await picture(), { on: held }), "a fifth on the server");
       for (const [body, bytes] of streams) body.end(bytes.subarray(10));
@@ -303,8 +313,14 @@ describe("uploads", () => {
   test("the hourly limit refuses with its name and Retry-After, per account and for DM pages per campaign, and a slow upload spends 10", async () => {
     let now = Date.now();
     const hourly = new WindowLimiter(3_600_000, () => now);
-    // Each read of the clock moves it 4 seconds, so a body or a decode read across 4 readings counts as slow.
-    const limited = await buildApp({ config: config(), pool, log, dist: null, images: { hourly, now: () => now } });
+    // The upload's own clock, which stands still unless the test moves it. Its next read, once asked for, says the upload has begun its body.
+    let onRead: (() => void) | null = null;
+    const read = () => {
+      onRead?.();
+      onRead = null;
+      return now;
+    };
+    const limited = await buildApp({ config: config(), pool, log, dist: null, images: { hourly, now: read } });
     try {
       const w = await world();
       for (let i = 0; i < 120; i++) hourly.record([{ key: `images:new:${w.dm.id}`, limit: 120 }]);
@@ -318,11 +334,12 @@ describe("uploads", () => {
       for (let i = 0; i < 240; i++) hourly.record([{ key: `images:new:dms:${v.campaign}`, limit: 240 }]);
       refused(await upload(v.dm, v.campaign, v.dmPage, await picture(), { on: limited }), 429, "rate_limited", "past 240 for DM pages");
       ok(await upload(v.player, v.campaign, v.ownPage, await picture(), { on: limited }), "a Player's own page never meets the DMs' count");
-      // A slow one: the clock jumps 16 seconds while the body arrives.
+      // A slow one: the clock jumps 16 seconds once the upload has read it at its body's start.
       const s = await world();
       const body = new PassThrough();
+      const bodyStarted = new Promise<void>((resolve) => (onRead = resolve));
       const slow = upload(s.dm, s.campaign, s.dmPage, body, { on: limited });
-      await new Promise((r) => setTimeout(r, 100));
+      await bodyStarted;
       now += 16_000;
       body.end(await picture());
       ok(await slow, "a slow body still lands");
@@ -333,6 +350,48 @@ describe("uploads", () => {
       assert.equal(hourly.count(`images:new:${quick.dm.id}`), 1, "spends 1");
     } finally {
       await limited.close();
+    }
+  });
+
+  test("a decode past 10 seconds spends 10 of the hour, whether it lands or is refused, and its wait for a turn counts nothing (B2-FABLE-1, D-261211-14)", async () => {
+    let now = Date.now();
+    const hourly = new WindowLimiter(3_600_000, () => now);
+    const real = new Decoder();
+    /** When the next decode moves the clock 11 seconds: while it waits its turn, or once it runs, which then ends refused if asked. */
+    let next: { when: "waiting" | "running"; refused: boolean } = { when: "running", refused: false };
+    const decoder: ImageDecoder = {
+      async decode(input, tmp, signal, started) {
+        const { when, refused: refuse } = next;
+        if (when === "waiting") now += 11_000;
+        if (refuse) {
+          started?.();
+          now += 11_000;
+          throw new ImageError(422, "bad_image");
+        }
+        return real.decode(input, tmp, signal, () => {
+          started?.();
+          if (when === "running") now += 11_000;
+        });
+      },
+      close: async () => undefined,
+    };
+    const timed = await buildApp({ config: config(), pool, log, dist: null, images: { decoder, hourly, now: () => now } });
+    try {
+      const spent = async (when: "waiting" | "running", refuse: boolean) => {
+        next = { when, refused: refuse };
+        const w = await world();
+        const res = await upload(w.dm, w.campaign, w.dmPage, await picture(), { on: timed });
+        if (refuse) refused(res, 422, "bad_image", "the slow decode's refusal");
+        else ok(res, `a decode ${when}`);
+        assert.equal(hourly.count(`images:new:dms:${w.campaign}`), hourly.count(`images:new:${w.dm.id}`));
+        return hourly.count(`images:new:${w.dm.id}`);
+      };
+      assert.equal(await spent("running", false), 10, "a decode of 11 seconds");
+      assert.equal(await spent("running", true), 10, "a slow decode that ends refused");
+      assert.equal(await spent("waiting", false), 1, "11 seconds behind other decodes, then a quick one of its own");
+    } finally {
+      await timed.close();
+      await real.close();
     }
   });
 
@@ -547,6 +606,22 @@ describe("serving", () => {
     refused(await call("POST", `/api/campaigns/${w.campaign}/pages/${w.dmPage}/images?preview=party`, { who: w.dm, type: "image/png", payload: await picture() }), 400, "previewing", "the query on an upload");
   });
 
+  test("the preview query is refused on every other API route, and a built page or a file of the build takes it as any query (D-261211-16)", async () => {
+    const dist = mkdtempSync(join(tmpdir(), "hoard-dist-"));
+    writeFileSync(join(dist, "index.html"), "<!doctype html><title>Raccoon Hoard</title>\n");
+    writeFileSync(join(dist, "robots.txt"), "User-agent: *\n");
+    const built = await buildApp({ config: config(), pool, log, dist });
+    try {
+      for (const url of ["/?preview=party", "/campaigns/x/pages/y?preview=party", "/robots.txt?preview=party"]) {
+        assert.equal((await call("GET", url, { on: built })).statusCode, 200, url);
+      }
+      for (const url of ["/api/account?preview=party", "/api/no-such-route?preview=party"]) refused(await call("GET", url, { on: built }), 400, "previewing", url);
+    } finally {
+      await built.close();
+      rmSync(dist, { recursive: true, force: true });
+    }
+  });
+
   test("no session answers 401, a cookie that names no live session also clears the cache, and none does without a cookie", async () => {
     const w = await served();
     const none = await image(null, w.campaign, w.dmImage);
@@ -618,6 +693,89 @@ describe("serving", () => {
     } finally {
       await listening.close();
     }
+  });
+});
+
+describe("connections", () => {
+  /**
+   * Sends an upload's head and its first 1,000 bytes on a real socket, reads
+   * the answer, then streams on toward the declared length. The answer is
+   * read first: a server that closes with bytes unread resets the
+   * connection, and a reset can lose an answer not yet read.
+   */
+  async function partialUpload(port: number, path: string, headers: Record<string, string>) {
+    const socket = connect(port, "127.0.0.1");
+    let response = "";
+    let closed = false;
+    let answered: () => void = () => undefined;
+    const answer = new Promise<void>((resolve) => (answered = resolve));
+    const ended = new Promise<void>((resolve) =>
+      socket.on("close", () => {
+        closed = true;
+        answered();
+        resolve();
+      }),
+    );
+    socket.on("data", (d: Buffer) => {
+      response += d.toString("latin1");
+      if (response.includes("\r\n\r\n")) answered();
+    });
+    socket.on("error", () => undefined);
+    const head = [`POST ${path} HTTP/1.1`, "host: 127.0.0.1", `content-length: ${IMAGE_UPLOAD_MAX_BYTES}`, ...Object.entries(headers).map(([k, v]) => `${k}: ${v}`), "", ""];
+    socket.write(head.join("\r\n"));
+    socket.write(Buffer.alloc(1_000));
+    let sent = 1_000;
+    await answer;
+    const chunk = Buffer.alloc(64 * 1_024);
+    while (!closed && sent + chunk.length <= IMAGE_UPLOAD_MAX_BYTES) {
+      if (!socket.write(chunk)) await Promise.race([new Promise((r) => socket.once("drain", r)), ended]);
+      sent += chunk.length;
+    }
+    // A server that drained the whole body keeps the socket. This bounds the wait for one that will not close it.
+    await Promise.race([ended, new Promise((r) => setTimeout(r, 2_000))]);
+    socket.destroy();
+    const status = Number(/^HTTP\/1\.1 (\d{3})/.exec(response)?.[1] ?? 0);
+    return { status, connection: /\r\nconnection: ([^\r]+)/i.exec(response)?.[1]?.toLowerCase(), closed, sent };
+  }
+
+  test("every answer sent while the body is still coming closes the connection, a hook's refusal as well as a route's, so no unread body is drained (M4B2-ASTRA-01)", async () => {
+    const w = await world();
+    const listening = await buildApp({ config: config(), pool, log, dist: null });
+    await listening.listen({ port: 0, host: "127.0.0.1" });
+    try {
+      const port = (listening.server.address() as AddressInfo).port;
+      const path = `/api/campaigns/${w.campaign}/pages/${w.dmPage}/images`;
+      const signedIn = { cookie: `hoard=${w.dm.cookie}`, [PAGE_SESSION_HEADER]: w.dm.session };
+      for (const [why, headers, status] of [
+        ["a cross-site request, the CSRF hook's", { "sec-fetch-site": "cross-site", "content-type": "image/png", ...signedIn }, 403],
+        ["a preview, the preview hook's", { "sec-fetch-site": "same-origin", "content-type": "image/png", [PREVIEW_HEADER]: "party", ...signedIn }, 400],
+        ["a type the route refuses", { "sec-fetch-site": "same-origin", "content-type": "text/plain", ...signedIn }, 415],
+        ["no session, the route's", { "sec-fetch-site": "same-origin", "content-type": "image/png" }, 401],
+      ] as const) {
+        const out = await partialUpload(port, path, headers);
+        assert.equal(out.status, status, why);
+        assert.equal(out.connection, "close", why);
+        assert.ok(out.closed, `${why}: the server closed the socket`);
+        assert.ok(out.sent < IMAGE_UPLOAD_MAX_BYTES, `${why}: the server stopped reading, ${out.sent} bytes sent`);
+      }
+      // A request with nothing left to read keeps its connection.
+      const kept = await new Promise<string | undefined>((resolve, reject) => {
+        const req = httpRequest({ host: "127.0.0.1", port, path: `/api/campaigns/${w.campaign}/images/${randomUUID()}/full` }, (res) => {
+          res.resume();
+          resolve(res.headers.connection);
+        });
+        req.on("error", reject);
+        req.end();
+      });
+      assert.equal(kept, "keep-alive", "a GET's refusal");
+    } finally {
+      await listening.close();
+    }
+  });
+
+  test("every request ends within 2 minutes, its body included, above an upload's 60-second deadline (SEC-6)", () => {
+    assert.equal(REQUEST_TIMEOUT_MS, 120_000);
+    assert.equal(app.server.requestTimeout, REQUEST_TIMEOUT_MS);
   });
 });
 

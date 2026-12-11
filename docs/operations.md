@@ -499,11 +499,14 @@ decodes each one, turns it upright and writes it again as WebP, at most
 2,048 px on its longer side, with a copy of 1,024 px for phones when it is
 larger, and keeps nothing else of the file: no location, camera details,
 comments or color profile, and of an animated GIF or WebP its first frame
-alone. SVG, AVIF and HEIC are refused, and so is any other file.
+alone. SVG, AVIF and HEIC are refused, and so is a WebP that is lossless
+or whose transparency is compressed, as most are, and any other file.
 
 Images live in one folder, `IMAGE_DIR`, on the `hoard-images` volume at
 `/data/images` in the container. The server makes `campaigns/`, `tmp/`
 and `trash/` there and refuses to start when it cannot write the folder.
+Every folder the server makes there, `IMAGE_DIR` itself included when it
+makes it, is mode 700, readable by the server's own user alone.
 Each image's files are named by a random ID under their campaign's
 folder, never by a name anyone sent. `tmp/` holds uploads and decodes in
 flight, and each start deletes what is older than 24 hours there. In
@@ -548,13 +551,16 @@ any pixel is decoded: 100 million pixels for JPEG and PNG, 40 million for
 GIF and 32 million for WebP, at most 10,240 px on the longer side for PNG
 and GIF, 200 MiB for the whole copy a progressive JPEG or an interlaced
 PNG needs, at most 4,096 frames, and at most 4,096 of each structure a
-format lets a file repeat. Every input the reviews tried that these rules
+format lets a file repeat. A WebP that carries a lossless bitstream is
+refused before it is decoded, since its tables can take the decoder past
+900 MiB from a file of 9 MB. Every input the reviews tried that these rules
 pass peaked under 450 MiB in the decoder, so the `hoard` container's
-memory limit is 1,024 MiB. The decoder sets its own `oom_score_adj` to
-1000, so if the container nears that limit anyway, the kernel ends the
-decoder, not the server. The decode fails, the server logs `image decoder
-ended` at warn with its exit code and signal, and the next image starts a
-new decoder.
+memory limit is 1,024 MiB, and its `memswap_limit` is the same, so a host
+with swap never pages the container out near the limit. The decoder sets
+its own `oom_score_adj` to 1000, so if the container nears that limit
+anyway, the kernel ends the decoder, not the server. The decode fails, the
+server logs `image decoder ended` at warn with its exit code and signal,
+and the next image starts a new decoder.
 
 An image is served only to those who read a page that uses it and to the
 writers of its budget, with `Cache-Control: private` for a year, since an

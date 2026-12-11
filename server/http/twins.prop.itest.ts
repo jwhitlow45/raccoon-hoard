@@ -360,6 +360,17 @@ describe("the harness fails twins that differ where the viewer can see", () => {
     assert.throws(() => run.compare("swapped", answer({ x: iso(a1), y: iso(a2) }), answer({ x: iso(b2), y: iso(b1) })), /the same body/);
   });
 
+  test("two images whose bytes differ fail, though their texts read alike, and the same bytes pass (M4B2-ASTRA-02)", async () => {
+    const { run } = await ready();
+    const image = (bytes: number[]): Answer => {
+      const rawPayload = Buffer.from(bytes);
+      return { statusCode: 200, headers: { "content-type": "image/webp" }, body: rawPayload.toString(), rawPayload };
+    };
+    assert.equal(image([0xff]).body, image([0xfe]).body, "both read as U+FFFD");
+    assert.throws(() => run.compare("ff and fe", image([0x52, 0xff]), image([0x52, 0xfe])), /the same bytes/);
+    run.compare("the same bytes", image([0x52, 0xff]), image([0x52, 0xff]));
+  });
+
   test("a request spent on a write device in one twin alone fails the drains of every device used", async () => {
     const { c, run } = await ready();
     await run.call("GET /api/campaigns/:id", `/api/campaigns/${c.campaign}`, c.viewer.reads);

@@ -26,10 +26,22 @@ writeFileSync(small, await flat(64, 48).png().toBuffer());
 const big = join(dir, "big.jpg");
 writeFileSync(big, await noise(6_000, 4_000).jpeg({ quality: 95 }).toBuffer());
 
-/** A start that keeps each child it makes, so a test can kill one. */
-function kept(): { start: () => ChildProcess; children: ChildProcess[] } {
+/** A start that keeps each child it makes, so a test can kill one, and `sent` resolves once the first job is sent to a child. */
+function kept(): { start: () => ChildProcess; children: ChildProcess[]; sent: Promise<void> } {
   const children: ChildProcess[] = [];
-  return { children, start: () => children[children.push(startDecoder() as ChildProcess) - 1]! };
+  let jobSent: () => void = () => undefined;
+  const sent = new Promise<void>((resolve) => (jobSent = resolve));
+  const start = () => {
+    const child = startDecoder() as ChildProcess;
+    const send = child.send.bind(child) as (message: unknown) => boolean;
+    child.send = ((message: unknown) => {
+      const queued = send(message);
+      if (typeof message === "object" && message !== null && "input" in message) jobSent();
+      return queued;
+    }) as ChildProcess["send"];
+    return children[children.push(child) - 1]!;
+  };
+  return { children, start, sent };
 }
 
 const noLeftovers = (tmp: string) => assert.deepEqual(readdirSync(tmp).filter((f) => /^(copy|full|phone)-/.test(f)), [], "no temporary file is left");
@@ -56,14 +68,13 @@ describe("the decoder child", () => {
   });
 
   test("a child killed mid-job answers bad_image and logs its end, and the next job runs on a new child", async () => {
-    const { start, children } = kept();
+    const { start, children, sent } = kept();
     const ended: unknown[] = [];
     const decoder = new Decoder({ start, log: { warn: (fields, msg) => void ended.push([msg, fields]) } });
     try {
       const job = decoder.decode(big, dir);
-      // Once the job is under way, as a decoder flaw or the kernel would end it: the child has started and taken it.
-      while (children.length === 0) await new Promise((r) => setTimeout(r, 5));
-      await new Promise((r) => setTimeout(r, 200));
+      // Once the job is the child's, as a decoder flaw or the kernel would end it.
+      await sent;
       children[0]!.kill("SIGKILL");
       await assert.rejects(job, (err: unknown) => err instanceof ImageError && err.status === 422 && err.code === "bad_image");
       assert.deepEqual(ended, [["image decoder ended", { code: null, signal: "SIGKILL" }]]);
@@ -101,6 +112,40 @@ describe("the decoder child", () => {
       assert.equal(next.height, 48);
       assert.equal(children.length, 2, "on a new child");
       rmSync(next.full.path);
+    } finally {
+      await decoder.close();
+    }
+  });
+
+  test("a close during a job answers it 503 busy at once and leaves no file", async () => {
+    const { start, sent } = kept();
+    const decoder = new Decoder({ start });
+    const job = decoder.decode(big, dir);
+    await sent;
+    const closed = performance.now();
+    await decoder.close();
+    await assert.rejects(job, (err: unknown) => err instanceof ImageError && err.status === 503 && err.code === "busy");
+    // Well under the job's 30 seconds, which a job the close forgot would wait out.
+    assert.ok(performance.now() - closed < 1_000, `${performance.now() - closed} ms`);
+    noLeftovers(dir);
+    await assert.rejects(decoder.decode(small, dir), (err: unknown) => err instanceof ImageError && err.code === "busy", "a closed decoder takes no job");
+  });
+
+  test("a child's own busy, sharp's timeout, answers 503 busy with Retry-After 5, and the child takes the next job", async () => {
+    const busy = join(dir, "busy.mjs");
+    writeFileSync(busy, "process.send({ ready: true }); let n = 0; process.on('message', (m) => process.send(n++ ? { id: m.id, ok: true, format: 'png', width: 1, height: 1, fullBytes: 1, phoneBytes: null, still: false } : { id: m.id, ok: false, code: 'busy' }));\n");
+    let started = 0;
+    const decoder = new Decoder({
+      start: () => {
+        started++;
+        return fork(busy, [], { env: {}, execArgv: [], stdio: ["ignore", "ignore", "ignore", "ipc"] });
+      },
+    });
+    try {
+      await assert.rejects(decoder.decode(small, dir), (err: unknown) => err instanceof ImageError && err.status === 503 && err.code === "busy" && err.retryAfter === 5);
+      noLeftovers(dir);
+      assert.equal((await decoder.decode(small, dir)).width, 1);
+      assert.equal(started, 1, "a refusal the child answered keeps the child");
     } finally {
       await decoder.close();
     }

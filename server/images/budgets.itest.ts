@@ -7,6 +7,7 @@ import { Readable } from "node:stream";
 import { after, before, describe, test } from "node:test";
 import type { FastifyBaseLogger } from "fastify";
 import type pg from "pg";
+import { CommitOutcomeUnknown } from "../auth/tx.ts";
 import { loadConfig, type Config } from "../config.ts";
 import { insertAccount, insertImage, insertPage, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
 import { BLOCK_BYTES, countedBytes, ROW_BYTES } from "./budget.ts";
@@ -22,8 +23,9 @@ import { Images, type ImageDecoder, type UploadResult } from "./upload.ts";
  * app's role, with the real decoder child. A decoder that waits at a gate
  * holds two uploads between their decode and their commit, and a pool that
  * waits before a chosen transaction holds a reuse between step 6 and step 9
- * while the sweep runs. The route's own refusals are
- * server/http/images.itest.ts's.
+ * while the sweep runs, and one whose COMMIT loses its answer shows the
+ * placed files kept. The folders' modes and a request gone before its body
+ * are here too. The route's own refusals are server/http/images.itest.ts's.
  */
 
 let db: Awaited<ReturnType<typeof scratchDatabase>>;
@@ -92,6 +94,28 @@ function hookedPool(n: number, hook: () => Promise<void>): pg.Pool {
   hooked.connect = (async () => {
     if (++taken === n) await hook();
     return pool.connect();
+  }) as pg.Pool["connect"];
+  return hooked;
+}
+
+/**
+ * The app's pool, whose `n`th connection taken from now commits and then
+ * throws as if the COMMIT's answer were lost, as a connection dropped just
+ * after Postgres applied it would. withTx then destroys that connection.
+ */
+function lostCommitPool(n: number): pg.Pool {
+  let taken = 0;
+  const hooked = Object.create(pool) as pg.Pool;
+  hooked.connect = (async () => {
+    const client = await pool.connect();
+    if (++taken !== n) return client;
+    const query = client.query;
+    client.query = (async (...args: unknown[]) => {
+      const result = await (query as (...a: unknown[]) => Promise<unknown>).apply(client, args);
+      if (args[0] === "commit") throw new Error("the connection dropped before the COMMIT's answer");
+      return result;
+    }) as typeof client.query;
+    return client;
   }) as pg.Pool["connect"];
   return hooked;
 }
@@ -352,5 +376,53 @@ describe("reuse", () => {
     const files = readdirSync(join(imageDir, "campaigns", w.campaign), { recursive: true }).filter((f) => String(f).endsWith(".webp"));
     assert.equal(files.length, 1, "the twin's own files were removed");
     assert.deepEqual(temporaries(), []);
+  });
+});
+
+describe("the commit, the request and the folders", () => {
+  test("a COMMIT whose answer is lost keeps the placed files, since its row may have landed", async () => {
+    const w = await world();
+    // The upload's third transaction is its commit, after the page's check and step 6.
+    const images = await open({}, { pool: lostCommitPool(3) });
+    await assert.rejects(upload(images, w.dm, w.campaign, w.dmPage, await picture(2_000, 1_000)), (err: unknown) => err instanceof CommitOutcomeUnknown);
+    const landed = await rows(w.campaign);
+    assert.equal(landed.length, 1, "the row landed");
+    const files = storedImagePaths(imageDir, { campaignId: w.campaign, id: landed[0]!.id, pipeline: 1, phone: true });
+    assert.ok(existsSync(files.full) && existsSync(files.phone!), "and its files stay with it");
+    assert.deepEqual(temporaries(), []);
+  });
+
+  test("a request gone before its body's turn is refused upload_aborted before its body is read, and leaves no slot, row or file", async () => {
+    const images = await open();
+    const w = await world();
+    const bytes = await picture();
+    let read = false;
+    const body = new Readable({
+      read() {
+        read = true;
+        this.push(bytes);
+        this.push(null);
+      },
+    });
+    const gone = images.upload({ actor: { account: w.dm, campaign: w.campaign }, pageId: w.dmPage, body, log, signal: AbortSignal.abort() });
+    await assert.rejects(gone, (err: unknown) => err instanceof ImageError && err.status === 400 && err.code === "upload_aborted");
+    assert.equal(read, false, "no byte of the body is read, nor the decoder's turn waited for");
+    assert.equal(images.slots.inUse, 0);
+    assert.deepEqual(await rows(w.campaign), []);
+    assert.deepEqual(temporaries(), []);
+  });
+
+  test("every folder the server makes under IMAGE_DIR, IMAGE_DIR itself included, is its owner's alone", async () => {
+    const root = join(mkdtempSync(join(tmpdir(), "hoard-images-modes-")), "images");
+    try {
+      const images = await open({ IMAGE_DIR: root });
+      const w = await world();
+      const made = await upload(images, w.dm, w.campaign, w.dmPage, await picture(2_000, 1_000));
+      const full = storedImagePaths(root, { campaignId: w.campaign, id: made.facts.id, pipeline: 1, phone: true }).full;
+      const folders = [root, join(root, "campaigns"), join(root, "tmp"), join(root, "trash"), images.tmpDir, join(root, "campaigns", w.campaign), join(full, "..")];
+      for (const folder of folders) assert.equal(statSync(folder).mode & 0o777, 0o700, folder.slice(root.length) || "IMAGE_DIR");
+    } finally {
+      rmSync(join(root, ".."), { recursive: true, force: true });
+    }
   });
 });

@@ -112,6 +112,9 @@ export function mailQueueOf(app: FastifyInstance): MailQueue | null {
   return queues.get(app) ?? null;
 }
 
+/** How long a request may take, its body included, above an upload's 60-second deadline. */
+export const REQUEST_TIMEOUT_MS = 120_000;
+
 /**
  * Builds the HTTP server without listening, so tests can drive it with
  * `app.inject`. Each area registers its routes from its own module
@@ -151,6 +154,10 @@ export async function buildApp({
     // On close, every HTTP connection closes, a request in flight included,
     // so a stop never waits out a client's keep-alive.
     forceCloseConnections: true,
+    // Every request ends within 2 minutes, its body included, above an
+    // upload's own 60-second deadline, so no body trickled to a route, or
+    // drained after a refusal, holds a socket longer.
+    requestTimeout: REQUEST_TIMEOUT_MS,
     bodyLimit: 64 * 1024,
     // A URL Fastify cannot decode is refused before any hook runs, so this
     // answer sets the security headers itself and never echoes the path.
@@ -190,6 +197,19 @@ export async function buildApp({
     if (status !== null) return reply.code(status).send({ error: "bad_request" satisfies ApiErrorCode });
     req.log.error({ err }, "request failed");
     return reply.code(500).send({ error: "internal" satisfies ApiErrorCode });
+  });
+
+  // An answer sent before the request's body was wholly read closes the
+  // connection, whichever hook or route sent it, as the CSRF check's, the
+  // limiter's and the preview hook's refusals do. Node would otherwise read
+  // and discard the rest of the body to keep the socket alive, outside
+  // every route's own limits (docs/design/m4b-images.md, section 5.2).
+  // `complete` is false only on a real socket's request with bytes still
+  // to come, so a request with no body, or one wholly received, keeps its
+  // connection.
+  app.addHook("onSend", async (req, reply, payload) => {
+    if (req.raw.complete === false) reply.header("connection", "close");
+    return payload;
   });
 
   // Every API answer can carry account data, so none is kept in a cache

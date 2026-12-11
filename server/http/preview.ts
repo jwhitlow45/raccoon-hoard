@@ -66,7 +66,10 @@ const previews = new WeakMap<FastifyRequest, string>();
  * account, and checked only once the route's transaction knows who asks.
  * On the image route the preview comes from the `preview` query alone,
  * which must be one string that is not empty, so a malformed one is never
- * served as an ordinary request.
+ * served as an ordinary request. The query on any other API route answers
+ * `400 previewing` too, while the built pages and static files, which
+ * answer no data and never read it, take it as any other query
+ * (D-261211-16).
  */
 export function registerPreview(app: FastifyInstance): void {
   app.addHook("onRequest", async (req) => {
@@ -82,7 +85,7 @@ export function registerPreview(app: FastifyInstance): void {
       previews.set(req, value.toLowerCase());
       return;
     }
-    if (asked) throw new HttpError(400, "previewing");
+    if (asked && (req.routeOptions.url ?? req.url).startsWith("/api/")) throw new HttpError(400, "previewing");
     if (raw === undefined) return;
     if (!PREVIEW_ROUTES.has(route)) throw new HttpError(400, "previewing");
     // Node joins a header sent twice, which then names no account.

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { Readable } from "node:stream";
 import type { FastifyBaseLogger } from "fastify";
 import type pg from "pg";
-import { IMAGE_UPLOAD_MAX_BYTES, type ImageFacts } from "#shared/images.ts";
+import { IMAGE_LIMIT, IMAGE_UPLOAD_MAX_BYTES, type ImageFacts } from "#shared/images.ts";
 import { HttpError } from "../auth/http.ts";
 import { CommitOutcomeUnknown } from "../auth/tx.ts";
 import { withScope } from "../campaigns/scope.ts";
@@ -66,7 +66,9 @@ export type ImagesOptions = {
 export async function prepareImageDir(dir: string, instance: string, now = Date.now()): Promise<void> {
   try {
     for (const folder of IMAGE_FOLDERS) {
-      await mkdir(imageFolder(dir, folder), { recursive: true });
+      // Owner only, IMAGE_DIR itself included when the server makes it, so a bind mount or another folder keeps
+      // every image from other local users as the image's own folder does (docs/operations.md, Images).
+      await mkdir(imageFolder(dir, folder), { recursive: true, mode: 0o700 });
       await access(imageFolder(dir, folder), constants.W_OK);
     }
     const own = instanceTmpDir(dir, instance);
@@ -157,14 +159,14 @@ export class Images {
   async upload(req: UploadRequest): Promise<UploadResult> {
     const { actor, pageId } = req;
     const page = await this.#writablePage(actor, pageId);
-    if (!(await this.disk.free())) throw new ImageError(507, "storage_full", { closeConnection: true });
+    if (!(await this.disk.free())) throw new ImageError(507, "storage_full");
 
     const checks = newImageChecks(actor.account, actor.campaign, page.ownerId === null);
     const wait = this.hourly.retryAfter(checks);
     if (wait > 0) {
       // One `rate limited` line naming the family, as every other limit's refusal writes.
-      req.log.info({ limit: "images:new" }, "rate limited");
-      throw new ImageError(429, "rate_limited", { retryAfter: wait, closeConnection: true, extra: { limit: "images:new" } });
+      req.log.info({ limit: IMAGE_LIMIT }, "rate limited");
+      throw new ImageError(429, "rate_limited", { retryAfter: wait, extra: { limit: IMAGE_LIMIT } });
     }
     const release = this.slots.acquire({ campaignId: actor.campaign, accountId: actor.account });
     this.hourly.record(checks);
@@ -174,6 +176,8 @@ export class Images {
     try {
       const intake = tempFile(this.tmpDir, "intake");
       temps.push(intake);
+      // A client gone while the steps before ran holds its slot no longer.
+      if (req.signal?.aborted) throw new ImageError(400, "upload_aborted");
       const bodyStarted = this.#now();
       let received: { size: number; sha256: Buffer };
       try {
@@ -183,13 +187,16 @@ export class Images {
       }
 
       const decodeOnce = async (): Promise<Decoded> => {
-        const started = this.#now();
+        // The decode's own run, from when it leaves the queue: the wait behind other accounts' decodes is theirs (D-261211-14).
+        let started: number | null = null;
         try {
-          const decoded = await this.decoder.decode(intake, this.tmpDir, req.signal);
+          const decoded = await this.decoder.decode(intake, this.tmpDir, req.signal, () => {
+            started = this.#now();
+          });
           temps.push(decoded.full.path, ...(decoded.phone ? [decoded.phone.path] : []));
           return decoded;
         } finally {
-          if (this.#now() - started > SLOW_DECODE_MS) slow = true;
+          if (started !== null && this.#now() - started > SLOW_DECODE_MS) slow = true;
         }
       };
 

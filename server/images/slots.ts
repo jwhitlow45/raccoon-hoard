@@ -50,7 +50,7 @@ export class IntakeSlots {
    */
   acquire(req: SlotRequest): () => void {
     const release = this.tryAcquire(req);
-    if (!release) throw new ImageError(503, "busy", { retryAfter: SLOT_RETRY_SECONDS, closeConnection: true });
+    if (!release) throw new ImageError(503, "busy", { retryAfter: SLOT_RETRY_SECONDS });
     return release;
   }
 

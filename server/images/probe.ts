@@ -14,7 +14,8 @@ import * as t from "./testing.ts";
  * The pipeline's probe (docs/design/m4b-images.md, Appendix A, and
  * D-261208-143, D-261208-145): every input of the design's tables that is
  * not an AVIF, one past each limit, the reviews' hostile files, and each
- * counted structure repeated to its cap and to the file's 10 MiB, each in
+ * counted structure repeated to its cap and to the file's 10 MiB, and the
+ * lossless bitstreams the server refuses since D-261211-13, each in
  * a fresh decoder child, one at a time, recording what it answered, its
  * time and the child's peak resident size. Run on Linux in a container of
  * the app's own image, as Appendix A's commit 2 rows record:
@@ -100,6 +101,7 @@ export const INPUTS: Input[] = [
   { name: "r0 100 MP PNG of one color with transparency", make: png(10_000, 10_000, { alpha: true }) },
   // Refused by its header: a GIF at its limit whose screen and frame now say 10,000 x 10,000, which sharp has no memory to encode here.
   { name: "r0 100 MP GIF of one color (past GIF's limit, its header rewritten)", make: async () => sized(await gif(10_000, 5_000)(), 10_000) },
+  // sharp writes a WebP's transparency as a lossless bitstream, refused since D-261211-13 before its header is read.
   { name: "r0 100 MP WebP of one color with transparency (past WebP's limit, its canvas rewritten)", make: async () => canvas(await webp(8_000, 4_000, { alpha: true })(), 10_000, 10_000) },
   { name: "r0 36 MP WebP of one color with transparency (past WebP's limit)", make: webp(6_000, 6_000, { alpha: true }) },
   { name: "r0 PNG one row past 100 MP 10000x10001", make: png(10_000, 10_001) },
@@ -135,7 +137,7 @@ export const INPUTS: Input[] = [
   { name: "c2 GIF one row past 40 MP 10000x4001", make: gif(10_000, 4_001) },
   { name: "c2 animated GIF 3 frames on a 40 MP canvas", make: animatedGif(10_000, 4_000, 3) },
   { name: "r1 WebP lossy 32 MP 8000x4000", make: webp(8_000, 4_000) },
-  { name: "r1 WebP lossy with alpha 32 MP", make: webp(8_000, 4_000, { alpha: true }) },
+  { name: "r1 WebP lossy with alpha 32 MP (its alpha a lossless bitstream)", make: webp(8_000, 4_000, { alpha: true }) },
   { name: "r1 WebP lossless with alpha 32 MP", make: webp(8_000, 4_000, { alpha: true, lossless: true }) },
   { name: "r1 WebP one row past 32 MP 8000x4001", make: webp(8_000, 4_001) },
   { name: "r1 animated WebP 3 frames on a 32 MP canvas", make: async () => t.animatedWebp(3, 8_000, 4_000) },
@@ -209,6 +211,14 @@ export const INPUTS: Input[] = [
   { name: `c2 PNG 16-bit RGBA 16384x6103 with ${STRUCTURE_CAP - 4} dropped chunks`, make: async () => t.pngWith(await png(16_384, 6_103, { bits16: true, alpha: true })(), Array.from({ length: STRUCTURE_CAP - 4 }, () => ({ type: "tEXt", data: Buffer.from("k\0v") }))) },
   { name: "c2 PNG with chunks to 10 MiB", make: async () => t.pngWith(await png(16, 16)(), Array.from({ length: 700_000 }, () => ({ type: "tEXt", data: Buffer.from("k\0v") }))) },
   { name: `c2 animated WebP of ${STRUCTURE_CAP - 3} frames on a 32 MP canvas`, make: async () => t.animatedWebp(STRUCTURE_CAP - 3, 8_000, 4_000) },
+  // Commit 2's review, round 1 (D-261211-13): SEC-1's lossless bitstreams of 65,536 Huffman groups, each refused before
+  // a pixel is decoded, a lossless frame among lossy ones, and the alpha the server still decodes, raw, at its most.
+  { name: "b2 SEC-1 lossless WebP 1024x1024 of 65,536 Huffman groups, simple codes", make: async () => t.vp8lGroupsWebp("simple") },
+  { name: "b2 SEC-1 lossless WebP 1024x1024 of 65,536 Huffman groups, long codes", make: async () => t.vp8lGroupsWebp("long") },
+  { name: "b2 SEC-1 lossy WebP 1024x1024 whose ALPH holds 65,536 Huffman groups", make: async () => t.alphGroupsWebp() },
+  { name: "b2 SEC-1 animated WebP of two 1024x1024 frames of 65,536 Huffman groups", make: async () => t.anmfGroupsWebp() },
+  { name: "b2 animated WebP of two 16x16 frames, the second lossless", make: async () => t.animatedWebpWith("lossless") },
+  { name: "b2 lossy WebP with raw alpha 9.7 MP 3240x3000", make: async () => t.stillWebp("rawAlpha", 3_240, 3_000) },
   { name: "c2 WebP with chunks to 10 MiB", make: async () => t.webpWithChunks(await webp(16, 16)(), 1_000_000) },
   { name: "c2 PNG with the review's iCCP of 7.9 MB dropped, 16x16", make: async () => t.pngWith(await png(16, 16)(), [t.iccp(7_900_000)]) },
   { name: "c2 PNG with sharp's CMYK profile as iCCP", make: async () => sharp(await png(64, 64)()).withIccProfile("cmyk").png().toBuffer() },

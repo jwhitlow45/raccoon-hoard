@@ -33,7 +33,7 @@ export const IDLE_MS = 5 * 60_000;
 /** How long a client is asked to wait after a decode past its time. */
 export const SLOW_RETRY_SECONDS = 5;
 
-/** util-linux's prlimit, by its full path, since the child's empty environment holds no PATH to find it by. */
+/** util-linux's prlimit, by its full path, since the child's empty environment holds no PATH to find it by. The probe's alone. */
 export const PRLIMIT = "/usr/bin/prlimit";
 
 /** What the parent needs of a child process, which the tests stand in for. */
@@ -77,7 +77,9 @@ export type Decoded = {
  * environment, none of the server's own flags and nothing on its standard
  * streams, so it holds no setting or secret and writes no line of its own.
  * With `dataLimit`, through `prlimit` with `RLIMIT_DATA` set before node
- * starts, so the header's read is under it too (D-261208-143).
+ * starts, so the header's read is under it too. Only the probe
+ * (server/images/probe.ts) passes one, to measure what the child needs:
+ * the server runs the child without it (D-261208-143).
  */
 export function startDecoder(dataLimit: number | null = null, prlimit = PRLIMIT): DecoderChild {
   const options: ForkOptions = { env: {}, stdio: ["ignore", "ignore", "ignore", "ipc"], serialization: "json" };
@@ -88,6 +90,7 @@ export function startDecoder(dataLimit: number | null = null, prlimit = PRLIMIT)
 const REFUSALS: Readonly<Record<DecodeCode, () => ImageError>> = {
   unsupported_type: () => new ImageError(415, "unsupported_type"),
   unsupported_avif: () => new ImageError(422, "unsupported_avif"),
+  unsupported_webp: () => new ImageError(422, "unsupported_webp"),
   image_too_big: () => new ImageError(422, "image_too_big"),
   bad_image: () => new ImageError(422, "bad_image"),
   busy: () => new ImageError(503, "busy", { retryAfter: SLOW_RETRY_SECONDS }),
@@ -108,6 +111,8 @@ export class Decoder {
   /** The running job's handlers, which the child's messages and exit reach. */
   #onReply: ((reply: DecodeReply | ProbeReply) => void) | null = null;
   #onEnd: ((code: number | null, signal: NodeJS.Signals | null) => void) | null = null;
+  /** Ends the running job with an answer of its own, for a close that cannot wait for it. */
+  #onClose: (() => void) | null = null;
   #closed = false;
 
   constructor(opts: { start?: StartChild; timers?: Timers; log?: DecoderLog; jobMs?: number; idleMs?: number; maxJobs?: number } = {}) {
@@ -127,11 +132,13 @@ export class Decoder {
   /**
    * Decodes `input` into two new files in `tmpDir`. A job aborted while it
    * waits never starts, and one aborted while it runs finishes and is
-   * cleaned up by its caller, as any answer is.
+   * cleaned up by its caller, as any answer is. `started` is called when
+   * the job leaves the queue, so a caller can time the decode's own run
+   * apart from its wait behind others (D-261211-14).
    */
-  decode(input: string, tmpDir: string, signal?: AbortSignal): Promise<Decoded> {
+  decode(input: string, tmpDir: string, signal?: AbortSignal, started?: () => void): Promise<Decoded> {
     if (this.#closed) return Promise.reject(new ImageError(503, "busy", { retryAfter: SLOW_RETRY_SECONDS }));
-    return this.queue.run(() => this.#job(input, tmpDir), { signal });
+    return this.queue.run(() => this.#job(input, tmpDir, started), { signal });
   }
 
   /** The child's own state, for the tests (section 12, The decoder). */
@@ -152,14 +159,20 @@ export class Decoder {
     });
   }
 
-  /** Ends the child. Jobs still waiting answer `503 busy`. */
+  /**
+   * Ends the child. The running job answers `503 busy` at once, so its
+   * caller cleans up before the process stops, and jobs still waiting
+   * answer the same.
+   */
   async close(): Promise<void> {
     this.#closed = true;
+    this.#onClose?.();
     this.#stop("SIGKILL");
   }
 
-  async #job(input: string, tmpDir: string): Promise<Decoded> {
+  async #job(input: string, tmpDir: string, started?: () => void): Promise<Decoded> {
     if (this.#closed) throw new ImageError(503, "busy", { retryAfter: SLOW_RETRY_SECONDS });
+    started?.();
     const id = this.#nextId++;
     const request = { id, input, copy: tempFile(tmpDir, "copy"), full: tempFile(tmpDir, "full"), phone: tempFile(tmpDir, "phone") };
     let answered = false;
@@ -181,6 +194,7 @@ export class Decoder {
           this.#log.warn({ code, signal }, "image decoder ended");
           done(() => reject(REFUSALS.bad_image()));
         };
+        this.#onClose = () => done(() => reject(REFUSALS.busy()));
         this.#child().then(
           (live) => {
             if (!live.ended) live.child.send(request);
@@ -249,6 +263,7 @@ export class Decoder {
   #settled(): void {
     this.#onReply = null;
     this.#onEnd = null;
+    this.#onClose = null;
     const live = this.#live;
     if (!live || live.ended) return;
     live.idle = this.#timers.set(() => {

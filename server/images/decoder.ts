@@ -67,7 +67,7 @@ export type DecodeReply =
   | { id: number; ok: false; code: DecodeCode };
 
 /** The refusals a job answers. `busy` is sharp's own timeout, which answers as the parent's kill does. */
-export type DecodeCode = "unsupported_type" | "unsupported_avif" | "image_too_big" | "bad_image" | "busy";
+export type DecodeCode = "unsupported_type" | "unsupported_avif" | "unsupported_webp" | "image_too_big" | "bad_image" | "busy";
 
 /** The child's own state, answered to a probe so the tests can check it (section 12, The decoder). */
 export type ProbeReply = { probe: true; env: string[]; niceness: number; oomScoreAdj: string | null; maxRssKiB: number };
@@ -80,11 +80,15 @@ class Refused extends Error {
   }
 }
 
-/** One job, start to end. The copy is deleted however it ends, and the outputs whenever it fails. */
-export async function decodeFile(job: Omit<DecodeRequest, "id">): Promise<Omit<Extract<DecodeReply, { ok: true }>, "id">> {
+/**
+ * One job, start to end. The copy is deleted however it ends, and the
+ * outputs whenever it fails. `timeoutSeconds` is sharp's own bound, which
+ * only a test shortens, to reach it with an input of a few seconds.
+ */
+export async function decodeFile(job: Omit<DecodeRequest, "id">, timeoutSeconds = SHARP_TIMEOUT_SECONDS): Promise<Omit<Extract<DecodeReply, { ok: true }>, "id">> {
   configureSharp();
   try {
-    return await run(job);
+    return await run(job, timeoutSeconds);
   } catch (err) {
     await Promise.all([unlink(job.full).catch(() => undefined), unlink(job.phone).catch(() => undefined)]);
     if (err instanceof Refused) throw err;
@@ -94,7 +98,7 @@ export async function decodeFile(job: Omit<DecodeRequest, "id">): Promise<Omit<E
   }
 }
 
-async function run(job: Omit<DecodeRequest, "id">): Promise<Omit<Extract<DecodeReply, { ok: true }>, "id">> {
+async function run(job: Omit<DecodeRequest, "id">, timeoutSeconds: number): Promise<Omit<Extract<DecodeReply, { ok: true }>, "id">> {
   const file = await open(job.input, "r");
   let source = job.input;
   let format: ImageFormat;
@@ -118,6 +122,8 @@ async function run(job: Omit<DecodeRequest, "id">): Promise<Omit<Extract<DecodeR
     if (format === "webp") {
       const walk = await walkWebp(file, size);
       if (!walk || !webpWalkPasses(walk)) throw new Refused("bad_image");
+      // A lossless bitstream, the file's own, an ALPH chunk's or a frame's, is never decoded (D-261211-13).
+      if (walk.lossless) throw new Refused("unsupported_webp");
     }
     if (format === "png") {
       const copy = await open(job.copy, "wx", 0o600);
@@ -146,7 +152,7 @@ async function run(job: Omit<DecodeRequest, "id">): Promise<Omit<Extract<DecodeR
 
   const encode = (side: number, path: string) =>
     sharp(source, input)
-      .timeout({ seconds: SHARP_TIMEOUT_SECONDS })
+      .timeout({ seconds: timeoutSeconds })
       .autoOrient()
       .resize({ width: side, height: side, fit: "inside", withoutEnlargement: true })
       .webp({ quality: WEBP_QUALITY })

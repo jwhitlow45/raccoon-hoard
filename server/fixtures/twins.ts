@@ -1039,8 +1039,8 @@ function uuidsIn(value: unknown, out: Set<string>): void {
 }
 
 type Res = LightMyRequestResponse;
-/** What the comparison reads of an answer. */
-export type Answer = Pick<Res, "statusCode" | "headers" | "body">;
+/** What the comparison reads of an answer: an image's bytes too, which its text, read as UTF-8, would blur. */
+export type Answer = Pick<Res, "statusCode" | "headers" | "body"> & Partial<Pick<Res, "rawPayload">>;
 
 /**
  * One viewer's run over a pair of twins. Each call goes to both apps at
@@ -1193,6 +1193,12 @@ export class TwinRun {
     assert.deepStrictEqual(hb.rest, ha.rest, `${where}: the same headers but Date`);
     assert.equal(hb.retry === undefined, ha.retry === undefined, `${where}: Retry-After in both or neither`);
     if (ha.retry !== undefined) assert.ok(Math.abs(ha.retry - hb.retry!) <= 1, `${where}: Retry-After within a second`);
+    // Bytes that are not UTF-8 all read as U+FFFD, so two images' texts can match where their bytes differ (M4B2-ASTRA-02).
+    if (String(a.headers["content-type"] ?? "").startsWith("image/")) {
+      assert.ok(a.rawPayload && b.rawPayload, `${where}: an image answer carries its bytes`);
+      assert.ok(b.rawPayload.equals(a.rawPayload), `${where}: the same bytes`);
+      return;
+    }
     let ja: unknown;
     let jb: unknown;
     try {

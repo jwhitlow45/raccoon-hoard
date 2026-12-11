@@ -425,7 +425,8 @@ function riffChunk(type: string, data: Uint8Array): Buffer {
   return Buffer.concat([head, data, data.length % 2 ? Buffer.alloc(1) : Buffer.alloc(0)]);
 }
 
-function riff(chunks: Buffer[]): Buffer {
+/** A RIFF WebP file of `chunks`, whole chunks with their headers. */
+export function riff(chunks: Buffer[]): Buffer {
   const body = Buffer.concat([Buffer.from("WEBP", "latin1"), ...chunks]);
   const head = Buffer.alloc(8);
   head.write("RIFF", 0, "latin1");
@@ -433,24 +434,201 @@ function riff(chunks: Buffer[]): Buffer {
   return Buffer.concat([head, body]);
 }
 
-/** An animated WebP of `frames` frames of 16 × 16 on a `width` × `height` canvas, each the same lossless frame sharp encoded. */
-export async function animatedWebp(frames: number, width = 16, height = 16): Promise<Buffer> {
-  const still = await sharp({ create: { width: 16, height: 16, channels: 3, background: { r: 20, g: 120, b: 200 } } })
-    .webp({ lossless: true })
-    .toBuffer();
-  const vp8l = riffChunks(still).find((c) => c.type === "VP8L");
-  if (!vp8l) throw new Error("sharp wrote no VP8L chunk");
-  const vp8x = Buffer.alloc(10);
-  vp8x[0] = 0x02; // Animation.
-  vp8x.writeUIntLE(width - 1, 4, 3);
-  vp8x.writeUIntLE(height - 1, 7, 3);
-  const anim = Buffer.alloc(6);
+/**
+ * The kinds of picture a WebP still or frame can carry: lossy, lossless
+ * (`VP8L`), lossy with raw alpha (`ALPH` compression 0), and lossy with
+ * alpha compressed as a lossless bitstream (`ALPH` compression 1), as every
+ * encoder writes it by default. The server decodes the first and the third
+ * alone (D-261211-13).
+ */
+export type WebpKind = "lossy" | "lossless" | "rawAlpha" | "packedAlpha";
+
+/** A picture's chunks of one kind, `width` × `height`: an `ALPH` chunk first for the two alpha kinds, then its bitstream. */
+export async function webpImageChunks(kind: WebpKind, width = 16, height = 16): Promise<Buffer[]> {
+  const color = { r: 20, g: 120, b: 200 };
+  if (kind === "lossless") {
+    const vp8l = riffChunks(await flat(width, height, { color }).webp({ lossless: true }).toBuffer()).find((c) => c.type === "VP8L");
+    if (!vp8l) throw new Error("sharp wrote no VP8L chunk");
+    return [riffChunk("VP8L", vp8l.data)];
+  }
+  if (kind === "packedAlpha") {
+    const chunks = riffChunks(await flat(width, height, { channels: 4, color: { ...color, alpha: 0.5 } }).webp().toBuffer());
+    const alph = chunks.find((c) => c.type === "ALPH");
+    const vp8 = chunks.find((c) => c.type === "VP8 ");
+    if (!alph || !vp8 || (alph.data[0]! & 0x03) !== 1) throw new Error("sharp wrote no ALPH chunk of compression 1");
+    return [riffChunk("ALPH", alph.data), riffChunk("VP8 ", vp8.data)];
+  }
+  const vp8 = riffChunks(await flat(width, height, { color }).webp().toBuffer()).find((c) => c.type === "VP8 ");
+  if (!vp8) throw new Error("sharp wrote no VP8 chunk");
+  if (kind === "lossy") return [riffChunk("VP8 ", vp8.data)];
+  // Raw alpha: a header byte of no filter and no compression, then one byte a pixel.
+  return [riffChunk("ALPH", Buffer.concat([Buffer.from([0]), Buffer.alloc(width * height, 128)])), riffChunk("VP8 ", vp8.data)];
+}
+
+/** The extended format's `VP8X` chunk: animation and alpha flags, and the canvas. */
+function vp8x(width: number, height: number, flags: { animation?: boolean; alpha?: boolean }): Buffer {
+  const data = Buffer.alloc(10);
+  data[0] = (flags.animation ? 0x02 : 0) | (flags.alpha ? 0x10 : 0);
+  data.writeUIntLE(width - 1, 4, 3);
+  data.writeUIntLE(height - 1, 7, 3);
+  return riffChunk("VP8X", data);
+}
+
+const hasAlpha = (kind: WebpKind) => kind === "rawAlpha" || kind === "packedAlpha";
+
+/** A still WebP of one kind, `width` × `height`, in the extended format when it has alpha. */
+export async function stillWebp(kind: WebpKind, width = 16, height = 16): Promise<Buffer> {
+  const chunks = await webpImageChunks(kind, width, height);
+  return riff(hasAlpha(kind) ? [vp8x(width, height, { alpha: true }), ...chunks] : chunks);
+}
+
+/** An `ANMF` frame of 16 × 16 at the canvas's corner, holding `chunks`. */
+function anmf(chunks: Buffer[], width = 16, height = 16): Buffer {
   const header = Buffer.alloc(16);
-  header.writeUIntLE(15, 6, 3);
-  header.writeUIntLE(15, 9, 3);
+  header.writeUIntLE(width - 1, 6, 3);
+  header.writeUIntLE(height - 1, 9, 3);
   header.writeUIntLE(100, 12, 3);
-  const frame = riffChunk("ANMF", Buffer.concat([header, riffChunk("VP8L", vp8l.data)]));
-  return riff([riffChunk("VP8X", vp8x), riffChunk("ANIM", anim), Buffer.alloc(frame.length * frames).fill(frame)]);
+  return riffChunk("ANMF", Buffer.concat([header, ...chunks]));
+}
+
+/**
+ * An animated WebP of `frames` frames of 16 × 16 on a `width` × `height`
+ * canvas, each the same frame of one kind, lossy unless asked.
+ */
+export async function animatedWebp(frames: number, width = 16, height = 16, kind: WebpKind = "lossy"): Promise<Buffer> {
+  const frame = anmf(await webpImageChunks(kind));
+  return riff([vp8x(width, height, { animation: true, alpha: hasAlpha(kind) }), riffChunk("ANIM", Buffer.alloc(6)), Buffer.alloc(frame.length * frames).fill(frame)]);
+}
+
+/** An animated WebP whose first frame is lossy and whose second carries `kind`, so only a walk into every frame finds it. */
+export async function animatedWebpWith(kind: WebpKind): Promise<Buffer> {
+  return riff([vp8x(16, 16, { animation: true, alpha: hasAlpha(kind) }), riffChunk("ANIM", Buffer.alloc(6)), anmf(await webpImageChunks("lossy")), anmf(await webpImageChunks(kind))]);
+}
+
+// The reviews' lossless bitstreams of many Huffman groups (D-261211-13), made by the same steps as
+// hoard-m4b-build2's SEC-1 script: a meta Huffman image naming 65,536 groups of five codes each.
+
+/** Bits written least significant first, and Huffman codes most significant first, as VP8L reads them. */
+class VP8LBits {
+  #buf = Buffer.alloc(1 << 16);
+  #at = 0;
+  #bit(b: number): void {
+    if (this.#at >> 3 >= this.#buf.length) this.#buf = Buffer.concat([this.#buf, Buffer.alloc(this.#buf.length)]);
+    if (b) this.#buf[this.#at >> 3]! |= 1 << (this.#at & 7);
+    this.#at++;
+  }
+  write(value: number, n: number): void {
+    for (let i = 0; i < n; i++) this.#bit((value >> i) & 1);
+  }
+  code(code: number, length: number): void {
+    for (let i = length - 1; i >= 0; i--) this.#bit((code >> i) & 1);
+  }
+  bytes(): Buffer {
+    return Buffer.from(this.#buf.subarray(0, (this.#at + 7) >> 3));
+  }
+}
+
+const CODE_LENGTH_ORDER = [17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+
+/** A simple code of one symbol: 4 bits, and a root table of 256 entries in libwebp. */
+function oneSymbol(w: VP8LBits): void {
+  w.write(1, 1);
+  w.write(0, 1);
+  w.write(0, 1);
+  w.write(0, 1);
+}
+
+/** A normal code giving every symbol of `alphabet` length 8. */
+function allEight(w: VP8LBits, alphabet: number): void {
+  w.write(0, 1);
+  w.write(9 - 4, 4);
+  for (let i = 0; i < 9; i++) w.write(CODE_LENGTH_ORDER[i] === 16 ? 1 : 0, 3);
+  if (alphabet === 256) w.write(0, 1);
+  else {
+    w.write(1, 1);
+    w.write(2, 3);
+    w.write(43 - 2, 6);
+  }
+  for (let i = 0; i < 42; i++) w.write(3, 2);
+  w.write(1, 2);
+}
+
+/** A green code of 280 zeros then 2,048 color-cache symbols of length 11, a second-level table each. */
+function longGreen(w: VP8LBits): void {
+  w.write(0, 1);
+  w.write(15 - 4, 4);
+  const lengths: Record<number, number> = { 16: 1, 18: 2, 11: 2 };
+  for (let i = 0; i < 15; i++) w.write(lengths[CODE_LENGTH_ORDER[i]!] ?? 0, 3);
+  w.write(0, 1);
+  const symbol = (s: number) => (s === 16 ? w.code(0b0, 1) : s === 11 ? w.code(0b10, 2) : w.code(0b11, 2));
+  for (const run of [138, 131, 11]) {
+    symbol(18);
+    w.write(run - 11, 7);
+  }
+  symbol(11);
+  let left = 2_047;
+  while (left > 0) {
+    let r = left >= 9 || left === 6 ? 6 : left <= 6 ? left : 3;
+    if (left - r === 1 || left - r === 2) r = left - 3 >= 3 ? left - 3 : r;
+    symbol(16);
+    w.write(r - 3, 2);
+    left -= r;
+  }
+}
+
+/** The groups' part of a VP8L stream after its header: no transform, the color cache, the meta image and the groups. */
+function huffmanGroups(w: VP8LBits, mode: "simple" | "long"): void {
+  w.write(0, 1);
+  if (mode === "long") {
+    w.write(1, 1);
+    w.write(11, 4);
+  } else w.write(0, 1);
+  w.write(1, 1);
+  w.write(0, 3);
+  // The meta image, 256 × 256, with one group of its own naming each of 65,536 groups once.
+  w.write(0, 1);
+  allEight(w, 280);
+  allEight(w, 256);
+  oneSymbol(w);
+  oneSymbol(w);
+  oneSymbol(w);
+  for (let i = 0; i < 65_536; i++) {
+    w.code(i & 0xff, 8);
+    w.code(i >> 8, 8);
+  }
+  for (let g = 0; g < 65_536; g++) {
+    if (mode === "long") longGreen(w);
+    else oneSymbol(w);
+    for (let c = 0; c < 4; c++) oneSymbol(w);
+  }
+}
+
+/** A lossless WebP of 1,024 × 1,024 whose bitstream names 65,536 Huffman groups: 295 KB simple, 9.3 MB long. */
+export function vp8lGroupsWebp(mode: "simple" | "long"): Buffer {
+  const w = new VP8LBits();
+  w.write(0x2f, 8);
+  w.write(1_023, 14);
+  w.write(1_023, 14);
+  w.write(0, 1);
+  w.write(0, 3);
+  huffmanGroups(w, mode);
+  return riff([riffChunk("VP8L", Buffer.concat([w.bytes(), Buffer.alloc(64)]))]);
+}
+
+/** The same 65,536 groups of one-symbol codes as a lossy WebP's alpha, an `ALPH` chunk of compression 1. */
+export async function alphGroupsWebp(): Promise<Buffer> {
+  const w = new VP8LBits();
+  huffmanGroups(w, "simple");
+  const vp8 = riffChunks(await flat(1_024, 1_024).webp().toBuffer()).find((c) => c.type === "VP8 ");
+  if (!vp8) throw new Error("sharp wrote no VP8 chunk");
+  return riff([vp8x(1_024, 1_024, { alpha: true }), riffChunk("ALPH", Buffer.concat([Buffer.from([1]), w.bytes(), Buffer.alloc(64)])), riffChunk("VP8 ", vp8.data)]);
+}
+
+/** The simple groups' stream inside each of two `ANMF` frames of 1,024 × 1,024. */
+export function anmfGroupsWebp(): Buffer {
+  const stream = riffChunks(vp8lGroupsWebp("simple"))[0]!;
+  const frame = anmf([riffChunk("VP8L", stream.data)], 1_024, 1_024);
+  return riff([vp8x(1_024, 1_024, { animation: true }), riffChunk("ANIM", Buffer.alloc(6)), frame, frame]);
 }
 
 /** A WebP's top-level chunks. */
