@@ -128,13 +128,16 @@ export async function lockCampaign(tx: Queryable, campaign: string): Promise<voi
 }
 
 /**
- * The campaign's lock in shared mode, which every page mutation takes
- * before any page lock, then reading the actor's write right again
- * (docs/design/m3-pages.md, section 6, rule 1). Mutations never wait for
- * each other on it, while role changes, removals, leaves, archives and
- * deletions, which take it exclusively, wait for the mutations in flight
- * and they for those. So a mutation that holds it stays authorized to its
- * commit, and one that starts after such a change is refused.
+ * The campaign's lock in shared mode, which every page mutation but
+ * **Delete now** takes before any page lock, then reading the actor's write
+ * right again (docs/design/m3-pages.md, section 6, rule 1). Mutations never
+ * wait for each other on it, while role changes, removals, leaves,
+ * archives and deletions, which take it exclusively, wait for the
+ * mutations in flight and they for those. So a mutation that holds it
+ * stays authorized to its commit, and one that starts after such a change
+ * is refused. **Delete now** takes it exclusively in its place
+ * (`CampaignLockMode` in server/pages/writer.ts,
+ * docs/design/m4b-images.md, section 5.7).
  */
 export async function lockCampaignShared(tx: Queryable, campaign: string): Promise<void> {
   if (!inTx(tx)) throw new Error("lockCampaignShared needs a transaction from withTx, since the lock would otherwise end with its own statement");

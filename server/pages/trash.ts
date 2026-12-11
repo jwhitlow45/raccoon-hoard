@@ -1,6 +1,7 @@
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
-import { refusedWrite, requireWriter } from "./writer.ts";
+import { WRITES } from "./project.ts";
+import { readWriterRole, refusedWrite, requireWriter } from "./writer.ts";
 
 /*
  * The trash (docs/design/m3-pages.md, sections 5.10 and 6, D-261202-16):
@@ -18,9 +19,12 @@ import { refusedWrite, requireWriter } from "./writer.ts";
  * locks its images in its before-delete trigger and then waits on that
  * link through `on delete set null`, a cycle no order of image IDs breaks,
  * so no other write of the campaign runs beside it
- * (docs/design/m4b-images.md, section 5.7, M4B-ASTRA-10, OPUS-5). The
- * purge and every other delete of many pages already lock this way. The
- * write policy decides who may: a DM any DM page,
+ * (docs/design/m4b-images.md, section 5.7, M4B-ASTRA-10, OPUS-5). It
+ * first reads, with no lock, whether the actor may delete the page, so no
+ * writer holds back every write of the campaign with a page that is not
+ * theirs to delete (D-261211-11). The purge and every other delete of many
+ * pages already lock this way. The write policy decides who may: a DM any
+ * DM page,
  * a member their own only-me pages. Nothing here builds an answer: the
  * routes read what they send back through server/pages/project.ts.
  */
@@ -75,12 +79,30 @@ export async function restorePage(tx: Queryable, actor: Actor, pageId: string): 
 }
 
 /**
+ * Whether the actor may delete the page for good, read with no lock, with
+ * the answers and in the order the checks under the lock give them: the
+ * role, the archive, then the page under W, and whether it is in the
+ * trash (D-261211-11). A writer who passes may still be refused under the
+ * lock, by a change that committed meanwhile.
+ */
+async function checkDeletable(tx: Queryable, actor: Actor, pageId: string): Promise<void> {
+  const { archived } = await readWriterRole(tx, actor);
+  if (archived) throw new HttpError(409, "campaign_archived");
+  const { rows } = await tx.query<{ trashed: boolean }>(`select p.trashed_at is not null as trashed from pages p where p.campaign_id = $1 and p.id = $2 and ${WRITES}`, [actor.campaign, pageId]);
+  const row = rows[0];
+  if (!row) throw await refusedWrite(tx, actor.campaign, pageId);
+  if (!row.trashed) throw new HttpError(409, "not_in_trash");
+}
+
+/**
  * **Delete now** (section 5.10): deletes a page in the trash for good, its
  * fields, its links and its images' uses with it, and every link to it
  * keeps its row with no target, a dead link. A page outside the trash
- * answers `409 not_in_trash`. It holds the campaign's lock exclusively.
+ * answers `409 not_in_trash`. It holds the campaign's lock exclusively,
+ * once a read with no lock has found the page the actor's to delete.
  */
 export async function deleteForGood(tx: Queryable, actor: Actor, pageId: string): Promise<void> {
+  await checkDeletable(tx, actor, pageId);
   await requireWriter(tx, actor, "exclusive");
   const page = await lockForTrash(tx, actor.campaign, pageId);
   if (!page.trashed) throw new HttpError(409, "not_in_trash");

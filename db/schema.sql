@@ -971,11 +971,13 @@ drop trigger if exists reveals_gone on reveals;
 create trigger reveals_gone after delete on reveals referencing old table as gone
   for each statement execute function hoard_history_gone();
 
--- Locks the campaign's history_bytes row before a page's deletion cascades into its history, so Delete now keeps
--- section 6's order (the page, history_bytes, then history rows) though the app's role holds no privilege on the
--- table and hoard_history_gone() runs too late (M4D-ASTRA-16). It locks that row and nothing else, reads no value
--- out, and refuses any table but pages and, in milestone 4c, page_secrets. A campaign with no history has no row,
--- and nothing to lock.
+-- Locks the campaign's history_bytes row before a page's deletion cascades into its history, so a page's deletion
+-- keeps section 6's order (the page, history_bytes, then history rows) though the app's role holds no privilege on
+-- the table and hoard_history_gone() runs too late (M4D-ASTRA-16). Since milestone 4b every page delete holds the
+-- campaign's lock exclusively, Delete now's included (docs/design/m4b-images.md, OPUS-5), so no change of history
+-- runs beside one and no path depends on this: it is kept as a guard on the order. It locks that row and nothing
+-- else, reads no value out, and refuses any table but pages and, in milestone 4c, page_secrets. A campaign with no
+-- history has no row, and nothing to lock.
 create or replace function hoard_lock_history() returns trigger language plpgsql security definer
   set search_path = pg_catalog, public, pg_temp as $$
 begin
@@ -1249,10 +1251,17 @@ begin
   return n;
 end $$;
 
--- A reused image's 48 hours start again (section 5.2), for a writer of its budget in an open campaign.
+-- A reused image's 48 hours start again (section 5.2), for a writer of its budget in an open campaign. It takes the
+-- campaign's lock in shared mode itself, which a caller that holds it already takes again at once, so it never
+-- answers for an image the sweep, which holds the lock exclusively, is deleting, whatever its caller locked
+-- (OPUS-2).
 create or replace function hoard_keep_image(image uuid) returns boolean language plpgsql volatile security definer
   set search_path = pg_catalog, public, pg_temp as $$
 begin
+  if public.hoard_preview() <> '' or not public.hoard_can_write() then
+    return false;
+  end if;
+  perform pg_advisory_xact_lock_shared(public.hoard_campaign_lock(public.hoard_campaign_id()));
   update public.assets a set unused_since = now()
    where a.id = image and a.campaign_id = public.hoard_campaign_id() and a.uses = 0
      and public.hoard_can_write() and public.hoard_preview() = ''
@@ -1263,7 +1272,9 @@ end $$;
 -- One campaign's sweep (section 5.10), with no scope, under the campaign's lock taken exclusively before any row:
 -- at most 1,000 images unused for 48 hours, and the budgets of departed owners left at 0. It answers each image it
 -- deleted with what names its files, which its trigger also queued, and its counted bytes for the log line. A null
--- campaign, or a caller in a scope, touches nothing.
+-- campaign, or a caller in a scope, touches nothing. The delete reads its conditions again on the row it locks: a
+-- row another transaction changed meanwhile is read again against the outer conditions alone, never the
+-- subquery's, so a use or a reuse that committed first keeps its image (OPUS-2).
 create or replace function hoard_sweep_images(c uuid) returns table (image_id uuid, pipeline int, phone boolean, bytes int)
   language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
@@ -1276,6 +1287,7 @@ begin
       select x.id from public.assets x
        where x.campaign_id = c and x.uses = 0 and x.unused_since < now() - interval '48 hours'
        order by x.id limit 1000)
+       and a.campaign_id = c and a.uses = 0 and a.unused_since < now() - interval '48 hours'
     returning a.id, a.pipeline, a.phone, a.bytes;
   delete from public.image_bytes b where b.campaign_id = c and b.owner_id is not null and b.bytes = 0
      and not exists (select 1 from public.campaign_members m where m.campaign_id = c and m.account_id = b.owner_id);
@@ -1375,18 +1387,21 @@ create or replace function hoard_held_seats() returns table (id uuid, display_na
 -- The hourly cleanup, with no scope: the campaigns with something to purge, in ascending ID order, then each in a
 -- transaction of its own, whose lock it takes before any row, so it never holds two campaigns' locks (section 6).
 -- Since milestone 4b that includes a campaign with an image no page has used for 48 hours or image files queued for
--- the trash (docs/design/m4b-images.md, section 5.10).
+-- the trash (docs/design/m4b-images.md, section 5.10), and it answers nothing to a caller in a scope, as the image
+-- cleanup's definers do, since only the cleanup, with no scope, asks (D-261211-10).
 create or replace function hoard_purge_due() returns setof uuid language sql stable security definer
   set search_path = pg_catalog, public, pg_temp
-  as $$ select campaign_id from public.pages where trashed_at < now() - interval '30 days'
-        union select campaign_id from public.page_links where detached_at < now() - interval '30 days'
-        union select d.campaign_id from public.page_owner_departures d
-               where d.freed_at is not null or d.departed_at < now() - interval '30 days'
-                  or exists (select 1 from public.campaign_members m
-                              where m.campaign_id = d.campaign_id and m.account_id = d.account_id)
-        union select campaign_id from public.assets where unused_since < now() - interval '48 hours'
-        union select campaign_id from public.image_files_gone
-        order by 1 $$;
+  as $$ select due.id from (
+          select campaign_id from public.pages where trashed_at < now() - interval '30 days'
+          union select campaign_id from public.page_links where detached_at < now() - interval '30 days'
+          union select d.campaign_id from public.page_owner_departures d
+                 where d.freed_at is not null or d.departed_at < now() - interval '30 days'
+                    or exists (select 1 from public.campaign_members m
+                                where m.campaign_id = d.campaign_id and m.account_id = d.account_id)
+          union select campaign_id from public.assets where unused_since < now() - interval '48 hours'
+          union select campaign_id from public.image_files_gone) due(id)
+         where public.hoard_account_id() is null
+         order by 1 $$;
 
 -- One campaign's purge, under its lock, taken exclusively before any row: pages trashed over 30 days ago, archived
 -- campaigns included, the only-me pages of departures freed or over 30 days old, those departures once their pages
@@ -1395,15 +1410,15 @@ create or replace function hoard_purge_due() returns setof uuid language sql sta
 -- departure's images leave the campaign's bound when its row does (docs/design/m4b-images.md, section 5.9). It
 -- never deletes the pages or images of an account that is a member, whatever departure names it, since only-me
 -- pages never go for a departure while their owner is a member (D-261202-40). At most 1,000 pages and 5,000 detached
--- link rows a call, and the cleanup calls again while either count is full (M3-ASTRA-12, SEC-13). A null campaign
--- touches nothing.
+-- link rows a call, and the cleanup calls again while either count is full (M3-ASTRA-12, SEC-13). A null campaign,
+-- or a caller in a scope, touches nothing and takes no lock (D-261211-10).
 create or replace function hoard_purge_campaign(c uuid) returns table (pages_deleted bigint, links_deleted bigint)
   language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
   n bigint;
   sources uuid[];
 begin
-  if c is null then
+  if c is null or public.hoard_account_id() is not null then
     return;
   end if;
   perform pg_advisory_xact_lock(public.hoard_campaign_lock(c));

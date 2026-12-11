@@ -45,6 +45,17 @@ export type CampaignLockMode = "shared" | "exclusive";
 export async function lockWriterRole(tx: Queryable, actor: { account: string; campaign: string }, mode: CampaignLockMode = "shared"): Promise<{ role: WriterRole; archived: boolean }> {
   if (mode === "exclusive") await lockCampaign(tx, actor.campaign);
   else await lockCampaignShared(tx, actor.campaign);
+  return readWriterRole(tx, actor);
+}
+
+/**
+ * The actor's role and whether the campaign is archived, as
+ * `lockWriterRole()` reads them under the lock, read here with none: a
+ * member who is no longer one answers `404 not_found` and a Viewer `403
+ * read_only`. **Delete now** asks this before it takes the lock
+ * exclusively (D-261211-11).
+ */
+export async function readWriterRole(tx: Queryable, actor: { account: string; campaign: string }): Promise<{ role: WriterRole; archived: boolean }> {
   const { rows } = await tx.query<{ role: Role; archived: boolean }>(
     `select m.role, c.archived_at is not null as archived
        from campaign_members m join campaigns c on c.id = m.campaign_id

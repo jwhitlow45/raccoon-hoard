@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { after, afterEach, before, describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
@@ -8,7 +8,7 @@ import { HttpError } from "../auth/http.ts";
 import { withTx } from "../auth/tx.ts";
 import { lockForDeletion } from "../campaigns/membership.ts";
 import { lockCampaignShared, withScope, type Scope } from "../campaigns/scope.ts";
-import { insertAccount, insertImage, insertPage, insertUse, latch, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
+import { insertAccount, insertImage, insertPage, insertUse, latch, ownerPool, prepareTestDatabase, scratchDatabase, SMALL_IMAGE_BYTES, testPool } from "../itesting.ts";
 import { deleteForGood } from "./trash.ts";
 import { lockWriter } from "./writer.ts";
 
@@ -22,7 +22,12 @@ import { lockWriter } from "./writer.ts";
  * through `hoard_lock_images()`, and the sweep waiting for a save that
  * checked an image before it began, and **Delete account** of a former
  * member whose images alone name a campaign waiting for a write there
- * (section 6, rule 6). The body save's image sync is
+ * (section 6, rule 6). Then the review's fixes (round 1): the order
+ * `hoard_lock_images()` takes its images in whatever the plan, the sweep
+ * reading its conditions again on the row it locks, `hoard_keep_image()`
+ * waiting for the sweep, **Delete now** refusing without the lock what it
+ * would refuse under it, and a page delete's triggers taking the history
+ * total and its images before its cascades. The body save's image sync is
  * commit 3's, so a save here is the steps section 5.7 orders, as SQL: the
  * campaign's shared lock and the write right, the page's row, the link
  * rows `applyLinks()` writes, the images locked in ID order, then the
@@ -117,6 +122,69 @@ function reached(point: Promise<void>, ending: Promise<unknown>): Promise<void> 
 async function syncUses(tx: pg.ClientBase, campaign: string, page: string, drop: string[], add: string[]): Promise<void> {
   for (const image of drop) await tx.query("delete from asset_uses where page_id = $1 and asset_id = $2", [page, image]);
   for (const image of add) await tx.query("insert into asset_uses (campaign_id, page_id, asset_id) values ($1, $2, $3)", [campaign, page, image]);
+}
+
+/**
+ * How a transaction first stands: the answer or refusal it settled with, or the lock it waits on, whichever comes
+ * first, as `answered`, `<status> <code>` or `waited on <kind>`.
+ */
+async function answeredOrWaited(d: { pid: Promise<number>; result: Promise<unknown> }): Promise<string> {
+  const state: { settled?: string } = {};
+  d.result.then(
+    () => (state.settled = "answered"),
+    (err: unknown) => (state.settled = err instanceof HttpError ? `${err.status} ${err.code}` : String(err)),
+  );
+  const pid = await d.pid;
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    if (state.settled !== undefined) return state.settled;
+    const { rows } = await owner.query<{ type: string | null; event: string | null }>("select wait_event_type as type, wait_event as event from pg_stat_activity where pid = $1", [pid]);
+    if (rows[0]?.type === "Lock" && state.settled === undefined) return `waited on ${rows[0].event}`;
+    if (Date.now() > deadline) throw new Error(`backend ${pid} neither answered nor waited`);
+    await delay(10);
+  }
+}
+
+/** An owner's transaction that runs `fn` and stays open until `finish()`, as a test holds a row lock no route takes. */
+async function heldAsOwner(fn: (client: pg.PoolClient) => Promise<unknown>): Promise<{ client: pg.PoolClient; finish: (commit: boolean) => Promise<void> }> {
+  const client = await owner.connect();
+  let done = false;
+  const finish = async (commit: boolean) => {
+    if (done) return;
+    done = true;
+    try {
+      await client.query(commit ? "commit" : "rollback");
+    } finally {
+      client.release();
+    }
+  };
+  gates.push(() => void finish(false).catch(() => undefined));
+  await client.query("begin");
+  await fn(client);
+  return { client, finish };
+}
+
+/** An owner's statement in a transaction of its own, whose backend a test can watch wait, committed once it ends. */
+function startedAsOwner(sql: string, values: unknown[]): { pid: Promise<number>; result: Promise<void> } {
+  const known = latch();
+  let pid = 0;
+  const result = (async () => {
+    const client = await owner.connect();
+    try {
+      await client.query("begin");
+      pid = (await client.query<{ pid: number }>("select pg_backend_pid() as pid")).rows[0]!.pid;
+      known.open();
+      await client.query(sql, values);
+      await client.query("commit");
+    } catch (err) {
+      await client.query("rollback").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  })();
+  pending.push(result.catch(() => undefined));
+  return { pid: known.wait.then(() => pid), result };
 }
 
 const usesOf = async (images: string[]) => (await owner.query<{ id: string; uses: number }>("select id, uses from assets where id = any($1) order by id", [images])).rows;
@@ -304,5 +372,133 @@ describe("image row locks (section 6, rules 1 and 2)", () => {
     assert.equal(await deleting.result, true);
     assert.deepEqual((await owner.query("select id, created_by from assets where campaign_id = $1", [w.campaign])).rows, [{ id: made, created_by: null }]);
     assert.deepEqual((await owner.query("select id from image_files_gone where campaign_id = $1", [w.campaign])).rows, [{ id: mine }]);
+  });
+});
+
+describe("the review's fixes, round 1 (hoard-m4b-build1)", () => {
+  test("hoard_lock_images() takes its images in ID order whatever the plan: with the larger ID stored first and a sequential scan forced, a caller held at the smaller ID holds nothing yet, so the larger stays free (FABLE-1, OPUS-1, M4B1-ASTRA-02)", async () => {
+    const w = await world(0);
+    const [small, large] = [randomUUID(), randomUUID()].sort() as [string, string];
+    for (const id of [large, small]) {
+      await owner.query("insert into assets (campaign_id, id, sha256, pipeline, width, height, phone, still, bytes, created_by) values ($1, $2, $3, 1, 1, 1, false, false, $4, $5)", [w.campaign, id, randomBytes(32), SMALL_IMAGE_BYTES, w.dm]);
+    }
+    const stored = await owner.query<{ first: boolean }>("select (select ctid from assets where id = $1) < (select ctid from assets where id = $2) as first", [large, small]);
+    assert.equal(stored.rows[0]?.first, true, "the larger ID is stored first, so a scan in storage order meets it first");
+    const blocker = await heldAsOwner((c) => c.query("select 1 from assets where id = $1 for no key update", [small]));
+    const actor = { account: w.dm, campaign: w.campaign };
+    const locker = started(actor, async (tx) => {
+      await lockWriter(tx, actor);
+      for (const setting of ["enable_indexscan", "enable_indexonlyscan", "enable_bitmapscan"]) await tx.query(`set local ${setting} = off`);
+      await tx.query("set local plan_cache_mode = force_custom_plan");
+      return (await tx.query<{ n: number }>("select hoard_lock_images($1::uuid[]) as n", [[large, small]])).rows[0]!.n;
+    });
+    assert.equal(await waitingOn(await locker.pid), "transactionid");
+    // A caller that took the larger ID first, in storage order, would hold it now.
+    await blocker.client.query("savepoint s");
+    const larger = await blocker.client.query("select 1 from assets where id = $1 for no key update nowait", [large]).then(
+      () => "free",
+      (err: { code?: string }) => err.code ?? String(err),
+    );
+    await blocker.finish(false);
+    assert.equal(larger, "free", "the locker waits at the smaller ID holding nothing");
+    assert.equal(await locker.result, 2);
+  });
+
+  test("every function that locks several images names ID order in its text, before its lock, so no plan can change the order (FABLE-1, OPUS-1)", async () => {
+    for (const fn of ["hoard_lock_images(uuid[])", "hoard_lock_page_images()", "hoard_purge_campaign(uuid)"]) {
+      const { rows } = await owner.query<{ def: string }>("select pg_get_functiondef($1::regprocedure) as def", [fn]);
+      assert.match(rows[0]!.def, /order by a\.id for no key update/, fn);
+    }
+  });
+
+  test("the sweep reads its conditions again on the row it locks, so an image a transaction kept while the sweep read it stays (OPUS-2)", async () => {
+    const w = await world(0);
+    const image = await insertImage(owner, { campaign: w.campaign, createdBy: w.dm });
+    await owner.query("update assets set unused_since = now() - interval '49 hours' where id = $1", [image]);
+    // A writer that keeps the image without the campaign's lock, which no route is, committing once the sweep has read it.
+    const keeper = await heldAsOwner((c) => c.query("update assets set unused_since = now() where id = $1", [image]));
+    const sweep = started(null, async (tx) => (await tx.query<{ image_id: string }>("select image_id from hoard_sweep_images($1)", [w.campaign])).rows);
+    assert.equal(await waitingOn(await sweep.pid), "transactionid", "the sweep read the image as unused and waits on its row");
+    await keeper.finish(true);
+    assert.deepEqual(await sweep.result, [], "and then reads it kept");
+    assert.equal((await owner.query("select 1 from assets where id = $1", [image])).rowCount, 1);
+  });
+
+  test("hoard_keep_image() takes the campaign's lock in shared mode itself, so it waits for a sweep that holds it and answers once it ends, and a caller that holds it shared already goes on at once (OPUS-2)", async () => {
+    const w = await world(0);
+    const image = await insertImage(owner, { campaign: w.campaign, createdBy: w.dm });
+    const sweeping = await heldAsOwner((c) => c.query("select pg_advisory_xact_lock(hoard_campaign_lock($1::uuid))", [w.campaign]));
+    const actor = { account: w.dm, campaign: w.campaign };
+    const keep = started(actor, async (tx) => (await tx.query<{ kept: boolean }>("select hoard_keep_image($1) as kept", [image])).rows[0]!.kept);
+    assert.equal(await waitingOn(await keep.pid), "advisory");
+    await sweeping.finish(true);
+    assert.equal(await keep.result, true);
+    const held = await withScope(app, actor, async (tx) => {
+      await lockWriter(tx, actor);
+      return (await tx.query<{ kept: boolean }>("select hoard_keep_image($1) as kept", [image])).rows[0]!.kept;
+    });
+    assert.equal(held, true);
+  });
+
+  test("Delete now refuses without the campaign's lock what it would refuse under it, with the same answers in the same order, while a page write holds the lock: a Viewer, a Player at a page she reads and one she does not, a made-up page and a page outside the trash, and an archived campaign before its page (OPUS-4, D-261211-11)", async () => {
+    const w = await world(2);
+    const [viewer, player] = [await insertAccount(owner), await insertAccount(owner)];
+    await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, 'viewer'), ($1, $3, 'player')", [w.campaign, viewer, player]);
+    const shared = await insertPage(owner, { campaign: w.campaign, createdBy: w.dm, audience: "party" });
+    const [hidden, outside] = [w.pages[0]!, w.pages[1]!];
+    await owner.query("update pages set trashed_at = now() where id = $1", [hidden]);
+    const [writing, release] = [latch(), gate()];
+    const write = started({ account: w.dm, campaign: w.campaign }, async (tx) => {
+      await lockCampaignShared(tx, w.campaign);
+      writing.open();
+      await release.wait;
+    });
+    await reached(writing.wait, write.result);
+    const starting = (account: string, page: string) => {
+      const actor = { account, campaign: w.campaign };
+      return started(actor, (tx) => deleteForGood(tx, actor, page));
+    };
+    const deleteNow = (account: string, page: string) => answeredOrWaited(starting(account, page));
+    assert.equal(await deleteNow(viewer, hidden), "403 read_only", "a Viewer");
+    assert.equal(await deleteNow(player, shared), "403 read_only", "a Player at a page she reads and does not write");
+    assert.equal(await deleteNow(player, hidden), "404 not_found", "a Player at a DM page in the trash");
+    assert.equal(await deleteNow(w.dm, randomUUID()), "404 not_found", "a made-up page");
+    assert.equal(await deleteNow(w.dm, outside), "409 not_in_trash", "a page outside the trash");
+    const own = starting(w.dm, hidden);
+    assert.equal(await answeredOrWaited(own), "waited on advisory", "and the DM's own Delete now waits for the write");
+    release.open();
+    await write.result;
+    await own.result;
+    assert.equal((await owner.query("select 1 from pages where id = $1", [hidden])).rowCount, 0, "then deletes the page");
+    await owner.query("update campaigns set archived_at = now() where id = $1", [w.campaign]);
+    assert.equal(await deleteNow(w.dm, outside), "409 campaign_archived", "an archived campaign answers before its page");
+  });
+
+  test("a page's delete, as the owner, locks the history total before any history row and its images before its uses, so a holder of either finds the page's rows still free while the delete waits (FABLE-2)", async () => {
+    const w = await world(0);
+    const free = async (sql: string, page: string) => {
+      const probe = await heldAsOwner(async () => undefined);
+      try {
+        return (await probe.client.query(sql, [page])).rowCount;
+      } finally {
+        await probe.finish(false);
+      }
+    };
+    for (const held of ["history_bytes", "the image"] as const) {
+      const page = await insertPage(owner, { campaign: w.campaign, createdBy: w.dm });
+      await owner.query("insert into reveals (campaign_id, page_id, id, from_audience, to_audience, by_id, seq) values ($1, $2, $3, 'dms', 'party', $4, 1)", [w.campaign, page, randomUUID(), w.dm]);
+      const image = await insertImage(owner, { campaign: w.campaign, createdBy: w.dm });
+      await insertUse(owner, w.campaign, page, image);
+      const holding = await heldAsOwner((c) =>
+        held === "history_bytes" ? c.query("select 1 from history_bytes where campaign_id = $1 for update", [w.campaign]) : c.query("select 1 from assets where id = $1 for no key update", [image]),
+      );
+      const gone = startedAsOwner("delete from pages where id = $1", [page]);
+      assert.equal(await waitingOn(await gone.pid), "transactionid", `the delete waits on ${held}`);
+      assert.equal(await free("select 1 from reveals where page_id = $1 for update nowait", page), 1, `with ${held} held, the page's history is still free`);
+      assert.equal(await free("select 1 from asset_uses where page_id = $1 for update nowait", page), 1, `with ${held} held, the page's uses are still free`);
+      await holding.finish(false);
+      await gone.result;
+      assert.equal((await owner.query("select 1 from pages where id = $1", [page])).rowCount, 0, `the delete went on once ${held} was free`);
+    }
   });
 });

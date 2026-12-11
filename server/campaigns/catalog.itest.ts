@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { describe, test } from "node:test";
 import type pg from "pg";
 import { withTx } from "../auth/tx.ts";
@@ -388,9 +389,10 @@ describe("milestone 4b's functions (docs/design/m4b-images.md, section 12, Catal
       await insertPage(owner, { campaign: one, owner: player });
       // The DM also owns an only-me page, as a promoted DM may, so a refusal of the Player's budget is about whose it is.
       await insertPage(owner, { campaign: one, owner: dm });
-      // An image a page uses, which a DM locks but never keeps, since its 48 hours are not running.
+      // An image a party page uses, which the Player and the Viewer read and do not write, and which a DM locks but never
+      // keeps, since its 48 hours are not running.
       const used = await insertImage(owner, { campaign: one, createdBy: dm });
-      await insertUse(owner, one, await insertPage(owner, { campaign: one, createdBy: dm }), used);
+      await insertUse(owner, one, await insertPage(owner, { campaign: one, createdBy: dm, audience: "party" }), used);
       const dms = await insertImage(owner, { campaign: one, createdBy: dm });
       const players = await insertImage(owner, { campaign: one, owner: player });
       const viewers = await insertImage(owner, { campaign: one, owner: viewer });
@@ -413,6 +415,8 @@ describe("milestone 4b's functions (docs/design/m4b-images.md, section 12, Catal
             ["players as the DMs'", players, null],
             ["viewers as the Viewer's", viewers, viewer],
             ["theirs as the DMs'", theirs, null],
+            ["used as the DMs'", used, null],
+            ["used as the Player's", used, player],
           ] as const) {
             inBudget[name] = (await tx.query<{ yes: boolean }>("select hoard_image_in_budget($1, $2) as yes", [image, pageOwner])).rows[0]!.yes;
           }
@@ -430,13 +434,14 @@ describe("milestone 4b's functions (docs/design/m4b-images.md, section 12, Catal
         );
       };
       const none = (inBudget: Partial<Record<string, boolean>> = {}): Answers => ({
-        inBudget: { "dms as the DMs'": false, "dms as the Player's": false, "players as the Player's": false, "players as the DMs'": false, "viewers as the Viewer's": false, "theirs as the DMs'": false, ...inBudget },
+        inBudget: { "dms as the DMs'": false, "dms as the Player's": false, "players as the Player's": false, "players as the DMs'": false, "viewers as the Viewer's": false, "theirs as the DMs'": false, "used as the DMs'": false, "used as the Player's": false, ...inBudget },
         locked: 0,
         kept: [],
       });
 
-      assert.deepEqual(await ask(dm, one), { ...none({ "dms as the DMs'": true }), locked: 2, kept: [dms] }, "a DM writes the DMs' budget alone, and keeps only an unused image");
-      assert.deepEqual(await ask(player, one), { ...none({ "players as the Player's": true }), locked: 1, kept: [players] }, "a Player writes their own alone");
+      assert.deepEqual(await ask(dm, one), { ...none({ "dms as the DMs'": true, "used as the DMs'": true }), locked: 2, kept: [dms] }, "a DM writes the DMs' budget alone, and keeps only an unused image");
+      assert.deepEqual(await ask(player, one), { ...none({ "players as the Player's": true }), locked: 1, kept: [players] }, "a Player writes their own alone, and nothing of a DM image she reads");
+      assert.deepEqual(await withScope(app, { account: player, campaign: one }, async (tx) => (await tx.query("select id from assets where id = $1", [used])).rowCount), 1, "which she does read");
       assert.deepEqual(await ask(viewer, one), none(), "a Viewer writes nothing, their own budget from when they played included");
       assert.deepEqual(await ask(dm, one, player), none(), "a DM's preview of the Player");
       assert.deepEqual(await ask(dm, one, "party"), none(), "a DM's preview of the party");
@@ -453,16 +458,19 @@ describe("milestone 4b's functions (docs/design/m4b-images.md, section 12, Catal
     }
   });
 
-  test("the cleanup's definers answer and change nothing in a scope or for a null campaign, and with no scope sweep an image unused for 48 hours, name its queued files, move them off the queue and say which IDs still have rows", async () => {
+  test("the cleanup's definers, the purge's two included (D-261211-10), answer and change nothing in an account scope, a campaign scope or another campaign's, or for a null campaign, and with no scope name the campaigns due, purge, sweep an image unused for 48 hours, name its queued files, move them off the queue and say which IDs still have rows", async () => {
     const db = await scratchDatabase();
     await prepareTestDatabase(db.url);
     const owner = ownerPool(db.url);
     const app = testPool({ connectionString: db.url, max: 2 });
     try {
-      const dm = await insertAccount(owner);
-      const campaign = randomUUID();
-      await owner.query("insert into campaigns (id, name, created_by) values ($1, 'One', $2)", [campaign, dm]);
-      await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, 'dm')", [campaign, dm]);
+      const [dm, dm2] = [await insertAccount(owner), await insertAccount(owner)];
+      const [campaign, other] = [randomUUID(), randomUUID()];
+      await owner.query("insert into campaigns (id, name, created_by) values ($1, 'One', $3), ($2, 'Two', $4)", [campaign, other, dm, dm2]);
+      await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $3, 'dm'), ($2, $4, 'dm')", [campaign, other, dm, dm2]);
+      // A page in each campaign's trash for 31 days, which the purge deletes.
+      const days31 = new Date(Date.now() - 31 * 86_400_000);
+      const [stale, otherStale] = [await insertPage(owner, { campaign, createdBy: dm, trashedAt: days31 }), await insertPage(owner, { campaign: other, createdBy: dm2, trashedAt: days31 })];
       const [old, recent, gone] = [await insertImage(owner, { campaign }), await insertImage(owner, { campaign }), await insertImage(owner, { campaign })];
       await owner.query("update assets set unused_since = now() - interval '49 hours' where id = $1", [old]);
       await owner.query("update assets set unused_since = now() - interval '47 hours' where id = $1", [recent]);
@@ -471,8 +479,10 @@ describe("milestone 4b's functions (docs/design/m4b-images.md, section 12, Catal
         images: (await owner.query("select id from assets order by id")).rows,
         queue: (await owner.query("select id, pipeline, phone from image_files_gone order by id")).rows,
         budget: (await owner.query("select bytes from image_bytes")).rows,
+        pages: (await owner.query<{ id: string }>("select id from pages order by id")).rows.map((r) => r.id),
       });
       const before = await state();
+      assert.deepEqual(before.pages, [stale, otherStale].sort());
       assert.deepEqual(before.queue, [{ id: gone, pipeline: 1, phone: true }], "the deletion queued its files");
       assert.deepEqual(before.budget, [{ bytes: String(2 * SMALL_IMAGE_BYTES) }], "and took its bytes from its budget");
 
@@ -482,10 +492,13 @@ describe("milestone 4b's functions (docs/design/m4b-images.md, section 12, Catal
         moved: (await tx.query<{ n: number }>("select hoard_files_moved($1, $2::uuid[]) as n", [campaign, [gone]])).rows[0]!.n,
         rows: (await tx.query("select r as id from hoard_image_rows($1, $2::uuid[]) r", [campaign, [old, recent, gone]])).rows,
         folders: (await tx.query("select r as id from hoard_campaign_rows($1::uuid[]) r", [[campaign, randomUUID()]])).rows,
+        due: (await tx.query<{ id: string }>("select c as id from hoard_purge_due() c")).rows.map((r) => r.id),
+        purged: (await tx.query("select * from hoard_purge_campaign($1)", [campaign])).rows,
       });
-      const nothing = { swept: [], queued: [], moved: 0, rows: [], folders: [] };
+      const nothing = { swept: [], queued: [], moved: 0, rows: [], folders: [], due: [], purged: [] };
       assert.deepEqual(await withScope(app, { account: dm, campaign }, asks), nothing, "in the DM's campaign scope");
       assert.deepEqual(await withScope(app, { account: dm }, asks), nothing, "in the DM's account scope");
+      assert.deepEqual(await withScope(app, { account: dm2, campaign: other }, asks), nothing, "in another campaign's scope");
       assert.deepEqual(await state(), before);
       assert.deepEqual(
         await withTx(app, async (tx) => ({
@@ -499,6 +512,8 @@ describe("milestone 4b's functions (docs/design/m4b-images.md, section 12, Catal
       assert.deepEqual(await state(), before);
 
       const answered = await withTx(app, asks);
+      assert.deepEqual(answered.due, [campaign, other].sort(), "with no scope both campaigns are due");
+      assert.deepEqual(answered.purged, [{ pages_deleted: "1", links_deleted: "0" }], "and the purge takes this one's page");
       assert.deepEqual(answered.swept, [{ image_id: old, pipeline: 1, phone: true, bytes: SMALL_IMAGE_BYTES }], "the image unused for 49 hours goes, and the one unused for 47 stays");
       assert.deepEqual(answered.queued, [gone, old].sort().map((id) => ({ image_id: id, pipeline: 1, phone: true })), "the queue, which the sweep's own deletion joined");
       assert.equal(answered.moved, 1);
@@ -508,6 +523,7 @@ describe("milestone 4b's functions (docs/design/m4b-images.md, section 12, Catal
         images: [{ id: recent }],
         queue: [{ id: old, pipeline: 1, phone: true }],
         budget: [{ bytes: String(SMALL_IMAGE_BYTES) }],
+        pages: [otherStale],
       }, "the sweep's own deletion queued its files and took its bytes");
       // A campaign's deletion leaves one row for its folder, in place of its images' own.
       await owner.query("delete from campaigns where id = $1", [campaign]);
@@ -517,6 +533,75 @@ describe("milestone 4b's functions (docs/design/m4b-images.md, section 12, Catal
       assert.equal((await owner.query("select 1 from image_files_gone")).rowCount, 0);
     } finally {
       await app.end();
+      await owner.end();
+      await db.drop();
+    }
+  });
+});
+
+describe("every guard has its test (docs/design/m4b-images.md, OPUS-5)", () => {
+  /** Every trigger function, with the test file that refuses it on a copy of another table. */
+  const TRIGGER_GUARDS: Readonly<Record<string, string>> = {
+    hoard_keep_a_dm: "campaigns/rls.itest.ts",
+    hoard_page_bytes_moved: "pages/schema.itest.ts",
+    hoard_record_departure: "pages/departures.itest.ts",
+    hoard_forget_reader: "campaigns/catalog.itest.ts",
+    hoard_trim_history: "campaigns/catalog.itest.ts",
+    hoard_history_gone: "campaigns/catalog.itest.ts",
+    hoard_lock_history: "campaigns/catalog.itest.ts",
+    hoard_check_readers: "campaigns/catalog.itest.ts",
+    hoard_image_bytes_moved: "campaigns/catalog.itest.ts",
+    hoard_image_gone: "campaigns/catalog.itest.ts",
+    hoard_campaign_images_gone: "campaigns/catalog.itest.ts",
+    hoard_image_use_counted: "campaigns/catalog.itest.ts",
+    hoard_lock_page_images: "campaigns/catalog.itest.ts",
+  };
+  /**
+   * Every definer the app's role may execute, with the test file that checks what it answers a caller outside its
+   * guard, and the words that file holds for it when they are not the function's name.
+   */
+  const APP_DEFINERS: Readonly<Record<string, readonly [file: string, holds?: string]>> = {
+    hoard_role: ["campaigns/rls.itest.ts", "the actor boundary"],
+    hoard_campaign_unclaimed: ["campaigns/rls.itest.ts", "only its creator claims a campaign"],
+    hoard_invite_preview: ["campaigns/rls.itest.ts"],
+    hoard_invite_live: ["campaigns/rls.itest.ts"],
+    hoard_signup_invite_preview: ["http/signUpInvites.itest.ts"],
+    hoard_redeem_invite: ["campaigns/rls.itest.ts"],
+    hoard_redeem_signup_invite: ["campaigns/rls.itest.ts"],
+    hoard_prune_campaign_invites: ["campaigns/rls.itest.ts"],
+    hoard_can_write: ["pages/access.itest.ts"],
+    hoard_owns_only_me: ["campaigns/catalog.itest.ts"],
+    hoard_viewer_id: ["pages/access.itest.ts"],
+    hoard_viewer_role: ["pages/access.itest.ts"],
+    hoard_free_seat: ["pages/departures.itest.ts"],
+    hoard_held_seats: ["pages/departures.itest.ts"],
+    hoard_named_campaigns: ["pages/history.itest.ts"],
+    hoard_purge_due: ["campaigns/catalog.itest.ts"],
+    hoard_purge_campaign: ["campaigns/catalog.itest.ts"],
+    hoard_image_in_budget: ["campaigns/catalog.itest.ts"],
+    hoard_lock_images: ["campaigns/catalog.itest.ts"],
+    hoard_keep_image: ["campaigns/catalog.itest.ts"],
+    hoard_sweep_images: ["campaigns/catalog.itest.ts"],
+    hoard_files_gone: ["campaigns/catalog.itest.ts"],
+    hoard_files_moved: ["campaigns/catalog.itest.ts"],
+    hoard_image_rows: ["campaigns/catalog.itest.ts"],
+    hoard_campaign_rows: ["campaigns/catalog.itest.ts"],
+  };
+
+  test("the trigger functions and the definers the app's role executes are exactly the ones listed with a test of their guard, so a new one fails here until its guard is tested", async () => {
+    const db = await scratchDatabase();
+    await prepareTestDatabase(db.url);
+    const owner = ownerPool(db.url);
+    try {
+      const names = async (sql: string) => (await owner.query<{ name: string }>(sql, [TEST_APP_ROLE])).rows.map((r) => r.name);
+      const triggers = await names("select p.proname as name from pg_proc p where p.pronamespace = 'public'::regnamespace and p.prorettype = 'trigger'::regtype and $1::text is not null order by 1");
+      assert.deepEqual(triggers, Object.keys(TRIGGER_GUARDS).sort(), "trigger functions");
+      const definers = await names("select p.proname as name from pg_proc p where p.pronamespace = 'public'::regnamespace and p.prosecdef and p.prorettype <> 'trigger'::regtype and has_function_privilege($1, p.oid, 'EXECUTE') order by 1");
+      assert.deepEqual(definers, Object.keys(APP_DEFINERS).sort(), "definers the app's role executes");
+      const read = (file: string) => readFile(new URL(`../${file}`, import.meta.url), "utf8");
+      for (const [fn, file] of Object.entries(TRIGGER_GUARDS)) assert.ok((await read(file)).includes(fn), `${file} tests ${fn}`);
+      for (const [fn, [file, holds]] of Object.entries(APP_DEFINERS)) assert.ok((await read(file)).includes(holds ?? fn), `${file} tests ${fn}`);
+    } finally {
       await owner.end();
       await db.drop();
     }

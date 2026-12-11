@@ -61,13 +61,14 @@ export async function listMembers(q: Queryable, campaignId: string, accountId: s
 
 /**
  * Every campaign the account is a member of, holds a departure in, or is
- * named in by a page, a page count or a change of a page's audience, in
- * ascending ID order: those whose rows an account's deletion writes. An
- * account reads its own departures in any scope (docs/design/m3-pages.md,
- * section 5.11). A page it made or moved to the trash outlives its
- * departure, in a campaign whose pages the policies no longer show it, and
- * so does a change it made as a DM, so `hoard_named_campaigns()` reads
- * those (M3F-SEC-01, OPUS-34).
+ * named in by a page, a page count, a change of a page's audience or an
+ * image of its budget or that it made, in ascending ID order: those whose
+ * rows an account's deletion writes. An account reads its own departures
+ * in any scope (docs/design/m3-pages.md, section 5.11). A page it made or
+ * moved to the trash outlives its departure, in a campaign whose pages the
+ * policies no longer show it, and so do a change it made as a DM and an
+ * image, so `hoard_named_campaigns()` reads those (M3F-SEC-01, OPUS-34,
+ * docs/design/m4b-images.md, section 6, rule 6).
  */
 async function deletionCampaigns(q: Queryable, accountId: string): Promise<string[]> {
   const { rows } = await q.query<{ id: string }>(
@@ -87,12 +88,12 @@ async function deletionCampaigns(q: Queryable, accountId: string): Promise<strin
  * promotion, a step-down and the trigger that keeps a DM all wait. Every
  * role counts, since a promotion of a Player could otherwise make the
  * account the only DM it was not when it was read. The campaigns where it
- * holds a departure, or whose pages or history name it, are locked too, in
- * the same order, so the cascade that deletes its only-me pages there, or
- * clears it as a page's maker or trasher or as a change's DM, and the
- * purge never cross (docs/design/m3-pages.md, section 5.11, OPUS-22,
- * M3F-SEC-01, OPUS-34). Returns
- * their IDs.
+ * holds a departure, or whose pages, history or images name it, are
+ * locked too, in the same order, so the cascade that deletes its only-me
+ * pages and its own images there, or clears it as a page's maker or
+ * trasher, a change's DM or an image's maker, and the purge never cross
+ * (docs/design/m3-pages.md, section 5.11, OPUS-22, M3F-SEC-01, OPUS-34).
+ * Returns their IDs.
  */
 export async function lockMemberCampaigns(tx: Queryable, accountId: string): Promise<string[]> {
   const ids = await deletionCampaigns(tx, accountId);
@@ -145,9 +146,9 @@ export class MemberSetGrew extends Error {
  * the only-DM rule is read again (`OnlyDm`). The set cannot grow after the
  * row lock: a join's insert waits on its foreign key's `FOR KEY SHARE` of
  * the account's row and fails once the account is gone. A departure, and
- * a page that names the account, can only follow a membership, so the set
- * read again holds their campaigns too, and a join then a leave between
- * the two reads rolls back the same way.
+ * a page or an image that names the account, can only follow a
+ * membership, so the set read again holds their campaigns too, and a join
+ * then a leave between the two reads rolls back the same way.
  */
 export async function lockForDeletion(tx: Queryable, accountId: string, lockAccount: () => Promise<void>): Promise<void> {
   const locked = new Set(await lockMemberCampaigns(tx, accountId));

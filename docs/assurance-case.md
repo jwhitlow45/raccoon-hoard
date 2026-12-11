@@ -1171,11 +1171,11 @@ itself, these must not leak:
   whose writers read all of it, so a reuse reveals nothing
   ([m4b-images.md](design/m4b-images.md#2-row-level-security)). The
   images policy already holds the rule for every query the app's database
-  role runs: a member reads an image of their campaign only while they
-  write its budget, the DMs' for a DM and their own for themselves, or
-  read a page that uses it under that page's read policy, so a page in the
-  trash, hidden again or of a departed owner counts for nothing, and a
-  DM's preview reads as the Player or the party it names, never by budget
+  role runs: a DM reads every image of the DMs' budget and a member every
+  image of their own, while they are a member, or one a page they read
+  uses, under that page's read policy, so a page in the trash, hidden
+  again or of a departed owner counts for nothing, and a DM's preview
+  reads as the Player or the party it names, never by budget
   ([schema.sql](../db/schema.sql),
   [tests](../server/images/access.itest.ts),
   [random checks](../server/images/access.prop.itest.ts),
@@ -1869,8 +1869,10 @@ network that the two stacks share.
   links and images' uses, and a link to it from another page keeps its row
   with no target. **Delete now** holds the campaign's lock exclusively, as
   the purge does, so it never meets a page write in flight, and two of
-  them in one campaign wait for each other
-  ([lock tests](../server/pages/imageLocks.itest.ts)).
+  them in one campaign wait for each other. It takes that lock only once a
+  read with no lock has found the page in the trash and the asker's to
+  delete, so no writer holds back the campaign's writes with a page that
+  is not theirs ([lock tests](../server/pages/imageLocks.itest.ts)).
   A member who leaves or is removed loses their only-me pages there 30
   days on, unless they rejoin, or at the next purge once a DM or they
   themselves free their seat, and a rejoin after that never brings them
@@ -1878,7 +1880,9 @@ network that the two stacks share.
   with the departure's last one, or at a rejoin after a freed seat
   ([image tests](../server/images/access.itest.ts)). The purge runs hourly
   and a minute after each start, one campaign a transaction under that
-  campaign's lock, so it never meets a page write in flight
+  campaign's lock, so it never meets a page write in flight, and its
+  functions, the image cleanup's included, answer and change nothing for
+  a caller in a scope ([catalog tests](../server/campaigns/catalog.itest.ts))
   ([trash.ts](../server/pages/trash.ts),
   [purge.ts](../server/pages/purge.ts), [schema.sql](../db/schema.sql),
   [tests](../server/http/trash.itest.ts),
