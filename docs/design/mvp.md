@@ -60,9 +60,6 @@ Tiers:
 **MVP**
 
 - A new campaign opens on **Day one**: three numbered steps (invite players, add who they'll meet first, plan session 1), a "Who sees what" card that teaches the three audiences, and links to the demo campaign and to import (section 17).
-- **Start with three questions** on **Day one**, each optional: what the world is like in a sentence, what the villain wants, and where the story begins (ScribesBlade's setup interview, Sly Flourish's campaign pitch).
-  - The answers fill a Lore page, "The campaign", which starts as only you like any DM's new page.
-  - They offer a stub page for the villain and one for the starting place, and nothing is created until the DM accepts.
 - Hints sit where the action is ("Type / for blocks, @ to link a page"), and an empty section says what goes there.
 - The demo campaign ships with the app: a short invented campaign with every feature filled in, so a new DM or player sees how Hoard is used before starting their own.
   - Its content is invented text and SRD 5.2.1 creatures only, with no third-party art.
