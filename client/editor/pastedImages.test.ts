@@ -3,20 +3,22 @@ import { test } from "node:test";
 import type { Editor } from "@tiptap/core";
 import { Fragment, Slice, type Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { EditorState, TextSelection, type Transaction } from "@tiptap/pm/state";
+import type { EditorView } from "@tiptap/pm/view";
 import { editorSchema } from "#shared/editor/schema.ts";
 import { EDITOR_WORDS } from "../lib/editorWords.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
 import { removeImages } from "./content.ts";
 import { addingIds, imageAddingPlugin, withAdding } from "./imageAdding.ts";
 import { PastedImages, takeMarkers } from "./pastedImages.ts";
-import { addFiles, addPasted, addPictures, pasteFits, type EditorImages, type ImageToAdd } from "./plugins.ts";
+import { addFiles, addPasted, addPictures, pasteFits, pastePlugin, type EditorImages, type ImageToAdd } from "./plugins.ts";
 
 /*
  * Pictures pasted and dropped, at the level of the editor's state
  * (docs/design/m4b-images.md, section 5.6, and the review's M4B3-FABLE-06,
  * M4B3-OPUS-04, M4B3-OPUS-05 and M4B3-ASTRA-03): how a pasted `img` is
  * read, where each marker stood once taken out, files pasted at one
- * place, a paste of pictures alone leaving the line whole, the body's 100
+ * place, a paste of pictures alone leaving the line whole while a table
+ * or a list of pictures keeps its shape (M4B3-ASTRA-06), the body's 100
  * images counting those on their way, and **Remove image**.
  */
 
@@ -63,6 +65,31 @@ function imagesOf(opts: { online?: boolean; pending?: number } = {}) {
 
 const types = (view: View) => view.state.doc.content.content.map((n) => (n.type.name === "image" ? "image" : `${n.type.name}${n.textContent === "" ? "" : ` ${n.textContent}`}`));
 const file = (name: string, type: string) => new File([new Uint8Array([1, 2, 3])], name, { type });
+const node = (json: unknown) => editorSchema.nodeFromJSON(json);
+
+/** A paste of HTML through the paste plugin's own handler, and ProseMirror's paste of the slice when the handler leaves it. */
+function paste(view: View, images: EditorImages, content: ProseMirrorNode[]): void {
+  const slice = new Slice(Fragment.fromArray(content), 0, 0);
+  const plugin = pastePlugin(() => undefined, editorSchema, images);
+  const clipboardData = { files: [], getData: (type: string) => (type === "text/html" ? "<p>pasted</p>" : "") };
+  const handled = plugin.props.handlePaste!.call(plugin, view as unknown as EditorView, { clipboardData } as unknown as ClipboardEvent, slice);
+  if (handled !== true) view.dispatch(view.state.tr.replaceSelection(slice));
+}
+
+/** The names of the nodes that hold document position `pos`, from the document down. */
+function holders(view: View, pos: number): string[] {
+  const $pos = view.state.doc.resolve(pos);
+  return Array.from({ length: $pos.depth + 1 }, (_, d) => $pos.node(d).type.name);
+}
+
+/** How many images the first top-level node named `type` holds. */
+function imagesInside(view: View, type: string): number {
+  let n = 0;
+  view.state.doc.content.content.find((block) => block.type.name === type)?.descendants((inner) => {
+    if (inner.type.name === "image") n++;
+  });
+  return n;
+}
 
 test("a pasted img is Hoard's image by its ID in this campaign and budget, and a marker of its source anywhere else", () => {
   const pasted = new PastedImages({ campaign: CAMPAIGN.toUpperCase(), budget: () => "dms" });
@@ -181,6 +208,50 @@ test("pictures pasted alone go after the line and leave it whole, and a paste of
   assert.equal(addPictures(view, images, [outside], (w) => notes.push(w)), true);
   assert.equal(view.dispatches, before, "nothing dispatched");
   assert.deepEqual(notes, [IMAGE_WORDS.someDropped]);
+});
+
+test("a picture pasted alone through the paste's handler still goes after the line, with or without empty lines around it (M4B3-OPUS-05)", () => {
+  for (const around of [false, true]) {
+    const view = viewOf([p("Hello"), p("Next")], 4);
+    const { images, added, pasted } = imagesOf();
+    const data = node({ type: "image", attrs: pasted.read(element({ src: "data:image/png;base64,iVBORw0KGgo=" })) });
+    paste(view, images, around ? [node(p()), data, node(p())] : [data]);
+    assert.deepEqual(types(view), ["paragraph Hello", "paragraph Next"], "the line is whole");
+    assert.equal(added[0]![0]!.place.pos, 7, "after the line");
+  }
+});
+
+test("a table of pictures pasted keeps its cells, Hoard's copies in them and each other picture added in its cell, not taken out as images of their own (M4B3-ASTRA-06)", () => {
+  const cell = (content: unknown[]) => ({ type: "tableCell", content });
+  const table = (cells: unknown[]) => node({ type: "table", content: [{ type: "tableRow", content: cells }] });
+
+  const own = viewOf([p("Hello"), p()], 8);
+  paste(own, imagesOf().images, [table([cell([p(), img(1)]), cell([img(2)])])]);
+  assert.ok(types(own).includes("table"), "the table stays");
+  assert.ok(!types(own).includes("image"), "no image outside it");
+  assert.equal(imagesInside(own, "table"), 2);
+
+  const view = viewOf([p("Hello"), p()], 8);
+  const { images, added, pasted } = imagesOf();
+  const data = { type: "image", attrs: pasted.read(element({ src: "data:image/png;base64,iVBORw0KGgo=" })) };
+  paste(view, images, [table([cell([p(), img(1)]), cell([data])])]);
+  assert.ok(types(view).includes("table"), "the table stays");
+  assert.ok(!types(view).includes("image"), "no image outside it");
+  assert.equal(imagesInside(view, "table"), 1, "Hoard's copy in its cell");
+  assert.equal(added[0]!.length, 1);
+  assert.ok(holders(view, added[0]![0]!.place.pos).includes("tableCell"), "the data: picture is added in its cell");
+  assert.deepEqual(addingIds(view.state), [1]);
+});
+
+test("a list of a picture pasted keeps its list, the picture added in its item, not taken out as an image of its own (M4B3-ASTRA-06)", () => {
+  const view = viewOf([p("Hello"), p()], 8);
+  const { images, added, pasted } = imagesOf();
+  const data = { type: "image", attrs: pasted.read(element({ src: "data:image/png;base64,iVBORw0KGgo=" })) };
+  paste(view, images, [node({ type: "bulletList", content: [{ type: "listItem", content: [p(), data] }] })]);
+  assert.ok(types(view).includes("bulletList"), "the list stays");
+  assert.ok(!types(view).includes("image"), "no image outside it");
+  assert.equal(added[0]!.length, 1);
+  assert.ok(holders(view, added[0]![0]!.place.pos).includes("listItem"), "the picture is added in its item");
 });
 
 test("the body's 100 count the images on their way for a paste of copies kept by their IDs (M4B3-ASTRA-03, M4B3-OPUS-04)", () => {

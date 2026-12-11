@@ -169,6 +169,23 @@ function frame(...chunks: Uint8Array[]): Uint8Array {
   return chunk("ANMF", [0, 0, 0, 0, 0, 0, 15, 0, 0, 15, 0, 0, 100, 0, 0, 0, ...chunks.flatMap((c) => [...c])]);
 }
 
+/**
+ * `inner` in `depth` frames, each in the next, written once into one
+ * buffer, since wrapping it a frame at a time copies all of it each time
+ * (M4B3-ASTRA-07). `inner` is of even length, so no frame is padded.
+ */
+function nested(inner: Uint8Array, depth: number): Uint8Array {
+  const head = frame();
+  const out = new Uint8Array(depth * head.length + inner.length);
+  const view = new DataView(out.buffer);
+  for (let i = 0; i < depth; i++) {
+    out.set(head, i * head.length);
+    view.setUint32(i * head.length + 4, (depth - i) * head.length - 8 + inner.length, true);
+  }
+  out.set(inner, depth * head.length);
+  return out;
+}
+
 describe("a WebP the server never decodes (D-261211-13)", () => {
   const vp8 = chunk("VP8 ", [1, 2, 3]);
   const vp8x = chunk("VP8X", new Array<number>(10).fill(0));
@@ -201,9 +218,8 @@ describe("a WebP the server never decodes (D-261211-13)", () => {
     assert.equal(await webpUnread(webp(vp8x, anim, frame(frame(vp8)))), true, "a frame in a frame");
     assert.equal(await webpUnread(webp(vp8x, anim, chunk("ANMF", [0, 0, 0]))), true, "a frame shorter than its header");
     // A frame nested 20,000 deep, which a walk into every frame would follow until the stack ran out.
-    let deep = vp8;
-    for (let i = 0; i < 20_000; i++) deep = frame(deep);
-    assert.equal(await webpUnread(webp(vp8x, anim, deep)), true);
+    assert.deepEqual(nested(vp8, 3), frame(frame(frame(vp8))), "the nest is frames in frames");
+    assert.equal(await webpUnread(webp(vp8x, anim, nested(vp8, 20_000))), true);
   });
 
   test("is told by its bytes, a cut file read as far as it goes, and nothing else is one", async () => {

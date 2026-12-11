@@ -347,17 +347,20 @@ function sendAdds(view: ViewLike, images: EditorImages, tr: Transaction, places:
   return true;
 }
 
-/** The image nodes of a slice that holds pictures and nothing else, no text and no other leaf, in order, or null. */
+/**
+ * The image nodes of a slice that holds pictures and nothing else, in
+ * order, or null: each of its blocks an image or an empty paragraph, the
+ * only paragraph that holds no text, since an image is a block. A table,
+ * a list, a quote or any other container keeps its shape through the
+ * paste, its pictures added where they stand, rather than its images
+ * taken out of it (M4B3-ASTRA-06).
+ */
 function picturesOnly(slice: Slice): ProseMirrorNode[] | null {
   const found: ProseMirrorNode[] = [];
   let other = false;
-  slice.content.descendants((node) => {
-    if (node.type.name === "image") {
-      found.push(node);
-      return false;
-    }
-    if (node.isLeaf) other = true;
-    return !other;
+  slice.content.forEach((node) => {
+    if (node.type.name === "image") found.push(node);
+    else if (node.type.name !== "paragraph" || node.content.size > 0) other = true;
   });
   return other || found.length === 0 ? null : found;
 }
@@ -390,7 +393,7 @@ export function addPictures(view: ViewLike, images: EditorImages, pictures: read
  * places (docs/design/m4b-images.md, section 5.6), and a drop does the
  * same at the drop point.
  */
-function pastePlugin(note: (words: string | null) => void, schema: Schema, images: EditorImages | null): Plugin {
+export function pastePlugin(note: (words: string | null) => void, schema: Schema, images: EditorImages | null): Plugin {
   // Set when reading the clipboard threw: the paste then puts nothing in, with words, and the browser's own paste,
   // which would take the clipboard's HTML as it is, never runs, since ProseMirror stops it only once it has a slice.
   let failed = false;
