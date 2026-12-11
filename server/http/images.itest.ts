@@ -756,7 +756,9 @@ describe("connections", () => {
         assert.equal(out.status, status, why);
         assert.equal(out.connection, "close", why);
         assert.ok(out.closed, `${why}: the server closed the socket`);
-        assert.ok(out.sent < IMAGE_UPLOAD_MAX_BYTES, `${why}: the server stopped reading, ${out.sent} bytes sent`);
+        // The loop stops at the declared length, so only a bound well under it shows the server stopped reading. The
+        // build machine sent 328,680 bytes in every case, the 1,000 before the answer and five chunks the kernel took.
+        assert.ok(out.sent < IMAGE_UPLOAD_MAX_BYTES / 2, `${why}: the server stopped reading, ${out.sent} bytes sent`);
       }
       // A request with nothing left to read keeps its connection.
       const kept = await new Promise<string | undefined>((resolve, reject) => {

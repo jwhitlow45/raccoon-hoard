@@ -105,6 +105,7 @@ async function run(job: Omit<DecodeRequest, "id">, timeoutSeconds: number): Prom
   let png: { colorType: number; interlaced: boolean; bitDepth: number } | undefined;
   let pngFrames = 1;
   let gifFrames = 0;
+  let webpFrames = 0;
   try {
     const { size } = await file.stat();
     const head = Buffer.alloc(Math.min(RECOGNITION_BYTES, size));
@@ -122,8 +123,10 @@ async function run(job: Omit<DecodeRequest, "id">, timeoutSeconds: number): Prom
     if (format === "webp") {
       const walk = await walkWebp(file, size);
       if (!walk || !webpWalkPasses(walk)) throw new Refused("bad_image");
-      // A lossless bitstream, the file's own, an ALPH chunk's or a frame's, is never decoded (D-261211-13).
-      if (walk.lossless) throw new Refused("unsupported_webp");
+      // A lossless bitstream, the file's own, an ALPH chunk's or a frame's, is never decoded, nor a frame with
+      // chunks of unknown kinds after its bitstream, which the container allows (D-261211-13, SEC-7).
+      if (walk.lossless || walk.unknownInFrame) throw new Refused("unsupported_webp");
+      webpFrames = walk.frames;
     }
     if (format === "png") {
       const copy = await open(job.copy, "wx", 0o600);
@@ -149,6 +152,8 @@ async function run(job: Omit<DecodeRequest, "id">, timeoutSeconds: number): Prom
   const pages = meta.pages ?? 1;
   // The walk and the decoder must frame a GIF alike, or the count capped something other than what nsgif reads (OPUS-15).
   if (format === "gif" && pages !== gifFrames) throw new Refused("bad_image");
+  // And an animated WebP's: each frame the walk passed holds a picture, so libwebp's pages are its frames (B2-OPUS-4).
+  if (format === "webp" && webpFrames > 0 && pages !== webpFrames) throw new Refused("bad_image");
 
   const encode = (side: number, path: string) =>
     sharp(source, input)

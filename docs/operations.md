@@ -553,7 +553,8 @@ and GIF, 200 MiB for the whole copy a progressive JPEG or an interlaced
 PNG needs, at most 4,096 frames, and at most 4,096 of each structure a
 format lets a file repeat. A WebP that carries a lossless bitstream is
 refused before it is decoded, since its tables can take the decoder past
-900 MiB from a file of 9 MB. Every input the reviews tried that these rules
+900 MiB from a file of 9 MB, and so is an animated WebP whose frame holds
+more than its picture, which could hide a second frame. Every input the reviews tried that these rules
 pass peaked under 450 MiB in the decoder, so the `hoard` container's
 memory limit is 1,024 MiB, and its `memswap_limit` is the same, so a host
 with swap never pages the container out near the limit. The decoder sets

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { IMAGE_UPLOAD_MAX_BYTES } from "#shared/images.ts";
 import { countJpeg, gifWalkPasses, JPEG_SCAN_CAP, jpegCountsPass, STRUCTURE_CAP, walkGif, walkWebp, webpWalkPasses, type JpegCounts } from "./structures.ts";
-import { alphGroupsWebp, animatedWebp, animatedWebpWith, anmfGroupsWebp, flat, gifWithBlocks, handJpeg, noise, progressiveJpeg, riff, stillWebp, vp8lGroupsWebp, webpImageChunks, webpWithChunks, withPairs, withSegments } from "./testing.ts";
+import { alphGroupsWebp, animatedWebp, animatedWebpWith, anmfGroupsWebp, encodedAnimatedWebp, flat, gifWithBlocks, handJpeg, noise, ODD_FRAMES, oddFrameWebp, progressiveJpeg, riff, stillWebp, vp8lGroupsWebp, webpImageChunks, webpWithChunks, withPairs, withSegments } from "./testing.ts";
 
 /*
  * The counts of repeated structures (docs/design/m4b-images.md, section
@@ -166,19 +166,41 @@ describe("WebP chunks and frames, by a walk of the top-level chunks", () => {
     assert.equal(await lossless(riff([empty, vp8!])), true, "an ALPH chunk with no header");
   });
 
+  test("a frame breaking the container's rules is refused, a frame nested in another among them, and unknown chunks after its bitstream are marked and counted (SEC-7, B2-FABLE-13)", async () => {
+    const walk = (bytes: Buffer) => withFile(bytes, (f, size) => walkWebp(f, size));
+    for (const shape of ODD_FRAMES) {
+      if (shape === "junkAfter" || shape === "manyChunks") continue;
+      assert.equal(await walk(await oddFrameWebp(shape)), null, shape);
+    }
+    assert.deepEqual(await walk(await oddFrameWebp("junkAfter")), { chunks: 4, frames: 1, anmfBytes: 1, lossless: false, unknownInFrame: true });
+    // libwebp keeps each of a frame's 1,310,458 unknown chunks, so they meet the cap.
+    const many = await walk(await oddFrameWebp("manyChunks"));
+    assert.ok(many && !webpWalkPasses(many) && many.chunks === STRUCTURE_CAP + 1, JSON.stringify(many));
+    // What libwebp's own encoder writes: each frame one VP8 chunk, and an ALPH before it in the test's own frames.
+    assert.deepEqual(await walk(await encodedAnimatedWebp()), { chunks: 5, frames: 3, anmfBytes: 3, lossless: false, unknownInFrame: false }, "sharp's animated output");
+    assert.deepEqual(await walk(await animatedWebp(2, 16, 16, "rawAlpha")), { chunks: 4, frames: 2, anmfBytes: 2, lossless: false, unknownInFrame: false }, "an ALPH before the bitstream");
+  });
+
   test("a frame whose own chunks run past it is refused", async () => {
-    const good = await animatedWebpWith("lossy");
-    const broken = Buffer.from(good);
-    // The second frame's bitstream claims more bytes than its frame holds.
-    const at = broken.lastIndexOf(Buffer.from("VP8 ", "latin1"));
-    broken.writeUInt32LE(broken.readUInt32LE(at + 4) + 64, at + 4);
-    assert.equal(await withFile(broken, (f, size) => walkWebp(f, size)), null);
+    const walk = (bytes: Buffer) => withFile(bytes, (f, size) => walkWebp(f, size));
+    // A frame's bitstream, alone or after its ALPH, that claims more bytes than its frame holds.
+    for (const good of [await animatedWebpWith("lossy"), await animatedWebp(1, 16, 16, "rawAlpha")]) {
+      const broken = Buffer.from(good);
+      const at = broken.lastIndexOf(Buffer.from("VP8 ", "latin1"));
+      broken.writeUInt32LE(broken.readUInt32LE(at + 4) + 64, at + 4);
+      assert.equal(await walk(broken), null);
+    }
+    // A frame of its header and 4 bytes, too few for a chunk's header.
+    const frame = Buffer.concat([Buffer.from("ANMF", "latin1"), Buffer.from([20, 0, 0, 0]), Buffer.alloc(20)]);
+    const one = await animatedWebp(1);
+    const head = one.subarray(12, one.indexOf("ANMF", 12, "latin1"));
+    assert.equal(await walk(riff([head, frame])), null);
   });
 
   test("an animated WebP's frames count, and at the cap pass, past it fail", async () => {
     const walk = (bytes: Buffer) => withFile(bytes, (f, size) => walkWebp(f, size));
     const three = await walk(await animatedWebp(3));
-    assert.deepEqual(three, { chunks: 5, frames: 3, anmfBytes: 3, lossless: false });
+    assert.deepEqual(three, { chunks: 5, frames: 3, anmfBytes: 3, lossless: false, unknownInFrame: false });
     const atCap = await walk(await animatedWebp(STRUCTURE_CAP - 2));
     assert.ok(atCap && webpWalkPasses(atCap), JSON.stringify(atCap));
     const past = await walk(await animatedWebp(STRUCTURE_CAP + 1));

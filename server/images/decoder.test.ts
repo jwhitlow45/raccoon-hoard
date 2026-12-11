@@ -19,6 +19,9 @@ import * as t from "./testing.ts";
  * phone files' sizes. The child's own process is server/images/decode.test.ts's.
  */
 
+// Made before any test configures sharp, whose settings then leave only the file loaders.
+const encodedAnimated = await t.encodedAnimatedWebp();
+
 const dir = mkdtempSync(join(tmpdir(), "hoard-decoder-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
 let n = 0;
@@ -143,7 +146,8 @@ describe("recognition and decoding", () => {
       await refused(await t.animatedWebp(3, 16, 16, kind), "unsupported_webp", `every frame ${kind}`);
       await refused(await t.animatedWebpWith(kind), "unsupported_webp", `only the second frame ${kind}`);
     }
-    // SEC-1's files: decoded, they hold 110 to 969 MiB of Huffman tables, so only a refusal before the decode ends in milliseconds.
+    // Decoded, these took the review's child to 469, 474, 469 and 969 MiB, against 110 for a plain lossy WebP, so only a
+    // refusal before the decode ends in milliseconds.
     for (const [name, bytes] of [
       ["VP8L, simple codes", t.vp8lGroupsWebp("simple")],
       ["VP8L, long codes", t.vp8lGroupsWebp("long")],
@@ -173,9 +177,26 @@ describe("recognition and decoding", () => {
     assert.ok(big.ok && big.width === 1_600);
   });
 
+  test("a frame breaking the container's rules, a frame nested in another among them, is a bad image before a pixel is decoded, unknown chunks after its bitstream are unsupported, and libwebp's own animated output passes (SEC-7, B2-FABLE-13)", async () => {
+    // Unwalked, the two nested frames decode SEC-1's groups: 469 MiB in the review's probe of the child.
+    for (const shape of t.ODD_FRAMES) {
+      const out = await refused(await t.oddFrameWebp(shape), shape === "junkAfter" ? "unsupported_webp" : "bad_image", shape);
+      assert.ok(out.ms < 2_000, `${shape}: ${out.ms} ms`);
+    }
+    const encoded = await decode(encodedAnimated);
+    assert.ok(encoded.ok && encoded.format === "webp" && encoded.width === 64 && encoded.still, "sharp's animated output");
+    // A frame whose bitstream runs past it.
+    const broken = Buffer.from(await t.animatedWebpWith("lossy"));
+    const at = broken.lastIndexOf(Buffer.from("VP8 ", "latin1"));
+    broken.writeUInt32LE(broken.readUInt32LE(at + 4) + 64, at + 4);
+    await refused(broken, "bad_image", "a bitstream past its frame");
+  });
+
   test("sharp's own timeout answers busy and leaves no file", async () => {
-    // A grey progressive JPEG of 64 MP with scans at their cap takes some seconds, well past a bound of one.
-    const out = await refused(t.progressiveJpeg(8_000, 8_000, JPEG_SCAN_CAP), "busy", "past sharp's bound of one second", 1);
+    // A grey progressive JPEG of 100 MP with scans at their cap. Its first pass decodes every scan, about 3 seconds on
+    // the build machine, and the whole job took 6.0 to 10.4 seconds on Linux (Appendix A). Only a machine three times
+    // as fast as the build machine would finish inside the bound (B2-FABLE-14).
+    const out = await refused(t.progressiveJpeg(10_000, 10_000, JPEG_SCAN_CAP), "busy", "past sharp's bound of one second", 1);
     assert.ok(out.ms < 20_000, `${out.ms} ms`);
   });
 

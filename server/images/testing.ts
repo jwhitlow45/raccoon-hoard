@@ -482,13 +482,18 @@ export async function stillWebp(kind: WebpKind, width = 16, height = 16): Promis
   return riff(hasAlpha(kind) ? [vp8x(width, height, { alpha: true }), ...chunks] : chunks);
 }
 
-/** An `ANMF` frame of 16 × 16 at the canvas's corner, holding `chunks`. */
-function anmf(chunks: Buffer[], width = 16, height = 16): Buffer {
+/** An `ANMF` frame's 16-byte header: a frame of `width` × `height` at the canvas's corner, shown 100 ms. */
+function anmfHeader(width: number, height: number): Buffer {
   const header = Buffer.alloc(16);
   header.writeUIntLE(width - 1, 6, 3);
   header.writeUIntLE(height - 1, 9, 3);
   header.writeUIntLE(100, 12, 3);
-  return riffChunk("ANMF", Buffer.concat([header, ...chunks]));
+  return header;
+}
+
+/** An `ANMF` frame of 16 × 16 at the canvas's corner, holding `chunks`. */
+function anmf(chunks: Buffer[], width = 16, height = 16): Buffer {
+  return riffChunk("ANMF", Buffer.concat([anmfHeader(width, height), ...chunks]));
 }
 
 /**
@@ -629,6 +634,67 @@ export function anmfGroupsWebp(): Buffer {
   const stream = riffChunks(vp8lGroupsWebp("simple"))[0]!;
   const frame = anmf([riffChunk("VP8L", stream.data)], 1_024, 1_024);
   return riff([vp8x(1_024, 1_024, { animation: true }), riffChunk("ANIM", Buffer.alloc(6)), frame, frame]);
+}
+
+/**
+ * The frames libwebp's encoder never writes, each the one frame of an
+ * animated WebP (SEC-7). libwebp's demuxer takes a frame's chunks only
+ * while they are a first `ALPH` and a first bitstream and reads on from
+ * any other chunk as the top level, so the first two hide a frame of
+ * 1,024 × 1,024 whose bitstream holds SEC-1's 65,536 Huffman groups:
+ * - `nested`: that frame straight after the outer frame's header.
+ * - `nestedAfterJunk`: the same after an empty unknown chunk, as the
+ *   review's probe built it.
+ * - `pictureThenNested`: a lossy frame of 16 × 16 whose bitstream a
+ *   second lossy frame follows inside it, which libwebp reads as two
+ *   pages where the walk counts one frame (B2-OPUS-4).
+ * The rest are lossy frames of 16 × 16 with one thing too many or too
+ * few: an unknown chunk before or after the bitstream, bytes after it, a
+ * second `ALPH` or a second bitstream, an `ALPH` with no bitstream, or
+ * the header alone, and `manyChunks`, the bitstream and then 1,310,458
+ * empty unknown chunks to fill 10 MiB, which libwebp reads and keeps one
+ * by one (B2-FABLE-13). Only `junkAfter`, a bitstream then one unknown
+ * chunk, keeps the container's rules.
+ */
+export type OddFrame = "nested" | "nestedAfterJunk" | "pictureThenNested" | "junkBefore" | "junkAfter" | "trailing" | "twoAlph" | "twoBitstreams" | "alphOnly" | "headerOnly" | "manyChunks";
+
+/** The kinds of `OddFrame`, for a test to run through. */
+export const ODD_FRAMES: readonly OddFrame[] = ["nested", "nestedAfterJunk", "pictureThenNested", "junkBefore", "junkAfter", "trailing", "twoAlph", "twoBitstreams", "alphOnly", "headerOnly", "manyChunks"];
+
+/** An animated WebP whose one frame has the odd `shape` above. */
+export async function oddFrameWebp(shape: OddFrame): Promise<Buffer> {
+  const junk = riffChunk("JUNK", Buffer.alloc(0));
+  if (shape === "nested" || shape === "nestedAfterJunk") {
+    const groups = riffChunks(vp8lGroupsWebp("simple"))[0]!;
+    const inner = anmf([riffChunk("VP8L", groups.data)], 1_024, 1_024);
+    const outer = riffChunk("ANMF", Buffer.concat([anmfHeader(1_024, 1_024), ...(shape === "nested" ? [] : [junk]), inner]));
+    return riff([vp8x(1_024, 1_024, { animation: true }), riffChunk("ANIM", Buffer.alloc(6)), outer]);
+  }
+  const [alph, vp8] = await webpImageChunks("rawAlpha");
+  const frames: Record<Exclude<OddFrame, "nested" | "nestedAfterJunk">, Buffer[]> = {
+    pictureThenNested: [vp8!, anmf([vp8!])],
+    junkBefore: [junk, vp8!],
+    junkAfter: [vp8!, junk],
+    trailing: [vp8!, Buffer.alloc(4)],
+    twoAlph: [alph!, alph!, vp8!],
+    twoBitstreams: [vp8!, vp8!],
+    alphOnly: [alph!],
+    headerOnly: [],
+    manyChunks: [vp8!, Buffer.alloc(1_310_458 * 8).fill(junk)],
+  };
+  return riff([vp8x(16, 16, { animation: true, alpha: shape === "twoAlph" || shape === "alphOnly" }), riffChunk("ANIM", Buffer.alloc(6)), anmf(frames[shape])]);
+}
+
+/**
+ * An animated WebP as libwebp's own encoder writes it, through sharp: three
+ * opaque frames of 64 × 48, lossy. It loads its frames from buffers, so a
+ * test makes it before the decoder's settings block sharp's loaders.
+ */
+export async function encodedAnimatedWebp(): Promise<Buffer> {
+  const frames = [await flat(64, 48, { color: { r: 200, g: 30, b: 30 } }).png().toBuffer(), await flat(64, 48, { color: { r: 30, g: 30, b: 200 } }).png().toBuffer(), await noise(64, 48).png().toBuffer()];
+  return sharp(frames, { join: { animated: true } })
+    .webp()
+    .toBuffer();
 }
 
 /** A WebP's top-level chunks. */

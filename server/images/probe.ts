@@ -219,6 +219,12 @@ export const INPUTS: Input[] = [
   { name: "b2 SEC-1 animated WebP of two 1024x1024 frames of 65,536 Huffman groups", make: async () => t.anmfGroupsWebp() },
   { name: "b2 animated WebP of two 16x16 frames, the second lossless", make: async () => t.animatedWebpWith("lossless") },
   { name: "b2 lossy WebP with raw alpha 9.7 MP 3240x3000", make: async () => t.stillWebp("rawAlpha", 3_240, 3_000) },
+  // Round 2 (SEC-7, B2-FABLE-13): SEC-1's simple groups in a frame nested inside another frame's payload, which
+  // libwebp's demuxer reads as a frame of its own, and a frame's unknown chunks, which it keeps one by one. The frame
+  // rule now refuses each.
+  { name: "b2r2 animated WebP, a frame of SEC-1's groups nested in another frame", make: async () => t.oddFrameWebp("nested") },
+  { name: "b2r2 animated WebP, a frame of SEC-1's groups nested in another frame after an empty JUNK", make: async () => t.oddFrameWebp("nestedAfterJunk") },
+  { name: "b2r2 animated WebP, a frame of a lossy picture and 1,310,458 empty unknown chunks", make: async () => t.oddFrameWebp("manyChunks") },
   { name: "c2 WebP with chunks to 10 MiB", make: async () => t.webpWithChunks(await webp(16, 16)(), 1_000_000) },
   { name: "c2 PNG with the review's iCCP of 7.9 MB dropped, 16x16", make: async () => t.pngWith(await png(16, 16)(), [t.iccp(7_900_000)]) },
   { name: "c2 PNG with sharp's CMYK profile as iCCP", make: async () => sharp(await png(64, 64)()).withIccProfile("cmyk").png().toBuffer() },

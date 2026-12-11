@@ -1667,9 +1667,12 @@ network that the two stacks share.
   decoding, and a JPEG's scans at 256
   ([D-261208-145](design/m4b-images.md#15-decisions)). A WebP's lossless
   bitstream repeats Huffman groups that no count sees, so the server
-  decodes none: a WebP that carries one, in a `VP8L` chunk or a compressed
-  `ALPH` chunk, at the top level or in any frame, is refused before its
-  header is read, and the editor redraws it before upload
+  refuses a WebP that carries one, in a `VP8L` chunk or a compressed
+  `ALPH` chunk, at the top level or in any frame, before its header is
+  read, and the editor redraws it before upload. The walk that finds them
+  is a second reader of the file, so it holds each frame to the
+  container's rules as libwebp's demuxer reads them, and a frame nested in
+  another, which libwebp would read and the walk would not, is refused
   ([D-261211-13](design/m4b-images.md#15-decisions)). Every
   input the reviews tried that these rules pass peaked under 450 MiB when
   measured on Linux in the app's image, a measurement and not a limit: the

@@ -177,7 +177,9 @@ services:
           # most one decode at a time, and every input the reviews tried that
           # passes the limits peaked under 450 MiB on Linux. A WebP that
           # carries a lossless bitstream, whose Huffman tables no count
-          # bounds, is refused before it is decoded (D-261211-13). The child
+          # bounds, is refused before it is decoded, and so is a frame that
+          # breaks the container's rules, which could hide a second frame
+          # from the walk (D-261211-13). The child
           # sets its own oom_score_adj to 1000, so near this limit the kernel
           # ends the decoder, not the server (docs/operations.md, Images).
           memory: 1024m
