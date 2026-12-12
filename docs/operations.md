@@ -630,31 +630,71 @@ account, apart from the 4 upload slots.
 | --- | --- |
 | `IMAGE_FETCH` | `1`, the default, adds images by address. `0` turns it off: the server answers each fetch `403 fetch_off`, the editor and the cover's sheet show no address field and drop pictures pasted from other sites with words, and the egress proxy closes its public port and stops allowing `cloudflare-dns.com` |
 
-**Required: one host firewall rule.** The address the server checked may
-be this host's own public address, which a firewall in front of the host
-hides from the internet but not from the egress proxy's bridge, so a
-fetch could reach a service the host listens on. This rule stops
-anything on that bridge, `br-hoard-egress`, from reaching the host
-itself. Add it before the server first starts with images by address on,
-which is the default:
+**Required: three host firewall rules.** The address the server checked
+is public, and it may be this host's own, which a firewall in front of the
+host hides from the internet but not from the egress proxy's bridge. A
+fetch could then reach a service the host listens on, or a port Docker
+publishes on this host's addresses, which Docker forwards to a container
+rather than delivers to the host, so a rule on the host's own traffic
+alone never sees it. These rules close both for the bridge,
+`br-hoard-egress`:
+
+- The `INPUT` rule stops anything on the bridge from reaching the host
+  itself.
+- The first `DOCKER-USER` rule, RaccoonVTT's, drops the bridge's traffic
+  to private addresses. A published port forwarded to a container's
+  private address fails, and so does anything on the local network, behind
+  the proxy's own lists.
+- The second `DOCKER-USER` rule drops the bridge's traffic that Docker
+  rewrote to reach a published port (`--ctstate DNAT`), which also catches
+  one forwarded to a public address.
+
+Ordinary traffic out to the internet passes all three. Add them before
+the server first starts with images by address on, which is the default:
 
 ```bash
 sudo iptables -I INPUT 1 -i br-hoard-egress -j DROP
+sudo iptables -I DOCKER-USER -i br-hoard-egress -d 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,169.254.0.0/16 -j DROP
+sudo iptables -I DOCKER-USER -i br-hoard-egress -m conntrack --ctstate DNAT -j DROP
 sudo netfilter-persistent save
 ```
 
 `netfilter-persistent` comes with the `iptables-persistent` package and
-keeps the rule across reboots. Run the rule once: running it again adds a
-duplicate. To see it:
+keeps the rules across reboots. Run them once: running them again adds
+duplicates. To see them:
 
 ```bash
 sudo iptables -S INPUT | grep br-hoard-egress
+sudo iptables -S DOCKER-USER | grep br-hoard-egress
 ```
 
-`-A INPUT -i br-hoard-egress -j DROP` should show. The bridge keeps its
-name when the network is recreated, so the rule stays valid across
-deploys. The proxy resolves names through Cloudflare's `1.1.1.1`, not
-through the host, so the rule never cuts off its DNS.
+`INPUT` should show `-A INPUT -i br-hoard-egress -j DROP`, and
+`DOCKER-USER` six rules: `-A DOCKER-USER -i br-hoard-egress -m conntrack
+--ctstate DNAT -j DROP` and one for each of the five private ranges, since
+iptables splits the list, such as `-A DOCKER-USER -d 10.0.0.0/8 -i
+br-hoard-egress -j DROP`. The bridge keeps its name when the network is
+recreated, so the rules stay valid across deploys. The proxy resolves
+names through Cloudflare's `1.1.1.1`, not through the host or the local
+network, so the rules never cut off its DNS.
+
+`DOCKER-USER` is the chain Docker keeps for the host's own rules under its
+default iptables backend. Under the nftables backend, which a host opts
+into in Docker's `daemon.json`, Docker makes no `DOCKER-USER` chain. Keep
+the `INPUT` rule as above, and put the two others in a table of the host's
+own, on the `forward` hook, where a drop holds whatever Docker's own
+chains accept:
+
+```bash
+sudo nft add table inet hoard_egress
+sudo nft add chain inet hoard_egress forward '{ type filter hook forward priority filter - 1; policy accept; }'
+sudo nft add rule inet hoard_egress forward iifname "br-hoard-egress" ip daddr '{ 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16 }' drop
+sudo nft add rule inet hoard_egress forward iifname "br-hoard-egress" ct status dnat drop
+```
+
+`sudo nft list table inet hoard_egress` shows them. `netfilter-persistent`
+does not save this table, so add it to the host's nftables configuration,
+such as `/etc/nftables.conf` with the `nftables` service enabled, to keep
+it across reboots.
 
 To turn fetching off:
 

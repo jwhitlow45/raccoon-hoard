@@ -76,7 +76,7 @@ export function createEgress(config: Pick<Config, "production" | "EGRESS_STRICT_
   if (config.production && (!config.EGRESS_STRICT_PROXY || !config.EGRESS_PUBLIC_PROXY)) throw new Error("Production needs EGRESS_STRICT_PROXY and EGRESS_PUBLIC_PROXY.");
   const connectAnswerMs = opts.connectAnswerMs ?? CONNECT_ANSWER_MS;
   const strict = config.EGRESS_STRICT_PROXY ? proxyAgent(config.EGRESS_STRICT_PROXY, connectAnswerMs, opts.tls) : guardedAgent(undefined, opts.tls);
-  const pub = config.EGRESS_PUBLIC_PROXY ? checkedWay({ strict, proxy: config.EGRESS_PUBLIC_PROXY, connectAnswerMs, ...(opts.tls ? { tls: opts.tls } : {}) }) : guardedWay(undefined, opts.tls);
+  const pub = config.EGRESS_PUBLIC_PROXY ? checkedWay({ strict, proxy: config.EGRESS_PUBLIC_PROXY, connectAnswerMs, ...(opts.tls ? { tls: opts.tls } : {}) }) : guardedWay(opts.tls);
   return { public: pub, strict, close: () => strict.close() };
 }
 
@@ -188,16 +188,20 @@ export function guardedAgent(resolve?: Resolver, tls?: ConnectionOptions): Agent
  * which connects to the address its lookup checked and is destroyed after
  * the hop, so no connection serves two names.
  */
-export function guardedWay(resolve?: Resolver, tls?: ConnectionOptions): PublicWay {
+export function guardedWay(tls?: ConnectionOptions): PublicWay {
   return {
     async hop() {
-      const agent = guardedAgent(resolve, tls);
+      const agent = guardedAgent(undefined, tls);
       return { dispatcher: agent, close: () => agent.destroy() };
     },
   };
 }
 
-/** Where the app looks names up, the resolver squid already uses, through the strict port (D-261208-118). */
+/**
+ * Where the app looks names up, the resolver squid already uses, through
+ * the strict port (D-261208-118). Nothing overrides it: the tests reach
+ * their stand-in by this same name, through the strict port they set.
+ */
 export const DNS_QUERY = "https://cloudflare-dns.com/dns-query";
 /** The most of a lookup's answer read, and the most `A` records it may hold. */
 export const DNS_ANSWER_MAX_BYTES = 64 * 1024;
@@ -245,8 +249,8 @@ export function answeredAddresses(answer: unknown): string[] {
  * asks for `A` records alone, since squid's public port connects only to a
  * checked IPv4 literal and an IPv6 answer would guard nothing.
  */
-export async function lookupPublic(host: string, dispatcher: Dispatcher, signal: AbortSignal, query: string = DNS_QUERY): Promise<string[]> {
-  const url = new URL(query);
+export async function lookupPublic(host: string, dispatcher: Dispatcher, signal: AbortSignal): Promise<string[]> {
+  const url = new URL(DNS_QUERY);
   url.searchParams.set("name", host);
   url.searchParams.set("type", "A");
   let res: Dispatcher.ResponseData;
@@ -290,10 +294,10 @@ export async function lookupPublic(host: string, dispatcher: Dispatcher, signal:
  * port, then a fresh tunnel through squid's public port to the first
  * address checked (`tunnelHop()`).
  */
-export function checkedWay(opts: { strict: Dispatcher; proxy: string; connectAnswerMs?: number; tls?: ConnectionOptions; query?: string }): PublicWay {
+export function checkedWay(opts: { strict: Dispatcher; proxy: string; connectAnswerMs?: number; tls?: ConnectionOptions }): PublicWay {
   return {
     async hop(host, signal) {
-      const [address] = await lookupPublic(host, opts.strict, signal, opts.query);
+      const [address] = await lookupPublic(host, opts.strict, signal);
       if (address === undefined) throw new LookupRefused();
       return tunnelHop({ proxy: opts.proxy, address, host, signal, connectAnswerMs: opts.connectAnswerMs ?? CONNECT_ANSWER_MS, ...(opts.tls ? { tls: opts.tls } : {}) });
     },

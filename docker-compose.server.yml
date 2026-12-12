@@ -21,8 +21,9 @@
 # - `hoard` reaches `egress` on ports 3128 (strict) and 3129 (public) over
 #   hoard-proxy, an internal network.
 # - `egress` reaches the hosts docker/squid.conf allows over hoard-egress, an
-#   ordinary bridge. The host needs one firewall rule on that bridge before
-#   images by address are on (docs/operations.md, Images by address).
+#   ordinary bridge. The host needs three firewall rules on that bridge
+#   before images by address are on (docs/operations.md, Images by
+#   address).
 #
 # An Excalidraw diagram of this comes with the self-hosting guide in
 # milestone 10.
@@ -373,10 +374,12 @@ networks:
 
   # The one bridge with a route off the machine, so the one that keeps a real
   # gateway, and squid alone could address this host through it. squid's own
-  # rules refuse every private range, and the host's firewall rule on
-  # br-hoard-egress refuses this host's own public address, which no list in
-  # squid can know (docs/operations.md, Images by address). The fixed bridge
-  # name keeps that rule valid when the network is recreated.
+  # rules refuse every private range, and the host's firewall rules on
+  # br-hoard-egress refuse this host's own public address, which no list in
+  # squid can know, and any port Docker publishes on the host's addresses,
+  # which Docker forwards to a container rather than delivers to the host
+  # (docs/operations.md, Images by address). The fixed bridge name keeps
+  # those rules valid when the network is recreated.
   hoard-egress:
     name: hoard-egress
     driver: bridge

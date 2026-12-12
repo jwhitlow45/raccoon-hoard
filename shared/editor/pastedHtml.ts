@@ -165,13 +165,22 @@ function decoded(value: string): string {
   return value.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
 }
 
+/**
+ * A declaration's value without its `!important`. A string test, since a
+ * pattern of the form `\s*!important$` tries each space of a long run of
+ * them again and takes time quadratic in its length.
+ */
+function withoutImportant(value: string): string {
+  return value.endsWith("!important") ? value.slice(0, -"!important".length).trimEnd() : value;
+}
+
 /** What a style attribute says of weight and slant: bold, not bold, italic or not italic. */
 function styleMarks(style: string): { bold: boolean | null; italic: boolean | null } {
   let bold: boolean | null = null;
   let italic: boolean | null = null;
   for (const declaration of decoded(style).split(";")) {
     const [prop, ...rest] = declaration.split(":");
-    const value = rest.join(":").trim().toLowerCase().replace(/\s*!important$/, "");
+    const value = withoutImportant(rest.join(":").trim().toLowerCase());
     switch (prop?.trim().toLowerCase()) {
       case "font-weight":
         bold = /^(bold|bolder|[6-9]00)$/.test(value) ? true : /^(normal|lighter|[1-5]00)$/.test(value) ? false : bold;
@@ -190,10 +199,14 @@ const EMOJI_CLASSES = new Set(["emoji", "emojione", "twemoji", "c-emoji", "wp-sm
 const EMOJI_ATTRIBUTES = ["data-emoji", "data-emoji-id", "data-emoji-name", "data-stringify-emoji"];
 const EMOJI_ALT = /^:[A-Za-z0-9_+-]{1,64}:$/;
 
-/** Whether a declared width or height is a decoration's: at most 48, in pixels or with no unit. */
+/**
+ * Whether a declared width or height is a decoration's: at most 48, in
+ * pixels or with no unit. Trimmed first, so the pattern has one run of
+ * spaces to read, and reads a long one in one pass (M4B4-FABLE-1).
+ */
 function smallSide(value: string | null | undefined): boolean {
   if (value === null || value === undefined) return false;
-  const side = /^\s*(\d+(?:\.\d+)?)\s*(?:px)?\s*$/i.exec(entities(value));
+  const side = /^(\d+(?:\.\d+)?)\s*(?:px)?$/i.exec(entities(value).trim());
   return side !== null && Number(side[1]) <= DECORATION_PX;
 }
 
@@ -221,7 +234,10 @@ export function isDecoration(attr: (name: string) => string | null | undefined):
 /**
  * The text of an attribute's value with its character references
  * decoded: numeric ones, and the named ones a description needs. Another
- * named reference stays as written, and the parser reads it.
+ * named reference stays as written. Where the text is written out again,
+ * as a decoration's `alt` is, its `&` is escaped, so such a reference
+ * shows as its letters, as `&eacute;`. That is display only, and browsers
+ * rarely write one to the clipboard.
  */
 function entities(value: string): string {
   return value.replace(/&(#[xX][0-9a-fA-F]{1,6}|#[0-9]{1,7}|amp|lt|gt|quot|apos|nbsp);/g, (whole, ref: string) => {

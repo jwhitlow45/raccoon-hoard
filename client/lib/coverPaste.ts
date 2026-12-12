@@ -14,12 +14,14 @@ import { IMAGE_WORDS } from "./imageWords.ts";
  * server while it fetches images by address, and dropped with the
  * editor's words while it does not (docs/design/m4b-images.md, section
  * 5.5). A decoration, an emoji or a small icon, is no picture here, as the
- * editor makes one text (`isDecoration()`).
+ * editor makes one text (`isDecoration()`), and the first picture after
+ * it is the cover (D-261212-6).
  *
  * The page's Trusted Types policy lets no script but ProseMirror's parse
- * pasted HTML, so the sheet reads the first `img` tag's attributes as
- * text. Only that tag's attributes are read, and the classifying is the
- * editor's own (`PastedImages.read()`), so a paste means the same in both.
+ * pasted HTML, so the sheet reads the `img` tags' attributes as text, in
+ * order, up to the first that is no decoration. Only tags' attributes are
+ * read, and the classifying is the editor's own (`PastedImages.read()`),
+ * so a paste means the same in both.
  */
 
 /** What a paste into the sheet adds, or null when it holds no picture. */
@@ -51,30 +53,42 @@ function isSpace(c: string | undefined): boolean {
   return c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f";
 }
 
+type ImageTag = { getAttribute(name: string): string | null };
+
 /**
- * The attributes of the first `img` tag in a paste's HTML, by name in
- * lower case, or null when it holds none. One pass from the start, each
- * character read once: a pattern that tries again from each `<img` scans
- * the rest of a paste full of unclosed tags again each time, which a
- * page's copy handler can make freeze the tab. So the first `<img`, read
- * as a tag only when whitespace, `/` or `>` follows it, as a parser reads
- * one, is the only one read, and a tag the paste never closes, or a
- * quoted value it never ends, gives up there.
+ * The `img` tags of a paste's HTML, in order, each by its attributes, by
+ * name in lower case. One pass from the start, each character read once:
+ * a pattern that tries again from each `<img` scans the rest of a paste
+ * full of unclosed tags again each time, which a page's copy handler can
+ * make freeze the tab. So `<img` is read as a tag only when whitespace,
+ * `/` or `>` follows it, as a parser reads one, the next search starts
+ * where a tag ended, and a tag the paste never closes, or a quoted value
+ * it never ends, ends the reading there.
  */
-export function firstImageTag(html: string): { getAttribute(name: string): string | null } | null {
+function* imageTags(html: string): Generator<ImageTag> {
   let at = 0;
   for (;;) {
     at = html.indexOf("<", at);
-    if (at === -1) return null;
-    if (html.slice(at + 1, at + 4).toLowerCase() === "img" && (isSpace(html[at + 4]) || html[at + 4] === "/" || html[at + 4] === ">")) break;
-    at += 1;
+    if (at === -1) return;
+    if (html.slice(at + 1, at + 4).toLowerCase() !== "img" || !(isSpace(html[at + 4]) || html[at + 4] === "/" || html[at + 4] === ">")) {
+      at += 1;
+      continue;
+    }
+    const read = tagFrom(html, at + 4);
+    if (read === null) return;
+    yield read.tag;
+    at = read.end;
   }
+}
+
+/** One tag's attributes, read from just after its name, and where it ends, or null when the paste never closes it. */
+function tagFrom(html: string, from: number): { tag: ImageTag; end: number } | null {
   const attributes = new Map<string, string>();
-  let i = at + 4;
+  let i = from;
   for (;;) {
     while (isSpace(html[i]) || html[i] === "/") i++;
     if (i >= html.length) return null;
-    if (html[i] === ">") return { getAttribute: (name) => attributes.get(name.toLowerCase()) ?? null };
+    if (html[i] === ">") return { tag: { getAttribute: (name) => attributes.get(name.toLowerCase()) ?? null }, end: i + 1 };
     // A name runs to whitespace, `/`, `>` or `=`, though one may begin with `=`, as a parser reads it.
     const nameStart = i;
     i++;
@@ -102,6 +116,23 @@ export function firstImageTag(html: string): { getAttribute(name: string): strin
   }
 }
 
+/** The attributes of the first `img` tag in a paste's HTML, or null when it holds none. */
+export function firstImageTag(html: string): ImageTag | null {
+  for (const tag of imageTags(html)) return tag;
+  return null;
+}
+
+/**
+ * The first `img` tag in a paste's HTML that is no decoration, an emoji
+ * or a small icon (`isDecoration()`), or null. A cover is never one, so a
+ * chat's emoji or a 40 px avatar before a picture leaves the picture to
+ * be the cover (D-261212-6).
+ */
+export function firstPicture(html: string): ImageTag | null {
+  for (const tag of imageTags(html)) if (!isDecoration((name) => tag.getAttribute(name))) return tag;
+  return null;
+}
+
 /**
  * What a paste adds as the cover. Hoard's own copy of an image comes
  * first, since a copy in Hoard carries its ID and no file, then an image
@@ -111,8 +142,7 @@ export function firstImageTag(html: string): { getAttribute(name: string): strin
  * and whether the server fetches images by address.
  */
 export function coverPaste(paste: { files: readonly File[]; html: string }, here: { campaign: string; budget: string; fetches: boolean }): CoverPaste | null {
-  const found = paste.html === "" ? null : firstImageTag(paste.html);
-  const tag = found !== null && isDecoration((name) => found.getAttribute(name)) ? null : found;
+  const tag = paste.html === "" ? null : firstPicture(paste.html);
   const reader = new PastedImages({ campaign: here.campaign, budget: () => here.budget });
   const read = tag === null ? null : reader.read(tag);
   if (read !== null && tag?.getAttribute("data-hoard-image") != null) {

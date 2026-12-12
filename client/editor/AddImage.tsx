@@ -35,7 +35,7 @@ export function usePopover(): boolean {
  * and Add an image closes. `address` does the same for an address, and is
  * null while the server fetches none, which hides the field.
  */
-export function AddImage({ close, choose, address = null, children }: { close: () => void; choose: (file: File) => string | null; address?: ((address: string) => string | null) | null; children?: ReactNode }) {
+export function AddImage({ close, choose, address = null }: { close: () => void; choose: (file: File) => string | null; address?: ((address: string) => string | null) | null }) {
   const popover = usePopover();
   const input = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
@@ -60,7 +60,6 @@ export function AddImage({ close, choose, address = null, children }: { close: (
           }}
         />
       )}
-      {children}
       <input
         ref={input}
         type="file"

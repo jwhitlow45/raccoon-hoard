@@ -63,6 +63,18 @@ test("an outside address is fetched while the server fetches images by address, 
   assert.equal(coverPaste({ files: [png], html: '<img class="emoji" alt=":wave:" src="https://cdn.example.com/w.png">' }, on)?.kind, "upload");
 });
 
+test("a picture after an emoji or a small avatar is the cover, as the editor skips them (D-261212-6, M4B4-FABLE-3)", () => {
+  const on = { ...here, fetches: true };
+  const picture = '<img src="https://pictures.example.com/mira.png" alt="Mira at the helm">';
+  const fetched = { kind: "upload", source: { kind: "address", address: "https://pictures.example.com/mira.png" }, alt: "Mira at the helm" };
+  assert.deepEqual(coverPaste({ files: [], html: `<p>Hi <img class="emoji" alt=":wave:" src="https://cdn.example.com/w.png"></p>${picture}` }, on), fetched, "after an emoji");
+  assert.deepEqual(coverPaste({ files: [], html: `<img width="40" height="40" alt="Bree" src="https://chat.example.com/bree.png"><p>Bree</p>${picture}` }, on), fetched, "after a 40 px avatar");
+  assert.equal(coverPaste({ files: [], html: '<img width="40" alt="Bree" src="https://chat.example.com/bree.png"><img class="emoji" alt=":wave:">' }, on), null, "decorations alone are no picture");
+  assert.equal(firstImageTag('<img width="40" alt="Bree"><img alt="Mira">')?.getAttribute("alt"), "Bree", "the first tag is still the first tag");
+  // The next tag is read where the last one ended, so an `<img` inside a quoted value is no tag, as a parser reads it.
+  assert.equal(coverPaste({ files: [], html: `<img width="16" alt="<img src='https://pictures.example.com/x.png'>">` }, on), null);
+});
+
 test("the img tag's attributes read as a parser reads them: quoted either way or bare, references decoded, the first of a repeat kept, a > inside quotes kept", () => {
   const tag = firstImageTag(`<IMG ALT='a > b' data-x=bare data-x="second" src="s&#x41;&#66;" data-hoard-owner="dms">`);
   assert.ok(tag !== null);
@@ -89,8 +101,8 @@ test("a tag the paste never closes, or a quoted value it never ends, reads as no
   assert.equal(firstImageTag('<img alt="a > b" src=x'), null, "a > inside quotes ends nothing");
 });
 
-test("a paste full of unclosed img tags is read in one pass, in linear time (COV2-OPUS-5)", () => {
-  for (const unit of ['<img "', "<img x='", "<img ", "<img x=", "<img a b "]) {
+test("a paste full of unclosed img tags, or of decorations, is read in one pass, in linear time (COV2-OPUS-5)", () => {
+  for (const unit of ['<img "', "<img x='", "<img ", "<img x=", "<img a b ", '<img width="1">', '<img class="emoji" alt=":x:">']) {
     const hostile = unit.repeat(Math.ceil(262_144 / unit.length));
     const start = performance.now();
     firstImageTag(hostile);

@@ -202,7 +202,7 @@ describe("pasted HTML", () => {
   });
 
   test("a large hostile clipboard is read in one pass", () => {
-    for (const html of ["<script>".repeat(100_000), "<script></script>".repeat(60_000), "<STYLE></STYLE>x".repeat(50_000), `<p ${"a ".repeat(500_000)}>`, "<div>".repeat(200_000), `<a href=${"x".repeat(1_000_000)}>`, "</p>".repeat(200_000), "<b>".repeat(50_000) + "</i>".repeat(50_000)]) {
+    for (const html of ["<script>".repeat(100_000), "<script></script>".repeat(60_000), "<STYLE></STYLE>x".repeat(50_000), `<p ${"a ".repeat(500_000)}>`, "<div>".repeat(200_000), `<a href=${"x".repeat(1_000_000)}>`, "</p>".repeat(200_000), "<b>".repeat(50_000) + "</i>".repeat(50_000), `<img width="1${" ".repeat(1_000_000)}x">`, `<img height="1${" ".repeat(1_000_000)}px x">`, `<span style="font-weight:a${" ".repeat(1_000_000)}b">x</span>`]) {
       const started = performance.now();
       wellFormed(clean(html));
       assert.ok(performance.now() - started < 2_000, `${html.slice(0, 20)}… took too long`);

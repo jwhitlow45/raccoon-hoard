@@ -1452,7 +1452,7 @@ const LONG_DESCRIPTION = `${"The harbor of Saltmere at dusk, lanterns along the 
 
 describe("narrow screens", () => {
   for (const size of [...WIDTHS, LAPTOP]) {
-    test(`a panoramic and a portrait picture, the chip, the image's bar, the description at its longest, Add an image, the adding state, and an image that isn't available with the held line fit at ${size.width} px`, async () => {
+    test(`a panoramic and a portrait picture, the chip, the image's bar, the description at its longest, Add an image, the adding and fetching states, and an image that isn't available with the held line fit at ${size.width} px`, async () => {
       assert.equal([...LONG_NAME].length, 40);
       assert.equal([...LONG_DESCRIPTION].length, 300);
       const dm = await signedUpAccount(server, { displayName: LONG_NAME });
@@ -1516,6 +1516,27 @@ describe("narrow screens", () => {
         await press(size, adding.getByRole("button", { name: "Cancel" }));
         await waitFor("the adding state gone", async () => (await adding.count()) === 0 || null);
         release();
+        await page.unrouteAll();
+
+        // A fetch held on its way: no picture, longer words, and Cancel (M4B4-FABLE-9).
+        let releaseFetch!: () => void;
+        const heldFetch = new Promise<void>((resolve) => (releaseFetch = resolve));
+        await page.route("**/images/fetch", async (route) => {
+          await heldFetch;
+          await route.continue().catch(() => undefined);
+        });
+        const quay = stub.picture("pictures.example.com", `/quay-${size.width}.png`, await picture(900, 300));
+        await press(size, editorOf(page).getByText("The harbor."));
+        await press(size, page.getByRole("button", { name: "Image", exact: true }));
+        await add.getByLabel("Or paste its address").fill(quay);
+        await press(size, add.getByRole("button", { name: "Add", exact: true }));
+        const fetching = editorOf(page).locator(".hoard-image-adding");
+        await fetching.waitFor();
+        assert.equal((await fetching.getByRole("status").textContent())?.trim(), "Fetching the image…");
+        await layoutOk(page, size, "fetching");
+        await press(size, fetching.getByRole("button", { name: "Cancel" }));
+        await waitFor("the fetching state gone", async () => (await fetching.count()) === 0 || null);
+        releaseFetch();
         await page.unrouteAll();
 
         await press(size, editorOf(page).getByText("The harbor."));

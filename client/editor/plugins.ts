@@ -394,17 +394,18 @@ export function addPictures(view: ViewLike, images: EditorImages, pictures: read
 }
 
 /**
- * A paste that ends in a block with no text, as an image or a divider,
- * with no line after it leaves that block selected, and the next key would
- * replace it. So an empty line goes after it, with the cursor in it, as an
- * image added on an empty line keeps the line below it (D-261211-25,
- * M4B3-FABLE-16). With a line after it, ProseMirror already puts the
- * cursor there.
+ * A paste can leave a block with no text selected, an image or a divider,
+ * the paste's own last block or one already after where it landed, and the
+ * next key would replace it. So the cursor goes to the next line of text
+ * after it (D-261212-5, M4B4-FABLE-2). With no line of text after it, an
+ * empty line goes after it, with the cursor in it, as an image added on an
+ * empty line keeps the line below it (D-261211-25, M4B3-FABLE-16).
  */
-function lineAfterPasted(state: EditorState): Transaction | null {
+function cursorAfterPasted(state: EditorState): Transaction | null {
   const { selection } = state;
   if (!(selection instanceof NodeSelection) || !selection.node.isBlock || !selection.node.isLeaf) return null;
-  if (Selection.findFrom(state.doc.resolve(selection.to), 1, true) !== null) return null;
+  const next = Selection.findFrom(state.doc.resolve(selection.to), 1, true);
+  if (next !== null) return state.tr.setSelection(next);
   const paragraph = state.schema.nodes.paragraph!;
   const $to = state.doc.resolve(selection.to);
   const index = $to.index();
@@ -429,7 +430,7 @@ export function pastePlugin(note: (words: string | null) => void, schema: Schema
   return new Plugin({
     key: new PluginKey("hoardPaste"),
     // Only a paste that put the cursor somewhere: one that adds pictures after the line leaves the selection where it was.
-    appendTransaction: (transactions, _old, state) => (transactions.some((tr) => tr.getMeta("paste") === true && tr.selectionSet) ? lineAfterPasted(state) : null),
+    appendTransaction: (transactions, _old, state) => (transactions.some((tr) => tr.getMeta("paste") === true && tr.selectionSet) ? cursorAfterPasted(state) : null),
     props: {
       clipboardParser: clipboardParser(schema),
       transformPastedHTML(html) {

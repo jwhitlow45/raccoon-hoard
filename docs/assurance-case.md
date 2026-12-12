@@ -1735,9 +1735,13 @@ network that the two stacks share.
   [tests](../server/images/fetch.test.ts),
   [route tests](../server/http/imageFetch.itest.ts)). In development,
   with no squid, each hop goes through a direct connection whose lookup
-  refuses the same addresses. docs/operations.md gives the host firewall
-  rule that keeps the egress bridge from the host's own addresses as a
-  required step ([operations.md](operations.md#images-by-address)), and an
+  refuses the same addresses. docs/operations.md gives three host firewall
+  rules on the egress bridge as a required step: one keeps it from the
+  host itself, one from private addresses, and one from any port Docker
+  publishes on the host's addresses, which Docker forwards rather than
+  delivers to the host
+  ([operations.md](operations.md#images-by-address),
+  [D-261212-4](design/m4b-images.md#15-decisions)), and an
   operator who wants no outbound fetches sets `IMAGE_FETCH=0`, which
   leaves the public port refusing everything and `cloudflare-dns.com` off
   the strict list ([D-261208-142](design/m4b-images.md#15-decisions)).
@@ -2263,8 +2267,8 @@ operator:
   resets passwords with the admin command and no address is ever
   confirmed.
 - **The egress proxy** as the app's only way out, with its strict port's
-  list kept to the hosts the server uses, and the host firewall rule for
-  its bridge while fetch by address is on
+  list kept to the hosts the server uses, and the three host firewall
+  rules for its bridge while fetch by address is on
   ([operations.md](operations.md#images-by-address)).
 - **Quotas** set for the server's disk.
 - **Backups**, with every copy that leaves the server encrypted, and a

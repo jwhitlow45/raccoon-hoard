@@ -13,8 +13,9 @@ import { dataImage } from "../lib/imageUpload.ts";
  * where it stood (`takeMarkers()`), and the editor adds its picture there
  * as a new image of this page's budget: a copy from another budget or
  * campaign read from its address, or a `data:` picture's bytes. An
- * address from anywhere else is fetched by the server in commit 4, and
- * until then it, and every other `src`, is dropped with words.
+ * `https:` address from anywhere else is fetched by the server while it
+ * fetches images by address, and dropped with words while it does not,
+ * as every other `src` is.
  */
 
 /** Where a pasted picture comes from. */

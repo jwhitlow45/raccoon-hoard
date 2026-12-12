@@ -556,6 +556,34 @@ describe("Add a cover, Move, Description and Undo", () => {
         await sleep(100);
         assert.equal(await sheet(page, "Move").count(), 0, "a cancelled upload's late answer opens nothing");
 
+        // The address field's refusal before sending, a fetch held on its way, and a fetch the server refuses (M4B4-FABLE-9).
+        const typed = add.getByLabel("Or paste its address");
+        await typed.fill("pictures.example.com/mira.png");
+        await press(size, add.getByRole("button", { name: "Add", exact: true }));
+        await add.getByText("Paste a whole address that starts with https://").waitFor();
+        await layoutOk(page, size, "address-refused");
+        let releaseFetch!: () => void;
+        const heldFetch = new Promise<void>((resolve) => (releaseFetch = resolve));
+        await page.route("**/images/fetch", async (route) => {
+          await heldFetch;
+          await route.continue().catch(() => undefined);
+        });
+        await typed.fill(stub.picture("pictures.example.com", `/mira-${size.width}.png`, await quarters(600, 800)));
+        await press(size, add.getByRole("button", { name: "Add", exact: true }));
+        await add.getByText("Fetching the image…").waitFor();
+        assert.equal(await add.locator("img").count(), 0, "the device never loads the address");
+        await layoutOk(page, size, "fetching");
+        await press(size, add.getByRole("button", { name: "Cancel" }));
+        await add.getByRole("button", { name: "Choose a picture" }).waitFor();
+        releaseFetch();
+        await page.unrouteAll();
+        await typed.fill("https://pictures.example.com/missing.png");
+        await press(size, add.getByRole("button", { name: "Add", exact: true }));
+        await add.getByText("That address didn't give an image the server could fetch. Download the image and upload it instead.").waitFor();
+        await layoutOk(page, size, "fetch-refused");
+        await sleep(100);
+        assert.equal(await sheet(page, "Move").count(), 0, "a cancelled fetch's late answer opens nothing");
+
         await add.locator('input[type="file"]').setInputFiles({ name: "mira.png", mimeType: "image/png", buffer: await quarters(900, 1200) });
         const move = sheet(page, "Move");
         await move.getByRole("button", { name: markerAt(50, 50) }).waitFor();

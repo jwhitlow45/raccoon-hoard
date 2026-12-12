@@ -324,6 +324,20 @@ test("text that ends in an image or a divider, pasted on the last line, leaves a
   paste(view, images, [node(p("Two")), node(img(1))], plugin);
   assert.deepEqual(types(view), ["paragraph One", "paragraph Two", "image", "paragraph Three"]);
   assert.ok(view.state.selection instanceof TextSelection);
+  // A paste just above an image or a divider already on the page, or two, leaves the cursor in the next line of text,
+  // with no line added, so the next key keeps them (D-261212-5, M4B4-FABLE-2).
+  for (const below of [[img(7)], [{ type: "horizontalRule" }], [img(7), img(8)]]) {
+    const { images: more } = imagesOf();
+    const plugged = pastePlugin(() => undefined, editorSchema, more);
+    const above = pastingView([p("One"), p(), ...below, p("Three")], 6, plugged);
+    paste(above, more, [node(p("Two")), node(img(1))], plugged);
+    const kept = below.map((b) => (b.type === "image" ? "image" : "horizontalRule"));
+    assert.deepEqual(types(above), ["paragraph One", "paragraph Two", "image", ...kept, "paragraph Three"], `nothing added above ${kept.join(", ")}`);
+    assert.ok(above.state.selection instanceof TextSelection, `a text cursor, not the ${kept[0]} selected`);
+    assert.equal(above.state.selection.$from.parent.textContent, "Three", "in the next line of text");
+    above.dispatch(above.state.tr.insertText("x"));
+    assert.deepEqual(types(above), ["paragraph One", "paragraph Two", "image", ...kept, "paragraph xThree"], `typing keeps ${kept.join(", ")}`);
+  }
   // An image the writer selected stays selected through a picture pasted alone after it, with no line put between.
   const selected = pastingView([p("One"), img(1)], 1, plugin);
   selected.dispatch(selected.state.tr.setSelection(NodeSelection.create(selected.state.doc, 5)));
