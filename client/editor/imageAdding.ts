@@ -85,7 +85,8 @@ export function imageAddingPlugin(): Plugin<State> {
       apply(tr, old) {
         const meta = tr.getMeta(KEY) as Meta | undefined;
         if (meta === undefined && !tr.docChanged && !tr.selectionSet) return old;
-        // A writer who edits or moves the cursor after a pick has moved on, so the picked image asks through its chip.
+        // A writer who edits or moves the cursor after a pick has moved on, so the picked image asks with its field open and
+        // without the focus, as a pasted one does.
         const movedOn = (tr.docChanged || tr.selectionSet) && meta?.placed !== true;
         const gone = new Set(meta?.remove ?? []);
         let entries: Entry[] = old.entries.filter((e) => !gone.has(e.adding.id)).map((e) => ({ adding: e.adding, pos: tr.mapping.map(e.pos, 1), focus: e.focus && !movedOn }));

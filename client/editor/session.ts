@@ -159,6 +159,20 @@ export class PageSession {
   /** Set while a handoff writes the copy: nothing goes meanwhile. */
   private handingOff = false;
 
+  /** Set from a handoff's start until this tab keeps the page again, if it does. */
+  private givingUp = false;
+
+  /**
+   * Whether this tab still edits the page through this session: false
+   * once a handoff began, unless the device refused it and this tab kept
+   * the page, and once the session ended. An image whose upload answers
+   * meanwhile is not placed, since nothing added then would reach a save
+   * or the tab taking the page over (D-261211-23, M4B3-OPUS-10).
+   */
+  live(): boolean {
+    return !this.disposed && !this.closed && !this.givingUp;
+  }
+
   /** Sends the save that is due, and sets a timer for the next one. */
   private pump(): void {
     clearTimeout(this.timer);
@@ -302,6 +316,13 @@ export class PageSession {
    * goes on. A tab that keeps no copy finishes its saves first instead.
    */
   async handOff(): Promise<boolean> {
+    this.givingUp = true;
+    const given = await this.giveUp();
+    if (!given) this.givingUp = false;
+    return given;
+  }
+
+  private async giveUp(): Promise<boolean> {
     const copy = this.opts.copy;
     if (!copy || copy.ended()) return this.finish();
     if (this.disposed) return true;

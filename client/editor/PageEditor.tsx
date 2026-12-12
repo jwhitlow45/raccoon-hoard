@@ -40,7 +40,7 @@ import { copyBody, discardCopy, keptBody, keptText, nodeOf, readCopy, takeUpCopy
 import { FormattingBar, type BarCover, type BarImage, type BarLinks } from "./FormattingBar.tsx";
 import { ImageAdding, imagesIn, isPlacement, placeAtCursor } from "./imageAdding.ts";
 import { ImageFacts } from "./imageFacts.ts";
-import { imageKit, leaveWords, takeWords, useImageQueue, useStopWhenNotEditing, type SurfaceImages } from "./imageKit.ts";
+import { editsNow, imageKit, leaveWords, takeWords, useImageQueue, useStopWhenNotEditing, type SurfaceImages } from "./imageKit.ts";
 import { imageExtension } from "./imageNode.tsx";
 import { MentionMenuView } from "./MentionMenuView.tsx";
 import { LinkView } from "./linkView.ts";
@@ -955,7 +955,7 @@ function EditorSurface({
             const e = editorRef.current;
             return e === null || e.isDestroyed ? null : e.view;
           },
-          editing: () => editingRef.current,
+          editing: () => editsNow(editingRef.current, sessionRef.current),
         },
         (words) => say(words),
       ),

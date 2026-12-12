@@ -406,7 +406,7 @@ describe("adding an image", () => {
       await page.keyboard.type("The harbor at dusk.");
       // The upload is held until the test lets it go, so the adding state can be seen.
       let release!: () => void;
-      const held = new Promise<void>((resolve) => (release = resolve));
+      let held = new Promise<void>((resolve) => (release = resolve));
       await page.route("**/pages/*/images", async (route) => {
         await held;
         await route.continue();
@@ -420,9 +420,10 @@ describe("adding an image", () => {
       release();
       await editorOf(page).locator(".hoard-image-picture").waitFor();
       assert.equal(await adding.count(), 0, "the adding state goes once the image is placed");
-      // The description is asked at once, under the image, and takes the focus.
+      // The description is asked at once, under the image, and takes the focus (D-261211-22, M4B3-FABLE-20).
       const field = page.getByLabel("Describe this image for someone who can't see it");
       await field.waitFor();
+      await waitFor("the description focused", () => field.evaluate((el) => (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement === el) || null);
       assert.equal(await field.getAttribute("placeholder"), "A rusted key on a velvet cushion");
       await field.fill("The harbor of Saltmere at dusk");
       await page.getByRole("button", { name: "Save", exact: true }).click();
@@ -439,6 +440,20 @@ describe("adding an image", () => {
       await saved(page);
       assert.deepEqual(await storedImages(made.id), []);
       assert.deepEqual(await uses(made.id), []);
+      // A writer who types while a picked picture uploads has moved on: it lands with its field open, without the focus,
+      // and the typing goes on in the text (D-261211-22, M4B3-FABLE-20).
+      held = new Promise<void>((resolve) => (release = resolve));
+      await choose(page, { name: "quay.png", mimeType: "image/png", buffer: await picture(320, 240) });
+      await adding.waitFor();
+      await waitFor("the text focused", () => editorOf(page).evaluate((el) => (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement === el) || null);
+      await page.keyboard.type(" Still typing.");
+      release();
+      await field.waitFor();
+      await editorOf(page).locator(".hoard-image-picture").waitFor();
+      assert.equal(await field.evaluate((el) => (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement === el), false, "the field does not take the focus");
+      assert.equal(await editorOf(page).evaluate((el) => (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement === el), true, "the text keeps it");
+      await page.keyboard.type(" More.");
+      await editorOf(page).getByText("Still typing. More.", { exact: false }).waitFor();
     } finally {
       await done(context);
     }

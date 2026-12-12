@@ -170,6 +170,17 @@ function gifFrames(bytes: Uint8Array): number {
   return frames;
 }
 
+/** How many first bytes name a picture's format for `animated()`: an AVIF's `ftyp` brand starts at byte 8. */
+const ANIMATION_HEAD_BYTES = 16;
+
+/** Whether a picture's first bytes name a format that can animate: GIF, PNG, WebP, or a box format such as AVIF. */
+function mayAnimate(head: Uint8Array): boolean {
+  if (head.length >= 4 && fourcc(head, 0) === "GIF8") return true;
+  if (head.length >= 8 && head[0] === 0x89 && fourcc(head, 1) === "PNG\r") return true;
+  if (head.length >= 12 && fourcc(head, 0) === "RIFF" && fourcc(head, 8) === "WEBP") return true;
+  return head.length >= 8 && fourcc(head, 4) === "ftyp";
+}
+
 /**
  * Whether a picture is animated, read from its bytes: a GIF of more than
  * one frame, a PNG with `acTL` before its pixels, a WebP whose `VP8X`
@@ -178,6 +189,8 @@ function gifFrames(bytes: Uint8Array): number {
  * the editor says so as the server does (M4B3-FABLE-14).
  */
 export async function animated(file: Blob): Promise<boolean> {
+  // A phone's JPEG, drawn down, is the common case: its first bytes say it cannot animate, so the rest is never read.
+  if (!mayAnimate(new Uint8Array(await file.slice(0, ANIMATION_HEAD_BYTES).arrayBuffer()))) return false;
   const bytes = new Uint8Array(await file.arrayBuffer());
   if (bytes.length >= 13 && fourcc(bytes, 0) === "GIF8") return gifFrames(bytes) > 1;
   if (bytes.length >= 8 && bytes[0] === 0x89 && fourcc(bytes, 1) === "PNG\r") {

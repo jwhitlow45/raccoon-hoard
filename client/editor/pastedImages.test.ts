@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Editor } from "@tiptap/core";
 import { Fragment, Slice, type Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { EditorState, TextSelection, type Transaction } from "@tiptap/pm/state";
+import { EditorState, NodeSelection, TextSelection, type Transaction } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import { editorSchema } from "#shared/editor/schema.ts";
 import { EDITOR_WORDS } from "../lib/editorWords.ts";
@@ -67,13 +67,19 @@ const types = (view: View) => view.state.doc.content.content.map((n) => (n.type.
 const file = (name: string, type: string) => new File([new Uint8Array([1, 2, 3])], name, { type });
 const node = (json: unknown) => editorSchema.nodeFromJSON(json);
 
-/** A paste of HTML through the paste plugin's own handler, and ProseMirror's paste of the slice when the handler leaves it. */
-function paste(view: View, images: EditorImages, content: ProseMirrorNode[]): void {
+/**
+ * A paste of HTML through the paste plugin's own handler, and ProseMirror's paste of the slice when the handler leaves
+ * it, as prosemirror-view's `doPaste()` makes it: a slice of one closed node put in with `replaceSelectionWith()`, any
+ * other with `replaceSelection()`, marked as a paste.
+ */
+function paste(view: View, images: EditorImages, content: ProseMirrorNode[], plugin = pastePlugin(() => undefined, editorSchema, images)): void {
   const slice = new Slice(Fragment.fromArray(content), 0, 0);
-  const plugin = pastePlugin(() => undefined, editorSchema, images);
   const clipboardData = { files: [], getData: (type: string) => (type === "text/html" ? "<p>pasted</p>" : "") };
   const handled = plugin.props.handlePaste!.call(plugin, view as unknown as EditorView, { clipboardData } as unknown as ClipboardEvent, slice);
-  if (handled !== true) view.dispatch(view.state.tr.replaceSelection(slice));
+  if (handled === true) return;
+  const single = content.length === 1 ? content[0]! : null;
+  const tr = single ? view.state.tr.replaceSelectionWith(single, false) : view.state.tr.replaceSelection(slice);
+  view.dispatch(tr.scrollIntoView().setMeta("paste", true).setMeta("uiEvent", "paste"));
 }
 
 /** The names of the nodes that hold document position `pos`, from the document down. */
@@ -252,6 +258,50 @@ test("a list of a picture pasted keeps its list, the picture added in its item, 
   assert.ok(!types(view).includes("image"), "no image outside it");
   assert.equal(added[0]!.length, 1);
   assert.ok(holders(view, added[0]![0]!.place.pos).includes("listItem"), "the picture is added in its item");
+});
+
+/** A view whose state runs the paste plugin's own `appendTransaction`, as the editor's does, with the cursor at `cursor`. */
+function pastingView(content: unknown[], cursor: number, plugin: ReturnType<typeof pastePlugin>): View {
+  let state = EditorState.create({ schema: editorSchema, doc: node({ type: "doc", content }), plugins: [imageAddingPlugin(), plugin] });
+  state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, cursor)));
+  const view = {
+    dispatches: 0,
+    get state() {
+      return state;
+    },
+    dispatch(tr: Transaction) {
+      view.dispatches++;
+      state = state.apply(tr);
+    },
+  };
+  return view;
+}
+
+test("text that ends in an image or a divider, pasted on the last line, leaves an empty line after it with the cursor there, so the next key types rather than replacing it (M4B3-FABLE-16)", () => {
+  for (const end of [node(img(1)), node({ type: "horizontalRule" })]) {
+    const { images } = imagesOf();
+    const plugin = pastePlugin(() => undefined, editorSchema, images);
+    const view = pastingView([p("One"), p()], 6, plugin);
+    paste(view, images, [node(p("Two")), end], plugin);
+    const name = end.type.name;
+    assert.deepEqual(types(view), ["paragraph One", "paragraph Two", name, "paragraph"], `a line after the ${name}`);
+    assert.ok(view.state.selection instanceof TextSelection, `a text cursor, not the ${name} selected`);
+    assert.equal(view.state.selection.$from.parent, view.state.doc.lastChild, "in the line after it");
+    view.dispatch(view.state.tr.insertText("x"));
+    assert.deepEqual(types(view), ["paragraph One", "paragraph Two", name, "paragraph x"], `typing keeps the ${name}`);
+  }
+  // With a line after it, the cursor goes to that line as ProseMirror puts it, and no line is added.
+  const { images } = imagesOf();
+  const plugin = pastePlugin(() => undefined, editorSchema, images);
+  const view = pastingView([p("One"), p(), p("Three")], 6, plugin);
+  paste(view, images, [node(p("Two")), node(img(1))], plugin);
+  assert.deepEqual(types(view), ["paragraph One", "paragraph Two", "image", "paragraph Three"]);
+  assert.ok(view.state.selection instanceof TextSelection);
+  // An image the writer selected stays selected through a picture pasted alone after it, with no line put between.
+  const selected = pastingView([p("One"), img(1)], 1, plugin);
+  selected.dispatch(selected.state.tr.setSelection(NodeSelection.create(selected.state.doc, 5)));
+  paste(selected, images, [node(img(2))], plugin);
+  assert.deepEqual(types(selected), ["paragraph One", "image", "image"]);
 });
 
 test("the body's 100 count the images on their way for a paste of copies kept by their IDs (M4B3-ASTRA-03, M4B3-OPUS-04)", () => {

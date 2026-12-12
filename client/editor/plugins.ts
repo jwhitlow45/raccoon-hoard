@@ -1,6 +1,6 @@
 import { combineTransactionSteps, Extension, getChangedRanges } from "@tiptap/core";
 import { DOMParser, Fragment, Slice, type Mark, type Node as ProseMirrorNode, type Schema } from "@tiptap/pm/model";
-import { Plugin, PluginKey, type EditorState, type Transaction } from "@tiptap/pm/state";
+import { NodeSelection, Plugin, PluginKey, Selection, TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { dropPoint, ReplaceAroundStep, ReplaceStep } from "@tiptap/pm/transform";
 import type { EditorView } from "@tiptap/pm/view";
 import { BODY_MAX_DEPTH, BODY_MAX_IMAGES, checkBody } from "#shared/editor/check.ts";
@@ -385,6 +385,26 @@ export function addPictures(view: ViewLike, images: EditorImages, pictures: read
 }
 
 /**
+ * A paste that ends in a block with no text, as an image or a divider,
+ * with no line after it leaves that block selected, and the next key would
+ * replace it. So an empty line goes after it, with the cursor in it, as an
+ * image added on an empty line keeps the line below it (D-261211-25,
+ * M4B3-FABLE-16). With a line after it, ProseMirror already puts the
+ * cursor there.
+ */
+function lineAfterPasted(state: EditorState): Transaction | null {
+  const { selection } = state;
+  if (!(selection instanceof NodeSelection) || !selection.node.isBlock || !selection.node.isLeaf) return null;
+  if (Selection.findFrom(state.doc.resolve(selection.to), 1, true) !== null) return null;
+  const paragraph = state.schema.nodes.paragraph!;
+  const $to = state.doc.resolve(selection.to);
+  const index = $to.index();
+  if (!$to.parent.canReplaceWith(index, index, paragraph)) return null;
+  const tr = state.tr.insert(selection.to, paragraph.create());
+  return tr.setSelection(TextSelection.create(tr.doc, selection.to + 1));
+}
+
+/**
  * Paste (section 5.4): HTML cut to what the schema reads
  * (shared/editor/pastedHtml.ts says why), then through ProseMirror's
  * parser into the schema, text without HTML as Markdown, Ctrl+Shift+V as
@@ -399,6 +419,8 @@ export function pastePlugin(note: (words: string | null) => void, schema: Schema
   let failed = false;
   return new Plugin({
     key: new PluginKey("hoardPaste"),
+    // Only a paste that put the cursor somewhere: one that adds pictures after the line leaves the selection where it was.
+    appendTransaction: (transactions, _old, state) => (transactions.some((tr) => tr.getMeta("paste") === true && tr.selectionSet) ? lineAfterPasted(state) : null),
     props: {
       clipboardParser: clipboardParser(schema),
       transformPastedHTML(html) {
@@ -428,8 +450,6 @@ export function pastePlugin(note: (words: string | null) => void, schema: Schema
       },
       handlePaste(view, event, slice) {
         const data = event.clipboardData;
-        // Image files with no text, as a screenshot or a browser's Copy image, which may hold the picture's address as
-        // HTML too: the file's bytes are what is added.
         const files = imageFiles(data?.files);
         // Image files with no text or with no HTML count as files (D-261211-24): a file copied in Finder carries its name
         // as text and no HTML, a browser's Copy image the reverse, while a word processor's picture comes with both.

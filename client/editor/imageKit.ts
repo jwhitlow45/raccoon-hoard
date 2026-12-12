@@ -30,6 +30,16 @@ export type KitEditor = {
   editing(): boolean;
 };
 
+/**
+ * Whether an editor edits its page now, for its kit: editable, with a
+ * save session that is still live, so an answer that lands during a
+ * handoff, before the render that makes the editor read only, places
+ * nothing (M4B3-OPUS-10).
+ */
+export function editsNow(editable: boolean, session: { live(): boolean } | null): boolean {
+  return editable && session !== null && session.live();
+}
+
 /** An image to add's picture while it is on its way: a `blob:` address of the device's bytes, revoked when it ends, or an image's own address. */
 function pictureOf(source: ImageSource): { url: string; blob: boolean } {
   if (source.kind === "copy") return { url: imageAddress(source.campaign, source.id, "phone", null), blob: false };

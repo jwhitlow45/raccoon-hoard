@@ -2,14 +2,18 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { EditorState, TextSelection, type Transaction } from "@tiptap/pm/state";
 import type { ImageFacts as Facts } from "#shared/images.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
 import { ImageAdds } from "../lib/imageAdds.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
+import type { WriteResult } from "../lib/deviceStore.ts";
+import type { PageCopy } from "../lib/pageCopy.ts";
 import { addingIds, imageAddingPlugin } from "./imageAdding.ts";
 import { ImageFacts } from "./imageFacts.ts";
-import { imageKit, leaveWords, takeWords, useImageQueue, useStopWhenNotEditing } from "./imageKit.ts";
+import { editsNow, imageKit, leaveWords, takeWords, useImageQueue, useStopWhenNotEditing } from "./imageKit.ts";
+import { PageSession } from "./session.ts";
 
 /*
  * One editor's images over its life (docs/design/m4b-images.md, sections
@@ -136,6 +140,62 @@ test("an answer that lands while the tab edits places the image, and a picked on
   assert.equal(run.placed(), 1);
   assert.deepEqual(run.kit.deps.asks.get(ID), { focus: true });
   assert.deepEqual(run.notes, []);
+});
+
+/**
+ * A page's save session with a copy on the device whose write during a
+ * handoff waits until the test answers it. The browser's connection and
+ * visibility are stood in for, since the session listens to both.
+ */
+function handingSession() {
+  const quiet = () => undefined;
+  const g = globalThis as Record<string, unknown>;
+  g.addEventListener ??= quiet;
+  g.removeEventListener ??= quiet;
+  g.document ??= { visibilityState: "visible", addEventListener: quiet, removeEventListener: quiet };
+  const writes: Array<(result: WriteResult) => void> = [];
+  const copy = {
+    state: () => "none",
+    ended: () => false,
+    edited: quiet,
+    carries: quiet,
+    knows: () => false,
+    answered: quiet,
+    keptMine: quiet,
+    end: quiet,
+    flush: () => new Promise<WriteResult>((resolve) => writes.push(resolve)),
+  } as unknown as PageCopy<ProseMirrorNode>;
+  const doc = editorSchema.nodeFromJSON({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "One" }] }] });
+  const session = new PageSession({ rev: 1, doc, signedIn: () => true, signedOut: quiet, send: () => new Promise(() => undefined), copy });
+  return { session, writes };
+}
+
+test("an answer that lands while a handoff writes the device's copy places nothing and says the upload was interrupted, and one after the device refused the handoff places its image (M4B3-OPUS-10)", async () => {
+  const { session, writes } = handingSession();
+  const run = kitOf(() => editsNow(true, session));
+  assert.equal(session.live(), true);
+  const handing = session.handOff();
+  assert.equal(session.live(), false, "from the handoff's start, before the render that makes the editor read only");
+  run.answers[0]!(facts);
+  await delay(10);
+  assert.equal(run.placed(), 0, "nothing lands in a document no save carries");
+  assert.deepEqual(addingIds(run.view.state), []);
+  assert.deepEqual(run.notes, [IMAGE_WORDS.interrupted]);
+  // The device refused the copy's write, so this tab keeps the page and goes on.
+  writes[0]!("refused");
+  assert.equal(await handing, false);
+  assert.equal(session.live(), true);
+  run.kit.editorImages.add(run.view, run.view.state.tr, [{ place: { pos: 5 }, source: { kind: "file", file: new Blob(["y"], { type: "image/png" }) }, alt: "", focus: false }]);
+  run.answers[1]!(facts);
+  await delay(10);
+  assert.equal(run.placed(), 1);
+  // A handoff the device took ends the session, and nothing places after it.
+  const again = session.handOff();
+  writes[1]!("ok");
+  assert.equal(await again, true);
+  assert.equal(session.live(), false);
+  assert.equal(editsNow(true, null), false);
+  assert.equal(editsNow(false, session), false);
 });
 
 test("words an editor leaves as it goes reach the next editor of the same page once, and only a moment after (D-261211-23)", () => {

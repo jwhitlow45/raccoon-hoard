@@ -326,6 +326,23 @@ describe("an animated picture", () => {
     assert.equal(await animated(new Blob([])), false);
   });
 
+  test("reads only a picture's first bytes when they name a format that cannot animate, as a phone's JPEG, and the whole of one that can (M4B3-FABLE-19)", async () => {
+    /** A picture that counts how often it is read whole. A slice of it is a plain Blob, so its reads are not counted. */
+    class Counted extends Blob {
+      whole = 0;
+      override async arrayBuffer(): Promise<ArrayBuffer> {
+        this.whole++;
+        return super.arrayBuffer();
+      }
+    }
+    const jpeg = new Counted([await sharp({ create: { width: 64, height: 48, channels: 3, background: "#123" } }).jpeg().toBuffer()]);
+    assert.equal(await animated(jpeg), false);
+    assert.equal(jpeg.whole, 0, "a JPEG is never read whole");
+    const moving = new Counted([await animatedGif()]);
+    assert.equal(await animated(moving), true);
+    assert.equal(moving.whole, 1, "a GIF is read whole to count its frames");
+  });
+
   test("sent as a drawing answers as a still, as the server answers one it read, and one sent as it is keeps the server's answer", async () => {
     const gif = new Blob([await animatedGif()], { type: "image/gif" });
     const drawn = new Blob([new Uint8Array([1])], { type: "image/png" });
