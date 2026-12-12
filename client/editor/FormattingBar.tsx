@@ -33,7 +33,7 @@ export type BarLinks = { view: LinkView; calls: LinkCalls; canCreate: boolean; a
  * **Image** is off and says why, and what a picked file does, which
  * answers the words that refuse it before it is sent, or null.
  */
-export type BarImage = { open: boolean; setOpen: (open: boolean) => void; offline: boolean; offlineNote: () => void; choose: (file: File) => string | null };
+export type BarImage = { open: boolean; setOpen: (open: boolean) => void; offline: boolean; offlineNote: () => void; choose: (file: File) => string | null; address: ((address: string) => string | null) | null };
 
 /*
  * The formatting bar (docs/design/m3-pages.md, sections 5.4 and 8,
@@ -141,7 +141,7 @@ export function FormattingBar({ editor, narrow, focused, links, image = null, co
         }}
       >
         {showLink && <LinkRow editor={editor} href={state.link ? state.href : ""} handle={state.pageLink ? state.handle : null} links={links} editing={linkOpen} close={() => setLinkOpen(false)} edit={() => setLinkOpen(true)} />}
-        {image?.open && <AddImage close={() => image.setOpen(false)} choose={image.choose} />}
+        {image?.open && <AddImage close={() => image.setOpen(false)} choose={image.choose} address={image.address} />}
         {state.table && <TableRow editor={editor} />}
         <div style={iconRow}>
           <BarButton icon="undo-2" label="Undo" beside={narrow} disabled={!state.canUndo} onMouseDown={keep} onClick={() => editor.chain().focus().undo().run()} />

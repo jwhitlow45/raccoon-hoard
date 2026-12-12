@@ -5,8 +5,19 @@
  * boundary.
  */
 
-/** The most bytes an upload's body may hold, by its `Content-Length` and as it streams (section 7). */
+/** The most bytes an upload's body may hold, by its `Content-Length` and as it streams (section 7). A fetched image's body is held to the same. */
 export const IMAGE_UPLOAD_MAX_BYTES = 10 * 1_048_576;
+
+/** The longest address the server fetches an image from, in characters (section 5.5). */
+export const IMAGE_FETCH_URL_MAX = 2_048;
+
+/**
+ * `POST .../pages/:pageId/images/fetch`'s body (section 5.5): the address
+ * of a picture elsewhere, `https:` on the default port, which the server
+ * fetches through its egress proxy and adds as an upload's bytes are
+ * added. It answers as the upload does, `ImageAnswer`.
+ */
+export type ImageFetchBody = { url: string };
 
 /**
  * The three files an image may have: the full one at most 2,048 px on its
@@ -108,3 +119,6 @@ export type ImageCap = "dms" | "player";
 
 /** The hourly limit an upload's refusal names, as `limit` beside `429 rate_limited`. */
 export const IMAGE_LIMIT = "images:new";
+
+/** The hourly limit on fetches by address a refusal names beside `images:new` (section 7). */
+export const IMAGE_FETCH_LIMIT = "images:fetch";

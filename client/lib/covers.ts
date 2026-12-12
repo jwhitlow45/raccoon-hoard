@@ -126,7 +126,7 @@ export class Covers {
       return facts;
     } catch (err) {
       if (abort.signal.aborted || !this.#stands()) return null;
-      this.#set({ error: imageRefusalWords(err) });
+      this.#set({ error: imageRefusalWords(err, source.kind === "address") });
       this.#settle(err);
       return null;
     } finally {

@@ -1,3 +1,4 @@
+import { cleanDescription } from "../pages.ts";
 import { cleanSliceData } from "./check.ts";
 
 /*
@@ -16,6 +17,8 @@ import { cleanSliceData } from "./check.ts";
  * `em`. Its output's every tag is one this writes, and its text and
  * attribute values are escaped, so however the input is formed, nothing
  * else reaches the parser. The schema still decides what the paste becomes.
+ * An outside picture that is a decoration, an emoji or a small icon,
+ * becomes its description's text (`isDecoration()`).
  * It reads the clipboard in one pass, however large or hostile, so a paste
  * of many tags or attributes cannot stall the tab.
  */
@@ -91,6 +94,11 @@ type Tag = { kind: "start"; name: string; attrs: Map<string, string>; selfClosin
 /** Escapes text for the content of an element. */
 function escapeText(text: string): string {
   return text.replace(BARE_AMP, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/** Escapes plain text the cleaner wrote itself, every `&` included, since it holds no reference left to keep. */
+function escapeAll(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
 /** Escapes an attribute's value for a double-quoted attribute. An entity stays, so `?a=1&amp;b=2` keeps its meaning. */
@@ -176,6 +184,54 @@ function styleMarks(style: string): { bold: boolean | null; italic: boolean | nu
   return { bold, italic };
 }
 
+/** The most pixels a side of a decoration declares (Appendix C). */
+const DECORATION_PX = 48;
+const EMOJI_CLASSES = new Set(["emoji", "emojione", "twemoji", "c-emoji", "wp-smiley"]);
+const EMOJI_ATTRIBUTES = ["data-emoji", "data-emoji-id", "data-emoji-name", "data-stringify-emoji"];
+const EMOJI_ALT = /^:[A-Za-z0-9_+-]{1,64}:$/;
+
+/** Whether a declared width or height is a decoration's: at most 48, in pixels or with no unit. */
+function smallSide(value: string | null | undefined): boolean {
+  if (value === null || value === undefined) return false;
+  const side = /^\s*(\d+(?:\.\d+)?)\s*(?:px)?\s*$/i.exec(entities(value));
+  return side !== null && Number(side[1]) <= DECORATION_PX;
+}
+
+/**
+ * Whether an outside `img` is a decoration, an emoji or an icon rather
+ * than a picture (docs/design/m4b-images.md, section 5.6, D-261208-134,
+ * Appendix C's markers): a declared width or height of at most 48 px, an
+ * `alt` of the `:name:` form, an emoji's class, `data-type` or
+ * `data-stringify-type`, or one of the emoji data attributes. Hoard's own
+ * copy of an image is never one. A decoration becomes its `alt` text in
+ * place, so a chat app's emoji neither splits its paragraph nor spends a
+ * fetch. `attr` reads an attribute's value as written, or null.
+ */
+export function isDecoration(attr: (name: string) => string | null | undefined): boolean {
+  if (attr("data-hoard-image") != null) return false;
+  if (smallSide(attr("width")) || smallSide(attr("height"))) return true;
+  const alt = attr("alt");
+  if (alt != null && EMOJI_ALT.test(entities(alt).trim())) return true;
+  const classes = (attr("class") ?? "").toLowerCase().split(/\s+/);
+  if (classes.some((c) => EMOJI_CLASSES.has(c))) return true;
+  for (const name of ["data-type", "data-stringify-type"]) if (entities(attr(name) ?? "").trim().toLowerCase() === "emoji") return true;
+  return EMOJI_ATTRIBUTES.some((name) => attr(name) != null);
+}
+
+/**
+ * The text of an attribute's value with its character references
+ * decoded: numeric ones, and the named ones a description needs. Another
+ * named reference stays as written, and the parser reads it.
+ */
+function entities(value: string): string {
+  return value.replace(/&(#[xX][0-9a-fA-F]{1,6}|#[0-9]{1,7}|amp|lt|gt|quot|apos|nbsp);/g, (whole, ref: string) => {
+    const named: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0" };
+    if (!ref.startsWith("#")) return named[ref] ?? whole;
+    const code = ref[1] === "x" || ref[1] === "X" ? Number.parseInt(ref.slice(2), 16) : Number.parseInt(ref.slice(1), 10);
+    return Number.isInteger(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+  });
+}
+
 /** An open element: its tag, what it wrote that its end tag closes, innermost last, and the pictures that follow its end. */
 type Open = { name: string; closes: string[]; after: string };
 
@@ -240,6 +296,11 @@ export function cleanPastedHtml(html: string): { html: string } {
       }
       if (DROPPED.has(tag.name)) {
         if (!tag.selfClosing) dropping = { name: tag.name, depth: 1 };
+        continue;
+      }
+      // A decoration is its description, cleaned as one is, where it stood in the line.
+      if (tag.name === "img" && isDecoration((name) => tag.attrs.get(name))) {
+        out += escapeAll(cleanDescription(entities(tag.attrs.get("alt") ?? "")));
         continue;
       }
       const kept = open.length < MAX_OPEN ? KEPT.get(tag.name) : undefined;

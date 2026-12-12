@@ -1,14 +1,15 @@
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ApiErrorCode } from "#shared/apiErrors.ts";
-import { IMAGE_UPLOAD_MAX_BYTES, IMAGE_SIZES, type ImageAnswer, type ImageSize } from "#shared/images.ts";
+import { IMAGE_FETCH_URL_MAX, IMAGE_UPLOAD_MAX_BYTES, IMAGE_SIZES, type ImageAnswer, type ImageSize } from "#shared/images.ts";
 import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
-import { HttpError, requireBoundSession, requireSession } from "../auth/http.ts";
+import { HttpError, parseBody, requireBoundSession, requireSession } from "../auth/http.ts";
 import { requireMember } from "../campaigns/membership.ts";
 import { isUuid } from "../campaigns/scope.ts";
 import { ImageError, PIPELINE_CODES } from "../images/errors.ts";
 import { ImageFileMissing, sendImage } from "../images/serve.ts";
 import type { Images } from "../images/upload.ts";
 import { projectImage } from "../pages/project.ts";
+import { z } from "zod";
 import type { AuthDeps } from "./deps.ts";
 import { pageIdOf } from "./pagePaths.ts";
 import { previewOf, withViewer } from "./preview.ts";
@@ -24,6 +25,11 @@ import { previewOf, withViewer } from "./preview.ts";
  *   RaccoonVTT's does. SVG is refused before a byte is read, and every
  *   refusal before the body was read closes the connection through the
  *   app's own hook (server/app.ts), so Node never drains the rest.
+ * - `POST /api/campaigns/:id/pages/:pageId/images/fetch` takes `{url}`, an
+ *   image's address, which the server fetches through the egress proxy's
+ *   public port and adds as the upload adds its bytes (section 5.5), or
+ *   answers `403 fetch_off` while IMAGE_FETCH is 0. Nothing of the address
+ *   is stored or logged.
  * - `GET /api/campaigns/:id/images/:imageId/:size` serves the full, the
  *   phone or the small file to a member who reads the image under I, through
  *   `withViewer()`, so a DM's `preview` query reads as its viewer, and
@@ -42,6 +48,23 @@ export const IMAGE_ROUTE = "/api/campaigns/:id/images/:imageId/:size";
 
 /** The upload route as Fastify names it. */
 export const UPLOAD_ROUTE = "/api/campaigns/:id/pages/:pageId/images";
+
+/** The fetch route as Fastify names it. */
+export const FETCH_ROUTE = "/api/campaigns/:id/pages/:pageId/images/fetch";
+
+/** The codes the `image refused` line names for a fetch: the pipeline's and the fetch's own (Appendix E). */
+const FETCH_LOGGED: ReadonlySet<ApiErrorCode> = new Set([...PIPELINE_CODES, "bad_url", "fetch_failed", "too_large"]);
+
+/**
+ * A fetch's body: one address, the only field, as a string. Its length is
+ * held well above the address's own 2,048 characters, which
+ * `validateImageUrl()` checks with the rest of its rules, so the answer to a
+ * long address is `bad_url` like any other.
+ */
+const FetchBody = z.object({ url: z.string().max(4 * IMAGE_FETCH_URL_MAX) }).strict();
+
+/** The body limit of the fetch route: an address and its JSON, nowhere near the everyday limit. */
+const FETCH_BODY_LIMIT = 16 * 1024;
 
 /** A request's media type, without its parameters, in lower case. */
 function mediaType(req: FastifyRequest): string {
@@ -109,6 +132,31 @@ export async function registerImageRoutes(app: FastifyInstance, deps: AuthDeps, 
         throw err;
       }
     });
+  });
+
+  // Section 5.5: steps 1 to 4 of the upload with a fetch slot, then the address checked and fetched, then 6 to 10.
+  app.post(FETCH_ROUTE, { bodyLimit: FETCH_BODY_LIMIT }, async (req, reply): Promise<ImageAnswer> => {
+    const ids: { campaignId?: string; pageId?: string; accountId?: string } = {};
+    // A client that goes away while its fetch or decode runs spends no more of either.
+    const gone = new AbortController();
+    reply.raw.once("close", () => {
+      if (!reply.raw.writableEnded) gone.abort();
+    });
+    try {
+      const campaign = campaignOf(req);
+      const pageId = pageIdOf(req);
+      const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
+      if (deps.config.IMAGE_FETCH !== "1") throw new ImageError(403, "fetch_off");
+      const { url } = parseBody(FetchBody, req.body);
+      const actor = { account: session.accountId, campaign };
+      Object.assign(ids, { campaignId: campaign, pageId, accountId: session.accountId });
+      const added = await images.fetch({ actor, pageId, url, log: req.log, signal: gone.signal });
+      req.log.info({ ...ids, imageId: added.facts.id, bytes: added.bytes, fetched: true, reused: added.reused }, "image added");
+      return { image: added.facts };
+    } catch (err) {
+      if (err instanceof ImageError && FETCH_LOGGED.has(err.code) && ids.accountId !== undefined) req.log.info({ ...ids, code: err.code }, "image refused");
+      throw err;
+    }
   });
 
   await app.register(async (r) => {

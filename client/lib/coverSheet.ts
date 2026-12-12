@@ -36,6 +36,8 @@ export type SheetState = {
   picked: Picked | null;
   /** The device's own copy of a picture on its way, dimmed under "Uploading…", revoked once nothing shows it. */
   blob: string | null;
+  /** Whether the picture on its way is one the server fetches from its address, which the sheet says as "Fetching the image…". */
+  fetching: boolean;
   /** Why the last pick or paste added nothing, in words, beside the cover's own refusals. */
   said: string | null;
 };
@@ -69,7 +71,7 @@ export class CoverSheetFlow {
 
   constructor(deps: SheetDeps, open: SheetStep, cover: PageCover | null) {
     this.#deps = deps;
-    this.#state = { view: open.step, picked: open.step !== "choose" && cover !== null ? { ...cover } : null, blob: null, said: null };
+    this.#state = { view: open.step, picked: open.step !== "choose" && cover !== null ? { ...cover } : null, blob: null, fetching: false, said: null };
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -180,7 +182,7 @@ export class CoverSheetFlow {
   async #upload(source: ImageSource, alt: string, preview: Blob | null): Promise<void> {
     const stands = this.#begin();
     this.#deps.covers().dismiss();
-    this.#set({ view: "uploading", said: null, blob: preview === null ? null : this.#deps.blobs.make(preview) });
+    this.#set({ view: "uploading", fetching: source.kind === "address", said: null, blob: preview === null ? null : this.#deps.blobs.make(preview) });
     const facts = await this.#deps.covers().upload(source);
     if (!stands()) return;
     if (facts === null) return this.#set({ view: "choose", blob: null });

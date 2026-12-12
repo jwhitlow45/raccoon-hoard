@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { AddressField } from "../components/AddressField.tsx";
 import { Button } from "../components/Button.tsx";
 import { PICKER_TYPES } from "../lib/imageUpload.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
 import { color, font, leading, radius, space, weight } from "../lib/theme.ts";
 
 /*
- * **Add an image** (docs/design/m4b-images.md, sections 5.6 and 8,
+ * **Add an image** (docs/design/m4b-images.md, sections 5.5, 5.6 and 8,
  * Appendix C): **Choose a picture**, which opens the device's picker, the
- * types and the size it takes, and **Cancel**. A sheet from the bottom on
- * a phone and a tablet, and a row under the formatting bar from 1,024 px,
- * as the link field is. Words that refuse a file before it is sent show
- * here. Commit 4 adds **Or paste its address** with **Add** below the
- * picker, where `children` stands.
+ * types and the size it takes, **Or paste its address** with **Add**
+ * while the server fetches images by address, and **Cancel**. A sheet from
+ * the bottom on a phone and a tablet, and a row under the formatting bar
+ * from 1,024 px, as the link field is. Words that refuse a file or an
+ * address before it is sent show here.
  */
 
 /** Where Add an image stops being a sheet and sits under the bar (section 8). */
@@ -31,9 +32,10 @@ export function usePopover(): boolean {
 /**
  * Add an image's content. `choose` takes the file picked and answers the
  * words that refuse it before it is sent, or null when it went on its way,
- * and Add an image closes.
+ * and Add an image closes. `address` does the same for an address, and is
+ * null while the server fetches none, which hides the field.
  */
-export function AddImage({ close, choose, children }: { close: () => void; choose: (file: File) => string | null; children?: ReactNode }) {
+export function AddImage({ close, choose, address = null, children }: { close: () => void; choose: (file: File) => string | null; address?: ((address: string) => string | null) | null; children?: ReactNode }) {
   const popover = usePopover();
   const input = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
@@ -49,6 +51,15 @@ export function AddImage({ close, choose, children }: { close: () => void; choos
       <p id="add-image-hint" role={error ? "status" : undefined} style={{ margin: 0, fontSize: font.small, lineHeight: leading.body, color: error ? color.dangerText : color.textMuted }}>
         {error ?? IMAGE_WORDS.kinds}
       </p>
+      {address !== null && (
+        <AddressField
+          add={(url) => {
+            const words = address(url);
+            if (words === null) close();
+            return words;
+          }}
+        />
+      )}
       {children}
       <input
         ref={input}

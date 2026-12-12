@@ -12,8 +12,13 @@ import { ApiError } from "./api.ts";
  * the image there when its answer comes (client/editor/imageAdding.ts).
  */
 
-/** Where an image to add comes from: a file picked, pasted or dropped, a pasted `data:` address, or an image of Hoard's copied from another budget or campaign. */
-export type ImageSource = { kind: "file"; file: Blob } | { kind: "data"; image: Blob } | { kind: "copy"; campaign: string; id: string };
+/**
+ * Where an image to add comes from: a file picked, pasted or dropped, a
+ * pasted `data:` address, an image of Hoard's copied from another budget or
+ * campaign, or the address of a picture elsewhere, which the server fetches
+ * (docs/design/m4b-images.md, section 5.5).
+ */
+export type ImageSource = { kind: "file"; file: Blob } | { kind: "data"; image: Blob } | { kind: "copy"; campaign: string; id: string } | { kind: "address"; address: string };
 
 /** How an image to add ended: placed with its facts, refused with words, cancelled by the writer, or closed with its editor. */
 export type AddEnd = { kind: "placed"; image: ImageFacts } | { kind: "refused"; words: string } | { kind: "cancelled" } | { kind: "closed" };
@@ -28,8 +33,8 @@ export type ImageAddsDeps = {
   send(source: ImageSource, signal: AbortSignal): Promise<ImageFacts>;
   /** Called once for each image added, as it ends. */
   ended(id: number, end: AddEnd): void;
-  /** Words for a refusal, from the thrown error. */
-  words(err: unknown): string;
+  /** Words for a refusal, from the thrown error and where the image came from, since a fetched one's words differ (Appendix C). */
+  words(err: unknown, source: ImageSource): string;
   schedule(run: () => void, ms: number): () => void;
   now(): number;
   /** The queue changed, as when an image starts or stops waiting on a busy server. */
@@ -155,7 +160,7 @@ export class ImageAdds {
       this.#changed();
       return;
     } else {
-      this.#end(item, { kind: "refused", words: this.#deps.words(answer.err) });
+      this.#end(item, { kind: "refused", words: this.#deps.words(answer.err, item.source) });
     }
     this.#pump();
     this.#changed();

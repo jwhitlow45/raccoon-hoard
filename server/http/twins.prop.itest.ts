@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { after, before, describe, test } from "node:test";
 import { runSettings } from "#core/testing/property.ts";
@@ -29,6 +29,7 @@ import {
   type TwinCase,
   type TwinRoute,
 } from "../fixtures/twins.ts";
+import { startEgressStub, type EgressStub } from "../fixtures/egressStub.ts";
 import { seedWorld, type SeedWorld } from "../itesting.ts";
 import { PREVIEW_ROUTES, QUERY_PREVIEW_ROUTES } from "./preview.ts";
 import { PIPELINE } from "../images/budget.ts";
@@ -55,12 +56,23 @@ const SEEDS = runs ?? 1;
 
 let a: Twin;
 let b: Twin;
+/** A stand-in for squid and the internet, which both twins fetch from by address (docs/design/m4b-images.md, section 12, Twins). */
+let stub: EgressStub;
 
 let opened: Twin[] = [];
 
+/** The address the stand-in serves `bytes` at, named by their digest, so the same bytes have the same address in every step. */
+function address(bytes: Buffer): string {
+  const name = createHash("sha256").update(bytes).digest("hex").slice(0, 16);
+  return stub.picture("pictures.example.com", `/${name}.png`, bytes);
+}
+
 // Each twin that opened is closed, and its database dropped, even when the other failed to open.
 before(async () => {
-  const settled = await Promise.allSettled([openTwin(), openTwin()]);
+  stub = await startEgressStub();
+  stub.dns.set("pictures.example.com", ["93.184.215.14"]);
+  const egress = { strictProxy: stub.strictProxy, publicProxy: stub.publicProxy, ca: stub.ca };
+  const settled = await Promise.allSettled([openTwin({ egress }), openTwin({ egress })]);
   opened = settled.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
   const failed = settled.find((r) => r.status === "rejected");
   if (failed) throw failed.reason;
@@ -69,6 +81,7 @@ before(async () => {
 
 after(async () => {
   await Promise.all(opened.map(closeTwin));
+  await stub?.close();
 });
 
 /**
@@ -201,6 +214,7 @@ describe("every catalog route answers alike in twins apart only in rows the view
         const before = previewing ? await rowsOf(a, c) : null;
         let changes = 0;
         await sweep(r, c, twin, rand, {
+          address,
           // A change to a row the viewer cannot read lands in twin B alone between steps, and every later answer must still match. Before
           // any route has written, the twins' scoped reads must still match each other and the model (commit 2's As built, OPUS-5).
           between: async (phase) => {
@@ -253,6 +267,11 @@ describe("every catalog route answers alike in twins apart only in rows the view
     assert.ok(of("bree", upload).some(ok) && of("bree", upload).includes(403) && of("bree", upload).includes(404), "a Player added images to her own pages alone, refused 403 on pages she reads and 404 on the rest");
     for (const viewer of ["vale", "lee", "none"]) assert.ok(of(viewer, upload).every((s) => !ok(s)), `${viewer} added no image`);
     assert.ok(of("ash", upload).includes(404), "a DM's upload to a Player's own page answered 404");
+    // Fetches by address answer as uploads do, from the same stand-in host for both twins (section 5.5).
+    const fetch = "POST /api/campaigns/:id/pages/:pageId/images/fetch" as const;
+    assert.ok(of("ash", fetch).some(ok), "a DM fetched images by address");
+    assert.ok(of("bree", fetch).length > 0, "a Player's fetches were answered alike");
+    for (const viewer of ["vale", "lee", "none"]) assert.ok(of(viewer, fetch).length > 0 && of(viewer, fetch).every((s) => !ok(s)), `${viewer} fetched no image`);
     for (const viewer of ["ash", "bree", "vale", "ashAsBree", "ashAsParty"]) assert.ok(of(viewer, image).some(ok) && of(viewer, image).includes(404), `${viewer} read some images and met 404 for others`);
     for (const viewer of ["lee"]) assert.ok(of(viewer, image).every((s) => s === 404), `${viewer} read no image`);
     assert.ok(of("none", image).every((s) => s === 401), "no session reads no image");

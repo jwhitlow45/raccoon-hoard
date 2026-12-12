@@ -21,7 +21,8 @@
 # - `hoard` reaches `egress` on ports 3128 (strict) and 3129 (public) over
 #   hoard-proxy, an internal network.
 # - `egress` reaches the hosts docker/squid.conf allows over hoard-egress, an
-#   ordinary bridge.
+#   ordinary bridge. The host needs one firewall rule on that bridge before
+#   images by address are on (docs/operations.md, Images by address).
 #
 # An Excalidraw diagram of this comes with the self-hosting guide in
 # milestone 10.
@@ -80,7 +81,7 @@ services:
       # later makes those unreadable.
       - SECRET_KEY=${SECRET_KEY:?set SECRET_KEY in .env, made with openssl rand -base64 32}
       # Every outbound call goes through squid, on the port that matches its
-      # trust. The app will pass these to an explicit proxy agent and never
+      # trust. The app passes these to an explicit proxy agent and never
       # reads HTTPS_PROXY.
       - EGRESS_STRICT_PROXY=http://egress:3128
       - EGRESS_PUBLIC_PROXY=http://egress:3129
@@ -122,6 +123,10 @@ services:
       - IMAGE_DIR=/data/images
       - IMAGE_BYTES_DMS=${IMAGE_BYTES_DMS:-}
       - IMAGE_BYTES_PER_PLAYER=${IMAGE_BYTES_PER_PLAYER:-}
+      # Adding an image from its address, through the egress proxy's
+      # public port, 1 by default. 0 turns it off here and in `egress`,
+      # which then closes that port (docs/operations.md, Images by address).
+      - IMAGE_FETCH=${IMAGE_FETCH:-}
       # Email, through the strict egress port (docs/operations.md, Email).
       # Unset, the server sends none. SMTP_HOST also reaches `egress`, which
       # allows that name alone on the SMTP ports. SMTP_PORT is 465 or 587,
@@ -260,10 +265,11 @@ services:
       - ./docker/squid.conf:/etc/squid/squid.conf:ro
       - ./docker/egress-entrypoint.sh:/etc/squid/egress-entrypoint.sh:ro
     # Checks SMTP_HOST as the app does and writes the strict port's host
-    # lists on /run, Cloudflare's when TURNSTILE_SITE_KEY is set and the
-    # Pwned Passwords API's when PWNED_PASSWORDS=1, then runs the image's
-    # own entrypoint. Through sh, so the script needs
-    # no execute bit in the checkout.
+    # lists on /run, Cloudflare's when TURNSTILE_SITE_KEY is set, the
+    # Pwned Passwords API's when PWNED_PASSWORDS=1 and Cloudflare's
+    # resolver while IMAGE_FETCH is 1, and the public port's client list,
+    # empty while IMAGE_FETCH is 0, then runs the image's own entrypoint.
+    # Through sh, so the script needs no execute bit in the checkout.
     entrypoint: ["/bin/sh", "/etc/squid/egress-entrypoint.sh"]
     # The image's own command, which setting an entrypoint clears.
     command: ["-f", "/etc/squid/squid.conf", "-NYC"]
@@ -273,6 +279,7 @@ services:
       - SMTP_HOST=${SMTP_HOST:-}
       - TURNSTILE_SITE_KEY=${TURNSTILE_SITE_KEY:-}
       - PWNED_PASSWORDS=${PWNED_PASSWORDS:-}
+      - IMAGE_FETCH=${IMAGE_FETCH:-}
     restart: unless-stopped
     init: true
     security_opt:
@@ -366,8 +373,10 @@ networks:
 
   # The one bridge with a route off the machine, so the one that keeps a real
   # gateway, and squid alone could address this host through it. squid's own
-  # rules refuse every private range. The fixed bridge name keeps host
-  # firewall rules valid when the network is recreated.
+  # rules refuse every private range, and the host's firewall rule on
+  # br-hoard-egress refuses this host's own public address, which no list in
+  # squid can know (docs/operations.md, Images by address). The fixed bridge
+  # name keeps that rule valid when the network is recreated.
   hoard-egress:
     name: hoard-egress
     driver: bridge

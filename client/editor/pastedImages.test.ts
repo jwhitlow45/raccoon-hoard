@@ -47,7 +47,7 @@ function viewOf(content: unknown[], cursor: number) {
 type View = ReturnType<typeof viewOf>;
 
 /** The editor's images with no queue: each add recorded, its adding states shown as the editor shows them. */
-function imagesOf(opts: { online?: boolean; pending?: number } = {}) {
+function imagesOf(opts: { online?: boolean; pending?: number; fetches?: boolean } = {}) {
   const pasted = new PastedImages({ campaign: CAMPAIGN, budget: () => "dms" });
   const added: ImageToAdd[][] = [];
   let next = 1;
@@ -59,6 +59,7 @@ function imagesOf(opts: { online?: boolean; pending?: number } = {}) {
     },
     pending: () => opts.pending ?? 0,
     online: () => opts.online ?? true,
+    fetches: () => opts.fetches ?? true,
   };
   return { images, added, pasted };
 }
@@ -179,7 +180,8 @@ test("files pasted go at one place, 10 at most, each checked, none offline, none
 
 test("a paste with pictures among its text takes each marker out, adds what it can where it stood, and says what it dropped", () => {
   const view = viewOf([p("Hello")], 6);
-  const { images, added, pasted } = imagesOf();
+  // While the server fetches no image by address, an outside picture is dropped with words.
+  const { images, added, pasted } = imagesOf({ fetches: false });
   const data = pasted.read(element({ src: "data:image/png;base64,iVBORw0KGgo=", alt: "Data" }));
   const outside = pasted.read(element({ src: "https://example.com/a.png" }));
   const slice = new Slice(Fragment.fromArray([editorSchema.nodeFromJSON(p("text")), editorSchema.nodeFromJSON({ type: "image", attrs: data }), editorSchema.nodeFromJSON({ type: "image", attrs: outside })]), 0, 0);
@@ -199,9 +201,34 @@ test("a paste with pictures among its text takes each marker out, adds what it c
   assert.equal(addPasted(plain, imagesOf().images, plain.state.tr.insertText(" world"), () => undefined), false, "no marker: the editor pastes as it always did");
 });
 
+test("an outside picture pasted among text is fetched in place by its address while the server fetches, with its own description, and nothing is requested before the paste lands (section 5.6)", () => {
+  const view = viewOf([p("Hello")], 6);
+  const { images, added, pasted } = imagesOf();
+  const outside = pasted.read(element({ src: "https://pictures.example.com/harbor.png", alt: "The\nharbor" }));
+  const other = pasted.read(element({ src: "http://pictures.example.com/plain.png" }));
+  const slice = new Slice(Fragment.fromArray([node(p("text")), node({ type: "image", attrs: outside }), node(p("more")), node({ type: "image", attrs: other })]), 0, 0);
+  const notes: Array<string | null> = [];
+  const requested: string[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = ((input: unknown) => (requested.push(String(input)), Promise.reject(new Error("no request")))) as typeof fetch;
+  try {
+    assert.equal(addPasted(view, images, view.state.tr.replaceSelection(slice), (w) => notes.push(w)), true);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.deepEqual(requested, [], "the paste itself requests nothing");
+  assert.deepEqual(notes, [IMAGE_WORDS.someDropped], "an address that is not https: is dropped with words");
+  assert.equal(added[0]!.length, 1);
+  assert.deepEqual(added[0]![0]!.source, { kind: "address", address: "https://pictures.example.com/harbor.png" });
+  assert.equal(added[0]![0]!.alt, "The harbor", "its description cleaned");
+  assert.equal(added[0]![0]!.focus, false, "a pasted picture asks without the focus");
+  assert.ok(holders(view, added[0]![0]!.place.pos).length === 1, "between blocks, where it stood");
+  assert.deepEqual(types(view).filter((t) => t !== "image"), ["paragraph Hello", "paragraph text", "paragraph more"]);
+});
+
 test("pictures pasted alone go after the line and leave it whole, and a paste of pictures that adds none changes nothing (M4B3-OPUS-05)", () => {
   const view = viewOf([p("Hello"), p("Next")], 4);
-  const { images, added, pasted } = imagesOf();
+  const { images, added, pasted } = imagesOf({ fetches: false });
   const data = editorSchema.nodeFromJSON({ type: "image", attrs: pasted.read(element({ src: "data:image/png;base64,iVBORw0KGgo=" })) });
   const own = editorSchema.nodeFromJSON(img(3));
   addPictures(view, images, [data, own], () => undefined);

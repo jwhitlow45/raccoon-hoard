@@ -4,7 +4,7 @@ import sharp from "sharp";
 import { IMAGE_UPLOAD_MAX_BYTES, type ImageFacts } from "#shared/images.ts";
 import { ApiError } from "./api.ts";
 import { sendImage } from "./imageCalls.ts";
-import { animated, checkImageFile, dataImage, fitWithin, outputType, PickError, prepareImageUpload, smaller, webpUnread, type Decoded, type Drawing } from "./imageUpload.ts";
+import { animated, checkImageFile, checkImageUrl, dataImage, fitWithin, outputType, PickError, prepareImageUpload, smaller, webpUnread, type Decoded, type Drawing } from "./imageUpload.ts";
 import { IMAGE_WORDS } from "./imageWords.ts";
 
 /*
@@ -254,13 +254,13 @@ describe("an upload the server refuses as a WebP it never decodes", () => {
       asked.push(redraw);
       return redraw ? drawn : picture;
     };
-    const once = { upload: async (picture: Blob) => (sent.push(picture), sent.length === 1 ? Promise.reject(refused) : facts) };
+    const once = { upload: async (picture: Blob) => (sent.push(picture), sent.length === 1 ? Promise.reject(refused) : facts), fetch: null };
     assert.deepEqual(await sendImage({ kind: "file", file: original }, new AbortController().signal, once, prepare), facts);
     assert.deepEqual(asked, [false, true]);
     assert.deepEqual(sent, [original, drawn]);
 
     sent.length = 0;
-    const always = { upload: async (picture: Blob) => (sent.push(picture), Promise.reject(refused)) };
+    const always = { upload: async (picture: Blob) => (sent.push(picture), Promise.reject(refused)), fetch: null };
     await assert.rejects(sendImage({ kind: "file", file: original }, new AbortController().signal, always, prepare), refused);
     assert.deepEqual(sent, [original, drawn], "a drawing refused is not sent a third time");
   });
@@ -270,12 +270,12 @@ describe("an upload the server refuses as a WebP it never decodes", () => {
     const drawn = new Blob([new Uint8Array([4])], { type: "image/png" });
     const sent: Blob[] = [];
     const upload = async (picture: Blob) => (sent.push(picture), Promise.reject(refused));
-    await assert.rejects(sendImage({ kind: "file", file: original }, new AbortController().signal, { upload }, async () => drawn), refused);
+    await assert.rejects(sendImage({ kind: "file", file: original }, new AbortController().signal, { upload, fetch: null }, async () => drawn), refused);
     assert.deepEqual(sent, [drawn]);
 
     sent.length = 0;
     const other = new ApiError(422, "unsupported_avif", null);
-    await assert.rejects(sendImage({ kind: "file", file: original }, new AbortController().signal, { upload: async (p: Blob) => (sent.push(p), Promise.reject(other)) }, async (p) => p), other);
+    await assert.rejects(sendImage({ kind: "file", file: original }, new AbortController().signal, { upload: async (p: Blob) => (sent.push(p), Promise.reject(other)), fetch: null }, async (p) => p), other);
     assert.deepEqual(sent, [original]);
   });
 
@@ -284,7 +284,7 @@ describe("an upload the server refuses as a WebP it never decodes", () => {
     const sent: Blob[] = [];
     const upload = async (picture: Blob) => (sent.push(picture), Promise.reject(refused));
     // The browser cannot draw it, so a redraw answers the original.
-    await assert.rejects(sendImage({ kind: "file", file: original }, new AbortController().signal, { upload }, async (p) => p), refused);
+    await assert.rejects(sendImage({ kind: "file", file: original }, new AbortController().signal, { upload, fetch: null }, async (p) => p), refused);
     assert.deepEqual(sent, [original]);
   });
 });
@@ -347,10 +347,10 @@ describe("an animated picture", () => {
     const gif = new Blob([await animatedGif()], { type: "image/gif" });
     const drawn = new Blob([new Uint8Array([1])], { type: "image/png" });
     const upload = async () => facts;
-    assert.equal((await sendImage({ kind: "file", file: gif }, new AbortController().signal, { upload }, async () => drawn)).still, true);
-    assert.equal((await sendImage({ kind: "file", file: gif }, new AbortController().signal, { upload }, async (p) => p)).still, false);
+    assert.equal((await sendImage({ kind: "file", file: gif }, new AbortController().signal, { upload, fetch: null }, async () => drawn)).still, true);
+    assert.equal((await sendImage({ kind: "file", file: gif }, new AbortController().signal, { upload, fetch: null }, async (p) => p)).still, false);
     const png = new Blob([await sharp({ create: { width: 4, height: 4, channels: 3, background: "#123" } }).png().toBuffer()], { type: "image/png" });
-    assert.equal((await sendImage({ kind: "file", file: png }, new AbortController().signal, { upload }, async () => drawn)).still, false);
+    assert.equal((await sendImage({ kind: "file", file: png }, new AbortController().signal, { upload, fetch: null }, async () => drawn)).still, false);
   });
 });
 
@@ -364,5 +364,48 @@ describe("a pasted data: image", () => {
     for (const address of ["data:image/svg+xml;base64,PHN2Zz4=", "data:text/html;base64,PGI+", "data:image/png,rawtext", "data:image/png;base64,***", "data:image/png;base64,", "https://example.com/a.png", "javascript:alert(1)", "blob:https://evil.example/x"]) {
       assert.equal(dataImage(address), null, address);
     }
+  });
+});
+
+describe("an image's address", () => {
+  const facts: ImageFacts = { id: "00000000-0000-4000-8000-000000000002", width: 1, height: 1, phone: false, still: false };
+  test("is a whole https: address of at most 2,048 characters, as typed and as the browser writes it, trimmed, else refused with Appendix C's words before it is sent", () => {
+    assert.equal(checkImageUrl("  https://pictures.example.com/harbor.png  "), "https://pictures.example.com/harbor.png");
+    assert.equal(checkImageUrl("https://Pictures.Example.com/a b.png"), "https://pictures.example.com/a%20b.png");
+    const refuses = (raw: string, words: string) => assert.throws(() => checkImageUrl(raw), (err: unknown) => err instanceof PickError && err.message === words, raw);
+    for (const raw of ["", "pictures.example.com/harbor.png", "http://pictures.example.com/harbor.png", "ftp://pictures.example.com/a.png", "javascript:alert(1)", "data:image/png;base64,iVBORw0KGgo=", "blob:https://pictures.example.com/1", "//pictures.example.com/a.png"]) {
+      refuses(raw, "Paste a whole address that starts with https://");
+    }
+    const long = `https://pictures.example.com/${"a".repeat(2_048)}`;
+    refuses(long, "That address is too long.");
+    const longest = `https://p.example.com/${"a".repeat(2_048 - "https://p.example.com/".length)}`;
+    assert.equal(checkImageUrl(longest).length, 2_048, "2,048 characters pass");
+    assert.equal(checkImageUrl(`\n  ${longest}  \t`), longest, "the space around an address is no part of its length");
+    // Written longer by the browser than as typed: a space becomes %20.
+    refuses(`https://p.example.com/${" x".repeat(700)}`, "That address is too long.");
+    // Written shorter by the browser than as typed, as RaccoonVTT measures it: what was pasted counts too.
+    refuses(`https://p.example.com/${"./".repeat(1_020)}a.png`, "That address is too long.");
+  });
+
+  test("is sent to the server's fetch as it is, never read or drawn on the device, nor sent again drawn after unsupported_webp", async () => {
+    const address = "https://pictures.example.com/harbor.png";
+    const asked: string[] = [];
+    let prepared = 0;
+    const prepare = async (p: Blob) => (prepared++, p);
+    const fetches = { upload: () => Promise.reject(new Error("no upload")), fetch: async (url: string, signal: AbortSignal) => (asked.push(url), assert.ok(!signal.aborted), facts) };
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (() => Promise.reject(new Error("the device requested the address"))) as typeof fetch;
+    try {
+      assert.deepEqual(await sendImage({ kind: "address", address }, new AbortController().signal, fetches, prepare), facts);
+      const webp = new ApiError(422, "unsupported_webp", null);
+      let tries = 0;
+      await assert.rejects(sendImage({ kind: "address", address }, new AbortController().signal, { upload: fetches.upload, fetch: async () => (tries++, Promise.reject(webp)) }, prepare), webp);
+      assert.equal(tries, 1);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    assert.deepEqual(asked, [address]);
+    assert.equal(prepared, 0, "nothing drawn");
+    await assert.rejects(sendImage({ kind: "address", address }, new AbortController().signal, { upload: fetches.upload, fetch: null }, prepare), (err: unknown) => err instanceof PickError && err.message === "Adding images by address is turned off on this server. Download the image and upload it instead.");
   });
 });

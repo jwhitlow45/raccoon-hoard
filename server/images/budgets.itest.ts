@@ -121,7 +121,9 @@ function lostCommitPool(n: number): pg.Pool {
 }
 
 async function open(env: Record<string, string> = {}, opts: { decoder?: ImageDecoder; pool?: pg.Pool } = {}): Promise<Images> {
-  const images = await Images.open({ config: config(env), pool: opts.pool ?? pool, log, decoder: opts.decoder ?? decoder });
+  // These tests upload alone, so the way out for fetches refuses every hop.
+  const way = { hop: () => Promise.reject(new Error("no fetch goes out here")) };
+  const images = await Images.open({ config: config(env), pool: opts.pool ?? pool, log, way, decoder: opts.decoder ?? decoder });
   opened.push(images);
   return images;
 }

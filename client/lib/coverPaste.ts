@@ -1,3 +1,4 @@
+import { isDecoration } from "#shared/editor/pastedHtml.ts";
 import { PastedImages } from "../editor/pastedImages.ts";
 import type { ImageSource } from "./imageAdds.ts";
 import { checkImageFile, PickError } from "./imageUpload.ts";
@@ -9,8 +10,11 @@ import { IMAGE_WORDS } from "./imageWords.ts";
  * editor reads one (docs/design/m4b-images.md, section 5.6). A copy of an
  * image of this page's campaign and budget is that image again, by its
  * ID, and any other is read from its address there and uploaded again,
- * as is a `data:` picture. An outside picture's address is fetched in
- * commit 4, so until then it is dropped with the editor's words.
+ * as is a `data:` picture. An outside picture's address is fetched by the
+ * server while it fetches images by address, and dropped with the
+ * editor's words while it does not (docs/design/m4b-images.md, section
+ * 5.5). A decoration, an emoji or a small icon, is no picture here, as the
+ * editor makes one text (`isDecoration()`).
  *
  * The page's Trusted Types policy lets no script but ProseMirror's parse
  * pasted HTML, so the sheet reads the first `img` tag's attributes as
@@ -103,10 +107,12 @@ export function firstImageTag(html: string): { getAttribute(name: string): strin
  * first, since a copy in Hoard carries its ID and no file, then an image
  * file, as one copied in Finder or with a browser's Copy image, then a
  * picture in the paste's HTML. `here` names the page's campaign and its
- * budget, `dms` or the writer's own account, as the editor's paste does.
+ * budget, `dms` or the writer's own account, as the editor's paste does,
+ * and whether the server fetches images by address.
  */
-export function coverPaste(paste: { files: readonly File[]; html: string }, here: { campaign: string; budget: string }): CoverPaste | null {
-  const tag = paste.html === "" ? null : firstImageTag(paste.html);
+export function coverPaste(paste: { files: readonly File[]; html: string }, here: { campaign: string; budget: string; fetches: boolean }): CoverPaste | null {
+  const found = paste.html === "" ? null : firstImageTag(paste.html);
+  const tag = found !== null && isDecoration((name) => found.getAttribute(name)) ? null : found;
   const reader = new PastedImages({ campaign: here.campaign, budget: () => here.budget });
   const read = tag === null ? null : reader.read(tag);
   if (read !== null && tag?.getAttribute("data-hoard-image") != null) {
@@ -128,5 +134,6 @@ export function coverPaste(paste: { files: readonly File[]; html: string }, here
   const source = reader.source(read.asset);
   if (source === null) return { kind: "image", id: read.asset, alt: read.alt };
   if (source.kind === "copy" || source.kind === "data") return { kind: "upload", source, alt: read.alt };
+  if (source.kind === "address" && here.fetches) return { kind: "upload", source, alt: read.alt };
   return { kind: "refused", words: IMAGE_WORDS.someDropped };
 }

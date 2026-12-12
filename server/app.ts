@@ -16,7 +16,7 @@ import { pruneCampaignInvites } from "./campaigns/invites.ts";
 import { hasEmail, type Config } from "./config.ts";
 import { checkAppRole } from "./db.ts";
 import { FreeDisk, type MeasureDisk } from "./disk.ts";
-import { createStrictEgress } from "./egress.ts";
+import { createEgress, type PublicWay } from "./egress.ts";
 import { registerAccountRoutes } from "./http/account.ts";
 import { registerCampaignRoutes } from "./http/campaigns.ts";
 import type { AuthDeps } from "./http/deps.ts";
@@ -60,6 +60,13 @@ export type AppDeps = {
    */
   strict?: Dispatcher;
   /**
+   * The public way out, for images added from their address
+   * (docs/design/m4b-images.md, section 5.5). Unset, the one the settings
+   * call for (server/egress.ts). Tests pass the real way pointed at a
+   * stand-in for the internet (server/fixtures/egressStub.ts).
+   */
+  publicWay?: PublicWay;
+  /**
    * How the free-disk stop reads the database's disk (server/disk.ts).
    * Unset, `statfs()`. Tests pass a stand-in for a disk short of space.
    */
@@ -77,7 +84,7 @@ export type AppDeps = {
    * slots, hourly counts, body limits and clock. Unset, the server's own.
    * Tests pass a decoder they drive, shorter limits or a clock they move.
    */
-  images?: Pick<ImagesOptions, "decoder" | "slots" | "hourly" | "body" | "now">;
+  images?: Pick<ImagesOptions, "decoder" | "slots" | "fetchSlots" | "fetchTimeoutMs" | "hourly" | "body" | "now">;
 };
 
 /** How long /healthz waits for the database before it reports it unreachable. */
@@ -130,6 +137,7 @@ export async function buildApp({
   hasher = new PasswordHasher(DEFAULT_HASHING_QUEUE),
   transport,
   strict,
+  publicWay,
   measureDisk,
   cleanupTimes,
   images: imageParts,
@@ -279,12 +287,15 @@ export async function buildApp({
     });
   }
 
-  // One strict dispatcher for every call through that port, closed with
-  // the app. One a test passes is the test's to close.
+  // One strict dispatcher for every call through that port, and the public
+  // way for images by address, closed with the app. What a test passes is
+  // the test's to close.
   let egress = strict;
-  if (!egress) {
-    const made = createStrictEgress(config);
-    egress = made.strict;
+  let way = publicWay;
+  if (!egress || !way) {
+    const made = createEgress(config);
+    egress ??= made.strict;
+    way ??= made.public;
     app.addHook("onClose", () => made.close());
   }
 
@@ -299,7 +310,7 @@ export async function buildApp({
   await registerInviteRoutes(app, auth);
   await registerPageRoutes(app, auth, { disk: new FreeDisk(config.DATABASE_DISK_DIR, measureDisk) });
   // Images: a folder the server cannot write stops the build, as a start (docs/design/m4b-images.md, section 3).
-  const images = await Images.open({ config, pool, log: app.log, measureDisk, ...imageParts });
+  const images = await Images.open({ config, pool, log: app.log, way, measureDisk, ...imageParts });
   app.addHook("onClose", () => images.close());
   await registerImageRoutes(app, auth, images);
 

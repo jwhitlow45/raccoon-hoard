@@ -3,12 +3,14 @@ import { COVER_POINT_START, type Page } from "#shared/pages.ts";
 import { avatarCorners, avatarImage, AVATAR, bodyPictures, hasPhone, headerCorners, headerFrame, headerImage, movePreviewSizes, MOVE_PREVIEW, objectPosition, offCenter } from "../lib/coverView.ts";
 import { COVER_WORDS, markerWords } from "../lib/coverWords.ts";
 import { coverPaste } from "../lib/coverPaste.ts";
+import { useImageFetch } from "../lib/imageCalls.ts";
 import type { Covers, CoversState } from "../lib/covers.ts";
 import { CoverSheetFlow, point, type Picked, type SheetFacts, type SheetStep } from "../lib/coverSheet.ts";
 import { imageAddress, previewQuery } from "../lib/imageAddress.ts";
 import { PICKER_TYPES } from "../lib/imageUpload.ts";
 import { descriptionCount, IMAGE_WORDS } from "../lib/imageWords.ts";
 import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { AddressField } from "./AddressField.tsx";
 import { Button } from "./Button.tsx";
 import { fieldStyle } from "./Field.tsx";
 
@@ -19,7 +21,9 @@ import { fieldStyle } from "./Field.tsx";
  * **Add an image** is. **Choose a picture** uploads a picture from the
  * device, "Or use one from this page" offers the body's images as 64 px
  * tiles, and a paste anywhere in the sheet takes an image file or Hoard's
- * own copy of one. A picture chosen opens **Move**: the whole picture with
+ * own copy of one. While the server fetches images by address, "Or paste
+ * its address" and a picture pasted from another site go to the server's
+ * fetch. A picture chosen opens **Move**: the whole picture with
  * a round marker on the part to center, which a drag or a tap puts and
  * the arrow keys move by 1%, or 10% with Shift, beside the header's frame
  * and a list's avatar, each drawn through `coverPosition()` in its real
@@ -87,10 +91,12 @@ export function CoverSheet({ campaignId, page, budget, covers, state, open, wide
         page.cover,
       ),
   );
-  const { view, picked, blob, said } = useSyncExternalStore(flow.subscribe, flow.snapshot);
+  const { view, picked, blob, fetching, said } = useSyncExternalStore(flow.subscribe, flow.snapshot);
   // Whether the press that ends in a click began on the backdrop, so a selection dragged out of the sheet never closes it.
   const pressedBackdrop = useRef(false);
   const tiles = bodyPictures(page.body, page.images);
+  // An address the server fetches for the cover, while it fetches images by address (docs/design/m4b-covers.md, section 11).
+  const fetches = useImageFetch();
 
   useEffect(() => {
     const d = dialog.current;
@@ -133,10 +139,16 @@ export function CoverSheet({ campaignId, page, budget, covers, state, open, wide
         if (began && onBackdrop(e)) flow.leave();
       }}
       onPaste={(e) => {
-        // A paste into the description is its words.
-        if (view !== "choose" || (e.target instanceof HTMLInputElement && e.target.type === "text")) return;
+        if (view !== "choose") return;
+        // A paste into the description is its words. The address field is also a phone's paste target, so a picture pasted
+        // there is the sheet's own paste, and only plain text goes in as an address (D-261212-1).
+        const target = e.target;
+        const field = target instanceof HTMLInputElement && target.type === "text";
+        if (field && !target.hasAttribute("data-hoard-address")) return;
+        const what = coverPaste({ files: [...e.clipboardData.files], html: e.clipboardData.getData("text/html") }, { campaign: campaignId, budget, fetches });
+        if (field && what === null) return;
         e.preventDefault();
-        flow.paste(coverPaste({ files: [...e.clipboardData.files], html: e.clipboardData.getData("text/html") }, { campaign: campaignId, budget }));
+        flow.paste(what);
       }}
       style={popover ? dialogBox : sheetBox}
     >
@@ -146,7 +158,28 @@ export function CoverSheet({ campaignId, page, budget, covers, state, open, wide
           {title}
         </h2>
         {(view === "choose" || view === "uploading") && (
-          <Choose first={setFirst} uploading={view === "uploading"} blob={blob} tiles={tiles} campaignId={campaignId} choose={(file) => flow.choose(file)} pick={(t) => flow.pick(t)} cancel={() => flow.leave()} cancelUpload={() => flow.cancelUpload()} error={error} />
+          <Choose
+            first={setFirst}
+            uploading={view === "uploading"}
+            fetching={fetching}
+            blob={blob}
+            tiles={tiles}
+            campaignId={campaignId}
+            choose={(file) => flow.choose(file)}
+            address={
+              fetches
+                ? (address) => {
+                    if (!navigator.onLine) return COVER_WORDS.offline;
+                    flow.paste({ kind: "upload", source: { kind: "address", address }, alt: "" });
+                    return null;
+                  }
+                : null
+            }
+            pick={(t) => flow.pick(t)}
+            cancel={() => flow.leave()}
+            cancelUpload={() => flow.cancelUpload()}
+            error={error}
+          />
         )}
         {view === "move" && picked !== null && <Move first={setFirst} campaignId={campaignId} page={page} picked={picked} wide={wide} busy={state.busy} error={state.error} change={(next) => flow.change(next)} save={() => void flow.save(picked)} cancel={() => flow.leave()} />}
         {view === "describe" && picked !== null && (
@@ -197,7 +230,7 @@ const muted: CSSProperties = { margin: 0, fontSize: font.small, lineHeight: lead
 const row: CSSProperties = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: space(2) };
 
 /** Choosing a picture: **Choose a picture**, the kinds it takes, the page's own pictures, and the picture on its way with **Cancel**. */
-function Choose({ first, uploading, blob, tiles, campaignId, choose, pick, cancel, cancelUpload, error }: { first: (el: HTMLElement | null) => void; uploading: boolean; blob: string | null; tiles: ReturnType<typeof bodyPictures>; campaignId: string; choose: (file: File) => void; pick: (tile: ReturnType<typeof bodyPictures>[number]) => void; cancel: () => void; cancelUpload: () => void; error: string | null }) {
+function Choose({ first, uploading, fetching, blob, tiles, campaignId, choose, address, pick, cancel, cancelUpload, error }: { first: (el: HTMLElement | null) => void; uploading: boolean; fetching: boolean; blob: string | null; tiles: ReturnType<typeof bodyPictures>; campaignId: string; choose: (file: File) => void; address: ((address: string) => string | null) | null; pick: (tile: ReturnType<typeof bodyPictures>[number]) => void; cancel: () => void; cancelUpload: () => void; error: string | null }) {
   const input = useRef<HTMLInputElement>(null);
   const hint = useId();
   if (uploading) {
@@ -206,7 +239,7 @@ function Choose({ first, uploading, blob, tiles, campaignId, choose, pick, cance
         <div style={{ position: "relative", alignSelf: "flex-start", minWidth: 160, minHeight: 96, maxWidth: "100%", borderRadius: radius.md, overflow: "hidden", background: color.bg }}>
           {blob !== null && <img src={blob} alt="" style={{ display: "block", maxWidth: "100%", maxHeight: 200, opacity: 0.45 }} />}
           <span role="status" style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: weight.strong }}>
-            {IMAGE_WORDS.uploading}
+            {fetching ? IMAGE_WORDS.fetching : IMAGE_WORDS.uploading}
           </span>
         </div>
         <Button onClick={cancelUpload} style={{ alignSelf: "flex-start" }}>
@@ -226,6 +259,7 @@ function Choose({ first, uploading, blob, tiles, campaignId, choose, pick, cance
       <p id={hint} role={error !== null ? "status" : undefined} style={{ ...muted, color: error !== null ? color.dangerText : color.textMuted, overflowWrap: "anywhere" }}>
         {error ?? IMAGE_WORDS.kinds}
       </p>
+      {address !== null && <AddressField add={address} />}
       {tiles.length > 0 && (
         <div style={{ display: "flex", flexDirection: "column", gap: space(2) }}>
           <p style={{ ...muted, fontWeight: weight.strong }}>{COVER_WORDS.fromPage}</p>

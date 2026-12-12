@@ -27,8 +27,13 @@ import { IMAGE_WORDS } from "../lib/imageWords.ts";
  * moves to the nearest place an image may stand when the image lands.
  */
 
-/** An image on its way: its queue ID, the picture the device has, or null, and what **Cancel** does. */
-export type Adding = { id: number; picture: string | null; cancel: () => void };
+/**
+ * An image on its way: its queue ID, the picture the device has, or null,
+ * what **Cancel** does, and whether the server fetches it from its
+ * address, which the device never loads, so it shows no picture and says
+ * "Fetching the image…" (Appendix C).
+ */
+export type Adding = { id: number; picture: string | null; cancel: () => void; fetching?: boolean };
 
 /** Where an image goes: a place between blocks. */
 export type AddingPlace = { pos: number };
@@ -58,7 +63,7 @@ function widget(adding: Adding): HTMLElement {
   const words = document.createElement("p");
   words.className = "hoard-image-adding-words";
   words.setAttribute("role", "status");
-  words.textContent = IMAGE_WORDS.uploading;
+  words.textContent = adding.fetching === true ? IMAGE_WORDS.fetching : IMAGE_WORDS.uploading;
   const cancel = document.createElement("button");
   cancel.type = "button";
   cancel.className = "hoard-image-adding-cancel";

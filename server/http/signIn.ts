@@ -33,7 +33,7 @@ export async function registerSignInRoutes(app: FastifyInstance, deps: AuthDeps)
       // Read on each request, since the admin command sets the mode while the server runs.
       const signup = effectiveSignupMode(await storedSignupMode(pool), deps.email);
       // The site key is public by design: the page needs it to show the check.
-      return { signup, email: deps.email, turnstileSiteKey: turnstileEnabled(config) ? (config.TURNSTILE_SITE_KEY ?? null) : null };
+      return { signup, email: deps.email, turnstileSiteKey: turnstileEnabled(config) ? (config.TURNSTILE_SITE_KEY ?? null) : null, imageFetch: config.IMAGE_FETCH === "1" };
     });
 
     r.post("/api/sign-in", async (req, reply): Promise<{ account: Account }> => {

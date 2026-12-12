@@ -20,6 +20,9 @@ test("each refusal says Appendix C's words, an upload's and a fetch's apart wher
   assert.equal(said("busy"), "The server is busy. Try again in a minute.");
   assert.equal(said("too_slow"), "The upload was too slow and stopped. Try again on a better connection.");
   assert.equal(said("upload_aborted"), "The upload was interrupted. Try again.");
+  assert.equal(said("bad_url", {}, true), "That address can't be used. Paste a public https:// address of an image.");
+  assert.equal(said("fetch_failed", {}, true), "That address didn't give an image the server could fetch. Download the image and upload it instead.");
+  assert.equal(said("fetch_off", {}, true), "Adding images by address is turned off on this server. Download the image and upload it instead.");
   assert.equal(imageRefusalWords(new TypeError("Failed to fetch")), "The upload was interrupted. Try again.", "no answer at all");
 });
 

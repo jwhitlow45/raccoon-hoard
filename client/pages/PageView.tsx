@@ -22,7 +22,7 @@ import { COVER_WORDS } from "../lib/coverWords.ts";
 import { ApiError, restorePage } from "../lib/api.ts";
 import { useOnline } from "../lib/connection.ts";
 import { forgottenSeen, wasForgotten } from "../lib/device.ts";
-import { imageCalls } from "../lib/imageCalls.ts";
+import { imageCalls, useImageFetch } from "../lib/imageCalls.ts";
 import { fenceNow, forgetCopies, stands } from "../lib/fence.ts";
 import { dropKept, keepText, keptKey } from "../lib/keptText.ts";
 import { makesPages } from "../lib/newPage.ts";
@@ -118,7 +118,8 @@ function useWide(): boolean {
 export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, shown, retry, preview = false }: { campaignId: string; pageId: string; role: Role; archived: boolean; dmCount: number; narrow: boolean; shown: (page: { type: PageType; title: string } | "none" | null) => void; retry: () => void; preview?: boolean }) {
   const { store, state, calls, session } = usePageStore(campaignId, pageId, { role, archived }, retry, preview);
   // The page's uploads name the same session as its reads and writes, and a tab that previews adds no image (docs/design/m4b-images.md, section 5.8).
-  const uploads = useMemo(() => (session === null || preview ? null : imageCalls(session, campaignId, pageId)), [session, preview, campaignId, pageId]);
+  const fetches = useImageFetch();
+  const uploads = useMemo(() => (session === null || preview ? null : imageCalls(session, campaignId, pageId, fetches)), [session, preview, campaignId, pageId, fetches]);
   const [menuOpen, setMenuOpen] = useState(false);
   // **Restore** for a page in the trash, and whether the editor's own line already says the page went there (section 5.10).
   const [restoring, setRestoring] = useState(false);

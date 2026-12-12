@@ -9,7 +9,11 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import fc from "fast-check";
 import nodemailer from "nodemailer";
+import { request } from "undici";
 import { loadConfig, isSmtpHost } from "./config.ts";
+import { lookupPublic, LookupRefused, proxyAgent, tunnelHop } from "./egress.ts";
+import { NUMERIC_SPELLINGS, RESERVED_SAMPLES } from "./fixtures/addresses.ts";
+import { startEgressStub, type EgressStub } from "./fixtures/egressStub.ts";
 import { makeCertificate, startSmtpStub, type Certificate, type SmtpStub } from "./fixtures/smtpStub.ts";
 import { testEmail } from "./mail/texts.ts";
 import { messageOf, smtpOptions } from "./mail/transport.ts";
@@ -27,6 +31,15 @@ import { messageOf, smtpOptions } from "./mail/transport.ts";
  * else, as it would refuse a relay on the LAN. So the first check runs the
  * real file and sees that refusal, and the send runs a copy with only the
  * two private-address denies taken out.
+ *
+ * The public port (docs/design/m4b-images.md, section 5.5) takes a
+ * CONNECT to a checked IPv4 literal on 443 alone. The real file refuses a
+ * name, every reserved range and every numeric spelling with no lookup,
+ * which a copy with squid's DNS and cache debugging on shows in its log.
+ * A tunnel to the relay, at a private address, runs the copy without the
+ * two private-address denies, with the app's own lookup and checked tunnel
+ * against a stand-in for Cloudflare's resolver and an image host
+ * (server/fixtures/egressStub.ts) behind the relay.
  *
  * Needs Docker. Containers are named HOARD_DOCKER_PREFIX (default
  * `hoard-itest`) and a random suffix, use the default bridge, and are
@@ -151,6 +164,36 @@ function withoutPrivateDenies(): string {
   return file;
 }
 
+/** The real squid.conf with its DNS lookups (section 78) and its address cache (section 14) written to cache.log, so a test sees every lookup squid makes. */
+function withLookupsLogged(): string {
+  const file = path.join(scratch, "squid-lookups-logged.conf");
+  writeFileSync(file, `${readFileSync(path.join(ROOT, "docker/squid.conf"), "utf8")}\ndebug_options ALL,1 78,3 14,3\n`);
+  return file;
+}
+
+/**
+ * Every name squid looked up or asked its resolver for, and every address it
+ * asked a name of, from a cache.log `withLookupsLogged()` wrote, IP literals
+ * left out of the names. A reverse lookup counts too: it would send the
+ * address to the resolver, as a `dstdom_regex` without `-n` does for an IPv6
+ * literal it does not match.
+ */
+async function lookedUp(squid: Squid): Promise<string[]> {
+  const log = await docker(["exec", squid.name, "cat", "/var/log/squid/cache.log"]);
+  const names = [...log.matchAll(/ipcache_gethostbyname: '([^']*)'/g)].map((m) => m[1]!).filter((name) => net.isIP(name) === 0);
+  const queries = [...log.matchAll(/idns(?:ALookup|PTRLookup|SendQuery)[^\n]*/g)].map((m) => m[0]);
+  return [...names, ...queries];
+}
+
+/** A relay from port 443 in a container to `port` on this machine, and its address. */
+async function relayTo(port: number): Promise<string> {
+  const relay = name("relay-tls");
+  await docker(["run", "-d", "--name", relay, "--add-host", "stub:host-gateway", "--entrypoint", "perl", IMAGE, "-e", RELAY, "443", "stub", String(port)]);
+  const ip = (await docker(["inspect", relay, "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}"])).trim();
+  assert.match(ip, /^\d+\.\d+\.\d+\.\d+$/);
+  return ip;
+}
+
 before(async () => {
   assert.match(IMAGE, /^ubuntu\/squid@sha256:/, "the compose file pins squid by digest");
   // Under the checkout, since Docker on a Mac shares the home folder with its VM and not the system's temporary one.
@@ -224,7 +267,8 @@ describe("squid's strict port", () => {
   test("with the real squid.conf, writes the lists and refuses a relay on a private address, even by its allowed name", async () => {
     const squid = await startSquid(path.join(ROOT, "docker/squid.conf"), HOST);
     assert.equal(await docker(["exec", squid.name, "cat", "/run/hoard-egress/smtp-host"]), `${HOST}\n`);
-    assert.equal(await docker(["exec", squid.name, "cat", "/run/hoard-egress/strict-hosts"]), "");
+    // Fetch by address is on by default, which allows Cloudflare's resolver for the app's lookups.
+    assert.equal(await docker(["exec", squid.name, "cat", "/run/hoard-egress/strict-hosts"]), "cloudflare-dns.com\n");
     assert.match(await connect(squid.strict, `${HOST}:587`), /^HTTP\/1\.1 403 /);
     assert.equal(stub.messages.length, 0);
   });
@@ -241,11 +285,12 @@ describe("squid's strict port", () => {
     await docker(["run", "-d", "--name", relay443, "--add-host", "stub:host-gateway", "--entrypoint", "perl", IMAGE, "-e", RELAY, "443", "stub", String(stub.port)]);
     const ip = (await docker(["inspect", relay443, "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}"])).trim();
     const hosts = { "challenges.cloudflare.com": ip, "api.pwnedpasswords.com": ip };
+    // IMAGE_FETCH=0 keeps Cloudflare's resolver off the list, so each case's list holds its own names alone.
     const cases: Array<{ env: Record<string, string>; list: string; allowed: string[] }> = [
-      { env: { TURNSTILE_SITE_KEY: "1x00000000000000000000AA" }, list: "challenges.cloudflare.com\n", allowed: ["challenges.cloudflare.com"] },
-      { env: { PWNED_PASSWORDS: "1" }, list: "api.pwnedpasswords.com\n", allowed: ["api.pwnedpasswords.com"] },
-      { env: { TURNSTILE_SITE_KEY: "1x00000000000000000000AA", PWNED_PASSWORDS: "1" }, list: "challenges.cloudflare.com\napi.pwnedpasswords.com\n", allowed: ["challenges.cloudflare.com", "api.pwnedpasswords.com"] },
-      { env: {}, list: "", allowed: [] },
+      { env: { TURNSTILE_SITE_KEY: "1x00000000000000000000AA", IMAGE_FETCH: "0" }, list: "challenges.cloudflare.com\n", allowed: ["challenges.cloudflare.com"] },
+      { env: { PWNED_PASSWORDS: "1", IMAGE_FETCH: "0" }, list: "api.pwnedpasswords.com\n", allowed: ["api.pwnedpasswords.com"] },
+      { env: { TURNSTILE_SITE_KEY: "1x00000000000000000000AA", PWNED_PASSWORDS: "1", IMAGE_FETCH: "0" }, list: "challenges.cloudflare.com\napi.pwnedpasswords.com\n", allowed: ["challenges.cloudflare.com", "api.pwnedpasswords.com"] },
+      { env: { IMAGE_FETCH: "0" }, list: "", allowed: [] },
     ];
     for (const { env, list, allowed } of cases) {
       const squid = await startSquid(withoutPrivateDenies(), null, { env, hosts });
@@ -295,5 +340,93 @@ describe("squid's strict port", () => {
       assert.match(await connect(squid.strict, target), /^HTTP\/1\.1 403 /, target);
     }
     assert.match(await connect(squid.public, `${HOST}:587`), /^HTTP\/1\.1 403 /, "the public port");
+  });
+});
+
+describe("squid's public port", () => {
+  let egressStub: EgressStub;
+  let tlsRelay: string;
+
+  before(async () => {
+    egressStub = await startEgressStub({ host: await stubAddress() });
+    tlsRelay = await relayTo(egressStub.tlsPort);
+    egressStub.dns.set("pictures.example.com", ["93.184.215.14"]);
+  });
+
+  after(async () => {
+    await egressStub?.close();
+  });
+
+  test("with the real squid.conf, refuses a CONNECT by name, to every reserved range, by any numeric spelling or on any port but 443, with no lookup", async () => {
+    // A name squid could resolve to a public address, as its hosts file says, is refused all the same.
+    const squid = await startSquid(withLookupsLogged(), null, { hosts: { "public.hoard.test": "1.1.1.1" } });
+    assert.equal(await docker(["exec", squid.name, "cat", "/run/hoard-egress/public-clients"]), "all\n", "every client while fetch is on");
+    const targets = [
+      "public.hoard.test:443",
+      "example.com:443",
+      `${HOST}:443`,
+      ...RESERVED_SAMPLES.map(({ address }) => (address.includes(":") ? `[${address}]:443` : `${address}:443`)),
+      "[::ffff:10.0.0.1]:443",
+      ...NUMERIC_SPELLINGS.map((spelling) => `${spelling}:443`),
+      "0x7f.0.0.1:443",
+      "1.1.1.1:80",
+      "1.1.1.1:8443",
+    ];
+    for (const target of targets) assert.match(await connect(squid.public, target), /^HTTP\/1\.1 403 /, target);
+    assert.deepEqual(await lookedUp(squid), [], "squid looked nothing up");
+  });
+
+  test("tunnels a CONNECT to an address literal on 443, and the app's checked tunnel reaches the host by its name, with its certificate checked for the name", async () => {
+    const squid = await startSquid(withoutPrivateDenies(), null);
+    assert.match(await connect(squid.public, `${tlsRelay}:443`), /^HTTP\/1\.1 200 /);
+    for (const target of [`${tlsRelay}:80`, "pictures.example.com:443"]) assert.match(await connect(squid.public, target), /^HTTP\/1\.1 403 /, target);
+    const url = egressStub.picture("pictures.example.com", "/through-squid.png", Buffer.from("through squid"));
+    const hop = tunnelHop({ proxy: `http://127.0.0.1:${squid.public}`, address: tlsRelay, host: "pictures.example.com", signal: AbortSignal.timeout(10_000), connectAnswerMs: 10_000, tls: { ca: egressStub.ca } });
+    try {
+      const res = await request(url, { dispatcher: hop.dispatcher });
+      assert.equal(res.statusCode, 200);
+      assert.equal(await res.body.text(), "through squid");
+    } finally {
+      await hop.close();
+    }
+    assert.equal(egressStub.servernames.at(-1), "pictures.example.com");
+    assert.equal(egressStub.requests.at(-1)?.headers.host, "pictures.example.com");
+    let logs = "";
+    for (let i = 0; i < 40 && !logs.includes(`CONNECT ${tlsRelay}:443`); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      logs = await docker(["logs", squid.name]);
+    }
+    assert.match(logs, new RegExp(`TCP_TUNNEL/200 \\d+ CONNECT ${tlsRelay.replaceAll(".", "\\.")}:443 `), "squid connected to the address it was given");
+    assert.doesNotMatch(logs, /TCP_TUNNEL\/200 \d+ CONNECT pictures\.example\.com/, "no tunnel by the name");
+    // A certificate the name does not cover fails, through squid as anywhere.
+    const wrong = tunnelHop({ proxy: `http://127.0.0.1:${squid.public}`, address: tlsRelay, host: "pictures.example.org", signal: AbortSignal.timeout(10_000), connectAnswerMs: 10_000, tls: { ca: egressStub.ca } });
+    try {
+      await assert.rejects(request("https://pictures.example.org/through-squid.png", { dispatcher: wrong.dispatcher }));
+    } finally {
+      await wrong.close();
+    }
+  });
+
+  test("the app's lookup goes through the strict port to cloudflare-dns.com while fetch is on, and finds it refused while it is off", async () => {
+    const hosts = { "cloudflare-dns.com": tlsRelay };
+    const on = await startSquid(withoutPrivateDenies(), null, { hosts });
+    const strict = proxyAgent(`http://127.0.0.1:${on.strict}`, 10_000, { ca: egressStub.ca });
+    try {
+      assert.deepEqual(await lookupPublic("pictures.example.com", strict, AbortSignal.timeout(10_000)), ["93.184.215.14"]);
+    } finally {
+      await strict.close();
+    }
+    const off = await startSquid(withoutPrivateDenies(), null, { hosts, env: { IMAGE_FETCH: "0" } });
+    assert.equal(await docker(["exec", off.name, "cat", "/run/hoard-egress/strict-hosts"]), "");
+    assert.equal(await docker(["exec", off.name, "cat", "/run/hoard-egress/public-clients"]), "", "no client");
+    assert.match(await connect(off.strict, "cloudflare-dns.com:443"), /^HTTP\/1\.1 403 /);
+    const closed = proxyAgent(`http://127.0.0.1:${off.strict}`, 10_000, { ca: egressStub.ca });
+    try {
+      await assert.rejects(lookupPublic("pictures.example.com", closed, AbortSignal.timeout(10_000)), LookupRefused);
+    } finally {
+      await closed.close();
+    }
+    // With IMAGE_FETCH=0 the public port refuses every CONNECT, the literal it would otherwise tunnel included.
+    for (const target of [`${tlsRelay}:443`, "1.1.1.1:443", "pictures.example.com:443"]) assert.match(await connect(off.public, target), /^HTTP\/1\.1 403 /, target);
   });
 });

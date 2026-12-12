@@ -385,6 +385,16 @@ describe("PWNED_PASSWORDS", () => {
   });
 });
 
+describe("IMAGE_FETCH", () => {
+  test("is 1 unless set to 0, as the egress entrypoint reads it, and anything else stops the boot, naming the setting", () => {
+    assert.equal(loadConfig(base).IMAGE_FETCH, "1");
+    assert.equal(loadConfig({ ...base, IMAGE_FETCH: "" }).IMAGE_FETCH, "1");
+    assert.equal(loadConfig({ ...base, IMAGE_FETCH: "0" }).IMAGE_FETCH, "0");
+    assert.equal(loadConfig({ ...production, IMAGE_FETCH: "0" }).IMAGE_FETCH, "0");
+    for (const value of ["true", "off", "2", " 1", "01", "1\nall"]) assert.throws(() => loadConfig({ ...base, IMAGE_FETCH: value }), /IMAGE_FETCH/, value);
+  });
+});
+
 describe("DATABASE_APP_ROLE", () => {
   test("defaults to the database's name with _app, so two servers on one cluster get two roles", () => {
     assert.equal(loadConfig(base).appRole, "x_app");

@@ -102,6 +102,15 @@ test("a cancelled upload that ends after a second one started leaves the second 
   assert.deepEqual(h.blobs.revoked.sort(), ["blob:1", "blob:2"], "each copy is revoked once nothing shows it");
 });
 
+test("a picture by its address says the server fetches it, with no copy of the device's, and a file chosen after it says it uploads", async () => {
+  const h = harness();
+  h.flow.paste({ kind: "upload", source: { kind: "address", address: "https://pictures.example.com/a.png" }, alt: "" });
+  assert.deepEqual({ view: h.flow.snapshot().view, fetching: h.flow.snapshot().fetching, blob: h.flow.snapshot().blob }, { view: "uploading", fetching: true, blob: null });
+  h.flow.cancelUpload();
+  h.flow.choose(png("b.png"));
+  assert.deepEqual({ view: h.flow.snapshot().view, fetching: h.flow.snapshot().fetching }, { view: "uploading", fetching: false });
+});
+
 test("a refused upload that ends after Cancel and another pick says nothing over the new one", async () => {
   const h = harness();
   h.flow.choose(png("a.png"));

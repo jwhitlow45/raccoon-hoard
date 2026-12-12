@@ -2,7 +2,7 @@ import type { Account, FinishSignUpInput, InviteSignUpInput, LinkInfo, LinkKind,
 import { isApiErrorCode, type ApiErrorCode } from "#shared/apiErrors.ts";
 import type { Campaign, CampaignInvite, CampaignListing, CampaignMember, InviteByEmailInput, InvitePreview, InvitePreviewInput, JoinCampaignInput, MadeInvite, MembersAnswer, NewInviteInput, Role } from "#shared/campaigns.ts";
 import type { SaveBodyAnswer, SaveBodyInput } from "#shared/editor/save.ts";
-import type { ImageAnswer, ImageFacts } from "#shared/images.ts";
+import type { ImageAnswer, ImageFacts, ImageFetchBody } from "#shared/images.ts";
 import { PAGE_SESSION_HEADER, type AudienceAnswer, type AudienceInput, type CoverAnswer, type HistoryAnswer, type LinkedFromAnswer, type LinkMap, type MatchAnswer, type MatchInput, type NewPageInput, type Page, type PageCounts, type PageListRow, type PagePreview, type PageProperties, type PageSort, type PropertiesInput, type TrashRow } from "#shared/pages.ts";
 import type { PageType } from "#shared/pageTypes.ts";
 import type { KnowsEntriesAnswer, KnowsMembersAnswer } from "#shared/whoKnows.ts";
@@ -402,6 +402,17 @@ export async function uploadImage(session: string, campaignId: string, pageId: s
   }
   if (!res.ok) throw await toApiError(res);
   return ((await res.json()) as ImageAnswer).image;
+}
+
+/**
+ * An image added from its address for a page (docs/design/m4b-images.md,
+ * section 5.5): the server fetches it through its egress proxy and answers
+ * as an upload does. The address goes in the body, so it never reaches a
+ * proxy's log. A request that ends with no answer throws as `network`.
+ */
+export async function fetchImage(session: string, campaignId: string, pageId: string, url: string, signal?: AbortSignal): Promise<ImageFacts> {
+  const body: ImageFetchBody = { url };
+  return (await request<ImageAnswer>("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/images/fetch`, body, bound(session), signal)).image;
 }
 
 /**

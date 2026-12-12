@@ -1075,6 +1075,19 @@ function EditorSurface({
             kit.editorImages.add(editor.view, editor.state.tr, [{ place: placeAtCursor(editor.state), source: { kind: "file", file }, alt: "", focus: true }]);
             return null;
           },
+          // An address added in Add an image is chosen there as a picture is, so its description takes the focus as a
+          // picked one's does (D-261211-22).
+          address:
+            images.calls.fetch === null
+              ? null
+              : (address) => {
+                  if (!navigator.onLine) return IMAGE_WORDS.offline;
+                  if (imagesIn(editor.state.doc) + kit.adds.pending() + 1 > BODY_MAX_IMAGES) return IMAGE_WORDS.tooMany;
+                  editor.view.focus();
+                  setSaid(null);
+                  kit.editorImages.add(editor.view, editor.state.tr, [{ place: placeAtCursor(editor.state), source: { kind: "address", address }, alt: "", focus: true }]);
+                  return null;
+                },
         };
 
   const halt = view?.halt ?? stopped;

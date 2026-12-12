@@ -7,9 +7,10 @@ import { bytesWords, pageRefusal } from "./pageWords.ts";
  * Images' words in the editor (docs/design/m4b-images.md, Appendix C), in
  * Hoard's voice, from RaccoonVTT's client/features/images/errors.ts at
  * commit 282963d130ec (Appendix G): a picture, never an asset or a file,
- * a description, never alt text, and an address, never a URL. A refusal
- * milestone 3 and 4 already name, an archived campaign, the trash, a role
- * that no longer writes and a server short of space, keeps their words.
+ * a description, never alt text, and an address, never a URL or a link.
+ * A refusal milestone 3 and 4 already name, an archived campaign, the
+ * trash, a role that no longer writes and a server short of space, keeps
+ * their words.
  */
 
 export const IMAGE_WORDS = {
@@ -37,6 +38,15 @@ export const IMAGE_WORDS = {
   busyRetrying: "The server is busy. Trying again…",
   busy: "The server is busy. Try again in a minute.",
   interrupted: "The upload was interrupted. Try again.",
+  addressLabel: "Or paste its address",
+  addressPlaceholder: "https://…",
+  add: "Add",
+  fetching: "Fetching the image…",
+  addressWhole: "Paste a whole address that starts with https://",
+  addressLong: "That address is too long.",
+  badUrl: "That address can't be used. Paste a public https:// address of an image.",
+  fetchFailed: "That address didn't give an image the server could fetch. Download the image and upload it instead.",
+  fetchOff: "Adding images by address is turned off on this server. Download the image and upload it instead.",
 } as const;
 
 /** The description's count, "280 of 300", shown once it reaches 250 code points, else null. */
@@ -90,6 +100,12 @@ export function imageRefusalWords(err: unknown, fetched = false): string {
     case "upload_aborted":
     case "network":
       return IMAGE_WORDS.interrupted;
+    case "bad_url":
+      return IMAGE_WORDS.badUrl;
+    case "fetch_failed":
+      return IMAGE_WORDS.fetchFailed;
+    case "fetch_off":
+      return IMAGE_WORDS.fetchOff;
     case "campaign_archived":
     case "page_in_trash":
     case "read_only":

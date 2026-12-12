@@ -7,8 +7,10 @@ import { IMAGE_WORDS } from "./imageWords.ts";
  * A paste into **Add a cover** (docs/design/m4b-covers.md, sections 5.1 and
  * 8): Hoard's own copy of an image of this page's campaign and budget is
  * that image again, a copy from another budget or campaign and a `data:`
- * picture are uploaded again, an image file is uploaded, and an outside
- * address or anything else adds nothing, with the editor's words. The
+ * picture are uploaded again, an image file is uploaded, an outside
+ * address is fetched while the server fetches images by address and adds
+ * nothing otherwise, with the editor's words, as anything else does, and a
+ * decoration is no picture (docs/design/m4b-images.md, section 5.5). The
  * sheet reads the first `img` tag's attributes as text, since only
  * ProseMirror may parse pasted HTML under the page's Trusted Types.
  */
@@ -17,7 +19,7 @@ const CAMPAIGN = "6f1b8f0e-8d1c-4b7a-9a52-3c1f4e2d7a10";
 const OTHER = "7a1b8f0e-8d1c-4b7a-9a52-3c1f4e2d7a10";
 const IMAGE = "0b6d2f0e-1d1c-4b7a-8a52-3c1f4e2d7a11";
 const ME = "2c6d2f0e-1d1c-4b7a-8a52-3c1f4e2d7a13";
-const here = { campaign: CAMPAIGN, budget: "dms" };
+const here = { campaign: CAMPAIGN, budget: "dms", fetches: false };
 const copied = (campaign: string, owner: string, alt = "The gate &amp; its &quot;keys&quot;") => `<meta charset="utf-8"><p>Before</p><img data-hoard-image="${IMAGE.toUpperCase()}" data-hoard-campaign="${campaign}" data-hoard-owner="${owner}" alt="${alt}"><img data-hoard-image="ignored">`;
 const png = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], "gate.png", { type: "image/png" });
 
@@ -28,7 +30,7 @@ test("Hoard's own copy of an image of this campaign and budget is that image aga
 test("a copy from another budget or another campaign is read from its address there and uploaded again", () => {
   assert.deepEqual(coverPaste({ files: [], html: copied(CAMPAIGN, ME) }, here), { kind: "upload", source: { kind: "copy", campaign: CAMPAIGN, id: IMAGE }, alt: 'The gate & its "keys"' });
   assert.deepEqual(coverPaste({ files: [], html: copied(OTHER, "dms") }, here), { kind: "upload", source: { kind: "copy", campaign: OTHER, id: IMAGE }, alt: 'The gate & its "keys"' });
-  assert.equal(coverPaste({ files: [], html: copied(CAMPAIGN, ME) }, { campaign: CAMPAIGN, budget: ME })?.kind, "image", "a Player's own copy on their own page");
+  assert.equal(coverPaste({ files: [], html: copied(CAMPAIGN, ME) }, { campaign: CAMPAIGN, budget: ME, fetches: false })?.kind, "image", "a Player's own copy on their own page");
 });
 
 test("Hoard's copy wins over a file beside it, and an image file is uploaded, while a file that is no image says so", () => {
@@ -48,6 +50,17 @@ test("a data: picture is uploaded from its bytes, and an outside address or any 
   assert.deepEqual(coverPaste({ files: [], html: '<img src="javascript:alert(1)">' }, here), { kind: "refused", words: IMAGE_WORDS.someDropped });
   assert.equal(coverPaste({ files: [], html: "<p>Only words</p>" }, here), null);
   assert.equal(coverPaste({ files: [], html: "" }, here), null);
+});
+
+test("an outside address is fetched while the server fetches images by address, with its own description, and an emoji or a small icon is no picture", () => {
+  const on = { ...here, fetches: true };
+  assert.deepEqual(coverPaste({ files: [], html: '<p>See</p><img src="https://pictures.example.com/gate.png" alt="The &amp; gate">' }, on), { kind: "upload", source: { kind: "address", address: "https://pictures.example.com/gate.png" }, alt: "The & gate" });
+  assert.deepEqual(coverPaste({ files: [], html: "<img src='https://example.com/gate.png' alt=x>" }, here), { kind: "refused", words: IMAGE_WORDS.someDropped }, "dropped while off");
+  assert.deepEqual(coverPaste({ files: [], html: '<img src="http://example.com/gate.png">' }, on), { kind: "refused", words: IMAGE_WORDS.someDropped }, "only an https: address");
+  assert.equal(coverPaste({ files: [], html: '<img class="emoji" alt=":wave:" src="https://cdn.example.com/w.png">' }, on), null);
+  assert.equal(coverPaste({ files: [], html: '<img width="16" alt="Info" src="https://w.example.org/i.png">' }, on), null);
+  // An image file beside an emoji is still the file.
+  assert.equal(coverPaste({ files: [png], html: '<img class="emoji" alt=":wave:" src="https://cdn.example.com/w.png">' }, on)?.kind, "upload");
 });
 
 test("the img tag's attributes read as a parser reads them: quoted either way or bare, references decoded, the first of a repeat kept, a > inside quotes kept", () => {

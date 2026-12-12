@@ -10,6 +10,7 @@ import { nameKeys, PAGE_SESSION_HEADER, PURGE_DAYS } from "#shared/pages.ts";
 import { PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
 import { PREVIEW_HEADER, PREVIEW_PARTY } from "#shared/preview.ts";
 import { buildApp } from "../app.ts";
+import { createEgress, type Egress } from "../egress.ts";
 import { loadConfig } from "../config.ts";
 import { storedImagePaths } from "../images/paths.ts";
 import { ihdr, pngOf } from "../images/testing.ts";
@@ -79,6 +80,7 @@ export const TWIN_ROUTES = [
   "GET /api/campaigns/:id/who-knows-what",
   "HEAD /api/campaigns/:id/who-knows-what",
   "POST /api/campaigns/:id/pages/:pageId/images",
+  "POST /api/campaigns/:id/pages/:pageId/images/fetch",
   "GET /api/campaigns/:id/images/:imageId/:size",
   "HEAD /api/campaigns/:id/images/:imageId/:size",
 ] as const;
@@ -1073,10 +1075,18 @@ export function canariesFor(worlds: readonly SeedWorld[], reader: Reader): Canar
 // The twins' databases and apps.
 
 /** One twin: its scratch database, an owner's pool to seed it, the app's own pool, and an app that logs to a capture. */
-export type Twin = { url: string; owner: pg.Pool; pool: pg.Pool; app: FastifyInstance; log: LogCapture; imageDir: string; drop: () => Promise<void> };
+export type Twin = { url: string; owner: pg.Pool; pool: pg.Pool; app: FastifyInstance; log: LogCapture; imageDir: string; egress: Egress | null; drop: () => Promise<void> };
 
-/** A twin, or none: a setup that fails ends what it opened and drops its database, so no failed run leaves one behind. */
-export async function openTwin(): Promise<Twin> {
+/** Where a twin's ways out go: the proxies of a stand-in for squid and the internet, and the certificate it shows (server/fixtures/egressStub.ts). */
+export type TwinEgress = { strictProxy: string; publicProxy: string; ca: string };
+
+/**
+ * A twin, or none: a setup that fails ends what it opened and drops its
+ * database, so no failed run leaves one behind. With `egress`, its fetches
+ * by address go out through the real ways to that stand-in, the same for
+ * both twins, so both fetch the same bytes.
+ */
+export async function openTwin(opts: { egress?: TwinEgress } = {}): Promise<Twin> {
   const db = await scratchDatabase();
   const imageDir = mkdtempSync(join(tmpdir(), "hoard-twin-images-"));
   let owner: pg.Pool | undefined;
@@ -1088,8 +1098,9 @@ export async function openTwin(): Promise<Twin> {
     const log = new LogCapture();
     const caps = Object.fromEntries(Object.entries(TWIN_CAPS).map(([k, v]) => [k, String(v)]));
     const config = loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE, IMAGE_DIR: imageDir, ...caps });
-    const app = await buildApp({ config, pool, log, dist: null });
-    return { url: db.url, owner, pool, app, log, imageDir, drop: db.drop };
+    const egress = opts.egress ? createEgress({ production: false, EGRESS_STRICT_PROXY: opts.egress.strictProxy, EGRESS_PUBLIC_PROXY: opts.egress.publicProxy }, { tls: { ca: opts.egress.ca } }) : null;
+    const app = await buildApp({ config, pool, log, dist: null, ...(egress ? { strict: egress.strict, publicWay: egress.public } : {}) });
+    return { url: db.url, owner, pool, app, log, imageDir, egress, drop: db.drop };
   } catch (err) {
     await pool?.end();
     await owner?.end();
@@ -1102,6 +1113,7 @@ export async function openTwin(): Promise<Twin> {
 export async function closeTwin(t: Twin | undefined): Promise<void> {
   if (!t) return;
   await t.app.close();
+  await t.egress?.close();
   await t.pool.end();
   await t.owner.end();
   await t.drop();
@@ -1526,7 +1538,17 @@ const WRITES_PER_DEVICE = 110;
  * session, every route is called over a few pages, since one address's
  * 120 requests a minute must cover the run.
  */
-export async function sweep(run: TwinRun, c: TwinCase, b: SeedWorld, rand: Rand, opts: { between?: (phase: "reads" | "writes") => Promise<void> } = {}): Promise<void> {
+export async function sweep(
+  run: TwinRun,
+  c: TwinCase,
+  b: SeedWorld,
+  rand: Rand,
+  opts: {
+    between?: (phase: "reads" | "writes") => Promise<void>;
+    /** The address a stand-in host serves `bytes` at, the same for both twins, for the fetch route. Unset, the run fetches nothing. */
+    address?: (bytes: Buffer) => string;
+  } = {},
+): Promise<void> {
   const v = c.viewer;
   const a = c.world;
   const C = c.campaign;
@@ -1630,12 +1652,30 @@ export async function sweep(run: TwinRun, c: TwinCase, b: SeedWorld, rand: Rand,
   // anyone else adds anew in their own, whatever the twin holds, and a picture no world holds.
   const hiddenPng = new Upload(Buffer.from(c.uploads.hidden, "base64"));
   let freshUsed = 0;
+  /**
+   * Fetches by address for a page (docs/design/m4b-images.md, section 12,
+   * Twins): the bytes of the DMs' image only a DM page uses, which a
+   * writer of the DMs' budget reuses and anyone else adds anew in their
+   * own, whatever the twin holds, and a picture no world holds. Only the
+   * first pages take them, so a viewer's fetches stay within the hour's.
+   */
+  let fetched = 0;
+  const fetches = async (id: string): Promise<void> => {
+    if (opts.address === undefined || fetched >= 2) return;
+    fetched++;
+    const path = `/api/campaigns/${C}/pages/${id}/images/fetch`;
+    await run.call("POST /api/campaigns/:id/pages/:pageId/images/fetch", path, writer(), { url: opts.address(hiddenPng.bytes) });
+    const fresh = c.uploads.fresh[(freshUsed + fetched) % c.uploads.fresh.length]!;
+    const { a: res } = await run.call("POST /api/campaigns/:id/pages/:pageId/images/fetch", path, writer(), { url: opts.address(Buffer.from(fresh, "base64")) });
+    if (res.statusCode === 200) uploaded.push(res.json<{ image: { id: string } }>().image.id);
+  };
   /** Uploads to a page, answering the new picture's ID when it was added, which the page's cover may then take. */
   const uploads = async (id: string): Promise<string | null> => {
     const path = `/api/campaigns/${C}/pages/${id}/images`;
     await run.call("POST /api/campaigns/:id/pages/:pageId/images", path, writer(), hiddenPng);
     const fresh = c.uploads.fresh[freshUsed++ % c.uploads.fresh.length]!;
     const { a: res } = await run.call("POST /api/campaigns/:id/pages/:pageId/images", path, writer(), new Upload(Buffer.from(fresh, "base64")));
+    await fetches(id);
     if (res.statusCode !== 200) return null;
     const image = res.json<{ image: { id: string } }>().image.id;
     uploaded.push(image);

@@ -42,6 +42,8 @@ export type EditorImages = {
   /** How many images are on their way, which a body's 100 count. */
   pending(): number;
   online(): boolean;
+  /** Whether the server adds an image from its address, so a pasted outside picture is fetched rather than dropped (section 5.5). */
+  fetches(): boolean;
 };
 
 /** The textblocks a set of transactions touched, by their positions in the new document. */
@@ -262,14 +264,20 @@ function imageFiles(files: FileList | null | undefined): File[] {
   return files ? [...files].filter((f) => f.type.startsWith("image/")) : [];
 }
 
-/** A pasted picture's source as the editor adds it, or null for one that is dropped: an address elsewhere, until the server fetches them, or no picture. */
-function addable(place: PastedPlace): ImageSource | null {
+/**
+ * A pasted picture's source as the editor adds it, or null for one that is
+ * dropped: an address elsewhere while the server fetches none, or no
+ * picture. Nothing in the paste is requested here: the server fetches an
+ * address once the paste's transaction landed (section 5.6).
+ */
+function addable(place: PastedPlace, fetches: boolean): ImageSource | null {
   switch (place.source.kind) {
     case "copy":
       return { kind: "copy", campaign: place.source.campaign, id: place.source.id };
     case "data":
       return { kind: "data", image: place.source.image };
     case "address":
+      return fetches ? { kind: "address", address: place.source.address } : null;
     case "none":
       return null;
   }
@@ -320,8 +328,9 @@ export function addPasted(view: ViewLike, images: EditorImages, tr: Transaction,
 
 /** The pictures of `places` added with `tr`, which they stand in: at most 10, none offline, and words for any dropped. */
 function sendAdds(view: ViewLike, images: EditorImages, tr: Transaction, places: readonly PastedPlace[], note: (words: string | null) => void): boolean {
+  const fetches = images.fetches();
   const kept = places.flatMap((place) => {
-    const source = addable(place);
+    const source = addable(place, fetches);
     return source === null ? [] : [{ place: { pos: place.pos }, source, alt: place.alt, focus: false }];
   });
   let words: string | null = kept.length < places.length ? IMAGE_WORDS.someDropped : null;

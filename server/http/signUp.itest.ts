@@ -115,14 +115,14 @@ function limitedSince(from: number): unknown[] {
 }
 
 describe("GET /api/config", () => {
-  test("says who can sign up, that the server has no email and needs no Turnstile check", async () => {
+  test("says who can sign up, that the server has no email, needs no Turnstile check and adds images by address", async () => {
     const read = async () => (await app.inject({ url: "/api/config" })).json();
-    assert.deepEqual(await read(), { signup: "invite", email: false, turnstileSiteKey: null });
+    assert.deepEqual(await read(), { signup: "invite", email: false, turnstileSiteKey: null, imageFetch: true });
     await setSignupMode(pool, "closed");
-    assert.deepEqual(await read(), { signup: "closed", email: false, turnstileSiteKey: null });
+    assert.deepEqual(await read(), { signup: "closed", email: false, turnstileSiteKey: null, imageFetch: true });
     // A stored open sign-up, from before the server lost its email, reads as invite only.
     await setSignupMode(pool, "open");
-    assert.deepEqual(await read(), { signup: "invite", email: false, turnstileSiteKey: null });
+    assert.deepEqual(await read(), { signup: "invite", email: false, turnstileSiteKey: null, imageFetch: true });
     await setSignupMode(pool, "invite");
   });
 });

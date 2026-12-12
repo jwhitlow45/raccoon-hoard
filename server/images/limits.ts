@@ -81,6 +81,8 @@ export class WindowLimiter {
 /** New images an account adds in an hour, and a campaign's DM pages together (section 7). */
 export const IMAGES_PER_HOUR = 120;
 export const DM_IMAGES_PER_HOUR = 240;
+/** Fetches by address an account makes in an hour, within `images:new` (section 7). */
+export const FETCHES_PER_HOUR = 30;
 
 /**
  * What an upload that held its slot long spends: one whose body took more
@@ -99,4 +101,9 @@ export const SLOW_DECODE_MS = 10_000;
  */
 export function newImageChecks(accountId: string, campaignId: string, dmPage: boolean): Array<{ key: string; limit: number }> {
   return [{ key: `images:new:${accountId}`, limit: IMAGES_PER_HOUR }, ...(dmPage ? [{ key: `images:new:dms:${campaignId}`, limit: DM_IMAGES_PER_HOUR }] : [])];
+}
+
+/** The hourly limit a fetch spends beside `newImageChecks()`: the account's 30, apart from its 120 new images (section 5.5). */
+export function fetchChecks(accountId: string): Array<{ key: string; limit: number }> {
+  return [{ key: `images:fetch:${accountId}`, limit: FETCHES_PER_HOUR }];
 }

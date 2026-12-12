@@ -75,6 +75,8 @@ export type ServerConfig = {
   email: boolean;
   /** Turnstile's site key when the server asks for the check, else null. */
   turnstileSiteKey: string | null;
+  /** Whether the server adds an image from its address (IMAGE_FETCH, docs/design/m4b-images.md, section 5.5). */
+  imageFetch: boolean;
 };
 
 /** The most bytes of UTF-8 a password field takes as sent, before anything else reads it (section 1). */

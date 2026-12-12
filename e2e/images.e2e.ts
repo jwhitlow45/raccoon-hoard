@@ -4,6 +4,7 @@ import pg from "pg";
 import type { Browser, BrowserContext, Locator, Page, Request } from "playwright-core";
 import sharp from "sharp";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
+import { startEgressStub, type EgressStub } from "../server/fixtures/egressStub.ts";
 import { animatedWebp, flat, ftypFile, noise } from "../server/images/testing.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, newCampaign } from "./campaigns.ts";
@@ -19,8 +20,11 @@ import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
  * the description, the image's bar, files pasted and dropped, Hoard's own
  * copies within a budget and across budgets and campaigns, `data:`
  * pictures, AVIF, offline, held saves and waiting copies, and the flows
- * of a DM and a Player. Fetching by address is commit 4's, so an outside
- * address is dropped with words here. Every picture is made by script.
+ * of a DM and a Player, and an image added from its address, typed in
+ * **Add an image** or pasted from another site, which the server fetches
+ * through a stand-in for the egress proxy and the internet
+ * (server/fixtures/egressStub.ts), with fetch by address on and off.
+ * Every picture is made by script.
  *
  * Every page records each `securitypolicyviolation`, each Trusted Types
  * error and each `blob:` address made and revoked, and the last test fails
@@ -41,12 +45,21 @@ const shots = new Shots(SHOT_DIR === "0" ? null : SHOT_DIR);
 let server: Server;
 let browser: Browser;
 let db: pg.Pool;
+let stub: EgressStub;
 const consoles: ConsoleWatch[] = [];
 const seenViolations: string[] = [];
 const unrevoked: string[] = [];
 
+/** The server's settings for its ways out: the stand-in's proxies, and its certificate trusted as a real host's is. */
+function egressEnv(): Record<string, string> {
+  return { EGRESS_STRICT_PROXY: stub.strictProxy, EGRESS_PUBLIC_PROXY: stub.publicProxy, NODE_EXTRA_CA_CERTS: stub.caPath };
+}
+
 before(async () => {
-  server = await startServer({ port: E2E_PORT, databaseUrl: DATABASE_URL });
+  stub = await startEgressStub();
+  for (const host of ["pictures.example.com", "photos.example.net", "wrong.example.org"]) stub.dns.set(host, ["93.184.215.14"]);
+  stub.dns.set("inward.example.com", ["10.0.0.1"]);
+  server = await startServer({ port: E2E_PORT, databaseUrl: DATABASE_URL, env: egressEnv() });
   db = new pg.Pool({ connectionString: DATABASE_URL });
   await clearLoopbackLimits();
   browser = await launchChrome();
@@ -56,6 +69,7 @@ after(async () => {
   await browser?.close();
   await db?.end();
   await server?.stop();
+  await stub?.close();
 });
 
 /** Records every policy violation, and every `blob:` address made and revoked, before any script of the page's own runs. */
@@ -460,6 +474,160 @@ describe("adding an image", () => {
   });
 });
 
+const FETCH_FAILED = "That address didn't give an image the server could fetch. Download the image and upload it instead.";
+
+/** Requests the page makes anywhere but the app's own origin, `data:` and `blob:`, which should be none. */
+function outsideRequests(page: Page): string[] {
+  const outside: string[] = [];
+  page.on("request", (req) => {
+    if (!req.url().startsWith(server.origin) && !req.url().startsWith("data:") && !req.url().startsWith("blob:")) outside.push(req.url());
+  });
+  return outside;
+}
+
+/** Whether a label draws on one line, as ux-pass.md asks of every label. */
+async function oneLine(label: Locator): Promise<boolean> {
+  return label.evaluate((el) => {
+    const w = globalThis as unknown as { getComputedStyle(e: unknown): { lineHeight: string; fontSize: string } };
+    const style = w.getComputedStyle(el);
+    const line = Number.parseFloat(style.lineHeight) || Number.parseFloat(style.fontSize) * 1.5;
+    return (el as unknown as { getBoundingClientRect(): { height: number } }).getBoundingClientRect().height < line * 1.5;
+  });
+}
+
+describe("adding an image from its address", () => {
+  test("a DM types an address in Add an image: words refuse one before it is sent, the adding state says Fetching the image… with Cancel and no picture, and the picture lands asking for its description with the focus, fetched by the server alone", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Mira" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "Saltmere");
+    const harbor = stub.picture("pictures.example.com", "/harbor-typed.png", await picture(640, 480, "png", { noisy: true }));
+    const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${made.id}`, dm);
+    const outside = outsideRequests(page);
+    const fetches: string[] = [];
+    page.on("request", (req) => {
+      if (req.method() === "POST" && new URL(req.url()).pathname.endsWith("/images/fetch")) fetches.push(req.postData() ?? "");
+    });
+    try {
+      await editing(page);
+      await editorOf(page).click();
+      await page.keyboard.type("The harbor at dusk.");
+      await page.getByRole("button", { name: "Image", exact: true }).click();
+      const add = page.getByRole("group", { name: "Add an image" });
+      const field = add.getByLabel("Or paste its address");
+      assert.equal(await field.getAttribute("placeholder"), "https://…");
+      assert.ok(await oneLine(add.getByText("Or paste its address", { exact: true })));
+      for (const [typed, words] of [
+        ["pictures.example.com/harbor.png", "Paste a whole address that starts with https://"],
+        ["http://pictures.example.com/harbor.png", "Paste a whole address that starts with https://"],
+        [`https://pictures.example.com/${"a".repeat(2_100)}.png`, "That address is too long."],
+      ] as const) {
+        await field.fill(typed);
+        await add.getByRole("button", { name: "Add", exact: true }).click();
+        await add.getByText(words).waitFor();
+      }
+      await shots.take(page, "m4b4-address-refused-1280");
+      assert.deepEqual(fetches, [], "nothing sent before the address is whole");
+
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      await page.route("**/images/fetch", async (route) => {
+        await held;
+        await route.continue().catch(() => undefined);
+      });
+      await field.fill(` ${harbor} `);
+      await field.press("Enter");
+      const adding = editorOf(page).locator(".hoard-image-adding");
+      await adding.waitFor();
+      assert.equal((await adding.getByRole("status").textContent())?.trim(), "Fetching the image…");
+      assert.equal(await adding.locator("img").count(), 0, "the device never loads the address");
+      await adding.getByRole("button", { name: "Cancel" }).waitFor();
+      assert.equal(await add.count(), 0, "Add an image closed");
+      await shots.take(page, "m4b4-fetching-1280");
+      release();
+      await editorOf(page).locator(".hoard-image-picture").waitFor();
+      await page.unrouteAll();
+      const describe = page.getByLabel(DESCRIBE);
+      await describe.waitFor();
+      await waitFor("the description focused", () => describe.evaluate((el) => (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement === el) || null);
+      await describe.fill("The harbor from the cliffs");
+      await page.getByRole("button", { name: "Save", exact: true }).click();
+      await saved(page);
+      const images = await storedImages(made.id);
+      assert.equal(images.length, 1);
+      assert.equal(images[0]!.alt, "The harbor from the cliffs");
+      assert.deepEqual(fetches.map((f) => JSON.parse(f) as unknown), [{ url: harbor }]);
+      const got = stub.requests.filter((r) => r.path === "/harbor-typed.png");
+      assert.equal(got.length, 1);
+      assert.doesNotMatch(String(got[0]!.headers.accept), /avif/);
+      assert.deepEqual(outside, [], "no request left the page but to the app");
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("an address the server cannot fetch, by a certificate for another name or a name that answers an inward address, says so in the status line and adds nothing", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Mira" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "Saltmere");
+    stub.picture("wrong.example.org", "/a.png", await picture(32, 24));
+    const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${made.id}`, dm);
+    try {
+      await editing(page);
+      await editorOf(page).click();
+      await page.keyboard.type("Text.");
+      for (const address of ["https://wrong.example.org/a.png", "https://inward.example.com/a.png"]) {
+        await page.getByRole("button", { name: "Image", exact: true }).click();
+        const add = page.getByRole("group", { name: "Add an image" });
+        await add.getByLabel("Or paste its address").fill(address);
+        const asked = stub.lookups.length;
+        await add.getByRole("button", { name: "Add", exact: true }).click();
+        // An address added clears the last one's words, so the words below are this one's.
+        await waitFor("its lookup", () => stub.lookups.slice(asked).some((l) => l.name === new URL(address).hostname) || null);
+        await statusLine(page, FETCH_FAILED).waitFor();
+        await waitFor("the adding state gone", async () => (await editorOf(page).locator(".hoard-image-adding").count()) === 0 || null);
+        await editorOf(page).click();
+      }
+      await shots.take(page, "m4b4-fetch-failed-1280");
+      await saved(page);
+      assert.deepEqual(await storedImages(made.id), []);
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("pasted HTML from another site keeps its picture, fetched in place after its paragraph with its own description, while a chat app's emoji and a wiki's small icon become their words in the line, and the browser requests none of them", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Mira" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "Saltmere");
+    const quay = stub.picture("photos.example.net", "/quay.jpg", await picture(800, 600, "jpeg", { noisy: true }), "image/jpeg");
+    const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${made.id}`, dm);
+    const outside = outsideRequests(page);
+    try {
+      await editing(page);
+      await editorOf(page).click();
+      const asked = stub.lookups.length;
+      await paste(page, {
+        html: `<meta charset="utf-8"><p>Look <img class="c-emoji c-emoji__medium" data-stringify-type="emoji" data-stringify-emoji=":smile:" alt=":smile:" src="https://a.slack-edge.com/production-standard-emoji-assets/14.0/apple-medium/1f604.png"> at <img class="emoji" alt=":anchor:" src="https://cdn.discordapp.com/emojis/1.png" draggable="false"> the <img alt="Information" src="https://wiki.example.org/icons/info.png" width="16" height="16"> quay <img src="${quay}" alt="The quay&#10;at noon"> today.</p>`,
+        text: "Look at the quay today.",
+      });
+      await editorOf(page).getByText("Look :smile: at :anchor: the Information quay today.").waitFor();
+      await editorOf(page).locator(".hoard-image-picture").waitFor({ timeout: 30_000 });
+      // A pasted picture asks for its description with its field open and without the focus, its own words filled in.
+      const describe = page.getByLabel(DESCRIBE);
+      await describe.waitFor();
+      assert.equal(await describe.inputValue(), "The quay at noon");
+      assert.equal(await describe.evaluate((el) => (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement === el), false);
+      await saved(page);
+      assert.deepEqual(await blocks(made.id), ["Look :smile: at :anchor: the Information quay today.", "image"]);
+      assert.equal(stub.lookups.slice(asked).map((l) => l.name).join(), "photos.example.net", "the emoji and the icon were never fetched");
+      assert.deepEqual(outside, [], "no request left the page but to the app");
+      await shots.take(page, "m4b4-pasted-fetched-1280");
+    } finally {
+      await done(context);
+    }
+  });
+});
+
 describe("pasting and dropping pictures", () => {
   test("image files pasted go at the cursor and dropped ones at the drop point, at most 10 with words for the rest, uploaded one at a time, each asking for its description", async () => {
     const dm = await signedUpAccount(server, { displayName: "Mira" });
@@ -519,7 +687,7 @@ describe("pasting and dropping pictures", () => {
     }
   });
 
-  test("pasted HTML keeps each picture in its place: Hoard's own copy by its ID in its campaign and budget, a data: picture uploaded, a picture in a line after its paragraph, descriptions cleaned, an outside address dropped with words, and a list item and a table cell each holding theirs", async () => {
+  test("pasted HTML keeps each picture in its place: Hoard's own copy by its ID in its campaign and budget, a data: picture uploaded, a picture in a line after its paragraph, descriptions cleaned, an address that is not https: dropped with words, and a list item and a table cell each holding theirs", async () => {
     const dm = await signedUpAccount(server, { displayName: "Mira" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
     const source = await newPage(dm, campaign.id, "Saltmere");
@@ -542,7 +710,7 @@ describe("pasting and dropping pictures", () => {
       const data = `data:image/png;base64,${(await picture(30, 20)).toString("base64")}`;
       await editorOf(page).click();
       await paste(page, {
-        html: `${html}<p>Before <img src="${data}" alt="zero​width"> after</p><p>A map<img src="https://example.com/map.png" alt="map"></p><ul><li><p>item</p><img src="${data}" alt="in a\nlist"></li></ul><table><tr><td><img src="${data}" alt="cell"></td></tr></table>`,
+        html: `${html}<p>Before <img src="${data}" alt="zero​width"> after</p><p>A map<img src="http://example.com/map.png" alt="map"></p><ul><li><p>item</p><img src="${data}" alt="in a\nlist"></li></ul><table><tr><td><img src="${data}" alt="cell"></td></tr></table>`,
         text: "pasted",
       });
       await page.getByText("Some pasted images couldn't be added. Upload them instead.").waitFor();
@@ -585,11 +753,17 @@ describe("pasting and dropping pictures", () => {
       await page.keyboard.type("Text.");
       const svg = `data:image/svg+xml;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>').toString("base64")}`;
       await paste(page, {
-        html: `<p>x<img src="https://evil.example/a.png" srcset="https://evil.example/b.png 2x" onerror="alert(1)"><img src="javascript:alert(1)"><img src="blob:https://evil.example/1"><img src="${svg}"><img src="//evil.example/c.png"></p>`,
+        html: `<p>x<img src="javascript:alert(1)"><img src="blob:https://evil.example/1"><img src="${svg}"><img src="//evil.example/c.png"></p>`,
         text: "x",
       });
       await page.getByText("Some pasted images couldn't be added. Upload them instead.").waitFor();
       await saved(page);
+      assert.deepEqual(await storedImages(made.id), []);
+      // An https: picture is fetched by the server alone, its srcset never, and one whose name answers an inward address is refused.
+      const asked = stub.requests.length;
+      await paste(page, { html: '<p>y<img src="https://inward.example.com/a.png" srcset="https://pictures.example.com/b.png 2x" onerror="alert(1)"></p>', text: "y" });
+      await statusLine(page, "That address didn't give an image the server could fetch. Download the image and upload it instead.").waitFor();
+      assert.equal(stub.requests.length, asked, "nothing asked of a host behind an inward address, and no srcset");
       assert.deepEqual(await storedImages(made.id), []);
       // A table past the body's 20 columns, a picture in a cell: refused whole, with no upload.
       const data = `data:image/png;base64,${(await picture(8, 8)).toString("base64")}`;
@@ -1175,7 +1349,7 @@ describe("where images land and what they say (review round 1)", () => {
       await saved(page);
       await page.keyboard.press("ArrowLeft");
       await page.keyboard.press("ArrowLeft");
-      await paste(page, { html: '<img src="https://example.com/a.png">', text: "" });
+      await paste(page, { html: '<img src="http://example.com/a.png">', text: "" });
       await statusLine(page, "Some pasted images couldn't be added. Upload them instead.").waitFor();
       await sleep(300);
       assert.deepEqual(await blocks(made.id), ["Hello"]);
@@ -1316,7 +1490,14 @@ describe("narrow screens", () => {
         await press(size, page.getByRole("button", { name: "Image", exact: true }));
         const add = size.width < 1024 ? page.getByRole("dialog", { name: "Add an image" }) : page.getByRole("group", { name: "Add an image" });
         await add.getByRole("button", { name: "Choose a picture" }).waitFor();
+        await add.getByLabel("Or paste its address").waitFor();
+        assert.ok(await oneLine(add.getByText("Or paste its address", { exact: true })), `the field's label on one line at ${size.width} px`);
         await layoutOk(page, size, "add-image");
+        // A refusal before sending fits under the field too.
+        await add.getByLabel("Or paste its address").fill("harbor.png");
+        await press(size, add.getByRole("button", { name: "Add", exact: true }));
+        await add.getByText("Paste a whole address that starts with https://").waitFor();
+        await layoutOk(page, size, "add-image-address");
         await press(size, add.getByRole("button", { name: "Cancel" }));
         await waitFor("Add an image shut", async () => (await add.count()) === 0 || null);
 
@@ -1351,6 +1532,45 @@ describe("narrow screens", () => {
       }
     });
   }
+});
+
+describe("with adding images by address turned off", () => {
+  before(async () => {
+    await server.stop();
+    server = await startServer({ port: E2E_PORT, databaseUrl: DATABASE_URL, env: { ...egressEnv(), IMAGE_FETCH: "0" } });
+    // The sign-ups before this one have spent the address's limit late in the suite.
+    await clearLoopbackLimits();
+  });
+
+  test("Add an image shows no address field, and a picture pasted from another site is dropped with words and never fetched, while a data: picture is still added", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Mira" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "Saltmere");
+    const harbor = stub.picture("pictures.example.com", "/harbor-off.png", await picture(64, 48));
+    const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${made.id}`, dm);
+    try {
+      await editing(page);
+      await editorOf(page).click();
+      await page.keyboard.type("Text.");
+      await page.getByRole("button", { name: "Image", exact: true }).click();
+      const add = page.getByRole("group", { name: "Add an image" });
+      await add.getByRole("button", { name: "Choose a picture" }).waitFor();
+      assert.equal(await add.getByLabel("Or paste its address").count(), 0);
+      assert.equal(await add.getByText("Or paste its address").count(), 0);
+      await shots.take(page, "m4b4-off-add-image-1280");
+      await add.getByRole("button", { name: "Cancel" }).click();
+      const asked = stub.lookups.length;
+      const data = `data:image/png;base64,${(await picture(20, 20)).toString("base64")}`;
+      await paste(page, { html: `<p>One <img src="${harbor}" alt="Harbor"> two</p><img src="${data}" alt="Dot">`, text: "One two" });
+      await statusLine(page, "Some pasted images couldn't be added. Upload them instead.").waitFor();
+      await editorOf(page).locator(".hoard-image-picture").waitFor();
+      await saved(page);
+      assert.equal((await storedImages(made.id)).length, 1, "the data: picture alone");
+      assert.equal(stub.lookups.length, asked, "nothing looked up");
+    } finally {
+      await done(context);
+    }
+  });
 });
 
 describe("browser protections", () => {

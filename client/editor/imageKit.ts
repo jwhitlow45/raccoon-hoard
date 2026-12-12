@@ -40,8 +40,15 @@ export function editsNow(editable: boolean, session: { live(): boolean } | null)
   return editable && session !== null && session.live();
 }
 
-/** An image to add's picture while it is on its way: a `blob:` address of the device's bytes, revoked when it ends, or an image's own address. */
-function pictureOf(source: ImageSource): { url: string; blob: boolean } {
+/**
+ * An image to add's picture while it is on its way: a `blob:` address of
+ * the device's bytes, revoked when it ends, an image's own address, or
+ * none for an address elsewhere, which only the server fetches, since a
+ * picture loaded from another host would tell it who reads the page
+ * (section 5.5).
+ */
+function pictureOf(source: ImageSource): { url: string; blob: boolean } | null {
+  if (source.kind === "address") return null;
   if (source.kind === "copy") return { url: imageAddress(source.campaign, source.id, "phone", null), blob: false };
   return { url: URL.createObjectURL(source.kind === "file" ? source.file : source.image), blob: true };
 }
@@ -55,7 +62,7 @@ function pictureOf(source: ImageSource): { url: string; blob: boolean } {
 export function imageKit(first: SurfaceImages, current: () => SurfaceImages, editor: KitEditor, note: (words: string | null) => void, send = sendImage) {
   const asks = new Map<string, { focus: boolean }>();
   const pasted = new PastedImages({ campaign: first.campaignId, budget: () => current().budget });
-  const items = new Map<number, { alt: string; picture: { url: string; blob: boolean } }>();
+  const items = new Map<number, { alt: string; picture: { url: string; blob: boolean } | null }>();
   const listeners = new Set<() => void>();
   const adds = new ImageAdds({
     send: (source, signal) => {
@@ -65,7 +72,7 @@ export function imageKit(first: SurfaceImages, current: () => SurfaceImages, edi
     ended: (id, end) => {
       const item = items.get(id);
       items.delete(id);
-      if (item?.picture.blob) URL.revokeObjectURL(item.picture.url);
+      if (item?.picture?.blob) URL.revokeObjectURL(item.picture.url);
       const pm = editor.view();
       if (pm === null || end.kind === "closed") return;
       if (end.kind === "placed" && !editor.editing()) {
@@ -84,7 +91,7 @@ export function imageKit(first: SurfaceImages, current: () => SurfaceImages, edi
       dropAdding(pm, id);
       if (end.kind === "refused") note(end.words);
     },
-    words: (err) => (err instanceof PickError ? err.message : imageRefusalWords(err)),
+    words: (err, source) => (err instanceof PickError ? err.message : imageRefusalWords(err, source.kind === "address")),
     schedule: (run, ms) => {
       const timer = setTimeout(run, ms);
       return () => clearTimeout(timer);
@@ -108,7 +115,7 @@ export function imageKit(first: SurfaceImages, current: () => SurfaceImages, edi
             const item = list[i]!;
             const picture = pictureOf(item.source);
             items.set(id, { alt: item.alt, picture });
-            return { place: item.place, adding: { id, picture: picture.url, cancel: () => adds.cancel(id) }, focus: item.focus };
+            return { place: item.place, adding: { id, picture: picture?.url ?? null, cancel: () => adds.cancel(id), fetching: item.source.kind === "address" }, focus: item.focus };
           });
           pm.dispatch(withAdding(tr, shown));
         },
@@ -116,6 +123,7 @@ export function imageKit(first: SurfaceImages, current: () => SurfaceImages, edi
     },
     pending: () => adds.pending(),
     online: () => navigator.onLine,
+    fetches: () => current().calls?.fetch != null,
   };
   const deps: ImageViewDeps = { facts: first.facts, campaignId: first.campaignId, budget: () => current().budget, preview: () => previewQuery(first.campaignId), pasted, asks };
   const subscribe = (listener: () => void) => {

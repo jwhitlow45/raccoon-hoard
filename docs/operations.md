@@ -589,15 +589,95 @@ route shares.
 
 Each image added writes `image added` with `campaignId`, `pageId`,
 `accountId`, `imageId`, its counted `bytes`, `fetched` and `reused`. An
-upload the decoder refused writes `image refused` with `campaignId`,
-`pageId`, `accountId` and its `code`, and a row whose file is gone writes
+upload the decoder refused, and a fetch by address that failed, writes
+`image refused` with `campaignId`, `pageId`, `accountId` and its `code`,
+and a row whose file is gone writes
 `image file missing` at warn with `campaignId` and `imageId` when it is
 read, which happens only when a file was removed by hand. A refusal by a
-limit writes `rate limited` with `images:new` or `images:read`. A cover
+limit writes `rate limited` with `images:new`, `images:fetch` or
+`images:read`. A cover
 set, moved, described or removed writes `page cover changed` with
 `campaignId`, `pageId`, `accountId` and `imageId`, null when removed,
 and one that changed nothing writes no line. None names a file, a title,
 an address, a cover's description or its point.
+
+## Images by address
+
+A page's writers can also add an image from its address, as one pasted
+into **Add an image**, into a cover's sheet or with a picture copied
+from another site. The server fetches it through the egress proxy's
+public port and adds it as an upload, with every rule of
+[Images](#images), so the picture never loads in anyone's browser from
+the other site and the page never links to it. It is on by default.
+
+The address must be `https:` on port 443, a DNS name with no name and
+password, and at most 2,048 characters. For each hop, the first and up to
+3 redirects, the server looks the name's IPv4 addresses up itself, by DNS
+over HTTPS at `cloudflare-dns.com` through the proxy's strict port, and
+refuses the name when any address it answers is private, loopback,
+link-local, multicast or otherwise reserved, or when it answers none.
+Then it asks the public port for a tunnel to one of the addresses it
+checked, and checks the site's certificate for the name. The public port
+takes an IPv4 address on 443 alone and never looks a name up, so no DNS
+answer can change between the server's check and the connection, and it
+refuses every reserved range itself too. The lookup tells Cloudflare's
+resolver the name, as the proxy's own lookups do. A fetch takes at most
+10 seconds and 10 MiB. An account fetches 30 images an hour, within its
+120 new images, and the server runs 4 fetches at once, 1 for each
+account, apart from the 4 upload slots.
+
+| Setting | Value |
+| --- | --- |
+| `IMAGE_FETCH` | `1`, the default, adds images by address. `0` turns it off: the server answers each fetch `403 fetch_off`, the editor and the cover's sheet show no address field and drop pictures pasted from other sites with words, and the egress proxy closes its public port and stops allowing `cloudflare-dns.com` |
+
+**Required: one host firewall rule.** The address the server checked may
+be this host's own public address, which a firewall in front of the host
+hides from the internet but not from the egress proxy's bridge, so a
+fetch could reach a service the host listens on. This rule stops
+anything on that bridge, `br-hoard-egress`, from reaching the host
+itself. Add it before the server first starts with images by address on,
+which is the default:
+
+```bash
+sudo iptables -I INPUT 1 -i br-hoard-egress -j DROP
+sudo netfilter-persistent save
+```
+
+`netfilter-persistent` comes with the `iptables-persistent` package and
+keeps the rule across reboots. Run the rule once: running it again adds a
+duplicate. To see it:
+
+```bash
+sudo iptables -S INPUT | grep br-hoard-egress
+```
+
+`-A INPUT -i br-hoard-egress -j DROP` should show. The bridge keeps its
+name when the network is recreated, so the rule stays valid across
+deploys. The proxy resolves names through Cloudflare's `1.1.1.1`, not
+through the host, so the rule never cuts off its DNS.
+
+To turn fetching off:
+
+1. Set it in `.env`:
+
+   ```bash
+   IMAGE_FETCH=0
+   ```
+
+2. Recreate the containers, so the app and the egress proxy both read it:
+
+   ```bash
+   docker compose -f docker-compose.server.yml up -d
+   ```
+
+A fetch that failed writes `image refused` with its code alone, and the
+server's log names no address. The egress proxy's own log names each
+address an image was fetched from, as `CONNECT 93.184.215.14:443`, and
+each lookup as a tunnel to `cloudflare-dns.com:443`:
+
+```bash
+docker compose -f docker-compose.server.yml logs egress
+```
 
 ## Turnstile
 

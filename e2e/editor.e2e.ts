@@ -8,6 +8,7 @@ import { BODY_MAX_BYTES, checkBody } from "#shared/editor/check.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { contentSecurityPolicy } from "../server/http/security.ts";
+import { startEgressStub, type EgressStub } from "../server/fixtures/egressStub.ts";
 import { flat } from "../server/images/testing.ts";
 import { clearLoopbackLimits, newAddress, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
@@ -25,6 +26,10 @@ import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
  * policy and without. Two tabs pass the lock, a frozen one loses it, two
  * browsers meet a conflict and keep both choices, an edit made offline
  * saves on reconnect, and a browser without Web Locks reads only.
+ *
+ * The server's ways out go to a stand-in for the egress proxy
+ * (server/fixtures/egressStub.ts) that knows no name, so an outside
+ * picture in a hostile paste is fetched by no one.
  *
  * Every page here records each `securitypolicyviolation` and every console
  * error, and the last test fails on any.
@@ -44,6 +49,7 @@ const shots = new Shots(SHOT_DIR === "0" ? null : SHOT_DIR);
 let server: Server;
 let browser: Browser;
 let db: pg.Pool;
+let stub: EgressStub;
 const consoles: ConsoleWatch[] = [];
 /** Pages whose violations are read before their context closes. */
 const watched: Page[] = [];
@@ -57,7 +63,8 @@ async function done(context: BrowserContext): Promise<void> {
 }
 
 before(async () => {
-  server = await startServer({ port: E2E_PORT, databaseUrl: DATABASE_URL });
+  stub = await startEgressStub();
+  server = await startServer({ port: E2E_PORT, databaseUrl: DATABASE_URL, env: { EGRESS_STRICT_PROXY: stub.strictProxy, EGRESS_PUBLIC_PROXY: stub.publicProxy, NODE_EXTRA_CA_CERTS: stub.caPath } });
   db = new pg.Pool({ connectionString: DATABASE_URL });
   await clearLoopbackLimits();
   browser = await launchChrome();
@@ -67,6 +74,7 @@ after(async () => {
   await browser?.close();
   await db?.end();
   await server?.stop();
+  await stub?.close();
 });
 
 /** Records every Content Security Policy violation the page meets, before any script of its own runs. */
@@ -494,11 +502,11 @@ describe("paste", () => {
       await shots.take(page, "m3c-pasted-1280");
 
       const rev = (await stored(made.id)).rev;
-      // A file that is no picture goes up and the server refuses it, and an outside picture is dropped with words, since
-      // fetching by address comes later (docs/design/m4b-images.md, section 13). e2e/images.e2e.ts tests pictures.
+      // A file that is no picture goes up and the server refuses it, and a picture at an address that is not https: is
+      // dropped with words. e2e/images.e2e.ts tests pictures, those fetched by their address among them.
       await paste(page, { image: true });
       await page.getByText("That file type isn't supported. Use a JPEG, PNG, WebP or GIF image.").waitFor();
-      await paste(page, { html: '<p>Kept text <img src="https://example.com/a.png"></p>', text: "Kept text" });
+      await paste(page, { html: '<p>Kept text <img src="http://example.com/a.png"></p>', text: "Kept text" });
       await editorOf(page).getByText("Kept text").waitFor();
       await page.getByText("Some pasted images couldn't be added. Upload them instead.").waitFor();
       await saved(page);

@@ -62,8 +62,9 @@ sections below say how the design meets each one.
    account or campaign can cost.
 7. **The server cannot be turned against its own network.** The app will
    have no direct route to the internet. It reaches out only through a
-   proxy that allows a short list of hosts and refuses every private
-   address for images fetched by URL.
+   proxy that allows a short list of hosts, and fetches an image from its
+   address only from an address it looked up and checked, refusing every
+   private one ([Outbound requests](#outbound-requests)).
 8. **Uploaded and imported files are treated as hostile.** Images are
    checked by their contents, decoded only by a short list of image
    loaders, re-encoded and stripped of metadata. Campaign imports, pasted
@@ -164,7 +165,7 @@ backups and exports.
 | The internet to the front end | Every request and WebSocket message | TLS at the front end, then every check below |
 | The front end to the app | Requests and the client's address | The app believes a forwarded client address only when `TRUST_CF_CONNECTING_IP=1` says the front end overwrites it, as in RaccoonVTT ([clientIp.ts](../server/auth/clientIp.ts)). At `0`, the first request that carries `CF-Connecting-IP` writes one warn line naming the setting, since every visitor then shares the front end's limits ([ratelimit.ts](../server/auth/ratelimit.ts)) |
 | The app to Postgres | Queries | An internal network with nothing else on it, and parameterized SQL, the defense against injected SQL. The app's runtime connections log in as a role of their own (`DATABASE_APP_ROLE`) that owns nothing, belongs to no role and cannot become the owner, under row-level security, which bounds a check the app's own code misses. Only the schema run at boot and the admin command use the owner's login, a superuser in the compose files, and the app refuses to start on a pool that is the owner, a superuser, bypasses row-level security, can create in `public` or owns any object, large objects, default privileges and temporary objects aside ([db.ts](../server/db.ts), [app.ts](../server/app.ts), [tests](../server/appRole.itest.ts), [m2-campaigns.md](design/m2-campaigns.md#2-row-level-security)) |
-| The app to the internet | Email, Turnstile checks, images by URL, D&D Beyond characters | An egress proxy with a strict port for named hosts and a public-image port that refuses private addresses, and every response treated as hostile |
+| The app to the internet | Email, Turnstile checks, images by address, D&D Beyond characters | An egress proxy with a strict port for named hosts and a public-image port that takes only an address the app looked up and checked and refuses private ones, and every response treated as hostile |
 | One campaign to another, one role to another, one audience to another | HTTP actions, WebSocket messages and co-editing updates | The caller's membership row read on every request, one permission module for every action, and one projection per viewer for every read |
 | A share link to its campaign | Reads of the public view | A projection of its own, read only, with no session |
 | An API token to its campaign | Reads of stat blocks and portraits | Routes of its own that take only a bearer token, and that every other route refuses |
@@ -1513,13 +1514,18 @@ Lines and veils and the X-card (v1) must not reveal who said what.
   `handlePaste` takes out in the one transaction it checks and
   dispatches, so no state, save or copy holds one, and uploads start only
   after it, so a refused paste sends nothing. A picture pasted by its
-  address is dropped with words and never requested: fetching it through
-  the egress proxy, never linking it from its host, comes with the
-  server's fetch ([pastedHtml.ts](../shared/editor/pastedHtml.ts),
+  `https:` address is fetched by the server through the egress proxy and
+  re-encoded, never linked from its host, and the browser never requests
+  it: the fetch starts only once the paste's transaction landed, and an
+  address that is not `https:` is dropped with words. An emoji or a small
+  icon becomes its cleaned `alt` text in place, so it never spends a
+  fetch ([pastedHtml.ts](../shared/editor/pastedHtml.ts),
   [pastedImages.ts](../client/editor/pastedImages.ts),
   [plugins.ts](../client/editor/plugins.ts),
+  [imageCalls.ts](../client/lib/imageCalls.ts),
   [imageUpload.ts](../client/lib/imageUpload.ts),
-  [browser tests](../e2e/images.e2e.ts)). A copy of an image holds its
+  [browser tests](../e2e/images.e2e.ts), which find no request leave the
+  page but to the app's own routes). A copy of an image holds its
   ID, its campaign and its budget, never its address, so a paste into
   another budget or campaign reads the picture as its copier and uploads
   it again as a new image there.
@@ -1690,9 +1696,9 @@ network that the two stacks share.
 - The strict port allows only the SMTP relay named in the settings (ports
   465 and 587), `challenges.cloudflare.com` when Turnstile is configured,
   the Pwned Passwords range API when the owner turns on the breached-password
-  check, from milestone 4b `cloudflare-dns.com`, for image fetches' lookups,
-  unless the operator turns fetch by address off (`IMAGE_FETCH=0`), and
-  from v1 the D&D Beyond character service, until the operator removes it.
+  check, `cloudflare-dns.com`, for image fetches' lookups, unless the
+  operator turns fetch by address off (`IMAGE_FETCH=0`), and from v1 the
+  D&D Beyond character service, until the operator removes it.
   The relay's name comes from the same setting the app reads, checked by
   the proxy's entrypoint as the app checks it, so it is always
   one exact DNS name, and the proxy matches names only, never an IP
@@ -1700,28 +1706,41 @@ network that the two stacks share.
   allows the relay, so a relay on the LAN or on the host is refused
   ([squid.conf](../docker/squid.conf),
   [egress-entrypoint.sh](../docker/egress-entrypoint.sh),
-  [tests](../server/egress.test.ts), and one email, Cloudflare's host and
-  the range API's through the pinned squid image in
+  [tests](../server/egress.test.ts), and one email, Cloudflare's hosts
+  and the range API's through the pinned squid image in
   [egress.itest.ts](../server/egress.itest.ts)).
-- The public-image port will allow any public host on port 443, for images
-  fetched by URL, and refuse every private, loopback, link-local, CGNAT,
-  multicast and reserved range, from the IANA special-purpose registries.
-  The app will look each name's IPv4 addresses up itself by DNS over HTTPS
-  through the strict port, reading a JSON answer of bounded size and count
-  and failing closed on anything else, refuse the name when any address it
-  answers is reserved or it answers none, and send
-  the public port a `CONNECT` to the address it checked, with TLS checking
-  the name, so squid never resolves a name there and no answer can change
-  between the check and the connect
-  ([m4b-images.md](design/m4b-images.md#55-fetch-by-address)). Each fetch
-  must be `https:` on port 443, with no userinfo and a URL of at most
-  2 KB. It follows at most 3 redirects, each
-  checked again, stops after 10 seconds or 10 MiB, and passes the
-  magic-byte check before the image pipeline. The operator docs will give a
-  host firewall rule that keeps the egress bridge from the host's own
-  addresses, as a required step, and an operator who wants no outbound
-  fetches turns fetch by address off, which leaves the public port refusing
-  everything ([D-261208-142](design/m4b-images.md#15-decisions)).
+- The public-image port takes a `CONNECT` to an IPv4 address on port 443
+  alone, for images fetched by their address, never a name, so squid never
+  resolves one there, and refuses every private, loopback, link-local,
+  CGNAT, multicast and reserved range, from the IANA special-purpose
+  registries. The app looks each name's IPv4 addresses up itself by DNS
+  over HTTPS through the strict port, reading a JSON answer of at most
+  64 KiB and 32 `A` records and failing closed on anything else, refuses
+  the name when any address it answers is reserved or it answers none, by
+  the same lists squid reads, and sends the public port a `CONNECT` to
+  the address it checked through a connection of the hop's own, with TLS
+  checking the certificate for the name, so no answer can change between
+  the check and the connect
+  ([egress.ts](../server/egress.ts), [squid.conf](../docker/squid.conf),
+  [tests](../server/egress.test.ts), and the public port's refusals with
+  no lookup and a checked tunnel through the pinned squid image in
+  [egress.itest.ts](../server/egress.itest.ts)). Each fetch must be
+  `https:` on port 443, with no userinfo, a DNS name and an address of at
+  most 2,048 characters. It follows at most 3 redirects, each looked up
+  and checked again, stops after 10 seconds or 10 MiB, answers every
+  failure past the address's own check with the same `fetch_failed`, logs
+  nothing of the address, and is recognized by its first bytes in the
+  decoder child, as an upload is
+  ([fetch.ts](../server/images/fetch.ts),
+  [tests](../server/images/fetch.test.ts),
+  [route tests](../server/http/imageFetch.itest.ts)). In development,
+  with no squid, each hop goes through a direct connection whose lookup
+  refuses the same addresses. docs/operations.md gives the host firewall
+  rule that keeps the egress bridge from the host's own addresses as a
+  required step ([operations.md](operations.md#images-by-address)), and an
+  operator who wants no outbound fetches sets `IMAGE_FETCH=0`, which
+  leaves the public port refusing everything and `cloudflare-dns.com` off
+  the strict list ([D-261208-142](design/m4b-images.md#15-decisions)).
 - Link previews show Hoard pages only, from the projection: the preview
   route reads the page under the pages policies and answers nothing for a
   page in the trash. The app never fetches an outside page to preview it
@@ -1789,7 +1808,10 @@ network that the two stacks share.
   [slots.ts](../server/images/slots.ts),
   [queue.ts](../server/images/queue.ts),
   [intake.ts](../server/images/intake.ts),
-  [tests](../server/http/images.itest.ts)).
+  [tests](../server/http/images.itest.ts)). A fetch by address takes one
+  of 4 fetch slots of its own, 1 an account, and its body is held to the
+  same 10 MiB and to 10 seconds in all
+  ([tests](../server/http/imageFetch.itest.ts)).
 - The server's owner sets quotas per account and per campaign for storage,
   campaigns, members and uploads. Campaigns have theirs: an account starts
   at most 5 a day and may be a DM of at most 20 when it starts one, by
@@ -1798,7 +1820,8 @@ network that the two stacks share.
   [tests](../server/http/campaigns.itest.ts),
   [D-261201-16](design/m2-campaigns.md#15-decisions)). The other defaults
   are 1 GiB of storage per campaign, and uploads limited per account, 120
-  an hour, and for DM pages per campaign, 240 an hour, never per address,
+  an hour, fetches by address 30 of them, and for DM pages per campaign,
+  240 an hour, never per address,
   so a Player's hourly limits and budget never depend on another member's
   uploads, while the intake slots and the queue are shared load
   ([limits.ts](../server/images/limits.ts),
@@ -2212,7 +2235,7 @@ for a web app like this one, as RaccoonVTT's does.
 | Authentication failures (A07, CWE-204, CWE-307, CWE-384, CWE-613, CWE-640) | Limits per address and per account with a challenge instead of a lockout, the same answer for every address, common passwords refused, a new session at every sign-in, every other session ended on a password change, and short-lived single-use reset tokens ([Accounts and sign-in](#accounts-and-sign-in), [Sessions](#sessions), [Email confirmation and reset tokens](#email-confirmation-and-reset-tokens)). |
 | Integrity failures (A08) | Images, source archives and SBOMs are signed with Cosign and carry provenance. Campaign imports and co-editing updates are checked against their schemas and limits before anything is kept. |
 | Logging failures (A09, CWE-532) | Security events are logged by ID, and secrets, email addresses and note text never are ([Logs](#logs)). |
-| Server-side request forgery (A10, CWE-918) | Outbound requests go only through the egress proxy, and images by URL pass the public-image port's checks ([Outbound requests](#outbound-requests)). |
+| Server-side request forgery (A10, CWE-918) | Outbound requests go only through the egress proxy, and an image by address goes only to an address the app looked up and checked, through the public-image port, which takes no name and refuses every reserved range ([Outbound requests](#outbound-requests)). |
 | Cross-site request forgery (CWE-352) and WebSocket hijacking (CWE-1385) | Every request that changes anything, sign-in and sign-up included, must come from the site itself, so another site cannot sign a visitor into an account it controls. The WebSocket upgrade needs an exact Origin match, and bearer-token routes take no cookies ([Browser protections](#browser-protections)). |
 | Clickjacking (CWE-1021) | `frame-ancestors 'none'`. |
 | Open redirect (CWE-601) | The address after sign-in is a same-origin path ([safeNext.ts](../shared/safeNext.ts)). |
@@ -2240,8 +2263,9 @@ operator:
   resets passwords with the admin command and no address is ever
   confirmed.
 - **The egress proxy** as the app's only way out, with its strict port's
-  list kept to the hosts the server uses, and from milestone 4b the host
-  firewall rule for its bridge while fetch by address is on.
+  list kept to the hosts the server uses, and the host firewall rule for
+  its bridge while fetch by address is on
+  ([operations.md](operations.md#images-by-address)).
 - **Quotas** set for the server's disk.
 - **Backups**, with every copy that leaves the server encrypted, and a
   restore tested.

@@ -143,6 +143,22 @@ test("an upload answers its facts, Cancel aborts it and its late answer places n
   assert.equal(refused.covers.snapshot().error, "That file couldn't be read as an image.");
 });
 
+test("a picture fetched from its address goes through the same upload, and its refusals say a fetch's words (docs/design/m4b-images.md, section 5.5)", async () => {
+  const address: ImageSource = { kind: "address", address: "https://pictures.example.com/gate.png" };
+  const sent: ImageSource[] = [];
+  const fetched = harness({ upload: (source) => (sent.push(source), Promise.resolve({ id: OTHER, width: 640, height: 480, phone: false, still: false })) });
+  assert.deepEqual(await fetched.covers.upload(address), { id: OTHER, width: 640, height: 480, phone: false, still: false });
+  assert.deepEqual(sent, [address]);
+  const avif = harness({ upload: () => Promise.reject(new ApiError(422, "unsupported_avif", null)) });
+  assert.equal(await avif.covers.upload(address), null);
+  assert.equal(avif.covers.snapshot().error, "That address gives an AVIF or HEIC image, which the server can't read. Download it, then upload it from your device.");
+  await avif.covers.upload(file);
+  assert.equal(avif.covers.snapshot().error, "That image is AVIF or HEIC, which the server can't read. Save it as a JPEG or PNG, then try again.", "an upload's own words");
+  const failed = harness({ upload: () => Promise.reject(new ApiError(422, "fetch_failed", null)) });
+  await failed.covers.upload(address);
+  assert.equal(failed.covers.snapshot().error, "That address didn't give an image the server could fetch. Download the image and upload it instead.");
+});
+
 test("nothing shows once the screen ended or its sign-in moved on, and an ended screen aborts its upload", async () => {
   let release: ((a: CoverAnswer) => void) | null = null;
   const h = harness({ write: () => new Promise((resolve) => (release = resolve)) });

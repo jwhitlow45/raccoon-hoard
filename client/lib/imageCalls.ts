@@ -1,24 +1,40 @@
 import type { ImageFacts } from "#shared/images.ts";
-import { ApiError, uploadImage } from "./api.ts";
+import { ApiError, fetchImage, uploadImage } from "./api.ts";
 import { imageAddress } from "./imageAddress.ts";
 import type { ImageSource } from "./imageAdds.ts";
 import { animated, BROWSER_DRAWING, PickError, prepareImageUpload } from "./imageUpload.ts";
 import { IMAGE_WORDS } from "./imageWords.ts";
 import type { ScreenSession } from "./pageSession.ts";
+import { useSession } from "./session.ts";
 
 /*
  * The page screen's calls for images (docs/design/m4b-images.md, sections
- * 5.2 and 5.6): an upload for the page, under the session the screen began
- * under, as every page request names it (D-261202-34), and the steps that
- * get an image to add there from where it came.
+ * 5.2, 5.5 and 5.6): an upload for the page, and an image added from its
+ * address, which the server fetches, each under the session the screen
+ * began under, as every page request names it (D-261202-34), and the steps
+ * that get an image to add there from where it came.
  */
 
-/** An upload of a picture's bytes for the page, answered with the image's facts. */
-export type ImageCalls = { upload(picture: Blob, signal: AbortSignal): Promise<ImageFacts> };
+/**
+ * An upload of a picture's bytes for the page, and a fetch of a picture
+ * from its address for the page, each answered with the image's facts.
+ * `fetch` is null while the server adds no image by address (IMAGE_FETCH
+ * is 0), so nothing offers it.
+ */
+export type ImageCalls = { upload(picture: Blob, signal: AbortSignal): Promise<ImageFacts>; fetch: ((address: string, signal: AbortSignal) => Promise<ImageFacts>) | null };
 
-/** The image calls of a page screen, under its session. */
-export function imageCalls(session: ScreenSession, campaignId: string, pageId: string): ImageCalls {
-  return { upload: (picture, signal) => session.run((id) => uploadImage(id, campaignId, pageId, picture, signal)) };
+/** The image calls of a page screen, under its session, with a fetch by address when the server takes one. */
+export function imageCalls(session: ScreenSession, campaignId: string, pageId: string, fetches: boolean): ImageCalls {
+  return {
+    upload: (picture, signal) => session.run((id) => uploadImage(id, campaignId, pageId, picture, signal)),
+    fetch: fetches ? (address, signal) => session.run((id) => fetchImage(id, campaignId, pageId, address, signal)) : null,
+  };
+}
+
+/** Whether the server adds an image from its address, as `GET /api/config` said (section 5.5, D-261208-142). */
+export function useImageFetch(): boolean {
+  const state = useSession();
+  return state.status === "ready" && state.config.imageFetch;
 }
 
 /**
@@ -41,8 +57,9 @@ export async function readImage(campaignId: string, id: string, signal: AbortSig
 }
 
 /**
- * Sends one image to add: its bytes read from where it came, drawn down as
- * the client does first, then uploaded. When the server answers
+ * Sends one image to add: its address to the server's fetch, or its bytes
+ * read from where it came, drawn down as the client does first, then
+ * uploaded. When the server answers
  * `unsupported_webp` for bytes sent as they were, as when its walk of a
  * WebP's chunks finds what `webpUnread()` missed, the picture is drawn and
  * sent once more, unless the browser cannot draw it, when the same bytes
@@ -51,6 +68,11 @@ export async function readImage(campaignId: string, id: string, signal: AbortSig
  * server answers for one it read (M4B3-FABLE-14).
  */
 export async function sendImage(source: ImageSource, signal: AbortSignal, calls: ImageCalls, prepare = browserPrepare): Promise<ImageFacts> {
+  // The server fetches an address itself and decodes what it gets, so nothing of it reaches the browser to draw.
+  if (source.kind === "address") {
+    if (calls.fetch === null) throw new PickError(IMAGE_WORDS.fetchOff);
+    return calls.fetch(source.address, signal);
+  }
   const picture = source.kind === "copy" ? await readImage(source.campaign, source.id, signal) : source.kind === "data" ? source.image : source.file;
   const drawn = async (sent: Blob) => ({ ...(await calls.upload(sent, signal)), ...(sent !== picture && (await animated(picture)) ? { still: true } : {}) });
   const sent = await prepare(picture, false);

@@ -1,4 +1,4 @@
-import { IMAGE_FULL_PX, IMAGE_UPLOAD_MAX_BYTES } from "#shared/images.ts";
+import { IMAGE_FETCH_URL_MAX, IMAGE_FULL_PX, IMAGE_UPLOAD_MAX_BYTES } from "#shared/images.ts";
 import { IMAGE_WORDS } from "./imageWords.ts";
 
 /*
@@ -10,7 +10,7 @@ import { IMAGE_WORDS } from "./imageWords.ts";
  * is a convenience and never a trust boundary.
  *
  * Copied from RaccoonVTT at commit 282963d130ec:
- * `checkImageFile()` and `prepareImageUpload()` from
+ * `checkImageFile()`, `checkImageUrl()` and `prepareImageUpload()` from
  * client/features/images/upload.ts, `fitWithin()`, `outputType()` and
  * `smaller()` from sizing.ts, and `honorsImageOrientation()` with its probe
  * from orientation.ts (Appendix G). Hoard's copy changes these: it draws
@@ -34,6 +34,27 @@ export const PICKER_TYPES = "image/jpeg,image/png,image/webp,image/gif,image/avi
 export function checkImageFile(file: Blob): void {
   if (/^image\/svg/i.test(file.type)) throw new PickError(IMAGE_WORDS.svg);
   if (!file.type.startsWith("image/")) throw new PickError(IMAGE_WORDS.notImage);
+}
+
+/**
+ * An address typed or pasted into **Or paste its address**, trimmed, as
+ * the server fetches it (section 5.5): a whole `https:` address of at most
+ * 2,048 characters, as typed and as the browser writes it. Everything else
+ * the server checks again, with words of its own (`bad_url`). Hoard's copy
+ * says an address where RaccoonVTT says a link, and names no protocol
+ * apart, since an address that is not `https:` is not whole for Hoard.
+ */
+export function checkImageUrl(raw: string): string {
+  const text = raw.trim();
+  let url: URL;
+  try {
+    url = new URL(text);
+  } catch {
+    throw new PickError(IMAGE_WORDS.addressWhole);
+  }
+  if (url.protocol !== "https:") throw new PickError(IMAGE_WORDS.addressWhole);
+  if (text.length > IMAGE_FETCH_URL_MAX || url.href.length > IMAGE_FETCH_URL_MAX) throw new PickError(IMAGE_WORDS.addressLong);
+  return url.href;
 }
 
 /**

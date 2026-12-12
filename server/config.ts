@@ -159,6 +159,13 @@ const Env = z.object({
   IMAGE_BYTES_DMS: byteCount(MIB, 64 * GIB, "1 MiB (1048576) to 64 GiB (68719476736)").default(336 * MIB),
   /** The counted bytes each member's own only-me pages' images hold in one campaign. 2 MiB by default (D-261208-132). */
   IMAGE_BYTES_PER_PLAYER: byteCount(MIB, GIB, "1 MiB (1048576) to 1 GiB (1073741824)").default(2 * MIB),
+  /**
+   * `0` turns adding an image from its address off (docs/design/m4b-images.md,
+   * section 5.5, D-261208-142): the fetch route answers `403 fetch_off` and
+   * `GET /api/config` says so. docker/egress-entrypoint.sh reads the same
+   * value and closes squid's public port. On, `1`, by default.
+   */
+  IMAGE_FETCH: z.enum(["0", "1"]).default("1"),
   /** The SMTP relay. Set, the server has email (docs/design/m1-accounts.md, section 2). */
   SMTP_HOST: z.string().refine(isSmtpHost, "must be a lowercase DNS name such as smtp.example.com, with no IP address, port, scheme or leading dot").optional(),
   /** 465 for TLS from the start, 587 for STARTTLS, which the transport then requires. */

@@ -4,15 +4,17 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { EditorState, TextSelection, type Transaction } from "@tiptap/pm/state";
+import type { DecorationSet } from "@tiptap/pm/view";
 import type { ImageFacts as Facts } from "#shared/images.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
+import { ApiError } from "../lib/api.ts";
 import { ImageAdds } from "../lib/imageAdds.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
 import type { WriteResult } from "../lib/deviceStore.ts";
 import type { PageCopy } from "../lib/pageCopy.ts";
 import { addingIds, imageAddingPlugin } from "./imageAdding.ts";
 import { ImageFacts } from "./imageFacts.ts";
-import { editsNow, imageKit, leaveWords, takeWords, useImageQueue, useStopWhenNotEditing } from "./imageKit.ts";
+import { editsNow, imageKit, leaveWords, takeWords, useImageQueue, useStopWhenNotEditing, type SurfaceImages } from "./imageKit.ts";
 import { PageSession } from "./session.ts";
 
 /*
@@ -113,7 +115,7 @@ function kitOf(editing: () => boolean) {
   };
   const answers: Array<(f: Facts) => void> = [];
   const notes: Array<string | null> = [];
-  const images = { facts: new ImageFacts(), calls: { upload: () => Promise.reject(new Error("unused")) }, campaignId: "11111111-1111-4111-8111-111111111111", budget: "dms" };
+  const images = { facts: new ImageFacts(), calls: { upload: () => Promise.reject(new Error("unused")), fetch: null }, campaignId: "11111111-1111-4111-8111-111111111111", budget: "dms" };
   const kit = imageKit(images, () => images, { view: () => view, editing }, (w) => notes.push(w), () => new Promise<Facts>((resolve) => answers.push(resolve)));
   kit.adds.open();
   kit.editorImages.add(view, view.state.tr, [{ place: { pos: 5 }, source: { kind: "file", file: new Blob(["x"], { type: "image/png" }) }, alt: "", focus: true }]);
@@ -196,6 +198,62 @@ test("an answer that lands while a handoff writes the device's copy places nothi
   assert.equal(session.live(), false);
   assert.equal(editsNow(true, null), false);
   assert.equal(editsNow(false, session), false);
+});
+
+test("an image added from its address shows no picture while the server fetches it, says Fetching the image…, and a refusal says a fetch's words (docs/design/m4b-images.md, section 5.5)", async () => {
+  let state = EditorState.create({ schema: editorSchema, doc: editorSchema.nodeFromJSON({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "One" }] }] }), plugins: [imageAddingPlugin()] });
+  const view = {
+    get state() {
+      return state;
+    },
+    dispatch(tr: Transaction) {
+      state = state.apply(tr);
+    },
+    hasFocus: () => true,
+  };
+  const sent: unknown[] = [];
+  const refusals: Array<(err: unknown) => void> = [];
+  const notes: Array<string | null> = [];
+  const fetchCalls = { upload: () => Promise.reject(new Error("unused")), fetch: () => Promise.reject(new Error("unused")) };
+  const images = { facts: new ImageFacts(), calls: fetchCalls as SurfaceImages["calls"], campaignId: "11111111-1111-4111-8111-111111111111", budget: "dms" };
+  const kit = imageKit(images, () => images, { view: () => view, editing: () => true }, (w) => notes.push(w), (source) => (sent.push(source), new Promise<Facts>((_resolve, reject) => refusals.push(reject))));
+  assert.equal(kit.editorImages.fetches(), true);
+  const made: string[] = [];
+  const realCreate = URL.createObjectURL;
+  URL.createObjectURL = (blob: Blob) => (made.push(String(blob.size)), "blob:made");
+  try {
+    kit.adds.open();
+    const source = { kind: "address" as const, address: "https://pictures.example.com/harbor.png" };
+    kit.editorImages.add(view, view.state.tr, [{ place: { pos: 5 }, source, alt: "", focus: true }]);
+    assert.deepEqual(sent, [source]);
+    assert.deepEqual(made, [], "nothing of the address is loaded on the device");
+    // The widget the editor draws, built with a stand-in for the DOM.
+    const elements: Array<{ tag: string; textContent: string; className: string }> = [];
+    const realDocument = (globalThis as { document?: unknown }).document;
+    (globalThis as { document?: unknown }).document = {
+      createElement: (tag: string) => {
+        const el = { tag, textContent: "", className: "", src: "", alt: "", type: "", setAttribute: () => undefined, append: () => undefined, addEventListener: () => undefined };
+        elements.push(el);
+        return el;
+      },
+    };
+    try {
+      const set = imageAddingPlugin().props.decorations!.call(imageAddingPlugin(), state) as DecorationSet;
+      const [deco] = set.find() as unknown as Array<{ type: { toDOM: () => unknown } }>;
+      deco!.type.toDOM();
+    } finally {
+      (globalThis as { document?: unknown }).document = realDocument;
+    }
+    assert.ok(!elements.some((e) => e.tag === "img"), "no picture");
+    assert.ok(elements.some((e) => e.textContent === IMAGE_WORDS.fetching));
+    refusals[0]!(new ApiError(422, "unsupported_avif", null));
+    await delay(10);
+    assert.deepEqual(notes, ["That address gives an AVIF or HEIC image, which the server can't read. Download it, then upload it from your device."]);
+  } finally {
+    URL.createObjectURL = realCreate;
+  }
+  const off = imageKit({ ...images, calls: { upload: fetchCalls.upload, fetch: null } }, () => ({ ...images, calls: { upload: fetchCalls.upload, fetch: null } }), { view: () => view, editing: () => true }, () => undefined);
+  assert.equal(off.editorImages.fetches(), false, "a paste drops outside pictures while the server fetches none");
 });
 
 test("words an editor leaves as it goes reach the next editor of the same page once, and only a moment after (D-261211-23)", () => {

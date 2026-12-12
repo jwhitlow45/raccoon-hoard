@@ -169,6 +169,38 @@ describe("pasted HTML", () => {
     assert.equal(clean('<b style="font-weight:normal"><p>x<img src="f"></p></b>'), '<p>x</p><img src="f">');
   });
 
+  test("an outside picture that is a decoration, an emoji or a small icon by Appendix C's markers, becomes its description's text in place, cleaned, and every other picture stays (D-261208-134)", () => {
+    // Discord's and Slack's emoji, a wiki's icon, and each other marker alone.
+    assert.equal(clean('<p>Nice <img class="emoji" alt=":thumbsup:" src="https://cdn.discordapp.com/emojis/1.png" draggable="false"> work</p>'), "<p>Nice :thumbsup: work</p>");
+    assert.equal(clean('<p>ok <img class="c-emoji c-emoji__medium" data-stringify-type="emoji" data-stringify-emoji=":smile:" alt=":smile:" src="https://a.slack-edge.com/s.png"></p>'), "<p>ok :smile:</p>");
+    assert.equal(clean('<p>Note <img alt="Information icon" src="https://w.example.org/i.png" width="16" height="16"> here</p>'), "<p>Note Information icon here</p>");
+    const decorations = [
+      'width="48"',
+      'height="48px"',
+      'width=" 20 PX "',
+      'width="0"',
+      'class="Twemoji big"',
+      'class="emojione"',
+      'class="wp-smiley"',
+      'data-type="emoji"',
+      'data-stringify-type="Emoji"',
+      "data-emoji",
+      'data-emoji-id="1"',
+      'data-emoji-name="x"',
+      'data-stringify-emoji=""',
+    ];
+    for (const marker of decorations) assert.equal(clean(`<p>a<img ${marker} alt="Icon" src="https://example.com/i.png">b</p>`), "<p>aIconb</p>", marker);
+    assert.equal(clean('<p>a<img alt=":party_parrot+1:" src="https://example.com/p.gif">b</p>'), "<p>a:party_parrot+1:b</p>", "an alt of the :name: form");
+    // Its description is cleaned as a description is, its references read, and it never becomes markup.
+    assert.equal(clean('<p><img width="12" alt="One&#10;two&amp;&lt;b&gt;‏ three"></p>'), "<p>One two&amp;&lt;b&gt; three</p>");
+    assert.equal(clean('<p>x<img width="12" src="https://example.com/i.png">y</p>'), "<p>xy</p>", "a decoration with no description leaves nothing");
+    // A picture is no decoration: a side past 48, a percentage, a class or alt that only looks like one, or Hoard's own copy.
+    const pictures = ['width="49"', 'height="100%"', 'width="12em"', 'class="emojis"', 'alt=":not an emoji:"', 'alt="::"', 'data-type="emojis"'];
+    for (const marker of pictures) assert.match(clean(`<p>a<img ${marker} src="https://example.com/i.png">b</p>`), /^<p>ab<\/p><img /, marker);
+    const id = "5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f";
+    assert.equal(clean(`<p>a<img width="16" class="emoji" data-hoard-image="${id}" alt="Seal"></p>`), `<p>a</p><img alt="Seal" data-hoard-image="${id}">`);
+  });
+
   test("a large hostile clipboard is read in one pass", () => {
     for (const html of ["<script>".repeat(100_000), "<script></script>".repeat(60_000), "<STYLE></STYLE>x".repeat(50_000), `<p ${"a ".repeat(500_000)}>`, "<div>".repeat(200_000), `<a href=${"x".repeat(1_000_000)}>`, "</p>".repeat(200_000), "<b>".repeat(50_000) + "</i>".repeat(50_000)]) {
       const started = performance.now();
@@ -181,10 +213,10 @@ describe("pasted HTML", () => {
     // Names an object inherits, so a lookup that reads them from a plain object fails here (M3C-ASTRA-05).
     const inherited = ["constructor", "__proto__", "toString", "hasOwnProperty"];
     const names = [...Object.keys(ALLOWED), "script", "style", "iframe", "svg", "math", "img", "textarea", "title", "button", "select", "base", "meta", "object", "template", "noscript", "x-y", "scriptx", "P", "SCRIPT", ...inherited];
-    const attrNames = ["href", "src", "srcset", "alt", "onclick", "onerror", "style", "class", "start", "colspan", "data-type", "data-checked", "data-pm-slice", "data-hoard-page", "data-hoard-image", "data-hoard-campaign", "data-hoard-owner", "xlink:href", "=", "/", "id", ...inherited];
+    const attrNames = ["href", "src", "srcset", "alt", "onclick", "onerror", "style", "class", "width", "data-emoji", "start", "colspan", "data-type", "data-checked", "data-pm-slice", "data-hoard-page", "data-hoard-image", "data-hoard-campaign", "data-hoard-owner", "xlink:href", "=", "/", "id", ...inherited];
     const values = fc.oneof(
       fc.string({ maxLength: 12 }),
-      fc.constantFrom("javascript:alert(1)", "font-weight:bold", "font-style:italic", "font-weight:normal", "https://example.com/?a=1&amp;b=2", '">', "'", "<script>", "&quot;", "4", "taskList", "0 0 null", "1 1 []", "1 1 [&quot;bulletList&quot;,null]"),
+      fc.constantFrom("javascript:alert(1)", "font-weight:bold", "font-style:italic", "font-weight:normal", "https://example.com/?a=1&amp;b=2", '">', "'", "<script>", "&quot;", "4", "taskList", "0 0 null", "1 1 []", "1 1 [&quot;bulletList&quot;,null]", "emoji", ":a:", "&lt;b&gt;", "&#10;"),
     );
     const attr = fc.tuple(fc.constantFrom(...attrNames), fc.option(values, { nil: undefined }), fc.constantFrom('"', "'", "")).map(([name, value, quote]) => (value === undefined ? ` ${name}` : ` ${name}=${quote}${value}${quote}`));
     const piece = fc.oneof(

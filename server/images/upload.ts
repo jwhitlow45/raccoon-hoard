@@ -4,21 +4,23 @@ import { join } from "node:path";
 import type { Readable } from "node:stream";
 import type { FastifyBaseLogger } from "fastify";
 import type pg from "pg";
-import { IMAGE_LIMIT, IMAGE_UPLOAD_MAX_BYTES, type ImageFacts } from "#shared/images.ts";
+import { IMAGE_FETCH_LIMIT, IMAGE_LIMIT, IMAGE_UPLOAD_MAX_BYTES, type ImageFacts } from "#shared/images.ts";
 import { HttpError } from "../auth/http.ts";
 import { CommitOutcomeUnknown } from "../auth/tx.ts";
 import { withScope } from "../campaigns/scope.ts";
 import type { Config } from "../config.ts";
 import { FreeDisk, type MeasureDisk } from "../disk.ts";
+import type { PublicWay } from "../egress.ts";
 import { WRITES_BY_ROLE } from "../pages/project.ts";
 import { lockWriterRole, refusedWrite, writerRole } from "../pages/writer.ts";
 import { budgetOf, countedBytes } from "./budget.ts";
 import { Decoder, type Decoded } from "./decode.ts";
 import { ImageError } from "./errors.ts";
-import { openIntakeFile, receiveToFile, UPLOAD_DEADLINE_MS, UPLOAD_RATE } from "./intake.ts";
-import { newImageChecks, SLOW_BODY_MS, SLOW_DECODE_MS, SLOW_UPLOAD_SPEND, WindowLimiter } from "./limits.ts";
+import { fetchPublicImage, FETCH_TIMEOUT_MS } from "./fetch.ts";
+import { openIntakeFile, receiveToFile, UPLOAD_DEADLINE_MS, UPLOAD_RATE, type Received } from "./intake.ts";
+import { fetchChecks, newImageChecks, SLOW_BODY_MS, SLOW_DECODE_MS, SLOW_UPLOAD_SPEND, WindowLimiter } from "./limits.ts";
 import { IMAGE_FOLDERS, imageFolder, instanceTmpDir, tempFile } from "./paths.ts";
-import { IntakeSlots } from "./slots.ts";
+import { FETCH_SLOT_LIMITS, IntakeSlots } from "./slots.ts";
 import { budgetBytes, findBySha, insertImage, keepImage, placeFiles, removeFiles, type ImageRow } from "./store.ts";
 
 /*
@@ -31,6 +33,11 @@ import { budgetBytes, findBySha, insertImage, keepImage, placeFiles, removeFiles
  * one transaction under the campaign's lock. The slot, the queue's place and
  * every temporary file are given back however the upload ends, and placed
  * files are deleted only when the transaction is known to have rolled back.
+ *
+ * Adding one from its address (section 5.5) takes the same steps, with a
+ * fetch slot in place of the intake slot and `images:fetch` beside
+ * `images:new`, and its body fetched through the public way out
+ * (server/images/fetch.ts) rather than read from the request.
  */
 
 type Actor = { account: string; campaign: string };
@@ -45,10 +52,16 @@ export type ImagesOptions = {
   config: Pick<Config, "IMAGE_DIR" | "IMAGE_BYTES_DMS" | "IMAGE_BYTES_PER_PLAYER">;
   pool: pg.Pool;
   log: FastifyBaseLogger;
+  /** The public way out, which a fetch's every hop asks for its name (server/egress.ts). */
+  way: PublicWay;
   measureDisk?: MeasureDisk;
   /** The decoder, or a stand-in with its two methods, which a test holds to order two uploads. */
   decoder?: ImageDecoder;
   slots?: IntakeSlots;
+  /** The fetch slots, 4 on the server and 1 an account (section 7). */
+  fetchSlots?: IntakeSlots;
+  /** A fetch's whole time, which tests shorten. */
+  fetchTimeoutMs?: number;
   hourly?: WindowLimiter;
   /** Each upload's body limits, which tests shorten. */
   body?: { deadlineMs: number; minBytesPerSec: number; graceMs: number; checkEveryMs?: number };
@@ -112,6 +125,12 @@ type UploadPage = { ownerId: string | null };
 /** What the route passes once its own checks passed: the body's stream, the request's logger and a signal for a client that went away. */
 export type UploadRequest = { actor: Actor; pageId: string; body: Readable; log: FastifyBaseLogger; signal?: AbortSignal };
 
+/** What the fetch route passes once its own checks passed: the address as the request sent it, which this checks before anything goes out. */
+export type FetchRequest = { actor: Actor; pageId: string; url: string; log: FastifyBaseLogger; signal?: AbortSignal };
+
+/** What one addition holds until it ends: whether it held its slot long, and every temporary file to delete. */
+type AddJob = { slow: boolean; temps: string[] };
+
 /** What step 9 found: a new row, the budget's image of the same bytes kept, or none, for a reuse the sweep deleted. */
 type CommitOutcome = { kind: "new" | "kept"; row: ImageRow } | { kind: "gone" };
 
@@ -124,10 +143,13 @@ export class Images {
   readonly tmpDir: string;
   readonly decoder: ImageDecoder;
   readonly slots: IntakeSlots;
+  readonly fetchSlots: IntakeSlots;
   readonly hourly: WindowLimiter;
   readonly disk: FreeDisk;
   readonly #config: ImagesOptions["config"];
   readonly #pool: pg.Pool;
+  readonly #way: PublicWay;
+  readonly #fetchTimeoutMs: number;
   readonly #body: NonNullable<ImagesOptions["body"]>;
   readonly #now: () => number;
 
@@ -136,8 +158,11 @@ export class Images {
     this.tmpDir = instanceTmpDir(this.dir, instance);
     this.#config = opts.config;
     this.#pool = opts.pool;
+    this.#way = opts.way;
+    this.#fetchTimeoutMs = opts.fetchTimeoutMs ?? FETCH_TIMEOUT_MS;
     this.decoder = opts.decoder ?? new Decoder({ log: opts.log });
     this.slots = opts.slots ?? new IntakeSlots();
+    this.fetchSlots = opts.fetchSlots ?? new IntakeSlots(FETCH_SLOT_LIMITS);
     this.#now = opts.now ?? Date.now;
     this.hourly = opts.hourly ?? new WindowLimiter(3_600_000, this.#now);
     this.disk = new FreeDisk(this.dir, opts.measureDisk);
@@ -157,91 +182,138 @@ export class Images {
 
   /** Steps 2 to 10 of section 5.2. The route has checked the path, the type and the declared length. */
   async upload(req: UploadRequest): Promise<UploadResult> {
-    const { actor, pageId } = req;
-    const page = await this.#writablePage(actor, pageId);
+    const { actor } = req;
+    const page = await this.#writablePage(actor, req.pageId);
     if (!(await this.disk.free())) throw new ImageError(507, "storage_full");
 
     const checks = newImageChecks(actor.account, actor.campaign, page.ownerId === null);
-    const wait = this.hourly.retryAfter(checks);
-    if (wait > 0) {
-      // One `rate limited` line naming the family, as every other limit's refusal writes.
-      req.log.info({ limit: IMAGE_LIMIT }, "rate limited");
-      throw new ImageError(429, "rate_limited", { retryAfter: wait, extra: { limit: IMAGE_LIMIT } });
-    }
+    this.#roomInHour(req.log, checks, IMAGE_LIMIT);
     const release = this.slots.acquire({ campaignId: actor.campaign, accountId: actor.account });
     this.hourly.record(checks);
 
-    let slow = false;
-    const temps: string[] = [];
+    const job: AddJob = { slow: false, temps: [] };
     try {
       const intake = tempFile(this.tmpDir, "intake");
-      temps.push(intake);
+      job.temps.push(intake);
       // A client gone while the steps before ran holds its slot no longer.
       if (req.signal?.aborted) throw new ImageError(400, "upload_aborted");
       const bodyStarted = this.#now();
-      let received: { size: number; sha256: Buffer };
+      let received: Received;
       try {
         received = await receiveToFile(req.body, await openIntakeFile(intake), { maxBytes: IMAGE_UPLOAD_MAX_BYTES, ...this.#body });
       } finally {
-        if (this.#now() - bodyStarted > SLOW_BODY_MS) slow = true;
+        if (this.#now() - bodyStarted > SLOW_BODY_MS) job.slow = true;
       }
-
-      const decodeOnce = async (): Promise<Decoded> => {
-        // The decode's own run, from when it leaves the queue: the wait behind other accounts' decodes is theirs (D-261211-14).
-        let started: number | null = null;
-        try {
-          const decoded = await this.decoder.decode(intake, this.tmpDir, req.signal, () => {
-            started = this.#now();
-          });
-          temps.push(decoded.full.path, ...(decoded.phone ? [decoded.phone.path] : []), decoded.small.path);
-          return decoded;
-        } finally {
-          if (started !== null && this.#now() - started > SLOW_DECODE_MS) slow = true;
-        }
-      };
-
-      // Step 6: the budget's image of the same bytes, or room for a new one.
-      const reuse = await withScope(this.#pool, actor, async (tx) => {
-        const found = await findBySha(tx, actor.campaign, page.ownerId, received.sha256);
-        if (found) return found;
-        const budget = budgetOf(page.ownerId, this.#config);
-        if ((await budgetBytes(tx, actor.campaign, page.ownerId)) >= budget.max) throw new ImageError(409, "image_space", { extra: { max: budget.max, cap: budget.cap } });
-        return null;
-      });
-
-      let row: ImageRow | null = null;
-      let reused = false;
-      if (reuse) {
-        // Step 9 for a reuse: the row read again under the lock the sweep takes exclusively.
-        const kept = await this.#commit(actor, pageId, page, received.sha256, null);
-        if (kept.kind === "kept") {
-          row = kept.row;
-          reused = true;
-        }
-      }
-      if (!row) {
-        const decoded = await decodeOnce();
-        const placed = await placeFiles(this.dir, actor.campaign, decoded);
-        let outcome: CommitOutcome;
-        try {
-          outcome = await this.#commit(actor, pageId, page, received.sha256, { id: placed.id, decoded });
-        } catch (err) {
-          // A commit whose answer was lost may have landed: its files stay, and the orphan sweep takes them if no row did.
-          if (!(err instanceof CommitOutcomeUnknown)) await removeFiles(placed.paths);
-          throw err;
-        }
-        if (outcome.kind !== "new") await removeFiles(placed.paths);
-        if (outcome.kind === "gone") throw new Error("an upload with placed files found its image neither new nor kept");
-        row = outcome.row;
-        reused = outcome.kind === "kept";
-      }
-      return { facts: { id: row.id, width: row.width, height: row.height, phone: row.phone, still: row.still }, bytes: row.bytes, reused };
+      return await this.#add(actor, req.pageId, page, intake, received, req.signal, job);
     } finally {
       // An upload that held its slot long spends 10 of the hour, whatever its end (section 5.2, step 4).
-      if (slow) for (let n = 1; n < SLOW_UPLOAD_SPEND; n++) this.hourly.record(checks);
+      if (job.slow) for (let n = 1; n < SLOW_UPLOAD_SPEND; n++) this.hourly.record(checks);
       release();
-      await removeFiles(temps);
+      await removeFiles(job.temps);
     }
+  }
+
+  /**
+   * Section 5.5: steps 2 to 4 of section 5.2 with a fetch slot, 4 on the
+   * server and 1 an account, in place of the intake slot and
+   * `images:fetch` beside `images:new`, then the address checked and the
+   * image fetched through the public way out, then steps 6 to 10 as an
+   * upload's. The route has checked the path and that fetch by address is
+   * on. A fetch whose decode took more than 10 seconds spends 10 of the
+   * hour, as an upload's does. Its body is done within the fetch's 10.
+   */
+  async fetch(req: FetchRequest): Promise<UploadResult> {
+    const { actor } = req;
+    const page = await this.#writablePage(actor, req.pageId);
+    if (!(await this.disk.free())) throw new ImageError(507, "storage_full");
+
+    const checks = newImageChecks(actor.account, actor.campaign, page.ownerId === null);
+    const fetches = fetchChecks(actor.account);
+    this.#roomInHour(req.log, checks, IMAGE_LIMIT);
+    this.#roomInHour(req.log, fetches, IMAGE_FETCH_LIMIT);
+    const release = this.fetchSlots.acquire({ campaignId: actor.campaign, accountId: actor.account });
+    this.hourly.record(checks);
+    this.hourly.record(fetches);
+
+    const job: AddJob = { slow: false, temps: [] };
+    try {
+      const intake = tempFile(this.tmpDir, "intake");
+      job.temps.push(intake);
+      if (req.signal?.aborted) throw new ImageError(400, "upload_aborted");
+      const received = await fetchPublicImage(req.url, { way: this.#way, open: () => openIntakeFile(intake), timeoutMs: this.#fetchTimeoutMs, ...(req.signal ? { signal: req.signal } : {}) });
+      return await this.#add(actor, req.pageId, page, intake, received, req.signal, job);
+    } finally {
+      if (job.slow) for (let n = 1; n < SLOW_UPLOAD_SPEND; n++) this.hourly.record(checks);
+      release();
+      await removeFiles(job.temps);
+    }
+  }
+
+  /** Step 4's hourly check: room for one more in each of `checks`, else `429 rate_limited` naming `limit`, with one `rate limited` line as every other limit's refusal writes. */
+  #roomInHour(log: FastifyBaseLogger, checks: ReadonlyArray<{ key: string; limit: number }>, limit: string): void {
+    const wait = this.hourly.retryAfter(checks);
+    if (wait === 0) return;
+    log.info({ limit }, "rate limited");
+    throw new ImageError(429, "rate_limited", { retryAfter: wait, extra: { limit } });
+  }
+
+  /**
+   * Steps 6 to 10 for a body received into `intake`: a reuse of the same
+   * bytes in the page's budget, or the budget's room, then the decoder, and
+   * the files placed with the row. Every temporary file goes into
+   * `job.temps` for the caller to delete, and a slow decode sets `job.slow`.
+   */
+  async #add(actor: Actor, pageId: string, page: UploadPage, intake: string, received: Received, signal: AbortSignal | undefined, job: AddJob): Promise<UploadResult> {
+    const decodeOnce = async (): Promise<Decoded> => {
+      // The decode's own run, from when it leaves the queue: the wait behind other accounts' decodes is theirs (D-261211-14).
+      let started: number | null = null;
+      try {
+        const decoded = await this.decoder.decode(intake, this.tmpDir, signal, () => {
+          started = this.#now();
+        });
+        job.temps.push(decoded.full.path, ...(decoded.phone ? [decoded.phone.path] : []), decoded.small.path);
+        return decoded;
+      } finally {
+        if (started !== null && this.#now() - started > SLOW_DECODE_MS) job.slow = true;
+      }
+    };
+
+    // Step 6: the budget's image of the same bytes, or room for a new one.
+    const reuse = await withScope(this.#pool, actor, async (tx) => {
+      const found = await findBySha(tx, actor.campaign, page.ownerId, received.sha256);
+      if (found) return found;
+      const budget = budgetOf(page.ownerId, this.#config);
+      if ((await budgetBytes(tx, actor.campaign, page.ownerId)) >= budget.max) throw new ImageError(409, "image_space", { extra: { max: budget.max, cap: budget.cap } });
+      return null;
+    });
+
+    let row: ImageRow | null = null;
+    let reused = false;
+    if (reuse) {
+      // Step 9 for a reuse: the row read again under the lock the sweep takes exclusively.
+      const kept = await this.#commit(actor, pageId, page, received.sha256, null);
+      if (kept.kind === "kept") {
+        row = kept.row;
+        reused = true;
+      }
+    }
+    if (!row) {
+      const decoded = await decodeOnce();
+      const placed = await placeFiles(this.dir, actor.campaign, decoded);
+      let outcome: CommitOutcome;
+      try {
+        outcome = await this.#commit(actor, pageId, page, received.sha256, { id: placed.id, decoded });
+      } catch (err) {
+        // A commit whose answer was lost may have landed: its files stay, and the orphan sweep takes them if no row did.
+        if (!(err instanceof CommitOutcomeUnknown)) await removeFiles(placed.paths);
+        throw err;
+      }
+      if (outcome.kind !== "new") await removeFiles(placed.paths);
+      if (outcome.kind === "gone") throw new Error("an upload with placed files found its image neither new nor kept");
+      row = outcome.row;
+      reused = outcome.kind === "kept";
+    }
+    return { facts: { id: row.id, width: row.width, height: row.height, phone: row.phone, still: row.still }, bytes: row.bytes, reused };
   }
 
   /**

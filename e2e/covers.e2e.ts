@@ -6,6 +6,7 @@ import sharp from "sharp";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, newCampaign } from "./campaigns.ts";
+import { startEgressStub, type EgressStub } from "../server/fixtures/egressStub.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
 
@@ -16,8 +17,12 @@ import { checkSideways, checkTargets } from "./layout.ts";
  * 4:1 and a 100 px picture and an 80-character title, **Add a cover**,
  * **Move** by drag, tap and the arrow keys with its previews in their real
  * masks, **Description**, **Remove cover** with **Undo**, the offline
- * words, a preview with no controls, and the flows of a DM and a Player.
- * Every picture is drawn by the test itself.
+ * words, a preview with no controls, the flows of a DM and a Player, and
+ * a cover from its address, typed or pasted into the sheet, which the
+ * server fetches through a stand-in for the egress proxy and the internet
+ * (server/fixtures/egressStub.ts), with fetch by address on and off
+ * (section 11's row for m4b's commit 4). Every picture is drawn by the
+ * test itself.
  *
  * Every page records each `securitypolicyviolation` and each `blob:`
  * address made and revoked, and the last test fails on any violation, any
@@ -39,12 +44,20 @@ const shots = new Shots(SHOT_DIR === "0" ? null : SHOT_DIR);
 let server: Server;
 let browser: Browser;
 let db: pg.Pool;
+let stub: EgressStub;
 const consoles: ConsoleWatch[] = [];
 const seenViolations: string[] = [];
 const unrevoked: string[] = [];
 
+/** The server's settings for its ways out: the stand-in's proxies, and its certificate trusted as a real host's is. */
+function egressEnv(): Record<string, string> {
+  return { EGRESS_STRICT_PROXY: stub.strictProxy, EGRESS_PUBLIC_PROXY: stub.publicProxy, NODE_EXTRA_CA_CERTS: stub.caPath };
+}
+
 before(async () => {
-  server = await startServer({ port: E2E_PORT, databaseUrl: DATABASE_URL });
+  stub = await startEgressStub();
+  stub.dns.set("pictures.example.com", ["93.184.215.14"]);
+  server = await startServer({ port: E2E_PORT, databaseUrl: DATABASE_URL, env: egressEnv() });
   db = new pg.Pool({ connectionString: DATABASE_URL });
   await clearLoopbackLimits();
   browser = await launchChrome();
@@ -54,6 +67,7 @@ after(async () => {
   await browser?.close();
   await db?.end();
   await server?.stop();
+  await stub?.close();
 });
 
 /** Records every policy violation, and every `blob:` address made and revoked, before any script of the page's own runs. */
@@ -522,6 +536,7 @@ describe("Add a cover, Move, Description and Undo", () => {
         await add.getByText("JPEG, PNG, WebP or GIF, up to 10 MB.").waitFor();
         await add.getByText("Or use one from this page").waitFor();
         await add.getByRole("button", { name: "The harbor at dusk" }).locator("img").evaluate((img) => (img as unknown as { decode(): Promise<void> }).decode());
+        await add.getByLabel("Or paste its address").waitFor();
         await layoutOk(page, size, "sheet");
 
         // An upload held on its way shows the picture with Uploading… and Cancel, which ends it.
@@ -1391,6 +1406,150 @@ describe("flows end to end", () => {
     } finally {
       await done(breeTab.context);
       await done(ash.context);
+    }
+  });
+});
+
+/** A paste as the browser delivers one onto `target`, answering whether anything took it as its own (its default prevented). */
+async function pasteOn(target: Locator, data: { html?: string; text?: string }): Promise<boolean> {
+  return target.evaluate((el, d) => {
+    const dom = globalThis as unknown as { DataTransfer: new () => { setData(t: string, v: string): void }; ClipboardEvent: new (t: string, i: object) => { defaultPrevented: boolean } };
+    const dt = new dom.DataTransfer();
+    if (d.html !== undefined) dt.setData("text/html", d.html);
+    if (d.text !== undefined) dt.setData("text/plain", d.text);
+    const event = new dom.ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true });
+    (el as unknown as { dispatchEvent(e: unknown): boolean }).dispatchEvent(event);
+    return event.defaultPrevented;
+  }, data);
+}
+
+describe("a cover from its address", () => {
+  test("a DM types a picture's address in Add a cover, which the server fetches with Fetching the image… and Cancel, then moves it and saves it as the cover, and words refuse an address before it is sent", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Mira" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "The Docks", "place");
+    const docks = stub.picture("pictures.example.com", "/docks-typed.png", await quarters(1200, 400));
+    const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${made.id}`, dm);
+    const outside: string[] = [];
+    page.on("request", (req) => {
+      if (!req.url().startsWith(server.origin) && !req.url().startsWith("data:") && !req.url().startsWith("blob:")) outside.push(req.url());
+    });
+    try {
+      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      await (await addCover(page, LAPTOP)).click();
+      const add = sheet(page, "Add a cover");
+      const field = add.getByLabel("Or paste its address");
+      assert.equal(await field.getAttribute("placeholder"), "https://…");
+      await field.fill("pictures.example.com/docks.png");
+      await add.getByRole("button", { name: "Add", exact: true }).click();
+      await add.getByText("Paste a whole address that starts with https://").waitFor();
+      await layoutOk(page, LAPTOP, "address-refused");
+
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      await page.route("**/images/fetch", async (route) => {
+        await held;
+        await route.continue().catch(() => undefined);
+      });
+      await field.fill(docks);
+      await add.getByRole("button", { name: "Add", exact: true }).click();
+      await add.getByText("Fetching the image…").waitFor();
+      await add.getByRole("button", { name: "Cancel" }).waitFor();
+      assert.equal(await add.locator("img").count(), 0, "the device never loads the address");
+      await layoutOk(page, LAPTOP, "fetching");
+      release();
+      const move = sheet(page, "Move");
+      await move.getByRole("button", { name: markerAt(50, 50) }).waitFor();
+      await page.unrouteAll();
+      await move.getByLabel("Describe this image for someone who can't see it").fill("The docks at low tide");
+      await move.getByRole("button", { name: "Save" }).click();
+      await waitFor("the fetched cover", async () => ((await storedCover(made.id))?.description === "The docks at low tide" ? true : null));
+      await headerCover(page).waitFor();
+      assert.equal(stub.requests.filter((r) => r.path === "/docks-typed.png").length, 1);
+      assert.deepEqual(outside, [], "no request left the page but to the app");
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("an outside picture pasted into the sheet is fetched and moved, a picture pasted into the address field is the sheet's paste and plain text goes into it as an address (D-261212-1), and a refused fetch says so in the sheet", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Mira" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "Mira Vell", "person");
+    const portrait = stub.picture("pictures.example.com", "/mira-pasted.png", await quarters(600, 800));
+    const other = stub.picture("pictures.example.com", "/mira-field.png", await quarters(500, 700));
+    const { context, page } = await open(PHONE, `/c/${campaign.id}/pages/${made.id}`, dm);
+    try {
+      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      await press(PHONE, await addCover(page, PHONE));
+      const add = sheet(page, "Add a cover");
+      await add.getByRole("button", { name: "Choose a picture" }).waitFor();
+      // A picture from another site pasted anywhere in the sheet.
+      assert.equal(await pasteOn(add, { html: `<p>Mira</p><img src="${portrait}" alt="Mira at the helm">`, text: "Mira" }), true);
+      const move = sheet(page, "Move");
+      await move.getByRole("button", { name: markerAt(50, 50) }).waitFor();
+      assert.equal(await move.getByLabel("Describe this image for someone who can't see it").inputValue(), "Mira at the helm");
+      await press(PHONE, move.getByRole("button", { name: "Cancel" }));
+      await waitFor("the sheet shut", async () => (await move.count()) === 0 || null);
+
+      // On a phone the address field is where a paste lands: a picture there is the sheet's, plain text is the field's.
+      await press(PHONE, await addCover(page, PHONE));
+      const again = sheet(page, "Add a cover");
+      const field = again.getByLabel("Or paste its address");
+      await press(PHONE, field);
+      assert.equal(await pasteOn(field, { text: other }), false, "plain text goes into the field as typed");
+      await sleep(300);
+      assert.equal(await sheet(page, "Move").count(), 0, "nothing was fetched for it");
+      await field.fill(other);
+      assert.equal(await pasteOn(field, { html: `<img src="${portrait}" alt="Mira again">`, text: portrait }), true, "a picture pasted into the field is the sheet's paste");
+      await sheet(page, "Move").getByRole("button", { name: markerAt(50, 50) }).waitFor();
+      assert.equal(await sheet(page, "Move").getByLabel("Describe this image for someone who can't see it").inputValue(), "Mira again");
+      await layoutOk(page, PHONE, "pasted-field-move");
+      await press(PHONE, sheet(page, "Move").getByRole("button", { name: "Save" }));
+      await waitFor("the pasted cover", async () => ((await storedCover(made.id))?.description === "Mira again" ? true : null));
+
+      // A fetch the server refuses says so in the sheet and leaves it at its choice.
+      await press(PHONE, await coverMenu(page, PHONE).then((menu) => menu.getByRole("button", { name: "Change cover" })));
+      const change = sheet(page, "Change cover");
+      await change.getByLabel("Or paste its address").fill("https://pictures.example.com/missing.png");
+      await press(PHONE, change.getByRole("button", { name: "Add", exact: true }));
+      await change.getByText("That address didn't give an image the server could fetch. Download the image and upload it instead.").waitFor();
+      await change.getByRole("button", { name: "Choose a picture" }).waitFor();
+      await layoutOk(page, PHONE, "fetch-refused");
+    } finally {
+      await done(context);
+    }
+  });
+});
+
+describe("a cover with adding images by address turned off", () => {
+  before(async () => {
+    await server.stop();
+    server = await startServer({ port: E2E_PORT, databaseUrl: DATABASE_URL, env: { ...egressEnv(), IMAGE_FETCH: "0" } });
+    // The sign-ups before this one have spent the address's limit late in the suite.
+    await clearLoopbackLimits();
+  });
+
+  test("the sheet shows no address field, and an outside picture pasted into it is dropped with words and never fetched", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Mira" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "The Docks", "place");
+    const docks = stub.picture("pictures.example.com", "/docks-off.png", await quarters(1200, 400));
+    const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${made.id}`, dm);
+    try {
+      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      await (await addCover(page, LAPTOP)).click();
+      const add = sheet(page, "Add a cover");
+      await add.getByRole("button", { name: "Choose a picture" }).waitFor();
+      assert.equal(await add.getByLabel("Or paste its address").count(), 0);
+      const asked = stub.lookups.length;
+      assert.equal(await pasteOn(add, { html: `<img src="${docks}" alt="Docks">` }), true);
+      await add.getByText("Some pasted images couldn't be added. Upload them instead.").waitFor();
+      await sleep(300);
+      assert.equal(stub.lookups.length, asked, "nothing looked up");
+      await layoutOk(page, LAPTOP, "off-sheet");
+    } finally {
+      await done(context);
     }
   });
 });
