@@ -14,7 +14,8 @@ import { PURGE_BATCH, purgePages } from "./purge.ts";
  * clock the tests shift as the owner, 31 days back for what is due and 29
  * for what is not. Section 12's Trash row's purge, Handles' 30-day purge,
  * Caps and departures' purge clauses, and the Catalog and no scope row
- * for the maintenance functions.
+ * for the maintenance functions, and a stop ending a run early
+ * (docs/design/m4b-images.md, D-261212-11).
  */
 
 let db: Awaited<ReturnType<typeof scratchDatabase>>;
@@ -65,6 +66,29 @@ async function detached(campaign: string, source: string, days: number, target: 
     [source, id, campaign, target, ago(days)],
   );
   return id;
+}
+
+/** A pool whose transactions count the purge calls they make for `campaign`. Its own queries pass through uncounted. */
+function countingCalls(base: pg.Pool, campaign: string): { pool: pg.Pool; calls: () => number } {
+  let calls = 0;
+  const hooked = Object.create(base) as pg.Pool;
+  hooked.connect = (async (cb?: unknown) => {
+    if (cb !== undefined) return (base.connect as (cb: unknown) => void)(cb);
+    const client = await base.connect();
+    const original = client.query;
+    client.query = (async (...args: unknown[]) => {
+      if (typeof args[0] === "string" && args[0].includes("hoard_purge_campaign") && (args[1] as unknown[] | undefined)?.[0] === campaign) calls++;
+      return (original as (...a: unknown[]) => Promise<unknown>).apply(client, args);
+    }) as typeof client.query;
+    const release = client.release;
+    client.release = ((err?: Error | boolean) => {
+      delete (client as { query?: unknown }).query;
+      delete (client as { release?: unknown }).release;
+      return release.call(client, err);
+    }) as typeof client.release;
+    return client;
+  }) as pg.Pool["connect"];
+  return { pool: hooked, calls: () => calls };
 }
 
 /** Every page of the campaign counts its bytes as a write would have stored them, as the owner. */
@@ -188,6 +212,36 @@ describe("the purge", () => {
     assert.equal((await owner.query("select 1 from pages where campaign_id = $1 and trashed_at is not null", [w.campaign])).rowCount, 0);
     assert.deepEqual(lines.filter((l) => l.campaignId === w.campaign), [{ campaignId: w.campaign, count: PURGE_BATCH.pages + 3, msg: "pages purged" }], "one line for the campaign, with its count");
     await countsHold(w.campaign);
+  });
+
+  test("a stop ends a run before its next call and its next campaign, and the campaign it stopped in still gets its `then` (D-261212-11)", async () => {
+    const [first, second] = [await world(), await world()].sort((x, y) => x.campaign.localeCompare(y.campaign));
+    await owner.query(
+      `insert into pages (id, campaign_id, type, title, title_keys, audience, body, trashed_at)
+       select gen_random_uuid(), $1, 'person', 'Old', '{old}', 'dms', '{"type":"doc","content":[{"type":"paragraph"}]}', $2 from generate_series(1, $3)`,
+      [first!.campaign, ago(31), PURGE_BATCH.pages + 3],
+    );
+    await settle(first!.campaign);
+    const kept = await insertPage(owner, { campaign: second!.campaign, trashedAt: ago(31) });
+    // The stop comes once the first campaign's first call has run.
+    const counted = countingCalls(app, first!.campaign);
+    const reached: string[] = [];
+    const lines: Array<Record<string, unknown>> = [];
+    const total = await purgePages(counted.pool, { info: (obj: Record<string, unknown>, msg: string) => lines.push({ ...obj, msg }), warn: () => undefined } as never, {
+      then: async (campaignId) => void reached.push(campaignId),
+      stopping: () => counted.calls() > 0,
+    });
+    assert.equal(counted.calls(), 1);
+    assert.equal(total, PURGE_BATCH.pages);
+    assert.equal((await owner.query("select 1 from pages where campaign_id = $1", [first!.campaign])).rowCount, 3, "the next call never started");
+    assert.deepEqual(lines.filter((l) => l.campaignId === first!.campaign), [{ campaignId: first!.campaign, count: PURGE_BATCH.pages, msg: "pages purged" }]);
+    assert.ok(reached.includes(first!.campaign), "the campaign it stopped in gets its `then`");
+    assert.ok(!reached.includes(second!.campaign), "and the next campaign is never reached");
+    assert.equal(await exists(kept), true);
+    await purgePages(app, quiet);
+    assert.equal(await exists(kept), false, "the next run purges the rest");
+    assert.equal((await owner.query("select 1 from pages where campaign_id = $1", [first!.campaign])).rowCount, 0);
+    await countsHold(first!.campaign);
   });
 
   test("a backlog of more than 5,000 expired detached link rows and no expired page drains in one cleanup run, which logs no page line (M3F-OPUS-1)", async () => {

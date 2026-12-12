@@ -552,11 +552,13 @@ A deleted image's files are never removed at once. They move to the
 image trash, `trash/<day>/` under `IMAGE_DIR`, by the UTC day they moved,
 at the same path below the day as below `IMAGE_DIR`, so a backup that
 listed a file before its deletion still finds it. A file moves only once
-its deletion has committed: after a sweep, a purge, **Delete account** or
-**Delete campaign**, from the app or the admin command, and in each
-hourly cleanup, which moves any a failure or a stop left behind. Each
-campaign whose files moved writes `image files moved` with `campaignId`
-and `count`. Each day of the trash is deleted once 48 hours have passed
+its deletion has committed: after **Delete account** or **Delete
+campaign**, from the app or the admin command, and in each hourly cleanup,
+for each campaign after its purge and sweep, even when one of them
+failed. So the hourly cleanup moves the files of any deletion without a
+mover of its own, as a freed seat's rejoin, and any a failure or a stop
+left behind. Each campaign whose files moved writes `image files moved`
+with `campaignId` and `count`. Each day of the trash is deleted once 48 hours have passed
 since the day ended, so a file waits 48 to 72 hours, and the cleanup
 writes `image trash emptied` with the number of `days` it deleted.
 
@@ -566,7 +568,8 @@ day, and writes `image trash emptied early` at warn with the number of
 `days` it took files from. Uploads stop under 2 GiB, so a run of
 deletions stops them for 2 hours and one cleanup at most. A backup taken
 then can miss a file deleted more than 2 hours before it, and then
-counts as not good.
+counts as not good. When the disk cannot be read, the cleanup empties
+nothing early and writes `image trash failed` at warn with its `code`.
 
 Once a week, and an hour after each start, the server also moves to the
 trash every file under `campaigns/` that no image names and that is more
@@ -577,7 +580,35 @@ still finishing, and any name the server never writes. A failure writes a
 line at warn with the campaign's ID where there is one, and for a file
 an error `code` alone, never the file's name: `image sweep failed`,
 `image move failed`, `image trash failed` or `image orphan sweep failed`.
-The next run tries again.
+A campaign's folder the server cannot read stops only that campaign. The
+next run tries again. A stop of the server ends a cleanup run at its next
+campaign or batch of 1,000, and the next run does the rest.
+
+`IMAGE_DIR` belongs to one database. A server started on another
+database, or an empty one, with a folder full of images would find every
+file older than 24 hours named by no image of its own. So when
+`campaigns/` holds folders and the database names none of them as a
+campaign, this sweep moves nothing and writes `image orphan sweep
+skipped` at warn with the number of `folders`. It cannot tell a database
+that names some of the folder's campaigns, so never point two databases'
+servers at one folder. If a server did run on the wrong database, its
+sweep moved the files to the trash, where they wait until their day has
+been over for 48 hours, or 2 hours under the disk floor. To put them
+back, stop the server, list the trash's days, copy each day's
+`campaigns/` back without replacing any file there, and start the server
+again on the right database:
+
+```sh
+docker compose -f docker-compose.server.yml stop hoard
+docker compose -f docker-compose.server.yml run --rm --no-deps hoard ls /data/images/trash
+docker compose -f docker-compose.server.yml run --rm --no-deps hoard cp -a --update=none /data/images/trash/2026-12-12/campaigns/. /data/images/campaigns/
+docker compose -f docker-compose.server.yml up -d
+```
+
+Run the copy once for each day the `ls` lists, in place of `2026-12-12`.
+It keeps the files' owner and modes, and the trash's copies go with their
+day. A copied file that no image of the right database names goes back
+to the trash at a later sweep.
 
 Plan `IMAGE_DIR`'s disk for three parts. The images themselves count at
 most `IMAGE_BYTES_DMS` + 2 × `MEMBERS_PER_CAMPAIGN` ×

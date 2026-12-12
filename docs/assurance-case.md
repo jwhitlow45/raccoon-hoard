@@ -2058,15 +2058,20 @@ network that the two stacks share.
   a save that names it after that is refused with `image_refused`. A
   deleted image's files are never removed at once: they move to the image
   trash once the deletion has committed, read from a queue only a
-  committed deletion fills, and wait there 48 to 72 hours, so a backup
+  committed deletion fills, and wait there 48 to 72 hours, unless the
+  disk floor empties them after 2 hours
+  ([D-261208-141](design/m4b-images.md#15-decisions)), so a backup
   taken across the deletion still finds them, and a weekly sweep moves
-  there any file no row names that is more than 24 hours old
+  there any file no row names that is more than 24 hours old, skipping its
+  run when the database names none of the folder's campaigns
   ([cleanup.ts](../server/images/cleanup.ts),
   [trash.ts](../server/images/trash.ts),
   [cleanup tests](../server/images/cleanup.itest.ts),
   [trash tests](../server/images/trash.test.ts),
+  [randomized test](../server/http/saves.prop.itest.ts),
   [D-261208-122](design/m4b-images.md#15-decisions),
-  [D-261208-127](design/m4b-images.md#15-decisions)). The purge runs hourly
+  [D-261208-127](design/m4b-images.md#15-decisions),
+  [D-261212-9](design/m4b-images.md#15-decisions)). The purge runs hourly
   and a minute after each start, one campaign a transaction under that
   campaign's lock, so it never meets a page write in flight, and its
   functions, the image cleanup's included, answer and change nothing for

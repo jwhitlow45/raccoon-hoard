@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { lstat, mkdir, rename } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { campaignFolder, storedImagePaths, trashDayFolder, trashedCampaignFolder, trashedImagePaths } from "./paths.ts";
-import { EARLY_TRASH_HOURS, emptyTrashEarly, moveFile, moveFolder, purgeTrash, TRASH_HOURS, trashDay } from "./trash.ts";
+import { EARLY_TRASH_HOURS, emptyTrashEarly, moveFile, moveFolder, purgeTrash, TRASH_HOURS, trashDay, type MoveFs } from "./trash.ts";
 
 /*
  * The image trash on its own (docs/design/m4b-images.md, section 5.10,
@@ -13,7 +14,9 @@ import { EARLY_TRASH_HOURS, emptyTrashEarly, moveFile, moveFolder, purgeTrash, T
  * than 48 hours past and not a moment before, under the floor each file
  * that moved more than 2 hours ago whatever its day, and moves that set a
  * file's time to the move, merge into a day that holds the campaign's
- * folder, and count a file gone from its place as moved. The mover, the
+ * folder, count a file gone from its place as moved and only that, a
+ * rename whose target's folder the early emptying removed being tried
+ * again. The mover, the
  * sweep and the orphan sweep that call these run against the database in
  * server/images/cleanup.itest.ts.
  */
@@ -195,5 +198,91 @@ describe("moves into the trash", () => {
       for (const path of [to.full, to.phone!, to.small]) assert.ok(existsSync(path), path);
     }
     assert.ok(!existsSync(campaignFolder(dir, c)));
+  });
+
+  describe("a rename that meets ENOENT", () => {
+    /**
+     * The real calls, each logged, with `before(n)` run ahead of the nth
+     * rename: the early emptying removing the target's folder, or another
+     * mover taking the source, between the folder's making and the rename.
+     */
+    function racing(before: (n: number, from: string, to: string) => void): { fs: MoveFs; calls: string[] } {
+      const calls: string[] = [];
+      let renames = 0;
+      return {
+        calls,
+        fs: {
+          mkdir: (async (p: string, o: unknown) => {
+            calls.push("mkdir");
+            return mkdir(p, o as Parameters<typeof mkdir>[1]);
+          }) as typeof mkdir,
+          rename: (async (from: string, to: string) => {
+            calls.push("rename");
+            before(renames++, from, to);
+            return rename(from, to);
+          }) as typeof rename,
+          lstat: (async (p: string) => {
+            calls.push("lstat");
+            return lstat(p);
+          }) as typeof lstat,
+        },
+      };
+    }
+    const emptied = (n: number, from: string, to: string, times = 1) => {
+      if (n < times) rmSync(dirname(to), { recursive: true });
+    };
+
+    test("a file whose target folder went makes it again and moves, and one taken meanwhile counts as moved", async () => {
+      const dir = folder();
+      const from = put(join(dir, "campaigns", "a", "f"), "first");
+      const to = join(dir, "trash", "2026-12-12", "campaigns", "a", "f");
+      const raced = racing(emptied);
+      assert.equal(await moveFile(from, to, new Date(), raced.fs), true, "the source was still in place");
+      assert.deepEqual(raced.calls, ["mkdir", "rename", "lstat", "mkdir", "rename"]);
+      assert.equal(readFileSync(to, "utf8"), "first");
+      assert.ok(!existsSync(from), "and it left its place");
+
+      const gone = put(join(dir, "campaigns", "a", "g"));
+      const taken = racing((n, source) => unlinkSync(source));
+      assert.equal(await moveFile(gone, join(dir, "trash", "2026-12-12", "campaigns", "a", "g"), new Date(), taken.fs), false);
+      assert.deepEqual(taken.calls, ["mkdir", "rename", "lstat"], "a source gone is the one ENOENT read as moved");
+    });
+
+    test("a second ENOENT throws, so the mover keeps its rows, and the file stays in place", async () => {
+      const dir = folder();
+      const from = put(join(dir, "campaigns", "a", "f"));
+      const to = join(dir, "trash", "2026-12-12", "campaigns", "a", "f");
+      const raced = racing((n, source, target) => emptied(n, source, target, 2));
+      await assert.rejects(moveFile(from, to, new Date(), raced.fs), (err: NodeJS.ErrnoException) => err.code === "ENOENT");
+      assert.deepEqual(raced.calls, ["mkdir", "rename", "lstat", "mkdir", "rename"]);
+      assert.ok(existsSync(from));
+    });
+
+    test("a campaign's folder whose target folder went makes it again and moves whole, and one taken meanwhile counts for nothing", async () => {
+      const dir = folder();
+      const c = randomUUID();
+      const one = image(c);
+      const p = storedImagePaths(dir, one);
+      for (const path of [p.full, p.phone!, p.small]) put(path);
+      const day = "2026-12-12";
+      const raced = racing(emptied);
+      assert.equal(await moveFolder(campaignFolder(dir, c), trashedCampaignFolder(dir, day, c), new Date(), raced.fs), 3);
+      assert.deepEqual(raced.calls, ["mkdir", "rename", "lstat", "mkdir", "rename"]);
+      const to = trashedImagePaths(dir, day, one);
+      assert.ok([to.full, to.phone!, to.small].every((path) => existsSync(path)));
+      assert.ok(!existsSync(campaignFolder(dir, c)));
+
+      const d = randomUUID();
+      put(storedImagePaths(dir, image(d)).full);
+      const taken = racing((n, source) => rmSync(source, { recursive: true }));
+      assert.equal(await moveFolder(campaignFolder(dir, d), trashedCampaignFolder(dir, day, d), new Date(), taken.fs), 0);
+      assert.deepEqual(taken.calls, ["mkdir", "rename", "lstat"]);
+
+      const e = randomUUID();
+      put(storedImagePaths(dir, image(e)).full);
+      const twice = racing((n, source, target) => emptied(n, source, target, 2));
+      await assert.rejects(moveFolder(campaignFolder(dir, e), trashedCampaignFolder(dir, day, e), new Date(), twice.fs), (err: NodeJS.ErrnoException) => err.code === "ENOENT");
+      assert.ok(existsSync(campaignFolder(dir, e)), "a second ENOENT throws and leaves the folder in place");
+    });
   });
 });

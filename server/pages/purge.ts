@@ -22,28 +22,31 @@ import { withTx } from "../auth/tx.ts";
 /** The most pages and detached link rows one call purges. A call that fills either is followed by another (M3-ASTRA-12, SEC-13). */
 export const PURGE_BATCH = { pages: 1_000, links: 5_000 } as const;
 
+/** What the image cleanup adds to a purge run (docs/design/m4b-images.md, section 5.10). */
+export type PurgeOptions = {
+  /** Runs after each campaign, its purge failed or not, to sweep its unused images and move the files its deletions left. */
+  then?: (campaignId: string) => Promise<void>;
+  /** Read before each campaign and each call: true ends the run there, as the app closes (D-261212-11). */
+  stopping?: () => boolean;
+};
+
 /**
  * Purges every campaign with something due, one transaction a call, and
  * calls again for a campaign while a call filled either batch. Each
  * campaign with pages purged gets one `pages purged` line with its count,
  * once its last call commits. A campaign that fails is logged and left to
- * the next run, and the rest go on. After each campaign, `then` runs with
- * whether its purge succeeded, which the image cleanup uses to sweep the
- * campaign's unused images and move the files its deletions left
- * (docs/design/m4b-images.md, section 5.10). The pages purged in all.
+ * the next run, and the rest go on. After each campaign `then` runs, and
+ * `stopping` ends the run early. The pages purged in all.
  */
-export async function purgePages(
-  pool: pg.Pool,
-  log: Pick<FastifyBaseLogger, "info" | "warn">,
-  then?: (campaignId: string, purged: boolean) => Promise<void>,
-): Promise<number> {
+export async function purgePages(pool: pg.Pool, log: Pick<FastifyBaseLogger, "info" | "warn">, opts: PurgeOptions = {}): Promise<number> {
+  const stopping = opts.stopping ?? (() => false);
   const { rows } = await pool.query<{ id: string }>("select c as id from hoard_purge_due() as c");
   let total = 0;
   for (const { id } of rows) {
+    if (stopping()) break;
     let count = 0;
-    let purged = true;
     try {
-      for (;;) {
+      while (!stopping()) {
         const batch = await withTx(pool, async (tx) => {
           const { rows: done } = await tx.query<{ pages_deleted: string; links_deleted: string }>("select pages_deleted, links_deleted from hoard_purge_campaign($1)", [id]);
           return { pages: Number(done[0]?.pages_deleted ?? 0), links: Number(done[0]?.links_deleted ?? 0) };
@@ -52,12 +55,11 @@ export async function purgePages(
         if (batch.pages < PURGE_BATCH.pages && batch.links < PURGE_BATCH.links) break;
       }
     } catch (err) {
-      purged = false;
       log.warn({ err, campaignId: id }, "page purge failed");
     }
     if (count > 0) log.info({ campaignId: id, count }, "pages purged");
     total += count;
-    if (then) await then(id, purged);
+    if (opts.then) await opts.then(id);
   }
   return total;
 }

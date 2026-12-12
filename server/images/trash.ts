@@ -1,5 +1,5 @@
 import type { Dirent } from "node:fs";
-import { mkdir, readdir, rename, rm, rmdir, stat, unlink, utimes } from "node:fs/promises";
+import { lstat, mkdir, readdir, rename, rm, rmdir, stat, unlink, utimes } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { imageFolder, isTrashDay, trashDayFolder } from "./paths.ts";
 
@@ -15,8 +15,9 @@ import { imageFolder, isTrashDay, trashDayFolder } from "./paths.ts";
  *
  * Each move sets the file's modified time to the moment it moved, so the
  * trash knows how long each file has waited even when a campaign's folder
- * moved whole into a day. Nothing else reads those times: the orphan
- * sweep reads `campaigns/` alone.
+ * moved whole into a day. A move that fails after that leaves the file in
+ * its place with the new time, and the orphan sweep, which reads the times
+ * under `campaigns/`, then counts its 24 hours from that failed move.
  *
  * `trashDay()` and `purgeTrash()` are copied from raccoon-vtt's
  * server/assets/store.ts at commit 282963d130ec, for paths by row
@@ -46,29 +47,54 @@ function codeOf(err: unknown): string | undefined {
   return typeof code === "string" ? code : undefined;
 }
 
+/** The calls a rename into the trash makes, which a test replaces to remove a folder between two of them. */
+export type MoveFs = { mkdir: typeof mkdir; rename: typeof rename; lstat: typeof lstat };
+
+const MOVE_FS: MoveFs = { mkdir, rename, lstat };
+
+/**
+ * Renames `from` to `to`, making `to`'s folder first. The early emptying
+ * removes each trash folder it leaves empty, so the folder made a moment
+ * ago can be gone by the rename, which then fails with ENOENT as it does
+ * when `from` is gone. Only `from` gone answers false. With it still in
+ * place the folder is made again and the rename tried once more, and a
+ * second failure throws, so the mover keeps its rows for the next run.
+ */
+async function renameInto(from: string, to: string, fs: MoveFs): Promise<boolean> {
+  // Owner only, as every folder the server makes under IMAGE_DIR.
+  await fs.mkdir(dirname(to), { recursive: true, mode: 0o700 });
+  try {
+    await fs.rename(from, to);
+    return true;
+  } catch (err) {
+    if (codeOf(err) !== "ENOENT") throw err;
+  }
+  try {
+    await fs.lstat(from);
+  } catch (err) {
+    if (codeOf(err) === "ENOENT") return false;
+    throw err;
+  }
+  await fs.mkdir(dirname(to), { recursive: true, mode: 0o700 });
+  await fs.rename(from, to);
+  return true;
+}
+
 /**
  * Moves one file to its place in the trash, its modified time set to `at`
  * first, so the trash counts its wait from the move. False when the file
  * is gone from its place already: moved by an earlier run, by the orphan
  * sweep, or never placed.
  */
-export async function moveFile(from: string, to: string, at: Date): Promise<boolean> {
+export async function moveFile(from: string, to: string, at: Date, fs: MoveFs = MOVE_FS): Promise<boolean> {
   try {
     await utimes(from, at, at);
   } catch (err) {
     if (codeOf(err) === "ENOENT") return false;
     throw err;
   }
-  // Owner only, as every folder the server makes under IMAGE_DIR.
-  await mkdir(dirname(to), { recursive: true, mode: 0o700 });
-  try {
-    // The same name twice in one day holds the same bytes, since an ID's files never change, so replacing it loses nothing.
-    await rename(from, to);
-    return true;
-  } catch (err) {
-    if (codeOf(err) === "ENOENT") return false;
-    throw err;
-  }
+  // The same name twice in one day holds the same bytes, since an ID's files never change, so replacing it loses nothing.
+  return renameInto(from, to, fs);
 }
 
 /** Sets every file's modified time under `folder` to `at`, and answers how many there are, or null when the folder is gone. */
@@ -103,23 +129,20 @@ async function touchAll(folder: string, at: Date): Promise<number | null> {
  * day holds already. Answers the files it moved, 0 when the folder is gone
  * from its place.
  */
-export async function moveFolder(from: string, to: string, at: Date): Promise<number> {
+export async function moveFolder(from: string, to: string, at: Date, fs: MoveFs = MOVE_FS): Promise<number> {
   const files = await touchAll(from, at);
   if (files === null) return 0;
-  await mkdir(dirname(to), { recursive: true, mode: 0o700 });
   try {
-    await rename(from, to);
-    return files;
+    return (await renameInto(from, to, fs)) ? files : 0;
   } catch (err) {
     const code = codeOf(err);
-    if (code === "ENOENT") return 0;
     if (code !== "ENOTEMPTY" && code !== "EEXIST") throw err;
   }
-  return mergeFolder(from, to, at);
+  return mergeFolder(from, to, at, fs);
 }
 
 /** Moves what `from` holds into `to`, which is there already, and removes `from` once it is empty. */
-async function mergeFolder(from: string, to: string, at: Date): Promise<number> {
+async function mergeFolder(from: string, to: string, at: Date, fs: MoveFs): Promise<number> {
   let entries: Dirent[];
   try {
     entries = await readdir(from, { withFileTypes: true });
@@ -130,8 +153,8 @@ async function mergeFolder(from: string, to: string, at: Date): Promise<number> 
   let moved = 0;
   for (const entry of entries) {
     const [source, target] = [join(from, entry.name), join(to, entry.name)];
-    if (entry.isDirectory()) moved += await moveFolder(source, target, at);
-    else if (entry.isFile() && (await moveFile(source, target, at))) moved++;
+    if (entry.isDirectory()) moved += await moveFolder(source, target, at, fs);
+    else if (entry.isFile() && (await moveFile(source, target, at, fs))) moved++;
   }
   // A file placed meanwhile, as by an upload whose commit then fails, keeps the folder for the orphan sweep.
   await rmdir(from).catch(() => undefined);

@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import type { Dirent } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import fc from "fast-check";
@@ -8,13 +12,16 @@ import pg from "pg";
 import { runSettings } from "#core/testing/property.ts";
 import type { Role } from "#shared/campaigns.ts";
 import { PAGE_SESSION_HEADER, type Page } from "#shared/pages.ts";
-import { buildApp } from "../app.ts";
+import { buildApp, imageCleanupOf } from "../app.ts";
 import { hashPassword } from "../auth/passwords.ts";
 import { SessionStore } from "../auth/sessions.ts";
 import { withTx } from "../auth/tx.ts";
 import { seedCampaign } from "../campaigns/fixtures.ts";
 import { withScope } from "../campaigns/scope.ts";
 import { loadConfig } from "../config.ts";
+import { PIPELINE } from "../images/budget.ts";
+import { ImageCleanup, ORPHAN_AGE_MS, type CleanupLog } from "../images/cleanup.ts";
+import { campaignFolder, isTrashDay, storedImagePaths, trashedCampaignFolder, trashedImagePaths, type StoredImage } from "../images/paths.ts";
 import { freshIp, insertImage, insertUse, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
 import { projectLinkedFrom, projectLinks } from "../pages/project.ts";
 import { purgePages } from "../pages/purge.ts";
@@ -71,6 +78,23 @@ import { LogCapture } from "../testing.ts";
  * - **A cover's image is of its page's budget**, as a body's images are.
  *
  * and images count their uses of both parts. No request answers a `5xx`.
+ *
+ * It grows to the image files (docs/design/m4b-images.md, section 6,
+ * D-261212-8): the run's IMAGE_DIR is its own, each seeded image has its
+ * full, phone and small files, and a file no row names waits beside them,
+ * as an upload whose row never committed leaves one. The sweep runs as
+ * the image cleanup runs it, its mover after it, the hourly cleanup runs
+ * with its clock 3 days on and the disk under its floor, so the trash
+ * empties, and the orphan sweep runs with its clock 25 hours on, so every
+ * file is old enough to go, beside the routes' movers after Delete account
+ * and Delete campaign. After every step:
+ *
+ * - **Every row's files are in place, and none is in the trash**: each
+ *   `assets` row's three files are under `campaigns/`, and no trash day
+ *   holds a file of it.
+ *
+ * and once the run's last sweep, mover and orphan sweep end, the
+ * campaign's folder holds nothing that no row names.
  */
 
 const { seed, runs } = runSettings(process.env);
@@ -81,17 +105,21 @@ const PAGES = 4;
 const IMAGES = 4;
 const DAY = 86_400_000;
 
+const HOUR = 3_600_000;
+
 let db: Awaited<ReturnType<typeof scratchDatabase>>;
 let owner: pg.Pool;
 const pools: pg.Pool[] = [];
 const apps: FastifyInstance[] = [];
 let passwordHash: string;
+let imageDir: string;
 
 before(async () => {
   db = await scratchDatabase();
   await prepareTestDatabase(db.url);
   owner = ownerPool(db.url);
-  const config = loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE });
+  imageDir = mkdtempSync(join(tmpdir(), "hoard-saves-"));
+  const config = loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE, IMAGE_DIR: imageDir });
   const hasher = new TestHasher();
   for (let i = 0; i < 2; i++) {
     const pool = testPool({ connectionString: db.url });
@@ -106,6 +134,7 @@ after(async () => {
   await Promise.all(pools.map((p) => p.end()));
   await owner?.end();
   await db?.drop();
+  if (imageDir) rmSync(imageDir, { recursive: true, force: true });
 });
 
 type Who = { id: string; cookie: string; session: string };
@@ -129,7 +158,7 @@ type Op =
   | { kind: "cover"; who: number | null; page: number; what: "set" | "move" | "body" | "remove"; image: number; x: number; described: boolean }
   | { kind: "trashRestore"; who: number | null; page: number }
   | { kind: "duplicate"; who: number | null; page: number }
-  | { kind: "sweep" }
+  | { kind: "sweep" | "hourly" | "orphans" }
   | { kind: "title"; who: number | null; page: number }
   | { kind: "location"; who: number | null; page: number; target: number }
   | { kind: "trash" | "restore" | "deleteNow"; who: number | null; page: number }
@@ -169,6 +198,7 @@ const op: fc.Arbitrary<Op> = fc.oneof(
   // Twice what it was before covers, so copies of a page with a cover are reached in every set of runs.
   { weight: 2, arbitrary: fc.record({ kind: fc.constant("duplicate" as const), who: writer, page }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("sweep" as const) }) },
+  { weight: 1, arbitrary: fc.record({ kind: fc.constantFrom("hourly" as const, "orphans" as const) }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("title" as const), who: writer, page }) },
   { weight: 2, arbitrary: fc.record({ kind: fc.constant("location" as const), who: writer, page, target: page }) },
   { weight: 3, arbitrary: fc.record({ kind: fc.constantFrom("trash" as const, "restore" as const, "deleteNow" as const), who: writer, page }) },
@@ -196,6 +226,9 @@ const reached = {
   refused: 0,
   duplicated: 0,
   swept: 0,
+  filesMoved: 0,
+  orphansMoved: 0,
+  trashEmptied: 0,
   coverSet: 0,
   coverMoved: 0,
   coverFromBody: 0,
@@ -205,6 +238,86 @@ const reached = {
   coverTrashedAndRestored: 0,
   coverDeletedForGood: 0,
 };
+
+/** The cleanup's lines while the requests run, counted in `reached`, so the runs show they moved files, swept orphans and emptied the trash. */
+const counting = (obj: Record<string, unknown>, msg: string): void => {
+  const n = Number(obj.count ?? obj.days ?? 0);
+  if (msg === "images swept") reached.swept += n;
+  else if (msg === "image files moved") reached.filesMoved += n;
+  else if (msg === "image files cleaned") reached.orphansMoved += n;
+  else if (msg === "image trash emptied" || msg === "image trash emptied early") reached.trashEmptied += n;
+};
+const countingLog = { info: counting, warn: counting } as unknown as CleanupLog;
+const quietLog: CleanupLog = { info: () => undefined, warn: () => undefined };
+
+/** The image cleanup as an app instance runs it, on that instance's pool and the run's IMAGE_DIR, with its clock moved `ahead` and the disk under its floor or not. */
+function imageCleanup(pool: pg.Pool, opts: { ahead?: number; short?: boolean; log?: CleanupLog } = {}): ImageCleanup {
+  return new ImageCleanup({
+    pool,
+    dir: imageDir,
+    log: opts.log ?? countingLog,
+    now: () => Date.now() + (opts.ahead ?? 0),
+    measureDisk: async () => ({ bavail: opts.short ? 0 : Number.MAX_SAFE_INTEGER, bsize: 4096 }),
+  });
+}
+
+/** The full, phone and small files of image `id`, a seeded row's or one no row has, written where an upload places them. */
+function placeFiles(campaign: string, id: string): StoredImage {
+  const image: StoredImage = { campaignId: campaign, id, pipeline: PIPELINE, phone: true };
+  const p = storedImagePaths(imageDir, image);
+  for (const path of [p.full, p.phone!, p.small]) {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, randomBytes(32));
+  }
+  return image;
+}
+
+/** A folder's entries, none when a move took it meanwhile. */
+function entriesOf(folder: string): Dirent[] {
+  try {
+    return readdirSync(folder, { withFileTypes: true });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw err;
+  }
+}
+
+/** The files under a campaign's folder, two folders down as the server places them, by path. */
+function filesIn(folder: string): string[] {
+  return entriesOf(folder)
+    .filter((entry) => entry.isDirectory())
+    .flatMap((prefix) => entriesOf(join(folder, prefix.name)).map((entry) => join(folder, prefix.name, entry.name)));
+}
+
+/**
+ * **Every row's files are in place, and none is in the trash**: the
+ * campaign's rows whose files are not each in their place, or that a
+ * trash day holds a file of. The files are read before the rows, so a
+ * deletion that commits between the two is never read as a row whose
+ * files went: a row read after the files was there while they were read,
+ * since no deleted row comes back and no row is added while the requests
+ * run.
+ */
+async function fileProblems(campaign: string): Promise<string[]> {
+  const placed = new Set(filesIn(campaignFolder(imageDir, campaign)));
+  const days = entriesOf(join(imageDir, "trash")).filter((entry) => isTrashDay(entry.name));
+  const trashed = days.flatMap((day) => filesIn(trashedCampaignFolder(imageDir, day.name, campaign)));
+  const { rows } = await owner.query<{ id: string; pipeline: number; phone: boolean }>("select id, pipeline, phone from assets where campaign_id = $1", [campaign]);
+  const problems: string[] = [];
+  for (const row of rows) {
+    const p = storedImagePaths(imageDir, { campaignId: campaign, id: row.id, pipeline: row.pipeline, phone: row.phone });
+    for (const path of [p.full, p.phone, p.small]) if (path !== null && !placed.has(path)) problems.push(`image ${row.id} has no ${basename(path)} in its place`);
+    for (const path of trashed) if (basename(path).startsWith(row.id)) problems.push(`image ${row.id}'s ${basename(path)} is in the trash`);
+  }
+  return problems;
+}
+
+/** The files in a campaign's folder that no row names, once every deletion's files should have moved. */
+async function strayFiles(campaign: string): Promise<string[]> {
+  const { rows } = await owner.query<{ id: string }>("select id from assets where campaign_id = $1", [campaign]);
+  const named = new Set(rows.map((r) => r.id));
+  return filesIn(campaignFolder(imageDir, campaign)).filter((path) => !named.has(basename(path).slice(0, 36)));
+}
 
 /** What one run starts from: its accounts, campaign, pages with each page's maker and images, and the accepted saves its requests collect. */
 type Run = { who: Who[]; campaign: string; name: string; pages: string[]; makers: number[]; images: string[]; revs: number[]; accepted: Accepted[]; problems: string[] };
@@ -305,10 +418,21 @@ async function send(o: Op, on: FastifyInstance, pool: pg.Pool, run: Run): Promis
       }
       return res;
     }
-    case "sweep":
-      // Two days on, every image no page uses is due, and the sweep deletes it.
+    case "sweep": {
+      // Two days on, every image no page uses is due, and the sweep deletes it, then its mover moves the files.
       await owner.query("update assets set unused_since = now() - interval '49 hours' where campaign_id = $1 and unused_since is not null", [campaign]);
-      reached.swept += (await owner.query("select hoard_sweep_images($1)", [campaign])).rowCount ?? 0;
+      const cleanup = imageCleanup(pool);
+      await cleanup.sweep(campaign);
+      await cleanup.move(campaign);
+      return null;
+    }
+    case "hourly":
+      // Three days on with the disk short, so the trash empties early and its days pass their 48 hours.
+      await imageCleanup(pool, { ahead: 3 * 24 * HOUR, short: true }).hourly();
+      return null;
+    case "orphans":
+      // 25 hours on, every file is old enough for the orphan sweep, which takes those no row names.
+      await imageCleanup(pool, { ahead: ORPHAN_AGE_MS + HOUR }).orphans();
       return null;
     case "title":
       return inject(by(o.who, o.page), "POST", `${at(o.page)}/properties`, { title: `Title ${randomUUID().slice(0, 4)}` });
@@ -553,6 +677,9 @@ test("body saves, properties, covers, the trash, the purge, departures, seats, a
         await insertImage(owner, { campaign, owner: who[1]!.id }),
         await insertImage(owner, { campaign, owner: who[2]!.id }),
       ];
+      for (const image of images) placeFiles(campaign, image);
+      // A file no row names, as an upload whose row never committed leaves, for the orphan sweep.
+      placeFiles(campaign, randomUUID());
       const run: Run = { who, campaign, name, pages, makers: [0, 0, 2, 1], images, revs: pages.map(() => 0), accepted: [], problems: [] };
       // Covers from the start, the DMs' first image on the first DM page, whose body holds the second, and person 2's own
       // image on her page, whose body holds it too, so trash, Restore, Delete now, Duplicate and a pick from the body meet
@@ -562,9 +689,12 @@ test("body saves, properties, covers, the trash, the purge, departures, seats, a
       const answers = await Promise.all(
         requests.map(async (r) => {
           await delay(r.wait);
-          return send(r.op, apps[r.app]!, pools[r.app]!, run);
+          const res = await send(r.op, apps[r.app]!, pools[r.app]!, run);
+          run.problems.push(...(await fileProblems(campaign)).map((p) => `after ${r.op.kind}: ${p}`));
+          return res;
         }),
       );
+      await Promise.all(apps.map((a) => imageCleanupOf(a).settled()));
       for (const [i, res] of answers.entries()) {
         if (res === null) continue;
         assert.ok([200, 201, 204, 400, 401, 403, 404, 409, 429].includes(res.statusCode), `${requests[i]!.op.kind}: ${res.statusCode} ${res.body}`);
@@ -585,9 +715,15 @@ test("body saves, properties, covers, the trash, the purge, departures, seats, a
       await purgePages(pools[1]!, { info: () => undefined, warn: () => undefined });
       assert.deepEqual(await countProblems(campaign), [], "counts after a last purge");
       await owner.query("update assets set unused_since = now() - interval '49 hours' where campaign_id = $1 and unused_since is not null", [campaign]);
-      await owner.query("select hoard_sweep_images($1)", [campaign]);
+      const last = imageCleanup(pools[1]!, { log: quietLog });
+      await last.sweep(campaign);
+      await last.move(campaign);
       assert.deepEqual(await imageProblems(campaign), [], "images after a last purge and sweep");
       assert.deepEqual(await linkProblems(campaign), []);
+      assert.deepEqual(await fileProblems(campaign), [], "files after a last purge, sweep and mover");
+      await imageCleanup(pools[0]!, { ahead: ORPHAN_AGE_MS + HOUR, log: quietLog }).orphans();
+      assert.deepEqual(await fileProblems(campaign), [], "files after an orphan sweep");
+      assert.deepEqual(await strayFiles(campaign), [], "and no file is left that no row names");
     }),
     { seed, numRuns: runs ?? 60 },
   );
@@ -607,6 +743,28 @@ test("each invariant's check finds a planted fault", async () => {
   assert.deepEqual(await linkProblems(campaign), []);
   assert.deepEqual(await projectionProblems(campaign, pools[0]!), []);
   assert.deepEqual(await imageProblems(campaign), []);
+
+  // Files: a row's file moved to the trash, as a mover or orphan sweep that took a live file would, then one gone, and
+  // a file no row names, each planted and put right after.
+  const filed = placeFiles(campaign, await insertImage(owner, { campaign, createdBy: who[0]!.id }));
+  assert.deepEqual(await fileProblems(campaign), []);
+  assert.deepEqual(await strayFiles(campaign), []);
+  const here = storedImagePaths(imageDir, filed);
+  const there = trashedImagePaths(imageDir, "2026-12-12", filed);
+  mkdirSync(dirname(there.small), { recursive: true });
+  renameSync(here.small, there.small);
+  assert.deepEqual(await fileProblems(campaign), [`image ${filed.id} has no ${basename(here.small)} in its place`, `image ${filed.id}'s ${basename(here.small)} is in the trash`], "a live file moved to the trash");
+  renameSync(there.small, here.small);
+  rmSync(here.phone!);
+  assert.deepEqual(await fileProblems(campaign), [`image ${filed.id} has no ${basename(here.phone!)} in its place`], "a live file gone");
+  writeFileSync(here.phone!, "x");
+  assert.deepEqual(await fileProblems(campaign), []);
+  placeFiles(campaign, randomUUID());
+  assert.equal((await strayFiles(campaign)).length, 3, "a file no row names");
+  rmSync(campaignFolder(imageDir, campaign), { recursive: true });
+  assert.deepEqual(await fileProblems(campaign), [`image ${filed.id} has no ${basename(here.full)} in its place`, `image ${filed.id} has no ${basename(here.phone!)} in its place`, `image ${filed.id} has no ${basename(here.small)} in its place`]);
+  await owner.query("delete from assets where id = $1", [filed.id]);
+  assert.deepEqual(await fileProblems(campaign), []);
 
   // Images: a use the body does not hold, a body image with no use, uses off by one, a use joining two budgets and a
   // budget's bytes off by one, each planted as the owner and put right after. The table's own check keeps unused_since

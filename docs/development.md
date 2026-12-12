@@ -29,8 +29,11 @@ otherwise, and that folder belongs to one database. The server's orphan
 sweep, an hour after each start and then weekly, moves to the image trash
 the files there that no row of its own database names, and the hourly
 cleanup empties the trash, so a server pointed at another database, such as
-a branch's or a test's, needs an `IMAGE_DIR` of its own. The browser tests
-and the boot test give each server a fresh one.
+a branch's or a test's, needs an `IMAGE_DIR` of its own. The sweep skips
+its run, with a warn line, when the database names none of the folder's
+campaigns, but it takes a database that names some of them at its word.
+The browser tests, the boot test and the randomized saves test give each
+server a fresh folder.
 
 The ports differ from RaccoonVTT's, so both apps can run on one machine.
 Postgres listens on 5436, not the usual 5432 or RaccoonVTT's 5434, and

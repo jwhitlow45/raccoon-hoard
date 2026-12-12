@@ -25,8 +25,6 @@ export const SHOT_DIR = process.env.E2E_SCREENSHOT_DIR ?? "test-results/e2e-scre
 
 export type Server = {
   origin: string;
-  /** The server's own IMAGE_DIR, made for it and removed when it stops. */
-  imageDir: string;
   /** Everything the process printed, for a failure message. */
   output(): string;
   /** SIGTERM, then wait for the graceful shutdown to exit. */
@@ -77,7 +75,6 @@ export async function startServer(opts: { port: number; databaseUrl: string; env
 
   return {
     origin,
-    imageDir,
     output: () => out,
     async stop() {
       if (!alive) return exited;

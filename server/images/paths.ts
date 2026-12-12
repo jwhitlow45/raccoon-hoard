@@ -71,15 +71,14 @@ export function readableImage(row: StoredImage): ReadableImage {
   return Object.freeze({ campaignId: row.campaignId, id: row.id, pipeline: row.pipeline, phone: row.phone === true }) as ReadableImage;
 }
 
-/** `campaigns/<campaign>/<first two characters of the ID>/<ID>-<size>-v<pipeline>.webp` below `root` (section 1). */
+/**
+ * `campaigns/<campaign>/<first two characters of the ID>/<ID>-<size>-v<pipeline>.webp`
+ * below `root`: IMAGE_DIR for an image's own place, or a trash day's
+ * folder for its place in the trash (section 1).
+ */
 function fileBelow(root: string, image: ImageFile, size: ImageSize): string {
   const id = checkId(image.id);
   return join(root, "campaigns", checkId(image.campaignId), id.slice(0, 2), `${id}-${checkSize(size)}-v${checkPipeline(image.pipeline)}.webp`);
-}
-
-/** An image's file under IMAGE_DIR's `campaigns/` (section 1). */
-function filePath(dir: string, image: ImageFile, size: ImageSize): string {
-  return fileBelow(dir, image, size);
 }
 
 /**
@@ -89,7 +88,7 @@ function filePath(dir: string, image: ImageFile, size: ImageSize): string {
  * (docs/design/m4b-covers.md, section 1, D-261211-106).
  */
 export function imagePath(dir: string, image: ReadableImage, size: ImageSize): string {
-  return filePath(dir, image, size === "phone" && !image.phone ? "full" : size);
+  return fileBelow(dir, image, size === "phone" && !image.phone ? "full" : size);
 }
 
 /**
@@ -99,12 +98,12 @@ export function imagePath(dir: string, image: ReadableImage, size: ImageSize): s
  * 1), so each of those takes it with the others.
  */
 export function storedImagePaths(dir: string, image: StoredImage): { full: string; phone: string | null; small: string } {
-  return { full: filePath(dir, image, "full"), phone: image.phone ? filePath(dir, image, "phone") : null, small: filePath(dir, image, "small") };
+  return { full: fileBelow(dir, image, "full"), phone: image.phone ? fileBelow(dir, image, "phone") : null, small: fileBelow(dir, image, "small") };
 }
 
 /** One file of an image under `campaigns/`, by its size, for the orphan sweep, which finds a size in a file's name. */
 export function storedImageFile(dir: string, image: ImageFile, size: ImageSize): string {
-  return filePath(dir, image, size);
+  return fileBelow(dir, image, size);
 }
 
 /** A campaign's folder under `campaigns/`, which its deletion moves whole and the orphan sweep lists. */

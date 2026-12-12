@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
@@ -38,10 +38,11 @@ import { Images } from "./upload.ts";
  * deleting no file in either outcome, the mover merging into a day that
  * holds the campaign's folder and finishing after it was cut off, the
  * sweep and a save on two connections, the trash's days and its early
- * emptying under the disk floor, and the orphan sweep. Every image file
- * lives in a folder of this file's own, and each check reads where an
- * image's three files are: in their place, in the trash under one day, or
- * gone.
+ * emptying under the disk floor, the orphan sweep and its skip on a
+ * database that names none of the folder's campaigns, and a stop ending a
+ * run early. Every image file lives in a folder of this file's own, and
+ * each check reads where an image's three files are: in their place, in
+ * the trash under one day, or gone.
  */
 
 let db: Awaited<ReturnType<typeof scratchDatabase>>;
@@ -80,8 +81,8 @@ after(async () => {
 });
 
 /** The cleanup with its own clock, writing to the app's log, as the hourly cleanup runs it. */
-function cleanup(opts: { now?: () => number; measureDisk?: MeasureDisk; pool?: pg.Pool } = {}): ImageCleanup {
-  return new ImageCleanup({ pool: opts.pool ?? pool, dir: imageDir, log: app.log, ...(opts.now ? { now: opts.now } : {}), ...(opts.measureDisk ? { measureDisk: opts.measureDisk } : {}) });
+function cleanup(opts: { now?: () => number; measureDisk?: MeasureDisk; pool?: pg.Pool; dir?: string } = {}): ImageCleanup {
+  return new ImageCleanup({ pool: opts.pool ?? pool, dir: opts.dir ?? imageDir, log: app.log, ...(opts.now ? { now: opts.now } : {}), ...(opts.measureDisk ? { measureDisk: opts.measureDisk } : {}) });
 }
 
 type Who = { id: string; cookie: string; session: string };
@@ -171,7 +172,21 @@ function whereIs(image: StoredImage): "place" | "gone" | { trash: string } {
   assert.fail(`image ${image.id}'s files are split: ${JSON.stringify({ here, days })}`);
 }
 
-const inTrash = (image: StoredImage, at = Date.now()) => ({ trash: trashDay(new Date(at)) });
+/**
+ * Where an image's files should be once moved: in the trash under the day
+ * of `at`, the clock a test gave the cleanup, or unset, of the move's own
+ * moment, which each moved file's modified time keeps and which must be
+ * within the last minutes. So a run across UTC midnight is checked against
+ * the day it filed under, not the day of the check.
+ */
+function inTrash(image: StoredImage, at?: number): { trash: string } {
+  if (at !== undefined) return { trash: trashDay(new Date(at)) };
+  const day = trashDays().find((d) => existsSync(trashedImagePaths(imageDir, d, image).full));
+  if (day === undefined) return { trash: "nowhere" };
+  const moved = statSync(trashedImagePaths(imageDir, day, image).full).mtimeMs;
+  assert.ok(Math.abs(Date.now() - moved) < 10 * MINUTE, `image ${image.id} moved at ${new Date(moved).toISOString()}, not just now`);
+  return { trash: trashDay(new Date(moved)) };
+}
 
 async function rowOf(image: string): Promise<{ uses: number; unused: boolean } | null> {
   const { rows } = await owner.query<{ uses: number; unused: boolean }>("select uses, unused_since is not null as unused from assets where id = $1", [image]);
@@ -356,7 +371,7 @@ describe("the sweep", () => {
   });
 });
 
-/** A pool whose transactions wait at `hold` before a statement `at` matches, from the first transaction that runs one. */
+/** A pool whose transactions, and its own queries, wait at `hold` before a statement `at` matches, from the first that runs one. */
 function holdingPool(base: pg.Pool, at: (text: string, values: unknown[] | undefined) => boolean, hold: Promise<void>): { pool: pg.Pool; reached: Promise<void> } {
   const reached = latch();
   let armed = true;
@@ -382,6 +397,15 @@ function holdingPool(base: pg.Pool, at: (text: string, values: unknown[] | undef
     }) as typeof client.release;
     return client;
   }) as pg.Pool["connect"];
+  hooked.query = (async (...args: unknown[]) => {
+    const text = typeof args[0] === "string" ? args[0] : "";
+    if (armed && at(text, args[1] as unknown[] | undefined)) {
+      armed = false;
+      reached.open();
+      await hold;
+    }
+    return (base.query as (...a: unknown[]) => Promise<unknown>).apply(base, args);
+  }) as pg.Pool["query"];
   return { pool: hooked, reached: reached.wait };
 }
 
@@ -677,6 +701,20 @@ describe("deletions through the routes", () => {
     for (const image of [swept, kept, other]) assert.deepEqual(whereIs(image), inTrash(image), "every file is in the day, the earlier ones kept");
     assert.deepEqual(await queued(c), []);
   });
+
+  test("Delete campaign by its ID in capitals, which the route takes, moves its folder all the same", async () => {
+    const dm = await member();
+    const c = await campaignOf([[dm, "dm"]]);
+    const image = await seeded(c, { createdBy: dm.id });
+    const from = mark();
+    const res = await call("DELETE", `/api/campaigns/${c.toUpperCase()}`, dm, { name: `Campaign ${c.slice(0, 8)}` });
+    assert.equal(res.statusCode, 204, res.body);
+    await imageCleanupOf(app).settled();
+    assert.deepEqual(lines("image move failed", from), []);
+    assert.ok(!existsSync(campaignFolder(imageDir, c)), "the folder left its place");
+    assert.deepEqual(whereIs(image), inTrash(image));
+    assert.deepEqual(await queued(c), []);
+  });
 });
 
 /** A logger that keeps nothing, for the uploads here, whose own lines are server/http/images.itest.ts's. */
@@ -740,7 +778,7 @@ describe("a commit whose answer is lost moves and deletes no file, whichever way
       }
     });
 
-    test(`a sweep ${outcome}: no file moves on its word, and the next cleanup moves what the queue says committed`, async () => {
+    test(`a sweep ${outcome}: no file moves on its word, and the same run's mover moves what the queue says committed`, async () => {
       const dm = await member();
       const c = await campaignOf([[dm, "dm"]]);
       const image = await seeded(c, { createdBy: dm.id });
@@ -750,9 +788,10 @@ describe("a commit whose answer is lost moves and deletes no file, whichever way
       await cleanup({ pool: losing.pool }).hourly();
       assert.equal(losing.lost(), true);
       assert.equal(lines("image sweep failed", from, c).length, 1);
-      assert.equal(whereIs(image), "place", "no file moved or went");
       assert.deepEqual(await rowOf(image.id), outcome === "committed" ? null : { uses: 0, unused: true });
-      assert.deepEqual(await queued(c), outcome === "committed" ? [image.id] : []);
+      // The queue holds the deletion only if it committed, so the mover runs after a failed sweep all the same (D-261212-10).
+      assert.deepEqual(whereIs(image), outcome === "committed" ? inTrash(image) : "place");
+      assert.deepEqual(await queued(c), []);
       await cleanup().hourly();
       assert.equal(await rowOf(image.id), null);
       assert.deepEqual(whereIs(image), inTrash(image), "the next cleanup moves it, from the queue or after sweeping it again");
@@ -879,6 +918,29 @@ describe("the trash", () => {
   });
 });
 
+describe("the disk reading", () => {
+  test("one that fails empties nothing early and writes its warn line with the code alone", async () => {
+    const dm = await member();
+    const c = await campaignOf([[dm, "dm"]]);
+    const image = await seeded(c, { createdBy: dm.id });
+    await unusedFor(image.id, 49 * HOUR);
+    const moved = Date.now();
+    await cleanup({ now: () => moved, measureDisk: async () => ({ bavail: FREE_DISK_FLOOR, bsize: 2 }) }).hourly();
+    assert.deepEqual(whereIs(image), inTrash(image, moved));
+    const failing: MeasureDisk = async () => {
+      throw Object.assign(new Error(`statfs failed for ${imageDir}`), { code: "EIO" });
+    };
+    const from = mark();
+    await cleanup({ now: () => moved + 3 * HOUR, measureDisk: failing }).hourly();
+    assert.deepEqual(whereIs(image), inTrash(image, moved), "a file that waited 3 hours stays, as with room on the disk");
+    assert.deepEqual(
+      lines("image trash failed", from).map(({ code, level }) => ({ code, level })),
+      [{ code: "EIO", level: 40 }],
+    );
+    assert.ok(!log.text.includes(imageDir), "no line names the folder");
+  });
+});
+
 describe("the orphan sweep", () => {
   test("moves files no row names that are more than 24 hours old, and a deleted campaign's folder, leaving a younger file, a row's files and names the server never writes", async () => {
     const dm = await member();
@@ -913,6 +975,123 @@ describe("the orphan sweep", () => {
     assert.deepEqual(lines("image files cleaned", from).map(({ count }) => count), [cleaned]);
     assert.equal(await cleanup().orphans(), 0, "a second run finds nothing more");
   });
+
+  test("a campaign's folder it cannot read is logged with its campaign and code, and the campaigns after it are still swept", async () => {
+    const dm = await member();
+    const [first, second] = [await campaignOf([[dm, "dm"]]), await campaignOf([[dm, "dm"]])].sort();
+    const blocked = orphanAt(first!, ORPHAN_AGE_MS + HOUR);
+    const old = orphanAt(second!, ORPHAN_AGE_MS + HOUR);
+    chmodSync(campaignFolder(imageDir, first!), 0o000);
+    const from = mark();
+    try {
+      await cleanup().orphans();
+    } finally {
+      chmodSync(campaignFolder(imageDir, first!), 0o700);
+    }
+    assert.deepEqual(
+      lines("image orphan sweep failed", from).map(({ campaignId, code }) => ({ campaignId, code })),
+      [{ campaignId: first, code: "EACCES" }],
+    );
+    assert.equal(whereIs(blocked), "place");
+    assert.deepEqual(whereIs(old), inTrash(old), "the campaign after it is swept all the same");
+    await cleanup().orphans();
+    assert.deepEqual(whereIs(blocked), inTrash(blocked), "and the next run tries the first again");
+  });
+
+  test("a folder whose campaigns the database names none of is left whole with a warn line, as on the wrong database, and a deleted campaign's folder beside a live one goes", async () => {
+    const elsewhere = mkdtempSync(join(tmpdir(), "hoard-cleanup-elsewhere-"));
+    const beside = mkdtempSync(join(tmpdir(), "hoard-cleanup-beside-"));
+    try {
+      // Another database's campaigns, their files a month old.
+      const theirs = [orphanAt(randomUUID(), 30 * 24 * HOUR, true, elsewhere), orphanAt(randomUUID(), 30 * 24 * HOUR, false, elsewhere)];
+      const from = mark();
+      assert.equal(await cleanup({ dir: elsewhere }).orphans(), 0);
+      assert.deepEqual(
+        lines("image orphan sweep skipped", from).map(({ folders, level }) => ({ folders, level })),
+        [{ folders: 2, level: 40 }],
+      );
+      for (const image of theirs) {
+        const p = storedImagePaths(elsewhere, image);
+        assert.ok([p.full, p.phone, p.small].every((path) => path === null || existsSync(path)), "every file stays in its place");
+      }
+      assert.ok(!existsSync(join(elsewhere, "trash")), "and nothing went to the trash");
+
+      const dm = await member();
+      const c = await campaignOf([[dm, "dm"]]);
+      const kept = orphanAt(c, 30 * 24 * HOUR, true, beside);
+      await insertImage(owner, { campaign: c, createdBy: dm.id, id: kept.id });
+      const deleted = orphanAt(randomUUID(), 30 * 24 * HOUR, true, beside);
+      const again = mark();
+      assert.equal(await cleanup({ dir: beside }).orphans(), 3, "a deleted campaign's three files");
+      assert.deepEqual(lines("image orphan sweep skipped", again), []);
+      assert.ok(!existsSync(campaignFolder(beside, deleted.campaignId)), "its folder goes");
+      const p = storedImagePaths(beside, kept);
+      assert.ok([p.full, p.phone!, p.small].every((path) => existsSync(path)), "and the live campaign's row keeps its files");
+    } finally {
+      rmSync(elsewhere, { recursive: true, force: true });
+      rmSync(beside, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("a stop", () => {
+  test("a close during the hourly run waits for the call in flight alone, and the rest of the run waits for the next", async () => {
+    const dm = await member();
+    const [first, second] = [await campaignOf([[dm, "dm"]]), await campaignOf([[dm, "dm"]])].sort();
+    // More than one call's worth of images due in the first campaign, and in the second an image due and a page due for the purge.
+    await owner.query(
+      `insert into assets (campaign_id, id, owner_id, sha256, pipeline, width, height, phone, still, bytes, created_by, unused_since)
+       select $1::uuid, gen_random_uuid(), null, sha256(convert_to($4::text || n::text, 'UTF8')), $2, 10, 10, false, false, 5120, $3, now() - interval '49 hours'
+         from generate_series(1, 1001) n`,
+      [first, PIPELINE, dm.id, first],
+    );
+    const image = await seeded(second!, { createdBy: dm.id });
+    await unusedFor(image.id, 49 * HOUR);
+    const page = await insertPage(owner, { campaign: second!, createdBy: dm.id, trashedAt: new Date(Date.now() - 31 * 24 * HOUR) });
+    // A trash day long past its 48 hours, which the run's last step would delete.
+    const oldDay = join(imageDir, "trash", "2000-01-01");
+    mkdirSync(join(oldDay, "campaigns"), { recursive: true });
+    const gate = latch();
+    const held = holdingPool(pool, (text, values) => text.includes("hoard_sweep_images") && values?.[0] === first, gate.wait);
+    const stopping = cleanup({ pool: held.pool });
+    const run = stopping.hourly();
+    await Promise.race([held.reached, run.then(() => assert.fail("the run ended without reaching the held call"))]);
+    const closed = stopping.close();
+    gate.open();
+    await closed;
+    await run;
+    const count = async (sql: string, campaign: string) => Number((await owner.query<{ n: string }>(sql, [campaign])).rows[0]!.n);
+    assert.equal(await count("select count(*) as n from assets where campaign_id = $1", first!), 1, "the sweep's call in flight commits, and its next call never starts");
+    assert.equal(await count("select count(*) as n from image_files_gone where campaign_id = $1", first!), 1_000, "nor the mover after it");
+    assert.deepEqual(await rowOf(image.id), { uses: 0, unused: true }, "the next campaign's sweep never starts");
+    assert.equal(await count("select count(*) as n from pages where id = $1", page), 1, "nor its purge");
+    assert.ok(existsSync(oldDay), "nor the trash's step");
+    await cleanup().hourly();
+    assert.equal(await count("select count(*) as n from assets where campaign_id = $1", first!), 0, "the next run does it all");
+    assert.deepEqual(await queued(first!), []);
+    assert.deepEqual(whereIs(image), inTrash(image));
+    assert.equal(await count("select count(*) as n from pages where id = $1", page), 0);
+    assert.ok(!existsSync(oldDay));
+  });
+
+  test("a close during the orphan sweep waits for the campaign in flight alone", async () => {
+    const dm = await member();
+    const [first, second] = [await campaignOf([[dm, "dm"]]), await campaignOf([[dm, "dm"]])].sort();
+    const [a, b] = [orphanAt(first!, ORPHAN_AGE_MS + HOUR), orphanAt(second!, ORPHAN_AGE_MS + HOUR)];
+    const gate = latch();
+    const held = holdingPool(pool, (text, values) => text.includes("hoard_image_rows") && values?.[0] === first, gate.wait);
+    const stopping = cleanup({ pool: held.pool });
+    const run = stopping.orphans();
+    await Promise.race([held.reached, run.then(() => assert.fail("the run ended without reaching the held call"))]);
+    const closed = stopping.close();
+    gate.open();
+    await closed;
+    await run;
+    assert.deepEqual(whereIs(a), inTrash(a), "the campaign in flight finishes");
+    assert.equal(whereIs(b), "place", "and the next waits");
+    await cleanup().orphans();
+    assert.deepEqual(whereIs(b), inTrash(b), "for the next run");
+  });
 });
 
 describe("the server's own times", () => {
@@ -929,8 +1108,10 @@ describe("the server's own times", () => {
     assert.equal(whereIs(orphan), "place");
     const timed = await buildApp({ config: config(), pool, log: new LogCapture(), dist: null, cleanupTimes: { afterBootMs: 50, everyMs: HOUR }, orphanTimes: { afterBootMs: 50, everyMs: 24 * HOUR } });
     try {
-      for (let i = 0; i < 100 && whereIs(image) === "place"; i++) await delay(50);
-      for (let i = 0; i < 100 && whereIs(orphan) === "place"; i++) await delay(50);
+      // Each wait reads what no move leaves half done: the row and its queue row gone, which the mover deletes after the
+      // files, and every file of the orphan gone from its place. Where the files are is read once the runs have ended.
+      for (let i = 0; i < 100 && ((await rowOf(image.id)) !== null || (await queued(c)).length > 0); i++) await delay(50);
+      for (let i = 0; i < 100 && live(orphan).some((path) => existsSync(path)); i++) await delay(50);
       await imageCleanupOf(timed).settled();
     } finally {
       await timed.close();
@@ -941,11 +1122,12 @@ describe("the server's own times", () => {
   });
 });
 
-/** An image's files with no row, written with a modified time `age` ago, a phone file among them unless `phone` is false. */
-function orphanAt(campaign: string, age: number, phone = true): StoredImage {
+/** An image's files with no row, written with a modified time `age` ago, a phone file among them unless `phone` is false, under `dir`. */
+function orphanAt(campaign: string, age: number, phone = true, dir = imageDir): StoredImage {
   const image: StoredImage = { campaignId: campaign, id: randomUUID(), pipeline: PIPELINE, phone };
   const at = new Date(Date.now() - age);
-  for (const path of live(image)) {
+  const p = storedImagePaths(dir, image);
+  for (const path of [p.full, p.phone, p.small].filter((path): path is string => path !== null)) {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, randomBytes(16));
     utimesSync(path, at, at);
