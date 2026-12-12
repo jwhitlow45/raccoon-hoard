@@ -277,6 +277,11 @@ services:
   # reads the images through a read-only mount, writes only the backups
   # volume, and reaches postgres and nothing else.
   backup:
+    # One image for both services, built at each run, from the cache when
+    # nothing changed, so an update that moves the postgres pin moves this
+    # image with it and never pulls one of this name.
+    image: &backup-image hoard-backup:local
+    pull_policy: build
     build: &backup-build
       context: ./docker
       dockerfile: backup.Dockerfile
@@ -303,9 +308,15 @@ services:
     cap_drop:
       - ALL
     read_only: true
-    tmpfs:
-      # The copy's working lists. The dump goes straight to the volume.
+    tmpfs: &backup-tmpfs
+      # The restore's merged list of deleted accounts' IDs, about 450,000 at
+      # 16 MiB (docs/operations.md, Restoring a backup). The backup's working
+      # lists sit on the backups volume, and its dump goes straight there.
       - /tmp:mode=1777,size=16m
+      # The postgres image's own data volume, which Docker would otherwise
+      # make for each run, writable and outside the read-only root. Empty,
+      # read-only and gone with the run.
+      - /var/lib/postgresql/data:ro,size=4k,mode=0555
     logging:
       driver: local
     deploy:
@@ -325,12 +336,20 @@ services:
   # throughout. It marks the restore unfinished first, so the server refuses
   # to start until the admin command's finish-restore has run.
   restore:
+    image: *backup-image
+    pull_policy: build
     build: *backup-build
     profiles: ["backup"]
     entrypoint: ["sh", "/backup/backup-images.sh", "restore"]
     user: "1000:1000"
     networks:
       - hoard-data
+    # The restore looks `hoard` up, to refuse while it runs. On this network,
+    # with no route out, a name nothing holds waits for resolvers it cannot
+    # reach, 10 seconds at the defaults, and 2 with these.
+    dns_opt:
+      - timeout:1
+      - attempts:1
     environment: *backup-env
     volumes:
       - *backup-script
@@ -345,8 +364,7 @@ services:
     cap_drop:
       - ALL
     read_only: true
-    tmpfs:
-      - /tmp:mode=1777,size=16m
+    tmpfs: *backup-tmpfs
     logging:
       driver: local
     deploy:

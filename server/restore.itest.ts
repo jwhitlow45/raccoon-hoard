@@ -17,7 +17,19 @@ import { prepareDatabase, runSchemaOn } from "./db.ts";
 import { deletedAccountsFile, restorePendingFile, storedImagePaths, trashedCampaignFolder } from "./images/paths.ts";
 import { trashDay } from "./images/trash.ts";
 import { accountWithPassword, freshIp, insertAccount, insertImage, ownerPool, prepareTestDatabase, refusalOf, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool, testSettings } from "./itesting.ts";
-import { ChoiceRefused, ChoicesNeeded, finishRestore, RESTORE_UNFINISHED, RestoreRefused, type OrphanedCampaign, type RestoreChoice } from "./restore.ts";
+import {
+  ChoiceRefused,
+  ChoicesNeeded,
+  finishRestore,
+  readDeletedAccounts,
+  recordDeletedAccount,
+  RESTORE_NOT_AT_END,
+  RESTORE_RECORD_GONE,
+  RESTORE_UNFINISHED,
+  RestoreRefused,
+  type OrphanedCampaign,
+  type RestoreChoice,
+} from "./restore.ts";
 import { LogCapture } from "./testing.ts";
 
 /**
@@ -123,9 +135,14 @@ async function restoreRow(who: { id: string; email: string }, displayName = "Tes
   await owner.query("insert into users (id, email, display_name, password_hash) values ($1, $2, $3, 'not-a-hash')", [who.id, who.email, displayName]);
 }
 
-/** The marks the restore service leaves: the file on the image volume, and the row. */
+/**
+ * What the restore service leaves once it reached its end: the file mark,
+ * holding that end, the row, and the image volume's deleted-accounts file,
+ * which it always writes, empty when no account was deleted.
+ */
 async function markPending(): Promise<void> {
-  writeFileSync(restorePendingFile(dir), "");
+  if (!existsSync(deletedAccountsFile(dir))) writeFileSync(deletedAccountsFile(dir), "");
+  writeFileSync(restorePendingFile(dir), "restored\n");
   await owner.query("insert into restore_pending default values on conflict do nothing");
 }
 
@@ -194,6 +211,33 @@ describe("the record of deleted accounts (docs/design/m4b-images.md, section 5.1
       await elsewhere.close();
       rmSync(other, { recursive: true, force: true });
     }
+  });
+
+  test("an append after a write cut short starts a new line, and a line that is only the start of an ID is left out with a warning rather than refusing the file (M4B6-OPUS-04)", async () => {
+    await clearRecords();
+    const [first, second, third] = [randomUUID(), randomUUID(), randomUUID()];
+    // A full disk cut an append short: the start of an ID and no newline.
+    writeFileSync(deletedAccountsFile(dir), `${first}\n${second.slice(0, 13)}`);
+    await recordDeletedAccount(dir, third);
+    assert.equal(readFileSync(deletedAccountsFile(dir), "utf8"), `${first}\n${second.slice(0, 13)}\n${third}\n`);
+    assert.deepEqual(await readDeletedAccounts(dir), { ids: [first, third], torn: 1 });
+    // A whole ID that lost only its newline is an ID.
+    writeFileSync(deletedAccountsFile(dir), `${first}\n${second}`);
+    await recordDeletedAccount(dir, third);
+    assert.deepEqual(await readDeletedAccounts(dir), { ids: [first, second, third], torn: 0 });
+
+    // finish-restore deletes again each whole ID, and writes a line at warn for the start it left out.
+    await clearRecords();
+    const gone = await insertAccount(owner);
+    writeFileSync(deletedAccountsFile(dir), `${gone}\n${randomUUID().slice(0, 20)}\n`);
+    await markPending();
+    const out = await admin(["finish-restore"]);
+    assert.equal(out.code, 0, out.stderr);
+    assert.equal(await exists(gone), false);
+    assert.deepEqual(
+      records(out.stderr).filter((r) => r.msg === "deleted accounts file torn").map(({ level, file, lines }) => ({ level, file, lines })),
+      [{ level: 40, file: "deleted-accounts", lines: 1 }],
+    );
   });
 
   test("the app's role can neither read nor write the record or the restore's mark", async () => {
@@ -535,10 +579,10 @@ describe("finish-restore (Appendix J)", () => {
     assert.ok((await admin(["help"])).stdout.includes("  finish-restore [--delete <campaign>] [--hand <campaign>=<account>]\n"));
   });
 
-  test("refuses a deleted-accounts file with a line that is no account ID, changing nothing, and runs on the file alone when the row is gone", async () => {
+  test("refuses a deleted-accounts file with a line that is no account ID, changing nothing, and runs on the file mark alone when the row is gone", async () => {
     await clearRecords();
     const who = await signedIn();
-    writeFileSync(restorePendingFile(dir), "");
+    writeFileSync(restorePendingFile(dir), "restored\n");
     writeFileSync(deletedAccountsFile(dir), `${who.id}\nnot an id\n`);
     const out = await admin(["finish-restore"]);
     assert.equal(out.code, 1);
@@ -546,12 +590,62 @@ describe("finish-restore (Appendix J)", () => {
     assert.equal(await exists(who.id), true);
     await assert.rejects(finishing(), RestoreRefused);
 
-    // A restore stopped between its file and its row: the file alone is a restore waiting.
+    // A finish-restore stopped between its commit and removing the file: the file alone, at the restore's end, is finished again.
     writeFileSync(deletedAccountsFile(dir), `${who.id}\n\n`);
     const done = await finishing();
     assert.deepEqual(done?.accounts, [who.id]);
     assert.deepEqual(await pendingNow(), { row: false, file: false });
     await assert.doesNotReject(prepareDatabase({ ...testSettings(db.url), IMAGE_DIR: dir }, { warn: () => undefined }), "the server starts again");
+  });
+
+  test("refuses a restore that did not write its end into its file mark, the mark empty or gone, changing nothing (D-261212-12)", async () => {
+    for (const [what, file, row] of [
+      ["both marks, the file empty", "", true],
+      ["the row alone", null, true],
+      ["the file alone, empty", "", false],
+      ["the file holding no end", "marked\n", true],
+    ] as const) {
+      await clearRecords();
+      const who = await signedIn();
+      const gone = await insertAccount(owner);
+      writeFileSync(deletedAccountsFile(dir), `${gone}\n`);
+      if (file !== null) writeFileSync(restorePendingFile(dir), file);
+      if (row) await owner.query("insert into restore_pending default values");
+      const out = await admin(["finish-restore"]);
+      assert.equal(out.code, 1, what);
+      assert.equal(out.stderr, `${RESTORE_NOT_AT_END}\n`, what);
+      await assert.rejects(finishing(), { message: RESTORE_NOT_AT_END }, what);
+      assert.equal(await exists(gone), true, what);
+      assert.equal(await count("select 1 from auth_sessions where user_id = $1", [who.id]), 1, `${what}: no session was deleted`);
+      assert.deepEqual(await pendingNow(), { row, file: file !== null }, what);
+    }
+    assert.match(RESTORE_NOT_AT_END, /Run the restore again/);
+  });
+
+  test("refuses a restore at its end whose deleted-accounts file is gone, since only that file may hold an account deleted since (M4B6-FABLE-11)", async () => {
+    await clearRecords();
+    const gone = await insertAccount(owner);
+    await markPending();
+    rmSync(deletedAccountsFile(dir));
+    const out = await admin(["finish-restore"]);
+    assert.equal(out.code, 1);
+    assert.equal(out.stderr, `${RESTORE_RECORD_GONE}\n`);
+    assert.equal(await exists(gone), true);
+    assert.deepEqual(await pendingNow(), { row: true, file: true });
+  });
+
+  test("prints the sign-up mode the backup brought back (D-261212-16)", async () => {
+    await clearRecords();
+    // The dump's mode, as the restore put it back.
+    await owner.query("update server_settings set signup_mode = 'closed'");
+    try {
+      await markPending();
+      const out = await admin(["finish-restore"]);
+      assert.equal(out.code, 0, out.stderr);
+      assert.match(out.stdout, /^Sign-up is closed: .+ That is the backup's mode\. Change it with signup-mode if it should not be\.$/m);
+    } finally {
+      await owner.query("update server_settings set signup_mode = 'invite'");
+    }
   });
 
   test("applies the schema before its steps, so it runs on the current schema as a start does", async () => {

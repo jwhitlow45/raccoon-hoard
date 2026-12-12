@@ -27,7 +27,16 @@
 # every folder and file it makes on the image volume is the app's.
 #
 # What makes a backup good is its completion record, `<name>.good`, written
-# on the backups volume last of all, only by a run that passed every step.
+# on the backups volume last of all, only by a run that passed every step,
+# once everything it names is on disk.
+#
+# Above all, no deleted account may come back. So every write of a list of
+# deleted accounts' IDs is checked, each list's length is checked against its
+# record before it is read, a list goes only once a newer good backup holds
+# its IDs, and a merged list never holds fewer IDs than a list it merged.
+# BusyBox's awk, stat and xargs can lose a write to a full disk and still
+# exit 0, so what they write reaches its file through sort or cat, which
+# fail.
 #
 # One run at a time: `once` and `restore` both take one flock on
 # /backups/.lock before anything else.
@@ -50,16 +59,24 @@ RUN_ID_PATTERN='[a-z0-9]\{8\}'
 NAME_PATTERN="^hoard-[0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}-[0-9]\{6\}-$RUN_ID_PATTERN\$"
 NO_SCHEMA="The database has no Raccoon Hoard schema of this version yet. Start hoard first, then back up."
 APP_USER=1000
+# What the restore writes into its mark once its last check has passed. finish-restore refuses any other (D-261212-12).
+RESTORED=restored
 
 # An account ID, a lower-case UUID, which alone may be a line of a deleted-accounts list.
 UUID='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+# An ID's shape, to tell the start of one, which a write cut short leaves, from any other line.
+SHAPE=00000000-0000-0000-0000-000000000000
 # A line of a dump's file list, as list_dump writes it and server/images/paths.ts names the file, so no line can
 # name a path outside an image's place. An extended pattern for grep -E, since BusyBox's grep takes no \| in a
 # basic one.
 LIST_LINE="^campaigns/$UUID/[0-9a-f]{2}/$UUID-(full|phone|small)-v[1-9][0-9]{0,2}\\.webp\$"
 
+# Warnings reach the operator even from a step whose stderr is read for the words of a failure.
+exec 3>&2
+
 say() { printf '%s\n' "$*"; }
 complain() { printf '%s\n' "$*" >&2; }
+warn() { printf '%s\n' "$*" >&3; }
 
 # psql as the owner, with the PG* variables the service sets, SQL on stdin or in -c.
 sql() { psql -X -q -A -t -v ON_ERROR_STOP=1 "$@"; }
@@ -76,32 +93,129 @@ file_size() {
   printf '%s\n' "$n"
 }
 
+# A file's whole lines, or nothing and a failure when it cannot be read.
+lines_in() { { wc -l < "$1"; } 2>/dev/null | tr -d ' '; }
+
 # A record's field, `key=value` on its own line.
-field() { sed -n "s/^$2=//p" "$1" | head -n 1; }
+field() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n 1; }
 
 # The account IDs a deleted-accounts list holds, one a line. No file is no
-# IDs. A file it cannot read, or a line that is no ID, fails, since a missed
-# ID would bring a deleted account back.
+# IDs. A line that is the start of an ID is a write the disk cut short, which
+# the app follows with a new line: it is left out, and torn_in counts it. A
+# file it cannot read, or any other line, fails, since a missed ID would bring
+# a deleted account back.
 ids_of() {
   [ -e "$1" ] || return 0
   # awk's own words would name the file, so the caller's say what failed.
-  awk -v pat="^$UUID\$" '$0 == "" { next } $0 !~ pat { bad = 1; exit } { print } END { exit bad }' "$1" 2>/dev/null
+  awk -v id="^$UUID\$" -v shape="$SHAPE" '
+    $0 == "" { next }
+    $0 ~ id { print; next }
+    length($0) < 36 && ($0 substr(shape, length($0) + 1)) ~ id { next }
+    { bad = 1; exit }
+    END { exit bad }
+  ' "$1" 2>/dev/null
 }
 
-# Every good backup's deleted-accounts list, one ID a line, or the name of
-# the first good backup whose list is missing or cannot be read whole, on
-# stderr, and a failure. Each list holds the one before it, so all of them
-# hold what the newest holds, and no two backups started in one second can
-# make an older list pass for the newest.
-good_lists() {
+# How many lines of a deleted-accounts list are the start of an ID.
+torn_in() {
+  [ -e "$1" ] || { echo 0; return 0; }
+  awk -v id="^$UUID\$" -v shape="$SHAPE" '
+    $0 != "" && $0 !~ id && length($0) < 36 && ($0 substr(shape, length($0) + 1)) ~ id { n++ }
+    END { printf "%d\n", n }
+  ' "$1" 2>/dev/null
+}
+
+# Every list of deleted accounts on the backups volume, one ID a line: each
+# good backup's, which must hold as many IDs as its record counts, and any
+# whose backup is no longer good, which the next good backup folds into its
+# own before it deletes it. Each list holds the one before it, so together
+# they hold what the newest holds, and no two backups started in one second
+# can make an older list pass for the newest. A list that is gone, cut short
+# or unreadable names its backup on stderr and fails, since it may be the
+# only record left of an ID.
+every_list() {
+  local r d n
   for r in "$BACKUPS"/hoard-*.good; do
     [ -e "$r" ] || continue
-    if [ ! -f "${r%.good}.deleted" ] || ! ids_of "${r%.good}.deleted"; then
-      basename "$r" .good >&2
+    if [ ! -f "${r%.good}.deleted" ]; then
+      complain "$(basename "$r" .good)'s list is gone"
       return 1
     fi
   done
-  return 0
+  for d in "$BACKUPS"/hoard-*.deleted; do
+    [ -e "$d" ] || continue
+    if ! ids_of "$d"; then
+      complain "$(basename "$d" .deleted)'s list can't be read, or has a line that is no account ID"
+      return 1
+    fi
+    r=${d%.deleted}.good
+    if [ -e "$r" ]; then
+      n=$(lines_in "$d")
+      if [ "$n" != "$(field "$r" accounts)" ]; then
+        complain "$(basename "$d" .deleted)'s list holds $n IDs where its record counts $(field "$r" accounts)"
+        return 1
+      fi
+    fi
+  done
+}
+
+# Every deleted account's ID that any record holds, one a line, unsorted: the
+# database's own when it has one, the image volume's file, which the app
+# appends to once a deletion commits, and every list on the backups volume.
+# A record that fails names itself on stderr, and the whole fails.
+all_ids() {
+  local recorded
+  if ! recorded=$(sql -c "select to_regclass('public.deleted_accounts') is not null" 2>/dev/null); then
+    complain "the database did not answer"
+    return 1
+  fi
+  if [ "$recorded" = t ] && ! sql -c "select id from public.deleted_accounts" 2>/dev/null; then
+    complain "the database's record can't be read"
+    return 1
+  fi
+  if ! ids_of "$IMAGES/deleted-accounts"; then
+    complain "the image volume's deleted-accounts file can't be read, or has a line that is no account ID"
+    return 1
+  fi
+  every_list
+}
+
+# all_ids, sorted and once each, into the file named. Prints the words of the
+# record that failed, or nothing when the list could not be written whole,
+# and fails either way. The file is made first, since a sort that cannot
+# open it would end the pipe early and make a record seem to fail. A full
+# disk fails the sort only once it has read every record.
+gather_ids() {
+  ( : > "$1" ) 2>/dev/null || return 1
+  { all_ids | { sort -u > "$1"; } 2>/dev/null; } 2>&1
+}
+
+# Whether a merged list of n IDs holds fewer than one of the records it
+# merged: the newest backup's list, whose record counts the most, or the
+# image volume's file. Fewer means a write lost IDs unseen.
+shrank() {
+  local r a most=0 filed
+  case $1 in '' | *[!0-9]*) return 0 ;; esac
+  for r in "$BACKUPS"/hoard-*.good; do
+    [ -e "$r" ] || continue
+    a=$(field "$r" accounts)
+    case $a in '' | *[!0-9]*) return 0 ;; esac
+    [ "$a" -gt "$most" ] && most=$a
+  done
+  [ "$1" -lt "$most" ] && return 0
+  filed=$(ids_of "$IMAGES/deleted-accounts" | sort -u | wc -l | tr -d ' ') || return 0
+  [ "$1" -lt "$filed" ]
+}
+
+# A warning for each line of the image volume's file that is only the start of an ID, which is left out.
+warn_torn() {
+  local n
+  n=$(torn_in "$IMAGES/deleted-accounts")
+  case ${n:-0} in
+    0) ;;
+    1) warn "$1: left out 1 line of the image volume's deleted-accounts file that holds only the start of an ID, from a write cut short." ;;
+    *) warn "$1: left out $n lines of the image volume's deleted-accounts file that hold only the start of an ID, from writes cut short." ;;
+  esac
 }
 
 # Pauses once at a named point for the test, which kills or resumes the run.
@@ -118,21 +232,26 @@ test_pause() {
 
 # Made by the backup, readable by its user alone, as the restore runs as that user too.
 ensure_lock() {
-  [ -e "$LOCK" ] || : > "$LOCK"
+  [ -e "$LOCK" ] || ( : > "$LOCK" ) 2>/dev/null
 }
 
-# BusyBox flock takes the lock on a read-only descriptor, so the restore takes it through its read-only mount.
+# 0 with the lock held, 1 when another run holds it, and 2 when it can't be
+# made or read, as on a volume that is not the app user's. BusyBox flock
+# takes the lock on a read-only descriptor, so the restore takes it through
+# its read-only mount.
 take_lock() {
   # A failed redirection on exec would end the whole script, so look first.
-  [ -r "$LOCK" ] || return 1
+  [ -f "$LOCK" ] && [ -r "$LOCK" ] || return 2
   exec 9<"$LOCK"
-  flock -n 9
+  flock -n 9 || return 1
 }
 
 release_lock() {
   flock -u 9 2>/dev/null
   exec 9<&-
 }
+
+UNUSABLE_LOCK="The backups volume's lock can't be made or read. The volume and everything on it must be the app user's, UID 1000."
 
 # What the dump names and what is where -------------------------------------
 
@@ -141,9 +260,10 @@ release_lock() {
 # the path server/images/paths.ts builds (storedImagePaths): the full file, the
 # phone file when the row says so, and the small file of every image from
 # pipeline 2 on (docs/design/m4b-covers.md, section 11). COPY's text format
-# writes a boolean as t or f. A row that does not parse, or a dump with no
-# image rows at all, fails the whole list, since a list that leaves a file out
-# is not a backup.
+# writes a boolean as t or f. A row that does not parse, or a dump without
+# the data of `assets`, fails the whole list, since a list that leaves a file
+# out is not a backup. An empty table still has its data, so a server with no
+# images backs up.
 list_dump() {
   pg_restore --data-only --table=assets --file=- "$1" | awk -v uuid="^$UUID\$" '
     /^COPY public\.assets \(/ {
@@ -174,24 +294,49 @@ list_dump() {
   ' | sort -u
 }
 
+# `<size> <path>` for each file find names in the folder, into the file
+# named. find and stat exit 1 for a file the mover renames during the walk,
+# which is no failure, since the plan reads it where it went, so their words
+# decide: any other error fails, as does a list that could not be written.
+# Sets PLAN_OUTCOME and PLAN_ERROR when it fails.
+sizes_of() {
+  local out=$1 folder=$2
+  shift 2
+  if ! ( : > "$out.err" ) 2>/dev/null ||
+    ! { ( cd "$folder" && find "$@" | xargs -r stat -c '%s %n' ) 2>> "$out.err" || true; } | cat 2>/dev/null > "$out"; then
+    PLAN_OUTCOME=failed
+    PLAN_ERROR="the working lists could not be written to the backups volume"
+    return 1
+  fi
+  if grep -qv 'No such file or directory$' "$out.err"; then
+    PLAN_OUTCOME=partial
+    PLAN_ERROR="the image volume could not be read whole: $(grep -v 'No such file or directory$' "$out.err" | head -n 1 | sed 's/.*: //')"
+    return 1
+  fi
+}
+
 # Sizes of what is on the image volume, in its trash, and in the copy, then
-# one line per listed file:
+# one line per file the list names, into the file named:
 #   ok <path> <size>              copied at the source's length
 #   kept <path>                   its source is gone, and its copy is in place
 #   copy <path> <size> <source>   missing from the copy, or at another length
 #   missing <path>                gone everywhere
 # The trash holds a file at `trash/<UTC day>/` and then the same path, so a
-# listed file is found under any day.
+# listed file is found under any day. Its working lists sit in the run's
+# folder on the backups volume, so no number of image files outgrows the
+# container's /tmp (D-261212-14).
 plan() {
-  dir=$(mktemp -d)
-  ( cd "$IMAGES" && find campaigns -mindepth 3 -maxdepth 3 -type f -name '*.webp' | xargs -r stat -c '%s %n' ) > "$dir/live" 2>/dev/null
+  sizes_of "$WORK/live" "$IMAGES" campaigns -mindepth 3 -maxdepth 3 -type f -name '*.webp' || return 1
   if [ -d "$IMAGES/trash" ]; then
-    ( cd "$IMAGES/trash" && find . -mindepth 5 -maxdepth 5 -type f -name '*.webp' | grep -E '^\./[0-9]{4}-[0-9]{2}-[0-9]{2}/campaigns/' | xargs -r stat -c '%s %n' ) > "$dir/trash" 2>/dev/null
-  else
-    : > "$dir/trash"
+    sizes_of "$WORK/trash" "$IMAGES/trash" . -mindepth 5 -maxdepth 5 -type f \
+      -path './[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/campaigns/*' -name '*.webp' || return 1
+  elif ! ( : > "$WORK/trash" ) 2>/dev/null; then
+    PLAN_OUTCOME=failed
+    PLAN_ERROR="the working lists could not be written to the backups volume"
+    return 1
   fi
-  ( cd "$STORE" && find . -type f ! -name '*.part' | xargs -r stat -c '%s %n' ) > "$dir/copy" 2>/dev/null
-  awk -v LIVE="$dir/live" -v TRASH="$dir/trash" -v COPY="$dir/copy" -v SRC="$IMAGES" '
+  sizes_of "$WORK/copy" "$STORE" . -type f ! -name '*.part' || return 1
+  if ! awk -v LIVE="$WORK/live" -v TRASH="$WORK/trash" -v COPY="$WORK/copy" -v SRC="$IMAGES" '
     FILENAME == LIVE { live[$2] = $1; next }
     FILENAME == TRASH { p = $2; sub(/^\.\/[^\/]+\//, "", p); if (!(p in trash)) { trash[p] = $1; where[p] = substr($2, 3) } next }
     FILENAME == COPY { p = $2; sub(/^\.\//, "", p); copy[p] = $1; next }
@@ -203,10 +348,11 @@ plan() {
       if ((line in copy) && copy[line] == size) print "ok " line " " size
       else print "copy " line " " size " " src
     }
-  ' "$dir/live" "$dir/trash" "$dir/copy" "$1"
-  status=$?
-  rm -rf "$dir"
-  return $status
+  ' "$WORK/live" "$WORK/trash" "$WORK/copy" "$1" | cat 2>/dev/null > "$2"; then
+    PLAN_OUTCOME=failed
+    PLAN_ERROR="the working lists could not be written to the backups volume"
+    return 1
+  fi
 }
 
 # One backup ---------------------------------------------------------------
@@ -244,17 +390,23 @@ run_backup() {
     complain "$NO_SCHEMA"
     return 1
   fi
-  # What an interrupted run left: its .part files, and a dump, a list or a
-  # deleted-accounts list without a completion record, which is no backup.
-  mkdir -p "$STORE"
+  # What an interrupted run left: its working lists and .part files, and a
+  # dump or file list without a completion record, which is no backup. A
+  # list of deleted accounts stays until step 8, once this run's own holds
+  # its IDs.
+  rm -rf "$BACKUPS"/.work.*
   rm -f "$BACKUPS"/*.part
+  if ! mkdir -p "$STORE" 2>/dev/null || ! WORK=$(mktemp -d "$BACKUPS/.work.XXXXXX" 2>/dev/null); then
+    complain "backup $NAME: failed: the backups volume could not be written"
+    return 1
+  fi
   find "$STORE" -type f -name '*.part' -exec rm -f {} + 2>/dev/null
-  for f in "$BACKUPS"/hoard-*.dump "$BACKUPS"/hoard-*.files "$BACKUPS"/hoard-*.deleted; do
+  for f in "$BACKUPS"/hoard-*.dump "$BACKUPS"/hoard-*.files; do
     [ -e "$f" ] && [ ! -e "${f%.*}.good" ] && rm -f "$f"
   done
-  for f in "$BACKUPS"/hoard-*.good; do [ -e "$f" ] && [ ! -e "${f%.good}.dump" ] && rm -f "$f" "${f%.good}.files" "${f%.good}.deleted"; done
 
   backup_steps
+  rm -rf "$WORK"
   case $OUTCOME in
     good) say "backup $NAME: good, $DUMP_BYTES byte dump, $COPIED image files copied" ;;
     *) complain "backup $NAME: $OUTCOME: $ERROR" ;;
@@ -272,7 +424,8 @@ backup_steps() {
   # restore's mark, and the rows of sessions, email links and rate counts,
   # which a restore must never bring back. Then the whole archive is read
   # back, every table's data and not only the catalog, which
-  # pg_restore --list alone would read.
+  # pg_restore --list alone would read. The test's `cut` stands for a dump
+  # the disk cut short after pg_dump answered.
   case ${BACKUP_TEST_DUMP:-} in
     fail) sh -c 'printf PGDMP > "$1"; exit 3' sh "$part" ;;
     *)
@@ -282,6 +435,7 @@ backup_steps() {
       ;;
   esac
   status=$?
+  [ "$status" -eq 0 ] && [ "${BACKUP_TEST_DUMP:-}" = cut ] && truncate -s "$(($(size_of "$part") / 2))" "$part"
   if [ "$status" -ne 0 ]; then
     rm -f "$part"
     ERROR="pg_dump failed with status $status"
@@ -301,19 +455,19 @@ backup_steps() {
     ERROR="the dump's image rows could not be listed"
     return
   fi
-  mv "$list.part" "$list"
-  mv "$part" "$BACKUPS/$NAME.dump"
-  count=$(wc -l < "$list" | tr -d ' ')
+  if ! mv "$list.part" "$list" || ! mv "$part" "$BACKUPS/$NAME.dump"; then
+    ERROR="the dump or its file list could not be renamed"
+    return
+  fi
+  count=$(lines_in "$list")
   test_pause listed
 
   # 4. The copy, each file from its place or, deleted since the dump, from
   # the trash, through a .part checked by length, so a file under its final
   # name is always whole.
-  steps=$(mktemp)
-  if ! plan "$list" > "$steps"; then
-    rm -f "$steps"
-    OUTCOME=partial
-    ERROR="the image volume could not be read"
+  if ! plan "$list" "$WORK/steps"; then
+    OUTCOME=$PLAN_OUTCOME
+    ERROR=$PLAN_ERROR
     return
   fi
   test_pause planned
@@ -326,64 +480,89 @@ backup_steps() {
     if [ ! -e "$src" ]; then
       for t in "$IMAGES"/trash/*/"$path"; do [ -e "$t" ] && src=$t && break; done
     fi
-    if cp "$src" "$dest.part" 2>/dev/null && [ "$(size_of "$dest.part")" = "$size" ]; then
-      mv "$dest.part" "$dest"
+    if cp "$src" "$dest.part" 2>/dev/null && [ "$(size_of "$dest.part")" = "$size" ] && mv "$dest.part" "$dest"; then
       COPIED=$((COPIED + 1))
     else
       rm -f "$dest.part"
       failed=$((failed + 1))
     fi
-  done < "$steps"
-  rm -f "$steps"
+  done < "$WORK/steps"
 
   # 5. The check, from a fresh look: every listed file in the copy at its
   # source's length, or in the copy under its final name once its source
   # left the trash.
-  if ! short=$(plan "$list" | awk '$1 == "copy" || $1 == "missing" { n++ } END { printf "%.0f\n", n }'); then
-    OUTCOME=partial
-    ERROR="the image volume could not be read"
+  if ! plan "$list" "$WORK/check"; then
+    OUTCOME=$PLAN_OUTCOME
+    ERROR=$PLAN_ERROR
     return
   fi
-  if [ "$short" -ne 0 ]; then
+  short=$(awk '$1 == "copy" || $1 == "missing" { n++ } END { printf "%d\n", n }' "$WORK/check")
+  if [ "$short" != 0 ]; then
     OUTCOME=partial
     ERROR="$short of $count listed image files are not in the copy"
     [ "$failed" -gt 0 ] && ERROR="$ERROR ($failed could not be read or copied whole)"
     return
   fi
+  test_pause checked
 
   # 6. The deleted accounts' IDs: the database's record, the image volume's
-  # file, which the app appends to once a deletion commits, and the earlier
-  # backups' lists, so the lists only grow and the newest holds every one.
-  ids=$(mktemp)
-  if ! { sql -c "select id from public.deleted_accounts" && ids_of "$IMAGES/deleted-accounts" && good_lists 2>/dev/null; } > "$ids"; then
-    rm -f "$ids"
-    ERROR="the deleted accounts' IDs could not be read whole"
+  # file and every earlier list, so the lists only grow and the newest
+  # holds every one.
+  if ! why=$(gather_ids "$deleted.part"); then
+    if [ -n "$why" ]; then
+      ERROR="the deleted accounts' IDs could not be read whole: $why"
+    else
+      ERROR="the list of deleted accounts' IDs could not be written"
+    fi
     return
   fi
-  sort -u "$ids" > "$deleted.part"
-  rm -f "$ids"
-  accounts=$(wc -l < "$deleted.part" | tr -d ' ')
+  warn_torn "backup $NAME"
+  accounts=$(lines_in "$deleted.part")
+  if shrank "$accounts"; then
+    ERROR="the list of deleted accounts' IDs came out shorter than a list it merged, so it was not written whole"
+    return
+  fi
   test_pause deleted
-  mv "$deleted.part" "$deleted"
+  if ! mv "$deleted.part" "$deleted"; then
+    ERROR="the list of deleted accounts' IDs could not be renamed"
+    return
+  fi
 
-  # 7. The completion record, last of all.
-  {
-    printf 'run=%s\n' "$RUN_ID"
-    printf 'started=%s\n' "$START"
-    printf 'dump=%s.dump\n' "$NAME"
-    printf 'bytes=%s\n' "$DUMP_BYTES"
-    printf 'files=%s.files\n' "$NAME"
-    printf 'count=%s\n' "$count"
-    printf 'copied=%s\n' "$COPIED"
-    printf 'deleted=%s.deleted\n' "$NAME"
-    printf 'accounts=%s\n' "$accounts"
-    printf 'finished=%s\n' "$(date -u +%s)"
-  } > "$BACKUPS/$NAME.good.part" && mv "$BACKUPS/$NAME.good.part" "$BACKUPS/$NAME.good"
-  if [ ! -e "$BACKUPS/$NAME.good" ]; then
+  # 7. The completion record, last of all, once the dump and both lists are
+  # whole under their final names, and on disk, so no crash leaves a record
+  # naming files that are not.
+  if [ ! -s "$BACKUPS/$NAME.dump" ] || [ "$(lines_in "$list")" != "$count" ] || [ "$(lines_in "$deleted")" != "$accounts" ]; then
+    ERROR="the dump or one of its lists was gone or changed before the completion record"
+    return
+  fi
+  sync
+  record="run=$RUN_ID
+started=$START
+dump=$NAME.dump
+bytes=$DUMP_BYTES
+files=$NAME.files
+count=$count
+copied=$COPIED
+deleted=$NAME.deleted
+accounts=$accounts
+finished=$(date -u +%s)"
+  if ! printf '%s\n' "$record" > "$BACKUPS/$NAME.good.part" || ! mv "$BACKUPS/$NAME.good.part" "$BACKUPS/$NAME.good"; then
     ERROR="the completion record could not be written"
     return
   fi
+  sync
   OUTCOME=good
+
+  # 8. What earlier runs left, now that this backup's list holds every ID
+  # theirs did: a list whose backup is no longer good, and a backup whose
+  # dump is gone, its record first, so its list is never left alone with it.
+  for f in "$BACKUPS"/hoard-*.deleted; do
+    [ -e "$f" ] && [ ! -e "${f%.deleted}.good" ] && rm -f "$f"
+  done
+  for f in "$BACKUPS"/hoard-*.good; do
+    [ -e "$f" ] && [ ! -e "${f%.good}.dump" ] && rm -f "$f" "${f%.good}.files" "${f%.good}.deleted"
+  done
+  return 0
 }
 
 # Restore ------------------------------------------------------------------
@@ -411,10 +590,18 @@ restore() {
     list_good >&2
     return 2
   fi
-  if ! take_lock; then
-    complain "A backup or a restore is running. Wait for it to finish, then restore."
-    return 1
-  fi
+  take_lock
+  case $? in
+    0) ;;
+    1)
+      complain "A backup or a restore is running. Wait for it to finish, then restore."
+      return 1
+      ;;
+    *)
+      complain "$UNUSABLE_LOCK Nothing was restored."
+      return 1
+      ;;
+  esac
   restore_locked "$name"
   status=$?
   release_lock
@@ -433,17 +620,21 @@ list_good() {
   return 0
 }
 
-# How many listed files the restore could not put in place: neither a
-# whole copy on the backups volume nor a file already at its place, which
-# the restore never overwrites.
+# How many listed files the restore could not put in place: a line that
+# names no image's place, or a file with neither a whole copy on the backups
+# volume nor a file already at its place, which the restore never
+# overwrites.
 unrestorable() {
-  bad=0
+  local bad path
+  bad=$(grep -Evc "$LIST_LINE" "$1")
+  # grep -c fails with 1 when it counts nothing.
+  [ $? -le 1 ] || bad=1
+  if [ "$bad" -ne 0 ]; then
+    printf '%s\n' "$bad"
+    return
+  fi
   while IFS= read -r path; do
-    if ! printf '%s\n' "$path" | grep -Eq "$LIST_LINE"; then
-      bad=$((bad + 1))
-    elif ! file_size "$STORE/$path" > /dev/null && ! file_size "$IMAGES/$path" > /dev/null; then
-      bad=$((bad + 1))
-    fi
+    file_size "$STORE/$path" > /dev/null || file_size "$IMAGES/$path" > /dev/null || bad=$((bad + 1))
   done < "$1"
   printf '%s\n' "$bad"
 }
@@ -452,16 +643,23 @@ restore_locked() {
   name=$1
   dump="$BACKUPS/$name.dump"
   files="$BACKUPS/$name.files"
+  record="$BACKUPS/$name.good"
 
-  # 1. A good backup, whole: its record, its dump and its file list, and
-  # every file it lists at hand, before anything changes. Its
+  # 1. A good backup, whole: its record, its dump and its file list, the
+  # list as long as its record counts and the files the dump's own rows
+  # name, and every file it lists at hand, before anything changes. Its
   # deleted-accounts list is read with every other in step 2.
-  if [ ! -f "$BACKUPS/$name.good" ] || [ ! -f "$dump" ] || [ ! -r "$files" ]; then
+  if [ ! -f "$record" ] || [ ! -f "$dump" ] || [ ! -r "$files" ]; then
     complain "$name is not a good backup: it has no completion record, or its dump or file list is gone. Nothing was restored."
     list_good >&2
     return 2
   fi
-  listed=$(wc -l < "$files" | tr -d ' ')
+  listed=$(lines_in "$files")
+  if [ "$listed" != "$(field "$record" count)" ] || ! list_dump "$dump" 2>/dev/null | cmp -s - "$files"; then
+    complain "$name's file list does not match its completion record or its dump, so it cannot be restored whole. Nothing was restored. Choose another backup."
+    list_good >&2
+    return 1
+  fi
   lost=$(unrestorable "$files")
   if [ "$lost" -ne 0 ]; then
     complain "$lost of the $listed image files $name lists are missing from the backups volume, so it cannot be restored whole. Nothing was restored. Choose another backup."
@@ -471,47 +669,46 @@ restore_locked() {
 
   # 2. Every account deleted since: the newest list on the backups volume,
   # whichever backup is chosen, since the lists only grow, read as every
-  # good backup's list, the image volume's file and the current database's
-  # own record when it has one.
-  ids=$(mktemp)
-  if ! unread=$(good_lists 2>&1 > "$ids"); then
-    complain "$unread's list of deleted accounts can't be read whole, and every backup's list is read, whichever is chosen, since the newest holds each deletion before it. Nothing was restored."
-    rm -f "$ids"
+  # list there, the image volume's file and the current database's own
+  # record when it has one. Merged in the container's /tmp, which the
+  # restore's 16 MiB hold to about 450,000 IDs (docs/operations.md).
+  if ! all=$(mktemp 2>/dev/null); then
+    complain "The restore's /tmp can't be written. Nothing was restored."
     return 1
   fi
-  if ! ids_of "$IMAGES/deleted-accounts" >> "$ids"; then
-    complain "The image volume's deleted-accounts file can't be read whole. It holds one account ID a line. Nothing was restored."
-    rm -f "$ids"
+  if ! why=$(gather_ids "$all"); then
+    if [ -n "$why" ]; then
+      complain "The deleted accounts' IDs can't be read whole: $why. Every list on the backups volume is read, whichever backup is chosen, since the newest holds each deletion before it. Nothing was restored."
+    else
+      complain "The deleted accounts' IDs did not fit in the restore's /tmp, which holds about 450,000. Nothing was restored."
+    fi
     return 1
   fi
-  if ! recorded=$(sql -c "select to_regclass('public.deleted_accounts') is not null"); then
-    complain "The database did not answer. Nothing was restored."
-    rm -f "$ids"
+  warn_torn "restore $name"
+  accounts=$(lines_in "$all")
+  if shrank "$accounts"; then
+    complain "The merged list of deleted accounts' IDs came out shorter than a list it merged, so it was not written whole. Nothing was restored."
     return 1
   fi
-  if [ "$recorded" = t ] && ! sql -c "select id from public.deleted_accounts" >> "$ids"; then
-    complain "The database's record of deleted accounts could not be read. Nothing was restored."
-    rm -f "$ids"
-    return 1
-  fi
-  all=$(mktemp)
-  sort -u "$ids" > "$all"
-  rm -f "$ids"
-  accounts=$(wc -l < "$all" | tr -d ' ')
 
-  # The app would go on serving and writing over the restored rows, so
-  # nothing may be connected. pg_isready's brief connections are the reason
-  # for the second look.
+  # The app would go on serving and writing over the restored rows, so it
+  # must be stopped and nothing may be connected. The server reads its marks
+  # only at its start and its pool lets idle connections go, so a running
+  # server can pass the second check between two of its own (D-261212-13).
+  # pg_isready's brief connections are the reason for that check's second
+  # look.
+  if getent hosts hoard > /dev/null 2>&1; then
+    complain "The hoard service is still running. Stop it first, with docker compose -f docker-compose.server.yml stop hoard, then restore again. Nothing was restored."
+    return 1
+  fi
   for try in 1 2 3; do
     others=$(sql -c "select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and backend_type = 'client backend'") || {
       complain "The database did not answer. Nothing was restored."
-      rm -f "$all"
       return 1
     }
     [ "$others" = 0 ] && break
     [ "$try" = 3 ] && {
       complain "Something is still connected to the database. Stop hoard first, with docker compose -f docker-compose.server.yml stop hoard, then restore again. Nothing was restored."
-      rm -f "$all"
       return 1
     }
     sleep 1
@@ -520,25 +717,23 @@ restore_locked() {
   # 3. The restore is marked unfinished before the database changes: the
   # file first, then the row, committed on its own, so a restore stopped at
   # any later point leaves the server refusing to start. The image volume's
-  # list of deleted accounts takes every ID found, so finish-restore, which
-  # reads it, deletes each again even if this run stops before step 4 writes
-  # them into the restored database.
-  if ! : > "$IMAGES/restore-pending"; then
+  # list of deleted accounts takes the merged list, which holds its own IDs,
+  # on disk before the dump goes in, so a run again reads every ID even if
+  # this one stops before step 4 writes them into the restored database.
+  if ! ( : > "$IMAGES/restore-pending" ) 2>/dev/null; then
     complain "The image volume could not be written. Nothing was restored."
-    rm -f "$all"
     return 1
   fi
-  if ! cp "$all" "$IMAGES/deleted-accounts.part" || ! mv "$IMAGES/deleted-accounts.part" "$IMAGES/deleted-accounts"; then
+  if ! { cp "$all" "$IMAGES/deleted-accounts.part" && [ "$(lines_in "$IMAGES/deleted-accounts.part")" = "$accounts" ] &&
+    mv "$IMAGES/deleted-accounts.part" "$IMAGES/deleted-accounts" && sync; } 2>/dev/null; then
     rm -f "$IMAGES/deleted-accounts.part"
-    complain "The image volume's deleted-accounts file could not be written. Nothing in the database was restored, and the server will not start until this restore or finish-restore runs whole."
-    rm -f "$all"
+    complain "The image volume's deleted-accounts file could not be written. Nothing in the database was restored, and the server will not start until a restore runs whole. Run this restore again."
     return 1
   fi
   if ! printf '%s\n' \
     "create table if not exists public.restore_pending (one boolean primary key default true check (one), started_at timestamptz not null default now());" \
     "insert into public.restore_pending default values on conflict do nothing;" | sql; then
-    complain "The database could not be marked as mid-restore. Nothing in the database was restored, and the server will not start until this restore or finish-restore runs whole."
-    rm -f "$all"
+    complain "The database could not be marked as mid-restore. Nothing in the database was restored, and the server will not start until a restore runs whole. Run this restore again."
     return 1
   fi
   test_pause marked
@@ -549,20 +744,18 @@ restore_locked() {
   # table out. Then every ID goes back into the restored record.
   say "Restoring the database from $name..."
   if ! pg_restore --clean --if-exists --no-owner --no-privileges --single-transaction --exit-on-error --dbname="$PGDATABASE" "$dump"; then
-    complain "The database restore failed, and was rolled back. The server will not start until a restore runs whole, or finish-restore runs."
-    rm -f "$all"
+    complain "The database restore failed, and was rolled back. The server will not start until a restore runs whole. Run this restore again, or restore another backup."
     return 1
   fi
+  test_pause dumped
   # Each line was checked as a UUID, so each quoted value holds nothing else. On stdin, so no list is too long for an
   # argument.
   if [ -s "$all" ] && ! awk -v q="'" 'BEGIN { print "insert into public.deleted_accounts (id) values" }
       { printf "%s(%s%s%s)", (NR > 1 ? ",\n" : ""), q, $0, q }
       END { print "\non conflict (id) do nothing;" }' "$all" | sql; then
     complain "The database is restored, but its record of deleted accounts could not be written. Run this restore again."
-    rm -f "$all"
     return 1
   fi
-  rm -f "$all"
   test_pause restored
 
   # 5. Each listed file at its row's place, never in the trash and never
@@ -576,8 +769,7 @@ restore_locked() {
     rm -f "$dest.restoring"
     mkdir -p "${dest%/*}"
     want=$(file_size "$STORE/$path") || want=""
-    if [ -n "$want" ] && cp "$STORE/$path" "$dest.restoring" && [ "$(file_size "$dest.restoring")" = "$want" ]; then
-      mv "$dest.restoring" "$dest"
+    if [ -n "$want" ] && cp "$STORE/$path" "$dest.restoring" && [ "$(file_size "$dest.restoring")" = "$want" ] && mv "$dest.restoring" "$dest"; then
       copied=$((copied + 1))
     else
       rm -f "$dest.restoring"
@@ -599,6 +791,16 @@ restore_locked() {
     complain "The database is restored, but $missing of its image files are not on the image volume ($failed failed to copy). Run this restore again."
     return 1
   fi
+  test_pause copied
+
+  # 6. The restore's end, written into its mark once every check has
+  # passed, and on disk: finish-restore refuses a restore that did not get
+  # here (D-261212-12).
+  if ! { printf '%s\n' "$RESTORED" > "$IMAGES/restore-pending.part" && mv "$IMAGES/restore-pending.part" "$IMAGES/restore-pending" && sync; } 2>/dev/null; then
+    rm -f "$IMAGES/restore-pending.part"
+    complain "The database and its image files are restored, but the restore could not record its end on the image volume. Run this restore again."
+    return 1
+  fi
   say "Restored $name, with $copied image files put back and $accounts deleted accounts to delete again."
   say "The server will not start until you finish the restore. With hoard stopped, run:"
   say "  $FINISH"
@@ -608,10 +810,18 @@ restore_locked() {
 case ${1:-} in
   once)
     ensure_lock
-    if ! take_lock; then
-      say "A backup or a restore is running."
-      exit 1
-    fi
+    take_lock
+    case $? in
+      0) ;;
+      1)
+        say "A backup or a restore is running."
+        exit 1
+        ;;
+      *)
+        complain "$UNUSABLE_LOCK No backup ran."
+        exit 1
+        ;;
+    esac
     run_backup
     status=$?
     release_lock

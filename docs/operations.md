@@ -821,16 +821,24 @@ is in use:
 docker compose -f docker-compose.server.yml --profile backup run --rm backup
 ```
 
+Its dump holds a share lock on every table until it ends, so a schema run
+waits for it, and the site's requests wait behind that. Each start of
+`hoard` and each admin command without `--no-schema` runs the schema, so
+restart nothing and run no admin command while a backup runs.
+
 It prints one line with the backup's name, such as
 `backup hoard-2026-12-14-090000-abcd1234: good, 52431 byte dump, 3 image files copied`.
 A run that fails says what failed in its last line, such as `partial: 1 of
 24 listed image files are not in the copy`, and exits with 1. Run it again.
 `A backup or a restore is running.` means another run holds the volume.
+`The backups volume's lock can't be made or read.` means the volume, or
+its `.lock`, is not the app user's, UID 1000.
 
 The `backup` service runs `docker/backup-images.sh` in the postgres image
-the stack pins, with one folder added by `docker/backup.Dockerfile`, which
-the first run builds, so `pg_dump` matches the database exactly. It
-reaches postgres and nothing else, with a read-only root and no
+the stack pins, with one folder added by `docker/backup.Dockerfile`. Each
+run builds that image first, from Docker's cache when nothing changed, so
+`pg_dump` matches the database exactly, even after an update moves the
+pin. It reaches postgres and nothing else, with a read-only root and no
 capabilities, reads the image volume through a read-only mount and never
 receives `SECRET_KEY`. It runs as the app's user, UID 1000, since only
 that user can read the images. Neither it nor `restore` starts with
@@ -847,20 +855,41 @@ by that user alone:
   wait 48 to 72 hours (see [Images](#images)). Backups share the copies,
   so each file is copied once.
 - `<name>.deleted`, the ID of every account deleted so far, from the
-  database, the image volume's `deleted-accounts` file and the earlier
-  backups' lists. A restore deletes each of those accounts again.
+  database, the image volume's `deleted-accounts` file and every list
+  already on the volume. A restore deletes each of those accounts again.
+  Each list is read whenever a backup or a restore runs, and one that is
+  gone, unreadable, or shorter than its completion record counts stops
+  both, with words that name it.
 - `<name>.good`, the completion record, written last, only when every
-  listed file was copied whole. A backup without one is no backup, and the
-  next run deletes what it left.
+  listed file was copied whole and the dump and both lists are on disk. A
+  backup without one is no backup: the next run deletes its dump and file
+  list, and folds its list of deleted accounts, if it has one, into its
+  own.
 
-A file listed but found nowhere, as one the trash emptied early under the
-disk floor, leaves the run partial, and the next run takes the images as
-they are then. Backups stay until you delete them: keeping the newest
-ones and deleting the rest comes with the nightly service. To see them:
+While it runs, its working lists sit in a folder named `.work.` and a few
+letters on the volume, which it deletes at its end, as the next run does
+after a run that stopped. A file listed but found nowhere, as one the
+trash emptied early under the disk floor, leaves the run partial, and the
+next run takes the images as they are then. Backups stay until you delete
+them: keeping the newest ones and deleting the rest comes with the nightly
+service. To see them:
 
 ```bash
-docker compose -f docker-compose.server.yml --profile backup run --rm --entrypoint ls backup -l /backups
+docker compose -f docker-compose.server.yml --profile backup run --rm --entrypoint ls backup -la /backups
 ```
+
+To delete one, delete its completion record first, then its dump and file
+list, all while holding the volume's lock, so no run reads them half gone.
+Replace the name with the backup's:
+
+```bash
+docker compose -f docker-compose.server.yml --profile backup run --rm --entrypoint flock backup /backups/.lock rm /backups/hoard-2026-12-14-090000-abcd1234.good /backups/hoard-2026-12-14-090000-abcd1234.dump /backups/hoard-2026-12-14-090000-abcd1234.files
+```
+
+Leave its `.deleted` list: the next good backup folds it into its own and
+then deletes it. Never delete a `.deleted` list while its `.good` is there,
+which stops every backup and restore until it is back, and never delete
+anything under `images/`, which the backups share.
 
 ### Encrypt every copy that leaves the server
 
@@ -871,15 +900,18 @@ image, so encrypt the copy before it leaves the server, with a passphrase
 kept apart from it:
 
 ```bash
-docker compose -f docker-compose.server.yml --profile backup run --rm -T --entrypoint tar backup -C /backups --exclude='*.part' -cf - . | gpg --symmetric --cipher-algo AES256 --output hoard-backups-$(date +%F).tar.gpg
+docker compose -f docker-compose.server.yml --profile backup run --rm -T --entrypoint flock backup -s /backups/.lock tar -C /backups --exclude='*.part' --exclude=./.lock --exclude='./.work.*' -cf - . | gpg --symmetric --cipher-algo AES256 --output hoard-backups-$(date +%F).tar.gpg
 ```
 
-`gpg` asks for the passphrase twice. Move the file off the server, for
-example with `scp` from another machine, then delete it here. To put such
-a copy back onto the backups volume, on this server or a new one:
+The copy holds the volume's lock, so it waits for a backup or a restore
+that is running, and none starts until it ends. `gpg` asks for the
+passphrase twice. Move the file off the server, for example with `scp`
+from another machine, then delete it here. To put such a copy back onto
+the backups volume, on this server or a new one, also while holding the
+lock:
 
 ```bash
-gpg --decrypt hoard-backups-2026-12-14.tar.gpg | docker compose -f docker-compose.server.yml --profile backup run --rm -T --entrypoint tar backup -C /backups -xf -
+gpg --decrypt hoard-backups-2026-12-14.tar.gpg | docker compose -f docker-compose.server.yml --profile backup run --rm -T --entrypoint flock backup /backups/.lock tar -C /backups -xf -
 ```
 
 ## Restoring a backup
@@ -910,16 +942,22 @@ shows. Then, in this order:
    ```
 
    Before it changes anything it checks that the backup is good, that its
-   list of deleted accounts and every other backup's can be read, that
-   every image file it lists is on the backups volume, and that nothing is
-   connected to the database, and refuses with words otherwise. Then it
-   marks the restore unfinished, with `restore-pending` on the image
-   volume and a row in the database, so the server refuses to start from
-   then until step 4 is done. It restores the database in one
-   transaction, and puts each image file back where its row expects it, as
-   the app's user, never in the trash and never over a file already there.
-   It ends with `Restored ...` and the command for step 4. If it stops
-   before that, run it again.
+   file list matches its completion record and its dump, that every list
+   of deleted accounts on the volume can be read whole and holds as many
+   IDs as its record counts, that every image file it lists is on the
+   backups volume, that `hoard` is stopped and nothing is connected to the
+   database, and refuses with words otherwise. It merges the deleted
+   accounts' IDs in its own 16 MiB `/tmp`, which holds about 450,000 of
+   them, and refuses when they don't fit. Then it marks the restore
+   unfinished, with `restore-pending` on the image volume and a row in the
+   database, so the server refuses to start from then until step 4 is
+   done. It restores the database in one transaction, and puts each image
+   file back where its row expects it, as the app's user, never in the
+   trash and never over a file already there. Once every file is checked
+   it writes into `restore-pending` that it reached its end, and ends with
+   `Restored ...` and the command for step 4. If it stops before that, run
+   it again: step 4 refuses a restore that did not reach its end, with
+   words that say to run it again.
 
 4. Finish the restore. It runs in a container of its own, at a terminal:
 
@@ -944,9 +982,16 @@ shows. Then, in this order:
    ```
 
    A choice that changes nothing, such as a member's ID that is not one of
-   the campaign's members, refuses the whole run with words. It ends with
+   the campaign's members, refuses the whole run with words. It prints the
+   sign-up mode the backup brought back, which may be more open than the
+   one you left: change it with `signup-mode`, as
+   [Open sign-up](#open-sign-up) shows, if it should not be. It ends with
    `The restore is finished.` and writes `restore finished` to stderr with
-   the counts and the campaigns it deleted or handed over.
+   the counts and the campaigns it deleted or handed over. A line of the
+   image volume's `deleted-accounts` file that holds only the start of an
+   ID, which a write cut short by a full disk leaves, is left out, with
+   `deleted accounts file torn` at warn. The database's record took that
+   account's ID when it was deleted.
 
 5. Start the app:
 
@@ -961,14 +1006,17 @@ it was or as the dump holds it, never between, and the marks in place:
 run the restore again, then finish it.
 
 What a restore rolls back: members, roles, audiences, pages, images,
-passwords and email addresses return to the moment of the backup's dump.
-Everyone signs in again, and anyone who changed a password or an email
-address since the backup changes it again. Every invite is revoked, so
-DMs make new ones. Ask each campaign's DMs to check its members and shared
-pages before play. A campaign the restore deleted is still in the backup.
-One gap stays: an account deleted after the newest backup comes back when
-the database and the image volume are both lost, since both of its
-records went with them.
+passwords, email addresses and the sign-up mode return to the moment of
+the backup's dump. Everyone signs in again, and anyone who changed a
+password or an email address since the backup changes it again. Every
+invite is revoked, so DMs make new ones. Ask each campaign's DMs to check
+its members and shared pages before play. A campaign the restore deleted
+is still in the backup. One gap stays: an account deleted after the
+newest backup comes back when the database and the image volume are both
+lost, since both of its records went with them. When the server's log
+shows `deleted account not recorded`, a deletion missed the image volume's
+file, so the database alone holds it: run a backup then, so a list on the
+backups volume holds it too.
 
 ## Turnstile
 

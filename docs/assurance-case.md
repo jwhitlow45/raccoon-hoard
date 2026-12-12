@@ -2122,11 +2122,18 @@ network that the two stacks share.
   The dump leaves out the rows of sessions, email links and rate counts,
   and a backup counts as good only once every image file its rows name is
   copied whole, from its place or from the image trash, with each deleted
-  account's ID beside it ([backup-images.sh](../docker/backup-images.sh),
-  [tests](../server/backup.itest.ts)). A restore marks itself unfinished,
-  in a file and in a table the dump leaves out, before it touches the
-  database, so the server refuses to start until it is done
-  ([db.ts](../server/db.ts), [tests](../server/restore.itest.ts)). Before
+  account's ID beside it. Every write of those IDs is checked, each list
+  is read against the count its completion record holds, and no list is
+  deleted before a newer good backup holds its IDs
+  ([backup-images.sh](../docker/backup-images.sh),
+  [tests](../server/backup.itest.ts)). A restore refuses while the `hoard`
+  service answers by name or anything is connected to the database
+  ([D-261212-13](design/m4b-images.md#15-decisions)). It marks itself
+  unfinished, in a file and in a table the dump leaves out, before it
+  touches the database, so the server refuses to start until it is done,
+  and finish-restore refuses a restore that did not record reaching its
+  end ([db.ts](../server/db.ts), [tests](../server/restore.itest.ts),
+  [D-261212-12](design/m4b-images.md#15-decisions)). Before
   the app serves anything, finish-restore deletes every session and
   unspent email link, revokes every invite and deletes those accounts
   again, all in one transaction. It never deletes a campaign with other

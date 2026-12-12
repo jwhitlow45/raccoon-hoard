@@ -1,5 +1,7 @@
 import { open, readFile, stat, unlink } from "node:fs/promises";
 import type pg from "pg";
+import type { SignupMode } from "#shared/accounts.ts";
+import { storedSignupMode } from "./accounts/signupMode.ts";
 import { withTx, type Queryable } from "./auth/tx.ts";
 import type { ImageCleanup } from "./images/cleanup.ts";
 import { deletedAccountsFile, restorePendingFile } from "./images/paths.ts";
@@ -16,11 +18,18 @@ import { deletedAccountsFile, restorePendingFile } from "./images/paths.ts";
  * every invite, deletes again each account deleted since the dump, read
  * from `deleted_accounts` and from the image volume's `deleted-accounts`
  * file, and settles the campaigns those accounts alone were DMs of. Only
- * then does it clear both marks.
+ * then does it clear both marks. It refuses a restore that did not write
+ * that it reached its end into its file mark (D-261212-12).
  */
 
 /** An account ID as both records hold it: a lower-case UUID, which alone names a line of the file. */
 const ACCOUNT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** An ID's shape, to tell the start of one, which a write cut short leaves, from any other line. */
+const ID_SHAPE = "00000000-0000-0000-0000-000000000000";
+
+/** What docker/backup-images.sh writes into its file mark once its last check has passed. */
+const RESTORED = "restored";
 
 /** What a failure's log line may hold: a file's error code or a SQLSTATE, never a message, which can name a path. */
 function codeOf(err: unknown): string {
@@ -32,13 +41,25 @@ function codeOf(err: unknown): string {
  * Appends a deleted account's ID to the image volume's record, synced
  * before it answers, so losing the database alone loses no deletion
  * (section 5.10). Called once the deletion is known to have committed.
+ *
+ * The line goes in one write, so two appenders never interleave. A full
+ * disk can still cut it short, leaving the start of an ID with no newline,
+ * so an append that finds the file ending mid-line starts a new line first,
+ * and the readers leave such a start out rather than refusing the file.
+ * Truncating back on failure was rejected: another process may have
+ * appended after it since.
  */
 export async function recordDeletedAccount(dir: string, accountId: string): Promise<void> {
   if (!ACCOUNT_ID.test(accountId)) throw new Error("a deleted account's ID is not a lower-case UUID");
-  // Owner only, as every file the server keeps beside the images.
-  const file = await open(deletedAccountsFile(dir), "a", 0o600);
+  // Owner only, as every file the server keeps beside the images. Read too, for its last byte.
+  const file = await open(deletedAccountsFile(dir), "a+", 0o600);
   try {
-    await file.appendFile(`${accountId}\n`);
+    const { size } = await file.stat();
+    const last = Buffer.alloc(1);
+    const cut = size > 0 && (await file.read(last, 0, 1, size - 1)).bytesRead === 1 && last[0] !== 0x0a;
+    const line = Buffer.from(`${cut ? "\n" : ""}${accountId}\n`);
+    const { bytesWritten } = await file.write(line);
+    if (bytesWritten !== line.length) throw Object.assign(new Error("a deleted account's ID was written in part"), { code: "ESHORTWRITE" });
     await file.sync();
   } finally {
     await file.close();
@@ -60,20 +81,41 @@ export async function noteDeletedAccount(dir: string, accountId: string, log: Re
   }
 }
 
-/** The file's account IDs, or none when there is no file. Any line that is not an ID refuses, since a missed ID would restore an account. */
-export async function readDeletedAccounts(dir: string): Promise<string[]> {
+/** Whether a line is the start of an account ID and no more, as a write cut short leaves it. */
+function startOfId(line: string): boolean {
+  return line.length < ID_SHAPE.length && ACCOUNT_ID.test(line + ID_SHAPE.slice(line.length));
+}
+
+/**
+ * The file's account IDs, and how many of its lines are only the start of
+ * one, which are left out, or null when there is no file. Any other line
+ * that is not an ID refuses, since a missed ID would restore an account.
+ */
+export async function readDeletedAccounts(dir: string): Promise<{ ids: string[]; torn: number } | null> {
   let text: string;
   try {
     text = await readFile(deletedAccountsFile(dir), "utf8");
   } catch (err) {
-    if (codeOf(err) === "ENOENT") return [];
+    if (codeOf(err) === "ENOENT") return null;
     throw new RestoreRefused("The image volume's deleted-accounts file can't be read, so nothing changed.");
   }
-  const ids = text.split("\n").filter((line) => line !== "");
-  if (!ids.every((id) => ACCOUNT_ID.test(id))) {
+  const lines = text.split("\n").filter((line) => line !== "");
+  const ids = lines.filter((line) => ACCOUNT_ID.test(line));
+  const torn = lines.filter(startOfId).length;
+  if (ids.length + torn !== lines.length) {
     throw new RestoreRefused("The image volume's deleted-accounts file has a line that is not an account ID, so nothing changed. It holds one account ID a line.");
   }
-  return [...new Set(ids)];
+  return { ids: [...new Set(ids)], torn };
+}
+
+/** Whether the restore wrote into its file mark that it reached its end, its last check passed. */
+async function restoreReachedEnd(dir: string): Promise<boolean> {
+  try {
+    return (await readFile(restorePendingFile(dir), "utf8")).split("\n")[0] === RESTORED;
+  } catch (err) {
+    if (codeOf(err) === "ENOENT") return false;
+    throw new RestoreRefused("The image volume's restore-pending file can't be read, so nothing changed.");
+  }
 }
 
 /** Which of the restore's two marks are there: the row in `restore_pending`, and the file beside the images when there is a folder to look in. */
@@ -103,6 +145,15 @@ export const RESTORE_UNFINISHED =
 
 /** A refusal finish-restore explains itself, in words safe to print, after which nothing has changed. */
 export class RestoreRefused extends Error {}
+
+/** finish-restore's words for a restore that did not reach its end (D-261212-12). */
+export const RESTORE_NOT_AT_END =
+  "The restore did not reach its end, so nothing changed. Run the restore again, then finish-restore (docs/operations.md, Restoring a backup).";
+
+/** And for one whose deleted-accounts file, which it writes before it changes the database, is gone. */
+export const RESTORE_RECORD_GONE =
+  "The image volume has no deleted-accounts file, which the restore writes before it changes the database, so it was lost since and nothing changed. " +
+  "Run the restore again, then finish-restore (docs/operations.md, Restoring a backup).";
 
 /** A refusal of the operator's choices, a mistake in the command rather than in the restore. */
 export class ChoiceRefused extends RestoreRefused {}
@@ -148,6 +199,10 @@ export type FinishedRestore = {
   accounts: string[];
   deleted: Array<{ id: string; name: string; chosen: boolean }>;
   handed: Array<{ id: string; name: string; to: string }>;
+  /** The sign-up mode the dump held, which the restore brought back (D-261212-16). */
+  signupMode: SignupMode;
+  /** Lines of the deleted-accounts file that held only the start of an ID, left out. */
+  torn: number;
 };
 
 /** Each campaign whose only DMs are recorded as deleted, and how many of its members are not (Appendix J, step 2). */
@@ -165,18 +220,22 @@ const ORPHANED = `
 
 /**
  * finish-restore (Appendix J). Null when no restore waits, having changed
- * nothing. Otherwise it applies the schema, then runs every step in one
- * transaction, so a run that stops, is refused or lacks a choice changes
- * nothing, and only once that commits removes the file mark and moves
- * the image files its deletions queued.
+ * nothing. A restore that did not reach its end, or whose deleted-accounts
+ * file is gone, refuses with words to run it again. Otherwise it applies the
+ * schema, then runs every step in one transaction, so a run that stops, is
+ * refused or lacks a choice changes nothing, and only once that commits
+ * removes the file mark and moves the image files its deletions queued.
  */
 export async function finishRestore(opts: FinishRestoreOptions): Promise<FinishedRestore | null> {
   const marks = await restoreMarks(opts.pool, opts.dir);
   if (!marks.row && !marks.file) return null;
+  if (!(await restoreReachedEnd(opts.dir))) throw new RestoreRefused(RESTORE_NOT_AT_END);
+  // The restore writes this file before it marks the database, so a restore at its end without it lost the file since, perhaps with IDs the database's record lacks.
   const fromFile = await readDeletedAccounts(opts.dir);
+  if (fromFile === null) throw new RestoreRefused(RESTORE_RECORD_GONE);
   await opts.schema();
   const done = await withTx(opts.pool, async (tx) => {
-    await tx.query("insert into public.deleted_accounts (id) select unnest($1::uuid[]) on conflict (id) do nothing", [fromFile]);
+    await tx.query("insert into public.deleted_accounts (id) select unnest($1::uuid[]) on conflict (id) do nothing", [fromFile.ids]);
     // Step 1. An older dump's sessions and links would sign people in as they were, and its invites would let in whoever a DM stopped since.
     const sessions = (await tx.query("delete from public.auth_sessions")).rowCount ?? 0;
     const links = (await tx.query("delete from public.email_tokens where used_at is null")).rowCount ?? 0;
@@ -216,7 +275,7 @@ export async function finishRestore(opts: FinishRestoreOptions): Promise<Finishe
     const accounts = (await tx.query<{ id: string }>("delete from public.users u using public.deleted_accounts d where u.id = d.id returning u.id")).rows.map((r) => r.id).sort();
     // Step 4.
     await tx.query("delete from public.restore_pending");
-    return { sessions, links, campaignInvites, signupInvites, accounts, deleted, handed };
+    return { sessions, links, campaignInvites, signupInvites, accounts, deleted, handed, signupMode: await storedSignupMode(tx), torn: fromFile.torn };
   });
   try {
     await unlink(restorePendingFile(opts.dir));

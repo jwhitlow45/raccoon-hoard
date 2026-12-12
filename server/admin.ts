@@ -558,6 +558,10 @@ async function runFinishRestore(pool: pg.Pool, config: Config, choices: Readonly
       `revoked ${plural(done.campaignInvites, "campaign invite", "campaign invites")} and ${plural(done.signupInvites, "sign-up invite", "sign-up invites")}, ` +
       `and deleted ${plural(done.accounts.length, "account", "accounts")} deleted after the backup.`,
   );
+  // The dump's mode came back with it, which may reopen sign-up closed since (D-261212-16).
+  const mode = effectiveSignupMode(done.signupMode, hasEmail(config));
+  console.log(`${modeSentence(mode)} That is the backup's mode. Change it with signup-mode if it should not be.`);
+  if (done.torn > 0) record("deleted accounts file torn", { file: "deleted-accounts", lines: done.torn }, 40);
   console.log("The restore is finished. Start the server: docker compose -f docker-compose.server.yml up -d");
   record("restore finished", {
     accounts: done.accounts.length,
