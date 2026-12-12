@@ -890,9 +890,15 @@ docker compose --progress quiet -f docker-compose.server.yml --profile backup ru
 
 Leave its `.deleted` list: the next good backup folds it into its own and
 then deletes it. Never delete a `.deleted` list while its `.good` is there,
-which stops every backup and restore until it is back, or until that
-backup's `.good` is deleted too. Never delete anything under `images/`,
-which the backups share.
+which stops every backup and restore until it is back. Put it back from an
+encrypted copy of the backups. Do not delete that backup's `.good` to get
+past it while restoring onto a lost database or image volume: there the
+list may be the only record of an account deleted after an older backup,
+and a restore without it brings that account back. Only while the
+server's own database and image volume are in place, which record every
+deleted account themselves, may that `.good` go too, followed at once by
+a backup, whose new list then holds every ID again. Never delete anything
+under `images/`, which the backups share.
 
 ### Encrypt every copy that leaves the server
 
@@ -1019,7 +1025,11 @@ shows. Then, in this order:
    ```
 
    It refuses any restore whose database is not back, and one that put
-   every file back, which needs no flag.
+   every file back, which needs no flag. Before you run it, move aside
+   every file the restore named as at another length than its copy: the
+   next backup copies whatever is at a file's place over the copy every
+   backup shares, so a damaged file left there would replace the only good
+   one.
 
    The start of an ID in the image volume's `deleted-accounts` file, which
    a write cut short by a full disk leaves, is left out, with `deleted
