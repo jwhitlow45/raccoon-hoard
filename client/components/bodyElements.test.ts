@@ -106,9 +106,9 @@ test("a mention or page link the map names among the body's draws as a link to i
     ),
   );
   const links = {
-    [A]: { pageId: PAGE, title: "Mira Vell", type: "person" as const, status: "dead", part: "body" },
-    [B]: { pageId: PAGE, title: "Mira Vell", type: "person" as const, status: null, part: "body" },
-    [F]: { pageId: PAGE, title: "Saltmere", type: "place" as const, status: null, part: "location" },
+    [A]: { pageId: PAGE, title: "Mira Vell", type: "person" as const, status: "dead", part: "body", cover: null },
+    [B]: { pageId: PAGE, title: "Mira Vell", type: "person" as const, status: null, part: "body", cover: null },
+    [F]: { pageId: PAGE, title: "Saltmere", type: "place" as const, status: null, part: "location", cover: null },
   };
   const drawn = renderToStaticMarkup(createElement("div", null, bodyElements(body, { links, campaignId: "camp" })));
   assert.match(drawn, new RegExp(`<span class="hoard-mention" data-type="pageMention"><a class="hoard-mention-link" href="/c/camp/pages/${PAGE}" data-hoard-page="${PAGE}" data-mark="dead"><span class="hoard-link-name">Mira Vell</span><svg [^>]*aria-hidden="true"[^>]*>.*?</svg><span class="hoard-sr">, dead</span></a></span>`));

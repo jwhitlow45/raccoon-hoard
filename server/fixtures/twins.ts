@@ -13,8 +13,9 @@ import { buildApp } from "../app.ts";
 import { loadConfig } from "../config.ts";
 import { storedImagePaths } from "../images/paths.ts";
 import { ihdr, pngOf } from "../images/testing.ts";
-import { freshIp, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool, type SeedImage, type SeedPage, type SeedWorld } from "../itesting.ts";
+import { freshIp, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool, type SeedCover, type SeedImage, type SeedPage, type SeedWorld } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
+import { PIPELINE } from "../images/budget.ts";
 
 /*
  * The twin harness (docs/design/m4-audiences.md, section 12's Twins, Route
@@ -65,6 +66,7 @@ export const TWIN_ROUTES = [
   "HEAD /api/campaigns/:id/pages/:pageId/linked-from",
   "POST /api/campaigns/:id/pages/:pageId/body",
   "POST /api/campaigns/:id/pages/:pageId/properties",
+  "POST /api/campaigns/:id/pages/:pageId/cover",
   "POST /api/campaigns/:id/pages/:pageId/type",
   "DELETE /api/campaigns/:id/pages/:pageId",
   "POST /api/campaigns/:id/pages/:pageId/restore",
@@ -255,7 +257,53 @@ const IMAGES: ReadonlyArray<{ name: string; campaign?: "c2"; owner?: Account; us
   { name: "c2Party", campaign: "c2", uses: ["c2party"] },
   { name: "c2Dms", campaign: "c2", uses: ["c2dms"] },
   { name: "c2Ash", campaign: "c2", owner: "ash", uses: ["c2ash"] },
+  { name: "dmCover", uses: [] },
+  { name: "dmHiddenCover", uses: [] },
+  { name: "breeCover", owner: "bree", uses: [] },
 ];
+
+/**
+ * Pages' covers (docs/design/m4b-covers.md, sections 1 and 5.2), each an
+ * image of its page's own budget: one also in its page's body and another
+ * page's, one only a party page's cover uses, one only a DM page's cover
+ * uses, which no one but a DM reads, covers of pages shared with one Player
+ * and in the trash, and each member's own, so every viewer reads some
+ * covers and not others.
+ */
+const COVERS: ReadonlyArray<readonly [string, string]> = [
+  ["party1", "dmParty"],
+  ["partyPlace", "dmCover"],
+  ["dms1", "dmHiddenCover"],
+  ["chosenB", "dmChosen"],
+  ["partyTrash", "dmTrash"],
+  ["bree1", "breeCover"],
+  ["corin1", "corinOwn"],
+  ["wren1", "wrenOwn"],
+  ["lee1", "leeOwn"],
+  ["c2party", "c2Party"],
+  ["c2ash", "c2Ash"],
+];
+
+/**
+ * The points the run's own cover writes set, as the answers carry them, which
+ * no seeded or hidden cover takes, so a canary of a hidden cover's point can
+ * never match a point the viewer set themselves.
+ */
+const RUN_POINTS = [
+  [0.2468, 0.1357],
+  [0.8642, 0.7531],
+] as const;
+
+/** A focal point's number in ten-thousandths, anywhere but the middle and the run's own points, so a canary of it means its row. */
+function seededPoint(rand: Rand): number {
+  for (;;) {
+    const n = 1 + Math.floor(rand() * 9_998);
+    if (n !== 5_000 && !RUN_POINTS.flat().some((p) => Math.round(p * 10_000) === n)) return n;
+  }
+}
+
+/** How a cover's point reads in an answer, `"x":…,"y":…`, both numbers from 0 to 1 as `PageCover` and `ListCover` carry them. */
+export const pointText = (cv: Pick<SeedCover, "x" | "y">) => `"x":${cv.x / 10_000},"y":${cv.y / 10_000}`;
 
 /** A PNG of one pixel of a seeded color, made by hand, which the decoder reads as it reads any upload. */
 function pixelPng(rand: Rand): Buffer {
@@ -339,7 +387,7 @@ export type TwinCase = {
 };
 
 /** Enough sessions that none passes `page:writes` 120 a minute, with each page's sharing and uploads among its writes. */
-const WRITE_DEVICES = 6;
+const WRITE_DEVICES = 8;
 
 const text = (t: string) => ({ type: "text", text: t });
 const mention = (link: string) => ({ type: "pageMention", attrs: { link, text: "a link" } });
@@ -462,6 +510,11 @@ export function buildCase(name: ViewerName, rand: Rand): TwinCase {
     });
     for (const page of spec.uses) world.uses!.push({ campaign, page: pages[page]!, image: images[spec.name]! });
   }
+  world.covers = COVERS.map(([page, image], i) => {
+    const spec = PAGES.find((p) => p.name === page)!;
+    // Every third decorative, so an answer's empty description is compared too.
+    return { campaign: campaigns[spec.campaign ?? "c"], page: pages[page]!, image: images[image]!, x: seededPoint(rand), y: seededPoint(rand), description: i % 3 === 1 ? "" : `Cover words ${tag()}` };
+  });
 
   const preview = name === "ashAsBree" ? accounts.bree : name === "ashAsParty" ? PREVIEW_PARTY : null;
   const account = name === "none" ? null : name === "ashAsBree" || name === "ashAsParty" ? accounts.ash : accounts[name];
@@ -550,11 +603,12 @@ export function readsImage(w: SeedWorld, reader: Reader, image: SeedImage): bool
   if (role === null) return false;
   if (image.owner === null && role === "dm") return true;
   if (!isPreview(reader) && image.owner === reader) return true;
-  return (w.uses ?? []).some((u) => u.image === image.id && readsUse(w, reader, u));
+  // A cover is a use of its page, so I's third clause reads it as it reads a body's (docs/design/m4b-covers.md, section 2).
+  return (w.uses ?? []).some((u) => u.image === image.id && readsUse(w, reader, u)) || (w.covers ?? []).some((cv) => cv.image === image.id && readsUse(w, reader, cv));
 }
 
-/** A use, read under its page's R. */
-function readsUse(w: SeedWorld, reader: Reader, u: SeedUse): boolean {
+/** A use, a body's or a cover's, read under its page's R. */
+function readsUse(w: SeedWorld, reader: Reader, u: Pick<SeedUse, "page">): boolean {
   const page = w.pages.find((p) => p.id === u.page);
   return page !== undefined && readsPage(w, reader, page);
 }
@@ -571,6 +625,7 @@ export type Visible = {
   bytes: Array<[string, number]>;
   images: SeedImage[];
   uses: SeedUse[];
+  covers: SeedCover[];
   imageBytes: Array<[string, number]>;
 };
 
@@ -604,6 +659,7 @@ export function visibleTo(w: SeedWorld, reader: Reader): Visible {
     bytes: isPreview(reader) ? [] : [...bytes.entries()].sort(),
     images: byId((w.images ?? []).filter((i) => readsImage(w, reader, i))),
     uses: (w.uses ?? []).filter((u) => readsUse(w, reader, u)).sort((x, y) => (`${x.page} ${x.image}` < `${y.page} ${y.image}` ? -1 : 1)),
+    covers: (w.covers ?? []).filter((cv) => readsUse(w, reader, cv)).sort((x, y) => (x.page < y.page ? -1 : 1)),
     imageBytes: isPreview(reader) ? [] : [...imageBytes.entries()].sort(),
   };
 }
@@ -747,6 +803,7 @@ export function hiddenTwin(c: TwinCase, rand: Rand): SeedWorld {
   const left = new Set((a.images ?? []).filter((i) => imageHidden(i) && rand() < 0.3).map((i) => i.id));
   b.images = (b.images ?? []).filter((i) => !left.has(i.id));
   b.uses = (b.uses ?? []).filter((u) => !left.has(u.image) && !gone.has(u.page));
+  b.covers = (b.covers ?? []).filter((cv) => !left.has(cv.image) && !gone.has(cv.page));
   const hiddenImage = (i: SeedImage) => {
     i.sha256 = randomBytes(32).toString("hex");
     i.width = 1 + Math.floor(rand() * 2_048);
@@ -769,19 +826,44 @@ export function hiddenTwin(c: TwinCase, rand: Rand): SeedWorld {
       b.uses.push({ campaign: i.campaign, page: page.id, image: i.id });
     }
   }
-  const only = (owner: string | null, page: SeedPage | null): void => {
+  const only = (owner: string | null, page: SeedPage | null, part: "body" | "cover" = "body"): void => {
     const image: SeedImage = { id: randomUUID(), campaign: c.campaign, owner, sha256: "", width: 1, height: 1, phone: false, still: false, bytes: 1, createdBy: owner ?? c.accounts.wren, createdAt: minute(1_210), unusedSince: minute(1_211), file: "" };
     hiddenImage(image);
     b.images!.push(image);
-    if (page) b.uses!.push({ campaign: c.campaign, page: page.id, image: image.id });
+    if (page && part === "body") b.uses!.push({ campaign: c.campaign, page: page.id, image: image.id });
+    if (page && part === "cover") b.covers!.push({ campaign: c.campaign, page: page.id, image: image.id, x: seededPoint(rand), y: seededPoint(rand), description: `Hidden cover ${tag()}` });
     assert.ok(!readsImage(b, v, image), "an image only the twin holds is one its viewer cannot read");
   };
   only(linker.owner, linker);
+  // An image only the twin holds that only a hidden page's cover uses (docs/design/m4b-covers.md, section 12, Twins).
+  only(linker.owner, linker, "cover");
   if (role !== "dm") {
     only(null, null);
     b.images.at(-1)!.bytes = 400 * MIB;
   }
   for (const player of players(c.campaign)) if (player !== me) only(player, null);
+
+  // Covers (docs/design/m4b-covers.md, section 12, Twins): every cover of a page the viewer cannot read moved and
+  // described anew, one of an image the viewer cannot read swapped for another such image of its page's budget or
+  // removed, and covers added to hidden pages that had none, each only with images the viewer cannot read. A cover of
+  // an image the viewer reads keeps its image, since the image's count of uses, which its row shows them, would move.
+  const hiddenOfBudget = (page: SeedPage) => b.images!.filter((i) => i.campaign === page.campaign && i.owner === page.owner && !readsImage(b, v, i));
+  for (const cv of [...b.covers]) {
+    const page = b.pages.find((p) => p.id === cv.page)!;
+    if (readsPage(b, v, page)) continue;
+    cv.x = seededPoint(rand);
+    cv.y = seededPoint(rand);
+    cv.description = `Hidden cover ${tag()}`;
+    if (readsImage(b, v, b.images!.find((i) => i.id === cv.image)!)) continue;
+    const roll = rand();
+    if (roll < 0.25) b.covers = b.covers.filter((x) => x !== cv);
+    else if (roll < 0.6) cv.image = pick(rand, hiddenOfBudget(page)).id;
+  }
+  for (const page of b.pages) {
+    if (readsPage(b, v, page) || b.covers.some((cv) => cv.page === page.id) || rand() < 0.5) continue;
+    const images = hiddenOfBudget(page);
+    if (images.length > 0) b.covers.push({ campaign: page.campaign, page: page.id, image: pick(rand, images).id, x: seededPoint(rand), y: seededPoint(rand), description: `Hidden cover ${tag()}` });
+  }
 
   // History, which only a campaign's DMs read.
   for (const campaign of [c.campaign, c.other]) {
@@ -835,8 +917,25 @@ export async function hiddenChange(c: TwinCase, b: SeedWorld, owner: pg.Pool, ra
   if (hidden.length === 0) return null;
   const page = pick(rand, hidden);
   const stays = (q: Partial<SeedPage>) => !readsPage(b, v, { ...page, ...q });
-  const kinds = ["title", "body", "trash", ...(page.owner === null ? ["audience"] : [])] as const;
+  const kinds = ["title", "body", "trash", "cover", ...(page.owner === null ? ["audience"] : [])] as const;
   const kind = pick(rand, kinds);
+  if (kind === "cover") {
+    // The page's cover moved and described anew, or a cover of an image the viewer cannot read put on a page with none
+    // (docs/design/m4b-covers.md, section 12, Twins), so its point and words are canaries from here on.
+    const covers = b.covers ?? (b.covers = []);
+    let cv = covers.find((x) => x.page === page.id);
+    if (cv) {
+      Object.assign(cv, { x: seededPoint(rand), y: seededPoint(rand), description: `Changed cover ${tag()}` });
+      await owner.query("update asset_uses set focus_x = $2, focus_y = $3, description = $4 where page_id = $1 and part = 'cover'", [page.id, cv.x, cv.y, cv.description]);
+    } else {
+      const images = (b.images ?? []).filter((i) => i.campaign === page.campaign && i.owner === page.owner && !readsImage(b, v, i));
+      if (images.length === 0) return { campaign: page.campaign, text: [], ids: [], readers: [] };
+      cv = { campaign: page.campaign, page: page.id, image: pick(rand, images).id, x: seededPoint(rand), y: seededPoint(rand), description: `Added cover ${tag()}` };
+      covers.push(cv);
+      await owner.query("insert into asset_uses (campaign_id, page_id, part, asset_id, focus_x, focus_y, description) values ($1, $2, 'cover', $3, $4, $5, $6)", [cv.campaign, cv.page, cv.image, cv.x, cv.y, cv.description]);
+    }
+    return { campaign: page.campaign, text: [cv.description, pointText(cv)], ids: [], readers: [] };
+  }
   if (kind === "title") {
     page.title = `${pick(rand, WORDS)} ${tag()}`;
     await owner.query("update pages set title = $2, title_keys = $3 where id = $1", [page.id, page.title, nameKeys(page.title)]);
@@ -953,8 +1052,19 @@ export function canariesFor(worlds: readonly SeedWorld[], reader: Reader): Canar
     for (const c of w.campaigns) if (roleOf(w, actorOf(reader), c.id) === null) text.set(c.name, "the name of a campaign it is no member of");
     for (const i of w.images ?? []) {
       if (readsImage(w, reader, i)) continue;
-      ids.set(i.id, "the ID of an image it cannot read");
+      ids.set(i.id, IMAGE_CANARY);
       if (i.bytes >= 100_000_000) text.set(String(i.bytes), "the counted bytes of an image it cannot read");
+    }
+  }
+  // A cover of a page the viewer cannot read: its words and its point, unless a cover they read holds the same point
+  // (docs/design/m4b-covers.md, section 12, Canaries). Its image's ID is one of the images above when they read it no
+  // other way.
+  const seenPoints = new Set(worlds.flatMap((w) => (w.covers ?? []).filter((cv) => readsUse(w, reader, cv)).map(pointText)));
+  for (const w of worlds) {
+    for (const cv of w.covers ?? []) {
+      if (readsUse(w, reader, cv)) continue;
+      if (cv.description !== "") text.set(cv.description, "the description of a cover it cannot read");
+      if (!seenPoints.has(pointText(cv))) text.set(pointText(cv), "the point of a cover it cannot read");
     }
   }
   return { text, ids, readers };
@@ -998,14 +1108,19 @@ export async function closeTwin(t: Twin | undefined): Promise<void> {
   rmSync(t.imageDir, { recursive: true, force: true });
 }
 
-/** Each seeded image's files under a twin's IMAGE_DIR: the full file as seeded, and a phone file of its first half. */
+/**
+ * Each seeded image's files under a twin's IMAGE_DIR: the full file as
+ * seeded, a phone file of its first half, and a small file of its last
+ * quarter, which every image has (docs/design/m4b-covers.md, section 1).
+ */
 export function writeImageFiles(t: Twin, w: SeedWorld): void {
   for (const i of w.images ?? []) {
-    const paths = storedImagePaths(t.imageDir, { campaignId: i.campaign, id: i.id, pipeline: 1, phone: i.phone });
+    const paths = storedImagePaths(t.imageDir, { campaignId: i.campaign, id: i.id, pipeline: PIPELINE, phone: i.phone });
     const full = Buffer.from(i.file, "base64");
     mkdirSync(dirname(paths.full), { recursive: true });
     writeFileSync(paths.full, full);
     if (paths.phone) writeFileSync(paths.phone, full.subarray(0, Math.ceil(full.length / 2)));
+    writeFileSync(paths.small, full.subarray(Math.floor((3 * full.length) / 4)));
   }
 }
 
@@ -1116,8 +1231,9 @@ export class TwinRun {
     assert.ok(a.statusCode !== 500 && b.statusCode !== 500, `${where}: no answer is a server error (${a.body} / ${b.body})`);
     this.#same(where, a, b);
     const campaign = CAMPAIGN_PATH.exec(path)?.[1]?.toLowerCase() ?? null;
-    this.#clean(where, a, "ids", campaign);
-    this.#clean(where, b, "ids", campaign);
+    const echoed = refusedCover(route, body, a, where);
+    this.#clean(where, a, "ids", campaign, echoed);
+    this.#clean(where, b, "ids", campaign, echoed);
     assert.deepStrictEqual(await slowSpend(this.#b.owner), await slowSpend(this.#a.owner), `${where}: the twins' slow limits spent alike`);
     this.covered.add(route);
     this.outcomes.set(route, [...(this.outcomes.get(route) ?? []), a.statusCode]);
@@ -1137,9 +1253,15 @@ export class TwinRun {
     this.#clean(`${this.#label}: GET ${path}`, b, "text");
   }
 
-  /** That an answer holds no canary: text alone, or text and IDs, with the reader IDs of the campaign the request names. */
-  #clean(where: string, res: Res, kinds: "text" | "ids", campaign: string | null = null): void {
-    const seen = `${res.body}\n${JSON.stringify(res.headers)}`;
+  /**
+   * That an answer holds no canary: text alone, or text and IDs, with the
+   * reader IDs of the campaign the request names. `echoed` is an ID the
+   * request sent that its refusal names back, the one thing a refusal may
+   * name (docs/design/m4b-covers.md, section 5.2), which is taken out first.
+   */
+  #clean(where: string, res: Res, kinds: "text" | "ids", campaign: string | null = null, echoed: string | null = null): void {
+    const all = `${res.body}\n${JSON.stringify(res.headers)}`;
+    const seen = echoed === null ? all : all.replaceAll(echoed, "");
     const maps = kinds === "ids" ? [this.#canaries.text, this.#canaries.ids, ...(campaign === null ? [] : [this.#canaries.readers.get(campaign) ?? new Map<string, string>()])] : [this.#canaries.text];
     for (const map of maps) {
       for (const [canary, what] of map) assert.ok(!seen.includes(canary), `${where}: the answer holds ${what} (${canary})`);
@@ -1304,14 +1426,39 @@ export class TwinRun {
     for (const device of this.#used) await this.drain(device, "requests", campaign);
   }
 
-  /** That no log line of either twin holds a canary's text (section 9). */
+  /**
+   * That no log line of either twin holds a canary's text (section 9), nor
+   * the ID of an image the viewer cannot read, a hidden cover's among them,
+   * since a line names only images its asker's own requests used
+   * (docs/design/m4b-covers.md, section 9).
+   */
   logsClean(): void {
     for (const twin of [this.#a, this.#b]) {
       const text = twin.log.text;
       for (const [canary, what] of this.#canaries.text) assert.ok(!text.includes(canary), `${this.#label}: a log line holds ${what} (${canary})`);
+      for (const [canary, what] of this.#canaries.ids) if (what === IMAGE_CANARY) assert.ok(!text.includes(canary), `${this.#label}: a log line holds ${what} (${canary})`);
       twin.log.lines.length = 0;
     }
   }
+}
+
+/** What an image the viewer cannot read is planted as, which the log check reads too. */
+const IMAGE_CANARY = "the ID of an image it cannot read";
+
+/**
+ * The image a cover write sent, when both twins refused it as `400
+ * image_refused`, which must name it alone, so the canary check may take
+ * that one ID out of the answer and nothing else (docs/design/m4b-covers.md,
+ * sections 5.1 and 5.2). Null for any other answer.
+ */
+function refusedCover(route: TwinRoute, body: unknown, a: Res, where: string): string | null {
+  if (route !== "POST /api/campaigns/:id/pages/:pageId/cover" || a.statusCode !== 400) return null;
+  const answer = a.json<{ error?: unknown; ids?: unknown }>();
+  if (answer.error !== "image_refused") return null;
+  const sent = (body as { cover?: { image?: unknown } } | undefined)?.cover?.image;
+  assert.ok(typeof sent === "string", `${where}: a refused cover sent an image`);
+  assert.deepStrictEqual(answer.ids, [sent], `${where}: image_refused names the image sent and nothing else`);
+  return sent;
 }
 
 /**
@@ -1465,27 +1612,62 @@ export async function sweep(run: TwinRun, c: TwinCase, b: SeedWorld, rand: Rand,
     if (v.reads.preview !== undefined) await run.call("GET /api/campaigns/:id/images/:imageId/:size", `/api/campaigns/${C}/images/${c.images.dmParty}/full`, v.reads);
     if (narrow) {
       for (const id of [c.images.dmParty!, c.images.dmHidden!, madeUp]) await read("GET", C, id, "full");
+      await read("GET", C, c.images.dmParty!, "small");
       await read("HEAD", C, c.images.dmParty!, "full");
       return;
     }
+    // The small file too, which every image has and lists draw (docs/design/m4b-covers.md, section 4).
     for (const image of imagesBoth) {
-      for (const size of ["full", "phone"]) await read("GET", C, image.id, size);
-      if (image.campaign === C2) await read("GET", C2, image.id, "full");
+      for (const size of ["full", "phone", "small"]) await read("GET", C, image.id, size);
+      if (image.campaign === C2) await read("GET", C2, image.id, "small");
     }
-    for (const id of [...uploaded, madeUp, "not-an-id"]) for (const size of ["full", "phone"]) await read("GET", C, id, size);
+    for (const id of [...uploaded, madeUp, "not-an-id"]) for (const size of ["full", "phone", "small"]) await read("GET", C, id, size);
     await read("GET", C, c.images.dmParty!, "thumb");
     for (const id of [c.images.dmParty!, c.images.breeOwn!, c.images.dmHidden!, ...uploaded.slice(0, 1)]) await read("HEAD", C, id, "phone");
+    for (const id of [c.images.dmCover!, c.images.dmHiddenCover!, c.images.breeCover!]) await read("HEAD", C, id, "small");
   };
   // Uploads to a page: the bytes of the DMs' image only a DM page uses, which a writer of the DMs' budget reuses and
   // anyone else adds anew in their own, whatever the twin holds, and a picture no world holds.
   const hiddenPng = new Upload(Buffer.from(c.uploads.hidden, "base64"));
   let freshUsed = 0;
-  const uploads = async (id: string) => {
+  /** Uploads to a page, answering the new picture's ID when it was added, which the page's cover may then take. */
+  const uploads = async (id: string): Promise<string | null> => {
     const path = `/api/campaigns/${C}/pages/${id}/images`;
     await run.call("POST /api/campaigns/:id/pages/:pageId/images", path, writer(), hiddenPng);
     const fresh = c.uploads.fresh[freshUsed++ % c.uploads.fresh.length]!;
     const { a: res } = await run.call("POST /api/campaigns/:id/pages/:pageId/images", path, writer(), new Upload(Buffer.from(fresh, "base64")));
-    if (res.statusCode === 200) uploaded.push(res.json<{ image: { id: string } }>().image.id);
+    if (res.statusCode !== 200) return null;
+    const image = res.json<{ image: { id: string } }>().image.id;
+    uploaded.push(image);
+    return image;
+  };
+
+  // Covers (docs/design/m4b-covers.md, section 12, Twins): on each page, set from the picture just uploaded for it or
+  // an image of the page's own budget, the same again, moved and made decorative, then one image the page cannot
+  // take, in turn another budget's, a hidden page's cover's, a made-up one, the other campaign's and the party's, and
+  // every other page's cover removed, so the reads after hold covers the run set beside the seeded ones.
+  const coverRoute = "POST /api/campaigns/:id/pages/:pageId/cover" as const;
+  const budgetImage = (page: SeedPage | undefined): string => {
+    const own = (a.images ?? []).filter((i) => page !== undefined && i.campaign === page.campaign && i.owner === page.owner && (b.images ?? []).some((j) => j.id === i.id));
+    return (own.find((i) => readsImage(a, v.reader, i)) ?? own[0])?.id ?? c.images.dmUnused!;
+  };
+  const refusedImages = [c.images.breeOwn!, c.images.dmHiddenCover!, madeUp, c.images.c2Party!, c.images.dmParty!];
+  const covers = async (id: string, page: SeedPage | undefined, i: number, upload: string | null) => {
+    const path = `/api/campaigns/${C}/pages/${id}/cover`;
+    if (narrow) {
+      await run.call(coverRoute, path, writer(), { cover: null });
+      return;
+    }
+    const image = upload ?? budgetImage(page);
+    const [[x1, y1], [x2, y2]] = RUN_POINTS;
+    // A point outside 0 to 1 is refused before the write is counted, as any body the schema refuses.
+    if (i === 0) await run.call(coverRoute, path, writer(), { cover: { image, x: 2, y: y1, description: "" } });
+    const set = { cover: { image, x: x1, y: y1, description: `Run cover ${tag()}` } };
+    await run.call(coverRoute, path, writer(), set);
+    await run.call(coverRoute, path, writer(), set);
+    await run.call(coverRoute, path, writer(), { cover: { image, x: x2, y: y2, description: "" } });
+    await run.call(coverRoute, path, writer(), { cover: { image: refusedImages[i % refusedImages.length]!, x: 0.5, y: 0.5, description: "" } });
+    if (i % 2 === 0) await run.call(coverRoute, path, writer(), { cover: null });
   };
 
   const reads = async (ids: readonly string[], first: boolean) => {
@@ -1590,7 +1772,7 @@ export async function sweep(run: TwinRun, c: TwinCase, b: SeedWorld, rand: Rand,
     });
     namesBaseHeld(`${v.label}: the run's own names base was refused on the second write to ${id}`, secondWrite);
     await run.call("POST /api/campaigns/:id/pages/:pageId/type", `/api/campaigns/${C}/pages/${id}/type`, writer(), { type: type === "person" ? "character" : type === "character" ? "person" : type === "lore" ? "handout" : "lore" });
-    await uploads(id);
+    await covers(id, page, i, await uploads(id));
     await run.call("DELETE /api/campaigns/:id/trash/:pageId", `/api/campaigns/${C}/trash/${id}`, writer());
     await run.call("DELETE /api/campaigns/:id/pages/:pageId", `/api/campaigns/${C}/pages/${id}`, writer());
     await run.call("POST /api/campaigns/:id/pages/:pageId/restore", `/api/campaigns/${C}/pages/${id}/restore`, writer());

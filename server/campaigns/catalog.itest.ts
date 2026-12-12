@@ -6,6 +6,7 @@ import type pg from "pg";
 import { withTx } from "../auth/tx.ts";
 import { DEVELOPMENT_SECRET_KEY } from "../config.ts";
 import { prepareDatabase } from "../db.ts";
+import { PIPELINE } from "../images/budget.ts";
 import { asOwner, DATABASE_URL, insertAccount, insertImage, insertPage, insertUse, ownerPool, prepareTestDatabase, refusalOf, scratchDatabase, SMALL_IMAGE_BYTES, TEST_APP_ROLE, testPool, Throwaways } from "../itesting.ts";
 import { withScope } from "./scope.ts";
 
@@ -15,6 +16,81 @@ import { withScope } from "./scope.ts";
  * later table, view or function that would read past the policies fails
  * here before it ships.
  */
+
+/*
+ * The functions whose guards this file's tests check, each in the list a
+ * test runs through, so the guard map below can hold every function it
+ * points at this file to one of them (OPUS-7, FABLE-6): a name the map
+ * sends here that no list holds fails, where reading this file's text for
+ * the name always passed, since the map itself spells it.
+ */
+
+/**
+ * Each trigger function milestone 4 adds, the table it runs for, how a copy of that table attaches it, an insert
+ * of a row into the copy, and for a trigger on updates the update that fires it.
+ */
+const REVEAL = "insert into spoof (campaign_id, page_id, id, from_audience, to_audience, seq) values ($1, $2, gen_random_uuid(), 'dms', 'party', 1)";
+const M4_TRIGGERS: ReadonlyArray<{ fn: string; table: string; on: string; each: string; fire: string; update?: string }> = [
+  { fn: "hoard_trim_history", table: "reveals", on: "after insert", each: "for each row", fire: REVEAL },
+  { fn: "hoard_history_gone", table: "reveals", on: "after delete", each: "referencing old table as gone for each statement", fire: REVEAL },
+  { fn: "hoard_lock_history", table: "pages", on: "before delete", each: "for each row", fire: "insert into spoof (id, campaign_id, owner_id) values (gen_random_uuid(), $1, $2)" },
+  {
+    fn: "hoard_forget_reader",
+    table: "campaign_members",
+    on: "after delete or update of role",
+    each: "for each row",
+    fire: "insert into spoof (campaign_id, account_id, role) values ($1, $2, 'player')",
+    update: "update spoof set role = 'viewer'",
+  },
+  {
+    fn: "hoard_check_readers",
+    table: "pages",
+    on: "before insert or update of readers, campaign_id",
+    each: "for each row",
+    fire: "insert into spoof (id, campaign_id, audience, readers) values (gen_random_uuid(), $1, 'chosen', array[$2]::uuid[])",
+    update: "update spoof set readers = readers",
+  },
+];
+
+/** The definer pages_make asks whether the actor owns an only-me page, whose answer the test below holds to the actor's own pages in the scope's campaign. */
+const OWNS_ONLY_ME = "hoard_owns_only_me";
+
+/**
+ * Each trigger function milestone 4b adds, the table it runs for, how a copy of that table attaches it, and an insert of a
+ * row into the copy, its values from the real campaign, page and image, as an attack would name them.
+ */
+const IMAGE_ROW = "insert into spoof (campaign_id, id, sha256, pipeline, width, height, phone, still, bytes, uses, unused_since) values ($1, gen_random_uuid(), $2, 1, 1, 1, false, false, 5120, 0, now())";
+const M4B_TRIGGERS: ReadonlyArray<{ fn: string; table: string; on: string; fire: string; values: (w: { campaign: string; page: string; image: string }) => unknown[] }> = [
+  { fn: "hoard_image_bytes_moved", table: "assets", on: "after insert or delete", fire: IMAGE_ROW, values: (w) => [w.campaign, randomBytes(32)] },
+  { fn: "hoard_image_gone", table: "assets", on: "after delete", fire: IMAGE_ROW, values: (w) => [w.campaign, randomBytes(32)] },
+  { fn: "hoard_campaign_images_gone", table: "campaigns", on: "after delete", fire: "insert into spoof (id, name) values ($1, 'Spoof')", values: (w) => [w.campaign] },
+  { fn: "hoard_image_use_counted", table: "asset_uses", on: "after insert or delete", fire: "insert into spoof (campaign_id, page_id, asset_id) values ($1, $2, $3)", values: (w) => [w.campaign, w.page, w.image] },
+  { fn: "hoard_lock_page_images", table: "pages", on: "before delete", fire: "insert into spoof (id, campaign_id, owner_id) values ($2, $1, null)", values: (w) => [w.campaign, w.page] },
+];
+
+/** The save's, Duplicate's and the reuse's definers, which answer only a writer of the image's budget. */
+const BUDGET_DEFINERS = ["hoard_image_in_budget", "hoard_keep_image", "hoard_lock_images"];
+
+/** The cleanup's definers, which answer and change nothing in any scope. */
+const CLEANUP_DEFINERS = ["hoard_campaign_rows", "hoard_files_gone", "hoard_files_moved", "hoard_image_rows", "hoard_sweep_images"];
+
+/** The purge's two, guarded as the cleanup's are since D-261211-10. */
+const PURGE_DEFINERS = ["hoard_purge_campaign", "hoard_purge_due"];
+
+/** Every function whose guard a test here checks, which is what the guard map may send to this file. */
+const GUARDED_HERE = [...M4_TRIGGERS.map((t) => t.fn), OWNS_ONLY_ME, ...M4B_TRIGGERS.map((t) => t.fn), ...BUDGET_DEFINERS, ...CLEANUP_DEFINERS, ...PURGE_DEFINERS];
+
+/**
+ * A function's name, put into a statement and noted, so a test can show it
+ * asked every function of the list it stands for, and a list holds no name
+ * the test never asks.
+ */
+function asking(asked: Set<string>): (fn: string) => string {
+  return (fn) => {
+    asked.add(fn);
+    return fn;
+  };
+}
 
 /** The tables with no campaign rows, which carry no row-level security. A new table goes here or carries a `campaign_id`. */
 const ACCOUNT_TABLES = ["server_facts", "server_settings", "users", "auth_sessions", "signup_invites", "email_tokens", "rate_events"];
@@ -175,33 +251,6 @@ describe("the catalog", () => {
 });
 
 describe("milestone 4's functions (docs/design/m4-audiences.md, section 12, Catalog and no scope)", () => {
-  /**
-   * Each trigger function milestone 4 adds, the table it runs for, how a copy of that table attaches it, an insert
-   * of a row into the copy, and for a trigger on updates the update that fires it.
-   */
-  const REVEAL = "insert into spoof (campaign_id, page_id, id, from_audience, to_audience, seq) values ($1, $2, gen_random_uuid(), 'dms', 'party', 1)";
-  const TRIGGERS: ReadonlyArray<{ fn: string; table: string; on: string; each: string; fire: string; update?: string }> = [
-    { fn: "hoard_trim_history", table: "reveals", on: "after insert", each: "for each row", fire: REVEAL },
-    { fn: "hoard_history_gone", table: "reveals", on: "after delete", each: "referencing old table as gone for each statement", fire: REVEAL },
-    { fn: "hoard_lock_history", table: "pages", on: "before delete", each: "for each row", fire: "insert into spoof (id, campaign_id, owner_id) values (gen_random_uuid(), $1, $2)" },
-    {
-      fn: "hoard_forget_reader",
-      table: "campaign_members",
-      on: "after delete or update of role",
-      each: "for each row",
-      fire: "insert into spoof (campaign_id, account_id, role) values ($1, $2, 'player')",
-      update: "update spoof set role = 'viewer'",
-    },
-    {
-      fn: "hoard_check_readers",
-      table: "pages",
-      on: "before insert or update of readers, campaign_id",
-      each: "for each row",
-      fire: "insert into spoof (id, campaign_id, audience, readers) values (gen_random_uuid(), $1, 'chosen', array[$2]::uuid[])",
-      update: "update spoof set readers = readers",
-    },
-  ];
-
   test("the viewer functions and hoard_owns_only_me() are definers the app's role executes, hoard_preview() is not, and the history and reader triggers are definers no one but the owner executes", async () => {
     const db = await scratchDatabase();
     await prepareTestDatabase(db.url);
@@ -211,7 +260,7 @@ describe("milestone 4's functions (docs/design/m4-audiences.md, section 12, Cata
         `select p.proname as name, p.prosecdef as definer, has_function_privilege($1, p.oid, 'EXECUTE') as app,
                 (p.proacl is null or exists (select 1 from aclexplode(p.proacl) a where a.grantee = 0 and a.privilege_type = 'EXECUTE')) as everyone
            from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any($2) order by 1`,
-        [TEST_APP_ROLE, ["hoard_preview", "hoard_viewer_id", "hoard_viewer_role", "hoard_owns_only_me", ...TRIGGERS.map((t) => t.fn)]],
+        [TEST_APP_ROLE, ["hoard_preview", "hoard_viewer_id", "hoard_viewer_role", OWNS_ONLY_ME, ...M4_TRIGGERS.map((t) => t.fn)]],
       );
       const row = (definer: boolean, app: boolean) => ({ definer, app, everyone: false });
       assert.deepEqual(Object.fromEntries(rows.map(({ name, ...rest }) => [name, rest])), {
@@ -227,6 +276,34 @@ describe("milestone 4's functions (docs/design/m4-audiences.md, section 12, Cata
       });
       assert.deepEqual(await catalogProblems(owner, TEST_APP_ROLE), [], "and the catalog's rules hold for each");
     } finally {
+      await owner.end();
+      await db.drop();
+    }
+  });
+
+  test("hoard_owns_only_me() answers true only for an actor who owns an only-me page in the scope's own campaign, whatever page another account or campaign holds", async () => {
+    const db = await scratchDatabase();
+    await prepareTestDatabase(db.url);
+    const owner = ownerPool(db.url);
+    const app = testPool({ connectionString: db.url, max: 1 });
+    try {
+      const [dm, player, other] = [await insertAccount(owner), await insertAccount(owner), await insertAccount(owner)];
+      const [one, two] = [randomUUID(), randomUUID()];
+      await owner.query("insert into campaigns (id, name, created_by) values ($1, 'One', $3), ($2, 'Two', $3)", [one, two, dm]);
+      await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $3, 'dm'), ($1, $4, 'player'), ($1, $5, 'player'), ($2, $3, 'dm'), ($2, $4, 'player')", [one, two, dm, player, other]);
+      // The Player owns an only-me page in One alone, and the DM's pages are every DM's.
+      await insertPage(owner, { campaign: one, owner: player });
+      await insertPage(owner, { campaign: one, createdBy: dm });
+      await insertPage(owner, { campaign: two, createdBy: dm });
+      const owns = (account: string, campaign?: string) =>
+        withScope(app, campaign === undefined ? { account } : { account, campaign }, async (tx) => (await tx.query<{ yes: boolean }>(`select ${OWNS_ONLY_ME}() as yes`)).rows[0]!.yes);
+      assert.equal(await owns(player, one), true, "the Player in her own page's campaign");
+      assert.equal(await owns(player, two), false, "in another campaign");
+      assert.equal(await owns(player), false, "with no campaign in scope");
+      assert.equal(await owns(other, one), false, "another Player of the same campaign");
+      assert.equal(await owns(dm, one), false, "a DM whose pages are the DMs'");
+    } finally {
+      await app.end();
       await owner.end();
       await db.drop();
     }
@@ -251,7 +328,7 @@ describe("milestone 4's functions (docs/design/m4-audiences.md, section 12, Cata
       });
       const before = await state();
       assert.equal(before.history.length, 1);
-      for (const t of TRIGGERS) {
+      for (const t of M4_TRIGGERS) {
         const attach = `create trigger spoof_trigger ${t.on} on spoof ${t.each} execute function public.${t.fn}()`;
         const appClient = await app.connect();
         try {
@@ -287,19 +364,7 @@ describe("milestone 4's functions (docs/design/m4-audiences.md, section 12, Cata
 
 describe("milestone 4b's functions (docs/design/m4b-images.md, section 12, Catalog and no scope)", () => {
   /** What the app's role calls, each a guarded definer: the save's and Duplicate's, the reuse's, and the cleanup's with no scope. */
-  const CALLED = ["hoard_campaign_rows", "hoard_files_gone", "hoard_files_moved", "hoard_image_in_budget", "hoard_image_rows", "hoard_keep_image", "hoard_lock_images", "hoard_sweep_images"];
-  /**
-   * Each trigger function milestone 4b adds, the table it runs for, how a copy of that table attaches it, and an insert of a
-   * row into the copy, its values from the real campaign, page and image, as an attack would name them.
-   */
-  const IMAGE_ROW = "insert into spoof (campaign_id, id, sha256, pipeline, width, height, phone, still, bytes, uses, unused_since) values ($1, gen_random_uuid(), $2, 1, 1, 1, false, false, 5120, 0, now())";
-  const TRIGGERS: ReadonlyArray<{ fn: string; table: string; on: string; fire: string; values: (w: { campaign: string; page: string; image: string }) => unknown[] }> = [
-    { fn: "hoard_image_bytes_moved", table: "assets", on: "after insert or delete", fire: IMAGE_ROW, values: (w) => [w.campaign, randomBytes(32)] },
-    { fn: "hoard_image_gone", table: "assets", on: "after delete", fire: IMAGE_ROW, values: (w) => [w.campaign, randomBytes(32)] },
-    { fn: "hoard_campaign_images_gone", table: "campaigns", on: "after delete", fire: "insert into spoof (id, name) values ($1, 'Spoof')", values: (w) => [w.campaign] },
-    { fn: "hoard_image_use_counted", table: "asset_uses", on: "after insert or delete", fire: "insert into spoof (campaign_id, page_id, asset_id) values ($1, $2, $3)", values: (w) => [w.campaign, w.page, w.image] },
-    { fn: "hoard_lock_page_images", table: "pages", on: "before delete", fire: "insert into spoof (id, campaign_id, owner_id) values ($2, $1, null)", values: (w) => [w.campaign, w.page] },
-  ];
+  const CALLED = [...BUDGET_DEFINERS, ...CLEANUP_DEFINERS].sort();
 
   test("the functions the app's role calls are definers it executes, and the image triggers are definers no one but the owner executes", async () => {
     const db = await scratchDatabase();
@@ -310,12 +375,12 @@ describe("milestone 4b's functions (docs/design/m4b-images.md, section 12, Catal
         `select p.proname as name, p.prosecdef as definer, has_function_privilege($1, p.oid, 'EXECUTE') as app,
                 (p.proacl is null or exists (select 1 from aclexplode(p.proacl) a where a.grantee = 0 and a.privilege_type = 'EXECUTE')) as everyone
            from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any($2) order by 1`,
-        [TEST_APP_ROLE, [...CALLED, ...TRIGGERS.map((t) => t.fn)]],
+        [TEST_APP_ROLE, [...CALLED, ...M4B_TRIGGERS.map((t) => t.fn)]],
       );
       const row = (app: boolean) => ({ definer: true, app, everyone: false });
       assert.deepEqual(Object.fromEntries(rows.map(({ name, ...rest }) => [name, rest])), {
         ...Object.fromEntries(CALLED.map((name) => [name, row(true)])),
-        ...Object.fromEntries(TRIGGERS.map((t) => [t.fn, row(false)])),
+        ...Object.fromEntries(M4B_TRIGGERS.map((t) => [t.fn, row(false)])),
       });
       assert.deepEqual(await catalogProblems(owner, TEST_APP_ROLE), [], "and the catalog's rules hold for each");
     } finally {
@@ -345,7 +410,7 @@ describe("milestone 4b's functions (docs/design/m4b-images.md, section 12, Catal
       });
       const before = await state();
       assert.deepEqual(before.budgets, [{ campaign_id: campaign, owner_id: null, bytes: String(SMALL_IMAGE_BYTES) }]);
-      for (const t of TRIGGERS) {
+      for (const t of M4B_TRIGGERS) {
         const attach = `create trigger spoof_trigger ${t.on} on spoof for each row execute function public.${t.fn}()`;
         const appClient = await app.connect();
         try {
@@ -400,6 +465,8 @@ describe("milestone 4b's functions (docs/design/m4b-images.md, section 12, Catal
       const all = [dms, players, viewers, theirs, used];
       const since = async () => (await owner.query("select id, unused_since from assets order by id")).rows;
       const unchanged = await since();
+      const asked = new Set<string>();
+      const fn = asking(asked);
 
       type Answers = { inBudget: Record<string, boolean>; locked: number; kept: string[] };
       const ask = (account: string, campaign: string, preview?: string): Promise<Answers> => {
@@ -418,11 +485,11 @@ describe("milestone 4b's functions (docs/design/m4b-images.md, section 12, Catal
             ["used as the DMs'", used, null],
             ["used as the Player's", used, player],
           ] as const) {
-            inBudget[name] = (await tx.query<{ yes: boolean }>("select hoard_image_in_budget($1, $2) as yes", [image, pageOwner])).rows[0]!.yes;
+            inBudget[name] = (await tx.query<{ yes: boolean }>(`select ${fn("hoard_image_in_budget")}($1, $2) as yes`, [image, pageOwner])).rows[0]!.yes;
           }
-          const locked = (await tx.query<{ n: number }>("select hoard_lock_images($1::uuid[]) as n", [all])).rows[0]!.n;
+          const locked = (await tx.query<{ n: number }>(`select ${fn("hoard_lock_images")}($1::uuid[]) as n`, [all])).rows[0]!.n;
           const kept: string[] = [];
-          for (const image of all) if ((await tx.query<{ yes: boolean }>("select hoard_keep_image($1) as yes", [image])).rows[0]!.yes) kept.push(image);
+          for (const image of all) if ((await tx.query<{ yes: boolean }>(`select ${fn("hoard_keep_image")}($1) as yes`, [image])).rows[0]!.yes) kept.push(image);
           out = { inBudget, locked, kept };
           throw rollback;
         }).then(
@@ -451,6 +518,7 @@ describe("milestone 4b's functions (docs/design/m4b-images.md, section 12, Catal
       assert.deepEqual(await ask(dm, one), none(), "an archived campaign's DM");
       assert.deepEqual(await ask(player, one), none(), "and its Player");
       assert.deepEqual(await since(), unchanged, "each ask rolled back what it kept");
+      assert.deepEqual([...asked].sort(), [...BUDGET_DEFINERS].sort(), "the asks are the budget's definers, each of them");
     } finally {
       await app.end();
       await owner.end();
@@ -483,17 +551,19 @@ describe("milestone 4b's functions (docs/design/m4b-images.md, section 12, Catal
       });
       const before = await state();
       assert.deepEqual(before.pages, [stale, otherStale].sort());
-      assert.deepEqual(before.queue, [{ id: gone, pipeline: 1, phone: true }], "the deletion queued its files");
+      assert.deepEqual(before.queue, [{ id: gone, pipeline: PIPELINE, phone: true }], "the deletion queued its files");
       assert.deepEqual(before.budget, [{ bytes: String(2 * SMALL_IMAGE_BYTES) }], "and took its bytes from its budget");
 
+      const asked = new Set<string>();
+      const fn = asking(asked);
       const asks = async (tx: pg.ClientBase) => ({
-        swept: (await tx.query("select * from hoard_sweep_images($1)", [campaign])).rows,
-        queued: (await tx.query("select * from hoard_files_gone($1)", [campaign])).rows,
-        moved: (await tx.query<{ n: number }>("select hoard_files_moved($1, $2::uuid[]) as n", [campaign, [gone]])).rows[0]!.n,
-        rows: (await tx.query("select r as id from hoard_image_rows($1, $2::uuid[]) r", [campaign, [old, recent, gone]])).rows,
-        folders: (await tx.query("select r as id from hoard_campaign_rows($1::uuid[]) r", [[campaign, randomUUID()]])).rows,
-        due: (await tx.query<{ id: string }>("select c as id from hoard_purge_due() c")).rows.map((r) => r.id),
-        purged: (await tx.query("select * from hoard_purge_campaign($1)", [campaign])).rows,
+        swept: (await tx.query(`select * from ${fn("hoard_sweep_images")}($1)`, [campaign])).rows,
+        queued: (await tx.query(`select * from ${fn("hoard_files_gone")}($1)`, [campaign])).rows,
+        moved: (await tx.query<{ n: number }>(`select ${fn("hoard_files_moved")}($1, $2::uuid[]) as n`, [campaign, [gone]])).rows[0]!.n,
+        rows: (await tx.query(`select r as id from ${fn("hoard_image_rows")}($1, $2::uuid[]) r`, [campaign, [old, recent, gone]])).rows,
+        folders: (await tx.query(`select r as id from ${fn("hoard_campaign_rows")}($1::uuid[]) r`, [[campaign, randomUUID()]])).rows,
+        due: (await tx.query<{ id: string }>(`select c as id from ${fn("hoard_purge_due")}() c`)).rows.map((r) => r.id),
+        purged: (await tx.query(`select * from ${fn("hoard_purge_campaign")}($1)`, [campaign])).rows,
       });
       const nothing = { swept: [], queued: [], moved: 0, rows: [], folders: [], due: [], purged: [] };
       assert.deepEqual(await withScope(app, { account: dm, campaign }, asks), nothing, "in the DM's campaign scope");
@@ -514,14 +584,15 @@ describe("milestone 4b's functions (docs/design/m4b-images.md, section 12, Catal
       const answered = await withTx(app, asks);
       assert.deepEqual(answered.due, [campaign, other].sort(), "with no scope both campaigns are due");
       assert.deepEqual(answered.purged, [{ pages_deleted: "1", links_deleted: "0" }], "and the purge takes this one's page");
-      assert.deepEqual(answered.swept, [{ image_id: old, pipeline: 1, phone: true, bytes: SMALL_IMAGE_BYTES }], "the image unused for 49 hours goes, and the one unused for 47 stays");
-      assert.deepEqual(answered.queued, [gone, old].sort().map((id) => ({ image_id: id, pipeline: 1, phone: true })), "the queue, which the sweep's own deletion joined");
+      assert.deepEqual(answered.swept, [{ image_id: old, pipeline: PIPELINE, phone: true, bytes: SMALL_IMAGE_BYTES }], "the image unused for 49 hours goes, and the one unused for 47 stays");
+      assert.deepEqual(answered.queued, [gone, old].sort().map((id) => ({ image_id: id, pipeline: PIPELINE, phone: true })), "the queue, which the sweep's own deletion joined");
       assert.equal(answered.moved, 1);
       assert.deepEqual(answered.rows, [{ id: recent }]);
       assert.deepEqual(answered.folders, [{ id: campaign }]);
+      assert.deepEqual([...asked].sort(), [...CLEANUP_DEFINERS, ...PURGE_DEFINERS].sort(), "the asks are the cleanup's and the purge's definers, each of them");
       assert.deepEqual(await state(), {
         images: [{ id: recent }],
-        queue: [{ id: old, pipeline: 1, phone: true }],
+        queue: [{ id: old, pipeline: PIPELINE, phone: true }],
         budget: [{ bytes: String(SMALL_IMAGE_BYTES) }],
         pages: [otherStale],
       }, "the sweep's own deletion queued its files and took its bytes");
@@ -540,6 +611,8 @@ describe("milestone 4b's functions (docs/design/m4b-images.md, section 12, Catal
 });
 
 describe("every guard has its test (docs/design/m4b-images.md, OPUS-5)", () => {
+  /** This file, as the guard map names it. */
+  const GUARD_HERE = "campaigns/catalog.itest.ts";
   /** Every trigger function, with the test file that refuses it on a copy of another table. */
   const TRIGGER_GUARDS: Readonly<Record<string, string>> = {
     hoard_keep_a_dm: "campaigns/rls.itest.ts",
@@ -598,9 +671,16 @@ describe("every guard has its test (docs/design/m4b-images.md, OPUS-5)", () => {
       assert.deepEqual(triggers, Object.keys(TRIGGER_GUARDS).sort(), "trigger functions");
       const definers = await names("select p.proname as name from pg_proc p where p.pronamespace = 'public'::regnamespace and p.prosecdef and p.prorettype <> 'trigger'::regtype and has_function_privilege($1, p.oid, 'EXECUTE') order by 1");
       assert.deepEqual(definers, Object.keys(APP_DEFINERS).sort(), "definers the app's role executes");
+      // This file's own text names every function the map sends here, so its guards are held to the lists its tests
+      // run through instead (OPUS-7, FABLE-6), and every other file's text must name the function or the words given.
+      const mappedHere = [
+        ...Object.entries(TRIGGER_GUARDS).flatMap(([fn, file]) => (file === GUARD_HERE ? [fn] : [])),
+        ...Object.entries(APP_DEFINERS).flatMap(([fn, [file]]) => (file === GUARD_HERE ? [fn] : [])),
+      ].sort();
+      assert.deepEqual(mappedHere, [...GUARDED_HERE].sort(), "the guards mapped to this file are the ones its tests run through");
       const read = (file: string) => readFile(new URL(`../${file}`, import.meta.url), "utf8");
-      for (const [fn, file] of Object.entries(TRIGGER_GUARDS)) assert.ok((await read(file)).includes(fn), `${file} tests ${fn}`);
-      for (const [fn, [file, holds]] of Object.entries(APP_DEFINERS)) assert.ok((await read(file)).includes(holds ?? fn), `${file} tests ${fn}`);
+      for (const [fn, file] of Object.entries(TRIGGER_GUARDS)) if (file !== GUARD_HERE) assert.ok((await read(file)).includes(fn), `${file} tests ${fn}`);
+      for (const [fn, [file, holds]] of Object.entries(APP_DEFINERS)) if (file !== GUARD_HERE) assert.ok((await read(file)).includes(holds ?? fn), `${file} tests ${fn}`);
     } finally {
       await owner.end();
       await db.drop();

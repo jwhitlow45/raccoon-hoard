@@ -423,7 +423,7 @@ function LinkRow({ editor, href, handle, links, editing, close, edit }: { editor
         rememberType(type);
         const still = alive.current && creating.current === asked && textRef.current === asked.text && editor.state.doc === asked.doc && editor.state.selection.eq(asked.selection) && menu !== null && menu.take(turn);
         settle();
-        if (still) linkPage({ id: page.id, title: page.title, type: page.type, status: null, name: null });
+        if (still) linkPage({ id: page.id, title: page.title, type: page.type, status: null, name: null, cover: null });
       },
       (err: unknown) => {
         settle();

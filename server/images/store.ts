@@ -76,6 +76,8 @@ export async function placeFiles(dir: string, campaignId: string, decoded: Decod
       await rename(decoded.phone.path, target.phone);
       paths.push(target.phone);
     }
+    await rename(decoded.small.path, target.small);
+    paths.push(target.small);
   } catch (err) {
     await removeFiles(paths);
     throw err;

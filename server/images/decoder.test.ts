@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import sharp from "sharp";
-import { configureSharp, decodeFile, type DecodeCode } from "./decoder.ts";
+import { smallSize } from "#shared/images.ts";
+import { configureSharp, decodeFile, WEBP_QUALITY, type DecodeCode } from "./decoder.ts";
 import { LONGEST_SIDE } from "./encoding.ts";
 import { JPEG_SCAN_CAP, STRUCTURE_CAP } from "./structures.ts";
 import * as t from "./testing.ts";
@@ -15,8 +16,9 @@ import * as t from "./testing.ts";
  * 5.4, section 12's Recognition and decoding row): each of the four types
  * recognized by its bytes and re-encoded, everything else refused with its
  * code before a pixel is decoded, the counts and the PNG copy applied, the
- * orientation turned and every byte that is no pixel gone, and the full and
- * phone files' sizes. The child's own process is server/images/decode.test.ts's.
+ * orientation turned and every byte that is no pixel gone, and the full,
+ * phone and small files' sizes (docs/design/m4b-covers.md, section 12, The
+ * small file). The child's own process is server/images/decode.test.ts's.
  */
 
 // Made before any test configures sharp, whose settings then leave only the file loaders.
@@ -32,21 +34,37 @@ let n = 0;
  * in the child.
  */
 type Outcome =
-  | { ok: true; format: string; width: number; height: number; phone: boolean; still: boolean; full: Buffer; fullPath: string; phonePath: string | null; ms: number }
+  | { ok: true; format: string; width: number; height: number; phone: boolean; still: boolean; full: Buffer; fullPath: string; phonePath: string | null; smallPath: string; smallBytes: number; ms: number }
   | { ok: false; code: DecodeCode; ms: number };
 
+const job = (name: string) => ({ input: join(dir, `in${name}`), copy: join(dir, `copy${name}`), full: join(dir, `full${name}`), phone: join(dir, `phone${name}`), small: join(dir, `small${name}`) });
+
 async function decode(bytes: Buffer, timeoutSeconds?: number): Promise<Outcome> {
-  const job = { input: join(dir, `in${n}`), copy: join(dir, `copy${n}`), full: join(dir, `full${n}`), phone: join(dir, `phone${n++}`) };
-  writeFileSync(job.input, bytes);
+  const paths = job(String(n++));
+  writeFileSync(paths.input, bytes);
   const started = performance.now();
   try {
-    const done = await decodeFile(job, timeoutSeconds);
+    const done = await decodeFile(paths, timeoutSeconds);
     const ms = performance.now() - started;
-    assert.ok(!existsSync(job.copy), "the copy is deleted");
-    return { ok: true, format: done.format, width: done.width, height: done.height, phone: done.phoneBytes !== null, still: done.still, full: readFileSync(job.full), fullPath: job.full, phonePath: done.phoneBytes === null ? null : job.phone, ms };
+    assert.ok(!existsSync(paths.copy), "the copy is deleted");
+    assert.equal(statSync(paths.small).size, done.smallBytes, "every image has a small file, of the bytes the answer counts");
+    return {
+      ok: true,
+      format: done.format,
+      width: done.width,
+      height: done.height,
+      phone: done.phoneBytes !== null,
+      still: done.still,
+      full: readFileSync(paths.full),
+      fullPath: paths.full,
+      phonePath: done.phoneBytes === null ? null : paths.phone,
+      smallPath: paths.small,
+      smallBytes: done.smallBytes,
+      ms,
+    };
   } catch (err) {
     const ms = performance.now() - started;
-    for (const p of [job.copy, job.full, job.phone]) assert.ok(!existsSync(p), "a refusal leaves no file of its own");
+    for (const p of [paths.copy, paths.full, paths.phone, paths.small]) assert.ok(!existsSync(p), "a refusal leaves no file of its own");
     return { ok: false, code: (err as { code: DecodeCode }).code, ms };
   }
 }
@@ -60,16 +78,26 @@ const refused = async (bytes: Buffer, code: DecodeCode, why: string, timeoutSeco
 
 describe("recognition and decoding", () => {
   test("a decode that fails after its full file is written deletes it, so a refusal leaves no output behind", async () => {
-    const job = { input: join(dir, "in-late"), copy: join(dir, "copy-late"), full: join(dir, "full-late"), phone: join(dir, "phone-late") };
-    writeFileSync(job.input, await t.flat(1_500, 1_000).jpeg().toBuffer());
+    const late = job("-late");
+    writeFileSync(late.input, await t.flat(1_500, 1_000).jpeg().toBuffer());
     // The phone file's path is a folder, so its write fails once the full file is on disk.
-    mkdirSync(job.phone);
+    mkdirSync(late.phone);
     try {
-      await assert.rejects(decodeFile(job), (err: unknown) => (err as { code?: unknown }).code === "bad_image");
-      assert.ok(!existsSync(job.full), "the full file written before the failure is deleted");
-      assert.ok(!existsSync(job.copy));
+      await assert.rejects(decodeFile(late), (err: unknown) => (err as { code?: unknown }).code === "bad_image");
+      assert.ok(!existsSync(late.full), "the full file written before the failure is deleted");
+      assert.ok(!existsSync(late.copy));
     } finally {
-      rmSync(job.phone, { recursive: true, force: true });
+      rmSync(late.phone, { recursive: true, force: true });
+    }
+    // And the small file's, so its write fails once the full and phone files are on disk.
+    const last = job("-last");
+    writeFileSync(last.input, await t.flat(1_500, 1_000).jpeg().toBuffer());
+    mkdirSync(last.small);
+    try {
+      await assert.rejects(decodeFile(last), (err: unknown) => (err as { code?: unknown }).code === "bad_image");
+      assert.ok(!existsSync(last.full) && !existsSync(last.phone), "the full and phone files written before the failure are deleted");
+    } finally {
+      rmSync(last.small, { recursive: true, force: true });
     }
   });
 
@@ -109,7 +137,7 @@ describe("recognition and decoding", () => {
   test("a JPEG named .png and sent as SVG is a JPEG, since only its bytes decide", async () => {
     const path = join(dir, "picture.png");
     writeFileSync(path, await t.flat(20, 10).jpeg().toBuffer());
-    const done = await decodeFile({ input: path, copy: join(dir, "c-named"), full: join(dir, "f-named"), phone: join(dir, "p-named") });
+    const done = await decodeFile({ input: path, copy: join(dir, "c-named"), full: join(dir, "f-named"), phone: join(dir, "p-named"), small: join(dir, "s-named") });
     assert.equal(done.format, "jpeg");
   });
 
@@ -179,6 +207,8 @@ describe("recognition and decoding", () => {
 
   test("a frame breaking the container's rules, a frame nested in another among them, is a bad image before a pixel is decoded, unknown chunks after its bitstream are unsupported, and libwebp's own animated output passes (SEC-7, B2-FABLE-13)", async () => {
     // Unwalked, the two nested frames decode SEC-1's groups: 469 MiB in the review's probe of the child.
+    // `stillThenFrames` keeps the frame rule and the walk passes its 2 frames, so only the pages check after
+    // metadata() refuses it, where libwebp reads 1 page (B2-FABLE-15).
     for (const shape of t.ODD_FRAMES) {
       const out = await refused(await t.oddFrameWebp(shape), shape === "junkAfter" ? "unsupported_webp" : "bad_image", shape);
       assert.ok(out.ms < 2_000, `${shape}: ${out.ms} ms`);
@@ -286,5 +316,31 @@ describe("recognition and decoding", () => {
     const small = await decode(await t.flat(30, 40).webp().toBuffer());
     assert.ok(small.ok && !small.phone && small.width === 30, "no enlargement");
     assert.deepEqual(readdirSync(dir).filter((f) => f.startsWith("copy")), [], "no copy is left");
+  });
+
+  test("the small file is smallSize() of the full file, made from the phone file, or the full one when there is none, never the original (D-261211-104, D-261211-105)", async () => {
+    // Noise keeps the files' bytes apart: a small file made from another source than the one named differs in its bytes.
+    for (const [width, height, phone] of [
+      [2_400, 1_800, true],
+      [3_000, 375, true],
+      [1_000, 750, false],
+      [100, 100, false],
+      [2_048, 1, true],
+      [1, 2_048, true],
+    ] as const) {
+      const out = await decode(await t.noise(width, height).png().toBuffer());
+      assert.ok(out.ok && out.phone === phone, `${width} × ${height}`);
+      const meta = await sharp(out.smallPath).metadata();
+      const size = smallSize(out.width, out.height);
+      assert.deepEqual([meta.format, meta.width, meta.height], ["webp", size.width, size.height], `${width} × ${height}`);
+      const from = phone ? out.phonePath! : out.fullPath;
+      const expected = await sharp(from).resize({ width: size.width, height: size.height, fit: "fill" }).webp({ quality: WEBP_QUALITY }).toBuffer();
+      assert.ok(readFileSync(out.smallPath).equals(expected), `${width} × ${height}: made from the ${phone ? "phone" : "full"} file`);
+    }
+    const wide = await decode(await t.noise(4_032, 3_024).jpeg().toBuffer());
+    assert.ok(wide.ok);
+    assert.deepEqual([wide.width, wide.height], [2_048, 1_536]);
+    const meta = await sharp(wide.smallPath).metadata();
+    assert.deepEqual([meta.width, meta.height], [213, 160], "a 4:3 photo's small file");
   });
 });

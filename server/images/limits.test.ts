@@ -97,11 +97,12 @@ describe("the decode queue", () => {
 });
 
 describe("counted bytes", () => {
-  test("each file rounded up to 4 KiB, and 1 KiB for the row", () => {
-    assert.equal(countedBytes(1, null), 4_096 + ROW_BYTES);
-    assert.equal(countedBytes(4_096, 4_097), 4_096 + 8_192 + ROW_BYTES);
-    // Appendix A's 12 MP photo: 577,536 and 106,496 rounded, 685,056 in all.
-    assert.equal(countedBytes(577_000, 106_000), 685_056);
+  test("each file rounded up to 4 KiB, the small one too, and 1 KiB for the row", () => {
+    assert.equal(countedBytes(1, null, 1), 4_096 + 4_096 + ROW_BYTES);
+    assert.equal(countedBytes(4_096, 4_097, 4_095), 4_096 + 8_192 + 4_096 + ROW_BYTES);
+    // Appendix A's 12 MP photo: 577,536 and 106,496 rounded, and a small file at the noise's ceiling of 24,576, 709,632
+    // in all (docs/design/m4b-covers.md, section 1).
+    assert.equal(countedBytes(577_000, 106_000, 24_576), 709_632);
   });
 
   test("a page with no owner counts in the DMs' budget, and an only-me page in its owner's", () => {

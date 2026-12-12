@@ -20,7 +20,9 @@ import { fileURLToPath } from "node:url";
  * facts for an answer, server/images/ reads what a write decides on,
  * a budget's rows for reuse and its counted bytes, and no page's uses, and
  * the save's use sync, server/pages/images.ts, reads image IDs alone: a
- * page's stored uses and which new IDs are of its budget.
+ * page's stored uses and which new IDs are of its budget, and of a cover
+ * the bytes its description counts (`sum(128 + octet_length(description))`),
+ * never its text (docs/design/m4b-covers.md, section 5.5).
  */
 
 const SERVER = fileURLToPath(new URL("..", import.meta.url));
@@ -117,6 +119,8 @@ export function audienceReads(sql: string): string | null {
 const IMAGES = path.join(SERVER, "images");
 /** The body save's use sync, which reads the IDs a save checks and nothing else of an image (docs/design/m4b-images.md, section 5.7). */
 const USE_SYNC = path.join(SERVER, "pages", "images.ts");
+/** What the use sync may select: an image's ID, or the bytes a cover counts, 128 for its use, by name or number, and its description's, which reads no text. */
+const USE_SYNC_COLUMNS = /^(?:(?:[a-z_]+\.)?(?:id|asset_id)|sum\(\s*(?:\d+|\$\{[a-z_]+\})\s*\+\s*octet_length\(\s*(?:[a-z_]+\.)?description\s*\)\s*\))$/;
 /** Test helpers, which seed and read rows as the owner on purpose, as the tests do. */
 const TEST_HELPERS = [path.join(SERVER, "itesting.ts"), path.join(SERVER, "testing.ts"), path.join(SERVER, "fixtures")];
 
@@ -246,7 +250,7 @@ describe("the projection's reads", () => {
           continue;
         }
         if (file === USE_SYNC) {
-          for (const list of selectLists(sql)) assert.match(list.trim(), /^(?:[a-z_]+\.)?(?:id|asset_id)$/, `the use sync reads image IDs alone: ${where}`);
+          for (const list of selectLists(sql)) assert.match(list.trim(), USE_SYNC_COLUMNS, `the use sync reads image IDs alone, and a cover's counted bytes: ${where}`);
           sync++;
           continue;
         }
@@ -256,6 +260,9 @@ describe("the projection's reads", () => {
     }
     assert.ok(own >= 2, "the projection's own image reads are what the rule catches");
     assert.ok(sync >= 2, "the use sync's reads of uses and of new IDs are what the rule catches");
+    // A cover's bytes pass, its description's text does not (docs/design/m4b-covers.md, section 5.5).
+    for (const list of ["u.asset_id", "id", "sum(128 + octet_length(u.description))", "sum(${image_use_bytes} + octet_length(description))"]) assert.match(list, USE_SYNC_COLUMNS, list);
+    for (const list of ["u.description", "u.asset_id, u.description", "u.focus_x", "sum(128 + octet_length(u.description)), u.description", "octet_length(u.description)", "a.width", "*"]) assert.doesNotMatch(list, USE_SYNC_COLUMNS, list);
     assert.deepEqual([...imageReads("select a.id from asset_uses u join assets a on a.id = u.asset_id")].sort(), ["asset_uses", "assets"]);
     assert.deepEqual([...imageReads("select b.bytes from public.image_bytes b")], ["image_bytes"]);
     assert.deepEqual([...imageReads("insert into assets (id) values ($1) returning id, width")], ["assets"]);

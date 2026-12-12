@@ -10,7 +10,7 @@ import type pg from "pg";
 import { CommitOutcomeUnknown } from "../auth/tx.ts";
 import { loadConfig, type Config } from "../config.ts";
 import { insertAccount, insertImage, insertPage, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
-import { BLOCK_BYTES, countedBytes, ROW_BYTES } from "./budget.ts";
+import { BLOCK_BYTES, countedBytes, PIPELINE, ROW_BYTES } from "./budget.ts";
 import { Decoder, type Decoded } from "./decode.ts";
 import { ImageError } from "./errors.ts";
 import { storedImagePaths } from "./paths.ts";
@@ -169,6 +169,9 @@ const imageSpace = (max: number, cap: "dms" | "player") => (err: unknown) => {
   return true;
 };
 
+/** What a picture of one block a file counts: its full file and its small file, and its row (docs/design/m4b-covers.md, section 1). */
+const SMALL_PICTURE = ROW_BYTES + 2 * BLOCK_BYTES;
+
 /** What the tmp folders hold, which every upload leaves empty. */
 const temporaries = () => readdirSync(join(imageDir, "tmp")).flatMap((d) => readdirSync(join(imageDir, "tmp", d)));
 
@@ -178,13 +181,14 @@ describe("budgets", () => {
     const w = await world();
     const dms = await upload(images, w.dm, w.campaign, w.dmPage, await picture(3_000, 2_000));
     const own = await upload(images, w.player, w.campaign, w.ownPage, await picture());
-    const files = storedImagePaths(imageDir, { campaignId: w.campaign, id: dms.facts.id, pipeline: 1, phone: true });
+    const files = storedImagePaths(imageDir, { campaignId: w.campaign, id: dms.facts.id, pipeline: PIPELINE, phone: true });
     const full = statSync(files.full).size;
     const phone = statSync(files.phone!).size;
+    const small = statSync(files.small).size;
     const round = (n: number) => Math.ceil(n / BLOCK_BYTES) * BLOCK_BYTES;
-    assert.equal(dms.bytes, round(full) + round(phone) + ROW_BYTES);
-    assert.equal(countedBytes(full, phone), dms.bytes);
-    assert.equal(own.bytes, BLOCK_BYTES + ROW_BYTES, "a small image with no phone file");
+    assert.equal(dms.bytes, round(full) + round(phone) + round(small) + ROW_BYTES, "the small file counts in the row's bytes (docs/design/m4b-covers.md, section 1)");
+    assert.equal(countedBytes(full, phone, small), dms.bytes);
+    assert.equal(own.bytes, 2 * BLOCK_BYTES + ROW_BYTES, "a small image with no phone file, and its small file");
     assert.equal(await budget(w.campaign, null), dms.bytes);
     assert.equal(await budget(w.campaign, w.player), own.bytes);
     assert.deepEqual(
@@ -201,17 +205,17 @@ describe("budgets", () => {
     await assert.rejects(upload(images, w.dm, w.campaign, w.dmPage, await picture()), imageSpace(MIB, "dms"));
     assert.equal(gate.decoded, 0, "step 6 refused before a decode");
     const v = await world();
-    await insertImage(owner, { campaign: v.campaign, bytes: MIB - ROW_BYTES - BLOCK_BYTES + 1, createdBy: v.dm });
+    await insertImage(owner, { campaign: v.campaign, bytes: MIB - SMALL_PICTURE + 1, createdBy: v.dm });
     await assert.rejects(upload(images, v.dm, v.campaign, v.dmPage, await picture()), imageSpace(MIB, "dms"));
     assert.equal(gate.decoded, 1, "the commit refused after the decode");
     assert.equal((await rows(v.campaign)).length, 1);
-    assert.equal(await budget(v.campaign, null), MIB - ROW_BYTES - BLOCK_BYTES + 1);
+    assert.equal(await budget(v.campaign, null), MIB - SMALL_PICTURE + 1);
     assert.deepEqual(readdirSync(join(imageDir, "campaigns")).filter((c) => c === v.campaign).flatMap((c) => readdirSync(join(imageDir, "campaigns", c), { recursive: true }).filter((f) => String(f).endsWith(".webp"))), []);
     assert.deepEqual(temporaries(), []);
     const exact = await world();
-    await insertImage(owner, { campaign: exact.campaign, bytes: MIB - ROW_BYTES - BLOCK_BYTES, createdBy: exact.dm });
+    await insertImage(owner, { campaign: exact.campaign, bytes: MIB - SMALL_PICTURE, createdBy: exact.dm });
     const fits = await upload(images, exact.dm, exact.campaign, exact.dmPage, await picture());
-    assert.equal(fits.bytes, ROW_BYTES + BLOCK_BYTES, "an image that brings the budget to its limit exactly passes");
+    assert.equal(fits.bytes, SMALL_PICTURE, "an image that brings the budget to its limit exactly passes");
     assert.equal(await budget(exact.campaign, null), MIB);
     await assert.rejects(upload(images, exact.dm, exact.campaign, exact.dmPage, await picture()), imageSpace(MIB, "dms"), "and the next is refused at step 6");
   });
@@ -220,7 +224,7 @@ describe("budgets", () => {
     const gate = new GatedDecoder();
     const images = await open({ IMAGE_BYTES_DMS: String(MIB) }, { decoder: gate });
     const w = await world();
-    await insertImage(owner, { campaign: w.campaign, bytes: MIB - ROW_BYTES - BLOCK_BYTES, createdBy: w.dm });
+    await insertImage(owner, { campaign: w.campaign, bytes: MIB - SMALL_PICTURE, createdBy: w.dm });
     gate.shut();
     const racing = [upload(images, w.dm, w.campaign, w.dmPage, await picture()), upload(images, w.dm2, w.campaign, w.dmPage, await picture())].map((p) =>
       p.then(
@@ -340,7 +344,7 @@ describe("reuse", () => {
           assert.equal(made.reused, false);
           assert.notEqual(made.facts.id, first.facts.id, "never the deleted image's ID");
           assert.deepEqual({ ...made.facts, id: "" }, { ...first.facts, id: "" });
-          assert.ok(existsSync(storedImagePaths(imageDir, { campaignId: w.campaign, id: made.facts.id, pipeline: 1, phone: made.facts.phone }).full));
+          assert.ok(existsSync(storedImagePaths(imageDir, { campaignId: w.campaign, id: made.facts.id, pipeline: PIPELINE, phone: made.facts.phone }).full));
         }
       } finally {
         await swept;
@@ -374,7 +378,7 @@ describe("reuse", () => {
     assert.deepEqual(await upload(images, w.dm, w.campaign, w.dmPage, bytes), { ...one, reused: true }, "a retry");
     assert.equal((await rows(w.campaign)).length, 1);
     const files = readdirSync(join(imageDir, "campaigns", w.campaign), { recursive: true }).filter((f) => String(f).endsWith(".webp"));
-    assert.equal(files.length, 1, "the twin's own files were removed");
+    assert.deepEqual(files.map((f) => String(f).replace(/^.*-(full|small)-v\d+\.webp$/, "$1")).sort(), ["full", "small"], "the twin's own files were removed");
     assert.deepEqual(temporaries(), []);
   });
 });
@@ -387,7 +391,7 @@ describe("the commit, the request and the folders", () => {
     await assert.rejects(upload(images, w.dm, w.campaign, w.dmPage, await picture(2_000, 1_000)), (err: unknown) => err instanceof CommitOutcomeUnknown);
     const landed = await rows(w.campaign);
     assert.equal(landed.length, 1, "the row landed");
-    const files = storedImagePaths(imageDir, { campaignId: w.campaign, id: landed[0]!.id, pipeline: 1, phone: true });
+    const files = storedImagePaths(imageDir, { campaignId: w.campaign, id: landed[0]!.id, pipeline: PIPELINE, phone: true });
     assert.ok(existsSync(files.full) && existsSync(files.phone!), "and its files stay with it");
     assert.deepEqual(temporaries(), []);
   });
@@ -418,7 +422,7 @@ describe("the commit, the request and the folders", () => {
       const images = await open({ IMAGE_DIR: root });
       const w = await world();
       const made = await upload(images, w.dm, w.campaign, w.dmPage, await picture(2_000, 1_000));
-      const full = storedImagePaths(root, { campaignId: w.campaign, id: made.facts.id, pipeline: 1, phone: true }).full;
+      const full = storedImagePaths(root, { campaignId: w.campaign, id: made.facts.id, pipeline: PIPELINE, phone: true }).full;
       const folders = [root, join(root, "campaigns"), join(root, "tmp"), join(root, "trash"), images.tmpDir, join(root, "campaigns", w.campaign), join(full, "..")];
       for (const folder of folders) assert.equal(statSync(folder).mode & 0o777, 0o700, folder.slice(root.length) || "IMAGE_DIR");
     } finally {

@@ -12,8 +12,13 @@ import { insertAccount, insertImage, insertPage, insertUse, ownerPool, scratchDa
  * (docs/design/m4b-images.md, section 1, and section 12's Schema row): the
  * run on a fresh database and on milestone 4's, the checks, keys and
  * foreign keys of each new table, the use trigger's counts, and
- * `hoard_page_bytes()` counting 128 bytes a use. Rows are made as the
- * owner, past the policies, so each refusal here is the table's own.
+ * `hoard_page_bytes()` counting 128 bytes a use. Grown to covers
+ * (docs/design/m4b-covers.md, section 1, and section 12's Schema row):
+ * `asset_uses` with its part, its key of `(page_id, part, asset_id)`, the
+ * check that holds a cover's three facts on a cover and none on a body
+ * use, the index that keeps one cover a page, and a cover counting its
+ * description's bytes. Rows are made as the owner, past the policies, so
+ * each refusal here is the table's own.
  */
 
 const CHECK = "23514";
@@ -93,6 +98,7 @@ describe("milestone 4b's tables and checks", () => {
           shape.indexes.filter((l) => !/_pkey |_key /.test(l)).map((l) => l.replace(/ USING btree/, "")),
           [
             "asset_uses CREATE INDEX asset_uses_asset ON public.asset_uses (asset_id)",
+            "asset_uses CREATE UNIQUE INDEX asset_uses_cover ON public.asset_uses (page_id) WHERE (part = 'cover'::text)",
             "assets CREATE INDEX assets_created_by ON public.assets (created_by) WHERE (created_by IS NOT NULL)",
             "assets CREATE INDEX assets_owner ON public.assets (owner_id) WHERE (owner_id IS NOT NULL)",
             "assets CREATE INDEX assets_unused ON public.assets (unused_since) WHERE (unused_since IS NOT NULL)",
@@ -101,7 +107,18 @@ describe("milestone 4b's tables and checks", () => {
           from,
         );
         assert.ok(shape.constraints.includes("assets assets_campaign_id_owner_id_sha256_key UNIQUE NULLS NOT DISTINCT (campaign_id, owner_id, sha256)"), from);
-        assert.ok(shape.constraints.includes("asset_uses asset_uses_pkey PRIMARY KEY (page_id, asset_id)"), from);
+        assert.ok(shape.constraints.includes("asset_uses asset_uses_pkey PRIMARY KEY (page_id, part, asset_id)"), from);
+        assert.deepEqual(
+          shape.constraints.filter((l) => /^asset_uses .* CHECK /.test(l)),
+          [
+            "asset_uses asset_uses_check CHECK (\nCASE\n    WHEN (part = 'cover'::text) THEN (num_nulls(focus_x, focus_y, description) = 0)\n    ELSE (num_nonnulls(focus_x, focus_y, description) = 0)\nEND)",
+            "asset_uses asset_uses_description_check CHECK ((char_length(description) <= 300))",
+            "asset_uses asset_uses_focus_x_check CHECK (((focus_x >= 0) AND (focus_x <= 10000)))",
+            "asset_uses asset_uses_focus_y_check CHECK (((focus_y >= 0) AND (focus_y <= 10000)))",
+            "asset_uses asset_uses_part_check CHECK ((part = ANY (ARRAY['body'::text, 'cover'::text])))",
+          ],
+          `${from}: a cover's facts and its part (docs/design/m4b-covers.md, section 1)`,
+        );
         assert.ok(shape.constraints.includes("image_bytes image_bytes_campaign_id_owner_id_key UNIQUE NULLS NOT DISTINCT (campaign_id, owner_id)"), from);
         assert.ok(shape.constraints.includes("image_files_gone image_files_gone_campaign_id_id_key UNIQUE NULLS NOT DISTINCT (campaign_id, id)"), from);
       } finally {
@@ -190,6 +207,88 @@ describe("milestone 4b's tables and checks", () => {
     }
   });
 
+  test("hold a cover's point and description on a cover and none on a body use, refuse a point past 0 to 10,000, a description past 300 code points, another part and a second cover on a page, and take a page's body use and cover of one image (docs/design/m4b-covers.md, section 1)", async () => {
+    const db = await scratchDatabase();
+    const pool = ownerPool(db.url);
+    try {
+      await runSchemaOn(pool, TEST_APP_ROLE);
+      const dm = await insertAccount(pool);
+      const campaign = randomUUID();
+      await pool.query("insert into campaigns (id, name, created_by) values ($1, 'One', $2)", [campaign, dm]);
+      const [page, other] = [await insertPage(pool, { campaign, createdBy: dm }), await insertPage(pool, { campaign, createdBy: dm })];
+      const [a, b] = [await insertImage(pool, { campaign }), await insertImage(pool, { campaign })];
+      type Facts = { focus_x: number | null; focus_y: number | null; description: string | null };
+      const cover: Facts = { focus_x: 5000, focus_y: 5000, description: "" };
+      const none: Facts = { focus_x: null, focus_y: null, description: null };
+      const use = (part: string, facts: Facts, pageId = page, image = a) =>
+        errorOf(pool, "insert into asset_uses (campaign_id, page_id, part, asset_id, focus_x, focus_y, description) values ($1, $2, $3, $4, $5, $6, $7)", [
+          campaign,
+          pageId,
+          part,
+          image,
+          facts.focus_x,
+          facts.focus_y,
+          facts.description,
+        ]);
+      const passes = async (part: string, facts: Facts, pageId = page, image = a) => {
+        await pool.query("insert into asset_uses (campaign_id, page_id, part, asset_id, focus_x, focus_y, description) values ($1, $2, $3, $4, $5, $6, $7)", [
+          campaign,
+          pageId,
+          part,
+          image,
+          facts.focus_x,
+          facts.focus_y,
+          facts.description,
+        ]);
+        await pool.query("delete from asset_uses where page_id = $1 and part = $2 and asset_id = $3", [pageId, part, image]);
+      };
+
+      // Each fact alone and each pair of them on a body use, and a cover missing each one.
+      const keys = ["focus_x", "focus_y", "description"] as const;
+      for (let mask = 1; mask < 7; mask++) {
+        const facts = { ...none };
+        const named = keys.filter((_, i) => mask & (1 << i));
+        for (const k of named) (facts as Record<string, unknown>)[k] = cover[k];
+        assert.equal((await use("body", facts)).constraint, "asset_uses_check", `a body use holding ${named.join(" and ")}`);
+        if (named.length === 2) {
+          const missing = keys.find((k) => !named.includes(k))!;
+          assert.equal((await use("cover", { ...cover, [missing]: null })).constraint, "asset_uses_check", `a cover missing ${missing}`);
+        }
+      }
+      assert.equal((await use("body", cover)).constraint, "asset_uses_check", "a body use holding all three");
+      assert.equal((await use("cover", none)).constraint, "asset_uses_check", "a cover holding none");
+      // A body use leaves the part to its default, as the save's sync wrote it before covers.
+      await pool.query("insert into asset_uses (campaign_id, page_id, asset_id) values ($1, $2, $3)", [campaign, other, a]);
+      assert.deepEqual((await pool.query("select part, focus_x, focus_y, description from asset_uses where page_id = $1", [other])).rows, [{ part: "body", ...none }]);
+      await pool.query("delete from asset_uses where page_id = $1", [other]);
+
+      for (const axis of ["focus_x", "focus_y"] as const) {
+        assert.equal((await use("cover", { ...cover, [axis]: -1 })).constraint, `asset_uses_${axis}_check`, `${axis} at -1`);
+        assert.equal((await use("cover", { ...cover, [axis]: 10_001 })).constraint, `asset_uses_${axis}_check`, `${axis} at 10,001`);
+        await passes("cover", { ...cover, [axis]: 0 });
+        await passes("cover", { ...cover, [axis]: 10_000 });
+      }
+      assert.equal((await use("cover", { ...cover, description: "a".repeat(301) })).constraint, "asset_uses_description_check", "301 code points");
+      // 300 code points of four UTF-8 bytes each, which is code points the check counts, not bytes or UTF-16 units.
+      await passes("cover", { ...cover, description: "🗝".repeat(300) });
+      assert.equal((await use("cover", { ...cover, description: "🗝".repeat(301) })).constraint, "asset_uses_description_check", "301 astral code points");
+      for (const part of ["true_cover", "", "Cover", "body "]) assert.equal((await use(part, none)).constraint, "asset_uses_part_check", `part ${JSON.stringify(part)}`);
+
+      // A page's cover and its body's use of one image are two rows, and each image's uses count both.
+      await pool.query("insert into asset_uses (campaign_id, page_id, asset_id) values ($1, $2, $3)", [campaign, page, a]);
+      await pool.query("insert into asset_uses (campaign_id, page_id, part, asset_id, focus_x, focus_y, description) values ($1, $2, 'cover', $3, 2500, 7500, 'Mira')", [campaign, page, a]);
+      assert.deepEqual((await pool.query("select uses from assets where id = $1", [a])).rows, [{ uses: 2 }], "a body use and a cover of one image count twice");
+      const second = await use("cover", cover, page, b);
+      assert.deepEqual([second.code, second.constraint], [UNIQUE, "asset_uses_cover"], "a second cover on a page");
+      assert.equal((await use("cover", cover, page, a)).code, UNIQUE, "the same cover again");
+      await passes("cover", cover, other, b);
+      await passes("body", none, page, b);
+    } finally {
+      await pool.end();
+      await db.drop();
+    }
+  });
+
   test("a use's trigger counts its image's uses and marks when the last went, and hoard_page_bytes() counts 128 bytes a use", async () => {
     const db = await scratchDatabase();
     const pool = ownerPool(db.url);
@@ -214,6 +313,24 @@ describe("milestone 4b's tables and checks", () => {
       await pool.query("delete from asset_uses where page_id = $1 and asset_id = $2", [other, a]);
       assert.deepEqual(await state(a), { uses: 0, unused: true }, "the last use's going marks it unused");
       assert.equal(await counted(page), before + 128);
+
+      // A cover is a use the same trigger counts, and it counts 128 bytes and its description's UTF-8 bytes
+      // (docs/design/m4b-covers.md, section 1): 'Mira at Saltmère 🗝' is 18 code points and 22 bytes.
+      const words = "Mira at Saltmère 🗝";
+      assert.equal(Buffer.byteLength(words), 22);
+      await pool.query("insert into asset_uses (campaign_id, page_id, part, asset_id, focus_x, focus_y, description) values ($1, $2, 'cover', $3, 0, 10000, $4)", [campaign, other, a, words]);
+      assert.deepEqual(await state(a), { uses: 1, unused: false }, "a cover's use counts as a body's does");
+      const otherBefore = await counted(other);
+      await pool.query("insert into asset_uses (campaign_id, page_id, asset_id) values ($1, $2, $3)", [campaign, other, a]);
+      assert.deepEqual(await state(a), { uses: 2, unused: false }, "and beside the same image in the body");
+      assert.equal(await counted(other), otherBefore + 128, "the body's use counts 128 bytes");
+      await pool.query("delete from asset_uses where page_id = $1 and part = 'body'", [other]);
+      assert.equal(await counted(other), otherBefore, "and the cover 128 bytes and its description's 22");
+      await pool.query("delete from asset_uses where page_id = $1 and part = 'cover'", [other]);
+      assert.deepEqual(await state(a), { uses: 0, unused: true }, "the cover's going marks the image unused");
+      assert.equal(await counted(other), otherBefore - 128 - 22);
+      await pool.query("insert into asset_uses (campaign_id, page_id, part, asset_id, focus_x, focus_y, description) values ($1, $2, 'cover', $3, 0, 0, '')", [campaign, other, b]);
+      assert.equal(await counted(other), otherBefore - 22, "a decorative cover counts its 128 bytes alone");
     } finally {
       await pool.end();
       await db.drop();

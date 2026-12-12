@@ -333,16 +333,27 @@ create index if not exists assets_unused on assets (unused_since) where unused_s
 create index if not exists assets_owner on assets (owner_id) where owner_id is not null;
 create index if not exists assets_created_by on assets (created_by) where created_by is not null;
 
--- Which page's body uses which image, written by the server from the body at every save (section 5.7).
+-- Which page uses which image: its body's images, written by the server from the body at every save (section 5.7),
+-- and its cover (docs/design/m4b-covers.md, section 1), with the cover's focal point and description, which only a
+-- cover holds. No database outside development held this table before covers, so it changed in place, its key with
+-- it, and the format stays 1 (D-261211-109).
 create table if not exists asset_uses (
   campaign_id uuid not null,
   page_id uuid not null,
+  part text not null default 'body' check (part in ('body', 'cover')),
   asset_id uuid not null,
-  primary key (page_id, asset_id),
+  focus_x smallint check (focus_x between 0 and 10000),       -- ten-thousandths of the picture's width, from the left
+  focus_y smallint check (focus_y between 0 and 10000),       -- and of its height, from the top
+  description text check (char_length(description) <= 300),  -- '' for a decorative cover
+  primary key (page_id, part, asset_id),
   foreign key (campaign_id, page_id) references pages (campaign_id, id) on delete cascade,
-  foreign key (campaign_id, asset_id) references assets (campaign_id, id) on delete cascade
+  foreign key (campaign_id, asset_id) references assets (campaign_id, id) on delete cascade,
+  check (case when part = 'cover' then num_nulls(focus_x, focus_y, description) = 0
+              else num_nonnulls(focus_x, focus_y, description) = 0 end)
 );
 create index if not exists asset_uses_asset on asset_uses (asset_id);
+-- A page holds at most one cover (D-261211-101).
+create unique index if not exists asset_uses_cover on asset_uses (page_id) where part = 'cover';
 
 -- The bytes each budget's images count (section 7), moved only by the trigger on assets.
 create table if not exists image_bytes (
@@ -731,15 +742,17 @@ create or replace function hoard_page_cap_lock(c uuid, owner uuid) returns bigin
   as $$ select ('x' || encode(substr(sha256(convert_to('raccoon-hoard page cap ' || c::text || ' '
                  || coalesce(owner::text, 'dms'), 'UTF8')), 1, 8), 'hex'))::bit(64)::bigint $$;
 -- A page's counted bytes (section 7), under the policies: its body's text, its field values, each link
--- row's sentence with 256 bytes for the row and its index entries, and 128 bytes for each image its body uses
--- (docs/design/m4b-images.md, section 1, D-261208-107). Only a write counts them, for a page its writer reads
+-- row's sentence with 256 bytes for the row and its index entries, and 128 bytes for each use of an image,
+-- its body's and its cover's, and a cover's description's bytes too (docs/design/m4b-images.md, section 1,
+-- D-261208-107, docs/design/m4b-covers.md, section 1). Only a write counts them, for a page its writer reads
 -- whole, since a reader who is not O of a page reads only some of its link rows.
 create or replace function hoard_page_bytes(page uuid) returns int language sql stable
   as $$ select (octet_length(p.body::text)
               + coalesce((select sum(octet_length(f.value::text)) from public.page_fields f where f.page_id = p.id), 0)
               + coalesce((select sum(octet_length(l.sentence) + 256) from public.page_links l
                            where l.source_page_id = p.id), 0)
-              + coalesce((select count(*) * 128 from public.asset_uses u where u.page_id = p.id), 0))::int
+              + coalesce((select sum(128 + octet_length(coalesce(u.description, ''))) from public.asset_uses u
+                           where u.page_id = p.id), 0))::int
           from public.pages p where p.id = page $$;
 -- Moves a page's change of counted bytes into its writers' row, in the writer's transaction, except in the
 -- cascade of an account's or a campaign's deletion, which deletes that row (D-261202-29). The app's role may
@@ -1254,7 +1267,8 @@ end $$;
 -- A reused image's 48 hours start again (section 5.2), for a writer of its budget in an open campaign. It takes the
 -- campaign's lock in shared mode itself, which a caller that holds it already takes again at once, so it never
 -- answers for an image the sweep, which holds the lock exclusively, is deleting, whatever its caller locked
--- (OPUS-2).
+-- (OPUS-2). Its callers take the campaign's lock before any row, as section 6's order has them, since a caller
+-- that held a row first and met the lock here would take the two in the wrong order (OPUS-8).
 create or replace function hoard_keep_image(image uuid) returns boolean language plpgsql volatile security definer
   set search_path = pg_catalog, public, pg_temp as $$
 begin
@@ -1514,11 +1528,13 @@ begin
                  'on reveals to %I', app);
   -- An image is inserted whole and never changed or deleted by the app's role: its counts move by the use trigger
   -- and hoard_keep_image(), and only the sweep, the purge and the cascades delete one. Uses are inserted and
-  -- deleted whole. Only the triggers write the budgets and the queue (docs/design/m4b-images.md, section 2).
+  -- deleted whole, so moving a cover replaces its row (docs/design/m4b-covers.md, section 2). Only the triggers
+  -- write the budgets and the queue (docs/design/m4b-images.md, section 2).
   execute format('revoke all on assets, asset_uses, image_bytes, image_files_gone from %I', app);
   execute format('grant select, insert (campaign_id, id, owner_id, sha256, pipeline, width, height, phone, still, bytes, created_by) '
                  'on assets to %I', app);
-  execute format('grant select, insert (campaign_id, page_id, asset_id), delete on asset_uses to %I', app);
+  execute format('grant select, insert (campaign_id, page_id, part, asset_id, focus_x, focus_y, description), delete '
+                 'on asset_uses to %I', app);
   execute format('grant select on image_bytes to %I', app);
   foreach f in array array['hoard_account_id()', 'hoard_campaign_id()', 'hoard_campaign_lock(uuid)', 'hoard_role(uuid)',
                            'hoard_campaign_unclaimed(uuid)', 'hoard_invite_preview(bytea, boolean)', 'hoard_redeem_invite(bytea, boolean, uuid, int)',

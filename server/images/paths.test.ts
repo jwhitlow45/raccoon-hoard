@@ -32,15 +32,21 @@ const C = "aaaaaaaa-1111-4111-8111-11111111111b";
 const I = "22cccccc-2222-4222-8222-22222222222d";
 
 describe("image paths", () => {
-  test("an image's files sit under its campaign's folder by its ID, size and pipeline", () => {
-    assert.deepEqual(storedImagePaths("/data/images", { campaignId: C, id: I, pipeline: 1, phone: true }), {
-      full: `/data/images/campaigns/${C}/22/${I}-full-v1.webp`,
-      phone: `/data/images/campaigns/${C}/22/${I}-phone-v1.webp`,
+  test("an image's files sit under its campaign's folder by its ID, size and pipeline, the small one beside the others", () => {
+    assert.deepEqual(storedImagePaths("/data/images", { campaignId: C, id: I, pipeline: 2, phone: true }), {
+      full: `/data/images/campaigns/${C}/22/${I}-full-v2.webp`,
+      phone: `/data/images/campaigns/${C}/22/${I}-phone-v2.webp`,
+      small: `/data/images/campaigns/${C}/22/${I}-small-v2.webp`,
     });
-    assert.equal(storedImagePaths("/data/images", { campaignId: C, id: I, pipeline: 3, phone: false }).phone, null);
-    const readable = readableImage({ campaignId: C, id: I, pipeline: 1, phone: false });
-    assert.equal(imagePath("/data/images", readable, "phone"), `/data/images/campaigns/${C}/22/${I}-full-v1.webp`, "no phone file serves the full one");
-    assert.equal(imagePath("/data/images", readableImage({ campaignId: C, id: I, pipeline: 1, phone: true }), "phone"), `/data/images/campaigns/${C}/22/${I}-phone-v1.webp`);
+    assert.deepEqual(storedImagePaths("/data/images", { campaignId: C, id: I, pipeline: 3, phone: false }), {
+      full: `/data/images/campaigns/${C}/22/${I}-full-v3.webp`,
+      phone: null,
+      small: `/data/images/campaigns/${C}/22/${I}-small-v3.webp`,
+    });
+    const readable = readableImage({ campaignId: C, id: I, pipeline: 2, phone: false });
+    assert.equal(imagePath("/data/images", readable, "phone"), `/data/images/campaigns/${C}/22/${I}-full-v2.webp`, "no phone file serves the full one");
+    assert.equal(imagePath("/data/images", readable, "small"), `/data/images/campaigns/${C}/22/${I}-small-v2.webp`, "every image has a small file (docs/design/m4b-covers.md, section 1)");
+    assert.equal(imagePath("/data/images", readableImage({ campaignId: C, id: I, pipeline: 2, phone: true }), "phone"), `/data/images/campaigns/${C}/22/${I}-phone-v2.webp`);
     assert.ok(Object.isFrozen(readable));
     assert.equal(instanceTmpDir("/d", I), `/d/tmp/${I}`);
     assert.match(tempFile(`/d/tmp/${I}`, "intake"), new RegExp(`^/d/tmp/${I}/intake-[0-9a-f-]{36}$`));
@@ -56,7 +62,7 @@ describe("image paths", () => {
     }
     for (const pipeline of [0, -1, 1.5, 1_000, Number.NaN]) assert.throws(() => storedImagePaths("/d", { campaignId: C, id: I, pipeline, phone: false }), /pipeline/, String(pipeline));
     const readable = readableImage({ campaignId: C, id: I, pipeline: 1, phone: true });
-    assert.throws(() => imagePath("/d", readable, "../../x" as "full"), /size/);
+    for (const size of ["../../x", "thumb", "SMALL", "small ", "original", ""]) assert.throws(() => imagePath("/d", readable, size as "full"), /size/, size);
     assert.throws(() => imageFolder("/d", "../x" as "tmp"), /folder/);
   });
 });

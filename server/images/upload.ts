@@ -193,7 +193,7 @@ export class Images {
           const decoded = await this.decoder.decode(intake, this.tmpDir, req.signal, () => {
             started = this.#now();
           });
-          temps.push(decoded.full.path, ...(decoded.phone ? [decoded.phone.path] : []));
+          temps.push(decoded.full.path, ...(decoded.phone ? [decoded.phone.path] : []), decoded.small.path);
           return decoded;
         } finally {
           if (started !== null && this.#now() - started > SLOW_DECODE_MS) slow = true;
@@ -307,7 +307,7 @@ export class Images {
         height: decoded.height,
         phone: decoded.phone !== null,
         still: decoded.still,
-        bytes: countedBytes(decoded.full.bytes, decoded.phone?.bytes ?? null),
+        bytes: countedBytes(decoded.full.bytes, decoded.phone?.bytes ?? null, decoded.small.bytes),
         createdBy: actor.account,
       });
       if (!inserted) {

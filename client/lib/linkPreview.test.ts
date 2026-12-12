@@ -11,7 +11,7 @@ import { LinkPreviews, PREVIEW_DELAY_MS } from "./linkPreview.ts";
  * and the client keeps each preview for 60 seconds.
  */
 
-const preview = (title: string): PagePreview => ({ title, type: "person", status: null, otherNames: [], excerpt: "" });
+const preview = (title: string): PagePreview => ({ title, type: "person", status: null, otherNames: [], excerpt: "", cover: null });
 const rect = { left: 10, top: 10, right: 60, bottom: 30 };
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 

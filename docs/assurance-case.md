@@ -910,7 +910,17 @@ The app follows the classic principles of Saltzer and Schroeder:
   [body.ts](../server/pages/body.ts),
   [duplicate.ts](../server/pages/duplicate.ts),
   [tests](../server/http/pageImages.itest.ts),
-  [random saves](../server/http/saves.prop.itest.ts)).
+  [random saves](../server/http/saves.prop.itest.ts)). A page's cover is a
+  use the database holds to the same rules, at most one a page by a unique
+  index, with its point and description only on a cover. The cover route
+  checks its image as a save checks a new one, answering `400
+  image_refused` alike for the same four cases, and replaces its row
+  under the same locks, so a save never touches the cover, the cover never
+  touches the body's uses, and **Duplicate** copies it once
+  ([cover.ts](../server/pages/cover.ts),
+  [tests](../server/http/pageCover.itest.ts),
+  [races](../server/http/coverRaces.itest.ts),
+  [schema tests](../server/pages/imageSchema.itest.ts)).
 - Reading and writing are separate rights. A player who can edit a party
   page, which milestone 6 brings, may change its body but must never be
   able to change its audience, its secrets or its DM-only fields, so
@@ -1205,6 +1215,25 @@ itself, these must not leak:
   ([images.ts](../server/http/images.ts),
   [paths.ts](../server/images/paths.ts),
   [tests](../server/http/images.itest.ts),
+  [twin tests](../server/http/twins.prop.itest.ts)). A page's cover is
+  one more use of the page, of part `cover`, so the same policies give a
+  cover, its point, its description and its picture to exactly the page's
+  readers, and its picture also to its budget's writers. Every answer that
+  names a page with its cover, the page, a type's list, the menu's
+  matches and recent pages, the link maps, a preview, **Linked from**,
+  **Who knows what** and the trash, reads it through one join in the
+  projection under those policies, after the answer's own limit, so a page
+  the viewer cannot read is never a row to join, and twin campaigns apart
+  only in the covers of pages a viewer cannot read, their pictures, points
+  and descriptions, answer that viewer alike on every route, the cover
+  route's own included
+  ([m4b-covers.md](design/m4b-covers.md#52-who-reads-a-cover),
+  [project.ts](../server/pages/project.ts),
+  [cover.ts](../server/pages/cover.ts),
+  [tests](../server/http/pageCover.itest.ts),
+  [access tests](../server/images/access.itest.ts),
+  [the projection's](../server/pages/project.prop.itest.ts),
+  [plan tests](../server/pages/coverPlans.itest.ts),
   [twin tests](../server/http/twins.prop.itest.ts)).
 - **Errors, limits and timing.** A request costs the same against a rate
   limit, and answers the same, whether or not hidden content changed. A
@@ -1721,7 +1750,11 @@ network that the two stacks share.
   [D-261208-143](design/m4b-images.md#15-decisions)). Each
   is oriented, re-encoded to WebP without metadata and stored under a name
   the server makes from the image's random ID, so no file name a user sends
-  reaches the disk ([paths.ts](../server/images/paths.ts)). They are
+  reaches the disk ([paths.ts](../server/images/paths.ts)). Its small file
+  for lists is made from the phone or full file the decoder just wrote,
+  never from the file sent, so a hostile file meets no third decode
+  ([D-261211-105](design/m4b-covers.md#15-decisions),
+  [tests](../server/images/decoder.test.ts)). They are
   served under a fixed type with `nosniff` and a sandboxing CSP
   ([serve.ts](../server/images/serve.ts)).
 - PDF handouts follow RaccoonVTT's: the browser draws each page as an image

@@ -184,10 +184,10 @@ describe("making a page", () => {
     assert.equal(res.statusCode, 201, res.body);
     assert.equal(res.headers["cache-control"], "no-store");
     const { page } = res.json<{ page: Page }>();
-    assert.deepEqual(Object.keys(page).sort(), ["audience", "body", "bodyRev", "canEdit", "fields", "id", "images", "links", "title", "trash", "trashed", "type", "updatedAt"]);
+    assert.deepEqual(Object.keys(page).sort(), ["audience", "body", "bodyRev", "canEdit", "cover", "fields", "id", "images", "links", "title", "trash", "trashed", "type", "updatedAt"]);
     assert.deepEqual(
       { ...page, id: "", updatedAt: "" },
-      { id: "", type: "place", title: `Caf\u00e9 Noir ${tag}`, audience: { kind: "dms", readers: [] }, fields: {}, body: { type: "doc", content: [{ type: "paragraph" }] }, bodyRev: 0, links: {}, images: [], updatedAt: "", canEdit: true, trashed: false, trash: null },
+      { id: "", type: "place", title: `Caf\u00e9 Noir ${tag}`, audience: { kind: "dms", readers: [] }, fields: {}, body: { type: "doc", content: [{ type: "paragraph" }] }, bodyRev: 0, links: {}, images: [], cover: null, updatedAt: "", canEdit: true, trashed: false, trash: null },
     );
     const mine = await made(player, campaign, "character");
     assert.deepEqual(mine.audience, { kind: "author" });
@@ -651,7 +651,7 @@ describe("change type", () => {
     await owner.query("insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len) values ($1, $2, $3, 'location', $4, 'Location', 0, 8)", [person.id, handle, campaign, place.id]);
     assert.equal((await retype(dm, campaign, place.id, "faction")).statusCode, 200);
     const links = (await read(dm, campaign, person.id)).json<{ page: Page }>().page.links;
-    assert.deepEqual(links, { [handle]: { pageId: place.id, title: place.title, type: "faction", status: null, part: "location" } });
+    assert.deepEqual(links, { [handle]: { pageId: place.id, title: place.title, type: "faction", status: null, part: "location", cover: null } });
   });
 });
 
@@ -690,7 +690,7 @@ describe("counts and lists", () => {
     );
     assert.equal(page1.after, page1.pages[99]?.id);
     const row0 = page1.pages[0]!;
-    assert.deepEqual(Object.keys(row0).sort(), ["id", "otherName", "status", "title", "type", "updatedAt"]);
+    assert.deepEqual(Object.keys(row0).sort(), ["cover", "id", "otherName", "status", "title", "type", "updatedAt"]);
     assert.deepEqual({ status: row0.status, otherName: row0.otherName, id: row0.id }, { status: "dead", otherName: "Harbormaster", id: ids[0] });
     const page2 = (await list(dm, campaign, `type=person&after=${page1.after}`)).json<{ pages: PageListRow[]; after: string | null }>();
     assert.deepEqual(

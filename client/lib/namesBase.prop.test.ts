@@ -66,6 +66,7 @@ class Server {
       trashed: false,
       trash: null,
       images: [],
+      cover: null,
     };
   }
 

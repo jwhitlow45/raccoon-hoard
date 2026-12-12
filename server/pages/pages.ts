@@ -175,7 +175,7 @@ export type LockedPage = { id: string; type: PageType; ownerId: string | null; t
  * `404 not_found` (`refusedWrite()`, docs/design/m4-audiences.md, section
  * 2), and a page in the trash answers `409 page_in_trash`.
  */
-async function lockPage(tx: Queryable, campaignId: string, pageId: string): Promise<LockedPage> {
+export async function lockPage(tx: Queryable, campaignId: string, pageId: string): Promise<LockedPage> {
   const { rows } = await tx.query<{ id: string; type: PageType; owner_id: string | null; text_bytes: number; trashed: boolean }>(
     `select p.id, p.type, p.owner_id, p.text_bytes, p.trashed_at is not null as trashed
        from pages p where p.campaign_id = $1 and p.id = $2 for no key update`,
@@ -520,8 +520,8 @@ async function deleteFields(tx: Queryable, campaignId: string, pageId: string, k
   await tx.query("delete from page_fields where campaign_id = $1 and page_id = $2 and key = any($3::text[])", [campaignId, pageId, keys]);
 }
 
-/** Raises `updated_at`, the newest change to the page's title, type, fields or body (section 1). */
-async function touch(tx: Queryable, campaignId: string, pageId: string): Promise<void> {
+/** Raises `updated_at`, the newest change to the page's title, type, fields, body or cover (section 1). */
+export async function touch(tx: Queryable, campaignId: string, pageId: string): Promise<void> {
   const touched = await tx.query("update pages set updated_at = now() where campaign_id = $1 and id = $2", [campaignId, pageId]);
   if (touched.rowCount !== 1) throw new Error("a page held by its write was not updated");
 }

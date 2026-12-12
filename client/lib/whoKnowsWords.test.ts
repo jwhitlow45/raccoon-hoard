@@ -11,7 +11,7 @@ const now = new Date("2026-12-07T12:00:00");
 const dec = (day: number) => new Date(2026, 11, day, 9, 41).toISOString();
 
 function entry(over: Partial<KnowsEntry>): KnowsEntry {
-  return { pageId: "p", title: "Mira Vell", type: "person", reads: true, trashed: false, audience: { kind: "chosen", readers: [{ id: "b", displayName: "Bree" }] }, change: { at: dec(4), hidden: false, via: "chosen" }, ...over };
+  return { pageId: "p", title: "Mira Vell", type: "person", reads: true, trashed: false, audience: { kind: "chosen", readers: [{ id: "b", displayName: "Bree" }] }, change: { at: dec(4), hidden: false, via: "chosen" }, cover: null, ...over };
 }
 
 test("the screen's own words, as Appendix C writes them", () => {

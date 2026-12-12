@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { PageAudience } from "./pages.ts";
+import type { ListCover, PageAudience } from "./pages.ts";
 import type { PageType } from "./pageTypes.ts";
 
 /*
@@ -49,7 +49,8 @@ export type KnowsChange = { at: string; hidden: boolean; via: "party" | "chosen"
  * null once history no longer keeps it, and for one they no longer read,
  * the newest change kept that gave or took it, which "may remember" dates.
  * `audience` is the page's audience as a DM reads it, which **Share again**
- * widens.
+ * widens, and `cover` its cover as a DM reads it (docs/design/m4b-covers.md,
+ * section 4).
  */
 export type KnowsEntry = {
   pageId: string;
@@ -59,6 +60,7 @@ export type KnowsEntry = {
   trashed: boolean;
   audience: PageAudience;
   change: KnowsChange | null;
+  cover: ListCover | null;
 };
 
 /** The list of members: each Player, by display name. The party is always there and needs no row. */

@@ -295,7 +295,7 @@ function menuSuggestion(deps: MenuDeps): Omit<SuggestionOptions<MatchRow, Mentio
             const range = trigger.now();
             trigger.stop();
             if (menu !== asked || range === null) return;
-            const attrs = mention({ id: page.id, title: page.title, type: page.type, status: null, name: null });
+            const attrs = mention({ id: page.id, title: page.title, type: page.type, status: null, name: null, cover: null });
             if (attrs !== null) insertMention(editor, range, attrs, { late: true });
           },
           (err: unknown) => {

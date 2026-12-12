@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
-import { fieldOf, isPageType, OTHER_NAMES, PAGE_TYPE_KEYS, PAGE_TYPES, statusMark, type Field } from "./pageTypes.ts";
+import { COVER_SHAPES, fieldOf, isPageType, OTHER_NAMES, PAGE_TYPE_KEYS, PAGE_TYPES, statusMark, type Field } from "./pageTypes.ts";
 
 /** The page types and their fields (docs/design/m3-pages.md, Appendix B). */
 
@@ -125,5 +125,24 @@ describe("lookups", () => {
     assert.equal(statusMark("place", "dead"), null, "a value the type does not list");
     assert.equal(statusMark("lore", "dead"), null, "a type without Status");
     assert.equal(statusMark("item", "rare"), null);
+  });
+});
+
+describe("cover shapes (docs/design/m4b-covers.md, section 5.3, D-261211-107)", () => {
+  test("pin each of the 11 types to D-261211-5's shape", () => {
+    assert.deepEqual(COVER_SHAPES, {
+      person: "portrait",
+      character: "portrait",
+      creature: "portrait",
+      place: "banner",
+      faction: "banner",
+      item: "square",
+      quest: "banner",
+      session: "banner",
+      lore: "banner",
+      handout: "whole",
+      map: "whole",
+    });
+    assert.deepEqual(Object.keys(COVER_SHAPES).sort(), [...PAGE_TYPE_KEYS].sort());
   });
 });

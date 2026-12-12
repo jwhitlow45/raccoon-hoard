@@ -654,16 +654,37 @@ export function anmfGroupsWebp(): Buffer {
  * the header alone, and `manyChunks`, the bitstream and then 1,310,458
  * empty unknown chunks to fill 10 MiB, which libwebp reads and keeps one
  * by one (B2-FABLE-13). Only `junkAfter`, a bitstream then one unknown
- * chunk, keeps the container's rules.
+ * chunk, keeps the container's rules. And `stillThenFrames`, whose frames
+ * each keep the rules: a still by its flags, `VP8X` without the animation
+ * bit, its lossy picture, then `ANIM` and two lossy frames, which the walk
+ * passes as 2 frames and libwebp reads past as 1 page, so only the pages
+ * check after `metadata()` refuses it (B2-FABLE-15).
  */
-export type OddFrame = "nested" | "nestedAfterJunk" | "pictureThenNested" | "junkBefore" | "junkAfter" | "trailing" | "twoAlph" | "twoBitstreams" | "alphOnly" | "headerOnly" | "manyChunks";
+export type OddFrame =
+  | "nested"
+  | "nestedAfterJunk"
+  | "pictureThenNested"
+  | "junkBefore"
+  | "junkAfter"
+  | "trailing"
+  | "twoAlph"
+  | "twoBitstreams"
+  | "alphOnly"
+  | "headerOnly"
+  | "manyChunks"
+  | "stillThenFrames";
 
 /** The kinds of `OddFrame`, for a test to run through. */
-export const ODD_FRAMES: readonly OddFrame[] = ["nested", "nestedAfterJunk", "pictureThenNested", "junkBefore", "junkAfter", "trailing", "twoAlph", "twoBitstreams", "alphOnly", "headerOnly", "manyChunks"];
+export const ODD_FRAMES: readonly OddFrame[] = ["nested", "nestedAfterJunk", "pictureThenNested", "junkBefore", "junkAfter", "trailing", "twoAlph", "twoBitstreams", "alphOnly", "headerOnly", "manyChunks", "stillThenFrames"];
 
-/** An animated WebP whose one frame has the odd `shape` above. */
+/** An animated WebP whose one frame has the odd `shape` above, or for `stillThenFrames` the still and its two frames. */
 export async function oddFrameWebp(shape: OddFrame): Promise<Buffer> {
   const junk = riffChunk("JUNK", Buffer.alloc(0));
+  if (shape === "stillThenFrames") {
+    const [picture] = await webpImageChunks("lossy");
+    const frame = anmf([picture!]);
+    return riff([vp8x(16, 16, {}), picture!, riffChunk("ANIM", Buffer.alloc(6)), frame, frame]);
+  }
   if (shape === "nested" || shape === "nestedAfterJunk") {
     const groups = riffChunks(vp8lGroupsWebp("simple"))[0]!;
     const inner = anmf([riffChunk("VP8L", groups.data)], 1_024, 1_024);
@@ -671,7 +692,7 @@ export async function oddFrameWebp(shape: OddFrame): Promise<Buffer> {
     return riff([vp8x(1_024, 1_024, { animation: true }), riffChunk("ANIM", Buffer.alloc(6)), outer]);
   }
   const [alph, vp8] = await webpImageChunks("rawAlpha");
-  const frames: Record<Exclude<OddFrame, "nested" | "nestedAfterJunk">, Buffer[]> = {
+  const frames: Record<Exclude<OddFrame, "nested" | "nestedAfterJunk" | "stillThenFrames">, Buffer[]> = {
     pictureThenNested: [vp8!, anmf([vp8!])],
     junkBefore: [junk, vp8!],
     junkAfter: [vp8!, junk],

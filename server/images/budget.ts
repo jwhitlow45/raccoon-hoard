@@ -16,14 +16,19 @@ export const BLOCK_BYTES = 4_096;
 /** What an image's row and its index entries count. */
 export const ROW_BYTES = 1_024;
 
-/** The recipe that made an image's files, part of their names, so a later recipe's files never collide with these (section 1). */
-export const PIPELINE = 1;
+/**
+ * The recipe that made an image's files, part of their names, so a later
+ * recipe's files never collide with these (section 1). 2 is the recipe of
+ * three files, the small one beside the full and phone ones
+ * (docs/design/m4b-covers.md, section 1, D-261211-104).
+ */
+export const PIPELINE = 2;
 
 const blocks = (bytes: number) => Math.ceil(bytes / BLOCK_BYTES) * BLOCK_BYTES;
 
-/** The counted bytes of an image whose full file holds `full` bytes and whose phone file, if any, `phone`. */
-export function countedBytes(full: number, phone: number | null): number {
-  return blocks(full) + (phone === null ? 0 : blocks(phone)) + ROW_BYTES;
+/** The counted bytes of an image whose full file holds `full` bytes, whose phone file, if any, `phone`, and whose small file `small`. */
+export function countedBytes(full: number, phone: number | null, small: number): number {
+  return blocks(full) + (phone === null ? 0 : blocks(phone)) + blocks(small) + ROW_BYTES;
 }
 
 /** A budget's limit and its name in a refusal: the DMs' for a page with no owner, the owner's own otherwise. */

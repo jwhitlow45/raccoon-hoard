@@ -5,6 +5,7 @@ import fc from "fast-check";
 import pg from "pg";
 import { runSettings } from "#core/testing/property.ts";
 import {
+  COVER_POINT_STEPS,
   LINKED_FROM_PAGES,
   LINKED_FROM_SENTENCES,
   MATCH_MAX,
@@ -15,11 +16,13 @@ import {
   PURGE_DAYS,
   type FieldValue,
   type LinkedFromAnswer,
+  type ListCover,
   type LinkMap,
   type MatchAnswer,
   type MatchRow,
   type Page as PageAnswer,
   type PageCounts,
+  type PageCover,
   type PageListRow,
   type PagePreview,
   type PageSort,
@@ -31,6 +34,7 @@ import type { SlowLimits } from "../auth/ratelimit.ts";
 import { setPreview, withReadOnlyScope, withScope } from "../campaigns/scope.ts";
 import { FreeDisk } from "../disk.ts";
 import { EMPTY_BODY, insertAccount, insertImage, insertUse, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
+import { PIPELINE } from "../images/budget.ts";
 import { setProperties, type PageDeps } from "./pages.ts";
 import { projectAudience, projectCounts, projectImage, projectLinkedFrom, projectList, projectMatches, projectPage, projectPreview, projectProperties, projectTrash, type ListAnswer } from "./project.ts";
 
@@ -70,6 +74,14 @@ import { projectAudience, projectCounts, projectImage, projectLinkedFrom, projec
  * the image route's read, `projectImage()`, for every image of both
  * campaigns and a made-up one, and each page answer's `images`
  * (`projectImages()`), each image with a size and phone flag of its own.
+ * Grown to covers by docs/design/m4b-covers.md, section 12's Projection
+ * row: random covers, uses of part `cover` with a point and a
+ * description, each of its page's own budget and at most one a page, some
+ * of an image the body also uses, and the cover each answer carries, the
+ * page's, every list's, the matches', the link maps', the previews',
+ * Linked from's and the trash's, must be the model's, a page's `images`
+ * its body's alone, and a cover set, moved, described or removed on a page
+ * the account cannot read changes none of its answers.
  */
 
 const { seed, runs } = runSettings(process.env);
@@ -128,7 +140,9 @@ type PageModel = {
 type LinkModel = { source: number; handle: string; target: number | null; part: string; detached: boolean; sentence: string; at: number; length: number };
 /** An image of a campaign, in the DMs' budget or an account's own, and the pages of that budget that use it, by place (docs/design/m4b-images.md, section 1). */
 type ImageModel = { id: string; campaign: number; owner: number | null; uses: number[]; width?: number; height?: number; phone?: boolean };
-type World = { campaigns: Array<{ id: string; roles: Array<Role | null>; archived: boolean }>; pages: PageModel[]; links: LinkModel[]; images: ImageModel[] };
+/** A page's cover (docs/design/m4b-covers.md, section 1): an image of its page's own budget by its place in the world's images, its point in ten-thousandths and its description. */
+type CoverModel = { image: number; x: number; y: number; description: string };
+type World = { campaigns: Array<{ id: string; roles: Array<Role | null>; archived: boolean }>; pages: PageModel[]; links: LinkModel[]; images: ImageModel[]; covers: Map<number, CoverModel> };
 
 const titleShape = fc.array(fc.constantFrom("a", "b"), { minLength: 1, maxLength: 2 }).map((t) => t.join(""));
 const pageShape = fc.record({
@@ -155,6 +169,8 @@ const worldShape = fc.record({
   pages: fc.array(pageShape, { minLength: 1, maxLength: 12 }),
   links: fc.array(fc.record({ source: fc.nat(), target: fc.option(fc.nat(), { nil: null }), part: fc.constantFrom("body", "location"), detached: fc.boolean() }), { maxLength: 8 }),
   images: fc.array(fc.record({ campaign: fc.nat({ max: 1 }), owner: fc.option(fc.nat({ max: ACCOUNTS - 1 }), { nil: null }), uses: fc.array(fc.nat(), { maxLength: 3 }) }), { maxLength: 5 }),
+  // Each a page by place and an image by place, kept only where the image is of the page's own budget, the first for a page winning.
+  covers: fc.array(fc.record({ page: fc.nat(), image: fc.nat(), x: fc.nat({ max: COVER_POINT_STEPS }), y: fc.nat({ max: COVER_POINT_STEPS }), described: fc.boolean() }), { maxLength: 5 }),
 });
 
 type Shape<A> = A extends fc.Arbitrary<infer T> ? T : never;
@@ -167,7 +183,7 @@ const changeShape = fc.record({
   account: fc.nat({ max: ACCOUNTS - 1 }),
   campaign: fc.nat({ max: 1 }),
   pick: fc.nat(),
-  what: fc.constantFrom("retitle", "trash", "untrash", "retype", "field", "delete", "add", "link", "share", "readers", "image", "use"),
+  what: fc.constantFrom("retitle", "trash", "untrash", "retype", "field", "delete", "add", "link", "share", "readers", "image", "use", "cover"),
 });
 
 /** Seeds a world as the owner, in two new campaigns, and returns its model. */
@@ -220,7 +236,19 @@ async function seedWorld(shape: Shape<typeof worldShape>): Promise<World> {
     await insertModelImage(campaigns, pages, image);
     images.push(image);
   }
-  return { campaigns, pages, links, images };
+  // Covers seeded as the owner, each an image of its page's own budget, as uses_make keeps them (docs/design/m4b-covers.md, section 2).
+  const covers = new Map<number, CoverModel>();
+  for (const c of shape.covers) {
+    const page = c.page % pages.length;
+    const p = pages[page]!;
+    const ofBudget = images.flatMap((m, n) => (m.campaign === p.campaign && m.owner === p.owner ? [n] : []));
+    const image = ofBudget[c.image % Math.max(1, ofBudget.length)];
+    if (image === undefined || covers.has(page)) continue;
+    const cover: CoverModel = { image, x: c.x, y: c.y, description: c.described ? `Cover ${randomUUID().slice(0, 8)} étude` : "" };
+    await insertModelCover(campaigns, pages, images, page, cover);
+    covers.set(page, cover);
+  }
+  return { campaigns, pages, links, images, covers };
 }
 
 /** The types with a Location field of one place (Appendix B). */
@@ -279,6 +307,19 @@ async function insertModelImage(campaigns: World["campaigns"], pages: PageModel[
   for (const n of image.uses) await insertUse(owner, campaign, pages[n]!.id, image.id);
 }
 
+/** A page's cover as the owner, as a use of part `cover` with its point and description. */
+async function insertModelCover(campaigns: World["campaigns"], pages: PageModel[], images: ImageModel[], page: number, cover: CoverModel): Promise<void> {
+  const p = pages[page]!;
+  await owner.query("insert into asset_uses (campaign_id, page_id, part, asset_id, focus_x, focus_y, description) values ($1, $2, 'cover', $3, $4, $5, $6)", [
+    campaigns[p.campaign]!.id,
+    p.id,
+    images[cover.image]!.id,
+    cover.x,
+    cover.y,
+    cover.description,
+  ]);
+}
+
 // The model: milestone 4's R and W (docs/design/m4-audiences.md, section 2), and section 4's answers built from them.
 
 function roleOf(w: World, account: number, campaign: number): Role | null {
@@ -302,12 +343,32 @@ function readsImage(w: World, account: number, campaign: number, image: ImageMod
   if (image.campaign !== campaign) return false;
   const role = roleOf(w, account, campaign);
   if (image.owner === null ? role === "dm" : image.owner === account && role !== null) return true;
-  return image.uses.some((n) => readable(w, account, campaign, w.pages[n]!));
+  // A cover is a use too, read under its page's R (docs/design/m4b-covers.md, section 2).
+  const index = w.images.indexOf(image);
+  return image.uses.some((n) => readable(w, account, campaign, w.pages[n]!)) || [...w.covers].some(([n, c]) => c.image === index && readable(w, account, campaign, w.pages[n]!));
 }
 
-/** The uses the account's scope reads, each under its page's R, as `page image`. */
+/** The uses the account's scope reads, each under its page's R, as `page part image`. */
 function usesOf(w: World, account: number, campaign: number): string[] {
-  return w.images.flatMap((i) => i.uses.filter((n) => readable(w, account, campaign, w.pages[n]!)).map((n) => `${w.pages[n]!.id} ${i.id}`)).sort();
+  const body = w.images.flatMap((i) => i.uses.filter((n) => readable(w, account, campaign, w.pages[n]!)).map((n) => `${w.pages[n]!.id} body ${i.id}`));
+  const covers = [...w.covers].filter(([n]) => readable(w, account, campaign, w.pages[n]!)).map(([n, c]) => `${w.pages[n]!.id} cover ${w.images[c.image]!.id}`);
+  return [...body, ...covers].sort();
+}
+
+/** A page's cover as every list carries it, for a page the caller found readable. */
+function listCoverOf(w: World, page: PageModel): ListCover | null {
+  const cover = w.covers.get(w.pages.indexOf(page));
+  if (!cover) return null;
+  const image = w.images[cover.image]!;
+  return { id: image.id, width: image.width!, height: image.height!, x: cover.x / COVER_POINT_STEPS, y: cover.y / COVER_POINT_STEPS };
+}
+
+/** A page's cover as the page answer carries it, for a page the caller found readable. */
+function pageCoverOf(w: World, page: PageModel): PageCover | null {
+  const cover = w.covers.get(w.pages.indexOf(page));
+  if (!cover) return null;
+  const image = w.images[cover.image]!;
+  return { id: image.id, width: image.width!, height: image.height!, phone: image.phone!, x: cover.x / COVER_POINT_STEPS, y: cover.y / COVER_POINT_STEPS, description: cover.description };
 }
 
 function writable(w: World, account: number, campaign: number, p: PageModel): boolean {
@@ -322,7 +383,7 @@ function linkMapOf(w: World, account: number, campaign: number, source: number):
   for (const l of shown) {
     const t = w.pages[l.target!]!;
     if (!readable(w, account, campaign, t) || t.trashed) continue;
-    map[l.handle] = { pageId: t.id, title: t.title, type: t.type, status: typeof t.fields.status === "string" ? t.fields.status : null, part: l.part };
+    map[l.handle] = { pageId: t.id, title: t.title, type: t.type, status: typeof t.fields.status === "string" ? t.fields.status : null, part: l.part, cover: listCoverOf(w, t) };
   }
   return map;
 }
@@ -350,6 +411,8 @@ function pageOf(w: World, account: number, campaign: number, id: string): PageAn
       .filter((m) => m.uses.includes(i))
       .map((m) => ({ id: m.id, width: m.width!, height: m.height!, phone: m.phone! }))
       .sort((x, y) => (x.id < y.id ? -1 : 1)),
+    // Its cover's image is never among its body's `images`, unless the body uses it too (docs/design/m4b-covers.md, section 5.5).
+    cover: pageCoverOf(w, p),
   };
 }
 
@@ -385,7 +448,7 @@ function trashOf(w: World, account: number, campaign: number): TrashRow[] {
   return w.pages
     .filter((p) => readable(w, account, campaign, p) && p.trashed && writesByRole(w, account, campaign, p))
     .sort((a, b) => b.trashedAt - a.trashedAt || (a.id < b.id ? 1 : -1))
-    .map((p) => ({ id: p.id, title: p.title, type: p.type, trashedAt: new Date(p.trashedAt).toISOString(), trashedBy: trasherOf(w, p), purgeAt: new Date(p.trashedAt + PURGE_DAYS * DAY).toISOString() }));
+    .map((p) => ({ id: p.id, title: p.title, type: p.type, trashedAt: new Date(p.trashedAt).toISOString(), trashedBy: trasherOf(w, p), purgeAt: new Date(p.trashedAt + PURGE_DAYS * DAY).toISOString(), cover: listCoverOf(w, p) }));
 }
 
 function countsOf(w: World, account: number, campaign: number): PageCounts {
@@ -409,6 +472,7 @@ function listOf(w: World, account: number, campaign: number, type: PageType, sor
     status: typeof p.fields.status === "string" ? p.fields.status : null,
     otherName: Array.isArray(p.fields.other_names) ? ((p.fields.other_names[0] as string | undefined) ?? null) : null,
     updatedAt: new Date(p.updatedAt).toISOString(),
+    cover: listCoverOf(w, p),
   }));
   return { pages, after: rows.length > PAGE_LIST_SIZE ? (pages.at(-1)?.id ?? null) : null };
 }
@@ -422,7 +486,7 @@ function matchesOf(w: World, account: number, campaign: number, q: string, types
     const pages = pool
       .sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? 1 : -1))
       .slice(0, MATCH_MAX)
-      .map((p) => ({ id: p.id, title: p.title, type: p.type, status: status(p), name: null }));
+      .map((p) => ({ id: p.id, title: p.title, type: p.type, status: status(p), name: null, cover: listCoverOf(w, p) }));
     return { pages, exact: false };
   }
   const names = (p: PageModel) => (Array.isArray(p.fields.other_names) ? (p.fields.other_names as string[]) : []);
@@ -438,7 +502,7 @@ function matchesOf(w: World, account: number, campaign: number, q: string, types
     return [{ p, exact, rank, name }];
   });
   ranked.sort((a, b) => Number(b.exact) - Number(a.exact) || a.rank - b.rank || [...a.p.title].length - [...b.p.title].length || (a.p.title < b.p.title ? -1 : a.p.title > b.p.title ? 1 : 0) || (a.p.id < b.p.id ? -1 : 1));
-  const pages: MatchRow[] = ranked.slice(0, MATCH_MAX).map(({ p, name }) => ({ id: p.id, title: p.title, type: p.type, status: status(p), name }));
+  const pages: MatchRow[] = ranked.slice(0, MATCH_MAX).map(({ p, name }) => ({ id: p.id, title: p.title, type: p.type, status: status(p), name, cover: listCoverOf(w, p) }));
   return { pages, exact: ranked.some((r) => r.exact) };
 }
 
@@ -446,7 +510,14 @@ function matchesOf(w: World, account: number, campaign: number, q: string, types
 function previewOf(w: World, account: number, campaign: number, id: string): PagePreview | null {
   const p = w.pages.find((page) => page.id === id);
   if (!p || !readable(w, account, campaign, p) || p.trashed) return null;
-  return { title: p.title, type: p.type, status: typeof p.fields.status === "string" ? p.fields.status : null, otherNames: Array.isArray(p.fields.other_names) ? (p.fields.other_names as string[]) : [], excerpt: "" };
+  return {
+    title: p.title,
+    type: p.type,
+    status: typeof p.fields.status === "string" ? p.fields.status : null,
+    otherNames: Array.isArray(p.fields.other_names) ? (p.fields.other_names as string[]) : [],
+    excerpt: "",
+    cover: listCoverOf(w, p),
+  };
 }
 
 /** Linked from (section 5.8): readable sources outside the trash, not the page itself, through attached links, by title, 3 sentences each. */
@@ -467,7 +538,9 @@ function linkedFromOf(w: World, account: number, campaign: number, id: string): 
   const links = sources.slice(0, LINKED_FROM_PAGES).flatMap((i) => {
     const p = w.pages[i]!;
     const own = bySource.get(i)!.sort((a, b) => Number(a.part !== "body") - Number(b.part !== "body") || (a.handle < b.handle ? -1 : 1));
-    return own.slice(0, LINKED_FROM_SENTENCES).map((l) => ({ pageId: p.id, title: p.title, type: p.type, status: typeof p.fields.status === "string" ? p.fields.status : null, sentence: l.sentence, at: l.at, length: l.length }));
+    return own
+      .slice(0, LINKED_FROM_SENTENCES)
+      .map((l) => ({ pageId: p.id, title: p.title, type: p.type, status: typeof p.fields.status === "string" ? p.fields.status : null, sentence: l.sentence, at: l.at, length: l.length, cover: listCoverOf(w, p) }));
   });
   return { links, more: Math.max(0, sources.length - LINKED_FROM_PAGES) };
 }
@@ -498,6 +571,8 @@ function previewed(w: World, campaign: number): World {
     // No preview reads an image by its budget: the Player's or party's own role is no DM's, and a member's own images are
     // read by their owner only with no preview (D-261206-13), so the budget's owner is no one here.
     images: w.images.map((i) => (i.owner === null ? i : { ...i, owner: -1 })),
+    // An only-me page's cover goes with its page, which the preview reads as gone.
+    covers: w.covers,
   };
 }
 
@@ -541,7 +616,7 @@ async function answers(w: World, account: number, campaign: number, cursors: str
       if (image) images.push(`${image.id} ${image.campaignId} ${image.pipeline} ${image.phone}`);
     }
     images.sort();
-    const uses = (await tx.query<{ u: string }>("select page_id || ' ' || asset_id as u from asset_uses")).rows.map((r) => r.u).sort();
+    const uses = (await tx.query<{ u: string }>("select page_id || ' ' || part || ' ' || asset_id as u from asset_uses")).rows.map((r) => r.u).sort();
     return { pages, counts, lists: listed, matches, around, trash: await projectTrash(tx, id), images, uses };
   });
   if (preview !== undefined) {
@@ -560,7 +635,7 @@ async function answers(w: World, account: number, campaign: number, cursors: str
     trash: trashOf(w, account, campaign),
     images: w.images
       .filter((i) => readsImage(w, account, campaign, i))
-      .map((i) => `${i.id} ${w.campaigns[i.campaign]!.id} 1 ${i.phone}`)
+      .map((i) => `${i.id} ${w.campaigns[i.campaign]!.id} ${PIPELINE} ${i.phone}`)
       .sort(),
     uses: usesOf(w, account, campaign),
   };
@@ -691,6 +766,27 @@ async function changeUnreadable(w: World, change: Shape<typeof changeShape>): Pr
     image.uses.push(n);
     return true;
   }
+  if (change.what === "cover") {
+    // A cover set, moved, described or removed on a page the account cannot read, with an image of that page's own
+    // budget, whether the account reads the image or not (docs/design/m4b-covers.md, section 12's Projection row).
+    const hiddenPick = hidden[change.pick % Math.max(1, hidden.length)];
+    if (!hiddenPick) return false;
+    const [page, index] = hiddenPick;
+    const stored = w.covers.get(index);
+    const ofBudget = w.images.flatMap((m, n) => (m.campaign === page.campaign && m.owner === page.owner ? [n] : []));
+    if (stored && change.pick % 4 === 0) {
+      await owner.query("delete from asset_uses where page_id = $1 and part = 'cover'", [page.id]);
+      w.covers.delete(index);
+      return true;
+    }
+    const image = stored && change.pick % 4 === 1 ? stored.image : ofBudget[change.pick % Math.max(1, ofBudget.length)];
+    if (image === undefined) return false;
+    const next: CoverModel = { image, x: (change.pick * 37) % (COVER_POINT_STEPS + 1), y: (change.pick * 91) % (COVER_POINT_STEPS + 1), description: `Hidden cover ${randomUUID().slice(0, 8)}` };
+    if (stored) await owner.query("delete from asset_uses where page_id = $1 and part = 'cover'", [page.id]);
+    await insertModelCover(c, w.pages, w.images, index, next);
+    w.covers.set(index, next);
+    return true;
+  }
   const picked = hidden[change.pick % Math.max(1, hidden.length)];
   if (!picked) return false;
   const [page, index] = picked;
@@ -730,8 +826,9 @@ async function changeUnreadable(w: World, change: Shape<typeof changeShape>): Pr
       await owner.query("delete from pages where id = $1", [page.id]);
       // The cascade takes its own fields and links, and a link to it keeps its row with no target.
       w.links = w.links.filter((l) => l.source !== index).map((l) => (l.target === index ? { ...l, target: null } : l));
-      // Its images' uses go with it.
+      // Its images' uses go with it, its cover's among them.
       for (const i of w.images) i.uses = i.uses.filter((n) => n !== index);
+      w.covers.delete(index);
       page.campaign = -1;
       return true;
     case "share":
@@ -779,6 +876,7 @@ const DELETE_THEN_CHANGE: Example = [
     ],
     links: [{ source: 1, target: 0, part: "body", detached: false }],
     images: [],
+    covers: [],
   },
   [0],
   [
@@ -810,6 +908,7 @@ const LINKED_FROM_EXAMPLE: Example = [
       { source: 3, target: 0, part: "body", detached: false },
     ],
     images: [],
+    covers: [],
   },
   [],
   [{ account: 0, campaign: 0, pick: 0, what: "link" }],
@@ -843,6 +942,7 @@ const KEPT_EXAMPLE: Example = [
       { source: 5, target: 2, part: "location", detached: true },
     ],
     images: [],
+    covers: [],
   },
   [],
   [{ account: 0, campaign: 0, pick: 1, what: "retitle" }],
@@ -875,6 +975,7 @@ const TRASH_EXAMPLE: Example = [
     ],
     links: [{ source: 0, target: 1, part: "body", detached: false }],
     images: [],
+    covers: [],
   },
   [2],
   [
@@ -917,6 +1018,7 @@ const SHARED_EXAMPLE: Example = [
       { campaign: 0, owner: null, uses: [] },
       { campaign: 1, owner: null, uses: [0] },
     ],
+    covers: [],
   },
   [1],
   [
@@ -929,6 +1031,65 @@ const SHARED_EXAMPLE: Example = [
     { account: 0, campaign: 0, pick: 3, what: "image" },
   ],
   [{ account: 1, page: 1, keep: [true], add: null }],
+];
+
+/**
+ * Covers (docs/design/m4b-covers.md, sections 1 and 5.2): the party page's
+ * cover of an image its body also uses, the chosen page's of an image only
+ * its cover uses, the DMs' page's, the trashed party page's and Player 2's
+ * own page's, decorative, and the other campaign's, all linked from the
+ * party page, so the link map, Linked from and every list carry them to
+ * exactly the page's readers. Then covers set, moved, described and removed
+ * where Player 2, Player 1 and the Viewer cannot see them.
+ */
+const COVER_EXAMPLE: Example = [
+  {
+    campaigns: [
+      { roles: ["dm", "player", "player", "viewer", null], archived: false },
+      { roles: ["dm", null, "player", null, null], archived: false },
+    ],
+    pages: [
+      { campaign: 0, type: "place", title: "a", owner: null, audience: "party", readers: NONE, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 1, status: null, otherNames: ["b"] },
+      { campaign: 0, type: "person", title: "b", owner: null, audience: "chosen", readers: [false, true, false, false, false], trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 2, status: "dead", otherNames: null },
+      { campaign: 0, type: "person", title: "ab", owner: null, audience: "party", readers: NONE, trashed: true, trashedAt: 1, trashedBy: 0, updatedAt: 3, status: null, otherNames: null },
+      { campaign: 0, type: "character", title: "ba", owner: null, audience: "dms", readers: NONE, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 4, status: null, otherNames: null },
+      { campaign: 0, type: "person", title: "aa", owner: 2, audience: "dms", readers: NONE, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 5, status: null, otherNames: null },
+      { campaign: 1, type: "place", title: "bb", owner: null, audience: "party", readers: NONE, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 6, status: null, otherNames: null },
+      { campaign: 0, type: "place", title: "b", owner: null, audience: "dms", readers: NONE, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 7, status: null, otherNames: null },
+    ],
+    links: [
+      { source: 0, target: 1, part: "body", detached: false },
+      { source: 0, target: 3, part: "body", detached: false },
+      { source: 0, target: 4, part: "body", detached: false },
+      { source: 1, target: 0, part: "location", detached: false },
+      { source: 2, target: 0, part: "body", detached: false },
+      { source: 3, target: 0, part: "body", detached: false },
+    ],
+    images: [
+      { campaign: 0, owner: null, uses: [0] },
+      { campaign: 0, owner: null, uses: [] },
+      { campaign: 0, owner: 2, uses: [] },
+      { campaign: 1, owner: null, uses: [] },
+      { campaign: 0, owner: null, uses: [] },
+    ],
+    covers: [
+      { page: 0, image: 0, x: 1_000, y: 9_000, described: true },
+      { page: 1, image: 1, x: 0, y: 10_000, described: true },
+      { page: 2, image: 0, x: 5_000, y: 5_000, described: false },
+      { page: 3, image: 2, x: 1, y: 2, described: true },
+      { page: 4, image: 0, x: 7_777, y: 3_333, described: false },
+      { page: 5, image: 0, x: 2_500, y: 7_500, described: true },
+    ],
+  },
+  [0, 3],
+  [
+    { account: 2, campaign: 0, pick: 4, what: "cover" },
+    { account: 2, campaign: 0, pick: 1, what: "cover" },
+    { account: 1, campaign: 0, pick: 5, what: "cover" },
+    { account: 3, campaign: 0, pick: 2, what: "cover" },
+    { account: 2, campaign: 0, pick: 3, what: "delete" },
+  ],
+  [],
 ];
 
 test("every output of the projection equals the model's for every account in every scope, after Location writes that keep links by handle, and changes to rows an account cannot read change none of its answers", async () => {
@@ -973,6 +1134,6 @@ test("every output of the projection equals the model's for every account in eve
         assert.deepEqual(now.got, now.want, `account ${change.account} after a ${change.what}`);
       }
     }),
-    { seed, numRuns: runs ?? 25, examples: [DELETE_THEN_CHANGE, LINKED_FROM_EXAMPLE, KEPT_EXAMPLE, TRASH_EXAMPLE, SHARED_EXAMPLE] },
+    { seed, numRuns: runs ?? 25, examples: [DELETE_THEN_CHANGE, LINKED_FROM_EXAMPLE, KEPT_EXAMPLE, TRASH_EXAMPLE, SHARED_EXAMPLE, COVER_EXAMPLE] },
   );
 });

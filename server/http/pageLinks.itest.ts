@@ -203,8 +203,8 @@ describe("saving links", () => {
     assert.equal(res.statusCode, 200, res.body);
     const answer = res.json<SaveBodyAnswer>();
     assert.deepEqual(answer.links, {
-      [a]: { pageId: mira.id, title: mira.title, type: "person", status: null, part: "body" },
-      [b]: { pageId: harbor.id, title: harbor.title, type: "place", status: null, part: "body" },
+      [a]: { pageId: mira.id, title: mira.title, type: "person", status: null, part: "body", cover: null },
+      [b]: { pageId: harbor.id, title: harbor.title, type: "place", status: null, part: "body", cover: null },
     });
     const rows = await linkRows(page.id);
     const byId = new Map(rows.map((r) => [r.id, r]));
@@ -504,7 +504,7 @@ describe("the link map", () => {
     assert.equal((await save(dm, campaign, page.id, newSave(0, linking(h), { [h]: target.id }))).statusCode, 200);
     const renamed = canary("Canary renamed");
     assert.equal((await properties(dm, campaign, target.id, { title: renamed, fields: { status: "dead" } })).statusCode, 200);
-    assert.deepEqual((await read(codm, campaign, page.id)).links, { [h]: { pageId: target.id, title: renamed, type: "person", status: "dead", part: "body" } });
+    assert.deepEqual((await read(codm, campaign, page.id)).links, { [h]: { pageId: target.id, title: renamed, type: "person", status: "dead", part: "body", cover: null } });
     await owner.query("update pages set trashed_at = now() where id = $1", [target.id]);
     assert.deepEqual((await read(dm, campaign, page.id)).links, {});
     await owner.query("update pages set trashed_at = null where id = $1", [target.id]);
@@ -565,7 +565,7 @@ describe("matching names", () => {
     assert.equal((await match(dm, campaign, { q: "" })).json<{ pages: MatchRow[] }>().pages.length, 8);
     // A row carries the Status mark's key, and at most 8 rows come back.
     assert.equal((await properties(dm, campaign, vel.id, { fields: { status: "destroyed" } })).statusCode, 200);
-    assert.deepEqual((await match(dm, campaign, { q: "vel", types: ["place"] })).json<{ pages: MatchRow[] }>().pages[0], { id: vel.id, title: "Vel", type: "place", status: "destroyed", name: null });
+    assert.deepEqual((await match(dm, campaign, { q: "vel", types: ["place"] })).json<{ pages: MatchRow[] }>().pages[0], { id: vel.id, title: "Vel", type: "place", status: "destroyed", name: null, cover: null });
     assert.equal((await match(dm, campaign, { q: "item" })).json<{ pages: MatchRow[] }>().pages.length, 6);
     for (const bad of [{}, { q: "x".repeat(257) }, { q: "vel", types: [] }, { q: "vel", types: ["dragon"] }, { q: 5 }]) assert.equal((await match(dm, campaign, bad)).statusCode, 400, JSON.stringify(bad));
     assert.ok(velvet && mira);
@@ -697,7 +697,7 @@ describe("previews", () => {
   test("show the title, type, Status, Other names and the body's first 280 characters as plain text, never for a page in the trash or one the asker cannot read", async () => {
     const { dm, player, campaign } = await table();
     const page = await made(dm, campaign, "person", canary("Canary preview"));
-    assert.deepEqual((await preview(dm, campaign, page.id)).json(), { preview: { title: page.title, type: "person", status: null, otherNames: [], excerpt: "" } });
+    assert.deepEqual((await preview(dm, campaign, page.id)).json(), { preview: { title: page.title, type: "person", status: null, otherNames: [], excerpt: "", cover: null } });
     assert.equal((await properties(dm, campaign, page.id, { otherNames: ["Harbormaster"], otherNamesBase: [], fields: { status: "missing" } })).statusCode, 200);
     const h = randomUUID();
     const body = doc({ type: "heading", attrs: { level: 1 }, content: [text("Heading")] }, paragraph(text("Met   "), mention(h, "Mira Vell"), text(" here."), { type: "hardBreak" }, text("Next line.")), paragraph(text("y".repeat(400))));
@@ -726,8 +726,8 @@ describe("pages fields", () => {
     const factions = answer.properties.fields.factions as Array<{ link: string; text: string }>;
     assert.deepEqual(location.map((v) => v.text), [saltmere.title]);
     assert.deepEqual(factions.map((v) => v.text), ["The Gilded Hand", "The Tide"]);
-    assert.deepEqual(answer.links[location[0]!.link], { pageId: saltmere.id, title: saltmere.title, type: "place", status: null, part: "location" });
-    assert.deepEqual(answer.links[factions[1]!.link], { pageId: f2.id, title: "The Tide", type: "faction", status: null, part: "factions" });
+    assert.deepEqual(answer.links[location[0]!.link], { pageId: saltmere.id, title: saltmere.title, type: "place", status: null, part: "location", cover: null });
+    assert.deepEqual(answer.links[factions[1]!.link], { pageId: f2.id, title: "The Tide", type: "faction", status: null, part: "factions", cover: null });
     const rows = await linkRows(person.id);
     const row = (handle: string) => rows.find((r) => r.id === handle)!;
     assert.deepEqual([row(location[0]!.link).sentence, row(location[0]!.link).sentence_at, row(location[0]!.link).sentence_len], [`Location: ${saltmere.title}`, 10, saltmere.title.length]);
@@ -781,7 +781,7 @@ describe("pages fields", () => {
     const set = await properties(dm, campaign, person.id, { fields: { location: [{ pageId: place.id }] } });
     const handle = (set.json<{ properties: PageProperties }>().properties.fields.location as Array<{ link: string }>)[0]!.link;
     assert.equal((await call("POST", `/api/campaigns/${campaign}/pages/${place.id}/type`, dm, { type: "faction" })).statusCode, 200);
-    assert.deepEqual((await read(dm, campaign, person.id)).links, { [handle]: { pageId: place.id, title: place.title, type: "faction", status: null, part: "location" } });
+    assert.deepEqual((await read(dm, campaign, person.id)).links, { [handle]: { pageId: place.id, title: place.title, type: "faction", status: null, part: "location", cover: null } });
     // Setting it again now refuses the faction, by the field's types.
     assert.deepEqual((await properties(dm, campaign, person.id, { fields: { location: [{ pageId: place.id }] } })).json(), { error: "link_refused", field: "fields.location" });
   });
@@ -852,7 +852,7 @@ describe("pages fields keep what they name by handle (D-261202-38)", () => {
       "the kept row keeps its handle and target, its sentence written from its stored text",
     );
     await owner.query("update pages set trashed_at = null where id = $1", [hand.id]);
-    assert.deepEqual((await read(dm, campaign, person.id)).links, { [h1!]: { pageId: hand.id, title: "The Gilded Hand", type: "faction", status: null, part: "factions" } });
+    assert.deepEqual((await read(dm, campaign, person.id)).links, { [h1!]: { pageId: hand.id, title: "The Gilded Hand", type: "faction", status: null, part: "factions", cover: null } });
     await bytesHold(campaign);
   });
 

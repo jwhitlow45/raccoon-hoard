@@ -14,7 +14,7 @@ const dms: PageAudience = { kind: "dms", readers: [] };
 const partyAudience: PageAudience = { kind: "party", readers: [] };
 
 function entry(over: Partial<KnowsEntry>): KnowsEntry {
-  return { pageId: "p", title: "Ledger", type: "lore", reads: false, trashed: false, audience: dms, change: null, ...over };
+  return { pageId: "p", title: "Ledger", type: "lore", reads: false, trashed: false, audience: dms, change: null, cover: null, ...over };
 }
 
 test("Share again asks for the party on the party's list, and adds the Player to the page's chosen Players", () => {

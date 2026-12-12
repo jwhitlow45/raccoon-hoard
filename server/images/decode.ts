@@ -62,13 +62,14 @@ const REAL_TIMERS: Timers = {
 
 export type DecoderLog = { warn(fields: Record<string, unknown>, msg: string): void };
 
-/** A decoded image: its format, the full file and the phone file in `tmp/`, now the caller's, and whether it had more than one frame. */
+/** A decoded image: its format, the full, phone and small files in `tmp/`, now the caller's, and whether it had more than one frame. */
 export type Decoded = {
   format: ImageFormat;
   width: number;
   height: number;
   full: { path: string; bytes: number };
   phone: { path: string; bytes: number } | null;
+  small: { path: string; bytes: number };
   still: boolean;
 };
 
@@ -130,7 +131,7 @@ export class Decoder {
   }
 
   /**
-   * Decodes `input` into two new files in `tmpDir`. A job aborted while it
+   * Decodes `input` into three new files in `tmpDir`. A job aborted while it
    * waits never starts, and one aborted while it runs finishes and is
    * cleaned up by its caller, as any answer is. `started` is called when
    * the job leaves the queue, so a caller can time the decode's own run
@@ -174,7 +175,7 @@ export class Decoder {
     if (this.#closed) throw new ImageError(503, "busy", { retryAfter: SLOW_RETRY_SECONDS });
     started?.();
     const id = this.#nextId++;
-    const request = { id, input, copy: tempFile(tmpDir, "copy"), full: tempFile(tmpDir, "full"), phone: tempFile(tmpDir, "phone") };
+    const request = { id, input, copy: tempFile(tmpDir, "copy"), full: tempFile(tmpDir, "full"), phone: tempFile(tmpDir, "phone"), small: tempFile(tmpDir, "small") };
     let answered = false;
     try {
       const reply = await new Promise<DecodeReply>((resolve, reject) => {
@@ -210,12 +211,13 @@ export class Decoder {
         height: reply.height,
         full: { path: request.full, bytes: reply.fullBytes },
         phone: reply.phoneBytes === null ? null : { path: request.phone, bytes: reply.phoneBytes },
+        small: { path: request.small, bytes: reply.smallBytes },
         still: reply.still,
       };
     } finally {
       this.#settled();
       // The child deletes what it wrote when a job fails, but one killed or crashed midway cannot.
-      const gone = answered ? [request.copy] : [request.copy, request.full, request.phone];
+      const gone = answered ? [request.copy] : [request.copy, request.full, request.phone, request.small];
       await Promise.all(gone.map((p) => unlink(p).catch(() => undefined)));
     }
   }

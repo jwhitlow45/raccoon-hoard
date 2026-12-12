@@ -6,8 +6,8 @@ import type { ImageSize } from "#shared/images.ts";
  * Every path under IMAGE_DIR (docs/design/m4b-images.md, sections 1 and
  * 5.11): an image's files under `campaigns/`, the temporary files under
  * `tmp/<instance>/`, and the folders a start makes. Each part is checked
- * before it is joined, the IDs as lower-case UUIDs, the size as `full` or
- * `phone` and the pipeline as a whole number, even though every caller
+ * before it is joined, the IDs as lower-case UUIDs, the size as `full`,
+ * `phone` or `small` and the pipeline as a whole number, even though every caller
  * passes values from the server's own rows, since a path is the wrong place
  * to trust anything. Two source tests (server/images/paths.test.ts) fail
  * any other file that builds a path under `campaigns/` or `trash/`, and any
@@ -42,7 +42,7 @@ function checkPipeline(pipeline: number): number {
 }
 
 function checkSize(size: string): ImageSize {
-  if (size !== "full" && size !== "phone") throw new Error("an image path's size is not full or phone");
+  if (size !== "full" && size !== "phone" && size !== "small") throw new Error("an image path's size is not full, phone or small");
   return size;
 }
 
@@ -76,15 +76,21 @@ function filePath(dir: string, image: StoredImage, size: ImageSize): string {
 /**
  * The file a read serves, from an image the viewer read under I. `phone`
  * for an image with no phone file is its full file, which is then at most
- * 1,024 px (section 5.3).
+ * 1,024 px (section 5.3). Every image has a small file
+ * (docs/design/m4b-covers.md, section 1, D-261211-106).
  */
 export function imagePath(dir: string, image: ReadableImage, size: ImageSize): string {
   return filePath(dir, image, size === "phone" && !image.phone ? "full" : size);
 }
 
-/** Where an image's files live, for the writers alone: an upload placing them, and later the mover, the trash and the orphan sweep. */
-export function storedImagePaths(dir: string, image: StoredImage): { full: string; phone: string | null } {
-  return { full: filePath(dir, image, "full"), phone: image.phone ? filePath(dir, image, "phone") : null };
+/**
+ * Where an image's files live, for the writers alone: an upload placing
+ * them, and later the mover, the trash and the orphan sweep. Every image
+ * has a small file beside its full one (docs/design/m4b-covers.md, section
+ * 1), so each of those takes it with the others.
+ */
+export function storedImagePaths(dir: string, image: StoredImage): { full: string; phone: string | null; small: string } {
+  return { full: filePath(dir, image, "full"), phone: image.phone ? filePath(dir, image, "phone") : null, small: filePath(dir, image, "small") };
 }
 
 /** The folder each running server writes its uploads and the decoder's outputs to, named at its start (section 1). */
@@ -93,7 +99,7 @@ export function instanceTmpDir(dir: string, instance: string): string {
 }
 
 /** The prefixes of the temporary files: an upload's body, a fetched body, and the decoder's PNG copy and outputs. */
-export type TempPrefix = "intake" | "fetch" | "copy" | "full" | "phone";
+export type TempPrefix = "intake" | "fetch" | "copy" | "full" | "phone" | "small";
 
 /** A fresh name in an instance's temporary folder. The caller deletes the file when done. */
 export function tempFile(tmpDir: string, prefix: TempPrefix): string {

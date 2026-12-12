@@ -3,11 +3,13 @@ import { BODY_MAX_BYTES, checkBody } from "#shared/editor/check.ts";
 import { SAVE_REQUEST_MAX_BYTES, SaveBodyRequest, type SaveBodyAnswer } from "#shared/editor/save.ts";
 import {
   ChangeTypeBody,
+  CoverBody,
   MatchBody,
   NewPageBody,
   PAGE_SESSION_HEADER,
   PageListQuery,
   PropertiesBody,
+  type CoverAnswer,
   type LinkedFromAnswer,
   type LinkMap,
   type MatchAnswer,
@@ -22,10 +24,11 @@ import { requireMember } from "../campaigns/membership.ts";
 import { isUuid, withScope } from "../campaigns/scope.ts";
 import type { FreeDisk } from "../disk.ts";
 import { isDataError, saveBody } from "../pages/body.ts";
+import { coverWrite, setCover } from "../pages/cover.ts";
 import { duplicatePage } from "../pages/duplicate.ts";
 import { retryIfLinksMoved } from "../pages/links.ts";
 import { changeType, createPage, retryIfRoleMoved, setProperties, type PageDeps } from "../pages/pages.ts";
-import { projectImages, projectLinkedFrom, projectLinks, projectList, projectMatches, projectPage, projectPreview, projectProperties } from "../pages/project.ts";
+import { projectCoverAnswer, projectImages, projectLinkedFrom, projectLinks, projectList, projectMatches, projectPage, projectPreview, projectProperties } from "../pages/project.ts";
 import { PageWrites } from "../pages/writes.ts";
 import { registerAudienceRoutes } from "./audiences.ts";
 import type { AuthDeps } from "./deps.ts";
@@ -36,9 +39,10 @@ import { registerTrashRoutes } from "./trash.ts";
 /**
  * Pages (docs/design/m3-pages.md, sections 4, 5.2, 5.3, 5.5, 5.7 to 5.9):
  * a type's list, a new page, one page, a writer's changes to its body, its
- * properties and its type, a copy of a page (docs/design/m4-audiences.md,
- * section 5.6), and the page menu's matches, a page's preview and its
- * Linked from. Every route first checks that the request
+ * properties, its type and its cover (docs/design/m4b-covers.md, section
+ * 5.1), a copy of a page (docs/design/m4-audiences.md, section 5.6), and
+ * the page menu's matches, a page's preview and its Linked from. Every
+ * route first checks that the request
  * names the session its cookie does (`409 session_changed`, D-261202-34),
  * then runs in one `withScope()` transaction in campaign
  * scope, reads start with `requireMember()`, and writes with
@@ -197,6 +201,23 @@ export async function registerPageRoutes(app: FastifyInstance, deps: AuthDeps, o
       return withScope(pool, actor, async (tx) => {
         await setProperties(tx, pageDeps, actor, pageId, input);
         return readBack(await projectProperties(tx, actor.campaign, pageId));
+      });
+    });
+
+    // A page's cover (docs/design/m4b-covers.md, section 5.1): the path's IDs, then the body, then the write, against
+    // page:writes as every route that writes a page. A change logs the image's ID alone, null when removed, never its
+    // point or its description, and a write that changed nothing logs nothing.
+    r.post("/api/campaigns/:id/pages/:pageId/cover", async (req): Promise<CoverAnswer> => {
+      const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
+      const actor = actorOf(session.accountId, req);
+      const pageId = pageIdOf(req);
+      const input = parseBody(CoverBody, req.body);
+      writes.take(session.sessionId, req.log);
+      const cover = input.cover === null ? null : coverWrite(input.cover);
+      return withScope(pool, actor, async (tx) => {
+        const changed = await setCover(tx, pageDeps, actor, pageId, cover);
+        if (changed) afterCommit(tx, () => req.log.info({ campaignId: actor.campaign, pageId, accountId: actor.account, imageId: cover?.image ?? null }, "page cover changed"));
+        return readBack(await projectCoverAnswer(tx, actor.campaign, pageId));
       });
     });
 

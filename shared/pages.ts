@@ -323,8 +323,25 @@ export const HISTORY_MAX = 500;
 /** A field's stored value, as its kind shapes it. */
 export type FieldValue = string | number | string[] | Array<{ link: string; text: string }>;
 
-/** An attached link's target as the reader may read it (section 4's link map). */
-export type LinkTarget = { pageId: string; title: string; type: PageType; status: string | null; part: string };
+/**
+ * A page's cover as the page answer carries it (docs/design/m4b-covers.md,
+ * section 4): its image's ID, the full file's size and whether a phone
+ * file sits beside it, so the header knows its frame before the picture
+ * loads, the focal point, `x` across and `y` down, each from 0 to 1, and
+ * its description, `""` for a decorative cover.
+ */
+export type PageCover = { id: string; width: number; height: number; phone: boolean; x: number; y: number; description: string };
+
+/**
+ * A page's cover as every list carries it (docs/design/m4b-covers.md,
+ * section 4): its image's ID, the full file's size and the focal point.
+ * Lists draw the small file, which every image has, and say nothing of the
+ * picture in words, since the page's name stands beside it.
+ */
+export type ListCover = { id: string; width: number; height: number; x: number; y: number };
+
+/** An attached link's target as the reader may read it (section 4's link map), with its cover for a mention's or a chip's avatar. */
+export type LinkTarget = { pageId: string; title: string; type: PageType; status: string | null; part: string; cover: ListCover | null };
 
 /** `{handle: target}` for each attached handle of a page whose target the reader can read outside the trash. */
 export type LinkMap = Record<string, LinkTarget>;
@@ -365,13 +382,15 @@ export type Page = {
    * picture before its bytes come (docs/design/m4b-images.md, section 5.3).
    */
   images: PageImage[];
+  /** Its cover, or null, read through its use under the policies (docs/design/m4b-covers.md, section 5.2). */
+  cover: PageCover | null;
 };
 
 /** A page's properties, without its body, as the properties and type routes answer them. */
 export type PageProperties = Pick<Page, "id" | "type" | "title" | "fields" | "updatedAt">;
 
 /** A row of a type's list (section 5.9). `status` is the Status choice's key, which the list shows with its mark. */
-export type PageListRow = { id: string; title: string; type: PageType; status: string | null; otherName: string | null; updatedAt: string };
+export type PageListRow = { id: string; title: string; type: PageType; status: string | null; otherName: string | null; updatedAt: string; cover: ListCover | null };
 
 /** How many readable pages outside the trash each type has, `pageCounts` in the campaign's answer. */
 export type PageCounts = Record<PageType, number>;
@@ -494,7 +513,7 @@ export type MatchInput = z.input<typeof MatchBody>;
  * Status, and `name`, the Other name that matched when only one did, as
  * in "Mira Vell · also Harbormaster", else null.
  */
-export type MatchRow = { id: string; title: string; type: PageType; status: string | null; name: string | null };
+export type MatchRow = { id: string; title: string; type: PageType; status: string | null; name: string | null; cover: ListCover | null };
 
 /**
  * The match route's answer: the pages, and `exact`, whether any page it
@@ -514,7 +533,7 @@ export const LINKED_FROM_SENTENCES = 3;
  * sentence is one the page's budget had no room left for, shown by its
  * page alone.
  */
-export type LinkedFromRow = { pageId: string; title: string; type: PageType; status: string | null; sentence: string; at: number; length: number };
+export type LinkedFromRow = { pageId: string; title: string; type: PageType; status: string | null; sentence: string; at: number; length: number; cover: ListCover | null };
 
 /** `GET .../pages/:pageId/linked-from`: up to 3 links from each of up to 500 pages, by title, and how many more pages link here. */
 export type LinkedFromAnswer = { links: LinkedFromRow[]; more: number };
@@ -523,7 +542,7 @@ export type LinkedFromAnswer = { links: LinkedFromRow[]; more: number };
 export const PREVIEW_EXCERPT_MAX = 280;
 
 /** `GET .../pages/:pageId/preview`: a page as a hover card shows it, from the page as its reader may read it, never from an outside site (D-261202-23). */
-export type PagePreview = { title: string; type: PageType; status: string | null; otherNames: string[]; excerpt: string };
+export type PagePreview = { title: string; type: PageType; status: string | null; otherNames: string[]; excerpt: string; cover: ListCover | null };
 
 /** The longest sentence a link keeps for Linked from, in code points (section 5.7). */
 export const SENTENCE_MAX = 300;
@@ -543,4 +562,46 @@ export const PURGE_DAYS = 30;
  * while they are still a member of the campaign, else null for "a former
  * member", and when the purge deletes it for good. ISO 8601 times.
  */
-export type TrashRow = { id: string; title: string; type: PageType; trashedAt: string; trashedBy: string | null; purgeAt: string };
+export type TrashRow = { id: string; title: string; type: PageType; trashedAt: string; trashedBy: string | null; purgeAt: string; cover: ListCover | null };
+
+/** The focal point's precision: each number is stored in ten-thousandths, RaccoonVTT's crop precision (docs/design/m4b-covers.md, D-261211-102). */
+export const COVER_POINT_STEPS = 10_000;
+
+/** A new cover's focal point, the middle, as RaccoonVTT's `DEFAULT_CROP` starts a token's. */
+export const COVER_POINT_START = 0.5;
+
+/** One of the focal point's numbers as a request sends it, from 0 to 1, rounded to 4 places. */
+const CoverPoint = z
+  .number()
+  .min(0)
+  .max(1)
+  .transform((n) => Math.round(n * COVER_POINT_STEPS) / COVER_POINT_STEPS);
+
+/**
+ * A cover's description as a request sends it (docs/design/m4b-covers.md,
+ * section 1, D-261211-103): refused as an image node's `alt` is, so 0 to
+ * 300 code points on one line, with no control character, U+2028 or
+ * U+2029, and well formed, since the column stores what it is given. The
+ * sheet cleans what is typed or pasted with `cleanDescription()` first, so
+ * only a forged request meets the refusal. A ZWJ, a ZWNJ and a stray
+ * U+200B pass.
+ */
+const CoverDescription = z
+  .string()
+  .max(2 * IMAGE_ALT_MAX)
+  .regex(/^[^\p{Cc}\u2028\u2029]*$/u)
+  .refine((text) => storable(text) && [...text].length <= IMAGE_ALT_MAX, "at most 300 code points, well formed");
+
+/**
+ * `POST .../pages/:pageId/cover` (docs/design/m4b-covers.md, section 4):
+ * the cover to set, move or describe, an image of the page's own budget by
+ * its ID, a version 4 UUID in lower case as the server makes them, or null
+ * to remove it.
+ */
+export const CoverBody = z.object({
+  cover: z.union([z.null(), z.object({ image: z.string().regex(UUID_V4), x: CoverPoint, y: CoverPoint, description: CoverDescription })]),
+});
+export type CoverInput = z.input<typeof CoverBody>;
+
+/** The cover route's answer: the cover as the page answer carries it, or null, and the page's `updatedAt`, which a write that changed nothing keeps. */
+export type CoverAnswer = { cover: PageCover | null; updatedAt: string };

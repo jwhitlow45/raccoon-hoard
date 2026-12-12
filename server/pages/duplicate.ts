@@ -5,7 +5,7 @@ import { pageTitle, SENTENCES_MAX_BYTES, type MadeAudience } from "#shared/pages
 import { fieldOf, PAGE_TYPES } from "#shared/pageTypes.ts";
 import { enforceNamed, HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
-import { insertUses, lockImages } from "./images.ts";
+import { insertCover, insertUses, lockImages } from "./images.ts";
 import { LinksMoved } from "./links.ts";
 import { checkCap, DAY, insertNewPage, lockCap, newPagesKey, storeBytes, type PageDeps } from "./pages.ts";
 import { copySource, linkKey, WRITES_BY_ROLE, type PageCopySource } from "./project.ts";
@@ -20,10 +20,12 @@ import { lockWriter, refusedWrite, writerRole } from "./writer.ts";
  * cap, daily budget, byte budget and free-disk stop, for the copy's
  * audience. It carries the title with " (copy)", the type, the body and
  * the fields, every link under a new handle with a row of its own, a use
- * of each image its source uses, and nothing else: no readers, no history
- * and no detached links. A copy is always of its source's budget, so it
- * adds no image and its uses pass the budget's rule as its source's did
- * (docs/design/m4b-images.md, section 5.7, D-261206-17). A link
+ * of each image its source's body uses, its source's cover with its point
+ * and description (docs/design/m4b-covers.md, section 5.5, D-261211-112),
+ * and nothing else: no readers, no history and no detached links. A copy
+ * is always of its source's budget, so it adds no image and its uses pass
+ * the budget's rule as its source's did (docs/design/m4b-images.md,
+ * section 5.7, D-261206-17). A link
  * keeps its target only where the copier reads it, so a copy never points
  * at a page its maker cannot read, and a target deleted for good and one
  * hidden from the copier leave the same dead row.
@@ -103,7 +105,7 @@ export type PageCopy = { body: unknown; fields: Array<{ key: string; value: unkn
  * charged against the page's 128 KiB (docs/design/m3-pages.md, section
  * 5.7), so the copy's first save rewrites none of them.
  */
-export function buildCopy(source: Omit<PageCopySource, "title" | "images">, fresh: () => string = randomUUID): PageCopy {
+export function buildCopy(source: Omit<PageCopySource, "title" | "images" | "cover">, fresh: () => string = randomUUID): PageCopy {
   const targetOf = (part: string, old: string) => source.targets.get(linkKey(part, old)) ?? null;
   const links: CopiedLink[] = [];
   let left = SENTENCES_MAX_BYTES;
@@ -156,8 +158,9 @@ async function sourceOwner(tx: Queryable, campaignId: string, pageId: string): P
  * lock, the page `for share` under W, so its body, fields and links come
  * from one state while a save of it waits (section 6, rule 3), and a role
  * narrowed meanwhile misses it and answers as `refusedWrite()` reads it,
- * then the page in the trash, the count, the copy, its uses, each image
- * locked in ID order before any use is written, and its bytes. The copy
+ * then the page in the trash, the count, the copy, its uses and its cover,
+ * each image, the cover's among them, locked in ID order in one call before
+ * any use is written, and its bytes. The copy
  * of a DM page is the DMs' (`dms`), and of an only-me page the same owner's
  * (`author`), a promoted DM's included (OPUS-17, D-261206-45). Returns the
  * copy's ID and audience.
@@ -185,8 +188,10 @@ export async function duplicatePage(tx: Queryable, deps: PageDeps, actor: Actor,
     if (put.rowCount !== 1) throw new Error("a copied field was not stored");
   }
   await insertCopiedLinks(tx, actor.campaign, copyId, copy.links);
-  await lockImages(tx, source.images);
+  await lockImages(tx, source.cover === null ? source.images : [...source.images, source.cover.image]);
   await insertUses(tx, actor.campaign, copyId, source.images);
+  // The cover is a row of its own, so the copy keeps it once, whether its image is also in the body or not.
+  if (source.cover !== null) await insertCover(tx, actor.campaign, copyId, source.cover);
   await storeBytes(tx, deps, actor.campaign, { id: copyId, ownerId, textBytes: 0 });
   return { pageId: copyId, audience };
 }

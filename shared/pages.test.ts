@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { AudienceBody, cleanDescription, cleanTitle, fieldValue, IMAGE_ALT_MAX, isRealDate, keptFields, matchKey, nameKeys, narrows, NewPageBody, pageTitle, pageTitleProblem, PropertiesBody, textFieldProblem, widens, type AudienceIds } from "./pages.ts";
+import { AudienceBody, cleanDescription, cleanTitle, CoverBody, fieldValue, IMAGE_ALT_MAX, isRealDate, keptFields, matchKey, nameKeys, narrows, NewPageBody, pageTitle, pageTitleProblem, PropertiesBody, textFieldProblem, widens, type AudienceIds } from "./pages.ts";
 import { fieldOf } from "./pageTypes.ts";
 
 /** Titles, names, keys and field values (docs/design/m3-pages.md, section 1, Appendix A and Appendix B, and section 12's Titles and keys and Types and fields rows). */
@@ -188,5 +188,44 @@ describe("audiences (docs/design/m4-audiences.md, section 5.2)", () => {
       assert.equal(AudienceBody.safeParse(body).success, false, JSON.stringify(body).slice(0, 80));
     }
     assert.equal(AudienceBody.safeParse({ audience: "chosen", readers: Array(500).fill(id) }).success, true);
+  });
+});
+
+describe("the cover route's body (docs/design/m4b-covers.md, sections 1 and 5.1)", () => {
+  const image = "3f2c1b0a-9d8e-4c7b-a6f5-e4d3c2b1a098";
+  const parsed = (cover: unknown) => CoverBody.safeParse({ cover });
+
+  test("takes an image by its lower-case version 4 ID, a point from 0 to 1 rounded to 4 places, and a description, or null", () => {
+    assert.deepEqual(CoverBody.parse({ cover: { image, x: 0.123456, y: 0.99996, description: "Mira at the docks" } }), { cover: { image, x: 0.1235, y: 1, description: "Mira at the docks" } });
+    assert.deepEqual(CoverBody.parse({ cover: { image, x: 0, y: 1, description: "" } }), { cover: { image, x: 0, y: 1, description: "" } }, "the edges, and a decorative cover");
+    assert.deepEqual(CoverBody.parse({ cover: null }), { cover: null });
+  });
+
+  test("refuses a point outside 0 to 1, an ID that is no lower-case version 4 UUID, and no cover at all", () => {
+    for (const cover of [
+      { image, x: -0.0001, y: 0.5, description: "" },
+      { image, x: 0.5, y: 1.0001, description: "" },
+      { image, x: "0.5", y: 0.5, description: "" },
+      { image, x: Number.NaN, y: 0.5, description: "" },
+      { image: image.toUpperCase(), x: 0.5, y: 0.5, description: "" },
+      { image: "3f2c1b0a-9d8e-1c7b-a6f5-e4d3c2b1a098", x: 0.5, y: 0.5, description: "" },
+      { image: "not-an-id", x: 0.5, y: 0.5, description: "" },
+      { x: 0.5, y: 0.5, description: "" },
+      { image, x: 0.5, y: 0.5 },
+      undefined,
+    ]) {
+      assert.equal(parsed(cover).success, false, JSON.stringify(cover));
+    }
+  });
+
+  test("refuses a description an image node's alt would refuse, and keeps one it would keep as sent", () => {
+    for (const description of ["x".repeat(IMAGE_ALT_MAX + 1), "🗝".repeat(IMAGE_ALT_MAX + 1), "a\u0007b", "line\nbreak", "a\u2028b", "a\u2029b", "nul\u0000", "half \ud83d"]) {
+      assert.equal(parsed({ image, x: 0.5, y: 0.5, description }).success, false, JSON.stringify(description));
+    }
+    for (const description of ["👩‍👩‍👧 a family", "a\u200cb", "a\u200bb", "\u200eLTR", "x".repeat(IMAGE_ALT_MAX), "🗝".repeat(IMAGE_ALT_MAX)]) {
+      const out = parsed({ image, x: 0.5, y: 0.5, description });
+      assert.ok(out.success, JSON.stringify(description));
+      assert.equal(out.data.cover?.description, description);
+    }
   });
 });

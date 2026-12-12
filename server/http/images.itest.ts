@@ -17,7 +17,7 @@ import { buildApp, REQUEST_TIMEOUT_MS } from "../app.ts";
 import { SessionStore } from "../auth/sessions.ts";
 import { withTx } from "../auth/tx.ts";
 import { loadConfig } from "../config.ts";
-import { countedBytes } from "../images/budget.ts";
+import { countedBytes, PIPELINE } from "../images/budget.ts";
 import { Decoder } from "../images/decode.ts";
 import { ImageError } from "../images/errors.ts";
 import { WindowLimiter } from "../images/limits.ts";
@@ -162,8 +162,9 @@ describe("uploads", () => {
     assert.equal(row.created_by, w.dm.id);
     assert.deepEqual(row.sha256, createHash("sha256").update(bytes).digest(), "the digest of the bytes received");
     const paths = storedImagePaths(imageDir, { campaignId: w.campaign, id: facts.id, pipeline: row.pipeline, phone: true });
-    assert.ok(existsSync(paths.full) && existsSync(paths.phone!));
-    assert.equal(row.bytes, countedBytes(statSync(paths.full).size, statSync(paths.phone!).size));
+    assert.ok(existsSync(paths.full) && existsSync(paths.phone!) && existsSync(paths.small), "three files, the small one among them (docs/design/m4b-covers.md, section 1)");
+    assert.equal(row.pipeline, PIPELINE);
+    assert.equal(row.bytes, countedBytes(statSync(paths.full).size, statSync(paths.phone!).size, statSync(paths.small).size));
     const budget = await owner.query("select bytes from image_bytes where campaign_id = $1 and owner_id is null", [w.campaign]);
     assert.equal(Number(budget.rows[0].bytes), row.bytes);
     canaries.push(createHash("sha256").update(bytes).digest("hex"), paths.full);
@@ -482,7 +483,7 @@ describe("serving", () => {
     const w = await served();
     const res = await image(w.dm, w.campaign, w.dmImage);
     ok(res, "the full file");
-    const file = readFileSync(storedImagePaths(imageDir, { campaignId: w.campaign, id: w.dmImage, pipeline: 1, phone: true }).full);
+    const file = readFileSync(storedImagePaths(imageDir, { campaignId: w.campaign, id: w.dmImage, pipeline: PIPELINE, phone: true }).full);
     assert.deepEqual(res.rawPayload, file);
     assert.equal(res.headers["content-type"], "image/webp");
     assert.equal(res.headers["x-content-type-options"], "nosniff");
@@ -500,6 +501,20 @@ describe("serving", () => {
     assert.ok(phone.rawPayload.length < res.rawPayload.length);
     const fallback = await image(w.dm, w.campaign, w.smallImage, "phone");
     assert.deepEqual(fallback.rawPayload, (await image(w.dm, w.campaign, w.smallImage)).rawPayload, "no phone file serves the full one");
+    // The small file every image has, for lists (docs/design/m4b-covers.md, sections 1 and 4), with the same headers.
+    for (const id of [w.dmImage, w.smallImage]) {
+      const small = await image(w.dm, w.campaign, id, "small");
+      ok(small, "the small file");
+      const stored = readFileSync(storedImagePaths(imageDir, { campaignId: w.campaign, id, pipeline: PIPELINE, phone: id === w.dmImage }).small);
+      assert.deepEqual(small.rawPayload, stored);
+      for (const h of ["content-type", "x-content-type-options", "cross-origin-resource-policy", "content-security-policy", "cache-control", "vary"]) assert.equal(small.headers[h], res.headers[h], h);
+      assert.equal(small.headers["content-length"], String(stored.length));
+      const smallHead = await call("HEAD", `/api/campaigns/${w.campaign}/images/${id}/small`, { who: w.dm });
+      assert.equal(smallHead.statusCode, 200);
+      assert.equal(smallHead.headers["content-length"], String(stored.length));
+    }
+    const small = await image(w.dm, w.campaign, w.dmImage, "small");
+    assert.ok(small.rawPayload.length < phone.rawPayload.length, "smaller than the phone file");
   });
 
   test("every miss answers the same 404, status, headers and body, and a row without its file is logged", async () => {
@@ -509,14 +524,20 @@ describe("serving", () => {
     const misses: Array<[string, LightMyRequestResponse]> = [
       ["the DMs' image unused, to a Player", await image(w.player, w.campaign, w.dmImage)],
       ["a bad size", await image(w.player, w.campaign, w.ownImage, "thumb")],
+      ["a size in another case", await image(w.player, w.campaign, w.ownImage, "Small")],
+      ["the DMs' image unused, to a Player, in its small file", await image(w.player, w.campaign, w.dmImage, "small")],
       ["an ID that is no UUID", await image(w.player, w.campaign, "not-an-id")],
       ["another campaign's image", await image(w.player, w.campaign, other.dmImage)],
       ["another campaign's image by its own path", await image(w.player, other.campaign, other.dmImage)],
     ];
     const missing = await upload(w.player, w.campaign, w.ownPage, await picture());
     const missingId = missing.json<{ image: { id: string } }>().image.id;
-    unlinkSync(storedImagePaths(imageDir, { campaignId: w.campaign, id: missingId, pipeline: 1, phone: false }).full);
+    const missingSmall = await upload(w.player, w.campaign, w.ownPage, await picture());
+    const missingSmallId = missingSmall.json<{ image: { id: string } }>().image.id;
+    unlinkSync(storedImagePaths(imageDir, { campaignId: w.campaign, id: missingId, pipeline: PIPELINE, phone: false }).full);
+    unlinkSync(storedImagePaths(imageDir, { campaignId: w.campaign, id: missingSmallId, pipeline: PIPELINE, phone: false }).small);
     misses.push(["a row whose file is gone", await image(w.player, w.campaign, missingId)]);
+    misses.push(["a row whose small file is gone", await image(w.player, w.campaign, missingSmallId, "small")]);
     const strip = (r: LightMyRequestResponse) => ({ status: r.statusCode, body: r.body, headers: { ...r.headers, date: undefined } });
     for (const [why, res] of misses) assert.deepEqual(strip(res), strip(reference), why);
     assert.equal(reference.statusCode, 404);

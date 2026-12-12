@@ -16,14 +16,18 @@ import { insertAccount, insertImage, insertPage, insertUse, ownerPool, prepareTe
  * with and without a preview, and compared with a model of I and the
  * write policies (docs/design/m4b-images.md, sections 1, 2, 5.9 and 6, and
  * section 12's Image access row). Images and uses are seeded as the
- * owner. Its invariants:
+ * owner. Grown to covers (docs/design/m4b-covers.md, sections 1 and 2, and
+ * section 12's Image access row): random covers, at most one a page, each
+ * of an image of its page's own budget, set, moved and removed by the
+ * owner between checks, are uses of part `cover` that I, the reads and the
+ * write policies take as they take a body's. Its invariants:
  *
- * - **I:** a scope reads an image only in its own campaign: as a DM every image of the DMs' budget, as its owner an image of their own budget while a member of any role, and an image any page it reads under R uses. A preview reads as the Player or the party a DM of the scope's campaign names, never the DMs' budget or anyone's own.
- * - **A use** reads under its page's R, and a budget's row only by its writers, as `page_bytes` is read.
- * - **Writes:** an image goes in only as its budget's writer in an open campaign, the DMs' for a DM and one's own for a DM or Player who owns an only-me page there. A use goes in only on a page its writer writes, of an image of that page's own budget, and goes out only from such a page.
+ * - **I:** a scope reads an image only in its own campaign: as a DM every image of the DMs' budget, as its owner an image of their own budget while a member of any role, and an image any page it reads under R uses, in its body or as its cover. A preview reads as the Player or the party a DM of the scope's campaign names, never the DMs' budget or anyone's own.
+ * - **A use** reads under its page's R, a cover with its point and description, and a budget's row only by its writers, as `page_bytes` is read.
+ * - **Writes:** an image goes in only as its budget's writer in an open campaign, the DMs' for a DM and one's own for a DM or Player who owns an only-me page there. A use or a cover goes in only on a page its writer writes, of an image of that page's own budget, a second cover on a page meets the unique index, both go out only from such a page, and no one updates either.
  * - **The definers** answer as the policies: `hoard_image_in_budget()` true exactly where a use's insert passes the policy, and `hoard_lock_images()` locking the images of budgets the actor writes.
  * - **Departures:** a member who leaves or is removed keeps their images while their departure lasts, a purge after a freed seat deletes them with the departure's last page, a rejoin after a freed seat deletes them, and an account's deletion deletes them.
- * - **Counts:** after every step each budget's row holds the sum of its images' counted bytes, each image's `uses` its rows with `unused_since` set exactly when there are none, no use joins two budgets, and the stored images and uses are the model's.
+ * - **Counts:** after every step each budget's row holds the sum of its images' counted bytes, each image's `uses` its rows of both parts with `unused_since` set exactly when there are none, no use or cover joins two budgets, no page holds two covers, and the stored images, uses and covers are the model's.
  */
 
 const { seed, runs } = runSettings(process.env);
@@ -55,8 +59,10 @@ const sorted = (ids: string[]) => [...ids].sort();
 
 type Page = { id: string; owner: number | null; audience: Audience; readers: number[]; trashed: boolean };
 type Image = { id: string; owner: number | null; uses: Set<string> };
+/** A page's cover: its image, its point in ten-thousandths and its description (docs/design/m4b-covers.md, section 1). */
+type Cover = { image: string; x: number; y: number; description: string };
 type Departure = { freed: boolean };
-type Model = { id: string; link: Buffer; roles: Array<Role | null>; archived: boolean; pages: Page[]; images: Image[]; departures: Map<number, Departure> };
+type Model = { id: string; link: Buffer; roles: Array<Role | null>; archived: boolean; pages: Page[]; images: Image[]; covers: Map<string, Cover>; departures: Map<number, Departure> };
 type World = { accounts: string[]; deleted: Set<number>; models: Model[] };
 type Preview = number | "party" | null;
 
@@ -69,6 +75,10 @@ const pageShape = fc.record({
 });
 /** An image: the DMs' or an account's own budget by place, and the pages of its budget that use it, by place among them. */
 const imageShape = fc.record({ owner: fc.option(fc.nat({ max: ACCOUNTS - 1 }), { nil: null }), uses: fc.array(fc.nat(), { maxLength: 3 }) });
+/** Descriptions a cover holds: decorative, plain and with bytes past its code points. */
+const DESCRIPTIONS = ["", "Mira at the docks", "Saltmère 🗝"];
+/** A cover: a page by place, an image of the page's own budget by place among them, a point and a description. */
+const coverShape = fc.record({ page: fc.nat(), image: fc.nat(), x: fc.nat({ max: 10_000 }), y: fc.nat({ max: 10_000 }), description: fc.constantFrom(...DESCRIPTIONS) });
 const campaignShape = fc
   .record({
     roles: fc.array(fc.option(fc.constantFrom(...ROLES), { nil: null }), { minLength: ACCOUNTS, maxLength: ACCOUNTS }),
@@ -76,6 +86,7 @@ const campaignShape = fc
     archived: fc.boolean(),
     pages: fc.array(pageShape, { maxLength: 6 }),
     images: fc.array(imageShape, { maxLength: 5 }),
+    covers: fc.array(coverShape, { maxLength: 3 }),
   })
   .map((shape) => {
     shape.roles[shape.firstDm] = "dm";
@@ -97,6 +108,7 @@ const stepShape = fc.oneof(
   fc.record({ kind: fc.constant("archive" as const), campaign: fc.nat() }),
   fc.record({ kind: fc.constant("image" as const), campaign: fc.nat(), owner: fc.option(fc.nat({ max: ACCOUNTS - 1 }), { nil: null }) }),
   fc.record({ kind: fc.constant("use" as const), campaign: fc.nat(), image: fc.nat(), page: fc.nat(), drop: fc.boolean() }),
+  fc.record({ kind: fc.constant("cover" as const), campaign: fc.nat(), drop: fc.boolean(), cover: coverShape }),
   { arbitrary: fc.record({ kind: fc.constant("check" as const), actor: fc.nat({ max: ACCOUNTS - 1 }), campaign: fc.nat(), preview: previewShape, page: fc.nat(), image: fc.nat() }), weight: 4 },
 );
 
@@ -126,6 +138,12 @@ const DEPARTED_EXAMPLE: [CampaignShape[], Step[]] = [
         { owner: null, uses: [0] },
         { owner: 2, uses: [0] },
       ],
+      // The Player's unused image as her page's cover, and the DMs' image as the party page's, so the departure and the
+      // purge take a cover with its page and her images, and the party page's stays.
+      covers: [
+        { page: 0, image: 1, x: 2500, y: 7500, description: "Mira at the docks" },
+        { page: 1, image: 0, x: 0, y: 10_000, description: "Saltmère 🗝" },
+      ],
     },
   ],
   [
@@ -144,6 +162,9 @@ const DEPARTED_EXAMPLE: [CampaignShape[], Step[]] = [
   ],
 ];
 
+/** How often the checks met each cover case, so a run that never reached one fails rather than passing on nothing. */
+const reached = { coverRead: 0, coverHidden: 0, coverMade: 0, coverRefused: 0, secondCover: 0 };
+
 const players = (roles: Array<Role | null>, picks: boolean[]) => picks.flatMap((on, i) => (on && roles[i] === "player" ? [i] : []));
 
 /** The viewer the policies read for: the actor with no preview, or a DM's Player or party, else no one (m4-audiences.md, D-261206-13). */
@@ -156,6 +177,9 @@ function viewerOf(m: Model, actor: number, preview: Preview): { role: Role | nul
   return { role: null, id: null };
 }
 
+/** The covers of a campaign's pages, each with its page's ID, in one string a stored row also gives. */
+const coverLine = (pageId: string, c: Cover) => `${pageId} ${c.image} ${c.x} ${c.y} ${c.description}`;
+
 /** R, milestone 4's read of a page. */
 function readable(m: Model, actor: number, p: Page, preview: Preview): boolean {
   const v = viewerOf(m, actor, preview);
@@ -165,11 +189,11 @@ function readable(m: Model, actor: number, p: Page, preview: Preview): boolean {
   return (p.audience === "party" && (v.role === "player" || v.role === "viewer")) || (p.audience === "chosen" && v.role === "player" && v.id !== null && p.readers.includes(v.id));
 }
 
-/** I (section 2): the budget's writers as O reads them, or a page R admits that uses the image. */
+/** I (section 2): the budget's writers as O reads them, or a page R admits that uses the image, in its body or as its cover. */
 function readsImage(m: Model, actor: number, image: Image, preview: Preview): boolean {
   if (image.owner === null && viewerOf(m, actor, preview).role === "dm") return true;
   if (image.owner === actor && preview === null && m.roles[actor] !== null) return true;
-  return m.pages.some((p) => image.uses.has(p.id) && readable(m, actor, p, preview));
+  return m.pages.some((p) => (image.uses.has(p.id) || m.covers.get(p.id)?.image === image.id) && readable(m, actor, p, preview));
 }
 
 /** Whether the actor may write: a DM or Player of an open campaign (`hoard_can_write()`). */
@@ -192,11 +216,35 @@ function forget(m: Model, account: number): void {
   }
 }
 
-/** Takes pages and images out of the model, with every use of or by them. */
+/** Takes pages out of the model, with every use and cover of them. */
 function dropPages(m: Model, gone: (p: Page) => boolean): void {
   const ids = new Set(m.pages.filter(gone).map((p) => p.id));
   m.pages = m.pages.filter((p) => !ids.has(p.id));
   for (const image of m.images) for (const id of ids) image.uses.delete(id);
+  for (const id of ids) m.covers.delete(id);
+}
+
+/** Takes images out of the model, with every cover of them, as their rows' cascade takes their uses. */
+function keepImages(m: Model, kept: (image: Image) => boolean): void {
+  m.images = m.images.filter(kept);
+  const ids = new Set(m.images.map((i) => i.id));
+  for (const [page, c] of m.covers) if (!ids.has(c.image)) m.covers.delete(page);
+}
+
+/** A cover's row, as the owner, as the cover route would leave it. */
+async function insertCover(m: Model, pageId: string, c: Cover): Promise<void> {
+  await owner.query("insert into asset_uses (campaign_id, page_id, part, asset_id, focus_x, focus_y, description) values ($1, $2, 'cover', $3, $4, $5, $6)", [m.id, pageId, c.image, c.x, c.y, c.description]);
+  m.covers.set(pageId, c);
+}
+
+/** A cover shape's page and image, the image of the page's own budget, or null when there is none to pick. */
+function pickCover(m: Model, shape: Shape<typeof coverShape>): { page: Page; cover: Cover } | null {
+  const page = m.pages[shape.page % Math.max(1, m.pages.length)];
+  if (!page) return null;
+  const budget = m.images.filter((i) => i.owner === page.owner);
+  const image = budget[shape.image % Math.max(1, budget.length)];
+  if (!image) return null;
+  return { page, cover: { image: image.id, x: shape.x, y: shape.y, description: shape.description } };
 }
 
 /** Seeds the campaigns as the owner, each with a Player invite by link for the rejoins, and the model of each. */
@@ -208,7 +256,7 @@ async function seedWorld(world: World, shape: Array<Shape<typeof campaignShape>>
     for (const [i, role] of c.roles.entries()) if (role) await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, $3)", [id, world.accounts[i], role]);
     const link = randomBytes(32);
     await owner.query("insert into campaign_invites (id, campaign_id, created_by, role, token_hash, max_uses, expires_at) values ($1, $2, $3, 'player', $4, 50, now() + interval '7 days')", [randomUUID(), id, dm, sha256(link)]);
-    const m: Model = { id, link, roles: [...c.roles], archived: c.archived, pages: [], images: [], departures: new Map() };
+    const m: Model = { id, link, roles: [...c.roles], archived: c.archived, pages: [], images: [], covers: new Map(), departures: new Map() };
     for (const page of c.pages) {
       const readers = players(c.roles, page.readers);
       const audience: Audience = page.audience === "chosen" && readers.length === 0 ? "dms" : page.audience;
@@ -234,6 +282,10 @@ async function seedWorld(world: World, shape: Array<Shape<typeof campaignShape>>
           made.uses.add(p.id);
         }
       }
+    }
+    for (const shape of c.covers) {
+      const picked = pickCover(m, shape);
+      if (picked && !m.covers.has(picked.page.id)) await insertCover(m, picked.page.id, picked.cover);
     }
     world.models.push(m);
   }
@@ -264,7 +316,7 @@ function purgeModel(m: Model): void {
   const member = (a: number) => m.roles[a] !== null;
   dropPages(m, (p) => p.owner !== null && !member(p.owner) && m.departures.get(p.owner)?.freed === true);
   for (const [a, d] of m.departures) if (d.freed && !m.pages.some((p) => p.owner === a)) m.departures.delete(a);
-  m.images = m.images.filter((image) => image.owner === null || member(image.owner) || m.departures.has(image.owner));
+  keepImages(m, (image) => image.owner === null || member(image.owner) || m.departures.has(image.owner));
 }
 
 test("every scope reads exactly the images, uses and budgets I and the read policies admit, previews included, writes only what the write policies admit, and every count holds after each step", { timeout: 600_000 }, async () => {
@@ -289,7 +341,7 @@ test("every scope reads exactly the images, uses and budgets I and the read poli
             m.roles[step.account] = null;
             m.departures.delete(step.account);
             dropPages(m, (p) => p.owner === step.account);
-            m.images = m.images.filter((image) => image.owner !== step.account);
+            keepImages(m, (image) => image.owner !== step.account);
           }
         } else if (step.kind === "check") {
           if (world.deleted.has(step.actor)) continue;
@@ -316,7 +368,7 @@ test("every scope reads exactly the images, uses and budgets I and the read poli
             assert.equal(joined.length, 1, `account ${step.account} rejoins`);
             if (m.departures.get(step.account)?.freed) {
               dropPages(m, (p) => p.owner === step.account);
-              m.images = m.images.filter((image) => image.owner !== step.account);
+              keepImages(m, (image) => image.owner !== step.account);
             }
             m.departures.delete(step.account);
             m.roles[step.account] = "player";
@@ -336,6 +388,17 @@ test("every scope reads exactly the images, uses and budgets I and the read poli
           } else if (step.kind === "archive") {
             m.archived = !m.archived;
             await owner.query("update campaigns set archived_at = $2 where id = $1", [m.id, m.archived ? new Date() : null]);
+          } else if (step.kind === "cover") {
+            // Set, moved, described or removed by the owner, as the cover route's delete and insert leave it.
+            const picked = pickCover(m, step.cover);
+            if (!picked) continue;
+            const had = m.covers.has(picked.page.id);
+            if (step.drop && !had) continue;
+            if (had) {
+              await owner.query("delete from asset_uses where page_id = $1 and part = 'cover'", [picked.page.id]);
+              m.covers.delete(picked.page.id);
+            }
+            if (!step.drop) await insertCover(m, picked.page.id, picked.cover);
           } else if (step.kind === "image") {
             if (step.owner !== null && (world.deleted.has(step.owner) || m.roles[step.owner] === null)) continue;
             await addImageAsOwner(world, m, step.owner);
@@ -347,7 +410,7 @@ test("every scope reads exactly the images, uses and budgets I and the read poli
             if (!p) continue;
             if (step.drop) {
               if (!image.uses.has(p.id)) continue;
-              await owner.query("delete from asset_uses where page_id = $1 and asset_id = $2", [p.id, image.id]);
+              await owner.query("delete from asset_uses where page_id = $1 and part = 'body' and asset_id = $2", [p.id, image.id]);
               image.uses.delete(p.id);
             } else {
               if (image.uses.has(p.id)) continue;
@@ -361,6 +424,7 @@ test("every scope reads exactly the images, uses and budgets I and the read poli
     }),
     { seed, numRuns: runs ?? 60, examples: [DEPARTED_EXAMPLE] },
   );
+  for (const [kind, n] of Object.entries(reached)) assert.ok(n > 0, `no check reached ${kind}`);
 });
 
 /** The stored images, uses and budgets are the model's, every count holds, and no use joins two budgets. */
@@ -378,14 +442,21 @@ async function counts(world: World, label: string): Promise<void> {
       assert.equal(r.uses, r.rows, `uses of ${r.id} after ${label}`);
       assert.equal(r.unused, r.uses === 0, `unused_since of ${r.id} after ${label}`);
     }
-    const uses = await owner.query<{ page_id: string; asset_id: string }>("select page_id, asset_id from asset_uses where campaign_id = $1 order by 1, 2", [m.id]);
+    const uses = await owner.query<{ page_id: string; asset_id: string }>("select page_id, asset_id from asset_uses where campaign_id = $1 and part = 'body' order by 1, 2", [m.id]);
     assert.deepEqual(
       uses.rows.map((r) => `${r.page_id} ${r.asset_id}`),
       m.images.flatMap((i) => [...i.uses].map((p) => `${p} ${i.id}`)).sort(),
       `the uses of ${m.id} after ${label}`,
     );
+    const covers = await owner.query<{ line: string }>(
+      "select page_id || ' ' || asset_id || ' ' || focus_x || ' ' || focus_y || ' ' || description as line from asset_uses where campaign_id = $1 and part = 'cover' order by 1",
+      [m.id],
+    );
+    assert.deepEqual(covers.rows.map((r) => r.line), [...m.covers].map(([p, c]) => coverLine(p, c)).sort(), `the covers of ${m.id} after ${label}`);
+    const twice = await owner.query("select page_id from asset_uses where campaign_id = $1 and part = 'cover' group by page_id having count(*) > 1", [m.id]);
+    assert.equal(twice.rowCount, 0, `a page holds two covers after ${label}`);
     const across = await owner.query("select 1 from asset_uses u join pages p on p.id = u.page_id join assets a on a.id = u.asset_id where u.campaign_id = $1 and p.owner_id is distinct from a.owner_id", [m.id]);
-    assert.equal(across.rowCount, 0, `a use joins two budgets after ${label}`);
+    assert.equal(across.rowCount, 0, `a use or a cover joins two budgets after ${label}`);
     const budgets = await owner.query<{ owner_id: string | null; bytes: string; summed: string }>(
       `select b.owner_id, b.bytes, coalesce((select sum(a.bytes) from assets a where a.campaign_id = b.campaign_id and a.owner_id is not distinct from b.owner_id), 0) as summed
          from image_bytes b where b.campaign_id = $1`,
@@ -410,13 +481,22 @@ async function check(world: World, m: Model, step: { actor: number; preview: Pre
     .map((r) => r.owner_id ?? "dms")
     .sort();
   const wantImages = sorted(m.images.filter((i) => readsImage(m, actor, i, preview)).map((i) => i.id));
-  const wantUses = m.images.flatMap((i) => [...i.uses].filter((pid) => readable(m, actor, m.pages.find((p) => p.id === pid)!, preview)).map((pid) => `${pid} ${i.id}`)).sort();
+  const reads = (pid: string) => readable(m, actor, m.pages.find((p) => p.id === pid)!, preview);
+  const wantUses = [
+    ...m.images.flatMap((i) => [...i.uses].filter(reads).map((pid) => `${pid} body ${i.id}`)),
+    ...[...m.covers].filter(([pid]) => reads(pid)).map(([pid, c]) => `${pid} cover ${c.image}`),
+  ].sort();
+  const wantCovers = [...m.covers].filter(([pid]) => reads(pid)).map(([pid, c]) => coverLine(pid, c)).sort();
+  if (wantCovers.length > 0) reached.coverRead++;
+  if (wantCovers.length < m.covers.size) reached.coverHidden++;
 
   const rollback = new Error("roll back");
   await withScope(app, { account: accounts[actor]!, campaign: m.id }, async (tx) => {
     if (preview !== null) await tx.query("select set_config('hoard.preview', $1, true)", [preview === "party" ? "party" : accounts[preview]]);
     assert.deepEqual(sorted((await tx.query<{ id: string }>("select id from assets")).rows.map((r) => r.id)), wantImages, `images read ${label}`);
-    assert.deepEqual((await tx.query<{ u: string }>("select page_id || ' ' || asset_id as u from asset_uses")).rows.map((r) => r.u).sort(), wantUses, `uses read ${label}`);
+    assert.deepEqual((await tx.query<{ u: string }>("select page_id || ' ' || part || ' ' || asset_id as u from asset_uses")).rows.map((r) => r.u).sort(), wantUses, `uses read ${label}`);
+    const covers = await tx.query<{ line: string }>("select page_id || ' ' || asset_id || ' ' || focus_x || ' ' || focus_y || ' ' || description as line from asset_uses where part = 'cover'");
+    assert.deepEqual(covers.rows.map((r) => r.line).sort(), wantCovers, `covers read with their points and descriptions ${label}`);
     assert.deepEqual((await tx.query<{ o: string }>("select coalesce(owner_id::text, 'dms') as o from image_bytes")).rows.map((r) => r.o).sort(), wantBudgets, `budgets read ${label}`);
     // A preview's writes are its read-only transaction's to refuse, so writes are checked without one, the definers' guard aside.
     const lockable = m.images.filter((i) => preview === null && writesBudget(m, actor, i.owner)).length;
@@ -455,9 +535,21 @@ async function check(world: World, m: Model, step: { actor: number; preview: Pre
       assert.equal(inBudget, writesBudget(m, actor, page.owner) && image.owner === page.owner, `hoard_image_in_budget ${label}`);
       const want = !allowed ? "refused" : image.uses.has(page.id) ? "23505" : 1;
       assert.equal(await attempt("insert into asset_uses (campaign_id, page_id, asset_id) values ($1, $2, $3)", [m.id, page.id, image.id]), want, `a use made ${label}`);
+      // The same image as the page's cover: the same policy, and the unique index for a page that holds one.
+      const wantCover = !allowed ? "refused" : m.covers.has(page.id) ? "23505" : 1;
+      reached[wantCover === "refused" ? "coverRefused" : wantCover === 1 ? "coverMade" : "secondCover"]++;
+      assert.equal(
+        await attempt("insert into asset_uses (campaign_id, page_id, part, asset_id, focus_x, focus_y, description) values ($1, $2, 'cover', $3, 5000, 5000, '')", [m.id, page.id, image.id]),
+        wantCover,
+        `a cover made ${label}`,
+      );
     }
-    const written = m.images.reduce((n, i) => n + [...i.uses].filter((pid) => writesBudget(m, actor, m.pages.find((p) => p.id === pid)!.owner)).length, 0);
-    assert.equal(await attempt("delete from asset_uses", []), written, `uses deleted ${label}`);
+    // No one updates a use or a cover, so a move replaces the row (docs/design/m4b-covers.md, section 2).
+    assert.equal(await attempt("update asset_uses set focus_x = 0", []), "no privilege", `a cover moved in place ${label}`);
+    const written =
+      m.images.reduce((n, i) => n + [...i.uses].filter((pid) => writesBudget(m, actor, m.pages.find((p) => p.id === pid)!.owner)).length, 0) +
+      [...m.covers.keys()].filter((pid) => writesBudget(m, actor, m.pages.find((p) => p.id === pid)!.owner)).length;
+    assert.equal(await attempt("delete from asset_uses", []), written, `uses and covers deleted ${label}`);
     throw rollback;
   }).catch((err: unknown) => {
     if (err !== rollback) throw err;

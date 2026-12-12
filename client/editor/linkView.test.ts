@@ -16,7 +16,7 @@ const B = "0e6f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b";
 const C = "c1d2e3f4-a5b6-4c7d-9e8f-0a1b2c3d4e5f";
 const PAGE = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
 const body = (...handles: string[]) => ({ type: "doc", content: [{ type: "paragraph", content: handles.map((link) => ({ type: "pageMention", attrs: { link, text: "x" } })) }] });
-const target = { pageId: PAGE, title: "Mira Vell", type: "person" as const, status: "dead" };
+const target = { pageId: PAGE, title: "Mira Vell", type: "person" as const, status: "dead", cover: null };
 
 test("a body link resolves by the map's body entries alone, so a field's handle in the body reads as text", () => {
   const map: LinkMap = { [A]: { ...target, part: "body" }, [B]: { ...target, part: "location" } };

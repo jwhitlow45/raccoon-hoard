@@ -58,7 +58,19 @@ import { LogCapture } from "../testing.ts";
  * - **No use joins two budgets**, and each budget's `image_bytes` equals
  *   the sum of its images' counted bytes.
  *
- * No request answers a `5xx`.
+ * It grows to covers (docs/design/m4b-covers.md, sections 5.5 and 6): each
+ * run starts with a cover on a DM page and on a Player's own page and an
+ * image in the first one's body, and covers are set, moved, described,
+ * removed and picked from the body through the cover route, another
+ * budget's and a swept image among them, beside saves, **Duplicate**, the
+ * trash, **Restore**, **Delete now**, the purge and sweeps. Uses follow the
+ * bodies now reads uses of part `body`, a page's text counts its cover's
+ * bytes in the counts above, and two invariants join them:
+ *
+ * - **A page holds at most one cover**.
+ * - **A cover's image is of its page's budget**, as a body's images are.
+ *
+ * and images count their uses of both parts. No request answers a `5xx`.
  */
 
 const { seed, runs } = runSettings(process.env);
@@ -114,6 +126,8 @@ async function people(): Promise<Who[]> {
 
 type Op =
   | { kind: "save"; who: number | null; page: number; mention: number | null; stale: boolean; images: number[] }
+  | { kind: "cover"; who: number | null; page: number; what: "set" | "move" | "body" | "remove"; image: number; x: number; described: boolean }
+  | { kind: "trashRestore"; who: number | null; page: number }
   | { kind: "duplicate"; who: number | null; page: number }
   | { kind: "sweep" }
   | { kind: "title"; who: number | null; page: number }
@@ -138,7 +152,22 @@ const page = fc.nat({ max: PAGES - 1 });
 const imagesOf = fc.array(fc.nat({ max: IMAGES - 1 }), { maxLength: 3 });
 const op: fc.Arbitrary<Op> = fc.oneof(
   { weight: 8, arbitrary: fc.record({ kind: fc.constant("save" as const), who: writer, page, mention: fc.option(page, { nil: null }), stale: fc.constantFrom(false, false, false, true), images: imagesOf }) },
-  { weight: 1, arbitrary: fc.record({ kind: fc.constant("duplicate" as const), who: writer, page }) },
+  {
+    weight: 6,
+    arbitrary: fc.record({
+      kind: fc.constant("cover" as const),
+      who: writer,
+      page,
+      // A pick from the body twice as often, since it needs a page whose body holds an image when it goes.
+      what: fc.constantFrom("set" as const, "move" as const, "body" as const, "body" as const, "remove" as const),
+      image: fc.nat({ max: IMAGES - 1 }),
+      x: fc.nat({ max: 10_000 }),
+      described: fc.boolean(),
+    }),
+  },
+  { weight: 2, arbitrary: fc.record({ kind: fc.constant("trashRestore" as const), who: writer, page }) },
+  // Twice what it was before covers, so copies of a page with a cover are reached in every set of runs.
+  { weight: 2, arbitrary: fc.record({ kind: fc.constant("duplicate" as const), who: writer, page }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("sweep" as const) }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("title" as const), who: writer, page }) },
   { weight: 2, arbitrary: fc.record({ kind: fc.constant("location" as const), who: writer, page, target: page }) },
@@ -161,8 +190,21 @@ const setup = fc.record({ one: fc.constantFrom<Role>("dm", "player"), three: fc.
 /** An accepted body save: its page, the revision it answered and the marker its text carries. */
 type Accepted = { page: string; rev: number; saveId: string; marker: string };
 
-/** How often the runs met each image path, so a test that never reached one fails rather than passes. */
-const reached = { imagesSaved: 0, refused: 0, duplicated: 0, swept: 0 };
+/** How often the runs met each image and cover path, so a test that never reached one fails rather than passes. */
+const reached = {
+  imagesSaved: 0,
+  refused: 0,
+  duplicated: 0,
+  swept: 0,
+  coverSet: 0,
+  coverMoved: 0,
+  coverFromBody: 0,
+  coverRemoved: 0,
+  coverRefused: 0,
+  coverCopied: 0,
+  coverTrashedAndRestored: 0,
+  coverDeletedForGood: 0,
+};
 
 /** What one run starts from: its accounts, campaign, pages with each page's maker and images, and the accepted saves its requests collect. */
 type Run = { who: Who[]; campaign: string; name: string; pages: string[]; makers: number[]; images: string[]; revs: number[]; accepted: Accepted[]; problems: string[] };
@@ -228,9 +270,39 @@ async function send(o: Op, on: FastifyInstance, pool: pg.Pool, run: Run): Promis
       }
       return res;
     }
+    case "cover": {
+      // A move sends the stored cover's image at a new point, and a pick from the body one of the body's images, each read
+      // as the owner when the request goes, so the run's own order decides what they name. A move or a removal goes to the
+      // first page from the one drawn that has a cover then, so most of them meet one.
+      const covered = await Promise.all(pages.map(coverOf));
+      const n = o.what === "move" || o.what === "remove" ? ([0, 1, 2, 3].map((k) => (o.page + k) % PAGES).find((k) => covered[k] !== null) ?? o.page) : o.page;
+      const stored = covered[n] ?? null;
+      const inBody = (await owner.query<{ asset_id: string }>("select asset_id from asset_uses where page_id = $1 and part = 'body' order by asset_id", [pages[n]!])).rows.map((r) => r.asset_id);
+      const picked = o.what === "move" && stored !== null ? stored : o.what === "body" && inBody.length > 0 ? inBody[o.image % inBody.length]! : run.images[o.image]!;
+      const description = o.described ? `Cover été ${randomUUID().slice(0, 4)}` : "";
+      const res = await inject(by(o.who, n), "POST", `${at(n)}/cover`, { cover: o.what === "remove" ? null : { image: picked, x: o.x / 10_000, y: 0.5, description } });
+      if (res.statusCode === 400 && res.json<{ error: string }>().error === "image_refused") reached.coverRefused++;
+      if (res.statusCode === 200) {
+        if (o.what === "remove") reached.coverRemoved += stored === null ? 0 : 1;
+        else if (o.what === "move" && stored !== null) reached.coverMoved++;
+        else if (o.what === "body" && inBody.length > 0) reached.coverFromBody++;
+        else reached.coverSet++;
+      }
+      return res;
+    }
+    case "trashRestore": {
+      const covered = (await coverOf(pages[o.page]!)) !== null;
+      const trashed = await inject(by(o.who, o.page), "DELETE", at(o.page));
+      const restored = await inject(by(o.who, o.page), "POST", `${at(o.page)}/restore`, {});
+      if (covered && trashed.statusCode === 204 && restored.statusCode === 200) reached.coverTrashedAndRestored++;
+      return trashed.statusCode >= 500 ? trashed : restored;
+    }
     case "duplicate": {
       const res = await inject(by(o.who, o.page), "POST", `${at(o.page)}/duplicate`, {});
-      if (res.statusCode === 201) reached.duplicated++;
+      if (res.statusCode === 201) {
+        reached.duplicated++;
+        if ((await coverOf(res.json<{ page: Page }>().page.id)) !== null) reached.coverCopied++;
+      }
       return res;
     }
     case "sweep":
@@ -246,21 +318,25 @@ async function send(o: Op, on: FastifyInstance, pool: pg.Pool, run: Run): Promis
       return inject(by(o.who, o.page), "DELETE", at(o.page));
     case "restore":
       return inject(by(o.who, o.page), "POST", `${at(o.page)}/restore`, {});
-    case "deleteNow":
+    case "deleteNow": {
       // Delete page first, as the trash's own step follows it, so Delete now meets a page in the trash.
+      const covered = (await coverOf(pages[o.page]!)) !== null;
       await inject(by(o.who, o.page), "DELETE", at(o.page));
-      return inject(by(o.who, o.page), "DELETE", `/api/campaigns/${campaign}/trash/${pages[o.page]!}`);
+      const res = await inject(by(o.who, o.page), "DELETE", `/api/campaigns/${campaign}/trash/${pages[o.page]!}`);
+      if (covered && res.statusCode === 204) reached.coverDeletedForGood++;
+      return res;
+    }
     case "age": {
       const long = new Date(Date.now() - 31 * DAY);
       // A page not in the trash goes there too, as by a former member, so the purge has pages to delete.
       if (o.what === "trash") await owner.query("update pages set trashed_at = $2 where id = $1", [pages[o.page]!, long]);
       else if (o.what === "detach") await owner.query("update page_links set detached_at = $2 where source_page_id = $1 and detached_at is not null", [pages[o.page]!, long]);
       else await owner.query("update page_owner_departures set departed_at = $2 where campaign_id = $1", [campaign, long]);
-      if (o.purge) await purged(pool);
+      if (o.purge) await purged(pool, campaign);
       return null;
     }
     case "purge":
-      await purged(pool);
+      await purged(pool, campaign);
       return null;
     case "role":
       return inject(who[0]!, "POST", `/api/campaigns/${campaign}/members/${who[o.target]!.id}/role`, { role: o.role });
@@ -285,9 +361,23 @@ async function send(o: Op, on: FastifyInstance, pool: pg.Pool, run: Run): Promis
   }
 }
 
-/** The cleanup's purge, as one app instance runs it. */
-async function purged(pool: pg.Pool): Promise<void> {
+/** A page's cover's image as the owner reads its row, or null. */
+async function coverOf(page: string): Promise<string | null> {
+  const { rows } = await owner.query<{ asset_id: string }>("select asset_id from asset_uses where page_id = $1 and part = 'cover'", [page]);
+  return rows[0]?.asset_id ?? null;
+}
+
+/** The cleanup's purge, as one app instance runs it, counting the pages with a cover it deleted for good. */
+async function purged(pool: pg.Pool, campaign: string): Promise<void> {
+  const covered = async () =>
+    new Set((await owner.query<{ page_id: string }>("select page_id from asset_uses where campaign_id = $1 and part = 'cover'", [campaign])).rows.map((r) => r.page_id));
+  const before = await covered();
   await purgePages(pool, { info: () => undefined, warn: () => undefined });
+  const after = await covered();
+  const { rows } = await owner.query<{ id: string }>("select id from pages where id = any($1::uuid[])", [[...before]]);
+  const left = new Set(rows.map((r) => r.id));
+  // A cover gone with its page, not one a cover route removed meanwhile.
+  reached.coverDeletedForGood += [...before].filter((page) => !left.has(page) && !after.has(page)).length;
 }
 
 /**
@@ -315,9 +405,10 @@ async function countProblems(campaign: string): Promise<string[]> {
 }
 
 /**
- * **Uses follow the bodies**, **images count their uses** and **no use
- * joins two budgets**, with each budget's `image_bytes`, read in one
- * statement as the owner.
+ * **Uses follow the bodies**, of part `body`, **images count their uses**
+ * of both parts, **no use joins two budgets**, **a page holds at most one
+ * cover** and **a cover's image is of its page's budget**, with each
+ * budget's `image_bytes`, read in one statement as the owner.
  */
 async function imageProblems(campaign: string): Promise<string[]> {
   const { rows } = await owner.query<{ problem: string }>(
@@ -325,7 +416,7 @@ async function imageProblems(campaign: string): Promise<string[]> {
        from pages p
        left join lateral (select array_agg(distinct x #>> '{}' order by x #>> '{}') as ids
                             from jsonb_path_query(p.body, 'strict $.** ? (@.type == "image").attrs.asset') x) b on true
-       left join lateral (select array_agg(n.asset_id::text order by n.asset_id::text) as ids from asset_uses n where n.page_id = p.id) u on true
+       left join lateral (select array_agg(n.asset_id::text order by n.asset_id::text) as ids from asset_uses n where n.page_id = p.id and n.part = 'body') u on true
       where p.campaign_id = $1 and coalesce(b.ids, '{}'::text[]) is distinct from coalesce(u.ids, '{}'::text[])
      union all
      select 'image ' || a.id || ' counts ' || a.uses || ' uses, has ' || r.n || ', unused since ' || coalesce(a.unused_since::text, 'never')
@@ -334,7 +425,14 @@ async function imageProblems(campaign: string): Promise<string[]> {
      union all
      select 'a use of ' || n.asset_id || ' on page ' || n.page_id || ' joins two budgets'
        from asset_uses n join pages p on p.id = n.page_id join assets a on a.id = n.asset_id
-      where n.campaign_id = $1 and p.owner_id is distinct from a.owner_id
+      where n.campaign_id = $1 and n.part = 'body' and p.owner_id is distinct from a.owner_id
+     union all
+     select 'page ' || n.page_id || ' holds ' || count(*) || ' covers'
+       from asset_uses n where n.campaign_id = $1 and n.part = 'cover' group by n.page_id having count(*) > 1
+     union all
+     select 'the cover of page ' || n.page_id || ' is image ' || n.asset_id || ' of another budget'
+       from asset_uses n join pages p on p.id = n.page_id join assets a on a.id = n.asset_id
+      where n.campaign_id = $1 and n.part = 'cover' and p.owner_id is distinct from a.owner_id
      union all
      select 'image_bytes of ' || coalesce(b.owner_id::text, 'the DMs') || ' holds ' || b.bytes || ' but its images count ' || s.sum
        from image_bytes b cross join lateral (select coalesce(sum(a.bytes), 0) as sum from assets a where a.campaign_id = b.campaign_id and a.owner_id is not distinct from b.owner_id) s
@@ -408,9 +506,32 @@ async function projectionProblems(campaign: string, pool: pg.Pool): Promise<stri
   return problems;
 }
 
-test("body saves, properties, the trash, the purge, departures, seats, account and campaign deletions and archives sent at once through two app instances keep the saves' invariants", async () => {
+/** A page's first cover, through the route as its maker, and an image in its body through a save the run counts as accepted. */
+async function start(run: Run, n: number, coverImage: string, bodyImage: string): Promise<void> {
+  const maker = run.who[run.makers[n]!]!;
+  const inject = (url: string, body: unknown) =>
+    apps[0]!.inject({
+      method: "POST",
+      url,
+      remoteAddress: freshIp(),
+      headers: { "sec-fetch-site": "same-origin", "content-type": "application/json", cookie: `hoard=${maker.cookie}`, [PAGE_SESSION_HEADER]: maker.session },
+      payload: JSON.stringify(body),
+    });
+  const at = `/api/campaigns/${run.campaign}/pages/${run.pages[n]!}`;
+  const saveId = randomUUID();
+  const marker = `m${saveId.slice(0, 8)}`;
+  const saved = await inject(`${at}/body`, { baseRev: 0, saveId, doc: bodyOf(marker, null, [bodyImage]).doc, newLinks: {} });
+  assert.equal(saved.statusCode, 200, saved.body);
+  run.accepted.push({ page: run.pages[n]!, rev: 1, saveId, marker });
+  run.revs[n] = 1;
+  const covered = await inject(`${at}/cover`, { cover: { image: coverImage, x: 0.5, y: 0.5, description: "First cover" } });
+  assert.equal(covered.statusCode, 200, covered.body);
+}
+
+test("body saves, properties, covers, the trash, the purge, departures, seats, account and campaign deletions and archives sent at once through two app instances keep the saves' invariants", async () => {
   await fc.assert(
-    fc.asyncProperty(setup, fc.array(request, { minLength: 4, maxLength: 14 }), async (made, requests) => {
+    // Up to 18 requests a run, 14 before covers, so the saves keep their share of a run beside the cover steps.
+    fc.asyncProperty(setup, fc.array(request, { minLength: 4, maxLength: 18 }), async (made, requests) => {
       const who = await people();
       const name = `Saves ${randomUUID().slice(0, 8)}`;
       const roles: Role[] = ["dm", made.one, "player", made.three];
@@ -433,6 +554,11 @@ test("body saves, properties, the trash, the purge, departures, seats, account a
         await insertImage(owner, { campaign, owner: who[2]!.id }),
       ];
       const run: Run = { who, campaign, name, pages, makers: [0, 0, 2, 1], images, revs: pages.map(() => 0), accepted: [], problems: [] };
+      // Covers from the start, the DMs' first image on the first DM page, whose body holds the second, and person 2's own
+      // image on her page, whose body holds it too, so trash, Restore, Delete now, Duplicate and a pick from the body meet
+      // pages with covers and body images in most runs.
+      await start(run, 0, images[0]!, images[1]!);
+      await start(run, 2, images[3]!, images[3]!);
       const answers = await Promise.all(
         requests.map(async (r) => {
           await delay(r.wait);
@@ -511,6 +637,40 @@ test("each invariant's check finds a planted fault", async () => {
   await owner.query("delete from asset_uses where asset_id = $1", [image]);
   await bodyWith([]);
   await owner.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [dmPage]);
+  assert.deepEqual(await countProblems(campaign), []);
+
+  // Covers (docs/design/m4b-covers.md, section 6): a cover the body does not hold is no body's problem, and with the same
+  // image in the body too its image counts both uses. A cover inserted with the page's bytes left as they were, a
+  // second cover, which only the unique index refuses, and another budget's cover, each planted and put right after.
+  const coverRow = (page: string, asset: string) =>
+    owner.query("insert into asset_uses (campaign_id, page_id, part, asset_id, focus_x, focus_y, description) values ($1, $2, 'cover', $3, 5000, 5000, 'Planted')", [campaign, page, asset]);
+  await coverRow(dmPage, image);
+  assert.equal((await countProblems(campaign)).length, 1, "a page whose text_bytes leaves out its cover's bytes");
+  await owner.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [dmPage]);
+  assert.deepEqual(await countProblems(campaign), []);
+  assert.deepEqual(await imageProblems(campaign), [], "a cover the body does not hold");
+  await bodyWith([image]);
+  await insertUse(owner, campaign, dmPage, image);
+  assert.deepEqual(await imageProblems(campaign), [], "an image in the body and the cover counts two uses");
+  await owner.query("delete from asset_uses where page_id = $1 and part = 'body'", [dmPage]);
+  await bodyWith([]);
+  // The unique index keeps a second cover out even for the owner, so the check is shown biting with it dropped for a moment.
+  const second = await insertImage(owner, { campaign, createdBy: who[0]!.id });
+  await owner.query("drop index asset_uses_cover");
+  try {
+    await coverRow(dmPage, second);
+    assert.deepEqual(await imageProblems(campaign), [`page ${dmPage} holds 2 covers`], "a page with two covers");
+    await owner.query("delete from asset_uses where page_id = $1 and asset_id = $2", [dmPage, second]);
+  } finally {
+    await owner.query("create unique index if not exists asset_uses_cover on asset_uses (page_id) where part = 'cover'");
+  }
+  await owner.query("delete from asset_uses where page_id = $1 and part = 'cover'", [dmPage]);
+  // The owner passes by the policy that refuses the app another budget's cover.
+  await coverRow(dmPage, theirs);
+  assert.deepEqual(await imageProblems(campaign), [`the cover of page ${dmPage} is image ${theirs} of another budget`], "another budget's cover");
+  await owner.query("delete from asset_uses where page_id = $1 and part = 'cover'", [dmPage]);
+  await owner.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [dmPage]);
+  assert.deepEqual(await imageProblems(campaign), []);
   assert.deepEqual(await countProblems(campaign), []);
 
   // Counts: a page's stored bytes off by one, then a page_bytes row off by one, then a row missing.

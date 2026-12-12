@@ -4,12 +4,13 @@ import { after, before, test } from "node:test";
 import fc from "fast-check";
 import pg from "pg";
 import { runSettings } from "#core/testing/property.ts";
+import { COVER_POINT_STEPS, type ListCover } from "#shared/pages.ts";
 import type { KnowsEntry } from "#shared/whoKnows.ts";
 import { changeAudience } from "../audiences/audiences.ts";
 import type { SlowLimits } from "../auth/ratelimit.ts";
 import { withScope } from "../campaigns/scope.ts";
 import { FreeDisk } from "../disk.ts";
-import { insertAccount, insertPage, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
+import { insertAccount, insertImage, insertPage, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
 import type { PageDeps } from "./pages.ts";
 import { projectWhoKnows } from "./project.ts";
 
@@ -30,6 +31,7 @@ import { projectWhoKnows } from "./project.ts";
  * - **No longer reads** is exactly the other DM pages a kept change let the member read on either side, each dated by the newest such change, hidden when that change took it away.
  * - **The party's changes count for every Player**, those who joined after them and those who left and came back included.
  * - **The order** is what they read now, then what they no longer read, each newest first, then by page ID, and each entry's audience is the page's own.
+ * - **Each entry's cover** is its page's, as the DM reads it, set, moved and removed among the steps (docs/design/m4b-covers.md, section 12's Projection row).
  */
 
 const { seed, runs } = runSettings(process.env);
@@ -37,7 +39,7 @@ const ACCOUNTS = 6;
 const PAGES = 4;
 type Role = "dm" | "player" | "viewer";
 type Side = { kind: "dms" | "party" | "chosen"; readers: number[] };
-type ModelPage = { id: string; audience: Side; trashed: boolean };
+type ModelPage = { id: string; audience: Side; trashed: boolean; cover: ListCover | null };
 type ModelChange = { page: string; seq: number; from: Side; to: Side };
 
 let db: Awaited<ReturnType<typeof scratchDatabase>>;
@@ -74,6 +76,8 @@ const stepShape = fc.oneof(
   { weight: 2, arbitrary: fc.record({ kind: fc.constant("role" as const), account: fc.integer({ min: 1, max: ACCOUNTS - 1 }), role: roleShape }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("trash" as const), page: fc.nat({ max: PAGES - 1 }) }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("trim" as const), page: fc.nat({ max: PAGES - 1 }) }) },
+  // A cover set or moved to one of the campaign's two DM images at a point, or removed, as the owner.
+  { weight: 2, arbitrary: fc.record({ kind: fc.constant("cover" as const), page: fc.nat({ max: PAGES - 1 }), image: fc.option(fc.nat({ max: 1 }), { nil: null }), x: fc.nat({ max: COVER_POINT_STEPS }), y: fc.nat({ max: COVER_POINT_STEPS }) }) },
 );
 type Step = typeof stepShape extends fc.Arbitrary<infer S> ? S : never;
 
@@ -85,7 +89,7 @@ function lets(side: Side, who: number | "party"): boolean {
 const same = (a: Side, b: Side) => a.kind === b.kind && a.readers.join() === b.readers.join();
 
 /** What the model expects of one entry, without its time, which the database's clock wrote. */
-type Expected = { pageId: string; reads: boolean; trashed: boolean; audience: Side; change: { page: string; seq: number; hidden: boolean; via: string } | null };
+type Expected = { pageId: string; reads: boolean; trashed: boolean; audience: Side; change: { page: string; seq: number; hidden: boolean; via: string } | null; cover: ListCover | null };
 
 /** The model's list for one member: walked change by change, newest first, rather than the statement's maxima. */
 function modelList(pages: readonly ModelPage[], history: readonly ModelChange[], who: number | "party"): Expected[] {
@@ -113,6 +117,7 @@ function modelList(pages: readonly ModelPage[], history: readonly ModelChange[],
       trashed: p.trashed,
       audience: p.audience,
       change: dating === null ? null : { page: dating.page, seq: dating.seq, hidden, via: hidden ? dating.from.kind : dating.to.kind },
+      cover: p.cover,
     });
   }
   return out;
@@ -126,7 +131,12 @@ test("every Player's list and the party's equal the model's, through shares, hid
       await owner.query("insert into campaigns (id, name, created_by) values ($1, 'Who knows campaign', $2)", [campaign, accounts[0]]);
       for (const [i, role] of roles.entries()) if (role) await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, $3)", [campaign, accounts[i], role]);
       const pages: ModelPage[] = [];
-      for (let i = 0; i < PAGES; i++) pages.push({ id: await insertPage(owner, { campaign, textBytes: 0 }), audience: { kind: "dms", readers: [] }, trashed: false });
+      for (let i = 0; i < PAGES; i++) pages.push({ id: await insertPage(owner, { campaign, textBytes: 0 }), audience: { kind: "dms", readers: [] }, trashed: false, cover: null });
+      // Two images of the DMs' budget, each its own size, for the covers the steps set.
+      const images = [
+        { id: await insertImage(owner, { campaign, createdBy: accounts[0], width: 640, height: 480 }), width: 640, height: 480 },
+        { id: await insertImage(owner, { campaign, createdBy: accounts[0], width: 300, height: 1_200 }), width: 300, height: 1_200 },
+      ];
       // A Player's own page and a DM's, which no list may name.
       const player = roles.findIndex((r) => r === "player");
       if (player > 0) await insertPage(owner, { campaign, owner: accounts[player] });
@@ -162,6 +172,14 @@ test("every Player's list and the party's equal the model's, through shares, hid
               p.audience = readers.length === 0 ? { kind: "dms", readers: [] } : { kind: "chosen", readers };
             }
           }
+        } else if (step.kind === "cover") {
+          const page = pages[step.page]!;
+          await owner.query("delete from asset_uses where page_id = $1 and part = 'cover'", [page.id]);
+          const image = step.image === null ? null : images[step.image]!;
+          if (image !== null) {
+            await owner.query("insert into asset_uses (campaign_id, page_id, part, asset_id, focus_x, focus_y, description) values ($1, $2, 'cover', $3, $4, $5, 'A cover')", [campaign, page.id, image.id, step.x, step.y]);
+          }
+          page.cover = image === null ? null : { id: image.id, width: image.width, height: image.height, x: step.x / COVER_POINT_STEPS, y: step.y / COVER_POINT_STEPS };
         } else if (step.kind === "trash") {
           const page = pages[step.page]!;
           page.trashed = !page.trashed;
@@ -196,7 +214,7 @@ test("every Player's list and the party's equal the model's, through shares, hid
         const expected = modelList(pages, history, who)
           .map((e) => ({ ...e, at: e.change === null ? null : at.get(`${e.change.page} ${e.change.seq}`)! }))
           .sort((a, b) => (a.reads !== b.reads ? (a.reads ? -1 : 1) : (b.at?.getTime() ?? -Infinity) - (a.at?.getTime() ?? -Infinity) || (a.pageId < b.pageId ? -1 : 1)));
-        const shape = (e: KnowsEntry) => ({ pageId: e.pageId, reads: e.reads, trashed: e.trashed, audience: { kind: e.audience.kind, readers: (e.audience.readers ?? []).map((r) => r.id).sort() }, change: e.change });
+        const shape = (e: KnowsEntry) => ({ pageId: e.pageId, reads: e.reads, trashed: e.trashed, audience: { kind: e.audience.kind, readers: (e.audience.readers ?? []).map((r) => r.id).sort() }, change: e.change, cover: e.cover });
         assert.deepEqual(
           got.entries.map(shape),
           expected.map((e) => ({
@@ -205,6 +223,7 @@ test("every Player's list and the party's equal the model's, through shares, hid
             trashed: e.trashed,
             audience: { kind: e.audience.kind, readers: ids(e.audience) },
             change: e.change === null ? null : { at: e.at!.toISOString(), hidden: e.change.hidden, via: e.change.via },
+            cover: e.cover,
           })),
           `the list of ${who === "party" ? "the party" : `account ${who}`}`,
         );

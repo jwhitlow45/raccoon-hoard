@@ -501,6 +501,9 @@ larger, and keeps nothing else of the file: no location, camera details,
 comments or color profile, and of an animated GIF or WebP its first frame
 alone. SVG, AVIF and HEIC are refused, and so is a WebP that is lossless
 or whose transparency is compressed, as most are, and any other file.
+Every image also has a small file for lists, its shorter side 160 px and
+its longer at most 640, made from the phone copy, or the full one when
+there is none, never from the file sent.
 
 Images live in one folder, `IMAGE_DIR`, on the `hoard-images` volume at
 `/data/images` in the container. The server makes `campaigns/`, `tmp/`
@@ -520,9 +523,12 @@ database's until the backup that holds both comes.
 | `IMAGE_BYTES_DMS` | how many bytes a campaign's DM pages' images hold, from 1 MiB (`1048576`) to 64 GiB (`68719476736`). 336 MiB (`352321536`) by default |
 | `IMAGE_BYTES_PER_PLAYER` | how many bytes each member's only-me pages' images hold in one campaign, from 1 MiB to 1 GiB (`1073741824`). 2 MiB (`2097152`) by default |
 
-An image counts its files, each rounded up to 4 KiB, and 1 KiB for its
-row, in the budget of whoever writes the page it was added for: the DMs'
-for a DM page, a member's own for their only-me pages. The same bytes
+An image counts its files, each rounded up to 4 KiB, the small one too,
+and 1 KiB for its row, in the budget of whoever writes the page it was
+added for: the DMs' for a DM page, a member's own for their only-me pages.
+The small file adds one or a few 4 KiB blocks to each image's count and
+to the disk: at most about 2% of a photo's, and at worst 60 KiB, 10%, for
+a detailed panorama of 4:1. The same bytes
 added again to the same budget make no new image and count nothing, even
 past the limit. A new image past the limit is refused, and lowering a
 limit deletes nothing and refuses only new images. At the defaults a
@@ -530,6 +536,13 @@ campaign's page text, images and history count at most 1 GiB:
 256 + 336 + 100 × (2 + 2) + 32 MiB, with 50 members. For now an image
 stays when no page uses it: the cleanup of unused images comes in a later
 update.
+
+Each page can have one cover, one of the images of its own budget, which
+its writers set, move, describe and remove. A cover counts 128 bytes and
+its description's bytes, at most 1,200, toward its page's text, as each
+image a page's text shows counts 128, and its picture counts once in its
+budget however many pages use it. Only the page's readers receive its
+cover, and its picture serves to them through it.
 
 Each upload is at most 10 MiB, and its body must arrive within 60
 seconds, at 32 KiB a second or more after its first 10 seconds, so a body
@@ -554,14 +567,15 @@ PNG needs, at most 4,096 frames, and at most 4,096 of each structure a
 format lets a file repeat. A WebP that carries a lossless bitstream is
 refused before it is decoded, since its tables can take the decoder past
 900 MiB from a file of 9 MB, and so is an animated WebP whose frame holds
-more than its picture, which could hide a second frame. Every input the reviews tried that these rules
-pass peaked under 450 MiB in the decoder, so the `hoard` container's
-memory limit is 1,024 MiB, and its `memswap_limit` is the same, so a host
-with swap never pages the container out near the limit. The decoder sets
-its own `oom_score_adj` to 1000, so if the container nears that limit
-anyway, the kernel ends the decoder, not the server. The decode fails, the
-server logs `image decoder ended` at warn with its exit code and signal,
-and the next image starts a new decoder.
+more than its picture, which could hide a second frame. Every input the
+reviews tried that these rules pass peaked under 450 MiB in the decoder,
+so the `hoard` container's memory limit is 1,024 MiB, and its
+`memswap_limit` is the same, so a host with swap never pages the
+container out near the limit. The decoder sets its own `oom_score_adj` to
+1000, so if the container nears that limit anyway, the kernel ends the
+decoder, not the server. The decode fails, the server logs `image decoder
+ended` at warn with its exit code and signal, and the next image starts a
+new decoder.
 
 An image is served only to those who read a page that uses it and to the
 writers of its budget, with `Cache-Control: private` for a year, since an
@@ -574,11 +588,14 @@ route shares.
 Each image added writes `image added` with `campaignId`, `pageId`,
 `accountId`, `imageId`, its counted `bytes`, `fetched` and `reused`. An
 upload the decoder refused writes `image refused` with `campaignId`,
-`pageId`, `accountId` and its `code`, and a row whose file is gone writes `image file missing` at warn
-with `campaignId` and `imageId` when it is read, which happens only when
-a file was removed by hand. A refusal by a limit writes `rate limited`
-with `images:new` or `images:read`. None names a file, a title or an
-address.
+`pageId`, `accountId` and its `code`, and a row whose file is gone writes
+`image file missing` at warn with `campaignId` and `imageId` when it is
+read, which happens only when a file was removed by hand. A refusal by a
+limit writes `rate limited` with `images:new` or `images:read`. A cover
+set, moved, described or removed writes `page cover changed` with
+`campaignId`, `pageId`, `accountId` and `imageId`, null when removed,
+and one that changed nothing writes no line. None names a file, a title,
+an address, a cover's description or its point.
 
 ## Turnstile
 

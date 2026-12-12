@@ -161,7 +161,9 @@ async function untouched(tables: string[]): Promise<Record<string, Record<string
  * section 12, Catalog and no scope), and an image of each budget, each
  * used by its budget's page, with the `image_bytes` rows their trigger
  * keeps, and a third image deleted, whose files wait in the queue
- * (docs/design/m4b-images.md, section 12, Catalog and no scope).
+ * (docs/design/m4b-images.md, section 12, Catalog and no scope), and the
+ * DM page's cover, so a cover's row is among those no scope reads
+ * (docs/design/m4b-covers.md, section 12, Catalog and no scope).
  */
 async function seedPages(world: World): Promise<void> {
   for (const [campaign, dm, player] of [
@@ -183,7 +185,9 @@ async function seedPages(world: World): Promise<void> {
     await owner.query("insert into page_owner_departures (campaign_id, account_id, id) values ($1, $2, $3)", [campaign, await insertAccount(owner), randomUUID()]);
     await owner.query("update pages set audience = 'party' where id = $1", [dms]);
     await owner.query("insert into reveals (campaign_id, page_id, id, from_audience, to_audience, by_id, seq) values ($1, $2, $3, 'dms', 'party', $4, 1)", [campaign, dms, randomUUID(), dm]);
-    await insertUse(owner, campaign, dms, await insertImage(owner, { campaign, createdBy: dm }));
+    const pictured = await insertImage(owner, { campaign, createdBy: dm });
+    await insertUse(owner, campaign, dms, pictured);
+    await owner.query("insert into asset_uses (campaign_id, page_id, part, asset_id, focus_x, focus_y, description) values ($1, $2, 'cover', $3, 5000, 5000, 'Saltmere at dusk')", [campaign, dms, pictured]);
     await insertUse(owner, campaign, mine, await insertImage(owner, { campaign, owner: player }));
     await owner.query("delete from assets where id = $1", [await insertImage(owner, { campaign, createdBy: dm })]);
   }
@@ -246,8 +250,10 @@ describe("no scope reads nothing", () => {
     assert.deepEqual(
       columns.rows,
       [
-        { table: "asset_uses", privilege: "INSERT", columns: ["asset_id", "campaign_id", "page_id"] },
-        { table: "asset_uses", privilege: "SELECT", columns: ["asset_id", "campaign_id", "page_id"] },
+        // A cover's part, point and description go in with its row, and none of them is ever updated, so moving a cover
+        // replaces its row (docs/design/m4b-covers.md, section 2).
+        { table: "asset_uses", privilege: "INSERT", columns: ["asset_id", "campaign_id", "description", "focus_x", "focus_y", "page_id", "part"] },
+        { table: "asset_uses", privilege: "SELECT", columns: ["asset_id", "campaign_id", "description", "focus_x", "focus_y", "page_id", "part"] },
         { table: "assets", privilege: "INSERT", columns: ["bytes", "campaign_id", "created_by", "height", "id", "owner_id", "phone", "pipeline", "sha256", "still", "width"] },
         {
           table: "assets",

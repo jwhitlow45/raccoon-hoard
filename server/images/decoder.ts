@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { open, unlink } from "node:fs/promises";
 import { getPriority, setPriority } from "node:os";
 import sharp from "sharp";
-import { IMAGE_FULL_PX, IMAGE_PHONE_PX } from "#shared/images.ts";
+import { IMAGE_FULL_PX, IMAGE_PHONE_PX, smallSize } from "#shared/images.ts";
 import { checkHeader, PIXEL_LIMITS } from "./encoding.ts";
 import { copyPng } from "./png.ts";
 import { RECOGNITION_BYTES, recognize, type ImageFormat } from "./recognize.ts";
@@ -14,8 +14,8 @@ import { countJpeg, gifWalkPasses, jpegCountsPass, walkGif, walkWebp, webpWalkPa
  * one job at a time over IPC, a file in `tmp/`, recognizes it by its first
  * bytes, counts the structures its format lets it repeat, copies a PNG
  * without its other chunks, reads the header and holds it to its
- * encoding's limit, then writes the full file and the phone file in `tmp/`
- * and answers what it wrote. A crash, a runaway decode's memory or its time
+ * encoding's limit, then writes the full file, the phone file and the small
+ * file in `tmp/` and answers what it wrote. A crash, a runaway decode's memory or its time
  * ends here, never in the server, and sharp's threads no longer share the
  * server's pool with argon2. It is no sandbox against code a decoder flaw
  * might run: it is the same user in the same container.
@@ -24,7 +24,9 @@ import { countJpeg, gifWalkPasses, jpegCountsPass, walkGif, walkWebp, webpWalkPa
  * copied from raccoon-vtt's server/assets/process.ts at commit
  * 282963d130ec, without `HeifFile` (D-261208-139), with recognition by
  * first bytes in place of `sniffImage()`, the PNG copy, the header read
- * first, the encoding limits, `timeout()` and two sizes.
+ * first, the encoding limits, `timeout()` and three sizes, the small one
+ * made from the phone file this job just wrote, or the full one, never from
+ * the original (docs/design/m4b-covers.md, section 1, D-261211-105).
  */
 
 /**
@@ -49,7 +51,7 @@ export function configureSharp(): void {
   sharp.cache(false);
 }
 
-/** The WebP quality of both files (D-261208-114). */
+/** The WebP quality of every file (D-261208-114, D-261211-104). */
 export const WEBP_QUALITY = 82;
 
 /** sharp's own bound on a pipeline, under the parent's 30-second kill. */
@@ -58,12 +60,12 @@ export const SHARP_TIMEOUT_SECONDS = 25;
 /** The niceness the child sets on itself, so a decode of many seconds never slows the server's requests (section 5.4). */
 export const DECODER_NICENESS = 10;
 
-/** A job: the file to read, and where the PNG copy and the two outputs go, each a name in the instance's `tmp/`. */
-export type DecodeRequest = { id: number; input: string; copy: string; full: string; phone: string };
+/** A job: the file to read, and where the PNG copy and the three outputs go, each a name in the instance's `tmp/`. */
+export type DecodeRequest = { id: number; input: string; copy: string; full: string; phone: string; small: string };
 
 /** What the child answers the parent. */
 export type DecodeReply =
-  | { id: number; ok: true; format: ImageFormat; width: number; height: number; fullBytes: number; phoneBytes: number | null; still: boolean }
+  | { id: number; ok: true; format: ImageFormat; width: number; height: number; fullBytes: number; phoneBytes: number | null; smallBytes: number; still: boolean }
   | { id: number; ok: false; code: DecodeCode };
 
 /** The refusals a job answers. `busy` is sharp's own timeout, which answers as the parent's kill does. */
@@ -90,7 +92,7 @@ export async function decodeFile(job: Omit<DecodeRequest, "id">, timeoutSeconds 
   try {
     return await run(job, timeoutSeconds);
   } catch (err) {
-    await Promise.all([unlink(job.full).catch(() => undefined), unlink(job.phone).catch(() => undefined)]);
+    await Promise.all([job.full, job.phone, job.small].map((p) => unlink(p).catch(() => undefined)));
     if (err instanceof Refused) throw err;
     throw new Refused(/timeout/i.test(err instanceof Error ? err.message : "") ? "busy" : "bad_image");
   } finally {
@@ -164,6 +166,14 @@ async function run(job: Omit<DecodeRequest, "id">, timeoutSeconds: number): Prom
       .toFile(path);
   const full = await encode(IMAGE_FULL_PX, job.full);
   const phone = Math.max(full.width, full.height) > IMAGE_PHONE_PX ? await encode(IMAGE_PHONE_PX, job.phone) : null;
+  // The small file comes from the server's own WebP this job just wrote, upright and at most 1,024 px, so the hostile
+  // file meets no third decode, at exactly the size smallSize() gives the header's srcset (D-261211-105).
+  const size = smallSize(full.width, full.height);
+  const small = await sharp(phone ? job.phone : job.full, { failOn: "warning" })
+    .timeout({ seconds: timeoutSeconds })
+    .resize({ width: size.width, height: size.height, fit: "fill" })
+    .webp({ quality: WEBP_QUALITY })
+    .toFile(job.small);
   return {
     ok: true,
     format,
@@ -171,6 +181,7 @@ async function run(job: Omit<DecodeRequest, "id">, timeoutSeconds: number): Prom
     height: full.height,
     fullBytes: full.size,
     phoneBytes: phone?.size ?? null,
+    smallBytes: small.size,
     still: pages > 1 || pngFrames > 1,
   };
 }
@@ -230,9 +241,9 @@ function serve(): void {
       send({ probe: true, env: Object.keys(process.env).sort(), niceness: getPriority(), oomScoreAdj: oomScoreAdj(), maxRssKiB: peakKiB() } satisfies ProbeReply);
       return;
     }
-    if (typeof m.id !== "number" || typeof m.input !== "string" || typeof m.copy !== "string" || typeof m.full !== "string" || typeof m.phone !== "string") return;
+    if (typeof m.id !== "number" || typeof m.input !== "string" || typeof m.copy !== "string" || typeof m.full !== "string" || typeof m.phone !== "string" || typeof m.small !== "string") return;
     const id = m.id;
-    decodeFile({ input: m.input, copy: m.copy, full: m.full, phone: m.phone }).then(
+    decodeFile({ input: m.input, copy: m.copy, full: m.full, phone: m.phone, small: m.small }).then(
       (done) => send({ id, ...done } satisfies DecodeReply),
       (err: unknown) => send({ id, ok: false, code: err instanceof Refused ? err.code : "bad_image" } satisfies DecodeReply),
     );

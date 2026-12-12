@@ -1,7 +1,7 @@
 import type { BodyJson } from "#shared/editor/check.ts";
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
-import { applyImages, IMAGE_USE_BYTES, planImages, type ImagePlan } from "./images.ts";
+import { applyImages, IMAGE_USE_BYTES, planImages, STORED_COVER_BYTES, type ImagePlan } from "./images.ts";
 import { applyLinks, linksRefused, planLinks, refusedTargets, type LinkPlan } from "./links.ts";
 import { WRITES_BY_ROLE } from "./project.ts";
 import { storeBytes, type PageDeps } from "./pages.ts";
@@ -124,15 +124,18 @@ export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, page
  * Whether storing `doc` with its planned link rows and uses would make the
  * page count more bytes, by `hoard_page_bytes()`'s rule, in one read
  * (section 7, M3-ASTRA-13): the new body's text, the fields' values as
- * they are, the link rows as the plan leaves them, and 128 bytes for each
+ * they are, the link rows as the plan leaves them, 128 bytes for each
  * image the body holds, so a save that only adds images meets the free-disk
- * stop as added text does (docs/design/m4b-images.md, section 5.7).
+ * stop as added text does (docs/design/m4b-images.md, section 5.7), and the
+ * stored cover as it is, which `text_bytes` holds too, so only the save's
+ * own change decides (docs/design/m4b-covers.md, section 5.5).
  */
 async function grows(tx: Queryable, campaignId: string, pageId: string, doc: string, plan: LinkPlan, images: ImagePlan): Promise<boolean> {
   const { rowCount } = await tx.query(
     `select 1 from pages p where p.campaign_id = $1 and p.id = $2
         and octet_length($3::jsonb::text)
             + coalesce((select sum(octet_length(f.value::text)) from page_fields f where f.campaign_id = $1 and f.page_id = $2), 0)
+            + ${STORED_COVER_BYTES}
             + $4::bigint > p.text_bytes`,
     [campaignId, pageId, doc, plan.bytes + images.ids.length * IMAGE_USE_BYTES],
   );

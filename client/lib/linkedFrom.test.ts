@@ -5,7 +5,7 @@ import { LinkedFromReads, sentenceParts, sourcesOf } from "./linkedFrom.ts";
 
 /* Linked from as the panel lists it (docs/design/m3-pages.md, section 5.8). */
 
-const row = (pageId: string, sentence: string, at = 0, length = 0): LinkedFromRow => ({ pageId, title: `Page ${pageId}`, type: "place", status: null, sentence, at, length });
+const row = (pageId: string, sentence: string, at = 0, length = 0): LinkedFromRow => ({ pageId, title: `Page ${pageId}`, type: "place", status: null, sentence, at, length, cover: null });
 
 test("links group by the page they come from, in the server's order, and an empty sentence lists its page alone", () => {
   const sources = sourcesOf({ links: [row("b", "One."), row("b", "Two."), row("a", ""), row("b", "")], more: 40 });

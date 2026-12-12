@@ -169,9 +169,11 @@ describe("WebP chunks and frames, by a walk of the top-level chunks", () => {
   test("a frame breaking the container's rules is refused, a frame nested in another among them, and unknown chunks after its bitstream are marked and counted (SEC-7, B2-FABLE-13)", async () => {
     const walk = (bytes: Buffer) => withFile(bytes, (f, size) => walkWebp(f, size));
     for (const shape of ODD_FRAMES) {
-      if (shape === "junkAfter" || shape === "manyChunks") continue;
+      if (shape === "junkAfter" || shape === "manyChunks" || shape === "stillThenFrames") continue;
       assert.equal(await walk(await oddFrameWebp(shape)), null, shape);
     }
+    // Each frame keeps the rules, so the walk passes the still's two frames, which only the decoder's pages check refuses (B2-FABLE-15).
+    assert.deepEqual(await walk(await oddFrameWebp("stillThenFrames")), { chunks: 5, frames: 2, anmfBytes: 2, lossless: false, unknownInFrame: false });
     assert.deepEqual(await walk(await oddFrameWebp("junkAfter")), { chunks: 4, frames: 1, anmfBytes: 1, lossless: false, unknownInFrame: true });
     // libwebp keeps each of a frame's 1,310,458 unknown chunks, so they meet the cap.
     const many = await walk(await oddFrameWebp("manyChunks"));

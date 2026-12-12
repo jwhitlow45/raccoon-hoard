@@ -9,6 +9,7 @@ import { mailQueueOf } from "./app.ts";
 import { hashPassword } from "./auth/passwords.ts";
 import { DEVELOPMENT_SECRET_KEY, loadConfig, type Config } from "./config.ts";
 import { appPoolConfig, prepareDatabase, type BootLog, type DatabaseSettings } from "./db.ts";
+import { PIPELINE } from "./images/budget.ts";
 import type { OutgoingMail } from "./mail/transport.ts";
 import { TEST_APP_ROLE } from "./testing.ts";
 
@@ -289,7 +290,7 @@ export async function insertPage(
   return id;
 }
 
-/** The counted bytes of an image whose two files take one 4 KiB block each, with 1 KiB for its row (docs/design/m4b-images.md, section 1). */
+/** The counted bytes of an image whose full and phone files take one 4 KiB block each, with 1 KiB for its row (docs/design/m4b-images.md, section 1). */
 export const SMALL_IMAGE_BYTES = 2 * 4096 + 1024;
 
 /**
@@ -309,7 +310,7 @@ export async function insertImage(
   const id = opts.id ?? randomUUID();
   await q.query(
     `insert into assets (campaign_id, id, owner_id, sha256, pipeline, width, height, phone, still, bytes, created_by)
-     values ($1, $2, $3, $4, 1, $8, $9, $10, $5, $6, $7)`,
+     values ($1, $2, $3, $4, ${PIPELINE}, $8, $9, $10, $5, $6, $7)`,
     [
       opts.campaign,
       id,
@@ -472,7 +473,16 @@ export type SeedWorld = {
   /** Images and the pages that use them (docs/design/m4b-images.md, section 1), for the worlds that hold any. */
   images?: SeedImage[];
   uses?: Array<{ campaign: string; page: string; image: string }>;
+  /**
+   * Pages' covers (docs/design/m4b-covers.md, section 1), each a use of part
+   * `cover` of an image of its page's own budget, with its focal point in
+   * ten-thousandths and its description, at most one a page.
+   */
+  covers?: SeedCover[];
 };
+
+/** A page's cover as a world seeds it: its image, its point in ten-thousandths, and its description, `''` for a decorative one. */
+export type SeedCover = { campaign: string; page: string; image: string; x: number; y: number; description: string };
 
 /**
  * An image's row, with what its files hold, base64, which a twin writes
@@ -569,9 +579,19 @@ export async function seedWorld(owner: pg.Pool, world: SeedWorld): Promise<void>
   for (const i of world.images ?? []) {
     await owner.query(
       `insert into assets (campaign_id, id, owner_id, sha256, pipeline, width, height, phone, still, bytes, created_by, created_at, unused_since)
-       values ($1, $2, $3, $4, 1, $5, $6, $7, $8, $9, $10, $11, $12)`,
+       values ($1, $2, $3, $4, ${PIPELINE}, $5, $6, $7, $8, $9, $10, $11, $12)`,
       [i.campaign, i.id, i.owner, Buffer.from(i.sha256, "hex"), i.width, i.height, i.phone, i.still, i.bytes, i.createdBy, i.createdAt, i.unusedSince],
     );
   }
   for (const u of world.uses ?? []) await insertUse(owner, u.campaign, u.page, u.image);
+  for (const cv of world.covers ?? []) {
+    await owner.query("insert into asset_uses (campaign_id, page_id, part, asset_id, focus_x, focus_y, description) values ($1, $2, 'cover', $3, $4, $5, $6)", [
+      cv.campaign,
+      cv.page,
+      cv.image,
+      cv.x,
+      cv.y,
+      cv.description,
+    ]);
+  }
 }

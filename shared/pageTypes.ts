@@ -153,3 +153,29 @@ export function statusMark(type: PageType, value: string): StatusMark | null {
   if (field?.kind !== "choice") return null;
   return field.choices.find((c) => c.key === value)?.mark ?? null;
 }
+
+/**
+ * A cover's shape (docs/design/m4b-covers.md, section 5.3, D-261211-107): a
+ * round portrait, a wide banner, a square picture with small corners, or
+ * the picture whole, as a map or a handout is.
+ */
+export type CoverShape = "portrait" | "banner" | "square" | "whole";
+
+/**
+ * Each type's cover shape, as D-261211-5 lists them. The type decides at
+ * display, so **Change type** keeps the cover, its point and its
+ * description and stores nothing new.
+ */
+export const COVER_SHAPES: Readonly<Record<PageType, CoverShape>> = {
+  person: "portrait",
+  character: "portrait",
+  creature: "portrait",
+  place: "banner",
+  faction: "banner",
+  item: "square",
+  quest: "banner",
+  session: "banner",
+  lore: "banner",
+  handout: "whole",
+  map: "whole",
+};

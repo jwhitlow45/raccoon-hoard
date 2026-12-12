@@ -6,6 +6,7 @@ import { withTx } from "../auth/tx.ts";
 import { withScope, type Scope } from "../campaigns/scope.ts";
 import { insertAccount, insertImage, insertPage, insertUse, ownerPool, prepareTestDatabase, refusalOf, scratchDatabase, SMALL_IMAGE_BYTES, testPool } from "../itesting.ts";
 import { deleteForGood } from "../pages/trash.ts";
+import { PIPELINE } from "./budget.ts";
 
 /**
  * Who reads and writes which image, as the app's role
@@ -17,6 +18,11 @@ import { deleteForGood } from "../pages/trash.ts";
  * and a Viewer, a reader who does not write, and an archived campaign's
  * members make nothing. Campaigns, members and pages are seeded as the
  * owner, and so are the images a test needs before any write of its own.
+ * Grown to covers (docs/design/m4b-covers.md, section 2, Appendix C and
+ * section 12's Image access row): a cover is a use of part `cover`, so the
+ * same policies and I admit it, its point and its description to its
+ * page's readers alone, and refuse it across budgets and to anyone who
+ * does not write its page, and the grant refuses every update of one.
  */
 
 let db: Awaited<ReturnType<typeof scratchDatabase>>;
@@ -92,6 +98,18 @@ function addImage(tx: pg.ClientBase, campaign: string, ownerId: string | null, c
 
 function addUse(tx: pg.ClientBase, campaign: string, page: string, image: string): Promise<number | string> {
   return attempt(tx, "insert into asset_uses (campaign_id, page_id, asset_id) values ($1, $2, $3)", [campaign, page, image]);
+}
+
+/** A page's cover as the cover route writes it, its point in ten-thousandths, in the caller's transaction. */
+function addCover(tx: pg.ClientBase, campaign: string, page: string, image: string, x = 5000, y = 5000, description = ""): Promise<number | string> {
+  return attempt(tx, "insert into asset_uses (campaign_id, page_id, part, asset_id, focus_x, focus_y, description) values ($1, $2, 'cover', $3, $4, $5, $6)", [
+    campaign,
+    page,
+    image,
+    x,
+    y,
+    description,
+  ]);
 }
 
 const ids = async (tx: pg.ClientBase, sql: string, values: unknown[] = []) => (await tx.query<{ id: string }>(sql, values)).rows.map((r) => r.id).sort();
@@ -203,10 +221,10 @@ describe("Appendix A's run, as the app's role", () => {
     await owner.query("update assets set unused_since = now() - interval '49 hours' where id = $1", [image]);
     assert.equal(await due(), true);
     const swept = await withTx(app, (tx) => tx.query("select * from hoard_sweep_images($1)", [w.campaign]));
-    assert.deepEqual(swept.rows, [{ image_id: image, pipeline: 1, phone: true, bytes: SMALL_IMAGE_BYTES }]);
+    assert.deepEqual(swept.rows, [{ image_id: image, pipeline: PIPELINE, phone: true, bytes: SMALL_IMAGE_BYTES }]);
     assert.deepEqual((await owner.query("select bytes from image_bytes where campaign_id = $1", [w.campaign])).rows, [{ bytes: "0" }], "its bytes left the DMs' budget");
     const queued = await withTx(app, (tx) => tx.query("select * from hoard_files_gone($1)", [w.campaign]));
-    assert.deepEqual(queued.rows, [{ image_id: image, pipeline: 1, phone: true }]);
+    assert.deepEqual(queued.rows, [{ image_id: image, pipeline: PIPELINE, phone: true }]);
     assert.equal(await due(), true, "files to move keep it due");
     await withTx(app, (tx) => tx.query("select hoard_files_moved($1, $2::uuid[])", [w.campaign, [image]]));
     assert.equal(await due(), false);
@@ -383,5 +401,138 @@ describe("writes each role is refused", () => {
       locked: (await tx.query<{ n: number }>("select hoard_lock_images($1::uuid[]) as n", [[dmsImage]])).rows[0]!.n,
     }), "party");
     assert.deepEqual(answers, { inBudget: false, locked: 0 });
+  });
+});
+
+describe("covers (docs/design/m4b-covers.md, section 2 and Appendix C)", () => {
+  /** A scope's reads of covers and images: each cover row it reads with its point and description, and the images I admits, by ID. */
+  const coverReads = (scope: Scope, preview?: string) =>
+    as(
+      scope,
+      async (tx) => ({
+        covers: (
+          await tx.query<{ page_id: string; asset_id: string; focus_x: number; focus_y: number; description: string }>(
+            "select page_id, asset_id, focus_x, focus_y, description from asset_uses where part = 'cover' order by page_id",
+          )
+        ).rows,
+        images: await ids(tx, "select id from assets"),
+      }),
+      preview,
+    );
+
+  test("Appendix C's run: a DM's covers on a page hidden from the party and on the party page, the Player and the Viewer reading the party page's cover, point, description and image and nothing of the hidden page's, and a DM's previews reading as they do", async () => {
+    const w = await world();
+    const partyPage = await insertPage(owner, { campaign: w.campaign, createdBy: w.dm, audience: "party", title: "The Docks" });
+    // The hidden cover's image is used by nothing else, so only the cover could ever admit it.
+    const [hidden, shared] = [await insertImage(owner, { campaign: w.campaign, createdBy: w.dm }), await insertImage(owner, { campaign: w.campaign, createdBy: w.dm })];
+    const [before, partyBefore] = [await counted(w.dmPage), await counted(partyPage)];
+    await as({ account: w.dm, campaign: w.campaign }, async (tx) => {
+      assert.equal(await addCover(tx, w.campaign, w.dmPage, hidden, 2500, 7500, "Mira at the docks"), 1, "the DM's cover on a page only the DMs read");
+      assert.equal(await addCover(tx, w.campaign, partyPage, shared, 5000, 3333, "A rusted key"), 1, "and on the party page");
+    });
+    assert.deepEqual([await usesOf(hidden), await usesOf(shared)], [{ uses: 1, unused: false }, { uses: 1, unused: false }], "each cover counts one use");
+    assert.deepEqual([await counted(w.dmPage), await counted(partyPage)], [before + 128 + 17, partyBefore + 128 + 12], "and 128 bytes and its description's");
+
+    const partyCover = { page_id: partyPage, asset_id: shared, focus_x: 5000, focus_y: 3333, description: "A rusted key" };
+    const hiddenCover = { page_id: w.dmPage, asset_id: hidden, focus_x: 2500, focus_y: 7500, description: "Mira at the docks" };
+    const bothCovers = [partyCover, hiddenCover].sort((a, b) => (a.page_id < b.page_id ? -1 : 1));
+    const party = { covers: [partyCover], images: [shared] };
+    for (const account of [w.player, w.bare, w.viewer]) assert.deepEqual(await coverReads({ account, campaign: w.campaign }), party, "a Player or a Viewer reads the party page's cover alone");
+    for (const account of [w.dm, w.dm2]) assert.deepEqual(await coverReads({ account, campaign: w.campaign }), { covers: bothCovers, images: sorted([hidden, shared]) }, "every DM reads both");
+    const scope = { account: w.dm, campaign: w.campaign };
+    assert.deepEqual(await coverReads(scope, w.player), party, "the DM previewing the Player");
+    assert.deepEqual(await coverReads(scope, "party"), party, "and the party");
+
+    // Hidden again, the party page's cover leaves its readers with its image, and Restore of a trash move works the same way.
+    await owner.query("update pages set audience = 'dms' where id = $1", [partyPage]);
+    assert.deepEqual(await coverReads({ account: w.player, campaign: w.campaign }), { covers: [], images: [] }, "hidden again");
+    await owner.query("update pages set audience = 'party', trashed_at = now() where id = $1", [partyPage]);
+    assert.deepEqual(await coverReads({ account: w.viewer, campaign: w.campaign }), { covers: [], images: [] }, "in the trash");
+    assert.deepEqual((await coverReads({ account: w.dm2, campaign: w.campaign })).covers, bothCovers, "while the DMs still read it there");
+  });
+
+  test("a cover goes in only on a page its writer writes, of an image of that page's own budget: the Player's on the DM's page, the DMs' image on the Player's page and the Player's on a DM page are refused by the policy, and a page holds one cover beside its body's use of the same image", async () => {
+    const w = await world();
+    const dmsImage = await insertImage(owner, { campaign: w.campaign, createdBy: w.dm });
+    const playerImage = await insertImage(owner, { campaign: w.campaign, owner: w.player });
+    const other = await insertImage(owner, { campaign: w.campaign, createdBy: w.dm });
+    const shared = await insertPage(owner, { campaign: w.campaign, createdBy: w.dm, audience: "chosen", readers: [w.player] });
+    await as({ account: w.player, campaign: w.campaign }, async (tx) => {
+      assert.equal(await addCover(tx, w.campaign, w.dmPage, dmsImage), "refused", "the Player's cover on the DM's page");
+      assert.equal(await addCover(tx, w.campaign, shared, dmsImage), "refused", "on a DM page shared with her, which she reads and does not write");
+      assert.equal(await addCover(tx, w.campaign, w.playerPage, dmsImage), "refused", "the DMs' image on her own page");
+      assert.equal(await addCover(tx, w.campaign, w.playerPage, playerImage, 0, 10000, "Corin's portrait"), 1, "her own image on her own page");
+    });
+    await as({ account: w.dm, campaign: w.campaign }, async (tx) => {
+      assert.equal(await addCover(tx, w.campaign, w.dmPage, playerImage), "refused", "the Player's image on a DM page");
+      assert.equal(await addCover(tx, w.campaign, w.playerPage, playerImage), "refused", "the DM on the Player's own page");
+      assert.equal(await addUse(tx, w.campaign, w.dmPage, dmsImage), 1, "a body's use of the DMs' image");
+      assert.equal(await addCover(tx, w.campaign, w.dmPage, dmsImage, 1, 2, ""), 1, "and the same image as the page's cover beside it");
+      assert.equal(await addCover(tx, w.campaign, w.dmPage, other), "23505", "a second cover on the page");
+    });
+    assert.deepEqual(await usesOf(dmsImage), { uses: 2, unused: false }, "the body's use and the cover count twice");
+    assert.deepEqual(
+      (await owner.query("select page_id, part, asset_id from asset_uses where campaign_id = $1 order by page_id, part", [w.campaign])).rows,
+      [
+        { page_id: w.dmPage, part: "body", asset_id: dmsImage },
+        { page_id: w.dmPage, part: "cover", asset_id: dmsImage },
+        { page_id: w.playerPage, part: "cover", asset_id: playerImage },
+      ].sort((a, b) => (a.page_id < b.page_id ? -1 : a.page_id > b.page_id ? 1 : a.part < b.part ? -1 : 1)),
+      "nothing else went in",
+    );
+  });
+
+  test("a Viewer, a Player who writes no page there, another campaign's DM and an archived campaign's members put in no cover, a reader deletes none, and no one updates a cover's row, so moving one replaces it", async () => {
+    const w = await world();
+    const dmsImage = await insertImage(owner, { campaign: w.campaign, createdBy: w.dm });
+    const playerImage = await insertImage(owner, { campaign: w.campaign, owner: w.player });
+    const viewerPage = await insertPage(owner, { campaign: w.campaign, owner: w.viewer });
+    const viewerImage = await insertImage(owner, { campaign: w.campaign, owner: w.viewer });
+    const partyPage = await insertPage(owner, { campaign: w.campaign, createdBy: w.dm, audience: "party" });
+    const theirDm = await insertAccount(owner);
+    await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, 'viewer')", [w.campaign, theirDm]);
+    const elsewhere = randomUUID();
+    await owner.query("insert into campaigns (id, name, created_by) values ($1, 'Two', $2)", [elsewhere, theirDm]);
+    await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, 'dm')", [elsewhere, theirDm]);
+    await owner.query("insert into asset_uses (campaign_id, page_id, part, asset_id, focus_x, focus_y, description) values ($1, $2, 'cover', $3, 5000, 5000, 'The docks')", [w.campaign, partyPage, dmsImage]);
+
+    await as({ account: w.viewer, campaign: w.campaign }, async (tx) => {
+      assert.equal(await addCover(tx, w.campaign, viewerPage, viewerImage), "refused", "a Viewer on her own only-me page, with her own image");
+      assert.equal(await addCover(tx, w.campaign, w.dmPage, dmsImage), "refused", "a Viewer on a DM page");
+      assert.equal(await attempt(tx, "delete from asset_uses where part = 'cover'"), 0, "and she deletes no cover she reads");
+    });
+    await as({ account: w.bare, campaign: w.campaign }, async (tx) => {
+      assert.equal(await addCover(tx, w.campaign, w.dmPage, dmsImage), "refused", "a Player who writes no page there");
+      assert.equal(await addCover(tx, w.campaign, w.playerPage, playerImage), "refused", "on another Player's page");
+    });
+    await as({ account: theirDm, campaign: elsewhere }, async (tx) => {
+      assert.equal(await addCover(tx, w.campaign, w.dmPage, dmsImage), "refused", "another campaign's DM naming this one's page");
+    });
+    await as({ account: w.dm, campaign: w.campaign }, async (tx) => {
+      for (const sql of [
+        "update asset_uses set focus_x = 0 where part = 'cover'",
+        "update asset_uses set focus_y = focus_y",
+        "update asset_uses set description = ''",
+        "update asset_uses set part = 'body'",
+        "update asset_uses set asset_id = asset_id",
+      ]) {
+        assert.equal(await attempt(tx, sql), "no privilege", sql);
+      }
+      // A move is the old row out and the new one in, which uses_delete and uses_make admit to the page's writer.
+      assert.equal(await attempt(tx, "delete from asset_uses where page_id = $1 and part = 'cover'", [partyPage]), 1);
+      assert.equal(await addCover(tx, w.campaign, partyPage, dmsImage, 0, 10000, "The docks"), 1);
+    });
+    assert.deepEqual((await owner.query("select focus_x, focus_y from asset_uses where page_id = $1 and part = 'cover'", [partyPage])).rows, [{ focus_x: 0, focus_y: 10000 }]);
+
+    await owner.query("update campaigns set archived_at = now() where id = $1", [w.campaign]);
+    for (const [account, page, image] of [
+      [w.dm, w.dmPage, dmsImage],
+      [w.player, w.playerPage, playerImage],
+    ] as const) {
+      await as({ account, campaign: w.campaign }, async (tx) => {
+        assert.equal(await addCover(tx, w.campaign, page, image), "refused", `${account === w.dm ? "the DM" : "the Player"} of an archived campaign`);
+        assert.equal(await attempt(tx, "delete from asset_uses where part = 'cover'"), 0, "and deletes none");
+      });
+    }
   });
 });
