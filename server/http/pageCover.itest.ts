@@ -771,6 +771,24 @@ describe("canaries", () => {
       if (!line.includes("page cover changed")) continue;
       assert.deepEqual(Object.keys(JSON.parse(line) as object).filter((k) => !["level", "time", "pid", "hostname", "reqId"].includes(k)).sort(), ["accountId", "campaignId", "imageId", "msg", "pageId"]);
     }
-    for (const canary of canaries) assert.equal(log.text.includes(canary), false, canary);
+    const entries = log.entries();
+    for (const canary of canaries) assert.equal(logHolds(entries, canary), false, canary);
+  });
+
+  test("a request's time that holds a point's digits by chance is no canary's, and the point anywhere else in a line is", () => {
+    const timed = { level: 30, msg: "request completed", responseTime: 10.135741949081421 };
+    assert.equal(logHolds([timed], "0.1357"), false, "Fastify's float is no leak");
+    assert.equal(logHolds([{ ...timed, cover: { x: 0.1357 } }], "0.1357"), true, "a point beside it still is");
+    assert.equal(logHolds([{ level: 30, msg: "page cover changed", note: "at 0.1357" }], "0.1357"), true, "and so is one in words");
   });
 });
+
+/**
+ * Whether a log entry holds a canary anywhere but in `responseTime`, the
+ * float Fastify writes on each request's last line, whose digits hold a
+ * point's four, as `10.13574…` holds 0.1357, in about one run in 65 of this
+ * file. Dropping that one field keeps every other place a point could leak.
+ */
+function logHolds(entries: readonly Record<string, unknown>[], canary: string): boolean {
+  return entries.some(({ responseTime: _, ...rest }) => JSON.stringify(rest).includes(canary));
+}

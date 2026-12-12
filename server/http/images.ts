@@ -24,8 +24,8 @@ import { previewOf, withViewer } from "./preview.ts";
  *   RaccoonVTT's does. SVG is refused before a byte is read, and every
  *   refusal before the body was read closes the connection through the
  *   app's own hook (server/app.ts), so Node never drains the rest.
- * - `GET /api/campaigns/:id/images/:imageId/:size` serves the full or the
- *   phone file to a member who reads the image under I, through
+ * - `GET /api/campaigns/:id/images/:imageId/:size` serves the full, the
+ *   phone or the small file to a member who reads the image under I, through
  *   `withViewer()`, so a DM's `preview` query reads as its viewer, and
  *   answers every other request the same `404 not_found`. An `<img>` sends
  *   the cookie but no header of its own, so the route takes no session

@@ -290,11 +290,19 @@ export async function insertPage(
   return id;
 }
 
-/** The counted bytes of an image whose full and phone files take one 4 KiB block each, with 1 KiB for its row (docs/design/m4b-images.md, section 1). */
+/**
+ * The counted bytes a seeded image holds unless a test gives its own: two 4
+ * KiB blocks and 1 KiB for its row (docs/design/m4b-images.md, section 1).
+ * A seeded count, not an upload's: an upload of `PIPELINE` 2 with a phone
+ * file, as `insertImage()` seeds by default, writes three files and counts
+ * a block more, so a test that compares with an upload's count gives
+ * `bytes` itself.
+ */
 export const SMALL_IMAGE_BYTES = 2 * 4096 + 1024;
 
 /**
  * An image made straight in SQL, as an upload's commit would leave its row
+ * but for its counted bytes, `SMALL_IMAGE_BYTES` unless `bytes` gives them
  * (docs/design/m4b-images.md, section 1), for tests of what the policies
  * let each role read and write before any route makes one. The DMs' unless
  * `owner` names a member's own budget, made by `createdBy` or else the

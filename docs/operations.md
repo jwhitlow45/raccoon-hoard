@@ -501,9 +501,9 @@ larger, and keeps nothing else of the file: no location, camera details,
 comments or color profile, and of an animated GIF or WebP its first frame
 alone. SVG, AVIF and HEIC are refused, and so is a WebP that is lossless
 or whose transparency is compressed, as most are, and any other file.
-Every image also has a small file for lists, its shorter side 160 px and
-its longer at most 640, made from the phone copy, or the full one when
-there is none, never from the file sent.
+Every image also has a small file for lists, at most 160 px on its
+shorter side and 640 px on its longer, never enlarged, made from the
+phone copy, or the full one when there is none, never from the file sent.
 
 Images live in one folder, `IMAGE_DIR`, on the `hoard-images` volume at
 `/data/images` in the container. The server makes `campaigns/`, `tmp/`
@@ -527,8 +527,10 @@ An image counts its files, each rounded up to 4 KiB, the small one too,
 and 1 KiB for its row, in the budget of whoever writes the page it was
 added for: the DMs' for a DM page, a member's own for their only-me pages.
 The small file adds one or a few 4 KiB blocks to each image's count and
-to the disk: at most about 2% of a photo's, and at worst 60 KiB, 10%, for
-a detailed panorama of 4:1. The same bytes
+to the disk, as many as its encoded bytes take, which vary with the
+picture's size and detail. Measured on detailed test pictures made by
+script, it added up to about 4% of a photo's count and 60 KiB, 10%, to a
+panorama of 4:1. The same bytes
 added again to the same budget make no new image and count nothing, even
 past the limit. A new image past the limit is refused, and lowering a
 limit deletes nothing and refuses only new images. At the defaults a

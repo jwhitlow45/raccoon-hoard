@@ -181,8 +181,9 @@ async function storedImages(pageId: string): Promise<Array<{ asset: string; alt:
   return out;
 }
 
+/** The images the page's body uses, as the save's sync writes them, without its cover's use (docs/design/m4b-covers.md, section 5.5). */
 async function uses(pageId: string): Promise<string[]> {
-  const { rows } = await db.query<{ asset_id: string }>("select asset_id from asset_uses where page_id = $1 order by asset_id", [pageId]);
+  const { rows } = await db.query<{ asset_id: string }>("select asset_id from asset_uses where page_id = $1 and part = 'body' order by asset_id", [pageId]);
   return rows.map((r) => r.asset_id);
 }
 
