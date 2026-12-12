@@ -149,3 +149,21 @@ test("an image draws as the editor's image does for a reader: sized from its fac
   // Without the page's campaign, as before its links arrive, an image draws nothing rather than an address it cannot build.
   assert.equal(html(body), "<div></div>");
 });
+
+test("a mention draws its page's cover before the name, decorative and from the small file, while a page link to the same page stays words (docs/design/m4b-covers.md, section 5.3, D-261211-111)", () => {
+  const A = "5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f";
+  const B = "0e6f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b";
+  const PAGE = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+  const IMAGE = "1c6d2f0e-1d1c-4b7a-8a52-3c1f4e2d7a12";
+  const cover = { id: IMAGE, width: 2_048, height: 512, x: 0.1, y: 0.1 };
+  const body = doc(p(text("Ask "), { type: "pageMention", attrs: { link: A, text: "Mira" } }, text(" at "), text("her rooms", { type: "pageLink", attrs: { link: B } })));
+  const links = {
+    [A]: { pageId: PAGE, title: "Mira Vell", type: "person" as const, status: null, part: "body", cover },
+    [B]: { pageId: PAGE, title: "Mira Vell", type: "person" as const, status: null, part: "body", cover },
+  };
+  const drawn = renderToStaticMarkup(createElement("div", null, bodyElements(body, { links, campaignId: "camp" })));
+  assert.match(drawn, new RegExp(`<a class="hoard-mention-link" href="/c/camp/pages/${PAGE}" data-hoard-page="${PAGE}"><img class="hoard-mention-cover" src="/api/campaigns/camp/images/${IMAGE}/small" alt="" loading="lazy" decoding="async" data-cover="${IMAGE}" style="[^"]*object-position:0% 50%;[^"]*border-radius:50%[^"]*"/><span class="hoard-link-name">Mira Vell</span></a>`));
+  assert.equal((drawn.match(/hoard-mention-cover/g) ?? []).length, 1, "the page link draws no cover");
+  const none = renderToStaticMarkup(createElement("div", null, bodyElements(body, { links: { ...links, [A]: { ...links[A]!, cover: null } }, campaignId: "camp" })));
+  assert.equal(none.includes("<img"), false, "a page with no cover draws nothing before its name");
+});

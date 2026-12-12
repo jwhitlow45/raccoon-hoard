@@ -1,0 +1,240 @@
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import type { Page } from "#shared/pages.ts";
+import { setPageCover } from "../lib/api.ts";
+import { COVER_WIDE_FROM, headerCorners, headerFrame, headerImage, WHOLE_MAX_VH } from "../lib/coverView.ts";
+import { COVER_WORDS } from "../lib/coverWords.ts";
+import { Covers, type CoversState } from "../lib/covers.ts";
+import { fenceNow, stands } from "../lib/fence.ts";
+import { previewQuery } from "../lib/imageAddress.ts";
+import { sendImage, type ImageCalls } from "../lib/imageCalls.ts";
+import type { PageStore } from "../lib/pageStore.ts";
+import type { ScreenSession } from "../lib/pageSession.ts";
+import { sectionOfType } from "../lib/sections.ts";
+import { signedOut } from "../lib/session.ts";
+import { color, font, leading, radius, space } from "../lib/theme.ts";
+import { Button } from "./Button.tsx";
+
+/*
+ * A page's cover in its header (docs/design/m4b-covers.md, sections 5.3
+ * and 8, Appendix A): the picture in its type's shape, which a writer taps
+ * for its menu, **Change cover**, **Move**, **Description** and **Remove
+ * cover**, each off offline with words, and the line a removal leaves
+ * with **Undo**, or a refusal's words. A reader, and a tab in **Preview
+ * as**, sees the picture alone. client/lib/covers.ts holds what the
+ * changes do, client/lib/coverView.ts how the picture draws, and
+ * client/components/CoverSheet.tsx the sheet that picks and moves it.
+ */
+
+function onWidth(change: () => void): () => void {
+  const list = matchMedia(`(width >= ${COVER_WIDE_FROM}px)`);
+  list.addEventListener("change", change);
+  return () => list.removeEventListener("change", change);
+}
+
+/** Whether the window is 768 px wide or more, where a portrait stands beside the title and a banner is 4:1. */
+export function useCoverWide(): boolean {
+  return useSyncExternalStore(onWidth, () => matchMedia(`(width >= ${COVER_WIDE_FROM}px)`).matches);
+}
+
+function onConnection(change: () => void): () => void {
+  addEventListener("online", change);
+  addEventListener("offline", change);
+  return () => {
+    removeEventListener("online", change);
+    removeEventListener("offline", change);
+  };
+}
+
+/** Whether the browser is online, which the cover's controls follow (section 8). */
+export function useOnline(): boolean {
+  return useSyncExternalStore(onConnection, () => navigator.onLine);
+}
+
+/**
+ * One page screen's cover changes: made for a writer of the page whose tab
+ * does not preview, and null for anyone else, who sees the picture alone.
+ * Each write and upload names the screen's session, and an answer that
+ * lands after the screen's sign-in moved on shows nothing.
+ */
+export function useCovers({ campaignId, page, store, session, uploads, moved, writes }: { campaignId: string; page: Page | null; store: PageStore | null; session: ScreenSession | null; uploads: ImageCalls | null; moved: () => void; writes: boolean }): { covers: Covers | null; state: CoversState | null } {
+  const latest = useRef({ page, store, moved });
+  latest.current = { page, store, moved };
+  const [covers, setCovers] = useState<Covers | null>(null);
+  const pageId = page?.id ?? null;
+
+  useEffect(() => {
+    if (!writes || session === null || uploads === null || pageId === null) return;
+    const fence = fenceNow();
+    const made = new Covers({
+      transport: {
+        write: (cover) => session.run((id) => setPageCover(id, campaignId, pageId, cover)),
+        upload: (source, signal) => sendImage(source, signal, uploads),
+      },
+      cover: () => latest.current.page?.cover ?? null,
+      changed: (answer) => latest.current.store?.dispatch({ type: "cover", cover: answer.cover, updatedAt: answer.updatedAt }),
+      moved: () => {
+        latest.current.store?.dispatch({ type: "read" });
+        latest.current.moved();
+      },
+      stands: () => stands(fence),
+      signedOut: () => signedOut(fence.since),
+      online: () => navigator.onLine,
+    });
+    setCovers(made);
+    return () => {
+      made.end();
+      setCovers(null);
+    };
+  }, [writes, session, uploads, campaignId, pageId]);
+
+  const state = useSyncExternalStore(covers?.subscribe ?? noSubscribe, covers?.snapshot ?? noState);
+  return { covers, state };
+}
+
+function noSubscribe(): () => void {
+  return () => {};
+}
+
+function noState(): null {
+  return null;
+}
+
+/**
+ * The cover in the header, in its type's shape (section 5.3): a portrait
+ * or a square at 72 px, or 112 px from 768 px, a banner across the column
+ * at 3:1, or 4:1 from 768 px, and a Map's or a Handout's picture whole, at
+ * most the column's width and 70% of the window's height, its height kept
+ * from its facts before it loads. For a writer it is a button that opens
+ * its menu. A picture that cannot load shows the type's mark in the frame
+ * and says so.
+ */
+export function HeaderCover({ campaignId, page, wide, menu }: { campaignId: string; page: Page; wide: boolean; menu: { open: boolean; toggle: () => void } | null }): ReactNode {
+  const cover = page.cover;
+  const [failed, setFailed] = useState<string | null>(null);
+  if (cover === null) return null;
+  const frame = headerFrame(page.type, wide);
+  const corners = headerCorners(page.type);
+  const box: CSSProperties =
+    frame.kind === "side"
+      ? { width: frame.side, height: frame.side, flex: "0 0 auto" }
+      : frame.kind === "across"
+        ? { width: "100%", aspectRatio: String(frame.aspect) }
+        : { maxWidth: "100%", maxHeight: `${WHOLE_MAX_VH}vh`, aspectRatio: `${cover.width} / ${cover.height}`, width: `min(100%, ${cover.width}px, calc(${WHOLE_MAX_VH}vh * ${cover.width} / ${cover.height}))` };
+  const frameStyle: CSSProperties = { ...box, boxSizing: "border-box", position: "relative", overflow: "hidden", borderRadius: corners, background: color.surfaceRaised, display: "block" };
+  const img = headerImage(campaignId, cover, page.type, wide, previewQuery(campaignId));
+  const lost = failed === cover.id;
+  const picture = lost ? (
+    <span aria-hidden="true" data-cover-lost="" style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center" }}>
+      <span style={{ width: 12, height: 12, borderRadius: 3, background: sectionOfType(page.type).mark }} />
+    </span>
+  ) : (
+    <img
+      src={img.src}
+      srcSet={img.srcSet}
+      sizes={img.sizes}
+      alt={img.alt}
+      width={img.width}
+      height={img.height}
+      decoding="async"
+      data-cover={cover.id}
+      onError={() => setFailed(cover.id)}
+      style={{ display: "block", width: "100%", height: "100%", objectFit: frame.kind === "whole" ? "contain" : "cover", ...(img.objectPosition === null ? {} : { objectPosition: img.objectPosition }) }}
+    />
+  );
+  const shown =
+    menu === null ? (
+      <span data-cover-frame={frame.kind} style={frameStyle}>
+        {picture}
+      </span>
+    ) : (
+      <button type="button" aria-label={COVER_WORDS.cover} aria-expanded={menu.open} aria-controls="cover-actions" data-cover-frame={frame.kind} onClick={menu.toggle} style={{ ...frameStyle, padding: 0, border: 0, cursor: "pointer", font: "inherit", color: "inherit" }}>
+        {picture}
+      </button>
+    );
+  if (!lost) return shown;
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: space(1.5), ...(frame.kind === "side" ? { flex: "0 0 auto", maxWidth: Math.max(frame.side, 160) } : {}) }}>
+      {shown}
+      <span role="status" style={{ fontSize: font.small, color: color.textMuted, lineHeight: leading.body }}>
+        {COVER_WORDS.unavailable}
+      </span>
+    </div>
+  );
+}
+
+/** The actions a writer's cover offers, each of which opens the sheet at its step or removes the cover. */
+export type CoverAction = "change" | "move" | "description" | "remove";
+
+/**
+ * The cover's menu (section 8, Appendix A): **Change cover**, **Move**,
+ * **Description** and **Remove cover**, no primary among them. Offline
+ * each is off, though not `disabled`, so a tap still says why.
+ */
+export function CoverActions({ act, online, busy }: { act: (action: CoverAction) => void; online: boolean; busy: boolean }): ReactNode {
+  const [said, setSaid] = useState(false);
+  useEffect(() => {
+    if (online) setSaid(false);
+  }, [online]);
+  const press = (action: CoverAction) => () => {
+    if (!online) {
+      setSaid(true);
+      return;
+    }
+    if (!busy) act(action);
+  };
+  const off = !online || undefined;
+  return (
+    <div id="cover-actions" role="group" aria-label={COVER_WORDS.cover} style={panel}>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: space(2) }}>
+        <Button aria-disabled={off} onClick={press("change")}>
+          {COVER_WORDS.change}
+        </Button>
+        <Button aria-disabled={off} onClick={press("move")}>
+          {COVER_WORDS.move}
+        </Button>
+        <Button aria-disabled={off} onClick={press("description")}>
+          {COVER_WORDS.description}
+        </Button>
+        <Button aria-disabled={off} aria-busy={busy || undefined} onClick={press("remove")}>
+          {COVER_WORDS.remove}
+        </Button>
+      </div>
+      {said && !online && (
+        <p role="status" style={{ margin: 0, lineHeight: leading.body, color: color.textMuted, overflowWrap: "anywhere" }}>
+          {COVER_WORDS.offline}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** The cover's menu, opened under the header, as the page's own menu is. */
+const panel: CSSProperties = { maxWidth: 560, boxSizing: "border-box", padding: space(3), borderRadius: radius.lg, background: color.surfaceRaised, border: `1px solid ${color.border}`, display: "flex", flexDirection: "column", gap: space(3) };
+
+/**
+ * The header's line for the cover (Appendix A): "Cover removed." with
+ * **Undo**, then "Cover is back.", or why a write was refused, in the
+ * header's status line as milestone 3's refusals are.
+ */
+export function CoverLine({ covers, state, sheetOpen }: { covers: Covers | null; state: CoversState | null; sheetOpen: boolean }): ReactNode {
+  if (covers === null || state === null) return null;
+  if (state.error !== null && !sheetOpen) {
+    return (
+      <p role="status" style={{ margin: 0, color: color.dangerText, lineHeight: leading.body, overflowWrap: "anywhere" }}>
+        {state.error}
+      </p>
+    );
+  }
+  if (state.notice === null) return null;
+  const undo = state.notice.undo;
+  return (
+    <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: space(3), padding: space(3), borderRadius: radius.md, border: `1px solid ${color.border}`, background: color.surfaceRaised }}>
+      <p style={{ margin: 0, flex: "1 1 200px", lineHeight: leading.body, overflowWrap: "anywhere" }}>{state.notice.words}</p>
+      {undo !== null && (
+        <Button aria-busy={state.busy || undefined} onClick={() => void covers.undo()}>
+          {COVER_WORDS.undo}
+        </Button>
+      )}
+    </div>
+  );
+}

@@ -10,6 +10,7 @@ import { markOf, pageRefusal } from "../lib/pageWords.ts";
 import { pagePath } from "../lib/router.ts";
 import { color, font, leading, radius, space, touch } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
+import { MentionCover } from "./coverAvatar.ts";
 import { fieldStyle } from "./Field.tsx";
 import { Icon } from "./Icon.tsx";
 import { Link } from "./Link.tsx";
@@ -41,6 +42,7 @@ export function PagesField({ field, value, links, canEdit, store, calls, canCrea
   const menu = useMemo(
     () =>
       new PageMenu({
+        campaignId: calls.campaignId,
         match: calls.match,
         types: field.types,
         canCreate,
@@ -140,7 +142,9 @@ export function PagesField({ field, value, links, canEdit, store, calls, canCrea
               <li key={n.link} style={{ display: "flex", alignItems: "center", gap: space(2), minWidth: 0 }}>
                 <span style={{ flex: 1, minWidth: 0, display: "flex", lineHeight: leading.body }}>
                   {target !== null ? (
-                    <Link href={pagePath(calls.campaignId, target.pageId)} style={{ minWidth: 0, minHeight: touch, display: "flex", alignItems: "center", color: color.link }}>
+                    <Link href={pagePath(calls.campaignId, target.pageId)} style={{ minWidth: 0, minHeight: touch, display: "flex", alignItems: "center", gap: space(1.5), color: color.link }}>
+                      {/* The page's cover before its name, 1.25em, so the line keeps its height (docs/design/m4b-covers.md, section 5.3). */}
+                      {target.cover !== null && <MentionCover campaignId={calls.campaignId} type={target.type} cover={target.cover} />}
                       <MarkedName title={target.title} mark={markOf(target.type, target.status)} />
                     </Link>
                   ) : (

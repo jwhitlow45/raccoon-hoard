@@ -18,6 +18,7 @@ import { dropKept, onKept, peekKept, type Kept } from "../lib/keptText.ts";
 import { PageCopy, type Carried } from "../lib/pageCopy.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
 import { BODY_MAX_IMAGES } from "#shared/editor/check.ts";
+import { imageAddress, previewQuery } from "../lib/imageAddress.ts";
 import type { ImageCalls } from "../lib/imageCalls.ts";
 import { checkImageFile, PickError } from "../lib/imageUpload.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
@@ -179,7 +180,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   // The sign-in this editor opened under: what it keeps is that sign-in's, and nothing of it outlives it (M3C-ASTRA-08).
   const [signIn] = useState(sessionGeneration);
   // The page's link map and the links made here, which every view of a link reads (section 5.7), and its previews (section 5.8).
-  const [linkView] = useState(() => new LinkView(latest.links, (pageId) => pagePath(campaignId, pageId)));
+  const [linkView] = useState(() => new LinkView(latest.links, (pageId) => pagePath(campaignId, pageId), (imageId) => imageAddress(campaignId, imageId, "small", previewQuery(campaignId))));
   useEffect(() => linkView.setLinks(latest.links), [latest.links]);
   const [previews] = useState(
     () =>
@@ -1192,7 +1193,7 @@ function EditorSurface({
       )}
       {editable && <SlashMenuView store={slash} />}
       {editable && <MentionMenuView store={mentionMenu} audience={links.audience} focusEditor={() => editor.commands.focus()} />}
-      <LinkPreviewCard previews={previews} />
+      <LinkPreviewCard previews={previews} campaignId={images.campaignId} />
     </div>
   );
 }

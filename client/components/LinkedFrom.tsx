@@ -1,13 +1,14 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import type { LinkedFromAnswer } from "#shared/pages.ts";
 import { PAGE_TYPES } from "#shared/pageTypes.ts";
+import { AVATAR } from "../lib/coverView.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
 import { LinkedFromReads, sentenceParts, sourcesOf } from "../lib/linkedFrom.ts";
 import { LINK_WORDS, linkedFromEmptyWords, linkedFromHeading, morePagesWords } from "../lib/linkWords.ts";
 import { markOf } from "../lib/pageWords.ts";
 import { pagePath } from "../lib/router.ts";
-import { sectionOfType } from "../lib/sections.ts";
 import { color, font, leading, space, touch, weight } from "../lib/theme.ts";
+import { CoverAvatar } from "./coverAvatar.ts";
 import { Link } from "./Link.tsx";
 import { MarkedName } from "./MarkedName.tsx";
 
@@ -51,8 +52,9 @@ export function LinkedFrom({ pageId, calls, heading, writesPages }: { pageId: st
         {sources.map((source) => (
           <li key={source.pageId} style={{ display: "flex", flexDirection: "column", gap: space(1), minWidth: 0 }}>
             <span style={{ display: "flex", alignItems: "center", gap: space(2), minWidth: 0 }}>
-              <span aria-hidden="true" style={{ flex: "0 0 auto", width: 8, height: 8, borderRadius: 2, background: sectionOfType(source.row.type).mark }} />
-              <Link href={pagePath(calls.campaignId, source.pageId)} style={{ minWidth: 0, minHeight: touch, display: "flex", alignItems: "center", color: color.link, fontWeight: weight.strong }}>
+              {/* The page's cover, or its type's mark in the cover's slot, inside the link, so a short name still makes a whole target (docs/design/m4b-covers.md, section 5.3). */}
+              <Link href={pagePath(calls.campaignId, source.pageId)} style={{ minWidth: 0, minHeight: touch, display: "flex", alignItems: "center", gap: space(2), color: color.link, fontWeight: weight.strong }}>
+                <CoverAvatar campaignId={calls.campaignId} type={source.row.type} cover={source.row.cover} size={AVATAR.linkedFrom} />
                 <MarkedName title={source.title} mark={markOf(source.row.type, source.row.status)} />
               </Link>
               <span style={{ flex: "0 0 auto", color: color.textMuted, fontSize: font.small }}>{PAGE_TYPES[source.row.type].label}</span>

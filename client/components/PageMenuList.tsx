@@ -1,12 +1,13 @@
 import { useSyncExternalStore, type CSSProperties } from "react";
 import type { Audience, MatchRow } from "#shared/pages.ts";
 import { PAGE_TYPE_KEYS, PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
+import { AVATAR } from "../lib/coverView.ts";
 import { alsoWords, createWords, LINK_WORDS } from "../lib/linkWords.ts";
 import type { PageMenu } from "../lib/pageMenu.ts";
 import { chipWords, markOf } from "../lib/pageWords.ts";
-import { sectionOfType } from "../lib/sections.ts";
 import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
 import { AudienceChip } from "./AudienceChip.tsx";
+import { CoverAvatar } from "./coverAvatar.ts";
 import { fieldStyle } from "./Field.tsx";
 import { MarkedName } from "./MarkedName.tsx";
 
@@ -58,7 +59,8 @@ export function PageMenuList({
               const turn = menu.turn();
               void menu.confirm({ kind: "page", row }).then((chosen) => chosen?.kind === "page" && pick(chosen.row, turn));
             }} style={option(i === state.index)}>
-            <span aria-hidden="true" style={{ flex: "0 0 auto", width: 8, height: 8, borderRadius: 2, background: sectionOfType(row.type).mark }} />
+            {/* The page's cover, or its type's mark in the cover's slot, so the names line up (docs/design/m4b-covers.md, section 5.3). */}
+            <CoverAvatar campaignId={menu.campaignId} type={row.type} cover={row.cover} size={AVATAR.menu} />
             <span style={{ flex: "1 1 auto", minWidth: 0, display: "flex", alignItems: "center", gap: space(1.5), overflow: "hidden" }}>
               <MarkedName title={row.title} mark={markOf(row.type, row.status)} />
               {row.name !== null && <span style={{ flex: "0 1 auto", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: color.textMuted }}>· {alsoWords(row.name)}</span>}

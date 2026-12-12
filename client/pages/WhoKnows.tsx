@@ -3,15 +3,16 @@ import type { Campaign } from "#shared/campaigns.ts";
 import { PAGE_TYPES } from "#shared/pageTypes.ts";
 import { PARTY, type KnowsEntry, type KnowsMember } from "#shared/whoKnows.ts";
 import { Button } from "../components/Button.tsx";
+import { CoverAvatar } from "../components/coverAvatar.ts";
 import { StatusLine } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
 import { SharingNotice } from "../components/Sharing.tsx";
 import { ApiError, changeAudience, listKnowsMembers, listMembers, listWhoKnows } from "../lib/api.ts";
+import { AVATAR } from "../lib/coverView.ts";
 import { fenceNow, stands } from "../lib/fence.ts";
 import { PAGE_WORDS, pageReadWords } from "../lib/pageWords.ts";
 import { screenSession } from "../lib/pageSession.ts";
 import { pagePath } from "../lib/router.ts";
-import { sectionOfType } from "../lib/sections.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
 import { idsOf, Sharing, type SharingState } from "../lib/sharing.ts";
 import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
@@ -424,7 +425,7 @@ function EntryRow({ entry, who, campaignId, share, busy }: { entry: KnowsEntry; 
     <li style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${space(2)}px ${space(3)}px`, padding: `${space(2)}px ${space(3)}px`, borderRadius: radius.md, background: color.surface, border: `1px solid ${color.border}`, minWidth: 0 }}>
       <div style={{ flex: "1 1 200px", minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
         <Link href={pagePath(campaignId, entry.pageId)} style={{ display: "flex", alignItems: "center", gap: space(2), minHeight: touch, minWidth: 0, color: color.text, fontWeight: weight.strong, textDecoration: "none" }}>
-          <span aria-hidden="true" style={{ flex: "0 0 auto", width: 8, height: 8, borderRadius: 2, background: sectionOfType(entry.type).mark }} />
+          <CoverAvatar campaignId={campaignId} type={entry.type} cover={entry.cover} size={AVATAR.whoKnows} />
           <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{entry.title}</span>
           <span style={{ flex: "0 0 auto", color: color.textMuted, fontSize: font.small, fontWeight: weight.regular }}>{PAGE_TYPES[entry.type].label}</span>
         </Link>

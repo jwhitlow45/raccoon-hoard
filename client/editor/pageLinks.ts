@@ -6,8 +6,9 @@ import type { MentionNodeAttrs } from "@tiptap/extension-mention";
 import type { SuggestionKeyDownProps, SuggestionOptions, SuggestionProps } from "@tiptap/suggestion";
 import { PAGE_TRIGGERS, PageLink, PageMention } from "#shared/editor/extensions.ts";
 import { unlinkHandles } from "#shared/editor/handles.ts";
-import type { Audience, MatchRow } from "#shared/pages.ts";
+import type { Audience, ListCover, MatchRow } from "#shared/pages.ts";
 import type { PageType, StatusMark } from "#shared/pageTypes.ts";
+import { MENTION_COVER_CLASS, mentionCoverStyle } from "../components/coverAvatar.ts";
 import { markIconNode } from "../components/markIcons.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
 import { canHover, type LinkPreviews } from "../lib/linkPreview.ts";
@@ -77,7 +78,26 @@ function previewOn(element: HTMLElement, pageId: string, actions: LinkActions): 
   element.addEventListener("blur", () => previews.leave());
 }
 
-/** Draws a mention into its view: its target's title as a link with its Status mark, or its stored text. */
+/**
+ * A mention's avatar before its name, the element `MentionCover` draws in
+ * the body without the editor (client/components/coverAvatar.ts), which
+ * leaves the line once its picture cannot load
+ * (docs/design/m4b-covers.md, section 5.3).
+ */
+function mentionCover(cover: ListCover, type: PageType, address: (imageId: string) => string): HTMLImageElement {
+  const img = document.createElement("img");
+  img.className = MENTION_COVER_CLASS;
+  img.alt = "";
+  img.loading = "lazy";
+  img.decoding = "async";
+  img.src = address(cover.id);
+  img.setAttribute("data-cover", cover.id);
+  Object.assign(img.style, mentionCoverStyle(cover, type));
+  img.addEventListener("error", () => img.remove());
+  return img;
+}
+
+/** Draws a mention into its view: its target's title as a link with its cover and its Status mark, or its stored text. */
 function drawMention(dom: HTMLElement, node: ProseMirrorNode, view: LinkView, actions: LinkActions): void {
   dom.replaceChildren();
   const target = view.resolve(String(node.attrs.link));
@@ -91,6 +111,7 @@ function drawMention(dom: HTMLElement, node: ProseMirrorNode, view: LinkView, ac
   link.href = view.path(target.pageId);
   link.setAttribute("data-hoard-page", target.pageId);
   if (mark !== null) link.setAttribute("data-mark", mark);
+  if (target.cover && view.coverAddress !== null) link.append(mentionCover(target.cover, target.type, view.coverAddress));
   appendName(link, target.title, mark);
   link.addEventListener("click", opener(actions, target.pageId));
   previewOn(link, target.pageId, actions);
@@ -271,7 +292,7 @@ function menuSuggestion(deps: MenuDeps): Omit<SuggestionOptions<MatchRow, Mentio
         const text = mentionText(row.name ?? row.title);
         if (text === null) return null;
         const link = crypto.randomUUID();
-        deps.view.made(link, row.id, { pageId: row.id, title: row.title, type: row.type, status: row.status });
+        deps.view.made(link, row.id, { pageId: row.id, title: row.title, type: row.type, status: row.status, cover: row.cover });
         return { link, text };
       };
       const choose = (row: MatchRow) => {
@@ -317,6 +338,7 @@ function menuSuggestion(deps: MenuDeps): Omit<SuggestionOptions<MatchRow, Mentio
           latest = props;
           error = null;
           menu = new PageMenu({
+            campaignId: deps.calls.campaignId,
             match: deps.calls.match,
             canCreate: deps.canCreate,
             online: () => navigator.onLine,

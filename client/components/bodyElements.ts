@@ -7,6 +7,7 @@ import { navigate } from "../lib/navigation.ts";
 import { pagePath } from "../lib/router.ts";
 import { markOf } from "../lib/pageWords.ts";
 import { BodyImage } from "./bodyImage.ts";
+import { MentionCover } from "./coverAvatar.ts";
 import { markIconElement } from "./markIcons.ts";
 
 /*
@@ -22,10 +23,13 @@ import { markIconElement } from "./markIcons.ts";
  * may not open draws as text. A mention or a page link draws as the
  * editor's views of them do (client/editor/pageLinks.ts): a link to its
  * target with its Status mark when the page's link map names it among the
- * body's, else its stored text with nothing to click (section 5.7). An
- * image draws as the editor's image does for a reader, sized from the
- * page's facts, with the preview's viewer in its address while the tab
- * previews (docs/design/m4b-images.md, section 5.3).
+ * body's, else its stored text with nothing to click (section 5.7). A
+ * mention also draws its page's cover before the name, while a page link
+ * stays words in its sentence (docs/design/m4b-covers.md, section 5.3,
+ * D-261211-111). An image draws as the editor's image does for a
+ * reader, sized from the page's facts, with the preview's viewer in its
+ * address while the tab previews (docs/design/m4b-images.md, section
+ * 5.3).
  */
 
 /** Every node type this draws, which are the schema's (`bodyElements.test.ts` holds them to it). */
@@ -96,7 +100,9 @@ function mention(node: Json, key: string): ReactNode {
       : createElement(
           "a",
           { className: "hoard-mention-link", href: pathOf(target.pageId), "data-hoard-page": target.pageId, "data-mark": markOf(target.type, target.status) ?? undefined, onClick: opens(pathOf(target.pageId)) },
-          markedParts(target),
+          // The page's cover before its name, as the editor's view draws it (docs/design/m4b-covers.md, section 5.3).
+          ...(target.cover === null ? [] : [createElement(MentionCover, { key: "cover", campaignId: drawing?.campaignId ?? "", type: target.type, cover: target.cover })]),
+          ...markedParts(target),
         );
   return createElement("span", { key, className: "hoard-mention", "data-type": "pageMention" }, inner);
 }

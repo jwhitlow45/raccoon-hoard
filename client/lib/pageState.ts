@@ -1,5 +1,5 @@
 import type { Role } from "#shared/campaigns.ts";
-import { cleanTitle, fieldValue, pageTitleProblem, textFieldProblem, type FieldValue, type LinkMap, type Page, type PageAudience, type PageProperties, type PropertiesInput } from "#shared/pages.ts";
+import { cleanTitle, fieldValue, pageTitleProblem, textFieldProblem, type FieldValue, type LinkMap, type Page, type PageAudience, type PageCover, type PageProperties, type PropertiesInput } from "#shared/pages.ts";
 import { fieldOf, OTHER_NAMES, type PageType } from "#shared/pageTypes.ts";
 import { wellFormed } from "#shared/wellFormed.ts";
 import { ApiError } from "./api.ts";
@@ -271,6 +271,13 @@ export type PageEvent =
    * an answer to a read sent before the change never leaves the old one.
    */
   | { type: "audience"; audience: PageAudience }
+  /**
+   * The page's cover a write answered (docs/design/m4b-covers.md, section
+   * 5.1), with the page's `updatedAt`, shown at once with a read queued
+   * behind any out now, as the audience's is, so an answer to a read sent
+   * before the write never leaves the old cover.
+   */
+  | { type: "cover"; cover: PageCover | null; updatedAt: string }
   /** The connection came back, or the tab was shown again: held writes go again. */
   | { type: "resend" }
   | { type: "membership"; role: Role; archived: boolean }
@@ -763,6 +770,12 @@ function reduceEvent(state: PageState, event: PageEvent): PageState {
       // (M4C-SOL-01).
       if (state.server === null || state.closing || !state.server.canEdit || state.server.audience.readers === undefined) return state;
       return reducePage({ ...state, server: { ...state.server, audience: event.audience } }, { type: "read" });
+    }
+    case "cover": {
+      // Only over a page this screen still writes: a write answered after a read under a role that no longer writes the
+      // page shows nothing over that read.
+      if (state.server === null || state.closing || !state.server.canEdit) return state;
+      return reducePage({ ...state, server: { ...state.server, cover: event.cover, updatedAt: event.updatedAt } }, { type: "read" });
     }
     case "close": {
       let next: PageState = { ...state, closing: true };

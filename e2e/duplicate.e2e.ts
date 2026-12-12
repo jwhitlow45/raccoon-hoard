@@ -191,8 +191,9 @@ describe("Duplicate, end to end", () => {
       try {
         await editorReady(page);
         const group = await pageActions(page, size);
-        // Section 8's order for a DM: Preview as…, Duplicate, Change type, Delete page.
-        assert.deepEqual(await group.getByRole("button").allTextContents(), ["Preview as…", "Duplicate", "Change type", "Delete page"]);
+        // Section 8's order for a DM: Preview as…, Add a cover while the page has none (docs/design/m4b-covers.md, section 8),
+        // Duplicate, Change type, Delete page.
+        assert.deepEqual(await group.getByRole("button").allTextContents(), ["Preview as…", "Add a cover", "Duplicate", "Change type", "Delete page"]);
         await layoutOk(page, size, "duplicate-menu");
 
         await press(size, group.getByRole("button", { name: "Duplicate", exact: true }));

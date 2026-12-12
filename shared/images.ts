@@ -40,6 +40,51 @@ export function smallSize(width: number, height: number): { width: number; heigh
 }
 
 /**
+ * The part of a picture a frame of `aspect`, its width to its height,
+ * shows at cover scale: the largest region of the frame's shape that fits
+ * the picture, centered on `crop`'s point, `cx` across and `cy` down as
+ * fractions of the picture's width and height, and kept inside the
+ * picture, so a point near an edge sits off the frame's center.
+ *
+ * Copied from RaccoonVTT at commit 282963d130ec, `client/lib/tokenView.ts`,
+ * at zoom 1 (docs/design/m4b-covers.md, sections 1 and 10, D-261211-102):
+ * RaccoonVTT's zoom, which divides the region, and its stored crop are not
+ * copied, since a cover stores its point alone and lists draw the small
+ * file. So a cover and the token **Send to RaccoonVTT** carries later
+ * show the same pixels for the same point.
+ */
+export function cropSourceRect(image: { width: number; height: number }, crop: { cx: number; cy: number } | undefined, aspect = 1): { x: number; y: number; width: number; height: number } {
+  const width = Math.min(image.width, image.height * aspect);
+  const height = width / aspect;
+  const cx = (Number.isFinite(crop?.cx) ? crop!.cx : 0.5) * image.width;
+  const cy = (Number.isFinite(crop?.cy) ? crop!.cy : 0.5) * image.height;
+  const x = Math.min(image.width - width, Math.max(0, cx - width / 2));
+  const y = Math.min(image.height - height, Math.max(0, cy - height / 2));
+  return { x, y, width, height };
+}
+
+/**
+ * The cover's point as `object-position` percentages for a frame of
+ * `aspect`, width to height (docs/design/m4b-covers.md, section 1): with
+ * `object-fit: cover`, the browser offsets the picture by that share of
+ * what overflows the frame, so `cropSourceRect()`'s region shows whatever
+ * the frame's width, and a frame of fixed aspect needs no measuring. On an
+ * axis where the picture does not overflow the frame, the point cannot
+ * move, and the answer is the middle. The header, every list, **Move**'s
+ * previews and the export all draw through this.
+ */
+export function coverPosition(image: { width: number; height: number }, aspect: number, point: { x: number; y: number }): { x: number; y: number } {
+  const shown = cropSourceRect(image, { cx: point.x, cy: point.y }, aspect);
+  return { x: share(shown.x, image.width - shown.width), y: share(shown.y, image.height - shown.height) };
+}
+
+/** `offset` as a percentage of `spare`, from 0 to 100, or the middle when nothing spills over but rounding. */
+function share(offset: number, spare: number): number {
+  if (!(spare > 1e-6)) return 50;
+  return Math.min(100, Math.max(0, (offset / spare) * 100));
+}
+
+/**
  * An image as an upload answers it: its ID, the full file's size after
  * orientation, whether a phone file sits beside it, and whether the source
  * had more than one frame, of which the first was kept (section 4).

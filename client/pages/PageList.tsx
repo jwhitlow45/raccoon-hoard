@@ -3,9 +3,11 @@ import type { Campaign, Role } from "#shared/campaigns.ts";
 import type { PageListRow, PageSort } from "#shared/pages.ts";
 import type { PageType } from "#shared/pageTypes.ts";
 import { Button } from "../components/Button.tsx";
+import { CoverAvatar } from "../components/coverAvatar.ts";
 import { Link } from "../components/Link.tsx";
 import { MarkedName } from "../components/MarkedName.tsx";
 import { ApiError, listPages } from "../lib/api.ts";
+import { AVATAR } from "../lib/coverView.ts";
 import { ReadDropped, viewerRead } from "../lib/preview.ts";
 import { changedWords, markOf, newOfTypeWords, PAGE_WORDS, pageCountWords, pageReadWords, pageRefusal, statusWords } from "../lib/pageWords.ts";
 import { screenSession } from "../lib/pageSession.ts";
@@ -274,19 +276,27 @@ function TrashNotice({ trashing, undo }: { trashing: Trashing; undo: () => void 
   );
 }
 
-/** A row: the title with its Status mark, its Status word and first Other name, and when it changed. */
+/**
+ * A row: the page's cover, or its type's mark in the cover's slot, so the
+ * names line up (docs/design/m4b-covers.md, section 5.3), then the title
+ * with its Status mark, its Status word and first Other name, and when it
+ * changed.
+ */
 function Row({ campaignId, row }: { campaignId: string; row: PageListRow }) {
   const status = statusWords(row.type, row.status);
   const details = [status, row.otherName === null ? null : `also ${row.otherName}`].filter((d): d is string => d !== null);
   return (
     <Link
       href={pagePath(campaignId, row.id)}
-      style={{ display: "flex", flexDirection: "column", justifyContent: "center", gap: 2, minHeight: touch, padding: `${space(2)}px ${space(3)}px`, borderRadius: radius.md, background: color.surface, border: `1px solid ${color.border}`, color: color.text, textDecoration: "none", minWidth: 0 }}
+      style={{ display: "flex", alignItems: "center", gap: space(3), minHeight: touch, padding: `${space(2)}px ${space(3)}px`, borderRadius: radius.md, background: color.surface, border: `1px solid ${color.border}`, color: color.text, textDecoration: "none", minWidth: 0 }}
     >
-      <MarkedName title={row.title} mark={markOf(row.type, row.status)} style={{ fontWeight: weight.strong }} />
-      <span style={{ display: "flex", flexWrap: "wrap", columnGap: space(3), fontSize: font.small, color: color.textMuted, minWidth: 0 }}>
-        {details.length > 0 && <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{details.join(" · ")}</span>}
-        <span style={{ whiteSpace: "nowrap" }}>{changedWords(row.updatedAt)}</span>
+      <CoverAvatar campaignId={campaignId} type={row.type} cover={row.cover} size={AVATAR.list} />
+      <span style={{ flex: "1 1 auto", display: "flex", flexDirection: "column", justifyContent: "center", gap: 2, minWidth: 0 }}>
+        <MarkedName title={row.title} mark={markOf(row.type, row.status)} style={{ fontWeight: weight.strong }} />
+        <span style={{ display: "flex", flexWrap: "wrap", columnGap: space(3), fontSize: font.small, color: color.textMuted, minWidth: 0 }}>
+          {details.length > 0 && <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{details.join(" · ")}</span>}
+          <span style={{ whiteSpace: "nowrap" }}>{changedWords(row.updatedAt)}</span>
+        </span>
       </span>
     </Link>
   );

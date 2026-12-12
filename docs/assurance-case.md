@@ -1186,7 +1186,13 @@ itself, these must not leak:
   [the projection's](../server/pages/project.prop.itest.ts),
   [the tab's preview](../client/lib/preview.ts),
   [unit tests](../client/lib/preview.test.ts),
-  [browser tests](../e2e/preview.e2e.ts)).
+  [browser tests](../e2e/preview.e2e.ts)). Every picture a previewing tab
+  draws, a body's image and a page's cover alike, in the header and in
+  every list, names the previewed viewer in its address, since an `<img>`
+  sends no header of its own, and the cover shows with none of its
+  controls ([coverView.ts](../client/lib/coverView.ts),
+  [unit tests](../client/lib/coverView.test.ts),
+  [browser tests](../e2e/covers.e2e.ts)).
 - **Exports and printouts.** A member's export is their own projection. A
   DM's campaign export carries nothing a player marked "only me", and
   no member's email address, password hash, session, invite or token.
@@ -1309,7 +1315,12 @@ itself, these must not leak:
   picture, address or adding state reaches a copy, a save or another tab,
   and every `blob:` address an upload made is revoked as it ends
   ([imageAdding.ts](../client/editor/imageAdding.ts),
-  [browser tests](../e2e/images.e2e.ts)). No tab writes, sends or replays a copy once that sign-in's epoch
+  [browser tests](../e2e/images.e2e.ts)). A page's cover is set online
+  alone, through its own route, so no copy, save or other tab holds one,
+  and its sheet revokes the `blob:` address of a picture on its way as
+  its upload ends ([covers.ts](../client/lib/covers.ts),
+  [CoverSheet.tsx](../client/components/CoverSheet.tsx),
+  [browser tests](../e2e/covers.e2e.ts)). No tab writes, sends or replays a copy once that sign-in's epoch
   is gone, another account signed in, or another tab holds the page, and
   a writer whose page's record went writes nothing, since only taking the
   page makes a record. A sign-in fences the copies until its own epoch is
@@ -1585,7 +1596,13 @@ first-release requirement.
   through every editor flow, typing, the bar, `/`, links, undo, Docs,
   Word, Markdown and hostile pastes and drops, conflicts and the handoff
   between tabs, and through the hostile pastes under Turnstile's policy
-  too ([editor.e2e.ts](../e2e/editor.e2e.ts)).
+  too ([editor.e2e.ts](../e2e/editor.e2e.ts)), and through every screen
+  of a page's cover. A paste into the cover's sheet parses no HTML: it
+  reads the first picture's tag as text and classifies it as the editor
+  does, so it needs no policy of its own
+  ([coverPaste.ts](../client/lib/coverPaste.ts),
+  [unit tests](../client/lib/coverPaste.test.ts),
+  [browser tests](../e2e/covers.e2e.ts)).
   That page alone has
   its own policy, with Cloudflare's script and frame, no Trusted Types and
   `frame-ancestors 'self'`. It posts its token to the app's own origin

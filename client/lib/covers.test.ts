@@ -1,0 +1,189 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { ImageFacts } from "#shared/images.ts";
+import type { CoverAnswer, Page, PageCover } from "#shared/pages.ts";
+import { ApiError } from "./api.ts";
+import { COVER_WORDS, coverRefusalWords, markerWords } from "./coverWords.ts";
+import { Covers, writeOf, type CoverWrite, type CoversDeps } from "./covers.ts";
+import type { ImageSource } from "./imageAdds.ts";
+import { initialPage, reducePage } from "./pageState.ts";
+
+/*
+ * A page's cover changed on one page screen (docs/design/m4b-covers.md,
+ * sections 5.1 and 8, Appendix A): a set, a move and a description send
+ * the cover route once, a removal leaves "Cover removed." with **Undo**,
+ * which sets the cover removed again and says "Cover is back.", refusals
+ * say why in the header's status line, offline nothing is sent, and
+ * nothing shows once the screen's sign-in ended. The page shows the cover
+ * a write answered, with a read behind it.
+ */
+
+const IMAGE = "0b6d2f0e-1d1c-4b7a-8a52-3c1f4e2d7a11";
+const OTHER = "1c6d2f0e-1d1c-4b7a-8a52-3c1f4e2d7a12";
+const stored: PageCover = { id: IMAGE, width: 1_024, height: 768, phone: false, x: 0.25, y: 0.75, description: "Mira at the harbor" };
+
+function harness(opts: { cover?: PageCover | null; write?: (cover: CoverWrite | null) => Promise<CoverAnswer>; upload?: (source: ImageSource, signal: AbortSignal) => Promise<ImageFacts>; online?: () => boolean; stands?: () => boolean } = {}) {
+  let cover: PageCover | null = opts.cover === undefined ? stored : opts.cover;
+  const calls = { sent: [] as Array<CoverWrite | null>, changed: [] as CoverAnswer[], moved: 0, signedOut: 0, uploads: 0 };
+  const deps: CoversDeps = {
+    transport: {
+      write: (sent) => {
+        calls.sent.push(sent);
+        return opts.write ? opts.write(sent) : Promise.resolve(answerTo(sent));
+      },
+      upload: (source, signal) => {
+        calls.uploads += 1;
+        return opts.upload ? opts.upload(source, signal) : Promise.resolve({ id: OTHER, width: 400, height: 300, phone: false, still: false });
+      },
+    },
+    cover: () => cover,
+    changed: (answer) => {
+      calls.changed.push(answer);
+      cover = answer.cover;
+    },
+    moved: () => void (calls.moved += 1),
+    stands: opts.stands ?? (() => true),
+    signedOut: () => void (calls.signedOut += 1),
+    online: opts.online ?? (() => true),
+  };
+  return { covers: new Covers(deps), calls, cover: () => cover };
+}
+
+function answerTo(sent: CoverWrite | null): CoverAnswer {
+  return { cover: sent === null ? null : { id: sent.image, width: 1_024, height: 768, phone: false, x: sent.x, y: sent.y, description: sent.description }, updatedAt: "2026-12-11T10:00:00.000Z" };
+}
+
+const file: ImageSource = { kind: "file", file: new Blob([new Uint8Array([1])], { type: "image/png" }) };
+
+test("a move or a description sends the cover route once and shows its answer, and a second tap while it is out sends nothing", async () => {
+  const h = harness();
+  const moved = { ...writeOf(stored), x: 0.3, y: 0.5 };
+  const first = h.covers.save(moved);
+  assert.equal(h.covers.snapshot().busy, true);
+  assert.equal(await h.covers.save({ ...moved, description: "Twice" }), false, "a second write waits for nothing and sends nothing");
+  assert.equal(await first, true);
+  assert.deepEqual(h.calls.sent, [moved]);
+  assert.equal(h.cover()?.x, 0.3);
+  assert.deepEqual(h.covers.snapshot(), { busy: false, uploading: false, notice: null, error: null });
+});
+
+test("Remove cover leaves its line with Undo, which sets the cover removed again, point and description alike", async () => {
+  const h = harness();
+  assert.equal(await h.covers.remove(), true);
+  assert.equal(h.cover(), null);
+  assert.deepEqual(h.covers.snapshot().notice, { words: COVER_WORDS.removed, undo: writeOf(stored) });
+  assert.equal(await h.covers.undo(), true);
+  assert.deepEqual(h.calls.sent, [null, { image: IMAGE, x: 0.25, y: 0.75, description: "Mira at the harbor" }]);
+  assert.deepEqual(h.covers.snapshot().notice, { words: COVER_WORDS.back, undo: null });
+  assert.equal(await h.covers.undo(), false, "an undo leaves nothing to undo");
+  assert.equal(h.calls.sent.length, 2);
+  assert.equal(await harness({ cover: null }).covers.remove(), false, "no cover, nothing to remove");
+});
+
+test("Undo once the image is gone says the picture isn't available, and keeps the line's Undo off the page", async () => {
+  const h = harness({ write: (sent) => (sent === null ? Promise.resolve(answerTo(null)) : Promise.reject(new ApiError(400, "image_refused", null, { ids: [IMAGE] }))) });
+  await h.covers.remove();
+  assert.equal(await h.covers.undo(), false);
+  assert.equal(h.covers.snapshot().error, "That picture isn't available to this page. Choose another.");
+  assert.equal(h.cover(), null);
+  assert.equal(h.calls.moved, 0, "the page did not move");
+});
+
+test("refusals say why in Appendix A's words or milestone 3's, and those that mean the page moved read it again", async () => {
+  assert.equal(coverRefusalWords(new ApiError(400, "invalid_body", null, { field: "cover" })), "That cover couldn't be saved. Try again.");
+  assert.equal(coverRefusalWords(new ApiError(400, "image_refused", null, { ids: [] })), COVER_WORDS.refused);
+  for (const code of ["not_found", "read_only", "campaign_archived", "page_in_trash"] as const) {
+    const h = harness({ write: () => Promise.reject(new ApiError(code === "not_found" ? 404 : code === "read_only" ? 403 : 409, code, null)) });
+    assert.equal(await h.covers.save(writeOf(stored)), false);
+    assert.equal(h.calls.moved, 1, code);
+    assert.equal(h.covers.snapshot().busy, false);
+    assert.ok(h.covers.snapshot().error !== null);
+  }
+  const out = harness({ write: () => Promise.reject(new ApiError(401, "no_session", null)) });
+  await out.covers.save(writeOf(stored));
+  assert.equal(out.calls.signedOut, 1);
+  const full = harness({ write: () => Promise.reject(new ApiError(409, "page_space", null, { cap: "dms", max: 1_048_576 })) });
+  await full.covers.save(writeOf(stored));
+  assert.match(full.covers.snapshot().error ?? "", /the most this server allows, so this change isn't saved/, "milestone 3's words for page_space");
+});
+
+test("offline nothing is sent, and the words say the cover changes once back online", async () => {
+  const h = harness({ online: () => false });
+  assert.equal(await h.covers.save(writeOf(stored)), false);
+  assert.equal(await h.covers.remove(), false);
+  assert.equal(await h.covers.upload(file), null);
+  assert.deepEqual(h.calls.sent, []);
+  assert.equal(h.calls.uploads, 0);
+  assert.equal(h.covers.snapshot().error, "You can change the cover once you're back online.");
+});
+
+test("an upload answers its facts, Cancel aborts it and its late answer places nothing, and a refusal says why", async () => {
+  const h = harness();
+  assert.deepEqual(await h.covers.upload(file), { id: OTHER, width: 400, height: 300, phone: false, still: false });
+
+  let release: ((f: ImageFacts) => void) | null = null;
+  let signal: AbortSignal | null = null;
+  const held = harness({
+    upload: (_source, s) => {
+      signal = s;
+      return new Promise((resolve) => (release = resolve));
+    },
+  });
+  const waiting = held.covers.upload(file);
+  assert.equal(held.covers.snapshot().uploading, true);
+  assert.equal(await held.covers.upload(file), null, "one at a time");
+  held.covers.cancelUpload();
+  assert.equal((signal as AbortSignal | null)?.aborted, true);
+  assert.equal(held.covers.snapshot().uploading, false);
+  (release as ((f: ImageFacts) => void) | null)?.({ id: OTHER, width: 1, height: 1, phone: false, still: false });
+  assert.equal(await waiting, null, "a cancelled upload's answer places nothing");
+
+  const refused = harness({ upload: () => Promise.reject(new ApiError(422, "bad_image", null)) });
+  assert.equal(await refused.covers.upload(file), null);
+  assert.equal(refused.covers.snapshot().error, "That file couldn't be read as an image.");
+});
+
+test("nothing shows once the screen ended or its sign-in moved on, and an ended screen aborts its upload", async () => {
+  let release: ((a: CoverAnswer) => void) | null = null;
+  const h = harness({ write: () => new Promise((resolve) => (release = resolve)) });
+  const out = h.covers.save(writeOf(stored));
+  let aborted: AbortSignal | null = null;
+  const up = harness({ upload: (_s, signal) => ((aborted = signal), new Promise(() => undefined)) });
+  void up.covers.upload(file);
+  h.covers.end();
+  up.covers.end();
+  (release as ((a: CoverAnswer) => void) | null)?.(answerTo(null));
+  assert.equal(await out, false);
+  assert.deepEqual(h.calls.changed, [], "the page shows no answer that landed after the screen ended");
+  assert.equal((aborted as AbortSignal | null)?.aborted, true);
+
+  let stands = true;
+  const moved = harness({ stands: () => stands, write: () => Promise.reject(new ApiError(404, "not_found", null)) });
+  const late = moved.covers.save(writeOf(stored));
+  stands = false;
+  assert.equal(await late, false);
+  assert.equal(moved.calls.moved, 0, "a refusal for a sign-in that moved on reads nothing again");
+});
+
+test("the marker says where the part to center is, in whole percents", () => {
+  assert.equal(markerWords(0.3, 0.5), "Center of the cover, 30% across, 50% down");
+  assert.equal(markerWords(0.1357, 0.8642), "Center of the cover, 14% across, 86% down");
+});
+
+test("the page shows the cover a write answered, with a read queued behind any out, and nothing once it closes or no longer writes the page", () => {
+  const page: Page = { id: "p", type: "person", title: "Mira Vell", audience: { kind: "dms", readers: [] }, fields: {}, body: { type: "doc", content: [{ type: "paragraph" }] }, bodyRev: 2, links: {}, updatedAt: "2026-12-11T09:00:00.000Z", canEdit: true, trashed: false, trash: null, images: [], cover: null };
+  let state = initialPage({ role: "dm", archived: false });
+  const read = state.queue[0]!;
+  state = reducePage(state, { type: "sending", id: read.id });
+  state = reducePage(state, { type: "answer", id: read.id, outcome: { page } });
+  const next = reducePage(state, { type: "cover", cover: stored, updatedAt: "2026-12-11T10:00:00.000Z" });
+  assert.deepEqual(next.server?.cover, stored);
+  assert.equal(next.server?.updatedAt, "2026-12-11T10:00:00.000Z");
+  assert.equal(next.server?.bodyRev, 2, "nothing else of the page moves");
+  assert.deepEqual(next.queue.map((op) => op.kind), ["read"]);
+  assert.equal(reducePage(reducePage(state, { type: "close" }), { type: "cover", cover: stored, updatedAt: "" }).server?.cover, null);
+  assert.equal(reducePage(initialPage({ role: "dm", archived: false }), { type: "cover", cover: stored, updatedAt: "" }).server, null);
+  const reader = reducePage(state, { type: "answer", id: -1, outcome: { page } });
+  const readOnly = { ...reader, server: { ...page, canEdit: false } };
+  assert.equal(reducePage(readOnly, { type: "cover", cover: stored, updatedAt: "" }), readOnly, "a page no longer written takes no answer");
+});

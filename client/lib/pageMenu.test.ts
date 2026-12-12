@@ -21,6 +21,7 @@ function harness(opts: { canCreate?: boolean; online?: boolean; types?: PageType
   const asks: Array<{ q: string; types: readonly PageType[] | undefined; signal: AbortSignal; answer: (rows: MatchRow[], exact?: boolean) => void; fail: () => void }> = [];
   let online = opts.online ?? true;
   const menu = new PageMenu({
+    campaignId: "c",
     match: (q, types, signal) =>
       new Promise((resolve, reject) => {
         asks.push({ q, types, signal, answer: (pages, exact = false) => resolve({ pages, exact }), fail: () => reject(new Error("no answer")) });

@@ -1,6 +1,6 @@
 import { MENTION_TEXT_MAX } from "#shared/editor/extensions.ts";
 import { bodyHandles } from "#shared/editor/handles.ts";
-import type { LinkMap } from "#shared/pages.ts";
+import type { LinkMap, ListCover } from "#shared/pages.ts";
 import type { PageType } from "#shared/pageTypes.ts";
 
 /*
@@ -11,8 +11,8 @@ import type { PageType } from "#shared/pageTypes.ts";
  * targets each save carries in `newLinks` until a save's map names them.
  */
 
-/** A link's target as this editor shows it. */
-export type ShownTarget = { pageId: string; title: string; type: PageType; status: string | null };
+/** A link's target as this editor shows it, with its cover for a mention's avatar, when the map or the menu named one. */
+export type ShownTarget = { pageId: string; title: string; type: PageType; status: string | null; cover?: ListCover | null };
 
 /**
  * The page's link map and the links this editor made, for every view of a
@@ -24,10 +24,13 @@ export class LinkView {
   readonly #made = new Map<string, { pageId: string; target: ShownTarget | null }>();
   readonly #listeners = new Set<() => void>();
   readonly path: (pageId: string) => string;
+  /** A cover's small file's address in this campaign, with the previewed viewer while the tab previews, or null where none draws. */
+  readonly coverAddress: ((imageId: string) => string) | null;
 
-  constructor(links: LinkMap, path: (pageId: string) => string) {
+  constructor(links: LinkMap, path: (pageId: string) => string, coverAddress: ((imageId: string) => string) | null = null) {
     this.#links = links;
     this.path = path;
+    this.coverAddress = coverAddress;
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {

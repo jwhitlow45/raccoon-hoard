@@ -35,6 +35,8 @@ export type MenuState = {
 };
 
 export type MenuDeps = {
+  /** The campaign the menu's pages are of, whose covers its rows draw (docs/design/m4b-covers.md, section 5.3). */
+  campaignId: string;
   match: MatchCall;
   /** The types a pages field takes, or undefined for every type. */
   types?: readonly PageType[] | undefined;
@@ -87,6 +89,7 @@ export type Current = { kind: "page"; row: MatchRow } | { kind: "create"; title:
 
 export class PageMenu {
   readonly #deps: MenuDeps;
+  readonly campaignId: string;
   #state: MenuState;
   readonly #listeners = new Set<() => void>();
   #cancel: (() => void) | null = null;
@@ -103,6 +106,7 @@ export class PageMenu {
 
   constructor(deps: MenuDeps) {
     this.#deps = deps;
+    this.campaignId = deps.campaignId;
     this.#state = { query: "", answered: null, status: "waiting", rows: [], recent: true, create: null, type: startingType(deps.types), index: 0 };
   }
 

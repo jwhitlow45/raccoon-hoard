@@ -322,6 +322,7 @@ function LinkRow({ editor, href, handle, links, editing, close, edit }: { editor
       links === null
         ? null
         : new PageMenu({
+            campaignId: links.calls.campaignId,
             match: links.calls.match,
             canCreate: links.canCreate,
             online: () => navigator.onLine,

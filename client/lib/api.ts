@@ -3,7 +3,7 @@ import { isApiErrorCode, type ApiErrorCode } from "#shared/apiErrors.ts";
 import type { Campaign, CampaignInvite, CampaignListing, CampaignMember, InviteByEmailInput, InvitePreview, InvitePreviewInput, JoinCampaignInput, MadeInvite, MembersAnswer, NewInviteInput, Role } from "#shared/campaigns.ts";
 import type { SaveBodyAnswer, SaveBodyInput } from "#shared/editor/save.ts";
 import type { ImageAnswer, ImageFacts } from "#shared/images.ts";
-import { PAGE_SESSION_HEADER, type AudienceAnswer, type AudienceInput, type HistoryAnswer, type LinkedFromAnswer, type LinkMap, type MatchAnswer, type MatchInput, type NewPageInput, type Page, type PageCounts, type PageListRow, type PagePreview, type PageProperties, type PageSort, type PropertiesInput, type TrashRow } from "#shared/pages.ts";
+import { PAGE_SESSION_HEADER, type AudienceAnswer, type AudienceInput, type CoverAnswer, type HistoryAnswer, type LinkedFromAnswer, type LinkMap, type MatchAnswer, type MatchInput, type NewPageInput, type Page, type PageCounts, type PageListRow, type PagePreview, type PageProperties, type PageSort, type PropertiesInput, type TrashRow } from "#shared/pages.ts";
 import type { PageType } from "#shared/pageTypes.ts";
 import type { KnowsEntriesAnswer, KnowsMembersAnswer } from "#shared/whoKnows.ts";
 import { previewHeaders } from "./preview.ts";
@@ -353,6 +353,15 @@ export async function getPage(session: string, campaignId: string, pageId: strin
 /** A writer's change to the title, Other names or fields, which answers the properties and the link map. */
 export function setPageProperties(session: string, campaignId: string, pageId: string, body: PropertiesInput, signal?: AbortSignal): Promise<{ properties: PageProperties; links: LinkMap }> {
   return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/properties`, body, bound(session), signal);
+}
+
+/**
+ * A page's cover (docs/design/m4b-covers.md, section 5.1): set, moved or
+ * described, or removed with null, answered with the cover as the page
+ * answer carries it and the page's `updatedAt`.
+ */
+export function setPageCover(session: string, campaignId: string, pageId: string, cover: { image: string; x: number; y: number; description: string } | null): Promise<CoverAnswer> {
+  return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/cover`, { cover }, bound(session));
 }
 
 /** **Change type**, which answers the fields it dropped beside the properties. */
