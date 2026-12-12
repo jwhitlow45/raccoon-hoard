@@ -1,0 +1,576 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { after, before, describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import type { FastifyInstance } from "fastify";
+import pg from "pg";
+import { sha256 } from "#core/server/tokens.ts";
+import { buildApp } from "./app.ts";
+import { seedCampaign, seedInvite } from "./campaigns/fixtures.ts";
+import { loadConfig } from "./config.ts";
+import { prepareDatabase, runSchemaOn } from "./db.ts";
+import { deletedAccountsFile, restorePendingFile, storedImagePaths, trashedCampaignFolder } from "./images/paths.ts";
+import { trashDay } from "./images/trash.ts";
+import { accountWithPassword, freshIp, insertAccount, insertImage, ownerPool, prepareTestDatabase, refusalOf, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool, testSettings } from "./itesting.ts";
+import { ChoiceRefused, ChoicesNeeded, finishRestore, RESTORE_UNFINISHED, RestoreRefused, type OrphanedCampaign, type RestoreChoice } from "./restore.ts";
+import { LogCapture } from "./testing.ts";
+
+/**
+ * The restore's records and finish-restore (docs/design/m4b-images.md,
+ * section 5.10 and Appendix J, section 12's Backups row): the record of
+ * deleted accounts its trigger and the app keep, the server refusing to
+ * start mid-restore, and finish-restore's steps, in process and through
+ * the admin command as the owner runs it. A restore is staged here as the
+ * restore service leaves one: the dump's rows back, its marks set and the
+ * deleted accounts' IDs in the records. docker/backup-images.sh itself runs
+ * in server/backup.itest.ts.
+ */
+
+const ROOT = fileURLToPath(new URL("../", import.meta.url));
+const MAIN = fileURLToPath(new URL("./main.ts", import.meta.url));
+const PASSWORD = "otter-lantern-maple-harbor-kettle";
+const SAME_ORIGIN = { "content-type": "application/json", "sec-fetch-site": "same-origin" };
+const ORIGIN = "https://hoard.example.com";
+
+let db: Awaited<ReturnType<typeof scratchDatabase>>;
+let pool: pg.Pool;
+let owner: pg.Pool;
+let app: FastifyInstance;
+let dir: string;
+const hasher = new TestHasher();
+const log = new LogCapture();
+
+before(async () => {
+  db = await scratchDatabase();
+  await prepareTestDatabase(db.url);
+  pool = testPool({ connectionString: db.url });
+  owner = ownerPool(db.url);
+  dir = mkdtempSync(path.join(tmpdir(), "hoard-restore-"));
+  app = await buildApp({ config: config(), pool, log, dist: null, hasher });
+});
+
+after(async () => {
+  await app?.close();
+  await pool?.end();
+  await owner?.end();
+  await db?.drop();
+  if (dir) rmSync(dir, { recursive: true, force: true });
+});
+
+function config() {
+  return loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE, IMAGE_DIR: dir });
+}
+
+type Run = { stdout: string; stderr: string; code: number };
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      server.close(() => (typeof address === "object" && address ? resolve(address.port) : reject(new Error("no port"))));
+    });
+  });
+}
+
+/** The admin command as the owner runs it, with a piped stdin, so no terminal, and the test's own IMAGE_DIR. */
+function admin(args: string[], input = ""): Promise<Run> {
+  const env = { PATH: process.env.PATH ?? "", NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE, PUBLIC_ORIGIN: ORIGIN, IMAGE_DIR: dir };
+  const child = spawn(process.execPath, ["server/admin.ts", ...args], { cwd: ROOT, env, stdio: ["pipe", "pipe", "pipe"] });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (b: Buffer) => (stdout += b.toString("utf8")));
+  child.stderr.on("data", (b: Buffer) => (stderr += b.toString("utf8")));
+  child.stdin.end(input);
+  return new Promise((resolve) => child.on("close", (code) => resolve({ stdout, stderr, code: code ?? -1 })));
+}
+
+/** The stderr lines that are JSON, as the server's log writes them. */
+function records(stderr: string): Record<string, unknown>[] {
+  return stderr
+    .split("\n")
+    .filter((line) => line.startsWith("{"))
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
+async function count(sql: string, values: unknown[] = []): Promise<number> {
+  const { rows } = await owner.query<{ n: number }>(`select count(*)::int as n from (${sql}) as q`, values);
+  return rows[0]?.n ?? 0;
+}
+
+const recorded = async (id: string) => (await count("select 1 from deleted_accounts where id = $1", [id])) === 1;
+const exists = async (id: string) => (await count("select 1 from users where id = $1", [id])) === 1;
+const fileIds = () => (existsSync(deletedAccountsFile(dir)) ? readFileSync(deletedAccountsFile(dir), "utf8").split("\n").filter(Boolean) : []);
+
+type Who = { id: string; email: string; cookie: string };
+
+async function signedIn(displayName = "Test account"): Promise<Who> {
+  const email = `restore-${randomUUID().slice(0, 8)}@example.com`;
+  const id = await accountWithPassword(pool, hasher, { email, password: PASSWORD, displayName });
+  const res = await app.inject({ method: "POST", url: "/api/sign-in", remoteAddress: freshIp(), headers: SAME_ORIGIN, payload: JSON.stringify({ email, password: PASSWORD }) });
+  assert.equal(res.statusCode, 200, res.body);
+  return { id, email, cookie: res.cookies.find((c) => c.name === "hoard")!.value };
+}
+
+/** The account's row as a dump taken before its deletion holds it, put back as a restore would. */
+async function restoreRow(who: { id: string; email: string }, displayName = "Test account"): Promise<void> {
+  await owner.query("insert into users (id, email, display_name, password_hash) values ($1, $2, $3, 'not-a-hash')", [who.id, who.email, displayName]);
+}
+
+/** The marks the restore service leaves: the file on the image volume, and the row. */
+async function markPending(): Promise<void> {
+  writeFileSync(restorePendingFile(dir), "");
+  await owner.query("insert into restore_pending default values on conflict do nothing");
+}
+
+async function pendingNow(): Promise<{ row: boolean; file: boolean }> {
+  return { row: (await count("select 1 from restore_pending")) === 1, file: existsSync(restorePendingFile(dir)) };
+}
+
+/** Every staged restore starts from records of its own: the file and the table hold only what the test puts there. */
+async function clearRecords(): Promise<void> {
+  rmSync(deletedAccountsFile(dir), { force: true });
+  rmSync(restorePendingFile(dir), { force: true });
+  await owner.query("delete from deleted_accounts");
+  await owner.query("delete from restore_pending");
+}
+
+const moved: string[][] = [];
+const cleanup = { afterDeletion: async (ids: readonly string[]) => void moved.push([...ids]) };
+
+function finishing(choices: ReadonlyMap<string, RestoreChoice> = new Map(), ask: ((c: OrphanedCampaign) => Promise<RestoreChoice>) | null = null) {
+  return finishRestore({ pool: owner, dir, schema: () => runSchemaOn(owner, TEST_APP_ROLE), choices, ask, cleanup });
+}
+
+describe("the record of deleted accounts (docs/design/m4b-images.md, section 5.10)", () => {
+  test("Delete account and the admin command each record the account's ID in deleted_accounts and in the image volume's file, and a refused deletion records nothing", async () => {
+    await clearRecords();
+    const self = await signedIn();
+    const sole = await signedIn();
+    await seedCampaign(owner, [[sole.id, "dm"], [self.id, "player"]]);
+    const refused = await app.inject({ method: "DELETE", url: "/api/account", remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, cookie: `hoard=${sole.cookie}` }, payload: JSON.stringify({ password: PASSWORD }) });
+    assert.equal(refused.statusCode, 409, "the only DM is refused");
+    assert.equal(await recorded(sole.id), false);
+    assert.deepEqual(fileIds(), []);
+
+    const res = await app.inject({ method: "DELETE", url: "/api/account", remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, cookie: `hoard=${self.cookie}` }, payload: JSON.stringify({ password: PASSWORD }) });
+    assert.equal(res.statusCode, 204, res.body);
+    assert.equal(await recorded(self.id), true, "the trigger recorded it");
+    assert.deepEqual(fileIds(), [self.id], "and the app appended it once the deletion committed");
+
+    const byOwner = { id: await insertAccount(owner), email: "" };
+    byOwner.email = (await owner.query<{ email: string }>("select email from users where id = $1", [byOwner.id])).rows[0]!.email;
+    const out = await admin(["delete-account", byOwner.email], `${byOwner.email}\n`);
+    assert.equal(out.code, 0, out.stderr);
+    assert.equal(await recorded(byOwner.id), true);
+    assert.deepEqual(fileIds(), [self.id, byOwner.id]);
+    const mode = statSync(deletedAccountsFile(dir)).mode & 0o777;
+    assert.equal(mode, 0o600, "the file is its user's alone");
+  });
+
+  test("a file that can't be written leaves the deletion done, writing a line at warn with the account's ID alone", async () => {
+    const other = mkdtempSync(path.join(tmpdir(), "hoard-restore-missing-"));
+    rmSync(other, { recursive: true });
+    const lines = new LogCapture();
+    const elsewhere = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE, IMAGE_DIR: other }), pool, log: lines, dist: null, hasher });
+    try {
+      // The folder the app made at its start goes, as a volume that came loose would.
+      rmSync(other, { recursive: true, force: true });
+      const who = await signedIn();
+      const res = await elsewhere.inject({ method: "DELETE", url: "/api/account", remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, cookie: `hoard=${who.cookie}` }, payload: JSON.stringify({ password: PASSWORD }) });
+      assert.equal(res.statusCode, 204);
+      assert.equal(await exists(who.id), false);
+      assert.equal(await recorded(who.id), true);
+      const line = lines.entries().find((l) => l.msg === "deleted account not recorded");
+      assert.deepEqual(line && { level: line.level, accountId: line.accountId, code: line.code }, { level: 40, accountId: who.id, code: "ENOENT" });
+      assert.ok(!lines.text.includes(other), "no line names the folder");
+    } finally {
+      await elsewhere.close();
+      rmSync(other, { recursive: true, force: true });
+    }
+  });
+
+  test("the app's role can neither read nor write the record or the restore's mark", async () => {
+    const id = await insertAccount(owner);
+    for (const sql of [
+      "select * from deleted_accounts",
+      `insert into deleted_accounts (id) values ('${id}')`,
+      "delete from deleted_accounts",
+      "update deleted_accounts set deleted_at = now()",
+      "select * from restore_pending",
+      "insert into restore_pending default values",
+      "delete from restore_pending",
+    ]) {
+      const err = await pool.query(sql).then(
+        () => null,
+        (e: unknown) => e,
+      );
+      assert.equal(refusalOf(err), "no privilege", sql);
+    }
+  });
+
+  test("hoard_account_gone() attached to a copy of another table is refused, and on users it records the ID once", async () => {
+    const client = await owner.connect();
+    try {
+      await client.query("begin");
+      await client.query("create temp table spoof (like users including defaults)");
+      await client.query("create trigger spoof_gone after delete on spoof for each row execute function hoard_account_gone()");
+      const id = randomUUID();
+      await client.query("insert into spoof (id, email, display_name, password_hash) values ($1, $2, 'Spoof', 'x')", [id, `${id}@example.com`]);
+      await assert.rejects(client.query("delete from spoof"), (err: { code?: string; message?: string }) => err.code === "42501" && /runs only as the trigger on users/.test(err.message ?? ""));
+    } finally {
+      await client.query("rollback");
+      client.release();
+    }
+    const id = await insertAccount(owner);
+    await owner.query("insert into deleted_accounts (id) values ($1)", [id]);
+    await owner.query("delete from users where id = $1", [id]);
+    assert.equal(await count("select 1 from deleted_accounts where id = $1", [id]), 1, "a second record of one ID adds nothing");
+  });
+});
+
+describe("the server's start mid-restore (Appendix J, step 3)", () => {
+  test("refuses while restore_pending holds a row or the file is there, before the schema runs, and starts once both are gone", async () => {
+    await clearRecords();
+    const settings = { ...testSettings(db.url), IMAGE_DIR: dir };
+    // A function the schema makes, gone, shows whether the schema ran.
+    const probe = "drop function hoard_campaign_rows(uuid[])";
+    const schemaRan = async () => (await count("select 1 from pg_proc where proname = 'hoard_campaign_rows'")) === 1;
+
+    await owner.query("insert into restore_pending default values");
+    await owner.query(probe);
+    await assert.rejects(prepareDatabase(settings, { warn: () => undefined }), { message: RESTORE_UNFINISHED });
+    assert.equal(await schemaRan(), false, "the row stops the start before the schema runs");
+    await owner.query("delete from restore_pending");
+
+    writeFileSync(restorePendingFile(dir), "");
+    await assert.rejects(prepareDatabase(settings, { warn: () => undefined }), { message: RESTORE_UNFINISHED });
+    assert.equal(await schemaRan(), false, "and so does the file alone");
+    rmSync(restorePendingFile(dir));
+
+    await prepareDatabase(settings, { warn: () => undefined });
+    assert.equal(await schemaRan(), true);
+  });
+
+  test("a database that lost its tables to a restore still refuses on the row the restore made, and one older than the table does not", async () => {
+    const scratch = await scratchDatabase();
+    const scratchOwner = ownerPool(scratch.url);
+    try {
+      await assert.doesNotReject(prepareDatabase({ ...testSettings(scratch.url), IMAGE_DIR: dir }, { warn: () => undefined }), "no table, no file: it starts");
+      await scratchOwner.query("drop table restore_pending");
+      await scratchOwner.query("create table if not exists public.restore_pending (one boolean primary key default true check (one), started_at timestamptz not null default now()); insert into public.restore_pending default values on conflict do nothing");
+      await assert.rejects(prepareDatabase({ ...testSettings(scratch.url), IMAGE_DIR: dir }, { warn: () => undefined }), { message: RESTORE_UNFINISHED });
+    } finally {
+      await scratchOwner.end();
+      await scratch.drop();
+    }
+  });
+
+  test("the real server stops its boot with the words that name finish-restore", async () => {
+    await clearRecords();
+    writeFileSync(restorePendingFile(dir), "");
+    try {
+      const child = spawn(process.execPath, [MAIN], {
+        env: { PATH: process.env.PATH ?? "", NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE, PORT: String(await freePort()), IMAGE_DIR: dir },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stderr = "";
+      child.stderr.on("data", (b: Buffer) => (stderr += b.toString("utf8")));
+      // A server that started anyway would listen until stopped.
+      const timer = setTimeout(() => child.kill("SIGKILL"), 20_000);
+      const code = await new Promise<number>((resolve) => child.on("close", (c) => resolve(c ?? -1)));
+      clearTimeout(timer);
+      assert.equal(code, 1);
+      const line = JSON.parse(stderr.trim().split("\n").at(-1)!) as { msg: string; err: { message: string } };
+      assert.equal(line.msg, "boot failed");
+      assert.equal(line.err.message, RESTORE_UNFINISHED);
+      assert.match(RESTORE_UNFINISHED, /node server\/admin\.ts finish-restore/);
+    } finally {
+      rmSync(restorePendingFile(dir), { force: true });
+    }
+  });
+});
+
+describe("finish-restore (Appendix J)", () => {
+  test("with no restore pending does nothing, in process and through the admin command", async () => {
+    await clearRecords();
+    const who = await signedIn();
+    const invite = await seedInvite(owner, await seedCampaign(owner, [[who.id, "dm"]]), who.id);
+    assert.equal(await finishing(), null);
+    const out = await admin(["finish-restore"]);
+    assert.equal(out.code, 2);
+    assert.equal(out.stderr, "No restore is waiting to be finished, so nothing changed.\n");
+    assert.equal(await count("select 1 from auth_sessions where user_id = $1", [who.id]), 1, "no session was deleted");
+    assert.equal(await count("select 1 from campaign_invites where id = $1 and revoked_at is null", [invite.id]), 1, "no invite was revoked");
+  });
+
+  test("deletes every session and unspent email link and revokes every invite, so an invite revoked after the dump does not join", async () => {
+    await clearRecords();
+    const dm = await signedIn();
+    const campaign = await seedCampaign(owner, [[dm.id, "dm"]]);
+    // Revoked after the dump, so the dump holds it working, as the restore put it back.
+    const invite = await seedInvite(owner, campaign, dm.id, { code: false });
+    const signupToken = randomUUID();
+    await owner.query("insert into signup_invites (id, token_hash, max_uses, expires_at) values ($1, $2, 1, now() + interval '1 day')", [randomUUID(), sha256(signupToken)]);
+    await owner.query("insert into email_tokens (token_hash, purpose, email, user_id, expires_at) values ($1, 'confirm', $2, $3, now() + interval '1 day')", [sha256(randomUUID()), dm.email, dm.id]);
+    await owner.query("insert into email_tokens (token_hash, purpose, email, user_id, expires_at, used_at) values ($1, 'confirm', $2, $3, now() + interval '1 day', now())", [sha256(randomUUID()), dm.email, dm.id]);
+    await markPending();
+
+    const done = await finishing();
+    assert.ok(done);
+    assert.equal(await count("select 1 from auth_sessions"), 0);
+    assert.equal(await count("select 1 from email_tokens where used_at is null"), 0);
+    assert.equal(await count("select 1 from email_tokens where used_at is not null and user_id = $1", [dm.id]), 1, "a spent link stays, as before");
+    assert.equal(await count("select 1 from campaign_invites where revoked_at is null"), 0);
+    assert.equal(await count("select 1 from signup_invites where revoked_at is null"), 0);
+    assert.ok(done.sessions >= 1 && done.links >= 1 && done.campaignInvites >= 1 && done.signupInvites >= 1);
+    assert.deepEqual(await pendingNow(), { row: false, file: false });
+
+    const joiner = await signedIn();
+    const join = await app.inject({ method: "POST", url: "/api/campaign-invites/join", remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, cookie: `hoard=${joiner.cookie}` }, payload: JSON.stringify({ invite: invite.token, campaignId: campaign }) });
+    assert.equal(join.statusCode, 410, join.body);
+    assert.equal(await count("select 1 from campaign_members where campaign_id = $1 and account_id = $2", [campaign, joiner.id]), 0);
+  });
+
+  test("deletes again accounts deleted after the dump through Delete account and the admin command, read from deleted_accounts alone and from the volume's file alone", async () => {
+    await clearRecords();
+    const self = await signedIn();
+    const res = await app.inject({ method: "DELETE", url: "/api/account", remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, cookie: `hoard=${self.cookie}` }, payload: JSON.stringify({ password: PASSWORD }) });
+    assert.equal(res.statusCode, 204);
+    const byOwner = await signedIn();
+    assert.equal((await admin(["delete-account", byOwner.email], `${byOwner.email}\n`)).code, 0);
+    assert.deepEqual(fileIds(), [self.id, byOwner.id]);
+
+    // The dump's moment: both accounts back, each with a link to its address and a campaign it played in.
+    await restoreRow(self);
+    await restoreRow(byOwner);
+    const keeper = await insertAccount(owner);
+    const campaign = await seedCampaign(owner, [[keeper, "dm"], [self.id, "player"], [byOwner.id, "viewer"]]);
+    for (const who of [self, byOwner]) {
+      await owner.query("insert into email_tokens (token_hash, purpose, email, expires_at, used_at) values ($1, 'signup', $2, now() + interval '1 day', now())", [sha256(randomUUID()), who.email]);
+    }
+    // Each record alone: the self-service deletion in the table only, the owner's in the file only.
+    await owner.query("delete from deleted_accounts where id = $1", [byOwner.id]);
+    writeFileSync(deletedAccountsFile(dir), `${byOwner.id}\n`);
+    assert.equal(await recorded(self.id), true);
+    await markPending();
+
+    const done = await finishing();
+    assert.deepEqual(done?.accounts, [self.id, byOwner.id].sort());
+    assert.equal(await exists(self.id), false);
+    assert.equal(await exists(byOwner.id), false);
+    assert.equal(await count("select 1 from email_tokens where email = any($1)", [[self.email, byOwner.email]]), 0, "every link to their addresses, spent or not");
+    assert.equal(await recorded(byOwner.id), true, "the file's ID joined the table");
+    assert.deepEqual((await owner.query("select account_id from campaign_members where campaign_id = $1", [campaign])).rows, [{ account_id: keeper }]);
+    assert.equal(await exists(keeper), true);
+  });
+
+  test("deletes, without asking, a campaign whose only DMs those accounts were and that has no other member, and moves its files once it commits", async () => {
+    await clearRecords();
+    moved.length = 0;
+    const gone = await insertAccount(owner);
+    const alone = await seedCampaign(owner, [[gone, "dm"]], { name: "Lone" });
+    const image = await insertImage(owner, { campaign: alone });
+    await owner.query("insert into deleted_accounts (id) values ($1)", [gone]);
+    await markPending();
+    const done = await finishing(new Map(), async () => assert.fail("nothing to ask"));
+    assert.deepEqual(done?.deleted, [{ id: alone, name: "Lone", chosen: false }]);
+    assert.equal(await count("select 1 from campaigns where id = $1", [alone]), 0);
+    assert.equal(await exists(gone), false);
+    assert.equal(await count("select 1 from assets where id = $1", [image]), 0);
+    assert.ok(moved.at(-1)?.includes(alone), "the mover runs for the queue the deletion filled");
+  });
+
+  test("keeps a campaign whose DM handed it over and then deleted the account after the dump, once the operator names the later DM, asked at a terminal or with --hand", async () => {
+    for (const how of ["ask", "flag", "admin"] as const) {
+      await clearRecords();
+      const first = await insertAccount(owner, { displayName: "Bree" });
+      const later = await insertAccount(owner, { displayName: "Cai" });
+      // The dump's moment: Bree the only DM, Cai a Player. Since then Bree handed it to Cai and deleted her account.
+      const campaign = await seedCampaign(owner, [[first, "dm"], [later, "player"]], { name: "Driftwood" });
+      await owner.query("insert into deleted_accounts (id) values ($1)", [first]);
+      await markPending();
+      if (how === "admin") {
+        const out = await admin(["finish-restore", "--hand", `${campaign.toUpperCase()}=${later}`]);
+        assert.equal(out.code, 0, out.stderr);
+        assert.match(out.stdout, new RegExp(`^Made ${later} a DM of the campaign ${campaign}, Driftwood\\.$`, "m"));
+        assert.match(out.stdout, /The restore is finished\. Start the server: docker compose -f docker-compose\.server\.yml up -d\n$/);
+        assert.deepEqual(
+          records(out.stderr).filter((r) => r.msg === "restore finished").map(({ accounts, campaignsHanded, campaignsDeleted }) => ({ accounts, campaignsHanded, campaignsDeleted })),
+          [{ accounts: 1, campaignsHanded: [campaign], campaignsDeleted: [] }],
+        );
+      } else {
+        const asked: OrphanedCampaign[] = [];
+        const done = await finishing(
+          how === "flag" ? new Map([[campaign, { kind: "hand", to: later }]]) : new Map(),
+          how === "ask"
+            ? async (c) => {
+                asked.push(c);
+                return { kind: "hand", to: later };
+              }
+            : null,
+        );
+        assert.deepEqual(done?.handed, [{ id: campaign, name: "Driftwood", to: later }]);
+        if (how === "ask") {
+          assert.deepEqual(asked, [
+            {
+              id: campaign,
+              name: "Driftwood",
+              members: [
+                { accountId: first, displayName: "Bree", role: "dm", deleted: true },
+                { accountId: later, displayName: "Cai", role: "player", deleted: false },
+              ],
+            },
+          ]);
+        }
+      }
+      assert.deepEqual((await owner.query("select account_id, role from campaign_members where campaign_id = $1", [campaign])).rows, [{ account_id: later, role: "dm" }]);
+      assert.equal(await exists(first), false);
+      assert.deepEqual(await pendingNow(), { row: false, file: false }, how);
+    }
+  });
+
+  test("--delete deletes such a campaign as the operator chose", async () => {
+    await clearRecords();
+    const first = await insertAccount(owner);
+    const other = await insertAccount(owner);
+    const campaign = await seedCampaign(owner, [[first, "dm"], [other, "viewer"]], { name: "Saltmere" });
+    await owner.query("insert into deleted_accounts (id) values ($1)", [first]);
+    await markPending();
+    const out = await admin(["finish-restore", "--delete", campaign]);
+    assert.equal(out.code, 0, out.stderr);
+    assert.match(out.stdout, new RegExp(`^Deleted the campaign ${campaign}, Saltmere, as you chose\\.$`, "m"));
+    assert.equal(await count("select 1 from campaigns where id = $1", [campaign]), 0);
+    assert.equal(await exists(other), true, "its other member keeps the account");
+  });
+
+  test("with no terminal and no choice, prints each such campaign with its members, escaped, deletes nothing and stops", async () => {
+    await clearRecords();
+    const who = await signedIn();
+    const first = await insertAccount(owner, { displayName: "Bree\u001b[2J" });
+    const later = await insertAccount(owner, { displayName: "Cai" });
+    const campaign = await seedCampaign(owner, [[first, "dm"], [later, "player"]], { name: "Drift\u001b]0;wood\u0007" });
+    const lone = await insertAccount(owner);
+    const alone = await seedCampaign(owner, [[lone, "dm"]]);
+    await owner.query("insert into deleted_accounts (id) values ($1), ($2)", [first, lone]);
+    await markPending();
+
+    const out = await admin(["finish-restore"]);
+    assert.equal(out.code, 2);
+    assert.equal(
+      out.stdout,
+      "Each campaign below lost every DM it had at the backup to an account deleted since, and has other members. Choose for each: delete it, or make one of its members its DM.\n\n" +
+        `${campaign}  Drift\\u{1b}]0;wood\\u{7}\n` +
+        `  ${first}  dm  Bree\\u{1b}[2J  (deleted since the backup)\n` +
+        `  ${later}  player  Cai\n`,
+    );
+    assert.equal(out.stderr, "The campaign above needs a choice, so nothing changed. Run finish-restore again with --delete <campaign> or --hand <campaign>=<account> for each.\n");
+    assert.equal(await count("select 1 from auth_sessions where user_id = $1", [who.id]), 1, "no session was deleted");
+    assert.equal(await count("select 1 from campaigns where id = any($1)", [[campaign, alone]]), 2, "not even the campaign it needs no choice for");
+    assert.equal(await exists(first), true);
+    assert.deepEqual(await pendingNow(), { row: true, file: true });
+    await assert.rejects(finishing(), (err: unknown) => err instanceof ChoicesNeeded && err.campaigns.map((c) => c.id).join() === campaign);
+  });
+
+  test("a --hand that changes no row, an answer that is no choice, and a choice for a campaign that needs none each refuse the run with words, changing nothing", async () => {
+    await clearRecords();
+    const who = await signedIn();
+    const first = await insertAccount(owner);
+    const later = await insertAccount(owner);
+    const stranger = await insertAccount(owner);
+    const gone = await insertAccount(owner);
+    const campaign = await seedCampaign(owner, [[first, "dm"], [later, "player"], [gone, "player"]]);
+    const fine = await seedCampaign(owner, [[later, "dm"]]);
+    await owner.query("insert into deleted_accounts (id) values ($1), ($2)", [first, gone]);
+    await markPending();
+    const unchanged = async (what: string) => {
+      assert.equal(await count("select 1 from auth_sessions where user_id = $1", [who.id]), 1, what);
+      assert.equal(await exists(first), true, what);
+      assert.deepEqual(await pendingNow(), { row: true, file: true }, what);
+    };
+
+    for (const to of [stranger, gone]) {
+      const out = await admin(["finish-restore", "--hand", `${campaign}=${to}`]);
+      assert.equal(out.code, 2);
+      assert.equal(
+        out.stderr,
+        `The account ${to} is not a member of the campaign ${campaign}, or was deleted since the backup, so nothing changed. Hand the campaign to one of the members listed for it.\n`,
+      );
+      await unchanged(to);
+    }
+    const asked = await finishing(new Map(), async () => {
+      throw new ChoiceRefused("That is neither delete nor an account ID, so nothing changed.");
+    }).catch((e: unknown) => e);
+    assert.ok(asked instanceof ChoiceRefused);
+    await unchanged("an answer that is no choice");
+    const needless = await admin(["finish-restore", "--hand", `${campaign}=${later}`, "--delete", fine]);
+    assert.equal(needless.code, 2);
+    assert.equal(needless.stderr, `The campaign ${fine} needs no choice: no restore left it without a DM and with other members. Nothing changed.\n`);
+    await unchanged("a needless choice");
+  });
+
+  test("refuses choices that are not IDs, a campaign given two, any other flag and --no-schema, before reaching the database, repeating nothing typed", async () => {
+    const id = randomUUID();
+    for (const [args, words] of [
+      [["--delete", "Driftwood"], "--delete takes a campaign's ID."],
+      [["--delete"], "--delete takes a campaign's ID."],
+      [["--hand", `${id}=Cai`], "--hand takes a campaign's ID and a member's account ID, as <campaign>=<account>."],
+      [["--hand", `${id}=${id}=${id}`], "--hand takes a campaign's ID and a member's account ID, as <campaign>=<account>."],
+      [["--delete", id, "--hand", `${id}=${randomUUID()}`], `The campaign ${id} is given more than one choice.`],
+      [["--everyone"], "finish-restore takes --delete and --hand."],
+    ] as const) {
+      const out = await admin(["finish-restore", ...args]);
+      assert.equal(out.code, 2, args.join(" "));
+      assert.equal(out.stderr, `${words}\n`);
+    }
+    const schema = await admin(["--no-schema", "finish-restore"]);
+    assert.equal(schema.code, 2);
+    assert.equal(schema.stderr, "finish-restore applies the schema itself, as a start does, so it takes no --no-schema.\n");
+    assert.ok((await admin(["help"])).stdout.includes("  finish-restore [--delete <campaign>] [--hand <campaign>=<account>]\n"));
+  });
+
+  test("refuses a deleted-accounts file with a line that is no account ID, changing nothing, and runs on the file alone when the row is gone", async () => {
+    await clearRecords();
+    const who = await signedIn();
+    writeFileSync(restorePendingFile(dir), "");
+    writeFileSync(deletedAccountsFile(dir), `${who.id}\nnot an id\n`);
+    const out = await admin(["finish-restore"]);
+    assert.equal(out.code, 1);
+    assert.equal(out.stderr, "The image volume's deleted-accounts file has a line that is not an account ID, so nothing changed. It holds one account ID a line.\n");
+    assert.equal(await exists(who.id), true);
+    await assert.rejects(finishing(), RestoreRefused);
+
+    // A restore stopped between its file and its row: the file alone is a restore waiting.
+    writeFileSync(deletedAccountsFile(dir), `${who.id}\n\n`);
+    const done = await finishing();
+    assert.deepEqual(done?.accounts, [who.id]);
+    assert.deepEqual(await pendingNow(), { row: false, file: false });
+    await assert.doesNotReject(prepareDatabase({ ...testSettings(db.url), IMAGE_DIR: dir }, { warn: () => undefined }), "the server starts again");
+  });
+
+  test("applies the schema before its steps, so it runs on the current schema as a start does", async () => {
+    await clearRecords();
+    await markPending();
+    await owner.query("drop function hoard_campaign_rows(uuid[])");
+    await finishing();
+    assert.equal(await count("select 1 from pg_proc where proname = 'hoard_campaign_rows'"), 1);
+  });
+});
+
+describe("the image volume's files (docs/design/m4b-images.md, section 1)", () => {
+  test("the record and the mark sit at IMAGE_DIR's top, beside campaigns/, tmp/ and trash/, where no sweep reads", () => {
+    assert.equal(deletedAccountsFile("/d"), "/d/deleted-accounts");
+    assert.equal(restorePendingFile("/d"), "/d/restore-pending");
+    const id = randomUUID();
+    assert.ok(!storedImagePaths("/d", { campaignId: id, id, pipeline: 2, phone: true }).full.startsWith("/d/deleted-accounts"));
+    assert.ok(trashedCampaignFolder("/d", trashDay(new Date(Date.UTC(2026, 11, 12))), id).startsWith("/d/trash/2026-12-12/"));
+    mkdirSync(path.join(dir, "campaigns"), { recursive: true });
+    assert.ok(readdirSync(dir).every((name) => ["campaigns", "tmp", "trash", "deleted-accounts", "restore-pending"].includes(name)), readdirSync(dir).join());
+  });
+});

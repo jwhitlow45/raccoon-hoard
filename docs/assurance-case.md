@@ -2001,6 +2001,10 @@ network that the two stacks share.
   ([image tests](../server/images/access.itest.ts),
   [cleanup.ts](../server/images/cleanup.ts),
   [cleanup tests](../server/images/cleanup.itest.ts)).
+  Each deletion records the account's ID, by a trigger in the same
+  transaction and in a file on the image volume once it has committed, so
+  a restore of an older backup deletes the account again
+  ([Backups](#backups)).
   Campaign content the person wrote stays for the campaign's DMs to keep
   or delete, no longer linked to the account. A
   person who is the only DM of a campaign, a campaign of one included,
@@ -2091,23 +2095,45 @@ network that the two stacks share.
   weekly good backups, reads each dump back before counting it good, and
   always leaves 2 GiB free.
 - The dumps hold every account's email address and password hash and every
-  note. The operator docs must say to encrypt any copy that leaves the
-  server, with the command to do it.
+  note. The operator docs say to encrypt any copy that leaves the server,
+  with `gpg --symmetric --cipher-algo AES256` and a passphrase kept apart
+  from it, and give the command
+  ([operations.md](operations.md#encrypt-every-copy-that-leaves-the-server)).
 - A deleted account stays in older dumps until they rotate out, about five
-  weeks. Deletions are recorded by account ID beside the backups, and a
-  restore deletes those accounts again.
+  weeks once the nightly service keeps 7 daily and 4 weekly backups, and
+  until the operator deletes them before then. Deletions are recorded by
+  account ID beside the backups, and a restore deletes those accounts
+  again.
 - Milestone 4b's backup and restore of the database with its image files,
-  which milestone 10's service will run nightly, comes with this
-  containment and this record from the start: account deletion records the
-  account's ID through a trigger on `users` and in a file on the image
-  volume, and the dump leaves out sessions, email links and rate counts. A
-  restore runs as the app's user and marks itself unfinished, in a file and
-  in a table the dump leaves out, before it touches the database, so the
-  server refuses to start until it is done. Before the app serves anything it
-  deletes every session and unspent email link, revokes every invite and
-  deletes those accounts again. It never deletes a campaign with other
+  which milestone 10's service will run nightly, has this containment and
+  this record from the start. The `backup` and `restore` services reach
+  postgres alone, on an internal network, with a read-only root, no
+  capabilities and `no-new-privileges`, and never receive `SECRET_KEY`.
+  They run as the app's user, the one user that can read the images the
+  server keeps owner-only, the backup reading them through a read-only
+  mount, and they start only when run by hand, under a profile `up` leaves
+  out ([docker-compose.server.yml](../docker-compose.server.yml),
+  [backup.Dockerfile](../docker/backup.Dockerfile),
+  [tests](../server/backup.itest.ts)). Account deletion records the
+  account's ID through a trigger on `users`, which the app's role can
+  neither read nor write, and in a file on the image volume once the
+  deletion has committed ([schema.sql](../db/schema.sql),
+  [restore.ts](../server/restore.ts), [tests](../server/restore.itest.ts)).
+  The dump leaves out the rows of sessions, email links and rate counts,
+  and a backup counts as good only once every image file its rows name is
+  copied whole, from its place or from the image trash, with each deleted
+  account's ID beside it ([backup-images.sh](../docker/backup-images.sh),
+  [tests](../server/backup.itest.ts)). A restore marks itself unfinished,
+  in a file and in a table the dump leaves out, before it touches the
+  database, so the server refuses to start until it is done
+  ([db.ts](../server/db.ts), [tests](../server/restore.itest.ts)). Before
+  the app serves anything, finish-restore deletes every session and
+  unspent email link, revokes every invite and deletes those accounts
+  again, all in one transaction. It never deletes a campaign with other
   members, or makes anyone a DM, without the operator's choice in that run
-  ([m4b-images.md](design/m4b-images.md#appendix-j-the-backup-and-the-restore),
+  ([admin.ts](../server/admin.ts), [restore.ts](../server/restore.ts),
+  [tests](../server/restore.itest.ts),
+  [m4b-images.md](design/m4b-images.md#appendix-j-the-backup-and-the-restore),
   [D-261208-137](design/m4b-images.md#15-decisions),
   [D-261208-140](design/m4b-images.md#15-decisions)).
 

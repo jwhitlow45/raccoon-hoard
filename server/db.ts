@@ -2,6 +2,7 @@ import { createHash, createHmac, hkdfSync, pbkdf2Sync, randomBytes } from "node:
 import { readFile } from "node:fs/promises";
 import pg from "pg";
 import { ownerConnection, type Config } from "./config.ts";
+import { RESTORE_UNFINISHED, restoreMarks } from "./restore.ts";
 
 /**
  * The Postgres pools, the self-applying schema and the app's own database
@@ -27,6 +28,14 @@ import { ownerConnection, type Config } from "./config.ts";
 
 /** What the database code reads from the config. */
 export type DatabaseSettings = Pick<Config, "DATABASE_URL" | "appRole" | "secretKey">;
+
+/**
+ * What a start reads besides: IMAGE_DIR, where the restore's file mark sits
+ * (docs/design/m4b-images.md, Appendix J). server/main.ts passes the whole
+ * config, so a server always looks there. A test's database brought up
+ * without one has its table mark read alone.
+ */
+export type BootSettings = DatabaseSettings & Partial<Pick<Config, "IMAGE_DIR">>;
 
 let pool: pg.Pool | undefined;
 let ownerPool: pg.Pool | undefined;
@@ -434,13 +443,20 @@ const NO_PRIVILEGE = "42501";
  * so a boot whose login works writes no catalog row, and a SECRET_KEY or
  * role name that changed takes effect at this boot (D-261201-100). Any
  * other refusal stops the boot with its own message.
+ *
+ * First of all, a restore that has not finished, marked by a row in
+ * `restore_pending` or the file beside the images, stops the boot before
+ * the schema runs, so a database restored halfway never serves and is
+ * left as finish-restore expects it (docs/design/m4b-images.md, Appendix J).
  */
-export async function prepareDatabase(settings: DatabaseSettings, log: BootLog): Promise<void> {
+export async function prepareDatabase(settings: BootSettings, log: BootLog): Promise<void> {
   const owner = new pg.Client({ connectionString: settings.DATABASE_URL, connectionTimeoutMillis: CONNECT_MS });
   // A failure on the connection reaches the query waiting on it, which stops the boot.
   owner.on("error", () => undefined);
   await owner.connect();
   try {
+    const marks = await restoreMarks(owner, settings.IMAGE_DIR ?? null);
+    if (marks.row || marks.file) throw new Error(RESTORE_UNFINISHED);
     await runSchema(owner, settings.appRole, (warning) => log.warn({ warning }, "schema warning"));
     await provisionLogin(owner, settings);
   } finally {

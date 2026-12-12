@@ -7,8 +7,11 @@
 # The restart is for updates: squid reads docker/squid.conf only at start,
 # and a changed bind-mounted file does not make Compose recreate `egress`.
 #
-# Modeled on raccoon-vtt's docker-compose.server.yml at commit d2768be0. The
-# nightly backup service arrives with the backups milestone.
+# Modeled on raccoon-vtt's docker-compose.server.yml at commit d2768be0. A
+# backup of the database with its image files runs by hand through the
+# `backup` service, and a restore through `restore`, both under the `backup`
+# profile, so `up` starts neither (docs/operations.md, Backups). The nightly
+# backup service arrives with the backups milestone.
 #
 # Which service reaches which, with a tunnel such as cloudflared as the front
 # end:
@@ -17,7 +20,8 @@
 #   network. cloudflared dials out to Cloudflare, so no port on this host is
 #   open to anyone.
 # - `hoard` reaches `postgres` on port 5432 over hoard-data, an internal
-#   network.
+#   network. `backup` and `restore` reach `postgres` the same way, and
+#   nothing else.
 # - `hoard` reaches `egress` on ports 3128 (strict) and 3129 (public) over
 #   hoard-proxy, an internal network.
 # - `egress` reaches the hosts docker/squid.conf allows over hoard-egress, an
@@ -49,6 +53,16 @@
 # booting half configured.
 
 name: hoard
+
+# What the backup and restore services share: how they reach the database, as
+# its owner, which row-level security does not bind, so the dump holds every
+# row. Never SECRET_KEY, which no backup needs: the dumps hold the secrets it
+# seals, and only the app's key opens them.
+x-backup-env: &backup-env
+  PGHOST: postgres
+  PGUSER: hoard
+  PGDATABASE: hoard
+  PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
 
 services:
   # ----------------------------------------------------------------- app
@@ -194,8 +208,9 @@ services:
 
   # ------------------------------------------------------------------ db
   postgres:
-    # Pinned by digest, as RaccoonVTT pins it.
-    image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+    # Pinned by digest, as RaccoonVTT pins it. The backup's image is built
+    # from this one too, so pg_dump and pg_restore match the server exactly.
+    image: &postgres-image postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
     networks:
       # Only the app shares this network, and it is internal, so the database
       # is unreachable from the host, the front end and every other
@@ -247,6 +262,99 @@ services:
           cpus: "1.0"
           memory: 512m
           pids: 128
+
+  # ------------------------------------------------------------- backups
+  # A backup of the database with its image files, onto the hoard-backups
+  # volume, run by hand until milestone 10's nightly service runs it
+  # (docs/operations.md, Backups):
+  #
+  #   docker compose -f docker-compose.server.yml --profile backup run --rm backup
+  #
+  # docker/backup-images.sh runs in docker/backup.Dockerfile's image, the
+  # postgres image above with /backups made the app's user's. It runs as the
+  # app's user, UID 1000, with no capabilities: the server keeps every image
+  # readable by that user alone, which root without capabilities is not. It
+  # reads the images through a read-only mount, writes only the backups
+  # volume, and reaches postgres and nothing else.
+  backup:
+    build: &backup-build
+      context: ./docker
+      dockerfile: backup.Dockerfile
+      args:
+        POSTGRES_IMAGE: *postgres-image
+    profiles: ["backup"]
+    entrypoint: ["sh", "/backup/backup-images.sh"]
+    command: ["once"]
+    user: "1000:1000"
+    networks:
+      # Postgres and nothing else: no route out at all.
+      - hoard-data
+    environment: *backup-env
+    volumes:
+      - &backup-script ./docker/backup-images.sh:/backup/backup-images.sh:ro
+      - hoard-backups:/backups
+      - hoard-images:/data/images:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      # The copy's working lists. The dump goes straight to the volume.
+      - /tmp:mode=1777,size=16m
+    logging:
+      driver: local
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256m
+          pids: 64
+
+  # A restore from the backups volume, while hoard is stopped
+  # (docs/operations.md, Restoring a backup):
+  #
+  #   docker compose -f docker-compose.server.yml --profile backup run --rm restore <backup name>
+  #
+  # It runs as the app's own user, UID 1000, so every folder and file it puts
+  # back on the image volume is the app's, and it holds the backup's lock
+  # throughout. It marks the restore unfinished first, so the server refuses
+  # to start until the admin command's finish-restore has run.
+  restore:
+    build: *backup-build
+    profiles: ["backup"]
+    entrypoint: ["sh", "/backup/backup-images.sh", "restore"]
+    user: "1000:1000"
+    networks:
+      - hoard-data
+    environment: *backup-env
+    volumes:
+      - *backup-script
+      - hoard-backups:/backups:ro
+      - hoard-images:/data/images
+    depends_on:
+      postgres:
+        condition: service_healthy
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=16m
+    logging:
+      driver: local
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256m
+          pids: 64
 
   # -------------------------------------------------------------- egress
   # The only container here that can reach the internet. Its rules and the
@@ -397,3 +505,6 @@ networks:
 volumes:
   hoard-db:
   hoard-images:
+  # Every backup's dump, its lists and the image files they name, which only
+  # the backup writes (docs/operations.md, Backups).
+  hoard-backups:

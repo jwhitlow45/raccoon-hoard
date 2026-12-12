@@ -244,9 +244,12 @@ describe("db/schema.sql", () => {
     }
   });
 
-  test("makes each policy and trigger again, dropping it first, since neither has `if not exists`", () => {
+  test("makes each policy and trigger again, dropping it first, since neither has `if not exists`, or a trigger only once pg_trigger lacks it", () => {
     for (const [, kind, name] of sql.matchAll(/create\s+(policy|trigger)\s+(\w+)/gi)) {
-      assert.match(sql, new RegExp(`drop\\s+${kind}\\s+if\\s+exists\\s+${name}\\s`, "i"), `${kind} ${name}`);
+      const dropped = new RegExp(`drop\\s+${kind}\\s+if\\s+exists\\s+${name}\\s`, "i");
+      // The trigger on users is never dropped, since a drop locks the table whole at every run (docs/design/m4b-images.md, As built).
+      const once = new RegExp(`if\\s+not\\s+exists\\s+\\(select\\s+1\\s+from\\s+pg_trigger\\s+where\\s+tgname\\s*=\\s*'${name}'`, "i");
+      assert.ok(dropped.test(sql) || (kind.toLowerCase() === "trigger" && once.test(sql)), `${kind} ${name}`);
     }
   });
 });

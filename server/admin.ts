@@ -1,4 +1,5 @@
 import { createInterface } from "node:readline/promises";
+import type pg from "pg";
 import { SIGNUP_MODES, normalizeEmail, type SignupMode } from "#shared/accounts.ts";
 import { typedNameMatches, type OnlyDmCampaign } from "#shared/campaigns.ts";
 import { deleteAccount } from "./accounts/deleteAccount.ts";
@@ -18,6 +19,7 @@ import { scrubLine, scrubText, serializeError } from "./log.ts";
 import { testEmail } from "./mail/texts.ts";
 import { createMailTransport, describeSendFailure, responseCodeOf } from "./mail/transport.ts";
 import { printable } from "./printable.ts";
+import { ChoiceRefused, ChoicesNeeded, finishRestore, noteDeletedAccount, RestoreRefused, type OrphanedCampaign, type RestoreChoice } from "./restore.ts";
 
 /**
  * The admin command (docs/design/m1-accounts.md, section 4.7). It runs in
@@ -55,7 +57,9 @@ const USAGE = `Usage: node server/admin.ts [--no-schema] <command>
   delete-account <email>                      delete an account, after typing its address again
   campaigns                                   every campaign: id, name, members, archived, made
   delete-campaign <id>                        delete a campaign, after typing its name again
-  test-email <address>                        send a test email with the SMTP settings`;
+  test-email <address>                        send a test email with the SMTP settings
+  finish-restore [--delete <campaign>] [--hand <campaign>=<account>]
+                                              finish restoring a backup, so the server can start`;
 
 class UsageError extends Error {}
 
@@ -204,9 +208,12 @@ async function main(argv: string[]): Promise<void> {
     console.log(USAGE);
     return;
   }
-  const known = ["invite", "invites", "revoke-invite", "signup-mode", "accounts", "reset-link", "sign-out", "delete-account", "campaigns", "delete-campaign", "test-email"];
+  const known = ["invite", "invites", "revoke-invite", "signup-mode", "accounts", "reset-link", "sign-out", "delete-account", "campaigns", "delete-campaign", "test-email", "finish-restore"];
   // Without what was typed, which can be an address or a name given before its command.
   if (!known.includes(command)) throw new UsageError(`That is not a command.\n\n${USAGE}`);
+  // Read before anything else, so a mistake in them reaches no database.
+  const choices = command === "finish-restore" ? restoreChoices(rest) : null;
+  if (choices !== null && noSchema) throw new UsageError("finish-restore applies the schema itself, as a start does, so it takes no --no-schema.");
 
   try {
     process.loadEnvFile(".env.local");
@@ -226,6 +233,7 @@ async function main(argv: string[]): Promise<void> {
   // command acts for the server's owner across every campaign.
   const pool = getOwnerPool(config.DATABASE_URL);
   try {
+    if (choices !== null) return await runFinishRestore(pool, config, choices);
     if (!noSchema) await runSchemaOn(pool, config.appRole, schemaWarning);
     switch (command) {
       case "invite": {
@@ -366,6 +374,8 @@ async function main(argv: string[]): Promise<void> {
           throw err;
         }
         if (!deleted.done) throw new UsageError(NO_ACCOUNT);
+        // Beside the record its trigger wrote, so a restore deletes it again even when the database was lost (docs/design/m4b-images.md, section 5.10).
+        await noteDeletedAccount(config.IMAGE_DIR, found.id, cleanupLog);
         // The files its cascade queued go to the image trash, as after Delete account (docs/design/m4b-images.md, section 5.10).
         await new ImageCleanup({ pool, dir: config.IMAGE_DIR, log: cleanupLog }).afterDeletion(deleted.campaigns);
         console.log(`Deleted the account that used ${email}.`);
@@ -454,6 +464,109 @@ function noCampaign(id: string): string {
 async function lockAtAddress(tx: Queryable, accountId: string, email: string): Promise<void> {
   const { rows } = await tx.query<{ email: string }>("select email from users where id = $1 for update", [accountId]);
   if (rows[0]?.email !== email) throw new UsageError(NO_ACCOUNT);
+}
+
+/**
+ * finish-restore's choices, `--delete <campaign>` and `--hand
+ * <campaign>=<account>`, one for each campaign at most. Its refusals never
+ * repeat what was typed, which could be a name.
+ */
+function restoreChoices(args: string[]): Map<string, RestoreChoice> {
+  const choices = new Map<string, RestoreChoice>();
+  for (let i = 0; i < args.length; i += 2) {
+    const flag = args[i];
+    const value = args[i + 1] ?? "";
+    let campaign: string;
+    let choice: RestoreChoice;
+    if (flag === "--delete") {
+      if (!UUID.test(value)) throw new UsageError("--delete takes a campaign's ID.");
+      campaign = value.toLowerCase();
+      choice = { kind: "delete" };
+    } else if (flag === "--hand") {
+      const [id = "", to = "", ...extra] = value.split("=");
+      if (extra.length > 0 || !UUID.test(id) || !UUID.test(to)) throw new UsageError("--hand takes a campaign's ID and a member's account ID, as <campaign>=<account>.");
+      campaign = id.toLowerCase();
+      choice = { kind: "hand", to: to.toLowerCase() };
+    } else {
+      throw new UsageError("finish-restore takes --delete and --hand.");
+    }
+    if (choices.has(campaign)) throw new UsageError(`The campaign ${campaign} is given more than one choice.`);
+    choices.set(campaign, choice);
+  }
+  return choices;
+}
+
+/**
+ * A campaign whose only DMs were deleted since the backup, by its ID and
+ * name, and each member by account ID, role and display name, the names
+ * escaped, as every name this command prints.
+ */
+function printOrphaned(c: OrphanedCampaign): void {
+  console.log(`${c.id}  ${printable(c.name)}`);
+  for (const m of c.members) console.log(`  ${m.accountId}  ${m.role}  ${printable(m.displayName)}${m.deleted ? "  (deleted since the backup)" : ""}`);
+}
+
+/** The operator's choice for one such campaign, at a terminal. Any other answer refuses the run. */
+async function askRestoreChoice(c: OrphanedCampaign): Promise<RestoreChoice> {
+  console.log("\nThis campaign's only DMs were deleted after the backup was made:");
+  printOrphaned(c);
+  const answer = (await ask("Type delete to delete it, or the account ID of the member to make its DM: ")).trim();
+  if (answer.toLowerCase() === "delete") return { kind: "delete" };
+  if (UUID.test(answer)) return { kind: "hand", to: answer.toLowerCase() };
+  throw new ChoiceRefused("That is neither delete nor an account ID, so nothing changed.");
+}
+
+/**
+ * finish-restore (docs/design/m4b-images.md, Appendix J): it runs once the
+ * restore service has put a backup back, while the server is stopped,
+ * since the server refuses to start until it is done. It asks about each
+ * campaign whose only DMs were deleted since the backup and which has other
+ * members, at a terminal. With no terminal it prints them and changes
+ * nothing, and the owner runs it again with a choice for each.
+ */
+async function runFinishRestore(pool: pg.Pool, config: Config, choices: ReadonlyMap<string, RestoreChoice>): Promise<void> {
+  let done;
+  try {
+    done = await finishRestore({
+      pool,
+      dir: config.IMAGE_DIR,
+      schema: () => runSchemaOn(pool, config.appRole, schemaWarning),
+      choices,
+      ask: process.stdin.isTTY ? askRestoreChoice : null,
+      cleanup: new ImageCleanup({ pool, dir: config.IMAGE_DIR, log: cleanupLog }),
+    });
+  } catch (err) {
+    if (err instanceof ChoicesNeeded) {
+      console.log("Each campaign below lost every DM it had at the backup to an account deleted since, and has other members. Choose for each: delete it, or make one of its members its DM.\n");
+      for (const c of err.campaigns) printOrphaned(c);
+      throw new UsageError(
+        `${err.campaigns.length === 1 ? "The campaign above needs" : `The ${err.campaigns.length} campaigns above need`} a choice, so nothing changed. ` +
+          "Run finish-restore again with --delete <campaign> or --hand <campaign>=<account> for each.",
+      );
+    }
+    if (err instanceof ChoiceRefused) throw new UsageError(err.message);
+    if (err instanceof RestoreRefused) throw new CommandFailed(err.message);
+    throw err;
+  }
+  if (done === null) throw new UsageError("No restore is waiting to be finished, so nothing changed.");
+  for (const c of done.deleted) {
+    console.log(`Deleted the campaign ${c.id}, ${printable(c.name)}, ${c.chosen ? "as you chose" : "since every member it had was deleted after the backup"}.`);
+  }
+  for (const c of done.handed) console.log(`Made ${c.to} a DM of the campaign ${c.id}, ${printable(c.name)}.`);
+  console.log(
+    `Signed out ${plural(done.sessions, "device", "devices")}, deleted ${plural(done.links, "unused email link", "unused email links")}, ` +
+      `revoked ${plural(done.campaignInvites, "campaign invite", "campaign invites")} and ${plural(done.signupInvites, "sign-up invite", "sign-up invites")}, ` +
+      `and deleted ${plural(done.accounts.length, "account", "accounts")} deleted after the backup.`,
+  );
+  console.log("The restore is finished. Start the server: docker compose -f docker-compose.server.yml up -d");
+  record("restore finished", {
+    accounts: done.accounts.length,
+    campaignsDeleted: done.deleted.map((c) => c.id),
+    campaignsHanded: done.handed.map((c) => c.id),
+    sessions: done.sessions,
+    links: done.links,
+    invites: done.campaignInvites + done.signupInvites,
+  });
 }
 
 /**

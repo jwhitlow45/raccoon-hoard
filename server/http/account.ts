@@ -15,6 +15,7 @@ import { afterKeepsADm, keepsADmViolation, lockForDeletion, MemberSetGrew, OnlyD
 import { withScope } from "../campaigns/scope.ts";
 import { mailAccountKey, MAIL_BUDGETS, MAIL_CHANGES_KEY, mailDestKey } from "../mail/budgets.ts";
 import { answerThenQueue, emailChangeJob, noticeJob } from "../mail/jobs.ts";
+import { noteDeletedAccount } from "../restore.ts";
 import type { AuthDeps } from "./deps.ts";
 
 /** Sent with every sign-out, so the browser drops what it cached and stored for the account. */
@@ -194,6 +195,9 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
       // This process's waiting mail for the account goes now. Another
       // instance's worker finds the account gone before it sends.
       deps.mail?.dropAccount(session.accountId);
+      // Beside the record the deletion's trigger wrote, so a restore of an older backup deletes the account again
+      // even when the database was lost with that record (docs/design/m4b-images.md, section 5.10).
+      await noteDeletedAccount(deps.config.IMAGE_DIR, session.accountId, req.log);
       // The files of its own images, which the cascade queued, go to the image trash, read from the queue now that the
       // deletion committed (docs/design/m4b-images.md, section 5.10).
       deps.imageCleanup.moveAfter(campaigns);

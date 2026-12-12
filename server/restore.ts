@@ -1,0 +1,263 @@
+import { open, readFile, stat, unlink } from "node:fs/promises";
+import type pg from "pg";
+import { withTx, type Queryable } from "./auth/tx.ts";
+import type { ImageCleanup } from "./images/cleanup.ts";
+import { deletedAccountsFile, restorePendingFile } from "./images/paths.ts";
+
+/*
+ * The restore's two records and finish-restore (docs/design/m4b-images.md,
+ * section 5.10 and Appendix J, D-261208-137, D-261208-140).
+ *
+ * docker/backup-images.sh restores a dump and its image files. Before it
+ * touches the database it writes `restore-pending` beside the images and a
+ * row in `restore_pending`, which its dump leaves out, and the server
+ * refuses to start while either is there. finish-restore, the admin
+ * command, then deletes every session and unspent email link, revokes
+ * every invite, deletes again each account deleted since the dump, read
+ * from `deleted_accounts` and from the image volume's `deleted-accounts`
+ * file, and settles the campaigns those accounts alone were DMs of. Only
+ * then does it clear both marks.
+ */
+
+/** An account ID as both records hold it: a lower-case UUID, which alone names a line of the file. */
+const ACCOUNT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** What a failure's log line may hold: a file's error code or a SQLSTATE, never a message, which can name a path. */
+function codeOf(err: unknown): string {
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === "string" ? code : "unknown";
+}
+
+/**
+ * Appends a deleted account's ID to the image volume's record, synced
+ * before it answers, so losing the database alone loses no deletion
+ * (section 5.10). Called once the deletion is known to have committed.
+ */
+export async function recordDeletedAccount(dir: string, accountId: string): Promise<void> {
+  if (!ACCOUNT_ID.test(accountId)) throw new Error("a deleted account's ID is not a lower-case UUID");
+  // Owner only, as every file the server keeps beside the images.
+  const file = await open(deletedAccountsFile(dir), "a", 0o600);
+  try {
+    await file.appendFile(`${accountId}\n`);
+    await file.sync();
+  } finally {
+    await file.close();
+  }
+}
+
+export type RecordLog = { warn(fields: Record<string, unknown>, msg: string): void };
+
+/**
+ * `recordDeletedAccount()` for a deletion that has committed, whose own
+ * answer must not fail with it: `deleted_accounts` already holds the ID,
+ * so a failure here writes a line at warn and nothing else.
+ */
+export async function noteDeletedAccount(dir: string, accountId: string, log: RecordLog): Promise<void> {
+  try {
+    await recordDeletedAccount(dir, accountId);
+  } catch (err) {
+    log.warn({ accountId, code: codeOf(err) }, "deleted account not recorded");
+  }
+}
+
+/** The file's account IDs, or none when there is no file. Any line that is not an ID refuses, since a missed ID would restore an account. */
+export async function readDeletedAccounts(dir: string): Promise<string[]> {
+  let text: string;
+  try {
+    text = await readFile(deletedAccountsFile(dir), "utf8");
+  } catch (err) {
+    if (codeOf(err) === "ENOENT") return [];
+    throw new RestoreRefused("The image volume's deleted-accounts file can't be read, so nothing changed.");
+  }
+  const ids = text.split("\n").filter((line) => line !== "");
+  if (!ids.every((id) => ACCOUNT_ID.test(id))) {
+    throw new RestoreRefused("The image volume's deleted-accounts file has a line that is not an account ID, so nothing changed. It holds one account ID a line.");
+  }
+  return [...new Set(ids)];
+}
+
+/** Which of the restore's two marks are there: the row in `restore_pending`, and the file beside the images when there is a folder to look in. */
+export async function restoreMarks(q: Queryable, dir: string | null): Promise<{ row: boolean; file: boolean }> {
+  // A database the restore found lost has the table only once the restore made it, and one older than this milestone none.
+  const { rows } = await q.query<{ found: boolean }>("select to_regclass('public.restore_pending') is not null as found");
+  let row = false;
+  if (rows[0]?.found) row = (await q.query<{ pending: boolean }>("select exists (select 1 from public.restore_pending) as pending")).rows[0]?.pending === true;
+  let file = false;
+  if (dir !== null) {
+    try {
+      await stat(restorePendingFile(dir));
+      file = true;
+    } catch (err) {
+      // Only a file that is not there counts as no mark. Any other failure stops the caller, so an unreadable folder never starts a server mid-restore.
+      if (codeOf(err) !== "ENOENT") throw err;
+    }
+  }
+  return { row, file };
+}
+
+/** What the server's start says while a restore waits for finish-restore. */
+export const RESTORE_UNFINISHED =
+  "A restore is not finished, so the server will not start. Stop the hoard service, then run " +
+  "docker compose -f docker-compose.server.yml run --rm hoard node server/admin.ts finish-restore " +
+  "(docs/operations.md, Restoring a backup).";
+
+/** A refusal finish-restore explains itself, in words safe to print, after which nothing has changed. */
+export class RestoreRefused extends Error {}
+
+/** A refusal of the operator's choices, a mistake in the command rather than in the restore. */
+export class ChoiceRefused extends RestoreRefused {}
+
+/** A member of a campaign that needs the operator's choice, as finish-restore prints them. */
+export type RestoreMember = { accountId: string; displayName: string; role: string; deleted: boolean };
+
+/** A campaign whose only DMs were deleted since the dump, and which has other members. */
+export type OrphanedCampaign = { id: string; name: string; members: RestoreMember[] };
+
+/** The operator's choice for such a campaign: delete it, or hand it to one of its members. */
+export type RestoreChoice = { kind: "delete" } | { kind: "hand"; to: string };
+
+/** Campaigns that still need a choice, on a run with no terminal: nothing changed. */
+export class ChoicesNeeded extends Error {
+  readonly campaigns: OrphanedCampaign[];
+  constructor(campaigns: OrphanedCampaign[]) {
+    super("campaigns need the operator's choice");
+    this.campaigns = campaigns;
+  }
+}
+
+export type FinishRestoreOptions = {
+  /** The owner's pool, which row-level security does not bind. */
+  pool: pg.Pool;
+  /** IMAGE_DIR, where the file mark and the deleted-accounts file sit. */
+  dir: string;
+  /** db/schema.sql, run once a restore is found waiting and before the steps, as a start runs it. */
+  schema: () => Promise<void>;
+  /** The choices given with --delete and --hand, by campaign ID. */
+  choices: ReadonlyMap<string, RestoreChoice>;
+  /** Asks the operator about one campaign, or null with no terminal, when every such campaign needs a choice given. */
+  ask: ((campaign: OrphanedCampaign) => Promise<RestoreChoice>) | null;
+  /** The mover, for the files the deletions queued, once they have committed. */
+  cleanup: Pick<ImageCleanup, "afterDeletion">;
+};
+
+export type FinishedRestore = {
+  sessions: number;
+  links: number;
+  campaignInvites: number;
+  signupInvites: number;
+  accounts: string[];
+  deleted: Array<{ id: string; name: string; chosen: boolean }>;
+  handed: Array<{ id: string; name: string; to: string }>;
+};
+
+/** Each campaign whose only DMs are recorded as deleted, and how many of its members are not (Appendix J, step 2). */
+const ORPHANED = `
+  select c.id, c.name,
+         (select count(*)::int from public.campaign_members o
+           where o.campaign_id = c.id and not exists (select 1 from public.deleted_accounts d where d.id = o.account_id)) as others
+    from public.campaigns c
+   where exists (select 1 from public.campaign_members m join public.deleted_accounts d on d.id = m.account_id
+                  where m.campaign_id = c.id and m.role = 'dm')
+     and not exists (select 1 from public.campaign_members m
+                      where m.campaign_id = c.id and m.role = 'dm'
+                        and not exists (select 1 from public.deleted_accounts d where d.id = m.account_id))
+   order by c.id`;
+
+/**
+ * finish-restore (Appendix J). Null when no restore waits, having changed
+ * nothing. Otherwise it applies the schema, then runs every step in one
+ * transaction, so a run that stops, is refused or lacks a choice changes
+ * nothing, and only once that commits removes the file mark and moves
+ * the image files its deletions queued.
+ */
+export async function finishRestore(opts: FinishRestoreOptions): Promise<FinishedRestore | null> {
+  const marks = await restoreMarks(opts.pool, opts.dir);
+  if (!marks.row && !marks.file) return null;
+  const fromFile = await readDeletedAccounts(opts.dir);
+  await opts.schema();
+  const done = await withTx(opts.pool, async (tx) => {
+    await tx.query("insert into public.deleted_accounts (id) select unnest($1::uuid[]) on conflict (id) do nothing", [fromFile]);
+    // Step 1. An older dump's sessions and links would sign people in as they were, and its invites would let in whoever a DM stopped since.
+    const sessions = (await tx.query("delete from public.auth_sessions")).rowCount ?? 0;
+    const links = (await tx.query("delete from public.email_tokens where used_at is null")).rowCount ?? 0;
+    const campaignInvites = (await tx.query("update public.campaign_invites set revoked_at = now() where revoked_at is null")).rowCount ?? 0;
+    const signupInvites = (await tx.query("update public.signup_invites set revoked_at = now() where revoked_at is null")).rowCount ?? 0;
+    // Step 2.
+    const deleted: FinishedRestore["deleted"] = [];
+    const handed: FinishedRestore["handed"] = [];
+    const lacking: OrphanedCampaign[] = [];
+    const orphaned = (await tx.query<{ id: string; name: string; others: number }>(ORPHANED)).rows;
+    const needsChoice = new Set(orphaned.filter((c) => c.others > 0).map((c) => c.id));
+    for (const id of [...opts.choices.keys()].sort()) {
+      if (!needsChoice.has(id)) throw new ChoiceRefused(`The campaign ${id} needs no choice: no restore left it without a DM and with other members. Nothing changed.`);
+    }
+    for (const c of orphaned) {
+      if (c.others === 0) {
+        // Nobody is left to ask about it, so it goes as its last members' deletions would have taken it.
+        await deleteCampaign(tx, c.id);
+        deleted.push({ id: c.id, name: c.name, chosen: false });
+        continue;
+      }
+      const campaign: OrphanedCampaign = { id: c.id, name: c.name, members: await membersOf(tx, c.id) };
+      const choice = opts.choices.get(c.id) ?? (opts.ask ? await opts.ask(campaign) : undefined);
+      if (choice === undefined) {
+        lacking.push(campaign);
+      } else if (choice.kind === "delete") {
+        await deleteCampaign(tx, c.id);
+        deleted.push({ id: c.id, name: c.name, chosen: true });
+      } else {
+        await handTo(tx, c.id, choice.to);
+        handed.push({ id: c.id, name: c.name, to: choice.to });
+      }
+    }
+    if (lacking.length > 0) throw new ChoicesNeeded(lacking);
+    // Step 3. Each account's cascade takes its own pages and images, whose triggers queue the files.
+    await tx.query("delete from public.email_tokens t using public.users u, public.deleted_accounts d where u.id = d.id and t.email = u.email");
+    const accounts = (await tx.query<{ id: string }>("delete from public.users u using public.deleted_accounts d where u.id = d.id returning u.id")).rows.map((r) => r.id).sort();
+    // Step 4.
+    await tx.query("delete from public.restore_pending");
+    return { sessions, links, campaignInvites, signupInvites, accounts, deleted, handed };
+  });
+  try {
+    await unlink(restorePendingFile(opts.dir));
+  } catch (err) {
+    if (codeOf(err) !== "ENOENT") throw err;
+  }
+  const queued = await opts.pool.query<{ id: string }>("select distinct campaign_id as id from public.image_files_gone order by 1");
+  await opts.cleanup.afterDeletion(queued.rows.map((r) => r.id));
+  return done;
+}
+
+async function deleteCampaign(tx: Queryable, id: string): Promise<void> {
+  await tx.query("delete from public.campaigns where id = $1", [id]);
+}
+
+/**
+ * The hand-over, through the role change the app's own makes, to a member
+ * the record does not name. One that changes no row refuses the whole run,
+ * so a typed ID never leaves a campaign as it was unnoticed.
+ */
+async function handTo(tx: Queryable, campaignId: string, accountId: string): Promise<void> {
+  // The column is quoted, as server/campaigns/membership.ts quotes it, for server/source.test.ts.
+  const { rowCount } = await tx.query(
+    `update public.campaign_members set "role" = 'dm'
+      where campaign_id = $1 and account_id = $2
+        and not exists (select 1 from public.deleted_accounts d where d.id = campaign_members.account_id)`,
+    [campaignId, accountId],
+  );
+  if (!rowCount) {
+    throw new ChoiceRefused(
+      `The account ${accountId} is not a member of the campaign ${campaignId}, or was deleted since the backup, so nothing changed. Hand the campaign to one of the members listed for it.`,
+    );
+  }
+}
+
+async function membersOf(tx: Queryable, campaignId: string): Promise<RestoreMember[]> {
+  const { rows } = await tx.query<{ account_id: string; display_name: string; role: string; deleted: boolean }>(
+    `select m.account_id, u.display_name, m.role, exists (select 1 from public.deleted_accounts d where d.id = m.account_id) as deleted
+       from public.campaign_members m join public.users u on u.id = m.account_id
+      where m.campaign_id = $1 order by m.role, u.display_name, m.account_id`,
+    [campaignId],
+  );
+  return rows.map((r) => ({ accountId: r.account_id, displayName: r.display_name, role: r.role, deleted: r.deleted }));
+}

@@ -92,8 +92,12 @@ function asking(asked: Set<string>): (fn: string) => string {
   };
 }
 
-/** The tables with no campaign rows, which carry no row-level security. A new table goes here or carries a `campaign_id`. */
-const ACCOUNT_TABLES = ["server_facts", "server_settings", "users", "auth_sessions", "signup_invites", "email_tokens", "rate_events"];
+/**
+ * The tables with no campaign rows, which carry no row-level security. A new table goes here or carries a `campaign_id`.
+ * The record of deleted accounts and the restore's mark have it on with no policy and no grant, which
+ * server/restore.itest.ts checks (docs/design/m4b-images.md, section 2).
+ */
+const ACCOUNT_TABLES = ["server_facts", "server_settings", "users", "auth_sessions", "signup_invites", "email_tokens", "rate_events", "deleted_accounts", "restore_pending"];
 
 /** Each way the catalog breaks section 2's rules, in words, or none. */
 async function catalogProblems(q: pg.Pool, appRole: string): Promise<string[]> {
@@ -628,6 +632,7 @@ describe("every guard has its test (docs/design/m4b-images.md, OPUS-5)", () => {
     hoard_campaign_images_gone: "campaigns/catalog.itest.ts",
     hoard_image_use_counted: "campaigns/catalog.itest.ts",
     hoard_lock_page_images: "campaigns/catalog.itest.ts",
+    hoard_account_gone: "restore.itest.ts",
   };
   /**
    * Every definer the app's role may execute, with the test file that checks what it answers a caller outside its

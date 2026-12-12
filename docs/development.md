@@ -88,9 +88,14 @@ and the client), the unit tests (`*.test.ts`, property tests included), the
 client build, the integration tests against a development Postgres
 (`*.itest.ts`) and the browser tests (`e2e/*.e2e.ts`), under the same names
 RaccoonVTT gives them. CI runs all of them on every change, and builds
-the production image from the Dockerfile without pushing it. The backup
-check, `pnpm test:backup`, arrives with the backups in milestone 10, and
-from then on a change to the containers or the backups also runs it.
+the production image from the Dockerfile without pushing it. The
+integration tests of the egress proxy and of the backup and restore,
+`server/egress.itest.ts` and `server/backup.itest.ts`, run their containers
+in Docker, each with names, networks and volumes of its own that they
+remove when they end, so `pnpm test:int` needs Docker running. The
+check of the nightly backup service, `pnpm test:backup`, arrives with that
+service in milestone 10, and from then on a change to the containers or
+the backups also runs it.
 
 ## Tests
 

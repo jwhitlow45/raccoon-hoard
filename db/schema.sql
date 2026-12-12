@@ -376,6 +376,20 @@ create table if not exists image_files_gone (
   check ((id is null) = (pipeline is null) and (id is null) = (phone is null))
 );
 
+-- Accounts deleted, by ID alone, so a restore of an older dump deletes them again (docs/design/m4b-images.md,
+-- section 5.10, D-261208-137).
+create table if not exists deleted_accounts (
+  id uuid primary key,
+  deleted_at timestamptz not null default now()
+);
+
+-- A restore not yet finished: the server refuses to start while it holds a row, and docker/backup-images.sh's dump
+-- leaves it out, so restoring a dump never drops the mark (docs/design/m4b-images.md, Appendix J).
+create table if not exists restore_pending (
+  one boolean primary key default true check (one),
+  started_at timestamptz not null default now()
+);
+
 -- Row-level security under the app's own login (section 2 and Appendix C
 -- of the same note). server/db.ts sets hoard.app_role for the session that
 -- runs this file, so a run without it stops at the first current_setting().
@@ -1327,6 +1341,33 @@ begin
   return n;
 end $$;
 
+-- No policy and no grant: only its trigger writes it, and the backup, the restore and finish-restore read it as the
+-- owner (D-261208-137).
+alter table deleted_accounts enable row level security;
+-- No policy and no grant: only the restore and finish-restore write it, and prepareDatabase() reads it as the owner.
+alter table restore_pending enable row level security;
+
+-- Records each deleted account's ID, from Delete account and the admin command alike, so a restore of an older dump
+-- deletes it again. It runs as the owner, so it refuses any table but users, and the app's role may not execute it.
+create or replace function hoard_account_gone() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+begin
+  if tg_relid is distinct from 'public.users'::regclass then
+    raise exception 'hoard_account_gone() runs only as the trigger on users' using errcode = 'insufficient_privilege';
+  end if;
+  insert into public.deleted_accounts (id) values (old.id) on conflict (id) do nothing;
+  return null;
+end $$;
+-- Made once and never dropped again, unlike the campaign tables' triggers: dropping a trigger locks its table
+-- whole, and every schema run, the admin command's while the site serves included, would then wait for each open
+-- transaction on users and hold every sign-in behind it.
+do $$
+begin
+  if not exists (select 1 from pg_trigger where tgname = 'account_gone' and tgrelid = 'public.users'::regclass) then
+    create trigger account_gone after delete on users for each row execute function hoard_account_gone();
+  end if;
+end $$;
+
 -- The orphan sweep's two questions, with no scope: which of a folder's image IDs, and which campaign folders,
 -- still have rows. Each answers only IDs the caller named.
 create or replace function hoard_image_rows(c uuid, ids uuid[]) returns setof uuid language sql stable security definer
@@ -1529,8 +1570,9 @@ begin
   -- An image is inserted whole and never changed or deleted by the app's role: its counts move by the use trigger
   -- and hoard_keep_image(), and only the sweep, the purge and the cascades delete one. Uses are inserted and
   -- deleted whole, so moving a cover replaces its row (docs/design/m4b-covers.md, section 2). Only the triggers
-  -- write the budgets and the queue (docs/design/m4b-images.md, section 2).
-  execute format('revoke all on assets, asset_uses, image_bytes, image_files_gone from %I', app);
+  -- write the budgets and the queue (docs/design/m4b-images.md, section 2). The record of deleted accounts and the
+  -- restore's mark take no grant at all.
+  execute format('revoke all on assets, asset_uses, image_bytes, image_files_gone, deleted_accounts, restore_pending from %I', app);
   execute format('grant select, insert (campaign_id, id, owner_id, sha256, pipeline, width, height, phone, still, bytes, created_by) '
                  'on assets to %I', app);
   execute format('grant select, insert (campaign_id, page_id, part, asset_id, focus_x, focus_y, description), delete '
@@ -1554,7 +1596,7 @@ begin
   foreach f in array array['hoard_keep_a_dm()', 'hoard_page_bytes_moved()', 'hoard_record_departure()', 'hoard_forget_reader()',
                            'hoard_trim_history()', 'hoard_history_gone()', 'hoard_lock_history()', 'hoard_check_readers()',
                            'hoard_image_bytes_moved()', 'hoard_image_gone()', 'hoard_campaign_images_gone()',
-                           'hoard_image_use_counted()', 'hoard_lock_page_images()'] loop
+                           'hoard_image_use_counted()', 'hoard_lock_page_images()', 'hoard_account_gone()'] loop
     execute format('revoke all on function %s from public, %I', f, app);
   end loop;
   revoke all on function hoard_join_campaign(uuid, uuid, int) from public;

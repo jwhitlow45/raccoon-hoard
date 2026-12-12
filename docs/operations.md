@@ -2,8 +2,8 @@
 
 Running a Raccoon Hoard server day to day: the admin command, the
 database's logins, email, the owner's first account, open sign-up,
-campaigns, Turnstile, breached passwords, password resets and the sign-in
-limits. The commands here are written for a server that builds its own
+campaigns, pages, images, backups and restores, Turnstile, breached
+passwords, password resets and the sign-in limits. The commands here are written for a server that builds its own
 image, with `-f docker-compose.server.yml`.
 
 ## The admin command
@@ -31,6 +31,7 @@ docker compose -f docker-compose.server.yml exec hoard node server/admin.ts help
 | `campaigns` | every campaign, one per line: its ID, name, number of members, when it was archived or `no`, and when it was made |
 | `delete-campaign <id>` | deletes the campaign with that ID, with its members' access, its invites and everything in it, for everyone, once you type its name again, exactly as `campaigns` shows it, though spaces around it don't count. It can't be undone. Any other name deletes nothing and exits with 2 |
 | `test-email <address>` | sends one test email to that address with the server's SMTP settings, through the egress proxy, and says why when it fails. It needs no database (see [Email](#email)) |
+| `finish-restore [--delete <campaign>] [--hand <campaign>=<account>]` | finishes a restore, after which the server starts again. It runs in a container of its own while `hoard` is stopped, and only while a restore waits for it (see [Restoring a backup](#restoring-a-backup)) |
 
 A display name, campaign name or note prints any control, format,
 private-use or unassigned character as an escape such as `\u{1b}` or
@@ -514,8 +515,11 @@ Each image's files are named by a random ID under their campaign's
 folder, never by a name anyone sent. `tmp/` holds uploads and decodes in
 flight, and each start deletes what is older than 24 hours there. In
 development the folder is `data/images` under the app's folder, which git
-ignores. Images are not in any backup yet, so keep the volume with the
-database's until the backup that holds both comes.
+ignores. A backup holds the images with the database, and a restore puts
+both back together (see [Backups](#backups)). Beside the folders, the
+server keeps `deleted-accounts`, the ID of each account deleted, which a
+restore reads, and a restore in progress leaves `restore-pending` there
+until it is finished.
 
 | Setting | Value |
 | --- | --- |
@@ -804,6 +808,167 @@ each lookup as a tunnel to `cloudflare-dns.com:443`:
 ```bash
 docker compose -f docker-compose.server.yml logs egress
 ```
+
+## Backups
+
+A backup holds the database and every image file its rows name, so the
+two always restore together. Until the nightly backup service of the
+backups milestone comes, it runs when you run it: before each update, and
+as often as you want to be able to go back to. It can run while the site
+is in use:
+
+```bash
+docker compose -f docker-compose.server.yml --profile backup run --rm backup
+```
+
+It prints one line with the backup's name, such as
+`backup hoard-2026-12-14-090000-abcd1234: good, 52431 byte dump, 3 image files copied`.
+A run that fails says what failed in its last line, such as `partial: 1 of
+24 listed image files are not in the copy`, and exits with 1. Run it again.
+`A backup or a restore is running.` means another run holds the volume.
+
+The `backup` service runs `docker/backup-images.sh` in the postgres image
+the stack pins, with one folder added by `docker/backup.Dockerfile`, which
+the first run builds, so `pg_dump` matches the database exactly. It
+reaches postgres and nothing else, with a read-only root and no
+capabilities, reads the image volume through a read-only mount and never
+receives `SECRET_KEY`. It runs as the app's user, UID 1000, since only
+that user can read the images. Neither it nor `restore` starts with
+`up`. Each run writes to the `hoard-backups` volume, every file readable
+by that user alone:
+
+- `<name>.dump`, the whole database, read back whole before it counts. It
+  leaves out the rows of signed-in devices, email links and rate counts,
+  which a restore must never bring back.
+- `<name>.files`, the image files the dump's rows name: each image's full
+  file, its phone file when it has one, and its small file.
+- `images/`, a copy of each of those files, taken from its place or, for
+  an image deleted after the dump, from the image trash, where its files
+  wait 48 to 72 hours (see [Images](#images)). Backups share the copies,
+  so each file is copied once.
+- `<name>.deleted`, the ID of every account deleted so far, from the
+  database, the image volume's `deleted-accounts` file and the earlier
+  backups' lists. A restore deletes each of those accounts again.
+- `<name>.good`, the completion record, written last, only when every
+  listed file was copied whole. A backup without one is no backup, and the
+  next run deletes what it left.
+
+A file listed but found nowhere, as one the trash emptied early under the
+disk floor, leaves the run partial, and the next run takes the images as
+they are then. Backups stay until you delete them: keeping the newest
+ones and deleting the rest comes with the nightly service. To see them:
+
+```bash
+docker compose -f docker-compose.server.yml --profile backup run --rm --entrypoint ls backup -l /backups
+```
+
+### Encrypt every copy that leaves the server
+
+The backups live on the same disk as everything else, so a failing disk
+takes them too. Copy them somewhere else now and then. The backups hold
+every account's email address and password hash, every page and every
+image, so encrypt the copy before it leaves the server, with a passphrase
+kept apart from it:
+
+```bash
+docker compose -f docker-compose.server.yml --profile backup run --rm -T --entrypoint tar backup -C /backups --exclude='*.part' -cf - . | gpg --symmetric --cipher-algo AES256 --output hoard-backups-$(date +%F).tar.gpg
+```
+
+`gpg` asks for the passphrase twice. Move the file off the server, for
+example with `scp` from another machine, then delete it here. To put such
+a copy back onto the backups volume, on this server or a new one:
+
+```bash
+gpg --decrypt hoard-backups-2026-12-14.tar.gpg | docker compose -f docker-compose.server.yml --profile backup run --rm -T --entrypoint tar backup -C /backups -xf -
+```
+
+## Restoring a backup
+
+A restore puts the database back as a backup's dump holds it, with every
+image file its rows name, and then deletes again each account deleted
+since. On a new server, first deploy as usual and wait until `hoard`
+shows `(healthy)`, which makes the image volume the app's, then put the
+copy onto the backups volume as [the step above](#encrypt-every-copy-that-leaves-the-server)
+shows. Then, in this order:
+
+1. Stop the app, so nothing writes while the database is replaced:
+
+   ```bash
+   docker compose -f docker-compose.server.yml stop hoard
+   ```
+
+2. List the good backups, oldest first:
+
+   ```bash
+   docker compose -f docker-compose.server.yml --profile backup run --rm restore
+   ```
+
+3. Restore one. Replace the name with the backup's:
+
+   ```bash
+   docker compose -f docker-compose.server.yml --profile backup run --rm restore hoard-2026-12-14-090000-abcd1234
+   ```
+
+   Before it changes anything it checks that the backup is good, that its
+   list of deleted accounts and every other backup's can be read, that
+   every image file it lists is on the backups volume, and that nothing is
+   connected to the database, and refuses with words otherwise. Then it
+   marks the restore unfinished, with `restore-pending` on the image
+   volume and a row in the database, so the server refuses to start from
+   then until step 4 is done. It restores the database in one
+   transaction, and puts each image file back where its row expects it, as
+   the app's user, never in the trash and never over a file already there.
+   It ends with `Restored ...` and the command for step 4. If it stops
+   before that, run it again.
+
+4. Finish the restore. It runs in a container of its own, at a terminal:
+
+   ```bash
+   docker compose -f docker-compose.server.yml run --rm hoard node server/admin.ts finish-restore
+   ```
+
+   It applies the schema, as a start does, then in one transaction signs
+   out every device, deletes every unused email link, revokes every
+   campaign invite and sign-up invite, and deletes again each account
+   deleted since the backup, read from the database's record and the image
+   volume's `deleted-accounts` file. A campaign whose only DMs were such
+   accounts and that has no other member goes with them. One that has
+   other members is your choice: it prints the campaign and its members,
+   and asks you to type `delete`, or the account ID of the member to make
+   its DM. It never makes anyone a DM unasked, since a DM reads every DM
+   page. Without a terminal it prints those campaigns, changes nothing and
+   exits with 2, and you run it again with a choice for each:
+
+   ```bash
+   docker compose -f docker-compose.server.yml run --rm -T hoard node server/admin.ts finish-restore --hand 6f1c2a9e-0b7d-4c55-9a43-2e8d5b1f7c30=0d4e8b21-5a7c-4f3e-9b16-2c8a7e5d1f04 --delete 1b9e7c3d-2f4a-4e6b-8c5d-7a3f9e1b2c46
+   ```
+
+   A choice that changes nothing, such as a member's ID that is not one of
+   the campaign's members, refuses the whole run with words. It ends with
+   `The restore is finished.` and writes `restore finished` to stderr with
+   the counts and the campaigns it deleted or handed over.
+
+5. Start the app:
+
+   ```bash
+   docker compose -f docker-compose.server.yml up -d
+   ```
+
+Until step 4 is done, the server stops at its start with `boot failed`
+and the words "A restore is not finished, so the server will not start",
+naming the command. A restore that stops partway leaves the database as
+it was or as the dump holds it, never between, and the marks in place:
+run the restore again, then finish it.
+
+What a restore rolls back: members, roles, audiences, pages, images,
+passwords and email addresses return to the moment of the backup's dump.
+Everyone signs in again, and anyone who changed a password or an email
+address since the backup changes it again. Every invite is revoked, so
+DMs make new ones. Ask each campaign's DMs to check its members and shared
+pages before play. A campaign the restore deleted is still in the backup.
+One gap stays: an account deleted after the newest backup comes back when
+the database and the image volume are both lost, since both of its
+records went with them.
 
 ## Turnstile
 

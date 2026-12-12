@@ -170,6 +170,25 @@ export function isImageId(name: string): boolean {
   return LOWER_UUID.test(name);
 }
 
+/**
+ * The record of deleted accounts beside the images, one account ID a line,
+ * which the app appends once a deletion has committed, so a restore deletes
+ * those accounts again even when the database was lost with its own record
+ * (section 5.10, D-261208-137). docker/backup-images.sh names it too.
+ */
+export function deletedAccountsFile(dir: string): string {
+  return join(dir, "deleted-accounts");
+}
+
+/**
+ * The mark the restore service writes before it touches the database, and
+ * finish-restore removes last, so the server refuses to start in between
+ * (Appendix J). docker/backup-images.sh names it too.
+ */
+export function restorePendingFile(dir: string): string {
+  return join(dir, "restore-pending");
+}
+
 /** The folder each running server writes its uploads and the decoder's outputs to, named at its start (section 1). */
 export function instanceTmpDir(dir: string, instance: string): string {
   return join(imageFolder(dir, "tmp"), checkId(instance));
