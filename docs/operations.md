@@ -818,7 +818,7 @@ as often as you want to be able to go back to. It can run while the site
 is in use:
 
 ```bash
-docker compose -f docker-compose.server.yml --profile backup run --rm backup
+docker compose --progress quiet -f docker-compose.server.yml --profile backup run --rm backup
 ```
 
 Its dump holds a share lock on every table until it ends, so a schema run
@@ -826,7 +826,9 @@ waits for it, and the site's requests wait behind that. Each start of
 `hoard` and each admin command without `--no-schema` runs the schema, so
 restart nothing and run no admin command while a backup runs.
 
-It prints one line with the backup's name, such as
+Each run builds its image first, as below, and `--progress quiet` keeps
+that build's progress out of what the run prints. With it the run prints
+one line with the backup's name, such as
 `backup hoard-2026-12-14-090000-abcd1234: good, 52431 byte dump, 3 image files copied`.
 A run that fails says what failed in its last line, such as `partial: 1 of
 24 listed image files are not in the copy`, and exits with 1. Run it again.
@@ -875,7 +877,7 @@ them: keeping the newest ones and deleting the rest comes with the nightly
 service. To see them:
 
 ```bash
-docker compose -f docker-compose.server.yml --profile backup run --rm --entrypoint ls backup -la /backups
+docker compose --progress quiet -f docker-compose.server.yml --profile backup run --rm --entrypoint ls backup -la /backups
 ```
 
 To delete one, delete its completion record first, then its dump and file
@@ -883,13 +885,14 @@ list, all while holding the volume's lock, so no run reads them half gone.
 Replace the name with the backup's:
 
 ```bash
-docker compose -f docker-compose.server.yml --profile backup run --rm --entrypoint flock backup /backups/.lock rm /backups/hoard-2026-12-14-090000-abcd1234.good /backups/hoard-2026-12-14-090000-abcd1234.dump /backups/hoard-2026-12-14-090000-abcd1234.files
+docker compose --progress quiet -f docker-compose.server.yml --profile backup run --rm --entrypoint flock backup /backups/.lock rm /backups/hoard-2026-12-14-090000-abcd1234.good /backups/hoard-2026-12-14-090000-abcd1234.dump /backups/hoard-2026-12-14-090000-abcd1234.files
 ```
 
 Leave its `.deleted` list: the next good backup folds it into its own and
 then deletes it. Never delete a `.deleted` list while its `.good` is there,
-which stops every backup and restore until it is back, and never delete
-anything under `images/`, which the backups share.
+which stops every backup and restore until it is back, or until that
+backup's `.good` is deleted too. Never delete anything under `images/`,
+which the backups share.
 
 ### Encrypt every copy that leaves the server
 
@@ -900,18 +903,20 @@ image, so encrypt the copy before it leaves the server, with a passphrase
 kept apart from it:
 
 ```bash
-docker compose -f docker-compose.server.yml --profile backup run --rm -T --entrypoint flock backup -s /backups/.lock tar -C /backups --exclude='*.part' --exclude=./.lock --exclude='./.work.*' -cf - . | gpg --symmetric --cipher-algo AES256 --output hoard-backups-$(date +%F).tar.gpg
+docker compose --progress quiet -f docker-compose.server.yml --profile backup run --rm -T --entrypoint flock backup -s /backups/.lock tar -C /backups --exclude='*.part' --exclude=./.lock --exclude='./.work.*' -cf - . | gpg --symmetric --cipher-algo AES256 --output hoard-backups-$(date +%F).tar.gpg
 ```
 
 The copy holds the volume's lock, so it waits for a backup or a restore
-that is running, and none starts until it ends. `gpg` asks for the
+that is running, and none starts until it ends. Keep `--progress quiet`:
+without it, compose writes the progress of the image build it runs first
+into the archive, and the copy can't be read back. `gpg` asks for the
 passphrase twice. Move the file off the server, for example with `scp`
 from another machine, then delete it here. To put such a copy back onto
 the backups volume, on this server or a new one, also while holding the
 lock:
 
 ```bash
-gpg --decrypt hoard-backups-2026-12-14.tar.gpg | docker compose -f docker-compose.server.yml --profile backup run --rm -T --entrypoint flock backup /backups/.lock tar -C /backups -xf -
+gpg --decrypt hoard-backups-2026-12-14.tar.gpg | docker compose --progress quiet -f docker-compose.server.yml --profile backup run --rm -T --entrypoint flock backup /backups/.lock tar -C /backups -xf -
 ```
 
 ## Restoring a backup
@@ -929,16 +934,19 @@ shows. Then, in this order:
    docker compose -f docker-compose.server.yml stop hoard
    ```
 
+   Run no admin command from here until step 4 is done. A deletion made
+   meanwhile could miss the records the restore reads.
+
 2. List the good backups, oldest first:
 
    ```bash
-   docker compose -f docker-compose.server.yml --profile backup run --rm restore
+   docker compose --progress quiet -f docker-compose.server.yml --profile backup run --rm restore
    ```
 
 3. Restore one. Replace the name with the backup's:
 
    ```bash
-   docker compose -f docker-compose.server.yml --profile backup run --rm restore hoard-2026-12-14-090000-abcd1234
+   docker compose --progress quiet -f docker-compose.server.yml --profile backup run --rm restore hoard-2026-12-14-090000-abcd1234
    ```
 
    Before it changes anything it checks that the backup is good, that its
@@ -946,18 +954,30 @@ shows. Then, in this order:
    of deleted accounts on the volume can be read whole and holds as many
    IDs as its record counts, that every image file it lists is on the
    backups volume, that `hoard` is stopped and nothing is connected to the
-   database, and refuses with words otherwise. It merges the deleted
-   accounts' IDs in its own 16 MiB `/tmp`, which holds about 450,000 of
-   them, and refuses when they don't fit. Then it marks the restore
-   unfinished, with `restore-pending` on the image volume and a row in the
-   database, so the server refuses to start from then until step 4 is
-   done. It restores the database in one transaction, and puts each image
-   file back where its row expects it, as the app's user, never in the
-   trash and never over a file already there. Once every file is checked
-   it writes into `restore-pending` that it reached its end, and ends with
-   `Restored ...` and the command for step 4. If it stops before that, run
-   it again: step 4 refuses a restore that did not reach its end, with
-   words that say to run it again.
+   database, and refuses with words otherwise. It takes `hoard` as running
+   while that name gives an address on the database's network, so
+   `The hoard service is still running.` means the service, not another
+   machine of that name. It merges the deleted accounts' IDs in its own
+   16 MiB `/tmp`, which holds about 450,000 accounts deleted, however many
+   backups list them, and refuses when they don't fit. Then it marks the
+   restore unfinished, with `restore-pending` on the image volume and a
+   row in the database, so the server refuses to start from then until
+   step 4 is done. It restores the database in one transaction, and puts
+   each image file back where its row expects it, as the app's user, never
+   in the trash and never over a file already there. Once every file is
+   checked it writes into `restore-pending` that it reached its end, and
+   ends with `Restored ...` and the command for step 4. If it stops before
+   that, run it again: step 4 refuses a restore that did not reach its
+   end, with words that say to run it again.
+
+   When the database step fails, as `The database restore failed` says,
+   the database is as it was, and the only way on is to fix what
+   `pg_restore` names, such as a full disk, and run the restore again. The
+   server never starts on a database that was not restored. When the
+   image files fail, it names the first 10 that are not in place. A file
+   already at its place at another length is never written over: move it
+   aside and run the restore again. If some files fail each time, step 4
+   with `--images-missing` finishes without them.
 
 4. Finish the restore. It runs in a container of its own, at a terminal:
 
@@ -987,11 +1007,24 @@ shows. Then, in this order:
    one you left: change it with `signup-mode`, as
    [Open sign-up](#open-sign-up) shows, if it should not be. It ends with
    `The restore is finished.` and writes `restore finished` to stderr with
-   the counts and the campaigns it deleted or handed over. A line of the
-   image volume's `deleted-accounts` file that holds only the start of an
-   ID, which a write cut short by a full disk leaves, is left out, with
-   `deleted accounts file torn` at warn. The database's record took that
-   account's ID when it was deleted.
+   the counts and the campaigns it deleted or handed over.
+
+   A restore whose database is back but whose image files failed each
+   time can be finished without them. This does everything above, deletes
+   every account deleted since the backup, and prints how many image files
+   are still missing:
+
+   ```bash
+   docker compose -f docker-compose.server.yml run --rm hoard node server/admin.ts finish-restore --images-missing
+   ```
+
+   It refuses any restore whose database is not back, and one that put
+   every file back, which needs no flag.
+
+   The start of an ID in the image volume's `deleted-accounts` file, which
+   a write cut short by a full disk leaves, is left out, with `deleted
+   accounts file torn` at warn. The database's record took that account's
+   ID when it was deleted.
 
 5. Start the app:
 

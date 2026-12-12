@@ -58,7 +58,7 @@ const USAGE = `Usage: node server/admin.ts [--no-schema] <command>
   campaigns                                   every campaign: id, name, members, archived, made
   delete-campaign <id>                        delete a campaign, after typing its name again
   test-email <address>                        send a test email with the SMTP settings
-  finish-restore [--delete <campaign>] [--hand <campaign>=<account>]
+  finish-restore [--delete <campaign>] [--hand <campaign>=<account>] [--images-missing]
                                               finish restoring a backup, so the server can start`;
 
 class UsageError extends Error {}
@@ -212,8 +212,8 @@ async function main(argv: string[]): Promise<void> {
   // Without what was typed, which can be an address or a name given before its command.
   if (!known.includes(command)) throw new UsageError(`That is not a command.\n\n${USAGE}`);
   // Read before anything else, so a mistake in them reaches no database.
-  const choices = command === "finish-restore" ? restoreChoices(rest) : null;
-  if (choices !== null && noSchema) throw new UsageError("finish-restore applies the schema itself, as a start does, so it takes no --no-schema.");
+  const finishing = command === "finish-restore" ? finishArgs(rest) : null;
+  if (finishing !== null && noSchema) throw new UsageError("finish-restore applies the schema itself, as a start does, so it takes no --no-schema.");
 
   try {
     process.loadEnvFile(".env.local");
@@ -233,7 +233,7 @@ async function main(argv: string[]): Promise<void> {
   // command acts for the server's owner across every campaign.
   const pool = getOwnerPool(config.DATABASE_URL);
   try {
-    if (choices !== null) return await runFinishRestore(pool, config, choices);
+    if (finishing !== null) return await runFinishRestore(pool, config, finishing);
     if (!noSchema) await runSchemaOn(pool, config.appRole, schemaWarning);
     switch (command) {
       case "invite": {
@@ -466,15 +466,24 @@ async function lockAtAddress(tx: Queryable, accountId: string, email: string): P
   if (rows[0]?.email !== email) throw new UsageError(NO_ACCOUNT);
 }
 
+type FinishArgs = { choices: Map<string, RestoreChoice>; imagesMissing: boolean };
+
 /**
  * finish-restore's choices, `--delete <campaign>` and `--hand
- * <campaign>=<account>`, one for each campaign at most. Its refusals never
- * repeat what was typed, which could be a name.
+ * <campaign>=<account>`, one for each campaign at most, and
+ * `--images-missing` (D-261212-17). Its refusals never repeat what was
+ * typed, which could be a name.
  */
-function restoreChoices(args: string[]): Map<string, RestoreChoice> {
+function finishArgs(args: string[]): FinishArgs {
   const choices = new Map<string, RestoreChoice>();
+  let imagesMissing = false;
   for (let i = 0; i < args.length; i += 2) {
     const flag = args[i];
+    if (flag === "--images-missing") {
+      imagesMissing = true;
+      i -= 1;
+      continue;
+    }
     const value = args[i + 1] ?? "";
     let campaign: string;
     let choice: RestoreChoice;
@@ -488,12 +497,12 @@ function restoreChoices(args: string[]): Map<string, RestoreChoice> {
       campaign = id.toLowerCase();
       choice = { kind: "hand", to: to.toLowerCase() };
     } else {
-      throw new UsageError("finish-restore takes --delete and --hand.");
+      throw new UsageError("finish-restore takes --delete, --hand and --images-missing.");
     }
     if (choices.has(campaign)) throw new UsageError(`The campaign ${campaign} is given more than one choice.`);
     choices.set(campaign, choice);
   }
-  return choices;
+  return { choices, imagesMissing };
 }
 
 /**
@@ -524,7 +533,7 @@ async function askRestoreChoice(c: OrphanedCampaign): Promise<RestoreChoice> {
  * members, at a terminal. With no terminal it prints them and changes
  * nothing, and the owner runs it again with a choice for each.
  */
-async function runFinishRestore(pool: pg.Pool, config: Config, choices: ReadonlyMap<string, RestoreChoice>): Promise<void> {
+async function runFinishRestore(pool: pg.Pool, config: Config, { choices, imagesMissing }: FinishArgs): Promise<void> {
   let done;
   try {
     done = await finishRestore({
@@ -534,6 +543,7 @@ async function runFinishRestore(pool: pg.Pool, config: Config, choices: Readonly
       choices,
       ask: process.stdin.isTTY ? askRestoreChoice : null,
       cleanup: new ImageCleanup({ pool, dir: config.IMAGE_DIR, log: cleanupLog }),
+      imagesMissing,
     });
   } catch (err) {
     if (err instanceof ChoicesNeeded) {
@@ -562,6 +572,9 @@ async function runFinishRestore(pool: pg.Pool, config: Config, choices: Readonly
   const mode = effectiveSignupMode(done.signupMode, hasEmail(config));
   console.log(`${modeSentence(mode)} That is the backup's mode. Change it with signup-mode if it should not be.`);
   if (done.torn > 0) record("deleted accounts file torn", { file: "deleted-accounts", lines: done.torn }, 40);
+  if (done.missingImages !== null) {
+    console.log(`${plural(done.missingImages, "image file is", "image files are")} missing, as --images-missing allows.`);
+  }
   console.log("The restore is finished. Start the server: docker compose -f docker-compose.server.yml up -d");
   record("restore finished", {
     accounts: done.accounts.length,

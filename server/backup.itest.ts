@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -12,7 +12,7 @@ import { prepareDatabase, runSchemaOn } from "./db.ts";
 import { storedImagePaths, trashedImagePaths, type StoredImage } from "./images/paths.ts";
 import { trashDay } from "./images/trash.ts";
 import { TEST_APP_ROLE } from "./itesting.ts";
-import { finishRestore, RESTORE_NOT_AT_END, RESTORE_UNFINISHED, type FinishedRestore } from "./restore.ts";
+import { finishRestore, RESTORE_IMAGES_INCOMPLETE, RESTORE_NOT_AT_END, RESTORE_UNFINISHED, type FinishedRestore } from "./restore.ts";
 
 /**
  * docker/backup-images.sh, run as docker-compose.server.yml's `backup` and
@@ -59,6 +59,19 @@ function exec(cmd: string, args: string[], opts: { input?: string; env?: Record<
     child.stderr.on("data", (d: Buffer) => (stderr += d.toString("utf8")));
     child.on("close", (code) => resolve({ code: code ?? -1, stdout, stderr }));
     child.stdin.end(opts.input ?? "");
+  });
+}
+
+/** exec() with stdout as bytes, for a run whose stdout is an archive. */
+function execBytes(cmd: string, args: string[]): Promise<{ code: number; stdout: Buffer; stderr: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(cmd, args, { cwd: ROOT, env: process.env });
+    const out: Buffer[] = [];
+    let stderr = "";
+    child.stdout.on("data", (d: Buffer) => out.push(d));
+    child.stderr.on("data", (d: Buffer) => (stderr += d.toString("utf8")));
+    child.on("close", (code) => resolve({ code: code ?? -1, stdout: Buffer.concat(out), stderr }));
+    child.stdin.end();
   });
 }
 
@@ -111,6 +124,8 @@ type RunOptions = {
   detach?: string;
   /** The /tmp tmpfs's options in place of the compose file's, for a /tmp too small. */
   tmp?: string;
+  /** A `--add-host` entry, for a name the run's lookups find elsewhere. */
+  addHost?: string;
 };
 
 /**
@@ -127,6 +142,7 @@ function serviceArgs(name: "backup" | "restore", args: string[], opts: RunOption
   for (const cap of s.cap_add ?? []) out.push("--cap-add", cap);
   for (const opt of s.security_opt ?? []) out.push("--security-opt", opt);
   for (const o of s.dns_opt ?? []) out.push("--dns-option", o);
+  if (opts.addHost) out.push("--add-host", opts.addHost);
   for (const t of s.tmpfs ?? []) out.push("--tmpfs", opts.tmp !== undefined && t.startsWith("/tmp:") ? `/tmp:${opts.tmp}` : t);
   const limits = s.deploy?.resources?.limits;
   if (limits?.memory) out.push("--memory", limits.memory);
@@ -360,7 +376,7 @@ async function volumeFile(name: string): Promise<string | null> {
  * deleted-accounts file and mark, copied to a folder here, which it reads,
  * and then the mark it removes, removed from the volume too.
  */
-async function finishFromVolume(): Promise<FinishedRestore | null> {
+async function finishFromVolume(opts: { imagesMissing?: boolean } = {}): Promise<FinishedRestore | null> {
   const dir = mkdtempSync(path.join(tmpdir(), "hoard-backup-finish-"));
   try {
     for (const name of ["deleted-accounts", "restore-pending"]) {
@@ -368,7 +384,16 @@ async function finishFromVolume(): Promise<FinishedRestore | null> {
       if (text !== null) writeFileSync(path.join(dir, name), text);
     }
     const done = await withPool((pool) =>
-      finishRestore({ pool, dir, schema: () => runSchemaOn(pool, TEST_APP_ROLE), choices: new Map(), ask: null, cleanup: { afterDeletion: async () => undefined } }),
+      finishRestore({
+        pool,
+        dir,
+        schema: () => runSchemaOn(pool, TEST_APP_ROLE),
+        choices: new Map(),
+        ask: null,
+        // The count of missing files reads the image volume, which a process here cannot.
+        cleanup: { afterDeletion: async () => undefined, missingFiles: async () => 0 },
+        ...opts,
+      }),
     );
     if (!existsSync(path.join(dir, "restore-pending"))) await asApp(`rm -f ${IMAGES}/restore-pending`);
     return done;
@@ -482,6 +507,58 @@ describe("docker/backup-images.sh", { concurrency: false }, () => {
     assert.notEqual(asRoot.code, 0);
     assert.match(asRoot.stderr, /Permission denied/);
     await withDb((c) => c.query("delete from assets where id = $1", [image!.id]));
+  });
+
+  test("every documented run of the two services asks compose to be quiet, and the encrypted copy's command writes a whole tar to its stdout though compose builds the image first (M4B6-OPUS-11)", async () => {
+    // pull_policy: build makes each run build first, and compose writes the build's progress to the run's stdout unless told not to.
+    const runsIn = (file: string) => [...readFileSync(path.join(ROOT, file), "utf8").matchAll(/^.*docker compose .*--profile backup run .*$/gm)].map((m) => m[0]);
+    const runs = [...runsIn("docs/operations.md"), ...runsIn("docker-compose.server.yml")];
+    assert.ok(runs.length >= 9, runs.join("\n"));
+    for (const run of runs) assert.match(run, /docker compose --progress quiet -f docker-compose\.server\.yml /, run);
+
+    // The copy as docs/operations.md gives it, up to the pipe into gpg, through compose, under a project and an image of the test's own: the backup service's build, policy and user, its backups volume alone and no network.
+    const copy = runsIn("docs/operations.md").find((run) => run.includes(" tar -C /backups ") && run.includes(" -cf - ."));
+    assert.ok(copy);
+    const words = copy.split(" | ")[0]!.trim().split(/\s+/).map((word) => word.replaceAll("'", ""));
+    const project = `${RUN}-compose`;
+    const tag = `${RUN}-compose:test`;
+    const folder = mkdtempSync(path.join(tmpdir(), "hoard-backup-compose-"));
+    const file = path.join(folder, "compose.json");
+    const b = config.services.backup!;
+    writeFileSync(
+      file,
+      JSON.stringify({
+        services: {
+          backup: {
+            image: tag,
+            pull_policy: b.pull_policy,
+            build: { context: b.build!.context, dockerfile: b.build!.dockerfile, args: b.build!.args },
+            profiles: b.profiles,
+            user: b.user,
+            network_mode: "none",
+            volumes: ["backups:/backups"],
+          },
+        },
+        volumes: { backups: {} },
+      }),
+    );
+    const compose = (args: string[]) => ["compose", "-p", project, ...args.map((arg) => (arg === "docker-compose.server.yml" ? file : arg))];
+    try {
+      assert.deepEqual(words.slice(0, 2), ["docker", "compose"]);
+      const marked = await exec("docker", compose([...words.slice(2, words.indexOf("run") + 1), "--rm", "-T", "--entrypoint", "sh", "backup", "-c", ": > /backups/hoard-test.good"]));
+      assert.equal(marked.code, 0, marked.stderr);
+      const out = await execBytes("docker", compose(words.slice(2)));
+      assert.equal(out.code, 0, out.stderr);
+      const archive = path.join(folder, "copy.tar");
+      writeFileSync(archive, out.stdout);
+      const listed = await exec("tar", ["-tf", archive]);
+      assert.equal(listed.code, 0, `${listed.stderr}${out.stdout.subarray(0, 200).toString("utf8")}`);
+      assert.deepEqual(lines(listed.stdout).map((entry) => entry.replace(/^\.\//, "")).filter(Boolean).sort(), ["hoard-test.good"], "the volume's files, not its lock");
+    } finally {
+      await exec("docker", ["compose", "-p", project, "-f", file, "--profile", "backup", "down", "-v"]);
+      await exec("docker", ["image", "rm", "-f", tag]);
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
 
   test("a run on a database without this milestone's schema stops before it writes anything, and releases the lock", async () => {
@@ -697,19 +774,20 @@ describe("docker/backup-images.sh", { concurrency: false }, () => {
     }
   });
 
-  test("a line of the image volume's file that is only the start of an ID is left out with a warning, and a record that can't be read names itself", async () => {
-    const whole = randomUUID();
+  test("the start of an ID in the image volume's file, on its own line or with an ID glued after it, is left out with a warning, and a record that can't be read names itself", async () => {
+    const [whole, glued, both] = [randomUUID(), randomUUID(), randomUUID()];
     const start = randomUUID().slice(0, 10);
     const saved = (await volumeFile("deleted-accounts")) ?? "";
-    // A full disk cut an append short, and the next append began a new line.
-    await asApp(`printf '%s\\n%s\\n' ${start} ${whole} >> ${IMAGES}/deleted-accounts`);
+    // A full disk cut an append short, and the next append began a new line, or, written before every append began with a newline, did not.
+    await asApp(`printf '%s\\n%s\\n%s%s\\n%s%s\\n' ${start} ${whole} ${start} ${glued} ${both} ${whole} >> ${IMAGES}/deleted-accounts`);
     try {
       const r = await backup();
       assert.equal(r.code, 0, r.stderr);
       const name = goodIn(r.stdout);
-      assert.match(r.stderr, new RegExp(`^backup ${name}: left out 1 line of the image volume's deleted-accounts file that holds only the start of an ID, from a write cut short\\.$`, "m"));
+      assert.match(r.stderr, new RegExp(`^backup ${name}: left out the start of an ID on 2 lines of the image volume's deleted-accounts file, from writes cut short\\.$`, "m"));
       const deleted = lines(await read(`${name}.deleted`));
-      assert.ok(deleted.includes(whole) && !deleted.some((id) => id.startsWith(start) && id !== whole));
+      assert.ok([whole, glued, both].every((id) => deleted.includes(id)), "each whole ID, glued or not");
+      assert.ok(!deleted.some((id) => id.startsWith(start)));
 
       await asApp(`chmod 000 ${IMAGES}/deleted-accounts`);
       const unread = await backup();
@@ -972,6 +1050,59 @@ describe("docker/backup-images.sh", { concurrency: false }, () => {
     }
   });
 
+  test("an ID appended to the image volume's file while the restore runs, after it merged the records and before it marks anything, stays in the file and goes into the restored record (M4B6-OPUS-12)", async () => {
+    const name = await goodOnce();
+    const appended = randomUUID();
+    const run = await Detached.start("restore", [name], { BACKUP_TEST_PAUSE: "merged" });
+    await run.pausedAt("merged");
+    // As the admin command's delete-account, run in a container of its own, appends once its deletion commits.
+    await asApp(`printf '\\n%s\\n' ${appended} >> ${IMAGES}/deleted-accounts`);
+    await run.resume();
+    const { code, logs } = await run.done();
+    assert.equal(code, 0, logs);
+    assert.ok(lines((await volumeFile("deleted-accounts")) ?? "").includes(appended), "the image volume's file keeps it");
+    assert.equal(await count("select 1 from deleted_accounts where id = $1", [appended]), 1, "and the restored record holds it");
+    assert.ok(await finishFromVolume());
+    await startDb();
+  });
+
+  test("a restore that cannot put an image file back names it, and finish-restore --images-missing finishes it, deleting every recorded account, where finish-restore alone refuses (D-261212-17)", async () => {
+    const dm = await account();
+    const [image] = await addImages(await campaign([[dm.id, "dm"]]), 1);
+    const gone = await account();
+    const name = await goodOnce();
+    await withDb((db) => db.query("delete from users where id = $1", [gone.id]));
+    // A file at its place at another length than its copy, which the restore never writes over.
+    const file = filesOf(image!)[1]!;
+    await asApp(`printf 'not the picture' > ${IMAGES}/${file}`);
+    try {
+      for (let run = 0; run < 2; run++) {
+        const r = await restore(name);
+        assert.equal(r.code, 1, r.stdout + r.stderr);
+        assert.match(r.stderr, new RegExp(`^The database is restored, but 1 of its image files are not on the image volume, or not at their copy's length \\(0 failed to copy\\)\\. The first of them:\n  ${file.replace(/[.]/g, "\\.")}\n`));
+        assert.match(r.stderr, /finish-restore --images-missing finishes the restore without them/);
+        assert.equal((await volumeFile("restore-pending"))?.trim(), "database");
+      }
+      await assert.rejects(finishFromVolume(), { message: RESTORE_IMAGES_INCOMPLETE });
+      assert.equal(await count("select 1 from users where id = $1", [gone.id]), 1, "the dump brought it back");
+      const done = await finishFromVolume({ imagesMissing: true });
+      assert.ok(done?.accounts.includes(gone.id));
+      assert.equal(await count("select 1 from users where id = $1", [gone.id]), 0, "and it went again");
+      assert.equal(await count("select 1 from restore_pending"), 0);
+      await startDb();
+    } finally {
+      await asApp(`rm -f ${IMAGES}/${file} && cp /backups/images/${file} ${IMAGES}/${file}`);
+    }
+  });
+
+  test("a machine named hoard outside the database's network, which an engine that forwards unknown names might find, does not stop the restore (M4B6-FABLE-13)", async () => {
+    const name = await goodOnce();
+    const r = await restore(name, {}, { addHost: "hoard:10.99.0.1" });
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.ok(await finishFromVolume());
+    await startDb();
+  });
+
   test("a restore killed before the dump, between the dump and its IDs, before the files or before its end leaves the server refusing to start and finish-restore refusing it, and running it again finishes it from the image volume's own record (D-261212-12)", async () => {
     const points = ["marked", "dumped", "restored", "copied"] as const;
     const gone = await Promise.all(points.map(() => account()));
@@ -989,12 +1120,12 @@ describe("docker/backup-images.sh", { concurrency: false }, () => {
       await run.pausedAt(point);
       await run.kill();
       assert.equal(await count("select 1 from restore_pending"), 1, point);
-      assert.equal((await volumeFile("restore-pending"))?.trim(), "", `${point}: marked, and not at its end`);
+      assert.equal((await volumeFile("restore-pending"))?.trim(), point === "marked" || point === "dumped" ? "" : "database", `${point}: marked, at no end, and the database back once its IDs are`);
       await assert.rejects(startDb(), { message: RESTORE_UNFINISHED }, point);
       assert.equal(await count("select 1 from users where id = $1", [after.id]), point === "marked" ? 1 : 0, `${point}: the database is ${point === "marked" ? "untouched" : "the dump's"}`);
       assert.ok(lines((await volumeFile("deleted-accounts")) ?? "").includes(who), `${point}: the image volume's file holds the deletion`);
       if (point === "dumped") assert.equal(await count("select 1 from deleted_accounts where id = $1", [who]), 0, "the dump's record lacks it, so only the image volume's file holds it");
-      await assert.rejects(finishFromVolume(), { message: RESTORE_NOT_AT_END }, point);
+      await assert.rejects(finishFromVolume(), { message: point === "marked" || point === "dumped" ? RESTORE_NOT_AT_END : RESTORE_IMAGES_INCOMPLETE }, point);
       assert.equal(await count("select 1 from restore_pending"), 1, `${point}: finish-restore changed nothing`);
 
       const again = await restore(name);

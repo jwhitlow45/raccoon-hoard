@@ -2132,8 +2132,12 @@ network that the two stacks share.
   unfinished, in a file and in a table the dump leaves out, before it
   touches the database, so the server refuses to start until it is done,
   and finish-restore refuses a restore that did not record reaching its
-  end ([db.ts](../server/db.ts), [tests](../server/restore.itest.ts),
-  [D-261212-12](design/m4b-images.md#15-decisions)). Before
+  end. The one exception is a restore whose database is back with every
+  deleted account's ID, which `--images-missing` finishes without the
+  image files it could not put back, deleting those accounts all the same
+  ([db.ts](../server/db.ts), [tests](../server/restore.itest.ts),
+  [D-261212-12](design/m4b-images.md#15-decisions),
+  [D-261212-17](design/m4b-images.md#15-decisions)). Before
   the app serves anything, finish-restore deletes every session and
   unspent email link, revokes every invite and deletes those accounts
   again, all in one transaction. It never deletes a campaign with other

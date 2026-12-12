@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -14,6 +15,7 @@ import { buildApp } from "./app.ts";
 import { seedCampaign, seedInvite } from "./campaigns/fixtures.ts";
 import { loadConfig } from "./config.ts";
 import { prepareDatabase, runSchemaOn } from "./db.ts";
+import { PIPELINE } from "./images/budget.ts";
 import { deletedAccountsFile, restorePendingFile, storedImagePaths, trashedCampaignFolder } from "./images/paths.ts";
 import { trashDay } from "./images/trash.ts";
 import { accountWithPassword, freshIp, insertAccount, insertImage, ownerPool, prepareTestDatabase, refusalOf, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool, testSettings } from "./itesting.ts";
@@ -23,6 +25,8 @@ import {
   finishRestore,
   readDeletedAccounts,
   recordDeletedAccount,
+  RESTORE_IMAGES_ALL_BACK,
+  RESTORE_IMAGES_INCOMPLETE,
   RESTORE_NOT_AT_END,
   RESTORE_RECORD_GONE,
   RESTORE_UNFINISHED,
@@ -159,7 +163,7 @@ async function clearRecords(): Promise<void> {
 }
 
 const moved: string[][] = [];
-const cleanup = { afterDeletion: async (ids: readonly string[]) => void moved.push([...ids]) };
+const cleanup = { afterDeletion: async (ids: readonly string[]) => void moved.push([...ids]), missingFiles: async () => 0 };
 
 function finishing(choices: ReadonlyMap<string, RestoreChoice> = new Map(), ask: ((c: OrphanedCampaign) => Promise<RestoreChoice>) | null = null) {
   return finishRestore({ pool: owner, dir, schema: () => runSchemaOn(owner, TEST_APP_ROLE), choices, ask, cleanup });
@@ -225,6 +229,32 @@ describe("the record of deleted accounts (docs/design/m4b-images.md, section 5.1
     writeFileSync(deletedAccountsFile(dir), `${first}\n${second}`);
     await recordDeletedAccount(dir, third);
     assert.deepEqual(await readDeletedAccounts(dir), { ids: [first, second, third], torn: 0 });
+
+    // Another appender's write, cut short, lands between this one's open and its write (B6-ASTRA-08).
+    const cut = second.slice(0, 13);
+    writeFileSync(deletedAccountsFile(dir), `${first}\n`);
+    const racing = (async (...args: Parameters<typeof open>) => {
+      const handle = await open(...args);
+      const write = handle.write.bind(handle);
+      handle.write = (async (...w: unknown[]) => {
+        appendFileSync(deletedAccountsFile(dir), cut);
+        return (write as (...a: unknown[]) => Promise<unknown>)(...w);
+      }) as typeof handle.write;
+      return handle;
+    }) as typeof open;
+    await recordDeletedAccount(dir, third, racing);
+    assert.equal(readFileSync(deletedAccountsFile(dir), "utf8"), `${first}\n${cut}\n${third}\n`, "its ID on a line of its own");
+    assert.deepEqual(await readDeletedAccounts(dir), { ids: [first, third], torn: 1 });
+    // And many at once.
+    const many = Array.from({ length: 20 }, () => randomUUID());
+    await Promise.all(many.map((id) => recordDeletedAccount(dir, id)));
+    assert.deepEqual((await readDeletedAccounts(dir))?.ids.sort(), [first, third, ...many].sort());
+
+    // A file written before every append began with a newline can hold the start of an ID, or a whole one, with an ID glued after it (M4B6-OPUS-13).
+    writeFileSync(deletedAccountsFile(dir), `${cut}${third}\n${first}${second}\n`);
+    assert.deepEqual(await readDeletedAccounts(dir), { ids: [third, first, second], torn: 1 });
+    writeFileSync(deletedAccountsFile(dir), `${first}${second.slice(0, 20)}\n`);
+    await assert.rejects(readDeletedAccounts(dir), RestoreRefused, "an ID followed by part of one is no line a write leaves");
 
     // finish-restore deletes again each whole ID, and writes a line at warn for the start it left out.
     await clearRecords();
@@ -567,7 +597,7 @@ describe("finish-restore (Appendix J)", () => {
       [["--hand", `${id}=Cai`], "--hand takes a campaign's ID and a member's account ID, as <campaign>=<account>."],
       [["--hand", `${id}=${id}=${id}`], "--hand takes a campaign's ID and a member's account ID, as <campaign>=<account>."],
       [["--delete", id, "--hand", `${id}=${randomUUID()}`], `The campaign ${id} is given more than one choice.`],
-      [["--everyone"], "finish-restore takes --delete and --hand."],
+      [["--everyone"], "finish-restore takes --delete, --hand and --images-missing."],
     ] as const) {
       const out = await admin(["finish-restore", ...args]);
       assert.equal(out.code, 2, args.join(" "));
@@ -576,7 +606,7 @@ describe("finish-restore (Appendix J)", () => {
     const schema = await admin(["--no-schema", "finish-restore"]);
     assert.equal(schema.code, 2);
     assert.equal(schema.stderr, "finish-restore applies the schema itself, as a start does, so it takes no --no-schema.\n");
-    assert.ok((await admin(["help"])).stdout.includes("  finish-restore [--delete <campaign>] [--hand <campaign>=<account>]\n"));
+    assert.ok((await admin(["help"])).stdout.includes("  finish-restore [--delete <campaign>] [--hand <campaign>=<account>] [--images-missing]\n"));
   });
 
   test("refuses a deleted-accounts file with a line that is no account ID, changing nothing, and runs on the file mark alone when the row is gone", async () => {
@@ -620,6 +650,60 @@ describe("finish-restore (Appendix J)", () => {
       assert.deepEqual(await pendingNow(), { row, file: file !== null }, what);
     }
     assert.match(RESTORE_NOT_AT_END, /Run the restore again/);
+  });
+
+  test("a restore whose database is back but not every image file is refused without --images-missing, and finished with it, which counts the image files still missing and still deletes every recorded account (D-261212-17)", async () => {
+    await clearRecords();
+    const gone = await insertAccount(owner);
+    // Two images a DM keeps: one whose files the restore put back, and one it could not.
+    const keeper = await insertAccount(owner);
+    const campaign = await seedCampaign(owner, [[keeper, "dm"]]);
+    const back = await insertImage(owner, { campaign, phone: true });
+    await insertImage(owner, { campaign, phone: true });
+    const placed = storedImagePaths(dir, { campaignId: campaign, id: back, pipeline: PIPELINE, phone: true });
+    for (const path of [placed.full, placed.phone!, placed.small]) {
+      mkdirSync(path.slice(0, path.lastIndexOf("/")), { recursive: true });
+      writeFileSync(path, "image");
+    }
+    writeFileSync(deletedAccountsFile(dir), `${gone}\n`);
+    writeFileSync(restorePendingFile(dir), "database\n");
+    await owner.query("insert into restore_pending default values");
+    const refused = await admin(["finish-restore"]);
+    assert.equal(refused.code, 1);
+    assert.equal(refused.stderr, `${RESTORE_IMAGES_INCOMPLETE}\n`);
+    assert.equal(await exists(gone), true);
+
+    const out = await admin(["finish-restore", "--images-missing"]);
+    assert.equal(out.code, 0, out.stderr);
+    assert.equal(await exists(gone), false, "the recorded account goes");
+    assert.deepEqual(await pendingNow(), { row: false, file: false });
+    // Each image row's files, as the restore lists them, that are not in the folder.
+    const { rows } = await owner.query<{ campaign_id: string; id: string; pipeline: number; phone: boolean }>("select campaign_id, id, pipeline, phone from assets");
+    const missing = rows
+      .flatMap((r) => {
+        const p = storedImagePaths(dir, { campaignId: r.campaign_id, id: r.id, pipeline: r.pipeline, phone: r.phone });
+        return [p.full, p.phone, r.pipeline >= 2 ? p.small : null];
+      })
+      .filter((path): path is string => path !== null && !existsSync(path)).length;
+    assert.ok(missing >= 3, "the second image's three files at least");
+    assert.match(out.stdout, new RegExp(`^${missing} image files are missing, as --images-missing allows\\.$`, "m"));
+
+    // The flag at any other stage.
+    for (const [file, code, words] of [
+      ["restored\n", 2, RESTORE_IMAGES_ALL_BACK],
+      ["", 1, RESTORE_NOT_AT_END],
+    ] as const) {
+      await clearRecords();
+      const kept = await insertAccount(owner);
+      writeFileSync(deletedAccountsFile(dir), `${kept}\n`);
+      writeFileSync(restorePendingFile(dir), file);
+      await owner.query("insert into restore_pending default values");
+      const r = await admin(["finish-restore", "--images-missing"]);
+      assert.equal(r.code, code, JSON.stringify(file));
+      assert.equal(r.stderr, `${words}\n`);
+      assert.equal(await exists(kept), true);
+      assert.deepEqual(await pendingNow(), { row: true, file: true });
+    }
   });
 
   test("refuses a restore at its end whose deleted-accounts file is gone, since only that file may hold an account deleted since (M4B6-FABLE-11)", async () => {

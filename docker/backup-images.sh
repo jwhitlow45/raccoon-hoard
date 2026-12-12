@@ -59,8 +59,11 @@ RUN_ID_PATTERN='[a-z0-9]\{8\}'
 NAME_PATTERN="^hoard-[0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}-[0-9]\{6\}-$RUN_ID_PATTERN\$"
 NO_SCHEMA="The database has no Raccoon Hoard schema of this version yet. Start hoard first, then back up."
 APP_USER=1000
-# What the restore writes into its mark once its last check has passed. finish-restore refuses any other (D-261212-12).
+# What the restore writes into its mark: `database` once the dump is back with every deleted ID, and `restored` once
+# every image file is back too. finish-restore takes `restored`, and `database` only with --images-missing
+# (D-261212-12, D-261212-17).
 RESTORED=restored
+DATABASE_BACK=database
 
 # An account ID, a lower-case UUID, which alone may be a line of a deleted-accounts list.
 UUID='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
@@ -99,28 +102,50 @@ lines_in() { { wc -l < "$1"; } 2>/dev/null | tr -d ' '; }
 # A record's field, `key=value` on its own line.
 field() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n 1; }
 
+# How the readers of a deleted-accounts list split a line, in awk: an ID; the
+# start of one, which a write the disk cut short leaves; or such a start, or
+# a whole ID, with an ID glued after it, which a file written before every
+# append began with a newline can hold. torn() counts the starts, and id()
+# prints the IDs. Any other line is no part of an ID.
+SPLIT_LINE='
+  function start(s) { return length(s) < 36 && (s substr(shape, length(s) + 1)) ~ id }
+  function split_line(l) {
+    if (l ~ id) { ids[1] = l; return 1 }
+    if (l != "" && start(l)) return -1
+    if (length(l) > 36 && length(l) <= 72 && substr(l, length(l) - 35) ~ id) {
+      head = substr(l, 1, length(l) - 36)
+      if (head ~ id) { ids[1] = head; ids[2] = substr(l, length(l) - 35); return 2 }
+      if (start(head)) { ids[1] = substr(l, length(l) - 35); return -2 }
+    }
+    return 0
+  }
+'
+
 # The account IDs a deleted-accounts list holds, one a line. No file is no
-# IDs. A line that is the start of an ID is a write the disk cut short, which
-# the app follows with a new line: it is left out, and torn_in counts it. A
-# file it cannot read, or any other line, fails, since a missed ID would bring
-# a deleted account back.
+# IDs. The start of an ID, which the app's next append leaves on a line of
+# its own, is left out, and torn_in counts it. A file it cannot read, or a
+# line that is no part of an ID, fails, since a missed ID would bring a
+# deleted account back.
 ids_of() {
   [ -e "$1" ] || return 0
   # awk's own words would name the file, so the caller's say what failed.
-  awk -v id="^$UUID\$" -v shape="$SHAPE" '
+  awk -v id="^$UUID\$" -v shape="$SHAPE" "$SPLIT_LINE"'
     $0 == "" { next }
-    $0 ~ id { print; next }
-    length($0) < 36 && ($0 substr(shape, length($0) + 1)) ~ id { next }
-    { bad = 1; exit }
+    {
+      n = split_line($0)
+      if (n == 0) { bad = 1; exit }
+      if (n == 1 || n == 2 || n == -2) print ids[1]
+      if (n == 2) print ids[2]
+    }
     END { exit bad }
   ' "$1" 2>/dev/null
 }
 
-# How many lines of a deleted-accounts list are the start of an ID.
+# How many lines of a deleted-accounts list hold the start of an ID.
 torn_in() {
   [ -e "$1" ] || { echo 0; return 0; }
-  awk -v id="^$UUID\$" -v shape="$SHAPE" '
-    $0 != "" && $0 !~ id && length($0) < 36 && ($0 substr(shape, length($0) + 1)) ~ id { n++ }
+  awk -v id="^$UUID\$" -v shape="$SHAPE" "$SPLIT_LINE"'
+    $0 != "" { k = split_line($0); if (k == -1 || k == -2) n++ }
     END { printf "%d\n", n }
   ' "$1" 2>/dev/null
 }
@@ -184,10 +209,13 @@ all_ids() {
 # record that failed, or nothing when the list could not be written whole,
 # and fails either way. The file is made first, since a sort that cannot
 # open it would end the pipe early and make a record seem to fail. A full
-# disk fails the sort only once it has read every record.
+# disk fails the sort only once it has read every record. Each list holds
+# the ones before it, so the repeats are dropped before the sort, which
+# holds what it reads in memory, and its ceiling is in deletions alone
+# (D-261212-18).
 gather_ids() {
   ( : > "$1" ) 2>/dev/null || return 1
-  { all_ids | { sort -u > "$1"; } 2>/dev/null; } 2>&1
+  { all_ids | awk '!seen[$0]++' | { sort -u > "$1"; } 2>/dev/null; } 2>&1
 }
 
 # Whether a merged list of n IDs holds fewer than one of the records it
@@ -207,15 +235,40 @@ shrank() {
   [ "$1" -lt "$filed" ]
 }
 
-# A warning for each line of the image volume's file that is only the start of an ID, which is left out.
+# A warning for the lines of the image volume's file that hold the start of an ID, which is left out.
 warn_torn() {
   local n
   n=$(torn_in "$IMAGES/deleted-accounts")
   case ${n:-0} in
     0) ;;
-    1) warn "$1: left out 1 line of the image volume's deleted-accounts file that holds only the start of an ID, from a write cut short." ;;
-    *) warn "$1: left out $n lines of the image volume's deleted-accounts file that hold only the start of an ID, from writes cut short." ;;
+    1) warn "$1: left out the start of an ID on 1 line of the image volume's deleted-accounts file, from a write cut short." ;;
+    *) warn "$1: left out the start of an ID on $n lines of the image volume's deleted-accounts file, from writes cut short." ;;
   esac
+}
+
+# Whether the hoard service answers by name on the database's network: an
+# address for `hoard` inside the subnet of this container's own address
+# that reaches $PGHOST. A machine of that name elsewhere, which an engine
+# that forwards unknown names might find, is not the service
+# (M4B6-FABLE-13). A lookup that fails or takes longer than the restore
+# service's 1 second reads as stopped, and the look at the connections
+# still follows.
+hoard_running() {
+  local hoard pg
+  hoard=$(getent ahostsv4 hoard 2>/dev/null | awk 'NR == 1 { print $1 }')
+  [ -n "$hoard" ] || return 1
+  pg=$(getent ahostsv4 "$PGHOST" 2>/dev/null | awk 'NR == 1 { print $1 }')
+  [ -n "$pg" ] || return 1
+  ip -o -4 addr show 2>/dev/null | awk -v pg="$pg" -v hoard="$hoard" '
+    function n(a, q) { split(a, q, "."); return ((q[1] * 256 + q[2]) * 256 + q[3]) * 256 + q[4] }
+    {
+      split($4, c, "/")
+      size = 2 ^ (32 - c[2])
+      net = int(n(c[1]) / size)
+      if (int(n(pg) / size) == net && int(n(hoard) / size) == net) found = 1
+    }
+    END { exit !found }
+  '
 }
 
 # Pauses once at a named point for the test, which kills or resumes the run.
@@ -697,7 +750,7 @@ restore_locked() {
   # server can pass the second check between two of its own (D-261212-13).
   # pg_isready's brief connections are the reason for that check's second
   # look.
-  if getent hosts hoard > /dev/null 2>&1; then
+  if hoard_running; then
     complain "The hoard service is still running. Stop it first, with docker compose -f docker-compose.server.yml stop hoard, then restore again. Nothing was restored."
     return 1
   fi
@@ -714,23 +767,30 @@ restore_locked() {
     sleep 1
   done
 
+  test_pause merged
+
   # 3. The restore is marked unfinished before the database changes: the
   # file first, then the row, committed on its own, so a restore stopped at
   # any later point leaves the server refusing to start. The image volume's
-  # list of deleted accounts takes the merged list, which holds its own IDs,
-  # on disk before the dump goes in, so a run again reads every ID even if
-  # this one stops before step 4 writes them into the restored database.
+  # list of deleted accounts takes the merged list, merged again with the
+  # file as it is now, so an admin command's append since step 2 stays
+  # (M4B6-OPUS-12). It is on disk before the dump goes in, so a run again
+  # reads every ID even if this one stops before step 4 writes them into the
+  # restored database.
   if ! ( : > "$IMAGES/restore-pending" ) 2>/dev/null; then
     complain "The image volume could not be written. Nothing was restored."
     return 1
   fi
-  if ! { cp "$all" "$IMAGES/deleted-accounts.part" && [ "$(lines_in "$IMAGES/deleted-accounts.part")" = "$accounts" ] &&
-    mv "$IMAGES/deleted-accounts.part" "$IMAGES/deleted-accounts" && sync; } 2>/dev/null; then
-    rm -f "$IMAGES/deleted-accounts.part"
+  part="$IMAGES/deleted-accounts.part"
+  if ! { { cat "$all" && ids_of "$IMAGES/deleted-accounts"; } | sort -u > "$part" && merged=$(lines_in "$part") &&
+    [ "$merged" -ge "$accounts" ] && mv "$part" "$IMAGES/deleted-accounts" && sync; } 2>/dev/null; then
+    rm -f "$part"
     complain "The image volume's deleted-accounts file could not be written. Nothing in the database was restored, and the server will not start until a restore runs whole. Run this restore again."
     return 1
   fi
+  accounts=$merged
   if ! printf '%s\n' \
+    "set client_min_messages = warning;" \
     "create table if not exists public.restore_pending (one boolean primary key default true check (one), started_at timestamptz not null default now());" \
     "insert into public.restore_pending default values on conflict do nothing;" | sql; then
     complain "The database could not be marked as mid-restore. Nothing in the database was restored, and the server will not start until a restore runs whole. Run this restore again."
@@ -741,19 +801,27 @@ restore_locked() {
   # 4. The dump, in one transaction, with no owners or grants of its own:
   # the schema's run in finish-restore grants the app's role, which a lost
   # database may not hold yet. The mark survives, since the dump leaves its
-  # table out. Then every ID goes back into the restored record.
+  # table out. Then every ID goes back into the restored record, and the
+  # mark says the database is back. A dump that fails here leaves no way
+  # out but fixing its cause and running the restore again, since a
+  # database that was not restored must never serve (D-261212-17).
   say "Restoring the database from $name..."
   if ! pg_restore --clean --if-exists --no-owner --no-privileges --single-transaction --exit-on-error --dbname="$PGDATABASE" "$dump"; then
-    complain "The database restore failed, and was rolled back. The server will not start until a restore runs whole. Run this restore again, or restore another backup."
+    complain "The database restore failed, and was rolled back. The server will not start until a restore runs whole. Fix what pg_restore names above, then run this restore again, or restore another backup."
     return 1
   fi
   test_pause dumped
-  # Each line was checked as a UUID, so each quoted value holds nothing else. On stdin, so no list is too long for an
+  # ids_of checks each line as a UUID, so each quoted value holds nothing else. On stdin, so no list is too long for an
   # argument.
-  if [ -s "$all" ] && ! awk -v q="'" 'BEGIN { print "insert into public.deleted_accounts (id) values" }
+  if ! ids_of "$IMAGES/deleted-accounts" | awk -v q="'" '
+      NR == 1 { print "insert into public.deleted_accounts (id) values" }
       { printf "%s(%s%s%s)", (NR > 1 ? ",\n" : ""), q, $0, q }
-      END { print "\non conflict (id) do nothing;" }' "$all" | sql; then
+      END { if (NR > 0) print "\non conflict (id) do nothing;" }' | sql; then
     complain "The database is restored, but its record of deleted accounts could not be written. Run this restore again."
+    return 1
+  fi
+  if ! mark_stage "$DATABASE_BACK"; then
+    complain "The database is restored, but the restore could not record that on the image volume. Run this restore again."
     return 1
   fi
   test_pause restored
@@ -777,27 +845,32 @@ restore_locked() {
     fi
   done < "$files"
   # Each listed file must now be a regular file at its place, at its copy's
-  # length where the backups volume holds one.
+  # length where the backups volume holds one. The first 10 that are not
+  # are named, since a file already in place is never written over and an
+  # operator must find it (M4B6-FABLE-12).
   missing=0
+  named=""
   while IFS= read -r path; do
-    have=$(file_size "$IMAGES/$path") || {
-      missing=$((missing + 1))
-      continue
-    }
-    want=$(file_size "$STORE/$path") || continue
-    [ "$have" = "$want" ] || missing=$((missing + 1))
+    if have=$(file_size "$IMAGES/$path"); then
+      want=$(file_size "$STORE/$path") || continue
+      [ "$have" = "$want" ] && continue
+    fi
+    missing=$((missing + 1))
+    [ "$missing" -le 10 ] && named="$named
+  $path"
   done < "$files"
   if [ "$missing" -ne 0 ]; then
-    complain "The database is restored, but $missing of its image files are not on the image volume ($failed failed to copy). Run this restore again."
+    complain "The database is restored, but $missing of its image files are not on the image volume, or not at their copy's length ($failed failed to copy). The first of them:$named"
+    complain "Run this restore again. If they fail each time, finish-restore --images-missing finishes the restore without them (docs/operations.md, Restoring a backup)."
     return 1
   fi
   test_pause copied
 
   # 6. The restore's end, written into its mark once every check has
-  # passed, and on disk: finish-restore refuses a restore that did not get
-  # here (D-261212-12).
-  if ! { printf '%s\n' "$RESTORED" > "$IMAGES/restore-pending.part" && mv "$IMAGES/restore-pending.part" "$IMAGES/restore-pending" && sync; } 2>/dev/null; then
-    rm -f "$IMAGES/restore-pending.part"
+  # passed and every file it put back is on disk: finish-restore refuses a
+  # restore that did not get here (D-261212-12).
+  sync
+  if ! mark_stage "$RESTORED"; then
     complain "The database and its image files are restored, but the restore could not record its end on the image volume. Run this restore again."
     return 1
   fi
@@ -805,6 +878,14 @@ restore_locked() {
   say "The server will not start until you finish the restore. With hoard stopped, run:"
   say "  $FINISH"
   return 0
+}
+
+# Writes the restore's stage into its mark through a .part file, the mark
+# never gone between, and on disk before it answers.
+mark_stage() {
+  { printf '%s\n' "$1" > "$IMAGES/restore-pending.part" && mv "$IMAGES/restore-pending.part" "$IMAGES/restore-pending" && sync; } 2>/dev/null && return 0
+  rm -f "$IMAGES/restore-pending.part"
+  return 1
 }
 
 case ${1:-} in

@@ -352,15 +352,34 @@ export class ImageCleanup {
 
   /**
    * One campaign folder's orphans moved, and the folder of a deleted
-   * campaign removed once they leave it empty. A stop ends it at its next
-   * batch of moves (M4B5-ASTRA-02). Its reading of the folder and its
-   * questions about rows, a thousand IDs each, are bounded by the
-   * campaign's budget and move nothing, so a stop waits for them.
+   * campaign removed once they leave it empty. It walks the folder and
+   * settles the old files it finds a batch of a thousand at a time: the
+   * rows asked about their IDs, for a live campaign, and those no row names
+   * moved. A stop is read before each batch, so after it no question
+   * starts, no file moves and the walk reads one batch more at most
+   * (M4B5-ASTRA-02).
    */
   async #cleanCampaign(campaignId: string, live: boolean, now: number): Promise<number> {
     const folder = campaignFolder(this.#dir, campaignId);
     const before = now - ORPHAN_AGE_MS;
-    const old: Array<ImageFile & { size: ImageSize }> = [];
+    const at = new Date(now);
+    const day = trashDay(at);
+    let moved = 0;
+    let batch: Array<ImageFile & { size: ImageSize }> = [];
+    const settle = async (): Promise<boolean> => {
+      if (this.#closing) return false;
+      let orphans = batch;
+      if (live) {
+        const { rows } = await this.#pool.query<{ id: string }>("select r as id from hoard_image_rows($1, $2::uuid[]) r", [campaignId, [...new Set(batch.map((file) => file.id))]]);
+        const named = new Set(rows.map((row) => row.id));
+        orphans = batch.filter((file) => !named.has(file.id));
+      }
+      for (const file of orphans) {
+        if (await moveFile(storedImageFile(this.#dir, file, file.size), trashedImageFile(this.#dir, day, file, file.size), at)) moved++;
+      }
+      batch = [];
+      return true;
+    };
     const prefixes = (await listFolder(folder)).filter((entry) => entry.isDirectory() && PREFIX.test(entry.name)).map((entry) => entry.name);
     for (const prefix of prefixes) {
       for (const entry of await listFolder(join(folder, prefix))) {
@@ -371,33 +390,36 @@ export class ImageCleanup {
           (s) => s.mtimeMs,
           () => null,
         );
-        if (modified !== null && modified < before) old.push(file);
+        if (modified === null || modified >= before) continue;
+        batch.push(file);
+        if (batch.length === CLEANUP_BATCH && !(await settle())) return moved;
       }
     }
-    let orphans = old;
-    if (live && old.length > 0) {
-      const named = new Set<string>();
-      for (const ids of chunks([...new Set(old.map((file) => file.id))], CLEANUP_BATCH)) {
-        const { rows } = await this.#pool.query<{ id: string }>("select r as id from hoard_image_rows($1, $2::uuid[]) r", [campaignId, ids]);
-        for (const row of rows) named.add(row.id);
-      }
-      orphans = old.filter((file) => !named.has(file.id));
-    }
-    const at = new Date(now);
-    const day = trashDay(at);
-    let moved = 0;
-    for (const files of chunks(orphans, CLEANUP_BATCH)) {
-      if (this.#closing) return moved;
-      for (const file of files) {
-        if (await moveFile(storedImageFile(this.#dir, file, file.size), trashedImageFile(this.#dir, day, file, file.size), at)) moved++;
-      }
-    }
+    if (batch.length > 0 && !(await settle())) return moved;
     // A live campaign's empty folders stay, since an upload makes its folder and then renames a file into it.
     if (!live) {
       for (const prefix of prefixes) await rmdir(join(folder, prefix)).catch(() => undefined);
       await rmdir(folder).catch(() => undefined);
     }
     return moved;
+  }
+
+  /**
+   * How many of the files the image rows name are not at their place, the
+   * small file from pipeline 2 on (m4b-covers.md, section 11), for
+   * finish-restore's --images-missing, which finishes a restore that could
+   * not put every file back (D-261212-17).
+   */
+  async missingFiles(): Promise<number> {
+    const { rows } = await this.#pool.query<{ campaign_id: string; id: string; pipeline: number; phone: boolean }>("select campaign_id, id, pipeline, phone from public.assets");
+    let missing = 0;
+    for (const row of rows) {
+      const paths = storedImagePaths(this.#dir, { campaignId: row.campaign_id, id: row.id, pipeline: row.pipeline, phone: row.phone });
+      for (const file of [paths.full, paths.phone, row.pipeline >= 2 ? paths.small : null]) {
+        if (file !== null && !(await stat(file).then((s) => s.isFile(), () => false))) missing++;
+      }
+    }
+    return missing;
   }
 
   /** Stops each run at its next campaign or batch, and waits for the one in flight, as the app closes, before its pool ends. */

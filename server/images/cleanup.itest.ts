@@ -1074,26 +1074,35 @@ describe("a stop", () => {
     assert.ok(!existsSync(oldDay));
   });
 
-  test("a close during the orphan sweep stops the campaign in flight before its next batch of moves, and the campaigns after it wait (M4B5-ASTRA-02)", async () => {
+  test("a close during the orphan sweep lets the campaign's batch in flight finish and starts no question, move or batch after it, and the campaigns after it wait (M4B5-ASTRA-02)", async () => {
     const dm = await member();
     const [first, second] = [await campaignOf([[dm, "dm"]]), await campaignOf([[dm, "dm"]])].sort();
-    // More orphans than one batch of rows asks about, so the campaign asks twice before it moves.
+    // Two files each, more than two batches of a thousand.
     const many = Array.from({ length: CLEANUP_BATCH + 1 }, () => orphanAt(first!, ORPHAN_AGE_MS + HOUR, false));
     const b = orphanAt(second!, ORPHAN_AGE_MS + HOUR);
     const gate = latch();
-    const held = holdingPool(pool, (text, values) => text.includes("hoard_image_rows") && values?.[0] === first, gate.wait);
-    const stopping = cleanup({ pool: held.pool });
+    const asks = (text: string, values: unknown[] | undefined) => text.includes("hoard_image_rows") && values?.[0] === first;
+    const held = holdingPool(pool, asks, gate.wait);
+    let asked = 0;
+    const counting = Object.create(held.pool) as pg.Pool;
+    counting.query = ((...args: unknown[]) => {
+      if (asks(typeof args[0] === "string" ? args[0] : "", args[1] as unknown[] | undefined)) asked++;
+      return (held.pool.query as (...a: unknown[]) => Promise<unknown>)(...args);
+    }) as pg.Pool["query"];
+    const stopping = cleanup({ pool: counting });
     const run = stopping.orphans();
     await Promise.race([held.reached, run.then(() => assert.fail("the run ended without reaching the held call"))]);
     const closed = stopping.close();
     gate.open();
     await closed;
-    assert.equal(await run, 0);
-    assert.deepEqual(many.filter((image) => whereIs(image) !== "place"), [], "the campaign in flight stops before its moves");
-    assert.equal(whereIs(b), "place", "and the next waits");
-    assert.ok((await cleanup().orphans()) > 2 * many.length, "the next run moves them all");
+    assert.equal(await run, CLEANUP_BATCH, "the batch in flight moves its files");
+    assert.equal(asked, 1, "and no question starts after the stop");
+    const left = () => many.flatMap((image) => live(image)).filter((path) => existsSync(path)).length;
+    assert.equal(left(), 2 * many.length - CLEANUP_BATCH, "nor any move");
+    assert.equal(whereIs(b), "place", "and the next campaign waits");
+    assert.ok((await cleanup().orphans()) >= 2 * many.length - CLEANUP_BATCH, "the next run moves the rest");
+    assert.equal(left(), 0);
     assert.deepEqual(whereIs(b), inTrash(b));
-    assert.deepEqual(many.filter((image) => whereIs(image) === "place"), []);
   });
 
   test("a close during the hourly run's early emptying stops its walk of the trash, and the next run goes on (M4B5-ASTRA-02)", async () => {

@@ -268,7 +268,7 @@ services:
   # volume, run by hand until milestone 10's nightly service runs it
   # (docs/operations.md, Backups):
   #
-  #   docker compose -f docker-compose.server.yml --profile backup run --rm backup
+  #   docker compose --progress quiet -f docker-compose.server.yml --profile backup run --rm backup
   #
   # docker/backup-images.sh runs in docker/backup.Dockerfile's image, the
   # postgres image above with /backups made the app's user's. It runs as the
@@ -329,7 +329,7 @@ services:
   # A restore from the backups volume, while hoard is stopped
   # (docs/operations.md, Restoring a backup):
   #
-  #   docker compose -f docker-compose.server.yml --profile backup run --rm restore <backup name>
+  #   docker compose --progress quiet -f docker-compose.server.yml --profile backup run --rm restore <backup name>
   #
   # It runs as the app's own user, UID 1000, so every folder and file it puts
   # back on the image volume is the app's, and it holds the backup's lock
