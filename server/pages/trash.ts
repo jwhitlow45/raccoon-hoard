@@ -1,7 +1,7 @@
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
 import { WRITES } from "./project.ts";
-import { readWriterRole, refusedWrite, requireWriter } from "./writer.ts";
+import { lockWriter, readWriterRole, refusedWrite, requireWriter } from "./writer.ts";
 
 /*
  * The trash (docs/design/m3-pages.md, sections 5.10 and 6, D-261202-16):
@@ -83,14 +83,22 @@ export async function restorePage(tx: Queryable, actor: Actor, pageId: string): 
  * the answers and in the order the checks under the lock give them: the
  * role, the archive, then the page under W, and whether it is in the
  * trash (D-261211-11). A writer who passes may still be refused under the
- * lock, by a change that committed meanwhile.
+ * lock, by a change that committed meanwhile. Each read sees what had
+ * committed when it began, so a page that W misses is classified only
+ * after the role and the archive are read again: an archive or a role
+ * change that committed between the role's read and the page's is then
+ * answered as the checks under the lock would answer it, `409
+ * campaign_archived` before `403 read_only` (M4B1-ASTRA-03).
  */
 async function checkDeletable(tx: Queryable, actor: Actor, pageId: string): Promise<void> {
   const { archived } = await readWriterRole(tx, actor);
   if (archived) throw new HttpError(409, "campaign_archived");
   const { rows } = await tx.query<{ trashed: boolean }>(`select p.trashed_at is not null as trashed from pages p where p.campaign_id = $1 and p.id = $2 and ${WRITES}`, [actor.campaign, pageId]);
   const row = rows[0];
-  if (!row) throw await refusedWrite(tx, actor.campaign, pageId);
+  if (!row) {
+    if ((await readWriterRole(tx, actor)).archived) throw new HttpError(409, "campaign_archived");
+    throw await refusedWrite(tx, actor.campaign, pageId);
+  }
   if (!row.trashed) throw new HttpError(409, "not_in_trash");
 }
 
@@ -99,11 +107,13 @@ async function checkDeletable(tx: Queryable, actor: Actor, pageId: string): Prom
  * fields, its links and its images' uses with it, and every link to it
  * keeps its row with no target, a dead link. A page outside the trash
  * answers `409 not_in_trash`. It holds the campaign's lock exclusively,
- * once a read with no lock has found the page the actor's to delete.
+ * once a read with no lock has found the page the actor's to delete, and
+ * reads the role and the archive again under it alone, since that read
+ * already stood in for `writerRole()`'s (FABLE-7).
  */
 export async function deleteForGood(tx: Queryable, actor: Actor, pageId: string): Promise<void> {
   await checkDeletable(tx, actor, pageId);
-  await requireWriter(tx, actor, "exclusive");
+  await lockWriter(tx, actor, "exclusive");
   const page = await lockForTrash(tx, actor.campaign, pageId);
   if (!page.trashed) throw new HttpError(409, "not_in_trash");
   const gone = await tx.query("delete from pages where campaign_id = $1 and id = $2 and trashed_at is not null", [actor.campaign, pageId]);

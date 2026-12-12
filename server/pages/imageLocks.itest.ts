@@ -474,6 +474,33 @@ describe("the review's fixes, round 1 (hoard-m4b-build1)", () => {
     assert.equal(await deleteNow(w.dm, outside), "409 campaign_archived", "an archived campaign answers before its page");
   });
 
+  test("Delete now's read with no lock answers 409 campaign_archived, not 403 read_only, when an archive commits between its role's read and its page's (M4B1-ASTRA-03)", async () => {
+    const w = await world(1);
+    const page = w.pages[0]!;
+    await owner.query("update pages set trashed_at = now() where id = $1", [page]);
+    const actor = { account: w.dm, campaign: w.campaign };
+    let archived = false;
+    const answer = await withScope(app, actor, async (tx) => {
+      // The archive commits on another connection just before the page's read under W, after the role's read.
+      const between = {
+        query: async (text: string, values?: unknown[]) => {
+          if (!archived && text.includes("as trashed from pages p")) {
+            await owner.query("update campaigns set archived_at = now() where id = $1", [w.campaign]);
+            archived = true;
+          }
+          return tx.query(text, values);
+        },
+      } as unknown as pg.PoolClient;
+      return deleteForGood(between, actor, page).then(
+        () => "answered",
+        (err: unknown) => (err instanceof HttpError ? `${err.status} ${err.code}` : String(err)),
+      );
+    });
+    assert.equal(archived, true, "the archive committed between the two reads");
+    assert.equal(answer, "409 campaign_archived");
+    assert.equal((await owner.query("select 1 from pages where id = $1", [page])).rowCount, 1, "and nothing was deleted");
+  });
+
   test("a page's delete, as the owner, locks the history total before any history row and its images before its uses, so a holder of either finds the page's rows still free while the delete waits (FABLE-2)", async () => {
     const w = await world(0);
     const free = async (sql: string, page: string) => {

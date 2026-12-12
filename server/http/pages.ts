@@ -46,8 +46,9 @@ import { registerTrashRoutes } from "./trash.ts";
  * names the session its cookie does (`409 session_changed`, D-261202-34),
  * then runs in one `withScope()` transaction in campaign
  * scope, reads start with `requireMember()`, and writes with
- * `requireWriter()`, the campaign's lock in shared mode, or exclusively for
- * **Delete now**, and the write right read again (server/pages/writer.ts). Every answer that carries
+ * `requireWriter()`, the campaign's lock in shared mode, or `lockWriter()`
+ * exclusively for **Delete now**, and the write right read again
+ * (server/pages/writer.ts). Every answer that carries
  * page content comes from server/pages/project.ts, under the policies.
  * The reads run through `withViewer()`, so a DM's tab that previews a
  * Player or the party reads them as that viewer, in a transaction begun

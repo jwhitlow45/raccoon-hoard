@@ -75,7 +75,7 @@ export type EgressOptions = {
 export function createEgress(config: Pick<Config, "production" | "EGRESS_STRICT_PROXY" | "EGRESS_PUBLIC_PROXY">, opts: EgressOptions = {}): Egress {
   if (config.production && (!config.EGRESS_STRICT_PROXY || !config.EGRESS_PUBLIC_PROXY)) throw new Error("Production needs EGRESS_STRICT_PROXY and EGRESS_PUBLIC_PROXY.");
   const connectAnswerMs = opts.connectAnswerMs ?? CONNECT_ANSWER_MS;
-  const strict = config.EGRESS_STRICT_PROXY ? proxyAgent(config.EGRESS_STRICT_PROXY, connectAnswerMs, opts.tls) : guardedAgent(undefined, opts.tls);
+  const strict = config.EGRESS_STRICT_PROXY ? proxyAgent(config.EGRESS_STRICT_PROXY, connectAnswerMs, opts.tls) : guardedAgent(opts.tls);
   const pub = config.EGRESS_PUBLIC_PROXY ? checkedWay({ strict, proxy: config.EGRESS_PUBLIC_PROXY, connectAnswerMs, ...(opts.tls ? { tls: opts.tls } : {}) }) : guardedWay(opts.tls);
   return { public: pub, strict, close: () => strict.close() };
 }
@@ -179,8 +179,8 @@ export function guardedLookup(resolve: Resolver = dns.lookup as unknown as Resol
   };
 }
 
-export function guardedAgent(resolve?: Resolver, tls?: ConnectionOptions): Agent {
-  return new Agent({ connect: { ...tls, lookup: guardedLookup(resolve) } });
+export function guardedAgent(tls?: ConnectionOptions): Agent {
+  return new Agent({ connect: { ...tls, lookup: guardedLookup() } });
 }
 
 /**
@@ -191,7 +191,7 @@ export function guardedAgent(resolve?: Resolver, tls?: ConnectionOptions): Agent
 export function guardedWay(tls?: ConnectionOptions): PublicWay {
   return {
     async hop() {
-      const agent = guardedAgent(undefined, tls);
+      const agent = guardedAgent(tls);
       return { dispatcher: agent, close: () => agent.destroy() };
     },
   };

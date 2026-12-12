@@ -76,16 +76,17 @@ export async function lockWriter(tx: Queryable, actor: { account: string; campai
 }
 
 /**
- * `writerRole()`, then `lockWriter()`: how every page mutation but creation
- * starts (section 2, Requests). With `exclusive`, the lock is taken
- * exclusively in place of the shared one, never after it, since two
- * writes that each held it shared and then asked for it exclusively would
- * wait on each other, and the write right is read again under it, as
- * `lockAsMember()` reads the role (docs/design/m4b-images.md, OPUS-5).
+ * `writerRole()`, then `lockWriter()` in shared mode: how every page
+ * mutation but creation and **Delete now** starts (section 2, Requests).
+ * **Delete now** reads the role with no lock itself, then calls
+ * `lockWriter()` exclusively, in place of the shared lock, never after it,
+ * since two writes that each held it shared and then asked for it
+ * exclusively would wait on each other (docs/design/m4b-images.md, OPUS-5,
+ * FABLE-7).
  */
-export async function requireWriter(tx: Queryable, actor: { account: string; campaign: string }, mode: CampaignLockMode = "shared"): Promise<WriterRole> {
+export async function requireWriter(tx: Queryable, actor: { account: string; campaign: string }): Promise<WriterRole> {
   await writerRole(tx, actor);
-  return lockWriter(tx, actor, mode);
+  return lockWriter(tx, actor);
 }
 
 /**
