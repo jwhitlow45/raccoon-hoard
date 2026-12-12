@@ -11,7 +11,7 @@ import { Link } from "../components/Link.tsx";
 import { MARK_ICONS } from "../components/MarkedName.tsx";
 import { CoverSheet, type SheetStep } from "../components/CoverSheet.tsx";
 import { PageBody } from "../components/PageBody.tsx";
-import { CoverActions, CoverLine, HeaderCover, useCoverWide, useCovers, useOnline } from "../components/PageCover.tsx";
+import { CoverActions, CoverLine, HeaderCover, useCoverWide, useCovers } from "../components/PageCover.tsx";
 import { PreviewAsMenu } from "../components/Preview.tsx";
 import { PropertiesPanel } from "../components/PropertiesPanel.tsx";
 import { AudienceControl, SharingNotice, useSharing } from "../components/Sharing.tsx";
@@ -20,13 +20,14 @@ import { commonWords } from "../lib/accountWords.ts";
 import { headerFrame } from "../lib/coverView.ts";
 import { COVER_WORDS } from "../lib/coverWords.ts";
 import { ApiError, restorePage } from "../lib/api.ts";
+import { useOnline } from "../lib/connection.ts";
 import { forgottenSeen, wasForgotten } from "../lib/device.ts";
 import { imageCalls } from "../lib/imageCalls.ts";
 import { fenceNow, forgetCopies, stands } from "../lib/fence.ts";
 import { dropKept, keepText, keptKey } from "../lib/keptText.ts";
 import { makesPages } from "../lib/newPage.ts";
 import { navigate } from "../lib/navigation.ts";
-import { sessionGeneration, sessionState, signedOut } from "../lib/session.ts";
+import { accountId, sessionGeneration, signedOut } from "../lib/session.ts";
 import { editable, shownPage, textOf, TITLE, typeChanging, type PageState } from "../lib/pageState.ts";
 import { closeNow, usePageStore, type PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
@@ -153,6 +154,22 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   const online = useOnline();
   const [coverMenu, setCoverMenu] = useState(false);
   const [sheet, setSheet] = useState<SheetStep | null>(null);
+  // The sheet and the cover's menu last only while what they show does: a step for the cover goes with the cover, as
+  // another tab removes it, and both go once the page can no longer be written here (COV2-OPUS-8). So neither opens
+  // again by itself when the cover or the writing comes back, and the header's line never waits on a sheet not shown.
+  const sheetShown = sheet !== null && covers !== null && page !== null && (sheet.step === "choose" || page.cover !== null);
+  if (sheet !== null && !sheetShown) setSheet(null);
+  if (coverMenu && (covers === null || page?.cover == null)) setCoverMenu(false);
+  // The header's **Cover**, or **Page actions** when the page has no cover, takes the focus as the sheet goes, since the
+  // control that opened it went as it opened (D-261212-2).
+  const coverButton = useRef<HTMLButtonElement>(null);
+  const actionsButton = useRef<HTMLButtonElement>(null);
+  const focusCover = () => (coverButton.current ?? actionsButton.current)?.focus();
+  const sheetWasShown = useRef(false);
+  useEffect(() => {
+    if (sheetWasShown.current && !sheetShown) focusCover();
+    sheetWasShown.current = sheetShown;
+  }, [sheetShown]);
   // A line with **Undo** set before an archive, or by an answer that landed while the campaign was archived, must not
   // show once the campaign reopens, offering to undo a change made before. So it goes at every change of the archive,
   // either way. The page's read under the new membership ends the controller today, but nothing ties the line to that
@@ -293,6 +310,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
                 covers.dismiss();
                 setCoverMenu(!coverMenuShown);
               },
+              button: coverButton,
             }
       }
     />
@@ -304,9 +322,8 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
     if (action === "remove") void covers.remove();
     else setSheet(action === "change" ? { step: "choose", mode: "change" } : action === "move" ? { step: "move" } : { step: "describe" });
   };
-  const signIn = sessionState();
   // The budget a copied image's paste names, as the editor's does: the DMs' for a DM page, the writer's own for an only-me one.
-  const budget = page.audience.kind === "author" ? (signIn.status === "ready" ? (signIn.account?.id ?? "") : "") : "dms";
+  const budget = page.audience.kind === "author" ? (accountId() ?? "") : "dms";
   return (
     <div style={{ boxSizing: "border-box", padding: narrow ? `${space(6)}px ${space(4)}px ${space(8)}px` : `${space(8)}px ${space(9)}px ${space(10)}px`, display: "flex", flexWrap: wide ? "nowrap" : "wrap", gap: space(7), alignItems: "flex-start" }}>
       <article style={{ flex: "1 1 0", minWidth: 0, maxWidth: 760, display: "flex", flexDirection: "column", gap: space(4) }}>
@@ -315,7 +332,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
           {page.cover !== null && coverFrame === "side" && coverWide && headerCover}
           <div style={{ flex: 1, minWidth: 0 }}>{canEdit ? <TitleField store={store} state={state} /> : <h1 style={heading}>{page.title}</h1>}</div>
           {(canEdit || dmMenu) && (
-            <button type="button" aria-label="Page actions" aria-expanded={menuOpen} aria-controls="page-actions" onClick={() => setMenuOpen(!menuOpen)} style={menuButton}>
+            <button ref={actionsButton} type="button" aria-label="Page actions" aria-expanded={menuOpen} aria-controls="page-actions" onClick={() => setMenuOpen(!menuOpen)} style={menuButton}>
               <Icon name="ellipsis" size={20} />
             </button>
           )}
@@ -339,6 +356,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
               covers !== null && page.cover === null
                 ? {
                     online,
+                    busy: coverState?.busy ?? false,
                     open: () => {
                       setMenuOpen(false);
                       covers.dismiss();
@@ -378,10 +396,8 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
         </div>
         {/* An archived campaign's DM still reads the history, but no line with **Undo** shows there, as a share answered after the archive would leave one. */}
         <SharingNotice sharing={archived ? null : sharing} state={shared} />
-        <CoverLine covers={covers} state={coverState} sheetOpen={sheet !== null} />
-        {sheet !== null && covers !== null && coverState !== null && (sheet.step === "choose" || page.cover !== null) && (
-          <CoverSheet campaignId={campaignId} page={page} budget={budget} covers={covers} state={coverState} open={sheet} wide={coverWide} close={() => setSheet(null)} />
-        )}
+        <CoverLine covers={covers} state={coverState} sheetOpen={sheetShown} refocus={focusCover} />
+        {sheetShown && sheet !== null && covers !== null && coverState !== null && <CoverSheet campaignId={campaignId} page={page} budget={budget} covers={covers} state={coverState} open={sheet} wide={coverWide} close={() => setSheet(null)} />}
         {added !== null && (
           <p role="status" style={{ margin: 0, lineHeight: leading.body, overflowWrap: "anywhere" }}>
             {added}
@@ -515,7 +531,7 @@ function TrashedLine({ words, restore, busy }: { words: string; restore: (() => 
  * (D-261202-33). The page's screen makes the copy (`copy`), and while it
  * does the menu's buttons do nothing.
  */
-function PageActions({ page, store, state, session, campaignId, moved, changed, previewAs, copy, copying, copyError, addCover }: { page: Page; store: PageStore; state: PageState; session: ScreenSession; campaignId: string; moved: () => void; changed: () => void; previewAs: ReactNode; copy: () => void; copying: boolean; copyError: string | null; addCover: { online: boolean; open: () => void } | null }) {
+function PageActions({ page, store, state, session, campaignId, moved, changed, previewAs, copy, copying, copyError, addCover }: { page: Page; store: PageStore; state: PageState; session: ScreenSession; campaignId: string; moved: () => void; changed: () => void; previewAs: ReactNode; copy: () => void; copying: boolean; copyError: string | null; addCover: { online: boolean; busy: boolean; open: () => void } | null }) {
   const [to, setTo] = useState<PageType | null>(null);
   const [coverOffline, setCoverOffline] = useState(false);
   const busy = typeChanging(state);
@@ -535,9 +551,10 @@ function PageActions({ page, store, state, session, campaignId, moved, changed, 
       {previewAs !== null && <div style={{ borderBottom: `1px solid ${color.border}`, paddingBottom: space(3) }}>{previewAs}</div>}
       {addCover !== null && (
         // **Add a cover** for a writer while the page has none (docs/design/m4b-covers.md, section 8), off offline but not
-        // `disabled`, so a tap still says why.
+        // `disabled`, so a tap still says why. While a cover write is out, as a save the sheet left behind, it opens
+        // nothing, as the cover's menu does, so no second sheet waits on the first one's answer.
         <div style={{ display: "flex", flexDirection: "column", gap: space(3), borderBottom: `1px solid ${color.border}`, paddingBottom: space(3) }}>
-          <Button aria-disabled={!addCover.online || copying || undefined} onClick={() => (copying ? undefined : addCover.online ? addCover.open() : setCoverOffline(true))} style={{ alignSelf: "flex-start" }}>
+          <Button aria-disabled={!addCover.online || copying || undefined} aria-busy={addCover.busy || undefined} onClick={() => (copying || addCover.busy ? undefined : addCover.online ? addCover.open() : setCoverOffline(true))} style={{ alignSelf: "flex-start" }}>
             {COVER_WORDS.add}
           </Button>
           {coverOffline && !addCover.online && (

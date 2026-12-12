@@ -1,7 +1,7 @@
-import { coverPosition, IMAGE_PHONE_PX, smallSize } from "#shared/images.ts";
+import { coverPosition, IMAGE_PHONE_PX, smallSize, type ImageSize } from "#shared/images.ts";
 import type { ListCover, PageCover } from "#shared/pages.ts";
 import { COVER_SHAPES, type CoverShape, type PageType } from "#shared/pageTypes.ts";
-import { imageAddress } from "./imageAddress.ts";
+import { imageAddress, phoneSize } from "./imageAddress.ts";
 
 /*
  * How a page's cover draws (docs/design/m4b-covers.md, sections 1, 5.3 and
@@ -38,11 +38,6 @@ export const PREVIEW_BANNER_ASPECT = 3;
 /** Each shape's corners in the header: a circle, 8 px or none. */
 const HEADER_CORNERS: Readonly<Record<CoverShape, string>> = { portrait: "50%", square: "8px", banner: "8px", whole: "8px" };
 
-/** A cover's type decides its shape at display, so a change of type stores nothing (D-261211-107). */
-export function shapeOf(type: PageType): CoverShape {
-  return COVER_SHAPES[type];
-}
-
 /** An avatar's corners: round for the three portrait types, 6 px for the rest. */
 export function avatarCorners(type: PageType): string {
   return COVER_SHAPES[type] === "portrait" ? "50%" : "6px";
@@ -66,12 +61,6 @@ function round(n: number): number {
 /** Whether an image has a phone file: the decoder writes one only for a picture larger than 1,024 px (docs/design/m4b-images.md, section 5.4). */
 export function hasPhone(cover: Pick<ListCover, "width" | "height">): boolean {
   return Math.max(cover.width, cover.height) > IMAGE_PHONE_PX;
-}
-
-/** The phone file's size, the full file's fit inside 1,024 px. */
-export function phoneSize(width: number, height: number): { width: number; height: number } {
-  const scale = Math.min(1, IMAGE_PHONE_PX / Math.max(width, height));
-  return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
 }
 
 /** What a list's avatar draws: the small file, decorative, centered on the point in a square frame. */
@@ -139,10 +128,15 @@ export type HeaderImage = { src: string; srcSet: string; sizes: string; alt: str
  */
 export function headerImage(campaignId: string, cover: PageCover, type: PageType, wide: boolean, preview: string | null): HeaderImage {
   const full = imageAddress(campaignId, cover.id, "full", preview);
-  const small = smallSize(cover.width, cover.height);
-  const files = [`${imageAddress(campaignId, cover.id, "small", preview)} ${small.width}w`];
-  if (cover.phone) files.push(`${imageAddress(campaignId, cover.id, "phone", preview)} ${phoneSize(cover.width, cover.height).width}w`);
-  files.push(`${full} ${cover.width}w`);
+  // Each width once: a smaller file as wide as a larger one, as a thin picture's or a small one's is, would be a second
+  // candidate of the same width, which srcset forbids, and the larger file serves it as well.
+  const files: Array<{ size: ImageSize; width: number }> = [{ size: "small", width: smallSize(cover.width, cover.height).width }];
+  if (cover.phone) files.push({ size: "phone", width: phoneSize(cover.width, cover.height).width });
+  files.push({ size: "full", width: cover.width });
+  const srcSet = files
+    .filter((f, i) => files.slice(i + 1).every((larger) => larger.width !== f.width))
+    .map((f) => `${f.size === "full" ? full : imageAddress(campaignId, cover.id, f.size, preview)} ${f.width}w`)
+    .join(", ");
   const frame = headerFrame(type, wide);
   const sizes =
     frame.kind === "side"
@@ -150,7 +144,17 @@ export function headerImage(campaignId: string, cover: PageCover, type: PageType
       : frame.kind === "across"
         ? columnSizes(widenOf(cover, frame.aspect))
         : columnSizes(1);
-  return { src: full, srcSet: files.join(", "), sizes, alt: cover.description, width: cover.width, height: cover.height, objectPosition: frame.kind === "whole" ? null : objectPosition(cover, frame.aspect) };
+  return { src: full, srcSet, sizes, alt: cover.description, width: cover.width, height: cover.height, objectPosition: frame.kind === "whole" ? null : objectPosition(cover, frame.aspect) };
+}
+
+/** **Move**'s preview of the header's frame: a banner's width, and a Map's or a Handout's widest and tallest, in CSS pixels. A portrait or a square is drawn at the header's own side. */
+export const MOVE_PREVIEW = { across: 200, whole: 160 } as const;
+
+/** `sizes` for **Move**'s preview of the header's frame: the width it draws at, widened by the crop as the header's own is. */
+export function movePreviewSizes(cover: Pick<ListCover, "width" | "height">, type: PageType, wide: boolean): string {
+  const frame = headerFrame(type, wide);
+  const width = frame.kind === "side" ? frame.side * widenOf(cover, 1) : frame.kind === "across" ? MOVE_PREVIEW.across * widenOf(cover, frame.aspect) : MOVE_PREVIEW.whole;
+  return `${Math.round(width)}px`;
 }
 
 /** The tiles of "Or use one from this page": each image of the body once, in the body's order, with its node's description. */

@@ -27,31 +27,75 @@ export type CoverPaste =
   /** A paste that adds nothing, with the words that say why. */
   | { kind: "refused"; words: string };
 
-/** The character references an attribute's value may hold, which the `img` tag's own text keeps as written. */
+/** The character references an attribute's value may hold, which the `img` tag's own text keeps as written. A browser writes U+00A0 as `&nbsp;`. */
 function decoded(value: string): string {
-  return value.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (whole, ref: string) => {
+  return value.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (whole, ref: string) => {
     const lower = ref.toLowerCase();
     if (lower === "amp") return "&";
     if (lower === "lt") return "<";
     if (lower === "gt") return ">";
     if (lower === "quot") return '"';
     if (lower === "apos") return "'";
+    if (lower === "nbsp") return "\u00a0";
     const code = lower.startsWith("#x") ? Number.parseInt(lower.slice(2), 16) : Number.parseInt(lower.slice(1), 10);
     return Number.isInteger(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
   });
 }
 
-/** The attributes of the first `img` tag in a paste's HTML, by name in lower case, or null when it holds none. */
+/** HTML's whitespace between attributes. */
+function isSpace(c: string | undefined): boolean {
+  return c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f";
+}
+
+/**
+ * The attributes of the first `img` tag in a paste's HTML, by name in
+ * lower case, or null when it holds none. One pass from the start, each
+ * character read once: a pattern that tries again from each `<img` scans
+ * the rest of a paste full of unclosed tags again each time, which a
+ * page's copy handler can make freeze the tab. So the first `<img`, read
+ * as a tag only when whitespace, `/` or `>` follows it, as a parser reads
+ * one, is the only one read, and a tag the paste never closes, or a
+ * quoted value it never ends, gives up there.
+ */
 export function firstImageTag(html: string): { getAttribute(name: string): string | null } | null {
-  const tag = /<img\b((?:[^>"']|"[^"]*"|'[^']*')*)>/i.exec(html);
-  if (tag === null) return null;
-  const attributes = new Map<string, string>();
-  for (const a of tag[1]!.matchAll(/([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
-    const name = a[1]!.toLowerCase();
-    // The first of a repeated attribute counts, as a parser keeps it.
-    if (!attributes.has(name)) attributes.set(name, decoded(a[2] ?? a[3] ?? a[4] ?? ""));
+  let at = 0;
+  for (;;) {
+    at = html.indexOf("<", at);
+    if (at === -1) return null;
+    if (html.slice(at + 1, at + 4).toLowerCase() === "img" && (isSpace(html[at + 4]) || html[at + 4] === "/" || html[at + 4] === ">")) break;
+    at += 1;
   }
-  return { getAttribute: (name) => attributes.get(name.toLowerCase()) ?? null };
+  const attributes = new Map<string, string>();
+  let i = at + 4;
+  for (;;) {
+    while (isSpace(html[i]) || html[i] === "/") i++;
+    if (i >= html.length) return null;
+    if (html[i] === ">") return { getAttribute: (name) => attributes.get(name.toLowerCase()) ?? null };
+    // A name runs to whitespace, `/`, `>` or `=`, though one may begin with `=`, as a parser reads it.
+    const nameStart = i;
+    i++;
+    while (i < html.length && !isSpace(html[i]) && html[i] !== "/" && html[i] !== ">" && html[i] !== "=") i++;
+    const name = html.slice(nameStart, i).toLowerCase();
+    while (isSpace(html[i])) i++;
+    let value = "";
+    if (html[i] === "=") {
+      i++;
+      while (isSpace(html[i])) i++;
+      const quote = html[i];
+      if (quote === '"' || quote === "'") {
+        const end = html.indexOf(quote, i + 1);
+        if (end === -1) return null;
+        value = html.slice(i + 1, end);
+        i = end + 1;
+      } else {
+        const valueStart = i;
+        while (i < html.length && !isSpace(html[i]) && html[i] !== ">") i++;
+        value = html.slice(valueStart, i);
+      }
+    }
+    // The first of a repeated attribute counts, as a parser keeps it.
+    if (!attributes.has(name)) attributes.set(name, decoded(value));
+  }
 }
 
 /**

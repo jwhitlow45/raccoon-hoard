@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ListCover } from "#shared/pages.ts";
 import { PAGE_TYPES } from "#shared/pageTypes.ts";
 import { AVATAR, PREVIEW_BANNER_ASPECT, previewAcross, previewBanner } from "../lib/coverView.ts";
@@ -23,7 +23,7 @@ function PreviewBanner({ campaignId, cover }: { campaignId: string; cover: ListC
       data-cover={cover.id}
       decoding="async"
       onError={() => setFailed(cover.id)}
-      style={{ display: "block", width: "100%", aspectRatio: String(PREVIEW_BANNER_ASPECT), objectFit: "cover", objectPosition: img.objectPosition, borderRadius: radius.sm, background: color.surface }}
+      style={{ display: "block", flex: "0 0 auto", width: "100%", aspectRatio: String(PREVIEW_BANNER_ASPECT), objectFit: "cover", objectPosition: img.objectPosition, borderRadius: radius.sm, background: color.surface }}
     />
   );
 }
@@ -36,22 +36,34 @@ const GAP = 8;
  * A link's hover card (docs/design/m3-pages.md, sections 5.8 and 8,
  * Appendix G): the type, the title with its Status mark, Other names and
  * the first 280 characters of the body, or "Nothing written yet.", at most
- * 320 px wide, below the link when there is room, else above it, never
- * covering it. It takes no pointer, so the pointer leaving the link closes
- * it. The page's cover shows across the card's top at 3:1 from the phone
- * file for a banner's type, a Map and a Handout, and at 48 px beside the
- * title from the small file for a portrait or a square
- * (docs/design/m4b-covers.md, section 5.3).
+ * 320 px wide, below the link when it fits there, else above it when it
+ * fits there, else on the side with more room and cut to it, never
+ * covering the link or leaving the window. Its height is measured as it
+ * draws, before the browser paints it, since a cover makes it taller. It
+ * takes no pointer, so the pointer leaving the link closes it. The page's
+ * cover shows across the card's top at 3:1 from the phone file for a
+ * banner's type, a Map and a Handout, and at 48 px beside the title from
+ * the small file for a portrait or a square (docs/design/m4b-covers.md,
+ * section 5.3).
  */
 export function LinkPreviewCard({ previews, campaignId }: { previews: LinkPreviews; campaignId: string }) {
   const state = useSyncExternalStore(previews.subscribe, previews.get);
+  const card = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = useState(0);
+  useLayoutEffect(() => {
+    const el = card.current;
+    // The content's whole height with the card's border, even while the card is cut to its room.
+    if (el !== null) setHeight(el.scrollHeight + el.offsetHeight - el.clientHeight);
+  }, [state]);
   if (!state.open) return null;
   const width = Math.min(CARD_MAX, innerWidth - 2 * GAP);
   const left = Math.max(GAP, Math.min(state.rect.left, innerWidth - width - GAP));
-  const below = innerHeight - state.rect.bottom > 200 || state.rect.top < 200;
+  const room = { below: innerHeight - state.rect.bottom - 2 * GAP, above: state.rect.top - 2 * GAP };
+  const below = height <= room.below || (height > room.above && room.below >= room.above);
   const answer = state.answer;
   return (
     <div
+      ref={card}
       role="tooltip"
       aria-live="polite"
       style={{
@@ -59,6 +71,8 @@ export function LinkPreviewCard({ previews, campaignId }: { previews: LinkPrevie
         left,
         ...(below ? { top: state.rect.bottom + GAP } : { bottom: innerHeight - state.rect.top + GAP }),
         width,
+        maxHeight: Math.max(0, below ? room.below : room.above),
+        overflow: "hidden",
         zIndex: 40,
         pointerEvents: "none",
         boxSizing: "border-box",

@@ -13,8 +13,8 @@ import { MarkedName } from "./MarkedName.tsx";
 
 /**
  * The page menu's rows (docs/design/m3-pages.md, section 5.7, Appendix G):
- * each readable page the match route answered, with its type's mark and
- * label and its Status mark, an Other name as "Mira Vell · also
+ * each readable page the match route answered, with its cover, or its
+ * type's mark where it has none, its type's label and its Status mark, an Other name as "Mira Vell · also
  * Harbormaster", then **Create Person "Mira"** with its audience chip and
  * a type to pick. The editor draws it at the cursor and the properties
  * panel under a pages field. Every row keeps the focus where it was as it

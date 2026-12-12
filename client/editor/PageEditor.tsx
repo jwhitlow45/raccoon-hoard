@@ -9,6 +9,7 @@ import { OTHER_NAMES, type PageType } from "#shared/pageTypes.ts";
 import { Button } from "../components/Button.tsx";
 import { LinkPreviewCard } from "../components/LinkPreview.tsx";
 import { EDIT_FIXES, loadsShownBody, type Halt, type SaveOutcome, type SaveRequest } from "../lib/autosave.ts";
+import { onConnection, useOnline } from "../lib/connection.ts";
 import { copyForgotten, device } from "../lib/device.ts";
 import type { Edits, KeptField } from "../lib/deviceStore.ts";
 import { fencedAsk, fenceNow, stands, type Fence } from "../lib/fence.ts";
@@ -30,7 +31,7 @@ import { TRASH_WORDS, trashedMeanwhileWords } from "../lib/trashWords.ts";
 import { sizeNote } from "../lib/pageSize.ts";
 import { unsentDrafts, unsentProperties } from "../lib/pageState.ts";
 import type { PageStore } from "../lib/pageStore.ts";
-import { sessionGeneration, sessionState, signedOut } from "../lib/session.ts";
+import { accountId, sessionGeneration, signedOut } from "../lib/session.ts";
 import { color, font, leading, radius, space, touch } from "../lib/theme.ts";
 import "../editor.css";
 import { addTextAtEnd, removeImages, startingContent } from "./content.ts";
@@ -163,11 +164,6 @@ export type PageEditorProps = {
 function keptHalt(outcome: SaveOutcome | null, stopped: Halt | null): Halt {
   if (outcome?.kind === "refused") return { kind: "refused", code: outcome.code, detail: outcome.detail };
   return stopped ?? { kind: "refused", code: "not_saved", detail: {} };
-}
-
-function accountId(): string | null {
-  const state = sessionState();
-  return state.status === "ready" ? (state.account?.id ?? null) : null;
 }
 
 /** Whether this device keeps unsaved edits of the page in its copy, beside text kept in the tab. */
@@ -1054,7 +1050,7 @@ function EditorSurface({
     return () => onEditor(null);
   }, [editor]);
   editorRef.current = editor;
-  const online = useSyncExternalStore(onConnection, () => navigator.onLine);
+  const online = useOnline();
   const barImage: BarImage | null =
     images.calls === null
       ? null
@@ -1196,16 +1192,6 @@ function EditorSurface({
       <LinkPreviewCard previews={previews} campaignId={images.campaignId} />
     </div>
   );
-}
-
-/** Tells `change` each time the browser's connection comes or goes. */
-function onConnection(change: () => void): () => void {
-  addEventListener("online", change);
-  addEventListener("offline", change);
-  return () => {
-    removeEventListener("online", change);
-    removeEventListener("offline", change);
-  };
 }
 
 /** A field value the page's type no longer has, kept on this device, with **Copy my text** and **Discard** (Appendix G). */

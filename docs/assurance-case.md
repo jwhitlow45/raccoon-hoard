@@ -1317,9 +1317,10 @@ itself, these must not leak:
   ([imageAdding.ts](../client/editor/imageAdding.ts),
   [browser tests](../e2e/images.e2e.ts)). A page's cover is set online
   alone, through its own route, so no copy, save or other tab holds one,
-  and its sheet revokes the `blob:` address of a picture on its way as
-  its upload ends ([covers.ts](../client/lib/covers.ts),
-  [CoverSheet.tsx](../client/components/CoverSheet.tsx),
+  and its sheet revokes the `blob:` address of a picture on its way once
+  nothing shows it ([covers.ts](../client/lib/covers.ts),
+  [coverSheet.ts](../client/lib/coverSheet.ts),
+  [unit tests](../client/lib/coverSheet.test.ts),
   [browser tests](../e2e/covers.e2e.ts)). No tab writes, sends or replays a copy once that sign-in's epoch
   is gone, another account signed in, or another tab holds the page, and
   a writer whose page's record went writes nothing, since only taking the
@@ -1598,8 +1599,9 @@ first-release requirement.
   between tabs, and through the hostile pastes under Turnstile's policy
   too ([editor.e2e.ts](../e2e/editor.e2e.ts)), and through every screen
   of a page's cover. A paste into the cover's sheet parses no HTML: it
-  reads the first picture's tag as text and classifies it as the editor
-  does, so it needs no policy of its own
+  reads the first picture's tag as text, in one pass whatever the paste
+  holds, and classifies it as the editor does, so it needs no policy of
+  its own
   ([coverPaste.ts](../client/lib/coverPaste.ts),
   [unit tests](../client/lib/coverPaste.test.ts),
   [browser tests](../e2e/covers.e2e.ts)).

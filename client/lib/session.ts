@@ -48,6 +48,11 @@ export function sessionState(): SessionState {
   return state;
 }
 
+/** The account this device is signed in as, or null while it is signed in as no one or the answer has not come. */
+export function accountId(): string | null {
+  return state.status === "ready" ? (state.account?.id ?? null) : null;
+}
+
 export function useSession(): SessionState {
   return useSyncExternalStore(subscribe, sessionState);
 }

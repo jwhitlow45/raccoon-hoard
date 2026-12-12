@@ -18,10 +18,16 @@ export function previewQuery(campaignId: string): string | null {
   return preview === null ? null : headerValue(preview.as);
 }
 
-/** An image's address in the app, its full or its phone file, with the preview's viewer when there is one. */
+/** An image's address in the app, its full, its phone or its small file, with the preview's viewer when there is one. */
 export function imageAddress(campaignId: string, id: string, size: ImageSize, preview: string | null): string {
   const path = `/api/campaigns/${encodeURIComponent(campaignId)}/images/${encodeURIComponent(id)}/${size}`;
   return preview === null ? path : `${path}?${IMAGE_PREVIEW_QUERY}=${encodeURIComponent(preview)}`;
+}
+
+/** The phone file's size: the full file's fit inside 1,024 px, each side at least 1 px. */
+export function phoneSize(width: number, height: number): { width: number; height: number } {
+  const scale = Math.min(1, IMAGE_PHONE_PX / Math.max(width, height));
+  return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
 }
 
 /** The width a picture takes: the whole window on a phone, else the page's column of at most 760 px. */
@@ -41,6 +47,5 @@ export function imageAttributes(campaignId: string, id: string, facts: PageImage
   if (facts === null) return { src };
   const sized = { src, width: facts.width, height: facts.height };
   if (!facts.phone) return sized;
-  const phoneWidth = Math.max(1, Math.round((facts.width * IMAGE_PHONE_PX) / Math.max(facts.width, facts.height)));
-  return { ...sized, srcSet: `${imageAddress(campaignId, id, "phone", preview)} ${phoneWidth}w, ${src} ${facts.width}w`, sizes: IMAGE_COLUMN_SIZES };
+  return { ...sized, srcSet: `${imageAddress(campaignId, id, "phone", preview)} ${phoneSize(facts.width, facts.height).width}w, ${src} ${facts.width}w`, sizes: IMAGE_COLUMN_SIZES };
 }

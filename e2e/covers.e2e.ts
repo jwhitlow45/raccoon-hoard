@@ -12,7 +12,7 @@ import { checkSideways, checkTargets } from "./layout.ts";
 /**
  * A page's cover in the browser (docs/design/m4b-covers.md, sections 5.3
  * and 8, Appendix A, and section 12's Screens and Flows end to end rows):
- * each type's header and each list's avatar at every width with a 3:4, a
+ * each shape's header and each list's avatar at every width with a 3:4, a
  * 4:1 and a 100 px picture and an 80-character title, **Add a cover**,
  * **Move** by drag, tap and the arrow keys with its previews in their real
  * masks, **Description**, **Remove cover** with **Undo**, the offline
@@ -262,7 +262,7 @@ async function layoutOk(page: Page, size: Size, name: string, opts: { shot?: boo
 const LONG_TITLE = "Seraphine Ashgrove-Vellacourt, Keeper of the Drowned Lantern Archive at Saltmere";
 
 describe("screens", () => {
-  test("each type's header and each list's avatar fit at 320, 360, 390, 768 and 1,280 px with a 3:4, a 4:1 and a 100 px picture and an 80-character title, and every row's name lines up with its neighbors'", async () => {
+  test("each shape's header and each list's avatar fit at 320, 360, 390, 768 and 1,280 px with a 3:4, a 4:1 and a 100 px picture and an 80-character title, and every row's name lines up with its neighbors'", async () => {
     assert.equal([...LONG_TITLE].length, 80);
     const dm = await signedUpAccount(server, { displayName: "Mira" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
@@ -449,6 +449,62 @@ async function markerPlace(page: Page): Promise<{ x: number; y: number }> {
   return { x: (marker.x + marker.width / 2 - frame.x) / frame.width, y: (marker.y + marker.height / 2 - frame.y) / frame.height };
 }
 
+/** The words a control's `aria-describedby` names, or null when it names none. */
+async function describedBy(target: Locator): Promise<string | null> {
+  return target.evaluate((el) => {
+    const ids = (el as unknown as El).getAttribute("aria-describedby");
+    const doc = (globalThis as unknown as { document: { getElementById(id: string): El | null } }).document;
+    return ids === null ? null : ids.split(" ").map((id) => doc.getElementById(id)?.textContent ?? "").join(" ");
+  });
+}
+
+/** What has the focus, as its tag and its name: `BUTTON Cover`, `H2 Move`. */
+async function focused(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const el = (globalThis as unknown as { document: { activeElement: El | null } }).document.activeElement;
+    return el === null ? "none" : `${el.tagName} ${(el.getAttribute("aria-label") ?? el.textContent ?? "").trim()}`;
+  });
+}
+
+/** Waits until the focus is on what `name` matches. */
+async function focusOn(page: Page, name: string | RegExp): Promise<void> {
+  await waitFor(`the focus on ${name}`, async () => {
+    const now = await focused(page);
+    return (typeof name === "string" ? now === name : name.test(now)) || null;
+  }, 5_000).catch(async (err: unknown) => {
+    throw new Error(`${(err as Error).message}, but it is on ${await focused(page)}`);
+  });
+}
+
+/** Two frames, by which React has drawn what an event changed. */
+async function frames(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const raf = (globalThis as unknown as { requestAnimationFrame(f: () => void): number }).requestAnimationFrame;
+    return new Promise<void>((resolve) => raf(() => raf(() => resolve())));
+  });
+}
+
+/** A move within the app, as a link would make it, so a preview the tab holds stays. */
+async function goWithin(page: Page, to: string): Promise<void> {
+  await page.evaluate((to) => {
+    const w = globalThis as unknown as { history: { pushState(state: unknown, title: string, url: string): void }; dispatchEvent(e: unknown): boolean; PopStateEvent: new (type: string) => unknown };
+    w.history.pushState(null, "", to);
+    w.dispatchEvent(new w.PopStateEvent("popstate"));
+  }, to);
+}
+
+/** A paste of HTML into the open sheet, as the browser delivers one. */
+async function pasteInto(target: Locator, html: string): Promise<void> {
+  await target.evaluate((el, html) => {
+    const dom = globalThis as unknown as { DataTransfer: new () => { setData(t: string, d: string): void }; ClipboardEvent: new (t: string, i: object) => unknown };
+    const dt = new dom.DataTransfer();
+    dt.setData("text/html", html);
+    (el as unknown as { dispatchEvent(e: unknown): boolean }).dispatchEvent(new dom.ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+  }, html);
+}
+
+const DESCRIBE = "Describe this image for someone who can't see it";
+
 describe("Add a cover, Move, Description and Undo", () => {
   for (const size of WIDTHS) {
     test(`a DM adds a cover from a file, cancelling one upload, moves its part to center by ${size.phone ? "tap" : "drag"} and the arrow keys with the previews in their masks, describes it, removes it and undoes that, each screen fitting at ${size.width} px`, async () => {
@@ -523,7 +579,7 @@ describe("Add a cover, Move, Description and Undo", () => {
         const listAfter = await page.locator('[data-cover-preview="list"]').evaluate((el) => (el as unknown as { style: { objectPosition: string } }).style.objectPosition);
         assert.notEqual(listAfter, listBefore, "the list's preview follows the part to center");
         // A 3:4 picture in a square frame cannot move across, so a point off the middle across sits off center.
-        assert.ok(await move.getByText("Near the edge, the picture stops at its edge, so this part sits off center.").isVisible());
+        assert.ok(await move.getByText("The picture can't move further this way, so this part sits off center.").isVisible());
         await move.getByLabel("Describe this image for someone who can't see it").fill("Mira at the harbor");
         await shots.take(page, `covers-move-moved-${size.width}`, { fullPage: false });
         await press(size, move.getByRole("button", { name: "Save" }));
@@ -531,6 +587,8 @@ describe("Add a cover, Move, Description and Undo", () => {
         await headerCover(page).waitFor();
         assert.deepEqual(await storedCover(made.id), { image: (await storedCover(made.id))!.image, x: 2_600, y: 5_500, description: "Mira at the harbor" });
         assert.equal(await headerCover(page).locator("img").getAttribute("alt"), "Mira at the harbor");
+        // The button's name says what it opens, and its description is the picture's, since a button's picture is not read.
+        assert.equal(await describedBy(page.getByRole("button", { name: "Cover", exact: true })), "Mira at the harbor");
         const srcset = (await headerCover(page).locator("img").getAttribute("srcset")) ?? "";
         assert.match(srcset, /\/small \d+w, .*\/full 900w$/, "the header lists the small and full files by width");
         await coversLoaded(page, "article img[data-cover]");
@@ -650,6 +708,11 @@ describe("offline, a paste, a refusal and a preview", () => {
       assert.equal(await page.getByRole("button", { name: "Page actions" }).count(), 0, "a preview has no menu");
       await coversLoaded(page, "article img[data-cover]");
       await shots.take(page, "covers-preview-as-bree-1280", { fullPage: false });
+      // And in a list, still previewing: every avatar's address names Bree too.
+      await goWithin(page, `/c/${campaign.id}/places`);
+      await page.locator(`main img[data-cover="${harbor.id}"]`).waitFor();
+      const avatars = await page.locator("main img[data-cover]").evaluateAll((els) => els.map((el) => (el as unknown as El).getAttribute("src") ?? ""));
+      assert.ok(avatars.length > 0 && avatars.every((src) => /\/small\?preview=[0-9a-f-]{36}$/.test(src)), avatars.join(", "));
     } finally {
       await done(context);
     }
@@ -671,6 +734,540 @@ describe("offline, a paste, a refusal and a preview", () => {
       } finally {
         await done(context);
       }
+    }
+  });
+});
+
+/** A page of a campaign of its own whose body shows one picture, for the sheet's tests. */
+async function pageWithPicture(type = "person"): Promise<{ dm: TestAccount; campaignId: string; pageId: string; picture: Picture }> {
+  const dm = await signedUpAccount(server, { displayName: "Mira" });
+  const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+  const made = await newPage(dm, campaign.id, "Mira Vell", type);
+  const picture = await uploaded(dm, campaign.id, made.id, await quarters(640, 480));
+  await savedBody(dm, campaign.id, made.id, { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "The harbor." }] }, { type: "image", attrs: { asset: picture.id, alt: "The harbor at dusk" } }] });
+  return { dm, campaignId: campaign.id, pageId: made.id, picture };
+}
+
+/** A request the test holds until it lets it go. */
+function held(): { wait: Promise<void>; go: () => void } {
+  let go!: () => void;
+  const wait = new Promise<void>((resolve) => (go = resolve));
+  return { wait, go };
+}
+
+describe("round 1's fixes: the sheet, the header and the preview card", () => {
+  for (const size of [PHONE, LAPTOP]) {
+    test(`a ${size.phone ? "tap" : "click"} in the sheet's rim keeps it and its pick, ${size.phone ? "" : "a selection dragged out of it keeps it too, "}and one on the backdrop closes it, the focus back on Page actions, at ${size.width} px (COV2-FABLE-1)`, async () => {
+      const { dm, campaignId, pageId } = await pageWithPicture();
+      const { context, page } = await open(size, `/c/${campaignId}/pages/${pageId}`, dm);
+      try {
+        await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+        await press(size, await addCover(page, size));
+        await press(size, sheet(page, "Add a cover").getByRole("button", { name: "The harbor at dusk" }));
+        const move = sheet(page, "Move");
+        await move.getByRole("button", { name: markerAt(50, 50) }).waitFor();
+        await move.getByLabel(DESCRIBE).fill("Mira at the harbor");
+        const box = (await move.boundingBox())!;
+        // The rim: inside the sheet's box, in its padding, at its top corners, where the dialog's own padding was.
+        for (const at of [{ x: box.x + 6, y: box.y + 6 }, { x: box.x + box.width - 6, y: box.y + 6 }]) {
+          if (size.phone) await page.touchscreen.tap(at.x, at.y);
+          else await page.mouse.click(at.x, at.y);
+          await frames(page);
+          assert.equal(await move.count(), 1, `a press at ${at.x}, ${at.y} keeps the sheet`);
+        }
+        assert.equal(await move.getByLabel(DESCRIBE).inputValue(), "Mira at the harbor", "and its pick");
+        await shots.take(page, `covers-rim-kept-${size.width}`, { fullPage: false });
+        if (!size.phone) {
+          // A selection begun on the hint and let go on the backdrop is no press on the backdrop.
+          const hint = (await move.getByText("Drag or tap the part to center.").boundingBox())!;
+          await page.mouse.move(hint.x + 4, hint.y + hint.height / 2);
+          await page.mouse.down();
+          // The backdrop beside the dialog, which stands in the window's middle.
+          const beside = { x: box.x - 40, y: box.y + 40 };
+          await page.mouse.move(beside.x, beside.y, { steps: 4 });
+          await page.mouse.up();
+          await frames(page);
+          assert.equal(await move.count(), 1, "a selection dragged out keeps the sheet");
+          await page.mouse.click(beside.x, beside.y);
+        } else {
+          await page.touchscreen.tap(box.x + box.width / 2, box.y - 30);
+        }
+        await waitFor("the backdrop closed the sheet", async () => (await move.count()) === 0 || null);
+        await focusOn(page, "BUTTON Page actions");
+        assert.equal(await storedCover(pageId), null, "and set nothing");
+      } finally {
+        await done(context);
+      }
+    });
+  }
+
+  test("a cancelled upload whose drawing ends after a second picture started leaves the second uploading, with its Cancel (COV2-ASTRA-01)", async () => {
+    const { dm, campaignId, pageId } = await pageWithPicture();
+    const { context, page } = await open(LAPTOP, `/c/${campaignId}/pages/${pageId}`, dm);
+    try {
+      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      // The browser draws a picture before it goes, a step no abort reaches: picture A's drawing waits for the test.
+      await page.evaluate(() => {
+        const w = globalThis as unknown as Record<string, unknown> & { createImageBitmap: (...a: unknown[]) => Promise<unknown>; File: new () => unknown };
+        const real = w.createImageBitmap.bind(w);
+        let go!: () => void;
+        w.__drawing = new Promise<void>((resolve) => (go = resolve));
+        w.__drawingGo = go;
+        w.__drawn = false;
+        w.createImageBitmap = async (source: unknown, ...rest: unknown[]) => {
+          if (!(source instanceof w.File && (source as { name: string }).name === "a.png")) return real(source, ...rest);
+          await w.__drawing;
+          try {
+            return await real(source, ...rest);
+          } finally {
+            w.__drawn = true;
+          }
+        };
+      });
+      const b = held();
+      let sent = 0;
+      await page.route("**/pages/*/images", async (route) => {
+        sent += 1;
+        await b.wait;
+        await route.continue().catch(() => undefined);
+      });
+      await (await addCover(page, LAPTOP)).click();
+      const add = sheet(page, "Add a cover");
+      await add.locator('input[type="file"]').setInputFiles({ name: "a.png", mimeType: "image/png", buffer: await quarters(900, 1200) });
+      await add.getByText("Uploading…").waitFor();
+      await add.getByRole("button", { name: "Cancel" }).click();
+      await add.getByRole("button", { name: "Choose a picture" }).waitFor();
+      await add.locator('input[type="file"]').setInputFiles({ name: "b.png", mimeType: "image/png", buffer: await quarters(1200, 400) });
+      await add.getByText("Uploading…").waitFor();
+      await waitFor("B's upload sent", () => sent === 1 || null);
+      // A's drawing ends now, and its upload, its signal long aborted, answers nothing.
+      await page.evaluate(() => (globalThis as unknown as { __drawingGo: () => void }).__drawingGo());
+      await waitFor("A drawn", () => page.evaluate(() => (globalThis as unknown as { __drawn: boolean }).__drawn) || null);
+      await sleep(300);
+      assert.ok(await add.getByText("Uploading…").isVisible(), "B is still on its way");
+      assert.ok(await add.getByRole("button", { name: "Cancel" }).isVisible(), "with its Cancel");
+      assert.equal(sent, 1, "A sent nothing");
+      b.go();
+      const move = sheet(page, "Move");
+      await move.getByRole("button", { name: markerAt(50, 50) }).waitFor();
+      const frame = (await page.locator("[data-cover-move]").boundingBox())!;
+      assert.ok(Math.abs(frame.width / frame.height - 3) < 0.05, `B, the 3:1 picture, is the one in Move: ${frame.width} × ${frame.height}`);
+      await page.unrouteAll();
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("Hoard's copy of an image from another page's editor pastes into the sheet as that image, its size read from its file, and that read answering after a tile was picked changes nothing (COV2-FABLE-3, COV2-FABLE-4, COV2-FABLE-7)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Mira" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const archive = await newPage(dm, campaign.id, "The archive", "lore");
+    const chart = await uploaded(dm, campaign.id, archive.id, await quarters(1200, 400));
+    await savedBody(dm, campaign.id, archive.id, { type: "doc", content: [{ type: "image", attrs: { asset: chart.id, alt: "The archive's chart" } }] });
+    const docks = await newPage(dm, campaign.id, "The Docks", "place");
+    const quay = await uploaded(dm, campaign.id, docks.id, await quarters(640, 480));
+    await savedBody(dm, campaign.id, docks.id, { type: "doc", content: [{ type: "image", attrs: { asset: quay.id, alt: "The quay at noon" } }] });
+
+    // The editor's own copy of its image node, as ProseMirror writes it.
+    let html: string;
+    {
+      const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${archive.id}`, dm);
+      try {
+        const editor = page.getByRole("textbox", { name: "Page text" });
+        await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+        await editor.locator(".hoard-image-picture").click();
+        html = await editor.evaluate((el) => {
+          const dom = globalThis as unknown as { DataTransfer: new () => { getData(t: string): string }; ClipboardEvent: new (t: string, i: object) => unknown };
+          const dt = new dom.DataTransfer();
+          (el as unknown as { dispatchEvent(e: unknown): boolean }).dispatchEvent(new dom.ClipboardEvent("copy", { clipboardData: dt, bubbles: true, cancelable: true }));
+          return dt.getData("text/html");
+        });
+      } finally {
+        await done(context);
+      }
+    }
+    assert.match(html, new RegExp(`data-hoard-image="${chart.id}"`), html);
+
+    // A tab of its own, so the chart's file is in no cache and its read waits for the test.
+    const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${docks.id}`, dm);
+    try {
+      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      const read = held();
+      let reads = 0;
+      await page.route(`**/images/${chart.id}/full*`, async (route) => {
+        reads += 1;
+        await read.wait;
+        await route.continue().catch(() => undefined);
+      });
+      await (await addCover(page, LAPTOP)).click();
+      const add = sheet(page, "Add a cover");
+      await add.getByRole("button", { name: "Choose a picture" }).waitFor();
+      await pasteInto(add, html);
+      await waitFor("the chart's file read", () => reads === 1 || null);
+      await add.getByRole("button", { name: "The quay at noon" }).click();
+      const move = sheet(page, "Move");
+      await move.getByRole("button", { name: markerAt(50, 50) }).waitFor();
+      const answered = page.waitForResponse((res) => res.url().includes(`/images/${chart.id}/full`));
+      read.go();
+      await answered;
+      await sleep(300);
+      assert.equal(await move.getByLabel(DESCRIBE).inputValue(), "The quay at noon", "the tile picked since stays");
+      await page.unrouteAll();
+      await move.getByRole("button", { name: "Cancel" }).click();
+      await waitFor("the sheet shut", async () => (await move.count()) === 0 || null);
+
+      // The paste alone: the chart, which this page does not list, opens Move at its own size, with its description.
+      await (await addCover(page, LAPTOP)).click();
+      await sheet(page, "Add a cover").getByRole("button", { name: "Choose a picture" }).waitFor();
+      await pasteInto(sheet(page, "Add a cover"), html);
+      await move.getByRole("button", { name: markerAt(50, 50) }).waitFor();
+      assert.equal(await move.getByLabel(DESCRIBE).inputValue(), "The archive's chart");
+      const frame = (await page.locator("[data-cover-move]").boundingBox())!;
+      assert.ok(Math.abs(frame.width / frame.height - 3) < 0.05, `the chart's own shape: ${frame.width} × ${frame.height}`);
+      await move.getByRole("button", { name: "Save" }).click();
+      await waitFor("the chart as the cover", async () => (await storedCover(docks.id))?.image === chart.id || null);
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("a save the sheet left behind keeps Add a cover from opening a second sheet until it answers, and a picture gone before its save takes the sheet back to the pick (COV2-ASTRA-02, COV2-FABLE-7)", async () => {
+    const { dm, campaignId, pageId } = await pageWithPicture();
+    const { context, page } = await open(LAPTOP, `/c/${campaignId}/pages/${pageId}`, dm);
+    try {
+      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      await (await addCover(page, LAPTOP)).click();
+      await sheet(page, "Add a cover").getByRole("button", { name: "The harbor at dusk" }).click();
+      const move = sheet(page, "Move");
+      await move.getByRole("button", { name: markerAt(50, 50) }).waitFor();
+      const write = held();
+      await page.route("**/pages/*/cover", async (route) => {
+        await write.wait;
+        await route.continue().catch(() => undefined);
+      });
+      await move.getByRole("button", { name: "Save" }).click();
+      await move.getByRole("button", { name: "Cancel" }).click();
+      await waitFor("the sheet shut", async () => (await move.count()) === 0 || null);
+      const add = await addCover(page, LAPTOP);
+      assert.equal(await add.getAttribute("aria-busy"), "true");
+      await add.click();
+      await frames(page);
+      assert.equal(await page.getByRole("dialog").count(), 0, "no second sheet opens while the first one's save is out");
+      write.go();
+      await headerCover(page).waitFor();
+      await frames(page);
+      assert.equal(await page.getByRole("dialog").count(), 0);
+      await page.unrouteAll();
+
+      // A picture uploaded for the cover and swept before its save: the route refuses it, and the sheet goes back to the pick.
+      await (await coverMenu(page, LAPTOP)).getByRole("button", { name: "Change cover" }).click();
+      const change = sheet(page, "Change cover");
+      const upload = page.waitForResponse((res) => res.request().method() === "POST" && /\/images$/.test(new URL(res.url()).pathname));
+      await change.locator('input[type="file"]').setInputFiles({ name: "gone.png", mimeType: "image/png", buffer: await quarters(500, 500) });
+      const gone = ((await (await upload).json()) as { image: Picture }).image;
+      await sheet(page, "Move").getByRole("button", { name: markerAt(50, 50) }).waitFor();
+      await db.query("update assets set unused_since = now() - interval '49 hours' where id = $1", [gone.id]);
+      await db.query("select hoard_sweep_images($1)", [campaignId]);
+      await sheet(page, "Move").getByRole("button", { name: "Save" }).click();
+      await change.getByRole("button", { name: "Choose a picture" }).waitFor();
+      await change.getByText("That picture isn't available to this page. Choose another.").waitFor();
+      await focusOn(page, "H2 Change cover");
+      await shots.take(page, "covers-refused-pick-1280", { fullPage: false });
+      await page.keyboard.press("Escape");
+      await focusOn(page, "BUTTON Cover");
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("the cover's menu and its sheet go with the cover when another tab removes it, and neither comes back by itself with a new cover (COV2-OPUS-8)", async () => {
+    const { dm, campaignId, pageId, picture } = await pageWithPicture();
+    await setCover(dm, campaignId, pageId, { image: picture.id, x: 0.5, y: 0.5, description: "" });
+    const { context, page } = await open(LAPTOP, `/c/${campaignId}/pages/${pageId}`, dm);
+    try {
+      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      // The page reads again as its tab shows again, as after a change made elsewhere.
+      const readAgain = async () => {
+        const read = page.waitForResponse((res) => res.request().method() === "GET" && new URL(res.url()).pathname.endsWith(`/pages/${pageId}`));
+        await page.evaluate(() => {
+          const g = globalThis as unknown as { document: { dispatchEvent(e: unknown): boolean }; Event: new (t: string) => unknown };
+          g.document.dispatchEvent(new g.Event("visibilitychange"));
+        });
+        await read;
+        await frames(page);
+      };
+      for (const opened of ["menu", "Move"] as const) {
+        const menu = await coverMenu(page, LAPTOP);
+        if (opened === "Move") {
+          await menu.getByRole("button", { name: "Move", exact: true }).click();
+          await sheet(page, "Move").waitFor();
+        }
+        await setCover(dm, campaignId, pageId, null);
+        await readAgain();
+        await waitFor("the cover gone", async () => (await headerCover(page).count()) === 0 || null);
+        assert.equal(await page.getByRole("dialog").count(), 0);
+        assert.equal(await page.getByRole("group", { name: "Cover", exact: true }).count(), 0);
+        if (opened === "Move") await focusOn(page, "BUTTON Page actions");
+        await setCover(dm, campaignId, pageId, { image: picture.id, x: 0.5, y: 0.5, description: "" });
+        await readAgain();
+        await headerCover(page).waitFor();
+        assert.equal(await page.getByRole("dialog").count(), 0, `the ${opened} opens no sheet by itself`);
+        assert.equal(await page.getByRole("group", { name: "Cover", exact: true }).count(), 0, `nor the ${opened} its menu`);
+      }
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("with the keyboard alone: Add a cover, a tile, the arrow keys and Enter save, and the focus lands on Move's marker, the header's Cover, Undo, the step's heading and Cover again (COV2-OPUS-2)", async () => {
+    const { dm, campaignId, pageId } = await pageWithPicture();
+    const { context, page } = await open(LAPTOP, `/c/${campaignId}/pages/${pageId}`, dm);
+    try {
+      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      const tabTo = async (name: string) => {
+        for (let i = 0; i < 12 && (await focused(page)) !== name; i++) await page.keyboard.press("Tab");
+        assert.equal(await focused(page), name);
+      };
+      await page.getByRole("button", { name: "Page actions" }).focus();
+      await page.keyboard.press("Enter");
+      await tabTo("BUTTON Add a cover");
+      await page.keyboard.press("Enter");
+      await sheet(page, "Add a cover").waitFor();
+      await tabTo("BUTTON The harbor at dusk");
+      await page.keyboard.press("Enter");
+      await focusOn(page, "BUTTON Center of the cover, 50% across, 50% down");
+      await page.keyboard.press("ArrowRight");
+      await page.keyboard.press("ArrowRight");
+      await page.keyboard.press("Shift+ArrowDown");
+      await focusOn(page, "BUTTON Center of the cover, 52% across, 60% down");
+      await page.keyboard.press("Tab");
+      await focusOn(page, /^INPUT/);
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.type("Mira at the harbor");
+      await page.keyboard.press("Enter");
+      await focusOn(page, "BUTTON Cover");
+      assert.deepEqual(await storedCover(pageId), { image: (await storedCover(pageId))!.image, x: 5_200, y: 6_000, description: "Mira at the harbor" });
+
+      await page.keyboard.press("Enter");
+      await tabTo("BUTTON Remove cover");
+      await page.keyboard.press("Enter");
+      await focusOn(page, "BUTTON Undo");
+      await page.keyboard.press("Enter");
+      await page.getByRole("status").filter({ hasText: "Cover is back." }).waitFor();
+      await focusOn(page, "BUTTON Cover");
+
+      // A picture on its way: the step's heading takes the focus, and Escape gives it back to the cover.
+      await page.keyboard.press("Enter");
+      await tabTo("BUTTON Change cover");
+      await page.keyboard.press("Enter");
+      const change = sheet(page, "Change cover");
+      await focusOn(page, "BUTTON Choose a picture");
+      const write = held();
+      await page.route("**/pages/*/images", async (route) => {
+        await write.wait;
+        await route.continue().catch(() => undefined);
+      });
+      await change.locator('input[type="file"]').setInputFiles({ name: "mira.png", mimeType: "image/png", buffer: await quarters(600, 800) });
+      await change.getByText("Uploading…").waitFor();
+      await focusOn(page, "H2 Change cover");
+      await page.keyboard.press("Escape");
+      await focusOn(page, "BUTTON Cover");
+      write.go();
+      await page.unrouteAll();
+      await shots.take(page, "covers-keyboard-focus-1280", { fullPage: false });
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("Move's point follows the primary pointer alone: a right click and a second finger leave it, and a second finger lifted ends no drag (COV2-OPUS-11)", async () => {
+    const { dm, campaignId, pageId } = await pageWithPicture();
+    const { context, page } = await open(LAPTOP, `/c/${campaignId}/pages/${pageId}`, dm);
+    try {
+      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      await (await addCover(page, LAPTOP)).click();
+      await sheet(page, "Add a cover").getByRole("button", { name: "The harbor at dusk" }).click();
+      const move = sheet(page, "Move");
+      await move.getByRole("button", { name: markerAt(50, 50) }).waitFor();
+      const frame = page.locator("[data-cover-move]");
+      const box = (await frame.boundingBox())!;
+      await page.mouse.click(box.x + box.width * 0.25, box.y + box.height * 0.75, { button: "right" });
+      await frames(page);
+      await move.getByRole("button", { name: markerAt(50, 50) }).waitFor();
+      // The mouse drags, and a second pointer comes down and goes up partway.
+      const second = (type: string, at: { x: number; y: number }) =>
+        frame.evaluate(
+          (el, { type, at }) => {
+            const dom = globalThis as unknown as { PointerEvent: new (t: string, i: object) => unknown };
+            (el as unknown as { dispatchEvent(e: unknown): boolean }).dispatchEvent(new dom.PointerEvent(type, { pointerId: 77, pointerType: "touch", isPrimary: false, button: 0, buttons: type === "pointerup" ? 0 : 1, clientX: at.x, clientY: at.y, bubbles: true, cancelable: true }));
+          },
+          { type, at },
+        );
+      await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5);
+      await page.mouse.down();
+      await second("pointerdown", { x: box.x + box.width * 0.9, y: box.y + box.height * 0.1 });
+      await frames(page);
+      await move.getByRole("button", { name: markerAt(50, 50) }).waitFor();
+      await second("pointerup", { x: box.x + box.width * 0.9, y: box.y + box.height * 0.1 });
+      await page.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.75, { steps: 4 });
+      await move.getByRole("button", { name: markerAt(25, 75) }).waitFor();
+      await page.mouse.up();
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("a Map's cover smaller than a touch target is a 44 px button with the picture whole in its middle, and Move gives a thin picture a frame a finger reaches (COV2-ASTRA-03, COV2-OPUS-12)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Mira" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const pictures: Array<{ id: string; width: number; height: number }> = [];
+    for (const [w, h] of [[20, 20], [2_000, 20]] as const) {
+      const made = await newPage(dm, campaign.id, `Chart ${w} by ${h}`, "map");
+      const p = await uploaded(dm, campaign.id, made.id, await quarters(w, h));
+      await setCover(dm, campaign.id, made.id, { image: p.id, x: 0.5, y: 0.5, description: "" });
+      pictures.push({ id: made.id, width: w, height: h });
+    }
+    const thin = await newPage(dm, campaign.id, "The long chart", "map");
+    const { context, page } = await open(PHONE, `/c/${campaign.id}`, dm);
+    try {
+      for (const p of pictures) {
+        await page.goto(`${server.origin}/c/${campaign.id}/pages/${p.id}`);
+        const button = page.getByRole("button", { name: "Cover", exact: true });
+        await button.waitFor();
+        await coversLoaded(page, "article img[data-cover]");
+        const outer = (await button.boundingBox())!;
+        const img = (await button.locator("img").boundingBox())!;
+        assert.ok(outer.width >= 43.5 && outer.height >= 43.5, `${p.width} × ${p.height}: the button is ${outer.width} × ${outer.height}`);
+        assert.ok(Math.abs(img.width / img.height - p.width / p.height) / (p.width / p.height) < 0.05, `and the picture keeps its shape: ${img.width} × ${img.height}`);
+        assert.ok(img.x >= outer.x - 0.5 && img.x + img.width <= outer.x + outer.width + 0.5 && img.y >= outer.y - 0.5 && img.y + img.height <= outer.y + outer.height + 0.5, "inside it");
+        await layoutOk(page, PHONE, `header-map-${p.width}x${p.height}`);
+        await button.tap();
+        await page.getByRole("group", { name: "Cover", exact: true }).getByRole("button", { name: "Remove cover" }).waitFor();
+      }
+
+      // Move with a picture 2,048 px wide and 1 tall, then one 1 wide and 2,048 tall.
+      await page.goto(`${server.origin}/c/${campaign.id}/pages/${thin.id}`);
+      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      for (const [w, h] of [[2_048, 1], [1, 2_048]] as const) {
+        const opened = page.getByRole("button", { name: "Cover", exact: true });
+        if (await opened.count()) await (await coverMenu(page, PHONE)).getByRole("button", { name: "Change cover" }).tap();
+        else await press(PHONE, await addCover(page, PHONE));
+        const pick = page.getByRole("dialog").first();
+        await pick.locator('input[type="file"]').setInputFiles({ name: "chart.png", mimeType: "image/png", buffer: await quarters(w, h) });
+        const move = sheet(page, "Move");
+        await move.getByRole("button", { name: markerAt(50, 50) }).waitFor();
+        const frame = (await page.locator("[data-cover-move]").boundingBox())!;
+        const marker = (await move.getByRole("button", { name: /^Center of the cover/ }).boundingBox())!;
+        assert.ok(frame.width >= 43.5 && frame.height >= 43.5, `${w} × ${h}: Move's frame is ${frame.width} × ${frame.height}`);
+        assert.ok(frame.height <= PHONE.height * 0.45 + 1 && frame.width <= PHONE.width, `and stays within the sheet: ${frame.width} × ${frame.height}`);
+        assert.ok(marker.y >= frame.y - 0.5 && marker.y + marker.height <= frame.y + frame.height + 0.5, "the marker shows whole across the frame's short side");
+        // A tap along the long side puts the point there.
+        const at = w > h ? { x: frame.x + frame.width * 0.25, y: frame.y + frame.height / 2 } : { x: frame.x + frame.width / 2, y: frame.y + frame.height * 0.25 };
+        await page.touchscreen.tap(at.x, at.y);
+        await move.getByRole("button", { name: w > h ? /^Center of the cover, 25% across/ : /, 25% down$/ }).waitFor();
+        await layoutOk(page, PHONE, `move-${w}x${h}`);
+        await move.getByRole("button", { name: "Save" }).tap();
+        await waitFor("the sheet shut", async () => (await move.count()) === 0 || null);
+      }
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("a preview with a banner stands above a link near the window's bottom, below one near its top, and cut to the window when neither side fits, never over the link (COV2-ASTRA-04)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Mira" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const docks = await newPage(dm, campaign.id, "The Docks", "place");
+    const quay = await uploaded(dm, campaign.id, docks.id, await quarters(1600, 400));
+    await setCover(dm, campaign.id, docks.id, { image: quay.id, x: 0.3, y: 0.4, description: "" });
+    const words = "Salt-stained piers run out past the breakwater, where the night ferries tie up and the harbormaster keeps her ledger of every hull that comes and goes. ";
+    await savedBody(dm, campaign.id, docks.id, { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: words.repeat(3) }] }] });
+    const log = await newPage(dm, campaign.id, "Session one", "session");
+    const filler = Array.from({ length: 24 }, (_, i) => ({ type: "paragraph", content: [{ type: "text", text: `Line ${i + 1} of the night's log.` }] }));
+    const handle = crypto.randomUUID();
+    const { rows } = await db.query<{ body_rev: number }>("select body_rev from pages where id = $1", [log.id]);
+    const res = await api(dm, "POST", `/api/campaigns/${campaign.id}/pages/${log.id}/body`, { baseRev: rows[0]!.body_rev, saveId: crypto.randomUUID(), doc: { type: "doc", content: [...filler, { type: "paragraph", content: [{ type: "text", text: "Then " }, { type: "pageMention", attrs: { link: handle, text: "The Docks" } }, { type: "text", text: "." }] }, ...filler] }, newLinks: { [handle]: docks.id } });
+    assert.equal(res.status, 200);
+    const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${log.id}`, dm);
+    try {
+      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      const link = page.locator(".hoard-editor .hoard-mention-link").first();
+      await link.waitFor();
+      const card = page.getByRole("tooltip");
+      /** Scrolls the link's top to `top`, shows its preview, and answers where both stand. */
+      const show = async (top: number) => {
+        await page.mouse.move(0, 0);
+        await card.waitFor({ state: "detached" });
+        const now = (await link.boundingBox())!;
+        await page.evaluate((by) => (globalThis as unknown as { scrollBy(x: number, y: number): void }).scrollBy(0, by), now.y - top);
+        await link.hover();
+        await card.locator("img[data-cover]").waitFor();
+        await coversLoaded(page, "[role=tooltip] img[data-cover]");
+        await frames(page);
+        return { card: (await card.boundingBox())!, link: (await link.boundingBox())!, height: await page.evaluate(() => (globalThis as unknown as { innerHeight: number }).innerHeight) };
+      };
+      const fits = (at: Awaited<ReturnType<typeof show>>, where: string) => {
+        assert.ok(at.card.y >= -0.5 && at.card.y + at.card.height <= at.height + 0.5, `${where}: the card stays in the window: ${at.card.y} to ${at.card.y + at.card.height} of ${at.height}`);
+        assert.ok(at.card.y + at.card.height <= at.link.y + 0.5 || at.card.y >= at.link.y + at.link.height - 0.5, `${where}: and off the link`);
+      };
+      const nearBottom = await show(800 - 230);
+      fits(nearBottom, "near the bottom");
+      assert.ok(nearBottom.card.y + nearBottom.card.height <= nearBottom.link.y + 0.5, "above the link");
+      await shots.take(page, "covers-preview-above-1280", { fullPage: false });
+      const nearTop = await show(120);
+      fits(nearTop, "near the top");
+      assert.ok(nearTop.card.y >= nearTop.link.y + nearTop.link.height - 0.5, "below the link");
+      await page.setViewportSize({ width: 1280, height: 400 });
+      const cramped = await show(180);
+      fits(cramped, "in a short window");
+      await shots.take(page, "covers-preview-cut-1280x400", { fullPage: false });
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("a cover that cannot load shows the type's mark and says so in the header, keeps its slot in a list, and leaves a mention and a preview as words (COV2-FABLE-7)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Mira" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const mira = await newPage(dm, campaign.id, "Mira Vell", "person");
+    const docks = await newPage(dm, campaign.id, "The Docks", "place");
+    const portrait = await uploaded(dm, campaign.id, mira.id, await quarters(600, 800));
+    const banner = await uploaded(dm, campaign.id, docks.id, await quarters(1600, 400));
+    await setCover(dm, campaign.id, mira.id, { image: portrait.id, x: 0.5, y: 0.5, description: "Mira at the harbor" });
+    await setCover(dm, campaign.id, docks.id, { image: banner.id, x: 0.5, y: 0.5, description: "" });
+    const log = await newPage(dm, campaign.id, "Session one", "session");
+    await mentions(dm, campaign.id, log.id, [{ id: mira.id, title: "Mira Vell" }, { id: docks.id, title: "The Docks" }]);
+    const { context, page } = await open(LAPTOP, `/c/${campaign.id}`, dm);
+    try {
+      for (const id of [portrait.id, banner.id]) await page.route(`**/images/${id}/**`, (route) => route.fulfill({ status: 404, body: "" }));
+      await page.goto(`${server.origin}/c/${campaign.id}/pages/${mira.id}`);
+      const frame = headerCover(page);
+      await frame.locator("[data-cover-lost]").waitFor();
+      await page.getByText("This image isn't available.").waitFor();
+      assert.equal(await frame.locator("img").count(), 0);
+      await page.getByRole("button", { name: "Cover", exact: true }).waitFor();
+      await shots.take(page, "covers-lost-header-1280", { fullPage: false });
+
+      await page.goto(`${server.origin}/c/${campaign.id}/people`);
+      const row = page.locator("main li").filter({ hasText: "Mira Vell" });
+      await row.locator("[data-cover-slot]").waitFor();
+      assert.equal(await row.locator("img[data-cover]").count(), 0, "the row keeps its slot with the type's mark");
+
+      await page.goto(`${server.origin}/c/${campaign.id}/pages/${log.id}`);
+      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      const mentioned = page.locator(".hoard-editor .hoard-mention-link");
+      await mentioned.nth(1).waitFor();
+      await waitFor("the mentions as words", async () => (await page.locator(".hoard-editor .hoard-mention-cover").count()) === 0 || null);
+      for (const [i, title] of [[0, "Mira Vell"], [1, "The Docks"]] as const) {
+        await mentioned.nth(i).hover();
+        const card = page.getByRole("tooltip");
+        await card.getByText(title).first().waitFor();
+        await waitFor(`${title}'s preview without its picture`, async () => (await card.locator("img").count()) === 0 || null);
+        await page.mouse.move(0, 0);
+        await card.waitFor({ state: "detached" });
+      }
+    } finally {
+      await done(context);
     }
   });
 });
@@ -732,8 +1329,8 @@ describe("flows end to end", () => {
       await b.locator(".hoard-editor .hoard-mention").first().waitFor();
       assert.equal(await b.locator(".hoard-mention-cover").count(), 0, "the mention reads as words");
       await b.goto(`${server.origin}/c/${campaign.id}/people`);
-      await b.getByRole("heading", { level: 1, name: "People" }).waitFor();
-      await sleep(300);
+      // The list's empty words, once it has answered, so a slow list cannot pass for an empty one.
+      await b.getByText(/^No people yet\./).waitFor();
       assert.equal(await b.locator(`img[data-cover="${portrait.image}"]`).count(), 0);
       assert.equal((await fetch(`${server.origin}${small}`, { headers: { cookie: `hoard=${bree.cookie}` } })).status, 404);
 

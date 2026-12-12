@@ -27,7 +27,10 @@ import { Covers, writeOf, type CoverWrite } from "./covers.ts";
  *   connection is down.
  * - **Each answer shown once, in order**: the page is told of a write's
  *   answer only for the write just sent, once, and never after the
- *   screen ended.
+ *   screen ended: what it is told is exactly the accepted answers that
+ *   landed while the screen stood.
+ * - **An ended screen stands still**: once `end()` runs, nothing changes
+ *   what the screen shows, a late answer or a dismissal included.
  * - **At rest**: once every request is answered, nothing is busy or
  *   uploading.
  */
@@ -41,6 +44,7 @@ type Op =
   | { kind: "undo" }
   | { kind: "writeAnswer"; with: "ok" | "refused" | "moved" | "gone" }
   | { kind: "online"; on: boolean }
+  | { kind: "dismiss" }
   | { kind: "end" };
 
 const op: fc.Arbitrary<Op> = fc.oneof(
@@ -52,6 +56,7 @@ const op: fc.Arbitrary<Op> = fc.oneof(
   { weight: 3, arbitrary: fc.constant({ kind: "undo" as const }) },
   { weight: 4, arbitrary: fc.record({ kind: fc.constant("writeAnswer" as const), with: fc.constantFrom("ok" as const, "ok" as const, "refused" as const, "moved" as const, "gone" as const) }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("online" as const), on: fc.boolean() }) },
+  { weight: 1, arbitrary: fc.constant({ kind: "dismiss" as const }) },
   { weight: 1, arbitrary: fc.constant({ kind: "end" as const }) },
 );
 
@@ -64,7 +69,7 @@ const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 const cover = (n: number): PageCover => ({ id: `image-${n}`, width: 800, height: 600, phone: false, x: (n % 10) / 10, y: 0.5, description: `Cover ${n}` });
 
 /** How often the runs reached each case that matters, so a generator that never reaches one fails the test. */
-const reached = { writes: 0, undos: 0, cancelledLate: 0, refusedWrites: 0, offlineRefused: 0, endedOut: 0 };
+const reached = { writes: 0, undos: 0, cancelledLate: 0, refusedWrites: 0, offlineRefused: 0, endedOut: 0, endedAnswers: 0, endedDismissed: 0 };
 
 async function run(ops: readonly Op[]): Promise<void> {
   let online = true;
@@ -74,6 +79,10 @@ async function run(ops: readonly Op[]): Promise<void> {
   const writes: WriteOut[] = [];
   const uploads: UploadOut[] = [];
   const told: CoverAnswer[] = [];
+  /** Each accepted answer that landed while the screen stood, in order: what the page must be told, and nothing else. */
+  const accepted: CoverAnswer[] = [];
+  /** What the screen showed as it ended. */
+  let atEnd: ReturnType<Covers["snapshot"]> | null = null;
   /** The cover shown just before each removal that left a line, in the order the removals were sent. */
   const removedBefore: PageCover[] = [];
   /** What each undo sent, in order. */
@@ -170,34 +179,51 @@ async function run(ops: readonly Op[]): Promise<void> {
         w.answered = true;
         reached.writes += 1;
         if (o.with !== "ok") reached.refusedWrites += 1;
-        if (o.with === "ok") w.resolve({ cover: w.sent === null ? null : { id: w.sent.image, width: 800, height: 600, phone: false, x: w.sent.x, y: w.sent.y, description: w.sent.description }, updatedAt: `t${next++}` });
-        else w.reject(o.with === "refused" ? new ApiError(400, "image_refused", null, { ids: [] }) : o.with === "moved" ? new ApiError(409, "page_in_trash", null) : new ApiError(404, "not_found", null));
+        if (o.with === "ok") {
+          const answer: CoverAnswer = { cover: w.sent === null ? null : { id: w.sent.image, width: 800, height: 600, phone: false, x: w.sent.x, y: w.sent.y, description: w.sent.description }, updatedAt: `t${next++}` };
+          if (ended) reached.endedAnswers += 1;
+          else accepted.push(answer);
+          w.resolve(answer);
+        } else w.reject(o.with === "refused" ? new ApiError(400, "image_refused", null, { ids: [] }) : o.with === "moved" ? new ApiError(409, "page_in_trash", null) : new ApiError(404, "not_found", null));
         break;
       }
       case "online":
         online = o.on;
         break;
+      case "dismiss":
+        if (atEnd !== null && (atEnd.notice !== null || atEnd.error !== null)) reached.endedDismissed += 1;
+        covers.dismiss();
+        break;
       case "end":
         covers.end();
         ended = true;
+        atEnd ??= covers.snapshot();
         for (const u of uploads) if (!u.answered) assert.ok(u.signal.aborted, "an ended screen aborts its upload");
         if (writes.some((w) => !w.answered) || uploads.some((u) => !u.answered)) reached.endedOut += 1;
         break;
     }
     await flush();
-    if (ended) {
-      assert.deepEqual(covers.snapshot(), covers.snapshot(), "an ended screen's state stands still");
-    }
+    if (atEnd !== null) assert.equal(covers.snapshot(), atEnd, "an ended screen's state stands still");
+    assert.deepEqual(told, accepted, "the page is told each accepted answer once, in order, while the screen stands");
   }
 
   // Every undo that went sent a cover the screen showed before some removal.
   for (const sent of undos) assert.ok(removedBefore.some((c) => sent !== null && JSON.stringify(writeOf(c)) === JSON.stringify(sent)), "Undo sets what was removed");
 
   // At rest: answer everything still out, and nothing is busy or uploading.
-  for (const w of writes) if (!w.answered) ((w.answered = true), w.resolve({ cover: null, updatedAt: "end" }));
+  for (const w of writes) {
+    if (w.answered) continue;
+    w.answered = true;
+    const answer: CoverAnswer = { cover: null, updatedAt: "end" };
+    if (ended) reached.endedAnswers += 1;
+    else accepted.push(answer);
+    w.resolve(answer);
+  }
   for (const u of uploads) if (!u.answered) ((u.answered = true), u.reject(new ApiError(0, "network", null)));
   await flush();
   await flush();
+  if (atEnd !== null) assert.equal(covers.snapshot(), atEnd, "late answers change nothing once the screen ended");
+  assert.deepEqual(told, accepted, "and the page is told nothing of them");
   if (!ended) {
     assert.equal(covers.snapshot().busy, false, "at rest nothing is busy");
     assert.equal(covers.snapshot().uploading, false, "at rest nothing uploads");

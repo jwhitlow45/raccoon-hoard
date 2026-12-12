@@ -19,7 +19,7 @@ export const COVER_WORDS = {
   offline: "You can change the cover once you're back online.",
   fromPage: "Or use one from this page",
   moveHint: "Drag or tap the part to center.",
-  offCenter: "Near the edge, the picture stops at its edge, so this part sits off center.",
+  offCenter: "The picture can't move further this way, so this part sits off center.",
   inHeader: "In the header",
   inLists: "In lists",
   save: "Save",

@@ -59,3 +59,31 @@ test("the img tag's attributes read as a parser reads them: quoted either way or
   assert.equal(tag.getAttribute("missing"), null);
   assert.equal(firstImageTag("<imgx src=a>"), null, "only an img tag");
 });
+
+test("&nbsp; reads as the no-break space a browser wrote it for, and a tag is an img only when whitespace, / or > follows img", () => {
+  assert.equal(firstImageTag('<img alt="Mira&nbsp;Vell">')?.getAttribute("alt"), "Mira Vell");
+  assert.equal(firstImageTag("<img-x alt=x>"), null);
+  assert.equal(firstImageTag("<img-x alt=x><img alt=y>")?.getAttribute("alt"), "y", "the first real img tag counts");
+  assert.equal(firstImageTag('<IMG/alt="slash">')?.getAttribute("alt"), "slash");
+  assert.equal(firstImageTag("<img\nalt=line>")?.getAttribute("alt"), "line");
+  assert.equal(firstImageTag("<img>")?.getAttribute("alt"), null);
+});
+
+test("a tag the paste never closes, or a quoted value it never ends, reads as no picture", () => {
+  assert.equal(firstImageTag('<img alt="open'), null);
+  assert.equal(firstImageTag("<img alt='open"), null);
+  assert.equal(firstImageTag("<img src=a"), null);
+  assert.equal(firstImageTag('<img alt="a > b" src=x'), null, "a > inside quotes ends nothing");
+});
+
+test("a paste full of unclosed img tags is read in one pass, in linear time (COV2-OPUS-5)", () => {
+  for (const unit of ['<img "', "<img x='", "<img ", "<img x=", "<img a b "]) {
+    const hostile = unit.repeat(Math.ceil(262_144 / unit.length));
+    const start = performance.now();
+    firstImageTag(hostile);
+    coverPaste({ files: [], html: hostile }, here);
+    const took = performance.now() - start;
+    // The old pattern took seconds on 256 KB of these. One pass takes a few milliseconds, so the bound is generous.
+    assert.ok(took < 250, `${JSON.stringify(unit)} × ${hostile.length / unit.length}: ${took.toFixed(1)} ms`);
+  }
+});

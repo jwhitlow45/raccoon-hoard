@@ -1,12 +1,12 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
-import { cleanDescription, COVER_POINT_START, COVER_POINT_STEPS, type Page } from "#shared/pages.ts";
-import { avatarCorners, avatarImage, AVATAR, bodyPictures, headerCorners, headerFrame, headerImage, objectPosition, offCenter } from "../lib/coverView.ts";
+import { COVER_POINT_START, type Page } from "#shared/pages.ts";
+import { avatarCorners, avatarImage, AVATAR, bodyPictures, hasPhone, headerCorners, headerFrame, headerImage, movePreviewSizes, MOVE_PREVIEW, objectPosition, offCenter } from "../lib/coverView.ts";
 import { COVER_WORDS, markerWords } from "../lib/coverWords.ts";
 import { coverPaste } from "../lib/coverPaste.ts";
 import type { Covers, CoversState } from "../lib/covers.ts";
+import { CoverSheetFlow, point, type Picked, type SheetFacts, type SheetStep } from "../lib/coverSheet.ts";
 import { imageAddress, previewQuery } from "../lib/imageAddress.ts";
-import type { ImageSource } from "../lib/imageAdds.ts";
-import { checkImageFile, PICKER_TYPES, PickError } from "../lib/imageUpload.ts";
+import { PICKER_TYPES } from "../lib/imageUpload.ts";
 import { descriptionCount, IMAGE_WORDS } from "../lib/imageWords.ts";
 import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
@@ -24,11 +24,11 @@ import { fieldStyle } from "./Field.tsx";
  * the arrow keys move by 1%, or 10% with Shift, beside the header's frame
  * and a list's avatar, each drawn through `coverPosition()` in its real
  * mask, with the description and **Save**. The writes and uploads are
- * client/lib/covers.ts's.
+ * client/lib/covers.ts's, and what each pick, paste, cancel and save does
+ * to the sheet client/lib/coverSheet.ts's.
  */
 
-/** Where the sheet opens: picking a picture, for a page with no cover or one to change, moving the cover's part to center, or describing it. */
-export type SheetStep = { step: "choose"; mode: "add" | "change" } | { step: "move" } | { step: "describe" };
+export type { SheetStep } from "../lib/coverSheet.ts";
 
 /** Where the sheet stops being a sheet and stands in the window's middle, as **Add an image** does (docs/design/m4b-images.md, section 8). */
 const DIALOG_FROM = "(width >= 1024px)";
@@ -39,103 +39,80 @@ function onDialogWidth(change: () => void): () => void {
   return () => list.removeEventListener("change", change);
 }
 
-/** A picture on its way to being the cover, with the part to center and its description as the sheet holds them. */
-type Picked = { id: string; width: number; height: number; phone: boolean; x: number; y: number; description: string };
-
-/** One of the point's numbers, kept from 0 to 1 and to the route's 4 places. */
-function point(n: number): number {
-  return Math.round(Math.min(1, Math.max(0, n)) * COVER_POINT_STEPS) / COVER_POINT_STEPS;
-}
-
 /**
  * The size of an image of the page's budget the page answer does not list,
  * as one pasted by its ID, read from its full file, which only its readers
  * receive, so a picture this account cannot read answers null.
  */
-function factsOf(campaignId: string, id: string): Promise<{ id: string; width: number; height: number; phone: boolean } | null> {
+function factsOf(campaignId: string, id: string): Promise<SheetFacts | null> {
   return new Promise((resolve) => {
     const img = new Image();
-    img.onload = () => resolve({ id, width: img.naturalWidth, height: img.naturalHeight, phone: Math.max(img.naturalWidth, img.naturalHeight) > 1_024 });
+    img.onload = () => resolve({ id, width: img.naturalWidth, height: img.naturalHeight, phone: hasPhone({ width: img.naturalWidth, height: img.naturalHeight }) });
     img.onerror = () => resolve(null);
     img.src = imageAddress(campaignId, id, "full", previewQuery(campaignId));
   });
 }
 
+/** Whether a press on the dialog fell on its backdrop, outside its box, rather than on its border or anything in it. */
+function onBackdrop(e: { target: unknown; currentTarget: HTMLDialogElement; clientX: number; clientY: number }): boolean {
+  if (e.target !== e.currentTarget) return false;
+  const box = e.currentTarget.getBoundingClientRect();
+  return e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom;
+}
+
 export function CoverSheet({ campaignId, page, budget, covers, state, open, wide, close }: { campaignId: string; page: Page; budget: string; covers: Covers; state: CoversState; open: SheetStep; wide: boolean; close: () => void }): ReactNode {
   const dialog = useRef<HTMLDialogElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  /** The step's own control: **Choose a picture**, Move's marker or the description's field. */
+  const first = useRef<HTMLElement | null>(null);
+  const setFirst = (el: HTMLElement | null) => {
+    first.current = el;
+  };
   const popover = useSyncExternalStore(onDialogWidth, () => matchMedia(DIALOG_FROM).matches);
   const titleId = useId();
-  const [step, setStep] = useState<"choose" | "uploading" | "move" | "describe">(open.step);
-  const [picked, setPicked] = useState<Picked | null>(() => (open.step !== "choose" && page.cover !== null ? { ...page.cover } : null));
-  /** The device's own copy of a picture on its way, dimmed under "Uploading…", revoked as its upload ends. */
-  const [blob, setBlob] = useState<string | null>(null);
-  const [said, setSaid] = useState<string | null>(null);
+  const latest = useRef({ page, covers, close });
+  latest.current = { page, covers, close };
+  const [flow] = useState(
+    () =>
+      new CoverSheetFlow(
+        {
+          covers: () => latest.current.covers,
+          close: () => latest.current.close(),
+          known: (id) => latest.current.page.images.find((i) => i.id === id) ?? (latest.current.page.cover?.id === id ? latest.current.page.cover : null),
+          factsOf: (id) => factsOf(campaignId, id),
+          online: () => navigator.onLine,
+          blobs: { make: (picture) => URL.createObjectURL(picture), revoke: (address) => URL.revokeObjectURL(address) },
+        },
+        open,
+        page.cover,
+      ),
+  );
+  const { view, picked, blob, said } = useSyncExternalStore(flow.subscribe, flow.snapshot);
+  // Whether the press that ends in a click began on the backdrop, so a selection dragged out of the sheet never closes it.
+  const pressedBackdrop = useRef(false);
   const tiles = bodyPictures(page.body, page.images);
 
   useEffect(() => {
     const d = dialog.current;
     if (d !== null && !d.open) d.showModal();
-    return () => d?.close();
-  }, []);
-  useEffect(() => () => {
-    if (blob !== null) URL.revokeObjectURL(blob);
-  }, [blob]);
+    // The dialog's own first focus would be the heading, which the step's control takes over as the sheet opens.
+    first.current?.focus({ preventScroll: true });
+    return () => {
+      flow.hide();
+      d?.close();
+    };
+  }, [flow]);
 
-  // Leaving takes the sheet's words with it, so the header's line never repeats a refusal the sheet already said.
-  const leave = () => {
-    if (step === "uploading") covers.cancelUpload();
-    covers.dismiss();
-    close();
-  };
+  // Each later step takes the focus as it comes, since the control pressed for it has gone (D-261212-2): **Move**'s
+  // marker, or the step's heading.
+  const viewShown = useRef(view);
+  useEffect(() => {
+    if (viewShown.current === view) return;
+    viewShown.current = view;
+    (view === "move" ? first.current : heading.current)?.focus({ preventScroll: true });
+  }, [view]);
 
-  /** A picture from the device or a paste: uploaded for the page, then moved. */
-  const upload = async (source: ImageSource, description: string, preview: Blob | null) => {
-    setSaid(null);
-    covers.dismiss();
-    setBlob(preview === null ? null : URL.createObjectURL(preview));
-    setStep("uploading");
-    const facts = await covers.upload(source);
-    setBlob(null);
-    if (facts === null) {
-      setStep((s) => (s === "uploading" ? "choose" : s));
-      return;
-    }
-    setPicked({ id: facts.id, width: facts.width, height: facts.height, phone: facts.phone, x: COVER_POINT_START, y: COVER_POINT_START, description: cleanDescription(description) });
-    setStep("move");
-  };
-
-  const choose = (file: File) => {
-    try {
-      checkImageFile(file);
-    } catch (err) {
-      if (err instanceof PickError) return setSaid(err.message);
-      throw err;
-    }
-    if (!navigator.onLine) return setSaid(COVER_WORDS.offline);
-    void upload({ kind: "file", file }, "", file);
-  };
-
-  const paste = async (files: File[], html: string) => {
-    const what = coverPaste({ files, html }, { campaign: campaignId, budget });
-    if (what === null) return;
-    if (what.kind === "refused") return setSaid(what.words);
-    if (!navigator.onLine) return setSaid(COVER_WORDS.offline);
-    if (what.kind === "upload") return void upload(what.source, what.alt, what.source.kind === "file" ? what.source.file : what.source.kind === "data" ? what.source.image : null);
-    // An image of this page's budget by its ID: the page's own facts, else its file's.
-    const known = page.images.find((i) => i.id === what.id) ?? (page.cover?.id === what.id ? page.cover : null) ?? (await factsOf(campaignId, what.id));
-    if (known === null) return setSaid(COVER_WORDS.refused);
-    setPicked({ id: what.id, width: known.width, height: known.height, phone: known.phone, x: COVER_POINT_START, y: COVER_POINT_START, description: cleanDescription(what.alt) });
-    setStep("move");
-  };
-
-  const save = async (cover: Picked) => {
-    const ok = await covers.save({ image: cover.id, x: point(cover.x), y: point(cover.y), description: cleanDescription(cover.description) });
-    if (ok) close();
-    // A picture the page can no longer use is chosen again (Appendix A's words).
-    else if (covers.snapshot().error === COVER_WORDS.refused) setStep("choose");
-  };
-
-  const title = step === "move" ? COVER_WORDS.move : step === "describe" ? COVER_WORDS.description : open.step === "choose" && open.mode === "add" ? COVER_WORDS.add : COVER_WORDS.change;
+  const title = view === "move" ? COVER_WORDS.move : view === "describe" ? COVER_WORDS.description : open.step === "choose" && open.mode === "add" ? COVER_WORDS.add : COVER_WORDS.change;
   const error = said ?? state.error;
 
   return (
@@ -145,38 +122,35 @@ export function CoverSheet({ campaignId, page, budget, covers, state, open, wide
       data-hoard-sheet=""
       onCancel={(e) => {
         e.preventDefault();
-        leave();
+        flow.leave();
+      }}
+      onPointerDown={(e) => {
+        pressedBackdrop.current = onBackdrop(e);
       }}
       onClick={(e) => {
-        // A click on the dialog's own box rather than its content is the backdrop.
-        if (e.target === e.currentTarget) leave();
+        const began = pressedBackdrop.current;
+        pressedBackdrop.current = false;
+        if (began && onBackdrop(e)) flow.leave();
       }}
       onPaste={(e) => {
         // A paste into the description is its words.
-        if (step !== "choose" || (e.target instanceof HTMLInputElement && e.target.type === "text")) return;
+        if (view !== "choose" || (e.target instanceof HTMLInputElement && e.target.type === "text")) return;
         e.preventDefault();
-        void paste([...e.clipboardData.files], e.clipboardData.getData("text/html"));
+        flow.paste(coverPaste({ files: [...e.clipboardData.files], html: e.clipboardData.getData("text/html") }, { campaign: campaignId, budget }));
       }}
       style={popover ? dialogBox : sheetBox}
     >
-      <div style={{ display: "flex", flexDirection: "column", gap: space(3) }}>
-        <h2 id={titleId} style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, lineHeight: leading.tight }}>
+      {/* The padding is the content's, so every press inside the sheet's box lands on its content, never on the dialog as the backdrop does. */}
+      <div style={{ display: "flex", flexDirection: "column", gap: space(3), padding: popover ? space(5) : `${space(4)}px ${space(4)}px calc(${space(4)}px + env(safe-area-inset-bottom, 0px))` }}>
+        <h2 ref={heading} id={titleId} tabIndex={-1} style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, lineHeight: leading.tight, outline: "none" }}>
           {title}
         </h2>
-        {(step === "choose" || step === "uploading") && (
-          <Choose uploading={step === "uploading"} blob={blob} tiles={tiles} campaignId={campaignId} choose={choose} pick={(t) => {
-            setSaid(null);
-            covers.dismiss();
-            setPicked({ ...t, x: COVER_POINT_START, y: COVER_POINT_START, description: cleanDescription(t.alt) });
-            setStep("move");
-          }} cancel={leave} cancelUpload={() => {
-            covers.cancelUpload();
-            setStep("choose");
-          }} error={error} />
+        {(view === "choose" || view === "uploading") && (
+          <Choose first={setFirst} uploading={view === "uploading"} blob={blob} tiles={tiles} campaignId={campaignId} choose={(file) => flow.choose(file)} pick={(t) => flow.pick(t)} cancel={() => flow.leave()} cancelUpload={() => flow.cancelUpload()} error={error} />
         )}
-        {step === "move" && picked !== null && <Move campaignId={campaignId} page={page} picked={picked} wide={wide} busy={state.busy} error={state.error} change={setPicked} save={() => void save(picked)} cancel={leave} />}
-        {step === "describe" && picked !== null && (
-          <Describe initial={picked.description} busy={state.busy} error={state.error} save={(description) => void save({ ...picked, description })} cancel={leave} />
+        {view === "move" && picked !== null && <Move first={setFirst} campaignId={campaignId} page={page} picked={picked} wide={wide} busy={state.busy} error={state.error} change={(next) => flow.change(next)} save={() => void flow.save(picked)} cancel={() => flow.leave()} />}
+        {view === "describe" && picked !== null && (
+          <Describe first={setFirst} initial={picked.description} busy={state.busy} error={state.error} save={(description) => void flow.save({ ...picked, description })} cancel={() => flow.leave()} />
         )}
       </div>
     </dialog>
@@ -190,10 +164,10 @@ const sheetBox: CSSProperties = {
   margin: 0,
   width: "100%",
   maxWidth: "100%",
-  maxHeight: "92vh",
+  maxHeight: "92dvh",
   overflowY: "auto",
   boxSizing: "border-box",
-  padding: `${space(4)}px ${space(4)}px calc(${space(4)}px + env(safe-area-inset-bottom))`,
+  padding: 0,
   borderWidth: "1px 0 0",
   borderStyle: "solid",
   borderColor: color.border,
@@ -207,9 +181,9 @@ const dialogBox: CSSProperties = {
   boxSizing: "border-box",
   width: "min(640px, calc(100vw - 32px))",
   maxWidth: "none",
-  maxHeight: "calc(100vh - 32px)",
+  maxHeight: "calc(100dvh - 32px)",
   overflowY: "auto",
-  padding: space(5),
+  padding: 0,
   // The sheet's longhands, since the two looks swap on one element.
   borderWidth: 1,
   borderStyle: "solid",
@@ -223,7 +197,7 @@ const muted: CSSProperties = { margin: 0, fontSize: font.small, lineHeight: lead
 const row: CSSProperties = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: space(2) };
 
 /** Choosing a picture: **Choose a picture**, the kinds it takes, the page's own pictures, and the picture on its way with **Cancel**. */
-function Choose({ uploading, blob, tiles, campaignId, choose, pick, cancel, cancelUpload, error }: { uploading: boolean; blob: string | null; tiles: ReturnType<typeof bodyPictures>; campaignId: string; choose: (file: File) => void; pick: (tile: ReturnType<typeof bodyPictures>[number]) => void; cancel: () => void; cancelUpload: () => void; error: string | null }) {
+function Choose({ first, uploading, blob, tiles, campaignId, choose, pick, cancel, cancelUpload, error }: { first: (el: HTMLElement | null) => void; uploading: boolean; blob: string | null; tiles: ReturnType<typeof bodyPictures>; campaignId: string; choose: (file: File) => void; pick: (tile: ReturnType<typeof bodyPictures>[number]) => void; cancel: () => void; cancelUpload: () => void; error: string | null }) {
   const input = useRef<HTMLInputElement>(null);
   const hint = useId();
   if (uploading) {
@@ -244,7 +218,7 @@ function Choose({ uploading, blob, tiles, campaignId, choose, pick, cancel, canc
   return (
     <>
       <div style={row}>
-        <Button kind="primary" onClick={() => input.current?.click()}>
+        <Button ref={first} kind="primary" onClick={() => input.current?.click()}>
           {IMAGE_WORDS.choose}
         </Button>
         <Button onClick={cancel}>{COVER_WORDS.cancel}</Button>
@@ -288,18 +262,21 @@ const tile: CSSProperties = { cursor: "pointer", display: "block", width: AVATAR
 /**
  * **Move** (section 8, Appendix A): the whole picture with a round marker
  * on the part to center, the header's frame and a list's avatar beside
- * it, each drawn as readers see it, the words when the picture stops at
- * its edge first, the description, **Save** and **Cancel**.
+ * it, each drawn as readers see it, the words when a frame cannot center
+ * the part, the description, **Save** and **Cancel**. Enter in the
+ * description saves, as in **Description**.
  */
-function Move({ campaignId, page, picked, wide, busy, error, change, save, cancel }: { campaignId: string; page: Page; picked: Picked; wide: boolean; busy: boolean; error: string | null; change: (next: Picked) => void; save: () => void; cancel: () => void }) {
-  const frame = useRef<HTMLDivElement>(null);
-  const marker = useRef<HTMLButtonElement>(null);
+function Move({ first, campaignId, page, picked, wide, busy, error, change, save, cancel }: { first: (el: HTMLElement | null) => void; campaignId: string; page: Page; picked: Picked; wide: boolean; busy: boolean; error: string | null; change: (next: Picked) => void; save: () => void; cancel: () => void }) {
+  /** The picture's own box, which a press maps to, inside a frame at least a touch target on each side. */
+  const drawn = useRef<HTMLDivElement>(null);
+  const marker = useRef<HTMLButtonElement | null>(null);
   const dragging = useRef<number | null>(null);
   const preview = previewQuery(campaignId);
   const place = (e: PointerEvent<HTMLDivElement>) => {
-    const box = frame.current?.getBoundingClientRect();
-    if (!box || box.width === 0 || box.height === 0) return;
-    change({ ...picked, x: point((e.clientX - box.left) / box.width), y: point((e.clientY - box.top) / box.height) });
+    const box = drawn.current?.getBoundingClientRect();
+    if (!box) return;
+    // A picture under a pixel on one side still takes the point on the other, its own clamped to an edge.
+    change({ ...picked, x: box.width > 0 ? point((e.clientX - box.left) / box.width) : picked.x, y: box.height > 0 ? point((e.clientY - box.top) / box.height) : picked.y });
   };
   const keys = (e: KeyboardEvent<HTMLButtonElement>) => {
     const by = e.shiftKey ? 0.1 : 0.01;
@@ -309,19 +286,36 @@ function Move({ campaignId, page, picked, wide, busy, error, change, save, cance
     e.preventDefault();
     change({ ...picked, x: point(picked.x + move[0]), y: point(picked.y + move[1]) });
   };
+  const endDrag = (e: PointerEvent<HTMLDivElement>) => {
+    // Only the pointer that put the point ends its drag, so a second finger lifted leaves the first one dragging.
+    if (dragging.current === e.pointerId) dragging.current = null;
+  };
   const header = headerFrame(page.type, wide);
   const off = offCenter(picked, 1) || (header.kind !== "whole" && offCenter(picked, header.aspect));
-  // The picture whole, at most the sheet's width and about half the window's height, its shape kept.
-  const tall = "min(45vh, 360px)";
+  // The picture whole, at most the sheet's width and about half the window's height, its shape kept. A picture thinner
+  // than a touch target on a side sits in the middle of a frame that is not, so a finger still reaches the marker.
+  const natural = `calc(min(45vh, 360px) * ${picked.width} / ${picked.height})`;
+  // The marker stands in the frame over its point of the picture, which the frame centers: half the frame across or
+  // down, then the point's offset from the picture's middle times the picture's width or height. The frame's width as
+  // `cqw` gives the picture's height in `top`, where a percentage would be the frame's height.
+  const drawnWidth = `min(100cqw, ${natural})`;
+  const markerAt = { left: `calc(50% + ${(picked.x - 0.5).toFixed(4)} * ${drawnWidth})`, top: `calc(50% + ${(picked.y - 0.5).toFixed(4)} * ${drawnWidth} * ${picked.height} / ${picked.width})` };
   const headerShown = headerImage(campaignId, { ...picked }, page.type, wide, preview);
   return (
-    <>
+    <form
+      style={{ display: "flex", flexDirection: "column", gap: space(3) }}
+      onSubmit={(e) => {
+        e.preventDefault();
+        save();
+      }}
+    >
       <p style={muted}>{COVER_WORDS.moveHint}</p>
       <div style={{ display: "flex", flexWrap: "wrap", gap: space(4), alignItems: "flex-start" }}>
         <div
-          ref={frame}
           data-cover-move=""
           onPointerDown={(e) => {
+            // The primary pointer alone puts the point: a second finger, or a mouse's other buttons, leave it where it is.
+            if (!e.isPrimary || (e.pointerType === "mouse" && e.button !== 0)) return;
             dragging.current = e.pointerId;
             e.currentTarget.setPointerCapture(e.pointerId);
             place(e);
@@ -330,18 +324,26 @@ function Move({ campaignId, page, picked, wide, busy, error, change, save, cance
           onPointerMove={(e) => {
             if (dragging.current === e.pointerId) place(e);
           }}
-          onPointerUp={() => (dragging.current = null)}
-          onPointerCancel={() => (dragging.current = null)}
-          style={{ position: "relative", flex: "0 1 auto", width: `min(100%, calc(${tall} * ${picked.width} / ${picked.height}))`, aspectRatio: `${picked.width} / ${picked.height}`, touchAction: "none", cursor: "crosshair", userSelect: "none", borderRadius: radius.md, overflow: "hidden", background: color.bg }}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+          style={{ position: "relative", flex: "0 1 auto", display: "flex", alignItems: "center", justifyContent: "center", width: `min(100%, max(${touch}px, ${natural}))`, minHeight: touch, containerType: "inline-size", touchAction: "none", cursor: "crosshair", userSelect: "none", borderRadius: radius.md, overflow: "hidden", background: color.bg }}
         >
-          <img src={headerShown.src} srcSet={headerShown.srcSet} sizes="(max-width: 639px) 100vw, 560px" alt="" draggable={false} style={{ display: "block", width: "100%", height: "100%", objectFit: "contain", pointerEvents: "none" }} />
+          {/* The picture's box has its exact shape, so the picture fills it: a thin picture's smaller files keep a side of
+              at least 1 px, a shape of their own that `contain` would draw narrower than the box. */}
+          <div ref={drawn} data-cover-picture="" style={{ flex: "0 0 auto", width: drawnWidth, aspectRatio: `${picked.width} / ${picked.height}` }}>
+            <img src={headerShown.src} srcSet={headerShown.srcSet} sizes="(max-width: 639px) 100vw, 560px" alt="" draggable={false} style={{ display: "block", width: "100%", height: "100%", objectFit: "fill", pointerEvents: "none" }} />
+          </div>
           <button
-            ref={marker}
+            ref={(el) => {
+              marker.current = el;
+              first(el);
+            }}
             type="button"
             aria-label={markerWords(picked.x, picked.y)}
             onKeyDown={keys}
-            style={{ position: "absolute", left: `${picked.x * 100}%`, top: `${picked.y * 100}%`, transform: "translate(-50%, -50%)", width: touch, height: touch, padding: 0, border: 0, background: "transparent", cursor: "grab", display: "flex", alignItems: "center", justifyContent: "center" }}
+            style={{ position: "absolute", ...markerAt, transform: "translate(-50%, -50%)", width: touch, height: touch, padding: 0, border: 0, background: "transparent", cursor: "grab", display: "flex", alignItems: "center", justifyContent: "center" }}
           >
+            {/* White with a dark edge inside and out, not the theme's colors, so the ring shows on any picture, light or dark. */}
             <span aria-hidden="true" style={{ width: 22, height: 22, boxSizing: "border-box", borderRadius: "50%", border: "3px solid #ffffff", boxShadow: "0 0 0 2px rgb(0 0 0 / 0.65), inset 0 0 0 2px rgb(0 0 0 / 0.65)" }} />
           </button>
         </div>
@@ -367,12 +369,12 @@ function Move({ campaignId, page, picked, wide, busy, error, change, save, cance
         </p>
       )}
       <div style={row}>
-        <Button kind="primary" aria-busy={busy || undefined} onClick={save}>
+        <Button kind="primary" type="submit" aria-busy={busy || undefined}>
           {COVER_WORDS.save}
         </Button>
         <Button onClick={cancel}>{COVER_WORDS.cancel}</Button>
       </div>
-    </>
+    </form>
   );
 }
 
@@ -386,14 +388,15 @@ function HeaderPreview({ campaignId, page, picked, wide }: { campaignId: string;
     frame.kind === "side"
       ? { width: frame.side, height: frame.side }
       : frame.kind === "across"
-        ? { width: 200, aspectRatio: String(frame.aspect) }
-        : { width: 160, aspectRatio: `${picked.width} / ${picked.height}` };
+        ? { width: MOVE_PREVIEW.across, aspectRatio: String(frame.aspect) }
+        : // A tall, thin picture stops at a square's height, drawn whole inside it.
+          { width: MOVE_PREVIEW.whole, maxHeight: MOVE_PREVIEW.whole, aspectRatio: `${picked.width} / ${picked.height}` };
   return (
     <img
       data-cover-preview="header"
       src={img.src}
       srcSet={img.srcSet}
-      sizes={frame.kind === "side" ? `${frame.side}px` : "200px"}
+      sizes={movePreviewSizes(picked, page.type, wide)}
       alt=""
       style={{ ...box, display: "block", objectFit: frame.kind === "whole" ? "contain" : "cover", ...(img.objectPosition === null ? {} : { objectPosition: img.objectPosition }), borderRadius: headerCorners(page.type), background: color.bg }}
     />
@@ -401,7 +404,7 @@ function HeaderPreview({ campaignId, page, picked, wide }: { campaignId: string;
 }
 
 /** The description's field (m4b's words, Appendix C there): cleaned as it is saved, with a count from 250 code points. */
-function DescriptionField({ value, change, autoFocus = false }: { value: string; change: (next: string) => void; autoFocus?: boolean }) {
+function DescriptionField({ value, change, field }: { value: string; change: (next: string) => void; field?: (el: HTMLElement | null) => void }) {
   const id = useId();
   const counted = useId();
   const count = descriptionCount(value);
@@ -410,7 +413,7 @@ function DescriptionField({ value, change, autoFocus = false }: { value: string;
       <label htmlFor={id} style={{ fontSize: font.body14, color: color.textMuted }}>
         {IMAGE_WORDS.describe}
       </label>
-      <input id={id} type="text" value={value} autoComplete="off" autoFocus={autoFocus} placeholder={IMAGE_WORDS.placeholder} aria-describedby={count === null ? undefined : counted} onChange={(e) => change(e.target.value)} style={fieldStyle} />
+      <input ref={field} id={id} type="text" value={value} autoComplete="off" placeholder={IMAGE_WORDS.placeholder} aria-describedby={count === null ? undefined : counted} onChange={(e) => change(e.target.value)} style={fieldStyle} />
       {count !== null && (
         <span id={counted} aria-live="polite" style={muted}>
           {count}
@@ -421,7 +424,7 @@ function DescriptionField({ value, change, autoFocus = false }: { value: string;
 }
 
 /** **Description** alone, from the cover's menu: the field, **Save** and **Cancel**. */
-function Describe({ initial, busy, error, save, cancel }: { initial: string; busy: boolean; error: string | null; save: (description: string) => void; cancel: () => void }) {
+function Describe({ first, initial, busy, error, save, cancel }: { first: (el: HTMLElement | null) => void; initial: string; busy: boolean; error: string | null; save: (description: string) => void; cancel: () => void }) {
   const [text, setText] = useState(initial);
   return (
     <form
@@ -431,7 +434,7 @@ function Describe({ initial, busy, error, save, cancel }: { initial: string; bus
         save(text);
       }}
     >
-      <DescriptionField value={text} change={setText} autoFocus />
+      <DescriptionField value={text} change={setText} field={first} />
       {error !== null && (
         <p role="status" style={{ ...muted, color: color.dangerText, overflowWrap: "anywhere" }}>
           {error}

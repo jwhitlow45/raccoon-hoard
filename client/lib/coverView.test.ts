@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { ListCover, PageCover } from "#shared/pages.ts";
 import { PAGE_TYPE_KEYS } from "#shared/pageTypes.ts";
-import { avatarCorners, avatarImage, bodyPictures, headerFrame, headerImage, offCenter, previewAcross, previewBanner, widenOf } from "./coverView.ts";
+import { avatarCorners, avatarImage, bodyPictures, headerFrame, headerImage, movePreviewSizes, offCenter, previewAcross, previewBanner, widenOf } from "./coverView.ts";
 
 /*
  * How a cover draws (docs/design/m4b-covers.md, section 5.3, and section
@@ -29,9 +29,19 @@ describe("the header's picture", () => {
   });
 
   test("a picture with no phone file lists the small and the full ones, and a cover with no description is decorative", () => {
-    const img = headerImage(C, tiny, "item", false, null);
-    assert.equal(img.srcSet, `${base}/small 100w, ${base}/full 100w`);
-    assert.equal(img.alt, "");
+    assert.equal(headerImage(C, { ...tiny, width: 800, height: 600 }, "item", false, null).srcSet, `${base}/small 213w, ${base}/full 800w`);
+    assert.equal(headerImage(C, tiny, "item", false, null).alt, "");
+  });
+
+  test("lists each width once: a smaller file as wide as a larger one gives way to it (COV2-OPUS-9)", () => {
+    assert.equal(headerImage(C, tiny, "item", false, null).srcSet, `${base}/full 100w`, "a small picture's small file is its full file's size");
+    assert.equal(headerImage(C, { ...tiny, width: 1, height: 2_048, phone: true }, "map", false, null).srcSet, `${base}/full 1w`, "a thin one's three files are each 1 px wide");
+    assert.equal(headerImage(C, { ...tiny, width: 2_048, height: 1, phone: true }, "map", false, null).srcSet, `${base}/small 640w, ${base}/phone 1024w, ${base}/full 2048w`);
+    assert.equal(headerImage(C, { ...tiny, width: 150, height: 1_200, phone: true }, "map", false, null).srcSet, `${base}/small 80w, ${base}/phone 128w, ${base}/full 150w`);
+    for (const [width, height] of [[1, 2_048], [160, 160], [161, 3], [2_048, 2_048], [700, 2_048], [1, 1]] as const) {
+      const widths = headerImage(C, { ...tiny, width, height, phone: Math.max(width, height) > 1_024 }, "map", false, null).srcSet.split(", ").map((e) => e.split(" ")[1]);
+      assert.equal(new Set(widths).size, widths.length, `${width} × ${height}: ${widths.join(", ")}`);
+    }
   });
 
   test("sizes gives the width it is drawn at: a portrait's side widened by the crop, under 768 px and from it", () => {
@@ -46,6 +56,14 @@ describe("the header's picture", () => {
     assert.match(banner.sizes, /^\(max-width: 639px\) calc\(\(100vw - 32px\) \* 2\), .* 1520px$/);
     assert.match(headerImage(C, photo, "map", true, null).sizes, /\* 1\), .* 760px$/);
     assert.equal(headerImage(C, photo, "map", true, null).objectPosition, null, "a map shows whole, so it has no position");
+  });
+
+  test("Move's preview of the header asks for the width it draws at, widened by the crop as the header's own is (COV2-OPUS-10)", () => {
+    assert.equal(movePreviewSizes(photo, "person", false), "96px", "a 4:3 picture in a 72 px circle draws 96 px wide");
+    assert.equal(movePreviewSizes(photo, "item", true), "149px");
+    assert.equal(movePreviewSizes({ width: 2_048, height: 256 }, "place", true), "400px", "an 8:1 picture in a 4:1 banner 200 px across draws 400 px wide");
+    assert.equal(movePreviewSizes({ width: 1_000, height: 2_000 }, "place", false), "200px", "an upright picture fills the banner's width");
+    assert.equal(movePreviewSizes({ width: 2_048, height: 256 }, "map", true), "160px", "a map's picture shows whole");
   });
 
   test("each address carries the previewed viewer while the tab previews", () => {

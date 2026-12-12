@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type Ref } from "react";
 import type { Page } from "#shared/pages.ts";
 import { setPageCover } from "../lib/api.ts";
 import { COVER_WIDE_FROM, headerCorners, headerFrame, headerImage, WHOLE_MAX_VH } from "../lib/coverView.ts";
@@ -11,8 +11,9 @@ import type { PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
 import { sectionOfType } from "../lib/sections.ts";
 import { signedOut } from "../lib/session.ts";
-import { color, font, leading, radius, space } from "../lib/theme.ts";
+import { color, font, leading, radius, space, touch } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
+import { visuallyHidden } from "./Index.tsx";
 
 /*
  * A page's cover in its header (docs/design/m4b-covers.md, sections 5.3
@@ -34,20 +35,6 @@ function onWidth(change: () => void): () => void {
 /** Whether the window is 768 px wide or more, where a portrait stands beside the title and a banner is 4:1. */
 export function useCoverWide(): boolean {
   return useSyncExternalStore(onWidth, () => matchMedia(`(width >= ${COVER_WIDE_FROM}px)`).matches);
-}
-
-function onConnection(change: () => void): () => void {
-  addEventListener("online", change);
-  addEventListener("offline", change);
-  return () => {
-    removeEventListener("online", change);
-    removeEventListener("offline", change);
-  };
-}
-
-/** Whether the browser is online, which the cover's controls follow (section 8). */
-export function useOnline(): boolean {
-  return useSyncExternalStore(onConnection, () => navigator.onLine);
 }
 
 /**
@@ -105,21 +92,25 @@ function noState(): null {
  * at 3:1, or 4:1 from 768 px, and a Map's or a Handout's picture whole, at
  * most the column's width and 70% of the window's height, its height kept
  * from its facts before it loads. For a writer it is a button that opens
- * its menu. A picture that cannot load shows the type's mark in the frame
- * and says so.
+ * its menu, named "Cover" and described by the cover's description, and a
+ * picture whole that is smaller than a touch target sits in the middle of
+ * a button that is not. A picture that cannot load shows the type's mark
+ * in the frame and says so.
  */
-export function HeaderCover({ campaignId, page, wide, menu }: { campaignId: string; page: Page; wide: boolean; menu: { open: boolean; toggle: () => void } | null }): ReactNode {
+export function HeaderCover({ campaignId, page, wide, menu }: { campaignId: string; page: Page; wide: boolean; menu: { open: boolean; toggle: () => void; button: Ref<HTMLButtonElement> } | null }): ReactNode {
   const cover = page.cover;
   const [failed, setFailed] = useState<string | null>(null);
+  const described = useId();
   if (cover === null) return null;
   const frame = headerFrame(page.type, wide);
   const corners = headerCorners(page.type);
+  const wholeWidth = `min(100%, ${cover.width}px, calc(${WHOLE_MAX_VH}vh * ${cover.width} / ${cover.height}))`;
   const box: CSSProperties =
     frame.kind === "side"
       ? { width: frame.side, height: frame.side, flex: "0 0 auto" }
       : frame.kind === "across"
         ? { width: "100%", aspectRatio: String(frame.aspect) }
-        : { maxWidth: "100%", maxHeight: `${WHOLE_MAX_VH}vh`, aspectRatio: `${cover.width} / ${cover.height}`, width: `min(100%, ${cover.width}px, calc(${WHOLE_MAX_VH}vh * ${cover.width} / ${cover.height}))` };
+        : { maxWidth: "100%", maxHeight: `${WHOLE_MAX_VH}vh`, aspectRatio: `${cover.width} / ${cover.height}`, width: wholeWidth };
   const frameStyle: CSSProperties = { ...box, boxSizing: "border-box", position: "relative", overflow: "hidden", borderRadius: corners, background: color.surfaceRaised, display: "block" };
   const img = headerImage(campaignId, cover, page.type, wide, previewQuery(campaignId));
   const lost = failed === cover.id;
@@ -141,15 +132,28 @@ export function HeaderCover({ campaignId, page, wide, menu }: { campaignId: stri
       style={{ display: "block", width: "100%", height: "100%", objectFit: frame.kind === "whole" ? "contain" : "cover", ...(img.objectPosition === null ? {} : { objectPosition: img.objectPosition }) }}
     />
   );
+  const button: CSSProperties = { padding: 0, border: 0, cursor: "pointer", font: "inherit", color: "inherit" };
+  // A picture whole is its own size, so the button around it is at least a touch target on each side, and as wide as
+  // the picture when it is wider, the picture kept whole in its middle.
+  const touchFrame: CSSProperties = { ...button, boxSizing: "border-box", display: "flex", alignItems: "center", justifyContent: "center", width: `max(${touch}px, ${wholeWidth})`, maxWidth: "100%", minHeight: touch, borderRadius: corners, background: "transparent" };
+  const description = cover.description === "" ? null : (
+    <span id={described} style={visuallyHidden}>
+      {cover.description}
+    </span>
+  );
   const shown =
     menu === null ? (
       <span data-cover-frame={frame.kind} style={frameStyle}>
         {picture}
       </span>
     ) : (
-      <button type="button" aria-label={COVER_WORDS.cover} aria-expanded={menu.open} aria-controls="cover-actions" data-cover-frame={frame.kind} onClick={menu.toggle} style={{ ...frameStyle, padding: 0, border: 0, cursor: "pointer", font: "inherit", color: "inherit" }}>
-        {picture}
-      </button>
+      <>
+        {/* The name says what the button opens. The picture inside a button is not read, so the description describes it. */}
+        <button ref={menu.button} type="button" aria-label={COVER_WORDS.cover} aria-describedby={description === null ? undefined : described} aria-expanded={menu.open} aria-controls="cover-actions" data-cover-frame={frame.kind} onClick={menu.toggle} style={frame.kind === "whole" ? touchFrame : { ...frameStyle, ...button }}>
+          {frame.kind === "whole" ? <span style={{ ...frameStyle, flex: "0 0 auto" }}>{picture}</span> : picture}
+        </button>
+        {description}
+      </>
     );
   if (!lost) return shown;
   return (
@@ -214,9 +218,21 @@ const panel: CSSProperties = { maxWidth: 560, boxSizing: "border-box", padding: 
 /**
  * The header's line for the cover (Appendix A): "Cover removed." with
  * **Undo**, then "Cover is back.", or why a write was refused, in the
- * header's status line as milestone 3's refusals are.
+ * header's status line as milestone 3's refusals are. `sheetOpen` is
+ * whether the sheet shows, which says its own refusals.
  */
-export function CoverLine({ covers, state, sheetOpen }: { covers: Covers | null; state: CoversState | null; sheetOpen: boolean }): ReactNode {
+export function CoverLine({ covers, state, sheetOpen, refocus }: { covers: Covers | null; state: CoversState | null; sheetOpen: boolean; refocus: () => void }): ReactNode {
+  const undoButton = useRef<HTMLButtonElement>(null);
+  const notice = state?.notice ?? null;
+  const latest = useRef(refocus);
+  latest.current = refocus;
+  useEffect(() => {
+    // **Remove cover** closed its menu, and **Undo** then left its line, each taking the focus with it, so a line that
+    // comes takes the focus as long as it still has nowhere else to be (D-261212-2): **Undo**, else the cover again.
+    if (notice === null || (document.activeElement !== null && document.activeElement !== document.body)) return;
+    if (notice.undo !== null) undoButton.current?.focus();
+    else latest.current();
+  }, [notice]);
   if (covers === null || state === null) return null;
   if (state.error !== null && !sheetOpen) {
     return (
@@ -225,13 +241,13 @@ export function CoverLine({ covers, state, sheetOpen }: { covers: Covers | null;
       </p>
     );
   }
-  if (state.notice === null) return null;
-  const undo = state.notice.undo;
+  if (notice === null) return null;
+  const undo = notice.undo;
   return (
     <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: space(3), padding: space(3), borderRadius: radius.md, border: `1px solid ${color.border}`, background: color.surfaceRaised }}>
-      <p style={{ margin: 0, flex: "1 1 200px", lineHeight: leading.body, overflowWrap: "anywhere" }}>{state.notice.words}</p>
+      <p style={{ margin: 0, flex: "1 1 200px", lineHeight: leading.body, overflowWrap: "anywhere" }}>{notice.words}</p>
       {undo !== null && (
-        <Button aria-busy={state.busy || undefined} onClick={() => void covers.undo()}>
+        <Button ref={undoButton} aria-busy={state.busy || undefined} onClick={() => void covers.undo()}>
           {COVER_WORDS.undo}
         </Button>
       )}
