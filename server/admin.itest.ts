@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -20,7 +20,9 @@ import { lockCampaign } from "./campaigns/scope.ts";
 import { DEVELOPMENT_SECRET_KEY, loadConfig } from "./config.ts";
 import { prepareDatabase } from "./db.ts";
 import { makeCertificate, startConnectProxy, startSmtpStub, type Certificate, type ConnectProxy, type SmtpStub } from "./fixtures/smtpStub.ts";
-import { asOwner, insertAccount, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool, Throwaways } from "./itesting.ts";
+import { PIPELINE } from "./images/budget.ts";
+import { storedImagePaths, trashedImagePaths } from "./images/paths.ts";
+import { asOwner, insertAccount, insertImage, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool, Throwaways } from "./itesting.ts";
 import { LogCapture } from "./testing.ts";
 
 /**
@@ -71,8 +73,8 @@ async function admin(args: string[], databaseUrl = db.url, extra: Record<string,
 }
 
 /** The command with `input` on its stdin, as the owner types an answer at its prompt. */
-async function adminTyping(args: string[], input: string): Promise<Run> {
-  const env = { PATH: process.env.PATH ?? "", NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE, PUBLIC_ORIGIN: ORIGIN };
+async function adminTyping(args: string[], input: string, extra: Record<string, string> = {}): Promise<Run> {
+  const env = { PATH: process.env.PATH ?? "", NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE, PUBLIC_ORIGIN: ORIGIN, ...extra };
   const child = spawn(process.execPath, ["server/admin.ts", ...args], { cwd: ROOT, env, stdio: ["pipe", "pipe", "pipe"] });
   let stdout = "";
   let stderr = "";
@@ -575,6 +577,51 @@ describe("delete-account", () => {
     const out = await deleting;
     assert.equal(out.code, 0, out.stderr);
     assert.equal(await count("select 1 from users where id = $1", [doomed.id]), 0);
+  });
+});
+
+describe("the image files a deletion queued", () => {
+  test("delete-account and delete-campaign move them to the image trash once the deletion commits, with their lines (docs/design/m4b-images.md, section 5.10)", async () => {
+    const imageDir = mkdtempSync(path.join(tmpdir(), "hoard-admin-images-"));
+    try {
+      const dm = await insertAccount(pool);
+      const email = `doomed-${randomUUID().slice(0, 8)}@example.com`;
+      canaries.push(email);
+      const doomed = await insertAccount(pool, { email });
+      const id = await seedCampaign(owner, [
+        [dm, "dm"],
+        [doomed, "player"],
+      ]);
+      /** An image seeded as the owner with its three files in place, and where they wait in today's trash. */
+      const image = async (owned: string | null) => {
+        const stored = { campaignId: id, id: await insertImage(owner, { campaign: id, ...(owned ? { owner: owned } : { createdBy: dm }) }), pipeline: PIPELINE, phone: true };
+        const files = storedImagePaths(imageDir, stored);
+        for (const file of [files.full, files.phone!, files.small]) {
+          mkdirSync(path.dirname(file), { recursive: true });
+          writeFileSync(file, "bytes");
+        }
+        return { files: [files.full, files.phone!, files.small], trashed: () => Object.values(trashedImagePaths(imageDir, new Date().toISOString().slice(0, 10), stored)) };
+      };
+      const [hers, theirs] = [await image(doomed), await image(null)];
+      const gone = await adminTyping(["delete-account", email], `${email}\n`, { IMAGE_DIR: imageDir });
+      assert.equal(gone.code, 0, gone.stderr);
+      assert.ok(hers.files.every((file) => !existsSync(file)) && hers.trashed().every((file) => file !== null && existsSync(file)), "her own image's files wait in the trash");
+      assert.ok(theirs.files.every((file) => existsSync(file)), "the DMs' image stays");
+      assert.deepEqual(
+        records(gone.stderr)
+          .filter(({ msg }) => msg === "image files moved")
+          .map(({ campaignId, count: n }) => ({ campaignId, count: n })),
+        [{ campaignId: id, count: 3 }],
+      );
+      await owner.query("update campaigns set name = 'Gone' where id = $1", [id]);
+      const out = await adminTyping(["delete-campaign", id], "Gone\n", { IMAGE_DIR: imageDir });
+      assert.equal(out.code, 0, out.stderr);
+      assert.ok(theirs.files.every((file) => !existsSync(file)) && theirs.trashed().every((file) => file !== null && existsSync(file)), "the campaign's folder moved, merging into the day");
+      assert.equal((await owner.query("select 1 from image_files_gone where campaign_id = $1", [id])).rowCount, 0, "and the queue is empty");
+      assert.ok(!out.stderr.includes(imageDir) && !gone.stderr.includes(imageDir), "no line names a file");
+    } finally {
+      rmSync(imageDir, { recursive: true, force: true });
+    }
   });
 });
 

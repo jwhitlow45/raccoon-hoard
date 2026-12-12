@@ -337,7 +337,7 @@ describe("the cleanup", () => {
       await untimed.close();
     }
     const main = await readFile(new URL("../main.ts", import.meta.url), "utf8");
-    assert.match(main, /buildApp\(\{ config, pool, cleanupTimes: CLEANUP_TIMES \}\)/, "the server passes its cleanup times");
+    assert.match(main, /buildApp\(\{ config, pool, cleanupTimes: CLEANUP_TIMES, orphanTimes: ORPHAN_TIMES \}\)/, "the server passes its cleanup times and the orphan sweep's");
   });
 });
 

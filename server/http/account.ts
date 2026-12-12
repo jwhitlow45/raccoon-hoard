@@ -171,11 +171,13 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
       const sole = await withScope(pool, account, (tx) => onlyDmCampaigns(tx, session.accountId));
       if (sole.length > 0) throw onlyDmRefusal(sole);
       const { epoch } = await checkCurrentPassword(deps, req, session.accountId, password);
+      let campaigns: string[];
       try {
-        await retryIfMemberSetGrew(() =>
+        campaigns = await retryIfMemberSetGrew(() =>
           withScope(pool, account, async (tx) => {
-            await lockForDeletion(tx, session.accountId, () => lockForChange(tx, session, epoch));
+            const locked = await lockForDeletion(tx, session.accountId, () => lockForChange(tx, session, epoch));
             await deleteAccount(tx, session.accountId, { by: "self", log: req.log });
+            return locked;
           }),
         );
       } catch (err) {
@@ -192,6 +194,9 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
       // This process's waiting mail for the account goes now. Another
       // instance's worker finds the account gone before it sends.
       deps.mail?.dropAccount(session.accountId);
+      // The files of its own images, which the cascade queued, go to the image trash, read from the queue now that the
+      // deletion committed (docs/design/m4b-images.md, section 5.10).
+      deps.imageCleanup.moveAfter(campaigns);
       sessions.clearCookie(reply);
       reply.header("clear-site-data", CLEAR_SITE_DATA);
       return reply.code(204).send();

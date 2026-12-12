@@ -23,18 +23,22 @@ const MAIN = fileURLToPath(new URL("./main.ts", import.meta.url));
 let db: Awaited<ReturnType<typeof scratchDatabase>>;
 let pool: pg.Pool;
 let mailDir: string;
+/** The servers' own IMAGE_DIR, since each runs on a scratch database and would treat development's images as no row's. */
+let imageDir: string;
 
 before(async () => {
   db = await scratchDatabase();
   pool = testPool({ connectionString: db.url });
   await prepareTestDatabase(db.url);
   mailDir = mkdtempSync(path.join(tmpdir(), "hoard-boot-mail-"));
+  imageDir = mkdtempSync(path.join(tmpdir(), "hoard-boot-images-"));
 });
 
 after(async () => {
   await pool?.end();
   await db?.drop();
   rmSync(mailDir, { recursive: true, force: true });
+  rmSync(imageDir, { recursive: true, force: true });
 });
 
 function freePort(): Promise<number> {
@@ -57,7 +61,7 @@ async function bootLine(env: Record<string, string> = {}): Promise<Record<string
 /** Boots the server, returns every stdout line up to its `sign-up mode` line, and stops it. */
 async function bootLines(env: Record<string, string> = {}): Promise<Record<string, unknown>[]> {
   const child = spawn(process.execPath, [MAIN], {
-    env: { PATH: process.env.PATH ?? "", NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE, PORT: String(await freePort()), ...env },
+    env: { PATH: process.env.PATH ?? "", NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE, PORT: String(await freePort()), IMAGE_DIR: imageDir, ...env },
     stdio: ["ignore", "pipe", "pipe"],
   });
   const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));

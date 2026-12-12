@@ -1867,7 +1867,12 @@ network that the two stacks share.
   page text stop when the database's disk has under 2 GiB free, and
   uploads stop when `IMAGE_DIR`'s disk has under 2 GiB free, each
   read once in 10 seconds, failing closed when it cannot be read
-  ([disk.ts](../server/disk.ts), [tests](../server/disk.test.ts)).
+  ([disk.ts](../server/disk.ts), [tests](../server/disk.test.ts)). Under
+  that floor each hourly cleanup first deletes the image trash's files
+  that waited 2 hours, so deleted images stop uploads for 2 hours and one
+  cleanup at most
+  ([cleanup tests](../server/images/cleanup.itest.ts),
+  [D-261208-141](design/m4b-images.md#15-decisions)).
   A campaign's history of audience changes has an allowance of its own,
   32 MiB outside every page budget, each change counting 256 bytes and 16
   for each reader it names, and each page keeps its newest 500 changes.
@@ -1988,9 +1993,14 @@ network that the two stacks share.
   to one of them from another page keeps its row with no target, a dead link
   ([schema.sql](../db/schema.sql), [tests](../server/pages/schema.itest.ts)).
   The images of its own budget go with them, their files queued for the
-  trash in the same transaction, and an image it added to the DMs' budget
-  stays, with no maker
-  ([image tests](../server/images/access.itest.ts)).
+  trash in the same transaction and moved there once the deletion has
+  committed, from **Delete account** and the admin command alike, while a
+  deletion whose commit's answer was lost moves nothing until the queue
+  shows it committed, and an image it added to the DMs' budget stays, with
+  no maker
+  ([image tests](../server/images/access.itest.ts),
+  [cleanup.ts](../server/images/cleanup.ts),
+  [cleanup tests](../server/images/cleanup.itest.ts)).
   Campaign content the person wrote stays for the campaign's DMs to keep
   or delete, no longer linked to the account. A
   person who is the only DM of a campaign, a campaign of one included,
@@ -2014,8 +2024,10 @@ network that the two stacks share.
   and the sign-up links that carry them go at once, in one transaction,
   with no trash, and so do its pages with their fields and links, and its
   images, whose folder is queued for the image trash in the same
-  transaction ([page tests](../server/pages/schema.itest.ts),
-  [image tests](../server/images/access.itest.ts)). The server's owner
+  transaction and moved there once the deletion has committed
+  ([page tests](../server/pages/schema.itest.ts),
+  [image tests](../server/images/access.itest.ts),
+  [cleanup tests](../server/images/cleanup.itest.ts)). The server's owner
   deletes one the same way, through the same function, with the admin
   command
   ([deletion.ts](../server/campaigns/deletion.ts),
@@ -2038,7 +2050,23 @@ network that the two stacks share.
   themselves free their seat, and a rejoin after that never brings them
   back. The images of their own budget stay as long as those pages and go
   with the departure's last one, or at a rejoin after a freed seat
-  ([image tests](../server/images/access.itest.ts)). The purge runs hourly
+  ([image tests](../server/images/access.itest.ts),
+  [cleanup tests](../server/images/cleanup.itest.ts)). An image no page
+  uses, a page in the trash counting as a use and a removed cover not, is
+  deleted 48 hours after its last use went, after the purge and under the
+  same lock, so an undo or a device's copy can bring it back meanwhile and
+  a save that names it after that is refused with `image_refused`. A
+  deleted image's files are never removed at once: they move to the image
+  trash once the deletion has committed, read from a queue only a
+  committed deletion fills, and wait there 48 to 72 hours, so a backup
+  taken across the deletion still finds them, and a weekly sweep moves
+  there any file no row names that is more than 24 hours old
+  ([cleanup.ts](../server/images/cleanup.ts),
+  [trash.ts](../server/images/trash.ts),
+  [cleanup tests](../server/images/cleanup.itest.ts),
+  [trash tests](../server/images/trash.test.ts),
+  [D-261208-122](design/m4b-images.md#15-decisions),
+  [D-261208-127](design/m4b-images.md#15-decisions)). The purge runs hourly
   and a minute after each start, one campaign a transaction under that
   campaign's lock, so it never meets a page write in flight, and its
   functions, the image cleanup's included, answer and change nothing for
@@ -2270,7 +2298,8 @@ operator:
   list kept to the hosts the server uses, and the three host firewall
   rules for its bridge while fetch by address is on
   ([operations.md](operations.md#images-by-address)).
-- **Quotas** set for the server's disk.
+- **Quotas** set for the server's disk, which docs/operations.md sums for
+  images and their trash ([operations.md](operations.md#images)).
 - **Backups**, with every copy that leaves the server encrypted, and a
   restore tested.
 - **The latest release**, since only it receives security fixes.

@@ -24,6 +24,14 @@ owner, then logs in as the app's own role (`DATABASE_APP_ROLE`, by default
 `<database>_app`), so there is no migration step. See
 [operations.md](operations.md#the-databases-logins) for the role.
 
+Images live in `data/images` under the app's folder unless `IMAGE_DIR` says
+otherwise, and that folder belongs to one database. The server's orphan
+sweep, an hour after each start and then weekly, moves to the image trash
+the files there that no row of its own database names, and the hourly
+cleanup empties the trash, so a server pointed at another database, such as
+a branch's or a test's, needs an `IMAGE_DIR` of its own. The browser tests
+and the boot test give each server a fresh one.
+
 The ports differ from RaccoonVTT's, so both apps can run on one machine.
 Postgres listens on 5436, not the usual 5432 or RaccoonVTT's 5434, and
 `HOARD_DB_PORT` overrides it. The API server listens on 3010 and Vite on

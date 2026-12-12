@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, type Page } from "playwright-core";
@@ -24,6 +25,8 @@ export const SHOT_DIR = process.env.E2E_SCREENSHOT_DIR ?? "test-results/e2e-scre
 
 export type Server = {
   origin: string;
+  /** The server's own IMAGE_DIR, made for it and removed when it stops. */
+  imageDir: string;
   /** Everything the process printed, for a failure message. */
   output(): string;
   /** SIGTERM, then wait for the graceful shutdown to exit. */
@@ -35,20 +38,24 @@ export type Server = {
  * for /healthz. It runs in development so the server takes a plain HTTP
  * origin, the address the browser opens. `env` adds settings, such as
  * DEV_MAIL_DIR for a server with email. Its app role is the tests' shared
- * one, so no run leaves a role behind for the database it is given.
+ * one, so no run leaves a role behind for the database it is given, and its
+ * IMAGE_DIR is its own (`newImageDir()`), removed once the process exits.
  */
 export async function startServer(opts: { port: number; databaseUrl: string; env?: Record<string, string> }): Promise<Server> {
   if (!existsSync(path.join(ROOT, "dist", "index.html"))) throw new Error("dist/ has no build: run `pnpm build` first (`pnpm test:e2e` does)");
   const origin = `http://localhost:${opts.port}`;
-  const child: ChildProcess = spawn(process.execPath, ["server/main.ts"], {
-    cwd: ROOT,
-    env: { ...process.env, NODE_ENV: "development", PORT: String(opts.port), HOST: "127.0.0.1", PUBLIC_ORIGIN: origin, DATABASE_URL: opts.databaseUrl, DATABASE_APP_ROLE: TEST_APP_ROLE, ...opts.env },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  const imageDir = newImageDir();
+  let child: ChildProcess;
+  try {
+    child = spawn(process.execPath, ["server/main.ts"], { cwd: ROOT, env: serverEnv(opts, imageDir), stdio: ["ignore", "pipe", "pipe"] });
+  } catch (err) {
+    rmSync(imageDir, { recursive: true, force: true });
+    throw err;
+  }
   let out = "";
   child.stdout?.on("data", (b: Buffer) => (out += b.toString("utf8")));
   child.stderr?.on("data", (b: Buffer) => (out += b.toString("utf8")));
-  const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
+  const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code))).finally(() => rmSync(imageDir, { recursive: true, force: true }));
   let alive = true;
   void exited.then(() => (alive = false));
 
@@ -70,6 +77,7 @@ export async function startServer(opts: { port: number; databaseUrl: string; env
 
   return {
     origin,
+    imageDir,
     output: () => out,
     async stop() {
       if (!alive) return exited;
@@ -79,6 +87,34 @@ export async function startServer(opts: { port: number; databaseUrl: string; env
       clearTimeout(timer);
       return code;
     },
+  };
+}
+
+/**
+ * A fresh IMAGE_DIR for one browser test's server, owner only, outside the
+ * repository. A server's hourly cleanup and orphan sweep move to the trash
+ * the files under its IMAGE_DIR that no row of its own database names, so a
+ * test's server, on a database of its own, never shares development's
+ * folder, or another server's (docs/design/m4b-images.md, commit 5's As
+ * built).
+ */
+export function newImageDir(): string {
+  return mkdtempSync(path.join(tmpdir(), "hoard-e2e-images-"));
+}
+
+/** The environment a test's server starts with: development's settings, its port, its database and its own IMAGE_DIR, then `opts.env`. */
+export function serverEnv(opts: { port: number; databaseUrl: string; env?: Record<string, string> }, imageDir: string): NodeJS.ProcessEnv {
+  const origin = `http://localhost:${opts.port}`;
+  return {
+    ...process.env,
+    NODE_ENV: "development",
+    PORT: String(opts.port),
+    HOST: "127.0.0.1",
+    PUBLIC_ORIGIN: origin,
+    DATABASE_URL: opts.databaseUrl,
+    DATABASE_APP_ROLE: TEST_APP_ROLE,
+    IMAGE_DIR: imageDir,
+    ...opts.env,
   };
 }
 

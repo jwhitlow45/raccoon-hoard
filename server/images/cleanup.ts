@@ -1,0 +1,358 @@
+import type { Dirent } from "node:fs";
+import { readdir, rmdir, stat } from "node:fs/promises";
+import { join } from "node:path";
+import type { FastifyBaseLogger } from "fastify";
+import type pg from "pg";
+import type { ImageSize } from "#shared/images.ts";
+import { withTx } from "../auth/tx.ts";
+import { FREE_DISK_FLOOR, hasFreeDisk, type MeasureDisk } from "../disk.ts";
+import { purgePages } from "../pages/purge.ts";
+import {
+  campaignFolder,
+  imageFolder,
+  isImageId,
+  readImageFileName,
+  storedImageFile,
+  storedImagePaths,
+  trashedCampaignFolder,
+  trashedImageFile,
+  trashedImagePaths,
+  type ImageFile,
+} from "./paths.ts";
+import { emptyTrashEarly, moveFile, moveFolder, purgeTrash, trashDay } from "./trash.ts";
+
+/*
+ * The cleanup of images (docs/design/m4b-images.md, section 5.10,
+ * D-261208-122). Every part runs with no scope as the app's role, through
+ * the definers the role alone may call, and each answers nothing to a
+ * caller in a scope.
+ *
+ * - **The sweep:** an image no page has used for 48 hours is deleted, at
+ *   most 1,000 a call of `hoard_sweep_images()`, each call a transaction
+ *   of its own under the campaign's lock taken exclusively, after the
+ *   campaign's page purge in the hourly cleanup.
+ * - **The mover:** no file moves on a deletion's word. The delete triggers
+ *   queue an image's files, or a deleted campaign's folder, in the
+ *   deleting transaction, so only a deletion that committed leaves a row,
+ *   and the mover reads the queue itself (`hoard_files_gone()`), moves
+ *   each file to the trash and then deletes the rows it moved
+ *   (`hoard_files_moved()`). It runs after each sweep, purge, account
+ *   deletion and campaign deletion, and so in each hourly cleanup, for
+ *   every campaign the purge names, a campaign with files queued among
+ *   them. A deletion whose commit's answer was lost, and a sweep or purge
+ *   that failed, move nothing then: the next hourly cleanup reads the
+ *   queue and moves what committed.
+ * - **The trash** (server/images/trash.ts): days deleted 48 hours after
+ *   they end, and under IMAGE_DIR's 2 GiB floor, files that waited 2 hours
+ *   first.
+ * - **Orphans:** weekly and an hour after each start, files under
+ *   `campaigns/` that no row names and that are more than 24 hours old
+ *   move to the trash, so a file whose row never committed, or whose
+ *   deletion committed while the server was stopped, goes, while an upload
+ *   whose files are placed and whose row is still to commit, or whose
+ *   commit's answer was lost, is never touched.
+ *
+ * A failure is logged with its code alone, never its message, which for a
+ * file names the file (section 9), and the next run tries again.
+ */
+
+/** What the cleanup writes its lines to. */
+export type CleanupLog = Pick<FastifyBaseLogger, "info" | "warn">;
+
+/** The most images one call of `hoard_sweep_images()` deletes, and files `hoard_files_gone()` answers (section 5.10). */
+export const CLEANUP_BATCH = 1_000;
+
+/** How old a file no row names must be before the orphan sweep moves it (section 5.10). */
+export const ORPHAN_AGE_MS = 24 * 3_600_000;
+
+/** When the orphan sweep runs: an hour after each start, then weekly (section 5.10). */
+export const ORPHAN_TIMES = { afterBootMs: 3_600_000, everyMs: 7 * 24 * 3_600_000 } as const;
+
+/** A campaign folder's two-character folders, one for each start of an image ID. */
+const PREFIX = /^[0-9a-f]{2}$/;
+
+/** A failure's code for a log line: a file's error code or a database's SQLSTATE, never a message, which can name a file. */
+function codeOf(err: unknown): string {
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === "string" ? code : "unknown";
+}
+
+function chunks<T>(items: readonly T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
+
+async function listFolder(folder: string): Promise<Dirent[]> {
+  try {
+    return await readdir(folder, { withFileTypes: true });
+  } catch (err) {
+    if (codeOf(err) === "ENOENT" || codeOf(err) === "ENOTDIR") return [];
+    throw err;
+  }
+}
+
+type Queued = { image_id: string | null; pipeline: number | null; phone: boolean | null };
+
+export type ImageCleanupOptions = {
+  pool: pg.Pool;
+  /** IMAGE_DIR. */
+  dir: string;
+  log: CleanupLog;
+  /** How the floor reads IMAGE_DIR's disk. Unset, `statfs()`. Tests pass a stand-in. */
+  measureDisk?: MeasureDisk;
+  /** The clock the trash, its days and the orphans' age read. Tests move it. */
+  now?: () => number;
+};
+
+/** The image cleanup's parts, shared by the hourly cleanup, the deletions' routes, the orphan sweep and the admin command. */
+export class ImageCleanup {
+  readonly #pool: pg.Pool;
+  readonly #dir: string;
+  readonly #log: CleanupLog;
+  readonly #measure: MeasureDisk | undefined;
+  readonly #now: () => number;
+  readonly #pending = new Set<Promise<void>>();
+  #hourly: Promise<void> | null = null;
+  #orphans: Promise<number> | null = null;
+
+  constructor(opts: ImageCleanupOptions) {
+    this.#pool = opts.pool;
+    this.#dir = opts.dir;
+    this.#log = opts.log;
+    this.#measure = opts.measureDisk;
+    this.#now = opts.now ?? Date.now;
+  }
+
+  /**
+   * The hourly cleanup's share: under the disk floor the trash that waited
+   * 2 hours first, then each campaign the purge names, its pages purged,
+   * its unused images swept and the files its deletions left moved, and
+   * last the trash's days past their 48 hours. One run at a time: a call
+   * while one runs answers that run. It never fails, since each part logs
+   * its own failure.
+   */
+  hourly(): Promise<void> {
+    this.#hourly ??= this.#hourlyRun().finally(() => {
+      this.#hourly = null;
+    });
+    return this.#hourly;
+  }
+
+  async #hourlyRun(): Promise<void> {
+    await this.#emptyEarlyUnderFloor();
+    try {
+      await purgePages(this.#pool, this.#log, async (campaignId, purged) => {
+        const swept = await this.sweep(campaignId);
+        // A purge or sweep that failed, a lost commit's answer among them, moves nothing now: the next run reads the queue.
+        if (purged && swept) await this.#moveLogged(campaignId);
+      });
+    } catch (err) {
+      // The purge's list of campaigns failed, as the whole hourly cleanup's line names it, and the trash still runs.
+      this.#log.warn({ err }, "hourly cleanup failed");
+    }
+    try {
+      const days = await purgeTrash(this.#dir, this.#now());
+      if (days.length > 0) this.#log.info({ days: days.length }, "image trash emptied");
+    } catch (err) {
+      this.#log.warn({ code: codeOf(err) }, "image trash failed");
+    }
+  }
+
+  /** Empties the trash that waited 2 hours, when IMAGE_DIR's disk is under the floor. A reading that fails empties nothing early. */
+  async #emptyEarlyUnderFloor(): Promise<void> {
+    let short: boolean;
+    try {
+      short = !(await hasFreeDisk(this.#dir, FREE_DISK_FLOOR, this.#measure));
+    } catch {
+      return;
+    }
+    if (!short) return;
+    try {
+      const days = await emptyTrashEarly(this.#dir, this.#now());
+      if (days.length > 0) this.#log.warn({ days: days.length }, "image trash emptied early");
+    } catch (err) {
+      this.#log.warn({ code: codeOf(err) }, "image trash failed");
+    }
+  }
+
+  /**
+   * Sweeps one campaign's images unused for 48 hours, a call at a time,
+   * calling again while a call is full, and writes `images swept` with the
+   * count and the counted bytes. Whether every call committed: a failure,
+   * a lost commit's answer among them, writes `image sweep failed`.
+   */
+  async sweep(campaignId: string): Promise<boolean> {
+    let count = 0;
+    let bytes = 0;
+    let ok = true;
+    try {
+      for (;;) {
+        const swept = await withTx(this.#pool, async (tx) => (await tx.query<{ bytes: number }>("select bytes from hoard_sweep_images($1)", [campaignId])).rows);
+        count += swept.length;
+        bytes += swept.reduce((sum, row) => sum + row.bytes, 0);
+        if (swept.length < CLEANUP_BATCH) break;
+      }
+    } catch (err) {
+      ok = false;
+      this.#log.warn({ err, campaignId }, "image sweep failed");
+    }
+    if (count > 0) this.#log.info({ campaignId, count, bytes }, "images swept");
+    return ok;
+  }
+
+  /**
+   * The mover for one campaign: the files its committed deletions queued,
+   * a deleted campaign's folder first, each moved to today's trash under
+   * its own path, then their rows deleted, a batch at a time. A file
+   * already gone from its place counts as moved, so a run cut off midway
+   * finishes on the next. Writes `image files moved` with the files it
+   * moved, and answers them. A failure throws, leaving the batch's rows.
+   */
+  async move(campaignId: string): Promise<number> {
+    let moved = 0;
+    try {
+      for (;;) {
+        const { rows } = await this.#pool.query<Queued>("select image_id, pipeline, phone from hoard_files_gone($1)", [campaignId]);
+        if (rows.length === 0) break;
+        const at = new Date(this.#now());
+        const day = trashDay(at);
+        const images: string[] = [];
+        let folder = false;
+        for (const row of rows) {
+          if (row.image_id === null) {
+            moved += await moveFolder(campaignFolder(this.#dir, campaignId), trashedCampaignFolder(this.#dir, day, campaignId), at);
+            folder = true;
+            continue;
+          }
+          const image = { campaignId, id: row.image_id, pipeline: row.pipeline ?? 0, phone: row.phone === true };
+          const [from, to] = [storedImagePaths(this.#dir, image), trashedImagePaths(this.#dir, day, image)];
+          for (const [source, target] of [
+            [from.full, to.full],
+            [from.phone, to.phone],
+            [from.small, to.small],
+          ] as const) {
+            if (source !== null && target !== null && (await moveFile(source, target, at))) moved++;
+          }
+          images.push(row.image_id);
+        }
+        let settled = 0;
+        if (folder) settled += (await this.#pool.query<{ n: number }>("select hoard_files_moved($1, null) as n", [campaignId])).rows[0]?.n ?? 0;
+        if (images.length > 0) settled += (await this.#pool.query<{ n: number }>("select hoard_files_moved($1, $2::uuid[]) as n", [campaignId, images])).rows[0]?.n ?? 0;
+        // A full batch reads the queue again, unless no row of it went, which would read the same rows for ever.
+        if (rows.length < CLEANUP_BATCH || settled === 0) break;
+      }
+    } finally {
+      if (moved > 0) this.#log.info({ campaignId, count: moved }, "image files moved");
+    }
+    return moved;
+  }
+
+  async #moveLogged(campaignId: string): Promise<void> {
+    try {
+      await this.move(campaignId);
+    } catch (err) {
+      this.#log.warn({ campaignId, code: codeOf(err) }, "image move failed");
+    }
+  }
+
+  /** The mover for each campaign a committed deletion named, one at a time in ID order, each failure logged. */
+  async afterDeletion(campaignIds: readonly string[]): Promise<void> {
+    for (const id of [...new Set(campaignIds)].sort()) await this.#moveLogged(id);
+  }
+
+  /** `afterDeletion()` without waiting, for a route that answers once its deletion commits. `settled()` waits for it. */
+  moveAfter(campaignIds: readonly string[]): void {
+    const run = this.afterDeletion(campaignIds).finally(() => this.#pending.delete(run));
+    this.#pending.add(run);
+  }
+
+  /** Resolves once every move `moveAfter()` started, and any hourly run or orphan sweep in flight, has ended. */
+  async settled(): Promise<void> {
+    await Promise.allSettled([...this.#pending, this.#hourly, this.#orphans]);
+  }
+
+  /**
+   * The orphan sweep: each campaign folder listed, the IDs that still have
+   * rows asked of `hoard_campaign_rows()` and `hoard_image_rows()`, and
+   * every file the server writes that no row names and that is more than
+   * 24 hours old moved to the trash under its own path. A deleted
+   * campaign's folder goes once nothing younger is left in it. Names the
+   * server never writes are left alone. Writes `image files cleaned` with
+   * the files it moved, and answers them. One run at a time, and it never
+   * fails, since it logs its own failure.
+   */
+  orphans(): Promise<number> {
+    this.#orphans ??= this.#orphansRun().finally(() => {
+      this.#orphans = null;
+    });
+    return this.#orphans;
+  }
+
+  async #orphansRun(): Promise<number> {
+    let cleaned = 0;
+    try {
+      const names = (await listFolder(imageFolder(this.#dir, "campaigns")))
+        .filter((entry) => entry.isDirectory() && isImageId(entry.name))
+        .map((entry) => entry.name)
+        .sort();
+      const live = new Set<string>();
+      for (const ids of chunks(names, CLEANUP_BATCH)) {
+        const { rows } = await this.#pool.query<{ id: string }>("select r as id from hoard_campaign_rows($1::uuid[]) r", [ids]);
+        for (const row of rows) live.add(row.id);
+      }
+      const now = this.#now();
+      for (const campaignId of names) cleaned += await this.#cleanCampaign(campaignId, live.has(campaignId), now);
+    } catch (err) {
+      this.#log.warn({ code: codeOf(err) }, "image orphan sweep failed");
+    }
+    if (cleaned > 0) this.#log.info({ count: cleaned }, "image files cleaned");
+    return cleaned;
+  }
+
+  /** One campaign folder's orphans moved, and the folder of a deleted campaign removed once they leave it empty. */
+  async #cleanCampaign(campaignId: string, live: boolean, now: number): Promise<number> {
+    const folder = campaignFolder(this.#dir, campaignId);
+    const before = now - ORPHAN_AGE_MS;
+    const old: Array<ImageFile & { size: ImageSize }> = [];
+    const prefixes = (await listFolder(folder)).filter((entry) => entry.isDirectory() && PREFIX.test(entry.name)).map((entry) => entry.name);
+    for (const prefix of prefixes) {
+      for (const entry of await listFolder(join(folder, prefix))) {
+        const named = entry.isFile() ? readImageFileName(entry.name) : null;
+        if (named === null || named.id.slice(0, 2) !== prefix) continue;
+        const file = { campaignId, id: named.id, pipeline: named.pipeline, size: named.size };
+        const modified = await stat(storedImageFile(this.#dir, file, file.size)).then(
+          (s) => s.mtimeMs,
+          () => null,
+        );
+        if (modified !== null && modified < before) old.push(file);
+      }
+    }
+    let orphans = old;
+    if (live && old.length > 0) {
+      const named = new Set<string>();
+      for (const ids of chunks([...new Set(old.map((file) => file.id))], CLEANUP_BATCH)) {
+        const { rows } = await this.#pool.query<{ id: string }>("select r as id from hoard_image_rows($1, $2::uuid[]) r", [campaignId, ids]);
+        for (const row of rows) named.add(row.id);
+      }
+      orphans = old.filter((file) => !named.has(file.id));
+    }
+    const at = new Date(now);
+    const day = trashDay(at);
+    let moved = 0;
+    for (const file of orphans) {
+      if (await moveFile(storedImageFile(this.#dir, file, file.size), trashedImageFile(this.#dir, day, file, file.size), at)) moved++;
+    }
+    // A live campaign's empty folders stay, since an upload makes its folder and then renames a file into it.
+    if (!live) {
+      for (const prefix of prefixes) await rmdir(join(folder, prefix)).catch(() => undefined);
+      await rmdir(folder).catch(() => undefined);
+    }
+    return moved;
+  }
+
+  /** Waits for what runs, as the app closes, before its pool ends. */
+  async close(): Promise<void> {
+    await this.settled();
+  }
+}

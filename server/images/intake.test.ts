@@ -148,6 +148,31 @@ describe("a start's image folder", () => {
     assert.ok(!existsSync(emptyTmp), "an empty folder goes");
   });
 
+  test("a start racing another instance's first upload after a long idle leaves the upload whole (section 12's Cleanup row)", async () => {
+    const root = join(dir, "race");
+    const idle = randomUUID();
+    // The idle instance's folder is empty, as every upload it took is long done, so another start removes it.
+    await prepareImageDir(root, idle);
+    const body = join(instanceTmpDir(root, idle), "intake-first");
+    let starts = 0;
+    // The other instance starts between the idle one making its folder again and opening its file in it.
+    const handle = await openIntakeFile(body, {
+      mkdir: (async (p: string, o: unknown) => {
+        const made = await mkdir(p, o as Parameters<typeof mkdir>[1]);
+        if (starts++ === 0) {
+          await prepareImageDir(root, randomUUID());
+          assert.ok(!existsSync(instanceTmpDir(root, idle)), "the start removed the empty folder");
+        }
+        return made;
+      }) as typeof mkdir,
+      open,
+    });
+    await handle.writeFile("the whole upload");
+    await handle.close();
+    await prepareImageDir(root, randomUUID());
+    assert.equal(readFileSync(body, "utf8"), "the whole upload", "and a later start leaves the young file whole");
+  });
+
   test("a folder the server cannot write stops the start with words naming the setting", { skip: process.getuid?.() === 0 }, async () => {
     const locked = join(dir, "locked");
     mkdirSync(locked);

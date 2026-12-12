@@ -3,7 +3,22 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { imageFolder, imagePath, instanceTmpDir, readableImage, storedImagePaths, tempFile } from "./paths.ts";
+import {
+  campaignFolder,
+  imageFolder,
+  imagePath,
+  instanceTmpDir,
+  isTrashDay,
+  readableImage,
+  readImageFileName,
+  storedImageFile,
+  storedImagePaths,
+  tempFile,
+  trashDayFolder,
+  trashedCampaignFolder,
+  trashedImageFile,
+  trashedImagePaths,
+} from "./paths.ts";
 
 /*
  * Every path under IMAGE_DIR (docs/design/m4b-images.md, sections 1 and
@@ -12,18 +27,22 @@ import { imageFolder, imagePath, instanceTmpDir, readableImage, storedImagePaths
  * server but server/images/paths.ts that builds a path under `campaigns/`
  * or `trash/`, another any file but server/images/serve.ts that opens one
  * there for reading, so a new route cannot serve a file without a row read
- * under I, and the third any file but the three that place, sweep and name
- * the files that calls `storedImagePaths()` or `imageFolder()` at all,
- * which no rule of reading need then follow (SEC-5). The intake and the
- * decoder child read their own `tmp/` files, which no rule touches.
+ * under I, and the third any file but the five that place, sweep, move and
+ * name the files that calls a function finding a stored file at all,
+ * `storedImagePaths()`, `imageFolder()` and the trash's and the orphan
+ * sweep's own, which no rule of reading need then follow (SEC-5). The
+ * intake and the decoder child read their own `tmp/` files, which no rule
+ * touches.
  */
 
 const SERVER = fileURLToPath(new URL("..", import.meta.url));
 const PATHS = path.join(SERVER, "images", "paths.ts");
 const SERVE = path.join(SERVER, "images", "serve.ts");
 const PROJECTION = path.join(SERVER, "pages", "project.ts");
-/** The files that place, sweep and name an image's files, the only ones that may find a stored file without a row read under I. */
-const PLACERS = ["paths.ts", "store.ts", "upload.ts"].map((name) => path.join(SERVER, "images", name));
+/** The files that place, sweep, move and name an image's files, the only ones that may find a stored file without a row read under I. */
+const PLACERS = ["paths.ts", "store.ts", "upload.ts", "cleanup.ts", "trash.ts"].map((name) => path.join(SERVER, "images", name));
+/** Every function of paths.ts that finds a stored file or a folder of them without a row read under I. */
+const FINDS = /\b(storedImagePaths|storedImageFile|imageFolder|campaignFolder|trashDayFolder|trashedImagePaths|trashedImageFile|trashedCampaignFolder)\s*\(/;
 /** Sources that only the tests load: the twins' fixtures, the test helpers and the Linux probe. */
 const TEST_ONLY = [path.join(SERVER, "fixtures") + path.sep, path.join(SERVER, "testing.ts"), path.join(SERVER, "itesting.ts"), path.join(SERVER, "images", "testing.ts"), path.join(SERVER, "images", "probe.ts")];
 const testOnly = (file: string) => TEST_ONLY.some((p) => (p.endsWith(path.sep) ? file.startsWith(p) : file === p));
@@ -53,6 +72,34 @@ describe("image paths", () => {
     assert.equal(imageFolder("/d", "trash"), "/d/trash");
   });
 
+  test("the trash keeps each file at its own path below its UTC day, and a campaign's folder the same way", () => {
+    const image = { campaignId: C, id: I, pipeline: 2, phone: true };
+    assert.equal(campaignFolder("/d", C), `/d/campaigns/${C}`);
+    assert.equal(trashDayFolder("/d", "2026-12-12"), "/d/trash/2026-12-12");
+    assert.deepEqual(trashedImagePaths("/d", "2026-12-12", image), {
+      full: `/d/trash/2026-12-12/campaigns/${C}/22/${I}-full-v2.webp`,
+      phone: `/d/trash/2026-12-12/campaigns/${C}/22/${I}-phone-v2.webp`,
+      small: `/d/trash/2026-12-12/campaigns/${C}/22/${I}-small-v2.webp`,
+    });
+    assert.equal(trashedImagePaths("/d", "2026-12-12", { ...image, phone: false }).phone, null);
+    assert.equal(trashedCampaignFolder("/d", "2026-12-12", C), `/d/trash/2026-12-12/campaigns/${C}`);
+    for (const size of ["full", "phone", "small"] as const) {
+      assert.equal(storedImageFile("/d", image, size), storedImagePaths("/d", image)[size]);
+      assert.equal(trashedImageFile("/d", "2026-12-12", image, size), trashedImagePaths("/d", "2026-12-12", image)[size]);
+      assert.equal(trashedImageFile("/d", "2026-12-12", image, size).slice("/d/trash/2026-12-12".length), storedImageFile("/d", image, size).slice("/d".length), "the same path below the day");
+    }
+  });
+
+  test("a name the orphan sweep reads is only one the server writes", () => {
+    assert.deepEqual(readImageFileName(`${I}-full-v2.webp`), { id: I, size: "full", pipeline: 2 });
+    assert.deepEqual(readImageFileName(`${I}-small-v999.webp`), { id: I, size: "small", pipeline: 999 });
+    for (const name of [`${I}-full-v0.webp`, `${I}-full-v1000.webp`, `${I}-thumb-v2.webp`, `${I.toUpperCase()}-full-v2.webp`, `${I}-full-v2.webp.part`, `${I}-full-v2.png`, `x${I}-full-v2.webp`, "notes.txt", ""]) {
+      assert.equal(readImageFileName(name), null, name);
+    }
+    for (const day of ["2026-12-12", "2024-02-29", "1999-01-01"]) assert.equal(isTrashDay(day), true, day);
+    for (const day of ["2026-02-30", "2023-02-29", "2026-13-01", "2026-1-01", "20261212", "2026-12-12x", "../2026-12-12", ""]) assert.equal(isTrashDay(day), false, day);
+  });
+
   test("every part is checked before it is joined", () => {
     for (const bad of ["../../etc", `${C.toUpperCase()}`, "", `${C}/x`, "not-a-uuid", `${C} `]) {
       assert.throws(() => storedImagePaths("/d", { campaignId: bad, id: I, pipeline: 1, phone: false }), /UUID/, bad);
@@ -64,6 +111,16 @@ describe("image paths", () => {
     const readable = readableImage({ campaignId: C, id: I, pipeline: 1, phone: true });
     for (const size of ["../../x", "thumb", "SMALL", "small ", "original", ""]) assert.throws(() => imagePath("/d", readable, size as "full"), /size/, size);
     assert.throws(() => imageFolder("/d", "../x" as "tmp"), /folder/);
+    for (const bad of ["../../etc", C.toUpperCase(), "", `${C}/x`]) {
+      assert.throws(() => campaignFolder("/d", bad), /UUID/, bad);
+      assert.throws(() => trashedCampaignFolder("/d", "2026-12-12", bad), /UUID/, bad);
+      assert.throws(() => trashedImagePaths("/d", "2026-12-12", { campaignId: C, id: bad, pipeline: 1, phone: false }), /UUID/, bad);
+    }
+    for (const day of ["../..", "2026-02-30", "", "2026-12-12/../x"]) {
+      assert.throws(() => trashDayFolder("/d", day), /trash day/, day);
+      assert.throws(() => trashedImageFile("/d", day, { campaignId: C, id: I, pipeline: 1 }, "full"), /trash day/, day);
+    }
+    assert.throws(() => storedImageFile("/d", { campaignId: C, id: I, pipeline: 1 }, "../x" as "full"), /size/);
   });
 });
 
@@ -110,7 +167,7 @@ export function readsImageFile(text: string): string | null {
   if (/\bimagePath\s*\(/.test(body)) return "builds a read's path";
   // fs's open called as a function, not a method of the same name, and sharp, which reads the file it is given.
   const reads = /\b(createReadStream|readFile|readFileSync|openSync|copyFile|copyFileSync)\b|\bsharp\s*\(|(?:\bawait\s+|=\s*|\bfs\.|\bpromises\.)open\s*\(/.test(body);
-  if (reads && /\b(storedImagePaths|imageFolder)\s*\(/.test(body)) return "opens a file it found under IMAGE_DIR";
+  if (reads && FINDS.test(body)) return "opens a file it found under IMAGE_DIR";
   return null;
 }
 
@@ -134,10 +191,10 @@ describe("the image paths' sources", () => {
     assert.notEqual(readsImageFile(readFileSync(SERVE, "utf8")), null, "serve.ts's own read is what the rule catches");
   });
 
-  test("no file of the server but paths.ts, store.ts and upload.ts finds a stored file, whatever it then does with it", () => {
+  test("no file of the server but paths.ts, store.ts, upload.ts, cleanup.ts and trash.ts finds a stored file, whatever it then does with it", () => {
     const files = sources(SERVER);
     for (const file of PLACERS) assert.ok(files.includes(file), path.relative(SERVER, file));
-    const finders = files.filter((file) => !testOnly(file) && /\b(storedImagePaths|imageFolder)\s*\(/.test(code(readFileSync(file, "utf8"))));
+    const finders = files.filter((file) => !testOnly(file) && FINDS.test(code(readFileSync(file, "utf8"))));
     assert.deepEqual(finders.sort(), [...PLACERS].sort());
   });
 
@@ -168,6 +225,9 @@ describe("the image paths' sources", () => {
     assert.notEqual(readsImageFile("const meta = await sharp(storedImagePaths(dir, row).full).metadata()"), null);
     assert.notEqual(readsImageFile("const { full } = storedImagePaths(dir, row); await copyFile(full, out)"), null);
     assert.notEqual(readsImageFile("copyFileSync(join(imageFolder(dir, 'trash'), name), out)"), null);
+    assert.notEqual(readsImageFile("const s = createReadStream(trashedImageFile(dir, day, row, 'full'))"), null);
+    assert.notEqual(readsImageFile("await readFile(join(campaignFolder(dir, c), name))"), null);
+    assert.equal(readsImageFile("await rename(storedImageFile(dir, row, 'full'), trashedImageFile(dir, day, row, 'full'))"), null);
     assert.equal(readsImageFile("const { full } = storedImagePaths(dir, row); await rename(tmp, full)"), null);
     assert.equal(readsImageFile("const file = await open(job.input, 'r')"), null);
     assert.equal(readsImageFile("const images = await Images.open(opts); await mkdir(imageFolder(dir, 'trash'))"), null);

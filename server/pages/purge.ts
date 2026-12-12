@@ -13,7 +13,10 @@ import { withTx } from "../auth/tx.ts";
  * `hoard_purge_campaign()` purges one of them in a transaction of its own,
  * under that campaign's lock taken exclusively before any row, so the
  * purge never holds two campaigns' locks, and no page mutation of that
- * campaign is in flight meanwhile (OPUS-22, M3-ASTRA-07, SEC-06).
+ * campaign is in flight meanwhile (OPUS-22, M3-ASTRA-07, SEC-06). Since
+ * milestone 4b it also names the campaigns with an image unused for 48
+ * hours or image files queued for the trash, which server/images/cleanup.ts
+ * sweeps and moves after each campaign's purge.
  */
 
 /** The most pages and detached link rows one call purges. A call that fills either is followed by another (M3-ASTRA-12, SEC-13). */
@@ -24,13 +27,21 @@ export const PURGE_BATCH = { pages: 1_000, links: 5_000 } as const;
  * calls again for a campaign while a call filled either batch. Each
  * campaign with pages purged gets one `pages purged` line with its count,
  * once its last call commits. A campaign that fails is logged and left to
- * the next run, and the rest go on. The pages purged in all.
+ * the next run, and the rest go on. After each campaign, `then` runs with
+ * whether its purge succeeded, which the image cleanup uses to sweep the
+ * campaign's unused images and move the files its deletions left
+ * (docs/design/m4b-images.md, section 5.10). The pages purged in all.
  */
-export async function purgePages(pool: pg.Pool, log: Pick<FastifyBaseLogger, "info" | "warn">): Promise<number> {
+export async function purgePages(
+  pool: pg.Pool,
+  log: Pick<FastifyBaseLogger, "info" | "warn">,
+  then?: (campaignId: string, purged: boolean) => Promise<void>,
+): Promise<number> {
   const { rows } = await pool.query<{ id: string }>("select c as id from hoard_purge_due() as c");
   let total = 0;
   for (const { id } of rows) {
     let count = 0;
+    let purged = true;
     try {
       for (;;) {
         const batch = await withTx(pool, async (tx) => {
@@ -41,10 +52,12 @@ export async function purgePages(pool: pg.Pool, log: Pick<FastifyBaseLogger, "in
         if (batch.pages < PURGE_BATCH.pages && batch.links < PURGE_BATCH.links) break;
       }
     } catch (err) {
+      purged = false;
       log.warn({ err, campaignId: id }, "page purge failed");
     }
     if (count > 0) log.info({ campaignId: id, count }, "pages purged");
     total += count;
+    if (then) await then(id, purged);
   }
   return total;
 }

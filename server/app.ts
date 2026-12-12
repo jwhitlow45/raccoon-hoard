@@ -31,9 +31,9 @@ import { registerDeadCookieClear, registerSessionRoutes } from "./http/sessions.
 import { registerSignInRoutes } from "./http/signIn.ts";
 import { registerSignUpRoutes } from "./http/signUp.ts";
 import { registerStatic } from "./http/static.ts";
+import { ImageCleanup } from "./images/cleanup.ts";
 import { Images, type ImagesOptions } from "./images/upload.ts";
 import { loggerOptions, type LogDestination } from "./log.ts";
-import { purgePages } from "./pages/purge.ts";
 import { MailQueue } from "./mail/queue.ts";
 import { createMailTransport, type MailTransport } from "./mail/transport.ts";
 
@@ -80,6 +80,15 @@ export type AppDeps = {
    */
   cleanupTimes?: { afterBootMs: number; everyMs: number };
   /**
+   * When the orphan sweep of image files runs (docs/design/m4b-images.md,
+   * section 5.10): once `afterBootMs` after the build, then every `everyMs`,
+   * as the server passes `ORPHAN_TIMES`. Unset, it never runs, so no
+   * test's app, whose IMAGE_DIR may be development's own folder, moves
+   * files that the test's scratch database names no row for. A test of
+   * the sweep passes the times it needs with a folder of its own.
+   */
+  orphanTimes?: { afterBootMs: number; everyMs: number };
+  /**
    * The image service's parts (docs/design/m4b-images.md): its decoder,
    * slots, hourly counts, body limits and clock. Unset, the server's own.
    * Tests pass a decoder they drive, shorter limits or a clock they move.
@@ -110,9 +119,19 @@ export const CLEANUP_AFTER_BOOT_MS = 60_000;
 /** The server's own cleanup times, which `server/main.ts` passes to `buildApp()`. */
 export const CLEANUP_TIMES = { afterBootMs: CLEANUP_AFTER_BOOT_MS, everyMs: CLEANUP_MS } as const;
 
+export { ORPHAN_TIMES } from "./images/cleanup.ts";
+
 const DIST = fileURLToPath(new URL("../dist/", import.meta.url));
 
 const queues = new WeakMap<FastifyInstance, MailQueue>();
+const cleanups = new WeakMap<FastifyInstance, ImageCleanup>();
+
+/** The app's image cleanup, whose moves after a deletion tests wait on (`settled()`). */
+export function imageCleanupOf(app: FastifyInstance): ImageCleanup {
+  const cleanup = cleanups.get(app);
+  if (!cleanup) throw new Error("no image cleanup for this app");
+  return cleanup;
+}
 
 /** The app's mail queue, or null on a server without email. Tests wait on it and look at what waits. */
 export function mailQueueOf(app: FastifyInstance): MailQueue | null {
@@ -140,6 +159,7 @@ export async function buildApp({
   publicWay,
   measureDisk,
   cleanupTimes,
+  orphanTimes,
   images: imageParts,
 }: AppDeps): Promise<FastifyInstance> {
   // Row-level security binds every role but the owner, so an app handed the
@@ -245,15 +265,31 @@ export async function buildApp({
 
   // Slow-limit rows older than every window, expired sessions, spent or
   // expired email links, sign-up and campaign invites that ended over a
-  // week ago, and the pages, departures and detached links the purge has
-  // due, one minute after the start and hourly, when the server passes its
-  // times. Unref'd so the timers never keep a test process alive.
+  // week ago, the pages, departures and detached links the purge has due,
+  // and the images unused for 48 hours, the files deletions left and the
+  // image trash (docs/design/m4b-images.md, section 5.10), one minute after
+  // the start and hourly, when the server passes its times. Unref'd so the
+  // timers never keep a test process alive.
   const limits = new SlowLimits(pool);
+  const imageCleanup = new ImageCleanup({ pool, dir: config.IMAGE_DIR, log: app.log, measureDisk });
+  cleanups.set(app, imageCleanup);
+  app.addHook("onClose", () => imageCleanup.close());
   const runCleanup = () => {
-    void Promise.all([limits.prune(), sessions.cleanup(), pruneEmailLinks(pool), pruneInvites(pool), pruneCampaignInvites(pool), purgePages(pool, app.log)]).catch((err: unknown) =>
+    void Promise.all([limits.prune(), sessions.cleanup(), pruneEmailLinks(pool), pruneInvites(pool), pruneCampaignInvites(pool), imageCleanup.hourly()]).catch((err: unknown) =>
       app.log.warn({ err }, "hourly cleanup failed"),
     );
   };
+  if (orphanTimes !== undefined) {
+    const runOrphans = () => void imageCleanup.orphans();
+    const firstOrphans = setTimeout(runOrphans, orphanTimes.afterBootMs);
+    const orphans = setInterval(runOrphans, orphanTimes.everyMs);
+    firstOrphans.unref();
+    orphans.unref();
+    app.addHook("onClose", async () => {
+      clearTimeout(firstOrphans);
+      clearInterval(orphans);
+    });
+  }
   if (cleanupTimes !== undefined) {
     const firstCleanup = setTimeout(runCleanup, cleanupTimes.afterBootMs);
     const cleanup = setInterval(runCleanup, cleanupTimes.everyMs);
@@ -299,7 +335,7 @@ export async function buildApp({
     app.addHook("onClose", () => made.close());
   }
 
-  const auth: AuthDeps = { pool, config, sessions, hasher, limits, addressKey: key, email, mail, strict: egress };
+  const auth: AuthDeps = { pool, config, sessions, hasher, limits, addressKey: key, email, mail, strict: egress, imageCleanup };
   await registerAccountRoutes(app, auth);
   await registerSignInRoutes(app, auth);
   await registerSignUpRoutes(app, auth);

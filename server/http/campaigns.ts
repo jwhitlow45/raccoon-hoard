@@ -159,6 +159,8 @@ export async function registerCampaignRoutes(app: FastifyInstance, deps: AuthDep
         if (outcome === "name_mismatch") throw new HttpError(400, "name_mismatch");
         if (outcome === "gone") throw new Error("a DM's campaign was not readable under its lock");
       });
+      // Its image folder, which the deletion queued, goes to the image trash (docs/design/m4b-images.md, section 5.10).
+      deps.imageCleanup.moveAfter([actor.campaign]);
       return reply.code(204).send();
     });
   });

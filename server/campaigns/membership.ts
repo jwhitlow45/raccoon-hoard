@@ -141,8 +141,11 @@ export class MemberSetGrew extends Error {
  * transaction (section 5.6): lock every campaign whose rows the deletion
  * writes (`lockMemberCampaigns()`), then `lockAccount()`, the route's own lock of the account's row
  * (`lockForChange()` or `lockAtAddress()`) with its rechecks, then read the
- * member set again. A campaign joined between the two reads was not
- * locked, so `MemberSetGrew` rolls the transaction back. Under those locks
+ * member set again, and answers the campaigns it locked, whose image
+ * files the deletion's cascade may queue for the trash
+ * (docs/design/m4b-images.md, section 5.10). A campaign joined between
+ * the two reads was not locked, so `MemberSetGrew` rolls the transaction
+ * back. Under those locks
  * the only-DM rule is read again (`OnlyDm`). The set cannot grow after the
  * row lock: a join's insert waits on its foreign key's `FOR KEY SHARE` of
  * the account's row and fails once the account is gone. A departure, and
@@ -150,12 +153,13 @@ export class MemberSetGrew extends Error {
  * membership, so the set read again holds their campaigns too, and a join
  * then a leave between the two reads rolls back the same way.
  */
-export async function lockForDeletion(tx: Queryable, accountId: string, lockAccount: () => Promise<void>): Promise<void> {
-  const locked = new Set(await lockMemberCampaigns(tx, accountId));
+export async function lockForDeletion(tx: Queryable, accountId: string, lockAccount: () => Promise<void>): Promise<string[]> {
+  const locked = await lockMemberCampaigns(tx, accountId);
   await lockAccount();
-  if ((await deletionCampaigns(tx, accountId)).some((id) => !locked.has(id))) throw new MemberSetGrew();
+  if ((await deletionCampaigns(tx, accountId)).some((id) => !locked.includes(id))) throw new MemberSetGrew();
   const sole = await onlyDmCampaigns(tx, accountId);
   if (sole.length > 0) throw new OnlyDm(sole);
+  return locked;
 }
 
 /**

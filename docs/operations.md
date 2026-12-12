@@ -535,9 +535,64 @@ added again to the same budget make no new image and count nothing, even
 past the limit. A new image past the limit is refused, and lowering a
 limit deletes nothing and refuses only new images. At the defaults a
 campaign's page text, images and history count at most 1 GiB:
-256 + 336 + 100 × (2 + 2) + 32 MiB, with 50 members. For now an image
-stays when no page uses it: the cleanup of unused images comes in a later
-update.
+256 + 336 + 100 × (2 + 2) + 32 MiB, with 50 members.
+
+An image no page uses is deleted 48 hours after its last use went, or
+after its upload when no page ever used it, so an undo, a page left open
+or changes kept on a device can still bring it back meanwhile. A cover
+is a use, so a removed cover's picture goes the same way unless another
+page still shows it. Every hour, and one minute after each start, the
+cleanup deletes such images after the page purge, at most 1,000 in one
+transaction for each campaign, and writes `images swept` with
+`campaignId`, `count` and their counted `bytes`. A departed member's
+images go with the last of their only-me pages, with no 48 hours, and a
+deleted account's own images and a deleted campaign's at once.
+
+A deleted image's files are never removed at once. They move to the
+image trash, `trash/<day>/` under `IMAGE_DIR`, by the UTC day they moved,
+at the same path below the day as below `IMAGE_DIR`, so a backup that
+listed a file before its deletion still finds it. A file moves only once
+its deletion has committed: after a sweep, a purge, **Delete account** or
+**Delete campaign**, from the app or the admin command, and in each
+hourly cleanup, which moves any a failure or a stop left behind. Each
+campaign whose files moved writes `image files moved` with `campaignId`
+and `count`. Each day of the trash is deleted once 48 hours have passed
+since the day ended, so a file waits 48 to 72 hours, and the cleanup
+writes `image trash emptied` with the number of `days` it deleted.
+
+When `IMAGE_DIR`'s disk has under 2 GiB free, each hourly cleanup first
+deletes every file that has waited in the trash for 2 hours, whatever its
+day, and writes `image trash emptied early` at warn with the number of
+`days` it took files from. Uploads stop under 2 GiB, so a run of
+deletions stops them for 2 hours and one cleanup at most. A backup taken
+then can miss a file deleted more than 2 hours before it, and then
+counts as not good.
+
+Once a week, and an hour after each start, the server also moves to the
+trash every file under `campaigns/` that no image names and that is more
+than 24 hours old, as one whose upload's commit failed or whose image was
+deleted while the server was stopped, and writes `image files cleaned`
+with the `count`. It leaves younger files, which can belong to an upload
+still finishing, and any name the server never writes. A failure writes a
+line at warn with the campaign's ID where there is one, and for a file
+an error `code` alone, never the file's name: `image sweep failed`,
+`image move failed`, `image trash failed` or `image orphan sweep failed`.
+The next run tries again.
+
+Plan `IMAGE_DIR`'s disk for three parts. The images themselves count at
+most `IMAGE_BYTES_DMS` + 2 × `MEMBERS_PER_CAMPAIGN` ×
+`IMAGE_BYTES_PER_PLAYER` in each campaign, 336 + 100 × 2 = 536 MiB at the
+defaults, and take about what they count, since the count rounds each
+file up to the disk's 4 KiB blocks. The trash holds what was deleted in
+the last 2 to 3 days, which follows how fast people delete rather than
+any budget. At worst, an account that leaves, frees its seat and rejoins
+moves its 2 MiB of images there up to 30 times an hour, as many joins as
+one address makes, about 60 MiB an hour, and one that starts its 5
+campaigns a day, fills them and deletes them moves 5 × 336 MiB, about
+1.6 GiB a day. Each waits 48 to 72 hours, so about 4.2 GiB and 4.9 GiB
+at most for such an account, unless the floor empties the trash early.
+And uploads need 2 GiB free besides, while `tmp/` holds only the uploads
+in flight, 10 MiB each at most.
 
 Each page can have one cover, one of the images of its own budget, which
 its writers set, move, describe and remove. A cover counts 128 bytes and
@@ -641,10 +696,10 @@ alone never sees it. These rules close both for the bridge,
 
 - The `INPUT` rule stops anything on the bridge from reaching the host
   itself.
-- The first `DOCKER-USER` rule, RaccoonVTT's, drops the bridge's traffic
-  to private addresses. A published port forwarded to a container's
-  private address fails, and so does anything on the local network, behind
-  the proxy's own lists.
+- The first `DOCKER-USER` rule drops the bridge's traffic to private
+  addresses. A published port forwarded to a container's private address
+  fails, and so does anything on the local network, behind the proxy's
+  own lists.
 - The second `DOCKER-USER` rule drops the bridge's traffic that Docker
   rewrote to reach a published port (`--ctstate DNAT`), which also catches
   one forwarded to a public address.

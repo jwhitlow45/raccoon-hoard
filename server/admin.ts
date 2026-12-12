@@ -12,6 +12,7 @@ import { afterKeepsADm, keepsADmViolation, lockForDeletion, MemberSetGrew, OnlyD
 import { lockCampaign } from "./campaigns/scope.ts";
 import { withTx, type Queryable } from "./auth/tx.ts";
 import { hasEmail, loadConfig, type Config } from "./config.ts";
+import { ImageCleanup, type CleanupLog } from "./images/cleanup.ts";
 import { closePool, getOwnerPool, runSchemaOn } from "./db.ts";
 import { scrubLine, scrubText, serializeError } from "./log.ts";
 import { testEmail } from "./mail/texts.ts";
@@ -61,10 +62,16 @@ class UsageError extends Error {}
 /** A failure the command explains itself, in words that are safe to print, exit 1. */
 class CommandFailed extends Error {}
 
-/** One line for stderr, scrubbed as the server's log lines are. */
-function record(msg: string, fields: Record<string, unknown>): void {
-  process.stderr.write(scrubLine(JSON.stringify({ level: 30, time: Date.now(), msg, ...fields })));
+/** One line for stderr, scrubbed as the server's log lines are, at info unless a warning. */
+function record(msg: string, fields: Record<string, unknown>, level: 30 | 40 = 30): void {
+  process.stderr.write(scrubLine(JSON.stringify({ level, time: Date.now(), msg, ...fields })));
 }
+
+/** The image cleanup's lines, on stderr as the server's log would hold them. */
+const cleanupLog: CleanupLog = {
+  info: ((fields: Record<string, unknown>, msg: string) => record(msg, fields)) as CleanupLog["info"],
+  warn: ((fields: Record<string, unknown>, msg: string) => record(msg, fields, 40)) as CleanupLog["warn"],
+};
 
 /** A warning from the schema run, such as the settings it removed from the app's role, in the line the server's boot writes. */
 function schemaWarning(warning: string): void {
@@ -340,12 +347,12 @@ async function main(argv: string[]): Promise<void> {
         const again = normalizeEmail(await ask("Type the address again to delete it: "));
         if (again !== email) throw new UsageError("The addresses differ, so nothing was deleted.");
         // deleteAccount() writes the stderr lines once this commits.
-        let deleted: boolean;
+        let deleted: { done: boolean; campaigns: string[] };
         try {
           deleted = await retryIfMemberSetGrew(() =>
             withTx(pool, async (tx) => {
-              await lockForDeletion(tx, found.id, () => lockAtAddress(tx, found.id, email));
-              return deleteAccount(tx, found.id, { by: "owner", log: stderrLog });
+              const campaigns = await lockForDeletion(tx, found.id, () => lockAtAddress(tx, found.id, email));
+              return { done: await deleteAccount(tx, found.id, { by: "owner", log: stderrLog }), campaigns };
             }),
           );
         } catch (err) {
@@ -358,7 +365,9 @@ async function main(argv: string[]): Promise<void> {
           if (err instanceof MemberSetGrew) throw new CommandFailed("The account joined a campaign while it was being deleted, so nothing was deleted. Run the command again.");
           throw err;
         }
-        if (!deleted) throw new UsageError(NO_ACCOUNT);
+        if (!deleted.done) throw new UsageError(NO_ACCOUNT);
+        // The files its cascade queued go to the image trash, as after Delete account (docs/design/m4b-images.md, section 5.10).
+        await new ImageCleanup({ pool, dir: config.IMAGE_DIR, log: cleanupLog }).afterDeletion(deleted.campaigns);
         console.log(`Deleted the account that used ${email}.`);
         break;
       }
@@ -394,6 +403,8 @@ async function main(argv: string[]): Promise<void> {
         });
         if (outcome === "gone") throw new UsageError(noCampaign(id));
         if (outcome === "name_mismatch") throw new UsageError("That isn't the campaign's name, so nothing was deleted.");
+        // Its image folder goes to the image trash, as after a DM's Delete campaign.
+        await new ImageCleanup({ pool, dir: config.IMAGE_DIR, log: cleanupLog }).afterDeletion([id]);
         console.log(`Deleted the campaign ${id}, with everything in it.`);
         break;
       }
