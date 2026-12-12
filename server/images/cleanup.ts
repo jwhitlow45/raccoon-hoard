@@ -59,8 +59,9 @@ import { emptyTrashEarly, moveFile, moveFolder, purgeTrash, trashDay } from "./t
  * A failure is logged with its code alone, never its message, which for a
  * file names the file (section 9), and the next run tries again. A stop
  * ends a run early: `close()` sets a flag that each part reads before each
- * campaign and each batch, so the app's close waits for one batch at most,
- * and what is left waits for the next run (D-261212-11).
+ * campaign and each batch, and the early emptying before each file, so the
+ * app's close waits for one batch at most, and what is left waits for the
+ * next run (D-261212-11, M4B5-ASTRA-02).
  */
 
 /** What the cleanup writes its lines to. */
@@ -182,7 +183,7 @@ export class ImageCleanup {
     }
     if (!short) return;
     try {
-      const days = await emptyTrashEarly(this.#dir, this.#now());
+      const days = await emptyTrashEarly(this.#dir, this.#now(), () => this.#closing);
       if (days.length > 0) this.#log.warn({ days: days.length }, "image trash emptied early");
     } catch (err) {
       this.#log.warn({ code: codeOf(err) }, "image trash failed");
@@ -349,7 +350,13 @@ export class ImageCleanup {
     return cleaned;
   }
 
-  /** One campaign folder's orphans moved, and the folder of a deleted campaign removed once they leave it empty. */
+  /**
+   * One campaign folder's orphans moved, and the folder of a deleted
+   * campaign removed once they leave it empty. A stop ends it at its next
+   * batch of moves (M4B5-ASTRA-02). Its reading of the folder and its
+   * questions about rows, a thousand IDs each, are bounded by the
+   * campaign's budget and move nothing, so a stop waits for them.
+   */
   async #cleanCampaign(campaignId: string, live: boolean, now: number): Promise<number> {
     const folder = campaignFolder(this.#dir, campaignId);
     const before = now - ORPHAN_AGE_MS;
@@ -379,8 +386,11 @@ export class ImageCleanup {
     const at = new Date(now);
     const day = trashDay(at);
     let moved = 0;
-    for (const file of orphans) {
-      if (await moveFile(storedImageFile(this.#dir, file, file.size), trashedImageFile(this.#dir, day, file, file.size), at)) moved++;
+    for (const files of chunks(orphans, CLEANUP_BATCH)) {
+      if (this.#closing) return moved;
+      for (const file of files) {
+        if (await moveFile(storedImageFile(this.#dir, file, file.size), trashedImageFile(this.#dir, day, file, file.size), at)) moved++;
+      }
     }
     // A live campaign's empty folders stay, since an upload makes its folder and then renames a file into it.
     if (!live) {

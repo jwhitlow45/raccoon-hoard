@@ -119,6 +119,26 @@ describe("the trash under the disk floor", () => {
     assert.deepEqual(await emptyTrashEarly(dir, now + HOUR), [], "an old file just moved waits its 2 hours");
     assert.equal(existsSync(to), true);
   });
+
+  test("a stop ends the early emptying within one file, and the next run goes on (M4B5-ASTRA-02)", async () => {
+    const dir = folder();
+    const now = Date.now();
+    const day = trashDay(new Date(now));
+    const waited = new Date(now - 3 * HOUR);
+    const files = ["f1", "f2"].map((name) => {
+      const path = put(join(trashDayFolder(dir, day), "campaigns", "a", "ab", name));
+      utimesSync(path, waited, waited);
+      return path;
+    });
+    assert.deepEqual(await emptyTrashEarly(dir, now, () => true), [], "a stop before the walk deletes nothing");
+    assert.ok(files.every((path) => existsSync(path)));
+    // The stop is read before the day, its three folders and the first file, and then before the second file.
+    let reads = 0;
+    assert.deepEqual(await emptyTrashEarly(dir, now, () => ++reads > 5), [day]);
+    assert.equal(files.filter((path) => existsSync(path)).length, 1, "one file deleted, the other left for the next run");
+    assert.deepEqual(await emptyTrashEarly(dir, now), [day]);
+    assert.ok(files.every((path) => !existsSync(path)));
+  });
 });
 
 describe("moves into the trash", () => {
@@ -256,6 +276,45 @@ describe("moves into the trash", () => {
       await assert.rejects(moveFile(from, to, new Date(), raced.fs), (err: NodeJS.ErrnoException) => err.code === "ENOENT");
       assert.deepEqual(raced.calls, ["mkdir", "rename", "lstat", "mkdir", "rename"]);
       assert.ok(existsSync(from));
+    });
+
+    test("a folder above the target's that went while the target's was made is made once more, and a second ENOENT throws with the file in place (M4B5-OPUS-8)", async () => {
+      const dir = folder();
+      // mkdir's own calls, the first `times` of them failing as a recursive mkdir does when a folder it made goes before the next level.
+      const failing = (times: number): { fs: MoveFs; calls: string[] } => {
+        const calls: string[] = [];
+        let made = 0;
+        return {
+          calls,
+          fs: {
+            mkdir: (async (p: string, o: unknown) => {
+              calls.push("mkdir");
+              if (made++ < times) throw Object.assign(new Error("a folder above went"), { code: "ENOENT" });
+              return mkdir(p, o as Parameters<typeof mkdir>[1]);
+            }) as typeof mkdir,
+            rename: (async (from: string, to: string) => {
+              calls.push("rename");
+              return rename(from, to);
+            }) as typeof rename,
+            lstat: (async (p: string) => {
+              calls.push("lstat");
+              return lstat(p);
+            }) as typeof lstat,
+          },
+        };
+      };
+      const from = put(join(dir, "campaigns", "a", "f"), "first");
+      const to = join(dir, "trash", "2026-12-12", "campaigns", "a", "f");
+      const once = failing(1);
+      assert.equal(await moveFile(from, to, new Date(), once.fs), true);
+      assert.deepEqual(once.calls, ["mkdir", "mkdir", "rename"]);
+      assert.equal(readFileSync(to, "utf8"), "first");
+
+      const other = put(join(dir, "campaigns", "a", "g"));
+      const twice = failing(2);
+      await assert.rejects(moveFile(other, join(dir, "trash", "2026-12-12", "campaigns", "a", "g"), new Date(), twice.fs), (err: NodeJS.ErrnoException) => err.code === "ENOENT");
+      assert.deepEqual(twice.calls, ["mkdir", "mkdir"]);
+      assert.ok(existsSync(other));
     });
 
     test("a campaign's folder whose target folder went makes it again and moves whole, and one taken meanwhile counts for nothing", async () => {

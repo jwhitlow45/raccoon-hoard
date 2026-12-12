@@ -53,6 +53,22 @@ export type MoveFs = { mkdir: typeof mkdir; rename: typeof rename; lstat: typeof
 const MOVE_FS: MoveFs = { mkdir, rename, lstat };
 
 /**
+ * Makes a folder and those above it, owner only, as every folder the server
+ * makes under IMAGE_DIR. The early emptying removes each trash folder it
+ * leaves empty, so one made a moment ago, above the one being made, can go
+ * before the next level is made, which then fails with ENOENT: that is
+ * tried once more, as the intake tries its own folder (M4B5-OPUS-8).
+ */
+async function makeFolder(folder: string, fs: MoveFs): Promise<void> {
+  try {
+    await fs.mkdir(folder, { recursive: true, mode: 0o700 });
+  } catch (err) {
+    if (codeOf(err) !== "ENOENT") throw err;
+    await fs.mkdir(folder, { recursive: true, mode: 0o700 });
+  }
+}
+
+/**
  * Renames `from` to `to`, making `to`'s folder first. The early emptying
  * removes each trash folder it leaves empty, so the folder made a moment
  * ago can be gone by the rename, which then fails with ENOENT as it does
@@ -61,8 +77,7 @@ const MOVE_FS: MoveFs = { mkdir, rename, lstat };
  * second failure throws, so the mover keeps its rows for the next run.
  */
 async function renameInto(from: string, to: string, fs: MoveFs): Promise<boolean> {
-  // Owner only, as every folder the server makes under IMAGE_DIR.
-  await fs.mkdir(dirname(to), { recursive: true, mode: 0o700 });
+  await makeFolder(dirname(to), fs);
   try {
     await fs.rename(from, to);
     return true;
@@ -75,7 +90,7 @@ async function renameInto(from: string, to: string, fs: MoveFs): Promise<boolean
     if (codeOf(err) === "ENOENT") return false;
     throw err;
   }
-  await fs.mkdir(dirname(to), { recursive: true, mode: 0o700 });
+  await makeFolder(dirname(to), fs);
   await fs.rename(from, to);
   return true;
 }
@@ -192,21 +207,24 @@ export async function purgeTrash(dir: string, now: number): Promise<string[]> {
  * Under the disk floor (D-261208-141): deletes every file in the trash that
  * moved there more than 2 hours ago, whatever its day, and then the
  * folders that leaves empty, the days included. Answers the days it
- * deleted files from.
+ * deleted files from. It reads `stopping` before each folder and file, so
+ * a stop ends a walk of a large trash within one file, and the next run
+ * goes on (M4B5-ASTRA-02).
  */
-export async function emptyTrashEarly(dir: string, now: number): Promise<string[]> {
+export async function emptyTrashEarly(dir: string, now: number, stopping: () => boolean = () => false): Promise<string[]> {
   const before = now - EARLY_TRASH_HOURS * HOUR_MS;
   const emptied: string[] = [];
   for (const day of await trashDays(dir)) {
+    if (stopping()) break;
     const folder = trashDayFolder(dir, day);
-    if ((await deleteOlder(folder, before)) > 0) emptied.push(day);
+    if ((await deleteOlder(folder, before, stopping)) > 0) emptied.push(day);
     await rmdir(folder).catch(() => undefined);
   }
   return emptied;
 }
 
-/** Deletes the files under `folder` modified before `before`, and each folder below it left empty. Answers the files deleted. */
-async function deleteOlder(folder: string, before: number): Promise<number> {
+/** Deletes the files under `folder` modified before `before`, and each folder below it left empty, until `stopping`. Answers the files deleted. */
+async function deleteOlder(folder: string, before: number, stopping: () => boolean): Promise<number> {
   let entries: Dirent[];
   try {
     entries = await readdir(folder, { withFileTypes: true });
@@ -216,9 +234,10 @@ async function deleteOlder(folder: string, before: number): Promise<number> {
   }
   let deleted = 0;
   for (const entry of entries) {
+    if (stopping()) break;
     const path = join(folder, entry.name);
     if (entry.isDirectory()) {
-      deleted += await deleteOlder(path, before);
+      deleted += await deleteOlder(path, before, stopping);
       await rmdir(path).catch(() => undefined);
       continue;
     }

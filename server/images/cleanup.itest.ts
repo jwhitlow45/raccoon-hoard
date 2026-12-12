@@ -18,7 +18,7 @@ import { FREE_DISK_FLOOR, type MeasureDisk } from "../disk.ts";
 import { accountWithPassword, freshIp, insertImage, insertPage, insertUse, latch, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 import { PIPELINE } from "./budget.ts";
-import { ImageCleanup, ORPHAN_AGE_MS } from "./cleanup.ts";
+import { CLEANUP_BATCH, ImageCleanup, ORPHAN_AGE_MS } from "./cleanup.ts";
 import { ImageError } from "./errors.ts";
 import { campaignFolder, isTrashDay, storedImagePaths, trashedImagePaths, type StoredImage } from "./paths.ts";
 import { flat } from "./testing.ts";
@@ -976,7 +976,7 @@ describe("the orphan sweep", () => {
     assert.equal(await cleanup().orphans(), 0, "a second run finds nothing more");
   });
 
-  test("a campaign's folder it cannot read is logged with its campaign and code, and the campaigns after it are still swept", async () => {
+  test("a campaign's folder it cannot read is logged with its campaign and code, and the campaigns after it are still swept", { skip: process.getuid?.() === 0 }, async () => {
     const dm = await member();
     const [first, second] = [await campaignOf([[dm, "dm"]]), await campaignOf([[dm, "dm"]])].sort();
     const blocked = orphanAt(first!, ORPHAN_AGE_MS + HOUR);
@@ -1074,10 +1074,12 @@ describe("a stop", () => {
     assert.ok(!existsSync(oldDay));
   });
 
-  test("a close during the orphan sweep waits for the campaign in flight alone", async () => {
+  test("a close during the orphan sweep stops the campaign in flight before its next batch of moves, and the campaigns after it wait (M4B5-ASTRA-02)", async () => {
     const dm = await member();
     const [first, second] = [await campaignOf([[dm, "dm"]]), await campaignOf([[dm, "dm"]])].sort();
-    const [a, b] = [orphanAt(first!, ORPHAN_AGE_MS + HOUR), orphanAt(second!, ORPHAN_AGE_MS + HOUR)];
+    // More orphans than one batch of rows asks about, so the campaign asks twice before it moves.
+    const many = Array.from({ length: CLEANUP_BATCH + 1 }, () => orphanAt(first!, ORPHAN_AGE_MS + HOUR, false));
+    const b = orphanAt(second!, ORPHAN_AGE_MS + HOUR);
     const gate = latch();
     const held = holdingPool(pool, (text, values) => text.includes("hoard_image_rows") && values?.[0] === first, gate.wait);
     const stopping = cleanup({ pool: held.pool });
@@ -1086,11 +1088,39 @@ describe("a stop", () => {
     const closed = stopping.close();
     gate.open();
     await closed;
-    await run;
-    assert.deepEqual(whereIs(a), inTrash(a), "the campaign in flight finishes");
+    assert.equal(await run, 0);
+    assert.deepEqual(many.filter((image) => whereIs(image) !== "place"), [], "the campaign in flight stops before its moves");
     assert.equal(whereIs(b), "place", "and the next waits");
-    await cleanup().orphans();
-    assert.deepEqual(whereIs(b), inTrash(b), "for the next run");
+    assert.ok((await cleanup().orphans()) > 2 * many.length, "the next run moves them all");
+    assert.deepEqual(whereIs(b), inTrash(b));
+    assert.deepEqual(many.filter((image) => whereIs(image) === "place"), []);
+  });
+
+  test("a close during the hourly run's early emptying stops its walk of the trash, and the next run goes on (M4B5-ASTRA-02)", async () => {
+    // A file that has waited 3 hours in today's trash, which only the early emptying deletes.
+    const file = join(imageDir, "trash", trashDay(new Date()), "campaigns", randomUUID(), "ab", "waited.webp");
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, "waited");
+    const waited = new Date(Date.now() - 3 * HOUR);
+    utimesSync(file, waited, waited);
+    const gate = latch();
+    const reading = latch();
+    // The disk reads under the floor, once the stop has come.
+    const short: MeasureDisk = async () => {
+      reading.open();
+      await gate.wait;
+      return { bavail: 0, bsize: 4096 };
+    };
+    const stopping = cleanup({ measureDisk: short });
+    const run = stopping.hourly();
+    await reading.wait;
+    const closed = stopping.close();
+    gate.open();
+    await closed;
+    await run;
+    assert.ok(existsSync(file), "the walk read the stop before its first file");
+    await cleanup({ measureDisk: async () => ({ bavail: 0, bsize: 4096 }) }).hourly();
+    assert.ok(!existsSync(file), "the next run empties it");
   });
 });
 

@@ -423,7 +423,8 @@ async function send(o: Op, on: FastifyInstance, pool: pg.Pool, run: Run): Promis
       await owner.query("update assets set unused_since = now() - interval '49 hours' where campaign_id = $1 and unused_since is not null", [campaign]);
       const cleanup = imageCleanup(pool);
       await cleanup.sweep(campaign);
-      await cleanup.move(campaign);
+      // As the hourly run moves them, each failure logged, since a move may fail while another step empties the trash, and the next run moves it.
+      await cleanup.afterDeletion([campaign]);
       return null;
     }
     case "hourly":
@@ -721,7 +722,8 @@ test("body saves, properties, covers, the trash, the purge, departures, seats, a
       assert.deepEqual(await imageProblems(campaign), [], "images after a last purge and sweep");
       assert.deepEqual(await linkProblems(campaign), []);
       assert.deepEqual(await fileProblems(campaign), [], "files after a last purge, sweep and mover");
-      await imageCleanup(pools[0]!, { ahead: ORPHAN_AGE_MS + HOUR, log: quietLog }).orphans();
+      // Three days on, so a file an earlier orphan sweep set 25 hours ahead with a move that failed is old enough too.
+      await imageCleanup(pools[0]!, { ahead: 3 * 24 * HOUR, log: quietLog }).orphans();
       assert.deepEqual(await fileProblems(campaign), [], "files after an orphan sweep");
       assert.deepEqual(await strayFiles(campaign), [], "and no file is left that no row names");
     }),
