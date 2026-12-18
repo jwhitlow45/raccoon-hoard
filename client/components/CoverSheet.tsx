@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { COVER_POINT_START, type Page } from "#shared/pages.ts";
-import { avatarCorners, avatarImage, AVATAR, bodyPictures, hasPhone, headerCorners, headerFrame, headerImage, movePreviewSizes, MOVE_PREVIEW, objectPosition, offCenter } from "../lib/coverView.ts";
+import { avatarCorners, avatarImage, AVATAR, bodyPictures, hasPhone, headerCorners, headerFrame, headerImage, MOVE_PICTURE_TALLEST, movePictureSizes, movePreviewSizes, MOVE_PREVIEW, objectPosition, offCenter, pressedPoint } from "../lib/coverView.ts";
 import { COVER_WORDS, markerWords } from "../lib/coverWords.ts";
 import { coverPaste } from "../lib/coverPaste.ts";
 import { useImageFetch } from "../lib/imageCalls.ts";
@@ -309,8 +309,8 @@ function Move({ first, campaignId, page, picked, wide, busy, error, change, save
   const place = (e: PointerEvent<HTMLDivElement>) => {
     const box = drawn.current?.getBoundingClientRect();
     if (!box) return;
-    // A picture under a pixel on one side still takes the point on the other, its own clamped to an edge.
-    change({ ...picked, x: box.width > 0 ? point((e.clientX - box.left) / box.width) : picked.x, y: box.height > 0 ? point((e.clientY - box.top) / box.height) : picked.y });
+    const at = pressedPoint(box, { x: e.clientX, y: e.clientY }, picked);
+    change({ ...picked, x: point(at.x), y: point(at.y) });
   };
   const keys = (e: KeyboardEvent<HTMLButtonElement>) => {
     const by = e.shiftKey ? 0.1 : 0.01;
@@ -328,7 +328,7 @@ function Move({ first, campaignId, page, picked, wide, busy, error, change, save
   const off = offCenter(picked, 1) || (header.kind !== "whole" && offCenter(picked, header.aspect));
   // The picture whole, at most the sheet's width and about half the window's height, its shape kept. A picture thinner
   // than a touch target on a side sits in the middle of a frame that is not, so a finger still reaches the marker.
-  const natural = `calc(min(45vh, 360px) * ${picked.width} / ${picked.height})`;
+  const natural = `calc(min(45vh, ${MOVE_PICTURE_TALLEST}px) * ${picked.width} / ${picked.height})`;
   // The marker stands in the frame over its point of the picture, which the frame centers: half the frame across or
   // down, then the point's offset from the picture's middle times the picture's width or height. The frame's width as
   // `cqw` gives the picture's height in `top`, where a percentage would be the frame's height.
@@ -365,7 +365,7 @@ function Move({ first, campaignId, page, picked, wide, busy, error, change, save
           {/* The picture's box has its exact shape, so the picture fills it: a thin picture's smaller files keep a side of
               at least 1 px, a shape of their own that `contain` would draw narrower than the box. */}
           <div ref={drawn} data-cover-picture="" style={{ flex: "0 0 auto", width: drawnWidth, aspectRatio: `${picked.width} / ${picked.height}` }}>
-            <img src={headerShown.src} srcSet={headerShown.srcSet} sizes="(max-width: 639px) 100vw, 560px" alt="" draggable={false} style={{ display: "block", width: "100%", height: "100%", objectFit: "fill", pointerEvents: "none" }} />
+            <img src={headerShown.src} srcSet={headerShown.srcSet} sizes={movePictureSizes(picked)} alt="" draggable={false} style={{ display: "block", width: "100%", height: "100%", objectFit: "fill", pointerEvents: "none" }} />
           </div>
           <button
             ref={(el) => {

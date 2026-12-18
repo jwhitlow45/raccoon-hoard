@@ -472,6 +472,25 @@ async function describedBy(target: Locator): Promise<string | null> {
   });
 }
 
+/**
+ * What Chrome's accessibility tree, which a screen reader reads, holds: the
+ * description it computes for the button named `button`, and whether
+ * `words` stand anywhere as text of their own, which browse mode reads
+ * again.
+ */
+async function readAloud(page: Page, button: string, words: string): Promise<{ description: string | null; asText: boolean }> {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
+    const named = await cdp.send("Accessibility.queryAXTree", { nodeId: root.nodeId, accessibleName: button, role: "button" });
+    const text = await cdp.send("Accessibility.queryAXTree", { nodeId: root.nodeId, accessibleName: words, role: "StaticText" });
+    const description = named.nodes.find((n) => !n.ignored)?.description?.value;
+    return { description: typeof description === "string" ? description : null, asText: text.nodes.some((n) => !n.ignored) };
+  } finally {
+    await cdp.detach();
+  }
+}
+
 /** What has the focus, as its tag and its name: `BUTTON Cover`, `H2 Move`. */
 async function focused(page: Page): Promise<string> {
   return page.evaluate(() => {
@@ -632,6 +651,8 @@ describe("Add a cover, Move, Description and Undo", () => {
         assert.equal(await headerCover(page).locator("img").getAttribute("alt"), "Mira at the harbor");
         // The button's name says what it opens, and its description is the picture's, since a button's picture is not read.
         assert.equal(await describedBy(page.getByRole("button", { name: "Cover", exact: true })), "Mira at the harbor");
+        // Read once, as the button's description, and never again as words of their own in browse mode (COV2-OPUS-14).
+        assert.deepEqual(await readAloud(page, "Cover", "Mira at the harbor"), { description: "Mira at the harbor", asText: false });
         const srcset = (await headerCover(page).locator("img").getAttribute("srcset")) ?? "";
         assert.match(srcset, /\/small \d+w, .*\/full 900w$/, "the header lists the small and full files by width");
         await coversLoaded(page, "article img[data-cover]");

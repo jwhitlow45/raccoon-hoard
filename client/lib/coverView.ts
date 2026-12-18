@@ -157,6 +157,40 @@ export function movePreviewSizes(cover: Pick<ListCover, "width" | "height">, typ
   return `${Math.round(width)}px`;
 }
 
+/** The tallest **Move** draws the whole picture, in CSS pixels, and at most 45% of the window's height besides. */
+export const MOVE_PICTURE_TALLEST = 360;
+
+/**
+ * `sizes` for **Move**'s whole picture: the width it draws at, its shape's
+ * width at 360 px tall, within the sheet's content, the window less 32 px
+ * under 1,024 px and the dialog's 598 px from it, as
+ * client/components/CoverSheet.tsx lays them out. A short window draws it
+ * smaller still, which this leaves out: a hint for the browser's choice of
+ * file, never a size drawn.
+ */
+export function movePictureSizes(cover: Pick<ListCover, "width" | "height">): string {
+  const natural = Math.max(1, Math.round((MOVE_PICTURE_TALLEST * cover.width) / cover.height));
+  const wide = Math.min(598, natural);
+  // Under 1,024 px the picture is as wide as the sheet until its own width at 360 px tall stops it.
+  if (natural + 32 >= 1024) return `(max-width: 1023px) calc(100vw - 32px), ${wide}px`;
+  const narrow = `(max-width: ${natural + 31}px) calc(100vw - 32px)`;
+  return natural === wide ? `${narrow}, ${natural}px` : `${narrow}, (max-width: 1023px) ${natural}px, ${wide}px`;
+}
+
+/**
+ * Where a press puts the cover's point in **Move**, as shares of the
+ * picture's drawn box, before the sheet rounds them to its steps. A side
+ * drawn under 1 px, as a 2,048 × 1 picture's height is, keeps its old
+ * share, since no press can aim within it and every press would put the
+ * point at an edge (COV2-OPUS-13).
+ */
+export function pressedPoint(box: { left: number; top: number; width: number; height: number }, press: { x: number; y: number }, old: { x: number; y: number }): { x: number; y: number } {
+  return {
+    x: box.width >= 1 ? (press.x - box.left) / box.width : old.x,
+    y: box.height >= 1 ? (press.y - box.top) / box.height : old.y,
+  };
+}
+
 /** The tiles of "Or use one from this page": each image of the body once, in the body's order, with its node's description. */
 export function bodyPictures(body: unknown, images: ReadonlyArray<{ id: string; width: number; height: number; phone: boolean }>): Array<{ id: string; width: number; height: number; phone: boolean; alt: string }> {
   const facts = new Map(images.map((i) => [i.id, i]));

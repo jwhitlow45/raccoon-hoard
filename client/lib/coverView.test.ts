@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { ListCover, PageCover } from "#shared/pages.ts";
 import { PAGE_TYPE_KEYS } from "#shared/pageTypes.ts";
-import { avatarCorners, avatarImage, bodyPictures, headerFrame, headerImage, movePreviewSizes, offCenter, previewAcross, previewBanner, widenOf } from "./coverView.ts";
+import { avatarCorners, avatarImage, bodyPictures, headerFrame, headerImage, movePictureSizes, movePreviewSizes, offCenter, pressedPoint, previewAcross, previewBanner, widenOf } from "./coverView.ts";
 
 /*
  * How a cover draws (docs/design/m4b-covers.md, section 5.3, and section
@@ -103,12 +103,32 @@ describe("the header's frames", () => {
     assert.deepEqual(headerFrame("handout", true), { kind: "whole" });
   });
 
-  test("Move says a point sits off center only where the picture stops at its edge first", () => {
+  test("Move says a point sits off center where its frame shows it more than 1% of the frame from the middle, as where the picture stops at its edge", () => {
     const wide = { width: 2_000, height: 500 };
     assert.equal(offCenter({ ...wide, x: 0.5, y: 0.5 }, 1), false);
     assert.equal(offCenter({ ...wide, x: 0.3, y: 0.5 }, 1), false, "a wide picture centers a point across");
     assert.equal(offCenter({ ...wide, x: 0.05, y: 0.5 }, 1), true, "but not one at its edge");
     assert.equal(offCenter({ ...wide, x: 0.5, y: 0.2 }, 1), true, "nor down, where it cannot move");
+  });
+});
+
+describe("Move's whole picture", () => {
+  test("asks for a file as wide as it draws: the sheet's width until its own width at 360 px tall, and at most the dialog's 598 px", () => {
+    // 4:3 draws 480 px wide at 360 px tall, a 3:4 portrait 270, and 4:1 wider than any sheet.
+    assert.equal(movePictureSizes({ width: 2_048, height: 1_536 }), "(max-width: 511px) calc(100vw - 32px), 480px");
+    assert.equal(movePictureSizes({ width: 1_536, height: 2_048 }), "(max-width: 301px) calc(100vw - 32px), 270px");
+    assert.equal(movePictureSizes({ width: 1_440, height: 720 }), "(max-width: 751px) calc(100vw - 32px), (max-width: 1023px) 720px, 598px");
+    assert.equal(movePictureSizes({ width: 4_000, height: 1_000 }), "(max-width: 1023px) calc(100vw - 32px), 598px");
+    assert.equal(movePictureSizes({ width: 1, height: 2_048 }), "(max-width: 32px) calc(100vw - 32px), 1px", "a picture under a pixel wide asks for no less than 1 px");
+  });
+
+  test("a press puts the point at its share of the drawn picture, and a side drawn under 1 px keeps its old share (COV2-OPUS-13)", () => {
+    const old = { x: 0.37, y: 0.61 };
+    assert.deepEqual(pressedPoint({ left: 10, top: 20, width: 200, height: 100 }, { x: 60, y: 95 }, old), { x: 0.25, y: 0.75 });
+    // 2,048 × 1 drawn 350 px wide is 0.17 px tall, where any press would put the point at its top or bottom.
+    assert.deepEqual(pressedPoint({ left: 0, top: 50, width: 350, height: 0.17 }, { x: 175, y: 49 }, old), { x: 0.5, y: 0.61 });
+    assert.deepEqual(pressedPoint({ left: 0, top: 0, width: 0.17, height: 350 }, { x: 3, y: 70 }, old), { x: 0.37, y: 0.2 });
+    assert.deepEqual(pressedPoint({ left: 0, top: 0, width: 1, height: 1 }, { x: 0.5, y: 0.25 }, old), { x: 0.5, y: 0.25 }, "a side of 1 px takes the press");
   });
 });
 

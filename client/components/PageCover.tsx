@@ -13,7 +13,6 @@ import { sectionOfType } from "../lib/sections.ts";
 import { signedOut } from "../lib/session.ts";
 import { color, font, leading, radius, space, touch } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
-import { visuallyHidden } from "./Index.tsx";
 
 /*
  * A page's cover in its header (docs/design/m4b-covers.md, sections 5.3
@@ -136,8 +135,9 @@ export function HeaderCover({ campaignId, page, wide, menu }: { campaignId: stri
   // A picture whole is its own size, so the button around it is at least a touch target on each side, and as wide as
   // the picture when it is wider, the picture kept whole in its middle.
   const touchFrame: CSSProperties = { ...button, boxSizing: "border-box", display: "flex", alignItems: "center", justifyContent: "center", width: `max(${touch}px, ${wholeWidth})`, maxWidth: "100%", minHeight: touch, borderRadius: corners, background: "transparent" };
+  // Hidden, so browse mode reads it once, as the button's description, and not again as words beside the button (COV2-OPUS-14).
   const description = cover.description === "" ? null : (
-    <span id={described} style={visuallyHidden}>
+    <span id={described} hidden>
       {cover.description}
     </span>
   );
