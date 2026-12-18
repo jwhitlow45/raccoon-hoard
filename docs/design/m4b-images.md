@@ -722,13 +722,15 @@ The review of the tail's three commits, round 1, and the coordinator's decisions
   - It makes its run's folder for the first file to go aside, removes the folders made for files that did not move, and `set-aside/` itself when empty (M4BT-FABLE-06), and runs `sync` before it says it is done and removes `restore-other-length` (M4BT-OPUS-05).
   - The restore removes an older `restore-other-length` when it cannot write the new one, and its words say setting aside puts a whole copy in place of each damaged file (M4BT-FABLE-06).
   - The header names all three modes and the lock each takes (M4BT-OPUS-03, M4BT-FABLE-05). docs/operations.md says the backup names the first 10 and setting aside finds every one (M4BT-OPUS-04, M4BT-FABLE-04).
-- **Section 12 rows.** Backups adds six tests in `server/backup.itest.ts`, whose image files now begin with a WebP header. A `sync` placed in front of the image's PATH, from a volume of the test's own, reports what is on disk when it runs.
+- **A backup restores onto the database a newer build set up (D-261218-9).** Appendix J's `pg_restore --clean --single-transaction` drops only what the dump lists, so a table a newer build added with a key that points at `pages`, or a policy or trigger that calls one of the dump's functions, stopped its drops, and the restore failed with no way on, though a backup is taken before each update. The restore now feeds psql one transaction: it moves `restore_pending` into a schema of its own, drops `public` with everything in it and makes it again as Postgres makes it, owned by `pg_database_owner`, with its comment and `USAGE` for everyone, moves the mark back, then runs the dump's script from `pg_restore --file=-`. The commit is sent only after pg_restore wrote the whole script, and psql stops at the first error, so a dump that fails partway, or a run stopped partway, changes nothing. finish-restore's schema run then brings the database to the build that runs it, as before. The failure's words now say to fix what the lines above name, which psql writes as well as pg_restore.
+- **Section 12 rows.** Backups adds seven tests in `server/backup.itest.ts`, whose image files now begin with a WebP header. A `sync` placed in front of the image's PATH, from a volume of the test's own, reports what is on disk when it runs.
   - Each pair setting aside leaves, with the refusal's words and its own, and the documented commands that replace a copy, put a file back and delete what was set aside.
   - A copy that cannot land beside its file, and a run stopped between the link and the rename, then run again.
   - A walk of 2,000 unreadable folders, and a list that cannot be written.
   - 60 files at another length with a 4 KiB `/tmp`, and the one `sync` before the restore's list goes.
   - The backup's copies, each under its `.part` name at its first `sync`.
   - The restore's list that cannot be written.
+  - A backup restored onto a database with a newer build's table, policy and trigger, stopped once with the schema dropped and once with its dump cut short, each changing nothing, then run whole, with finish-restore and the public schema as it was.
   - `server/images/decoder.test.ts` reads every file a decode writes as a WebP file whose header holds its length.
 
 ## Appendix A. Measured numbers

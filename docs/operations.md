@@ -1030,17 +1030,20 @@ shows. Then, in this order:
    backups list them, and refuses when they don't fit. Then it marks the
    restore unfinished, with `restore-pending` on the image volume and a
    row in the database, so the server refuses to start from then until
-   step 4 is done. It restores the database in one transaction, and puts
-   each image file back where its row expects it, as the app's user, never
-   in the trash and never over a file already there. Once every file is
+   step 4 is done. It restores the database in one transaction, which
+   replaces everything the database held, so a backup taken before an
+   update restores onto the database the update set up, and step 4 brings
+   it to the build that runs it. It puts each image file back where its
+   row expects it, as the app's user, never in the trash and never over a
+   file already there. Once every file is
    checked it writes into `restore-pending` that it reached its end, and
    ends with `Restored ...` and the command for step 4. If it stops before
    that, run it again: step 4 refuses a restore that did not reach its
    end, with words that say to run it again.
 
    When the database step fails, as `The database restore failed` says,
-   the database is as it was, and the only way on is to fix what
-   `pg_restore` names, such as a full disk, and run the restore again. The
+   the database is as it was, and the only way on is to fix what the
+   lines above it name, such as a full disk, and run the restore again. The
    server never starts on a database that was not restored. When the
    image files fail, it names the first 10 that are not in place, each as
    missing or at another length than its copy. It never writes over a

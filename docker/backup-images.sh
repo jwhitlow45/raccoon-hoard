@@ -857,14 +857,35 @@ restore_locked() {
 
   # 4. The dump, in one transaction, with no owners or grants of its own:
   # the schema's run in finish-restore grants the app's role, which a lost
-  # database may not hold yet. The mark survives, since the dump leaves its
-  # table out. Then every ID goes back into the restored record, and the
-  # mark says the database is back. A dump that fails here leaves no way
-  # out but fixing its cause and running the restore again, since a
-  # database that was not restored must never serve (D-261212-17).
+  # database may not hold yet. A backup is taken before each update, so the
+  # database may hold what a newer build added, such as a table whose key
+  # points at `pages`, or a policy or trigger that calls one of the dump's
+  # functions, past which pg_restore --clean, dropping only what the dump
+  # lists, cannot drop (D-261218-9). So the public schema is dropped and
+  # made again as Postgres makes it, the mark's table moved out of its way
+  # and back, then the dump's script goes in, and the commit follows only a
+  # script that pg_restore wrote whole and psql ran without an error. Then
+  # every ID goes back into the restored record, and the mark says the
+  # database is back. A dump that fails here leaves no way out but fixing
+  # its cause and running the restore again, since a database that was not
+  # restored must never serve (D-261212-17).
   say "Restoring the database from $name..."
-  if ! pg_restore --clean --if-exists --no-owner --no-privileges --single-transaction --exit-on-error --dbname="$PGDATABASE" "$dump"; then
-    complain "The database restore failed, and was rolled back. The server will not start until a restore runs whole. Fix what pg_restore names above, then run this restore again, or restore another backup."
+  if ! {
+    printf '%s\n' \
+      "set client_min_messages = warning;" \
+      "begin;" \
+      "create schema hoard_restore_mark;" \
+      "alter table public.restore_pending set schema hoard_restore_mark;" \
+      "drop schema public cascade;" \
+      "create schema public authorization pg_database_owner;" \
+      "comment on schema public is 'standard public schema';" \
+      "grant usage on schema public to public;" \
+      "alter table hoard_restore_mark.restore_pending set schema public;" \
+      "drop schema hoard_restore_mark;"
+    test_pause emptied
+    pg_restore --no-owner --no-privileges --file=- "$dump" && printf '%s\n' "commit;"
+  } | sql > /dev/null; then
+    complain "The database restore failed, and was rolled back. The server will not start until a restore runs whole. Fix what the lines above name, then run this restore again, or restore another backup."
     return 1
   fi
   test_pause dumped

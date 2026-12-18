@@ -1529,4 +1529,87 @@ describe("docker/backup-images.sh", { concurrency: false }, () => {
       await startDb();
     }
   });
+
+  test("a backup taken before an update restores onto the database the update set up, over a table whose key points at pages, a policy that reads pages and a trigger that calls one of the dump's functions, in one transaction that a run stopped partway rolls back (D-261218-9)", async () => {
+    const dm = await account();
+    const campaignId = await campaign([[dm.id, "dm"]]);
+    const pageId = randomUUID();
+    await withDb((db) =>
+      db.query(`insert into pages (id, campaign_id, type, title, title_keys, audience, body) values ($1, $2, 'place', 'The Docks', '{docks}', 'dms', '{"type":"doc","content":[]}')`, [pageId, campaignId]),
+    );
+    const [image] = await addImages(campaignId, 1);
+    const name = await goodOnce();
+    // The public schema's owner, grants and comment, as Postgres and the schema's run leave them.
+    const schemaOf = () =>
+      withDb(async (db) => (await db.query<{ owner: string; acl: string; comment: string }>("select nspowner::regrole::text as owner, nspacl::text as acl, obj_description(oid, 'pg_namespace') as comment from pg_namespace where nspname = 'public'")).rows[0]);
+    const schemaBefore = await schemaOf();
+    // What a newer build's schema run adds, standing in for milestone 4c's tables.
+    const newer = async () => {
+      await withDb(async (db) => {
+        await db.query("create table public.page_secrets (campaign_id uuid not null, page_id uuid not null, body text not null, foreign key (campaign_id, page_id) references public.pages (campaign_id, id) on delete cascade)");
+        await db.query("alter table public.page_secrets enable row level security");
+        await db.query("create policy page_secrets_read on public.page_secrets using (exists (select 1 from public.pages p where p.campaign_id = page_secrets.campaign_id and p.id = page_secrets.page_id and p.campaign_id = public.hoard_campaign_id()))");
+        await db.query("create trigger page_secrets_bytes after delete on public.page_secrets for each row execute function public.hoard_page_bytes_moved()");
+        await db.query("insert into public.page_secrets values ($1, $2, 'The vault is under the docks.')", [campaignId, pageId]);
+      });
+    };
+    await newer();
+    const whole = async (what: string) => {
+      assert.equal(await count("select 1 from pages where id = $1 and title = 'The Docks'", [pageId]), 1, `${what}: the page`);
+      assert.equal(await count("select 1 from assets where id = $1", [image!.id]), 1, `${what}: its image`);
+      assert.equal(await count("select 1 from campaign_members where campaign_id = $1 and account_id = $2 and role = 'dm'", [campaignId, dm.id]), 1, `${what}: its DM`);
+    };
+    const secrets = () => withDb(async (db) => (await db.query<{ found: boolean }>("select to_regclass('public.page_secrets') is not null as found")).rows[0]!.found);
+
+    // Stopped with the schema dropped and the dump not yet in: nothing of it was committed.
+    const run = await Detached.start("restore", [name], { BACKUP_TEST_PAUSE: "emptied" });
+    await run.pausedAt("emptied");
+    await waitFor(
+      "the restore's drop, holding its lock",
+      async () => (await count("select 1 from pg_locks l join pg_class c on c.oid = l.relation where c.relname = 'pages' and l.mode = 'AccessExclusiveLock' and l.granted and l.database = (select oid from pg_database where datname = current_database())")) === 1,
+    );
+    await run.kill();
+    await waitFor("the stopped restore's session gone", async () => (await count("select 1 from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and backend_type = 'client backend'")) === 0);
+    assert.equal(await secrets(), true, "the newer table is still there");
+    assert.equal(await count("select 1 from page_secrets"), 1, "with its row");
+    await whole("rolled back");
+    assert.equal(await count("select 1 from restore_pending"), 1, "and the mark, committed before, stays");
+    await assert.rejects(finishFromVolume(), { message: RESTORE_NOT_AT_END });
+
+    // A dump cut short once the schema is dropped, so pg_restore fails partway through its script: nothing commits.
+    const cut = await Detached.start("restore", [name], { BACKUP_TEST_PAUSE: "emptied" });
+    await cut.pausedAt("emptied");
+    const dump = `/backups/${name}.dump`;
+    await asApp(`cp ${dump} /backups/whole.hold && truncate -s $(( $(stat -c %s ${dump}) / 2 )) ${dump}`, { backups: "rw" });
+    try {
+      await cut.resume();
+      const { code, logs } = await cut.done();
+      assert.equal(code, 1, logs);
+      assert.match(logs, /^The database restore failed, and was rolled back\. The server will not start until a restore runs whole\. Fix what the lines above name, then run this restore again, or restore another backup\.$/m);
+    } finally {
+      await asApp(`mv /backups/whole.hold ${dump}`, { backups: "rw" });
+    }
+    assert.equal(await secrets(), true, "a failed dump leaves the newer table");
+    await whole("failed");
+
+    const again = await restore(name);
+    assert.equal(again.code, 0, again.stdout + again.stderr);
+    assert.equal(await secrets(), false, "the database is the dump's alone");
+    await whole("restored");
+    assert.equal(await count("select 1 from restore_pending"), 1, "the mark's row kept through the drop, so the server still refuses to start");
+    assert.ok(await finishFromVolume());
+    assert.equal(await count("select 1 from restore_pending"), 0);
+    await startDb();
+    await whole("finished");
+    assert.deepEqual(await schemaOf(), schemaBefore, "the public schema made again as it was");
+  });
 });
+
+/** Polls until `check` answers true, or fails after 10 seconds. */
+async function waitFor(what: string, check: () => Promise<boolean>): Promise<void> {
+  const until = Date.now() + 10_000;
+  while (!(await check())) {
+    if (Date.now() > until) assert.fail(`never: ${what}`);
+    await sleep(100);
+  }
+}
