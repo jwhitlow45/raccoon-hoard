@@ -8,7 +8,7 @@ import { withTx } from "../auth/tx.ts";
 import { deleteCampaign } from "../campaigns/campaigns.ts";
 import { changeRole, leaveCampaign, lockForDeletion, removeMember } from "../campaigns/membership.ts";
 import { lockCampaign, lockCampaignShared, withScope, type Scope } from "../campaigns/scope.ts";
-import { insertAccount, insertPage, insertPlayers, latch, ownerPool, prepareTestDatabase, refusalOf, scratchDatabase, testPool } from "../itesting.ts";
+import { insertAccount, insertPage, insertPlayers, insertSecret, insertTrueValue, latch, ownerPool, prepareTestDatabase, refusalOf, scratchDatabase, testPool } from "../itesting.ts";
 import { deleteForGood } from "./trash.ts";
 
 /**
@@ -19,7 +19,8 @@ import { deleteForGood } from "./trash.ts";
  * the lock order every path that touches history takes, raced on two
  * connections, `hoard_named_campaigns()` finding a former DM named only in
  * history, and `hoard_forget_reader()` taking a departing Player out of
- * every reader list. Milestone 4's audience route comes in commit 3, so a
+ * every reader list, a secret's and a real name's too since milestone 4c,
+ * whose deletion of a secret keeps the same lock order. Milestone 4's audience route comes in commit 3, so a
  * change here is the steps section 5.2 gives it, run as SQL: the campaign's
  * shared lock, the page's row under W, `seq` one past the page's highest,
  * the update and the history row. Campaigns, members and pages are seeded
@@ -441,6 +442,91 @@ describe("the lock order of section 6, rule 6, on two connections", () => {
     assert.equal((await owner.query("select 1 from reveals where page_id = $1", [w.pages[0]])).rowCount, 0);
   });
 
+  /**
+   * A save's deletion of a secret, as SQL in commit 2's order: the campaign's lock in shared mode, the page's row, then the
+   * delete, whose trigger locks the campaign's total before its cascade reaches the secret's history (docs/design/m4-audiences.md,
+   * section 6, rule 6, M4D-ASTRA-16).
+   */
+  const deleteSecret = (actor: { account: string; campaign: string }, page: string, secret: string) => async (tx: pg.PoolClient) => {
+    await lockCampaignShared(tx, actor.campaign);
+    await tx.query("select 1 from pages where campaign_id = $1 and id = $2 for no key update", [actor.campaign, page]);
+    const { rowCount } = await tx.query("delete from page_secrets where page_id = $1 and id = $2", [page, secret]);
+    assert.equal(rowCount, 1);
+  };
+
+  /** `count` changes of a secret's audience, seeded as the owner, numbered on from its page's highest, each with `readers` IDs on both sides. */
+  const seedSecretHistory = (w: World, page: string, secret: string, count: number, readers: number) =>
+    owner.query(
+      `with list as (select array(select gen_random_uuid() from generate_series(1, $5)) as ids)
+       insert into reveals (campaign_id, page_id, id, item, secret_id, from_audience, from_readers, to_audience, to_readers, seq)
+       select $1, $2, gen_random_uuid(), 'secret', $3, 'chosen', l.ids, 'chosen', l.ids, coalesce((select max(seq) from reveals where page_id = $2), 0) + g
+         from generate_series(1, $4) g cross join list l order by g`,
+      [w.campaign, page, secret, count, readers],
+    );
+
+  test("a change at the full allowance waits on a save's deletion of a secret that holds its history rows, and after its rollback commits within 32 MiB with no later write (milestone 4c, M4D-ASTRA-11, M4-SEC-04)", async () => {
+    const w = await world(8);
+    const [deleter, sharer] = [{ account: w.dm, campaign: w.campaign }, { account: w.dm2, campaign: w.campaign }];
+    const secret = await insertSecret(owner, { campaign: w.campaign, page: w.pages[0]! });
+    // The secret's changes are the oldest, so the trim reaches them first once the deletion rolls back.
+    await seedSecretHistory(w, w.pages[0]!, secret, 400, 500);
+    await seedHistory(w, w.pages.slice(1), 1_664, 500);
+    const crowd = await insertPlayers(owner, w.campaign, 500);
+    const deleting = holdOpen(deleter, deleteSecret(deleter, w.pages[0]!, secret));
+    await deleting.pid;
+    const sharing = started(sharer, (tx) => change(tx, sharer, w.pages[1]!, "chosen", crowd));
+    // Both hold the campaign's lock in shared mode, so the change waits on the total the deletion's trigger locked.
+    await waiting(await sharing.pid, "transactionid");
+    await deleting.finish(false);
+    await sharing.result;
+    const t = await totals(w.campaign);
+    assert.equal(t.kept, t.sum);
+    assert.ok(t.kept <= ALLOWANCE, `${t.kept} bytes`);
+    assert.equal((await owner.query("select 1 from page_secrets where id = $1", [secret])).rowCount, 1, "the deletion rolled back");
+    assert.equal((await owner.query("select count(*)::int as n from reveals where secret_id = $1", [secret])).rows[0].n, 399, "and the trim took the secret's oldest change");
+  });
+
+  test("a save's deletion of a secret beside a change of audience waits on the total before its cascade, holding no history row, so the change's trim takes the secret's oldest changes and neither waits on the other's rows (milestone 4c, M4D-ASTRA-16)", async () => {
+    const w = await world(8);
+    const [sharer, deleter] = [{ account: w.dm, campaign: w.campaign }, { account: w.dm2, campaign: w.campaign }];
+    const secret = await insertSecret(owner, { campaign: w.campaign, page: w.pages[0]! });
+    await seedSecretHistory(w, w.pages[0]!, secret, 50, 500);
+    await seedHistory(w, w.pages.slice(1), 2_014, 500);
+    const crowd = await insertPlayers(owner, w.campaign, 500);
+    const [first, second] = [latch(), latch()];
+    const sharing = holdOpen(sharer, async (tx) => {
+      await change(tx, sharer, w.pages[1]!, "party");
+      first.open();
+      await second.wait;
+      await change(tx, sharer, w.pages[2]!, "chosen", crowd);
+    });
+    try {
+      await first.wait;
+      const deleting = started(deleter, deleteSecret(deleter, w.pages[0]!, secret));
+      await waiting(await deleting.pid, "transactionid");
+      // The deletion waits in its trigger with no history row: the trim can still lock each of the secret's changes.
+      const free = await owner.connect();
+      try {
+        await free.query("begin");
+        const { rowCount } = await free.query("select 1 from reveals where secret_id = $1 for update nowait", [secret]);
+        assert.equal(rowCount, 50);
+      } finally {
+        await free.query("rollback");
+        free.release();
+      }
+      second.open();
+      await sharing.pid;
+      await sharing.finish(true);
+      await deleting.result;
+    } finally {
+      second.open();
+    }
+    const t = await totals(w.campaign);
+    assert.equal(t.kept, t.sum);
+    assert.ok(t.kept <= ALLOWANCE);
+    assert.equal((await owner.query("select 1 from reveals where secret_id = $1 union all select 1 from page_secrets where id = $1", [secret])).rowCount, 0, "the secret went with its history");
+  });
+
   test("Delete account of a former DM named only in history waits for a change there under the campaign's lock, then clears its name (OPUS-34)", async () => {
     const w = await world();
     const former = await insertAccount(owner);
@@ -481,19 +567,37 @@ describe("the lock order of section 6, rule 6, on two connections", () => {
 });
 
 describe("reader lists follow the members (Appendix I)", () => {
-  /** A campaign whose pages are shared with each of its Players alone and with both, read back as the owner. */
+  /**
+   * A campaign whose pages are shared with each of its Players alone and with both, each holding a secret and a real name
+   * shared with the same Players (milestone 4c), read back as the owner. Each read checks that every secret and real name
+   * holds the same list as its page, its time unmoved, so each test here holds the three tables to one rule.
+   */
   async function shared() {
     const w = await world();
-    const page = (readers: string[]) => insertPage(owner, { campaign: w.campaign, createdBy: w.dm, audience: "chosen", readers });
+    const page = async (readers: string[]) => {
+      const id = await insertPage(owner, { campaign: w.campaign, createdBy: w.dm, audience: "chosen", readers });
+      await insertSecret(owner, { campaign: w.campaign, page: id, audience: "chosen", readers });
+      await insertTrueValue(owner, { campaign: w.campaign, page: id, part: "title", value: "Real name", audience: "chosen", readers });
+      return id;
+    };
     const [onlyP1, onlyP2, both] = [await page([w.p1]), await page([w.p2]), await page([w.p1, w.p2])];
-    await owner.query("update pages set updated_at = now() - interval '1 day' where campaign_id = $1", [w.campaign]);
-    const read = async () =>
-      Object.fromEntries(
+    for (const table of ["pages", "page_secrets", "page_true_values"]) await owner.query(`update ${table} set updated_at = now() - interval '1 day' where campaign_id = $1`, [w.campaign]);
+    const read = async () => {
+      const pages = Object.fromEntries(
         (await owner.query<{ id: string; audience: string; readers: string[]; updated: boolean }>("select id, audience, readers, updated_at > now() - interval '1 hour' as updated from pages where id = any($1)", [[onlyP1, onlyP2, both]])).rows.map((r) => [
-          r.id === onlyP1 ? "onlyP1" : r.id === onlyP2 ? "onlyP2" : "both",
+          r.id,
           { audience: r.audience, readers: r.readers, updated: r.updated },
         ]),
       );
+      const items = await owner.query<{ page_id: string; audience: string; readers: string[]; updated: boolean }>(
+        `select page_id, audience, readers, updated_at > now() - interval '1 hour' as updated from page_secrets where page_id = any($1)
+         union all select page_id, audience, readers, updated_at > now() - interval '1 hour' as updated from page_true_values where page_id = any($1)`,
+        [[onlyP1, onlyP2, both]],
+      );
+      assert.equal(items.rowCount, 6, "every secret and real name is still there");
+      for (const item of items.rows) assert.deepEqual({ audience: item.audience, readers: item.readers, updated: item.updated }, pages[item.page_id], "a secret and a real name leave lists as their page does");
+      return { onlyP1: pages[onlyP1], onlyP2: pages[onlyP2], both: pages[both] };
+    };
     return { w, read };
   }
   const kept = (audience: string, readers: string[]) => ({ audience, readers, updated: false });
@@ -513,6 +617,8 @@ describe("reader lists follow the members (Appendix I)", () => {
             await deleteAccount(tx, w.p1, { by: "self", log: { info: () => undefined } });
           }),
       ],
+      // finish-restore deletes an account deleted after the dump as the owner, by its row (docs/design/m4b-images.md, Appendix J).
+      ["deleted again by finish-restore", (w) => owner.query("delete from public.users u where u.id = $1", [w.p1])],
     ];
     for (const [label, step] of steps) {
       const { w, read } = await shared();
@@ -548,7 +654,7 @@ describe("reader lists follow the members (Appendix I)", () => {
       await lockCampaign(tx, w.campaign);
       await deleteCampaign(tx, w.campaign);
     });
-    assert.equal((await owner.query("select 1 from pages where campaign_id = $1", [w.campaign])).rowCount, 0);
+    assert.equal((await owner.query("select 1 from pages where campaign_id = $1 union all select 1 from page_secrets where campaign_id = $1 union all select 1 from page_true_values where campaign_id = $1", [w.campaign])).rowCount, 0);
   });
 
   test("another campaign's lists stay when a Player leaves this one", async () => {

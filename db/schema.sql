@@ -340,15 +340,15 @@ create index if not exists assets_created_by on assets (created_by) where create
 create table if not exists asset_uses (
   campaign_id uuid not null,
   page_id uuid not null,
-  part text not null default 'body' check (part in ('body', 'cover')),
+  part text not null default 'body' check (part in ('body', 'cover')),  -- milestone 4c's do block below adds 'true_cover'
   asset_id uuid not null,
   focus_x smallint check (focus_x between 0 and 10000),       -- ten-thousandths of the picture's width, from the left
   focus_y smallint check (focus_y between 0 and 10000),       -- and of its height, from the top
   description text check (char_length(description) <= 300),  -- '' for a decorative cover
-  primary key (page_id, part, asset_id),
+  primary key (page_id, part, asset_id),  -- milestone 4c's do block below makes it a unique key with source_secret
   foreign key (campaign_id, page_id) references pages (campaign_id, id) on delete cascade,
   foreign key (campaign_id, asset_id) references assets (campaign_id, id) on delete cascade,
-  check (case when part = 'cover' then num_nulls(focus_x, focus_y, description) = 0
+  check (case when part = 'cover' then num_nulls(focus_x, focus_y, description) = 0  -- 4c's do block adds a true cover
               else num_nonnulls(focus_x, focus_y, description) = 0 end)
 );
 create index if not exists asset_uses_asset on asset_uses (asset_id);
@@ -389,6 +389,180 @@ create table if not exists restore_pending (
   one boolean primary key default true check (one),
   started_at timestamptz not null default now()
 );
+
+-- Secrets and true values (docs/design/m4-audiences.md, section 1 and Appendix K). Every table here is new, and every
+-- column added is nullable, so the format stays 1 (D-261206-9). A secret, a true value and an order change name their
+-- page with its campaign, so none can point into another campaign, and a row that names a secret or a true value names
+-- it by its page, so none can point into another page.
+
+alter table pages add column if not exists body_ydoc bytea;  -- the body's Yjs state, built at each save of a page with secrets
+
+-- A block of a DM's page with its own audience and body (section 5.9).
+create table if not exists page_secrets (
+  campaign_id uuid not null,
+  page_id uuid not null,
+  id uuid not null,                        -- made by the DM's editor, unique within its page only
+  audience text not null check (audience in ('dms', 'party', 'chosen')),
+  readers uuid[] not null default '{}',    -- the chosen Players of 'chosen', as a page's
+  body jsonb not null,                     -- its own checked ProseMirror document, at most 64 KiB
+  anchor bytea not null,                   -- a Yjs relative position into body_ydoc: after the top-level block before it
+  at int not null check (at >= 0),         -- the top-level index the anchor resolves to in the stored body
+  place int not null check (place >= 0),   -- its order among the secrets at the same index
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),  -- the newest change to its body
+  primary key (page_id, id),
+  foreign key (campaign_id, page_id) references pages (campaign_id, id) on delete cascade,
+  check ((audience = 'chosen') = (cardinality(readers) > 0) and cardinality(readers) <= 500)
+);
+
+-- A page's real name, or a field's value, that some of its readers do not read (section 5.10).
+create table if not exists page_true_values (
+  campaign_id uuid not null,
+  page_id uuid not null,
+  id uuid not null,
+  part text not null check (part ~ '^[a-z_]{1,32}$'),  -- 'title', or a key of the page's type (m3-pages.md Appendix B)
+  value jsonb not null,                    -- the title as a string, or the field kind's shape
+  keys text[] check (cardinality(keys) <= 160),  -- matchKey() keys of the title, or of each Other name
+  audience text not null check (audience in ('dms', 'party', 'chosen')),
+  readers uuid[] not null default '{}',
+  updated_at timestamptz not null default now(),
+  primary key (page_id, part),
+  unique (page_id, id),
+  foreign key (campaign_id, page_id) references pages (campaign_id, id) on delete cascade,
+  check ((audience = 'chosen') = (cardinality(readers) > 0) and cardinality(readers) <= 500)
+);
+
+-- Each pair of secrets at one index whose order the DM's saves swapped, and when, so a reader's page time moves only
+-- when two secrets they read changed order (section 5.9, M4-SEC-12). A pair goes when the two no longer share an index.
+create table if not exists secret_order_changes (
+  campaign_id uuid not null,
+  page_id uuid not null,
+  first_id uuid not null,
+  second_id uuid not null check (second_id > first_id),
+  changed_at timestamptz not null default clock_timestamp(),
+  primary key (page_id, first_id, second_id),
+  foreign key (page_id, first_id) references page_secrets (page_id, id) on delete cascade,
+  foreign key (page_id, second_id) references page_secrets (page_id, id) on delete cascade,
+  foreign key (campaign_id, page_id) references pages (campaign_id, id) on delete cascade
+);
+
+-- A link inside a secret, or in a true value's pages field, is a link row of the page with its source item set, so the
+-- row, its target and its sentence are read under that item's audience (section 1, Links). `label` comes in the run
+-- below, once.
+alter table page_links add column if not exists source_secret uuid;  -- set for a link inside a secret
+alter table page_links add column if not exists source_value uuid;   -- set for a link in a true value's pages field
+alter table page_links add column if not exists sentence_marks jsonb; -- [[handle, at, length]] of each other mention in the sentence
+
+-- The item a change of audience is of, past the page itself (section 5.12).
+alter table reveals add column if not exists secret_id uuid;
+alter table reveals add column if not exists field_key text;
+
+-- An image inside a secret is a use of the page with its secret set, so it serves to that secret's readers alone
+-- (docs/design/m4b-images.md, section 11, and docs/design/m4b-covers.md, section 11).
+alter table asset_uses add column if not exists source_secret uuid;
+
+-- `add constraint` has no `if not exists`, so each key and check goes in by its name, once. An image use's key gains
+-- its secret, with nulls not distinct, so a page's body and each of its secrets may each use an image once. A key
+-- cannot hold a null, so milestone 4b's primary key gives way to a unique constraint. A true cover, an alias's real
+-- face, holds a cover's three facts as a cover does.
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conrelid = 'public.page_links'::regclass and conname = 'page_links_source_secret_fkey') then
+    alter table page_links add constraint page_links_source_secret_fkey
+      foreign key (source_page_id, source_secret) references page_secrets (page_id, id) on delete cascade;
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'public.page_links'::regclass and conname = 'page_links_source_value_fkey') then
+    alter table page_links add constraint page_links_source_value_fkey
+      foreign key (source_page_id, source_value) references page_true_values (page_id, id) on delete cascade;
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'public.page_links'::regclass and conname = 'page_links_source_check') then
+    alter table page_links add constraint page_links_source_check check (source_secret is null or source_value is null);
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'public.reveals'::regclass and conname = 'reveals_secret_fkey') then
+    alter table reveals add constraint reveals_secret_fkey
+      foreign key (page_id, secret_id) references page_secrets (page_id, id) on delete cascade;
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'public.reveals'::regclass and conname = 'reveals_key_check') then
+    alter table reveals add constraint reveals_key_check
+      check ((item = 'secret') = (secret_id is not null) and (item = 'field') = (field_key is not null));
+  end if;
+  if exists (select 1 from pg_constraint where conrelid = 'public.asset_uses'::regclass and conname = 'asset_uses_pkey') then
+    alter table asset_uses drop constraint asset_uses_pkey;
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'public.asset_uses'::regclass and conname = 'asset_uses_key') then
+    alter table asset_uses add constraint asset_uses_key unique nulls not distinct (page_id, part, source_secret, asset_id);
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'public.asset_uses'::regclass and conname = 'asset_uses_source_secret_fkey') then
+    alter table asset_uses add constraint asset_uses_source_secret_fkey
+      foreign key (page_id, source_secret) references page_secrets (page_id, id) on delete cascade;
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'public.asset_uses'::regclass and conname = 'asset_uses_source_check') then
+    alter table asset_uses add constraint asset_uses_source_check check (source_secret is null or part = 'body');
+  end if;
+  if exists (select 1 from pg_constraint where conrelid = 'public.asset_uses'::regclass and conname = 'asset_uses_part_check'
+               and pg_get_constraintdef(oid) <> 'CHECK ((part = ANY (ARRAY[''body''::text, ''cover''::text, ''true_cover''::text])))') then
+    alter table asset_uses drop constraint asset_uses_part_check;
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'public.asset_uses'::regclass and conname = 'asset_uses_part_check') then
+    alter table asset_uses add constraint asset_uses_part_check check (part in ('body', 'cover', 'true_cover'));
+  end if;
+  if exists (select 1 from pg_constraint where conrelid = 'public.asset_uses'::regclass and conname = 'asset_uses_check'
+               and pg_get_constraintdef(oid) !~ 'true_cover') then
+    alter table asset_uses drop constraint asset_uses_check;
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'public.asset_uses'::regclass and conname = 'asset_uses_check') then
+    alter table asset_uses add constraint asset_uses_check check (case when part in ('cover', 'true_cover')
+                                                                     then num_nulls(focus_x, focus_y, description) = 0
+                                                                     else num_nonnulls(focus_x, focus_y, description) = 0 end);
+  end if;
+end $$;
+-- A page holds at most one true cover, as it holds one cover (docs/design/m4b-covers.md, section 11).
+create unique index if not exists asset_uses_true_cover on asset_uses (page_id) where part = 'true_cover';
+
+-- The run that fills the new columns (Appendix K), once: it adds `label` and fills it in the same step, so a database
+-- that has the column has been filled. A label is the server's text for a mention's or a pages field entry's row
+-- (D-261206-46), and null for a page link's. An attached row of the body takes its mention's stored text, the first
+-- where the body holds the handle twice, and a pages field's row its entry's. A detached row takes its target's title,
+-- and one with no target stays null. Each mention handle a body holds with no row of its page, milestone 3's dead links
+-- included, gets a dead row with its stored text as its label, so its page saves once labels are the server's
+-- (D-261206-48, OPUS-35). Its sentence is the mention's own words, as a save stores a link's once the page's 128 KiB of
+-- sentences runs short. A save builds sentences with Intl.Segmenter, which SQL lacks, and no reader receives a dead
+-- row's sentence, since Linked from lists only rows with a target, and the page's next save builds it whole. A handle
+-- that is not a lower-case UUID version 4, or text past a label's bounds, which no checked body holds, is left as it
+-- is, so one stray body never stops a start. The recount at the end of this file then sets every page's text_bytes by
+-- hoard_page_bytes()'s new rule.
+do $$
+begin
+  if exists (select 1 from pg_attribute where attrelid = 'public.page_links'::regclass and attname = 'label' and not attisdropped) then
+    return;
+  end if;
+  alter table page_links add column label text check (char_length(label) between 1 and 200);
+  perform set_config('hoard.recount', 'on', true);
+  create temporary table mentions on commit drop as
+    select distinct on (p.id, m.node -> 'attrs' ->> 'link')
+           p.campaign_id, p.id as page_id, (m.node -> 'attrs' ->> 'link')::uuid as handle, m.node -> 'attrs' ->> 'text' as words
+      from public.pages p, jsonb_path_query(p.body, 'strict $.**? (@.type == "pageMention")') with ordinality as m(node, n)
+     where m.node -> 'attrs' ->> 'link' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+       and char_length(m.node -> 'attrs' ->> 'text') between 1 and 200
+     order by p.id, m.node -> 'attrs' ->> 'link', m.n;
+  update public.page_links l set label = m.words
+    from mentions m
+   where l.source_page_id = m.page_id and l.id = m.handle and l.source_part = 'body' and l.detached_at is null;
+  update public.page_links l set label = e.entry ->> 'text'
+    from public.page_fields f, jsonb_array_elements(case when jsonb_typeof(f.value) = 'array' then f.value else '[]' end) as e(entry)
+   where l.source_page_id = f.page_id and l.source_part = f.key and l.detached_at is null
+     and e.entry ->> 'link' = l.id::text and char_length(e.entry ->> 'text') between 1 and 200;
+  update public.page_links l set label = t.title
+    from public.pages t
+   where l.detached_at is not null and t.campaign_id = l.campaign_id and t.id = l.target_page_id;
+  -- The sentence is the words trimmed as JavaScript's trim() trims them, its length in UTF-16 units as a save counts it.
+  insert into public.page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, label)
+    select m.page_id, m.handle, m.campaign_id, 'body', null, w.words,
+           0, char_length(w.words) + (select count(*)::int from string_to_table(w.words, null) c where ascii(c) > 65535), m.words
+      from mentions m,
+           lateral (select regexp_replace(m.words, '^[\u0009-\u000d \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+|[\u0009-\u000d \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+$', '', 'g') as words) w
+     where not exists (select 1 from public.page_links l where l.source_page_id = m.page_id and l.id = m.handle);
+end $$;
 
 -- Row-level security under the app's own login (section 2 and Appendix C
 -- of the same note). server/db.ts sets hoard.app_role for the session that
@@ -758,15 +932,23 @@ create or replace function hoard_page_cap_lock(c uuid, owner uuid) returns bigin
 -- A page's counted bytes (section 7), under the policies: its body's text, its field values, each link
 -- row's sentence with 256 bytes for the row and its index entries, and 128 bytes for each use of an image,
 -- its body's and its cover's, and a cover's description's bytes too (docs/design/m4b-images.md, section 1,
--- D-261208-107, docs/design/m4b-covers.md, section 1). Only a write counts them, for a page its writer reads
--- whole, since a reader who is not O of a page reads only some of its link rows.
+-- D-261208-107, docs/design/m4b-covers.md, section 1). Since milestone 4c also its body's Yjs state, each
+-- secret's body, each true value's value, 64 bytes for each order change, and each link row's sentence marks
+-- and label, a detached row's included, since hiding a name can grow a label alone (docs/design/m4-audiences.md,
+-- section 1, M4D-ASTRA-17, M4-SEC-16). Only a write counts them, for a page its writer reads whole, since a
+-- reader who is not O of a page reads only some of its link rows, and every DM reads a DM page's secrets and
+-- true values.
 create or replace function hoard_page_bytes(page uuid) returns int language sql stable
-  as $$ select (octet_length(p.body::text)
+  as $$ select (octet_length(p.body::text) + coalesce(octet_length(p.body_ydoc), 0)
               + coalesce((select sum(octet_length(f.value::text)) from public.page_fields f where f.page_id = p.id), 0)
-              + coalesce((select sum(octet_length(l.sentence) + 256) from public.page_links l
-                           where l.source_page_id = p.id), 0)
+              + coalesce((select sum(octet_length(l.sentence) + 256 + coalesce(octet_length(l.sentence_marks::text), 0)
+                                     + coalesce(octet_length(l.label), 0))
+                            from public.page_links l where l.source_page_id = p.id), 0)
               + coalesce((select sum(128 + octet_length(coalesce(u.description, ''))) from public.asset_uses u
-                           where u.page_id = p.id), 0))::int
+                           where u.page_id = p.id), 0)
+              + coalesce((select sum(octet_length(s.body::text)) from public.page_secrets s where s.page_id = p.id), 0)
+              + coalesce((select sum(octet_length(v.value::text)) from public.page_true_values v where v.page_id = p.id), 0)
+              + coalesce((select 64 * count(*) from public.secret_order_changes o where o.page_id = p.id), 0))::int
           from public.pages p where p.id = page $$;
 -- Moves a page's change of counted bytes into its writers' row, in the writer's transaction, except in the
 -- cascade of an account's or a campaign's deletion, which deletes that row (D-261202-29). The app's role may
@@ -879,7 +1061,9 @@ create policy fields_delete on page_fields for delete
 -- its writer cannot read among them. A reader who is not O of the source reads only a row whose target is null
 -- or readable, since a target's ID points at a page they may not read (D-261206-7). Its target reaches a device
 -- only through server/pages/project.ts, which joins the target under the pages policies (section 2, A link's
--- target).
+-- target). A link inside a secret or a true value reads only to that item's readers, its row read under the item's
+-- own policy, so its target and sentence stay as secret as the text around them (docs/design/m4-audiences.md,
+-- Appendix B).
 alter table page_links enable row level security;
 drop policy if exists links_read on page_links;
 create policy links_read on page_links for select using (
@@ -889,7 +1073,11 @@ create policy links_read on page_links for select using (
                   or (p.owner_id = (select hoard_account_id()) and (select hoard_preview()) = '')
                   or page_links.target_page_id is null
                   or exists (select 1 from pages t where t.campaign_id = page_links.campaign_id
-                                                    and t.id = page_links.target_page_id))));
+                                                    and t.id = page_links.target_page_id)))
+  and (source_secret is null or exists (select 1 from page_secrets s
+                                         where s.page_id = page_links.source_page_id and s.id = page_links.source_secret))
+  and (source_value is null or exists (select 1 from page_true_values v
+                                        where v.page_id = page_links.source_page_id and v.id = page_links.source_value)));
 drop policy if exists links_make on page_links;
 create policy links_make on page_links for insert with check (
   campaign_id = (select hoard_campaign_id())
@@ -1002,14 +1190,16 @@ create trigger reveals_gone after delete on reveals referencing old table as gon
 -- keeps section 6's order (the page, history_bytes, then history rows) though the app's role holds no privilege on
 -- the table and hoard_history_gone() runs too late (M4D-ASTRA-16). Since milestone 4b every page delete holds the
 -- campaign's lock exclusively, Delete now's included (docs/design/m4b-images.md, OPUS-5), so no change of history
--- runs beside one and no path depends on this: it is kept as a guard on the order. It locks that row and nothing
--- else, reads no value out, and refuses any table but pages and, in milestone 4c, page_secrets. A campaign with no
--- history has no row, and nothing to lock.
+-- runs beside one and no path depends on this: it is kept as a guard on the order. Since milestone 4c it runs before
+-- each delete on page_secrets too, whose history rows go with it, so a save's `deleted`, which holds the campaign's
+-- lock in shared mode beside audience changes, locks the total before its cascade reaches a history row
+-- (docs/design/m4-audiences.md, Appendix B). It locks that row and nothing else, reads no value out, and refuses any
+-- table but pages and page_secrets. A campaign with no history has no row, and nothing to lock.
 create or replace function hoard_lock_history() returns trigger language plpgsql security definer
   set search_path = pg_catalog, public, pg_temp as $$
 begin
   if tg_relid is distinct from 'public.pages'::regclass
-     and tg_relid is distinct from to_regclass('public.page_secrets') then
+     and tg_relid is distinct from 'public.page_secrets'::regclass then
     raise exception 'hoard_lock_history() runs only as the trigger on pages and page_secrets' using errcode = 'insufficient_privilege';
   end if;
   perform 1 from public.history_bytes where campaign_id = old.campaign_id for update;
@@ -1017,9 +1207,12 @@ begin
 end $$;
 drop trigger if exists page_deleting on pages;
 create trigger page_deleting before delete on pages for each row execute function hoard_lock_history();
+drop trigger if exists secret_deleting on page_secrets;
+create trigger secret_deleting before delete on page_secrets for each row execute function hoard_lock_history();
 
--- Takes a Player who leaves, is removed or stops being a Player out of every reader list in the campaign, an
--- emptied list falling back to only you (D-261206-3). A list is never put back, so a rejoin starts in none. It
+-- Takes a Player who leaves, is removed or stops being a Player out of every reader list in the campaign, its
+-- pages', secrets' and true values' alike, an emptied list falling back to only you (D-261206-3, and
+-- docs/design/m4-audiences.md, section 2, for milestone 4c). A list is never put back, so a rejoin starts in none. It
 -- writes no history and no updated_at. It runs as the owner, so it refuses any table but campaign_members, and
 -- the app's role may not execute it. It acts only while the campaign exists, as hoard_keep_a_dm() and
 -- hoard_record_departure() do, so a campaign's deletion never depends on the order of its cascades (OPUS-9),
@@ -1040,16 +1233,27 @@ begin
          audience = case when audience = 'chosen' and cardinality(array_remove(readers, old.account_id)) = 0
                          then 'dms' else audience end
    where campaign_id = old.campaign_id and old.account_id = any(readers);
+  update public.page_secrets
+     set readers = array_remove(readers, old.account_id),
+         audience = case when audience = 'chosen' and cardinality(array_remove(readers, old.account_id)) = 0
+                         then 'dms' else audience end
+   where campaign_id = old.campaign_id and old.account_id = any(readers);
+  update public.page_true_values
+     set readers = array_remove(readers, old.account_id),
+         audience = case when audience = 'chosen' and cardinality(array_remove(readers, old.account_id)) = 0
+                         then 'dms' else audience end
+   where campaign_id = old.campaign_id and old.account_id = any(readers);
   return null;
 end $$;
 drop trigger if exists campaign_member_forgotten on campaign_members;
 create trigger campaign_member_forgotten after delete or update of role on campaign_members
   for each row execute function hoard_forget_reader();
 
--- A page's readers are current Players of its campaign, each listed once (D-261207-2), so no write puts a
--- Viewer, a DM, a stranger or another campaign's member in a list, where a later role change would let them
--- read. It checks every ID a write adds, and every ID on an insert or a move to another campaign. An ID the
--- page already listed was a Player when it was added and leaves through hoard_forget_reader() when it stops
+-- A page's readers are current Players of its campaign, each listed once (D-261207-2), and so are a secret's
+-- and a true value's, so no write puts a Viewer, a DM, a stranger or another campaign's member in a list, where
+-- a later role change would let them read. It checks every ID a write adds, and every ID on an insert or a move
+-- to another campaign. An ID the row already listed was a Player when it was added and leaves through
+-- hoard_forget_reader() when it stops
 -- being one, so that trigger's removals, which can run while another member of the same statement is already
 -- gone, are never refused. It checks the added IDs under the campaign's lock in shared mode, which every
 -- membership change holds exclusively, so a removal or a demotion cannot commit between the check and the
@@ -1057,16 +1261,18 @@ create trigger campaign_member_forgotten after delete or update of role on campa
 -- after the page's row against section 6's order: the audience route holds it already, and a write that meets
 -- another change in the campaign holding it (a membership change, but also an invite, an archive, the
 -- campaign's deletion or 4c's rewrite take the same lock) is refused as lock_not_available, to retry. A list it refuses is check_violation
--- with the trigger's name as its constraint, as campaign_keeps_a_dm's is. It runs as the owner, so it refuses
--- any table but pages, and the app's role may not execute it.
+-- with the trigger's name as its constraint, as campaign_keeps_a_dm's is, so pages_readers_players for a page's.
+-- It runs as the owner, so it refuses any table but its three, and the app's role may not execute it.
 create or replace function hoard_check_readers() returns trigger language plpgsql security definer
   set search_path = pg_catalog, public, pg_temp as $$
 declare
   kept uuid[] := '{}';
   added uuid[];
 begin
-  if tg_relid is distinct from 'public.pages'::regclass then
-    raise exception 'hoard_check_readers() runs only as the trigger on pages' using errcode = 'insufficient_privilege';
+  if tg_relid is distinct from 'public.pages'::regclass and tg_relid is distinct from 'public.page_secrets'::regclass
+     and tg_relid is distinct from 'public.page_true_values'::regclass then
+    raise exception 'hoard_check_readers() runs only as the trigger on pages, page_secrets and page_true_values'
+      using errcode = 'insufficient_privilege';
   end if;
   if tg_op = 'UPDATE' and new.campaign_id is not distinct from old.campaign_id then
     kept := old.readers;
@@ -1084,14 +1290,129 @@ begin
   if cardinality(new.readers) <> (select count(distinct r) from unnest(new.readers) r)
      or cardinality(added) <> (select count(*) from public.campaign_members m
                                 where m.campaign_id = new.campaign_id and m.role = 'player' and m.account_id = any(added)) then
-    raise exception 'a page lists only current Players of its campaign, each once'
-      using errcode = 'check_violation', constraint = 'pages_readers_players';
+    raise exception 'a reader list holds only current Players of its campaign, each once'
+      using errcode = 'check_violation', constraint = tg_table_name || '_readers_players';
   end if;
   return new;
 end $$;
 drop trigger if exists pages_readers_players on pages;
 create trigger pages_readers_players before insert or update of readers, campaign_id on pages
   for each row execute function hoard_check_readers();
+drop trigger if exists page_secrets_readers_players on page_secrets;
+create trigger page_secrets_readers_players before insert or update of readers, campaign_id on page_secrets
+  for each row execute function hoard_check_readers();
+drop trigger if exists page_true_values_readers_players on page_true_values;
+create trigger page_true_values_readers_players before insert or update of readers, campaign_id on page_true_values
+  for each row execute function hoard_check_readers();
+
+-- Secrets' and true values' row-level security (docs/design/m4-audiences.md, section 2 and Appendix B). A secret or
+-- a true value reads under its page's R and then its own audience, read as R reads a page's, so neither reaches past
+-- its page's readers, and a DM's preview reads it as the Player or the party it names. It is written under its page's
+-- W on a page with no owner, so only a DM writes one, and no Player writes one of a page shared with them.
+alter table page_secrets enable row level security;
+drop policy if exists secrets_read on page_secrets;
+create policy secrets_read on page_secrets for select using (
+  campaign_id = (select hoard_campaign_id())
+  and exists (select 1 from pages p where p.campaign_id = page_secrets.campaign_id and p.id = page_secrets.page_id)
+  and ((select hoard_viewer_role()) = 'dm'
+    or (audience = 'party' and (select hoard_viewer_role()) in ('player', 'viewer'))
+    or (audience = 'chosen' and (select hoard_viewer_role()) = 'player' and (select hoard_viewer_id()) = any(readers))));
+drop policy if exists secrets_make on page_secrets;
+create policy secrets_make on page_secrets for insert with check (
+  campaign_id = (select hoard_campaign_id())
+  and exists (select 1 from pages p where p.campaign_id = page_secrets.campaign_id and p.id = page_secrets.page_id
+                and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+                and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
+                  or p.owner_id = (select hoard_account_id()))));
+drop policy if exists secrets_change on page_secrets;
+create policy secrets_change on page_secrets for update
+  using (campaign_id = (select hoard_campaign_id())
+         and exists (select 1 from pages p where p.campaign_id = page_secrets.campaign_id and p.id = page_secrets.page_id
+                       and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+                       and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
+                         or p.owner_id = (select hoard_account_id()))))
+  with check (campaign_id = (select hoard_campaign_id())
+              and exists (select 1 from pages p where p.campaign_id = page_secrets.campaign_id and p.id = page_secrets.page_id
+                              and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+                              and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
+                                or p.owner_id = (select hoard_account_id()))));
+drop policy if exists secrets_delete on page_secrets;
+create policy secrets_delete on page_secrets for delete
+  using (campaign_id = (select hoard_campaign_id())
+         and exists (select 1 from pages p where p.campaign_id = page_secrets.campaign_id and p.id = page_secrets.page_id
+                       and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+                       and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
+                         or p.owner_id = (select hoard_account_id()))));
+
+alter table page_true_values enable row level security;
+drop policy if exists true_values_read on page_true_values;
+create policy true_values_read on page_true_values for select using (
+  campaign_id = (select hoard_campaign_id())
+  and exists (select 1 from pages p where p.campaign_id = page_true_values.campaign_id and p.id = page_true_values.page_id)
+  and ((select hoard_viewer_role()) = 'dm'
+    or (audience = 'party' and (select hoard_viewer_role()) in ('player', 'viewer'))
+    or (audience = 'chosen' and (select hoard_viewer_role()) = 'player' and (select hoard_viewer_id()) = any(readers))));
+drop policy if exists true_values_make on page_true_values;
+create policy true_values_make on page_true_values for insert with check (
+  campaign_id = (select hoard_campaign_id())
+  and exists (select 1 from pages p where p.campaign_id = page_true_values.campaign_id and p.id = page_true_values.page_id
+                and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+                and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
+                  or p.owner_id = (select hoard_account_id()))));
+drop policy if exists true_values_change on page_true_values;
+create policy true_values_change on page_true_values for update
+  using (campaign_id = (select hoard_campaign_id())
+         and exists (select 1 from pages p where p.campaign_id = page_true_values.campaign_id and p.id = page_true_values.page_id
+                       and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+                       and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
+                         or p.owner_id = (select hoard_account_id()))))
+  with check (campaign_id = (select hoard_campaign_id())
+              and exists (select 1 from pages p where p.campaign_id = page_true_values.campaign_id and p.id = page_true_values.page_id
+                              and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+                              and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
+                                or p.owner_id = (select hoard_account_id()))));
+drop policy if exists true_values_delete on page_true_values;
+create policy true_values_delete on page_true_values for delete
+  using (campaign_id = (select hoard_campaign_id())
+         and exists (select 1 from pages p where p.campaign_id = page_true_values.campaign_id and p.id = page_true_values.page_id
+                       and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+                       and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
+                         or p.owner_id = (select hoard_account_id()))));
+
+-- An order change reads only to a viewer who reads both its secrets, each under the secrets' read policy, so a swap
+-- moves a reader's page time only when they read both (M4-SEC-12). It is written as the secrets are.
+alter table secret_order_changes enable row level security;
+drop policy if exists order_changes_read on secret_order_changes;
+create policy order_changes_read on secret_order_changes for select using (
+  campaign_id = (select hoard_campaign_id())
+  and exists (select 1 from page_secrets s where s.page_id = secret_order_changes.page_id and s.id = secret_order_changes.first_id)
+  and exists (select 1 from page_secrets s where s.page_id = secret_order_changes.page_id and s.id = secret_order_changes.second_id));
+drop policy if exists order_changes_make on secret_order_changes;
+create policy order_changes_make on secret_order_changes for insert with check (
+  campaign_id = (select hoard_campaign_id())
+  and exists (select 1 from pages p where p.campaign_id = secret_order_changes.campaign_id and p.id = secret_order_changes.page_id
+                and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+                and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
+                  or p.owner_id = (select hoard_account_id()))));
+drop policy if exists order_changes_change on secret_order_changes;
+create policy order_changes_change on secret_order_changes for update
+  using (campaign_id = (select hoard_campaign_id())
+         and exists (select 1 from pages p where p.campaign_id = secret_order_changes.campaign_id and p.id = secret_order_changes.page_id
+                       and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+                       and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
+                         or p.owner_id = (select hoard_account_id()))))
+  with check (campaign_id = (select hoard_campaign_id())
+              and exists (select 1 from pages p where p.campaign_id = secret_order_changes.campaign_id and p.id = secret_order_changes.page_id
+                              and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+                              and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
+                                or p.owner_id = (select hoard_account_id()))));
+drop policy if exists order_changes_delete on secret_order_changes;
+create policy order_changes_delete on secret_order_changes for delete
+  using (campaign_id = (select hoard_campaign_id())
+         and exists (select 1 from pages p where p.campaign_id = secret_order_changes.campaign_id and p.id = secret_order_changes.page_id
+                       and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+                       and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
+                         or p.owner_id = (select hoard_account_id()))));
 
 -- Images' row-level security (docs/design/m4b-images.md, section 2 and Appendix B). An image serves to a writer
 -- of its budget, as O reads them, and to a member who reads a page that uses it (I, D-261208-109). A use follows
@@ -1130,10 +1451,17 @@ create or replace function hoard_image_in_budget(image uuid, page_owner uuid) re
                          and a.owner_id is not distinct from page_owner), false) $$;
 
 alter table asset_uses enable row level security;
+-- A use inside a secret also reads under that secret's own policy, as a link inside one does, and a true cover under
+-- the real name's, so an image only a secret or a hidden real name uses serves to their readers alone
+-- (docs/design/m4b-images.md, section 11, and docs/design/m4b-covers.md, section 11).
 drop policy if exists uses_read on asset_uses;
 create policy uses_read on asset_uses for select using (
   campaign_id = (select hoard_campaign_id())
-  and exists (select 1 from pages p where p.campaign_id = asset_uses.campaign_id and p.id = asset_uses.page_id));
+  and exists (select 1 from pages p where p.campaign_id = asset_uses.campaign_id and p.id = asset_uses.page_id)
+  and (source_secret is null or exists (select 1 from page_secrets s
+                                         where s.page_id = asset_uses.page_id and s.id = asset_uses.source_secret))
+  and (part <> 'true_cover' or exists (select 1 from page_true_values v
+                                        where v.page_id = asset_uses.page_id and v.part = 'title')));
 -- Its page's W, and an image of the page's own budget (D-261208-110).
 drop policy if exists uses_make on asset_uses;
 create policy uses_make on asset_uses for insert with check (
@@ -1552,21 +1880,30 @@ begin
                  'update (code_hash, code_expires_at, revoked_at) on campaign_invites to %I', app);
   -- A page's campaign, owner and maker stay as inserted, and a link's source and target for its life, except
   -- that deleting the target sets it to null. A page's audience and readers change only under W, and the checks
-  -- keep a DM's page off `author` and a Player's on it (docs/design/m4-audiences.md, section 2). The last two
-  -- tables are read only.
+  -- keep a DM's page off `author` and a Player's on it (docs/design/m4-audiences.md, section 2). A link row may
+  -- move between the body and a secret or a true value of its page, and its label and sentence marks are the
+  -- server's (section 5.11). The last two tables are read only.
   execute format('revoke all on pages, page_fields, page_links, page_owner_departures, page_bytes from %I', app);
   execute format('grant select, delete on pages, page_fields, page_links to %I', app);
   execute format('grant insert (id, campaign_id, type, title, title_keys, audience, owner_id, created_by, body, text_bytes), '
-                 'update (type, title, title_keys, audience, readers, body, body_rev, body_save, text_bytes, updated_at, trashed_at, trashed_by) on pages to %I', app);
+                 'update (type, title, title_keys, audience, readers, body, body_rev, body_save, body_ydoc, text_bytes, updated_at, trashed_at, trashed_by) on pages to %I', app);
   execute format('grant insert (campaign_id, page_id, key, value, match_keys), update (value, match_keys, updated_at) on page_fields to %I', app);
-  execute format('grant insert (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len), '
-                 'update (sentence, sentence_at, sentence_len, detached_at) on page_links to %I', app);
+  execute format('grant insert (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, '
+                 'source_secret, source_value, sentence_marks, label), '
+                 'update (sentence, sentence_at, sentence_len, detached_at, source_secret, source_value, sentence_marks, label) on page_links to %I', app);
   execute format('grant select on page_owner_departures, page_bytes to %I', app);
+  -- A secret, a true value and an order change keep their campaign, page and ID, and a true value its part, as
+  -- inserted (docs/design/m4-audiences.md, Appendix B). Every other column is the DMs' to write, under the policies.
+  execute format('revoke all on page_secrets, page_true_values, secret_order_changes from %I', app);
+  execute format('grant select, delete, insert on page_secrets, page_true_values, secret_order_changes to %I', app);
+  execute format('grant update (audience, readers, body, anchor, at, place, updated_at) on page_secrets to %I', app);
+  execute format('grant update (value, keys, audience, readers, updated_at) on page_true_values to %I', app);
+  execute format('grant update (changed_at) on secret_order_changes to %I', app);
   -- A change of history is inserted whole and never changed, and only its triggers delete one (OPUS-25). Only
   -- those triggers touch history_bytes.
   execute format('revoke all on reveals, history_bytes from %I', app);
-  execute format('grant select, insert (campaign_id, page_id, id, item, from_audience, from_readers, to_audience, to_readers, by_id, seq) '
-                 'on reveals to %I', app);
+  execute format('grant select, insert (campaign_id, page_id, id, item, from_audience, from_readers, to_audience, to_readers, by_id, seq, '
+                 'secret_id, field_key) on reveals to %I', app);
   -- An image is inserted whole and never changed or deleted by the app's role: its counts move by the use trigger
   -- and hoard_keep_image(), and only the sweep, the purge and the cascades delete one. Uses are inserted and
   -- deleted whole, so moving a cover replaces its row (docs/design/m4b-covers.md, section 2). Only the triggers
@@ -1575,7 +1912,7 @@ begin
   execute format('revoke all on assets, asset_uses, image_bytes, image_files_gone, deleted_accounts, restore_pending from %I', app);
   execute format('grant select, insert (campaign_id, id, owner_id, sha256, pipeline, width, height, phone, still, bytes, created_by) '
                  'on assets to %I', app);
-  execute format('grant select, insert (campaign_id, page_id, part, asset_id, focus_x, focus_y, description), delete '
+  execute format('grant select, insert (campaign_id, page_id, part, source_secret, asset_id, focus_x, focus_y, description), delete '
                  'on asset_uses to %I', app);
   execute format('grant select on image_bytes to %I', app);
   foreach f in array array['hoard_account_id()', 'hoard_campaign_id()', 'hoard_campaign_lock(uuid)', 'hoard_role(uuid)',
@@ -1600,4 +1937,16 @@ begin
     execute format('revoke all on function %s from public, %I', f, app);
   end loop;
   revoke all on function hoard_join_campaign(uuid, uuid, int) from public;
+end $$;
+
+-- The run's recount (docs/design/m4-audiences.md, Appendix K), in the run that added `label` above and no other: every
+-- page's text_bytes by hoard_page_bytes()'s rule as milestone 4c grows it, which moves each page_bytes row through its
+-- trigger. It records the totals even past a budget, since only a write that grows a page is refused, so a full budget
+-- refuses the campaign's next growing write and nothing before it (M4-SEC-16).
+do $$
+begin
+  if current_setting('hoard.recount', true) is distinct from 'on' then
+    return;
+  end if;
+  update public.pages set text_bytes = public.hoard_page_bytes(id) where text_bytes is distinct from public.hoard_page_bytes(id);
 end $$;

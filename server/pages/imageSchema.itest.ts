@@ -17,7 +17,10 @@ import { insertAccount, insertImage, insertPage, insertUse, ownerPool, scratchDa
  * `asset_uses` with its part, its key of `(page_id, part, asset_id)`, the
  * check that holds a cover's three facts on a cover and none on a body
  * use, the index that keeps one cover a page, and a cover counting its
- * description's bytes. Rows are made as the owner, past the policies, so
+ * description's bytes. Milestone 4c grows the key to `(page_id, part,
+ * source_secret, asset_id)` with nulls not distinct, and the parts to a
+ * true cover, which server/pages/secretSchema.itest.ts checks, so the
+ * shapes here are 4c's. Rows are made as the owner, past the policies, so
  * each refusal here is the table's own.
  */
 
@@ -99,6 +102,7 @@ describe("milestone 4b's tables and checks", () => {
           [
             "asset_uses CREATE INDEX asset_uses_asset ON public.asset_uses (asset_id)",
             "asset_uses CREATE UNIQUE INDEX asset_uses_cover ON public.asset_uses (page_id) WHERE (part = 'cover'::text)",
+            "asset_uses CREATE UNIQUE INDEX asset_uses_true_cover ON public.asset_uses (page_id) WHERE (part = 'true_cover'::text)",
             "assets CREATE INDEX assets_created_by ON public.assets (created_by) WHERE (created_by IS NOT NULL)",
             "assets CREATE INDEX assets_owner ON public.assets (owner_id) WHERE (owner_id IS NOT NULL)",
             "assets CREATE INDEX assets_unused ON public.assets (unused_since) WHERE (unused_since IS NOT NULL)",
@@ -107,17 +111,18 @@ describe("milestone 4b's tables and checks", () => {
           from,
         );
         assert.ok(shape.constraints.includes("assets assets_campaign_id_owner_id_sha256_key UNIQUE NULLS NOT DISTINCT (campaign_id, owner_id, sha256)"), from);
-        assert.ok(shape.constraints.includes("asset_uses asset_uses_pkey PRIMARY KEY (page_id, part, asset_id)"), from);
+        assert.ok(shape.constraints.includes("asset_uses asset_uses_key UNIQUE NULLS NOT DISTINCT (page_id, part, source_secret, asset_id)"), from);
         assert.deepEqual(
           shape.constraints.filter((l) => /^asset_uses .* CHECK /.test(l)),
           [
-            "asset_uses asset_uses_check CHECK (\nCASE\n    WHEN (part = 'cover'::text) THEN (num_nulls(focus_x, focus_y, description) = 0)\n    ELSE (num_nonnulls(focus_x, focus_y, description) = 0)\nEND)",
+            "asset_uses asset_uses_check CHECK (\nCASE\n    WHEN (part = ANY (ARRAY['cover'::text, 'true_cover'::text])) THEN (num_nulls(focus_x, focus_y, description) = 0)\n    ELSE (num_nonnulls(focus_x, focus_y, description) = 0)\nEND)",
             "asset_uses asset_uses_description_check CHECK ((char_length(description) <= 300))",
             "asset_uses asset_uses_focus_x_check CHECK (((focus_x >= 0) AND (focus_x <= 10000)))",
             "asset_uses asset_uses_focus_y_check CHECK (((focus_y >= 0) AND (focus_y <= 10000)))",
-            "asset_uses asset_uses_part_check CHECK ((part = ANY (ARRAY['body'::text, 'cover'::text])))",
+            "asset_uses asset_uses_part_check CHECK ((part = ANY (ARRAY['body'::text, 'cover'::text, 'true_cover'::text])))",
+            "asset_uses asset_uses_source_check CHECK (((source_secret IS NULL) OR (part = 'body'::text)))",
           ],
-          `${from}: a cover's facts and its part (docs/design/m4b-covers.md, section 1)`,
+          `${from}: a cover's facts and its part (docs/design/m4b-covers.md, section 1), and a true cover's and a secret's of milestone 4c`,
         );
         assert.ok(shape.constraints.includes("image_bytes image_bytes_campaign_id_owner_id_key UNIQUE NULLS NOT DISTINCT (campaign_id, owner_id)"), from);
         assert.ok(shape.constraints.includes("image_files_gone image_files_gone_campaign_id_id_key UNIQUE NULLS NOT DISTINCT (campaign_id, id)"), from);
@@ -272,7 +277,7 @@ describe("milestone 4b's tables and checks", () => {
       // 300 code points of four UTF-8 bytes each, which is code points the check counts, not bytes or UTF-16 units.
       await passes("cover", { ...cover, description: "🗝".repeat(300) });
       assert.equal((await use("cover", { ...cover, description: "🗝".repeat(301) })).constraint, "asset_uses_description_check", "301 astral code points");
-      for (const part of ["true_cover", "", "Cover", "body "]) assert.equal((await use(part, none)).constraint, "asset_uses_part_check", `part ${JSON.stringify(part)}`);
+      for (const part of ["secret", "", "Cover", "body "]) assert.equal((await use(part, none)).constraint, "asset_uses_part_check", `part ${JSON.stringify(part)}`);
 
       // A page's cover and its body's use of one image are two rows, and each image's uses count both.
       await pool.query("insert into asset_uses (campaign_id, page_id, asset_id) values ($1, $2, $3)", [campaign, page, a]);

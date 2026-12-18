@@ -921,7 +921,13 @@ The app follows the classic principles of Saltzer and Schroeder:
   ([cover.ts](../server/pages/cover.ts),
   [tests](../server/http/pageCover.itest.ts),
   [races](../server/http/coverRaces.itest.ts),
-  [schema tests](../server/pages/imageSchema.itest.ts)).
+  [schema tests](../server/pages/imageSchema.itest.ts)). A secret, a true
+  name or DM-only field value, and an order change between two secrets
+  each name their page together with its campaign, and a link row, a
+  history row or an image's use inside a secret or such a value names that
+  item by its page, so none points into another page or campaign
+  ([schema.sql](../db/schema.sql),
+  [schema tests](../server/pages/secretSchema.itest.ts)).
 - Reading and writing are separate rights. A player who can edit a party
   page, which milestone 6 brings, may change its body but must never be
   able to change its audience, its secrets or its DM-only fields, so
@@ -935,6 +941,13 @@ The app follows the classic principles of Saltzer and Schroeder:
   [tests](../server/pages/access.itest.ts),
   [random checks](../server/pages/access.prop.itest.ts),
   [m4-audiences.md](design/m4-audiences.md#2-row-level-security)). A
+  page's secrets, true names and DM-only field values are written under
+  its write policy on a page with no owner, so only a DM who writes the
+  page writes or deletes one, and no Player writes one of a page shared
+  with them, whatever a route checks
+  ([schema.sql](../db/schema.sql),
+  [tests](../server/pages/access.itest.ts),
+  [random checks](../server/pages/access.prop.itest.ts)). A
   Viewer, and every member of an archived campaign, writes none. Every page route that writes starts
   with `requireWriter()`, which answers a Viewer `403 read_only`, then
   takes the campaign's lock in shared mode, or for **Delete now**
@@ -965,14 +978,16 @@ The app follows the classic principles of Saltzer and Schroeder:
   [tests](../server/pages/access.itest.ts),
   [random checks](../server/pages/access.prop.itest.ts)).
 - A Player who leaves, is removed or stops being a Player leaves every
-  reader list in the campaign in the same transaction, through a trigger
+  reader list in the campaign in the same transaction, those of its pages,
+  secrets, true names and DM-only field values alike, through a trigger
   the app's database role cannot run or attach to a table of its own, and
   a list left empty falls back to only you. So a member who leaves or is
   removed reads nothing of the campaign from their next request. One whose
   role changes leaves every list and from then on reads what the new role
   reads, so a Player made a Viewer still reads the party's pages and no
   page shared with chosen Players. One who rejoins, or becomes a Player
-  again, starts in no list
+  again, starts in no list. A restore's deleting again of an account
+  deleted after its backup takes the same path
   ([schema.sql](../db/schema.sql),
   [tests](../server/pages/history.itest.ts),
   [random checks](../server/pages/access.prop.itest.ts),
@@ -992,11 +1007,11 @@ The app follows the classic principles of Saltzer and Schroeder:
   [source test](../server/audiences/source.test.ts),
   [tests](../server/http/audiences.itest.ts),
   [m4-audiences.md](design/m4-audiences.md#52-sharing-a-page-and-hiding-it-again)).
-- A reader list holds only current Players of its page's campaign, each
-  once. The database refuses any other ID a write puts in a list, a
-  Viewer's, a DM's, a stranger's or another campaign's member's, so no
-  role change later lets one of them read a page shared with chosen
-  Players ([schema.sql](../db/schema.sql),
+- A reader list, a page's, a secret's, a true name's or a DM-only field
+  value's, holds only current Players of its campaign, each once. The database refuses any other ID a
+  write puts in a list, a Viewer's, a DM's, a stranger's or another
+  campaign's member's, so no role change later lets one of them read what
+  is shared with chosen Players ([schema.sql](../db/schema.sql),
   [tests](../server/pages/access.itest.ts),
   [D-261207-2](design/m4-audiences.md#15-decisions)).
 - A member who leaves or is removed holds a seat, and their only-me pages
@@ -1111,7 +1126,12 @@ itself, these must not leak:
   [tests](../server/http/pageLinks.itest.ts)). A page with an alias will
   show the alias wherever its reader would see the title.
 - **Backlinks**, from the links table kept per source block, so a link
-  inside a secret stays secret. **Linked from** reads the target's link
+  inside a secret stays secret. A link row inside a secret, or in a DM-only
+  field value, reads only to that item's readers,
+  its target and sentence with it, under the item's own policy
+  ([schema.sql](../db/schema.sql),
+  [tests](../server/pages/access.itest.ts),
+  [random checks](../server/pages/access.prop.itest.ts)). **Linked from** reads the target's link
   rows, then joins their source pages under the pages policies, so a page
   and the sentence around its link reach only readers of that page, and a
   page in the trash or a detached link lists nothing
@@ -1233,7 +1253,13 @@ itself, these must not leak:
   the viewer cannot read is never a row to join, and twin campaigns apart
   only in the covers of pages a viewer cannot read, their pictures, points
   and descriptions, answer that viewer alike on every route, the cover
-  route's own included
+  route's own included. An image's use inside a secret reads only to that
+  secret's readers, and an alias's true cover only to those who read the
+  real name, under the same policies, so an image only they use serves to
+  them and to its budget's writers alone
+  ([schema.sql](../db/schema.sql),
+  [tests](../server/pages/access.itest.ts),
+  [random checks](../server/pages/access.prop.itest.ts))
   ([m4b-covers.md](design/m4b-covers.md#52-who-reads-a-cover),
   [project.ts](../server/pages/project.ts),
   [cover.ts](../server/pages/cover.ts),
@@ -1390,7 +1416,11 @@ These come from leaks found in other campaign tools
   changes only the body. The secret row must stay, its anchor falls back to
   the nearest position left in the body, and the DM sees the secret there.
   Deleting a secret is an action of its own, open only to those who may
-  edit that secret, and restoring an older version of a page body must
+  edit that secret: the database deletes a secret's row only for a DM who
+  writes its page, and its history goes with it under the history's lock
+  order ([schema.sql](../db/schema.sql),
+  [tests](../server/pages/access.itest.ts),
+  [lock tests](../server/pages/history.itest.ts)). Restoring an older version of a page body must
   never delete or move a secret (LegendKeeper refuses such edits, and
   Obsidian Portal's developer asked how an inline DM note would survive a
   player's edit and never built one).
@@ -1857,7 +1887,15 @@ network that the two stacks share.
   ([schema tests](../server/pages/imageSchema.itest.ts)), and keeps at most 500 links in its body, 500 detached ones and
   128 KiB of sentences ([links.ts](../server/pages/links.ts),
   [sentences.ts](../server/pages/sentences.ts),
-  [tests](../server/http/pageLinks.itest.ts)). Each write stores the page's counted bytes, and
+  [tests](../server/http/pageLinks.itest.ts)). Since milestone 4c a DM
+  page also counts each secret's body, each true name and DM-only field
+  value, its body's Yjs state, 64 bytes for each change in the order of two
+  secrets, and each link row's label and sentence marks, a detached row's
+  included, all against the DMs' budget, which every DM reads whole. An
+  upgrade that counts more of each page, as milestone 4c's does, records
+  every page's new count even past a budget, so a campaign it leaves past
+  one refuses only the next write that grows it
+  ([schema tests](../server/pages/secretSchema.itest.ts)). Each write stores the page's counted bytes, and
   one that grows its writers' bytes past their budget rolls back, while one that
   shrinks a page always passes ([pages.ts](../server/pages/pages.ts),
   [operations.md](operations.md#pages),

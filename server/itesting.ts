@@ -335,9 +335,66 @@ export async function insertImage(
   return id;
 }
 
-/** A use of `image` by `page`'s body, made straight in SQL, as a save's uses sync would write it. */
-export async function insertUse(q: { query(text: string, values?: unknown[]): Promise<unknown> }, campaign: string, page: string, image: string): Promise<void> {
-  await q.query("insert into asset_uses (campaign_id, page_id, asset_id) values ($1, $2, $3)", [campaign, page, image]);
+/**
+ * A use of `image` by `page`'s body, made straight in SQL, as a save's uses sync would write it, or by one of
+ * its secrets when `secret` names it (docs/design/m4b-images.md, section 11). The secret's column is named only
+ * when given, so a milestone 4b database, which lacks it, takes the rest.
+ */
+export async function insertUse(q: { query(text: string, values?: unknown[]): Promise<unknown> }, campaign: string, page: string, image: string, secret?: string): Promise<void> {
+  if (secret === undefined) await q.query("insert into asset_uses (campaign_id, page_id, asset_id) values ($1, $2, $3)", [campaign, page, image]);
+  else await q.query("insert into asset_uses (campaign_id, page_id, asset_id, source_secret) values ($1, $2, $3, $4)", [campaign, page, image, secret]);
+}
+
+/** A secret's body when a test gives none: one paragraph of text. */
+export const SECRET_BODY = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "The harbormaster is Mira Vell." }] }] };
+
+/**
+ * A secret of a DM page, made straight in SQL, for tests of what the policies
+ * let each role read and write before any route makes one
+ * (docs/design/m4-audiences.md, Appendix K): only you unless `audience` says
+ * `party`, or `chosen` with its `readers`, at the page's first index unless
+ * `at` says otherwise, with an anchor of one byte, since no test of the
+ * policies resolves one.
+ */
+export async function insertSecret(
+  q: { query(text: string, values?: unknown[]): Promise<unknown> },
+  opts: { campaign: string; page: string; id?: string; audience?: "dms" | "party" | "chosen"; readers?: string[]; body?: unknown; at?: number; place?: number },
+): Promise<string> {
+  const id = opts.id ?? randomUUID();
+  await q.query("insert into page_secrets (campaign_id, page_id, id, audience, readers, body, anchor, at, place) values ($1, $2, $3, $4, $5, $6, '\\x01', $7, $8)", [
+    opts.campaign,
+    opts.page,
+    id,
+    opts.audience ?? "dms",
+    [...(opts.readers ?? [])].sort(),
+    JSON.stringify(opts.body ?? SECRET_BODY),
+    opts.at ?? 0,
+    opts.place ?? 0,
+  ]);
+  return id;
+}
+
+/**
+ * A true value of a DM page's title or of one of its fields, made straight in SQL
+ * (docs/design/m4-audiences.md, Appendix K): only you unless `audience` says otherwise, with no keys unless
+ * `keys` gives them.
+ */
+export async function insertTrueValue(
+  q: { query(text: string, values?: unknown[]): Promise<unknown> },
+  opts: { campaign: string; page: string; part: string; value: unknown; audience?: "dms" | "party" | "chosen"; readers?: string[]; keys?: string[] },
+): Promise<string> {
+  const id = randomUUID();
+  await q.query("insert into page_true_values (campaign_id, page_id, id, part, value, keys, audience, readers) values ($1, $2, $3, $4, $5, $6, $7, $8)", [
+    opts.campaign,
+    opts.page,
+    id,
+    opts.part,
+    JSON.stringify(opts.value),
+    opts.keys ?? null,
+    opts.audience ?? "dms",
+    [...(opts.readers ?? [])].sort(),
+  ]);
+  return id;
 }
 
 /**

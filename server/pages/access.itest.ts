@@ -4,7 +4,7 @@ import { after, before, describe, test } from "node:test";
 import pg from "pg";
 import { withTx } from "../auth/tx.ts";
 import { withScope, type Scope } from "../campaigns/scope.ts";
-import { insertAccount, insertPage, insertPlayers, ownerPool, prepareTestDatabase, refusalOf, scratchDatabase, testPool } from "../itesting.ts";
+import { insertAccount, insertImage, insertPage, insertPlayers, insertSecret, insertTrueValue, insertUse, ownerPool, prepareTestDatabase, refusalOf, scratchDatabase, testPool } from "../itesting.ts";
 import { CAN_EDIT, WRITES, projectCounts, projectLinkedFrom, projectLinks, projectList, projectMatches, projectPage } from "./project.ts";
 
 /**
@@ -12,8 +12,9 @@ import { CAN_EDIT, WRITES, projectCounts, projectLinkedFrom, projectLinks, proje
  * section 2, section 5.1 and Appendix A's "Access, read as the app's
  * role", grown by docs/design/m4-audiences.md, sections 1 and 2): the
  * checks the designs were probed with, run as tests, over pages of every
- * audience. The rows are seeded as the owner, and every statement under
- * test runs as hoard_test_app in the scope a route would set.
+ * audience, and by milestone 4c's secrets and true values at the end. The
+ * rows are seeded as the owner, and every statement under test runs as
+ * hoard_test_app in the scope a route would set.
  */
 
 let db: Awaited<ReturnType<typeof scratchDatabase>>;
@@ -670,5 +671,263 @@ describe("the policies' predicates", () => {
         preview,
       );
     }
+  });
+});
+
+/**
+ * Milestone 4c's secrets and true values (docs/design/m4-audiences.md,
+ * section 2, Appendix B and section 12's Page access and Catalog and no
+ * scope rows), with the image uses milestone 4b's notes leave for 4c
+ * (docs/design/m4b-images.md and docs/design/m4b-covers.md, section 11).
+ * The pages here are made for this block and deleted after it, so the
+ * world's counts above stay as they were.
+ */
+describe("secrets and true values (milestone 4c)", () => {
+  /** Harbor, a party page, holds a secret of each audience, a real name only you read, a Status the party reads and a Location Cael reads. */
+  type Harbor = {
+    page: string;
+    party: string;
+    forP1: string;
+    dms: string;
+    forP2: string;
+    title: string;
+    status: string;
+    location: string;
+    /** Link rows inside the secret for Cael, inside the DMs' secret, and in the Location true value. */
+    links: { inP1: string; inDms: string; inLocation: string };
+    /** Images: the body's, the secret for Cael's, the DMs' secret's, and the real name's true cover. */
+    images: { body: string; inP1: string; inDms: string; trueCover: string };
+  };
+  let h: Harbor;
+  /** A page shared with Cael alone, holding a secret for Edda, who cannot read the page, and one for the party. */
+  let shared: { page: string; forP2: string; party: string };
+  /** A party page in the trash and an only-you page, each with a party secret. */
+  let trashed: { page: string; secret: string };
+  let hidden: { page: string; secret: string };
+
+  before(async () => {
+    const one = w.one;
+    const page = await insertPage(owner, { campaign: one, createdBy: w.dm1, audience: "party", title: "Harbor", type: "place" });
+    const secret = (opts: { page?: string; id?: string; audience?: "dms" | "party" | "chosen"; readers?: string[] }) =>
+      insertSecret(owner, { campaign: one, page: opts.page ?? page, id: opts.id, audience: opts.audience, readers: opts.readers });
+    // IDs in this order, so each order change below pairs a secret a reader reads with one they do not, as first and as second.
+    const order = [randomUUID(), randomUUID(), randomUUID(), randomUUID()].sort();
+    const [forP2, forP1, party, dms] = [
+      await secret({ id: order[0], audience: "chosen", readers: [w.p2] }),
+      await secret({ id: order[1], audience: "chosen", readers: [w.p1] }),
+      await secret({ id: order[2], audience: "party" }),
+      await secret({ id: order[3] }),
+    ];
+    const title = await insertTrueValue(owner, { campaign: one, page, part: "title", value: "Mira's Harbor", keys: ["mira"] });
+    const status = await insertTrueValue(owner, { campaign: one, page, part: "standing", value: "destroyed", audience: "party" });
+    const location = await insertTrueValue(owner, { campaign: one, page, part: "part_of", value: [], audience: "chosen", readers: [w.p1] });
+    const link = async (opts: { secret?: string; value?: string }) => {
+      const id = randomUUID();
+      await owner.query(
+        "insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, source_secret, source_value, label) values ($1, $2, $3, $4, $5, 'Saltmere hides it.', 0, 8, $6, $7, 'Saltmere')",
+        [page, id, one, opts.value ? "part_of" : "body", w.party[1], opts.secret ?? null, opts.value ?? null],
+      );
+      return id;
+    };
+    const links = { inP1: await link({ secret: forP1 }), inDms: await link({ secret: dms }), inLocation: await link({ value: location }) };
+    const image = () => insertImage(owner, { campaign: one, createdBy: w.dm1 });
+    const images = { body: await image(), inP1: await image(), inDms: await image(), trueCover: await image() };
+    await insertUse(owner, one, page, images.body);
+    await insertUse(owner, one, page, images.inP1, forP1);
+    await insertUse(owner, one, page, images.inDms, dms);
+    await owner.query("insert into asset_uses (campaign_id, page_id, part, asset_id, focus_x, focus_y, description) values ($1, $2, 'true_cover', $3, 0, 0, 'Mira')", [one, page, images.trueCover]);
+    const pair = (first: string, second: string) => owner.query("insert into secret_order_changes (campaign_id, page_id, first_id, second_id) values ($1, $2, $3, $4)", [one, page, first, second]);
+    await pair(forP1, party);
+    await pair(party, dms);
+    await pair(forP2, party);
+    h = { page, party, forP1, dms, forP2, title, status, location, links, images };
+
+    const sharedPage = await insertPage(owner, { campaign: one, createdBy: w.dm2, audience: "chosen", readers: [w.p1], title: "Cael's letter", type: "handout" });
+    shared = { page: sharedPage, forP2: await secret({ page: sharedPage, audience: "chosen", readers: [w.p2] }), party: await secret({ page: sharedPage, audience: "party" }) };
+    const trashedPage = await insertPage(owner, { campaign: one, createdBy: w.dm1, audience: "party", title: "Old Harbor", type: "place", trashedAt: new Date() });
+    trashed = { page: trashedPage, secret: await secret({ page: trashedPage, audience: "party" }) };
+    const hiddenPage = await insertPage(owner, { campaign: one, createdBy: w.dm1, title: "The plan" });
+    hidden = { page: hiddenPage, secret: await secret({ page: hiddenPage, audience: "party" }) };
+  });
+
+  after(async () => {
+    await owner.query("delete from pages where id = any($1)", [[h.page, shared.page, trashed.page, hidden.page]]);
+    await owner.query("delete from assets where id = any($1)", [Object.values(h.images)]);
+  });
+
+  /** What a scope reads of this block's rows, each list sorted. */
+  const reads = (scope: Scope | null, preview?: string) =>
+    as(
+      scope,
+      async (tx) => ({
+        secrets: await ids(tx, "select id from page_secrets where page_id = any($1)", [[h.page, shared.page, trashed.page, hidden.page]]),
+        values: await ids(tx, "select id from page_true_values where page_id = $1", [h.page]),
+        links: await ids(tx, "select id from page_links where source_page_id = $1 and (source_secret is not null or source_value is not null)", [h.page]),
+        orders: (await tx.query<{ n: number }>("select count(*)::int as n from secret_order_changes where page_id = $1", [h.page])).rows[0]!.n,
+        uses: sorted((await tx.query<{ asset_id: string }>("select asset_id from asset_uses where page_id = $1", [h.page])).rows.map((r) => r.asset_id)),
+        images: await ids(tx, "select id from assets where id = any($1)", [Object.values(h.images)]),
+      }),
+      preview,
+    );
+
+  test("a secret, a true value, a link inside one, an order change and an image's use inside a secret or as a true cover each read under their page's R and their own audience, for every role and under no scope", async () => {
+    const all = {
+      secrets: sorted([h.party, h.forP1, h.dms, h.forP2, shared.forP2, shared.party, trashed.secret, hidden.secret]),
+      values: sorted([h.title, h.status, h.location]),
+      links: sorted(Object.values(h.links)),
+      orders: 3,
+      uses: sorted(Object.values(h.images)),
+      images: sorted(Object.values(h.images)),
+    };
+    for (const dm of [w.dm1, w.dm2]) assert.deepEqual(await reads({ account: dm, campaign: w.one }), all, "a DM reads every one, in the trash and on an only-you page included");
+    const cael = {
+      secrets: sorted([h.party, h.forP1, shared.party]),
+      values: sorted([h.status, h.location]),
+      links: sorted([h.links.inP1, h.links.inLocation]),
+      orders: 1,
+      uses: sorted([h.images.body, h.images.inP1]),
+      images: sorted([h.images.body, h.images.inP1]),
+    };
+    assert.deepEqual(await reads({ account: w.p1, campaign: w.one }), cael, "Cael: the party's and his own, never one for Edda nor one of a page he cannot read");
+    const edda = { secrets: sorted([h.party, h.forP2]), values: [h.status], links: [], orders: 1, uses: [h.images.body], images: [h.images.body] };
+    assert.deepEqual(await reads({ account: w.p2, campaign: w.one }), edda, "Edda: hers on a page she reads, and not hers on a page shared with Cael alone");
+    const finn = { secrets: [h.party], values: [h.status], links: [], orders: 0, uses: [h.images.body], images: [h.images.body] };
+    assert.deepEqual(await reads({ account: w.viewer, campaign: w.one }), finn, "a Viewer: the party's alone");
+    const none = { secrets: [], values: [], links: [], orders: 0, uses: [], images: [] };
+    assert.deepEqual(await reads({ account: w.dm3, campaign: w.one }), none, "another campaign's DM naming One");
+    assert.deepEqual(await reads({ account: w.dm1, campaign: w.two }), none, "a DM of One in Two's scope");
+    assert.deepEqual(await reads(null), none, "no scope");
+    assert.deepEqual(await reads({ account: w.dm2, campaign: w.one }, w.p1), cael, "a DM's preview of Cael reads as Cael");
+    assert.deepEqual(await reads({ account: w.dm2, campaign: w.one }, "party"), finn, "and of the party as a Viewer");
+    for (const preview of [w.viewer, randomUUID()]) assert.deepEqual(await reads({ account: w.dm2, campaign: w.one }, preview), none, `a preview of ${preview} reads nothing`);
+    assert.deepEqual(await reads({ account: w.p1, campaign: w.one }, "party"), none, "a preview a Player sets reads nothing");
+  });
+
+  test("only a DM who writes a page writes its secrets, true values and order changes: a Player, a Viewer, another campaign's DM and an archived campaign's DM write none, and none goes on an only-me page", async () => {
+    const writes = (scope: Scope) =>
+      as(scope, async (tx) => ({
+        secrets: await attempt(tx, "update page_secrets set body = body, updated_at = updated_at where page_id = $1", [h.page]),
+        values: await attempt(tx, "update page_true_values set value = value where page_id = $1", [h.page]),
+        orders: await attempt(tx, "update secret_order_changes set changed_at = changed_at where page_id = $1", [h.page]),
+        deleted: await attempt(tx, "delete from page_secrets where page_id = $1", [h.page]),
+        made: await attempt(tx, "insert into page_secrets (campaign_id, page_id, id, audience, body, anchor, at, place) values ($1, $2, gen_random_uuid(), 'dms', '{}', '\\x01', 0, 0)", [w.one, h.page]),
+        valued: await attempt(tx, "insert into page_true_values (campaign_id, page_id, id, part, value, audience) values ($1, $2, gen_random_uuid(), 'part_of', '[]', 'dms') on conflict do nothing", [w.one, h.page]),
+      }));
+    assert.deepEqual(await writes({ account: w.dm2, campaign: w.one }), { secrets: 4, values: 3, orders: 3, deleted: 4, made: 1, valued: 0 }, "a DM writes them all");
+    const nothing = { secrets: 0, values: 0, orders: 0, deleted: 0, made: "refused", valued: "refused" };
+    for (const account of [w.p1, w.p2, w.viewer, w.dm3]) assert.deepEqual(await writes({ account, campaign: w.one }), nothing, account);
+    await owner.query("update campaigns set archived_at = now() where id = $1", [w.one]);
+    try {
+      assert.deepEqual(await writes({ account: w.dm1, campaign: w.one }), nothing, "an archived campaign's DM");
+    } finally {
+      await owner.query("update campaigns set archived_at = null where id = $1", [w.one]);
+    }
+    // A Player's own only-me page takes no secret and no true value, from its owner or a DM.
+    for (const account of [w.p1, w.dm1]) {
+      await as({ account, campaign: w.one }, async (tx) => {
+        assert.equal(await attempt(tx, "insert into page_secrets (campaign_id, page_id, id, audience, body, anchor, at, place) values ($1, $2, gen_random_uuid(), 'dms', '{}', '\\x01', 0, 0)", [w.one, w.p1Pages[0]]), "refused", account);
+        assert.equal(await attempt(tx, "insert into page_true_values (campaign_id, page_id, id, part, value, audience) values ($1, $2, gen_random_uuid(), 'title', '\"x\"', 'dms')", [w.one, w.p1Pages[0]]), "refused", account);
+      });
+    }
+  });
+
+  test("the column privileges keep a secret's, a true value's and an order change's campaign, page and ID, a true value's part and a link's source, and the reader lists hold only current Players of the campaign, each once (D-261207-2)", async () => {
+    await as({ account: w.dm1, campaign: w.one }, async (tx) => {
+      for (const sql of [
+        "update page_secrets set campaign_id = campaign_id",
+        "update page_secrets set page_id = page_id",
+        "update page_secrets set id = id",
+        "update page_secrets set created_at = created_at",
+        "update page_true_values set part = part",
+        "update page_true_values set page_id = page_id",
+        "update page_true_values set id = id",
+        "update secret_order_changes set first_id = first_id",
+        "update secret_order_changes set page_id = page_id",
+        "update page_links set source_page_id = source_page_id",
+      ]) {
+        assert.equal(await attempt(tx, sql), "no privilege", sql);
+      }
+      assert.equal(await attempt(tx, "update page_links set source_secret = $2, label = 'Saltmere' where id = $1", [h.links.inDms, h.forP1]), 1, "a link moves between its page's items, with the server's label");
+      for (const [table, id] of [
+        ["page_secrets", h.dms],
+        ["page_true_values", h.title],
+      ] as const) {
+        const share = (readers: Array<string | null>) => attempt(tx, `update ${table} set audience = 'chosen', readers = $2 where id = $1`, [id, readers], true);
+        for (const [label, readers] of [
+          ["a Viewer", [w.viewer]],
+          ["a DM", [w.dm2]],
+          ["another campaign's DM", [w.dm3]],
+          ["a Player twice", [w.p1, w.p1]],
+          ["a null", [w.p1, null]],
+        ] as const) {
+          assert.equal(await share([...readers]), `${table}_readers_players`, `${table}: ${label}`);
+        }
+        assert.equal(await share([w.p1, w.p2]), 1, `${table}: Players go in`);
+        assert.equal(await attempt(tx, `update ${table} set readers = '{}' where id = $1`, [id], true), `${table}_check`, `${table}: chosen without readers`);
+        assert.equal(await attempt(tx, `update ${table} set audience = 'party' where id = $1`, [id], true), `${table}_check`, `${table}: readers on the party`);
+      }
+    });
+  });
+
+  test("a Player made a DM and a Player made a Viewer leave every secret's and true value's reader list at once, an emptied list falling back to only you, and no updated_at moves (D-261206-3)", async () => {
+    const lists = async () =>
+      (await owner.query<{ id: string; audience: string; readers: string[]; updated_at: Date }>("select id, audience, readers, updated_at from page_secrets where id = any($1) union all select id, audience, readers, updated_at from page_true_values where id = $2 order by id", [[h.forP1, h.forP2, shared.forP2], h.location])).rows;
+    const before = await lists();
+    for (const [account, role] of [
+      [w.p1, "dm"],
+      [w.p2, "viewer"],
+    ] as const) {
+      await owner.query("update campaign_members set role = $3 where campaign_id = $1 and account_id = $2", [w.one, account, role]);
+    }
+    try {
+      const after = await lists();
+      assert.deepEqual(
+        after.map((r) => ({ id: r.id, audience: r.audience, readers: r.readers })),
+        before.map((r) => ({ id: r.id, audience: "dms", readers: [] })),
+        "each list held one of them, so each falls back to only you",
+      );
+      assert.deepEqual(after.map((r) => r.updated_at), before.map((r) => r.updated_at), "and no time moves");
+      assert.deepEqual((await reads({ account: w.p2, campaign: w.one })).secrets, [h.party], "a Viewer reads the party's secret alone");
+    } finally {
+      for (const account of [w.p1, w.p2]) await owner.query("update campaign_members set role = 'player' where campaign_id = $1 and account_id = $2", [w.one, account]);
+      for (const r of before) {
+        const table = r.id === h.location ? "page_true_values" : "page_secrets";
+        await owner.query(`update ${table} set audience = $2, readers = $3 where id = $1`, [r.id, r.audience, r.readers]);
+      }
+    }
+  });
+
+  test("their policies are written as R and W are: every write policy holds all of W on a page with no owner, no read policy calls hoard_can_write(), and the read policies of links and uses read the item's own policy", async () => {
+    const { rows } = await owner.query<{ table: string; policy: string; cmd: string; qual: string | null; check: string | null }>(
+      "select tablename as table, policyname as policy, cmd, qual, with_check as check from pg_policies where tablename in ('page_secrets', 'page_true_values', 'secret_order_changes') order by 1, 2",
+    );
+    assert.deepEqual(
+      rows.map((r) => `${r.table} ${r.cmd}`).sort(),
+      ["page_secrets DELETE", "page_secrets INSERT", "page_secrets SELECT", "page_secrets UPDATE", "page_true_values DELETE", "page_true_values INSERT", "page_true_values SELECT", "page_true_values UPDATE", "secret_order_changes DELETE", "secret_order_changes INSERT", "secret_order_changes SELECT", "secret_order_changes UPDATE"],
+    );
+    const change = (await owner.query<{ qual: string }>("select qual from pg_policies where policyname = 'pages_change'")).rows[0]!.qual;
+    const onPage = change.slice(change.indexOf("(((owner_id IS NULL)"), -1).replaceAll("(owner_id", "(p.owner_id");
+    for (const r of rows) {
+      const parts = r.cmd === "SELECT" || r.cmd === "DELETE" ? [r.qual] : r.cmd === "INSERT" ? [r.check] : [r.qual, r.check];
+      for (const text of parts) {
+        assert.ok(text, r.policy);
+        if (r.cmd === "SELECT") {
+          assert.doesNotMatch(text, /hoard_can_write/, r.policy);
+          continue;
+        }
+        assert.ok(text.includes(onPage), `${r.policy} applies W's writers to its page`);
+        assert.ok(text.includes("(p.owner_id IS NULL) AND (p.campaign_id = ( SELECT hoard_campaign_id() AS hoard_campaign_id)) AND ( SELECT hoard_can_write() AS hoard_can_write)"), `${r.policy} holds the rest of W, on a page with no owner`);
+      }
+    }
+    for (const policy of ["secrets_read", "true_values_read"]) {
+      const text = rows.find((r) => r.policy === policy)?.qual ?? "";
+      assert.match(text, /EXISTS \( SELECT 1\s+FROM pages p\s+WHERE/, `${policy} reads its page under R`);
+      assert.match(text, /hoard_viewer_role\(\).*hoard_viewer_id\(\)/s, `${policy} reads its own audience for the viewer`);
+    }
+    const reads = async (policy: string) => (await owner.query<{ qual: string }>("select qual from pg_policies where policyname = $1", [policy])).rows[0]!.qual;
+    assert.match(await reads("links_read"), /source_secret IS NULL\) OR \(EXISTS \( SELECT 1\s+FROM page_secrets s/, "a link inside a secret reads under the secret's policy");
+    assert.match(await reads("links_read"), /source_value IS NULL\) OR \(EXISTS \( SELECT 1\s+FROM page_true_values v/, "and one in a true value under its");
+    assert.match(await reads("uses_read"), /source_secret IS NULL\) OR \(EXISTS \( SELECT 1\s+FROM page_secrets s/, "a use inside a secret reads under the secret's policy");
+    assert.match(await reads("uses_read"), /part <> 'true_cover'::text\) OR \(EXISTS \( SELECT 1\s+FROM page_true_values v\s+WHERE \(\(v\.page_id = asset_uses\.page_id\) AND \(v\.part = 'title'::text\)\)\)\)/, "and a true cover under the real name's");
   });
 });

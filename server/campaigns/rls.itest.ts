@@ -5,7 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 import { HttpError } from "../auth/http.ts";
 import { withTx } from "../auth/tx.ts";
-import { insertAccount, insertImage, insertPage, insertUse, latch, ownerPool, prepareTestDatabase, refusalOf, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
+import { insertAccount, insertImage, insertPage, insertSecret, insertTrueValue, insertUse, latch, ownerPool, prepareTestDatabase, refusalOf, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
 import { lockCampaign, lockCampaignShared, setScope, withScope } from "./scope.ts";
 
 /**
@@ -163,7 +163,10 @@ async function untouched(tables: string[]): Promise<Record<string, Record<string
  * keeps, and a third image deleted, whose files wait in the queue
  * (docs/design/m4b-images.md, section 12, Catalog and no scope), and the
  * DM page's cover, so a cover's row is among those no scope reads
- * (docs/design/m4b-covers.md, section 12, Catalog and no scope).
+ * (docs/design/m4b-covers.md, section 12, Catalog and no scope). And on the
+ * DM page two secrets the party reads, with their order change, a link and
+ * an image's use inside one, its real name and its true cover, and a DM-only
+ * Status (docs/design/m4-audiences.md, section 12, Catalog and no scope).
  */
 async function seedPages(world: World): Promise<void> {
   for (const [campaign, dm, player] of [
@@ -190,6 +193,17 @@ async function seedPages(world: World): Promise<void> {
     await owner.query("insert into asset_uses (campaign_id, page_id, part, asset_id, focus_x, focus_y, description) values ($1, $2, 'cover', $3, 5000, 5000, 'Saltmere at dusk')", [campaign, dms, pictured]);
     await insertUse(owner, campaign, mine, await insertImage(owner, { campaign, owner: player }));
     await owner.query("delete from assets where id = $1", [await insertImage(owner, { campaign, createdBy: dm })]);
+    const [first, second] = [randomUUID(), randomUUID()].sort();
+    for (const id of [first!, second!]) await insertSecret(owner, { campaign, page: dms, id, audience: "party" });
+    await owner.query("insert into secret_order_changes (campaign_id, page_id, first_id, second_id) values ($1, $2, $3, $4)", [campaign, dms, first, second]);
+    await owner.query(
+      "insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, source_secret, label) values ($1, $2, $3, 'body', $4, 'Mira hid it.', 0, 4, $5, 'Mira Vell')",
+      [dms, randomUUID(), campaign, mine, first],
+    );
+    await insertUse(owner, campaign, dms, pictured, first);
+    await insertTrueValue(owner, { campaign, page: dms, part: "title", value: "The Old Harbor", audience: "party" });
+    await insertTrueValue(owner, { campaign, page: dms, part: "status", value: "dead" });
+    await owner.query("insert into asset_uses (campaign_id, page_id, part, asset_id, focus_x, focus_y, description) values ($1, $2, 'true_cover', $3, 0, 0, '')", [campaign, dms, pictured]);
   }
 }
 
@@ -211,8 +225,11 @@ describe("no scope reads nothing", () => {
       "page_fields",
       "page_links",
       "page_owner_departures",
+      "page_secrets",
+      "page_true_values",
       "pages",
       "reveals",
+      "secret_order_changes",
     ]);
     const before = await Promise.all(tables.map(ownerCount));
     assert.ok(before.every((n) => n > 0), "every table holds rows to hide");
@@ -228,10 +245,54 @@ describe("no scope reads nothing", () => {
     );
     assert.deepEqual(
       insertable.rows.map((r) => r.name),
-      ["by_id", "campaign_id", "from_audience", "from_readers", "id", "item", "page_id", "seq", "to_audience", "to_readers"],
+      ["by_id", "campaign_id", "field_key", "from_audience", "from_readers", "id", "item", "page_id", "secret_id", "seq", "to_audience", "to_readers"],
       "every column of a change but its time, which the database sets",
     );
     assert.deepEqual(await grantsOf("history_bytes"), { select: false, insert: null, update: null, delete: false });
+    // A secret, a true value and an order change keep their campaign, page and ID, and a true value its part, as inserted
+    // (docs/design/m4-audiences.md, Appendix B).
+    const updatable = await owner.query<{ table: string; columns: string[] }>(
+      `select c.relname as table, array_agg(a.attname::text order by a.attname) as columns
+         from pg_class c join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+        where c.relname in ('page_secrets', 'page_true_values', 'secret_order_changes') and c.relnamespace = 'public'::regnamespace
+          and has_column_privilege($1, c.oid, a.attnum, 'UPDATE')
+        group by 1 order by 1`,
+      [TEST_APP_ROLE],
+    );
+    assert.deepEqual(updatable.rows, [
+      { table: "page_secrets", columns: ["anchor", "at", "audience", "body", "place", "readers", "updated_at"] },
+      { table: "page_true_values", columns: ["audience", "keys", "readers", "updated_at", "value"] },
+      { table: "secret_order_changes", columns: ["changed_at"] },
+    ]);
+    for (const table of ["page_secrets", "page_true_values", "secret_order_changes"]) {
+      const grants = await grantsOf(table);
+      assert.deepEqual([grants.select, grants.insert, grants.delete], [true, "campaign_id", true], `${table} is read, put in whole and deleted under its policies`);
+    }
+    // A link row moves between its page's body, secrets and true values, with the server's label and marks, and a page's
+    // Yjs state is written by a save, so milestone 4c's columns join the writes milestone 3 granted (Appendix B).
+    const writable = await owner.query<{ table: string; privilege: string; columns: string[] }>(
+      `select c.relname as table, p.privilege, array_agg(a.attname::text order by a.attname) as columns
+         from pg_class c join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+         cross join (values ('INSERT'), ('UPDATE')) as p(privilege)
+        where c.relname in ('pages', 'page_links') and c.relnamespace = 'public'::regnamespace
+          and has_column_privilege($1, c.oid, a.attnum, p.privilege)
+        group by 1, 2 order by 1, 2`,
+      [TEST_APP_ROLE],
+    );
+    assert.deepEqual(writable.rows, [
+      {
+        table: "page_links",
+        privilege: "INSERT",
+        columns: ["campaign_id", "id", "label", "sentence", "sentence_at", "sentence_len", "sentence_marks", "source_page_id", "source_part", "source_secret", "source_value", "target_page_id"],
+      },
+      { table: "page_links", privilege: "UPDATE", columns: ["detached_at", "label", "sentence", "sentence_at", "sentence_len", "sentence_marks", "source_secret", "source_value"] },
+      { table: "pages", privilege: "INSERT", columns: ["audience", "body", "campaign_id", "created_by", "id", "owner_id", "text_bytes", "title", "title_keys", "type"] },
+      {
+        table: "pages",
+        privilege: "UPDATE",
+        columns: ["audience", "body", "body_rev", "body_save", "body_ydoc", "readers", "text_bytes", "title", "title_keys", "trashed_at", "trashed_by", "type", "updated_at"],
+      },
+    ]);
     // An image is put in whole and never changed or deleted by the app's role, a use is put in and deleted whole, a
     // budget is read alone, and the queue is neither read nor written (docs/design/m4b-images.md, Appendix B).
     assert.deepEqual(await grantsOf("assets"), { select: true, insert: "campaign_id", update: null, delete: false });
@@ -252,8 +313,8 @@ describe("no scope reads nothing", () => {
       [
         // A cover's part, point and description go in with its row, and none of them is ever updated, so moving a cover
         // replaces its row (docs/design/m4b-covers.md, section 2).
-        { table: "asset_uses", privilege: "INSERT", columns: ["asset_id", "campaign_id", "description", "focus_x", "focus_y", "page_id", "part"] },
-        { table: "asset_uses", privilege: "SELECT", columns: ["asset_id", "campaign_id", "description", "focus_x", "focus_y", "page_id", "part"] },
+        { table: "asset_uses", privilege: "INSERT", columns: ["asset_id", "campaign_id", "description", "focus_x", "focus_y", "page_id", "part", "source_secret"] },
+        { table: "asset_uses", privilege: "SELECT", columns: ["asset_id", "campaign_id", "description", "focus_x", "focus_y", "page_id", "part", "source_secret"] },
         { table: "assets", privilege: "INSERT", columns: ["bytes", "campaign_id", "created_by", "height", "id", "owner_id", "phone", "pipeline", "sha256", "still", "width"] },
         {
           table: "assets",

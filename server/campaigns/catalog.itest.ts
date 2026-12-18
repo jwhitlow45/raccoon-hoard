@@ -7,7 +7,7 @@ import { withTx } from "../auth/tx.ts";
 import { DEVELOPMENT_SECRET_KEY } from "../config.ts";
 import { prepareDatabase } from "../db.ts";
 import { PIPELINE } from "../images/budget.ts";
-import { asOwner, DATABASE_URL, insertAccount, insertImage, insertPage, insertUse, ownerPool, prepareTestDatabase, refusalOf, scratchDatabase, SMALL_IMAGE_BYTES, TEST_APP_ROLE, testPool, Throwaways } from "../itesting.ts";
+import { asOwner, DATABASE_URL, insertAccount, insertImage, insertPage, insertSecret, insertUse, ownerPool, prepareTestDatabase, refusalOf, scratchDatabase, SMALL_IMAGE_BYTES, TEST_APP_ROLE, testPool, Throwaways } from "../itesting.ts";
 import { withScope } from "./scope.ts";
 
 /**
@@ -49,6 +49,32 @@ const M4_TRIGGERS: ReadonlyArray<{ fn: string; table: string; on: string; each: 
     each: "for each row",
     fire: "insert into spoof (id, campaign_id, audience, readers) values (gen_random_uuid(), $1, 'chosen', array[$2]::uuid[])",
     update: "update spoof set readers = readers",
+  },
+];
+
+/**
+ * The tables milestone 4c attaches milestone 4's trigger functions to, each with an insert of a row into a copy of
+ * the table, its values the real campaign, page and Player, as an attack would name them, and the words of each
+ * function's refusal (docs/design/m4-audiences.md, section 12, Catalog and no scope).
+ */
+const SECRET_ROW = "insert into spoof (campaign_id, page_id, id, audience, readers, body, anchor, at, place) values ($1, $2, gen_random_uuid(), 'chosen', array[$3]::uuid[], '{}', '\\x01', 0, 0)";
+const M4C_TRIGGERS: ReadonlyArray<{ fn: string; table: string; on: string; fire: string; update?: string; refusal: string }> = [
+  { fn: "hoard_lock_history", table: "page_secrets", on: "before delete", fire: SECRET_ROW, refusal: "runs only as the trigger on pages and page_secrets" },
+  {
+    fn: "hoard_check_readers",
+    table: "page_secrets",
+    on: "before insert or update of readers, campaign_id",
+    fire: SECRET_ROW,
+    update: "update spoof set readers = readers",
+    refusal: "runs only as the trigger on pages, page_secrets and page_true_values",
+  },
+  {
+    fn: "hoard_check_readers",
+    table: "page_true_values",
+    on: "before insert or update of readers, campaign_id",
+    fire: "insert into spoof (campaign_id, page_id, id, part, value, audience, readers) values ($1, $2, gen_random_uuid(), 'title', '\"Mira\"', 'chosen', array[$3]::uuid[])",
+    update: "update spoof set readers = readers",
+    refusal: "runs only as the trigger on pages, page_secrets and page_true_values",
   },
 ];
 
@@ -358,6 +384,62 @@ describe("milestone 4's functions (docs/design/m4-audiences.md, section 12, Cata
         }
       }
       assert.deepEqual(await state(), before, "no total, change or reader list moved");
+    } finally {
+      await app.end();
+      await owner.end();
+      await db.drop();
+    }
+  });
+
+  test("on the tables milestone 4c attaches them to, a secret's and a true value's, each runs for those tables alone, refusing a temporary copy the owner attaches it to, and the app's role attaches none", async () => {
+    const db = await scratchDatabase();
+    await prepareTestDatabase(db.url);
+    const owner = ownerPool(db.url);
+    const app = testPool({ connectionString: db.url, max: 1 });
+    try {
+      const [dm, player] = [await insertAccount(owner), await insertAccount(owner)];
+      const campaign = randomUUID();
+      await owner.query("insert into campaigns (id, name, created_by) values ($1, 'One', $2)", [campaign, dm]);
+      await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, 'dm'), ($1, $3, 'player')", [campaign, dm, player]);
+      const page = await insertPage(owner, { campaign, createdBy: dm });
+      await insertSecret(owner, { campaign, page, audience: "chosen", readers: [player] });
+      await owner.query("insert into reveals (campaign_id, page_id, id, from_audience, to_audience, by_id, seq) values ($1, $2, $3, 'dms', 'party', $4, 1)", [campaign, page, randomUUID(), dm]);
+      const state = async () => ({
+        history: (await owner.query("select campaign_id, bytes from history_bytes order by 1")).rows,
+        secrets: (await owner.query("select id, audience, readers from page_secrets order by 1")).rows,
+      });
+      const before = await state();
+      for (const t of M4C_TRIGGERS) {
+        const attach = `create trigger spoof_trigger ${t.on} on spoof for each row execute function public.${t.fn}()`;
+        const appClient = await app.connect();
+        try {
+          await appClient.query(`create temporary table spoof as select * from public.${t.table} with no data`);
+          await assert.rejects(appClient.query(attach), (err: unknown) => refusalOf(err) === "no privilege", `${t.fn} on ${t.table}`);
+        } finally {
+          appClient.release(true);
+        }
+        const ownerClient = await owner.connect();
+        try {
+          await ownerClient.query(`create temporary table spoof as select * from public.${t.table} with no data`);
+          await ownerClient.query(t.fire, [campaign, page, player]);
+          await ownerClient.query(attach);
+          const refused = (err: { code?: string; message?: string }) => err.code === "42501" && (err.message ?? "") === `${t.fn}() ${t.refusal}`;
+          if (t.on.includes("insert")) await assert.rejects(ownerClient.query(t.fire, [campaign, page, player]), refused, `${t.fn} on an insert into a copy of ${t.table}`);
+          if (t.update) await assert.rejects(ownerClient.query(t.update), refused, `${t.fn} on an update of a copy of ${t.table}`);
+          if (t.on.includes("delete")) await assert.rejects(ownerClient.query("delete from spoof"), refused, `${t.fn} on a delete from a copy of ${t.table}`);
+        } finally {
+          ownerClient.release(true);
+        }
+      }
+      assert.deepEqual(await state(), before, "no total or reader list moved");
+      const attached = await owner.query<{ table: string; fn: string }>(
+        "select t.tgrelid::regclass::text as table, p.proname as fn from pg_trigger t join pg_proc p on p.oid = t.tgfoid where not t.tgisinternal and t.tgrelid = any(array['page_secrets', 'page_true_values', 'secret_order_changes']::regclass[]) order by 1, 2",
+      );
+      assert.deepEqual(attached.rows, [
+        { table: "page_secrets", fn: "hoard_check_readers" },
+        { table: "page_secrets", fn: "hoard_lock_history" },
+        { table: "page_true_values", fn: "hoard_check_readers" },
+      ], "the triggers on the new tables, and no others");
     } finally {
       await app.end();
       await owner.end();

@@ -6,7 +6,7 @@ import pg from "pg";
 import { runSettings } from "#core/testing/property.ts";
 import { withTx } from "../auth/tx.ts";
 import { withScope } from "../campaigns/scope.ts";
-import { insertAccount, insertPage, ownerPool, prepareTestDatabase, refusalOf, scratchDatabase, testPool } from "../itesting.ts";
+import { insertAccount, insertImage, insertPage, insertSecret, insertTrueValue, insertUse, ownerPool, prepareTestDatabase, refusalOf, scratchDatabase, testPool } from "../itesting.ts";
 
 /**
  * Random campaigns, members of each role, pages of every audience, in the
@@ -15,7 +15,11 @@ import { insertAccount, insertPage, ownerPool, prepareTestDatabase, refusalOf, s
  * as the app's role, with and without a preview, and compared with a model
  * of R, O and W (docs/design/m3-pages.md, section 12, Page access, grown by
  * docs/design/m4-audiences.md, sections 1 and 2 and section 12's Page
- * access row). Its invariants:
+ * access row), and by milestone 4c's secrets and real names with their
+ * reader lists, a link and an image inside each secret, and a real name's
+ * true cover (section 12's Page access row as 4c's commit 1 grows it, and
+ * the hooks of docs/design/m4b-images.md and docs/design/m4b-covers.md,
+ * section 11). Its invariants:
  *
  * - **R:** a scope reads a page only in its own campaign: as a DM any page but an only-me one, as its owner an only-me page while a member of any role, and outside the trash, as a Player or Viewer a `party` page and as a Player a `chosen` page that lists them.
  * - **A preview** reads as the Player or the party a DM of the scope's campaign names, never the DM's own only-me pages, and as no one for anyone else or anything else.
@@ -25,6 +29,9 @@ import { insertAccount, insertPage, ownerPool, prepareTestDatabase, refusalOf, s
  * - **The column privileges and checks** let a writer change a page's audience and readers, refuse a DM's page made only me and a Player's widened, and refuse a change to a page's owner or campaign, and to a link's target, in any scope.
  * - **Reader lists** hold only current Players after every step, a Player who leaves, is removed or changes role leaving every list, an emptied `chosen` falling back to `dms`, and a rejoin starting in none (D-261206-3).
  * - **The role read is live:** each statement reads the role and archive the last change left.
+ * - **A secret or a real name** reads under its page's R and then its own audience read as R reads a page's, and so do a link and an image's use inside a secret and a real name's true cover. An image reads to a DM of its budget with no preview, and otherwise through a use the viewer reads.
+ * - **Only a DM who writes a page** writes its secrets and real names, and makes a secret only on a DM page.
+ * - **Every secret's and real name's reader list** holds only current Players after every step, as a page's does, an emptied `chosen` falling back to `dms`.
  */
 
 const { seed, runs } = runSettings(process.env);
@@ -53,13 +60,25 @@ after(async () => {
   await db?.drop();
 });
 
-/** A page: a DM page of an audience, whose chosen readers are picked from the campaign's Players, or an only-me page with its owner by place, who may be any account, a non-member or one whose role has changed since. */
+/** An item's audience among the three a secret or a real name takes, with its chosen readers picked from the campaign's Players. */
+const itemShape = fc.record({
+  audience: fc.constantFrom<ItemAudience>("dms", "party", "chosen"),
+  readers: fc.array(fc.boolean(), { minLength: ACCOUNTS, maxLength: ACCOUNTS }),
+});
+
+/**
+ * A page: a DM page of an audience, whose chosen readers are picked from the campaign's Players, or an only-me page with its owner by place, who
+ * may be any account, a non-member or one whose role has changed since. A DM page holds secrets, each with a link to a page of the campaign or to
+ * none and an image, and may hold a real name with its true cover.
+ */
 const pageShape = fc.record({
   audience: fc.constantFrom<Audience>("dms", "party", "chosen", "author"),
   owner: fc.nat({ max: ACCOUNTS - 1 }),
   readers: fc.array(fc.boolean(), { minLength: ACCOUNTS, maxLength: ACCOUNTS }),
   trashed: fc.boolean(),
   target: fc.option(fc.nat(), { nil: null }),
+  secrets: fc.array(fc.record({ item: itemShape, target: fc.option(fc.nat(), { nil: null }) }), { maxLength: 2 }),
+  realName: fc.option(itemShape, { nil: null }),
 });
 
 /** One campaign: each account's role or none, a DM always, whether it is archived, and its pages, each linking one of them or none. */
@@ -84,11 +103,25 @@ const stepShape = fc.oneof(
   fc.record({ kind: fc.constant("handover" as const), campaign: fc.nat(), from: fc.nat({ max: ACCOUNTS - 1 }), to: fc.nat({ max: ACCOUNTS - 1 }) }),
   fc.record({ kind: fc.constant("share" as const), campaign: fc.nat(), page: fc.nat(), audience: fc.constantFrom<Audience>("dms", "party", "chosen"), readers: fc.array(fc.boolean(), { minLength: ACCOUNTS, maxLength: ACCOUNTS }) }),
   fc.record({ kind: fc.constant("trash" as const), campaign: fc.nat(), page: fc.nat() }),
+  fc.record({ kind: fc.constant("reveal" as const), campaign: fc.nat(), item: fc.nat(), to: itemShape }),
   fc.record({ kind: fc.constant("archive" as const), campaign: fc.nat() }),
   fc.record({ kind: fc.constant("check" as const), actor: fc.nat({ max: ACCOUNTS - 1 }), campaign: fc.oneof(fc.nat(), fc.constant("none" as const), fc.constant("stranger" as const)), preview: previewShape }),
 );
 
-type Page = { id: string; owner: number | null; audience: Audience; readers: number[]; trashed: boolean; links: Array<{ handle: string; target: number | null }> };
+type ItemAudience = "dms" | "party" | "chosen";
+/** A secret or a real name: its row's ID, audience and readers, and the image its use or true cover shows. */
+type Item = { id: string; table: "page_secrets" | "page_true_values"; audience: ItemAudience; readers: number[]; image: string };
+type Page = {
+  id: string;
+  owner: number | null;
+  audience: Audience;
+  readers: number[];
+  trashed: boolean;
+  /** Its link rows, each in its body or inside one of its secrets. */
+  links: Array<{ handle: string; target: number | null; secret: Item | null }>;
+  secrets: Item[];
+  realName: Item | null;
+};
 type Model = { id: string; roles: Array<Role | null>; archived: boolean; pages: Page[] };
 type Preview = number | string | null;
 
@@ -112,6 +145,13 @@ function readable(m: Model, actor: number, p: Page, preview: Preview): boolean {
   if (p.trashed) return false;
   return (p.audience === "party" && (v.role === "player" || v.role === "viewer")) || (p.audience === "chosen" && v.role === "player" && v.id !== null && p.readers.includes(v.id));
 }
+/** A secret's or a real name's read: its page's R, then its own audience read for the viewer as R reads a page's. */
+function itemReadable(m: Model, actor: number, p: Page, item: Item, preview: Preview): boolean {
+  if (!readable(m, actor, p, preview)) return false;
+  const v = viewerOf(m, actor, preview);
+  if (v.role === "dm") return true;
+  return (item.audience === "party" && (v.role === "player" || v.role === "viewer")) || (item.audience === "chosen" && v.role === "player" && v.id !== null && item.readers.includes(v.id));
+}
 function writesByRole(m: Model, actor: number, p: Page, preview: Preview): boolean {
   return (p.owner === null && viewerOf(m, actor, preview).role === "dm") || (p.owner === actor && preview === null);
 }
@@ -121,14 +161,17 @@ function writable(m: Model, actor: number, p: Page): boolean {
   return p.owner === null ? role === "dm" : p.owner === actor;
 }
 
-/** What hoard_forget_reader() does when an account stops being a Player: out of every list, an emptied `chosen` back to `dms`. */
+/** What hoard_forget_reader() does when an account stops being a Player: out of every list, a page's, a secret's and a real name's, an emptied `chosen` back to `dms`. */
 function forget(m: Model, account: number): void {
-  for (const p of m.pages) {
-    if (!p.readers.includes(account)) continue;
-    p.readers = p.readers.filter((r) => r !== account);
-    if (p.audience === "chosen" && p.readers.length === 0) p.audience = "dms";
+  for (const listed of m.pages.flatMap((p): Array<{ audience: string; readers: number[] }> => [p, ...p.secrets, ...(p.realName ? [p.realName] : [])])) {
+    if (!listed.readers.includes(account)) continue;
+    listed.readers = listed.readers.filter((r) => r !== account);
+    if (listed.audience === "chosen" && listed.readers.length === 0) listed.audience = "dms";
   }
 }
+
+/** Every secret and real name of a campaign, in page order. */
+const itemsOf = (m: Model): Array<{ page: Page; item: Item }> => m.pages.flatMap((page) => [...page.secrets, ...(page.realName ? [page.realName] : [])].map((item) => ({ page, item })));
 
 /** Sets a role as a route's change would leave it, as the owner, and the model with the trigger's work. */
 async function setRole(m: Model, account: number, role: Role | null, q: pg.ClientBase | pg.Pool = owner): Promise<void> {
@@ -168,19 +211,40 @@ test("every scope reads and writes exactly the pages, fields and links R, O and 
             trashedAt: page.trashed ? new Date() : null,
           });
           await owner.query(`insert into page_fields (campaign_id, page_id, key, value) values ($1, $2, 'status', '"alive"')`, [id, pageId]);
-          pages.push({ id: pageId, owner: ownerOf, audience, readers: audience === "chosen" ? readers : [], trashed: page.trashed, links: [] });
+          // Secrets and real names are a DM page's alone. A chosen one with no Player to pick is only you, as the checks hold it.
+          const itemOf = async (item: { audience: ItemAudience; readers: boolean[] }, table: Item["table"]): Promise<Item> => {
+            const chosen = players(shape.roles, item.readers);
+            const itemAudience: ItemAudience = item.audience === "chosen" && chosen.length === 0 ? "dms" : item.audience;
+            const itemReaders = itemAudience === "chosen" ? chosen : [];
+            const common = { campaign: id, page: pageId, audience: itemAudience, readers: itemReaders.map((r) => accounts[r]!) };
+            const itemId = table === "page_secrets" ? await insertSecret(owner, common) : await insertTrueValue(owner, { ...common, part: "title", value: "Real name" });
+            const image = await insertImage(owner, { campaign: id, createdBy: dm });
+            if (table === "page_secrets") await insertUse(owner, id, pageId, image, itemId);
+            else await owner.query("insert into asset_uses (campaign_id, page_id, part, asset_id, focus_x, focus_y, description) values ($1, $2, 'true_cover', $3, 0, 0, '')", [id, pageId, image]);
+            return { id: itemId, table, audience: itemAudience, readers: itemReaders, image };
+          };
+          const secrets: Item[] = [];
+          let realName: Item | null = null;
+          if (ownerOf === null) {
+            for (const s of page.secrets) secrets.push(await itemOf(s.item, "page_secrets"));
+            if (page.realName) realName = await itemOf(page.realName, "page_true_values");
+          }
+          pages.push({ id: pageId, owner: ownerOf, audience, readers: audience === "chosen" ? readers : [], trashed: page.trashed, links: [], secrets, realName });
         }
-        for (const [i, { target }] of shape.pages.entries()) {
-          // A link to a page of the campaign, or to none, a dead link.
+        // A link to a page of the campaign, or to none, a dead link, in a page's body or inside one of its secrets.
+        const linkTo = async (page: Page, target: number | null, secret: Item | null) => {
           const to = target === null || target % (pages.length + 1) === pages.length ? null : target % (pages.length + 1);
           const handle = randomUUID();
-          await owner.query("insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len) values ($1, $2, $3, 'body', $4, '', 0, 0)", [
-            pages[i]!.id,
-            handle,
-            id,
-            to === null ? null : pages[to]!.id,
-          ]);
-          pages[i]!.links.push({ handle, target: to });
+          await owner.query(
+            "insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, source_secret) values ($1, $2, $3, 'body', $4, '', 0, 0, $5)",
+            [page.id, handle, id, to === null ? null : pages[to]!.id, secret?.id ?? null],
+          );
+          page.links.push({ handle, target: to, secret });
+        };
+        for (const [i, { target, secrets }] of shape.pages.entries()) {
+          const page = pages[i]!;
+          await linkTo(page, target, null);
+          for (const [j, secret] of page.secrets.entries()) await linkTo(page, secrets[j]!.target, secret);
         }
         models.push({ id, roles: shape.roles, archived: shape.archived, pages });
       }
@@ -210,6 +274,16 @@ test("every scope reads and writes exactly the pages, fields and links R, O and 
           if (step.audience === "chosen" && readers.length === 0) continue;
           await owner.query("update pages set audience = $2, readers = $3 where id = $1", [p.id, step.audience, readers.map((r) => accounts[r]!).sort()]);
           Object.assign(p, { audience: step.audience, readers });
+        } else if (step.kind === "reveal") {
+          // A secret's or a real name's audience changed as the owner, as commit 4's route will change one.
+          const m = models[step.campaign % models.length]!;
+          const items = itemsOf(m);
+          const found = items[step.item % Math.max(1, items.length)];
+          if (!found) continue;
+          const readers = step.to.audience === "chosen" ? players(m.roles, step.to.readers) : [];
+          if (step.to.audience === "chosen" && readers.length === 0) continue;
+          await owner.query(`update ${found.item.table} set audience = $2, readers = $3 where id = $1`, [found.item.id, step.to.audience, readers.map((r) => accounts[r]!).sort()]);
+          Object.assign(found.item, { audience: step.to.audience, readers });
         } else if (step.kind === "trash") {
           const m = models[step.campaign % models.length]!;
           const p = m.pages[step.page % Math.max(1, m.pages.length)];
@@ -232,6 +306,16 @@ test("every scope reads and writes exactly the pages, fields and links R, O and 
             assert.deepEqual(stored.get(p.id), { audience: p.audience, readers: p.readers.map((r) => accounts[r]!).sort() }, `page ${p.id} after ${JSON.stringify(step)}`);
             for (const r of p.readers) assert.equal(m.roles[r], "player", "a reader list names only current Players");
           }
+          const items = await owner.query<{ id: string; audience: Audience; readers: string[] }>(
+            "select id, audience, readers from page_secrets where campaign_id = $1 union all select id, audience, readers from page_true_values where campaign_id = $1",
+            [m.id],
+          );
+          const storedItems = new Map(items.rows.map((r) => [r.id, { audience: r.audience, readers: r.readers }]));
+          assert.equal(storedItems.size, itemsOf(m).length, "no secret or real name went but with its page");
+          for (const { item } of itemsOf(m)) {
+            assert.deepEqual(storedItems.get(item.id), { audience: item.audience, readers: item.readers.map((r) => accounts[r]!).sort() }, `${item.table} ${item.id} after ${JSON.stringify(step)}`);
+            for (const r of item.readers) assert.equal(m.roles[r], "player", "a secret's or a real name's reader list names only current Players");
+          }
         }
       }
     }),
@@ -248,8 +332,17 @@ async function check(models: Model[], step: { actor: number; campaign: number | 
   const label = JSON.stringify({ step, roles: target?.roles, archived: target?.archived });
   const read = target ? target.pages.filter((p) => readable(target, step.actor, p, preview)) : [];
   const links = target
-    ? read.flatMap((p) => p.links.filter((l) => writesByRole(target, step.actor, p, preview) || l.target === null || readable(target, step.actor, target.pages[l.target]!, preview)).map((l) => l.handle))
+    ? read.flatMap((p) =>
+        p.links
+          .filter((l) => writesByRole(target, step.actor, p, preview) || l.target === null || readable(target, step.actor, target.pages[l.target]!, preview))
+          .filter((l) => l.secret === null || itemReadable(target, step.actor, p, l.secret, preview))
+          .map((l) => l.handle),
+      )
     : [];
+  const items = target ? itemsOf(target).filter(({ page, item }) => itemReadable(target, step.actor, page, item, preview)) : [];
+  // Each item's image is its own and its budget the DMs', so a DM with no preview reads every one and anyone else those whose use they read.
+  const dmImages = target !== null && viewerOf(target, step.actor, preview).role === "dm" && preview === null;
+  const images = target ? itemsOf(target).filter(({ page, item }) => dmImages || itemReadable(target, step.actor, page, item, preview)).map(({ item }) => item.image) : [];
   const written = target ? target.pages.filter((p) => writable(target, step.actor, p)) : [];
   const role = target?.roles[step.actor] ?? null;
   const opens = target !== null && !target.archived;
@@ -262,6 +355,10 @@ async function check(models: Model[], step: { actor: number; campaign: number | 
     assert.deepEqual(await ids("select id from pages"), sorted(read.map((p) => p.id)), `pages read ${label}`);
     assert.deepEqual(await ids("select page_id as id from page_fields"), sorted(read.map((p) => p.id)), `fields read ${label}`);
     assert.deepEqual(await ids("select id from page_links"), sorted(links), `links read ${label}`);
+    assert.deepEqual(await ids("select id from page_secrets"), sorted(items.filter((i) => i.item.table === "page_secrets").map((i) => i.item.id)), `secrets read ${label}`);
+    assert.deepEqual(await ids("select id from page_true_values"), sorted(items.filter((i) => i.item.table === "page_true_values").map((i) => i.item.id)), `real names read ${label}`);
+    assert.deepEqual(await ids("select asset_id as id from asset_uses"), sorted(items.map((i) => i.item.image)), `uses inside secrets and true covers read ${label}`);
+    assert.deepEqual(await ids("select id from assets"), sorted(images), `images read ${label}`);
     // A preview's writes are its read-only transaction's to refuse (docs/design/m4-audiences.md, section 5.4), so writes are checked without one.
     if (preview !== null) throw rollback;
 
@@ -279,6 +376,22 @@ async function check(models: Model[], step: { actor: number; campaign: number | 
       }
     };
     const linkCount = written.reduce((n, p) => n + p.links.length, 0);
+    const secretCount = written.reduce((n, p) => n + p.secrets.length, 0);
+    const nameCount = written.reduce((n, p) => n + (p.realName ? 1 : 0), 0);
+    assert.equal(await changed("update page_secrets set body = body, audience = audience, readers = readers"), secretCount, `secrets changed ${label}`);
+    assert.equal(await changed("update page_true_values set value = value, audience = audience, readers = readers"), nameCount, `real names changed ${label}`);
+    assert.equal(await changed("delete from page_secrets"), secretCount, `secrets deleted ${label}`);
+    assert.equal(await changed("delete from page_true_values"), nameCount, `real names deleted ${label}`);
+    const dmPage = target?.pages.find((p) => p.owner === null);
+    if (dmPage) {
+      const made = await changed("insert into page_secrets (campaign_id, page_id, id, audience, body, anchor, at, place) values ($1, $2, $3, 'dms', '{}', '\\x01', 0, 0)", [target!.id, dmPage.id, randomUUID()]);
+      assert.equal(made, opens && role === "dm" ? 1 : "refused", `a secret made ${label}`);
+    }
+    const onlyMe = target?.pages.find((p) => p.owner !== null);
+    if (onlyMe) {
+      const made = await changed("insert into page_secrets (campaign_id, page_id, id, audience, body, anchor, at, place) values ($1, $2, $3, 'dms', '{}', '\\x01', 0, 0)", [target!.id, onlyMe.id, randomUUID()]);
+      assert.equal(made, "refused", `a secret on an only-me page ${label}`);
+    }
     assert.equal(await changed("update pages set title = title"), written.length, `pages changed ${label}`);
     assert.equal(await changed("update pages set audience = audience, readers = readers"), written.length, `audiences changed ${label}`);
     assert.equal(await changed("update page_fields set updated_at = updated_at"), written.length, `fields changed ${label}`);
