@@ -674,9 +674,10 @@ describe("members", () => {
       await holder.query("select pg_advisory_xact_lock(hoard_campaign_lock($1::uuid))", [campaign]);
       await holder.query("delete from campaign_members where campaign_id = $1 and account_id = $2", [campaign, bree.id]);
       const pending = share(dm, campaign, page, chosen(bree, corin));
-      // The share waits for the lock in shared mode, behind the removal.
+      // The share waits for the lock in shared mode, behind the removal: a wait of this database's, never another test
+      // file's or checkout's on the same server (M4B-FLAKE-5).
       for (let i = 0; i < 200; i++) {
-        const { rowCount } = await owner.query("select 1 from pg_locks where locktype = 'advisory' and not granted");
+        const { rowCount } = await owner.query("select 1 from pg_locks where locktype = 'advisory' and not granted and database = (select oid from pg_database where datname = current_database())");
         if (rowCount) break;
         await delay(10);
       }

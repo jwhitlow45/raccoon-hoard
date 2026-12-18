@@ -702,13 +702,17 @@ describe("a campaign's deletion", () => {
   });
 });
 
-/** Waits until `at` sessions of the test's database wait on a lock: an advisory one, such as a campaign's, or a row's. */
+/**
+ * Waits until `at` sessions of the test's database wait on a lock: an advisory one, such as a campaign's, or a row's.
+ * A row's wait is on a transaction ID, whose lock names no database, so its session's database scopes it, or a wait
+ * in another test file's or checkout's database on the same server would count (M4B-FLAKE-5).
+ */
 async function waiting(at = 1, kind: "advisory" | "row" = "advisory"): Promise<void> {
   const deadline = Date.now() + 10_000;
   const sql =
     kind === "advisory"
       ? "select count(*)::int as n from pg_locks where locktype = 'advisory' and not granted and database = (select oid from pg_database where datname = current_database())"
-      : "select count(*)::int as n from pg_locks where locktype = 'transactionid' and not granted";
+      : "select count(*)::int as n from pg_locks l join pg_stat_activity a on a.pid = l.pid where l.locktype = 'transactionid' and not l.granted and a.datname = current_database()";
   for (;;) {
     const { rows } = await owner.query<{ n: number }>(sql);
     if ((rows[0]?.n ?? 0) >= at) return;

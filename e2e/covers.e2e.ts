@@ -596,8 +596,18 @@ describe("Add a cover, Move, Description and Undo", () => {
         await add.getByRole("button", { name: "Choose a picture" }).waitFor();
         releaseFetch();
         await page.unrouteAll();
-        await typed.fill("https://pictures.example.com/missing.png");
-        await press(size, add.getByRole("button", { name: "Add", exact: true }));
+        // The cancelled fetch, released above, still reaches the server, which holds the account's one fetch slot until it
+        // unwinds, so this fetch can meet 503 busy and its words (M4B-FLAKE-2). A person pastes the address again, as the
+        // field empties after a refusal, and so does the test, reading each answer, until the slot is back.
+        for (let tries = 1; ; tries++) {
+          await typed.fill("https://pictures.example.com/missing.png");
+          const answer = page.waitForResponse((r) => r.request().method() === "POST" && r.url().endsWith("/images/fetch"));
+          await press(size, add.getByRole("button", { name: "Add", exact: true }));
+          if ((await answer).status() !== 503) break;
+          await add.getByText("The server is busy. Try again in a minute.").waitFor();
+          assert.ok(tries < 20, "the account's fetch slot comes back");
+          await sleep(100);
+        }
         await add.getByText("That address didn't give an image the server could fetch. Download the image and upload it instead.").waitFor();
         await layoutOk(page, size, "fetch-refused");
         await sleep(100);

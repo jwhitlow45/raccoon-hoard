@@ -193,8 +193,14 @@ describe("the decoder's parent over random sequences of events", () => {
           check(`step ${i} ${step.kind}`);
         }
 
-        // Drain: every child that waits is made ready and every job answered, until all jobs have their answer.
-        for (let round = 0; round < 200 && jobs.some((j) => j.settled === 0); round++) {
+        // Drain: every child that waits is made ready and every job answered, until all jobs have their answer. A job's
+        // answer waits for its temporary files' unlink on libuv's thread pool, which a loaded machine can hold past any
+        // count of turns of the event loop (M4B-FLAKE-3). So a round that changes nothing waits on a real timer, and the
+        // drain gives up after 2 seconds with no change, or after rounds no run that comes to rest needs.
+        const progress = () => `${jobs.filter((j) => j.settled > 0).length} ${children.length} ${children.reduce((n, c) => n + c.sent.length + c.answered.size, 0)}`;
+        let stalledSince = Date.now();
+        for (let round = 0; round < 10_000 && jobs.some((j) => j.settled === 0) && Date.now() - stalledSince < 2_000; round++) {
+          const before = progress();
           const c = current();
           if (c && !c.ended) {
             c.ready();
@@ -204,6 +210,8 @@ describe("the decoder's parent over random sequences of events", () => {
           }
           await settle();
           check(`drain ${round}`);
+          if (progress() !== before) stalledSince = Date.now();
+          else await new Promise((resolve) => setTimeout(resolve, 5));
         }
         for (const [i, j] of jobs.entries()) {
           assert.equal(j.settled, 1, `job ${i} is answered once`);

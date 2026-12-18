@@ -423,23 +423,30 @@ describe("uploads", () => {
         feed(req);
       });
     try {
+      // 10 MiB and one byte more, then nothing, the request left open. The server has read every byte when it answers
+      // and closes, so no write of the client's meets the closed socket, whose error could end the request before its
+      // answer is read, as status 0 (M4B-FLAKE-1).
       const tooLarge = await send((req) => {
         const chunk = Buffer.alloc(1_048_576, 7);
         let sent = 0;
         const more = () => {
-          while (sent < 12 && req.write(chunk)) sent++;
-          if (sent < 12) req.once("drain", more);
-          else req.end();
+          while (sent < IMAGE_UPLOAD_MAX_BYTES / chunk.length) {
+            sent++;
+            if (!req.write(chunk)) {
+              req.once("drain", more);
+              return;
+            }
+          }
+          req.write(Buffer.alloc(1, 7));
         };
         more();
       });
       assert.equal(tooLarge.status, 413, tooLarge.body);
       assert.match(tooLarge.body, /too_large/);
       assert.ok(tooLarge.closed, "the connection is closed, never drained");
+      // A first few bytes and then nothing is under any rate, and leaves no write to meet the closed socket either.
       const tooSlow = await send((req) => {
         req.write(Buffer.alloc(100));
-        const timer = setInterval(() => req.write(Buffer.alloc(100)), 100);
-        req.on("close", () => clearInterval(timer));
       });
       assert.equal(tooSlow.status, 408, tooSlow.body);
       assert.match(tooSlow.body, /too_slow/);

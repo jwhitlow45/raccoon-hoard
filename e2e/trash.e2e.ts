@@ -215,7 +215,8 @@ describe("the trash, end to end", () => {
       const notice = page.getByRole("status").filter({ hasText: "Saltmere Ruins is in the trash." });
       await notice.waitFor();
       assert.deepEqual(await stored(saltmere.id).then((s) => [s?.title, s?.trashed]), ["Saltmere Ruins", true]);
-      assert.equal(await page.getByRole("list").getByRole("link", { name: /Saltmere/ }).count(), 0, "the list leaves it out");
+      // The list reads its rows again once the notice shows, so its count is waited for, not read once (M4B-FLAKE-4).
+      await waitFor("the list leaving it out", async () => (await page.getByRole("list").getByRole("link", { name: /Saltmere/ }).count()) === 0 || null);
       await layoutOk(page, PHONE, "list-in-trash");
 
       // Undo brings it back, into the list and the count.
