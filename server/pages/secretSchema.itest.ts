@@ -266,7 +266,8 @@ describe("milestone 4c's tables and checks", () => {
     }
   });
 
-  test("an order change refuses a pair out of order and a secret of another page, and goes with either secret; a link row refuses another page's secret, a secret and a true value at once, and a label of 0 or 201 code points, and goes with its item; a history row's key follows its item and goes with its secret", async () => {
+  /** A database at this schema with a DM page holding three secrets in ID order, another page with one, and a page to link to. */
+  async function withSecrets(fn: (pool: pg.Pool, s: { campaign: string; page: string; target: string; a: string; b: string; c: string; theirs: string }) => Promise<void>): Promise<void> {
     const db = await scratchDatabase();
     const pool = ownerPool(db.url);
     try {
@@ -275,77 +276,85 @@ describe("milestone 4c's tables and checks", () => {
       const [page, other, target] = [await insertPage(pool, { campaign: w.campaign, createdBy: w.dm }), await insertPage(pool, { campaign: w.campaign, createdBy: w.dm }), await insertPage(pool, { campaign: w.campaign, createdBy: w.dm })];
       const [a, b, c] = [randomUUID(), randomUUID(), randomUUID()].sort();
       for (const id of [a, b, c]) await insertSecret(pool, { campaign: w.campaign, page, id });
-      // Above every random ID, so the pair's order holds and only the foreign key refuses it.
+      // Above every random ID, so a pair's order holds and only the foreign key refuses it.
       const theirs = await insertSecret(pool, { campaign: w.campaign, page: other, id: "ffffffff-ffff-4fff-bfff-ffffffffffff" });
-      const pair = (first: string, second: string, pageId = page) => errorOf(pool, "insert into secret_order_changes (campaign_id, page_id, first_id, second_id) values ($1, $2, $3, $4)", [w.campaign, pageId, first, second]);
-      assert.equal((await pair(b!, a!)).constraint, "secret_order_changes_check", "a pair out of order");
-      assert.equal((await pair(a!, a!)).constraint, "secret_order_changes_check", "a secret paired with itself");
-      assert.equal((await pair(a!, theirs)).code, FOREIGN_KEY, "a secret of another page");
-      await pool.query("insert into secret_order_changes (campaign_id, page_id, first_id, second_id) values ($1, $2, $3, $4), ($1, $2, $3, $5), ($1, $2, $4, $5)", [w.campaign, page, a, b, c]);
-      assert.equal((await pair(a!, b!)).code, UNIQUE, "one pair twice");
+      await fn(pool, { campaign: w.campaign, page, target, a: a!, b: b!, c: c!, theirs });
+    } finally {
+      await pool.end();
+      await db.drop();
+    }
+  }
+  const count = async (pool: pg.Pool, sql: string, page: string) => (await pool.query<{ n: number }>(sql, [page])).rows[0]!.n;
 
-      const value = await insertTrueValue(pool, { campaign: w.campaign, page, part: "location", value: [] });
-      const link = (opts: { secret?: string | null; value?: string | null; label?: string | null; source?: string }) =>
-        errorOf(
-          pool,
-          "insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, source_secret, source_value, label) values ($1, $2, $3, 'body', $4, 'Met Mira.', 4, 4, $5, $6, $7)",
-          [opts.source ?? page, randomUUID(), w.campaign, target, opts.secret ?? null, opts.value ?? null, opts.label ?? null],
-        );
+  test("an order change refuses a pair out of order, a secret paired with itself, a secret of another page and one pair twice, and goes with either secret and with its page", () =>
+    withSecrets(async (pool, { campaign, page, a, b, c, theirs }) => {
+      const pair = (first: string, second: string) => errorOf(pool, "insert into secret_order_changes (campaign_id, page_id, first_id, second_id) values ($1, $2, $3, $4)", [campaign, page, first, second]);
+      assert.equal((await pair(b, a)).constraint, "secret_order_changes_check", "a pair out of order");
+      assert.equal((await pair(a, a)).constraint, "secret_order_changes_check", "a secret paired with itself");
+      assert.equal((await pair(a, theirs)).code, FOREIGN_KEY, "a secret of another page");
+      await pool.query("insert into secret_order_changes (campaign_id, page_id, first_id, second_id) values ($1, $2, $3, $4), ($1, $2, $3, $5), ($1, $2, $4, $5)", [campaign, page, a, b, c]);
+      assert.equal((await pair(a, b)).code, UNIQUE, "one pair twice");
+      await pool.query("delete from page_secrets where page_id = $1 and id = $2", [page, a]);
+      assert.equal(await count(pool, "select count(*)::int as n from secret_order_changes where page_id = $1", page), 1, "only the pair of the two left");
+      await pool.query("delete from pages where id = $1", [page]);
+      for (const table of ["page_secrets", "secret_order_changes"]) assert.equal(await count(pool, `select count(*)::int as n from ${table} where page_id = $1`, page), 0, `a page's deletion takes its ${table}`);
+    }));
+
+  test("a link row refuses another page's secret, a true value that does not exist, a secret and a true value at once, and a label of 0 or 201 code points, and goes with its secret or its true value", () =>
+    withSecrets(async (pool, { campaign, page, target, a, b, theirs }) => {
+      const value = await insertTrueValue(pool, { campaign, page, part: "location", value: [] });
+      const sql = "insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, source_secret, source_value, label) values ($1, $2, $3, 'body', $4, 'Met Mira.', 4, 4, $5, $6, $7)";
+      const link = (opts: { secret?: string | null; value?: string | null; label?: string | null }) => errorOf(pool, sql, [page, randomUUID(), campaign, target, opts.secret ?? null, opts.value ?? null, opts.label ?? null]);
       assert.equal((await link({ secret: theirs })).code, FOREIGN_KEY, "another page's secret");
       assert.equal((await link({ value: randomUUID() })).code, FOREIGN_KEY, "a true value that does not exist");
       assert.equal((await link({ secret: a, value })).constraint, "page_links_source_check", "a secret and a true value at once");
       assert.equal((await link({ label: "" })).constraint, "page_links_label_check", "an empty label");
       assert.equal((await link({ label: "🗝".repeat(201) })).constraint, "page_links_label_check", "201 code points");
-      const insertLink = (secret: string | null, trueValue: string | null) =>
-        pool.query("insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, source_secret, source_value, label) values ($1, $2, $3, 'body', $4, 'Met Mira.', 4, 4, $5, $6, $7)", [
-          page,
-          randomUUID(),
-          w.campaign,
-          target,
-          secret,
-          trueValue,
-          "🗝".repeat(200),
-        ]);
-      await insertLink(a!, null);
-      await insertLink(b!, null);
-      await insertLink(null, value);
-      await insertLink(null, null);
-
-      const reveal = (item: string, secret: string | null, key: string | null, seq: number, pageId = page) =>
-        errorOf(pool, "insert into reveals (campaign_id, page_id, id, item, from_audience, to_audience, secret_id, field_key, seq) values ($1, $2, $3, $4, 'dms', 'party', $5, $6, $7)", [w.campaign, pageId, randomUUID(), item, secret, key, seq]);
-      assert.equal((await reveal("secret", null, null, 1)).constraint, "reveals_key_check", "a secret's change with no secret");
-      assert.equal((await reveal("page", a!, null, 1)).constraint, "reveals_key_check", "a page's change naming a secret");
-      assert.equal((await reveal("field", null, null, 1)).constraint, "reveals_key_check", "a field's change with no key");
-      assert.equal((await reveal("title", null, "status", 1)).constraint, "reveals_key_check", "a title's change naming a key");
-      assert.equal((await reveal("secret", theirs, null, 1)).code, FOREIGN_KEY, "another page's secret");
-      const history = (item: string, secret: string | null, key: string | null, seq: number) =>
-        pool.query("insert into reveals (campaign_id, page_id, id, item, from_audience, to_audience, secret_id, field_key, seq) values ($1, $2, $3, $4, 'dms', 'party', $5, $6, $7)", [w.campaign, page, randomUUID(), item, secret, key, seq]);
-      await history("secret", a!, null, 1);
-      await history("secret", a!, null, 2);
-      await history("secret", b!, null, 3);
-      await history("title", null, null, 4);
-      await history("field", null, "status", 5);
-      await history("page", null, null, 6);
-      const total = async () => Number((await pool.query<{ bytes: string }>("select bytes from history_bytes where campaign_id = $1", [w.campaign])).rows[0]?.bytes);
-      assert.equal(await total(), 6 * 256);
-
-      // A secret's deletion takes its order changes, its link rows and its history, and its history's bytes off the total.
+      for (const [secret, trueValue] of [
+        [a, null],
+        [b, null],
+        [null, value],
+        [null, null],
+      ]) {
+        await pool.query(sql, [page, randomUUID(), campaign, target, secret, trueValue, "🗝".repeat(200)]);
+      }
+      const links = () => count(pool, "select count(*)::int as n from page_links where source_page_id = $1", page);
       await pool.query("delete from page_secrets where page_id = $1 and id = $2", [page, a]);
-      const left = async (sql: string) => (await pool.query<{ n: number }>(sql, [page])).rows[0]!.n;
-      assert.equal(await left("select count(*)::int as n from secret_order_changes where page_id = $1"), 1, "only the pair of the two left");
-      assert.equal(await left("select count(*)::int as n from page_links where source_page_id = $1"), 3, "the deleted secret's link row went");
-      assert.equal(await left("select count(*)::int as n from reveals where page_id = $1"), 4, "and its two changes");
-      assert.equal(await total(), 4 * 256);
+      assert.equal(await links(), 3, "the deleted secret's link row went");
       await pool.query("delete from page_true_values where page_id = $1 and id = $2", [page, value]);
-      assert.equal(await left("select count(*)::int as n from page_links where source_page_id = $1"), 2, "a true value's link row goes with it");
+      assert.equal(await links(), 2, "a true value's link row goes with it");
+    }));
+
+  test("a history row's key follows its item, a secret's row refuses another page's secret, and a secret's rows go with it and with its page, their bytes leaving the campaign's total", () =>
+    withSecrets(async (pool, { campaign, page, a, b, theirs }) => {
+      const sql = "insert into reveals (campaign_id, page_id, id, item, from_audience, to_audience, secret_id, field_key, seq) values ($1, $2, $3, $4, 'dms', 'party', $5, $6, $7)";
+      const reveal = (item: string, secret: string | null, key: string | null) => errorOf(pool, sql, [campaign, page, randomUUID(), item, secret, key, 1]);
+      assert.equal((await reveal("secret", null, null)).constraint, "reveals_key_check", "a secret's change with no secret");
+      assert.equal((await reveal("page", a, null)).constraint, "reveals_key_check", "a page's change naming a secret");
+      assert.equal((await reveal("field", null, null)).constraint, "reveals_key_check", "a field's change with no key");
+      assert.equal((await reveal("title", null, "status")).constraint, "reveals_key_check", "a title's change naming a key");
+      assert.equal((await reveal("secret", theirs, null)).code, FOREIGN_KEY, "another page's secret");
+      for (const [seq, [item, secret, key]] of [
+        ["secret", a, null],
+        ["secret", a, null],
+        ["secret", b, null],
+        ["title", null, null],
+        ["field", null, "status"],
+        ["page", null, null],
+      ].entries()) {
+        await pool.query(sql, [campaign, page, randomUUID(), item, secret, key, seq + 1]);
+      }
+      const total = async () => Number((await pool.query<{ bytes: string }>("select bytes from history_bytes where campaign_id = $1", [campaign])).rows[0]?.bytes);
+      assert.equal(await total(), 6 * 256);
+      const changes = () => count(pool, "select count(*)::int as n from reveals where page_id = $1", page);
+      // A secret's deletion takes its history, and its history's bytes off the total.
+      await pool.query("delete from page_secrets where page_id = $1 and id = $2", [page, a]);
+      assert.equal(await changes(), 4, "the deleted secret's two changes went");
+      assert.equal(await total(), 4 * 256);
       await pool.query("delete from pages where id = $1", [page]);
-      for (const table of ["page_secrets", "secret_order_changes", "reveals"]) assert.equal(await left(`select count(*)::int as n from ${table} where page_id = $1`), 0, `a page's deletion takes its ${table}`);
+      assert.equal(await changes(), 0, "a page's deletion takes its history");
       assert.equal(await total(), 0);
-    } finally {
-      await pool.end();
-      await db.drop();
-    }
-  });
+    }));
 
   test("an image's use takes one row for the body and one for each secret of one image, with nulls not distinct, refuses a secret on a cover and another page's secret, goes with its secret, and a page holds at most one cover and one true cover (docs/design/m4b-images.md and docs/design/m4b-covers.md, section 11)", async () => {
     const db = await scratchDatabase();
