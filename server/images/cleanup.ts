@@ -426,7 +426,11 @@ export class ImageCleanup {
     return missing;
   }
 
-  /** Stops each run at its next campaign or batch, and waits for the one in flight, as the app closes, before its pool ends. */
+  /**
+   * Stops each run at its next campaign, batch, or folder or file of the
+   * orphan walk, and waits for the one in flight, as the app closes, before
+   * its pool ends.
+   */
   async close(): Promise<void> {
     this.#closing = true;
     await this.settled();
