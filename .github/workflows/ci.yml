@@ -146,7 +146,10 @@ jobs:
           name: dist
           path: dist/
           if-no-files-found: error
-          retention-days: 3
+          # The e2e job reads it in the same run, so a day is enough. Kept
+          # longer, it and the screenshots once filled the account's artifact
+          # quota, which failed every run.
+          retention-days: 1
 
   # The browser tests on the built client and the real server. The app
   # draws its text in Inter, which it serves itself, and the tests wait for
@@ -202,13 +205,13 @@ jobs:
       - name: Browser tests
         run: node --test --test-concurrency=1 --test-timeout=300000 --test-force-exit "e2e/**/*.e2e.ts"
       - name: Keep the screenshots
-        if: ${{ always() }}
+        if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-screenshots
           path: test-results/
           if-no-files-found: ignore
-          retention-days: 14
+          retention-days: 3
 
   # The production image from the Dockerfile, for linux/amd64, loaded into
   # the runner's Docker and pushed nowhere. As raccoon-vtt's image.yml does,
