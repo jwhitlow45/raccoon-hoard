@@ -390,10 +390,12 @@ create table if not exists restore_pending (
   started_at timestamptz not null default now()
 );
 
--- Secrets and true values (docs/design/m4-audiences.md, section 1 and Appendix K). Every table here is new, and every
--- column added is nullable, so the format stays 1 (D-261206-9). A secret, a true value and an order change name their
--- page with its campaign, so none can point into another campaign, and a row that names a secret or a true value names
--- it by its page, so none can point into another page.
+-- Secrets and true values (docs/design/m4-audiences.md, section 1 and Appendix K). The format stays 1 because no
+-- release has shipped (D-261206-9). That the tables are new and the columns nullable is not the reason: a build from
+-- before milestone 4c, run on this database, would put back its own links_read, uses_read and hoard_forget_reader(),
+-- which know no secret (the note's As built, "Going back"). A secret, a true value and an order change name their page
+-- with its campaign, so none can point into another campaign, and a row that names a secret or a true value names it
+-- by its page, so none can point into another page.
 
 alter table pages add column if not exists body_ydoc bytea;  -- the body's Yjs state, built at each save of a page with secrets
 
