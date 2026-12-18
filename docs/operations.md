@@ -519,7 +519,9 @@ ignores. A backup holds the images with the database, and a restore puts
 both back together (see [Backups](#backups)). Beside the folders, the
 server keeps `deleted-accounts`, the ID of each account deleted, which a
 restore reads, and a restore in progress leaves `restore-pending` there
-until it is finished.
+until it is finished. A restore that finds image files at another length
+than their copy lists them in `restore-other-length`, and `set-aside/`
+keeps each file that setting aside moved (see [Backups](#backups)).
 
 | Setting | Value |
 | --- | --- |
@@ -836,6 +838,31 @@ A run that fails says what failed in its last line, such as `partial: 1 of
 `The backups volume's lock can't be made or read.` means the volume, or
 its `.lock`, is not the app user's, UID 1000.
 
+A backup never copies a file over its copy, which every backup shares.
+An image's files never change, so a file at another length than its
+copy means one of the two is damaged, most often the file on the image
+volume, such as one a restore left at its place. The run names each
+such file, at its place or in the image trash, and ends with `failed: 2
+listed image files are at another length than their copy`. Set them
+aside, as the app's user:
+
+```bash
+docker compose --progress quiet -f docker-compose.server.yml --profile backup run --rm --entrypoint sh restore /backup/backup-images.sh set-aside
+```
+
+It holds the volume's lock, as a backup does, and can run while the
+site is in use. It moves each image file at another length than its copy
+into a folder of its own under `set-aside/` on the image volume, named
+for the time it ran, and puts the copy in its place. A file in the trash
+goes aside alone, since nothing goes back into the trash. It names each
+file it moved and deletes nothing, so a file it set aside can go back if
+its copy proves to be the damaged one. Then back up again. Once the
+images look right on their pages, delete what it set aside:
+
+```bash
+docker compose --progress quiet -f docker-compose.server.yml --profile backup run --rm --entrypoint rm restore -rf /data/images/set-aside
+```
+
 The `backup` service runs `docker/backup-images.sh` in the postgres image
 the stack pins, with one folder added by `docker/backup.Dockerfile`. Each
 run builds that image first, from Docker's cache when nothing changed, so
@@ -980,10 +1007,25 @@ shows. Then, in this order:
    the database is as it was, and the only way on is to fix what
    `pg_restore` names, such as a full disk, and run the restore again. The
    server never starts on a database that was not restored. When the
-   image files fail, it names the first 10 that are not in place. A file
-   already at its place at another length is never written over: move it
-   aside and run the restore again. If some files fail each time, step 4
-   with `--images-missing` finishes without them.
+   image files fail, it names the first 10 that are not in place, each as
+   missing or at another length than its copy. It never writes over a
+   file already at its place, so it lists every one at another length in
+   `restore-other-length` on the image volume. To read the list:
+
+   ```bash
+   docker compose --progress quiet -f docker-compose.server.yml --profile backup run --rm --entrypoint cat restore /data/images/restore-other-length
+   ```
+
+   Set them aside, which moves each into `set-aside/` on the image volume
+   and puts its copy in its place, as [Backups](#backups) says, then run
+   the restore again:
+
+   ```bash
+   docker compose --progress quiet -f docker-compose.server.yml --profile backup run --rm --entrypoint sh restore /backup/backup-images.sh set-aside
+   ```
+
+   If some files fail each time, step 4 with `--images-missing` finishes
+   without them.
 
 4. Finish the restore. It runs in a container of its own, at a terminal:
 
@@ -1025,11 +1067,9 @@ shows. Then, in this order:
    ```
 
    It refuses any restore whose database is not back, and one that put
-   every file back, which needs no flag. Before you run it, move aside
-   every file the restore named as at another length than its copy: the
-   next backup copies whatever is at a file's place over the copy every
-   backup shares, so a damaged file left there would replace the only good
-   one.
+   every file back, which needs no flag. Before you run it, set aside
+   every file at another length than its copy, as step 3 shows: a backup
+   refuses while one is left, since it never copies a file over its copy.
 
    The start of an ID in the image volume's `deleted-accounts` file, which
    a write cut short by a full disk leaves, is left out, with `deleted

@@ -59,9 +59,10 @@ import { emptyTrashEarly, moveFile, moveFolder, purgeTrash, trashDay } from "./t
  * A failure is logged with its code alone, never its message, which for a
  * file names the file (section 9), and the next run tries again. A stop
  * ends a run early: `close()` sets a flag that each part reads before each
- * campaign and each batch, and the early emptying before each file, so the
- * app's close waits for one batch at most, and what is left waits for the
- * next run (D-261212-11, M4B5-ASTRA-02).
+ * campaign and each batch, and the orphan sweep's walk and the early
+ * emptying before each file, so the app's close waits for one batch at
+ * most, and what is left waits for the next run (D-261212-11,
+ * M4B5-ASTRA-02).
  */
 
 /** What the cleanup writes its lines to. */
@@ -355,9 +356,9 @@ export class ImageCleanup {
    * campaign removed once they leave it empty. It walks the folder and
    * settles the old files it finds a batch of a thousand at a time: the
    * rows asked about their IDs, for a live campaign, and those no row names
-   * moved. A stop is read before each batch, so after it no question
-   * starts, no file moves and the walk reads one batch more at most
-   * (M4B5-ASTRA-02).
+   * moved. A stop is read before each batch, each two-character folder
+   * and each file the walk looks at, so after it no question starts, no
+   * file moves and the walk reads no further file (M4B5-ASTRA-02).
    */
   async #cleanCampaign(campaignId: string, live: boolean, now: number): Promise<number> {
     const folder = campaignFolder(this.#dir, campaignId);
@@ -382,7 +383,10 @@ export class ImageCleanup {
     };
     const prefixes = (await listFolder(folder)).filter((entry) => entry.isDirectory() && PREFIX.test(entry.name)).map((entry) => entry.name);
     for (const prefix of prefixes) {
+      if (this.#closing) return moved;
       for (const entry of await listFolder(join(folder, prefix))) {
+        // Young files and failed stats never fill a batch, so a campaign of them alone would walk on past a stop without this.
+        if (this.#closing) return moved;
         const named = entry.isFile() ? readImageFileName(entry.name) : null;
         if (named === null || named.id.slice(0, 2) !== prefix) continue;
         const file = { campaignId, id: named.id, pipeline: named.pipeline, size: named.size };

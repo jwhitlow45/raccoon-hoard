@@ -19,6 +19,7 @@
 #
 #   sh /backup/backup-images.sh once               one backup now
 #   sh /backup/backup-images.sh restore <name>     in the `restore` service only (docs/operations.md, Restoring a backup)
+#   sh /backup/backup-images.sh set-aside          in the `restore` service only (docs/operations.md, Backups)
 #
 # Both run as the app's own user, UID 1000, with no capabilities. The server
 # keeps every image owner-only, so the backup reads them as that user,
@@ -64,6 +65,8 @@ APP_USER=1000
 # (D-261212-12, D-261212-17).
 RESTORED=restored
 DATABASE_BACK=database
+# The restore's list of image files at their place at another length than their copy, which set-aside moves.
+OTHER_LENGTH="$IMAGES/restore-other-length"
 
 # An account ID, a lower-case UUID, which alone may be a line of a deleted-accounts list.
 UUID='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
@@ -370,10 +373,14 @@ sizes_of() {
 
 # Sizes of what is on the image volume, in its trash, and in the copy, then
 # one line per file the list names, into the file named:
-#   ok <path> <size>              copied at the source's length
-#   kept <path>                   its source is gone, and its copy is in place
-#   copy <path> <size> <source>   missing from the copy, or at another length
-#   missing <path>                gone everywhere
+#   ok <path> <size>                         copied at the source's length
+#   kept <path>                              its source is gone, and its copy is in place
+#   copy <path> <size> <source>              missing from the copy
+#   differs <path> <size> <source> <copied>  in the copy at another length than its source
+#   missing <path>                           gone everywhere
+# A copy under its final name was checked at its source's length, and an
+# image's files never change, so a source at another length is damaged, or
+# its copy is: never copied over the copy, which may be the only good one.
 # The trash holds a file at `trash/<UTC day>/` and then the same path, so a
 # listed file is found under any day. Its working lists sit in the run's
 # folder on the backups volume, so no number of image files outgrows the
@@ -398,8 +405,9 @@ plan() {
       if (line in live) { size = live[line]; src = SRC "/" line }
       else if (line in trash) { size = trash[line]; src = SRC "/trash/" where[line] }
       else { print ((line in copy) ? "kept " : "missing ") line; next }
-      if ((line in copy) && copy[line] == size) print "ok " line " " size
-      else print "copy " line " " size " " src
+      if (!(line in copy)) print "copy " line " " size " " src
+      else if (copy[line] == size) print "ok " line " " size
+      else print "differs " line " " size " " src " " copy[line]
     }
   ' "$WORK/live" "$WORK/trash" "$WORK/copy" "$1" | cat 2>/dev/null > "$2"; then
     PLAN_OUTCOME=failed
@@ -517,7 +525,7 @@ backup_steps() {
 
   # 4. The copy, each file from its place or, deleted since the dump, from
   # the trash, through a .part checked by length, so a file under its final
-  # name is always whole.
+  # name is always whole. A file already in the copy is never copied again.
   if ! plan "$list" "$WORK/steps"; then
     OUTCOME=$PLAN_OUTCOME
     ERROR=$PLAN_ERROR
@@ -547,6 +555,16 @@ backup_steps() {
   if ! plan "$list" "$WORK/check"; then
     OUTCOME=$PLAN_OUTCOME
     ERROR=$PLAN_ERROR
+    return
+  fi
+  differs=$(awk '$1 == "differs" { n++ } END { printf "%d\n", n }' "$WORK/check")
+  if [ "$differs" != 0 ]; then
+    awk -v name="$NAME" -v images="$IMAGES/" '$1 == "differs" && n++ < 10 {
+      src = $4
+      if (index(src, images) == 1) src = substr(src, length(images) + 1)
+      print "backup " name ": at another length than its copy: " src
+    }' "$WORK/check" >&2
+    ERROR="$differs listed image files are at another length than their copy, which an image's files never are, so each copy was kept. Set them aside, then back up again (docs/operations.md, Backups)."
     return
   fi
   short=$(awk '$1 == "copy" || $1 == "missing" { n++ } END { printf "%d\n", n }' "$WORK/check")
@@ -846,22 +864,46 @@ restore_locked() {
   done < "$files"
   # Each listed file must now be a regular file at its place, at its copy's
   # length where the backups volume holds one. The first 10 that are not
-  # are named, since a file already in place is never written over and an
-  # operator must find it (M4B6-FABLE-12).
+  # are named with what is wrong, since a file already in place is never
+  # written over and an operator must find it (M4B6-FABLE-12). Every file
+  # at another length is listed on the image volume, since set-aside moves
+  # them all and the next backup refuses while one stays (M4B6-OPUS-14).
   missing=0
+  other=0
   named=""
+  listed_whole=1
+  rm -f "$OTHER_LENGTH.part"
   while IFS= read -r path; do
     if have=$(file_size "$IMAGES/$path"); then
       want=$(file_size "$STORE/$path") || continue
       [ "$have" = "$want" ] && continue
+      other=$((other + 1))
+      what="at another length than its copy"
+      # A subshell, since BusyBox's sh may end the script on a failed redirection.
+      ( printf '%s\n' "$path" >> "$OTHER_LENGTH.part" ) 2>/dev/null || listed_whole=0
+    else
+      missing=$((missing + 1))
+      what=missing
     fi
-    missing=$((missing + 1))
-    [ "$missing" -le 10 ] && named="$named
-  $path"
+    [ $((missing + other)) -le 10 ] && named="$named
+  $what: $path"
   done < "$files"
-  if [ "$missing" -ne 0 ]; then
-    complain "The database is restored, but $missing of its image files are not on the image volume, or not at their copy's length ($failed failed to copy). The first of them:$named"
-    complain "Run this restore again. If they fail each time, finish-restore --images-missing finishes the restore without them (docs/operations.md, Restoring a backup)."
+  if [ "$other" -eq 0 ]; then
+    rm -f "$OTHER_LENGTH"
+  elif [ "$listed_whole" -eq 1 ] && mv "$OTHER_LENGTH.part" "$OTHER_LENGTH" 2>/dev/null; then
+    listed="All $other files at another length are listed in ${OTHER_LENGTH##*/} on the image volume."
+  else
+    rm -f "$OTHER_LENGTH.part"
+    listed="The list of the files at another length could not be written to the image volume."
+  fi
+  if [ $((missing + other)) -ne 0 ]; then
+    complain "The database is restored, but $((missing + other)) of its image files are not in place: $missing missing ($failed failed to copy) and $other at another length than their copy, which the restore never writes over. The first of them:$named"
+    if [ "$other" -ne 0 ]; then
+      complain "$listed Set them aside, which puts each one's copy in its place, then run this restore again."
+    else
+      complain "Run this restore again."
+    fi
+    complain "If files fail each time, finish-restore --images-missing finishes the restore without them (docs/operations.md, Restoring a backup)."
     return 1
   fi
   test_pause copied
@@ -888,6 +930,130 @@ mark_stage() {
   return 1
 }
 
+# Set aside ----------------------------------------------------------------
+
+# Moves each image file on the image volume that is at another length than
+# its copy on the backups volume, at its place or in the trash, into a
+# folder of this run's own under set-aside/ on the image volume, keeping
+# its path, and puts the copy at its place through a .restoring file
+# checked by length. An image's files never change, so one of the two is
+# damaged. The copy was checked at its source's length when a backup made
+# it, so it is the one put back, and the file set aside is kept. A file in
+# the trash goes aside alone, since nothing is put back into the trash.
+# Run in the restore service, which writes the image volume and reads the
+# backups volume, while holding the backups' lock, so no backup reads a
+# file half moved (M4B6-FABLE-15, M4B6-OPUS-14).
+set_aside() {
+  if [ "$(stat -c %u "$IMAGES" 2>/dev/null)" != "$APP_USER" ]; then
+    complain "The image volume is not the app's, so nothing was set aside."
+    return 2
+  fi
+  if [ ! -e "$LOCK" ]; then
+    complain "There are no backups yet, so there is no copy to compare with. Nothing was set aside."
+    return 2
+  fi
+  take_lock
+  case $? in
+    0) ;;
+    1)
+      complain "A backup or a restore is running. Wait for it to finish, then set aside again."
+      return 1
+      ;;
+    *)
+      complain "$UNUSABLE_LOCK Nothing was set aside."
+      return 1
+      ;;
+  esac
+  set_aside_locked
+  status=$?
+  release_lock
+  return $status
+}
+
+set_aside_locked() {
+  local err found walked aside kind path want dest to moved=0 failed=0
+  if ! err=$(mktemp 2>/dev/null) || ! found=$(mktemp 2>/dev/null); then
+    complain "The /tmp of this run can't be written. Nothing was set aside."
+    return 1
+  fi
+  # Every copy's length held in awk's memory, then each file at its place
+  # and in the trash read against it, so no list of every file is written.
+  # find and stat exit 1 for a file the mover renames during the walk, and
+  # the copy's folder is missing until a backup copies a file, so their
+  # words decide, as in sizes_of.
+  {
+    ( cd "$STORE" && find campaigns -mindepth 3 -maxdepth 3 -type f -name '*.webp' | xargs -r stat -c 'c %s %n' ) || true
+    ( cd "$IMAGES" && find campaigns -mindepth 3 -maxdepth 3 -type f -name '*.webp' | xargs -r stat -c 'p %s %n' ) || true
+    if [ -d "$IMAGES/trash" ]; then
+      ( cd "$IMAGES/trash" && find . -mindepth 5 -maxdepth 5 -type f \
+        -path './[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/campaigns/*' -name '*.webp' | xargs -r stat -c 't %s %n' ) || true
+    fi
+  } 2> "$err" | LIST_LINE="$LIST_LINE" awk '
+    $1 == "c" { copy[$3] = $2; next }
+    $1 == "p" && ($3 in copy) && copy[$3] != $2 && $3 ~ ENVIRON["LIST_LINE"] { print "place " $3 " " copy[$3]; next }
+    $1 == "t" {
+      p = $3
+      sub(/^\.\/[^\/]+\//, "", p)
+      if ((p in copy) && copy[p] != $2 && p ~ ENVIRON["LIST_LINE"]) print "trash " substr($3, 3)
+    }
+  ' | cat 2>/dev/null > "$found"
+  walked=$?
+  if [ "$walked" -ne 0 ] || grep -v -e 'No such file or directory$' "$err" | grep -q .; then
+    complain "The image volume or the backups volume could not be read whole: $(grep -v 'No such file or directory$' "$err" | head -n 1 | sed 's/.*: //'). Nothing was set aside."
+    rm -f "$err" "$found"
+    return 1
+  fi
+  rm -f "$err"
+  if [ ! -s "$found" ]; then
+    rm -f "$found" "$OTHER_LENGTH"
+    say "No image file is at another length than its copy. Nothing was set aside."
+    return 0
+  fi
+  if ! mkdir -p "$IMAGES/set-aside" 2>/dev/null || ! aside=$(mktemp -d "$IMAGES/set-aside/$(date -u +%Y-%m-%d-%H%M%S).XXXXXX" 2>/dev/null); then
+    rm -f "$found"
+    complain "The image volume could not be written. Nothing was set aside."
+    return 1
+  fi
+  say "Setting aside into ${aside#"$IMAGES"/} on the image volume:"
+  while read -r kind path want; do
+    case $kind in
+      place)
+        dest="$IMAGES/$path"
+        to="$aside/$path"
+        rm -f "$dest.restoring"
+        if cp "$STORE/$path" "$dest.restoring" 2>/dev/null && [ "$(file_size "$dest.restoring")" = "$want" ] &&
+          mkdir -p "${to%/*}" 2>/dev/null && mv "$dest" "$to" 2>/dev/null && mv "$dest.restoring" "$dest" 2>/dev/null; then
+          moved=$((moved + 1))
+          say "  $path, its copy put in its place"
+        else
+          rm -f "$dest.restoring"
+          failed=$((failed + 1))
+          complain "  $path could not be set aside, or its copy put in its place"
+        fi
+        ;;
+      trash)
+        to="$aside/trash/$path"
+        if mkdir -p "${to%/*}" 2>/dev/null && mv "$IMAGES/trash/$path" "$to" 2>/dev/null; then
+          moved=$((moved + 1))
+          say "  trash/$path"
+        else
+          failed=$((failed + 1))
+          complain "  trash/$path could not be set aside"
+        fi
+        ;;
+    esac
+  done < "$found"
+  rm -f "$found"
+  if [ "$failed" -ne 0 ]; then
+    complain "Set aside $moved image files at another length than their copy, and $failed could not be. Set aside again."
+    return 1
+  fi
+  # Every file the restore listed is at its copy's length now.
+  rm -f "$OTHER_LENGTH"
+  say "Set aside $moved image files at another length than their copy."
+  return 0
+}
+
 case ${1:-} in
   once)
     ensure_lock
@@ -912,8 +1078,12 @@ case ${1:-} in
     restore "${2:-}"
     exit $?
     ;;
+  set-aside)
+    set_aside
+    exit $?
+    ;;
   *)
-    complain "Usage: backup-images.sh once | restore <backup name>"
+    complain "Usage: backup-images.sh once | restore <backup name> | set-aside"
     exit 2
     ;;
 esac

@@ -271,5 +271,6 @@ This page lists what Raccoon Hoard does today, grouped by area. [docs/design/bui
 ## Backups
 
 - The person who runs the server backs up the database with every image the pages use, and restores the two together, with the commands in [operations.md](docs/operations.md#backups). A backup never holds anyone's signed-in devices or email links.
+- A backup never replaces its copy of an image with a damaged file. It stops and names the file, which the person who runs the server sets aside, putting the copy back in its place.
 - After a restore, everyone signs in again, and every campaign invite and sign-up invite stops working, so DMs make new ones. Pages, members and roles are as they were when the backup was made.
 - An account deleted after the backup is deleted again before the server starts, with its own pages and images. A campaign whose only DMs deleted their accounts since then is deleted with them when nobody else is in it, and otherwise the person who runs the server chooses whether it goes or which member becomes its DM.

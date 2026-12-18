@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
@@ -1105,6 +1106,52 @@ describe("a stop", () => {
     assert.deepEqual(whereIs(b), inTrash(b));
   });
 
+  test("a close amid a campaign of young files alone, more than a batch of them, stops its walk before its next folder or file, and the campaigns after it wait (M4B5-ASTRA-02)", async () => {
+    // The stop lands on a two-character folder's first file, where the walk's next step is that folder's next file, and
+    // on the last file of the first folder it reads, where its next step is the next folder.
+    for (const at of ["first file", "last file"] as const) {
+      const dm = await member();
+      const [first, second] = [await campaignOf([[dm, "dm"]]), await campaignOf([[dm, "dm"]])].sort();
+      // Files under 24 hours old fill no batch, so the check before each batch never reads the stop among them.
+      const young = Array.from({ length: CLEANUP_BATCH + 1 }, () => orphanAt(first!, HOUR, false));
+      const b = orphanAt(second!, ORPHAN_AGE_MS + HOUR);
+      const folder = campaignFolder(imageDir, first!);
+      const stopping = cleanup();
+      let closed: Promise<void> | null = null;
+      let target: string | null = null;
+      const afterStop: string[] = [];
+      const unwatch = watchFiles((fn, path, answer) => {
+        if (!path.startsWith(`${folder}/`)) return;
+        if (closed !== null) {
+          afterStop.push(`${fn} ${path}`);
+        } else if (fn === "readdir" && target === null) {
+          void answer.then(
+            (entries) => {
+              const names = (entries as Array<{ name: string }>).map((entry) => entry.name);
+              if (at === "last file") target = join(path, names.at(-1)!);
+              else if (names.length > 1) target = join(path, names[0]!);
+            },
+            () => undefined,
+          );
+        } else if (fn === "stat" && path === target) {
+          closed = stopping.close();
+        }
+      });
+      try {
+        await stopping.orphans();
+        assert.ok(closed, `${at}: the stop came amid the campaign's walk`);
+        await closed;
+      } finally {
+        unwatch();
+      }
+      assert.deepEqual(afterStop, [], `${at}: no folder or file of the campaign is read after the stop`);
+      assert.equal(whereIs(b), "place", `${at}: and the next campaign waits`);
+      assert.ok((await cleanup().orphans()) >= 3, `${at}: the next run goes on`);
+      assert.deepEqual(whereIs(b), inTrash(b));
+      assert.ok(young.every((image) => whereIs(image) === "place"), `${at}: and young files stay`);
+    }
+  });
+
   test("a close during the hourly run's early emptying stops its walk of the trash, and the next run goes on (M4B5-ASTRA-02)", async () => {
     // A file that has waited 3 hours in today's trash, which only the early emptying deletes.
     const file = join(imageDir, "trash", trashDay(new Date()), "campaigns", randomUUID(), "ab", "waited.webp");
@@ -1160,6 +1207,29 @@ describe("the server's own times", () => {
     assert.deepEqual(whereIs(orphan), inTrash(orphan));
   });
 });
+
+/**
+ * Calls `seen` with each call of `readdir()` or `stat()` from node:fs/promises in this process, its path and its
+ * answer, until the returned function puts them back. syncBuiltinESMExports() carries the change into every module's
+ * named imports, so the cleanup's walk is watched without a seam of its own.
+ */
+function watchFiles(seen: (fn: "readdir" | "stat", path: string, answer: Promise<unknown>) => void): () => void {
+  type Call = (...args: unknown[]) => Promise<unknown>;
+  const promises = createRequire(import.meta.url)("node:fs/promises") as Record<"readdir" | "stat", Call>;
+  const originals = { readdir: promises.readdir, stat: promises.stat };
+  for (const fn of ["readdir", "stat"] as const) {
+    promises[fn] = (...args: unknown[]) => {
+      const answer = originals[fn](...args);
+      seen(fn, String(args[0]), answer);
+      return answer;
+    };
+  }
+  syncBuiltinESMExports();
+  return () => {
+    Object.assign(promises, originals);
+    syncBuiltinESMExports();
+  };
+}
 
 /** An image's files with no row, written with a modified time `age` ago, a phone file among them unless `phone` is false, under `dir`. */
 function orphanAt(campaign: string, age: number, phone = true, dir = imageDir): StoredImage {

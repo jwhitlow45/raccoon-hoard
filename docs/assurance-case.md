@@ -2122,9 +2122,12 @@ network that the two stacks share.
   The dump leaves out the rows of sessions, email links and rate counts,
   and a backup counts as good only once every image file its rows name is
   copied whole, from its place or from the image trash, with each deleted
-  account's ID beside it. Every write of those IDs is checked, each list
-  is read against the count its completion record holds, and no list is
-  deleted before a newer good backup holds its IDs
+  account's ID beside it. It never copies a file over its copy: one at
+  another length, which an image's file never is, fails the run, named,
+  and is set aside by hand with the copy put back. Every write of those
+  IDs is checked, each list is read against the count its completion
+  record holds, and no list is deleted before a newer good backup holds
+  its IDs
   ([backup-images.sh](../docker/backup-images.sh),
   [tests](../server/backup.itest.ts)). A restore refuses while the `hoard`
   service answers by name or anything is connected to the database

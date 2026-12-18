@@ -126,6 +126,8 @@ type RunOptions = {
   tmp?: string;
   /** A `--add-host` entry, for a name the run's lookups find elsewhere. */
   addHost?: string;
+  /** The entrypoint in place of the service's, as a documented run's `--entrypoint` gives it. */
+  entrypoint?: string[];
 };
 
 /**
@@ -158,7 +160,7 @@ function serviceArgs(name: "backup" | "restore", args: string[], opts: RunOption
     const source = v.type === "volume" ? VOLUMES[v.source === "hoard-images" ? "images" : v.source === "hoard-backups" ? "backups" : (assert.fail(v.source) as never)] : v.source;
     out.push("-v", `${source}:${v.target}${v.read_only ? ":ro" : ""}`);
   }
-  const [entry, ...entryArgs] = s.entrypoint ?? [];
+  const [entry, ...entryArgs] = opts.entrypoint ?? s.entrypoint ?? [];
   out.push("--entrypoint", entry!, IMAGE, ...entryArgs, ...(args.length > 0 ? args : (s.command ?? [])));
   return out;
 }
@@ -169,6 +171,19 @@ function backup(env: Record<string, string> = {}, opts: RunOptions = {}): Promis
 
 function restore(name: string, env: Record<string, string> = {}, opts: RunOptions = {}): Promise<Result> {
   return exec("docker", serviceArgs("restore", [name], { ...opts, env }));
+}
+
+/**
+ * Setting aside as docs/operations.md runs it, every time it gives the
+ * command: the restore service with its entrypoint and arguments from the
+ * documented run.
+ */
+function setAside(): Promise<Result> {
+  const runs = [...readFileSync(path.join(ROOT, "docs/operations.md"), "utf8").matchAll(/^ *(docker compose --progress quiet -f docker-compose\.server\.yml --profile backup run --rm --entrypoint (\S+) restore (.* set-aside))$/gm)];
+  assert.ok(runs.length >= 2, "the Backups section and the restore's step 3 each give it");
+  assert.ok(runs.every((run) => run[1] === runs[0]![1]), "the same command each time");
+  const [, , entrypoint, args] = runs[0]!;
+  return exec("docker", serviceArgs("restore", args!.split(" "), { entrypoint: [entrypoint!] }));
 }
 
 /** A shell as the app's user, UID 1000, with the image volume writable and the backups volume at /backups, read-only unless `backups` says so. */
@@ -1066,23 +1081,104 @@ describe("docker/backup-images.sh", { concurrency: false }, () => {
     await startDb();
   });
 
-  test("a restore that cannot put an image file back names it, and finish-restore --images-missing finishes it, deleting every recorded account, where finish-restore alone refuses (D-261212-17)", async () => {
+  test("a backup never copies a file over its copy at another length, at its place or in the trash, and names it, and setting aside moves each aside, puts the copy in its place and lets the next backup be good (M4B6-FABLE-15)", async () => {
     const dm = await account();
-    const [image] = await addImages(await campaign([[dm.id, "dm"]]), 1);
+    const [placed, trashed] = await addImages(await campaign([[dm.id, "dm"]]), 2);
+    await goodOnce();
+    // The second image was deleted after the dump of the next backup, its files waiting in the trash, where one is damaged.
+    await toTrash(trashed!);
+    const day = trashDay(new Date());
+    const damagedPlace = filesOf(placed!)[1]!;
+    const damagedTrash = path.posix.relative(IMAGES, trashedImagePaths(IMAGES, day, trashed!).full);
+    await asApp(`printf 'not the picture' > ${IMAGES}/${damagedPlace}\nprintf 'damaged' > ${IMAGES}/${damagedTrash}`);
+    const files = [...filesOf(placed!), ...filesOf(trashed!)];
+    const copies = await digests(files, "store");
+    const goodBefore = (await backups()).good;
+
+    const refused = await backup();
+    assert.equal(refused.code, 1, refused.stdout + refused.stderr);
+    const named = lines(refused.stderr).filter((line) => line.includes(": at another length than its copy: ")).map((line) => line.split(": ").at(-1)).sort();
+    assert.deepEqual(named, [damagedPlace, damagedTrash].sort(), "each file named, at its place or in the trash");
+    assert.match(lastLine(refused.stderr), /^backup \S+: failed: 2 listed image files are at another length than their copy, which an image's files never are, so each copy was kept\. Set them aside, then back up again \(docs\/operations\.md, Backups\)\.$/);
+    assert.deepEqual(await digests(files, "store"), copies, "no copy written over");
+    assert.deepEqual((await backups()).good, goodBefore, "and no completion record");
+
+    const set = await setAside();
+    assert.equal(set.code, 0, set.stdout + set.stderr);
+    const aside = /^Setting aside into (set-aside\/\d{4}-\d{2}-\d{2}-\d{6}\.\w{6}) on the image volume:$/m.exec(set.stdout)?.[1];
+    assert.ok(aside, set.stdout);
+    assert.match(set.stdout, new RegExp(`^  ${damagedPlace.replace(/[.]/g, "\\.")}, its copy put in its place$`, "m"));
+    assert.match(set.stdout, new RegExp(`^  ${damagedTrash.replace(/[.]/g, "\\.")}$`, "m"));
+    assert.match(set.stdout, /^Set aside 2 image files at another length than their copy\.\n$/m);
+    assert.deepEqual(await digests([damagedPlace], "images"), await digests([damagedPlace], "store"), "the copy is in its place");
+    assert.equal((await asApp(`stat -c '%u %a' ${IMAGES}/${damagedPlace}`)).trim(), "1000 600", "the app's alone");
+    assert.equal(await asApp(`cat ${IMAGES}/${aside}/${damagedPlace}`), "not the picture", "the file at its place kept aside");
+    assert.equal(await asApp(`cat ${IMAGES}/${aside}/${damagedTrash}`), "damaged", "and the trash's");
+    assert.equal((await asApp(`[ -e ${IMAGES}/${damagedTrash} ] || echo gone`)).trim(), "gone", "nothing put back into the trash");
+    assert.deepEqual(await digests(files, "store"), copies);
+
+    await goodOnce();
+    assert.deepEqual(await digests(files, "store"), copies, "the next backup is good with the copies as they were");
+    const again = await setAside();
+    assert.equal(again.code, 0, again.stderr);
+    assert.equal(again.stdout, "No image file is at another length than its copy. Nothing was set aside.\n");
+  });
+
+  test("a restore that cannot put image files back names the first 10, each missing or at another length than its copy, lists every one at another length on the image volume for setting aside, and finish-restore --images-missing finishes it, deleting every recorded account, where finish-restore alone refuses (D-261212-17, M4B6-OPUS-14)", async () => {
+    const dm = await account();
+    const images = await addImages(await campaign([[dm.id, "dm"]]), 4);
     const gone = await account();
     const name = await goodOnce();
     await withDb((db) => db.query("delete from users where id = $1", [gone.id]));
-    // A file at its place at another length than its copy, which the restore never writes over.
-    const file = filesOf(image!)[1]!;
-    await asApp(`printf 'not the picture' > ${IMAGES}/${file}`);
+    const ours = images.flatMap(filesOf).sort();
+    // Eleven files at their place at another length than their copy, which the restore never writes over, and one whose copy it cannot read.
+    const unread = ours[5]!;
+    const other = ours.filter((file) => file !== unread);
+    await asApp(other.map((file) => `printf 'not the picture' > ${IMAGES}/${file}`).join("\n"));
+    await asApp(`rm -f ${IMAGES}/${unread} && chmod 000 /backups/images/${unread}`, { backups: "rw" });
+    const kind = (file: string) => (file === unread ? "missing" : "at another length than its copy");
     try {
-      for (let run = 0; run < 2; run++) {
-        const r = await restore(name);
-        assert.equal(r.code, 1, r.stdout + r.stderr);
-        assert.match(r.stderr, new RegExp(`^The database is restored, but 1 of its image files are not on the image volume, or not at their copy's length \\(0 failed to copy\\)\\. The first of them:\n  ${file.replace(/[.]/g, "\\.")}\n`));
-        assert.match(r.stderr, /finish-restore --images-missing finishes the restore without them/);
-        assert.equal((await volumeFile("restore-pending"))?.trim(), "database");
-      }
+      // cp names the copy it cannot read before the restore's own words.
+      const words = (r: Result) => lines(r.stderr).filter((line) => !line.startsWith("cp: ")).join("\n") + "\n";
+      const first = await restore(name);
+      assert.equal(first.code, 1, first.stdout + first.stderr);
+      assert.match(first.stderr, new RegExp(`^cp: can't open '/backups/images/${unread.replace(/[.]/g, "\\.")}': Permission denied$`, "m"));
+      assert.equal(
+        words(first),
+        [
+          "The database is restored, but 12 of its image files are not in place: 1 missing (1 failed to copy) and 11 at another length than their copy, which the restore never writes over. The first of them:",
+          ...ours.slice(0, 10).map((file) => `  ${kind(file)}: ${file}`),
+          "All 11 files at another length are listed in restore-other-length on the image volume. Set them aside, which puts each one's copy in its place, then run this restore again.",
+          "If files fail each time, finish-restore --images-missing finishes the restore without them (docs/operations.md, Restoring a backup).",
+          "",
+        ].join("\n"),
+      );
+      assert.equal(await volumeFile("restore-other-length"), `${other.join("\n")}\n`, "every file at another length, past the 10 named");
+      assert.equal((await volumeFile("restore-pending"))?.trim(), "database");
+
+      const set = await setAside();
+      assert.equal(set.code, 0, set.stdout + set.stderr);
+      assert.match(set.stdout, /^Set aside 11 image files at another length than their copy\.$/m);
+      assert.deepEqual(await digests(other, "images"), await digests(other, "store"), "each copy in its place");
+      assert.equal(await volumeFile("restore-other-length"), null, "and the list goes once each is set aside");
+      // A list left by an earlier restore, which one that finds no file at another length removes.
+      await asApp(`printf '%s\\n' ${other[0]} > ${IMAGES}/restore-other-length`);
+
+      const second = await restore(name);
+      assert.equal(second.code, 1, second.stdout + second.stderr);
+      assert.equal(
+        words(second),
+        [
+          "The database is restored, but 1 of its image files are not in place: 1 missing (1 failed to copy) and 0 at another length than their copy, which the restore never writes over. The first of them:",
+          `  missing: ${unread}`,
+          "Run this restore again.",
+          "If files fail each time, finish-restore --images-missing finishes the restore without them (docs/operations.md, Restoring a backup).",
+          "",
+        ].join("\n"),
+      );
+      assert.equal(await volumeFile("restore-other-length"), null);
+      assert.equal((await volumeFile("restore-pending"))?.trim(), "database");
+
       await assert.rejects(finishFromVolume(), { message: RESTORE_IMAGES_INCOMPLETE });
       assert.equal(await count("select 1 from users where id = $1", [gone.id]), 1, "the dump brought it back");
       const done = await finishFromVolume({ imagesMissing: true });
@@ -1091,7 +1187,7 @@ describe("docker/backup-images.sh", { concurrency: false }, () => {
       assert.equal(await count("select 1 from restore_pending"), 0);
       await startDb();
     } finally {
-      await asApp(`rm -f ${IMAGES}/${file} && cp /backups/images/${file} ${IMAGES}/${file}`);
+      await asApp([`chmod 600 /backups/images/${unread}`, ...ours.map((file) => `rm -f ${IMAGES}/${file} && cp /backups/images/${file} ${IMAGES}/${file}`)].join("\n"), { backups: "rw" });
     }
   });
 
