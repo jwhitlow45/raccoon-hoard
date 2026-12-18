@@ -168,6 +168,9 @@ describe("milestone 4c's tables and checks", () => {
         assert.ok(!shape.constraints.some((c) => c.startsWith("asset_uses asset_uses_pkey ")), `${from}: milestone 4b's key, which cannot hold a null, is gone`);
         assert.ok(shape.indexes.includes("asset_uses CREATE UNIQUE INDEX asset_uses_true_cover ON public.asset_uses USING btree (page_id) WHERE (part = 'true_cover'::text)"), from);
         assert.ok(shape.indexes.includes("asset_uses CREATE UNIQUE INDEX asset_uses_cover ON public.asset_uses USING btree (page_id) WHERE (part = 'cover'::text)"), from);
+        for (const table of ["page_secrets", "page_true_values"]) {
+          assert.ok(shape.indexes.includes(`${table} CREATE INDEX ${table}_readers ON public.${table} USING btree (campaign_id) WHERE (cardinality(readers) > 0)`), `${from}: ${table}'s lists with readers, by campaign`);
+        }
         for (const trigger of [
           "page_secrets CREATE TRIGGER secret_deleting BEFORE DELETE ON public.page_secrets FOR EACH ROW EXECUTE FUNCTION hoard_lock_history()",
           "page_secrets CREATE TRIGGER page_secrets_readers_players BEFORE INSERT OR UPDATE OF readers, campaign_id ON public.page_secrets FOR EACH ROW EXECUTE FUNCTION hoard_check_readers()",

@@ -414,6 +414,9 @@ create table if not exists page_secrets (
   foreign key (campaign_id, page_id) references pages (campaign_id, id) on delete cascade,
   check ((audience = 'chosen') = (cardinality(readers) > 0) and cardinality(readers) <= 500)
 );
+-- hoard_forget_reader() finds a departing Player's lists by campaign, and only a list with readers can hold one, so
+-- each member's removal or role change reads its campaign's few chosen rows rather than every campaign's.
+create index if not exists page_secrets_readers on page_secrets (campaign_id) where cardinality(readers) > 0;
 
 -- A page's real name, or a field's value, that some of its readers do not read (section 5.10).
 create table if not exists page_true_values (
@@ -431,6 +434,7 @@ create table if not exists page_true_values (
   foreign key (campaign_id, page_id) references pages (campaign_id, id) on delete cascade,
   check ((audience = 'chosen') = (cardinality(readers) > 0) and cardinality(readers) <= 500)
 );
+create index if not exists page_true_values_readers on page_true_values (campaign_id) where cardinality(readers) > 0;
 
 -- Each pair of secrets at one index whose order the DM's saves swapped, and when, so a reader's page time moves only
 -- when two secrets they read changed order (section 5.9, M4-SEC-12). A pair goes when the two no longer share an index.
@@ -1191,16 +1195,17 @@ begin
          audience = case when audience = 'chosen' and cardinality(array_remove(readers, old.account_id)) = 0
                          then 'dms' else audience end
    where campaign_id = old.campaign_id and old.account_id = any(readers);
+  -- `cardinality(readers) > 0` lets each update read its table's index of lists with readers.
   update public.page_secrets
      set readers = array_remove(readers, old.account_id),
          audience = case when audience = 'chosen' and cardinality(array_remove(readers, old.account_id)) = 0
                          then 'dms' else audience end
-   where campaign_id = old.campaign_id and old.account_id = any(readers);
+   where campaign_id = old.campaign_id and cardinality(readers) > 0 and old.account_id = any(readers);
   update public.page_true_values
      set readers = array_remove(readers, old.account_id),
          audience = case when audience = 'chosen' and cardinality(array_remove(readers, old.account_id)) = 0
                          then 'dms' else audience end
-   where campaign_id = old.campaign_id and old.account_id = any(readers);
+   where campaign_id = old.campaign_id and cardinality(readers) > 0 and old.account_id = any(readers);
   return null;
 end $$;
 drop trigger if exists campaign_member_forgotten on campaign_members;
