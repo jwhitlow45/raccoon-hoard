@@ -154,7 +154,7 @@ jobs:
   # The browser tests on the built client and the real server. The app
   # draws its text in Inter, which it serves itself, and the tests wait for
   # it to load before they measure, so a page lays out on Linux as on any
-  # device. The screenshots are kept for two weeks.
+  # device. A failed run's screenshots are kept for three days.
   e2e:
     needs: build
     runs-on: ubuntu-24.04
