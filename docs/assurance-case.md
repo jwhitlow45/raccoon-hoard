@@ -1891,10 +1891,7 @@ network that the two stacks share.
   page also counts each secret's body, each true name and DM-only field
   value, its body's Yjs state, 64 bytes for each change in the order of two
   secrets, and each link row's label and sentence marks, a detached row's
-  included, all against the DMs' budget, which every DM reads whole. An
-  upgrade that counts more of each page, as milestone 4c's does, records
-  every page's new count even past a budget, so a campaign it leaves past
-  one refuses only the next write that grows it
+  included, all against the DMs' budget, which every DM reads whole
   ([schema tests](../server/pages/secretSchema.itest.ts)). Each write stores the page's counted bytes, and
   one that grows its writers' bytes past their budget rolls back, while one that
   shrinks a page always passes ([pages.ts](../server/pages/pages.ts),

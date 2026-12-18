@@ -447,11 +447,14 @@ create table if not exists secret_order_changes (
 );
 
 -- A link inside a secret, or in a true value's pages field, is a link row of the page with its source item set, so the
--- row, its target and its sentence are read under that item's audience (section 1, Links). `label` comes in the run
--- below, once.
+-- row, its target and its sentence are read under that item's audience (section 1, Links). A label is the server's
+-- text for a mention's or a pages field entry's row (D-261206-46), and null for a page link's. Milestone 4c's commit 3
+-- sets it on every save and fills it once for the rows stored before then, so until that commit no row holds one and
+-- hoard_page_bytes() counts every stored page as milestone 4b did (docs/design/m4-audiences.md, As built).
 alter table page_links add column if not exists source_secret uuid;  -- set for a link inside a secret
 alter table page_links add column if not exists source_value uuid;   -- set for a link in a true value's pages field
 alter table page_links add column if not exists sentence_marks jsonb; -- [[handle, at, length]] of each other mention in the sentence
+alter table page_links add column if not exists label text check (char_length(label) between 1 and 200);
 
 -- The item a change of audience is of, past the page itself (section 5.12).
 alter table reveals add column if not exists secret_id uuid;
@@ -518,51 +521,6 @@ begin
 end $$;
 -- A page holds at most one true cover, as it holds one cover (docs/design/m4b-covers.md, section 11).
 create unique index if not exists asset_uses_true_cover on asset_uses (page_id) where part = 'true_cover';
-
--- The run that fills the new columns (Appendix K), once: it adds `label` and fills it in the same step, so a database
--- that has the column has been filled. A label is the server's text for a mention's or a pages field entry's row
--- (D-261206-46), and null for a page link's. An attached row of the body takes its mention's stored text, the first
--- where the body holds the handle twice, and a pages field's row its entry's. A detached row takes its target's title,
--- and one with no target stays null. Each mention handle a body holds with no row of its page, milestone 3's dead links
--- included, gets a dead row with its stored text as its label, so its page saves once labels are the server's
--- (D-261206-48, OPUS-35). Its sentence is the mention's own words, as a save stores a link's once the page's 128 KiB of
--- sentences runs short. A save builds sentences with Intl.Segmenter, which SQL lacks, and no reader receives a dead
--- row's sentence, since Linked from lists only rows with a target, and the page's next save builds it whole. A handle
--- that is not a lower-case UUID version 4, or text past a label's bounds, which no checked body holds, is left as it
--- is, so one stray body never stops a start. The recount at the end of this file then sets every page's text_bytes by
--- hoard_page_bytes()'s new rule.
-do $$
-begin
-  if exists (select 1 from pg_attribute where attrelid = 'public.page_links'::regclass and attname = 'label' and not attisdropped) then
-    return;
-  end if;
-  alter table page_links add column label text check (char_length(label) between 1 and 200);
-  perform set_config('hoard.recount', 'on', true);
-  create temporary table mentions on commit drop as
-    select distinct on (p.id, m.node -> 'attrs' ->> 'link')
-           p.campaign_id, p.id as page_id, (m.node -> 'attrs' ->> 'link')::uuid as handle, m.node -> 'attrs' ->> 'text' as words
-      from public.pages p, jsonb_path_query(p.body, 'strict $.**? (@.type == "pageMention")') with ordinality as m(node, n)
-     where m.node -> 'attrs' ->> 'link' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
-       and char_length(m.node -> 'attrs' ->> 'text') between 1 and 200
-     order by p.id, m.node -> 'attrs' ->> 'link', m.n;
-  update public.page_links l set label = m.words
-    from mentions m
-   where l.source_page_id = m.page_id and l.id = m.handle and l.source_part = 'body' and l.detached_at is null;
-  update public.page_links l set label = e.entry ->> 'text'
-    from public.page_fields f, jsonb_array_elements(case when jsonb_typeof(f.value) = 'array' then f.value else '[]' end) as e(entry)
-   where l.source_page_id = f.page_id and l.source_part = f.key and l.detached_at is null
-     and e.entry ->> 'link' = l.id::text and char_length(e.entry ->> 'text') between 1 and 200;
-  update public.page_links l set label = t.title
-    from public.pages t
-   where l.detached_at is not null and t.campaign_id = l.campaign_id and t.id = l.target_page_id;
-  -- The sentence is the words trimmed as JavaScript's trim() trims them, its length in UTF-16 units as a save counts it.
-  insert into public.page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, label)
-    select m.page_id, m.handle, m.campaign_id, 'body', null, w.words,
-           0, char_length(w.words) + (select count(*)::int from string_to_table(w.words, null) c where ascii(c) > 65535), m.words
-      from mentions m,
-           lateral (select regexp_replace(m.words, '^[\u0009-\u000d \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+|[\u0009-\u000d \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+$', '', 'g') as words) w
-     where not exists (select 1 from public.page_links l where l.source_page_id = m.page_id and l.id = m.handle);
-end $$;
 
 -- Row-level security under the app's own login (section 2 and Appendix C
 -- of the same note). server/db.ts sets hoard.app_role for the session that
@@ -1937,16 +1895,4 @@ begin
     execute format('revoke all on function %s from public, %I', f, app);
   end loop;
   revoke all on function hoard_join_campaign(uuid, uuid, int) from public;
-end $$;
-
--- The run's recount (docs/design/m4-audiences.md, Appendix K), in the run that added `label` above and no other: every
--- page's text_bytes by hoard_page_bytes()'s rule as milestone 4c grows it, which moves each page_bytes row through its
--- trigger. It records the totals even past a budget, since only a write that grows a page is refused, so a full budget
--- refuses the campaign's next growing write and nothing before it (M4-SEC-16).
-do $$
-begin
-  if current_setting('hoard.recount', true) is distinct from 'on' then
-    return;
-  end if;
-  update public.pages set text_bytes = public.hoard_page_bytes(id) where text_bytes is distinct from public.hoard_page_bytes(id);
 end $$;

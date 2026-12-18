@@ -13,21 +13,21 @@ import { FreeDisk } from "../disk.ts";
 import { insertAccount, insertImage, insertPage, insertPlayers, insertSecret, insertTrueValue, insertUse, ownerPool, scratchDatabase, TEST_APP_ROLE, testPool, testSettings } from "../itesting.ts";
 import { saveBody } from "./body.ts";
 import { setProperties, type PageDeps } from "./pages.ts";
-import { bodySentences } from "./sentences.ts";
 
 /**
- * Milestone 4c's tables, keys, checks and run as db/schema.sql makes them
+ * Milestone 4c's tables, keys and checks as db/schema.sql makes them
  * (docs/design/m4-audiences.md, section 1 and Appendix K, and section 12's
- * Schema row as 4c grows it): the run on a fresh database and on milestone
- * 4b's, the checks of the three new tables, a pair of secrets out of order
- * among them, the link rows', history's and image uses' new columns and
- * keys, `hoard_page_bytes()` counting what 4c adds, the run's labels and
- * dead rows (OPUS-35), whose page then saves, and its recount of a
- * campaign whose budget is already full (M4-SEC-16), with the hooks
- * milestone 4b's notes leave for 4c: a use inside a secret and a true
+ * Schema row as 4c's commit 1 grows it): the run on a fresh database and on
+ * milestone 4b's, the checks of the three new tables, a pair of secrets out
+ * of order among them, the link rows', history's and image uses' new
+ * columns and keys, `hoard_page_bytes()` counting what 4c adds, with the
+ * hooks milestone 4b's notes leave for 4c: a use inside a secret and a true
  * cover (docs/design/m4b-images.md and docs/design/m4b-covers.md, section
- * 11). Rows are made as the owner, past the policies, so each refusal here
- * is the table's own.
+ * 11). On milestone 4b's database the run changes no stored row and no
+ * count, so the free-disk stop's estimates still match what a write stores,
+ * and every member reads what they read before. The label fill, the dead
+ * rows and the recount are commit 3's (the note's As built). Rows are made
+ * as the owner, past the policies, so each refusal here is the table's own.
  */
 
 const FOREIGN_KEY = "23503";
@@ -422,12 +422,13 @@ describe("milestone 4c's tables and checks", () => {
   });
 });
 
-describe("the run on a milestone 4b database (Appendix K)", () => {
+describe("milestone 4b's database under milestone 4c's schema", () => {
   /** A mention node of a body. */
   const mention = (link: string, text: string) => ({ type: "pageMention", attrs: { link, text } });
   const paragraph = (...content: unknown[]) => ({ type: "paragraph", content });
+  const rollback = new Error("roll back");
 
-  test("labels each attached mention by its stored text, a pages field's entry by its own, a detached row by its target's title, leaves a page link's and a dead detached row's null, gives each rowless mention a dead row labeled with its stored text whose page then saves (OPUS-35), and runs once", async () => {
+  test("keeps every stored row and count as milestone 4b left them, so with the disk short a save and a properties write are refused exactly when they grow their page (M4C1-ASTRA-01, M4C1-OPUS-3)", async () => {
     const db = await scratchDatabase();
     const owner = ownerPool(db.url);
     let app: pg.Pool | undefined;
@@ -436,159 +437,91 @@ describe("the run on a milestone 4b database (Appendix K)", () => {
       await login(db.url);
       app = testPool({ connectionString: db.url, max: 2 });
       const w = await world(owner);
-      const [mira, docks, gone] = [
+      const [mira, docks, harbor, saltmere] = [
         await insertPage(owner, { campaign: w.campaign, createdBy: w.dm, title: "Mira Vell" }),
         await insertPage(owner, { campaign: w.campaign, createdBy: w.dm, title: "The Docks", type: "place" }),
-        await insertPage(owner, { campaign: w.campaign, createdBy: w.dm, title: "Old Bram" }),
+        await insertPage(owner, { campaign: w.campaign, createdBy: w.dm, title: "Old Harbor", type: "place" }),
+        await insertPage(owner, { campaign: w.campaign, createdBy: w.dm, title: "Saltmere", type: "place" }),
       ];
-      const h = Object.fromEntries(["mention", "pageLink", "detached", "deadDetached", "rowless", "rowlessAstral", "field", "upper"].map((k) => [k, randomUUID()])) as Record<string, string>;
-      // The rowless mentions are milestone 3's dead links: one with spaces around its text, and one past the Basic Multilingual
-      // Plane in a list item, which the walk reaches as deep as a body goes. One body mention names a pages field's handle,
-      // whose row is the field's and takes the field's text, and one names a handle in upper case, which no checked body holds.
-      const body = {
-        type: "doc",
-        content: [
-          paragraph({ type: "text", text: "Met " }, mention(h.mention!, "Mira Vell"), { type: "text", text: " at " }, { type: "text", text: "the docks", marks: [{ type: "pageLink", attrs: { link: h.pageLink } }] }, { type: "text", text: "." }),
-          paragraph(mention(h.mention!, "Mira again"), { type: "text", text: " and " }, mention(h.rowless!, " Old Bram ")),
-          { type: "bulletList", content: [{ type: "listItem", content: [paragraph(mention(h.rowlessAstral!, "🗝 Keeper"), mention(h.field!, "the harbor"), mention(h.upper!.toUpperCase(), "Nobody"))] }] },
-        ],
-      };
-      const source = await insertPage(owner, { campaign: w.campaign, createdBy: w.dm, title: "Ledger", body });
-      await owner.query(`insert into page_fields (campaign_id, page_id, key, value) values ($1, $2, 'location', $3)`, [w.campaign, source, JSON.stringify([{ link: h.field, text: "The Docks" }])]);
-      const link = (id: string, part: string, target: string | null, detached = false) =>
-        owner.query("insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, detached_at) values ($1, $2, $3, $4, $5, 'Met Mira Vell at the docks.', 4, 9, $6)", [
+      // Every row commit 3's fill will label: an attached mention, a pages field's entry and a detached row, beside a
+      // mention with no row, milestone 3's dead link, which the fill will give one.
+      const [handle, rowless, entry, detached] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+      const words = (text: string) => paragraph({ type: "text", text });
+      const body = (last: string) => ({ type: "doc", content: [paragraph(mention(handle, "Mira Vell"), { type: "text", text: " met " }, mention(rowless, "Old Bram")), words(last)] });
+      const source = await insertPage(owner, { campaign: w.campaign, createdBy: w.dm, title: "Ledger", body: body("a") });
+      await owner.query(`insert into page_fields (campaign_id, page_id, key, value) values ($1, $2, 'location', $3)`, [w.campaign, source, JSON.stringify([{ link: entry, text: "The Docks" }])]);
+      const link = (id: string, part: string, target: string, detachedAt: Date | null) =>
+        owner.query("insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, detached_at) values ($1, $2, $3, $4, $5, 'Mira Vell met Old Bram.', 0, 9, $6)", [
           source,
           id,
           w.campaign,
           part,
           target,
-          detached ? new Date() : null,
+          detachedAt,
         ]);
-      await link(h.mention!, "body", mira);
-      await link(h.pageLink!, "body", docks);
-      await link(h.field!, "location", docks);
-      await link(h.detached!, "body", gone, true);
-      await link(h.deadDetached!, "body", null, true);
+      await link(handle, "body", mira, null);
+      await link(entry, "location", docks, null);
+      await link(detached, "body", harbor, new Date());
       await owner.query("update pages set text_bytes = hoard_page_bytes(id) where campaign_id = $1", [w.campaign]);
-      const before = Number((await owner.query<{ text_bytes: number }>("select text_bytes from pages where id = $1", [source])).rows[0]!.text_bytes);
+      const stored = async () => ({
+        pages: (await owner.query("select id, text_bytes from pages where campaign_id = $1 order by id", [w.campaign])).rows,
+        budgets: (await owner.query("select owner_id, bytes from page_bytes where campaign_id = $1 order by owner_id nulls first", [w.campaign])).rows,
+        links: (await owner.query("select id, source_part, target_page_id, sentence, sentence_at, sentence_len, detached_at from page_links where campaign_id = $1 order by id", [w.campaign])).rows,
+      });
+      const before = await stored();
 
       await runSchemaOn(owner, TEST_APP_ROLE);
-      const rows = async () =>
-        Object.fromEntries(
-          (
-            await owner.query<{ id: string; label: string | null; target: string | null; part: string; sentence: string; at: number; len: number; detached: boolean }>(
-              "select id, label, target_page_id as target, source_part as part, sentence, sentence_at as at, sentence_len as len, detached_at is not null as detached from page_links where source_page_id = $1",
-              [source],
-            )
-          ).rows.map((r) => [Object.entries(h).find(([, id]) => id === r.id)?.[0] ?? r.id, r]),
-        );
-      const after = await rows();
-      assert.deepEqual(
-        Object.fromEntries(Object.entries(after).map(([k, r]) => [k, r.label])),
-        {
-          mention: "Mira Vell",
-          pageLink: null,
-          field: "The Docks",
-          detached: "Old Bram",
-          deadDetached: null,
-          rowless: " Old Bram ",
-          rowlessAstral: "🗝 Keeper",
-        },
-        "each row's label, the first text where a handle shows twice, and a dead row for each rowless mention but the one in upper case",
-      );
-      assert.deepEqual(
-        { ...after.rowless, id: undefined, label: undefined },
-        { id: undefined, label: undefined, target: null, part: "body", sentence: "Old Bram", at: 0, len: 8, detached: false },
-        "a dead row, attached, its sentence its own words trimmed",
-      );
-      // "🗝 Keeper" is 8 code points and 9 UTF-16 units, which a sentence's length counts.
-      assert.deepEqual([after.rowlessAstral?.sentence, after.rowlessAstral?.len], ["🗝 Keeper", 9]);
-      const counted = async () => (await owner.query<{ text_bytes: number; n: number }>("select text_bytes, hoard_page_bytes(id) as n from pages where id = $1", [source])).rows[0]!;
-      const recounted = await counted();
-      assert.equal(recounted.text_bytes, recounted.n, "the recount sets the page's bytes by the new rule");
-      const labels = ["Mira Vell", "The Docks", "Old Bram"].reduce((n, l) => n + Buffer.byteLength(l), 0);
-      const dead = 2 * 256 + Buffer.byteLength("Old Bram") + Buffer.byteLength(" Old Bram ") + 2 * Buffer.byteLength("🗝 Keeper");
-      assert.equal(recounted.text_bytes, before + labels + dead, "every label and each dead row, its sentence included, counted once");
-      const budget = (await owner.query<{ bytes: string }>("select bytes from page_bytes where campaign_id = $1 and owner_id is null", [w.campaign])).rows[0]!.bytes;
-      assert.equal(Number(budget), Number((await owner.query<{ n: string }>("select sum(text_bytes) as n from pages where campaign_id = $1", [w.campaign])).rows[0]!.n), "and moves the DMs' row");
+      assert.deepEqual(await stored(), before, "no new row, no row changed and no count moved");
+      assert.equal((await owner.query("select count(*)::int as n from page_links where label is not null or sentence_marks is not null")).rows[0].n, 0, "and no label");
+      assert.equal((await owner.query("select count(*)::int as n from pages where text_bytes <> hoard_page_bytes(id)")).rows[0].n, 0, "every page counts by the new rule what it stored");
 
-      // A second run labels and recounts nothing again: a label a later write set stays, and so does a count.
-      await owner.query("update page_links set label = 'Set later' where source_page_id = $1 and id = $2", [source, h.mention]);
-      await owner.query("update pages set text_bytes = text_bytes + 1 where id = $1", [source]);
-      await runSchemaOn(owner, TEST_APP_ROLE);
-      assert.equal((await rows()).mention?.label, "Set later");
-      assert.equal((await counted()).text_bytes, recounted.text_bytes + 1);
-      await owner.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [source]);
-
-      // The page saves with its body as it is, as the app's role, and the save builds each kept row's sentence whole.
-      const checked = checkBody((await owner.query<{ body: unknown }>("select body from pages where id = $1", [source])).rows[0]!.body);
-      assert.ok(checked.ok === false, "the upper-case handle fails the check, as no saved body holds one");
-      const saved = structuredClone(body);
-      const list = saved.content[2] as { content: Array<{ content: Array<{ content: unknown[] }> }> };
-      list.content[0]!.content[0]!.content.pop();
-      const doc = checkBody(saved);
-      assert.ok(doc.ok, "the body without it passes");
       const actor = { account: w.dm, campaign: w.campaign };
-      const deps: PageDeps = {
-        limits: new SlowLimits(app),
+      const deps = (free: boolean): PageDeps => ({
+        limits: new SlowLimits(app!),
         config: { PAGES_PER_CAMPAIGN: 100, PAGES_PER_PLAYER: 100, NEW_PAGES_PER_DAY: 500, PAGE_BYTES_DMS: 1_000_000, PAGE_BYTES_PER_PLAYER: 1_000_000 },
-        disk: new FreeDisk(undefined, async () => ({ bavail: 1n << 40n, bsize: 1n })),
+        disk: new FreeDisk(undefined, async () => ({ bavail: free ? 1n << 40n : 0n, bsize: 1n })),
+      });
+      const textBytes = async (q: pg.Pool | pg.PoolClient) => Number((await q.query<{ text_bytes: number }>("select text_bytes from pages where id = $1", [source])).rows[0]!.text_bytes);
+      type Write = (tx: pg.PoolClient, d: PageDeps) => Promise<unknown>;
+      const save = (last: string): Write => async (tx, d) => {
+        const doc = checkBody(body(last));
+        assert.ok(doc.ok);
+        const { body_rev: baseRev } = (await tx.query<{ body_rev: number }>("select body_rev from pages where id = $1", [source])).rows[0]!;
+        await saveBody(tx, d, actor, source, { baseRev, saveId: randomUUID(), doc: doc.doc as BodyJson, newLinks: {} });
       };
-      const rev = await withScope(app, actor, (tx) => saveBody(tx, deps, actor, source, { baseRev: 0, saveId: randomUUID(), doc: doc.doc as BodyJson, newLinks: {} }));
-      assert.equal(rev, 1);
-      const built = new Map(bodySentences(doc.doc).map((l) => [l.handle, l.full]));
-      const resaved = await rows();
-      for (const name of ["rowless", "rowlessAstral"] as const) {
-        const r = resaved[name]!;
-        assert.deepEqual({ sentence: r.sentence, at: r.at, len: r.len }, built.get(h[name]!), `${name}'s sentence as the save builds it`);
-        assert.equal(r.target, null, `${name} stays dead`);
-      }
-    } finally {
-      await app?.end();
-      await owner.end();
-      await db.drop();
-    }
-  });
-
-  test("recounts a campaign whose budget is already full, recording its totals past the budget, and then refuses only a write that grows a page (M4-SEC-16)", async () => {
-    const db = await scratchDatabase();
-    const owner = ownerPool(db.url);
-    let app: pg.Pool | undefined;
-    try {
-      await runFile(owner, await milestone4bSchema());
-      await login(db.url);
-      app = testPool({ connectionString: db.url, max: 2 });
-      const w = await world(owner);
-      const target = await insertPage(owner, { campaign: w.campaign, createdBy: w.dm, title: "Mira Vell" });
-      const handle = randomUUID();
-      const page = await insertPage(owner, { campaign: w.campaign, createdBy: w.dm, title: "Ledger", body: { type: "doc", content: [paragraph(mention(handle, "Mira Vell"))] } });
-      await owner.query("insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len) values ($1, $2, $3, 'body', $4, 'Mira Vell', 0, 9)", [page, handle, w.campaign, target]);
-      await owner.query(`insert into page_fields (campaign_id, page_id, key, value) values ($1, $2, 'status', '"missing"')`, [w.campaign, page]);
-      await owner.query("update pages set text_bytes = hoard_page_bytes(id) where campaign_id = $1", [w.campaign]);
-      // The DMs' budget is exactly what the campaign holds under milestone 4b's rule.
-      const full = Number((await owner.query<{ bytes: string }>("select bytes from page_bytes where campaign_id = $1 and owner_id is null", [w.campaign])).rows[0]!.bytes);
-
-      await runSchemaOn(owner, TEST_APP_ROLE);
-      const total = async () => Number((await owner.query<{ bytes: string }>("select bytes from page_bytes where campaign_id = $1 and owner_id is null", [w.campaign])).rows[0]!.bytes);
-      assert.equal(await total(), full + Buffer.byteLength("Mira Vell"), "the run records the label's bytes past the budget");
-
-      const actor: Scope & { campaign: string } = { account: w.dm, campaign: w.campaign };
-      const deps: PageDeps = {
-        limits: new SlowLimits(app),
-        config: { PAGES_PER_CAMPAIGN: 100, PAGES_PER_PLAYER: 100, NEW_PAGES_PER_DAY: 500, PAGE_BYTES_DMS: full, PAGE_BYTES_PER_PLAYER: 1_000_000 },
-        disk: new FreeDisk(undefined, async () => ({ bavail: 1n << 40n, bsize: 1n })),
-      };
-      const write = (status: string) =>
-        withScope(app!, actor, (tx) => setProperties(tx, deps, actor, page, PropertiesBody.parse({ fields: { status } }))).then(
+      const place = (target: string): Write => (tx, d) => setProperties(tx, d, actor, source, PropertiesBody.parse({ fields: { location: [{ pageId: target }] } }));
+      // A save and a properties write first build each row's sentence as the app builds it, so each write below changes
+      // only what it names.
+      await withScope(app, actor, (tx) => save("a")(tx, deps(true)));
+      await withScope(app, actor, (tx) => place(docks)(tx, deps(true)));
+      const writes: Array<[string, Write, boolean]> = [
+        ["a save that adds a letter", save("ab"), true],
+        ["a save that changes it", save("b"), false],
+        ["a pages field moved to a longer title, its stored row replaced", place(harbor), true],
+        ["one moved to a shorter title", place(saltmere), false],
+      ];
+      for (const [label, write, grows] of writes) {
+        // What the write would store with the disk free, rolled back, then how it ends with the disk short.
+        const counted = await textBytes(owner);
+        let after = counted;
+        await withScope(app, actor, async (tx) => {
+          await write(tx, deps(true));
+          after = await textBytes(tx);
+          throw rollback;
+        }).catch((err: unknown) => {
+          if (err !== rollback) throw err;
+        });
+        assert.equal(after > counted, grows, `${label} ${grows ? "grows" : "keeps or shrinks"} the page`);
+        const answer: string | null = await withScope(app, actor, (tx) => write(tx, deps(false))).then(
           () => null,
           (err: unknown) => {
             if (err instanceof HttpError) return err.code;
             throw err;
           },
         );
-      assert.equal(await write("missing"), null, "a write that keeps the page's size passes");
-      assert.equal(await write("dead"), null, "and one that shrinks it");
-      assert.equal(await write("missing"), "page_space", "and the next write that grows it is refused, the total still past the budget");
+        assert.equal(answer, grows ? "storage_full" : null, label);
+        assert.equal(await textBytes(owner), grows ? counted : after, `${label} stores what it counts`);
+      }
     } finally {
       await app?.end();
       await owner.end();
