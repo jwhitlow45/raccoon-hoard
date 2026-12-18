@@ -1,5 +1,5 @@
 import type { ImageFacts } from "#shared/images.ts";
-import { ApiError } from "./api.ts";
+import { BusyRetry } from "./busyRetry.ts";
 
 /*
  * The images an editor is adding (docs/design/m4b-images.md, sections 5.6
@@ -23,11 +23,6 @@ export type ImageSource = { kind: "file"; file: Blob } | { kind: "data"; image: 
 /** How an image to add ended: placed with its facts, refused with words, cancelled by the writer, or closed with its editor. */
 export type AddEnd = { kind: "placed"; image: ImageFacts } | { kind: "refused"; words: string } | { kind: "cancelled" } | { kind: "closed" };
 
-/** A busy server is asked again for this long after its first busy answer, then the image is refused with words (Appendix C). */
-export const BUSY_RETRY_MS = 60_000;
-/** The wait before asking a busy server again, when its answer names none. */
-const BUSY_WAIT_MS = 2_000;
-
 export type ImageAddsDeps = {
   /** Reads the image's bytes, prepares and uploads them, and answers its facts, or throws why it was not added. */
   send(source: ImageSource, signal: AbortSignal): Promise<ImageFacts>;
@@ -41,7 +36,7 @@ export type ImageAddsDeps = {
   changed?(): void;
 };
 
-type Item = { id: number; source: ImageSource; state: "waiting" | "sending" | "retrying"; busySince: number | null; abort: AbortController | null; cancelRetry: (() => void) | null };
+type Item = { id: number; source: ImageSource; state: "waiting" | "sending" | "retrying"; busy: BusyRetry; abort: AbortController | null; cancelRetry: (() => void) | null };
 
 export class ImageAdds {
   readonly #deps: ImageAddsDeps;
@@ -64,7 +59,7 @@ export class ImageAdds {
     const ids = sources.map((source) => {
       const id = this.#next++;
       if (this.#closed) this.#deps.ended(id, { kind: "closed" });
-      else this.#items.push({ id, source, state: "waiting", busySince: null, abort: null, cancelRetry: null });
+      else this.#items.push({ id, source, state: "waiting", busy: new BusyRetry(), abort: null, cancelRetry: null });
       return id;
     });
     if (!this.#closed) shown?.(ids);
@@ -143,13 +138,10 @@ export class ImageAdds {
     // An answer for an image that ended, or for an earlier send of one asked again, changes nothing.
     if (!this.#items.includes(item) || item.abort !== abort) return;
     item.abort = null;
+    const wait = "image" in answer ? null : item.busy.wait(answer.err, this.#deps.now());
     if ("image" in answer) {
       this.#end(item, { kind: "placed", image: answer.image });
-    } else if (answer.err instanceof ApiError && answer.err.code === "busy" && this.#waitsOnBusy(item)) {
-      // A Retry-After past the minute, as a proxy may send, is held to what is left of it, so the image is refused on time.
-      const asked = answer.err.retryAfter !== null ? answer.err.retryAfter * 1_000 : BUSY_WAIT_MS;
-      const left = BUSY_RETRY_MS - (this.#deps.now() - item.busySince!);
-      const wait = Math.max(1_000, Math.min(asked, left));
+    } else if (wait !== null) {
       item.state = "retrying";
       item.cancelRetry = this.#deps.schedule(() => {
         item.cancelRetry = null;
@@ -164,13 +156,6 @@ export class ImageAdds {
     }
     this.#pump();
     this.#changed();
-  }
-
-  /** Whether a busy answer is asked again: for a minute from the image's first busy answer. */
-  #waitsOnBusy(item: Item): boolean {
-    const now = this.#deps.now();
-    item.busySince ??= now;
-    return now - item.busySince < BUSY_RETRY_MS;
   }
 
   /** Ends an image once: its request aborted, its wait to ask again stopped, and the editor told. */

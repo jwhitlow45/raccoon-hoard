@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type Ref } from "react";
 import type { Page } from "#shared/pages.ts";
 import { setPageCover } from "../lib/api.ts";
+import { retryBusy } from "../lib/busyRetry.ts";
 import { COVER_WIDE_FROM, headerCorners, headerFrame, headerImage, WHOLE_MAX_VH } from "../lib/coverView.ts";
 import { COVER_WORDS } from "../lib/coverWords.ts";
 import { Covers, type CoversState } from "../lib/covers.ts";
@@ -54,7 +55,9 @@ export function useCovers({ campaignId, page, store, session, uploads, moved, wr
     const made = new Covers({
       transport: {
         write: (cover) => session.run((id) => setPageCover(id, campaignId, pageId, cover)),
-        upload: (source, signal) => sendImage(source, signal, uploads),
+        // A busy server is asked again as the editor's image adds ask it, so a slot an earlier upload or fetch still
+        // holds for a moment refuses nothing (D-261218-13).
+        upload: (source, signal) => retryBusy(() => sendImage(source, signal, uploads), signal),
       },
       cover: () => latest.current.page?.cover ?? null,
       changed: (answer) => latest.current.store?.dispatch({ type: "cover", cover: answer.cover, updatedAt: answer.updatedAt }),

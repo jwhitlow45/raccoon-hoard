@@ -4,7 +4,8 @@ import fc from "fast-check";
 import { runSettings } from "#core/testing/property.ts";
 import type { ImageFacts } from "#shared/images.ts";
 import { ApiError } from "./api.ts";
-import { BUSY_RETRY_MS, ImageAdds, type AddEnd, type ImageSource } from "./imageAdds.ts";
+import { BUSY_RETRY_MS } from "./busyRetry.ts";
+import { ImageAdds, type AddEnd, type ImageSource } from "./imageAdds.ts";
 
 /*
  * The images an editor adds, over random sequences of adds, cancels,

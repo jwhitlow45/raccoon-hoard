@@ -597,17 +597,9 @@ describe("Add a cover, Move, Description and Undo", () => {
         releaseFetch();
         await page.unrouteAll();
         // The cancelled fetch, released above, still reaches the server, which holds the account's one fetch slot until it
-        // unwinds, so this fetch can meet 503 busy and its words (M4B-FLAKE-2). A person pastes the address again, as the
-        // field empties after a refusal, and so does the test, reading each answer, until the slot is back.
-        for (let tries = 1; ; tries++) {
-          await typed.fill("https://pictures.example.com/missing.png");
-          const answer = page.waitForResponse((r) => r.request().method() === "POST" && r.url().endsWith("/images/fetch"));
-          await press(size, add.getByRole("button", { name: "Add", exact: true }));
-          if ((await answer).status() !== 503) break;
-          await add.getByText("The server is busy. Try again in a minute.").waitFor();
-          assert.ok(tries < 20, "the account's fetch slot comes back");
-          await sleep(100);
-        }
+        // unwinds, so this fetch can meet 503 busy, which the sheet asks again as the editor does (D-261218-13).
+        await typed.fill("https://pictures.example.com/missing.png");
+        await press(size, add.getByRole("button", { name: "Add", exact: true }));
         await add.getByText("That address didn't give an image the server could fetch. Download the image and upload it instead.").waitFor();
         await layoutOk(page, size, "fetch-refused");
         await sleep(100);
@@ -1526,6 +1518,38 @@ describe("a cover from its address", () => {
       await headerCover(page).waitFor();
       assert.equal(stub.requests.filter((r) => r.path === "/docks-typed.png").length, 1);
       assert.deepEqual(outside, [], "no request left the page but to the app");
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("a fetch the server answers busy is asked again after its Retry-After, as the editor asks it, and the picture opens in Move (D-261218-13)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Mira" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "The Harbor", "place");
+    const harbor = stub.picture("pictures.example.com", "/harbor-busy.png", await quarters(1200, 400));
+    const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${made.id}`, dm);
+    try {
+      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      await (await addCover(page, LAPTOP)).click();
+      const add = sheet(page, "Add a cover");
+      // The first fetch meets a busy server, as when an earlier fetch still holds the account's one slot.
+      const asked: number[] = [];
+      await page.route("**/images/fetch", async (route) => {
+        asked.push(Date.now());
+        if (asked.length === 1) return route.fulfill({ status: 503, contentType: "application/json", headers: { "Retry-After": "1" }, body: '{"error":"busy"}' });
+        await route.continue();
+      });
+      await add.getByLabel("Or paste its address").fill(harbor);
+      await add.getByRole("button", { name: "Add", exact: true }).click();
+      await add.getByText("Fetching the image…").waitFor();
+      const move = sheet(page, "Move");
+      await move.getByRole("button", { name: markerAt(50, 50) }).waitFor();
+      await page.unrouteAll();
+      assert.equal(asked.length, 2, "asked twice");
+      assert.ok(asked[1]! - asked[0]! >= 950, `a second apart, as its Retry-After says: ${asked[1]! - asked[0]!} ms`);
+      assert.equal(stub.requests.filter((r) => r.path === "/harbor-busy.png").length, 1, "the server fetched it once");
+      await move.getByRole("button", { name: "Cancel" }).click();
     } finally {
       await done(context);
     }
