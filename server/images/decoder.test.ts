@@ -48,6 +48,12 @@ async function decode(bytes: Buffer, timeoutSeconds?: number): Promise<Outcome> 
     const ms = performance.now() - started;
     assert.ok(!existsSync(paths.copy), "the copy is deleted");
     assert.equal(statSync(paths.small).size, done.smallBytes, "every image has a small file, of the bytes the answer counts");
+    // Setting aside tells a damaged file from its copy by this header (docker/backup-images.sh, whole_webp()).
+    for (const p of [paths.full, done.phoneBytes === null ? null : paths.phone, paths.small]) {
+      if (p === null) continue;
+      const head = readFileSync(p).subarray(0, 12);
+      assert.ok(head.toString("latin1", 0, 4) === "RIFF" && head.toString("latin1", 8, 12) === "WEBP" && head.readUInt32LE(4) === statSync(p).size - 8, "every file is a WebP file whose header holds its length");
+    }
     return {
       ok: true,
       format: done.format,

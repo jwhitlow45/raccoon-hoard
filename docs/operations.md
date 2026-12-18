@@ -840,24 +840,59 @@ its `.lock`, is not the app user's, UID 1000.
 
 A backup never copies a file over its copy, which every backup shares.
 An image's files never change, so a file at another length than its
-copy means one of the two is damaged, most often the file on the image
-volume, such as one a restore left at its place. The run names each
-such file, at its place or in the image trash, and ends with `failed: 2
-listed image files are at another length than their copy`. Set them
-aside, as the app's user:
+copy means one of the two is damaged. Each is a WebP file whose header
+holds its own length, so a file cut short or grown no longer matches its
+header. The run names the first 10 such files, at their place or in the
+image trash, each with which side is damaged, such as `at another length
+than its copy, the file damaged and the copy whole`, and ends with
+`failed: 2 listed image files are at another length than their copy`.
+As with a missing file, no backup is good until each one is settled. Set
+them aside, as the app's user, which finds every such file, past the 10
+named:
 
 ```bash
 docker compose --progress quiet -f docker-compose.server.yml --profile backup run --rm --entrypoint sh restore /backup/backup-images.sh set-aside
 ```
 
 It holds the volume's lock, as a backup does, and can run while the
-site is in use. It moves each image file at another length than its copy
-into a folder of its own under `set-aside/` on the image volume, named
-for the time it ran, and puts the copy in its place. A file in the trash
-goes aside alone, since nothing goes back into the trash. It names each
-file it moved and deletes nothing, so a file it set aside can go back if
-its copy proves to be the damaged one. Then back up again. Once the
-images look right on their pages, delete what it set aside:
+site is in use. Where the file is damaged and its copy whole, it moves
+the file into a folder of its own under `set-aside/` on the image
+volume, named for the time it ran, and puts the copy in its place. A
+file in the trash goes aside alone, since nothing goes back into the
+trash. It leaves every other pair as it is, named with which side is
+damaged, such as `and its copy stay as they are: the copy damaged and
+the file whole`, says how many stay and exits with 1. It deletes
+nothing. Then back up again.
+
+A damaged copy of a whole file, as a failing disk can leave, is replaced
+by deleting it while holding the volume's lock, then backing up again,
+which copies the file from its place. Replace the path with the one
+named, after `/backups/images/`:
+
+```bash
+docker compose --progress quiet -f docker-compose.server.yml --profile backup run --rm --entrypoint flock backup /backups/.lock rm /backups/images/campaigns/6f1c2a9e-0b7d-4c55-9a43-2e8d5b1f7c30/0d/0d4e8b21-5a7c-4f3e-9b16-2c8a7e5d1f04-full-v2.webp
+```
+
+Every backup shares the copy, so each older backup that lists the file
+gets the new copy too. A file in the trash is copied again only while a
+backup's dump still lists its image, so after a deletion an older backup
+that lists it can no longer be restored whole. When both sides are
+whole, nothing tells which is right, so replace the copy, which keeps the
+picture the site shows. When both are damaged, the picture is lost:
+replace the copy, so backups are good again, and add the picture to its
+page again.
+
+To put a file it set aside back, which makes every backup refuse it again
+until its copy is replaced, move it while holding the volume's lock.
+Replace the folder and the path with the ones it named:
+
+```bash
+docker compose --progress quiet -f docker-compose.server.yml --profile backup run --rm --entrypoint flock restore /backups/.lock mv /data/images/set-aside/2026-12-14-090000.abcd12/campaigns/6f1c2a9e-0b7d-4c55-9a43-2e8d5b1f7c30/0d/0d4e8b21-5a7c-4f3e-9b16-2c8a7e5d1f04-full-v2.webp /data/images/campaigns/6f1c2a9e-0b7d-4c55-9a43-2e8d5b1f7c30/0d/0d4e8b21-5a7c-4f3e-9b16-2c8a7e5d1f04-full-v2.webp
+```
+
+Once a backup is good and setting aside again says `No image file is at
+another length than its copy.`, which reads the files themselves rather
+than a browser's cached picture, delete what it set aside:
 
 ```bash
 docker compose --progress quiet -f docker-compose.server.yml --profile backup run --rm --entrypoint rm restore -rf /data/images/set-aside
@@ -1016,9 +1051,8 @@ shows. Then, in this order:
    docker compose --progress quiet -f docker-compose.server.yml --profile backup run --rm --entrypoint cat restore /data/images/restore-other-length
    ```
 
-   Set them aside, which moves each into `set-aside/` on the image volume
-   and puts its copy in its place, as [Backups](#backups) says, then run
-   the restore again:
+   Set them aside, which puts a whole copy in place of each damaged file,
+   as [Backups](#backups) says, then run the restore again:
 
    ```bash
    docker compose --progress quiet -f docker-compose.server.yml --profile backup run --rm --entrypoint sh restore /backup/backup-images.sh set-aside

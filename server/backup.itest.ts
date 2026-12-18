@@ -26,8 +26,10 @@ import { finishRestore, RESTORE_IMAGES_INCOMPLETE, RESTORE_NOT_AT_END, RESTORE_U
  * own, under the alias `postgres`, published to this machine's loopback
  * alone so the test can seed it.
  *
- * Image files here are random bytes under the names server/images/paths.ts
- * gives them: the script copies by name and length and never looks inside.
+ * Image files here are random bytes behind a WebP file's RIFF header, which
+ * holds their length as every file the pipeline writes does, under the
+ * names server/images/paths.ts gives them: the script copies by name and
+ * length, and reads only that header, to tell a damaged file from its copy.
  * They are written as the app writes them, by UID 1000, owner-only. Where
  * the app's behavior matters, the mover taking a file to the trash, the
  * test does it as the app does, as that user through the image volume.
@@ -41,7 +43,7 @@ const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const PREFIX = process.env.HOARD_DOCKER_PREFIX ?? "hoard-itest";
 const RUN = `${PREFIX}-backup-${randomBytes(4).toString("hex")}`;
 const NETWORK = `${RUN}-data`;
-const VOLUMES = { images: `${RUN}-images`, backups: `${RUN}-backups` };
+const VOLUMES = { images: `${RUN}-images`, backups: `${RUN}-backups`, spy: `${RUN}-spy` };
 const IMAGE = `${RUN}:test`;
 const PG = `${RUN}-postgres`;
 const PASSWORD = randomBytes(12).toString("hex");
@@ -128,6 +130,8 @@ type RunOptions = {
   addHost?: string;
   /** The entrypoint in place of the service's, as a documented run's `--entrypoint` gives it. */
   entrypoint?: string[];
+  /** More `-v` mounts, for a folder of the test's own. */
+  mounts?: string[];
 };
 
 /**
@@ -145,6 +149,7 @@ function serviceArgs(name: "backup" | "restore", args: string[], opts: RunOption
   for (const opt of s.security_opt ?? []) out.push("--security-opt", opt);
   for (const o of s.dns_opt ?? []) out.push("--dns-option", o);
   if (opts.addHost) out.push("--add-host", opts.addHost);
+  for (const m of opts.mounts ?? []) out.push("-v", m);
   for (const t of s.tmpfs ?? []) out.push("--tmpfs", opts.tmp !== undefined && t.startsWith("/tmp:") ? `/tmp:${opts.tmp}` : t);
   const limits = s.deploy?.resources?.limits;
   if (limits?.memory) out.push("--memory", limits.memory);
@@ -178,12 +183,69 @@ function restore(name: string, env: Record<string, string> = {}, opts: RunOption
  * command: the restore service with its entrypoint and arguments from the
  * documented run.
  */
-function setAside(): Promise<Result> {
+function setAside(opts: RunOptions = {}): Promise<Result> {
+  const [entrypoint, ...args] = setAsideRun();
+  return exec("docker", serviceArgs("restore", args, { ...opts, entrypoint: [entrypoint!] }));
+}
+
+/** Setting aside's entrypoint and arguments, from each time docs/operations.md gives its command. */
+function setAsideRun(): string[] {
   const runs = [...readFileSync(path.join(ROOT, "docs/operations.md"), "utf8").matchAll(/^ *(docker compose --progress quiet -f docker-compose\.server\.yml --profile backup run --rm --entrypoint (\S+) restore (.* set-aside))$/gm)];
   assert.ok(runs.length >= 2, "the Backups section and the restore's step 3 each give it");
   assert.ok(runs.every((run) => run[1] === runs[0]![1]), "the same command each time");
   const [, , entrypoint, args] = runs[0]!;
-  return exec("docker", serviceArgs("restore", args!.split(" "), { entrypoint: [entrypoint!] }));
+  return [entrypoint!, ...args!.split(" ")];
+}
+
+/**
+ * A command docs/operations.md gives for the `backup` or the `restore`
+ * service with an entrypoint, run as that service runs it, with each path
+ * it names on a volume replaced, in order, by the test's. `args` matches
+ * what follows the service's name, to the command's end.
+ */
+function documented(args: RegExp, paths: string[]): Promise<Result> {
+  const text = readFileSync(path.join(ROOT, "docs/operations.md"), "utf8");
+  const m = new RegExp(`^ *docker compose --progress quiet -f docker-compose\\.server\\.yml --profile backup run --rm --entrypoint (\\S+) (backup|restore) (${args.source})$`, "m").exec(text);
+  assert.ok(m, `docs/operations.md gives ${args.source}`);
+  const [, entrypoint, service, rest] = m;
+  const given = rest!.split(" ");
+  const named = given.filter((a) => /^\/(data\/images\/(campaigns|set-aside)|backups\/images)\//.test(a));
+  assert.equal(named.length, paths.length, `the command names ${paths.length} paths`);
+  let next = 0;
+  const swapped = given.map((a) => (named.includes(a) ? paths[next++]! : a));
+  return exec("docker", serviceArgs(service as "backup" | "restore", swapped, { entrypoint: [entrypoint!] }));
+}
+
+/** The image's PATH, which a run's own folder of commands goes in front of. */
+let imagePath = "";
+
+/**
+ * What syncSpy()'s `sync` runs: it writes to stderr what it is about to put
+ * on disk, how many copies on the backups volume are under a .part name and
+ * how many under their final name, and whether the restore's list of files
+ * at another length is on the image volume, then runs the real one.
+ */
+const SYNC_SPY = [
+  "#!/bin/sh",
+  "parts=$(( $(find /backups/images -type f -name '*.part' 2>/dev/null | wc -l) ))",
+  "finals=$(( $(find /backups/images -type f ! -name '*.part' 2>/dev/null | wc -l) ))",
+  "list=no",
+  "[ -e /data/images/restore-other-length ] && list=yes",
+  'echo "test sync: $parts parts, $finals finals, list $list" >&2',
+  'exec /bin/sync "$@"',
+  "",
+].join("\n");
+
+/**
+ * Options for a run whose `sync` is SYNC_SPY, from a volume of the test's
+ * own in front of the image's PATH, and a reading of what each call wrote.
+ */
+function syncSpy(): { opts: RunOptions; calls: (stderr: string) => Array<{ parts: number; finals: number; list: boolean }> } {
+  return {
+    opts: { mounts: [`${VOLUMES.spy}:/test-bin:ro`], env: { PATH: `/test-bin:${imagePath}` } },
+    calls: (stderr) =>
+      [...stderr.matchAll(/^test sync: (\d+) parts, (\d+) finals, list (yes|no)$/gm)].map((m) => ({ parts: Number(m[1]), finals: Number(m[2]), list: m[3] === "yes" })),
+  };
 }
 
 /** A shell as the app's user, UID 1000, with the image volume writable and the backups volume at /backups, read-only unless `backups` says so. */
@@ -205,10 +267,10 @@ class Detached {
     this.name = name;
   }
 
-  static async start(service: "backup" | "restore", args: string[], env: Record<string, string>): Promise<Detached> {
+  static async start(service: "backup" | "restore", args: string[], env: Record<string, string>, opts: RunOptions = {}): Promise<Detached> {
     const name = `${RUN}-run-${randomBytes(4).toString("hex")}`;
     containers.add(name);
-    await docker(serviceArgs(service, args, { env, detach: name }));
+    await docker(serviceArgs(service, args, { ...opts, env, detach: name }));
     return new Detached(name);
   }
 
@@ -301,6 +363,17 @@ function filesOf(image: StoredImage): string[] {
   return [paths.full, paths.phone, image.pipeline >= 2 ? paths.small : null].filter((p): p is string => p !== null).map((p) => path.posix.relative(IMAGES, p));
 }
 
+/**
+ * A shell line that writes a whole WebP file of `size` bytes, as far as the
+ * script reads one: `RIFF`, the length after the first 8 bytes,
+ * little-endian, `WEBP`, then random bytes.
+ */
+function webpFile(file: string, size: number): string {
+  const n = size - 8;
+  const length = [n & 255, (n >> 8) & 255, (n >> 16) & 255, (n >>> 24) & 255].map((b) => `\\${b.toString(8).padStart(3, "0")}`).join("");
+  return `printf 'RIFF${length}WEBP' > ${file} && head -c ${size - 12} /dev/urandom >> ${file}`;
+}
+
 /** Images of the campaign, rows and files, the files written by the app's user, owner-only. */
 async function addImages(campaignId: string, n: number, opts: { phone?: boolean; pipeline?: number } = {}): Promise<Image[]> {
   const images: Image[] = Array.from({ length: n }, () => ({ campaignId, id: randomUUID(), pipeline: opts.pipeline ?? 2, phone: opts.phone ?? true, sizes: [] }));
@@ -317,7 +390,7 @@ async function addImages(campaignId: string, n: number, opts: { phone?: boolean;
     for (const file of filesOf(image)) {
       const size = 1000 + Math.floor(Math.random() * 3000);
       image.sizes.push(size);
-      lines.push(`mkdir -p ${IMAGES}/${path.posix.dirname(file)} && head -c ${size} /dev/urandom > ${IMAGES}/${file}`);
+      lines.push(`mkdir -p ${IMAGES}/${path.posix.dirname(file)} && ${webpFile(`${IMAGES}/${file}`, size)}`);
     }
   }
   await asApp(lines.join("\n"));
@@ -435,6 +508,29 @@ async function runningName(): Promise<string> {
 /** The last line of a run's stderr. */
 const lastLine = (text: string) => text.trimEnd().split("\n").at(-1) ?? "";
 
+/** What a backup's refusal says of each file it names at another length than its copy, by its path on the image volume. */
+function otherLength(stderr: string): Record<string, string> {
+  return Object.fromEntries([...stderr.matchAll(/^backup \S+: at another length than its copy, (.+): (\S+)$/gm)].map((m) => [m[2]!, m[1]!]));
+}
+
+/** What a set-aside run says of each file it leaves with its copy, by the path it shows. */
+function stayed(stderr: string): Record<string, string> {
+  return Object.fromEntries([...stderr.matchAll(/^ {2}(\S+) and its copy stay as they are: (.+)$/gm)].map((m) => [m[1]!, m[2]!]));
+}
+
+/** The folder a set-aside run says it moved files into, under the image volume. */
+function asideIn(stdout: string): string {
+  const aside = /^Setting aside into (set-aside\/\d{4}-\d{2}-\d{2}-\d{6}\.\w{6}) on the image volume:$/m.exec(stdout)?.[1];
+  assert.ok(aside, stdout);
+  return aside;
+}
+
+/** Every file under the image volume's set-aside/, with its bytes' digest, and every folder, as `<path>` or `<path> <sha256>`. */
+async function setAsideTree(): Promise<string[]> {
+  const out = await asApp(`if [ -d ${IMAGES}/set-aside ]; then cd ${IMAGES} && find set-aside | sort | while read -r p; do if [ -f "$p" ]; then echo "$p $(sha256sum "$p" | cut -d' ' -f1)"; else echo "$p"; fi; done; fi`);
+  return lines(out);
+}
+
 const startDb = () => prepareDatabase({ DATABASE_URL: url(), appRole: TEST_APP_ROLE, secretKey: DEVELOPMENT_SECRET_KEY }, { warn: () => undefined });
 
 // The parts -------------------------------------------------------------------
@@ -446,8 +542,12 @@ describe("docker/backup-images.sh", { concurrency: false }, () => {
     const postgres = config.services.postgres!;
     const build = config.services.backup!.build!;
     await docker(["build", "-q", "--network", "none", "-t", IMAGE, "-f", path.join(build.context, build.dockerfile), ...Object.entries(build.args).flatMap(([k, v]) => ["--build-arg", `${k}=${v}`]), build.context]);
+    const env = await docker(["image", "inspect", "--format", "{{range .Config.Env}}{{println .}}{{end}}", IMAGE]);
+    imagePath = env.split("\n").find((line) => line.startsWith("PATH="))?.slice("PATH=".length) ?? assert.fail("the image sets PATH");
     await docker(["network", "create", "--internal", NETWORK]);
     for (const v of Object.values(VOLUMES)) await docker(["volume", "create", v]);
+    // Root owns a new volume's folder, so root writes the spy, with no capability beyond the owner's.
+    await docker(["run", "--rm", "-i", "--network", "none", "--user", "0:0", "--cap-drop", "ALL", "-v", `${VOLUMES.spy}:/test-bin`, "--entrypoint", "sh", IMAGE, "-c", "cat > /test-bin/sync && chmod 755 /test-bin/sync"], SYNC_SPY);
     containers.add(PG);
     await docker(["run", "-d", "--name", PG, "-p", "127.0.0.1::5432", "-e", "POSTGRES_USER=hoard", "-e", `POSTGRES_PASSWORD=${PASSWORD}`, "-e", "POSTGRES_DB=hoard", postgres.image!]);
     await docker(["network", "connect", "--alias", "postgres", NETWORK, PG]);
@@ -1097,8 +1197,7 @@ describe("docker/backup-images.sh", { concurrency: false }, () => {
 
     const refused = await backup();
     assert.equal(refused.code, 1, refused.stdout + refused.stderr);
-    const named = lines(refused.stderr).filter((line) => line.includes(": at another length than its copy: ")).map((line) => line.split(": ").at(-1)).sort();
-    assert.deepEqual(named, [damagedPlace, damagedTrash].sort(), "each file named, at its place or in the trash");
+    assert.deepEqual(otherLength(refused.stderr), { [damagedPlace]: "the file damaged and the copy whole", [damagedTrash]: "the file damaged and the copy whole" }, "each file named, at its place or in the trash, with which side is damaged");
     assert.match(lastLine(refused.stderr), /^backup \S+: failed: 2 listed image files are at another length than their copy, which an image's files never are, so each copy was kept\. Set them aside, then back up again \(docs\/operations\.md, Backups\)\.$/);
     assert.deepEqual(await digests(files, "store"), copies, "no copy written over");
     assert.deepEqual((await backups()).good, goodBefore, "and no completion record");
@@ -1122,6 +1221,202 @@ describe("docker/backup-images.sh", { concurrency: false }, () => {
     const again = await setAside();
     assert.equal(again.code, 0, again.stderr);
     assert.equal(again.stdout, "No image file is at another length than its copy. Nothing was set aside.\n");
+  });
+
+  test("setting aside puts a copy in place only where the copy is a whole WebP file and the file is not, leaves every other pair as it is, saying which side is damaged as the backup's refusal does, and the documented commands replace a damaged copy under the lock and put a file set aside back (D-261218-7)", async () => {
+    const dm = await account();
+    const [kept, moved] = await addImages(await campaign([[dm.id, "dm"]]), 2);
+    await goodOnce();
+    const [copyDamaged, bothWhole, bothDamaged] = filesOf(kept!) as [string, string, string];
+    const fileDamaged = filesOf(moved!)[0]!;
+    const all = [copyDamaged, bothWhole, bothDamaged, fileDamaged];
+    // A copy cut short, as a power cut before its bytes were on disk could leave one, a whole file of another length at
+    // its place, a pair each damaged, and a damaged file whose copy is whole.
+    await asApp([`truncate -s 600 /backups/images/${copyDamaged}`, `truncate -s 700 /backups/images/${bothDamaged}`].join("\n"), { backups: "rw" });
+    await asApp([webpFile(`${IMAGES}/${bothWhole}`, 5_000), ...[bothDamaged, fileDamaged].map((f) => `printf 'not the picture' > ${IMAGES}/${f}`), `printf '%s\\n' ${copyDamaged} > ${IMAGES}/restore-other-length`].join("\n"));
+    const before = { images: await digests(all, "images"), store: await digests(all, "store") };
+    const treeBefore = await setAsideTree();
+    const words = { [copyDamaged]: "the copy damaged and the file whole", [bothWhole]: "both whole", [bothDamaged]: "both damaged" };
+
+    const refused = await backup();
+    assert.equal(refused.code, 1, refused.stdout + refused.stderr);
+    assert.deepEqual(otherLength(refused.stderr), { ...words, [fileDamaged]: "the file damaged and the copy whole" }, "each named with which side is damaged");
+
+    const set = await setAside();
+    assert.equal(set.code, 1, set.stdout + set.stderr);
+    const aside = asideIn(set.stdout);
+    assert.match(set.stdout, new RegExp(`^  ${fileDamaged.replace(/[.]/g, "\\.")}, its copy put in its place$`, "m"));
+    assert.deepEqual(stayed(set.stderr), words, "each other pair named, with which side is damaged");
+    assert.equal(lastLine(set.stderr), "Set aside 1 image files at another length than their copy. 3 stay as they are with their copies, as named above, and no backup is good while one does (docs/operations.md, Backups).");
+    assert.deepEqual(await digests(all, "images"), { ...before.images, [fileDamaged]: before.store[fileDamaged] }, "only the damaged file with a whole copy took it");
+    assert.deepEqual(await digests(all, "store"), before.store, "and no copy changed");
+    assert.deepEqual((await setAsideTree()).filter((p) => !treeBefore.includes(p) && p.includes(".webp ")), [`${aside}/${fileDamaged} ${before.images[fileDamaged]}`], "nothing else aside");
+    assert.equal(await volumeFile("restore-other-length"), `${copyDamaged}\n`, "the restore's list kept while a file stays");
+
+    // The operator settles each pair that stays: here by replacing its copy with the file at its place.
+    for (const file of [copyDamaged, bothWhole, bothDamaged]) {
+      const r = await documented(/\/backups\/\.lock rm \/backups\/images\/\S+/, [`/backups/images/${file}`]);
+      assert.equal(r.code, 0, r.stdout + r.stderr);
+    }
+    await goodOnce();
+    assert.deepEqual(await digests(all, "store"), await digests(all, "images"), "the next backup copies each file whose copy went, which every backup shares");
+    const again = await setAside();
+    assert.equal(again.code, 0, again.stdout + again.stderr);
+    assert.equal(again.stdout, "No image file is at another length than its copy. Nothing was set aside.\n");
+    assert.equal(await volumeFile("restore-other-length"), null);
+
+    // A file set aside goes back as docs/operations.md says, and the backup refuses it again.
+    const back = await documented(/\/backups\/\.lock mv \/data\/images\/set-aside\/\S+ \/data\/images\/campaigns\/\S+/, [`${IMAGES}/${aside}/${fileDamaged}`, `${IMAGES}/${fileDamaged}`]);
+    assert.equal(back.code, 0, back.stdout + back.stderr);
+    assert.equal(await asApp(`cat ${IMAGES}/${fileDamaged}`), "not the picture");
+    const refusedAgain = await backup();
+    assert.equal(refusedAgain.code, 1);
+    assert.deepEqual(otherLength(refusedAgain.stderr), { [fileDamaged]: "the file damaged and the copy whole" });
+    assert.equal((await setAside()).code, 0);
+    const removed = await documented(/-rf \/data\/images\/set-aside/, []);
+    assert.equal(removed.code, 0, removed.stdout + removed.stderr);
+    assert.deepEqual(await setAsideTree(), [], "and what it set aside is deleted with the documented command");
+  });
+
+  test("a file whose copy cannot land beside it stays at its place as it was, with no .restoring and nothing aside, the list kept, and a run stopped between linking the file aside and renaming the copy over it leaves the file at its place for the next run to settle, keeping both (M4BTAIL-ASTRA-01, M4BT-OPUS-01)", async () => {
+    const dm = await account();
+    const [image] = await addImages(await campaign([[dm.id, "dm"]]), 1);
+    await goodOnce();
+    const file = filesOf(image!)[0]!;
+    const folder = `${IMAGES}/${path.posix.dirname(file)}`;
+    await asApp(`printf 'not the picture' > ${IMAGES}/${file}\nprintf '%s\\n' ${file} > ${IMAGES}/restore-other-length`);
+    const copy = (await digests([file], "store"))[file]!;
+    const damaged = (await digests([file], "images"))[file]!;
+    const treeBefore = await setAsideTree();
+    const restoring = async () => (await asApp(`ls -a ${folder}`)).includes(".restoring");
+
+    // Its folder read-only, so the copy cannot be written beside it.
+    await asApp(`chmod 500 ${folder}`);
+    try {
+      const r = await setAside();
+      assert.equal(r.code, 1, r.stdout + r.stderr);
+      assert.match(r.stderr, new RegExp(`^  ${file.replace(/[.]/g, "\\.")} could not be set aside, or its copy put in its place$`, "m"));
+      assert.equal(lastLine(r.stderr), "Set aside 0 image files at another length than their copy. 1 could not be: set aside again.");
+    } finally {
+      await asApp(`chmod 700 ${folder}`);
+    }
+    assert.deepEqual(await digests([file], "images"), { [file]: damaged }, "the file at its place as it was");
+    assert.equal(await restoring(), false, "no .restoring left");
+    assert.deepEqual(await setAsideTree(), treeBefore, "nothing aside, not even an empty folder");
+    assert.equal(await volumeFile("restore-other-length"), `${file}\n`, "and the list kept");
+
+    const [entry, ...args] = setAsideRun();
+    const run = await Detached.start("restore", args, { BACKUP_TEST_PAUSE: "linked" }, { entrypoint: [entry!] });
+    await run.pausedAt("linked");
+    assert.deepEqual(await digests([file], "images"), { [file]: damaged }, "linked aside, the file is still at its place");
+    await run.kill();
+    assert.deepEqual(await digests([file], "images"), { [file]: damaged }, "and stays there when the run stops");
+    const linked = (await setAsideTree()).filter((p) => !treeBefore.includes(p) && p.endsWith(`/${file} ${damaged}`));
+    assert.equal(linked.length, 1, "the stopped run's link aside");
+
+    const again = await setAside();
+    assert.equal(again.code, 0, again.stdout + again.stderr);
+    assert.deepEqual(await digests([file], "images"), { [file]: copy }, "the next run puts the copy in its place");
+    assert.equal(await asApp(`cat ${IMAGES}/${asideIn(again.stdout)}/${file}`), "not the picture", "with the file aside");
+    const after = await setAsideTree();
+    assert.ok(after.includes(linked[0]!), "and the stopped run's link kept too");
+    assert.ok(!after.some((p) => p.includes("/.work.")), "the stopped run's working folder cleared");
+    assert.equal(await restoring(), false, "and its .restoring");
+    assert.equal(await volumeFile("restore-other-length"), null);
+  });
+
+  test("setting aside reads a walk whose errors pass 64 KiB as the failure it is, and a list of its own it could not write in words of their own, setting nothing aside either way (M4BT-FABLE-02)", async () => {
+    const dm = await account();
+    const [image] = await addImages(await campaign([[dm.id, "dm"]]), 1);
+    await goodOnce();
+    const file = filesOf(image!)[0]!;
+    await asApp(`printf 'not the picture' > ${IMAGES}/${file}\nprintf '%s\\n' ${file} > ${IMAGES}/restore-other-length`);
+    const damaged = await digests([file], "images");
+    const treeBefore = await setAsideTree();
+    const unchanged = async (what: string) => {
+      assert.deepEqual(await digests([file], "images"), damaged, `${what}: the file at its place as it was`);
+      assert.equal(await volumeFile("restore-other-length"), `${file}\n`, `${what}: the list kept`);
+      assert.deepEqual(await setAsideTree(), treeBefore, `${what}: nothing aside, and no working folder left`);
+    };
+
+    // 2,000 folders it cannot read, each a line of about 75 bytes of find's words.
+    const junk = `${IMAGES}/campaigns/${randomUUID()}`;
+    await asApp(`mkdir -p ${junk} && cd ${junk} && i=0 && while [ $i -lt 2000 ]; do mkdir d$i; i=$((i + 1)); done && chmod 000 d*`);
+    try {
+      const r = await setAside();
+      assert.equal(r.code, 1, r.stdout);
+      assert.equal(lastLine(r.stderr), "The image volume or the backups volume could not be read whole: Permission denied. Nothing was set aside.");
+      assert.equal(r.stdout, "");
+    } finally {
+      await asApp(`chmod 700 ${junk}/d* && rm -rf ${junk}`);
+    }
+    await unchanged("a walk it could not read");
+
+    const [entry, ...args] = setAsideRun();
+    const run = await Detached.start("restore", args, { BACKUP_TEST_PAUSE: "walking" }, { entrypoint: [entry!] });
+    await run.pausedAt("walking");
+    // A folder in the list's place, so its write fails as on a full disk, with no words from the walk.
+    await asApp(`for work in ${IMAGES}/set-aside/.work.*; do mkdir "$work/found"; done`);
+    await run.resume();
+    const { code, logs } = await run.done();
+    assert.equal(code, 1, logs);
+    assert.equal(lastLine(logs), "The image files could not be compared with their copies, since the list of those at another length could not be written whole to the image volume. Nothing was set aside.");
+    await unchanged("a list it could not write");
+
+    assert.equal((await setAside()).code, 0);
+  });
+
+  test("setting aside keeps its working files on the image volume, so its small /tmp holds any number of files at another length, and has each copy on disk before it says so and removes the restore's list (M4BTAIL-ASTRA-02, M4BT-OPUS-05)", async () => {
+    const dm = await account();
+    const files = (await addImages(await campaign([[dm.id, "dm"]]), 20)).flatMap(filesOf);
+    await goodOnce();
+    await asApp([...files.map((f) => `printf 'not the picture' > ${IMAGES}/${f}`), `printf '%s\\n' ${files[0]} > ${IMAGES}/restore-other-length`].join("\n"));
+    const spy = syncSpy();
+    // 60 files at another length, a line of about 110 bytes each, past a /tmp of 4 KiB.
+    const r = await setAside({ ...spy.opts, tmp: "mode=1777,size=4k" });
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /^Set aside 60 image files at another length than their copy\.$/m);
+    assert.deepEqual(spy.calls(r.stderr).map((c) => c.list), [true], "one sync, while the restore's list is still there");
+    assert.deepEqual(await digests(files, "images"), await digests(files, "store"));
+    assert.equal(await volumeFile("restore-other-length"), null);
+    assert.ok(!(await setAsideTree()).some((p) => p.includes("/.work.")), "its working folder gone");
+  });
+
+  test("a backup has every new copy on disk under its .part name before any takes its final name, so no power cut leaves a copy cut short under one (D-261218-14)", async () => {
+    const dm = await account();
+    const files = (await addImages(await campaign([[dm.id, "dm"]]), 2)).flatMap(filesOf);
+    const before = (await backups()).store.length;
+    const spy = syncSpy();
+    const r = await backup(spy.opts.env, spy.opts);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    const first = spy.calls(r.stderr)[0];
+    const after = await backups();
+    assert.deepEqual(after.parts, []);
+    assert.ok(files.every((f) => after.store.includes(f)));
+    assert.deepEqual({ parts: first?.parts, finals: first?.finals }, { parts: after.store.length - before, finals: before }, "at the first sync each new copy is a .part and none is under its final name");
+  });
+
+  test("a restore that cannot write its list of files at another length removes an older one, says so, and keeps its stage at database (M4BT-FABLE-06)", async () => {
+    const dm = await account();
+    const [image] = await addImages(await campaign([[dm.id, "dm"]]), 1);
+    const name = await goodOnce();
+    const file = filesOf(image!)[0]!;
+    // An older restore's list, and a folder where this one's would be written.
+    await asApp([`printf 'not the picture' > ${IMAGES}/${file}`, `printf '%s\\n' campaigns/older > ${IMAGES}/restore-other-length`, `mkdir ${IMAGES}/restore-other-length.part`].join("\n"));
+    try {
+      const r = await restore(name);
+      assert.equal(r.code, 1, r.stdout + r.stderr);
+      assert.match(r.stderr, /^The list of the files at another length could not be written to the image volume\. Set them aside, which puts a whole copy in place of each damaged file, then run this restore again\.$/m);
+      assert.equal((await volumeFile("restore-pending"))?.trim(), "database");
+      assert.equal(await volumeFile("restore-other-length"), null, "no older list left to read");
+    } finally {
+      await asApp(`rmdir ${IMAGES}/restore-other-length.part`);
+    }
+    assert.equal((await setAside()).code, 0);
+    const again = await restore(name);
+    assert.equal(again.code, 0, again.stdout + again.stderr);
+    assert.ok(await finishFromVolume());
+    await startDb();
   });
 
   test("a restore that cannot put image files back names the first 10, each missing or at another length than its copy, lists every one at another length on the image volume for setting aside, and finish-restore --images-missing finishes it, deleting every recorded account, where finish-restore alone refuses (D-261212-17, M4B6-OPUS-14)", async () => {
@@ -1148,7 +1443,7 @@ describe("docker/backup-images.sh", { concurrency: false }, () => {
         [
           "The database is restored, but 12 of its image files are not in place: 1 missing (1 failed to copy) and 11 at another length than their copy, which the restore never writes over. The first of them:",
           ...ours.slice(0, 10).map((file) => `  ${kind(file)}: ${file}`),
-          "All 11 files at another length are listed in restore-other-length on the image volume. Set them aside, which puts each one's copy in its place, then run this restore again.",
+          "All 11 files at another length are listed in restore-other-length on the image volume. Set them aside, which puts a whole copy in place of each damaged file, then run this restore again.",
           "If files fail each time, finish-restore --images-missing finishes the restore without them (docs/operations.md, Restoring a backup).",
           "",
         ].join("\n"),

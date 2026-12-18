@@ -704,6 +704,33 @@ The review tail's P3s, after milestone 4b merged.
   - Cleanup's stop test in `server/images/cleanup.itest.ts` adds the walk of young files.
   - Shapes and display adds `movePictureSizes()` and `pressedPoint()` in `client/lib/coverView.test.ts`, and Screens and Flows end to end the accessibility tree's reading of a writer's cover in `e2e/covers.e2e.ts`.
 
+### The 4b review tail's fixes, round 1
+
+The review of the tail's three commits, round 1, and the coordinator's decisions D-261218-7, D-261218-8, D-261218-13 and D-261218-14.
+
+- **Setting aside decides which side is whole (M4BT-FABLE-01, M4BT-OPUS-02, D-261218-7).** Each stored image file is a WebP file whose RIFF header holds its own length, which every file of the pipeline's, full, phone and small, still and animated, was found to hold before the check was built on it. `whole_webp()` in `docker/backup-images.sh` reads the first 12 bytes a byte at a time, so a host of either byte order reads them alike, and takes `RIFF`, the length and `WEBP`.
+  - Setting aside puts the copy in place only when the copy is whole and the file at its place is not, and moves a file in the trash aside on the same rule. Every other pair, the copy damaged, both whole or both damaged, stays as it is, named with which side is damaged, and the run ends with how many stay and exits with 1, keeping `restore-other-length`.
+  - The backup's refusal names the same: `at another length than its copy, the file damaged and the copy whole`, or the copy damaged, both whole or both damaged.
+  - The check takes `RIFF` and `WEBP` too, beyond the length the decision names, so a file whose first bytes are damaged reads as damaged.
+  - One damaged file still keeps every backup from being good until the operator acts, as a missing file does (D-261218-8), which docs/operations.md now says where it describes the refusal.
+  - docs/operations.md gives the commands to replace a damaged copy, by deleting it under the lock in the `backup` service, whose mount of `/backups` is writable, and backing up again, and to put a file set aside back, under the lock in the `restore` service. It replaces "Once the images look right on their pages", which a year-long `immutable` cache defeats, with a good backup and setting aside again finding nothing.
+- **The place is never empty (M4BTAIL-ASTRA-01, M4BT-OPUS-01).** The copy lands beside the file as `.restoring` and is checked by length and header, then the file is linked into the set-aside folder and the copy renamed over it. A failure removes the `.restoring` and any link this step made, so the file stays at its place as it was.
+- **Copies on disk before their final names (D-261218-14).** The backup's copy step copies every file to its `.part` and checks its length, runs `sync` once, then renames each, so a run cut by a power loss leaves no short copy under a final name.
+- **The rest of the script.**
+  - The read-error check uses `grep -qv` on the error file with no pipeline, as `sizes_of` does, and a list that could not be written whole gets words of its own, said first, since its SIGPIPE leaves words of its own in the error file (M4BT-FABLE-02).
+  - Setting aside keeps its working files in `set-aside/.work.` and six letters on the image volume, which it removes at its end, and the next run removes after a run that stopped, so its 16 MiB `/tmp` holds no list (M4BTAIL-ASTRA-02).
+  - It makes its run's folder for the first file to go aside, removes the folders made for files that did not move, and `set-aside/` itself when empty (M4BT-FABLE-06), and runs `sync` before it says it is done and removes `restore-other-length` (M4BT-OPUS-05).
+  - The restore removes an older `restore-other-length` when it cannot write the new one, and its words say setting aside puts a whole copy in place of each damaged file (M4BT-FABLE-06).
+  - The header names all three modes and the lock each takes (M4BT-OPUS-03, M4BT-FABLE-05). docs/operations.md says the backup names the first 10 and setting aside finds every one (M4BT-OPUS-04, M4BT-FABLE-04).
+- **Section 12 rows.** Backups adds six tests in `server/backup.itest.ts`, whose image files now begin with a WebP header. A `sync` placed in front of the image's PATH, from a volume of the test's own, reports what is on disk when it runs.
+  - Each pair setting aside leaves, with the refusal's words and its own, and the documented commands that replace a copy, put a file back and delete what was set aside.
+  - A copy that cannot land beside its file, and a run stopped between the link and the rename, then run again.
+  - A walk of 2,000 unreadable folders, and a list that cannot be written.
+  - 60 files at another length with a 4 KiB `/tmp`, and the one `sync` before the restore's list goes.
+  - The backup's copies, each under its `.part` name at its first `sync`.
+  - The restore's list that cannot be written.
+  - `server/images/decoder.test.ts` reads every file a decode writes as a WebP file whose header holds its length.
+
 ## Appendix A. Measured numbers
 
 **The pipeline, round 0**, measured on 2026-12-07 on the design machine (Apple silicon, macOS) with Node 26.14.0, `sharp` 0.35.5 (libvips 8.18.7) and `file-type` 22.3.0, installed in an empty folder outside the repository. Each input went through the steps of section 5.4 in a fresh process with RaccoonVTT's `configureSharp()`, its five loaders and one limit of 100 million pixels: `file-type`'s sniff, then the full file and the phone file, each `autoOrient()`, a resize to fit 2,048 and 1,024 px and `webp({quality: 82})`. Time is the whole job, and peak memory the process's largest resident size (`process.resourceUsage().maxRSS`), the median of 3 runs, 2 for the largest. A process with sharp loaded and nothing decoded peaked at 64 MiB, and every sniff took 1.2 to 1.8 ms. The photos are made by script, blurred Gaussian noise, which compresses worse than a real photo, so their WebP sizes are a ceiling. The probe's scripts and their output are kept outside the repository.

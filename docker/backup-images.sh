@@ -21,11 +21,12 @@
 #   sh /backup/backup-images.sh restore <name>     in the `restore` service only (docs/operations.md, Restoring a backup)
 #   sh /backup/backup-images.sh set-aside          in the `restore` service only (docs/operations.md, Backups)
 #
-# Both run as the app's own user, UID 1000, with no capabilities. The server
-# keeps every image owner-only, so the backup reads them as that user,
-# through a read-only mount, and writes only the backups volume, which its
-# image makes that user's. The restore puts each file back as that user, so
-# every folder and file it makes on the image volume is the app's.
+# All three run as the app's own user, UID 1000, with no capabilities. The
+# server keeps every image owner-only, so the backup reads them as that
+# user, through a read-only mount, and writes only the backups volume,
+# which its image makes that user's. The restore and set-aside write the
+# image volume as that user, so every folder and file they make there is
+# the app's.
 #
 # What makes a backup good is its completion record, `<name>.good`, written
 # on the backups volume last of all, only by a run that passed every step,
@@ -39,8 +40,8 @@
 # exit 0, so what they write reaches its file through sort or cat, which
 # fail.
 #
-# One run at a time: `once` and `restore` both take one flock on
-# /backups/.lock before anything else.
+# One run at a time: `once`, `restore` and `set-aside` each take one flock
+# on /backups/.lock before anything else.
 #
 # Variables named BACKUP_TEST_* exist for server/backup.itest.ts alone. The
 # compose file never sets them, and unset they change nothing.
@@ -97,6 +98,35 @@ file_size() {
   n=$(stat -c %s "$1" 2>/dev/null) || return 1
   case $n in '' | *[!0-9]*) return 1 ;; esac
   printf '%s\n' "$n"
+}
+
+# Whether a file is a whole WebP file: `RIFF`, the length of what follows
+# the first 8 bytes, little-endian, then `WEBP`. Every file the image
+# pipeline writes holds its own length so, and a file cut short or grown
+# does not, which tells a damaged file from its copy when the two differ in
+# length. Read a byte at a time, so the check is the same on a host of
+# either byte order.
+whole_webp() {
+  local n bytes
+  n=$(file_size "$1") || return 1
+  bytes=$(od -An -tu1 -N12 "$1" 2>/dev/null) || return 1
+  # Unquoted, so the shell splits the twelve numbers into $1 to ${12}.
+  # shellcheck disable=SC2086
+  set -- $bytes
+  [ "$#" -eq 12 ] && [ "$1 $2 $3 $4" = "82 73 70 70" ] && [ "$9 ${10} ${11} ${12}" = "87 69 66 80" ] &&
+    [ $(($5 + $6 * 256 + $7 * 65536 + $8 * 16777216)) -eq $((n - 8)) ]
+}
+
+# Which of a file and its copy is a whole WebP file, for the operator: how
+# a backup's refusal and set-aside name a pair that differ in length.
+damage_of() {
+  if whole_webp "$1"; then
+    if whole_webp "$2"; then echo "both whole"; else echo "the copy damaged and the file whole"; fi
+  elif whole_webp "$2"; then
+    echo "the file damaged and the copy whole"
+  else
+    echo "both damaged"
+  fi
 }
 
 # A file's whole lines, or nothing and a failure when it cannot be read.
@@ -524,8 +554,10 @@ backup_steps() {
   test_pause listed
 
   # 4. The copy, each file from its place or, deleted since the dump, from
-  # the trash, through a .part checked by length, so a file under its final
-  # name is always whole. A file already in the copy is never copied again.
+  # the trash, through a .part checked by length. Every .part is on disk
+  # before any takes its final name, so no power cut leaves a copy cut short
+  # under a final name, which every later backup would trust. A file already
+  # in the copy is never copied again.
   if ! plan "$list" "$WORK/steps"; then
     OUTCOME=$PLAN_OUTCOME
     ERROR=$PLAN_ERROR
@@ -541,10 +573,18 @@ backup_steps() {
     if [ ! -e "$src" ]; then
       for t in "$IMAGES"/trash/*/"$path"; do [ -e "$t" ] && src=$t && break; done
     fi
-    if cp "$src" "$dest.part" 2>/dev/null && [ "$(size_of "$dest.part")" = "$size" ] && mv "$dest.part" "$dest"; then
+    if ! cp "$src" "$dest.part" 2>/dev/null || [ "$(size_of "$dest.part")" != "$size" ]; then
+      rm -f "$dest.part"
+      failed=$((failed + 1))
+    fi
+  done < "$WORK/steps"
+  sync
+  while read -r what path size src; do
+    [ "$what" = copy ] && [ -e "$STORE/$path.part" ] || continue
+    if mv "$STORE/$path.part" "$STORE/$path"; then
       COPIED=$((COPIED + 1))
     else
-      rm -f "$dest.part"
+      rm -f "$STORE/$path.part"
       failed=$((failed + 1))
     fi
   done < "$WORK/steps"
@@ -559,11 +599,10 @@ backup_steps() {
   fi
   differs=$(awk '$1 == "differs" { n++ } END { printf "%d\n", n }' "$WORK/check")
   if [ "$differs" != 0 ]; then
-    awk -v name="$NAME" -v images="$IMAGES/" '$1 == "differs" && n++ < 10 {
-      src = $4
-      if (index(src, images) == 1) src = substr(src, length(images) + 1)
-      print "backup " name ": at another length than its copy: " src
-    }' "$WORK/check" >&2
+    # Each of the first 10 with which of the two is a whole WebP file, which says what setting aside will do.
+    awk '$1 == "differs" && n++ < 10 { print $2, $4 }' "$WORK/check" | while read -r path src; do
+      complain "backup $NAME: at another length than its copy, $(damage_of "$src" "$STORE/$path"): ${src#"$IMAGES"/}"
+    done
     ERROR="$differs listed image files are at another length than their copy, which an image's files never are, so each copy was kept. Set them aside, then back up again (docs/operations.md, Backups)."
     return
   fi
@@ -893,13 +932,14 @@ restore_locked() {
   elif [ "$listed_whole" -eq 1 ] && mv "$OTHER_LENGTH.part" "$OTHER_LENGTH" 2>/dev/null; then
     listed="All $other files at another length are listed in ${OTHER_LENGTH##*/} on the image volume."
   else
-    rm -f "$OTHER_LENGTH.part"
+    # An older list would name other files than these, and set-aside finds every file itself.
+    rm -f "$OTHER_LENGTH.part" "$OTHER_LENGTH"
     listed="The list of the files at another length could not be written to the image volume."
   fi
   if [ $((missing + other)) -ne 0 ]; then
     complain "The database is restored, but $((missing + other)) of its image files are not in place: $missing missing ($failed failed to copy) and $other at another length than their copy, which the restore never writes over. The first of them:$named"
     if [ "$other" -ne 0 ]; then
-      complain "$listed Set them aside, which puts each one's copy in its place, then run this restore again."
+      complain "$listed Set them aside, which puts a whole copy in place of each damaged file, then run this restore again."
     else
       complain "Run this restore again."
     fi
@@ -932,17 +972,20 @@ mark_stage() {
 
 # Set aside ----------------------------------------------------------------
 
-# Moves each image file on the image volume that is at another length than
-# its copy on the backups volume, at its place or in the trash, into a
-# folder of this run's own under set-aside/ on the image volume, keeping
-# its path, and puts the copy at its place through a .restoring file
-# checked by length. An image's files never change, so one of the two is
-# damaged. The copy was checked at its source's length when a backup made
-# it, so it is the one put back, and the file set aside is kept. A file in
-# the trash goes aside alone, since nothing is put back into the trash.
-# Run in the restore service, which writes the image volume and reads the
-# backups volume, while holding the backups' lock, so no backup reads a
-# file half moved (M4B6-FABLE-15, M4B6-OPUS-14).
+# Settles each image file on the image volume that is at another length
+# than its copy on the backups volume, at its place or in the trash. An
+# image's files never change, so one of the two is damaged, and the WebP
+# header of each says which: a file whose header does not hold its own
+# length was cut short or grown. When the copy is whole and the file is
+# not, the file moves into a folder of this run's own under set-aside/ on
+# the image volume, keeping its path, and the copy takes its place. A file
+# in the trash goes aside alone, since nothing is put back into the trash.
+# Any other pair stays as it is, named with which side failed, since a copy
+# a power cut or a failing disk damaged would otherwise replace the only
+# whole file (M4BT-FABLE-01). Nothing is deleted. Run in the restore
+# service, which writes the image volume and reads the backups volume,
+# while holding the backups' lock, so no backup reads a file half moved
+# (M4B6-FABLE-15, M4B6-OPUS-14).
 set_aside() {
   if [ "$(stat -c %u "$IMAGES" 2>/dev/null)" != "$APP_USER" ]; then
     complain "The image volume is not the app's, so nothing was set aside."
@@ -971,11 +1014,19 @@ set_aside() {
 }
 
 set_aside_locked() {
-  local err found walked aside kind path want dest to moved=0 failed=0
-  if ! err=$(mktemp 2>/dev/null) || ! found=$(mktemp 2>/dev/null); then
-    complain "The /tmp of this run can't be written. Nothing was set aside."
+  local work err found walked why kind path want dest copy shown to linked aside="" moved=0 failed=0 kept=0
+  # A run killed before its end left its working folder, which no other run can be using while this one holds the lock.
+  rm -rf "$IMAGES"/set-aside/.work.*
+  if ! mkdir -p "$IMAGES/set-aside" 2>/dev/null || ! work=$(mktemp -d "$IMAGES/set-aside/.work.XXXXXX" 2>/dev/null); then
+    rmdir "$IMAGES/set-aside" 2>/dev/null
+    complain "The image volume could not be written. Nothing was set aside."
     return 1
   fi
+  # Its working files sit on the image volume, which holds every image already, so no number of them outgrows the
+  # restore service's small /tmp.
+  err="$work/errors"
+  found="$work/found"
+  test_pause walking
   # Every copy's length held in awk's memory, then each file at its place
   # and in the trash read against it, so no list of every file is written.
   # find and stat exit 1 for a file the mover renames during the walk, and
@@ -994,58 +1045,96 @@ set_aside_locked() {
     $1 == "t" {
       p = $3
       sub(/^\.\/[^\/]+\//, "", p)
-      if ((p in copy) && copy[p] != $2 && p ~ ENVIRON["LIST_LINE"]) print "trash " substr($3, 3)
+      if ((p in copy) && copy[p] != $2 && p ~ ENVIRON["LIST_LINE"]) print "trash " substr($3, 3) " " copy[p]
     }
   ' | cat 2>/dev/null > "$found"
   walked=$?
-  if [ "$walked" -ne 0 ] || grep -v -e 'No such file or directory$' "$err" | grep -q .; then
-    complain "The image volume or the backups volume could not be read whole: $(grep -v 'No such file or directory$' "$err" | head -n 1 | sed 's/.*: //'). Nothing was set aside."
-    rm -f "$err" "$found"
+  # A list that could not be written whole stops the walk's commands with SIGPIPE, whose words would only mislead, so
+  # it is said first. The error text is read with no pipeline, since one whose reader stops at the first line ends its
+  # writer early, and pipefail would read a large text as none (M4BT-FABLE-02).
+  why=""
+  if [ "$walked" -ne 0 ]; then
+    why="The image files could not be compared with their copies, since the list of those at another length could not be written whole to the image volume."
+  elif grep -qv 'No such file or directory$' "$err" 2>/dev/null; then
+    why="The image volume or the backups volume could not be read whole: $(grep -v 'No such file or directory$' "$err" | head -n 1 | sed 's/.*: //')."
+  fi
+  if [ -n "$why" ]; then
+    rm -rf "$work"
+    rmdir "$IMAGES/set-aside" 2>/dev/null
+    complain "$why Nothing was set aside."
     return 1
   fi
-  rm -f "$err"
   if [ ! -s "$found" ]; then
-    rm -f "$found" "$OTHER_LENGTH"
+    rm -rf "$work"
+    rmdir "$IMAGES/set-aside" 2>/dev/null
+    rm -f "$OTHER_LENGTH"
     say "No image file is at another length than its copy. Nothing was set aside."
     return 0
   fi
-  if ! mkdir -p "$IMAGES/set-aside" 2>/dev/null || ! aside=$(mktemp -d "$IMAGES/set-aside/$(date -u +%Y-%m-%d-%H%M%S).XXXXXX" 2>/dev/null); then
-    rm -f "$found"
-    complain "The image volume could not be written. Nothing was set aside."
-    return 1
-  fi
-  say "Setting aside into ${aside#"$IMAGES"/} on the image volume:"
   while read -r kind path want; do
     case $kind in
       place)
         dest="$IMAGES/$path"
-        to="$aside/$path"
-        rm -f "$dest.restoring"
-        if cp "$STORE/$path" "$dest.restoring" 2>/dev/null && [ "$(file_size "$dest.restoring")" = "$want" ] &&
-          mkdir -p "${to%/*}" 2>/dev/null && mv "$dest" "$to" 2>/dev/null && mv "$dest.restoring" "$dest" 2>/dev/null; then
-          moved=$((moved + 1))
-          say "  $path, its copy put in its place"
-        else
-          rm -f "$dest.restoring"
-          failed=$((failed + 1))
-          complain "  $path could not be set aside, or its copy put in its place"
-        fi
+        copy="$STORE/$path"
+        shown=$path
         ;;
       trash)
-        to="$aside/trash/$path"
-        if mkdir -p "${to%/*}" 2>/dev/null && mv "$IMAGES/trash/$path" "$to" 2>/dev/null; then
-          moved=$((moved + 1))
-          say "  trash/$path"
-        else
-          failed=$((failed + 1))
-          complain "  trash/$path could not be set aside"
-        fi
+        # A path in the trash begins with its day, which its copy's does not.
+        dest="$IMAGES/trash/$path"
+        copy="$STORE/${path#*/}"
+        shown="trash/$path"
         ;;
+      *) continue ;;
     esac
+    if ! whole_webp "$copy" || whole_webp "$dest"; then
+      kept=$((kept + 1))
+      complain "  $shown and its copy stay as they are: $(damage_of "$dest" "$copy")"
+      continue
+    fi
+    # The run's folder is made for its first file to go aside, and goes again at the end if none did.
+    [ -n "$aside" ] || aside=$(mktemp -d "$IMAGES/set-aside/$(date -u +%Y-%m-%d-%H%M%S).XXXXXX" 2>/dev/null) || aside=""
+    if [ "$kind" = trash ]; then
+      to="$aside/trash/$path"
+      if [ -n "$aside" ] && mkdir -p "${to%/*}" 2>/dev/null && mv "$dest" "$to" 2>/dev/null; then
+        moved=$((moved + 1))
+        [ "$moved" -eq 1 ] && say "Setting aside into ${aside#"$IMAGES"/} on the image volume:"
+        say "  $shown"
+      else
+        failed=$((failed + 1))
+        complain "  $shown could not be set aside"
+      fi
+      continue
+    fi
+    # The copy is checked again as it lands beside the file, then the file
+    # is linked aside and the copy renamed over it, so its place is never
+    # empty, and a run stopped at any point leaves the file there or the
+    # copy, with the file aside (M4BTAIL-ASTRA-01).
+    to="$aside/$path"
+    linked=0
+    rm -f "$dest.restoring"
+    if [ -n "$aside" ] && cp "$copy" "$dest.restoring" 2>/dev/null && [ "$(file_size "$dest.restoring")" = "$want" ] && whole_webp "$dest.restoring" &&
+      mkdir -p "${to%/*}" 2>/dev/null && ln "$dest" "$to" 2>/dev/null && linked=1 && test_pause linked && mv -f "$dest.restoring" "$dest" 2>/dev/null; then
+      moved=$((moved + 1))
+      [ "$moved" -eq 1 ] && say "Setting aside into ${aside#"$IMAGES"/} on the image volume:"
+      say "  $shown, its copy put in its place"
+    else
+      rm -f "$dest.restoring"
+      [ "$linked" -eq 1 ] && rm -f "$to"
+      failed=$((failed + 1))
+      complain "  $shown could not be set aside, or its copy put in its place"
+    fi
   done < "$found"
-  rm -f "$found"
-  if [ "$failed" -ne 0 ]; then
-    complain "Set aside $moved image files at another length than their copy, and $failed could not be. Set aside again."
+  rm -rf "$work"
+  # The folders made for a file that did not move, and the run's own when none did. rmdir removes only an empty one.
+  [ -n "$aside" ] && find "$aside" -depth -type d -exec rmdir {} \; 2>/dev/null
+  rmdir "$IMAGES/set-aside" 2>/dev/null
+  # Each copy put in place on disk before the operator reads that it is, and before the restore's list goes.
+  sync
+  if [ "$failed" -ne 0 ] || [ "$kept" -ne 0 ]; then
+    why="Set aside $moved image files at another length than their copy."
+    [ "$failed" -ne 0 ] && why="$why $failed could not be: set aside again."
+    [ "$kept" -ne 0 ] && why="$why $kept stay as they are with their copies, as named above, and no backup is good while one does (docs/operations.md, Backups)."
+    complain "$why"
     return 1
   fi
   # Every file the restore listed is at its copy's length now.

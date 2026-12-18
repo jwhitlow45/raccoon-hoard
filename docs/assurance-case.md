@@ -2123,8 +2123,11 @@ network that the two stacks share.
   and a backup counts as good only once every image file its rows name is
   copied whole, from its place or from the image trash, with each deleted
   account's ID beside it. It never copies a file over its copy: one at
-  another length, which an image's file never is, fails the run, named,
-  and is set aside by hand with the copy put back. Every write of those
+  another length, which an image's file never is, fails the run, named
+  with which side is damaged, and is set aside by hand, which puts the
+  copy back only where its WebP header holds its length and the file's
+  does not, so a damaged copy never replaces a whole file. Each copy is on
+  disk before it takes its final name. Every write of those
   IDs is checked, each list is read against the count its completion
   record holds, and no list is deleted before a newer good backup holds
   its IDs
