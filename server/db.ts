@@ -55,7 +55,9 @@ function logToStderr(err: Error, where: "idle" | "client"): void {
  * setting of Postgres's `user` context on the role, and the schema run
  * removes it only at the next boot. Every such setting is either here or
  * in HARMLESS_SETTINGS, which server/appRole.itest.ts checks against the
- * server's own list.
+ * server's own list. A pin may also hold a setting for the app's speed, as
+ * `jit` is pinned (docs/design/m4-audiences.md, As built of milestone 4c's
+ * commit 1).
  */
 export const PINNED_SETTINGS: Readonly<Record<string, string>> = {
   default_transaction_read_only: "off",
