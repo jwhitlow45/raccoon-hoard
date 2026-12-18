@@ -533,17 +533,42 @@ export type SeedWorld = {
   departures: Array<{ campaign: string; account: string; id: string; departedAt: Date }>;
   pages: SeedPage[];
   fields: Array<{ campaign: string; page: string; key: string; value: unknown; matchKeys: string[] | null; updatedAt: Date }>;
-  links: Array<{ campaign: string; source: string; id: string; part: string; target: string | null; sentence: string; at: number; len: number; detachedAt: Date | null }>;
+  /** Link rows, each of its source page's body or a field, or of a secret by its ID (docs/design/m4-audiences.md, section 1, Links). */
+  links: Array<{ campaign: string; source: string; id: string; part: string; target: string | null; sentence: string; at: number; len: number; detachedAt: Date | null; secret?: string }>;
   reveals: Array<{ campaign: string; page: string; id: string; from: string; fromReaders: string[]; to: string; toReaders: string[]; by: string | null; seq: number; at: Date }>;
   /** Images and the pages that use them (docs/design/m4b-images.md, section 1), for the worlds that hold any. */
   images?: SeedImage[];
-  uses?: Array<{ campaign: string; page: string; image: string }>;
+  /** Uses by a page's body, or by one of its secrets when `secret` names it (docs/design/m4b-images.md, section 11). */
+  uses?: Array<{ campaign: string; page: string; image: string; secret?: string }>;
   /**
    * Pages' covers (docs/design/m4b-covers.md, section 1), each a use of part
    * `cover` of an image of its page's own budget, with its focal point in
    * ten-thousandths and its description, at most one a page.
    */
   covers?: SeedCover[];
+  /** DM pages' secrets (docs/design/m4-audiences.md, Appendix K), for the worlds that hold any. */
+  secrets?: SeedSecret[];
+  /** Order changes between two secrets of one page at one index, first by ID. */
+  orders?: Array<{ campaign: string; page: string; first: string; second: string; changedAt: Date }>;
+};
+
+/**
+ * A secret as a world seeds it: its page, its audience with its chosen
+ * Players, its body, its index and order there, and its times. Its anchor
+ * is one byte, since only a save, which writes every anchor afresh, and
+ * milestone 5 resolve one.
+ */
+export type SeedSecret = {
+  campaign: string;
+  page: string;
+  id: string;
+  audience: "dms" | "party" | "chosen";
+  readers: string[];
+  body: unknown;
+  at: number;
+  place: number;
+  createdAt: Date;
+  updatedAt: Date;
 };
 
 /** A page's cover as a world seeds it: its image, its point in ten-thousandths, and its description, `''` for a decorative one. */
@@ -626,11 +651,22 @@ export async function seedWorld(owner: pg.Pool, world: SeedWorld): Promise<void>
       f.updatedAt,
     ]);
   }
+  // Secrets before the links and uses inside them, and their order changes after.
+  for (const sc of world.secrets ?? []) {
+    await owner.query(
+      `insert into page_secrets (campaign_id, page_id, id, audience, readers, body, anchor, at, place, created_at, updated_at)
+       values ($1, $2, $3, $4, $5, $6, '\\x01', $7, $8, $9, $10)`,
+      [sc.campaign, sc.page, sc.id, sc.audience, [...sc.readers].sort(), JSON.stringify(sc.body), sc.at, sc.place, sc.createdAt, sc.updatedAt],
+    );
+  }
+  for (const o of world.orders ?? []) {
+    await owner.query("insert into secret_order_changes (campaign_id, page_id, first_id, second_id, changed_at) values ($1, $2, $3, $4, $5)", [o.campaign, o.page, o.first, o.second, o.changedAt]);
+  }
   for (const l of world.links) {
     await owner.query(
-      `insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, detached_at)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-      [l.source, l.id, l.campaign, l.part, l.target, l.sentence, l.at, l.len, l.detachedAt],
+      `insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, detached_at${l.secret === undefined ? "" : ", source_secret"})
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9${l.secret === undefined ? "" : ", $10"})`,
+      [l.source, l.id, l.campaign, l.part, l.target, l.sentence, l.at, l.len, l.detachedAt, ...(l.secret === undefined ? [] : [l.secret])],
     );
   }
   for (const r of world.reveals) {
@@ -648,7 +684,7 @@ export async function seedWorld(owner: pg.Pool, world: SeedWorld): Promise<void>
       [i.campaign, i.id, i.owner, Buffer.from(i.sha256, "hex"), i.width, i.height, i.phone, i.still, i.bytes, i.createdBy, i.createdAt, i.unusedSince],
     );
   }
-  for (const u of world.uses ?? []) await insertUse(owner, u.campaign, u.page, u.image);
+  for (const u of world.uses ?? []) await insertUse(owner, u.campaign, u.page, u.image, u.secret);
   for (const cv of world.covers ?? []) {
     await owner.query("insert into asset_uses (campaign_id, page_id, part, asset_id, focus_x, focus_y, description) values ($1, $2, 'cover', $3, $4, $5, $6)", [
       cv.campaign,

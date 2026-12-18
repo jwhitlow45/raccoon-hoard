@@ -1,7 +1,7 @@
 import { Component, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import type { Role } from "#shared/campaigns.ts";
 import type { PageImage } from "#shared/images.ts";
-import { keptFields, pageTitle, type LinkMap, type Page } from "#shared/pages.ts";
+import { keptFields, pageTitle, type LinkMap, type Page, type PageSecret } from "#shared/pages.ts";
 import { PAGE_TYPE_KEYS, PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
 import { Button } from "../components/Button.tsx";
 import { CampaignLoadingColumn } from "../components/CampaignHome.tsx";
@@ -21,7 +21,7 @@ import { headerFrame } from "../lib/coverView.ts";
 import { COVER_WORDS } from "../lib/coverWords.ts";
 import { ApiError, restorePage } from "../lib/api.ts";
 import { useOnline } from "../lib/connection.ts";
-import { forgottenSeen, wasForgotten } from "../lib/device.ts";
+import { forgottenSeen, wasForgotten, wasForgottenAsFormerDm } from "../lib/device.ts";
 import { imageCalls, useImageFetch } from "../lib/imageCalls.ts";
 import { fenceNow, forgetCopies, stands } from "../lib/fence.ts";
 import { dropKept, keepText, keptKey } from "../lib/keptText.ts";
@@ -36,6 +36,7 @@ import { duplicate, DUPLICATING, useAdded, useCopying } from "../lib/duplicating
 import { deletePage } from "../lib/trashing.ts";
 import { TRASH_WORDS, trashedPageWords } from "../lib/trashWords.ts";
 import { pagePath } from "../lib/router.ts";
+import { SECRET_WORDS } from "../lib/secretWords.ts";
 import { sectionOfType, sectionPath } from "../lib/sections.ts";
 import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
 
@@ -58,7 +59,7 @@ const EDITOR_FAILED = "The editor couldn't load, so this page shows read only. R
  * chunk failed, only a reload brings the editor back: `lazy()` keeps its
  * failed load, so another page's boundary meets the same failure.
  */
-class EditorBoundary extends Component<{ body: unknown; links: LinkMap; images: readonly PageImage[]; campaignId: string; children: ReactNode }, { failed: boolean }> {
+class EditorBoundary extends Component<{ body: unknown; links: LinkMap; images: readonly PageImage[]; secrets: readonly PageSecret[]; campaignId: string; children: ReactNode }, { failed: boolean }> {
   override state = { failed: false };
 
   static getDerivedStateFromError(): { failed: boolean } {
@@ -73,7 +74,7 @@ class EditorBoundary extends Component<{ body: unknown; links: LinkMap; images: 
           <p style={{ margin: 0, flex: "1 1 240px", lineHeight: leading.body, overflowWrap: "anywhere" }}>{EDITOR_FAILED}</p>
           <Button onClick={() => location.reload()}>Reload</Button>
         </div>
-        <PageBody body={this.props.body} links={this.props.links} images={this.props.images} campaignId={this.props.campaignId} />
+        <PageBody body={this.props.body} links={this.props.links} images={this.props.images} secrets={this.props.secrets} campaignId={this.props.campaignId} />
       </div>
     );
   }
@@ -200,6 +201,22 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
     setCopyDeleted((shown) => shown || wasForgotten(pageId));
     return () => forgottenSeen(pageId);
   }, [gone, pageId, preview]);
+
+  // An account that is no DM here any more lost its unsaved changes to this DM page from the device, by the page's or the
+  // campaign's read, the background sender or the editor, and the page says so once (docs/design/m4-audiences.md,
+  // section 5.7, D-261206-42). A preview's page is the viewer's, and deletes nothing.
+  // The mark is read at each answer and cleared only as the screen goes, since the read that sets it lands between two
+  // renders, after a cleanup of this effect would already have run.
+  const [formerDm, setFormerDm] = useState(false);
+  useEffect(() => {
+    if (!preview && wasForgottenAsFormerDm(pageId)) setFormerDm(true);
+  }, [page, pageId, preview]);
+  useEffect(
+    () => () => {
+      if (!preview) forgottenSeen(pageId);
+    },
+    [pageId, preview],
+  );
 
   if (state?.sessionChanged) {
     return (
@@ -397,6 +414,11 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
         </div>
         {/* An archived campaign's DM still reads the history, but no line with **Undo** shows there, as a share answered after the archive would leave one. */}
         <SharingNotice sharing={archived ? null : sharing} state={shared} />
+        {formerDm && (
+          <p role="status" style={{ margin: 0, lineHeight: leading.body, overflowWrap: "anywhere" }}>
+            {SECRET_WORDS.formerDm}
+          </p>
+        )}
         <CoverLine covers={covers} state={coverState} sheetOpen={sheetShown} refocus={focusCover} />
         {sheetShown && sheet !== null && covers !== null && coverState !== null && <CoverSheet campaignId={campaignId} page={page} budget={budget} covers={covers} state={coverState} open={sheet} wide={coverWide} close={() => setSheet(null)} />}
         {added !== null && (
@@ -412,8 +434,8 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
             {restoreError}
           </p>
         )}
-        <EditorBoundary key={page.id} body={page.body} links={page.links} images={page.images} campaignId={campaignId}>
-          <Suspense fallback={<PageBody body={page.body} links={page.links} images={page.images} campaignId={campaignId} />}>
+        <EditorBoundary key={page.id} body={page.body} links={page.links} images={page.images} secrets={page.secrets} campaignId={campaignId}>
+          <Suspense fallback={<PageBody body={page.body} links={page.links} images={page.images} secrets={page.secrets} campaignId={campaignId} />}>
             <PageEditor
               key={page.id}
               page={page}
@@ -435,6 +457,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
               restore={mayRestore ? { run: () => void restore(), busy: restoring } : null}
               trashLine={setEditorTrashLine}
               images={uploads}
+              formerDm={() => setFormerDm(true)}
               keep={(entry, signIn) => {
                 if (preview) return;
                 // Asked as the editor closes, once its last saves are answered: the store says then whether the page is still there.

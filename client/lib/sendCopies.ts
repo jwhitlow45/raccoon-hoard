@@ -68,6 +68,7 @@ export function startCopySender(): () => void {
           newId: () => crypto.randomUUID(),
           signedOut: () => signedOut(fence.since),
           gone: copyForgotten,
+          formerDm: (page) => copyForgotten(page, "former_dm"),
         });
         return sender.run();
       })

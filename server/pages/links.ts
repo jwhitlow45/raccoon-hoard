@@ -1,7 +1,7 @@
 import { DETACHED_MAX, SENTENCES_MAX_BYTES } from "#shared/pages.ts";
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
-import { bodySentences, chargeSentences, utf8Bytes, type Sentence } from "./sentences.ts";
+import { bodySentences, chargeSentences, utf8Bytes, type BodyLink, type Sentence } from "./sentences.ts";
 
 /*
  * Syncing a page's link rows with its saved body (docs/design/m3-pages.md,
@@ -14,6 +14,15 @@ import { bodySentences, chargeSentences, utf8Bytes, type Sentence } from "./sent
  * applies it. A link's target is never read here: a new link's is checked
  * by the page ID the editor sent, under the policies, and a reattached
  * row keeps the one it had, which the writer may not be able to read.
+ *
+ * Since milestone 4c a save syncs per source (docs/design/m4-audiences.md,
+ * sections 1 and 5.9): the public body and each secret the DM's document
+ * holds, a link inside a secret being a row of the page with
+ * `source_secret` set, so its row, target and sentence read under that
+ * secret's audience. A handle stays unique within its page, so it moves
+ * between the body and a secret with its row. A secret the save keeps
+ * without its document holding it keeps its rows as they are, and a secret
+ * `deleted` names takes its rows with it through their foreign key.
  */
 
 /** Every link row costs its sentence and this much more for the row and its index entries (section 7, D-261202-29). */
@@ -51,10 +60,21 @@ export async function retryIfLinksMoved<T>(attempt: () => Promise<T>): Promise<T
 }
 
 /** One of the page's link rows as the sync decides on it: never its target or its sentence's text. */
-type Row = { id: string; part: string; detachedAt: Date | null; sentenceBytes: number };
+type Row = { id: string; part: string; secret: string | null; detachedAt: Date | null; sentenceBytes: number };
 
-/** A link the body keeps attached, with the sentence it stores now. */
-type Attached = { handle: string; sentence: Sentence };
+/** A link the body keeps attached, with the sentence it stores now and the secret that holds it, null for the public body. */
+type Attached = { handle: string; sentence: Sentence; secret: string | null };
+
+/** A source of a save's links, in the DM's document's order: the public body's blocks, null, or a secret by its ID, and its blocks. */
+export type LinkSource = { secret: string | null; doc: unknown };
+
+/**
+ * Secrets the save does not send: those it keeps, whose attached rows stay
+ * as they are, and those `deleted` names, whose rows go with them.
+ */
+export type HeldSecrets = { kept: ReadonlySet<string>; removed: ReadonlySet<string> };
+
+const NO_SECRETS: HeldSecrets = { kept: new Set(), removed: new Set() };
 
 /** What a save does to its page's link rows, and what the rows will count once it has. */
 export type LinkPlan = {
@@ -70,14 +90,14 @@ export type LinkPlan = {
   bytes: number;
 };
 
-/** The page's link rows, every part's, attached or not. */
+/** The page's link rows, every part's and every secret's, attached or not. */
 async function rowsOf(tx: Queryable, campaignId: string, pageId: string): Promise<Row[]> {
-  const { rows } = await tx.query<{ id: string; source_part: string; detached_at: Date | null; sentence_bytes: number }>(
-    `select l.id, l.source_part, l.detached_at, octet_length(l.sentence) as sentence_bytes
+  const { rows } = await tx.query<{ id: string; source_part: string; source_secret: string | null; detached_at: Date | null; sentence_bytes: number }>(
+    `select l.id, l.source_part, l.source_secret, l.detached_at, octet_length(l.sentence) as sentence_bytes
        from page_links l where l.campaign_id = $1 and l.source_page_id = $2`,
     [campaignId, pageId],
   );
-  return rows.map((r) => ({ id: r.id, part: r.source_part, detachedAt: r.detached_at, sentenceBytes: r.sentence_bytes }));
+  return rows.map((r) => ({ id: r.id, part: r.source_part, secret: r.source_secret, detachedAt: r.detached_at, sentenceBytes: r.sentence_bytes }));
 }
 
 /**
@@ -89,14 +109,30 @@ async function rowsOf(tx: Queryable, campaignId: string, pageId: string): Promis
  * does not hold, is ignored. Each attached link's sentence is charged
  * after the fields' sentences, in document order. The rows the body
  * dropped detach, and the oldest detached past 500 go.
+ *
+ * In a DM's document the sources are the public body and each secret it
+ * sends, in document order, and a handle's row follows the first source
+ * that holds it, as a handle twice in a body takes its first place. An
+ * attached row of a secret the save keeps is that secret's, so the
+ * document's own use of its handle is dead, as a field's is, and its
+ * sentence is charged before the document's. A row of a secret `deleted`
+ * names that the document no longer holds goes with that secret.
  */
-export async function planLinks(tx: Queryable, campaignId: string, pageId: string, doc: unknown, newLinks: Readonly<Record<string, string>>): Promise<LinkPlan> {
+export async function planLinks(
+  tx: Queryable,
+  campaignId: string,
+  pageId: string,
+  sources: readonly LinkSource[],
+  newLinks: Readonly<Record<string, string>>,
+  held: HeldSecrets = NO_SECRETS,
+): Promise<LinkPlan> {
   const rows = await rowsOf(tx, campaignId, pageId);
   const byHandle = new Map(rows.map((r) => [r.id, r]));
   const fields = rows.filter((r) => r.part !== "body");
-  const links = bodySentences(doc);
+  const fixed = rows.filter((r) => r.part === "body" && r.detachedAt === null && r.secret !== null && held.kept.has(r.secret));
+  const links = documentSentences(sources);
   const inBody = new Set(links.map((l) => l.handle));
-  const live: Array<{ handle: string; words: string; full: Sentence; kind: "keep" | "reattach" | "insert"; target?: string }> = [];
+  const live: Array<{ handle: string; words: string; full: Sentence; secret: string | null; kind: "keep" | "reattach" | "insert"; target?: string }> = [];
   for (const link of links) {
     const row = byHandle.get(link.handle);
     if (row === undefined) {
@@ -105,21 +141,24 @@ export async function planLinks(tx: Queryable, campaignId: string, pageId: strin
       continue;
     }
     if (row.part !== "body") continue;
+    if (row.detachedAt === null && row.secret !== null && held.kept.has(row.secret)) continue;
     live.push({ ...link, kind: row.detachedAt === null ? "keep" : "reattach" });
   }
-  const fieldBytes = fields.reduce((sum, r) => sum + r.sentenceBytes, 0);
+  const fieldBytes = fields.reduce((sum, r) => sum + r.sentenceBytes, 0) + fixed.reduce((sum, r) => sum + r.sentenceBytes, 0);
   const { sentences } = chargeSentences(live, SENTENCES_MAX_BYTES - fieldBytes);
   const plan: LinkPlan = { keep: [], reattach: [], insert: [], detach: [], bytes: 0 };
   live.forEach((link, i) => {
     const sentence = sentences[i]!;
-    if (link.kind === "insert") plan.insert.push({ handle: link.handle, sentence, target: link.target! });
-    else plan[link.kind].push({ handle: link.handle, sentence });
+    if (link.kind === "insert") plan.insert.push({ handle: link.handle, sentence, secret: link.secret, target: link.target! });
+    else plan[link.kind].push({ handle: link.handle, sentence, secret: link.secret });
   });
-  plan.detach = rows.filter((r) => r.part === "body" && r.detachedAt === null && !inBody.has(r.id)).map((r) => r.id);
+  const goes = (r: Row) => r.secret !== null && held.removed.has(r.secret);
+  const stays = (r: Row) => r.secret !== null && held.kept.has(r.secret);
+  plan.detach = rows.filter((r) => r.part === "body" && r.detachedAt === null && !inBody.has(r.id) && !goes(r) && !stays(r)).map((r) => r.id);
   const reattached = new Set(plan.reattach.map((l) => l.handle));
   // The detached rows once applied, newest first as the cap keeps them: the ones this save detaches, then the rest by
-  // when they were detached, ties by handle, as `capDetached()` orders them.
-  const stillDetached = rows.filter((r) => r.part === "body" && r.detachedAt !== null && !reattached.has(r.id));
+  // when they were detached, ties by handle, as `capDetached()` orders them. A deleted secret's go with it.
+  const stillDetached = rows.filter((r) => r.part === "body" && r.detachedAt !== null && !reattached.has(r.id) && !goes(r));
   const detachedAfter = [
     ...plan.detach.map((id) => ({ id, at: Number.POSITIVE_INFINITY, sentenceBytes: 0 })),
     ...stillDetached.map((r) => ({ id: r.id, at: r.detachedAt!.getTime(), sentenceBytes: r.sentenceBytes })),
@@ -127,9 +166,21 @@ export async function planLinks(tx: Queryable, campaignId: string, pageId: strin
   const kept = detachedAfter.slice(0, DETACHED_MAX);
   plan.bytes =
     fields.reduce((sum, r) => sum + r.sentenceBytes + LINK_ROW_BYTES, 0) +
+    fixed.reduce((sum, r) => sum + r.sentenceBytes + LINK_ROW_BYTES, 0) +
     sentences.reduce((sum, s) => sum + utf8Bytes(s.sentence) + LINK_ROW_BYTES, 0) +
     kept.reduce((sum, r) => sum + r.sentenceBytes + LINK_ROW_BYTES, 0);
   return plan;
+}
+
+/**
+ * Every distinct link of a DM's document in document order, each with its
+ * source, the public body or the secret that holds it, its blocks read
+ * source by source with one record of the handles already met, so a handle
+ * held twice takes its first place, as `bodySentences()` has it in one body.
+ */
+export function documentSentences(sources: readonly LinkSource[]): Array<BodyLink & { secret: string | null }> {
+  const seen = new Set<string>();
+  return sources.flatMap((source) => bodySentences(source.doc, undefined, seen).map((link) => ({ ...link, secret: source.secret })));
 }
 
 /**
@@ -166,8 +217,8 @@ function isCode(err: unknown, code: string): boolean {
 export async function applyLinks(tx: Queryable, campaignId: string, pageId: string, plan: LinkPlan): Promise<void> {
   if (plan.reattach.length > 0) {
     const { rowCount } = await tx.query(
-      `update page_links l set detached_at = null, sentence = v.s, sentence_at = v.a, sentence_len = v.n
-         from (select u.id, u.s, u.a, u.n from unnest($3::uuid[], $4::text[], $5::int[], $6::int[]) as u (id, s, a, n)) v
+      `update page_links l set detached_at = null, sentence = v.s, sentence_at = v.a, sentence_len = v.n, source_secret = v.k
+         from (select u.id, u.s, u.a, u.n, u.k from unnest($3::uuid[], $4::text[], $5::int[], $6::int[], $7::uuid[]) as u (id, s, a, n, k)) v
         where l.campaign_id = $1 and l.source_page_id = $2 and l.id = v.id and l.source_part = 'body' and l.detached_at is not null`,
       [campaignId, pageId, ...columns(plan.reattach)],
     );
@@ -177,12 +228,12 @@ export async function applyLinks(tx: Queryable, campaignId: string, pageId: stri
     // Only sentences that changed are written. The count read beside the update, from the statement's own snapshot,
     // is every row it was to keep, so a row gone meanwhile still shows.
     const { rows } = await tx.query<{ present: number }>(
-      `with v as (select u.id, u.s, u.a, u.n from unnest($3::uuid[], $4::text[], $5::int[], $6::int[]) as u (id, s, a, n)),
+      `with v as (select u.id, u.s, u.a, u.n, u.k from unnest($3::uuid[], $4::text[], $5::int[], $6::int[], $7::uuid[]) as u (id, s, a, n, k)),
             changed as (
-              update page_links l set sentence = v.s, sentence_at = v.a, sentence_len = v.n
+              update page_links l set sentence = v.s, sentence_at = v.a, sentence_len = v.n, source_secret = v.k
                 from v
                where l.campaign_id = $1 and l.source_page_id = $2 and l.id = v.id and l.source_part = 'body' and l.detached_at is null
-                 and (l.sentence, l.sentence_at, l.sentence_len) is distinct from (v.s, v.a, v.n)
+                 and (l.sentence, l.sentence_at, l.sentence_len, l.source_secret) is distinct from (v.s, v.a, v.n, v.k)
               returning l.id)
        select (select count(*) from page_links l join v on v.id = l.id
                 where l.campaign_id = $1 and l.source_page_id = $2 and l.source_part = 'body' and l.detached_at is null)::int as present,
@@ -203,9 +254,9 @@ export async function applyLinks(tx: Queryable, campaignId: string, pageId: stri
   if (plan.insert.length > 0) await insertLinks(tx, campaignId, pageId, plan.insert);
 }
 
-/** The columns of a batch of attached links, for `unnest()`: handles, sentences, and where each link's words sit. */
-function columns(links: readonly Attached[]): [string[], string[], number[], number[]] {
-  return [links.map((l) => l.handle), links.map((l) => l.sentence.sentence), links.map((l) => l.sentence.at), links.map((l) => l.sentence.len)];
+/** The columns of a batch of attached links, for `unnest()`: handles, sentences, where each link's words sit, and its secret. */
+function columns(links: readonly Attached[]): [string[], string[], number[], number[], Array<string | null>] {
+  return [links.map((l) => l.handle), links.map((l) => l.sentence.sentence), links.map((l) => l.sentence.at), links.map((l) => l.sentence.len), links.map((l) => l.secret)];
 }
 
 /** Deletes the page's oldest detached rows past 500, newest kept, ties by handle (section 5.7). */
@@ -219,9 +270,9 @@ async function capDetached(tx: Queryable, campaignId: string, pageId: string): P
   );
 }
 
-const INSERT_LINKS = `insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len)
-  select $2, v.id, $1, 'body', v.t, v.s, v.a, v.n
-    from (select u.id, u.t, u.s, u.a, u.n from unnest($3::uuid[], $4::uuid[], $5::text[], $6::int[], $7::int[]) as u (id, t, s, a, n)) v`;
+const INSERT_LINKS = `insert into page_links (source_page_id, id, campaign_id, source_part, source_secret, target_page_id, sentence, sentence_at, sentence_len)
+  select $2, v.id, $1, 'body', v.k, v.t, v.s, v.a, v.n
+    from (select u.id, u.t, u.s, u.a, u.n, u.k from unnest($3::uuid[], $4::uuid[], $5::text[], $6::int[], $7::int[], $8::uuid[]) as u (id, t, s, a, n, k)) v`;
 
 /**
  * Inserts the new links in one statement. When a key or a foreign key

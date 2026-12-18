@@ -14,7 +14,7 @@ import { createEgress, type Egress } from "../egress.ts";
 import { loadConfig } from "../config.ts";
 import { storedImagePaths } from "../images/paths.ts";
 import { ihdr, pngOf } from "../images/testing.ts";
-import { freshIp, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool, type SeedCover, type SeedImage, type SeedPage, type SeedWorld } from "../itesting.ts";
+import { freshIp, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool, type SeedCover, type SeedImage, type SeedPage, type SeedSecret, type SeedWorld } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 import { PIPELINE } from "../images/budget.ts";
 
@@ -40,6 +40,13 @@ import { PIPELINE } from "../images/budget.ts";
  * The model below reads who may read each row from section 2 alone (R, O
  * and the link rows' target filter), so the twin it builds is checked twice:
  * here against the model, and by the test against the policies themselves.
+ *
+ * Milestone 4c's commit 2 grows the world to secrets on DM pages, of every
+ * audience, with links and image uses inside them and order changes
+ * between pairs at one index (docs/design/m4-audiences.md, section 5.9).
+ * The twin changes, drops and adds every secret its viewer cannot read,
+ * its links, uses and order changes with it, and the canaries take each
+ * such secret's text, ID and readers.
  */
 
 // The catalog.
@@ -262,6 +269,38 @@ const IMAGES: ReadonlyArray<{ name: string; campaign?: "c2"; owner?: Account; us
   { name: "dmCover", uses: [] },
   { name: "dmHiddenCover", uses: [] },
   { name: "breeCover", owner: "bree", uses: [] },
+  // Used only inside secrets, so only those secrets' readers read them (docs/design/m4-audiences.md, section 5.9).
+  { name: "dmSecret", uses: [] },
+  { name: "dmSecretBree", uses: [] },
+];
+
+/**
+ * Secrets of DM pages (docs/design/m4-audiences.md, section 5.9, Appendix
+ * K), of every audience, at either index of their page's one block: a
+ * party page's only the DMs read, two the party reads, one for Bree and one
+ * for Corin, a chosen page's for the party and for the DMs, a DM page's
+ * for the party, which only the DMs then read, and the other campaign's,
+ * with links and images inside some, so each viewer reads some secrets of
+ * a page and not others.
+ */
+const SECRETS: ReadonlyArray<{ name: string; page: string; audience: "dms" | "party" | "chosen"; readers?: Account[]; at: number; mentions?: string[]; image?: string }> = [
+  { name: "party1Dms", page: "party1", audience: "dms", at: 0, mentions: ["dms1"], image: "dmSecret" },
+  { name: "party1Party", page: "party1", audience: "party", at: 0, mentions: ["partyPlace"] },
+  { name: "party1Party2", page: "party1", audience: "party", at: 0 },
+  { name: "party1Bree", page: "party1", audience: "chosen", readers: ["bree"], at: 1, mentions: ["chosenB"], image: "dmSecretBree" },
+  { name: "party1Corin", page: "party1", audience: "chosen", readers: ["corin"], at: 1, mentions: ["dms2"] },
+  { name: "chosenBParty", page: "chosenB", audience: "party", at: 1 },
+  { name: "chosenBDms", page: "chosenB", audience: "dms", at: 1 },
+  { name: "dms1Party", page: "dms1", audience: "party", at: 0, mentions: ["party1"] },
+  { name: "partyLoreDms", page: "partyLore", audience: "dms", at: 1 },
+  { name: "c2partyDms", page: "c2party", audience: "dms", at: 0 },
+];
+
+/** Pairs of secrets at one index whose order a save swapped: one every party reader reads both of, and two only DMs do. */
+const ORDERS: ReadonlyArray<readonly [string, string]> = [
+  ["party1Party", "party1Party2"],
+  ["party1Dms", "party1Party"],
+  ["party1Bree", "party1Corin"],
 ];
 
 /**
@@ -517,6 +556,43 @@ export function buildCase(name: ViewerName, rand: Rand): TwinCase {
     // Every third decorative, so an answer's empty description is compared too.
     return { campaign: campaigns[spec.campaign ?? "c"], page: pages[page]!, image: images[image]!, x: seededPoint(rand), y: seededPoint(rand), description: i % 3 === 1 ? "" : `Cover words ${tag()}` };
   });
+  const secrets = Object.fromEntries(SECRETS.map((s) => [s.name, randomUUID()])) as Record<string, string>;
+  world.secrets = [];
+  for (const [i, spec] of SECRETS.entries()) {
+    const page = PAGES.find((p) => p.name === spec.page)!;
+    const campaign = campaigns[page.campaign ?? "c"];
+    const id = secrets[spec.name]!;
+    const content: unknown[] = [text(`Secret body ${tag()} `)];
+    for (const target of spec.mentions ?? []) {
+      const handle = randomUUID();
+      world.links.push({ campaign, source: pages[spec.page]!, id: handle, part: "body", target: pages[target]!, sentence: `Secret sentence ${tag()}`, at: 0, len: 6, detachedAt: null, secret: id });
+      content.push(mention(handle), text(" and "));
+    }
+    content.push(text("the end."));
+    const blocks: unknown[] = [paragraph(...content)];
+    if (spec.image) {
+      blocks.push({ type: "image", attrs: { asset: images[spec.image]!, alt: "" } });
+      world.uses!.push({ campaign, page: pages[spec.page]!, image: images[spec.image]!, secret: id });
+    }
+    world.secrets.push({
+      campaign,
+      page: pages[spec.page]!,
+      id,
+      audience: spec.audience,
+      readers: (spec.readers ?? []).map((r) => accounts[r]),
+      body: doc(...blocks),
+      at: spec.at,
+      place: SECRETS.slice(0, i).filter((x) => x.page === spec.page && x.at === spec.at).length,
+      createdAt: minute(20),
+      // Past every page's own time, so a secret a viewer reads moves its page's time for them.
+      updatedAt: minute(150 + i),
+    });
+  }
+  world.orders = ORDERS.map(([x, y], i) => {
+    const [first, second] = [secrets[x]!, secrets[y]!].sort();
+    const page = world.secrets!.find((sc) => sc.id === first)!;
+    return { campaign: page.campaign, page: page.page, first: first!, second: second!, changedAt: minute(170 + i) };
+  });
 
   const preview = name === "ashAsBree" ? accounts.bree : name === "ashAsParty" ? PREVIEW_PARTY : null;
   const account = name === "none" ? null : name === "ashAsBree" || name === "ashAsParty" ? accounts.ash : accounts[name];
@@ -582,6 +658,8 @@ type SeedReveal = SeedWorld["reveals"][number];
 export function readsLink(w: SeedWorld, reader: Reader, l: SeedLink): boolean {
   const source = w.pages.find((p) => p.id === l.source);
   if (!source || !readsPage(w, reader, source)) return false;
+  // A link inside a secret reads only to that secret's readers (docs/design/m4-audiences.md, section 2).
+  if (l.secret !== undefined && !readsSecretId(w, reader, l.secret)) return false;
   if (writesByRole(w, reader, source) || l.target === null) return true;
   const target = w.pages.find((p) => p.id === l.target);
   return target !== undefined && readsPage(w, reader, target);
@@ -594,6 +672,27 @@ const readsField = (w: SeedWorld, reader: Reader, f: SeedField) => {
 const readsReveal = (w: SeedWorld, reader: Reader, r: SeedReveal) => roleOf(w, reader, r.campaign) === "dm";
 
 type SeedUse = NonNullable<SeedWorld["uses"]>[number];
+type SeedOrder = NonNullable<SeedWorld["orders"]>[number];
+
+/**
+ * A secret: its page's R, then its own audience read as R reads a page's,
+ * through the viewer functions in a preview (docs/design/m4-audiences.md,
+ * section 2).
+ */
+export function readsSecret(w: SeedWorld, reader: Reader, sc: SeedSecret): boolean {
+  const page = w.pages.find((p) => p.id === sc.page);
+  if (!page || !readsPage(w, reader, page)) return false;
+  const role = roleOf(w, reader, sc.campaign);
+  return role === "dm" || (sc.audience === "party" && (role === "player" || role === "viewer")) || (sc.audience === "chosen" && role === "player" && sc.readers.includes(accountOf(reader)!));
+}
+
+function readsSecretId(w: SeedWorld, reader: Reader, id: string): boolean {
+  const sc = (w.secrets ?? []).find((x) => x.id === id);
+  return sc !== undefined && readsSecret(w, reader, sc);
+}
+
+/** An order change reads only to a reader of both its secrets (M4-SEC-12). */
+const readsOrder = (w: SeedWorld, reader: Reader, o: SeedOrder) => readsSecretId(w, reader, o.first) && readsSecretId(w, reader, o.second);
 
 /**
  * I (docs/design/m4b-images.md, section 2): a writer of the image's budget,
@@ -609,10 +708,10 @@ export function readsImage(w: SeedWorld, reader: Reader, image: SeedImage): bool
   return (w.uses ?? []).some((u) => u.image === image.id && readsUse(w, reader, u)) || (w.covers ?? []).some((cv) => cv.image === image.id && readsUse(w, reader, cv));
 }
 
-/** A use, a body's or a cover's, read under its page's R. */
-function readsUse(w: SeedWorld, reader: Reader, u: Pick<SeedUse, "page">): boolean {
+/** A use, a body's or a cover's, read under its page's R, and one inside a secret under that secret's audience too. */
+function readsUse(w: SeedWorld, reader: Reader, u: Pick<SeedUse, "page"> & { secret?: string }): boolean {
   const page = w.pages.find((p) => p.id === u.page);
-  return page !== undefined && readsPage(w, reader, page);
+  return page !== undefined && readsPage(w, reader, page) && (u.secret === undefined || readsSecretId(w, reader, u.secret));
 }
 
 /** What an account reads of a world by the model. */
@@ -629,6 +728,8 @@ export type Visible = {
   uses: SeedUse[];
   covers: SeedCover[];
   imageBytes: Array<[string, number]>;
+  secrets: SeedSecret[];
+  orders: SeedOrder[];
 };
 
 /** Every row of a world the account reads by the model, each table in a fixed order, with the budgets' rows it reads. */
@@ -660,9 +761,11 @@ export function visibleTo(w: SeedWorld, reader: Reader): Visible {
     // may differ in the DM's budgets, as in the DM pages they hold past its cap.
     bytes: isPreview(reader) ? [] : [...bytes.entries()].sort(),
     images: byId((w.images ?? []).filter((i) => readsImage(w, reader, i))),
-    uses: (w.uses ?? []).filter((u) => readsUse(w, reader, u)).sort((x, y) => (`${x.page} ${x.image}` < `${y.page} ${y.image}` ? -1 : 1)),
+    uses: (w.uses ?? []).filter((u) => readsUse(w, reader, u)).sort((x, y) => (`${x.page} ${x.image} ${x.secret ?? ""}` < `${y.page} ${y.image} ${y.secret ?? ""}` ? -1 : 1)),
     covers: (w.covers ?? []).filter((cv) => readsUse(w, reader, cv)).sort((x, y) => (x.page < y.page ? -1 : 1)),
     imageBytes: isPreview(reader) ? [] : [...imageBytes.entries()].sort(),
+    secrets: byId((w.secrets ?? []).filter((sc) => readsSecret(w, reader, sc))),
+    orders: (w.orders ?? []).filter((o) => readsOrder(w, reader, o)).sort((x, y) => (`${x.first} ${x.second}` < `${y.first} ${y.second}` ? -1 : 1)),
   };
 }
 
@@ -867,6 +970,56 @@ export function hiddenTwin(c: TwinCase, rand: Rand): SeedWorld {
     if (images.length > 0) b.covers.push({ campaign: page.campaign, page: page.id, image: pick(rand, images).id, x: seededPoint(rand), y: seededPoint(rand), description: `Hidden cover ${tag()}` });
   }
 
+  // Secrets (docs/design/m4-audiences.md, section 5.9): each one the viewer cannot read rewritten, its time and place
+  // moved, its audience changed where it stays hidden, or dropped with its links, uses and order changes, and secrets
+  // only the twin holds, on pages the viewer reads and on pages they cannot, with order changes no viewer reads both
+  // sides of. A secret the viewer reads, and its order among the others they read, stays as it is.
+  b.secrets ??= [];
+  b.orders ??= [];
+  const secretHidden = (sc: SeedSecret) => !readsSecret(a, v, sc);
+  const dropped = new Set(b.secrets.filter((sc) => secretHidden(sc) && rand() < 0.3).map((sc) => sc.id));
+  b.secrets = b.secrets.filter((sc) => !dropped.has(sc.id));
+  b.links = b.links.filter((l) => l.secret === undefined || !dropped.has(l.secret));
+  b.uses = b.uses!.filter((u) => u.secret === undefined || !dropped.has(u.secret));
+  b.orders = b.orders.filter((o) => !dropped.has(o.first) && !dropped.has(o.second));
+  for (const [i, sc] of b.secrets.entries()) {
+    if (!secretHidden(sc)) continue;
+    sc.body = doc(paragraph(text(`Hidden secret ${tag()}`)));
+    sc.updatedAt = minute(1_300 + i);
+    sc.place += 7;
+    const ps = players(sc.campaign);
+    const options: Array<Pick<SeedSecret, "audience" | "readers">> = [{ audience: "dms", readers: [] }, { audience: "party", readers: [] }, ...ps.map((r) => ({ audience: "chosen" as const, readers: [r] }))];
+    const kept = options.filter((o) => !readsSecret(b, v, { ...sc, ...o }));
+    if (kept.length > 0 && rand() < 0.6) Object.assign(sc, pick(rand, kept));
+  }
+  // A secret's inside uses with it: a use of a hidden secret moves to its page's body only when the viewer cannot read
+  // that body either, so the image stays as the viewer reads it.
+  const addSecret = (page: SeedPage, q: Pick<SeedSecret, "audience" | "readers">, at: number) => {
+    const sc: SeedSecret = { campaign: page.campaign, page: page.id, id: randomUUID(), ...q, body: doc(paragraph(text(`Added secret ${tag()}`))), at, place: 20 + b.secrets!.length, createdAt: minute(1_350), updatedAt: minute(1_360 + b.secrets!.length) };
+    if (readsSecret(b, v, sc)) return null;
+    b.secrets!.push(sc);
+    return sc;
+  };
+  for (const page of b.pages.filter((p) => p.owner === null)) {
+    if (rand() < 0.5) continue;
+    const ps = players(page.campaign).filter((r) => r !== me);
+    const added = addSecret(page, rand() < 0.5 || ps.length === 0 ? { audience: "dms", readers: [] } : { audience: "chosen", readers: [pick(rand, ps)] }, Math.floor(rand() * 2));
+    if (added && rand() < 0.5) {
+      const targets = b.pages.filter((p) => p.campaign === page.campaign && readsPage(b, v, p));
+      if (targets.length > 0) b.links.push({ campaign: page.campaign, source: page.id, id: randomUUID(), part: "body", target: pick(rand, targets).id, sentence: `Hidden secret sentence ${tag()}`, at: 0, len: 6, detachedAt: null, secret: added.id });
+    }
+  }
+  // Order changes between pairs at one index the viewer does not read both of: restamped, dropped or added.
+  const pairs = b.secrets.flatMap((x) => b.secrets!.filter((y) => y.page === x.page && y.at === x.at && x.id < y.id).map((y) => [x, y] as const));
+  for (const [x, y] of pairs) {
+    if (readsSecret(b, v, x) && readsSecret(b, v, y)) continue;
+    const at = b.orders.findIndex((o) => o.first === x.id && o.second === y.id);
+    const roll = rand();
+    if (at >= 0 && roll < 0.3) b.orders.splice(at, 1);
+    else if (at >= 0) b.orders[at]!.changedAt = minute(1_400 + at);
+    else if (roll < 0.5) b.orders.push({ campaign: x.campaign, page: x.page, first: x.id, second: y.id, changedAt: minute(1_450 + b.orders.length) });
+  }
+
   // History, which only a campaign's DMs read.
   for (const campaign of [c.campaign, c.other]) {
     if (roleOf(a, v, campaign) === "dm") continue;
@@ -919,8 +1072,33 @@ export async function hiddenChange(c: TwinCase, b: SeedWorld, owner: pg.Pool, ra
   if (hidden.length === 0) return null;
   const page = pick(rand, hidden);
   const stays = (q: Partial<SeedPage>) => !readsPage(b, v, { ...page, ...q });
-  const kinds = ["title", "body", "trash", "cover", ...(page.owner === null ? ["audience"] : [])] as const;
+  const kinds = ["title", "body", "trash", "cover", "secret", ...(page.owner === null ? ["audience"] : [])] as const;
   const kind = pick(rand, kinds);
+  if (kind === "secret") {
+    // A secret the viewer cannot read rewritten with its time moved, or one added to a DM page they cannot read
+    // (docs/design/m4-audiences.md, section 5.9), so its text is a canary from here on.
+    const unread = (b.secrets ?? []).filter((sc) => !readsSecret(b, v, sc));
+    const words = `Changed secret ${tag()}`;
+    if (unread.length > 0 && rand() < 0.6) {
+      const sc = pick(rand, unread);
+      sc.body = doc(paragraph(text(words)));
+      sc.updatedAt = minute(1_500 + Math.floor(rand() * 100));
+      await owner.query("update page_secrets set body = $3, updated_at = $4 where page_id = $1 and id = $2", [sc.page, sc.id, JSON.stringify(sc.body), sc.updatedAt]);
+      return { campaign: sc.campaign, text: [words], ids: [sc.id], readers: [] };
+    }
+    if (page.owner !== null) return { campaign: page.campaign, text: [], ids: [], readers: [] };
+    const sc: SeedSecret = { campaign: page.campaign, page: page.id, id: randomUUID(), audience: "dms", readers: [], body: doc(paragraph(text(words))), at: 0, place: 50, createdAt: minute(1_600), updatedAt: minute(1_601) };
+    (b.secrets ??= []).push(sc);
+    await owner.query("insert into page_secrets (campaign_id, page_id, id, audience, readers, body, anchor, at, place, created_at, updated_at) values ($1, $2, $3, 'dms', '{}', $4, '\\x01', 0, 50, $5, $6)", [
+      sc.campaign,
+      sc.page,
+      sc.id,
+      JSON.stringify(sc.body),
+      sc.createdAt,
+      sc.updatedAt,
+    ]);
+    return { campaign: sc.campaign, text: [words], ids: [sc.id], readers: [] };
+  }
   if (kind === "cover") {
     // The page's cover moved and described anew, or a cover of an image the viewer cannot read put on a page with none
     // (docs/design/m4b-covers.md, section 12, Twins), so its point and words are canaries from here on.
@@ -1056,6 +1234,19 @@ export function canariesFor(worlds: readonly SeedWorld[], reader: Reader): Canar
       if (readsImage(w, reader, i)) continue;
       ids.set(i.id, IMAGE_CANARY);
       if (i.bytes >= 100_000_000) text.set(String(i.bytes), "the counted bytes of an image it cannot read");
+    }
+  }
+  // A secret the viewer cannot read: its text, its ID, and for a viewer who is no DM there the other accounts it names.
+  for (const w of worlds) {
+    for (const sc of w.secrets ?? []) {
+      if (roleOf(w, reader, sc.campaign) !== "dm") {
+        const own = readers.get(sc.campaign) ?? new Map<string, string>();
+        readers.set(sc.campaign, own);
+        for (const r of sc.readers) if (r !== account) own.set(r, "a reader's account ID");
+      }
+      if (readsSecret(w, reader, sc)) continue;
+      ids.set(sc.id, "the ID of a secret it cannot read");
+      for (const t of bodyTexts(sc.body)) text.set(t, "text of a secret it cannot read");
     }
   }
   // A cover of a page the viewer cannot read: its words and its point, unless a cover they read holds the same point
@@ -1657,17 +1848,23 @@ export async function sweep(
    * Twins): the bytes of the DMs' image only a DM page uses, which a
    * writer of the DMs' budget reuses and anyone else adds anew in their
    * own, whatever the twin holds, and a picture no world holds. Only the
-   * first pages take them, so a viewer's fetches stay within the hour's.
+   * first two pages take them, and up to two more that took the viewer's
+   * upload until a fetch is added, since the shuffle may put pages the
+   * viewer cannot write first. So a viewer's fetches stay within the
+   * hour's, and a writer's reach a page they write.
    */
   let fetched = 0;
-  const fetches = async (id: string): Promise<void> => {
-    if (opts.address === undefined || fetched >= 2) return;
+  let fetchAdded = false;
+  const fetches = async (id: string, took: boolean): Promise<void> => {
+    if (opts.address === undefined || (fetched >= 2 && (fetchAdded || !took || fetched >= 4))) return;
     fetched++;
     const path = `/api/campaigns/${C}/pages/${id}/images/fetch`;
     await run.call("POST /api/campaigns/:id/pages/:pageId/images/fetch", path, writer(), { url: opts.address(hiddenPng.bytes) });
     const fresh = c.uploads.fresh[(freshUsed + fetched) % c.uploads.fresh.length]!;
     const { a: res } = await run.call("POST /api/campaigns/:id/pages/:pageId/images/fetch", path, writer(), { url: opts.address(Buffer.from(fresh, "base64")) });
-    if (res.statusCode === 200) uploaded.push(res.json<{ image: { id: string } }>().image.id);
+    if (res.statusCode !== 200) return;
+    fetchAdded = true;
+    uploaded.push(res.json<{ image: { id: string } }>().image.id);
   };
   /** Uploads to a page, answering the new picture's ID when it was added, which the page's cover may then take. */
   const uploads = async (id: string): Promise<string | null> => {
@@ -1675,7 +1872,7 @@ export async function sweep(
     await run.call("POST /api/campaigns/:id/pages/:pageId/images", path, writer(), hiddenPng);
     const fresh = c.uploads.fresh[freshUsed++ % c.uploads.fresh.length]!;
     const { a: res } = await run.call("POST /api/campaigns/:id/pages/:pageId/images", path, writer(), new Upload(Buffer.from(fresh, "base64")));
-    await fetches(id);
+    await fetches(id, res.statusCode === 200);
     if (res.statusCode !== 200) return null;
     const image = res.json<{ image: { id: string } }>().image.id;
     uploaded.push(image);
@@ -1797,6 +1994,16 @@ export async function sweep(
     const hidden = hiddenLinks[i % hiddenLinks.length] ?? madeUp;
     await run.call("POST /api/campaigns/:id/pages/:pageId/body", `/api/campaigns/${C}/pages/${id}/body`, writer(), save(hidden));
     await run.call("POST /api/campaigns/:id/pages/:pageId/body", `/api/campaigns/${C}/pages/${id}/body`, writer(), save(linkTo));
+    // A save with a new secret of its own that names in `deleted` every secret either twin holds, those the viewer cannot
+    // read included (docs/design/m4-audiences.md, section 5.9): a page's save reads only its own secrets, so the answer is
+    // the same whatever the twin holds. Every eighth page alone, from the revision read again, so it is no conflict.
+    if (i % 8 === 0) {
+      const { a: again } = await run.call("GET /api/campaigns/:id/pages/:pageId", `/api/campaigns/${C}/pages/${id}`, v.reads);
+      const rev = again.statusCode === 200 ? (again.json<{ page: { bodyRev: number | null } }>().page.bodyRev ?? 0) : 0;
+      const everySecret = [...new Set([...(a.secrets ?? []), ...(b.secrets ?? [])].map((sc) => sc.id))].slice(0, 100);
+      const secret = { type: "secret", attrs: { id: run.known(randomUUID()) }, content: [paragraph(text(`Run secret ${tag()}`))] };
+      await run.call("POST /api/campaigns/:id/pages/:pageId/body", `/api/campaigns/${C}/pages/${id}/body`, writer(), { baseRev: rev, saveId: run.known(randomUUID()), doc: doc(paragraph(text(`Saved ${tag()}`)), secret), newLinks: {}, deleted: everySecret });
+    }
     const key = placeField(type);
     const placeHidden = placesHidden[i % placesHidden.length]!;
     if (key) placesSent.add(placeHidden);

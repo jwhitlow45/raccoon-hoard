@@ -167,3 +167,19 @@ test("a mention draws its page's cover before the name, decorative and from the 
   const none = renderToStaticMarkup(createElement("div", null, bodyElements(body, { links: { ...links, [A]: { ...links[A]!, cover: null } }, campaignId: "camp" })));
   assert.equal(none.includes("<img"), false, "a page with no cover draws nothing before its name");
 });
+
+test("a secret draws in its frame with its label for a DM and a chosen reader, and as ordinary text for a reader of the party's (docs/design/m4-audiences.md, D-261206-21)", () => {
+  const S1 = "11111111-1111-4111-8111-111111111111";
+  const body = doc(p(text("open")), { type: "secret", attrs: { id: S1 }, content: [p(text("hidden"))] });
+  const drawn = (secret: Record<string, unknown> | null) =>
+    renderToStaticMarkup(createElement("div", null, bodyElements(body, { links: {}, campaignId: "c", secrets: secret === null ? [] : [{ id: S1, at: 1, body: {}, updatedAt: "", ...secret }] })));
+  assert.equal(drawn({}), '<div><p>open</p><div class="hoard-secret hoard-secret-plain"><p>hidden</p></div></div>', "read as the party does: its blocks alone");
+  const shared = drawn({ you: true });
+  assert.match(shared, /aria-label="Secret: Shared with you"/);
+  assert.match(shared, /<p>Shared with you<\/p><div class="hoard-secret-content"><p>hidden<\/p><\/div>/);
+  assert.match(shared, /dashed/);
+  assert.match(drawn({ audience: "dms", readers: [] }), /aria-label="Secret: Only you"/);
+  assert.match(drawn({ audience: "party", readers: [] }), /aria-label="Secret: The party sees this"/);
+  assert.match(drawn({ audience: "chosen", readers: [{ id: "b", displayName: "Bree" }] }), /aria-label="Secret: Shared with Bree"/);
+  assert.match(drawn(null), /aria-label="Secret: Only you"/, "a secret the answer does not carry is one the DM just made");
+});

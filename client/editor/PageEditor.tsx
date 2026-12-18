@@ -1,5 +1,6 @@
 import type { Editor } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import type { Transaction } from "@tiptap/pm/state";
 import { EditorContent, useEditor } from "@tiptap/react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { editorExtensions } from "#shared/editor/extensions.ts";
@@ -11,6 +12,9 @@ import { LinkPreviewCard } from "../components/LinkPreview.tsx";
 import { EDIT_FIXES, loadsShownBody, type Halt, type SaveOutcome, type SaveRequest } from "../lib/autosave.ts";
 import { onConnection, useOnline } from "../lib/connection.ts";
 import { copyForgotten, device } from "../lib/device.ts";
+import { dmAnswer } from "../lib/fence.ts";
+import { SecretDeletes } from "../lib/secretDeletes.ts";
+import { SECRET_WORDS } from "../lib/secretWords.ts";
 import type { Edits, KeptField } from "../lib/deviceStore.ts";
 import { fencedAsk, fenceNow, stands, type Fence } from "../lib/fence.ts";
 import { Hold } from "../lib/hold.ts";
@@ -43,13 +47,16 @@ import { ImageFacts } from "./imageFacts.ts";
 import { editsNow, imageKit, leaveWords, takeWords, useImageQueue, useStopWhenNotEditing, type SurfaceImages } from "./imageKit.ts";
 import { imageExtension } from "./imageNode.tsx";
 import { MentionMenuView } from "./MentionMenuView.tsx";
-import { LinkView } from "./linkView.ts";
+import { LinkView, type ShownTarget } from "./linkView.ts";
 import { linkExtensions, MentionMenuStore, unlinkInEditor, type LinkActions } from "./pageLinks.ts";
 import { locksSupported, PageLock, pageLockName } from "./pageLock.ts";
 import { HoardEditor } from "./plugins.ts";
 import { PageSession, type SessionView } from "./session.ts";
 import { SlashMenu, SlashStore } from "./slash.ts";
 import { SlashMenuView } from "./SlashMenuView.tsx";
+import { SecretFacts } from "./secretFacts.ts";
+import { secretExtension } from "./secretNode.tsx";
+import { addSecret, afterCursor, deleteSecret, linkHandles, makeSecret, restoreSecret, roomForSecret, SecretRules, type RemovedSecret } from "./secrets.ts";
 
 /*
  * A page's body (docs/design/m3-pages.md, sections 5.4 and 5.5, Appendix
@@ -158,6 +165,12 @@ export type PageEditorProps = {
   trashLine?: (shown: boolean) => void;
   /** The page screen's upload for this page, or null where this tab adds no image, as while it previews (docs/design/m4b-images.md, section 5.6). */
   images?: ImageCalls | null;
+  /**
+   * Told when this editor let go of unsaved text of a DM page because the
+   * account is no DM here any more, so the page screen says so
+   * (docs/design/m4-audiences.md, section 5.7, D-261206-42).
+   */
+  formerDm?: () => void;
 };
 
 /** Why text kept as an editor closed was not saved: the refusal of its last save, or the line it already showed, or words that say to reload. */
@@ -172,7 +185,7 @@ function copyHeld(pageId: string): boolean {
   return account !== null && readCopy(account, pageId) !== null;
 }
 
-export default function PageEditor({ page: latest, campaignId, canEdit, readOnly, narrow, store, read, saveBody, beforeClose, onStatus, campaignMoved, keepKey, copies = true, keep, calls, canCreate, audience, restore = null, trashLine, images = null }: PageEditorProps) {
+export default function PageEditor({ page: latest, campaignId, canEdit, readOnly, narrow, store, read, saveBody, beforeClose, onStatus, campaignMoved, keepKey, copies = true, keep, calls, canCreate, audience, restore = null, trashLine, images = null, formerDm: toldFormerDm }: PageEditorProps) {
   // The sign-in this editor opened under: what it keeps is that sign-in's, and nothing of it outlives it (M3C-ASTRA-08).
   const [signIn] = useState(sessionGeneration);
   // The page's link map and the links made here, which every view of a link reads (section 5.7), and its previews (section 5.8).
@@ -193,12 +206,25 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   // The facts of the images the page shows, from its reads, its saves' answers and each upload's (docs/design/m4b-images.md, section 5.3).
   const [facts] = useState(() => new ImageFacts(latest.images));
   useEffect(() => facts.set(latest.images), [latest.images]);
+  // Each secret's audience as the page's answer names it, which its frame shows, and the page's own (docs/design/m4-audiences.md, section 5.9).
+  const [secretFacts] = useState(() => new SecretFacts(latest.secrets ?? [], latest.audience));
+  useEffect(() => secretFacts.set(latest.secrets ?? [], latest.audience), [latest.secrets, latest.audience]);
+  // The secrets Delete secret deleted that no stored save named yet, which every save names in `deleted` (client/lib/secretDeletes.ts).
+  const [deletes] = useState(() => new SecretDeletes());
+  // A DM page, one with no owner, holds secrets, and its copy on this device is marked as a DM page's (D-261206-42).
+  const dmPage = latest.audience.kind !== "author";
+  // A DM page read by an account that is no DM here: whatever this tab or device kept of it unsaved was a DM's
+  // document, which can hold secrets this account no longer reads, so none of it shows and the copy goes
+  // (section 5.7, D-261206-42). A preview reads as its viewer, and keeps nothing of the DM's here (OPUS-27).
+  const formerDm = copies && dmPage && !dmAnswer(latest);
+  const formerDmRef = useRef(formerDm);
+  formerDmRef.current = formerDm;
   // One object while its parts stay, so the link field's menu, made from it, lives across renders.
   const barLinks = useMemo(() => ({ view: linkView, calls, canCreate, audience, open: openPage(campaignId) }), [calls, canCreate, audience, campaignId]);
   // Text the page's last editor in this tab could not save opens here again, read only with the line that says why,
   // as after a change of role or archive, whose check closes the editor (M3C-ASTRA-01). The page's copy on the
   // device keeps that text across reloads too, and when this tab takes the page up again the copy is what it sends.
-  const [restored] = useState(() => peekKept(keepKey, signIn));
+  const [restored] = useState(() => (formerDm ? null : peekKept(keepKey, signIn)));
   const [current, setCurrent] = useState(() => ({ page: restored ? { ...latest, body: restored.doc } : latest, generation: 0 }));
   // A refusal that means the campaign or the role changed shows the campaign as it is now. The page reads itself
   // again too, and shows read only, so the line that says why stays over the text that wasn't saved. Whether the
@@ -273,6 +299,8 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     // The links the copy's edits made wait for the save that names their targets, as they did in the tab that wrote it.
     const edits = taken?.edits ?? null;
     for (const [handle, pageId] of Object.entries({ ...(edits?.pending?.newLinks ?? {}), ...(edits?.newLinks ?? {}) })) linkView.made(handle, pageId, null);
+    // So do the secrets they deleted: every save from here names them until one that does is stored.
+    for (const id of [...(edits?.pending?.deleted ?? []), ...(edits?.deleted ?? [])]) deletes.add(id);
     const body = copyBody(taken?.edits ?? null);
     if (body !== null) setCurrent((c) => ({ page: { ...c.page, body }, generation: c.generation + 1 }));
     setKept(taken?.edits?.kept ?? []);
@@ -375,6 +403,10 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     const stop = onKept(keepKey, signIn, (entry) => {
       // Text kept as another editor of the page closed, after this one opened, shows here unless this one has its own.
       if (sessionRef.current && !sessionRef.current.settled()) return;
+      if (formerDmRef.current) {
+        dropKept(keepKey, signIn);
+        return;
+      }
       keptBase.current = entry.baseRev;
       setCurrent((c) => ({ page: { ...c.page, body: entry.doc }, generation: c.generation + 1 }));
       setStoppedKept(copyHeld(latest.id));
@@ -460,7 +492,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       carried = previous.carry();
       previous.end();
     }
-    const opened = openCopy(taken, surface, { rev, doc: stored }, serverBody.current, campaignId, () => titleRef.current, carried, linkView, {
+    const opened = openCopy(taken, surface, { rev, doc: stored }, serverBody.current, campaignId, () => titleRef.current, carried, linkView, { deletes, dm: dmPage }, {
       stopped: (why) => {
         if (why === "ended") device().epochs.heard();
         made?.end();
@@ -496,9 +528,11 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       send: saveBody,
       copy: opened.copy,
       newLinks: (doc) => linkView.newLinks(doc),
+      deleted: (doc) => deletes.deleted(doc),
       saved: (req, answer) => {
         const links = (answer as { links?: unknown } | undefined)?.links;
         linkView.acknowledged(req.newLinks, typeof links === "object" && links !== null ? (links as LinkMap) : null);
+        deletes.acknowledged(req.deleted);
         const shown = (answer as { images?: unknown } | undefined)?.images;
         if (Array.isArray(shown)) facts.set(shown);
       },
@@ -560,8 +594,26 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   // A page shown read only that keeps a copy says so, with its text to copy or discard.
   useEffect(() => {
     const account = accountId();
-    setReadCopy(canEdit || account === null || !copies ? null : readCopy(account, latest.id));
-  }, [canEdit, latest.id, copies]);
+    setReadCopy(canEdit || account === null || !copies || formerDm ? null : readCopy(account, latest.id));
+  }, [canEdit, latest.id, copies, formerDm]);
+
+  // An account that is no DM here any more keeps nothing it held unsaved of a DM page in sight: text kept in the tab, a
+  // session's stopped text, or the device's copy, which the page's read deletes (D-261206-42). The page screen says so.
+  useEffect(() => {
+    if (!formerDm) return;
+    const account = accountId();
+    const kept = peekKept(keepKey, signIn) !== null || stopped !== null || readCopyEdits !== null || (account !== null && readCopy(account, latest.id) !== null);
+    if (!kept) return;
+    dropKept(keepKey, signIn);
+    setReadCopy(null);
+    setStopped(null);
+    keptBase.current = null;
+    serverBody.current = latest.body;
+    // The text on screen may be the DM's document a stop kept, so the page as this account reads it now takes its place.
+    setCurrent((c) => ({ page: latest, generation: c.generation + 1 }));
+    copyForgotten(latest.id, "former_dm");
+    toldFormerDm?.();
+  }, [formerDm, stopped, readCopyEdits, latest]);
 
   // A newer body the page screen read, as it does when the tab is shown again, loads here, so a laptop left open meets
   // no conflict at its first keystroke. While the lock changes hands, Edit here reads and loads the page itself.
@@ -687,6 +739,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       links={barLinks}
       previews={previews}
       images={{ facts, calls: images, campaignId, budget: latest.audience.kind === "author" ? (accountId() ?? "") : "dms" }}
+      secrets={{ facts: secretFacts, deletes, writes: dmPage }}
       type={latest.type}
       dropField={readOnlyCopy === null ? (key) => {
         copyRef.current?.dropKept(key);
@@ -771,6 +824,7 @@ function openCopy(
   title: () => string,
   carried: Carried | undefined,
   links: LinkView,
+  page: { deletes: SecretDeletes; dm: boolean },
   hooks: { stopped: (why: "ended" | "taken" | "gone") => void; changed: () => void },
 ): { copy: PageCopy<ProseMirrorNode> | null; rev: number; resume: { pending: SaveRequest; pendingDoc: ProseMirrorNode } | { pending: null; unsaved: true } | null } {
   if (taken === null) return { copy: null, rev: start.rev, resume: null };
@@ -790,6 +844,8 @@ function openCopy(
       same: (a, b) => a.eq(b),
       json: (d) => d.toJSON() as BodyJson,
       newLinks: (body) => links.newLinks(body),
+      deleted: (body) => page.deletes.deleted(body),
+      dm: page.dm,
       schedule: (run, ms) => {
         const timer = setTimeout(run, ms);
         return () => clearTimeout(timer);
@@ -836,13 +892,29 @@ function openPage(campaignId: string): (pageId: string) => void {
   };
 }
 
+const keepFocus = (event: { preventDefault: () => void }) => event.preventDefault();
+
+/** A link of a deleted secret: its target page, and what showed for it, so **Undo** links it again. */
+type LinkBack = { pageId: string; target: ShownTarget | null };
+
+/** What **Delete secret** took away, for its **Undo**: the secret, and its links' targets when it went. */
+type Deleted = { secret: RemovedSecret; targets: Map<string, LinkBack> };
+
 /** The editor itself, made again with a new history whenever the page's body is loaded again. */
+/**
+ * What an editor needs of a page's secrets (docs/design/m4-audiences.md,
+ * section 5.9): their facts, the deletions every save names, and whether
+ * the page holds secrets at all, a DM page, one with no owner.
+ */
+type SurfaceSecrets = { facts: SecretFacts; deletes: SecretDeletes; writes: boolean };
+
 function EditorSurface({
   body,
   editable,
   links,
   previews,
   images,
+  secrets,
   narrow,
   session,
   notice,
@@ -869,6 +941,7 @@ function EditorSurface({
   previews: LinkPreviews;
   /** The page's images: their facts, its upload, or null where this tab adds none, its campaign and its budget. */
   images: SurfaceImages;
+  secrets: SurfaceSecrets;
   narrow: boolean;
   session: PageSession | null;
   notice: ReactNode;
@@ -942,6 +1015,10 @@ function EditorSurface({
   }, []);
   const imagesRef = useRef(images);
   imagesRef.current = images;
+  // A secret Delete secret took away, for its Undo, until that or another deletion (Appendix C: "Secret deleted.").
+  const [removed, setRemoved] = useState<Deleted | null>(null);
+  const secretsRef = useRef(secrets);
+  secretsRef.current = secrets;
   const editorRef = useRef<Editor | null>(null);
   const editingRef = useRef(false);
   editingRef.current = editable && session !== null;
@@ -977,14 +1054,73 @@ function EditorSurface({
     setBarBelow(covered.bottom);
   }, []);
 
+  // The secrets' steps (client/editor/secrets.ts), each dispatched on the editor that shows the page now, on a DM page alone.
+  const secretSteps = useMemo(() => {
+    const live = () => {
+      const e = editorRef.current;
+      return e === null || e.isDestroyed || !editingRef.current || !secretsRef.current.writes ? null : e;
+    };
+    /** Runs a step that adds a secret, or says the page holds 100 already. */
+    const adding = (make: (e: Editor) => Transaction | null) => {
+      const e = live();
+      if (e === null) return;
+      if (!roomForSecret(e.state.doc)) return say(SECRET_WORDS.tooMany);
+      const tr = make(e);
+      if (tr === null) return;
+      e.view.dispatch(tr);
+      e.view.focus();
+    };
+    return {
+      atEnd: () => adding((e) => addSecret(e.state, e.state.doc.childCount, crypto.randomUUID())),
+      afterCursor: () => adding((e) => addSecret(e.state, afterCursor(e.state), crypto.randomUUID())),
+      make: () => adding((e) => makeSecret(e.state, crypto.randomUUID())),
+      remove: (id: string) => {
+        const e = live();
+        if (e === null) return;
+        const done = deleteSecret(e.state, id);
+        if (done === null) return;
+        // Each link's target as it is now: the save that deletes the secret takes its links from the page's map.
+        const view = linksRef.current.view;
+        const targets = new Map<string, LinkBack>();
+        for (const handle of linkHandles(done.removed.content)) {
+          const pageId = view.pageOf(handle);
+          if (pageId !== null) targets.set(handle, { pageId, target: view.resolve(handle) });
+        }
+        e.view.dispatch(done.tr);
+        secretsRef.current.deletes.add(id);
+        setRemoved({ secret: done.removed, targets });
+      },
+      undo: ({ secret, targets }: Deleted) => {
+        const e = live();
+        if (e === null) return;
+        if (!roomForSecret(e.state.doc)) return say(SECRET_WORDS.tooMany);
+        const back = restoreSecret(e.state, secret, crypto.randomUUID());
+        if (back === null) return;
+        // Each link comes back as a new link, its target sent in the next save's newLinks as a paste's is (OPUS-19). A
+        // link whose target this editor could not name comes back as the dead link it was.
+        const view = linksRef.current.view;
+        for (const [old, handle] of back.renewed) {
+          const was = targets.get(old);
+          if (was !== undefined) view.made(handle, was.pageId, was.target);
+        }
+        e.view.dispatch(back.tr);
+        setRemoved(null);
+      },
+    };
+  }, []);
+  const secretView = useMemo(() => secretExtension({ facts: secrets.facts, remove: (id) => secretSteps.remove(id) }), []);
+
   const editor = useEditor(
     {
       // The shared mention and page link give way to the client's, which hold the same schema with their views and menus.
       // The shared image gives way to the client's, which holds the same schema with its view, its paste rule and its copy.
+      // So does the shared secret, to the client's with its frame and its menu (docs/design/m4-audiences.md, section 5.9).
       extensions: [
-        ...editorExtensions.filter((e) => e.name !== "pageMention" && e.name !== "pageLink" && e.name !== "image"),
+        ...editorExtensions.filter((e) => e.name !== "pageMention" && e.name !== "pageLink" && e.name !== "image" && e.name !== "secret"),
         ...linkKit,
         imageExtension(kit.deps),
+        secretView,
+        SecretRules,
         ImageAdding,
         HoardEditor.configure({ onNote: (words: string | null) => setSaid(words), images: kit.editorImages }),
         SlashMenu.configure({
@@ -993,6 +1129,8 @@ function EditorSurface({
             if (!navigator.onLine) setSaid(IMAGE_WORDS.offline);
             else if (imagesRef.current.calls !== null) setAddOpen(true);
           },
+          secrets: () => secretsRef.current.writes,
+          secret: () => secretSteps.afterCursor(),
         }),
       ],
       content: startingContent(body),
@@ -1188,16 +1326,28 @@ function EditorSurface({
           {busy ? IMAGE_WORDS.busyRetrying : said}
         </p>
       )}
-      {editable && <FormattingBar editor={editor} narrow={narrow} focused={focused} links={links} image={barImage} cover={coverBy} />}
+      {removed !== null && editable && (
+        <Line tone="quiet" actions={<Button onClick={() => secretSteps.undo(removed)}>{SECRET_WORDS.undo}</Button>}>
+          {SECRET_WORDS.deleted}
+        </Line>
+      )}
+      {editable && <FormattingBar editor={editor} narrow={narrow} focused={focused} links={links} image={barImage} secret={secrets.writes ? { make: secretSteps.make } : null} cover={coverBy} />}
       <div role="region" aria-label="Page text" style={{ minHeight: 96, color: color.text, lineHeight: leading.body, paddingBottom: editable ? barBelow : 0 }}>
         <EditorContent editor={editor} />
       </div>
       {editable && (
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: space(3), color: color.textMuted, fontSize: font.small }}>
           <span style={{ flex: "1 1 200px", lineHeight: leading.body }}>{EDITOR_WORDS.hint(touchScreen)}</span>
-          <Button onClick={() => addTextAtEnd(editor)} style={{ minHeight: touch }}>
+          {/* Each keeps the editor's focus as it is pressed. On a phone the editor losing it moves the bar from above the
+              keyboard into the page, and this row with it, so the press's click would land where the button no longer is. */}
+          <Button onMouseDown={keepFocus} onClick={() => addTextAtEnd(editor)} style={{ minHeight: touch }}>
             {EDITOR_WORDS.addText}
           </Button>
+          {secrets.writes && (
+            <Button onMouseDown={keepFocus} onClick={secretSteps.atEnd} style={{ minHeight: touch }}>
+              {SECRET_WORDS.addSecret}
+            </Button>
+          )}
         </div>
       )}
       {editable && <SlashMenuView store={slash} />}

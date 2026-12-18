@@ -1,4 +1,4 @@
-import { checkBody, type BodyJson } from "#shared/editor/check.ts";
+import { checkDocument, type BodyJson } from "#shared/editor/check.ts";
 import { unlinkHandles } from "#shared/editor/handles.ts";
 import type { Page } from "#shared/pages.ts";
 import { OTHER_NAMES } from "#shared/pageTypes.ts";
@@ -6,6 +6,7 @@ import { ApiError } from "./api.ts";
 import type { SaveRequest } from "./autosave.ts";
 import { changedNames, holdsEdits, keptValue, mergeNames, NAMES_MAX, ownEdits, propertiesInput, waitsOnPerson, withSent, type CopyProps, type DeviceStore, type Edits, type Guard, type KeptField } from "./deviceStore.ts";
 import type { EpochKeeper } from "./epoch.ts";
+import { dmAnswer } from "./fence.ts";
 import { unlinkedWords } from "./linkWords.ts";
 import { keptLabel, keptNames, stuckBy, withKept } from "./pageCopy.ts";
 import { PAGE_WORDS } from "./pageWords.ts";
@@ -59,7 +60,14 @@ export type SenderDeps = {
   signedOut: () => void;
   /** A page answered `404` and its copy, holding unsaved edits, went, so the page screen says so when it shows the page. */
   gone?: (page: string) => void;
+  /**
+   * A DM page's copy went because the account is no DM of its campaign
+   * any more (docs/design/m4-audiences.md, section 5.7, D-261206-42), so
+   * the page screen says so when it shows the page.
+   */
+  formerDm?: (page: string) => void;
 };
+
 
 /** What one copy's send came to: go on to the next copy, or stop the run, as offline or once the sign-in ended. */
 type Next = "next" | "stop";
@@ -150,6 +158,17 @@ export class CopySender {
   }
 
   /**
+   * A DM page's copy, whatever it holds, once the account is no DM there:
+   * text another DM moved into a secret after the copy was made carries no
+   * mark of it, so the copy cannot be sent or kept read only
+   * (D-261206-42). The page screen hears of it.
+   */
+  async #forgetFormerDm(guard: Guard): Promise<void> {
+    if (this.#deps.account() !== guard.account) return;
+    if (await this.#deps.store.forget(guard.account, guard.epoch, { page: guard.page })) this.#deps.formerDm?.(guard.page);
+  }
+
+  /**
    * Writes the copy, answering whether the run still holds it. A write the
    * device refuses stops the copy as it was, so nothing goes that it does
    * not record first. Its properties stay as stored, which a page screen
@@ -202,6 +221,11 @@ export class CopySender {
     } catch (err) {
       return this.#unread(guard, err);
     }
+    // The sender's reads never preview, so an answer not made for a DM says the account is no DM here any more.
+    if (edits.dm === true && !dmAnswer(page)) {
+      await this.#forgetFormerDm(guard);
+      return "next";
+    }
     if (!page.canEdit) {
       // A role that no longer writes, an archived campaign or the trash: the copy waits, and its page says why.
       await this.#write(guard, { ...edits, stuck: page.trashed ? "trashed" : "read_only" });
@@ -215,14 +239,15 @@ export class CopySender {
     // A save that meets `link_refused` comes back as the body since, its refused links plain text, and goes once more.
     // Each try turns at least one link into text, so the bound only stops a server that refuses without end.
     for (let tries = 0; edits.body !== null; tries++) {
-      const checked = checkBody(edits.body);
+      const checked = checkDocument(edits.body);
       if (!checked.ok || tries >= LINK_TRIES) {
         await this.#write(guard, { ...edits, stuck: "refused" });
         return "next";
       }
-      // The body goes as a save of its own, recorded as the pending save before it goes.
+      // The body goes as a save of its own, recorded as the pending save before it goes, with the secrets it deletes.
       const req: SaveRequest = { baseRev: edits.ackRev, saveId: this.#deps.newId(), doc: checked.doc, newLinks: edits.newLinks };
-      edits = { ...edits, pending: req, body: null, newLinks: {} };
+      if (edits.deleted !== undefined && edits.deleted.length > 0) req.deleted = edits.deleted;
+      edits = withoutDeleted({ ...edits, pending: req, body: null, newLinks: {} });
       if (!(await this.#write(guard, edits))) return "next";
       const sent = await this.#sendBody(guard, held, edits, req);
       if (sent.next !== null) return sent.next;
@@ -285,12 +310,17 @@ export class CopySender {
         return { next: "stop", edits };
       case "conflict": {
         // The copy stays, its edits as the body since, until the person opens the page and chooses.
-        await this.#write(guard, { ...edits, pending: null, body: edits.body ?? (req.doc as BodyJson), newLinks: edits.body === null ? req.newLinks : edits.newLinks, stuck: "conflict" });
+        await this.#write(guard, backToBody(edits, req, "conflict"));
         return { next: "next", edits };
       }
       case "refused": {
         if (outcome.code === "not_found") {
           await this.#forget(guard);
+          return { next: "next", edits };
+        }
+        // A DM page that answers read only has no DM writing it here any more: no other O writes a page with no owner.
+        if (outcome.code === "read_only" && edits.dm === true) {
+          await this.#forgetFormerDm(guard);
           return { next: "next", edits };
         }
         const refused = outcome.code === "link_refused" ? outcome.detail.links : undefined;
@@ -299,7 +329,7 @@ export class CopySender {
           return (await this.#write(guard, next)) ? { next: null, edits: next } : { next: "next", edits: next };
         }
         // The refused save's new links stay with its body when no body since replaced it, as the conflict path keeps them.
-        await this.#write(guard, { ...edits, pending: null, body: edits.body ?? (req.doc as BodyJson), newLinks: edits.body === null ? req.newLinks : edits.newLinks, stuck: stuckBy(outcome.code) });
+        await this.#write(guard, backToBody(edits, req, stuckBy(outcome.code)));
         return { next: "next", edits };
       }
     }
@@ -362,6 +392,10 @@ export class CopySender {
         if (!(err instanceof ApiError)) return { next: this.#stopFor(err), edits: current };
         if (err.code === "not_found") {
           await this.#forget(guard);
+          return { next: "next", edits: current };
+        }
+        if (err.code === "read_only" && current.dm === true) {
+          await this.#forgetFormerDm(guard);
           return { next: "next", edits: current };
         }
         if (err.code === "no_session") {
@@ -508,6 +542,26 @@ function sameValue(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+/** Edits without the secrets a body deletes, once that body went as the pending save, which carries them. */
+function withoutDeleted(edits: Edits): Edits {
+  const { deleted: _sent, ...rest } = edits;
+  return rest;
+}
+
+/**
+ * The copy after a save of it met a conflict or a refusal that leaves it
+ * for its page (`stuck`): its edits as the body since, the refused save's
+ * new links and deleted secrets staying with its body when no body since
+ * replaced it, or the body since's own, which name every deletion the
+ * pending save did and any made after.
+ */
+function backToBody(edits: Edits, req: SaveRequest, stuck: Edits["stuck"]): Edits {
+  const next: Edits = { ...withoutDeleted(edits), pending: null, body: edits.body ?? (req.doc as BodyJson), newLinks: edits.body === null ? req.newLinks : edits.newLinks, stuck };
+  const deleted = edits.body === null ? (req.deleted ?? []) : (edits.deleted ?? []);
+  if (deleted.length > 0) next.deleted = deleted;
+  return next;
+}
+
 /** How many times a background send turns refused links into text and sends again before it leaves the copy for its page. */
 const LINK_TRIES = 5;
 
@@ -523,7 +577,10 @@ export function unlinked(edits: Edits, req: SaveRequest, handles: ReadonlySet<st
   const words = [...new Set([...sent.words, ...since.words])];
   const lines = [...edits.lines, ...words.map(unlinkedWords).filter((line) => !edits.lines.includes(line))].slice(-MAX_LINES);
   const links = Object.fromEntries(Object.entries(edits.body === null ? req.newLinks : edits.newLinks).filter(([handle]) => !handles.has(handle)));
-  return { ...edits, pending: null, body: since.doc as BodyJson, newLinks: links, lines, stuck: null };
+  const next: Edits = { ...withoutDeleted(edits), pending: null, body: since.doc as BodyJson, newLinks: links, lines, stuck: null };
+  const deleted = edits.body === null ? (req.deleted ?? []) : (edits.deleted ?? []);
+  if (deleted.length > 0) next.deleted = deleted;
+  return next;
 }
 
 /** The most lines a copy keeps for its page's next opening, as the device's record bounds them. */

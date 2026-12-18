@@ -1,7 +1,7 @@
 import { createElement, Fragment, type MouseEvent, type ReactNode } from "react";
 import { outsideHref } from "#shared/editor/links.ts";
 import type { PageImage } from "#shared/images.ts";
-import type { LinkMap, LinkTarget } from "#shared/pages.ts";
+import type { LinkMap, LinkTarget, PageSecret } from "#shared/pages.ts";
 import { previewQuery } from "../lib/imageAddress.ts";
 import { navigate } from "../lib/navigation.ts";
 import { pagePath } from "../lib/router.ts";
@@ -9,6 +9,8 @@ import { markOf } from "../lib/pageWords.ts";
 import { BodyImage } from "./bodyImage.ts";
 import { MentionCover } from "./coverAvatar.ts";
 import { markIconElement } from "./markIcons.ts";
+import { secretBox } from "./secretBox.ts";
+import { SECRET_WORDS, secretLabel, type SecretLabel } from "../lib/secretWords.ts";
 
 /*
  * A page's body drawn as the editor draws it, without TipTap
@@ -33,7 +35,7 @@ import { markIconElement } from "./markIcons.ts";
  */
 
 /** Every node type this draws, which are the schema's (`bodyElements.test.ts` holds them to it). */
-export const DRAWN_NODES = ["doc", "paragraph", "text", "hardBreak", "heading", "blockquote", "bulletList", "orderedList", "listItem", "taskList", "taskItem", "horizontalRule", "table", "tableRow", "tableHeader", "tableCell", "pageMention", "image"] as const;
+export const DRAWN_NODES = ["doc", "paragraph", "text", "hardBreak", "heading", "blockquote", "bulletList", "orderedList", "listItem", "taskList", "taskItem", "horizontalRule", "table", "tableRow", "tableHeader", "tableCell", "pageMention", "image", "secret"] as const;
 
 /** The marks, outermost first, in the order ProseMirror nests them: the schema's order, since TipTap's link has the higher priority. */
 export const MARK_ORDER = ["link", "bold", "italic", "pageLink"] as const;
@@ -49,8 +51,13 @@ type MarkName = (typeof MARK_ORDER)[number];
 /** A mark as it draws: an outside link's address, or a page link's handle. */
 type Mark = { type: MarkName; href: string | null; handle?: string };
 
-/** How a body's links and images draw: the targets its reader may read, their pages' paths in the app, and its images' facts. */
-export type BodyLinks = { links: LinkMap; campaignId: string; images?: readonly PageImage[] };
+/**
+ * How a body's links, images and secrets draw: the targets its reader may
+ * read, their pages' paths in the app, its images' facts, and each
+ * secret's audience as the page's answer names it to its reader, with the
+ * label's row PageBody.tsx draws for it, or its words alone.
+ */
+export type BodyLinks = { links: LinkMap; campaignId: string; images?: readonly PageImage[]; secrets?: readonly PageSecret[]; secretHead?: (label: SecretLabel) => ReactNode };
 
 /**
  * The links of the body being drawn. Drawing is synchronous, so the one
@@ -182,9 +189,29 @@ function block(node: Json, key: number, depth: number): ReactNode {
       return table(node, key, depth);
     case "image":
       return image(node, key);
+    case "secret":
+      return secret(node, key, depth);
     default:
       return null;
   }
+}
+
+/**
+ * A secret in its frame with its label, as the editor's view draws it for
+ * a reader (client/editor/secretNode.tsx), or its blocks alone where its
+ * reader reads it as the party does (docs/design/m4-audiences.md, section
+ * 5.9, D-261206-21). Only a DM's document holds one at the top level, and
+ * a secret's blocks stand at the depth a body's do.
+ */
+function secret(node: Json, key: number, depth: number): ReactNode {
+  const id = attrOf(node, "id");
+  const facts = typeof id === "string" ? drawing?.secrets?.find((s) => s.id === id) : undefined;
+  const label = secretLabel(facts);
+  const inner = blocks(childrenOf(node), depth);
+  if (label === null) return createElement("div", { key, className: "hoard-secret hoard-secret-plain" }, inner);
+  const head = drawing?.secretHead?.(label) ?? createElement("p", null, label.words);
+  // The blocks stand in an element of their own, as the editor's view holds them in TipTap's, so both space them alike.
+  return createElement("div", { key, className: "hoard-secret", role: "group", "aria-label": `${SECRET_WORDS.secret}: ${label.words}`, style: secretBox(label) }, createElement(Fragment, { key: "head" }, head), createElement("div", { key: "blocks", className: "hoard-secret-content" }, ...inner));
 }
 
 /** An image, from the page's facts of it, or nothing when its ID is no string or no campaign is known. */

@@ -46,21 +46,24 @@ function rectOf(props: SuggestionProps<BlockItem, BlockItem>): { left: number; t
   return rect ? { left: rect.left, top: rect.top, bottom: rect.bottom } : { left: 0, top: 0, bottom: 0 };
 }
 
-/** Deletes the slash and what was typed after it, then makes the block, or for Image opens **Add an image**. */
-function choose(editor: Editor, range: Range, item: BlockItem, image: () => void): void {
+/** Deletes the slash and what was typed after it, then makes the block, or for Image opens **Add an image**, and for Secret adds one. */
+function choose(editor: Editor, range: Range, item: BlockItem, image: () => void, secret: () => void): void {
   editor.chain().focus().deleteRange(range).run();
   if (item.key === "image") image();
+  else if (item.key === "secret") secret();
   else makeBlock(editor, item);
 }
 
-export const SlashMenu = Extension.create<{ store: SlashStore; image: () => void }>({
+export const SlashMenu = Extension.create<{ store: SlashStore; image: () => void; secrets: () => boolean; secret: () => void }>({
   name: "hoardSlash",
   addOptions() {
-    return { store: new SlashStore(), image: () => undefined };
+    return { store: new SlashStore(), image: () => undefined, secrets: () => false, secret: () => undefined };
   },
   addProseMirrorPlugins() {
     const store = this.options.store;
     const image = () => this.options.image();
+    const secret = () => this.options.secret();
+    const secrets = () => this.options.secrets();
     return [
       Suggestion<BlockItem, BlockItem>({
         pluginKey: new PluginKey("hoardSlash"),
@@ -68,8 +71,8 @@ export const SlashMenu = Extension.create<{ store: SlashStore; image: () => void
         char: "/",
         allowedPrefixes: [" ", " "],
         allow: ({ editor }) => editor.isEditable,
-        items: ({ query }) => matchingBlocks(query),
-        command: ({ editor, range, props }) => choose(editor, range, props, image),
+        items: ({ query }) => matchingBlocks(query, secrets()),
+        command: ({ editor, range, props }) => choose(editor, range, props, image, secret),
         render: () => {
           const open = (props: SuggestionProps<BlockItem, BlockItem>, keep: boolean) => {
             const before = store.get();

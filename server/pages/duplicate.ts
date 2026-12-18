@@ -1,15 +1,17 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyBaseLogger } from "fastify";
 import { CAMPAIGN_NAME_MAX } from "#shared/campaigns.ts";
+import type { BodyJson } from "#shared/editor/check.ts";
 import { pageTitle, SENTENCES_MAX_BYTES, type MadeAudience } from "#shared/pages.ts";
 import { fieldOf, PAGE_TYPES } from "#shared/pageTypes.ts";
 import { enforceNamed, HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
-import { insertCover, insertUses, lockImages } from "./images.ts";
-import { LinksMoved } from "./links.ts";
+import { insertCover, insertUses, lockImages, type SourceUse } from "./images.ts";
+import { documentSentences, LinksMoved } from "./links.ts";
 import { checkCap, DAY, insertNewPage, lockCap, newPagesKey, storeBytes, type PageDeps } from "./pages.ts";
 import { copySource, linkKey, WRITES_BY_ROLE, type PageCopySource } from "./project.ts";
-import { bodySentences, chargeSentences, fieldSentences, type Sentence } from "./sentences.ts";
+import { buildAnchors, documentSources, insertSecrets } from "./secrets.ts";
+import { chargeSentences, fieldSentences, type Sentence } from "./sentences.ts";
 import { lockWriter, refusedWrite, writerRole } from "./writer.ts";
 
 /*
@@ -25,7 +27,10 @@ import { lockWriter, refusedWrite, writerRole } from "./writer.ts";
  * and nothing else: no readers, no history and no detached links. A copy
  * is always of its source's budget, so it adds no image and its uses pass
  * the budget's rule as its source's did (docs/design/m4b-images.md,
- * section 5.7, D-261206-17). A link
+ * section 5.7, D-261206-17). Each secret is copied with a new ID at its
+ * place, only you, with its links and uses, and the copy's body gets its
+ * Yjs state and anchors as a save builds them, so no reveal is copied
+ * (docs/design/m4-audiences.md, section 5.6). A link
  * keeps its target only where the copier reads it, so a copy never points
  * at a page its maker cannot read, and a target deleted for good and one
  * hidden from the copier leave the same dead row.
@@ -88,11 +93,14 @@ export function renewHandles(doc: unknown, renewed: Map<string, string>, fresh: 
   return walk(doc);
 }
 
-/** A link row of the copy: where it sits, its new handle, the target it keeps or null, and its sentence. */
-export type CopiedLink = { part: string; handle: string; target: string | null; sentence: Sentence };
+/** A link row of the copy: where it sits, its new handle, the target it keeps or null, its sentence, and its secret's new ID or null. */
+export type CopiedLink = { part: string; handle: string; target: string | null; sentence: Sentence; secret: string | null };
 
-/** The copy's body, fields and link rows, built from what `copySource()` read. */
-export type PageCopy = { body: unknown; fields: Array<{ key: string; value: unknown; matchKeys: string[] | null }>; links: CopiedLink[] };
+/** A secret of the copy: its new ID, its place, its body with new handles, and the images it uses. */
+export type CopiedSecret = { id: string; at: number; place: number; body: unknown; images: string[] };
+
+/** The copy's body, fields, secrets and link rows, built from what `copySource()` read. */
+export type PageCopy = { body: unknown; fields: Array<{ key: string; value: unknown; matchKeys: string[] | null }>; links: CopiedLink[]; secrets: CopiedSecret[] };
 
 /**
  * Builds the copy from its source: the body and each pages field with a
@@ -103,7 +111,9 @@ export type PageCopy = { body: unknown; fields: Array<{ key: string; value: unkn
  * The sentences are what a save of the copy would store: the pages
  * fields' first, in the type's order, then the body's in document order,
  * charged against the page's 128 KiB (docs/design/m3-pages.md, section
- * 5.7), so the copy's first save rewrites none of them.
+ * 5.7), so the copy's first save rewrites none of them. Each secret gets a
+ * new ID, and its links are rows of that secret in the DM's document's
+ * order, as a save keeps them (docs/design/m4-audiences.md, section 5.9).
  */
 export function buildCopy(source: Omit<PageCopySource, "title" | "images" | "cover">, fresh: () => string = randomUUID): PageCopy {
   const targetOf = (part: string, old: string) => source.targets.get(linkKey(part, old)) ?? null;
@@ -118,7 +128,7 @@ export function buildCopy(source: Omit<PageCopySource, "title" | "images" | "cov
     const kept = entries.flatMap((e) => (e === null ? [] : [e]));
     const charged = chargeSentences(fieldSentences(field.label, kept.map((e) => e.text)), left);
     left = charged.left;
-    kept.forEach((e, i) => links.push({ part: f.key, handle: e.link, target: targetOf(f.key, e.old), sentence: charged.sentences[i]! }));
+    kept.forEach((e, i) => links.push({ part: f.key, handle: e.link, target: targetOf(f.key, e.old), sentence: charged.sentences[i]!, secret: null }));
     const value = (f.value as unknown[]).map((entry, i) => {
       const e = entries[i];
       return e ? { ...(entry as Record<string, unknown>), link: e.link } : entry;
@@ -127,11 +137,15 @@ export function buildCopy(source: Omit<PageCopySource, "title" | "images" | "cov
   });
   const renewed = new Map<string, string>();
   const body = renewHandles(source.body, renewed, fresh);
-  const found = bodySentences(body);
+  const secrets = source.secrets.map((s) => ({ id: fresh(), at: s.at, place: s.place, body: renewHandles(s.body, renewed, fresh), images: s.images }));
+  const found = documentSentences(documentSources(body as BodyJson, secrets));
   const charged = chargeSentences(found, left);
-  const sentences = new Map(found.map((l, i) => [l.handle, charged.sentences[i]!]));
-  for (const [old, handle] of renewed) links.push({ part: "body", handle, target: targetOf("body", old), sentence: sentences.get(handle) ?? { sentence: "", at: 0, len: 0 } });
-  return { body, fields, links };
+  const sentences = new Map(found.map((l, i) => [l.handle, { sentence: charged.sentences[i]!, secret: l.secret }]));
+  for (const [old, handle] of renewed) {
+    const at = sentences.get(handle);
+    links.push({ part: "body", handle, target: targetOf("body", old), sentence: at?.sentence ?? { sentence: "", at: 0, len: 0 }, secret: at?.secret ?? null });
+  }
+  return { body, fields, links, secrets };
 }
 
 /**
@@ -187,9 +201,17 @@ export async function duplicatePage(tx: Queryable, deps: PageDeps, actor: Actor,
     const put = await tx.query("insert into page_fields (campaign_id, page_id, key, value, match_keys) values ($1, $2, $3, $4, $5)", [actor.campaign, copyId, field.key, JSON.stringify(field.value), field.matchKeys]);
     if (put.rowCount !== 1) throw new Error("a copied field was not stored");
   }
+  if (copy.secrets.length > 0) {
+    // As a save of the copy would build them, so its first save and milestone 5 read the same state (D-261206-19).
+    const anchors = buildAnchors(copy.body as BodyJson, copy.secrets);
+    const kept = await tx.query("update pages set body_ydoc = $3 where campaign_id = $1 and id = $2", [actor.campaign, copyId, Buffer.from(anchors.state)]);
+    if (kept.rowCount !== 1) throw new Error("a copy's Yjs state was not stored");
+    await insertSecrets(tx, actor.campaign, copyId, copy.secrets, anchors.anchors);
+  }
   await insertCopiedLinks(tx, actor.campaign, copyId, copy.links);
-  await lockImages(tx, source.cover === null ? source.images : [...source.images, source.cover.image]);
-  await insertUses(tx, actor.campaign, copyId, source.images);
+  const uses: SourceUse[] = [...source.images.map((id) => ({ secret: null, id })), ...copy.secrets.flatMap((s) => s.images.map((id) => ({ secret: s.id, id })))];
+  await lockImages(tx, [...uses.map((u) => u.id), ...(source.cover === null ? [] : [source.cover.image])]);
+  await insertUses(tx, actor.campaign, copyId, uses);
   // The cover is a row of its own, so the copy keeps it once, whether its image is also in the body or not.
   if (source.cover !== null) await insertCover(tx, actor.campaign, copyId, source.cover);
   await storeBytes(tx, deps, actor.campaign, { id: copyId, ownerId, textBytes: 0 });
@@ -206,9 +228,9 @@ async function insertCopiedLinks(tx: Queryable, campaignId: string, copyId: stri
   if (links.length === 0) return;
   try {
     const { rowCount } = await tx.query(
-      `insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len)
-       select $2, v.id, $1, v.p, v.t, v.s, v.a, v.n
-         from (select u.id, u.p, u.t, u.s, u.a, u.n from unnest($3::uuid[], $4::text[], $5::uuid[], $6::text[], $7::int[], $8::int[]) as u (id, p, t, s, a, n)) v`,
+      `insert into page_links (source_page_id, id, campaign_id, source_part, source_secret, target_page_id, sentence, sentence_at, sentence_len)
+       select $2, v.id, $1, v.p, v.k, v.t, v.s, v.a, v.n
+         from (select u.id, u.p, u.k, u.t, u.s, u.a, u.n from unnest($3::uuid[], $4::text[], $5::uuid[], $6::text[], $7::int[], $8::int[], $9::uuid[]) as u (id, p, t, s, a, n, k)) v`,
       [
         campaignId,
         copyId,
@@ -218,6 +240,7 @@ async function insertCopiedLinks(tx: Queryable, campaignId: string, copyId: stri
         links.map((l) => l.sentence.sentence),
         links.map((l) => l.sentence.at),
         links.map((l) => l.sentence.len),
+        links.map((l) => l.secret),
       ],
     );
     if (rowCount !== links.length) throw new Error("a copy's links were not all stored");

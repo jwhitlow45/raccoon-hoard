@@ -1,5 +1,5 @@
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { checkBody } from "#shared/editor/check.ts";
+import { checkDocument } from "#shared/editor/check.ts";
 import { Autosave, type Halt, type Prepared, type SaveOutcome, type SaveRequest, type SaveStatus, type Temporary } from "../lib/autosave.ts";
 import type { CopyState, PageCopy } from "../lib/pageCopy.ts";
 import { saveFailure } from "../lib/saveOutcome.ts";
@@ -38,6 +38,8 @@ export type SessionOptions = {
   copy?: PageCopy<ProseMirrorNode> | null;
   /** The targets of the links this editor made that a body holds, for a save's `newLinks` (section 5.7). */
   newLinks?: (doc: unknown) => Record<string, string>;
+  /** The secrets **Delete secret** deleted that a body no longer holds and no stored save named yet, for a save's `deleted` (docs/design/m4-audiences.md, section 5.9). */
+  deleted?: (doc: unknown) => string[];
   /** A save the server stored, with its answer, so the links it made are the map's from then on (M3E-ASTRA-01). */
   saved?: (req: SaveRequest, answer: unknown) => void;
   /**
@@ -98,18 +100,16 @@ export class PageSession {
     return this.opts.now?.() ?? Date.now();
   }
 
-  /** `checkBody()` on the editor's document, keeping its size for the size note. */
+  /**
+   * `checkDocument()` on the editor's document, the public body and each
+   * secret checked on its own as the server checks them
+   * (docs/design/m4-audiences.md, section 5.9), keeping the public body's
+   * size for the size note.
+   */
   private prepare(doc: ProseMirrorNode): Prepared {
-    const checked = checkBody(doc.toJSON());
-    if (checked.ok) {
-      this.bytes = checked.bytes;
-      return { ok: true, doc: checked.doc, newLinks: this.opts.newLinks?.(checked.doc) ?? {} };
-    }
-    if (checked.problem === "too_big") {
-      this.bytes = checked.bytes;
-      return { ok: false, problem: "too_big", bytes: checked.bytes };
-    }
-    return { ok: false, problem: "invalid" };
+    return prepareDocument(doc.toJSON(), this.opts, (bytes) => {
+      this.bytes = bytes;
+    });
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -303,7 +303,7 @@ export class PageSession {
 
   /** Whether a save's body is the editor's document, both in the form the check gives them. */
   private carries(req: SaveRequest): boolean {
-    const checked = checkBody(this.doc.toJSON());
+    const checked = checkDocument(this.doc.toJSON());
     return checked.ok && JSON.stringify(checked.doc) === JSON.stringify(req.doc);
   }
 
@@ -369,5 +369,31 @@ export class PageSession {
     removeEventListener("offline", this.onOnline);
     document.removeEventListener("visibilitychange", this.onVisible);
     this.listeners.clear();
+  }
+}
+
+/**
+ * A document as a save sends it, or why it cannot go: `checkDocument()`
+ * on it, then its new links' targets and the secrets it deletes. `sized`
+ * hears the public body's size, or the size of the part past its bound,
+ * for the size note.
+ */
+export function prepareDocument(json: unknown, opts: { newLinks?: (doc: unknown) => Record<string, string>; deleted?: (doc: unknown) => string[] }, sized: (bytes: number) => void = () => undefined): Prepared {
+  const checked = checkDocument(json);
+  if (checked.ok) {
+    sized(checked.bodyBytes);
+    return { ok: true, doc: checked.doc, newLinks: opts.newLinks?.(checked.doc) ?? {}, deleted: opts.deleted?.(checked.doc) ?? [] };
+  }
+  switch (checked.problem) {
+    case "too_big":
+      if (checked.part === "body") {
+        sized(checked.bytes);
+        return { ok: false, problem: "too_big", bytes: checked.bytes };
+      }
+      return { ok: false, problem: "too_big", bytes: checked.bytes, part: checked.part };
+    case "too_many_secrets":
+      return { ok: false, problem: "too_many_secrets" };
+    case "invalid":
+      return { ok: false, problem: "invalid" };
   }
 }

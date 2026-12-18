@@ -151,11 +151,11 @@ export function cutAround(text: string, s: number, e: number, from: number, to: 
 /**
  * Every distinct link of a body in document order, with its own words and
  * its whole sentence, each block segmented once. A handle that shows twice
- * takes its first place.
+ * takes its first place, and one `seen` already holds, as a DM's
+ * document's earlier source does (server/pages/links.ts), takes none.
  */
-export function bodySentences(doc: unknown, segment: Segment = segmentSentences): BodyLink[] {
+export function bodySentences(doc: unknown, segment: Segment = segmentSentences, seen: Set<string> = new Set()): BodyLink[] {
   const out: BodyLink[] = [];
-  const seen = new Set<string>();
   for (const block of linkBlocks(doc)) out.push(...blockSentences(block, segment, seen));
   return out;
 }

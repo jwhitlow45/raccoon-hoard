@@ -240,6 +240,30 @@
   white-space: normal;
 }
 
+/* A secret's blocks stand apart as a body's do, inside its frame or, for a reader of the party's, with none
+   (docs/design/m4-audiences.md, section 5.9). The editor holds them in the element TipTap gives a node view's
+   content, and the read-only body right in the secret's own. */
+:is(.hoard-editor, .hoard-body) .hoard-secret [data-node-view-content-react] > * + *,
+:is(.hoard-editor, .hoard-body) .hoard-secret-content > * + *,
+:is(.hoard-editor, .hoard-body) .hoard-secret > * + * {
+  margin-top: 0.75em;
+}
+
+/* A framed secret's own element keeps white space as TipTap's wrapper of the editor's frame does, and its blocks keep
+   it as the body's do. The editor's content element would set pre-wrap on them, where ProseMirror's own is break-spaces. */
+.hoard-body .hoard-secret-content,
+.hoard-editor .hoard-secret [data-node-view-content-react] {
+  white-space: break-spaces !important;
+}
+
+/* A paragraph takes no space above it, so one after a framed secret would touch its border. The block after a
+   frame stands apart from it as the frame does from the block before. TipTap wraps the editor's frame in an element
+   of its own, named for the node. */
+.hoard-body > .hoard-secret:not(.hoard-secret-plain) + *,
+.hoard-editor > .node-secret:has(> .hoard-secret:not(.hoard-secret-plain)) + * {
+  margin-top: 0.75em;
+}
+
 /* The editor wraps an image's view in an element of TipTap's, which would
    take the space between blocks, so the image inside it takes it, as the
    read-only body's image does. The two margins collapse alike. */
@@ -248,6 +272,15 @@
 }
 
 .hoard-editor > * + .node-image > .hoard-image {
+  margin-top: 0.75em;
+}
+
+/* A secret's view too, so its frame takes the space as the read-only body's frame does. */
+.hoard-editor > .node-secret {
+  margin-top: 0;
+}
+
+.hoard-editor > * + .node-secret > .hoard-secret {
   margin-top: 0.75em;
 }
 

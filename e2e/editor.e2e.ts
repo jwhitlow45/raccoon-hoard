@@ -1848,10 +1848,26 @@ const EVERY_SHAPE = {
   ],
 };
 
-/** EVERY_SHAPE with an image after its quote, described, as the body route takes it once the image is the page's. */
+/**
+ * EVERY_SHAPE with an image after its quote, described, as the body route
+ * takes it once the image is the page's, and a secret after the image,
+ * framed for its DM (docs/design/m4-audiences.md, section 5.9).
+ */
 function everyShapeWith(image: string): typeof EVERY_SHAPE {
   const content: unknown[] = [...EVERY_SHAPE.content];
-  content.splice(content.length - 1, 0, { type: "image", attrs: { asset: image, alt: "The harbor at dusk" } });
+  content.splice(
+    content.length - 1,
+    0,
+    { type: "image", attrs: { asset: image, alt: "The harbor at dusk" } },
+    {
+      type: "secret",
+      attrs: { id: "3f1e2d4c-5b6a-4789-8a0b-1c2d3e4f5a6b" },
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "The keeper " }, { type: "text", marks: [{ type: "italic" }], text: "lies" }] },
+        { type: "bulletList", content: [{ type: "listItem", content: [{ type: "paragraph", content: [{ type: "text", text: "secret item" }] }] }] },
+      ],
+    },
+  );
   return { ...EVERY_SHAPE, content } as typeof EVERY_SHAPE;
 }
 
@@ -1882,9 +1898,10 @@ type Drawn = { tag?: string; text?: string; attrs?: Record<string, unknown>; sty
  * A body as drawn: each element's tag, the attributes that change what it
  * shows, its look and its box against the body's own, in order. What only
  * the editor's DOM holds for its own work is left out: Chrome's separator
- * image, the hidden span TipTap gives a checklist's box its name with, and
- * the wrapper TipTap puts around a React node view, an image's, whose
- * children stand in its place.
+ * image, the hidden span TipTap gives a checklist's box its name with, the
+ * wrappers TipTap puts around a React node view, an image's or a secret's,
+ * and around a secret's blocks, whose children stand in their place, and a
+ * secret's menu, which only a DM's editor holds.
  */
 async function drawnBody(page: Page, selector: string): Promise<{ width: number; tree: Drawn[] }> {
   return page.evaluate((sel) => {
@@ -1912,7 +1929,8 @@ async function drawnBody(page: Page, selector: string): Promise<{ width: number;
       if (node.nodeType === 3) return node.data === "" ? null : { text: node.data };
       if (node.nodeType !== 1) return null;
       const tag = node.tagName.toLowerCase();
-      if (node.classList.contains("react-renderer")) return Array.from(node.childNodes).flatMap((child) => visit(child) ?? []);
+      if (node.classList.contains("react-renderer") || node.classList.contains("hoard-secret-content") || node.hasAttribute("data-node-view-content-react")) return Array.from(node.childNodes).flatMap((child) => visit(child) ?? []);
+      if (node.hasAttribute("data-secret-control")) return null;
       if (tag === "img" && node.classList.contains("ProseMirror-separator")) return null;
       if (tag === "span" && node.parentElement?.tagName === "LABEL") return null;
       const attrs: Record<string, unknown> = {};

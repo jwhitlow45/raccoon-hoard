@@ -3,7 +3,7 @@ import { DOMParser, Fragment, Slice, type Mark, type Node as ProseMirrorNode, ty
 import { NodeSelection, Plugin, PluginKey, Selection, TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { dropPoint, ReplaceAroundStep, ReplaceStep } from "@tiptap/pm/transform";
 import type { EditorView } from "@tiptap/pm/view";
-import { BODY_MAX_DEPTH, BODY_MAX_IMAGES, checkBody } from "#shared/editor/check.ts";
+import { BODY_MAX_DEPTH, BODY_MAX_IMAGES, checkDocument } from "#shared/editor/check.ts";
 import { TABLE_MAX_COLUMNS, TABLE_MAX_ROWS } from "#shared/editor/extensions.ts";
 import { outsideHref } from "#shared/editor/links.ts";
 import { bodyText, markdownBlocks } from "#shared/editor/markdown.ts";
@@ -18,7 +18,7 @@ import { PastedImages, takeMarkers, type PastedPlace } from "./pastedImages.ts";
 /*
  * What the editor does on this side beyond the schema
  * (docs/design/m3-pages.md, sections 5.4 and 5.5): it keeps the body
- * inside what `checkBody()` takes as it is typed, pasted or dropped, so
+ * inside what `checkDocument()` takes as it is typed, pasted or dropped, so
  * autosave never meets a body it cannot send, and it reads pasted text as
  * Markdown and pasted HTML through ProseMirror's own parser. Pictures
  * pasted or dropped, as files or in HTML, are added as images
@@ -168,8 +168,8 @@ function tableWidth(table: ProseMirrorNode): number {
  * (Appendix C): 100 rows and 20 columns at most, a row span carried down
  * counted. A table whose spans run past its last row or overlap passes,
  * so a pasted table with careless spans is mended rather than refused
- * (M3C-OPUS-13): `pasteFits()` and the save then run `checkBody()`, which
- * takes only a table that lays out whole.
+ * (M3C-OPUS-13): `pasteFits()` and the save then run `checkDocument()`,
+ * which takes only a table that lays out whole.
  */
 export function withinBounds(doc: ProseMirrorNode): boolean {
   let ok = true;
@@ -180,7 +180,9 @@ export function withinBounds(doc: ProseMirrorNode): boolean {
       return;
     }
     if (node.type.name === "table" && (node.childCount > TABLE_MAX_ROWS || tableWidth(node) > TABLE_MAX_COLUMNS)) ok = false;
-    node.forEach((child) => visit(child, depth + 1));
+    // A secret's blocks stand at the depth a body's do, as its own body stores them (docs/design/m4-audiences.md, section 5.9).
+    const inner = depth === 1 && node.type.name === "secret" ? depth : depth + 1;
+    node.forEach((child) => visit(child, inner));
   };
   visit(doc, 0);
   return ok;
@@ -239,7 +241,8 @@ function textSlice(text: string, plain: boolean, schema: Schema): Slice {
 /**
  * Whether a paste of `slice` leaves a body autosave can send: the page as
  * the paste would leave it, once every plugin has done its part, passes
- * `checkBody()`, so a paste never lands a body the check refuses, whatever
+ * `checkDocument()`, a DM's secrets and all (docs/design/m4-audiences.md,
+ * section 5.9), so a paste never lands a body the check refuses, whatever
  * its marks, its tables or its slice data built (M3C-ASTRA-04, M3C-OPUS-3).
  * A plugin that refuses the paste, as the bounds do, refuses it here too.
  */
@@ -256,7 +259,7 @@ export function pasteFits(view: ViewLike, slice: Slice, pending: number): boolea
  */
 function fits(view: ViewLike, tr: Transaction, adding: number, pending: number): boolean {
   const { state, transactions } = view.state.applyTransaction(tr);
-  return transactions.length > 0 && checkBody(state.doc.toJSON()).ok && imagesIn(state.doc) + pending + adding <= BODY_MAX_IMAGES;
+  return transactions.length > 0 && checkDocument(state.doc.toJSON()).ok && imagesIn(state.doc) + pending + adding <= BODY_MAX_IMAGES;
 }
 
 /** The image files of a paste or a drop, SVG included, which the check before sending refuses with words. */
@@ -314,7 +317,7 @@ export function addFiles(view: ViewLike, images: EditorImages, files: readonly F
 /**
  * A paste's or a drop's one transaction once its slice went in, with
  * pictures in it (section 5.6): each marker taken out where it stood, the
- * other plugins' filters and `checkBody()` run on the document it leaves,
+ * other plugins' filters and `checkDocument()` run on the document it leaves,
  * the images on their way counted, then dispatched once with the adding
  * states of the pictures to add at their places, and only then sent, so a
  * paste the bounds refuse sends nothing. Answers false when `tr` held no
@@ -506,6 +509,9 @@ export function pastePlugin(note: (words: string | null) => void, schema: Schema
       // A drop of image files adds them at the drop point, and dropped HTML with pictures adds them where they stood. A
       // drag within the page moves its own nodes, images included, as ProseMirror does.
       handleDrop(view, event, slice, moved) {
+        // A drag that copies a secret would hold its ID twice, which the editor's rule for secrets refuses
+        // (client/editor/secrets.ts): the drop does nothing, rather than say the paste is too much.
+        if (!moved && holdsSecret(slice)) return true;
         if (moved || images === null) return false;
         const at = view.posAtCoords({ left: event.clientX, top: event.clientY });
         const files = imageFiles(event.dataTransfer?.files);
@@ -530,6 +536,15 @@ export function pastePlugin(note: (words: string | null) => void, schema: Schema
       },
     },
   });
+}
+
+/** Whether a slice holds a secret at its top, as a drag of a selection across one does. */
+function holdsSecret(slice: Slice): boolean {
+  let found = false;
+  slice.content.forEach((node) => {
+    if (node.type.name === "secret") found = true;
+  });
+  return found;
 }
 
 /** The editor's rules on this side, before every other extension's, so a paste past its bounds is refused before anything else reads it. */

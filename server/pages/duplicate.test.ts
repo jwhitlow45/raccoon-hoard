@@ -95,6 +95,7 @@ test("the copy's rows: one for each handle and part, the body's apart from the f
         { key: "other_names", value: ["Harbormaster"], matchKeys: ["harbormaster"] },
       ],
       targets,
+      secrets: [],
     },
     fresh,
   );
@@ -119,7 +120,7 @@ test("the fields' sentences are charged before the body's, as a save charges the
   const long = "word ".repeat(70);
   const handles = Array.from({ length: 460 }, (_, i) => `10000000-0000-4000-8000-${String(i).padStart(12, "0")}`);
   const body = { type: "doc", content: handles.map((h) => ({ type: "paragraph", content: [{ type: "text", text: long }, { type: "pageMention", attrs: { link: h, text: "Mira" } }, { type: "text", text: ` ${long}` }] })) };
-  const copy = buildCopy({ type: "person", body, fields: [{ key: "location", value: [{ link: H[2], text: "The Docks" }], matchKeys: null }], targets: new Map() }, fresh);
+  const copy = buildCopy({ type: "person", body, fields: [{ key: "location", value: [{ link: H[2], text: "The Docks" }], matchKeys: null }], targets: new Map(), secrets: [] }, fresh);
   assert.equal(copy.links[0]?.part, "location");
   assert.equal(copy.links[0]?.sentence.sentence, "Location: The Docks");
   const bytes = copy.links.reduce((sum, l) => sum + Buffer.byteLength(l.sentence.sentence), 0);

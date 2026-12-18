@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { BODY_MAX_BYTES, checkBody } from "#shared/editor/check.ts";
+import { checkDocument } from "#shared/editor/check.ts";
 import { SAVE_REQUEST_MAX_BYTES, SaveBodyRequest, type SaveBodyAnswer } from "#shared/editor/save.ts";
 import {
   ChangeTypeBody,
@@ -159,27 +159,32 @@ export async function registerPageRoutes(app: FastifyInstance, deps: AuthDeps, o
     });
 
     // The body save (section 5.5). It takes a larger body than any other
-    // route, and checks the document with `checkBody()` before its
+    // route, and checks the document with `checkDocument()` before its
     // transaction, once the session and the write limit have passed, so a
-    // request nobody may make costs no check. The session binding comes
-    // first of all, so a save from a screen another sign-in replaced is
-    // refused before anything of it is read (D-261202-34). A save writes no
-    // log line.
+    // request nobody may make costs no check. A DM's document holds its
+    // secrets, which the check splits from the public body and checks each
+    // on its own (docs/design/m4-audiences.md, section 5.9). A size past a
+    // bound answers `400 page_too_big` with the part past it, `secret` or
+    // `document`, beside milestone 3's answer for the body (Appendix D).
+    // The session binding comes first of all, so a save from a screen
+    // another sign-in replaced is refused before anything of it is read
+    // (D-261202-34). A save writes no log line.
     r.post("/api/campaigns/:id/pages/:pageId/body", { bodyLimit: SAVE_REQUEST_MAX_BYTES }, async (req): Promise<SaveBodyAnswer> => {
       const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       const input = parseBody(SaveBodyRequest, req.body);
       const actor = actorOf(session.accountId, req);
       const pageId = pageIdOf(req);
       writes.take(session.sessionId, req.log);
-      const checked = checkBody(input.doc);
+      const checked = checkDocument(input.doc);
       if (!checked.ok) {
-        if (checked.problem === "too_big") throw new HttpError(400, "page_too_big", { extra: { bytes: checked.bytes, max: BODY_MAX_BYTES } });
+        if (checked.problem === "too_big") throw new HttpError(400, "page_too_big", { extra: { bytes: checked.bytes, max: checked.max, ...(checked.part === "body" ? {} : { part: checked.part }) } });
         throw new HttpError(400, "invalid_body", { extra: { field: "doc" } });
       }
       try {
         return await retryIfLinksMoved(() =>
           withScope(pool, actor, async (tx) => {
-            const bodyRev = await saveBody(tx, pageDeps, actor, pageId, { baseRev: input.baseRev, saveId: input.saveId, doc: checked.doc, newLinks: input.newLinks });
+            const save = { baseRev: input.baseRev, saveId: input.saveId, body: checked.body, secrets: checked.secrets, newLinks: input.newLinks, deleted: input.deleted };
+            const bodyRev = await saveBody(tx, pageDeps, actor, pageId, save);
             return { bodyRev, links: await projectLinks(tx, actor.campaign, pageId), images: await projectImages(tx, actor.campaign, pageId) };
           }),
         );

@@ -182,7 +182,7 @@ test("an audience in the form a change sends", () => {
 });
 
 test("the page shows the audience a change answered, with a read queued behind any out, and nothing once it closes", () => {
-  const page: Page = { id: "p", type: "place", title: "Saltmere", audience: { kind: "dms", readers: [] }, fields: {}, body: { type: "doc", content: [{ type: "paragraph" }] }, bodyRev: 2, links: {}, updatedAt: "", canEdit: true, trashed: false, trash: null, images: [], cover: null };
+  const page: Page = { id: "p", type: "place", title: "Saltmere", audience: { kind: "dms", readers: [] }, fields: {}, body: { type: "doc", content: [{ type: "paragraph" }] }, bodyRev: 2, links: {}, updatedAt: "", canEdit: true, trashed: false, trash: null, images: [], cover: null, secrets: [] };
   let state = initialPage({ role: "dm", archived: false });
   const read = state.queue[0]!;
   state = reducePage(state, { type: "sending", id: read.id });
@@ -198,7 +198,7 @@ test("the page shows the audience a change answered, with a read queued behind a
 });
 
 test("a share answered after a read that no longer writes the page, or names no readers, leaves that read's audience", () => {
-  const dmPage: Page = { id: "p", type: "place", title: "Saltmere", audience: { kind: "dms", readers: [] }, fields: {}, body: { type: "doc", content: [{ type: "paragraph" }] }, bodyRev: 2, links: {}, updatedAt: "", canEdit: true, trashed: false, trash: null, images: [], cover: null };
+  const dmPage: Page = { id: "p", type: "place", title: "Saltmere", audience: { kind: "dms", readers: [] }, fields: {}, body: { type: "doc", content: [{ type: "paragraph" }] }, bodyRev: 2, links: {}, updatedAt: "", canEdit: true, trashed: false, trash: null, images: [], cover: null, secrets: [] };
   const answered = (page: Page, membership: { role: "dm" | "player"; archived: boolean }) => {
     let state = initialPage({ role: "dm", archived: false });
     let read = state.queue[0]!;
@@ -227,7 +227,7 @@ test("a share answered after a read that no longer writes the page, or names no 
 });
 
 test("a DM reads the history of any page but an only-me one, and shares it only while writing it", () => {
-  const page = (audience: PageAudience, canEdit: boolean): Page => ({ id: "p", type: "place", title: "Saltmere", audience, fields: {}, body: null, bodyRev: canEdit ? 1 : null, links: {}, updatedAt: "", canEdit, trashed: false, trash: null, images: [], cover: null });
+  const page = (audience: PageAudience, canEdit: boolean): Page => ({ id: "p", type: "place", title: "Saltmere", audience, fields: {}, body: null, bodyRev: canEdit ? 1 : null, links: {}, updatedAt: "", canEdit, trashed: false, trash: null, images: [], cover: null, secrets: [] });
   const dm = page({ kind: "party", readers: [] }, true);
   assert.deepEqual([readsHistory(dm), sharesPage(dm)], [true, true]);
   // A DM of an archived campaign reads the history and changes nothing (M4C-SOL-02).

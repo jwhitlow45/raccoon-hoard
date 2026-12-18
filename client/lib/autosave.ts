@@ -23,8 +23,14 @@ export const SAVE_EVERY_MS = 5_000;
 export const RETRY_STEPS_MS: readonly number[] = [2_000, 4_000, 8_000];
 export const RETRY_LATER_MS = 30_000;
 
-/** A save as sent, kept unchanged until it is answered, so a retry resends exactly this (OPUS-2). */
-export type SaveRequest = { baseRev: number; saveId: string; doc: BodyJson; newLinks: Record<string, string> };
+/**
+ * A save as sent, kept unchanged until it is answered, so a retry resends
+ * exactly this (OPUS-2). `deleted` names the secrets **Delete secret**
+ * deleted that no stored save has named yet, since a stored secret the
+ * document leaves out stays (docs/design/m4-audiences.md, section 5.9,
+ * D-261206-20). A save of a copy written before secrets has none.
+ */
+export type SaveRequest = { baseRev: number; saveId: string; doc: BodyJson; newLinks: Record<string, string>; deleted?: string[] };
 
 /**
  * A save the page sends as it closes, and the save already out that it
@@ -52,15 +58,43 @@ export type SaveOutcome =
 export type Halt =
   | { kind: "conflict"; bodyRev: number }
   | { kind: "refused"; code: string; detail: Readonly<Record<string, unknown>> }
-  | { kind: "too_big"; bytes: number }
-  | { kind: "invalid" }
+  | { kind: "too_big"; bytes: number; part?: "document" | "secret" }
+  | { kind: "invalid"; secrets?: true }
   | { kind: "signed_out" };
 
 /** The page's save status (Appendix G): Saved, Saving…, Offline or Not saved. */
 export type SaveStatus = "saved" | "saving" | "offline" | "not_saved";
 
-/** A body ready to send with the targets of the new links it holds, or why it cannot be sent as it is. */
-export type Prepared = { ok: true; doc: BodyJson; newLinks: Record<string, string> } | { ok: false; problem: "too_big"; bytes: number } | { ok: false; problem: "invalid" };
+/**
+ * A body ready to send with the targets of the new links it holds and the
+ * secrets it deletes, or why it cannot be sent as it is: past a size, the
+ * public body's unless `part` names the whole document or a secret, past
+ * its 100 secrets, or outside the schema.
+ */
+export type Prepared =
+  | { ok: true; doc: BodyJson; newLinks: Record<string, string>; deleted?: string[] }
+  | { ok: false; problem: "too_big"; bytes: number; part?: "document" | "secret" }
+  | { ok: false; problem: "too_many_secrets" }
+  | { ok: false; problem: "invalid" };
+
+/** A save's request from what `prepare()` gave it, `deleted` only when it names any, so a page with no secret sends what it always did. */
+function request(baseRev: number, saveId: string, prepared: Extract<Prepared, { ok: true }>): SaveRequest {
+  const req: SaveRequest = { baseRev, saveId, doc: prepared.doc, newLinks: prepared.newLinks };
+  if (prepared.deleted !== undefined && prepared.deleted.length > 0) req.deleted = prepared.deleted;
+  return req;
+}
+
+/** Why a body that cannot be sent stops autosave. */
+function haltOf(prepared: Exclude<Prepared, { ok: true }>): Halt {
+  switch (prepared.problem) {
+    case "too_big":
+      return prepared.part === undefined ? { kind: "too_big", bytes: prepared.bytes } : { kind: "too_big", bytes: prepared.bytes, part: prepared.part };
+    case "too_many_secrets":
+      return { kind: "invalid", secrets: true };
+    case "invalid":
+      return { kind: "invalid" };
+  }
+}
 
 /**
  * Refusals the next edit clears, since an edit can fix them: a page past
@@ -198,10 +232,10 @@ export class Autosave<D> {
     }
     const prepared = this.opts.prepare(this.editorDoc);
     if (!prepared.ok) {
-      this.halt = prepared.problem === "too_big" ? { kind: "too_big", bytes: prepared.bytes } : { kind: "invalid" };
+      this.halt = haltOf(prepared);
       return null;
     }
-    this.pending = { baseRev: this.ackRev, saveId: this.opts.newId(), doc: prepared.doc, newLinks: prepared.newLinks };
+    this.pending = request(this.ackRev, this.opts.newId(), prepared);
     this.pendingDoc = this.editorDoc;
     this.inFlight = true;
     this.firstEdit = null;
@@ -315,7 +349,7 @@ export class Autosave<D> {
     if (out !== null && this.pendingDoc !== null && !this.opts.same(this.editorDoc, this.pendingDoc)) {
       const prepared = this.opts.prepare(this.editorDoc);
       // Its base is the save it follows, for when that save is not stored: then this one carries its body too.
-      if (prepared.ok) saves.push({ req: { baseRev: out.baseRev, saveId: this.opts.newId(), doc: prepared.doc, newLinks: prepared.newLinks }, after: out });
+      if (prepared.ok) saves.push({ req: request(out.baseRev, this.opts.newId(), prepared), after: out });
     }
     this.end();
     return saves;

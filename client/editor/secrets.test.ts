@@ -1,0 +1,202 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { checkDocument } from "#shared/editor/check.ts";
+import { editorSchema } from "#shared/editor/schema.ts";
+import { Slice, type Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { EditorState, NodeSelection, Plugin, TextSelection } from "@tiptap/pm/state";
+import type { EditorView } from "@tiptap/pm/view";
+import { pastePlugin, withinBounds } from "./plugins.ts";
+import { SecretFacts } from "./secretFacts.ts";
+import { addSecret, afterCursor, canMakeSecret, DELETES_SECRET, deleteSecret, keepsSecrets, linkHandles, makeSecret, renewLinks, restoreSecret, roomForSecret, secretsIn, touchedBlocks } from "./secrets.ts";
+
+/*
+ * Secrets in a DM's editor (docs/design/m4-audiences.md, section 5.9,
+ * section 12's Secrets row): **Add a secret**, `/secret` and **Make
+ * secret** with a whole list or table moved (D-261206-41), **Delete
+ * secret** and its **Undo** under a new ID with its links renewed
+ * (D-261206-31, OPUS-19), and the editor refusing any step that removes a
+ * secret but **Delete secret**, or that holds one ID twice. None of these
+ * steps goes into the undo history.
+ */
+
+const S1 = "11111111-1111-4111-8111-111111111111";
+const S2 = "22222222-2222-4222-8222-222222222222";
+const NEW = "99999999-9999-4999-8999-999999999999";
+const H1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+
+const p = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
+const list = (...items: string[]) => ({ type: "bulletList", content: items.map((t) => ({ type: "listItem", content: [p(t)] })) });
+const secret = (id: string, ...content: unknown[]) => ({ type: "secret", attrs: { id }, content });
+const doc = (...content: unknown[]) => editorSchema.nodeFromJSON({ type: "doc", content });
+
+/** An editor state with the rule that keeps secrets, as the editor's plugin is. */
+function state(node: ProseMirrorNode): EditorState {
+  return EditorState.create({ doc: node, plugins: [new Plugin({ filterTransaction: (tr) => keepsSecrets(tr) })] });
+}
+
+/** The position just inside the text of the top-level block at `index`, past `depth` opening tokens. */
+function inside(node: ProseMirrorNode, index: number, depth = 1): number {
+  let pos = 0;
+  for (let i = 0; i < index; i++) pos += node.child(i).nodeSize;
+  return pos + depth;
+}
+
+test("a step that removes a secret does not happen, but Delete secret's, which names it", () => {
+  const s = state(doc(p("a"), secret(S1, p("hidden")), p("b")));
+  const typedOver = s.tr.replaceWith(0, s.doc.content.size, editorSchema.nodes.paragraph!.create());
+  assert.equal(keepsSecrets(typedOver), false);
+  assert.equal(s.applyTransaction(typedOver).transactions.length, 0, "the plugin refuses it");
+  const deleted = deleteSecret(s, S1)!;
+  assert.deepEqual(deleted.tr.getMeta(DELETES_SECRET), [S1]);
+  assert.equal(keepsSecrets(deleted.tr), true);
+  assert.deepEqual(secretsIn(s.applyTransaction(deleted.tr).state.doc), []);
+  // A step naming another secret removes none it does not name.
+  assert.equal(keepsSecrets(typedOver.setMeta(DELETES_SECRET, [S2])), false);
+});
+
+test("a secret moved within the page keeps its ID, and one held twice does not happen", () => {
+  const s = state(doc(secret(S1, p("hidden")), p("a"), p("b")));
+  const node = s.doc.child(0);
+  const moved = s.tr.delete(0, node.nodeSize);
+  moved.insert(moved.doc.content.size, node);
+  assert.equal(keepsSecrets(moved), true);
+  const twice = s.tr.insert(s.doc.content.size, node);
+  assert.equal(keepsSecrets(twice), false);
+});
+
+test("Add a secret puts an empty one at the end with the cursor in it, /secret after the cursor's top-level block, and neither goes into the history", () => {
+  const start = state(doc(p("a"), list("x", "y"), p("b")));
+  const atEnd = addSecret(start, start.doc.childCount, NEW)!;
+  assert.equal(atEnd.getMeta("addToHistory"), false);
+  const ended = start.apply(atEnd);
+  assert.deepEqual(secretsIn(ended.doc), [NEW]);
+  assert.equal(ended.doc.lastChild?.type.name, "secret");
+  assert.equal(ended.selection.$from.node(1).type.name, "secret", "the cursor is in the secret");
+  assert.equal(ended.selection.$from.parent.type.name, "paragraph");
+  // The cursor in the list's second item: the secret goes after the whole list, never inside it.
+  const inList = start.apply(start.tr.setSelection(TextSelection.create(start.doc, inside(start.doc, 1, 3) + start.doc.child(1).child(0).nodeSize)));
+  assert.equal(afterCursor(inList), 2);
+  const after = inList.apply(addSecret(inList, afterCursor(inList), NEW)!);
+  assert.deepEqual(after.doc.content.content.map((n) => n.type.name), ["paragraph", "bulletList", "secret", "paragraph"]);
+  assert.equal(checkDocument(after.doc.toJSON()).ok, true);
+});
+
+test("Make secret moves the top-level blocks the selection touches whole, a list or a table included, and none from inside a secret", () => {
+  const start = state(doc(p("before"), list("one", "two", "three"), p("after")));
+  // From the list's second item into the paragraph after: the whole list moves, and the paragraph.
+  const from = inside(start.doc, 1, 3) + start.doc.child(1).child(0).nodeSize;
+  const to = inside(start.doc, 2) + 2;
+  const selected = start.apply(start.tr.setSelection(TextSelection.create(start.doc, from, to)));
+  assert.deepEqual(touchedBlocks(selected), { first: 1, last: 2 });
+  assert.equal(canMakeSecret(selected), true);
+  const tr = makeSecret(selected, NEW)!;
+  assert.equal(tr.getMeta("addToHistory"), false);
+  const made = selected.apply(tr);
+  assert.deepEqual(made.doc.content.content.map((n) => n.type.name), ["paragraph", "secret"]);
+  assert.deepEqual(made.doc.child(1).content.content.map((n) => n.type.name), ["bulletList", "paragraph"]);
+  assert.equal(made.doc.child(1).child(0).childCount, 3, "the list moved whole");
+  assert.equal(made.selection.from, from + 1, "the selection follows the blocks inside");
+  assert.equal(checkDocument(made.doc.toJSON()).ok, true);
+  // A selection inside the new secret, or one that touches it, makes none.
+  const within = made.apply(made.tr.setSelection(TextSelection.create(made.doc, made.selection.from, made.selection.from + 2)));
+  assert.equal(canMakeSecret(within), false);
+  assert.equal(makeSecret(within, S2), null);
+  // An empty selection is no text selected.
+  assert.equal(canMakeSecret(start), false);
+  // A selection that ends just before a block, between two top-level nodes, does not touch it, as a block selected by its node.
+  const upTo = start.apply(start.tr.setSelection(NodeSelection.create(start.doc, 0)));
+  assert.equal(upTo.selection.to, start.doc.child(0).nodeSize);
+  assert.deepEqual(touchedBlocks(upTo), { first: 0, last: 0 });
+  assert.equal(canMakeSecret(upTo), false, "a node selected alone, as an image with its own bar, is no text selected");
+});
+
+test("a table selected by its node moves whole into a secret", () => {
+  const table = { type: "table", content: [{ type: "tableRow", content: [{ type: "tableCell", content: [p("cell")] }] }] };
+  const start = state(doc(p("a"), table));
+  const selected = start.apply(start.tr.setSelection(NodeSelection.create(start.doc, start.doc.child(0).nodeSize)));
+  const made = selected.apply(makeSecret(selected, NEW)!);
+  assert.deepEqual(made.doc.child(1).content.content.map((n) => n.type.name), ["table"]);
+});
+
+test("a page holds 100 secrets at most, and no step adds a 101st", () => {
+  const full = state(doc(...Array.from({ length: 100 }, (_, i) => secret(`00000000-0000-4000-8000-${String(i).padStart(12, "0")}`, p("s"))), p("a")));
+  assert.equal(roomForSecret(full.doc), false);
+  assert.equal(addSecret(full, 0, NEW), null);
+  const selected = full.apply(full.tr.setSelection(TextSelection.create(full.doc, full.doc.content.size - 2, full.doc.content.size - 1)));
+  assert.equal(makeSecret(selected, NEW), null);
+  assert.equal(restoreSecret(full, { index: 0, content: [p("x")] }, NEW), null);
+  assert.equal(roomForSecret(doc(...Array.from({ length: 99 }, (_, i) => secret(`00000000-0000-4000-8000-${String(i).padStart(12, "0")}`, p("s"))), p("a"))), true);
+});
+
+test("Delete secret leaves an empty paragraph when it was the page's only block, and Undo brings it back under a new ID with new handles", () => {
+  const mention = { type: "pageMention", attrs: { link: H1, text: "Mira" } };
+  const only = state(doc(secret(S1, { type: "paragraph", content: [mention, { type: "text", text: " knows", marks: [{ type: "pageLink", attrs: { link: H1 } }] }] })));
+  const deleted = deleteSecret(only, S1)!;
+  const left = only.apply(deleted.tr);
+  assert.deepEqual(left.doc.toJSON(), { type: "doc", content: [{ type: "paragraph" }] });
+  assert.equal(deleted.removed.index, 0);
+  const back = restoreSecret(left, deleted.removed, NEW, () => "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")!;
+  assert.equal(back.tr.getMeta("addToHistory"), false);
+  const restored = left.apply(back.tr);
+  assert.deepEqual(secretsIn(restored.doc), [NEW]);
+  assert.deepEqual([...back.renewed], [[H1, "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"]]);
+  const json = JSON.stringify(restored.doc.toJSON());
+  assert.ok(!json.includes(H1), "no old handle comes back");
+  assert.equal(restored.doc.child(0).type.name, "secret", "at its place");
+  assert.equal(checkDocument(restored.doc.toJSON()).ok, true);
+  assert.equal(deleteSecret(only, S2), null);
+});
+
+test("renewing links gives each handle one new handle, however often it shows", () => {
+  let n = 0;
+  const renewed = new Map<string, string>();
+  const out = renewLinks([{ attrs: { link: H1 } }, { marks: [{ attrs: { link: H1 } }] }, { attrs: { href: "https://example.com/" } }], renewed, () => `new-${++n}`);
+  assert.deepEqual(out, [{ attrs: { link: "new-1" } }, { marks: [{ attrs: { link: "new-1" } }] }, { attrs: { href: "https://example.com/" } }]);
+});
+
+test("a secret's blocks count their depth as a body's do, so the editor's bounds match the check's", () => {
+  const nested = (levels: number) => {
+    let node: unknown = p("x");
+    for (let i = 0; i < levels; i++) node = { type: "blockquote", content: [node] };
+    return node;
+  };
+  assert.equal(withinBounds(doc(secret(S1, nested(18)))), true);
+  assert.equal(checkDocument(doc(secret(S1, nested(18))).toJSON()).ok, true);
+  assert.equal(withinBounds(doc(secret(S1, nested(19)))), false);
+});
+
+test("a secret's facts follow the page's answer, and a view hears each change once", () => {
+  const facts = new SecretFacts([{ id: S1, at: 0, body: {}, updatedAt: "", audience: "dms", readers: [] }], { kind: "dms", readers: [] });
+  let heard = 0;
+  facts.subscribe(() => heard++);
+  facts.set([{ id: S1, at: 3, body: { changed: true }, updatedAt: "later", audience: "dms", readers: [] }], { kind: "dms", readers: [] });
+  assert.equal(heard, 0, "a body or a place moving changes no label");
+  facts.set([{ id: S1, at: 0, body: {}, updatedAt: "", audience: "party", readers: [] }], { kind: "dms", readers: [] });
+  assert.equal(heard, 1);
+  assert.equal(facts.get(S1)?.audience, "party");
+  assert.equal(facts.get(S2), undefined);
+  facts.set([], { kind: "party", readers: [] });
+  assert.equal(heard, 2);
+  assert.equal(facts.page().kind, "party");
+});
+
+test("a drag that copies a secret drops nothing and says nothing, and one that moves it is ProseMirror's to move", () => {
+  const node = doc(p("a"), secret(S1, p("hidden")), p("b"));
+  const said: Array<string | null> = [];
+  const plugin = pastePlugin((words) => said.push(words), editorSchema, null);
+  const view = { state: state(node) } as unknown as EditorView;
+  const drop = (slice: Slice, moved: boolean) => plugin.props.handleDrop!.call(plugin, view, { clientX: 0, clientY: 0 } as unknown as DragEvent, slice, moved);
+  const withSecret = node.slice(0, node.child(0).nodeSize + node.child(1).nodeSize);
+  assert.equal(drop(withSecret, false), true, "the copy is handled, so nothing drops");
+  assert.equal(drop(withSecret, true), false, "a move is ProseMirror's");
+  assert.equal(drop(node.slice(1, 2), false), false, "text alone drops as ever");
+  assert.deepEqual(said, []);
+});
+
+test("a deleted secret names each link handle it held once, in order, wherever it stands, for its Undo to link again", () => {
+  const H2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const mention = (link: string) => ({ type: "pageMention", attrs: { link, text: "Saltmere" } });
+  const content = [{ type: "paragraph", content: [mention(H1), { type: "text", text: " and " }, mention(H2)] }, list("x"), { type: "paragraph", content: [mention(H1)] }];
+  assert.deepEqual(linkHandles(content), [H1, H2]);
+  assert.deepEqual(linkHandles([p("no links")]), []);
+});

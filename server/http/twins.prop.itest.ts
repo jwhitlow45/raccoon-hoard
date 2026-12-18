@@ -110,8 +110,10 @@ async function readAsViewer(t: Twin, c: TwinCase): Promise<unknown> {
         // A preview's routes read no budget, as visibleTo() says.
         bytes: preview === undefined ? await rows("select * from page_bytes order by campaign_id, owner_id nulls first") : [],
         images: await rows("select * from assets order by id"),
-        uses: await rows("select * from asset_uses order by page_id, part, asset_id"),
+        uses: await rows("select * from asset_uses order by page_id, part, asset_id, source_secret nulls first"),
         imageBytes: preview === undefined ? await rows("select * from image_bytes order by campaign_id, owner_id nulls first") : [],
+        secrets: await rows("select * from page_secrets order by page_id, id"),
+        orders: await rows("select * from secret_order_changes order by page_id, first_id, second_id"),
       };
     });
   }
@@ -128,9 +130,20 @@ function asModelSays(read: unknown, world: SeedWorld, c: TwinCase, which: string
   if (c.viewer.account === null) return;
   const model = visibleTo(world, c.viewer.reader);
   for (const campaign of [c.campaign, c.other]) {
-    type Use = { page_id: string; part: string; asset_id: string; focus_x: number | null; focus_y: number | null; description: string | null };
+    type Use = { page_id: string; part: string; asset_id: string; source_secret: string | null; focus_x: number | null; focus_y: number | null; description: string | null };
     const rows = (
-      read as Record<string, { pages: Array<{ id: string }>; fields: Array<{ page_id: string; key: string }>; links: Array<{ source_page_id: string; id: string }>; images: Array<{ id: string }>; uses: Use[] }>
+      read as Record<
+        string,
+        {
+          pages: Array<{ id: string }>;
+          fields: Array<{ page_id: string; key: string }>;
+          links: Array<{ source_page_id: string; id: string }>;
+          images: Array<{ id: string }>;
+          uses: Use[];
+          secrets: Array<{ page_id: string; id: string }>;
+          orders: Array<{ first_id: string; second_id: string }>;
+        }
+      >
     )[campaign]!;
     const pagesOf = new Set(world.pages.filter((p) => p.campaign === campaign).map((p) => p.id));
     const sorted = (xs: string[]) => [...xs].sort();
@@ -140,17 +153,22 @@ function asModelSays(read: unknown, world: SeedWorld, c: TwinCase, which: string
         fields: sorted(rows.fields.map((f) => `${f.page_id} ${f.key}`)),
         links: sorted(rows.links.map((l) => `${l.source_page_id} ${l.id}`)),
         images: sorted(rows.images.map((i) => i.id)),
-        uses: sorted(rows.uses.filter((u) => u.part === "body").map((u) => `${u.page_id} ${u.asset_id}`)),
+        uses: sorted(rows.uses.filter((u) => u.part === "body").map((u) => `${u.page_id} ${u.asset_id} ${u.source_secret ?? ""}`)),
         // A cover is a use of part `cover`, read under its page's R with its point and words (docs/design/m4b-covers.md, section 2).
         covers: sorted(rows.uses.filter((u) => u.part === "cover").map((u) => `${u.page_id} ${u.asset_id} ${u.focus_x} ${u.focus_y} ${u.description}`)),
+        // Secrets and the order changes between two a viewer reads (docs/design/m4-audiences.md, section 2).
+        secrets: sorted(rows.secrets.map((sc) => `${sc.page_id} ${sc.id}`)),
+        orders: sorted(rows.orders.map((o) => `${o.first_id} ${o.second_id}`)),
       },
       {
         pages: sorted(model.pages.filter((p) => p.campaign === campaign).map((p) => p.id)),
         fields: sorted(model.fields.filter((f) => pagesOf.has(f.page)).map((f) => `${f.page} ${f.key}`)),
         links: sorted(model.links.filter((l) => l.campaign === campaign).map((l) => `${l.source} ${l.id}`)),
         images: sorted(model.images.filter((i) => i.campaign === campaign).map((i) => i.id)),
-        uses: sorted(model.uses.filter((u) => u.campaign === campaign).map((u) => `${u.page} ${u.image}`)),
+        uses: sorted(model.uses.filter((u) => u.campaign === campaign).map((u) => `${u.page} ${u.image} ${u.secret ?? ""}`)),
         covers: sorted(model.covers.filter((cv) => cv.campaign === campaign).map((cv) => `${cv.page} ${cv.image} ${cv.x} ${cv.y} ${cv.description}`)),
+        secrets: sorted(model.secrets.filter((sc) => sc.campaign === campaign).map((sc) => `${sc.page} ${sc.id}`)),
+        orders: sorted(model.orders.filter((o) => o.campaign === campaign).map((o) => `${o.first} ${o.second}`)),
       },
       `${which}: the viewer's scope reads what the model gives it`,
     );
@@ -208,6 +226,9 @@ describe("every catalog route answers alike in twins apart only in rows the view
           assert.ok(visibleTo(c.world, c.viewer.reader).covers.length > 0, "the viewer reads some covers");
         }
         if (name !== "ash") assert.ok(planted.has("a reader's account ID"), "reader IDs are planted");
+        // Every viewer but the DMs reads some secrets of a page and not others (docs/design/m4-audiences.md, section 5.9).
+        if (name !== "ash" && name !== "wren") assert.ok(planted.has("text"), "a secret's text is planted");
+        if (name !== "none" && name !== "lee") assert.ok(visibleTo(c.world, c.viewer.reader).secrets.length > 0, "the viewer reads some secrets");
         if (name !== "ash" && name !== "bree" && !previewing) assert.ok(planted.has("the name"), "the other campaign's name is planted");
         const r = new TwinRun(a, b, VIEWER_LABELS[name], [c.world, twin], canaries);
         // A preview writes nothing: every row the routes could change stands as it was in twin A, whose rows no change between steps touches.

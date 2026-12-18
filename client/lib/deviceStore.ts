@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { BodyJson } from "#shared/editor/check.ts";
+import { SECRETS_MAX, type BodyJson } from "#shared/editor/check.ts";
 import { matchKey, type FieldInputValue } from "#shared/pages.ts";
 import type { SaveRequest } from "./autosave.ts";
 
@@ -274,6 +274,20 @@ export type Edits = {
   body: BodyJson | null;
   /** `body`'s new links' targets by handle. */
   newLinks: Record<string, string>;
+  /**
+   * The secrets **Delete secret** deleted that `body` no longer holds and
+   * no stored save named, which a save of `body` carries in `deleted`
+   * (docs/design/m4-audiences.md, section 5.9). Absent when none, and from
+   * a copy written before secrets.
+   */
+  deleted?: string[];
+  /**
+   * Set on a copy written for a DM page, one with no owner, so an account
+   * that stops being a DM loses it whatever it holds, while its own
+   * only-me pages' copies stay (section 5.7, D-261206-42). Absent on an
+   * only-me page's copy.
+   */
+  dm?: true;
   props: CopyProps | null;
   /** Each pages field in `props` as the titles its entries showed, by key, for the text it keeps should the page's type drop it. Absent from older copies. */
   titles?: Record<string, string>;
@@ -315,11 +329,15 @@ const PagesShape = z
   .min(1)
   .max(5);
 
+/** The secrets a save or a body deletes, as many as a page holds. */
+const DeletedShape = z.array(UUID).max(SECRETS_MAX);
+
 const SaveShape = z.object({
   baseRev: z.number().int().min(0),
   saveId: UUID,
   doc: z.object({ type: z.literal("doc") }).loose(),
   newLinks: z.record(z.string(), z.string()),
+  deleted: DeletedShape.optional(),
 });
 
 const EditsShape = z.object({
@@ -330,6 +348,8 @@ const EditsShape = z.object({
   pending: SaveShape.nullable(),
   body: z.object({ type: z.literal("doc") }).loose().nullable(),
   newLinks: z.record(z.string(), z.string()),
+  deleted: DeletedShape.optional(),
+  dm: z.literal(true).optional(),
   props: z
     .object({
       title: z.string().max(1_024).optional(),
@@ -390,6 +410,16 @@ export function keyParts(key: string): { account: string; page: string } | null 
 /** A copy stopped on a conflict or a refusal, which only its page can resolve, with the person (D-261202-37). */
 export function waitsOnPerson(edits: Edits): boolean {
   return edits.stuck === "conflict" || edits.stuck === "refused";
+}
+
+/** Which copies `forget()` deletes: a page's, a campaign's, or a campaign's DM pages' alone. */
+export type Forgotten = { page: string } | { campaign: string; dm?: true };
+
+/** Whether a copy of `page` is one `which` names. */
+export function forgets(which: Forgotten, page: string, record: CopyRecord | null): boolean {
+  if ("page" in which) return page === which.page;
+  if (record?.edits?.campaign !== which.campaign) return false;
+  return which.dm !== true || record.edits.dm === true;
 }
 
 /** Whether edits hold anything to send or to show: a save, a body, properties, drafts, kept values or lines. */
@@ -785,8 +815,13 @@ export class DeviceStore {
    * that met the `404` began under. A holder's next write then finds no
    * record and answers `taken` (M3D-SEC-09). Answers whether it deleted a
    * copy that held edits.
+   *
+   * `{campaign, dm}` deletes only the campaign's copies written for a DM
+   * page, once the account is no DM there, whatever they hold, and leaves
+   * its own only-me pages' (docs/design/m4-audiences.md, section 5.7,
+   * D-261206-42).
    */
-  async forget(account: string, epoch: string, which: { page: string } | { campaign: string }): Promise<boolean> {
+  async forget(account: string, epoch: string, which: Forgotten): Promise<boolean> {
     const removed = await this.#deps.lock((): { any: boolean; held: boolean } => {
       const none = { any: false, held: false };
       if (this.#get(EPOCH_KEY) !== epoch) return none;
@@ -795,7 +830,7 @@ export class DeviceStore {
         const parts = keyParts(key);
         if (parts?.account !== account) continue;
         const record = parseRecord(this.#get(key));
-        if ("page" in which ? parts.page !== which.page : record?.edits?.campaign !== which.campaign) continue;
+        if (!forgets(which, parts.page, record)) continue;
         held ||= holdsEdits(record?.edits ?? null);
         any = this.#remove(key) || any;
       }

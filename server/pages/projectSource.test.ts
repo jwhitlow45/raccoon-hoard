@@ -22,7 +22,13 @@ import { fileURLToPath } from "node:url";
  * the save's use sync, server/pages/images.ts, reads image IDs alone: a
  * page's stored uses and which new IDs are of its budget, and of a cover
  * the bytes its description counts (`sum(128 + octet_length(description))`),
- * never its text (docs/design/m4b-covers.md, section 5.5).
+ * never its text (docs/design/m4b-covers.md, section 5.5). Grown to
+ * milestone 4c's tables (docs/design/m4-audiences.md, section 5.3,
+ * OPUS-14): only project.ts reads a secret's body, audience or readers, or
+ * a true value, for an answer, and the save's split, server/pages/secrets.ts,
+ * reads the bodies of the secrets a save keeps, which its bounds count. A
+ * page's Yjs state holds its body's text, so it reads as the body does,
+ * but for whether it is there and the bytes it counts.
  */
 
 const SERVER = fileURLToPath(new URL("..", import.meta.url));
@@ -49,8 +55,11 @@ export function statements(text: string): string[] {
   return literals.filter((s) => /\b(select|insert|update|delete|with)\b/.test(s));
 }
 
-/** A column list naming a page's title or body, or every column with `*` or `p.*` (not `count(*)`). */
-const PAGE_TEXT_COLUMNS = /\b(title|body)\b|(?:^|[\s,])(?:[a-z_][a-z0-9_]*\.)?\*/;
+/** A column list naming a page's title, body or Yjs state, or every column with `*` or `p.*` (not `count(*)`). */
+const PAGE_TEXT_COLUMNS = /\b(title|body|body_ydoc)\b|(?:^|[\s,])(?:[a-z_][a-z0-9_]*\.)?\*/;
+
+/** Whether a page has a Yjs state, and the bytes it counts, which read none of its text. */
+const YDOC_FACTS = /\boctet_length\(\s*(?:[a-z_][a-z0-9_]*\.)?body_ydoc\s*\)|(?:[a-z_][a-z0-9_]*\.)?body_ydoc\s+is\s+(?:not\s+)?null/g;
 
 /** A column list naming a link's sentence or target, or every column. The bytes a sentence counts are taken out first. */
 const LINK_TEXT_COLUMNS = /\b(sentence|target_page_id)\b|(?:^|[\s,])(?:[a-z_][a-z0-9_]*\.)?\*/;
@@ -86,7 +95,7 @@ export function projectionOnly(sql: string): string | null {
     if (returning && LINK_TEXT_COLUMNS.test(returning[1] ?? "")) return "returns a link's sentence or target";
   }
   if (reads && /\b(from|join)\s+(public\.)?pages\b/.test(sql)) {
-    for (const list of selectLists(sql)) if (PAGE_TEXT_COLUMNS.test(list)) return "selects a page's title or body";
+    for (const list of selectLists(sql)) if (PAGE_TEXT_COLUMNS.test(list.replace(YDOC_FACTS, "0"))) return "selects a page's title or body";
   }
   // Any statement that names pages, written to, read from or joined, as `update page_fields ... from pages p ... returning p.title` does (M3B-SEC-06).
   if (/\b(insert\s+into|update|delete\s+from|from|join|using)\s+(public\.)?pages\b/.test(sql) || /,\s*(public\.)?pages\b/.test(sql)) {
@@ -115,12 +124,49 @@ export function audienceReads(sql: string): string | null {
   return null;
 }
 
+/** A column list naming a secret's body, audience or readers, or every column. A body's counted bytes read none of it. */
+const SECRET_COLUMNS = /\b(body|audience|readers)\b|(?:^|[\s,])(?:[a-z_][a-z0-9_]*\.)?\*/;
+const SECRET_BYTES = /\boctet_length\(\s*(?:[a-z_][a-z0-9_]*\.)?body::text\s*\)/g;
+/** A column list naming a true value's value, keys, audience or readers, or every column. A value's counted bytes read none of it. */
+const TRUE_VALUE_COLUMNS = /\b(value|keys|audience|readers)\b|(?:^|[\s,])(?:[a-z_][a-z0-9_]*\.)?\*/;
+const TRUE_VALUE_BYTES = /\boctet_length\(\s*(?:[a-z_][a-z0-9_]*\.)?value::text\s*\)/g;
+
+/**
+ * Why a statement may run only in project.ts, or in the save's split for
+ * a secret's body (docs/design/m4-audiences.md, section 5.3, OPUS-14): it
+ * selects or returns a secret's body, audience or readers, or a true
+ * value's value, keys, audience or readers, which reach a device only
+ * through the projection. Reading a secret's ID, place or counted bytes
+ * decides a write and reads none of it.
+ */
+export function secretReads(sql: string): "secret body" | "secret audience" | "true value" | null {
+  const reads = /\bselect\b/.test(sql);
+  const returning = /\breturning\b([\s\S]*)$/.exec(sql)?.[1] ?? "";
+  if ((reads && /\b(from|join)\s+(public\.)?page_true_values\b/.test(sql)) || /\b(insert\s+into|update|delete\s+from)\s+(public\.)?page_true_values\b/.test(sql)) {
+    for (const list of [...(reads ? selectLists(sql) : []), returning]) if (TRUE_VALUE_COLUMNS.test(list.replace(TRUE_VALUE_BYTES, "0"))) return "true value";
+  }
+  if ((reads && /\b(from|join)\s+(public\.)?page_secrets\b/.test(sql)) || /\b(insert\s+into|update|delete\s+from)\s+(public\.)?page_secrets\b/.test(sql)) {
+    const lists = [...(reads && /\b(from|join)\s+(public\.)?page_secrets\b/.test(sql) ? selectLists(sql) : []), returning];
+    for (const list of lists) if (/\b(audience|readers)\b/.test(list)) return "secret audience";
+    for (const list of lists) if (SECRET_COLUMNS.test(list.replace(SECRET_BYTES, "0"))) return "secret body";
+  }
+  return null;
+}
+
+/** The save's split, which reads the bodies of the secrets a save keeps, for the bounds on the state it leaves (section 5.9). */
+const SPLIT = path.join(SERVER, "pages", "secrets.ts");
+
 /** Where the image pipeline's writes read what they decide on: a budget's rows for reuse, its counted bytes and the IDs a save checks (docs/design/m4b-images.md, section 5.11). */
 const IMAGES = path.join(SERVER, "images");
 /** The body save's use sync, which reads the IDs a save checks and nothing else of an image (docs/design/m4b-images.md, section 5.7). */
 const USE_SYNC = path.join(SERVER, "pages", "images.ts");
-/** What the use sync may select: an image's ID, or the bytes a cover counts, 128 for its use, by name or number, and its description's, which reads no text. */
-const USE_SYNC_COLUMNS = /^(?:(?:[a-z_]+\.)?(?:id|asset_id)|sum\(\s*(?:\d+|\$\{[a-z_]+\})\s*\+\s*octet_length\(\s*(?:[a-z_]+\.)?description\s*\)\s*\))$/;
+/**
+ * What the use sync may select: an image's ID and the secret that uses it
+ * (docs/design/m4-audiences.md, section 5.9), or the bytes a cover counts,
+ * 128 for its use, by name or number, and its description's, which reads
+ * no text.
+ */
+const USE_SYNC_COLUMNS = /^(?:(?:[a-z_]+\.)?(?:id|asset_id)(?:\s*,\s*(?:[a-z_]+\.)?(?:id|asset_id|source_secret))*|(?:[a-z_]+\.)?source_secret\s*,\s*(?:[a-z_]+\.)?asset_id|sum\(\s*(?:\d+|\$\{[a-z_]+\})\s*\+\s*octet_length\(\s*(?:[a-z_]+\.)?description\s*\)\s*\))$/;
 /** Test helpers, which seed and read rows as the owner on purpose, as the tests do. */
 const TEST_HELPERS = [path.join(SERVER, "itesting.ts"), path.join(SERVER, "testing.ts"), path.join(SERVER, "fixtures")];
 
@@ -236,6 +282,63 @@ describe("the projection's reads", () => {
     }
   });
 
+  test("no file of the server but project.ts reads a secret's body, audience or readers, or a true value, but the save's split, which reads the bodies of the secrets a save keeps (docs/design/m4-audiences.md, section 5.3, OPUS-14)", () => {
+    let own = 0;
+    let split = 0;
+    for (const file of sources(SERVER)) {
+      if (TEST_HELPERS.some((h) => file === h || file.startsWith(`${h}${path.sep}`))) continue;
+      for (const sql of statements(readFileSync(file, "utf8"))) {
+        const why = secretReads(sql);
+        if (why === null) continue;
+        if (file === PROJECTION) {
+          own++;
+          continue;
+        }
+        if (file === SPLIT && why === "secret body") {
+          split++;
+          continue;
+        }
+        assert.fail(`${path.relative(SERVER, file)}: ${why}: ${sql}`);
+      }
+    }
+    assert.ok(own >= 3, "the projection's reads of a page's secrets, their audiences and the copy's source are what the rule catches");
+    assert.ok(split >= 1, "the split's read of a kept secret's body is what the rule catches");
+    for (const sql of [
+      "select s.body from page_secrets s",
+      "select s.id, s.at, s.body from public.page_secrets s where s.page_id = $1",
+      "select s.readers from page_secrets s",
+      "select s.audience = 'party' as party from page_secrets s",
+      "select * from page_secrets",
+      "select s.* from page_secrets s",
+      "select 1 from pages p join page_secrets s on s.page_id = p.id where s.audience = 'dms' and p.id in (select s2.body from page_secrets s2)",
+      "update page_secrets set at = 1 returning body",
+      "delete from page_secrets where id = $1 returning *",
+      "select v.value from page_true_values v",
+      "select v.keys from public.page_true_values v",
+      "select * from page_true_values",
+      "update page_true_values set audience = 'party' returning value",
+    ]) {
+      assert.notEqual(secretReads(sql), null, sql);
+    }
+    for (const sql of [
+      "select s.id, s.at, s.place from page_secrets s where s.page_id = $1",
+      "select s.id, octet_length(s.body::text) as stored_bytes from page_secrets s",
+      "select max(s.updated_at) from page_secrets s where s.page_id = p.id",
+      "update page_secrets s set body = v.b::jsonb, anchor = decode(v.a, 'hex') from unnest($1::uuid[], $2::text[], $3::text[]) as v (id, b, a) where s.id = v.id",
+      "insert into page_secrets (campaign_id, page_id, id, audience, body) select $1, $2, v.id, 'dms', v.b::jsonb from unnest($3::uuid[], $4::text[]) as v (id, b)",
+      "delete from page_secrets where id = any($1::uuid[])",
+      "select v.part from page_true_values v",
+      "select coalesce(sum(octet_length(v.value::text)), 0) from page_true_values v",
+    ]) {
+      assert.equal(secretReads(sql), null, sql);
+    }
+  });
+
+  test("a page's Yjs state reads as its body does, but for whether it is there and the bytes it counts", () => {
+    for (const sql of ["select p.body_ydoc from pages p", "select p.id, p.body_ydoc as state from public.pages p where p.id = $1"]) assert.notEqual(projectionOnly(sql), null, sql);
+    for (const sql of ["select p.body_ydoc is not null as has_ydoc from pages p", "select coalesce(octet_length(p.body_ydoc), 0) from pages p"]) assert.equal(projectionOnly(sql), null, sql);
+  });
+
   test("image facts reach an answer only through project.ts, and server/images/ reads only what a write decides on (docs/design/m4b-images.md, section 5.11)", () => {
     let own = 0;
     let sync = 0;
@@ -261,8 +364,8 @@ describe("the projection's reads", () => {
     assert.ok(own >= 2, "the projection's own image reads are what the rule catches");
     assert.ok(sync >= 2, "the use sync's reads of uses and of new IDs are what the rule catches");
     // A cover's bytes pass, its description's text does not (docs/design/m4b-covers.md, section 5.5).
-    for (const list of ["u.asset_id", "id", "sum(128 + octet_length(u.description))", "sum(${image_use_bytes} + octet_length(description))"]) assert.match(list, USE_SYNC_COLUMNS, list);
-    for (const list of ["u.description", "u.asset_id, u.description", "u.focus_x", "sum(128 + octet_length(u.description)), u.description", "octet_length(u.description)", "a.width", "*"]) assert.doesNotMatch(list, USE_SYNC_COLUMNS, list);
+    for (const list of ["u.asset_id", "id", "u.source_secret, u.asset_id", "sum(128 + octet_length(u.description))", "sum(${image_use_bytes} + octet_length(description))"]) assert.match(list, USE_SYNC_COLUMNS, list);
+    for (const list of ["u.description", "u.asset_id, u.description", "u.source_secret, u.description", "u.source_secret", "u.focus_x", "sum(128 + octet_length(u.description)), u.description", "octet_length(u.description)", "a.width", "*"]) assert.doesNotMatch(list, USE_SYNC_COLUMNS, list);
     assert.deepEqual([...imageReads("select a.id from asset_uses u join assets a on a.id = u.asset_id")].sort(), ["asset_uses", "assets"]);
     assert.deepEqual([...imageReads("select b.bytes from public.image_bytes b")], ["image_bytes"]);
     assert.deepEqual([...imageReads("insert into assets (id) values ($1) returning id, width")], ["assets"]);

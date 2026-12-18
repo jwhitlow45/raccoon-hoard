@@ -1131,7 +1131,12 @@ itself, these must not leak:
   its target and sentence with it, under the item's own policy
   ([schema.sql](../db/schema.sql),
   [tests](../server/pages/access.itest.ts),
-  [random checks](../server/pages/access.prop.itest.ts)). **Linked from** reads the target's link
+  [random checks](../server/pages/access.prop.itest.ts)). A save writes
+  each link with the source it sits in, the public body or one secret, and
+  a handle moved into or out of a secret moves its row with it
+  ([links.ts](../server/pages/links.ts),
+  [tests](../server/http/secrets.itest.ts),
+  [random checks](../server/pages/secrets.prop.itest.ts)). **Linked from** reads the target's link
   rows, then joins their source pages under the pages policies, so a page
   and the sentence around its link reach only readers of that page, and a
   page in the trash or a detached link lists nothing
@@ -1156,11 +1161,16 @@ itself, these must not leak:
   answers as a missing one ([project.ts](../server/pages/project.ts),
   [tests](../server/http/pages.itest.ts)).
 - **Timestamps.** A page's "edited" time for a viewer is the newest change
-  among the parts they can read. A change of its audience moves no time,
-  and a page's body revision goes only to those who may write it, so a
-  reader never sees a number move for a change they cannot see
+  among the parts they can read: its public body and fields, each secret
+  they read, and each swap of two such secrets' order, in the page, the
+  lists and their "changed" order alike. A change of its audience moves no
+  time, nor does another secret coming, going or moving beside one they
+  read, and a page's body revision goes only to those who may write it, so a reader
+  never sees a number move for a change they cannot see
   ([project.ts](../server/pages/project.ts),
   [tests](../server/http/audiences.itest.ts),
+  [secrets' tests](../server/http/secrets.itest.ts),
+  [random checks](../server/pages/project.prop.itest.ts),
   [D-261206-15](design/m4-audiences.md#15-decisions)).
 - **Who else reads a page.** A DM reads a page's chosen Players by name. A
   chosen Player reads only that the page is shared with them, never who
@@ -1293,7 +1303,13 @@ itself, these must not leak:
   of where a secret sits. A marker would tell every reader's device that a
   secret exists there, and how many there are. So each secret keeps its
   place as a Yjs relative position on its own row
-  ([Security decisions](#security-decisions), item 1).
+  ([Security decisions](#security-decisions), item 1). The server builds
+  the page's Yjs state from the public body alone at each save, and a
+  reader's answer carries only the secrets they read, each with the number
+  of public blocks before it, so neither says where another sits
+  ([secrets.ts](../server/pages/secrets.ts),
+  [tests](../server/http/secrets.itest.ts),
+  [source test](../server/pages/projectSource.test.ts)).
 - **Views built from other content.** Both homes, "New for you", "What
   you missed", recap drafts, Who knows what, appearances, the quest board,
   calendars, timelines, live list blocks, digests and printouts must each
@@ -1414,8 +1430,14 @@ These come from leaks found in other campaign tools
 - **A player's edit cannot delete a secret.** A secret is its own row,
   anchored in the page by a Yjs relative position stored on that row, so a
   player who deletes or rewrites the text around a secret they cannot see
-  changes only the body. The secret row must stay, its anchor falls back to
-  the nearest position left in the body, and the DM sees the secret there.
+  changes only the body. The secret row stays: a save whose document
+  leaves a secret out keeps it at its index, after the secrets the
+  document places there, and only a save that names it in `deleted`
+  deletes it ([body.ts](../server/pages/body.ts),
+  [tests](../server/http/secrets.itest.ts),
+  [random checks](../server/pages/secrets.prop.itest.ts)). Its anchor falls
+  back to the nearest position left in the body, and the DM sees the secret
+  there ([anchor tests](../server/pages/secrets.test.ts)).
   Deleting a secret is an action of its own, open only to those who may
   edit that secret: the database deletes a secret's row only for a DM who
   writes its page, and its history goes with it under the history's lock
@@ -1448,8 +1470,11 @@ These come from leaks found in other campaign tools
   ([duplicate.ts](../server/pages/duplicate.ts),
   [route tests](../server/http/duplicate.itest.ts),
   [random checks](../server/pages/duplicate.prop.itest.ts),
-  [D-261206-48](design/m4-audiences.md#15-decisions)). Copying secrets and
-  field values with it is milestone 4c's, and templates and copies of a
+  [D-261206-48](design/m4-audiences.md#15-decisions)). It copies a page's
+  secrets the same way, each the DMs' alone under a new ID, with no readers,
+  no history and no order changes
+  ([tests](../server/http/secrets.itest.ts)). Copying DM-only field values
+  and true names with it is milestone 4c's, and templates and copies of a
   campaign come later.
 - **A spoiler check before an audience widens** (v1). A link renders as
   plain text for a reader who cannot open its page, so the name in it still
@@ -2435,7 +2460,8 @@ J asked for security best practice and left these to the recommendation on
    the secret receive. The co-edited body carries no trace of it, so a
    reader cannot tell that a secret exists, where it sits or how many there
    are. A DM's cursor inside a secret is shared only with that secret's
-   readers.
+   readers. The server builds that position and the body's Yjs state at
+   each save ([secrets.ts](../server/pages/secrets.ts)).
 2. **Passwords are at least 15 characters**, as NIST SP 800-63B revision 4
    asks when a password is the only factor, up to 128, with no rules about
    character classes. The form suggests a generated passphrase, as

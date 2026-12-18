@@ -263,7 +263,7 @@ test("every handle in a copy has a row, none is the source's, and no row names a
       // A save of the copy's body as it stands rewrites no row, sentence or count.
       const checked = checkBody(copy.body);
       assert.ok(checked.ok);
-      await withScope(app, actor, (tx) => saveBody(tx, DEPS, actor, made.pageId, { baseRev: 0, saveId: randomUUID(), doc: checked.doc, newLinks: {} }));
+      await withScope(app, actor, (tx) => saveBody(tx, DEPS, actor, made.pageId, { baseRev: 0, saveId: randomUUID(), body: checked.doc, secrets: [], newLinks: {}, deleted: [] }));
       const saved = (await owner.query<LinkRow>("select id, source_part, target_page_id, sentence, sentence_at, sentence_len, detached_at from page_links where source_page_id = $1 order by source_part, id", [made.pageId])).rows;
       assert.deepEqual(saved, rows);
       const after = (await owner.query<{ text_bytes: number }>("select text_bytes from pages where id = $1", [made.pageId])).rows[0]!;

@@ -435,8 +435,11 @@ You can set them in `.env`, then recreate the containers with
 | `PAGE_BYTES_PER_PLAYER` | how many bytes of text each member's only-me pages hold in one campaign, the trash included, from 1 MiB to 1 GiB (`1073741824`). 2 MiB (`2097152`) by default |
 | `DATABASE_DISK_DIR` | a folder on the disk that holds the database. Unset, the app's own folder, which is right while both share one disk. A folder the server cannot read stops the start |
 
-A page's bytes are its text, its fields and its links, counted as stored,
-and 128 bytes for each image it shows.
+A page's bytes are its text, its secrets, its fields and its links,
+counted as stored, the copy of its text the server keeps for live editing
+to come on a page that holds or held a secret, close to the text's own
+size again, 64 bytes for each pair of secrets whose order changed, and 128
+bytes for each image it shows.
 A change that makes a page larger is refused once its writers' pages are
 past their limit, and one that makes it smaller always saves. Lowering a
 limit deletes nothing. A campaign's page text is bounded by

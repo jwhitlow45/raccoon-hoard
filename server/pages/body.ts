@@ -1,10 +1,11 @@
-import type { BodyJson } from "#shared/editor/check.ts";
+import type { BodyJson, CheckedSecret } from "#shared/editor/check.ts";
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
 import { applyImages, IMAGE_USE_BYTES, planImages, STORED_COVER_BYTES, type ImagePlan } from "./images.ts";
-import { applyLinks, linksRefused, planLinks, refusedTargets, type LinkPlan } from "./links.ts";
+import { applyLinks, linksRefused, planLinks, refusedTargets, type LinkPlan, type LinkSource } from "./links.ts";
 import { WRITES_BY_ROLE } from "./project.ts";
 import { storeBytes, type PageDeps } from "./pages.ts";
+import { buildAnchors, checkState, deleteSecrets, documentSources, ORDER_CHANGE_BYTES, planSecrets, storedSecrets, writeOrderChanges, writeSecrets, type Anchors, type SecretPlan } from "./secrets.ts";
 import { lockWriterRole, writerRole } from "./writer.ts";
 
 /*
@@ -17,12 +18,24 @@ import { lockWriterRole, writerRole } from "./writer.ts";
  * (server/pages/links.ts), and its images with its page's uses
  * (server/pages/images.ts, docs/design/m4b-images.md, section 5.7), so no
  * body commits beside stale links or uses.
+ *
+ * A DM's page saves with its secrets in one document
+ * (docs/design/m4-audiences.md, section 5.9, D-261206-20), so one
+ * compare-and-set covers the body and every secret, and `body_rev` counts
+ * both. The route has split it, and the save stores the public body, each
+ * secret by server/pages/secrets.ts, the body's Yjs state with each
+ * secret's anchor, and the links and uses of each source.
  */
 
 type Actor = { account: string; campaign: string };
 
-/** A save as the route passes it: the revision it starts from, its ID, the body in its canonical form, and each new link's target by its handle. */
-export type BodySave = { baseRev: number; saveId: string; doc: BodyJson; newLinks: Readonly<Record<string, string>> };
+/**
+ * A save as the route passes it: the revision it starts from, its ID, the
+ * public body and each secret as `checkDocument()` split the document in
+ * its canonical form, each new link's target by its handle, and the
+ * secrets **Delete secret** deleted.
+ */
+export type BodySave = { baseRev: number; saveId: string; body: BodyJson; secrets: readonly CheckedSecret[]; newLinks: Readonly<Record<string, string>>; deleted: readonly string[] };
 
 /**
  * What the save reads of its page before it writes. Never its text:
@@ -30,17 +43,18 @@ export type BodySave = { baseRev: number; saveId: string; doc: BodyJson; newLink
  * page by role whatever the archive (docs/design/m4-audiences.md, section
  * 2), which decides before anything else of it is used.
  */
-type SavedPage = { writes: boolean; bodyRev: number; bodySave: string | null; trashed: boolean; ownerId: string | null; textBytes: number };
+type SavedPage = { writes: boolean; bodyRev: number; bodySave: string | null; trashed: boolean; ownerId: string | null; textBytes: number; hasYdoc: boolean };
 
 /** The page under the policies, or null when the scope reads no such page: missing, unreadable or another campaign's alike. */
 async function readPage(tx: Queryable, campaignId: string, pageId: string): Promise<SavedPage | null> {
-  const { rows } = await tx.query<{ writes: boolean; body_rev: number; body_save: string | null; trashed: boolean; owner_id: string | null; text_bytes: number }>(
-    `select ${WRITES_BY_ROLE} as writes, p.body_rev, p.body_save, p.trashed_at is not null as trashed, p.owner_id, p.text_bytes
+  const { rows } = await tx.query<{ writes: boolean; body_rev: number; body_save: string | null; trashed: boolean; owner_id: string | null; text_bytes: number; has_ydoc: boolean }>(
+    `select ${WRITES_BY_ROLE} as writes, p.body_rev, p.body_save, p.trashed_at is not null as trashed, p.owner_id, p.text_bytes,
+            p.body_ydoc is not null as has_ydoc
        from pages p where p.campaign_id = $1 and p.id = $2`,
     [campaignId, pageId],
   );
   const row = rows[0];
-  return row ? { writes: row.writes, bodyRev: row.body_rev, bodySave: row.body_save, trashed: row.trashed, ownerId: row.owner_id, textBytes: row.text_bytes } : null;
+  return row ? { writes: row.writes, bodyRev: row.body_rev, bodySave: row.body_save, trashed: row.trashed, ownerId: row.owner_id, textBytes: row.text_bytes, hasYdoc: row.has_ydoc } : null;
 }
 
 /**
@@ -90,6 +104,16 @@ function applied(page: SavedPage, save: BodySave): boolean {
  * update did not, it reads why in the same order, and any other revision
  * answers `409 page_changed` with the page's current one. Nothing has been
  * written by then, so a refusal rolls back nothing of this save.
+ *
+ * With secrets (docs/design/m4-audiences.md, section 5.9), once the page's
+ * row is locked: a page with an owner holds none (`400 invalid_body`), the
+ * stored secrets are read, the state the save leaves is planned and
+ * checked against the page's bounds (M4D-ASTRA-05), the body's Yjs state
+ * and every anchor are built from it, and the links and uses are planned
+ * per source. After the update, the secrets are written, then the links,
+ * which may move into a new secret or out of a deleted one, then every
+ * image a use changes for is locked, the deleted secrets go, the uses are
+ * written, and the order changes are kept.
  */
 export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, pageId: string, save: BodySave): Promise<number> {
   await writerRole(tx, actor);
@@ -100,44 +124,102 @@ export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, page
   if (page.trashed) throw new HttpError(409, "page_in_trash");
   const locked = await tx.query("select 1 from pages p where p.campaign_id = $1 and p.id = $2 for no key update", [actor.campaign, pageId]);
   if (locked.rowCount !== 1) return whyNotSaved(tx, actor.campaign, pageId, save);
-  const plan = await planLinks(tx, actor.campaign, pageId, save.doc, save.newLinks);
+  const secrets = await planSave(tx, actor.campaign, pageId, page, save);
+  const held = { kept: new Set(secrets.kept), removed: new Set(secrets.removed) };
+  // A kept secret's links and uses stay as stored, so the sources are the public body and the secrets the document sends.
+  const sources: LinkSource[] = documentSources(secrets.body, secrets.secrets.filter((s) => s.sent));
+  const plan = await planLinks(tx, actor.campaign, pageId, sources, save.newLinks, held);
   const refused = await refusedTargets(tx, actor.campaign, plan);
   if (refused.length > 0) throw linksRefused(refused);
-  const images = await planImages(tx, actor.campaign, pageId, page.ownerId, save.doc);
-  const doc = JSON.stringify(save.doc);
-  if (!(await deps.disk.free()) && (await grows(tx, actor.campaign, pageId, doc, plan, images))) throw new HttpError(507, "storage_full");
+  const images = await planImages(tx, actor.campaign, pageId, page.ownerId, sources, held);
+  // The body's Yjs state is built for a page that holds or held a secret (D-261206-19), from the state checked above.
+  const anchors = secrets.secrets.length > 0 || secrets.removed.length > 0 || page.hasYdoc ? buildAnchors(secrets.body, secrets.secrets) : null;
+  const doc = JSON.stringify(secrets.body);
+  if (!(await deps.disk.free()) && (await grows(tx, actor.campaign, pageId, doc, secrets, anchors, plan, images))) throw new HttpError(507, "storage_full");
+  // `updated_at` moves only when the public body changed, since a reader who reads none of the secrets reads nothing
+  // else of the save (section 5.9). The comparison reads the row as it was.
   const saved = await tx.query<{ body_rev: number; text_bytes: number }>(
-    `update pages set body = $3::jsonb, body_rev = body_rev + 1, body_save = $4, updated_at = now()
+    `update pages set body = $3::jsonb, body_rev = body_rev + 1, body_save = $4,
+                      body_ydoc = case when $6::bytea is null then body_ydoc else $6::bytea end,
+                      updated_at = case when body = $3::jsonb then updated_at else now() end
       where campaign_id = $1 and id = $2 and body_rev = $5 and trashed_at is null
       returning body_rev, text_bytes`,
-    [actor.campaign, pageId, doc, save.saveId, save.baseRev],
+    [actor.campaign, pageId, doc, save.saveId, save.baseRev, anchors === null ? null : Buffer.from(anchors.state)],
   );
   const row = saved.rows[0];
   if (saved.rowCount !== 1 || !row) return whyNotSaved(tx, actor.campaign, pageId, save);
+  if (anchors !== null) await writeSecrets(tx, actor.campaign, pageId, secrets, anchors.anchors);
   await applyLinks(tx, actor.campaign, pageId, plan);
-  await applyImages(tx, actor.campaign, pageId, images);
+  await applyImages(tx, actor.campaign, pageId, images, () => deleteSecrets(tx, actor.campaign, pageId, secrets.removed));
+  if (anchors !== null) await writeOrderChanges(tx, actor.campaign, pageId, secrets);
   await storeBytes(tx, deps, actor.campaign, { id: pageId, ownerId: page.ownerId, textBytes: row.text_bytes });
   return row.body_rev;
 }
 
 /**
- * Whether storing `doc` with its planned link rows and uses would make the
- * page count more bytes, by `hoard_page_bytes()`'s rule, in one read
- * (section 7, M3-ASTRA-13): the new body's text, the fields' values as
- * they are, the link rows as the plan leaves them, 128 bytes for each
- * image the body holds, so a save that only adds images meets the free-disk
- * stop as added text does (docs/design/m4b-images.md, section 5.7), and the
- * stored cover as it is, which `text_bytes` holds too, so only the save's
- * own change decides (docs/design/m4b-covers.md, section 5.5).
+ * The secrets' part of a save, under the page's lock (section 5.9): a page
+ * with an owner holds no secret, a secret the document holds cannot also
+ * be in `deleted`, and the state the save leaves, its sent, kept and
+ * deleted secrets together, must keep within the page's bounds. Each is a
+ * refusal of the body, so it answers before anything is written.
  */
-async function grows(tx: Queryable, campaignId: string, pageId: string, doc: string, plan: LinkPlan, images: ImagePlan): Promise<boolean> {
+async function planSave(tx: Queryable, campaignId: string, pageId: string, page: SavedPage, save: BodySave): Promise<SecretPlan> {
+  const invalid = () => new HttpError(400, "invalid_body", { extra: { field: "doc" } });
+  if (page.ownerId !== null && save.secrets.length > 0) throw invalid();
+  const deleted = new Set(save.deleted);
+  if (save.secrets.some((s) => deleted.has(s.id))) throw invalid();
+  const stored = await storedSecrets(tx, campaignId, pageId, [...save.secrets.map((s) => s.id), ...deleted]);
+  const plan = planSecrets(save.body, save.secrets, stored, deleted);
+  checkState(plan);
+  return plan;
+}
+
+
+/**
+ * Whether storing the save's state with its planned link rows and uses
+ * would make the page count more bytes, by `hoard_page_bytes()`'s rule, in
+ * one read (section 7, M3-ASTRA-13): the new body's text, its Yjs state as
+ * the save leaves it, the fields' values as they are, each secret's body,
+ * sent or kept, the true values as they are, the link rows as the plan
+ * leaves them, 128 bytes for each use the body and the secrets hold, so a
+ * save that only adds images meets the free-disk stop as added text does
+ * (docs/design/m4b-images.md, section 5.7), 64 bytes for each order
+ * change the save keeps or stamps, and the stored cover as it is, which `text_bytes`
+ * holds too, so only the save's own change decides
+ * (docs/design/m4b-covers.md, section 5.5). The labels and sentence marks a
+ * link row counts are commit 3's to estimate, as milestone 4c's commit 1
+ * left them (docs/design/m4-audiences.md, As built).
+ */
+async function grows(tx: Queryable, campaignId: string, pageId: string, doc: string, secrets: SecretPlan, anchors: Anchors | null, plan: LinkPlan, images: ImagePlan): Promise<boolean> {
+  const sent = secrets.secrets.filter((s) => s.sent);
   const { rowCount } = await tx.query(
     `select 1 from pages p where p.campaign_id = $1 and p.id = $2
         and octet_length($3::jsonb::text)
+            + coalesce(case when $7::int is null then octet_length(p.body_ydoc) else $7::int end, 0)
             + coalesce((select sum(octet_length(f.value::text)) from page_fields f where f.campaign_id = $1 and f.page_id = $2), 0)
+            + coalesce((select sum(octet_length(b::jsonb::text)) from unnest($5::text[]) as b), 0)
+            + $6::bigint
+            + coalesce((select sum(octet_length(v.value::text)) from page_true_values v where v.campaign_id = $1 and v.page_id = $2), 0)
+            + ${ORDER_CHANGE_BYTES} * (select count(*) from (
+                select k.f, k.s from unnest($8::uuid[], $9::uuid[]) as k (f, s)
+                 where exists (select 1 from secret_order_changes o
+                                where o.campaign_id = $1 and o.page_id = $2 and o.first_id = k.f and o.second_id = k.s)
+                union select w.f, w.s from unnest($10::uuid[], $11::uuid[]) as w (f, s)) x)
             + ${STORED_COVER_BYTES}
             + $4::bigint > p.text_bytes`,
-    [campaignId, pageId, doc, plan.bytes + images.ids.length * IMAGE_USE_BYTES],
+    [
+      campaignId,
+      pageId,
+      doc,
+      plan.bytes + images.count * IMAGE_USE_BYTES,
+      sent.map((s) => JSON.stringify(s.body)),
+      secrets.keptBytes,
+      anchors === null ? null : anchors.state.length,
+      secrets.sharing.map((p) => p[0]),
+      secrets.sharing.map((p) => p[1]),
+      secrets.swapped.map((p) => p[0]),
+      secrets.swapped.map((p) => p[1]),
+    ],
   );
   return rowCount === 1;
 }

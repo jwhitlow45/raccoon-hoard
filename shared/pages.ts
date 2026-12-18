@@ -384,7 +384,25 @@ export type Page = {
   images: PageImage[];
   /** Its cover, or null, read through its use under the policies (docs/design/m4b-covers.md, section 5.2). */
   cover: PageCover | null;
+  /**
+   * The secrets its reader reads, by `at`, then their order at one index
+   * (docs/design/m4-audiences.md, sections 4 and 5.9), which a device
+   * splices into `body` (shared/editor/secrets.ts). A reader receives no
+   * other secret, nothing of where one sits and no count.
+   */
+  secrets: PageSecret[];
 };
+
+/**
+ * A secret as its reader receives it (docs/design/m4-audiences.md,
+ * sections 4 and 5.9, D-261206-21): its ID, `at`, the number of the page's
+ * public blocks before it, never its order among the secrets there, its
+ * body and when its body or its place among the public blocks last
+ * changed. A DM gets its audience with the chosen Players by name, as a
+ * page's, a chosen Player `you`, and anyone else, who reads it as the
+ * party does, neither, so it reads as ordinary text.
+ */
+export type PageSecret = { id: string; at: number; body: unknown; updatedAt: string; audience?: SharedAudience; readers?: AudienceReader[]; you?: true };
 
 /** A page's properties, without its body, as the properties and type routes answer them. */
 export type PageProperties = Pick<Page, "id" | "type" | "title" | "fields" | "updatedAt">;

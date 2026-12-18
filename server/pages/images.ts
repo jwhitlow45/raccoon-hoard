@@ -22,6 +22,13 @@ import type { Queryable } from "../auth/tx.ts";
  * plans a new one (`planCover()`), and replaces its row whole
  * (`writeCover()`), since the app's role has no update on uses.
  *
+ * Since milestone 4c a save writes uses per source (section 11,
+ * docs/design/m4-audiences.md, section 5.9): the public body's, and each
+ * secret's with `source_secret` set, so an image inside a secret serves to
+ * that secret's readers alone. A secret the save keeps without sending
+ * keeps its uses, and one `deleted` names takes its uses with it, after
+ * this file has locked their images with the others.
+ *
  * This file reads image IDs and nothing else of an image, and of a cover
  * the bytes its description counts, never its text: the page's answer
  * reads image facts through server/pages/project.ts alone (section 5.11,
@@ -41,8 +48,23 @@ export const IMAGE_USE_BYTES = 128;
 export const STORED_COVER_BYTES = `coalesce((select sum(${IMAGE_USE_BYTES} + octet_length(u.description)) from asset_uses u
                                      where u.campaign_id = p.campaign_id and u.page_id = p.id and u.part = 'cover'), 0)`;
 
-/** What a save does to its page's uses: the images its body holds, the uses it adds, and those it drops. */
-export type ImagePlan = { ids: string[]; add: string[]; drop: string[] };
+/** A use of an image by a page's body or by one of its secrets, by the secret's ID, null for the public body. */
+export type SourceUse = { secret: string | null; id: string };
+
+/**
+ * What a save does to its page's uses: the uses it adds and those it
+ * drops, every image whose use changes, a deleted secret's among them, to
+ * lock first, and how many body and secret uses the page holds once applied.
+ */
+export type ImagePlan = { add: SourceUse[]; drop: SourceUse[]; lock: string[]; count: number };
+
+/** A source of a save's images: the public body, null, or a secret by its ID, and its blocks. */
+export type ImageSource = { secret: string | null; doc: unknown };
+
+/** Secrets the save does not send: those it keeps, whose uses stay, and those `deleted` names, whose uses go with them. */
+export type HeldUses = { kept: ReadonlySet<string>; removed: ReadonlySet<string> };
+
+const useKey = (u: SourceUse) => `${u.secret ?? ""} ${u.id}`;
 
 function isPlain(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -78,19 +100,33 @@ export function imagesRefused(ids: readonly string[]): HttpError {
  * image_refused` before anything is written. The writer reads every image
  * of the budget they write, so the refusal depends only on images they
  * read (D-261202-29).
+ *
+ * The sources are the public body and each secret the save sends, each
+ * with uses of its own, so an image moved between the body and a secret is
+ * no new image to the page (docs/design/m4-audiences.md, section 5.9).
  */
-export async function planImages(tx: Queryable, campaignId: string, pageId: string, ownerId: string | null, doc: unknown): Promise<ImagePlan> {
-  const ids = bodyImages(doc);
-  const { rows: stored } = await tx.query<{ asset_id: string }>("select u.asset_id from asset_uses u where u.campaign_id = $1 and u.page_id = $2 and u.part = 'body'", [campaignId, pageId]);
-  const used = new Set(stored.map((r) => r.asset_id));
-  const add = ids.filter((id) => !used.has(id));
-  if (add.length > 0) {
-    const usable = await budgetImages(tx, campaignId, ownerId, add);
-    const refused = add.filter((id) => !usable.has(id));
+export async function planImages(tx: Queryable, campaignId: string, pageId: string, ownerId: string | null, sources: readonly ImageSource[], held: HeldUses = { kept: new Set(), removed: new Set() }): Promise<ImagePlan> {
+  const want = sources.flatMap((source) => bodyImages(source.doc).map((id) => ({ secret: source.secret, id })));
+  const { rows } = await tx.query<{ source_secret: string | null; asset_id: string }>(
+    "select u.source_secret, u.asset_id from asset_uses u where u.campaign_id = $1 and u.page_id = $2 and u.part = 'body'",
+    [campaignId, pageId],
+  );
+  const stored = rows.map((r) => ({ secret: r.source_secret, id: r.asset_id }));
+  const used = new Set(stored.map((u) => u.id));
+  const fresh = [...new Set(want.map((u) => u.id).filter((id) => !used.has(id)))];
+  if (fresh.length > 0) {
+    const usable = await budgetImages(tx, campaignId, ownerId, fresh);
+    const refused = fresh.filter((id) => !usable.has(id));
     if (refused.length > 0) throw imagesRefused(refused);
   }
-  const kept = new Set(ids);
-  return { ids, add, drop: [...used].filter((id) => !kept.has(id)) };
+  const storedKeys = new Set(stored.map(useKey));
+  const wantKeys = new Set(want.map(useKey));
+  const heldBy = (u: SourceUse) => u.secret !== null && (held.kept.has(u.secret) || held.removed.has(u.secret));
+  const add = want.filter((u) => !storedKeys.has(useKey(u)));
+  const drop = stored.filter((u) => !heldBy(u) && !wantKeys.has(useKey(u)));
+  const gone = stored.filter((u) => u.secret !== null && held.removed.has(u.secret));
+  const kept = stored.filter((u) => u.secret !== null && held.kept.has(u.secret));
+  return { add, drop, lock: [...new Set([...drop, ...add, ...gone].map((u) => u.id))], count: want.length + kept.length };
 }
 
 /** Which of `ids` are images of the budget of a page owned by `ownerId`, null for the DMs', as the writer reads them under I. */
@@ -103,16 +139,22 @@ async function budgetImages(tx: Queryable, campaignId: string, ownerId: string |
  * Applies a plan once the body is updated and its links synced (section
  * 5.7, section 6, rule 1): every image it counts locked in ID order through
  * `hoard_lock_images()`, since the app's role may not lock image rows
- * itself, then the dropped uses deleted and the new ones inserted, whose
- * trigger counts each image's uses. The page's row is locked, so no other
- * write of its uses runs between the plan and this, and the campaign's
- * lock is held shared, so the sweep, which takes it exclusively, cannot
- * delete an image the plan read.
+ * itself, then `beforeUses`, which deletes the secrets `deleted` names
+ * and with them their uses, then the dropped uses deleted and the new ones
+ * inserted, whose trigger counts each image's uses. The page's row is
+ * locked, so no other write of its uses runs between the plan and this,
+ * and the campaign's lock is held shared, so the sweep, which takes it
+ * exclusively, cannot delete an image the plan read.
  */
-export async function applyImages(tx: Queryable, campaignId: string, pageId: string, plan: ImagePlan): Promise<void> {
-  await lockImages(tx, [...plan.drop, ...plan.add]);
+export async function applyImages(tx: Queryable, campaignId: string, pageId: string, plan: ImagePlan, beforeUses: () => Promise<void> = async () => {}): Promise<void> {
+  await lockImages(tx, plan.lock);
+  await beforeUses();
   if (plan.drop.length > 0) {
-    const { rowCount } = await tx.query("delete from asset_uses where campaign_id = $1 and page_id = $2 and part = 'body' and asset_id = any($3::uuid[])", [campaignId, pageId, plan.drop]);
+    const { rowCount } = await tx.query(
+      `delete from asset_uses u using unnest($3::uuid[], $4::uuid[]) as v (k, id)
+        where u.campaign_id = $1 and u.page_id = $2 and u.part = 'body' and u.asset_id = v.id and u.source_secret is not distinct from v.k`,
+      [campaignId, pageId, plan.drop.map((u) => u.secret), plan.drop.map((u) => u.id)],
+    );
     if (rowCount !== plan.drop.length) throw new Error("a page's image uses changed while its save held the page");
   }
   await insertUses(tx, campaignId, pageId, plan.add);
@@ -124,15 +166,14 @@ export async function lockImages(tx: Queryable, ids: readonly string[]): Promise
   await tx.query("select hoard_lock_images($1::uuid[])", [[...new Set(ids)]]);
 }
 
-/** Inserts a page's body's uses of the given images in one statement. The images are locked and of the page's own budget. */
-export async function insertUses(tx: Queryable, campaignId: string, pageId: string, ids: readonly string[]): Promise<void> {
-  if (ids.length === 0) return;
-  const { rowCount } = await tx.query("insert into asset_uses (campaign_id, page_id, part, asset_id) select $1, $2, 'body', u.id from unnest($3::uuid[]) as u (id)", [
-    campaignId,
-    pageId,
-    ids,
-  ]);
-  if (rowCount !== ids.length) throw new Error("a page's image uses were not all stored");
+/** Inserts a page's body's and secrets' uses of the given images in one statement. The images are locked and of the page's own budget. */
+export async function insertUses(tx: Queryable, campaignId: string, pageId: string, uses: readonly SourceUse[]): Promise<void> {
+  if (uses.length === 0) return;
+  const { rowCount } = await tx.query(
+    "insert into asset_uses (campaign_id, page_id, part, source_secret, asset_id) select $1, $2, 'body', u.k, u.id from unnest($3::uuid[], $4::uuid[]) as u (k, id)",
+    [campaignId, pageId, uses.map((u) => u.secret), uses.map((u) => u.id)],
+  );
+  if (rowCount !== uses.length) throw new Error("a page's image uses were not all stored");
 }
 
 /** A cover as a write stores it: its image, its focal point in ten-thousandths, and its description, `''` for a decorative one. */

@@ -67,6 +67,7 @@ class Server {
       trash: null,
       images: [],
       cover: null,
+      secrets: [],
     };
   }
 

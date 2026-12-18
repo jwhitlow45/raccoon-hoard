@@ -502,7 +502,7 @@ describe("milestone 4b's database under milestone 4c's schema", () => {
         const doc = checkBody(body(last));
         assert.ok(doc.ok);
         const { body_rev: baseRev } = (await tx.query<{ body_rev: number }>("select body_rev from pages where id = $1", [source])).rows[0]!;
-        await saveBody(tx, d, actor, source, { baseRev, saveId: randomUUID(), doc: doc.doc as BodyJson, newLinks: {} });
+        await saveBody(tx, d, actor, source, { baseRev, saveId: randomUUID(), body: doc.doc as BodyJson, secrets: [], newLinks: {}, deleted: [] });
       };
       const place = (target: string): Write => (tx, d) => setProperties(tx, d, actor, source, PropertiesBody.parse({ fields: { location: [{ pageId: target }] } }));
       // A save and a properties write first build each row's sentence as the app builds it, so each write below changes

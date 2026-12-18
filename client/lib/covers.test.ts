@@ -187,7 +187,7 @@ test("the marker says where the part to center is, in whole percents", () => {
 });
 
 test("the page shows the cover a write answered, with a read queued behind any out, and nothing once it closes or no longer writes the page", () => {
-  const page: Page = { id: "p", type: "person", title: "Mira Vell", audience: { kind: "dms", readers: [] }, fields: {}, body: { type: "doc", content: [{ type: "paragraph" }] }, bodyRev: 2, links: {}, updatedAt: "2026-12-11T09:00:00.000Z", canEdit: true, trashed: false, trash: null, images: [], cover: null };
+  const page: Page = { id: "p", type: "person", title: "Mira Vell", audience: { kind: "dms", readers: [] }, fields: {}, body: { type: "doc", content: [{ type: "paragraph" }] }, bodyRev: 2, links: {}, updatedAt: "2026-12-11T09:00:00.000Z", canEdit: true, trashed: false, trash: null, images: [], cover: null, secrets: [] };
   let state = initialPage({ role: "dm", archived: false });
   const read = state.queue[0]!;
   state = reducePage(state, { type: "sending", id: read.id });

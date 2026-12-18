@@ -1,0 +1,157 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import fc from "fast-check";
+import { updateYFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
+import * as Y from "yjs";
+import { holds } from "#core/testing/property.ts";
+import { checkDocument, type BodyJson, type CheckedSecret } from "#shared/editor/check.ts";
+import { editorSchema } from "#shared/editor/schema.ts";
+import { HttpError } from "../auth/http.ts";
+import { anchorIndex, BODY_FRAGMENT, buildAnchors, checkState, documentSources, planSecrets, type StoredSecret } from "./secrets.ts";
+
+/*
+ * A save's secrets without a database (docs/design/m4-audiences.md,
+ * section 5.9, section 12's Secrets row, Appendix A): the state a save
+ * leaves, a secret left out kept at its index cut to the body's length
+ * after the others there, the pairs whose order a save swapped, the bounds
+ * on that state, the anchors, and milestone 5's anchor cases of Appendix A
+ * on Hoard's full schema with the fragment `prosemirror` (OPUS-18).
+ */
+
+const p = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
+const doc = (...blocks: unknown[]): BodyJson => ({ type: "doc", content: blocks });
+const ids = (n: number) => Array.from({ length: n }, (_, i) => `${i.toString(16).padStart(8, "0")}-abcd-4ef0-8abc-def012345678`);
+const sent = (id: string, at: number, place: number, text = id): CheckedSecret => ({ id, at, place, body: doc(p(text)), bytes: JSON.stringify(doc(p(text))).length });
+const stored = (id: string, at: number, place: number, body: BodyJson | null = doc(p(id))): StoredSecret => ({ id, at, place, storedBytes: 10, body });
+
+test("a stored secret the document leaves out is kept at its old index cut to the body's length, after the document's own there and in its old order, and deleted takes it", () => {
+  const [a, b, c, d, e] = ids(5);
+  const plan = planSecrets(doc(p("one"), p("two")), [sent(e!, 2, 0)], [stored(a!, 5, 0), stored(b!, 1, 0), stored(c!, 5, 1), stored(d!, 0, 0)], new Set([d!]));
+  assert.deepEqual(
+    plan.secrets.map((s) => [s.id, s.at, s.place, s.sent]),
+    [
+      [b, 1, 0, false],
+      [e, 2, 0, true],
+      [a, 2, 1, false],
+      [c, 2, 2, false],
+    ],
+  );
+  assert.deepEqual(plan.added, [e]);
+  assert.deepEqual(plan.kept.sort(), [a, b, c].sort());
+  assert.equal(plan.keptBytes, 30);
+  assert.deepEqual(plan.removed, [d]);
+});
+
+test("a pair of secrets swapped at one index is stamped, one that moved apart or is new is not, and every pair at one index may keep its row (M4-SEC-12)", () => {
+  const [a, b, c, d] = ids(4);
+  const before = [stored(a!, 1, 0, null), stored(b!, 1, 1, null), stored(c!, 1, 2, null), stored(d!, 2, 0, null)];
+  // a and b swap at 1, c moves to 2 beside d, and a new one comes at 1.
+  const plan = planSecrets(doc(p("x"), p("y")), [sent(b!, 1, 0), sent(a!, 1, 1), sent(ids(5)[4]!, 1, 2), sent(c!, 2, 0), sent(d!, 2, 1)], before, new Set());
+  assert.deepEqual(plan.swapped, [[a, b]]);
+  const pairs = plan.sharing.map((x) => x.join(" ")).sort();
+  assert.deepEqual(pairs, [`${a} ${b}`, `${a} ${ids(5)[4]}`, `${b} ${ids(5)[4]}`, `${c} ${d}`].sort());
+  // The same pair's order kept moves nothing.
+  assert.deepEqual(planSecrets(doc(p("x")), [sent(a!, 1, 0), sent(b!, 1, 1)], before.slice(0, 2), new Set()).swapped, []);
+  // A pair that shared an index before and shares another after, in the other order, is a swap too.
+  assert.deepEqual(planSecrets(doc(p("x"), p("y")), [sent(b!, 0, 0), sent(a!, 0, 1)], before.slice(0, 2), new Set()).swapped, [[a, b]]);
+});
+
+test("the state's bounds: 100 secrets, each part's size and the whole document's, 500 handles and 100 images across it, a size naming its part", () => {
+  const refusal = (f: () => void) => {
+    try {
+      f();
+    } catch (err) {
+      assert.ok(err instanceof HttpError);
+      return [err.status, err.code, (err.extra as { part?: string } | undefined)?.part ?? null];
+    }
+    return null;
+  };
+  const body = doc(p("a"));
+  const many = (n: number) => ids(n).map((id) => ({ ...sent(id, 1, 0), sent: true }));
+  assert.equal(refusal(() => checkState({ body, secrets: many(100) })), null);
+  assert.deepEqual(refusal(() => checkState({ body, secrets: many(101) })), [400, "invalid_body", null]);
+  const big = (kib: number) => doc(p("x".repeat(kib * 1024)));
+  const secret = (id: string, b: BodyJson) => ({ id, at: 1, place: 0, body: b, bytes: 0, sent: false });
+  assert.deepEqual(refusal(() => checkState({ body, secrets: [secret(ids(1)[0]!, big(65))] })), [400, "page_too_big", "secret"]);
+  assert.deepEqual(refusal(() => checkState({ body: big(257), secrets: [] })), [400, "page_too_big", null]);
+  assert.deepEqual(refusal(() => checkState({ body: big(200), secrets: ids(6).map((id) => secret(id, big(60))) })), [400, "page_too_big", "document"]);
+  const mentions = (from: number, n: number) => doc({ type: "paragraph", content: Array.from({ length: n }, (_, i) => ({ type: "pageMention", attrs: { link: `${(from + i).toString(16).padStart(8, "0")}-0000-4000-8000-000000000000`, text: "M" } })) });
+  assert.equal(refusal(() => checkState({ body: mentions(0, 250), secrets: [secret(ids(1)[0]!, mentions(250, 250))] })), null);
+  assert.deepEqual(refusal(() => checkState({ body: mentions(0, 250), secrets: [secret(ids(1)[0]!, mentions(250, 251))] })), [400, "invalid_body", null]);
+  const images = (n: number) => doc(...Array.from({ length: n }, () => ({ type: "image", attrs: { asset: "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", alt: "" } })));
+  assert.equal(refusal(() => checkState({ body: images(50), secrets: [secret(ids(1)[0]!, images(50))] })), null);
+  assert.deepEqual(refusal(() => checkState({ body: images(50), secrets: [secret(ids(1)[0]!, images(51))] })), [400, "invalid_body", null]);
+});
+
+test("the sources walk the document in its order: the public blocks before each secret, the secret, and the rest", () => {
+  const [a, b] = ids(2);
+  const body = doc(p("0"), p("1"), p("2"));
+  const sources = documentSources(body, [
+    { id: a!, at: 0, body: doc(p("a")) },
+    { id: b!, at: 2, body: doc(p("b")) },
+  ]);
+  assert.deepEqual(
+    sources.map((s) => [s.secret, (s.doc as BodyJson).content?.length]),
+    [
+      [a, 1],
+      [null, 2],
+      [b, 1],
+      [null, 1],
+    ],
+  );
+  assert.deepEqual(documentSources(body, []), [{ secret: null, doc: body }]);
+});
+
+test("each anchor resolves in the body's Yjs state to its at, for any body and any index, and the state decodes to the body", () => {
+  holds(
+    fc.property(fc.array(fc.string({ minLength: 1, maxLength: 6 }).filter((t) => t.trim() !== "" && checkDocument(doc(p(t))).ok), { minLength: 1, maxLength: 8 }), fc.nat(), (texts, pick) => {
+      const body = doc(...texts.map(p));
+      const ats = Array.from({ length: texts.length + 1 }, (_, i) => i);
+      const secrets = ats.map((at, i) => ({ id: `s${i}`, at }));
+      const built = buildAnchors(body, secrets);
+      for (const s of secrets) assert.equal(anchorIndex(built.state, built.anchors.get(s.id)!), s.at);
+      const ydoc = new Y.Doc();
+      Y.applyUpdate(ydoc, built.state);
+      assert.deepEqual(yXmlFragmentToProseMirrorRootNode(ydoc.getXmlFragment(BODY_FRAGMENT), editorSchema).toJSON(), editorSchema.nodeFromJSON(body).toJSON());
+      assert.ok(pick >= 0);
+    }),
+    100,
+  );
+});
+
+/**
+ * Milestone 5's anchor cases (Appendix A, OPUS-18): an anchor after the
+ * second of four blocks, then the body changed through `y-prosemirror` as
+ * a co-editor's edit reaches the Yjs document, and where the anchor
+ * resolves. A deleted block's anchor resolves to that block's place, the
+ * nearest position left. Commit 2 writes every anchor afresh at each save,
+ * so only milestone 5 relies on these, and these pin what it inherits.
+ */
+test("Appendix A's anchor cases on Hoard's full schema, with the fragment prosemirror, through y-prosemirror", () => {
+  const h = (text: string) => ({ type: "heading", attrs: { level: 2 }, content: [{ type: "text", text }] });
+  const base = [p("p0"), p("p1"), p("p2"), p("p3")];
+  const after = (at: number, blocks: unknown[]) => {
+    const { state, anchors } = buildAnchors(doc(...base), [{ id: "s", at }]);
+    const ydoc = new Y.Doc();
+    Y.applyUpdate(ydoc, state);
+    const fragment = ydoc.getXmlFragment(BODY_FRAGMENT);
+    ydoc.transact(() => updateYFragment(ydoc, fragment, editorSchema.nodeFromJSON(doc(...blocks)), { mapping: new Map(), isOMark: new Map() }));
+    return anchorIndex(Y.encodeStateAsUpdate(ydoc), anchors.get("s")!);
+  };
+  assert.equal(after(2, [p("new"), ...base]), 3, "an insert before it, the block before it intact: n + 1");
+  assert.equal(after(2, [p("p0"), p("p1"), p("new"), p("p2"), p("p3")]), 2, "an insert at its own index lands after the secret");
+  assert.equal(after(2, [p("p0"), p("p2"), p("p3")]), 1, "the block before it deleted: that block's place");
+  assert.equal(after(2, [p("p2"), p("p3")]), 0, "a run of deleted blocks: the run's place");
+  assert.equal(after(2, [p("p0"), p("p3")]), 1, "the blocks around it deleted");
+  assert.equal(after(0, [p("new"), ...base]), 0, "an anchor at the start stays there");
+  assert.equal(after(2, [p("p0"), p("p"), p("1"), p("p2"), p("p3")]), 2, "the block before it split");
+  assert.equal(after(2, [p("p0"), h("p1"), p("p2"), p("p3")]), 2, "the block before it changed type, its element replaced");
+  assert.equal(after(2, [p("p0"), p("p1, more"), p("p2"), p("p3")]), 2, "text typed in the block before it");
+});
+
+test("the same public body builds the same Yjs state and anchors, byte for byte, so a page's counted bytes never depend on chance", () => {
+  const body = doc(p("one"), p("two"), { type: "image", attrs: { asset: "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", alt: "" } });
+  const [x, y] = [buildAnchors(body, [{ id: "s", at: 2 }]), buildAnchors(body, [{ id: "s", at: 2 }])];
+  assert.deepEqual(Buffer.from(x.state), Buffer.from(y.state));
+  assert.deepEqual(Buffer.from(x.anchors.get("s")!), Buffer.from(y.anchors.get("s")!));
+});

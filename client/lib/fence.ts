@@ -1,5 +1,6 @@
 import { copyForgotten, device } from "./device.ts";
 import { parseEpoch } from "./deviceStore.ts";
+import type { Page } from "#shared/pages.ts";
 import { Hold } from "./hold.ts";
 import { sessionGeneration } from "./session.ts";
 
@@ -106,5 +107,36 @@ export function forgetCopies(which: { page: string } | { campaign: string }, fen
   if (!stands(fence) || fence.epoch === null || fence.account === null) return;
   const { store } = device();
   for (const { page, edits } of store.copies(fence.account)) if ("page" in which ? page === which.page : edits.campaign === which.campaign) copyForgotten(page);
+  void store.forget(fence.account, fence.epoch, which);
+}
+
+/**
+ * Whether a page answer was made for a DM of its campaign: only a DM's
+ * carries the audience's Players as `readers`, an empty list for any
+ * audience but chosen (docs/design/m4-audiences.md, section 5.3). A
+ * previewed answer is the viewer's, so a caller asks this only of reads
+ * sent without the header.
+ */
+export function dmAnswer(page: Pick<Page, "audience">): boolean {
+  return Array.isArray(page.audience.readers);
+}
+
+/**
+ * An answer that shows this account is no DM of a campaign any more takes
+ * every copy it keeps of that campaign's DM pages, whatever tab holds them
+ * and whatever they hold, and leaves its own only-me pages' copies
+ * (docs/design/m4-audiences.md, section 5.7, D-261206-42): text another DM
+ * moved into a secret after a copy was made carries no mark of it. As
+ * `forgetCopies()`, only while the fence of the request that read it
+ * stands, and only under the epoch it began under. Each page whose copy
+ * held edits says so when it shows. A previewed answer never calls this:
+ * it says what the previewed viewer reads, not what the DM is (OPUS-27).
+ */
+export function forgetDmCopies(campaign: string, fence: Fence): void {
+  if (!stands(fence) || fence.epoch === null || fence.account === null) return;
+  const { store } = device();
+  const which = { campaign, dm: true as const };
+  if (!store.copies(fence.account).some(({ edits }) => edits.campaign === campaign && edits.dm === true)) return;
+  for (const { page, edits } of store.copies(fence.account)) if (edits.campaign === campaign && edits.dm === true) copyForgotten(page, "former_dm");
   void store.forget(fence.account, fence.epoch, which);
 }

@@ -199,12 +199,52 @@ export const HoardImage = Node.create({
 });
 
 /**
+ * A secret (docs/design/m4-audiences.md, sections 1 and 5.9, D-261206-18,
+ * D-261206-20): a block of a DM's page with an audience of its own, in the
+ * one document a DM edits. Its group is its own, which only the document
+ * takes, so it stands at the top level alone and never holds another. Its
+ * ID has no default, and `checkDocument()` takes only a UUID version 4 in
+ * lower case, each once a document, as the editor makes it. It reads no
+ * pasted HTML, so a paste keeps a secret's blocks and never its ID or its
+ * place apart: only the editor's own steps make a secret.
+ */
+export const SecretBlock = Node.create({
+  name: "secret",
+  group: "secret",
+  content: "block+",
+  defining: true,
+  isolating: true,
+  addAttributes() {
+    return { id: { default: undefined, isRequired: true, parseHTML: () => null } };
+  },
+  parseHTML() {
+    return [];
+  },
+  renderHTML() {
+    return ["section", { "data-hoard-secret": "" }, 0];
+  },
+});
+
+/**
+ * The document: blocks, with a DM's secrets among them at the top level
+ * (D-261206-18). A body a reader receives, and each secret's own, holds
+ * none, which `checkBody()` keeps.
+ */
+export const HoardDocument = Node.create({
+  name: "doc",
+  topNode: true,
+  content: "(block | secret)+",
+});
+
+/**
  * Appendix C's extensions. TrailingNode is left out, since its empty
  * paragraph after a closing table or list would change a page by opening
  * it, and **Add text** gives a way to write after one.
  */
 export const editorExtensions: readonly AnyExtension[] = [
+  HoardDocument,
   StarterKit.configure({
+    document: false,
     code: false,
     codeBlock: false,
     strike: false,
@@ -234,4 +274,5 @@ export const editorExtensions: readonly AnyExtension[] = [
   PageMention,
   PageLink,
   HoardImage,
+  SecretBlock,
 ];

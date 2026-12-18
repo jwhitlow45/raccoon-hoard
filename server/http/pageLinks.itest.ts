@@ -332,7 +332,7 @@ describe("saving links", () => {
     const [a, b] = [randomUUID(), randomUUID()];
     // Another write takes one of the new handles between the plan and the insert.
     hook = {
-      match: /^insert into page_links \(source_page_id, id, campaign_id, source_part, target_page_id/,
+      match: /^insert into page_links \(source_page_id, id, campaign_id, source_part, source_secret, target_page_id/,
       run: async (values) => {
         await owner.query("insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len) values ($1, $2, $3, 'location', $4, '', 0, 0)", [values[1], a, values[0], t1.id]);
       },
@@ -342,7 +342,7 @@ describe("saving links", () => {
     assert.equal(await bodyRev(page.id), 0);
     await owner.query("delete from page_links where source_page_id = $1", [page.id]);
     // A target deleted for good between its read and the insert fails the insert's foreign key.
-    hook = { match: /^insert into page_links \(source_page_id, id, campaign_id, source_part, target_page_id/, run: async () => void (await owner.query("delete from pages where id = $1", [t1.id])) };
+    hook = { match: /^insert into page_links \(source_page_id, id, campaign_id, source_part, source_secret, target_page_id/, run: async () => void (await owner.query("delete from pages where id = $1", [t1.id])) };
     const gone = await save(dm, campaign, page.id, newSave(0, linking(a, b), { [a]: t1.id, [b]: t2.id }), hooked);
     assert.deepEqual([gone.statusCode, gone.json()], [400, { error: "link_refused", links: [a] }]);
     assert.equal(await bodyRev(page.id), 0);
@@ -365,7 +365,7 @@ describe("saving links", () => {
     const [a, b] = [randomUUID(), randomUUID()];
     // Another write holds one handle as the batch goes in, and lets it go before the rows go in one at a time.
     hook = {
-      match: /^insert into page_links \(source_page_id, id, campaign_id, source_part, target_page_id/,
+      match: /^insert into page_links \(source_page_id, id, campaign_id, source_part, source_secret, target_page_id/,
       run: async (values) => {
         await owner.query("insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len) values ($1, $2, $3, 'location', $4, '', 0, 0)", [values[1], a, values[0], t1.id]);
         hook = { match: /^savepoint new_link$/, run: async () => void (await owner.query("delete from page_links where source_page_id = $1 and id = $2", [page.id, a])) };

@@ -2,6 +2,7 @@ import type { Account, FinishSignUpInput, InviteSignUpInput, LinkInfo, LinkKind,
 import { isApiErrorCode, type ApiErrorCode } from "#shared/apiErrors.ts";
 import type { Campaign, CampaignInvite, CampaignListing, CampaignMember, InviteByEmailInput, InvitePreview, InvitePreviewInput, JoinCampaignInput, MadeInvite, MembersAnswer, NewInviteInput, Role } from "#shared/campaigns.ts";
 import type { SaveBodyAnswer, SaveBodyInput } from "#shared/editor/save.ts";
+import { spliceDocument } from "#shared/editor/secrets.ts";
 import type { ImageAnswer, ImageFacts, ImageFetchBody } from "#shared/images.ts";
 import { PAGE_SESSION_HEADER, type AudienceAnswer, type AudienceInput, type CoverAnswer, type HistoryAnswer, type LinkedFromAnswer, type LinkMap, type MatchAnswer, type MatchInput, type NewPageInput, type Page, type PageCounts, type PageListRow, type PagePreview, type PageProperties, type PageSort, type PropertiesInput, type TrashRow } from "#shared/pages.ts";
 import type { PageType } from "#shared/pageTypes.ts";
@@ -329,6 +330,20 @@ function bound(session: string): Record<string, string> {
   return { [PAGE_SESSION_HEADER]: session };
 }
 
+/**
+ * A page answer as every screen and the device's copies hold it: its
+ * readable secrets spliced into its public body at their indexes, so `body`
+ * is the one document its reader reads or a DM edits, secret nodes and all
+ * (docs/design/m4-audiences.md, section 5.9). This is the one place a page
+ * answer becomes that document, so the editor, the read-only body, the
+ * page store's compare of bodies and each copy see the same one, and a
+ * save sends it back whole. `secrets` stays beside it, for each secret's
+ * audience by its ID.
+ */
+export function asDocument(page: Page): Page {
+  return { ...page, body: spliceDocument(page.body, page.secrets ?? []) };
+}
+
 /** A type's list, 100 pages at a time, by name or last change, after the last page shown. */
 export function listPages(session: string, campaignId: string, type: PageType, sort: PageSort, after?: string, as: string | null = null): Promise<{ pages: PageListRow[]; after: string | null }> {
   const query = new URLSearchParams({ type, sort, ...(after === undefined ? {} : { after }) });
@@ -337,17 +352,17 @@ export function listPages(session: string, campaignId: string, type: PageType, s
 
 /** A new page of the writer's audience, with an empty body. */
 export async function createPage(session: string, campaignId: string, body: NewPageInput): Promise<Page> {
-  return (await request<{ page: Page }>("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages`, body, bound(session))).page;
+  return asDocument((await request<{ page: Page }>("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages`, body, bound(session))).page);
 }
 
 /** **Duplicate**: a copy of a page its writer writes, of their narrowest audience (docs/design/m4-audiences.md, section 5.6). */
 export async function duplicatePage(session: string, campaignId: string, pageId: string): Promise<Page> {
-  return (await request<{ page: Page }>("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/duplicate`, {}, bound(session))).page;
+  return asDocument((await request<{ page: Page }>("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/duplicate`, {}, bound(session))).page);
 }
 
 /** One page as this account may read it. One it cannot read answers `404 not_found`, as a missing one does. */
 export async function getPage(session: string, campaignId: string, pageId: string, as: string | null = null): Promise<Page> {
-  return (await request<{ page: Page }>("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}`, undefined, { ...bound(session), ...previewHeaders(as) })).page;
+  return asDocument((await request<{ page: Page }>("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}`, undefined, { ...bound(session), ...previewHeaders(as) })).page);
 }
 
 /** A writer's change to the title, Other names or fields, which answers the properties and the link map. */
@@ -442,7 +457,7 @@ export function trashPage(session: string, campaignId: string, pageId: string): 
 
 /** **Restore**, which brings a page back from the trash with its links. A page already out of it answers the same. */
 export async function restorePage(session: string, campaignId: string, pageId: string): Promise<Page> {
-  return (await request<{ page: Page }>("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/restore`, {}, bound(session))).page;
+  return asDocument((await request<{ page: Page }>("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/restore`, {}, bound(session))).page);
 }
 
 /** The trashed pages this account can read, newest first (section 5.10). */

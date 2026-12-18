@@ -19,7 +19,7 @@ import { MARK_SHAPES, type Shape } from "./markIcons.ts";
 export type IconName = "lock" | "eye" | "menu" | "close" | "skull" | "shield-off" | "circle-question-mark" | "ellipsis" | "pencil" | BarIconName;
 
 /** The formatting bar's icons, one for each of its buttons. */
-export type BarIconName = "undo-2" | "redo-2" | "bold" | "italic" | "list" | "list-ordered" | "list-todo" | "quote" | "link" | "table" | "image" | "minus";
+export type BarIconName = "undo-2" | "redo-2" | "bold" | "italic" | "list" | "list-ordered" | "list-todo" | "quote" | "link" | "table" | "image" | "minus" | "lock";
 
 /** The Status marks' shapes as elements, from markIcons.ts, which the editor's links draw from too. */
 function shapes(list: readonly Shape[]): ReactNode {

@@ -7,6 +7,7 @@ import { IMAGE_ALT_MAX } from "../pages.ts";
 import { COLUMN_WIDTH_MAX, COLUMN_WIDTH_MIN, LIST_START_MAX, MENTION_TEXT_MAX, TABLE_MAX_COLUMNS, TABLE_MAX_ROWS } from "./extensions.ts";
 import { isStoredHref, LINK_MAX } from "./links.ts";
 import { editorSchema } from "./schema.ts";
+import { splitDocument } from "./secrets.ts";
 
 /*
  * The body's check (docs/design/m3-pages.md, section 5.4, Appendix C),
@@ -29,8 +30,14 @@ import { editorSchema } from "./schema.ts";
  *    marks, and which the server stores.
  */
 
-/** A body's most bytes of JSON (D-261202-15). */
+/** A body's most bytes of JSON (D-261202-15), the public body's of a page with secrets included. */
 export const BODY_MAX_BYTES = 256 * 1024;
+/** The most secrets a page holds (docs/design/m4-audiences.md, section 7). */
+export const SECRETS_MAX = 100;
+/** A secret's own body's most bytes of JSON (section 7). */
+export const SECRET_MAX_BYTES = 64 * 1024;
+/** The most bytes of JSON a DM's whole document holds, its public body and every secret together (section 7). */
+export const DOCUMENT_MAX_BYTES = 512 * 1024;
 /** How deep nodes nest, the document at 0 (Appendix C). */
 export const BODY_MAX_DEPTH = 20;
 /** The most nodes a body holds, text nodes included. */
@@ -43,9 +50,11 @@ export const BODY_MAX_IMAGES = 100;
 /**
  * How deep any JSON value may sit. A node at the deepest allowed depth is
  * at JSON depth 40, and its marks, their attributes and a cell's widths
- * add 4 more, so a deeper value is never part of a body.
+ * add 4 more, so a deeper value is never part of a body. A secret's
+ * wrapper adds 2 in a DM's document.
  */
 const JSON_MAX_DEPTH = 2 * BODY_MAX_DEPTH + 8;
+const DOCUMENT_JSON_MAX_DEPTH = JSON_MAX_DEPTH + 2;
 
 /** A body as JSON. */
 export type BodyJson = { type: "doc"; content?: unknown[] };
@@ -59,39 +68,62 @@ function isPlain(value: unknown): value is Plain {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** What the walk found: each node and each mark, for their schemas, or why the body fails. */
-type Walked = { ok: true; nodes: Plain[]; marks: Plain[] } | { ok: false; why: string };
+/** What the walk found: each node and each mark, for their schemas, and each secret's ID in document order, or why the body fails. */
+type Walked = { ok: true; nodes: Plain[]; marks: Plain[]; secrets: unknown[] } | { ok: false; why: string };
+
+/** Why a DM's document past its 100 secrets fails, so the check can say it apart. */
+const TOO_MANY_SECRETS = "too many secrets";
 
 /**
  * Step 1, without recursion. A node is the document or an object in a
  * node's `content`, a mark an object in a node's `marks`. Only these two
  * arrays nest nodes and marks, so an object anywhere else is checked for
  * its strings and its depth alone, and step 3 refuses it.
+ *
+ * In a DM's document (`secrets`), a secret at the top level counts as its
+ * own body's document: its blocks stand at depth 1 as a body's do, and its
+ * nodes count apart from the public body's and every other secret's, so
+ * each part meets milestone 3's depth and node bounds as it will alone
+ * (docs/design/m4-audiences.md, section 5.9). Handles and images count
+ * across the whole document (docs/design/m4b-images.md, section 11).
  */
-function walk(doc: unknown): Walked {
+function walk(doc: unknown, secrets: boolean): Walked {
   if (!isPlain(doc)) return { ok: false, why: "the body is no object" };
   const nodes: Plain[] = [];
   const marks: Plain[] = [];
   const handles = new Set<string>();
+  const ids: unknown[] = [];
+  const partNodes: number[] = [0];
   let images = 0;
-  // Each entry: a value, its JSON depth, and its node depth when it is a node, else -1, or -2 for a mark.
-  const stack: Array<[unknown, number, number]> = [[doc, 0, 0]];
+  const jsonMax = secrets ? DOCUMENT_JSON_MAX_DEPTH : JSON_MAX_DEPTH;
+  // Each entry: a value, its JSON depth, its node depth when it is a node, else -1, or -2 for a mark, and its part:
+  // 0 for the public body, or one past a secret's place in the document.
+  const stack: Array<[unknown, number, number, number]> = [[doc, 0, 0, 0]];
   while (stack.length > 0) {
-    const [value, jsonDepth, nodeDepth] = stack.pop()!;
-    if (jsonDepth > JSON_MAX_DEPTH) return { ok: false, why: "the body nests too deep" };
+    const [value, jsonDepth, nodeDepth, part] = stack.pop()!;
+    if (jsonDepth > jsonMax) return { ok: false, why: "the body nests too deep" };
     if (typeof value === "string") {
       if (!storable(value)) return { ok: false, why: "a string jsonb cannot store" };
       continue;
     }
     if (Array.isArray(value)) {
-      for (const item of value) stack.push([item, jsonDepth + 1, -1]);
+      for (const item of value) stack.push([item, jsonDepth + 1, -1, part]);
       continue;
     }
     if (!isPlain(value)) continue;
+    let inner = part;
+    let childDepth = nodeDepth + 1;
     if (nodeDepth >= 0) {
       if (nodeDepth > BODY_MAX_DEPTH) return { ok: false, why: "nodes nest too deep" };
       nodes.push(value);
-      if (nodes.length > BODY_MAX_NODES) return { ok: false, why: "too many nodes" };
+      if (secrets && part === 0 && nodeDepth === 1 && value.type === "secret") {
+        ids.push(isPlain(value.attrs) ? value.attrs.id : undefined);
+        if (ids.length > SECRETS_MAX) return { ok: false, why: TOO_MANY_SECRETS };
+        inner = ids.length;
+        childDepth = nodeDepth;
+      }
+      partNodes[inner] = (partNodes[inner] ?? 0) + 1;
+      if (partNodes[inner]! > BODY_MAX_NODES) return { ok: false, why: "too many nodes" };
       if (value.type === "image" && ++images > BODY_MAX_IMAGES) return { ok: false, why: "too many images" };
     } else if (nodeDepth === -2) {
       marks.push(value);
@@ -103,13 +135,13 @@ function walk(doc: unknown): Walked {
     for (const [key, item] of Object.entries(value)) {
       if (!storable(key)) return { ok: false, why: "a key jsonb cannot store" };
       if (nodeDepth >= 0 && (key === "content" || key === "marks") && Array.isArray(item)) {
-        for (const child of item) stack.push([child, jsonDepth + 2, key === "content" ? nodeDepth + 1 : -2]);
+        for (const child of item) stack.push([child, jsonDepth + 2, key === "content" ? childDepth : -2, key === "content" ? inner : part]);
       } else {
-        stack.push([item, jsonDepth + 1, -1]);
+        stack.push([item, jsonDepth + 1, -1, part]);
       }
     }
   }
-  return { ok: true, nodes, marks };
+  return { ok: true, nodes, marks, secrets: ids };
 }
 
 /** Text a body may hold: no control character but tab. `storable()` in the walk has already refused half a character and U+0000. */
@@ -253,6 +285,16 @@ const NODES: Readonly<Record<string, z.ZodType>> = {
   image: z.strictObject({ type: z.literal("image"), attrs: z.strictObject({ asset: Handle, alt: ImageAlt.optional() }) }),
 };
 
+/**
+ * A DM's document's node schemas: a body's, and a secret
+ * (docs/design/m4-audiences.md, section 5.9), whose ID is a UUID version 4
+ * in lower case, as `crypto.randomUUID()` makes it (OPUS-23).
+ */
+const DOCUMENT_NODES: Readonly<Record<string, z.ZodType>> = {
+  ...NODES,
+  secret: z.strictObject({ type: z.literal("secret"), attrs: z.strictObject({ id: Handle }), content: Children.optional() }),
+};
+
 /** Each node type's attributes, for a node with any. */
 const NODE_ATTRS: ReadonlyMap<string, z.ZodType> = new Map<string, z.ZodType>([
   ["heading", HeadingAttrs],
@@ -294,7 +336,8 @@ export function cleanSliceData(value: string): string | null {
   for (let i = 0; i < context.length; i += 2) {
     const type: unknown = context[i];
     const attrs: unknown = context[i + 1];
-    // An image is a leaf whose ID has no default, so ProseMirror would throw building it as a context node.
+    // An image is a leaf whose ID has no default, so ProseMirror would throw building it as a context node, and a
+    // secret is never a body's node, so no paste can open one around what it holds (docs/design/m4-audiences.md).
     if (typeof type !== "string" || type === "doc" || type === "text" || type === "image" || !Object.hasOwn(NODES, type)) return null;
     if (attrs === null || (isPlain(attrs) && Object.keys(attrs).length === 0)) continue;
     if (!NODE_ATTRS.get(type)?.safeParse(attrs).success) return null;
@@ -310,22 +353,24 @@ const MARKS: Readonly<Record<string, z.ZodType>> = {
   pageLink: z.strictObject({ type: z.literal("pageLink"), attrs: z.strictObject({ link: Handle }) }),
 };
 
-/** Steps 1 to 3 on one form of the body: the walk, the size, then each node's and mark's schema. */
-function shallowChecks(doc: unknown): BodyCheck {
-  const walked = walk(doc);
+/** Steps 1 to 3 on one form of the body: the walk, the size against `max`, then each node's and mark's schema. */
+function shallowChecks(doc: unknown, max: number, secrets: boolean): BodyCheck & { secrets?: unknown[] } {
+  const walked = walk(doc, secrets);
   if (!walked.ok) return { ok: false, problem: "invalid", why: walked.why };
   const bytes = byteLength(JSON.stringify(doc));
-  if (bytes > BODY_MAX_BYTES) return { ok: false, problem: "too_big", bytes };
+  if (bytes > max) return { ok: false, problem: "too_big", bytes };
   if ((doc as Plain).type !== "doc") return { ok: false, problem: "invalid", why: "the body is no document" };
+  const schemas = secrets ? DOCUMENT_NODES : NODES;
   for (const node of walked.nodes) {
-    const schema = typeof node.type === "string" && Object.hasOwn(NODES, node.type) ? NODES[node.type] : undefined;
+    const schema = typeof node.type === "string" && Object.hasOwn(schemas, node.type) ? schemas[node.type] : undefined;
     if (!schema?.safeParse(node).success) return { ok: false, problem: "invalid", why: "a node outside the schema" };
   }
+  if (new Set(walked.secrets).size !== walked.secrets.length) return { ok: false, problem: "invalid", why: "a secret's ID twice" };
   for (const mark of walked.marks) {
     const schema = typeof mark.type === "string" && Object.hasOwn(MARKS, mark.type) ? MARKS[mark.type] : undefined;
     if (!schema?.safeParse(mark).success) return { ok: false, problem: "invalid", why: "a mark outside the schema" };
   }
-  return { ok: true, doc: doc as BodyJson, bytes };
+  return { ok: true, doc: doc as BodyJson, bytes, secrets: walked.secrets };
 }
 
 const encoder = new TextEncoder();
@@ -335,14 +380,9 @@ export function byteLength(text: string): number {
   return encoder.encode(text).length;
 }
 
-/**
- * Whether a body may be stored, and its canonical form when it may, the
- * form the server stores and the editor compares with what it holds. A
- * body over 256 KiB answers `too_big` with its size, so the page can say
- * it, and anything else outside the schema `invalid`. It never throws.
- */
-export function checkBody(doc: unknown): BodyCheck {
-  const sent = shallowChecks(doc);
+/** Steps 4 and 5: ProseMirror's own rules, then steps 1 to 3 again on the canonical form. */
+function deepChecks(doc: unknown, max: number, secrets: boolean): BodyCheck & { secrets?: unknown[] } {
+  const sent = shallowChecks(doc, max, secrets);
   if (!sent.ok) return sent;
   let canonical: unknown;
   try {
@@ -353,5 +393,56 @@ export function checkBody(doc: unknown): BodyCheck {
     // ProseMirror's words can quote the body, so none of them are kept.
     return { ok: false, problem: "invalid", why: "the schema's content rules refused it" };
   }
-  return shallowChecks(canonical);
+  return shallowChecks(canonical, max, secrets);
+}
+
+/**
+ * Whether a body may be stored, and its canonical form when it may, the
+ * form the server stores and the editor compares with what it holds. A
+ * body over 256 KiB, or `maxBytes` for a secret's own body, answers
+ * `too_big` with its size, so the page can say it, and anything else
+ * outside the schema `invalid`, a secret among them, since only a DM's
+ * whole document holds one (`checkDocument()`). It never throws.
+ */
+export function checkBody(doc: unknown, opts: { maxBytes?: number } = {}): BodyCheck {
+  const checked = deepChecks(doc, opts.maxBytes ?? BODY_MAX_BYTES, false);
+  return checked.ok ? { ok: true, doc: checked.doc, bytes: checked.bytes } : checked;
+}
+
+/** A secret of a checked document, as the split leaves it: its ID, its place, and its own checked body with its size. */
+export type CheckedSecret = { id: string; at: number; place: number; body: BodyJson; bytes: number };
+
+/**
+ * A DM's whole document's check (docs/design/m4-audiences.md, sections 5.9
+ * and 7): its canonical form with its size, then its public body and each
+ * secret as the split leaves them, each checked again on its own. Or why
+ * it cannot be stored: `too_big` names the part past its size, the whole
+ * document past 512 KiB, the public body past 256 KiB or a secret past 64
+ * KiB, `too_many_secrets` a document past 100, and `invalid` the rest. A
+ * document without secrets, a Player's among them, is checked the same
+ * way, its public body being the whole of it. It never throws.
+ */
+export type DocumentCheck =
+  | { ok: true; doc: BodyJson; bytes: number; body: BodyJson; bodyBytes: number; secrets: CheckedSecret[] }
+  | { ok: false; problem: "too_big"; part: "document" | "body" | "secret"; bytes: number; max: number; secret?: string }
+  | { ok: false; problem: "too_many_secrets" }
+  | { ok: false; problem: "invalid"; why: string };
+
+/** The check of a DM's document, which may hold secrets at its top level (`DocumentCheck`). */
+export function checkDocument(doc: unknown): DocumentCheck {
+  const whole = deepChecks(doc, DOCUMENT_MAX_BYTES, true);
+  if (!whole.ok) {
+    if (whole.problem === "too_big") return { ok: false, problem: "too_big", part: "document", bytes: whole.bytes, max: DOCUMENT_MAX_BYTES };
+    return whole.why === TOO_MANY_SECRETS ? { ok: false, problem: "too_many_secrets" } : whole;
+  }
+  const split = splitDocument(whole.doc);
+  const body = checkBody(split.body);
+  if (!body.ok) return body.problem === "too_big" ? { ok: false, problem: "too_big", part: "body", bytes: body.bytes, max: BODY_MAX_BYTES } : body;
+  const secrets: CheckedSecret[] = [];
+  for (const secret of split.secrets) {
+    const own = checkBody(secret.body, { maxBytes: SECRET_MAX_BYTES });
+    if (!own.ok) return own.problem === "too_big" ? { ok: false, problem: "too_big", part: "secret", bytes: own.bytes, max: SECRET_MAX_BYTES, secret: secret.id } : own;
+    secrets.push({ ...secret, body: own.doc, bytes: own.bytes });
+  }
+  return { ok: true, doc: whole.doc, bytes: whole.bytes, body: body.doc, bodyBytes: body.bytes, secrets };
 }

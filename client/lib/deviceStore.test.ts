@@ -484,3 +484,18 @@ test("without the lock, another tab's act lands between a check and its write, w
   assert.ok(await caught({ kind: "sign_in", account: CORIN }, "write"), "sign in as Corin");
   assert.ok(await caught({ kind: "sign_in", account: BREE }, "adopt"), "sign in as Bree");
 });
+
+test("an account that is no DM of a campaign loses its copies of the campaign's DM pages, whatever they hold, and keeps its own only-me pages' (D-261206-42)", async () => {
+  const { store, storage } = device();
+  const epoch = await signIn(store, BREE, S1);
+  await held(store, { account: BREE, page: page(1), epoch, token: "a" }, { ...edits("a DM page"), dm: true, deleted: [S3] });
+  await held(store, { account: BREE, page: page(2), epoch, token: "b" }, edits("my own page"));
+  await held(store, { account: BREE, page: page(3), epoch, token: "c" }, { ...edits("another campaign's DM page", OTHER_CAMPAIGN), dm: true });
+  // The mark and the deletions are kept as written, and read back.
+  assert.deepEqual(parseRecord(storage.getItem(copyKey(BREE, page(1))))?.edits?.deleted, [S3]);
+  assert.equal(await store.forget(BREE, epoch, { campaign: CAMPAIGN, dm: true }), true);
+  assert.deepEqual(
+    store.copies(BREE).map((c) => c.page),
+    [page(2), page(3)],
+  );
+});

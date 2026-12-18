@@ -18,8 +18,10 @@ import { PageMenu, rememberType } from "../lib/pageMenu.ts";
 import { markOf, pageRefusal } from "../lib/pageWords.ts";
 import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
+import { SECRET_WORDS } from "../lib/secretWords.ts";
 import { AddImage } from "./AddImage.tsx";
 import { BLOCKS, makeBlock, TEXT_STYLES, type BlockItem, type BlockKey } from "./blocks.ts";
+import { canMakeSecret } from "./secrets.ts";
 import { insertLinkedAddress, insertLinkedPage } from "./content.ts";
 import type { LinkView } from "./linkView.ts";
 import { useTooltip } from "./useTooltip.tsx";
@@ -38,8 +40,9 @@ export type BarImage = { open: boolean; setOpen: (open: boolean) => void; offlin
 /*
  * The formatting bar (docs/design/m3-pages.md, sections 5.4 and 8,
  * Appendix G): **Undo**, **Redo**, the text style, bold, italic, the three
- * lists, quote, link, table, image (docs/design/m4b-images.md, section
- * 5.6) and divider, each button an icon with its
+ * lists, quote, link, **Make secret** in a DM's page while text is
+ * selected (docs/design/m4-audiences.md, section 5.9), table, image
+ * (docs/design/m4b-images.md, section 5.6) and divider, each button an icon with its
  * words as its name and in a tooltip (D-261207-1). It sits above
  * the body on a laptop, where it sticks to the window's top as the page
  * scrolls, and above the keyboard on a phone, following the visual
@@ -79,7 +82,14 @@ function useKeyboardInset(): number {
  */
 export type BarCover = { top: number; bottom: number };
 
-export function FormattingBar({ editor, narrow, focused, links, image = null, cover }: { editor: Editor; narrow: boolean; focused: boolean; links: BarLinks | null; image?: BarImage | null; cover: (covered: BarCover) => void }) {
+/**
+ * **Make secret** (docs/design/m4-audiences.md, section 5.9, Appendix C):
+ * in a DM's page alone, shown while text is selected outside every secret,
+ * which moves the top-level blocks the selection touches into a new one.
+ */
+export type BarSecret = { make: () => void };
+
+export function FormattingBar({ editor, narrow, focused, links, image = null, secret = null, cover }: { editor: Editor; narrow: boolean; focused: boolean; links: BarLinks | null; image?: BarImage | null; secret?: BarSecret | null; cover: (covered: BarCover) => void }) {
   const inset = useKeyboardInset();
   const bar = useRef<HTMLDivElement>(null);
   // The bar's height where it stood in the page, which it leaves behind as room when it rides above a phone's keyboard,
@@ -101,6 +111,7 @@ export function FormattingBar({ editor, narrow, focused, links, image = null, co
       table: e.isActive("table"),
       style: (TEXT_STYLES.find((b) => b.active(e))?.key ?? "text") as BlockKey,
       active: Object.fromEntries(BLOCKS.map((b) => [b.key, b.active(e)])) as Record<BlockKey, boolean>,
+      makesSecret: canMakeSecret(e.state),
     }),
   });
   // A phone's bar rides above the keyboard while the body has the cursor, and otherwise stays above the body.
@@ -169,6 +180,7 @@ export function FormattingBar({ editor, narrow, focused, links, image = null, co
               <BarButton key={b.key} icon={BLOCK_ICONS[b.key]} label={b.label} beside={narrow} pressed={state.active[b.key]} onMouseDown={keep} onClick={() => makeBlock(editor, b)} />
             ))}
           <BarButton icon="link" label="Link" beside={narrow} pressed={state.link || state.pageLink || linkOpen} onMouseDown={keep} onClick={() => setLinkOpen(!linkOpen)} />
+          {secret !== null && state.makesSecret && <BarButton icon="lock" label={SECRET_WORDS.makeSecret} beside={narrow} onMouseDown={keep} onClick={secret.make} />}
           {BLOCKS.filter(hasIcon)
             .filter((b) => b.key === "table")
             .map((b) => (

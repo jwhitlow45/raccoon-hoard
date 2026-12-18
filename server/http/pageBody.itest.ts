@@ -405,7 +405,7 @@ describe("saving a body", () => {
     }
   });
 
-  test("a body past 256 KiB answers 400 page_too_big with its size and the bound, a request past 384 KiB 413 bad_request, and a body outside the schema 400 invalid_body, a table past 20 columns by its row spans included, each changing nothing", async () => {
+  test("a body past 256 KiB answers 400 page_too_big with its size and the bound, a request past 768 KiB 413 bad_request, and a body outside the schema 400 invalid_body, a table past 20 columns by its row spans included, each changing nothing", async () => {
     const dm = await member();
     const campaign = await seeded([[dm, "dm"]]);
     const page = await made(dm, campaign);
@@ -415,7 +415,8 @@ describe("saving a body", () => {
     const answer = tooBig.json<{ error: string; bytes: number; max: number }>();
     assert.deepEqual([answer.error, answer.max], ["page_too_big", 262_144]);
     assert.ok(answer.bytes > 262_144);
-    const huge = { ...newSave(0, { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "x".repeat(400 * 1024) }] }] }) };
+    // A DM's document with its secrets may be 512 KiB, so the route takes 768 KiB (docs/design/m4-audiences.md, section 7).
+    const huge = { ...newSave(0, { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "x".repeat(800 * 1024) }] }] }) };
     const over = await save(dm, campaign, page.id, huge);
     assert.deepEqual([over.statusCode, over.json()], [413, { error: "bad_request" }]);
     for (const doc of [

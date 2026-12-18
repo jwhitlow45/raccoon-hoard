@@ -306,7 +306,7 @@ describe("a cover write on two connections (section 6)", () => {
       assert.equal((await cover(w.dm, w.campaign, source, a)).statusCode, 200);
       const before = deadlocks();
       // Held at the copy's first use, once its images are locked and before its uses go in, whose trigger would lock them too.
-      const held = await heldApp(/insert into asset_uses \(campaign_id, page_id, part, asset_id\) select/);
+      const held = await heldApp(/insert into asset_uses \(campaign_id, page_id, part, source_secret, asset_id\) select/);
       let copy: LightMyRequestResponse;
       try {
         const copying = call("POST", `/api/campaigns/${w.campaign}/pages/${source}/duplicate`, w.dm, {}, held.app);

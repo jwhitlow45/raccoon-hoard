@@ -56,6 +56,10 @@ class Server {
   readonly newLinks: Array<Record<string, string>> = [];
   /** Runs before each properties write, as another device's change landing first. */
   beforeProps: (() => void) | null = null;
+  /** Whether the account is a DM of the campaign, whose answers carry the audience's Players (docs/design/m4-audiences.md, section 5.3). */
+  dm = true;
+  /** Each save's `deleted`, in the order they came. */
+  readonly deleted: Array<string[] | undefined> = [];
 
   add(id: string, rev = 0): void {
     this.pages.set(id, { rev, body: "", lastSave: null, type: "place", fields: {}, title: "Saltmere", names: [], canEdit: true });
@@ -66,12 +70,13 @@ class Server {
     if (this.offline) throw new ApiError(0, "network", null);
     const p = this.pages.get(id);
     if (!p) throw new ApiError(404, "not_found", null);
-    return { id, type: "place", title: p.title, audience: { kind: "dms", readers: [] }, fields: p.names.length === 0 ? {} : { other_names: [...p.names] }, body: body(p.body), bodyRev: p.canEdit ? p.rev : null, links: {}, updatedAt: "", canEdit: p.canEdit, trashed: false, trash: null, images: [], cover: null };
+    return { id, type: "place", title: p.title, audience: this.dm ? { kind: "party", readers: [] } : { kind: "party" }, fields: p.names.length === 0 ? {} : { other_names: [...p.names] }, body: body(p.body), bodyRev: p.canEdit ? p.rev : null, links: {}, updatedAt: "", canEdit: p.canEdit, trashed: false, trash: null, images: [], cover: null, secrets: [] };
   }
 
   save(id: string, req: SaveRequest): { bodyRev: number } {
     this.sent.push(`save ${id} ${req.baseRev} ${textOf(req.doc)} ${req.saveId}`);
     this.newLinks.push(req.newLinks);
+    this.deleted.push(req.deleted);
     if (this.offline) throw new ApiError(0, "network", null);
     const p = this.pages.get(id);
     if (!p) throw new ApiError(404, "not_found", null);
@@ -165,6 +170,8 @@ function setUp(storageLock: StorageLock = new QueueLock().lock) {
   let shown: string | null = BREE;
   /** Pages whose copies a 404 took, as the page screen hears of them. */
   const gone: string[] = [];
+  /** Pages whose copies went because the account is no DM there any more. */
+  const formerDm: string[] = [];
   const sender = new CopySender({
     store,
     epochs,
@@ -187,8 +194,9 @@ function setUp(storageLock: StorageLock = new QueueLock().lock) {
     newId: () => `00000000-0000-4000-8000-${String(++ids).padStart(12, "0")}`,
     signedOut: () => signedOut++,
     gone: (page) => gone.push(page),
+    formerDm: (page) => formerDm.push(page),
   });
-  return { storage, store, epochs, server, held, lost, sender, gone, signedOut: () => signedOut, show: (account: string | null) => (shown = account) };
+  return { storage, store, epochs, server, held, lost, sender, gone, formerDm, signedOut: () => signedOut, show: (account: string | null) => (shown = account) };
 }
 
 function edits(over: Partial<Edits>): Edits {
@@ -840,4 +848,70 @@ test("a pages field held in a copy goes from the sender, and one the page's type
   assert.deepEqual(left?.edits.kept, [{ key: "factions", label: "Factions", value: "Tide Wardens, Lamplighters" }]);
   assert.equal(left?.edits.props, null, "the rest went");
   assert.deepEqual(left?.edits.titles, {});
+});
+
+test("a DM page's copy goes, whatever it holds, once the page answers an account that is no DM there, and an only-me page's stays (D-261206-42)", async () => {
+  const { store, epochs, server, sender, formerDm } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  server.add(P2);
+  server.pages.get(P2)!.canEdit = false;
+  server.dm = false;
+  await keep(store, epochs, P1, edits({ body: body("a DM's text"), dm: true }));
+  await keep(store, epochs, P2, edits({ body: body("my own text") }));
+  await sender.run();
+  assert.deepEqual(formerDm, [P1]);
+  assert.deepEqual(store.copies(BREE).map((c) => c.page), [P2], "the account's own page's copy waits, read only");
+  assert.equal(server.sent.filter((line) => line.startsWith("save")).length, 0, "nothing of the DM page's copy went");
+});
+
+test("a DM page's copy whose save or properties answer read only goes as a former DM's, and an only-me page's stays for its page to say", async () => {
+  const { store, epochs, server, sender, formerDm } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  server.add(P2);
+  // A DM's answer to the read, then demoted before the save, as a role change between the two requests.
+  const save = server.save.bind(server);
+  server.save = (id, req) => {
+    server.pages.get(id)!.canEdit = false;
+    return save(id, req);
+  };
+  await keep(store, epochs, P1, edits({ at: 1, body: body("one"), dm: true }));
+  await keep(store, epochs, P2, edits({ at: 2, body: body("two") }));
+  await sender.run();
+  assert.deepEqual(formerDm, [P1]);
+  assert.deepEqual(
+    store.copies(BREE).map((c) => [c.page, c.edits.stuck]),
+    [[P2, "read_only"]],
+  );
+});
+
+test("a body's deleted secrets go with its save, and a conflict keeps them beside the body for the page to send again", async () => {
+  const { store, epochs, server, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  const SECRET = "77777777-7777-4777-8777-777777777777";
+  server.add(P1);
+  server.add(P2, 3);
+  await keep(store, epochs, P1, edits({ at: 1, body: body("one"), deleted: [SECRET], dm: true }));
+  await keep(store, epochs, P2, edits({ at: 2, body: body("two"), deleted: [SECRET], dm: true }));
+  await sender.run();
+  assert.deepEqual(server.deleted, [[SECRET], [SECRET]]);
+  const left = store.copies(BREE);
+  assert.deepEqual(
+    left.map((c) => [c.page, c.edits.stuck, c.edits.deleted, c.edits.dm]),
+    [[P2, "conflict", [SECRET], true]],
+  );
+});
+
+test("a DM page's copy whose properties answer read only goes as a former DM's", async () => {
+  const { store, epochs, server, sender, formerDm } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  server.beforeProps = () => {
+    throw new ApiError(403, "read_only", null);
+  };
+  await keep(store, epochs, P1, edits({ props: { title: "Saltmere Docks" }, dm: true }));
+  await sender.run();
+  assert.deepEqual(formerDm, [P1]);
+  assert.equal(store.copies(BREE).length, 0);
 });

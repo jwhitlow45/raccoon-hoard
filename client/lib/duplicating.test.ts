@@ -20,7 +20,7 @@ const PAGE = "8f8a3c1e-2b4d-4e6f-9a0b-1c2d3e4f5a6b";
 const COPY = "9a7b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d";
 
 const session: ScreenSession = { since: 0, startedBound: true, bind: () => Promise.resolve("s1"), run: (call) => call("s1") };
-const copy: Page = { id: COPY, type: "person", title: "Mira Vell (copy)", audience: { kind: "dms", readers: [] }, fields: {}, body: { type: "doc", content: [{ type: "paragraph" }] }, bodyRev: 0, links: {}, updatedAt: "", canEdit: true, trashed: false, trash: null, images: [], cover: null };
+const copy: Page = { id: COPY, type: "person", title: "Mira Vell (copy)", audience: { kind: "dms", readers: [] }, fields: {}, body: { type: "doc", content: [{ type: "paragraph" }] }, bodyRev: 0, links: {}, updatedAt: "", canEdit: true, trashed: false, trash: null, images: [], cover: null, secrets: [] };
 
 const realFetch = globalThis.fetch;
 let online = true;

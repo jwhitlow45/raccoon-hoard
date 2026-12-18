@@ -4,7 +4,7 @@ import type { PageType } from "#shared/pageTypes.ts";
 import { ApiError, changePageType, getPage, savePageBody, setPageProperties } from "./api.ts";
 import { RETRY_LATER_MS, RETRY_STEPS_MS, type SaveRequest } from "./autosave.ts";
 import { device, useWaitingNames } from "./device.ts";
-import { fenceNow, forgetCopies, stands, type Fence } from "./fence.ts";
+import { dmAnswer, fenceNow, forgetCopies, forgetDmCopies, stands, type Fence } from "./fence.ts";
 import { CopyEnded, heldNameOf, initialPage, movedOn, nextToSend, reducePage, requestOf, shownPage, supersededBy, TITLE, type Superseded, type Membership, type Op, type Outcome, type PageEvent, type PageState } from "./pageState.ts";
 import { saveFailure } from "./saveOutcome.ts";
 import { linkCalls, type LinkCalls } from "./linkCalls.ts";
@@ -900,10 +900,19 @@ export function usePageStore(campaignId: string, pageId: string, membership: Mem
       return viewerRead(campaignId, (as) => {
         previewed = as !== null;
         return session.run((id) => getPage(id, campaignId, pageId, as));
-      }).catch((err: unknown) => {
-        if (!previewed) gone(err, fence);
-        throw err;
-      });
+      }).then(
+        (page) => {
+          // An answer not made for a DM says the account is no DM here any more, so its copies of the campaign's DM pages
+          // go, as the campaign's read takes them (docs/design/m4-audiences.md, section 5.7, D-261206-42). A previewed one
+          // is the viewer's, and changes nothing on the device (OPUS-27).
+          if (!previewed && !dmAnswer(page)) forgetDmCopies(campaignId, fence);
+          return page;
+        },
+        (err: unknown) => {
+          if (!previewed) gone(err, fence);
+          throw err;
+        },
+      );
     };
     const made = new PageStore(latest.current.membership, {
       transport: {

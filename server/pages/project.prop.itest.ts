@@ -81,7 +81,18 @@ import { projectAudience, projectCounts, projectImage, projectLinkedFrom, projec
  * page's, every list's, the matches', the link maps', the previews',
  * Linked from's and the trash's, must be the model's, a page's `images`
  * its body's alone, and a cover set, moved, described or removed on a page
- * the account cannot read changes none of its answers.
+ * the account cannot read changes none of its answers. Grown to secrets by
+ * docs/design/m4-audiences.md's milestone 4c, commit 2: secrets of every
+ * audience on DM pages, at either index of an empty body and in any order,
+ * with links and image uses inside them and order changes between pairs,
+ * seeded as the owner. Each page answer's `secrets`, in each one's shape
+ * for its reader, the viewer's `updatedAt` from readable secrets and
+ * readable order changes in every answer and in the lists' and the menu's
+ * "changed" order, the excerpt from the viewer's spliced document, the
+ * link maps, Linked from, uses and image reads of what is inside a secret,
+ * must be the model's, and a secret added, rewritten or given an image, or
+ * an order change stamped, where the account cannot read it changes none
+ * of its answers.
  */
 
 const { seed, runs } = runSettings(process.env);
@@ -137,12 +148,28 @@ type PageModel = {
   updatedAt: number;
   fields: Record<string, FieldValue>;
 };
-type LinkModel = { source: number; handle: string; target: number | null; part: string; detached: boolean; sentence: string; at: number; length: number };
+/** A link row, and for one inside a secret that secret's ID (docs/design/m4-audiences.md, section 1, Links). */
+type LinkModel = { source: number; handle: string; target: number | null; part: string; detached: boolean; sentence: string; at: number; length: number; secret?: string };
 /** An image of a campaign, in the DMs' budget or an account's own, and the pages of that budget that use it, by place (docs/design/m4b-images.md, section 1). */
 type ImageModel = { id: string; campaign: number; owner: number | null; uses: number[]; width?: number; height?: number; phone?: boolean };
 /** A page's cover (docs/design/m4b-covers.md, section 1): an image of its page's own budget by its place in the world's images, its point in ten-thousandths and its description. */
 type CoverModel = { image: number; x: number; y: number; description: string };
-type World = { campaigns: Array<{ id: string; roles: Array<Role | null>; archived: boolean }>; pages: PageModel[]; links: LinkModel[]; images: ImageModel[]; covers: Map<number, CoverModel> };
+/**
+ * A secret of a DM page (docs/design/m4-audiences.md, Appendix K): its page by place, its index into the page's one
+ * block and its order there, its audience with its chosen Players, its time, its text, and the images it uses by place.
+ */
+type SecretModel = { page: number; id: string; at: number; place: number; audience: "dms" | "party" | "chosen"; readers: number[]; updatedAt: number; text: string; images: number[] };
+/** An order change between two secrets of one page at one index, first by ID, and when (section 5.9). */
+type OrderModel = { page: number; first: string; second: string; changedAt: number };
+type World = {
+  campaigns: Array<{ id: string; roles: Array<Role | null>; archived: boolean }>;
+  pages: PageModel[];
+  links: LinkModel[];
+  images: ImageModel[];
+  covers: Map<number, CoverModel>;
+  secrets: SecretModel[];
+  orders: OrderModel[];
+};
 
 const titleShape = fc.array(fc.constantFrom("a", "b"), { minLength: 1, maxLength: 2 }).map((t) => t.join(""));
 const pageShape = fc.record({
@@ -171,6 +198,21 @@ const worldShape = fc.record({
   images: fc.array(fc.record({ campaign: fc.nat({ max: 1 }), owner: fc.option(fc.nat({ max: ACCOUNTS - 1 }), { nil: null }), uses: fc.array(fc.nat(), { maxLength: 3 }) }), { maxLength: 5 }),
   // Each a page by place and an image by place, kept only where the image is of the page's own budget, the first for a page winning.
   covers: fc.array(fc.record({ page: fc.nat(), image: fc.nat(), x: fc.nat({ max: COVER_POINT_STEPS }), y: fc.nat({ max: COVER_POINT_STEPS }), described: fc.boolean() }), { maxLength: 5 }),
+  // Each on a DM page by place, kept only where one is, at either index of its one block, with a link or an image of the DMs' inside.
+  secrets: fc.array(
+    fc.record({
+      page: fc.nat(),
+      audience: fc.constantFrom<SecretModel["audience"]>("dms", "party", "chosen"),
+      readers: fc.array(fc.boolean(), { minLength: ACCOUNTS, maxLength: ACCOUNTS }),
+      at: fc.nat({ max: 1 }),
+      updatedAt: fc.nat({ max: 30 }),
+      link: fc.option(fc.nat(), { nil: null }),
+      image: fc.option(fc.nat(), { nil: null }),
+    }),
+    { maxLength: 4 },
+  ),
+  // Each a pair of secrets by place, kept only where both are of one page at one index.
+  orders: fc.array(fc.record({ secret: fc.nat(), other: fc.nat(), changedAt: fc.nat({ max: 30 }) }), { maxLength: 2 }),
 });
 
 type Shape<A> = A extends fc.Arbitrary<infer T> ? T : never;
@@ -183,7 +225,7 @@ const changeShape = fc.record({
   account: fc.nat({ max: ACCOUNTS - 1 }),
   campaign: fc.nat({ max: 1 }),
   pick: fc.nat(),
-  what: fc.constantFrom("retitle", "trash", "untrash", "retype", "field", "delete", "add", "link", "share", "readers", "image", "use", "cover"),
+  what: fc.constantFrom("retitle", "trash", "untrash", "retype", "field", "delete", "add", "link", "share", "readers", "image", "use", "cover", "secret", "secretText", "secretImage", "order"),
 });
 
 /** Seeds a world as the owner, in two new campaigns, and returns its model. */
@@ -248,7 +290,73 @@ async function seedWorld(shape: Shape<typeof worldShape>): Promise<World> {
     await insertModelCover(campaigns, pages, images, page, cover);
     covers.set(page, cover);
   }
-  return { campaigns, pages, links, images, covers };
+  // Secrets seeded as the owner on DM pages, each read under its page's R and its own audience (section 2).
+  const secrets: SecretModel[] = [];
+  for (const sh of shape.secrets) {
+    const dmPages = pages.flatMap((p, n) => (p.owner === null ? [n] : []));
+    const page = dmPages[sh.page % Math.max(1, dmPages.length)];
+    if (page === undefined) continue;
+    const roles = campaigns[pages[page]!.campaign]!.roles;
+    const readers = sh.audience === "chosen" ? sh.readers.flatMap((on, i) => (on && roles[i] === "player" ? [i] : [])) : [];
+    const audience = sh.audience === "chosen" && readers.length === 0 ? "dms" : sh.audience;
+    const ofDms = images.flatMap((m, n) => (m.campaign === pages[page]!.campaign && m.owner === null ? [n] : []));
+    const image = sh.image === null ? undefined : ofDms[sh.image % Math.max(1, ofDms.length)];
+    const secret: SecretModel = {
+      page,
+      id: randomUUID(),
+      at: sh.at,
+      place: secrets.filter((x) => x.page === page && x.at === sh.at).length,
+      audience,
+      readers,
+      updatedAt: BASE + sh.updatedAt * 1_000,
+      text: `Secret ${randomUUID().slice(0, 8)}`,
+      images: image === undefined ? [] : [image],
+    };
+    await insertModelSecret(campaigns, pages, images, secret);
+    secrets.push(secret);
+    if (sh.link !== null) {
+      const sameCampaign = pages.flatMap((p, i) => (p.campaign === pages[page]!.campaign ? [i] : []));
+      const handle = randomUUID();
+      const link: LinkModel = { source: page, handle, target: sameCampaign[sh.link % sameCampaign.length] ?? null, part: "body", detached: false, sentence: `Inside ${handle.slice(0, 8)}`, at: 0, length: 1, secret: secret.id };
+      await insertModelLink(campaigns, pages, link);
+      links.push(link);
+    }
+  }
+  const orders: OrderModel[] = [];
+  for (const o of shape.orders) {
+    const [a, b] = [secrets[o.secret % Math.max(1, secrets.length)], secrets[o.other % Math.max(1, secrets.length)]];
+    if (!a || !b || a === b || a.page !== b.page || a.at !== b.at) continue;
+    const [first, second] = a.id < b.id ? [a.id, b.id] : [b.id, a.id];
+    if (orders.some((x) => x.first === first && x.second === second)) continue;
+    const order: OrderModel = { page: a.page, first, second, changedAt: BASE + o.changedAt * 1_000 };
+    await insertModelOrder(campaigns, pages, order);
+    orders.push(order);
+  }
+  return { campaigns, pages, links, images, covers, secrets, orders };
+}
+
+/** A secret as the owner, its body a paragraph of its text and the images it uses, with each use a row of the secret. */
+async function insertModelSecret(campaigns: World["campaigns"], pages: PageModel[], images: ImageModel[], secret: SecretModel): Promise<void> {
+  const p = pages[secret.page]!;
+  const campaign = campaigns[p.campaign]!.id;
+  await owner.query(
+    "insert into page_secrets (campaign_id, page_id, id, audience, readers, body, anchor, at, place, updated_at) values ($1, $2, $3, $4, $5, $6, '\\x01', $7, $8, $9)",
+    [campaign, p.id, secret.id, secret.audience, secret.readers.map((r) => accounts[r]!).sort(), JSON.stringify(secretBody(images, secret)), secret.at, secret.place, new Date(secret.updatedAt)],
+  );
+  for (const n of secret.images) await insertUse(owner, campaign, p.id, images[n]!.id, secret.id);
+}
+
+/** A secret's body as seeded and as its reader receives it. */
+function secretBody(images: ImageModel[], secret: SecretModel): unknown {
+  return { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: secret.text }] }, ...secret.images.map((n) => ({ type: "image", attrs: { alt: "", asset: images[n]!.id } }))] };
+}
+
+async function insertModelOrder(campaigns: World["campaigns"], pages: PageModel[], order: OrderModel): Promise<void> {
+  const p = pages[order.page]!;
+  await owner.query(
+    "insert into secret_order_changes (campaign_id, page_id, first_id, second_id, changed_at) values ($1, $2, $3, $4, $5) on conflict (page_id, first_id, second_id) do update set changed_at = excluded.changed_at",
+    [campaigns[p.campaign]!.id, p.id, order.first, order.second, new Date(order.changedAt)],
+  );
 }
 
 /** The types with a Location field of one place (Appendix B). */
@@ -287,9 +395,9 @@ function namesKeys(key: string, value: FieldValue): string[] | null {
 async function insertModelLink(campaigns: World["campaigns"], pages: PageModel[], link: LinkModel): Promise<void> {
   const source = pages[link.source]!;
   await owner.query(
-    `insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, detached_at)
-     values ($1, $2, $3, $4, $5, $7, $8, $9, case when $6 then now() end)`,
-    [source.id, link.handle, campaigns[source.campaign]!.id, link.part, link.target === null ? null : pages[link.target]!.id, link.detached, link.sentence, link.at, link.length],
+    `insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, detached_at, source_secret)
+     values ($1, $2, $3, $4, $5, $7, $8, $9, case when $6 then now() end, $10)`,
+    [source.id, link.handle, campaigns[source.campaign]!.id, link.part, link.target === null ? null : pages[link.target]!.id, link.detached, link.sentence, link.at, link.length, link.secret ?? null],
   );
 }
 
@@ -335,9 +443,42 @@ function readable(w: World, account: number, campaign: number, p: PageModel): bo
   return (p.audience === "party" && (role === "player" || role === "viewer")) || (p.audience === "chosen" && role === "player" && p.readers.includes(account));
 }
 
+/** A secret its page's R and its own audience let the account read (docs/design/m4-audiences.md, section 2). */
+function readsSecret(w: World, account: number, campaign: number, s: SecretModel): boolean {
+  const page = w.pages[s.page]!;
+  if (!readable(w, account, campaign, page)) return false;
+  const role = roleOf(w, account, campaign);
+  return role === "dm" || (s.audience === "party" && (role === "player" || role === "viewer")) || (s.audience === "chosen" && role === "player" && s.readers.includes(account));
+}
+
+/** A link row the account reads, its page's and, for one inside a secret, that secret's. */
+function linkReadable(w: World, account: number, campaign: number, l: LinkModel): boolean {
+  if (l.secret === undefined) return true;
+  const s = w.secrets.find((x) => x.id === l.secret);
+  return s !== undefined && readsSecret(w, account, campaign, s);
+}
+
+/**
+ * A page's last change for the account (section 5.3, M4-SEC-12): the newest of its own, its readable secrets' and the
+ * order changes between two secrets it reads.
+ */
+function viewerUpdatedAt(w: World, account: number, campaign: number, page: PageModel): number {
+  const index = w.pages.indexOf(page);
+  const reads = (id: string) => w.secrets.some((s) => s.id === id && readsSecret(w, account, campaign, s));
+  const secrets = w.secrets.filter((s) => s.page === index && readsSecret(w, account, campaign, s)).map((s) => s.updatedAt);
+  const orders = w.orders.filter((o) => o.page === index && reads(o.first) && reads(o.second)).map((o) => o.changedAt);
+  return Math.max(page.updatedAt, ...secrets, ...orders);
+}
+
+/** The secrets of a page the account reads, by index and order there. */
+function secretsOf(w: World, account: number, campaign: number, index: number): SecretModel[] {
+  return w.secrets.filter((s) => s.page === index && readsSecret(w, account, campaign, s)).sort((a, b) => a.at - b.at || a.place - b.place);
+}
+
 /**
  * I (docs/design/m4b-images.md, section 2): an image of the campaign whose budget the account writes by role, the
- * DMs' for a DM and its own for a member, or one a page the account reads uses, as `projectImage()` reads it.
+ * DMs' for a DM and its own for a member, or one a page the account reads uses, its body, its cover or a secret the
+ * account reads, as `projectImage()` reads it.
  */
 function readsImage(w: World, account: number, campaign: number, image: ImageModel): boolean {
   if (image.campaign !== campaign) return false;
@@ -345,14 +486,19 @@ function readsImage(w: World, account: number, campaign: number, image: ImageMod
   if (image.owner === null ? role === "dm" : image.owner === account && role !== null) return true;
   // A cover is a use too, read under its page's R (docs/design/m4b-covers.md, section 2).
   const index = w.images.indexOf(image);
-  return image.uses.some((n) => readable(w, account, campaign, w.pages[n]!)) || [...w.covers].some(([n, c]) => c.image === index && readable(w, account, campaign, w.pages[n]!));
+  return (
+    image.uses.some((n) => readable(w, account, campaign, w.pages[n]!)) ||
+    [...w.covers].some(([n, c]) => c.image === index && readable(w, account, campaign, w.pages[n]!)) ||
+    w.secrets.some((s) => s.images.includes(index) && readsSecret(w, account, campaign, s))
+  );
 }
 
-/** The uses the account's scope reads, each under its page's R, as `page part image`. */
+/** The uses the account's scope reads, each under its page's R and a secret's under its own audience too, as `page part image`. */
 function usesOf(w: World, account: number, campaign: number): string[] {
   const body = w.images.flatMap((i) => i.uses.filter((n) => readable(w, account, campaign, w.pages[n]!)).map((n) => `${w.pages[n]!.id} body ${i.id}`));
   const covers = [...w.covers].filter(([n]) => readable(w, account, campaign, w.pages[n]!)).map(([n, c]) => `${w.pages[n]!.id} cover ${w.images[c.image]!.id}`);
-  return [...body, ...covers].sort();
+  const secrets = w.secrets.filter((s) => readsSecret(w, account, campaign, s)).flatMap((s) => s.images.map((n) => `${w.pages[s.page]!.id} body ${w.images[n]!.id}`));
+  return [...body, ...covers, ...secrets].sort();
 }
 
 /** A page's cover as every list carries it, for a page the caller found readable. */
@@ -379,7 +525,7 @@ function writable(w: World, account: number, campaign: number, p: PageModel): bo
 
 function linkMapOf(w: World, account: number, campaign: number, source: number): LinkMap {
   const map: LinkMap = {};
-  const shown = w.links.filter((l) => l.source === source && !l.detached && l.target !== null).sort((a, b) => (a.handle < b.handle ? -1 : 1));
+  const shown = w.links.filter((l) => l.source === source && !l.detached && l.target !== null && linkReadable(w, account, campaign, l)).sort((a, b) => (a.handle < b.handle ? -1 : 1));
   for (const l of shown) {
     const t = w.pages[l.target!]!;
     if (!readable(w, account, campaign, t) || t.trashed) continue;
@@ -402,18 +548,30 @@ function pageOf(w: World, account: number, campaign: number, id: string): PageAn
     // Every seeded body is at its first revision, which goes only to a writer (D-261206-15).
     bodyRev: writable(w, account, campaign, p) ? 0 : null,
     links: linkMapOf(w, account, campaign, i),
-    updatedAt: new Date(p.updatedAt).toISOString(),
+    updatedAt: new Date(viewerUpdatedAt(w, account, campaign, p)).toISOString(),
     canEdit: writable(w, account, campaign, p),
     trashed: p.trashed,
     trash: p.trashed && writesByRole(w, account, campaign, p) ? { by: trasherOf(w, p), purgeAt: new Date(p.trashedAt + PURGE_DAYS * DAY).toISOString() } : null,
     // A readable page's uses are read under its R, and each image through its use (docs/design/m4b-images.md, section 5.3).
+    // The images of its body and of the secrets the account reads, each once (docs/design/m4-audiences.md, section 5.9).
     images: w.images
-      .filter((m) => m.uses.includes(i))
+      .filter((m, n) => m.uses.includes(i) || secretsOf(w, account, campaign, i).some((s) => s.images.includes(n)))
       .map((m) => ({ id: m.id, width: m.width!, height: m.height!, phone: m.phone! }))
       .sort((x, y) => (x.id < y.id ? -1 : 1)),
     // Its cover's image is never among its body's `images`, unless the body uses it too (docs/design/m4b-covers.md, section 5.5).
     cover: pageCoverOf(w, p),
+    secrets: secretsOf(w, account, campaign, i).map((s) => {
+      const base = { id: s.id, at: s.at, body: secretBody(w.images, s), updatedAt: new Date(s.updatedAt).toISOString() };
+      if (roleOf(w, account, campaign) === "dm") return { ...base, audience: s.audience, readers: byName(s.readers).map((r) => ({ id: accounts[r]!, displayName: nameOf(r) })) };
+      if (s.audience === "chosen" && s.readers.includes(account)) return { ...base, you: true as const };
+      return base;
+    }),
   };
+}
+
+/** Accounts by display name, then by ID, as a DM reads chosen Players. */
+function byName(readers: readonly number[]): number[] {
+  return [...readers].sort((a, b) => (nameOf(a) < nameOf(b) ? -1 : nameOf(a) > nameOf(b) ? 1 : accounts[a]! < accounts[b]! ? -1 : 1));
 }
 
 /** O: who writes a page by role, whatever the archive (docs/design/m4-audiences.md, section 2). */
@@ -458,7 +616,8 @@ function countsOf(w: World, account: number, campaign: number): PageCounts {
 }
 
 function listOf(w: World, account: number, campaign: number, type: PageType, sort: PageSort, after: string | undefined): ListAnswer {
-  const before = (a: PageModel, b: PageModel): boolean => (sort === "name" ? a.title < b.title || (a.title === b.title && a.id < b.id) : a.updatedAt > b.updatedAt || (a.updatedAt === b.updatedAt && a.id > b.id));
+  const at = (p: PageModel) => viewerUpdatedAt(w, account, campaign, p);
+  const before = (a: PageModel, b: PageModel): boolean => (sort === "name" ? a.title < b.title || (a.title === b.title && a.id < b.id) : at(a) > at(b) || (at(a) === at(b) && a.id > b.id));
   let rows = w.pages.filter((p) => readable(w, account, campaign, p) && !p.trashed && p.type === type).sort((a, b) => (before(a, b) ? -1 : 1));
   if (after !== undefined) {
     const cursor = w.pages.find((p) => p.id === after && readable(w, account, campaign, p));
@@ -471,7 +630,7 @@ function listOf(w: World, account: number, campaign: number, type: PageType, sor
     type: p.type,
     status: typeof p.fields.status === "string" ? p.fields.status : null,
     otherName: Array.isArray(p.fields.other_names) ? ((p.fields.other_names[0] as string | undefined) ?? null) : null,
-    updatedAt: new Date(p.updatedAt).toISOString(),
+    updatedAt: new Date(at(p)).toISOString(),
     cover: listCoverOf(w, p),
   }));
   return { pages, after: rows.length > PAGE_LIST_SIZE ? (pages.at(-1)?.id ?? null) : null };
@@ -483,8 +642,9 @@ function matchesOf(w: World, account: number, campaign: number, q: string, types
   const status = (p: PageModel) => (typeof p.fields.status === "string" ? p.fields.status : null);
   const pool = w.pages.filter((p) => readable(w, account, campaign, p) && !p.trashed && (types === undefined || types.includes(p.type)));
   if (key === "") {
+    const at = (p: PageModel) => viewerUpdatedAt(w, account, campaign, p);
     const pages = pool
-      .sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? 1 : -1))
+      .sort((a, b) => at(b) - at(a) || (a.id < b.id ? 1 : -1))
       .slice(0, MATCH_MAX)
       .map((p) => ({ id: p.id, title: p.title, type: p.type, status: status(p), name: null, cover: listCoverOf(w, p) }));
     return { pages, exact: false };
@@ -506,7 +666,10 @@ function matchesOf(w: World, account: number, campaign: number, q: string, types
   return { pages, exact: ranked.some((r) => r.exact) };
 }
 
-/** A hover preview (section 5.8): a readable page outside the trash. Every model page's body is empty. */
+/**
+ * A hover preview (section 5.8): a readable page outside the trash. Every model page's body is empty, so its excerpt
+ * is the text of the secrets the account reads, spliced in by index and order (docs/design/m4-audiences.md, section 5.9).
+ */
 function previewOf(w: World, account: number, campaign: number, id: string): PagePreview | null {
   const p = w.pages.find((page) => page.id === id);
   if (!p || !readable(w, account, campaign, p) || p.trashed) return null;
@@ -515,12 +678,12 @@ function previewOf(w: World, account: number, campaign: number, id: string): Pag
     type: p.type,
     status: typeof p.fields.status === "string" ? p.fields.status : null,
     otherNames: Array.isArray(p.fields.other_names) ? (p.fields.other_names as string[]) : [],
-    excerpt: "",
+    excerpt: secretsOf(w, account, campaign, w.pages.indexOf(p)).map((s) => s.text).join(" "),
     cover: listCoverOf(w, p),
   };
 }
 
-/** Linked from (section 5.8): readable sources outside the trash, not the page itself, through attached links, by title, 3 sentences each. */
+/** Linked from (section 5.8): readable sources outside the trash, not the page itself, through attached links, by title, 3 sentences each, the public body's first, then its secrets'. */
 function linkedFromOf(w: World, account: number, campaign: number, id: string): LinkedFromAnswer | null {
   const index = w.pages.findIndex((p) => p.id === id);
   const target = w.pages[index];
@@ -528,7 +691,7 @@ function linkedFromOf(w: World, account: number, campaign: number, id: string): 
   const bySource = new Map<number, LinkModel[]>();
   for (const l of w.links) {
     const source = w.pages[l.source]!;
-    if (l.target !== index || l.detached || l.source === index || !readable(w, account, campaign, source) || source.trashed) continue;
+    if (l.target !== index || l.detached || l.source === index || !readable(w, account, campaign, source) || source.trashed || !linkReadable(w, account, campaign, l)) continue;
     bySource.set(l.source, [...(bySource.get(l.source) ?? []), l]);
   }
   const sources = [...bySource.keys()].sort((a, b) => {
@@ -537,7 +700,7 @@ function linkedFromOf(w: World, account: number, campaign: number, id: string): 
   });
   const links = sources.slice(0, LINKED_FROM_PAGES).flatMap((i) => {
     const p = w.pages[i]!;
-    const own = bySource.get(i)!.sort((a, b) => Number(a.part !== "body") - Number(b.part !== "body") || (a.handle < b.handle ? -1 : 1));
+    const own = bySource.get(i)!.sort((a, b) => Number(a.part !== "body") - Number(b.part !== "body") || Number(a.secret !== undefined) - Number(b.secret !== undefined) || (a.handle < b.handle ? -1 : 1));
     return own
       .slice(0, LINKED_FROM_SENTENCES)
       .map((l) => ({ pageId: p.id, title: p.title, type: p.type, status: typeof p.fields.status === "string" ? p.fields.status : null, sentence: l.sentence, at: l.at, length: l.length, cover: listCoverOf(w, p) }));
@@ -573,6 +736,9 @@ function previewed(w: World, campaign: number): World {
     images: w.images.map((i) => (i.owner === null ? i : { ...i, owner: -1 })),
     // An only-me page's cover goes with its page, which the preview reads as gone.
     covers: w.covers,
+    // Secrets are on DM pages alone, read by the viewer functions as the Player or a Viewer reads them.
+    secrets: w.secrets,
+    orders: w.orders,
   };
 }
 
@@ -766,6 +932,52 @@ async function changeUnreadable(w: World, change: Shape<typeof changeShape>): Pr
     image.uses.push(n);
     return true;
   }
+  if (change.what === "secret") {
+    // A secret the account cannot read: of an audience it is not in on a DM page it reads, or any on a DM page it cannot.
+    const dmPages = w.pages.flatMap((p, n) => (p.campaign === change.campaign && p.owner === null ? [n] : []));
+    const page = dmPages[change.pick % Math.max(1, dmPages.length)];
+    if (page === undefined) return false;
+    const others = othersIn(change.campaign);
+    const kinds: Array<Pick<SecretModel, "audience" | "readers">> = [{ audience: "dms", readers: [] }, { audience: "party", readers: [] }, ...others.map((r) => ({ audience: "chosen" as const, readers: [r] }))];
+    const kind = kinds[change.pick % kinds.length]!;
+    const at = change.pick % 2;
+    const secret: SecretModel = { page, id: randomUUID(), at, place: w.secrets.filter((x) => x.page === page && x.at === at).length, ...kind, updatedAt: BASE + 50_000, text: `Hidden ${randomUUID().slice(0, 8)}`, images: [] };
+    if (readsSecret(w, change.account, change.campaign, secret)) return false;
+    await insertModelSecret(c, w.pages, w.images, secret);
+    w.secrets.push(secret);
+    return true;
+  }
+  if (change.what === "secretText" || change.what === "secretImage") {
+    // A secret's body rewritten and its time moved, or given an image of the DMs', where the account cannot read it.
+    const unread = w.secrets.filter((x) => w.pages[x.page]!.campaign >= 0 && !readsSecret(w, change.account, change.campaign, x));
+    const secret = unread[change.pick % Math.max(1, unread.length)];
+    if (!secret) return false;
+    const p = w.pages[secret.page]!;
+    if (change.what === "secretImage") {
+      const ofDms = w.images.flatMap((m, n) => (m.campaign === p.campaign && m.owner === null && !secret.images.includes(n) ? [n] : []));
+      const image = ofDms[change.pick % Math.max(1, ofDms.length)];
+      if (image === undefined) return false;
+      secret.images.push(image);
+      await insertUse(owner, c[p.campaign]!.id, p.id, w.images[image]!.id, secret.id);
+    } else {
+      secret.text = `Rewritten ${randomUUID().slice(0, 8)}`;
+    }
+    secret.updatedAt = BASE + 60_000 + change.pick;
+    await owner.query("update page_secrets set body = $2, updated_at = $3 where id = $1 and page_id = $4", [secret.id, JSON.stringify(secretBody(w.images, secret)), new Date(secret.updatedAt), p.id]);
+    return true;
+  }
+  if (change.what === "order") {
+    // An order change stamped between two secrets at one index the account does not both read.
+    const pairs = w.secrets.flatMap((a) => w.secrets.filter((b) => b.page === a.page && b.at === a.at && a.id < b.id && w.pages[a.page]!.campaign >= 0).map((b) => [a, b] as const));
+    const hiddenPairs = pairs.filter(([a, b]) => !(readsSecret(w, change.account, change.campaign, a) && readsSecret(w, change.account, change.campaign, b)));
+    const pair = hiddenPairs[change.pick % Math.max(1, hiddenPairs.length)];
+    if (!pair) return false;
+    const [a, b] = pair;
+    const order: OrderModel = { page: a.page, first: a.id, second: b.id, changedAt: BASE + 70_000 + change.pick };
+    w.orders = [...w.orders.filter((o) => !(o.first === a.id && o.second === b.id)), order];
+    await insertModelOrder(c, w.pages, order);
+    return true;
+  }
   if (change.what === "cover") {
     // A cover set, moved, described or removed on a page the account cannot read, with an image of that page's own
     // budget, whether the account reads the image or not (docs/design/m4b-covers.md, section 12's Projection row).
@@ -826,9 +1038,11 @@ async function changeUnreadable(w: World, change: Shape<typeof changeShape>): Pr
       await owner.query("delete from pages where id = $1", [page.id]);
       // The cascade takes its own fields and links, and a link to it keeps its row with no target.
       w.links = w.links.filter((l) => l.source !== index).map((l) => (l.target === index ? { ...l, target: null } : l));
-      // Its images' uses go with it, its cover's among them.
+      // Its images' uses go with it, its cover's among them, and its secrets with their links, uses and order changes.
       for (const i of w.images) i.uses = i.uses.filter((n) => n !== index);
       w.covers.delete(index);
+      w.secrets = w.secrets.filter((x) => x.page !== index);
+      w.orders = w.orders.filter((o) => o.page !== index);
       page.campaign = -1;
       return true;
     case "share":
@@ -877,6 +1091,8 @@ const DELETE_THEN_CHANGE: Example = [
     links: [{ source: 1, target: 0, part: "body", detached: false }],
     images: [],
     covers: [],
+    secrets: [],
+    orders: [],
   },
   [0],
   [
@@ -909,6 +1125,8 @@ const LINKED_FROM_EXAMPLE: Example = [
     ],
     images: [],
     covers: [],
+    secrets: [],
+    orders: [],
   },
   [],
   [{ account: 0, campaign: 0, pick: 0, what: "link" }],
@@ -943,6 +1161,8 @@ const KEPT_EXAMPLE: Example = [
     ],
     images: [],
     covers: [],
+    secrets: [],
+    orders: [],
   },
   [],
   [{ account: 0, campaign: 0, pick: 1, what: "retitle" }],
@@ -976,6 +1196,8 @@ const TRASH_EXAMPLE: Example = [
     links: [{ source: 0, target: 1, part: "body", detached: false }],
     images: [],
     covers: [],
+    secrets: [],
+    orders: [],
   },
   [2],
   [
@@ -1019,6 +1241,8 @@ const SHARED_EXAMPLE: Example = [
       { campaign: 1, owner: null, uses: [0] },
     ],
     covers: [],
+    secrets: [],
+    orders: [],
   },
   [1],
   [
@@ -1080,6 +1304,8 @@ const COVER_EXAMPLE: Example = [
       { page: 4, image: 0, x: 7_777, y: 3_333, described: false },
       { page: 5, image: 0, x: 2_500, y: 7_500, described: true },
     ],
+    secrets: [],
+    orders: [],
   },
   [0, 3],
   [
@@ -1088,6 +1314,45 @@ const COVER_EXAMPLE: Example = [
     { account: 1, campaign: 0, pick: 5, what: "cover" },
     { account: 3, campaign: 0, pick: 2, what: "cover" },
     { account: 2, campaign: 0, pick: 3, what: "delete" },
+  ],
+  [],
+];
+
+/**
+ * Secrets (docs/design/m4-audiences.md, section 5.9): on the party page, one only the DMs read, one the party reads and
+ * one chosen for Player 1, at one index, with an order change between the party's and Player 1's and a link and an
+ * image inside Player 1's, and one on the DMs' page, the newest of all. Every role reads its own, and its page time
+ * moves only for what it reads. Then a secret, a rewrite, an image and an order change where Player 2 or the Viewer
+ * cannot read them.
+ */
+const SECRETS_EXAMPLE: Example = [
+  {
+    campaigns: [
+      { roles: ["dm", "player", "player", "viewer", null], archived: false },
+      { roles: ["dm", null, null, null, null], archived: false },
+    ],
+    pages: [
+      { campaign: 0, type: "person", title: "a", owner: null, audience: "party", readers: NONE, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 1, status: null, otherNames: null },
+      { campaign: 0, type: "person", title: "b", owner: null, audience: "dms", readers: NONE, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 2, status: null, otherNames: null },
+      { campaign: 0, type: "place", title: "ab", owner: null, audience: "party", readers: NONE, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 3, status: null, otherNames: null },
+    ],
+    links: [],
+    images: [{ campaign: 0, owner: null, uses: [] }],
+    covers: [],
+    secrets: [
+      { page: 0, audience: "dms", readers: NONE, at: 1, updatedAt: 20, link: null, image: null },
+      { page: 0, audience: "party", readers: NONE, at: 1, updatedAt: 5, link: null, image: null },
+      { page: 0, audience: "chosen", readers: [false, true, false, false, false], at: 1, updatedAt: 6, link: 2, image: 0 },
+      { page: 1, audience: "dms", readers: NONE, at: 0, updatedAt: 30, link: 0, image: null },
+    ],
+    orders: [{ secret: 1, other: 2, changedAt: 9 }],
+  },
+  [0],
+  [
+    { account: 2, campaign: 0, pick: 0, what: "secret" },
+    { account: 2, campaign: 0, pick: 1, what: "secretText" },
+    { account: 3, campaign: 0, pick: 0, what: "secretImage" },
+    { account: 2, campaign: 0, pick: 0, what: "order" },
   ],
   [],
 ];
@@ -1134,6 +1399,6 @@ test("every output of the projection equals the model's for every account in eve
         assert.deepEqual(now.got, now.want, `account ${change.account} after a ${change.what}`);
       }
     }),
-    { seed, numRuns: runs ?? 25, examples: [DELETE_THEN_CHANGE, LINKED_FROM_EXAMPLE, KEPT_EXAMPLE, TRASH_EXAMPLE, SHARED_EXAMPLE, COVER_EXAMPLE] },
+    { seed, numRuns: runs ?? 25, examples: [DELETE_THEN_CHANGE, LINKED_FROM_EXAMPLE, KEPT_EXAMPLE, TRASH_EXAMPLE, SHARED_EXAMPLE, COVER_EXAMPLE, SECRETS_EXAMPLE] },
   );
 });

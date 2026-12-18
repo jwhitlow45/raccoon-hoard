@@ -16,7 +16,8 @@ const plain = { group: "", inline: false, atom: false, marks: null, attrs: {} };
 /** Appendix C's schema. */
 const PINNED = {
   nodes: {
-    doc: { ...plain, content: "block+" },
+    // A DM's document holds its secrets at the top level alone (docs/design/m4-audiences.md, section 5.9).
+    doc: { ...plain, content: "(block | secret)+" },
     paragraph: { ...block, content: "inline*" },
     blockquote: { ...block, content: "block+" },
     bulletList: { ...block, group: "block list", content: "listItem+" },
@@ -34,6 +35,7 @@ const PINNED = {
     tableCell: { ...plain, content: "block+", attrs: { colspan: 1, rowspan: 1, colwidth: null } },
     pageMention: { ...plain, group: "inline", inline: true, atom: true, content: "", attrs: { link: null, text: null } },
     image: { ...block, atom: true, content: "", attrs: { asset: null, alt: "" } },
+    secret: { ...plain, group: "secret", content: "block+", attrs: { id: null } },
   },
   marks: {
     bold: { excludes: null, attrs: {} },

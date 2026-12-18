@@ -9,7 +9,7 @@ import type { ChainedCommands, Editor } from "@tiptap/core";
  * and the menu each open it their own way.
  */
 
-export type BlockKey = "text" | "heading1" | "heading2" | "heading3" | "bulletList" | "orderedList" | "taskList" | "blockquote" | "table" | "image" | "divider";
+export type BlockKey = "text" | "heading1" | "heading2" | "heading3" | "bulletList" | "orderedList" | "taskList" | "blockquote" | "table" | "image" | "divider" | "secret";
 
 export type BlockItem = { key: BlockKey; label: string; run: (chain: ChainedCommands) => ChainedCommands; active: (editor: Editor) => boolean };
 
@@ -30,14 +30,23 @@ export const BLOCKS: readonly BlockItem[] = [
   { key: "divider", label: "Divider", run: (c) => c.setHorizontalRule(), active: () => false },
 ];
 
+/**
+ * `/secret` (docs/design/m4-audiences.md, section 5.9, Appendix C): a
+ * secret after the cursor's top-level block, in a DM's page alone, so the
+ * `/` menu adds it to the bar's blocks only there. Like **Image**, its
+ * step is the editor's own (client/editor/secrets.ts), not a block's.
+ */
+export const SECRET_BLOCK: BlockItem = { key: "secret", label: "Secret", run: (c) => c, active: () => false };
+
 /** The text styles of the bar's select, in its order. */
 export const TEXT_STYLES = BLOCKS.slice(0, 4);
 
 /** The `/` menu's blocks whose words start with, or hold a word starting with, what was typed after the slash, in the bar's order. */
-export function matchingBlocks(query: string): BlockItem[] {
+export function matchingBlocks(query: string, secrets = false): BlockItem[] {
   const q = query.trim().toLowerCase();
-  if (q === "") return [...BLOCKS];
-  return BLOCKS.filter((b) => b.label.toLowerCase().split(/\s+/).some((word) => word.startsWith(q)) || b.label.toLowerCase().startsWith(q));
+  const offered = secrets ? [...BLOCKS, SECRET_BLOCK] : [...BLOCKS];
+  if (q === "") return offered;
+  return offered.filter((b) => b.label.toLowerCase().split(/\s+/).some((word) => word.startsWith(q)) || b.label.toLowerCase().startsWith(q));
 }
 
 /** Runs a block's command on the editor, keeping its focus. */

@@ -1,0 +1,230 @@
+import { Extension } from "@tiptap/core";
+import { Fragment, Slice, type Node as ProseMirrorNode, type Schema } from "@tiptap/pm/model";
+import { NodeSelection, Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
+import { ReplaceAroundStep } from "@tiptap/pm/transform";
+import { SECRETS_MAX } from "#shared/editor/check.ts";
+
+/*
+ * Secrets in a DM's editor (docs/design/m4-audiences.md, section 5.9,
+ * D-261206-18, D-261206-20, D-261206-31, D-261206-41): the steps that make
+ * one, **Add a secret**, `/secret` and **Make secret**, the one that
+ * deletes one, **Delete secret**, its **Undo**, and the rule that keeps
+ * every other step from taking a secret away.
+ *
+ * A secret is deleted only by **Delete secret**, whose step names it, and
+ * the save that follows names it in `deleted` (client/lib/secretDeletes.ts).
+ * Any other step that would remove a secret's ID from the document does not
+ * happen: typing over a selection that holds one, a cut, a join. A step
+ * that would hold one ID twice does not happen either, as a drag that
+ * copies a secret, since the server keeps one secret for each ID.
+ *
+ * None of these steps goes into the undo history. An undo of **Add a
+ * secret** or **Make secret** would take a secret away, which the rule
+ * refuses, so the history would stop there for good, and an undo of
+ * **Delete secret** would bring the old ID back, which a save that already
+ * named it in `deleted` has deleted. So Ctrl+Z never adds, wraps, removes
+ * or brings back a secret: **Delete secret** has its own **Undo**, which
+ * brings the secret back under a new ID, only you, and the history maps
+ * the steps it keeps through these.
+ */
+
+/** The meta a **Delete secret** step carries: the IDs of the secrets it deletes. */
+export const DELETES_SECRET = "hoardDeletesSecret";
+
+/** The secrets' IDs at a document's top level, in order. */
+export function secretsIn(doc: ProseMirrorNode): string[] {
+  const ids: string[] = [];
+  doc.forEach((node) => {
+    if (node.type.name === "secret") ids.push(String(node.attrs.id));
+  });
+  return ids;
+}
+
+/**
+ * Whether a step keeps the document's secrets: every ID it held is still
+ * there, unless the step is **Delete secret** naming it, and no ID shows
+ * twice.
+ */
+export function keepsSecrets(tr: Transaction): boolean {
+  if (!tr.docChanged) return true;
+  const after = secretsIn(tr.doc);
+  const held = new Set(after);
+  if (held.size !== after.length) return false;
+  const deletes = new Set<string>((tr.getMeta(DELETES_SECRET) as string[] | undefined) ?? []);
+  return secretsIn(tr.before).every((id) => held.has(id) || deletes.has(id));
+}
+
+/** The editor's rule for secrets, as a plugin: a step that would take one away, but **Delete secret**, or hold one twice, does not happen. */
+export const SecretRules = Extension.create({
+  name: "hoardSecretRules",
+  addProseMirrorPlugins() {
+    return [new Plugin({ key: new PluginKey("hoardSecrets"), filterTransaction: (tr) => keepsSecrets(tr) })];
+  },
+});
+
+/** Whether a document may hold one more secret: 100 at most (section 7). */
+export function roomForSecret(doc: ProseMirrorNode): boolean {
+  return secretsIn(doc).length < SECRETS_MAX;
+}
+
+/** The position before the top-level node at `index`, or the document's end past the last. */
+function before(doc: ProseMirrorNode, index: number): number {
+  let pos = 0;
+  for (let i = 0; i < Math.min(index, doc.childCount); i++) pos += doc.child(i).nodeSize;
+  return pos;
+}
+
+function secretType(schema: Schema) {
+  const type = schema.nodes.secret;
+  if (type === undefined) throw new Error("the editor's schema has no secret");
+  return type;
+}
+
+/** A step that goes into no history: the steps of this file never do, as the comment at its top says. */
+function outsideHistory(tr: Transaction): Transaction {
+  return tr.setMeta("addToHistory", false);
+}
+
+/**
+ * An empty secret, one empty paragraph, as the top-level node at `index`,
+ * with the cursor in it: **Add a secret** at the end, `/secret` after the
+ * cursor's top-level block. Null when the page holds 100 already.
+ */
+export function addSecret(state: EditorState, index: number, id: string): Transaction | null {
+  if (!roomForSecret(state.doc)) return null;
+  const pos = before(state.doc, index);
+  const node = secretType(state.schema).create({ id }, state.schema.nodes.paragraph!.create());
+  const tr = state.tr.insert(pos, node);
+  // Inside the secret's paragraph: past the secret's start and the paragraph's.
+  tr.setSelection(TextSelection.create(tr.doc, pos + 2)).scrollIntoView();
+  return outsideHistory(tr);
+}
+
+/** The index after the top-level block that holds the cursor, where `/secret` adds one. */
+export function afterCursor(state: EditorState): number {
+  return state.selection.$from.index(0) + 1;
+}
+
+/**
+ * The top-level blocks a selection touches, by index, first and last, so
+ * a list or a table moves whole (D-261206-41). A selection that ends just
+ * before a block, between two top-level nodes, does not touch it.
+ */
+export function touchedBlocks(state: EditorState): { first: number; last: number } {
+  const { from, to } = state.selection;
+  const first = state.doc.resolve(from).index(0);
+  const $to = state.doc.resolve(to);
+  const last = to > from && $to.depth === 0 ? Math.max(first, $to.index(0) - 1) : $to.index(0);
+  return { first, last: Math.min(last, state.doc.childCount - 1) };
+}
+
+/**
+ * **Make secret**: the top-level blocks the selection touches go into a
+ * new secret, whole, so a list or a table never splits around one
+ * (D-261206-41). A selection that touches a secret makes none, since a
+ * secret holds no secret, and so does a page that holds 100 already. The
+ * blocks move by a wrap, so the cursor and the history's earlier steps
+ * follow them inside.
+ */
+export function makeSecret(state: EditorState, id: string): Transaction | null {
+  if (!roomForSecret(state.doc)) return null;
+  const { first, last } = touchedBlocks(state);
+  for (let i = first; i <= last; i++) if (state.doc.child(i).type.name === "secret") return null;
+  const start = before(state.doc, first);
+  const end = before(state.doc, last + 1);
+  const wrapper = Fragment.from(secretType(state.schema).create({ id }));
+  const tr = state.tr.step(new ReplaceAroundStep(start, end, start, end, new Slice(wrapper, 0, 0), 1, true));
+  return outsideHistory(tr.scrollIntoView());
+}
+
+/**
+ * Whether **Make secret** has something to move: text selected, outside
+ * every secret, on a page with room for one. A node selected alone, as an
+ * image is while its own bar shows, is no text selected.
+ */
+export function canMakeSecret(state: EditorState): boolean {
+  if (state.selection.empty || state.selection instanceof NodeSelection || !roomForSecret(state.doc)) return false;
+  const { first, last } = touchedBlocks(state);
+  for (let i = first; i <= last; i++) if (state.doc.child(i).type.name === "secret") return false;
+  return true;
+}
+
+/** A secret **Delete secret** took away: where it stood among the top-level nodes, and its blocks as JSON, for its **Undo**. */
+export type RemovedSecret = { index: number; content: unknown[] };
+
+/**
+ * **Delete secret** (D-261206-31): the secret goes, in a step that names
+ * it. Null when the document holds no such secret.
+ */
+export function deleteSecret(state: EditorState, id: string): { tr: Transaction; removed: RemovedSecret } | null {
+  let found: { pos: number; node: ProseMirrorNode; index: number } | null = null;
+  state.doc.forEach((node, pos, index) => {
+    if (found === null && node.type.name === "secret" && node.attrs.id === id) found = { pos, node, index };
+  });
+  if (found === null) return null;
+  const { pos, node, index } = found as { pos: number; node: ProseMirrorNode; index: number };
+  // The page's only block leaves the empty paragraph ProseMirror fills a document with, as the schema asks for a block.
+  const tr = state.tr.delete(pos, pos + node.nodeSize);
+  tr.setMeta(DELETES_SECRET, [id]);
+  return { tr: outsideHistory(tr), removed: { index, content: (node.content.toJSON() as unknown[] | null) ?? [] } };
+}
+
+/**
+ * **Undo** of **Delete secret** (D-261206-31, OPUS-19): the secret's
+ * blocks back where it stood, in a new secret, only you, since the old ID
+ * is deleted once a save names it. Its links come back under new handles,
+ * `renewed`, old to new, so each is a new link whose target the next save
+ * sends in `newLinks`, as a paste's are. Null when the page holds 100.
+ */
+export function restoreSecret(state: EditorState, removed: RemovedSecret, id: string, fresh: () => string = () => crypto.randomUUID()): { tr: Transaction; renewed: Map<string, string> } | null {
+  if (!roomForSecret(state.doc)) return null;
+  const renewed = new Map<string, string>();
+  const content = renewLinks(removed.content, renewed, fresh) as unknown[];
+  const node = secretType(state.schema).create({ id }, Fragment.fromJSON(state.schema, content));
+  const pos = before(state.doc, removed.index);
+  const tr = state.tr.insert(pos, node).scrollIntoView();
+  return { tr: outsideHistory(tr), renewed };
+}
+
+function isPlain(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** The link handles a secret's blocks hold, each once, in order: what **Undo** must name again once a save forgot them. */
+export function linkHandles(value: unknown, into: string[] = []): string[] {
+  if (Array.isArray(value)) {
+    for (const item of value) linkHandles(item, into);
+  } else if (isPlain(value)) {
+    for (const [key, item] of Object.entries(value)) {
+      if (key === "attrs" && isPlain(item) && typeof item.link === "string") {
+        if (!into.includes(item.link)) into.push(item.link);
+      } else linkHandles(item, into);
+    }
+  }
+  return into;
+}
+
+/**
+ * JSON with a new handle in place of each mention's and page link's, the
+ * same handle always taking the same new one, so a page link over several
+ * text nodes stays one link. A body is at most 20 levels deep, so the walk
+ * recurses.
+ */
+export function renewLinks(value: unknown, renewed: Map<string, string>, fresh: () => string): unknown {
+  if (Array.isArray(value)) return value.map((item) => renewLinks(item, renewed, fresh));
+  if (!isPlain(value)) return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (key === "attrs" && isPlain(item) && typeof item.link === "string") {
+      let handle = renewed.get(item.link);
+      if (handle === undefined) {
+        handle = fresh();
+        renewed.set(item.link, handle);
+      }
+      out[key] = { ...item, link: handle };
+    } else {
+      out[key] = renewLinks(item, renewed, fresh);
+    }
+  }
+  return out;
+}

@@ -57,17 +57,30 @@ export function device(): Device {
   return made;
 }
 
-/** Pages whose copies holding unsaved edits this tab deleted for a `404`, so the page screen says so. */
-const forgotten = new Set<string>();
+/**
+ * Pages whose copies holding unsaved edits this tab deleted, so the page
+ * screen says so: for a `404`, or because the account is no DM of the
+ * page's campaign any more (docs/design/m4-audiences.md, section 5.7,
+ * D-261206-42).
+ */
+const forgotten = new Map<string, ForgottenWhy>();
 
-/** Notes that the page's copy, holding unsaved edits, went for a `404`, as the editor's own discard does. */
-export function copyForgotten(page: string): void {
-  forgotten.add(page);
+/** Why a page's copy went: the page answered `404`, or its DM is no DM there any more. */
+export type ForgottenWhy = "gone" | "former_dm";
+
+/** Notes that the page's copy, holding unsaved edits, went for a `404`, as the editor's own discard does, or for a former DM. */
+export function copyForgotten(page: string, why: ForgottenWhy = "gone"): void {
+  forgotten.set(page, why);
 }
 
 /** Whether this tab deleted the page's unsaved edits from the device because the page answered `404`. */
 export function wasForgotten(page: string): boolean {
-  return forgotten.has(page);
+  return forgotten.get(page) === "gone";
+}
+
+/** Whether this tab deleted the page's unsaved edits from the device because its account is no DM there any more. */
+export function wasForgottenAsFormerDm(page: string): boolean {
+  return forgotten.get(page) === "former_dm";
 }
 
 /** The page screen said its edits were deleted, so a later `404` that finds no copy does not say it again (M3D-OPUS-10). */

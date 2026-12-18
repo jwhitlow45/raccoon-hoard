@@ -26,7 +26,7 @@ const CAMPAIGN = "0f8e6b8a-3c1d-4e5f-9a7b-1c2d3e4f5a6b";
 const PAGE = "8f8a3c1e-2b4d-4e6f-9a0b-1c2d3e4f5a6b";
 
 const doc = (text: string) => ({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] });
-const page = (title: string): Page => ({ id: PAGE, type: "place", title, audience: { kind: "dms", readers: [] }, fields: {}, body: doc("A"), bodyRev: 1, links: {}, updatedAt: "", canEdit: true, trashed: false, trash: null, images: [], cover: null });
+const page = (title: string): Page => ({ id: PAGE, type: "place", title, audience: { kind: "dms", readers: [] }, fields: {}, body: doc("A"), bodyRev: 1, links: {}, updatedAt: "", canEdit: true, trashed: false, trash: null, images: [], cover: null, secrets: [] });
 const properties = (body: PropertiesInput): { properties: PageProperties; links: LinkMap } => ({ properties: { id: PAGE, type: "place", title: String(body.title ?? "Saltmere"), fields: {}, updatedAt: "" }, links: {} });
 
 type Write = { body: PropertiesInput; answer: () => void; fail: (error: unknown) => void };

@@ -2,6 +2,7 @@ import type { LinkProblem } from "#shared/editor/links.ts";
 import { ApiError } from "./api.ts";
 import { EDIT_FIXES, type Halt, type SaveStatus, type Temporary } from "./autosave.ts";
 import { pageTooBig } from "./pageSize.ts";
+import { documentTooBig, SECRET_WORDS, secretTooBig } from "./secretWords.ts";
 import type { PageType } from "#shared/pageTypes.ts";
 import { fieldGoneWords, PAGE_WORDS, pageSpaceWords } from "./pageWords.ts";
 
@@ -92,9 +93,9 @@ export function haltWords(halt: Halt, kept = true): string {
     case "conflict":
       return kept ? EDITOR_WORDS.conflict : EDITOR_WORDS.conflictInTab;
     case "too_big":
-      return pageTooBig(halt.bytes);
+      return sizeWords(halt.bytes, halt.part);
     case "invalid":
-      return EDITOR_WORDS.invalid;
+      return halt.secrets === true ? SECRET_WORDS.tooMany : EDITOR_WORDS.invalid;
     case "signed_out":
       return EDITOR_WORDS.gone;
     case "refused":
@@ -113,13 +114,25 @@ export function haltWords(halt: Halt, kept = true): string {
           return EDITOR_WORDS.imageHeld;
         case "page_too_big": {
           const bytes = halt.detail.bytes;
-          return pageTooBig(typeof bytes === "number" ? bytes : 262_145);
+          const part = halt.detail.part === "secret" || halt.detail.part === "document" ? halt.detail.part : undefined;
+          return sizeWords(typeof bytes === "number" ? bytes : 262_145, part);
         }
         default:
           // A refusal an edit can fix says to undo the last change. Nothing in the tab can fix any other (M3C-OPUS-5).
           return EDIT_FIXES.has(halt.code) ? EDITOR_WORDS.invalid : EDITOR_WORDS.reload;
       }
   }
+}
+
+/**
+ * A size past its bound (docs/design/m4-audiences.md, section 7): the
+ * public body's 256 KiB in milestone 3's words, a secret's 64 KiB, or the
+ * whole document's 512 KiB.
+ */
+function sizeWords(bytes: number, part: "document" | "secret" | undefined): string {
+  if (part === "secret") return secretTooBig(bytes);
+  if (part === "document") return documentTooBig(bytes);
+  return pageTooBig(bytes);
 }
 
 /**

@@ -208,6 +208,17 @@ This page lists what Raccoon Hoard does today, grouped by area. [docs/design/bui
 - Signing out stops every save at once, in every tab. Nothing waiting to save is sent afterward, not under the next account to sign in either, and text kept unsaved in the tab goes with the sign-out.
 - The editor loads with the first page you open, not with the app, so the rest of the app stays quick to start.
 
+## Secrets
+
+- A DM writes a page's secrets in its text, each in a frame among the other blocks. A secret holds any blocks but another secret, and lives on pages a DM writes, never on a Player's own page.
+- **Add a secret**, beside **Add text** under the text, adds an empty secret at the end with the cursor in it. `/secret` adds one after the block the cursor is in. **Make secret**, in the formatting bar while text is selected, moves the blocks the selection touches into a new secret, a whole list or table at once, so no list is split around it.
+- Each secret is labeled in words with an icon, never by color alone. A new secret is **Only you**, with an amber dashed border. Sharing one with the party or with chosen players comes with **Reveal…** in a later release, and a DM then sees **The party sees this** with a plain border or **Shared with Bree** with a blue dashed one, and "Bree sees this once Bree can read the page." while the page itself doesn't reach Bree.
+- The secret's menu holds **Delete secret**, which asks "Delete this secret? Its reveal history goes with it." The page then says "Secret deleted." with **Undo**, which puts the secret back with its text and links as a new secret, only you. Nothing else removes a secret: typing over one, cutting or joining blocks leaves it where it is, and Ctrl+Z never adds or removes one.
+- A page holds up to 100 secrets, each up to 64 KiB, and 512 KiB with its text. Past them it says "This page holds 100 secrets, the most a page may hold.", "This secret is 70.2 KiB, over the 64 KiB a secret may hold." or "This page and its secrets are 520.0 KiB, over the 512 KiB they may hold together. Move some of it to a page of its own." and stops saving until it fits.
+- A Player or a Viewer receives only the secrets they may read, and nothing of the rest: no gap, no count and no time. One the party reads shows as ordinary text, and one shared with them by name shows in a blue dashed frame labeled "Shared with you". A page's last change, its hover preview and **Linked from** take in a secret's text and links only for its readers.
+- **Duplicate** copies a page's secrets with their text, links and images, each only you, so a copy never shares more than the page did.
+- A DM made a Player or a Viewer loses what they wrote on a DM page and never saved, since it can hold secrets: "You're not a DM here any more, so your unsaved changes to this page were deleted from this device." Their unsaved changes to their own only-me pages stay.
+
 ## Images
 
 - Someone who can change a page adds images to it: a DM to a DM page, a member to their own only-me pages. **Image** in the formatting bar, or Image after `/`, opens **Add an image**, a sheet from the bottom on a phone or a tablet and a row under the bar on a laptop, with **Choose a picture**, "JPEG, PNG, WebP or GIF, up to 10 MB." and **Cancel**. An SVG file says "SVG images aren't supported. Use a JPEG, PNG, WebP or GIF image." and anything else that isn't an image "That file isn't an image." before anything is sent.
