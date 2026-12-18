@@ -107,6 +107,10 @@ export const PINNED_SETTINGS: Readonly<Record<string, string>> = {
   log_parameter_max_length_on_error: "0",
   // Forces parallel plans, under which a function marked parallel safe by mistake fails.
   debug_parallel_query: "off",
+  // The app's queries are short, and once a read with a page's policies passes the JIT's cost
+  // threshold, compiling it takes several times longer than running it: Linked from over 7,998
+  // links took 247 ms as a DM with JIT and 22 ms without (docs/design/m4-audiences.md, As built).
+  jit: "off",
   // plpgsql defines its settings when a session first runs a function of its, and a pin from the
   // start holds then too. all makes working statements errors, such as a select into of two rows.
   "plpgsql.extra_errors": "none",
@@ -230,7 +234,6 @@ export const HARMLESS_SETTINGS: Readonly<Record<string, string>> = {
       "gin_pending_list_limit",
       "hash_mem_multiplier",
       "io_combine_limit",
-      "jit",
       "jit_above_cost",
       "jit_expressions",
       "jit_inline_above_cost",

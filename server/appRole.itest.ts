@@ -462,6 +462,7 @@ describe("what the app's login cannot do", () => {
         debug_print_plan: "on",
         log_parameter_max_length_on_error: "-1",
         debug_parallel_query: "on",
+        jit: "on",
         "plpgsql.extra_errors": "all",
         "plpgsql.extra_warnings": "all",
         "plpgsql.print_strict_params": "on",
