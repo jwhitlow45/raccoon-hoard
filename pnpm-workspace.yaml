@@ -1,6 +1,7 @@
 # pnpm 11 reads its settings here, not from package.json. The Dockerfile copies
-# this file beside the lockfile, since a frozen install fails when the
-# overrides it records are missing.
+# this file beside the lockfile, since a frozen install fails when an override
+# the lockfile records is missing here. Each override names its advisory and
+# goes once the packages that needed it allow the fixed version.
 
 # Every package a resolution adds, transitive ones included, must have been
 # published at least 14 days (20,160 minutes) before, as Dependabot's
@@ -10,9 +11,3 @@
 # through minimumReleaseAgeExclude, naming the exact version and its
 # advisory, and comes out once that version is 14 days old.
 minimumReleaseAge: 20160
-
-overrides:
-  # GHSA-3g3m-2fjr-6pw4 and GHSA-g3hv-75wg-m249 are fixed only in these majors.
-  # @fastify/static still asks for glob ^13. Drop both lines once it allows 14.
-  glob: 14.0.3
-  minimatch: 11.0.3
