@@ -606,7 +606,7 @@ describe("the policies' predicates", () => {
     for (const r of writes.rows) assert.doesNotMatch(`${r.qual ?? ""} ${r.check ?? ""}`, /hoard_viewer_|hoard_preview/, r.policy);
   });
 
-  test("an image's use applies its page's W to write and its page's R to read, an image goes in only as its budget's writer, and I alone of the image policies reads the viewer functions (docs/design/m4b-images.md, section 2)", async () => {
+  test("an image's use applies its page's W to write and its page's R to read, an image goes in only as its budget's writer, and of the image policies only I and a DM's read of a true cover read the viewer functions (docs/design/m4b-images.md, section 2)", async () => {
     const { rows } = await owner.query<{ table: string; policy: string; cmd: string; qual: string | null; check: string | null }>(
       "select tablename as table, policyname as policy, cmd, qual, with_check as check from pg_policies where tablename in ('pages', 'assets', 'asset_uses', 'image_bytes') order by 2",
     );
@@ -627,13 +627,19 @@ describe("the policies' predicates", () => {
       assert.ok(text(policy).includes("( SELECT hoard_can_write() AS hoard_can_write)") && text(policy).includes("(p.campaign_id = ( SELECT hoard_campaign_id() AS hoard_campaign_id))"), `${policy} applies the rest of W`);
     }
     assert.match(text("uses_make"), /AND hoard_image_in_budget\(asset_uses\.asset_id, p\.owner_id\)\)\)\)\)\s*$/, "and a use goes in only for an image of its page's own budget");
+    assert.ok(text("uses_make").includes("((asset_uses.part <> 'true_cover'::text) OR (p.owner_id IS NULL))"), "and a true cover only on a page with no owner, which alone holds a real name");
     assert.match(text("uses_read"), /EXISTS \( SELECT 1\s+FROM pages p\s+WHERE \(\(p\.campaign_id = asset_uses\.campaign_id\) AND \(p\.id = asset_uses\.page_id\)\)\)/, "a use reads under its page's R");
     assert.match(text("assets_make"), /\( SELECT hoard_can_write\(\) AS hoard_can_write\) AND \(created_by = \( SELECT hoard_account_id\(\) AS hoard_account_id\)\)/, "an image goes in as its writer, who writes");
+    // A true cover with no real name beside it reads to a DM with no preview, which is the viewer's role (milestone 4c's commit 1).
+    const dmsTrueCover = "((part <> 'true_cover'::text) OR (( SELECT hoard_viewer_role() AS hoard_viewer_role) = 'dm'::text) OR (EXISTS";
     for (const r of rows.filter((row) => row.table !== "pages")) {
       const all = `${r.qual ?? ""} ${r.check ?? ""}`;
       if (r.cmd === "SELECT") assert.doesNotMatch(all, /hoard_can_write/, r.policy);
       if (r.policy === "assets_read") assert.match(all, /hoard_viewer_role\(\).*hoard_preview\(\)/s, "I reads for the viewer, so a preview reads as its Player");
-      else assert.doesNotMatch(all, /hoard_viewer_|hoard_preview/, `${r.policy} reads the actor alone`);
+      else if (r.policy === "uses_read") {
+        assert.equal(all.split(dmsTrueCover).length, 2, "a use reads the viewer's role once, for a true cover");
+        assert.doesNotMatch(all.replace(dmsTrueCover, ""), /hoard_viewer_|hoard_preview/, "and reads the actor alone otherwise");
+      } else assert.doesNotMatch(all, /hoard_viewer_|hoard_preview/, `${r.policy} reads the actor alone`);
     }
   });
 
@@ -803,6 +809,38 @@ describe("secrets and true values (milestone 4c)", () => {
     assert.deepEqual(await reads({ account: w.p1, campaign: w.one }, "party"), none, "a preview a Player sets reads nothing");
   });
 
+  test("a true cover with no real name beside it reads, counts and deletes alike for every DM, stays hidden from a Player, a Viewer and a preview, and no true cover goes on a page with an owner (FABLE-3, M4C1-OPUS-4, M4C1-OPUS-5)", async () => {
+    // A party page every member reads, so only the cover's own clause hides it.
+    const page = await insertPage(owner, { campaign: w.one, createdBy: w.dm1, audience: "party", title: "Lantern", type: "place" });
+    const [image, next] = [await insertImage(owner, { campaign: w.one, createdBy: w.dm1 }), await insertImage(owner, { campaign: w.one, createdBy: w.dm1 })];
+    const trueCover = "insert into asset_uses (campaign_id, page_id, part, asset_id, focus_x, focus_y, description) values ($1, $2, 'true_cover', $3, 0, 0, 'Lantern')";
+    await owner.query(trueCover, [w.one, page, image]);
+    try {
+      const counted = (await owner.query<{ n: number }>("select hoard_page_bytes($1) as n", [page])).rows[0]!.n;
+      const seen = (scope: Scope, preview?: string) => as(scope, async (tx) => (await tx.query<{ asset_id: string }>("select asset_id from asset_uses where page_id = $1", [page])).rows.map((r) => r.asset_id), preview);
+      for (const dm of [w.dm1, w.dm2]) {
+        assert.deepEqual(await seen({ account: dm, campaign: w.one }), [image], "a DM reads it");
+        await as({ account: dm, campaign: w.one }, async (tx) => {
+          assert.equal((await tx.query<{ n: number }>("select hoard_page_bytes($1) as n", [page])).rows[0]!.n, counted, "counts it as the owner does");
+          assert.equal(await attempt(tx, "delete from asset_uses where page_id = $1 and part = 'true_cover'", [page]), 1, "deletes it");
+          assert.equal(await attempt(tx, trueCover, [w.one, page, next]), 1, "and puts the next in its place");
+        });
+      }
+      for (const account of [w.p1, w.p2, w.viewer]) assert.deepEqual(await seen({ account, campaign: w.one }), [], `${account} reads none`);
+      for (const preview of [w.p1, "party"]) assert.deepEqual(await seen({ account: w.dm2, campaign: w.one }, preview), [], `a DM's preview of ${preview} reads none`);
+      // A Player's own page takes their own image as its cover, and no true cover, since no real name goes there.
+      await as({ account: w.p1, campaign: w.one }, async (tx) => {
+        const own = await insertImage(tx, { campaign: w.one, owner: w.p1 });
+        const use = (part: string) => attempt(tx, "insert into asset_uses (campaign_id, page_id, part, asset_id, focus_x, focus_y, description) values ($1, $2, $3, $4, 0, 0, '')", [w.one, w.p1Pages[0], part, own]);
+        assert.equal(await use("true_cover"), "refused", "a true cover on a Player's own page");
+        assert.equal(await use("cover"), 1, "a cover on it");
+      });
+    } finally {
+      await owner.query("delete from pages where id = $1", [page]);
+      await owner.query("delete from assets where id = any($1)", [[image, next]]);
+    }
+  });
+
   test("only a DM who writes a page writes its secrets, true values and order changes: a Player, a Viewer, another campaign's DM and an archived campaign's DM write none, and none goes on an only-me page", async () => {
     const writes = (scope: Scope) =>
       as(scope, async (tx) => ({
@@ -928,6 +966,10 @@ describe("secrets and true values (milestone 4c)", () => {
     assert.match(await reads("links_read"), /source_secret IS NULL\) OR \(EXISTS \( SELECT 1\s+FROM page_secrets s/, "a link inside a secret reads under the secret's policy");
     assert.match(await reads("links_read"), /source_value IS NULL\) OR \(EXISTS \( SELECT 1\s+FROM page_true_values v/, "and one in a true value under its");
     assert.match(await reads("uses_read"), /source_secret IS NULL\) OR \(EXISTS \( SELECT 1\s+FROM page_secrets s/, "a use inside a secret reads under the secret's policy");
-    assert.match(await reads("uses_read"), /part <> 'true_cover'::text\) OR \(EXISTS \( SELECT 1\s+FROM page_true_values v\s+WHERE \(\(v\.page_id = asset_uses\.page_id\) AND \(v\.part = 'title'::text\)\)\)\)/, "and a true cover under the real name's");
+    assert.match(
+      await reads("uses_read"),
+      /part <> 'true_cover'::text\) OR \(\( SELECT hoard_viewer_role\(\) AS hoard_viewer_role\) = 'dm'::text\) OR \(EXISTS \( SELECT 1\s+FROM page_true_values v\s+WHERE \(\(v\.page_id = asset_uses\.page_id\) AND \(v\.part = 'title'::text\)\)\)\)/,
+      "and a true cover under the real name's, or for a DM with no preview",
+    );
   });
 });

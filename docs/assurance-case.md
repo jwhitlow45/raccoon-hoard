@@ -1255,8 +1255,9 @@ itself, these must not leak:
   and descriptions, answer that viewer alike on every route, the cover
   route's own included. An image's use inside a secret reads only to that
   secret's readers, and an alias's true cover only to those who read the
-  real name, under the same policies, so an image only they use serves to
-  them and to its budget's writers alone
+  real name and to a DM with no preview, under the same policies, so an
+  image only they use serves to them and to its budget's writers alone,
+  and a true cover goes only on a page with no owner
   ([schema.sql](../db/schema.sql),
   [tests](../server/pages/access.itest.ts),
   [random checks](../server/pages/access.prop.itest.ts))

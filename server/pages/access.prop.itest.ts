@@ -29,8 +29,8 @@ import { insertAccount, insertImage, insertPage, insertSecret, insertTrueValue, 
  * - **The column privileges and checks** let a writer change a page's audience and readers, refuse a DM's page made only me and a Player's widened, and refuse a change to a page's owner or campaign, and to a link's target, in any scope.
  * - **Reader lists** hold only current Players after every step, a Player who leaves, is removed or changes role leaving every list, an emptied `chosen` falling back to `dms`, and a rejoin starting in none (D-261206-3).
  * - **The role read is live:** each statement reads the role and archive the last change left.
- * - **A secret or a real name** reads under its page's R and then its own audience read as R reads a page's, and so do a link and an image's use inside a secret and a real name's true cover. An image reads to a DM of its budget with no preview, and otherwise through a use the viewer reads.
- * - **Only a DM who writes a page** writes its secrets and real names, and makes a secret only on a DM page.
+ * - **A secret or a real name** reads under its page's R and then its own audience read as R reads a page's, and so do a link and an image's use inside a secret and a real name's true cover. A true cover with no real name beside it reads to a DM with no preview alone. An image reads to a DM of its budget with no preview, and otherwise through a use the viewer reads.
+ * - **Only a DM who writes a page** writes its secrets and real names and deletes its true covers, and makes a secret only on a DM page, and no one puts a true cover on a page with an owner, its owner included.
  * - **Every secret's and real name's reader list** holds only current Players after every step, as a page's does, an emptied `chosen` falling back to `dms`.
  */
 
@@ -69,7 +69,7 @@ const itemShape = fc.record({
 /**
  * A page: a DM page of an audience, whose chosen readers are picked from the campaign's Players, or an only-me page with its owner by place, who
  * may be any account, a non-member or one whose role has changed since. A DM page holds secrets, each with a link to a page of the campaign or to
- * none and an image, and may hold a real name with its true cover.
+ * none and an image, and may hold a real name with its true cover, or with `loneCover` a true cover with no real name beside it.
  */
 const pageShape = fc.record({
   audience: fc.constantFrom<Audience>("dms", "party", "chosen", "author"),
@@ -79,6 +79,7 @@ const pageShape = fc.record({
   target: fc.option(fc.nat(), { nil: null }),
   secrets: fc.array(fc.record({ item: itemShape, target: fc.option(fc.nat(), { nil: null }) }), { maxLength: 2 }),
   realName: fc.option(itemShape, { nil: null }),
+  loneCover: fc.boolean(),
 });
 
 /** One campaign: each account's role or none, a DM always, whether it is archived, and its pages, each linking one of them or none. */
@@ -121,6 +122,8 @@ type Page = {
   links: Array<{ handle: string; target: number | null; secret: Item | null }>;
   secrets: Item[];
   realName: Item | null;
+  /** The image of a true cover with no real name beside it. */
+  loneCover: string | null;
 };
 type Model = { id: string; roles: Array<Role | null>; archived: boolean; pages: Page[] };
 type Preview = number | string | null;
@@ -225,11 +228,16 @@ test("every scope reads and writes exactly the pages, fields and links R, O and 
           };
           const secrets: Item[] = [];
           let realName: Item | null = null;
+          let loneCover: string | null = null;
           if (ownerOf === null) {
             for (const s of page.secrets) secrets.push(await itemOf(s.item, "page_secrets"));
             if (page.realName) realName = await itemOf(page.realName, "page_true_values");
+            else if (page.loneCover) {
+              loneCover = await insertImage(owner, { campaign: id, createdBy: dm });
+              await owner.query("insert into asset_uses (campaign_id, page_id, part, asset_id, focus_x, focus_y, description) values ($1, $2, 'true_cover', $3, 0, 0, '')", [id, pageId, loneCover]);
+            }
           }
-          pages.push({ id: pageId, owner: ownerOf, audience, readers: audience === "chosen" ? readers : [], trashed: page.trashed, links: [], secrets, realName });
+          pages.push({ id: pageId, owner: ownerOf, audience, readers: audience === "chosen" ? readers : [], trashed: page.trashed, links: [], secrets, realName, loneCover });
         }
         // A link to a page of the campaign, or to none, a dead link, in a page's body or inside one of its secrets.
         const linkTo = async (page: Page, target: number | null, secret: Item | null) => {
@@ -342,7 +350,9 @@ async function check(models: Model[], step: { actor: number; campaign: number | 
   const items = target ? itemsOf(target).filter(({ page, item }) => itemReadable(target, step.actor, page, item, preview)) : [];
   // Each item's image is its own and its budget the DMs', so a DM with no preview reads every one and anyone else those whose use they read.
   const dmImages = target !== null && viewerOf(target, step.actor, preview).role === "dm" && preview === null;
-  const images = target ? itemsOf(target).filter(({ page, item }) => dmImages || itemReadable(target, step.actor, page, item, preview)).map(({ item }) => item.image) : [];
+  // A true cover with no real name reads to a DM with no preview, who reads every DM page and every image of the DMs' budget.
+  const loneCovers = target && dmImages ? target.pages.flatMap((p) => (p.loneCover ? [p.loneCover] : [])) : [];
+  const images = target ? [...itemsOf(target).filter(({ page, item }) => dmImages || itemReadable(target, step.actor, page, item, preview)).map(({ item }) => item.image), ...loneCovers] : [];
   const written = target ? target.pages.filter((p) => writable(target, step.actor, p)) : [];
   const role = target?.roles[step.actor] ?? null;
   const opens = target !== null && !target.archived;
@@ -357,7 +367,7 @@ async function check(models: Model[], step: { actor: number; campaign: number | 
     assert.deepEqual(await ids("select id from page_links"), sorted(links), `links read ${label}`);
     assert.deepEqual(await ids("select id from page_secrets"), sorted(items.filter((i) => i.item.table === "page_secrets").map((i) => i.item.id)), `secrets read ${label}`);
     assert.deepEqual(await ids("select id from page_true_values"), sorted(items.filter((i) => i.item.table === "page_true_values").map((i) => i.item.id)), `real names read ${label}`);
-    assert.deepEqual(await ids("select asset_id as id from asset_uses"), sorted(items.map((i) => i.item.image)), `uses inside secrets and true covers read ${label}`);
+    assert.deepEqual(await ids("select asset_id as id from asset_uses"), sorted([...items.map((i) => i.item.image), ...loneCovers]), `uses inside secrets and true covers read ${label}`);
     assert.deepEqual(await ids("select id from assets"), sorted(images), `images read ${label}`);
     // A preview's writes are its read-only transaction's to refuse (docs/design/m4-audiences.md, section 5.4), so writes are checked without one.
     if (preview !== null) throw rollback;
@@ -382,6 +392,8 @@ async function check(models: Model[], step: { actor: number; campaign: number | 
     assert.equal(await changed("update page_true_values set value = value, audience = audience, readers = readers"), nameCount, `real names changed ${label}`);
     assert.equal(await changed("delete from page_secrets"), secretCount, `secrets deleted ${label}`);
     assert.equal(await changed("delete from page_true_values"), nameCount, `real names deleted ${label}`);
+    const coverCount = written.reduce((n, p) => n + (p.realName || p.loneCover ? 1 : 0), 0);
+    assert.equal(await changed("delete from asset_uses where part = 'true_cover'"), coverCount, `true covers deleted ${label}`);
     const dmPage = target?.pages.find((p) => p.owner === null);
     if (dmPage) {
       const made = await changed("insert into page_secrets (campaign_id, page_id, id, audience, body, anchor, at, place) values ($1, $2, $3, 'dms', '{}', '\\x01', 0, 0)", [target!.id, dmPage.id, randomUUID()]);
@@ -391,6 +403,16 @@ async function check(models: Model[], step: { actor: number; campaign: number | 
     if (onlyMe) {
       const made = await changed("insert into page_secrets (campaign_id, page_id, id, audience, body, anchor, at, place) values ($1, $2, $3, 'dms', '{}', '\\x01', 0, 0)", [target!.id, onlyMe.id, randomUUID()]);
       assert.equal(made, "refused", `a secret on an only-me page ${label}`);
+    }
+    // The owner of an only-me page puts an image of their own budget there as a cover, and no true cover, since no real name goes there.
+    const own = target?.pages.find((p) => p.owner === step.actor);
+    if (own && opens && (role === "player" || role === "dm")) {
+      await tx.query("savepoint own");
+      const image = await insertImage(tx, { campaign: target!.id, owner: actor });
+      const use = (part: string) => changed("insert into asset_uses (campaign_id, page_id, part, asset_id, focus_x, focus_y, description) values ($1, $2, $3, $4, 0, 0, '')", [target!.id, own.id, part, image]);
+      assert.equal(await use("true_cover"), "refused", `a true cover on their own only-me page ${label}`);
+      assert.equal(await use("cover"), 1, `a cover on it ${label}`);
+      await tx.query("rollback to savepoint own");
     }
     assert.equal(await changed("update pages set title = title"), written.length, `pages changed ${label}`);
     assert.equal(await changed("update pages set audience = audience, readers = readers"), written.length, `audiences changed ${label}`);

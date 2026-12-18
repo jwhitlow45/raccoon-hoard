@@ -1411,16 +1411,20 @@ create or replace function hoard_image_in_budget(image uuid, page_owner uuid) re
 alter table asset_uses enable row level security;
 -- A use inside a secret also reads under that secret's own policy, as a link inside one does, and a true cover under
 -- the real name's, so an image only a secret or a hidden real name uses serves to their readers alone
--- (docs/design/m4b-images.md, section 11, and docs/design/m4b-covers.md, section 11).
+-- (docs/design/m4b-images.md, section 11, and docs/design/m4b-covers.md, section 11). A DM with no preview reads a
+-- true cover with no real name beside it as well, since they read every real name and every image of the DMs'
+-- budget, so such a cover still reads, deletes and counts alike for every DM, while a Player and a preview read it
+-- only through the real name.
 drop policy if exists uses_read on asset_uses;
 create policy uses_read on asset_uses for select using (
   campaign_id = (select hoard_campaign_id())
   and exists (select 1 from pages p where p.campaign_id = asset_uses.campaign_id and p.id = asset_uses.page_id)
   and (source_secret is null or exists (select 1 from page_secrets s
                                          where s.page_id = asset_uses.page_id and s.id = asset_uses.source_secret))
-  and (part <> 'true_cover' or exists (select 1 from page_true_values v
-                                        where v.page_id = asset_uses.page_id and v.part = 'title')));
--- Its page's W, and an image of the page's own budget (D-261208-110).
+  and (part <> 'true_cover' or (select hoard_viewer_role()) = 'dm'
+       or exists (select 1 from page_true_values v where v.page_id = asset_uses.page_id and v.part = 'title')));
+-- Its page's W, and an image of the page's own budget (D-261208-110). A true cover goes only on a page with no
+-- owner, the only page that holds a real name, as a secret and a true value do.
 drop policy if exists uses_make on asset_uses;
 create policy uses_make on asset_uses for insert with check (
   campaign_id = (select hoard_campaign_id())
@@ -1428,6 +1432,7 @@ create policy uses_make on asset_uses for insert with check (
                 and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
                 and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
                   or p.owner_id = (select hoard_account_id()))
+                and (asset_uses.part <> 'true_cover' or p.owner_id is null)
                 and hoard_image_in_budget(asset_uses.asset_id, p.owner_id)));
 drop policy if exists uses_delete on asset_uses;
 create policy uses_delete on asset_uses for delete using (
