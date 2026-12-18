@@ -1227,10 +1227,13 @@ describe("round 1's fixes: the sheet, the header and the preview card", () => {
         assert.ok(frame.width >= 43.5 && frame.height >= 43.5, `${w} × ${h}: Move's frame is ${frame.width} × ${frame.height}`);
         assert.ok(frame.height <= PHONE.height * 0.45 + 1 && frame.width <= PHONE.width, `and stays within the sheet: ${frame.width} × ${frame.height}`);
         assert.ok(marker.y >= frame.y - 0.5 && marker.y + marker.height <= frame.y + frame.height + 0.5, "the marker shows whole across the frame's short side");
-        // A tap along the long side puts the point there.
-        const at = w > h ? { x: frame.x + frame.width * 0.25, y: frame.y + frame.height / 2 } : { x: frame.x + frame.width / 2, y: frame.y + frame.height * 0.25 };
+        // A tap along the long side puts the point there, and the short side, drawn under 1 px, keeps its 50% though the
+        // tap is well off its middle, where every press once put the point at an edge (COV2-OPUS-13, M4BT-FABLE-03).
+        const at = w > h ? { x: frame.x + frame.width * 0.25, y: frame.y + frame.height * 0.2 } : { x: frame.x + frame.width * 0.2, y: frame.y + frame.height * 0.25 };
         await page.touchscreen.tap(at.x, at.y);
-        await move.getByRole("button", { name: w > h ? /^Center of the cover, 25% across/ : /, 25% down$/ }).waitFor();
+        await move.getByRole("button", { name: w > h ? markerAt(25, 50) : markerAt(50, 25) }).waitFor();
+        // movePictureSizes() for each, as client/lib/coverView.test.ts reads it.
+        assert.equal(await move.locator("[data-cover-picture] img").getAttribute("sizes"), w > h ? "(max-width: 1023px) calc(100vw - 32px), 598px" : "(max-width: 32px) calc(100vw - 32px), 1px", "Move's picture asks for the width it draws at");
         await layoutOk(page, PHONE, `move-${w}x${h}`);
         await move.getByRole("button", { name: "Save" }).tap();
         await waitFor("the sheet shut", async () => (await move.count()) === 0 || null);
