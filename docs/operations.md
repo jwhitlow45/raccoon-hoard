@@ -911,7 +911,8 @@ by that user alone:
 
 - `<name>.dump`, the whole database, read back whole before it counts. It
   leaves out the rows of signed-in devices, email links and rate counts,
-  which a restore must never bring back.
+  which a restore must never bring back, and large objects, which the app
+  never makes. A restore deletes any the database holds.
 - `<name>.files`, the image files the dump's rows name: each image's full
   file, its phone file when it has one, and its small file.
 - `images/`, a copy of each of those files, taken from its place or, for

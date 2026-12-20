@@ -512,15 +512,17 @@ backup_steps() {
 
   # 2. The dump, writing straight to its file so the archive stays
   # seekable. It leaves out restore_pending, so restoring it never drops a
-  # restore's mark, and the rows of sessions, email links and rate counts,
-  # which a restore must never bring back. Then the whole archive is read
-  # back, every table's data and not only the catalog, which
-  # pg_restore --list alone would read. The test's `cut` stands for a dump
-  # the disk cut short after pg_dump answered.
+  # restore's mark, the rows of sessions, email links and rate counts,
+  # which a restore must never bring back, and large objects, which the
+  # app never makes and any role that reaches the database can
+  # (D-261218-17). Then the whole archive is read back, every table's data
+  # and not only the catalog, which pg_restore --list alone would read. The
+  # test's `cut` stands for a dump the disk cut short after pg_dump
+  # answered.
   case ${BACKUP_TEST_DUMP:-} in
     fail) sh -c 'printf PGDMP > "$1"; exit 3' sh "$part" ;;
     *)
-      pg_dump --format=custom --exclude-table=public.restore_pending \
+      pg_dump --format=custom --exclude-table=public.restore_pending --no-large-objects \
         --exclude-table-data=public.auth_sessions --exclude-table-data=public.email_tokens \
         --exclude-table-data=public.rate_events --file="$part"
       ;;
@@ -863,27 +865,35 @@ restore_locked() {
   # functions, past which pg_restore --clean, dropping only what the dump
   # lists, cannot drop (D-261218-9). So the public schema is dropped and
   # made again as Postgres makes it, the mark's table moved out of its way
-  # and back, then the dump's script goes in, and the commit follows only a
-  # script that pg_restore wrote whole and psql ran without an error. Then
-  # every ID goes back into the restored record, and the mark says the
-  # database is back. A dump that fails here leaves no way out but fixing
-  # its cause and running the restore again, since a database that was not
-  # restored must never serve (D-261212-17).
+  # and back, and every large object unlinked, since those belong to no
+  # schema and one the database holds would collide with the dump's, as a
+  # dump made before backups left them out may hold (D-261218-17). Then the
+  # dump's script goes in, written with --single-transaction, so it holds
+  # no COMMIT of its own but the one it ends with once it is whole: without
+  # that, pg_restore wraps large objects in a BEGIN and COMMIT that would
+  # commit everything before them. Its BEGIN, inside this one, warns, which
+  # the error level silences until the script sets its own. psql stops at
+  # the first error, so nothing commits unless all of it ran. Then every ID
+  # goes back into the restored record, and the mark says the database is
+  # back. A dump that fails here leaves no way out but fixing its cause and
+  # running the restore again, since a database that was not restored must
+  # never serve (D-261212-17).
   say "Restoring the database from $name..."
   if ! {
     printf '%s\n' \
-      "set client_min_messages = warning;" \
+      "set client_min_messages = error;" \
       "begin;" \
       "create schema hoard_restore_mark;" \
       "alter table public.restore_pending set schema hoard_restore_mark;" \
       "drop schema public cascade;" \
+      "select pg_catalog.lo_unlink(oid) from pg_catalog.pg_largeobject_metadata;" \
       "create schema public authorization pg_database_owner;" \
       "comment on schema public is 'standard public schema';" \
       "grant usage on schema public to public;" \
       "alter table hoard_restore_mark.restore_pending set schema public;" \
       "drop schema hoard_restore_mark;"
     test_pause emptied
-    pg_restore --no-owner --no-privileges --file=- "$dump" && printf '%s\n' "commit;"
+    pg_restore --single-transaction --exit-on-error --no-owner --no-privileges --file=- "$dump"
   } | sql > /dev/null; then
     complain "The database restore failed, and was rolled back. The server will not start until a restore runs whole. Fix what the lines above name, then run this restore again, or restore another backup."
     return 1

@@ -1603,6 +1603,71 @@ describe("docker/backup-images.sh", { concurrency: false }, () => {
     await whole("finished");
     assert.deepEqual(await schemaOf(), schemaBefore, "the public schema made again as it was");
   });
+
+  test("large objects, which belong to no schema, neither fail a restore nor commit part of one: a backup leaves them out, a restore unlinks those the database holds, and a dump made before that, holding one, restores whole or changes nothing (D-261218-17, M4BT-OPUS-06)", async () => {
+    const dm = await account();
+    const campaignId = await campaign([[dm.id, "dm"]]);
+    const pageId = randomUUID();
+    await withDb((db) =>
+      db.query(`insert into pages (id, campaign_id, type, title, title_keys, audience, body) values ($1, $2, 'place', 'The Docks', '{docks}', 'dms', '{"type":"doc","content":[]}')`, [pageId, campaignId]),
+    );
+    // Any role can make one, as db/schema.sql notes, so the app's role alone could have left this.
+    const largeObject = async (text: string) => (await withDb((db) => db.query<{ oid: number }>("select lo_from_bytea(0, convert_to($1, 'UTF8')) as oid", [text]))).rows[0]!.oid;
+    const largeObjects = () => withDb(async (db) => (await db.query<{ oid: number; text: string }>("select oid, (select convert_from(lo_get(oid), 'UTF8')) as text from pg_largeobject_metadata order by oid")).rows);
+    const restored = async (name: string, what: string) => {
+      const r = await restore(name);
+      assert.equal(r.code, 0, `${what}: ${r.stdout}${r.stderr}`);
+      assert.equal(r.stderr, "", `${what}: no warning, as of pg_restore's BEGIN inside the restore's own`);
+      assert.ok(await finishFromVolume(), what);
+      await startDb();
+    };
+    // A backup as one made before backups left large objects out: its dump replaced by pg_dump's own, as the
+    // backup service runs it, with the script's options but that one.
+    const withLargeObjects = async (name: string) => {
+      const r = await exec("docker", serviceArgs("backup", ["-c", `umask 077 && exec pg_dump --format=custom --exclude-table=public.restore_pending --exclude-table-data=public.auth_sessions --exclude-table-data=public.email_tokens --exclude-table-data=public.rate_events --file=/backups/${name}.dump`], { entrypoint: ["sh"] }));
+      assert.equal(r.code, 0, r.stderr);
+      assert.match(await asApp(`pg_restore --list /backups/${name}.dump`), /BLOB/);
+    };
+
+    // A backup leaves out the one the database holds, and a restore unlinks it.
+    await largeObject("a stray");
+    const name = await goodOnce();
+    assert.doesNotMatch(await asApp(`pg_restore --list /backups/${name}.dump`), /BLOB/, "the backup leaves large objects out");
+    await restored(name, "one held by the database alone");
+    assert.deepEqual(await largeObjects(), [], "and the restore unlinks it");
+
+    // A dump that holds one the database holds too, which pg_restore makes again under the same OID.
+    const both = await largeObject("in the dump and the database");
+    const older = await goodOnce();
+    await withLargeObjects(older);
+    await restored(older, "one in the dump and the database");
+    assert.deepEqual(await largeObjects(), [{ oid: both, text: "in the dump and the database" }], "the dump's, made again");
+
+    // A dump that holds one the database does not, then fails after it, in a policy naming a role that is gone.
+    const role = `hoard_itest_gone_${randomBytes(4).toString("hex")}`;
+    await withDb(async (db) => {
+      await db.query(`create role ${role}`);
+      await db.query(`create policy itest_gone on public.pages to ${role} using (true)`);
+    });
+    const only = await largeObject("in the dump alone");
+    const failing = await goodOnce();
+    await withLargeObjects(failing);
+    await withDb(async (db) => {
+      await db.query("select lo_unlink($1)", [only]);
+      await db.query("drop policy itest_gone on public.pages");
+      await db.query(`drop role ${role}`);
+    });
+    const after = await account();
+    const before = await largeObjects();
+    const r = await restore(failing);
+    assert.equal(r.code, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, new RegExp(`role "${role}" does not exist`));
+    assert.match(r.stderr, /^The database restore failed, and was rolled back\./m);
+    assert.deepEqual(await largeObjects(), before, "nothing committed: the dump's large object is not there");
+    assert.equal(await count("select 1 from users where id = $1", [after.id]), 1, "and the account made after the dump stays");
+    assert.equal(await count("select 1 from pages where id = $1", [pageId]), 1);
+    await restored(older, "a good backup after the failure");
+  });
 });
 
 /** Polls until `check` answers true, or fails after 10 seconds. */
