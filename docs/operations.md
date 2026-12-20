@@ -844,7 +844,8 @@ copy means one of the two is damaged. Each is a WebP file whose header
 holds its own length, so a file cut short or grown no longer matches its
 header. The run names the first 10 such files, at their place or in the
 image trash, each with which side is damaged, such as `at another length
-than its copy, the file damaged and the copy whole`, and ends with
+than its copy, the file damaged and the copy whole`, or which cannot be
+read, and ends with
 `failed: 2 listed image files are at another length than their copy`.
 As with a missing file, no backup is good until each one is settled. Set
 them aside, as the app's user, which finds every such file, past the 10
@@ -863,8 +864,11 @@ trash. It leaves every other pair as it is, named with which side is
 damaged, such as `and its copy stay as they are: the copy damaged and
 the file whole`, says how many stay and exits with 1. A pair at its
 place keeps every backup from being good until it is settled. A pair in
-the trash does not, since no new backup lists a deleted image. It
-deletes nothing. Then back up again.
+the trash does not, since no new backup lists a deleted image. A side
+it cannot read is named so, such as `the copy cannot be read`, never
+damaged, and the pair counts as one that could not be set aside: make
+each file the app user's, UID 1000, readable by it, then set aside
+again. It deletes nothing. Then back up again.
 
 A damaged copy of a whole file, as a failing disk can leave, is replaced
 by deleting it while holding the volume's lock, then backing up again,

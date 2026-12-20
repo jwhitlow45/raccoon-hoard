@@ -117,9 +117,31 @@ whole_webp() {
     [ $(($5 + $6 * 256 + $7 * 65536 + $8 * 16777216)) -eq $((n - 8)) ]
 }
 
-# Which of a file and its copy is a whole WebP file, for the operator: how
-# a backup's refusal and set-aside name a pair that differ in length.
+# Which of a file and its copy cannot be read, or nothing when both can.
+# whole_webp() reads a file it cannot open as damaged, and the walk's stat
+# needs no read access, so this is asked first: a whole copy at mode 000
+# must never be named damaged, which the docs answer by deleting it
+# (M4BT-FABLE-08).
+unreadable_of() {
+  if [ -r "$1" ]; then
+    [ -r "$2" ] || echo "the copy cannot be read"
+  elif [ -r "$2" ]; then
+    echo "the file cannot be read"
+  else
+    echo "neither can be read"
+  fi
+}
+
+# Which of a file and its copy is a whole WebP file, or which cannot be
+# read, for the operator: how a backup's refusal and set-aside name a pair
+# that differ in length.
 damage_of() {
+  local unread
+  unread=$(unreadable_of "$1" "$2")
+  if [ -n "$unread" ]; then
+    echo "$unread"
+    return
+  fi
   if whole_webp "$1"; then
     if whole_webp "$2"; then echo "both whole"; else echo "the copy damaged and the file whole"; fi
   elif whole_webp "$2"; then
@@ -1058,7 +1080,7 @@ set_aside() {
 }
 
 set_aside_locked() {
-  local work err found walked why kind path want dest copy shown to linked aside="" moved=0 failed=0 kept=0 kept_place=0
+  local work err found walked why unread kind path want dest copy shown to linked aside="" moved=0 failed=0 kept=0 kept_place=0
   # A run killed before its end left its working folder, which no other run can be using while this one holds the lock.
   rm -rf "$IMAGES"/set-aside/.work.*
   if ! mkdir -p "$IMAGES/set-aside" 2>/dev/null || ! work=$(mktemp -d "$IMAGES/set-aside/.work.XXXXXX" 2>/dev/null); then
@@ -1130,6 +1152,14 @@ set_aside_locked() {
         ;;
       *) continue ;;
     esac
+    # A side it cannot read is no judgment of either, so the pair counts as failed, for a run after its owner or mode
+    # is fixed.
+    unread=$(unreadable_of "$dest" "$copy")
+    if [ -n "$unread" ]; then
+      failed=$((failed + 1))
+      complain "  $shown and its copy stay as they are: $unread. Make each the app user's, UID 1000, readable by it, then set aside again."
+      continue
+    fi
     if ! whole_webp "$copy" || whole_webp "$dest"; then
       kept=$((kept + 1))
       [ "$kind" = place ] && kept_place=$((kept_place + 1))

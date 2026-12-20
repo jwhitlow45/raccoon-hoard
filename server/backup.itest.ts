@@ -1306,6 +1306,42 @@ describe("docker/backup-images.sh", { concurrency: false }, () => {
     assert.equal((await asApp(`stat -c '%u %a' /backups/images/${full}`)).trim(), "1000 600", "the copy still the app's alone");
   });
 
+  test("a side that cannot be read is named so, never damaged, in the backup's refusal and by set-aside, which counts the pair as failed and moves nothing until its mode is fixed (M4BT-FABLE-08)", async () => {
+    const dm = await account();
+    const [one, two] = await addImages(await campaign([[dm.id, "dm"]]), 2);
+    await goodOnce();
+    const copyUnread = filesOf(one!)[0]!;
+    const fileUnread = filesOf(two!)[0]!;
+    // Each file cut short, one copy and the other file then made unreadable, as a hand's chmod might leave them.
+    await asApp([copyUnread, fileUnread].map((f) => `printf 'not the picture' > ${IMAGES}/${f}`).join("\n"));
+    await asApp(`chmod 000 /backups/images/${copyUnread}`, { backups: "rw" });
+    await asApp(`chmod 000 ${IMAGES}/${fileUnread}`);
+    const modes = () => asApp(`stat -c '%a %s' ${IMAGES}/${copyUnread} ${IMAGES}/${fileUnread} /backups/images/${copyUnread} /backups/images/${fileUnread}`);
+    const before = await modes();
+    try {
+      const refused = await backup();
+      assert.equal(refused.code, 1, refused.stdout + refused.stderr);
+      assert.deepEqual(otherLength(refused.stderr), { [copyUnread]: "the copy cannot be read", [fileUnread]: "the file cannot be read" });
+
+      const set = await setAside();
+      assert.equal(set.code, 1, set.stdout + set.stderr);
+      assert.equal(set.stdout, "", "nothing moved");
+      const fix = "Make each the app user's, UID 1000, readable by it, then set aside again.";
+      assert.match(set.stderr, new RegExp(`^  ${copyUnread.replace(/[.]/g, "\\.")} and its copy stay as they are: the copy cannot be read\\. ${fix.replace(/[.]/g, "\\.")}$`, "m"));
+      assert.match(set.stderr, new RegExp(`^  ${fileUnread.replace(/[.]/g, "\\.")} and its copy stay as they are: the file cannot be read\\. ${fix.replace(/[.]/g, "\\.")}$`, "m"));
+      assert.doesNotMatch(set.stderr, /damaged/, "neither named damaged");
+      assert.equal(lastLine(set.stderr), "Set aside 0 image files at another length than their copy. 2 could not be: set aside again.");
+      assert.equal(await modes(), before, "both pairs as they were");
+    } finally {
+      await asApp(`chmod 600 /backups/images/${copyUnread}`, { backups: "rw" });
+      await asApp(`chmod 600 ${IMAGES}/${fileUnread}`);
+    }
+    const again = await setAside();
+    assert.equal(again.code, 0, again.stdout + again.stderr);
+    assert.match(again.stdout, /^Set aside 2 image files at another length than their copy\.$/m);
+    assert.deepEqual(await digests([copyUnread, fileUnread], "images"), await digests([copyUnread, fileUnread], "store"));
+  });
+
   test("a file whose copy cannot land beside it stays at its place as it was, with no .restoring and nothing aside, the list kept, and a run stopped between linking the file aside and renaming the copy over it leaves the file at its place for the next run to settle, keeping both (M4BTAIL-ASTRA-01, M4BT-OPUS-01)", async () => {
     const dm = await account();
     const [image] = await addImages(await campaign([[dm.id, "dm"]]), 1);
