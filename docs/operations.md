@@ -1053,9 +1053,10 @@ shows. Then, in this order:
    end, with words that say to run it again.
 
    When the database step fails, as `The database restore failed` says,
-   the database is as it was, and the only way on is to fix what the
-   lines above it name, such as a full disk, and run the restore again. The
-   server never starts on a database that was not restored. When the
+   the database is as it was, but for its large objects, which the app
+   never makes and the restore deletes first. The only way on is to fix
+   what the lines above it name, such as a full disk, and run the restore
+   again. The server never starts on a database that was not restored. When the
    image files fail, it names the first 10 that are not in place, each as
    missing or at another length than its copy. It never writes over a
    file already at its place, so it lists every one at another length in

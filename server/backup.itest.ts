@@ -1686,15 +1686,34 @@ describe("docker/backup-images.sh", { concurrency: false }, () => {
       await db.query(`drop role ${role}`);
     });
     const after = await account();
-    const before = await largeObjects();
+    assert.equal((await largeObjects()).length, 1, "the database holds one before the restore");
     const r = await restore(failing);
     assert.equal(r.code, 1, r.stdout + r.stderr);
     assert.match(r.stderr, new RegExp(`role "${role}" does not exist`));
     assert.match(r.stderr, /^The database restore failed, and was rolled back\./m);
-    assert.deepEqual(await largeObjects(), before, "nothing committed: the dump's large object is not there");
+    // The batches before the restore's transaction take the database's own large objects, which the app never makes,
+    // and nothing of the transaction commits, so the dump's are not there either (D-261218-18).
+    assert.deepEqual(await largeObjects(), [], "nothing committed: the dump's large objects are not there");
     assert.equal(await count("select 1 from users where id = $1", [after.id]), 1, "and the account made after the dump stays");
     assert.equal(await count("select 1 from pages where id = $1", [pageId]), 1);
     await restored(older, "a good backup after the failure");
+  });
+
+  test("a restore over 20,000 large objects, which the app's role can make in a second, unlinks them a thousand a transaction before its own, and passes (D-261218-18, M4BT-FABLE-07)", async () => {
+    const name = await goodOnce();
+    // Owned by the app's role, as one statement injected through it would leave them. In one transaction, unlinking
+    // these overflows the lock table at Postgres's default max_locks_per_transaction.
+    await withDb(async (db) => {
+      await db.query(`set role ${TEST_APP_ROLE}`);
+      await db.query("select count(lo_create(0)) from generate_series(1, 20000)");
+    });
+    assert.ok((await count("select 1 from pg_largeobject_metadata")) >= 20_000);
+    const r = await restore(name);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.equal(r.stderr, "");
+    assert.equal(await count("select 1 from pg_largeobject_metadata"), 0, "every one unlinked");
+    assert.ok(await finishFromVolume());
+    await startDb();
   });
 });
 

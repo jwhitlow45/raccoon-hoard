@@ -879,6 +879,19 @@ restore_locked() {
   # running the restore again, since a database that was not restored must
   # never serve (D-261212-17).
   say "Restoring the database from $name..."
+  # First the large objects, a thousand a transaction until none is left,
+  # since each unlink holds a lock to its transaction's end, and the tens
+  # of thousands a role that can only connect makes in a second overflow
+  # the lock table in one (D-261218-18). The app never makes one, so these
+  # go though the restore may fail later. The unlink in the transaction
+  # below takes any made since.
+  while :; do
+    if ! unlinked=$(sql -c "select count(pg_catalog.lo_unlink(oid)) from (select oid from pg_catalog.pg_largeobject_metadata limit 1000) u"); then
+      complain "The database's large objects, which the app never makes, could not be deleted before the restore. Nothing else in the database was restored, and the server will not start until a restore runs whole. Fix what the lines above name, then run this restore again."
+      return 1
+    fi
+    [ "${unlinked:-0}" != 0 ] || break
+  done
   if ! {
     printf '%s\n' \
       "set client_min_messages = error;" \
