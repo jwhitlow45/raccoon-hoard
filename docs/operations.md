@@ -861,8 +861,10 @@ volume, named for the time it ran, and puts the copy in its place. A
 file in the trash goes aside alone, since nothing goes back into the
 trash. It leaves every other pair as it is, named with which side is
 damaged, such as `and its copy stay as they are: the copy damaged and
-the file whole`, says how many stay and exits with 1. It deletes
-nothing. Then back up again.
+the file whole`, says how many stay and exits with 1. A pair at its
+place keeps every backup from being good until it is settled. A pair in
+the trash does not, since no new backup lists a deleted image. It
+deletes nothing. Then back up again.
 
 A damaged copy of a whole file, as a failing disk can leave, is replaced
 by deleting it while holding the volume's lock, then backing up again,
@@ -874,13 +876,21 @@ docker compose --progress quiet -f docker-compose.server.yml --profile backup ru
 ```
 
 Every backup shares the copy, so each older backup that lists the file
-gets the new copy too. A file in the trash is copied again only while a
-backup's dump still lists its image, so after a deletion an older backup
-that lists it can no longer be restored whole. When both sides are
-whole, nothing tells which is right, so replace the copy, which keeps the
-picture the site shows. When both are damaged, the picture is lost:
-replace the copy, so backups are good again, and add the picture to its
-page again.
+gets the new copy too. A file in the trash is in no new backup, so
+deleting its copy would give up every older backup that lists it. Copy
+the file in the trash over its damaged copy instead, while holding the
+volume's lock. Replace the day and the path with the ones named, the
+path after `/backups/images/` the same as after the day:
+
+```bash
+docker compose --progress quiet -f docker-compose.server.yml --profile backup run --rm --entrypoint flock backup /backups/.lock cp /data/images/trash/2026-12-14/campaigns/6f1c2a9e-0b7d-4c55-9a43-2e8d5b1f7c30/0d/0d4e8b21-5a7c-4f3e-9b16-2c8a7e5d1f04-full-v2.webp /backups/images/campaigns/6f1c2a9e-0b7d-4c55-9a43-2e8d5b1f7c30/0d/0d4e8b21-5a7c-4f3e-9b16-2c8a7e5d1f04-full-v2.webp
+```
+
+Then set aside again, which reads both and finds nothing to name. When
+both sides are whole, nothing tells which is right, so replace the copy,
+which keeps the picture the site shows. When both are damaged, the
+picture is lost: replace the copy, so backups are good again, and add
+the picture to its page again.
 
 To put a file it set aside back, which makes every backup refuse it again
 until its copy is replaced, move it while holding the volume's lock.

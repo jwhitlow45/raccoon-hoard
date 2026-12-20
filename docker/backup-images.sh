@@ -1045,7 +1045,7 @@ set_aside() {
 }
 
 set_aside_locked() {
-  local work err found walked why kind path want dest copy shown to linked aside="" moved=0 failed=0 kept=0
+  local work err found walked why kind path want dest copy shown to linked aside="" moved=0 failed=0 kept=0 kept_place=0
   # A run killed before its end left its working folder, which no other run can be using while this one holds the lock.
   rm -rf "$IMAGES"/set-aside/.work.*
   if ! mkdir -p "$IMAGES/set-aside" 2>/dev/null || ! work=$(mktemp -d "$IMAGES/set-aside/.work.XXXXXX" 2>/dev/null); then
@@ -1119,6 +1119,7 @@ set_aside_locked() {
     esac
     if ! whole_webp "$copy" || whole_webp "$dest"; then
       kept=$((kept + 1))
+      [ "$kind" = place ] && kept_place=$((kept_place + 1))
       complain "  $shown and its copy stay as they are: $(damage_of "$dest" "$copy")"
       continue
     fi
@@ -1164,7 +1165,10 @@ set_aside_locked() {
   if [ "$failed" -ne 0 ] || [ "$kept" -ne 0 ]; then
     why="Set aside $moved image files at another length than their copy."
     [ "$failed" -ne 0 ] && why="$why $failed could not be: set aside again."
-    [ "$kept" -ne 0 ] && why="$why $kept stay as they are with their copies, as named above, and no backup is good while one does (docs/operations.md, Backups)."
+    [ "$kept" -ne 0 ] && why="$why $kept stay as they are with their copies, as named above (docs/operations.md, Backups)."
+    # A file in the trash is in no new dump once its image's row is gone, so only one at its place keeps a backup from
+    # being good (M4BT-OPUS-07).
+    [ "$kept_place" -ne 0 ] && why="$why No backup is good while one at its place stays."
     complain "$why"
     return 1
   fi

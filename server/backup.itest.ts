@@ -209,7 +209,7 @@ function documented(args: RegExp, paths: string[]): Promise<Result> {
   assert.ok(m, `docs/operations.md gives ${args.source}`);
   const [, entrypoint, service, rest] = m;
   const given = rest!.split(" ");
-  const named = given.filter((a) => /^\/(data\/images\/(campaigns|set-aside)|backups\/images)\//.test(a));
+  const named = given.filter((a) => /^\/(data\/images\/(campaigns|set-aside|trash)|backups\/images)\//.test(a));
   assert.equal(named.length, paths.length, `the command names ${paths.length} paths`);
   let next = 0;
   const swapped = given.map((a) => (named.includes(a) ? paths[next++]! : a));
@@ -1247,7 +1247,7 @@ describe("docker/backup-images.sh", { concurrency: false }, () => {
     const aside = asideIn(set.stdout);
     assert.match(set.stdout, new RegExp(`^  ${fileDamaged.replace(/[.]/g, "\\.")}, its copy put in its place$`, "m"));
     assert.deepEqual(stayed(set.stderr), words, "each other pair named, with which side is damaged");
-    assert.equal(lastLine(set.stderr), "Set aside 1 image files at another length than their copy. 3 stay as they are with their copies, as named above, and no backup is good while one does (docs/operations.md, Backups).");
+    assert.equal(lastLine(set.stderr), "Set aside 1 image files at another length than their copy. 3 stay as they are with their copies, as named above (docs/operations.md, Backups). No backup is good while one at its place stays.");
     assert.deepEqual(await digests(all, "images"), { ...before.images, [fileDamaged]: before.store[fileDamaged] }, "only the damaged file with a whole copy took it");
     assert.deepEqual(await digests(all, "store"), before.store, "and no copy changed");
     assert.deepEqual((await setAsideTree()).filter((p) => !treeBefore.includes(p) && p.includes(".webp ")), [`${aside}/${fileDamaged} ${before.images[fileDamaged]}`], "nothing else aside");
@@ -1276,6 +1276,34 @@ describe("docker/backup-images.sh", { concurrency: false }, () => {
     const removed = await documented(/-rf \/data\/images\/set-aside/, []);
     assert.equal(removed.code, 0, removed.stdout + removed.stderr);
     assert.deepEqual(await setAsideTree(), [], "and what it set aside is deleted with the documented command");
+  });
+
+  test("a file in the trash whose copy is damaged stays with it, which no backup refuses once its image is deleted, and the documented command copies the file over its copy under the lock, keeping it for every older backup that lists it (M4BT-OPUS-07)", async () => {
+    const dm = await account();
+    const [image] = await addImages(await campaign([[dm.id, "dm"]]), 1);
+    const older = await goodOnce();
+    // Deleted, its row first and then its files to the trash, as the app does, and its copy cut short since.
+    await withDb((db) => db.query("delete from assets where id = $1", [image!.id]));
+    await toTrash(image!);
+    const day = trashDay(new Date());
+    const full = filesOf(image!)[0]!;
+    const trashed = path.posix.relative(IMAGES, trashedImagePaths(IMAGES, day, image!).full);
+    await asApp(`truncate -s 600 /backups/images/${full}`, { backups: "rw" });
+
+    await goodOnce();
+    const set = await setAside();
+    assert.equal(set.code, 1, set.stdout + set.stderr);
+    assert.deepEqual(stayed(set.stderr), { [trashed]: "the copy damaged and the file whole" });
+    assert.equal(lastLine(set.stderr), "Set aside 0 image files at another length than their copy. 1 stay as they are with their copies, as named above (docs/operations.md, Backups).", "nothing says a backup is refused");
+
+    const copied = await documented(/\/backups\/\.lock cp \/data\/images\/trash\/\S+ \/backups\/images\/\S+/, [`${IMAGES}/${trashed}`, `/backups/images/${full}`]);
+    assert.equal(copied.code, 0, copied.stdout + copied.stderr);
+    assert.deepEqual(Object.values(await digests([full], "store")), Object.values(await digests([trashed], "images")), "the copy is the file in the trash");
+    const again = await setAside();
+    assert.equal(again.code, 0, again.stdout + again.stderr);
+    assert.equal(again.stdout, "No image file is at another length than its copy. Nothing was set aside.\n");
+    assert.ok(lines(await read(`${older}.files`)).includes(full), "the older backup that lists it");
+    assert.equal((await asApp(`stat -c '%u %a' /backups/images/${full}`)).trim(), "1000 600", "the copy still the app's alone");
   });
 
   test("a file whose copy cannot land beside it stays at its place as it was, with no .restoring and nothing aside, the list kept, and a run stopped between linking the file aside and renaming the copy over it leaves the file at its place for the next run to settle, keeping both (M4BTAIL-ASTRA-01, M4BT-OPUS-01)", async () => {
