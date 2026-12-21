@@ -204,7 +204,7 @@ describe("making a page", () => {
         trashed: false,
         trash: null,
         secrets: [],
-        values: { alias: null, fields: {}, parts: [] },
+        values: { alias: null, fields: {}, parts: [], linkedFrom: 0 },
         labels: {},
       },
     );
@@ -391,7 +391,7 @@ describe("properties", () => {
     const answer = res.json<{ properties: PageProperties; links: Record<string, unknown> }>();
     assert.deepEqual(Object.keys(answer).sort(), ["links", "properties"]);
     assert.deepEqual(Object.keys(answer.properties).sort(), ["fields", "id", "title", "type", "updatedAt", "values"]);
-    assert.deepEqual(answer.properties.values, { alias: null, fields: {}, parts: [] });
+    assert.deepEqual(answer.properties.values, { alias: null, fields: {}, parts: [], linkedFrom: 0 });
     assert.equal(answer.properties.title, title);
     assert.deepEqual(answer.properties.fields.other_names, names);
     assert.equal(answer.properties.fields.status, "dead");

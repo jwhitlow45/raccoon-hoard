@@ -87,8 +87,8 @@ export function PropertiesPanel({ store, state, dmCount, calls, role, sharing, v
       )}
       <Group title="Who sees this">
         <WhoSeesThis page={page} words={whoSeesWords(page.audience, dmCount)} state={sharing} />
-        {values !== null && valuesState !== null && <AliasControl page={page} values={values} state={valuesState} />}
-        {values === null && page.values?.alias != null && <p style={muted}>{valueWords.playersSee(page.values.alias)}</p>}
+        {canEdit && values !== null && valuesState !== null && <AliasControl page={page} values={values} state={valuesState} />}
+        {!(canEdit && values !== null) && page.values?.alias != null && <p style={muted}>{valueWords.playersSee(page.values.alias)}</p>}
       </Group>
       <Group title={linkedTitle}>
         <LinkedFrom pageId={page.id} calls={calls} heading={setLinkedTitle} writesPages={makesPages(state.membership.role, state.membership.archived)} />

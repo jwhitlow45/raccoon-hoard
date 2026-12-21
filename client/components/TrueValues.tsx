@@ -23,9 +23,14 @@ import { PagesField } from "./PagesField.tsx";
  * client/lib/valueWords.ts what they say.
  */
 
-/** One page screen's writes of its alias and values, made for a DM who writes the page, else null. */
+/**
+ * One page screen's writes of its alias and values, made for a DM who
+ * writes the page outside the trash, else null. The server sends `values`
+ * only on a page with no owner, so a promoted DM's own page has none
+ * (B3-FABLE-2, M4C3-ASTRA-06).
+ */
 export function useTrueValues({ campaignId, page, store, session, moved }: { campaignId: string; page: Page | null; store: PageStore | null; session: ScreenSession | null; moved: () => void }): { values: TrueValues | null; state: TrueValuesState | null } {
-  const writes = page !== null && page.values !== undefined && page.canEdit;
+  const writes = page !== null && page.values !== undefined && page.canEdit && !page.trashed;
   const latest = useRef({ page, store, moved });
   latest.current = { page, store, moved };
   const [values, setValues] = useState<TrueValues | null>(null);
@@ -81,6 +86,7 @@ export function AliasControl({ page, values, state }: { page: Page; values: True
         </label>
         <input id="alias-title" type="text" autoComplete="off" autoFocus value={typed} placeholder={valueWords.aliasPlaceholder} onChange={(e) => setTyped(e.target.value)} style={fieldStyle} />
         {valid && <p style={line}>{valueWords.aliasStep(page.title, typed.trim())}</p>}
+        {valid && (page.values?.linkedFrom ?? 0) > 0 && <p style={line}>{valueWords.linksStep(page.title, typed.trim(), page.values?.linkedFrom ?? 0)}</p>}
         {error !== null && (
           <p role="status" style={{ ...line, color: color.dangerText }}>
             {error}

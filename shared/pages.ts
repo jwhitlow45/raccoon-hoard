@@ -424,7 +424,13 @@ export type TrueValuePart = { part: string; audience: SharedAudience; readers: A
  * narrower one, none for a field only some read, and `parts`, every
  * narrower value's part and audience.
  */
-export type PageValues = { alias: string | null; fields: Record<string, FieldValue>; parts: TrueValuePart[] };
+export type PageValues = {
+  alias: string | null;
+  fields: Record<string, FieldValue>;
+  parts: TrueValuePart[];
+  /** How many other DM pages hold a label of a link to the page, each a source an alias would rewrite (B3-FABLE-7). */
+  linkedFrom: number;
+};
 
 /**
  * A page's fields as every reader of it reads them, what a DM's screen

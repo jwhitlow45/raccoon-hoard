@@ -21,6 +21,8 @@ export const valueWords = {
   hideBusy: "A name in this campaign is being changed. Try again in a moment.",
   /** The step before an alias is set: who reads which name from now on, and who may remember the real one. */
   aliasStep: (title: string, alias: string) => `Players who read ${title} see ${alias} from now on. Anyone who already read that name may remember it.`,
+  /** The step's second line, when other DM pages link to the page: their count, which the server reads (B3-FABLE-7). */
+  linksStep: (title: string, alias: string, pages: number) => `Links to ${title} on ${pages.toLocaleString("en-US")} ${pages === 1 ? "page" : "pages"} will show ${alias} too.`,
   /** The step before an alias is removed. */
   removeStep: (title: string) => `Players who read this page see ${title} from now on.`,
   /** The chip under a DM's title while an alias stands. */

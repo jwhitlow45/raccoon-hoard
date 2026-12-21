@@ -779,16 +779,20 @@ function fieldsOf(w: World, account: number, campaign: number, index: number, ti
 /**
  * What a DM reads beside a page's own values (section 5.10): the alias while a real name stands apart, the page-wide
  * value of each field with a narrower one, and every narrower value's part and audience with its chosen Players by
- * name. Nothing for anyone else, the previewed Player and the party included.
+ * name. Nothing for anyone else, the previewed Player and the party included, nor on a page with an owner.
  */
 function valuesOf(w: World, account: number, campaign: number, index: number): PageValues | undefined {
-  if (roleOf(w, account, campaign) !== "dm") return undefined;
   const page = w.pages[index]!;
+  // A page with an owner holds no value only some read, so a promoted DM's own page carries none (B3-FABLE-2).
+  if (roleOf(w, account, campaign) !== "dm" || page.owner !== null) return undefined;
   const truths = w.truths.filter((v) => v.page === index).sort((a, b) => (a.part < b.part ? -1 : 1));
+  // The other DM pages an alias would rewrite: each with a label of a link to this page (B3-FABLE-7).
+  const sources = new Set(w.links.filter((l) => l.target === index && l.label !== null && l.source !== index && w.pages[l.source]!.campaign >= 0 && w.pages[l.source]!.owner === null).map((l) => l.source));
   return {
     alias: truths.some((v) => v.part === "title") ? page.title : null,
     fields: Object.fromEntries(truths.flatMap((v) => (v.part !== "title" && page.fields[v.part] !== undefined ? [[v.part, page.fields[v.part]!]] : []))),
     parts: truths.map((v) => ({ part: v.part, audience: v.audience, readers: byName(v.readers).map((r) => ({ id: accounts[r]!, displayName: nameOf(r) })) })),
+    linkedFrom: sources.size,
   };
 }
 

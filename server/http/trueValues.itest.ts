@@ -307,7 +307,7 @@ describe("an alias", () => {
     const before = await stored(t.mira.id);
     const answer = await written(t.dm, t.campaign, t.mira.id, { alias: ALIAS });
     assert.equal(answer.title, t.real, "the DM reads the real name");
-    assert.deepEqual(answer.values, { alias: ALIAS, fields: {}, parts: [{ part: "title", audience: "dms", readers: [] }] });
+    assert.deepEqual(answer.values, { alias: ALIAS, fields: {}, parts: [{ part: "title", audience: "dms", readers: [] }], linkedFrom: 1 });
     const after = await stored(t.mira.id);
     assert.equal(after.title, ALIAS, "the page row holds the alias");
     assert.ok(after.updated_at > before.updated_at, "every reader reads a new title");
@@ -494,7 +494,7 @@ describe("an alias", () => {
     const from = log.lines.length;
     const answer = await written(t.dm, t.campaign, t.mira.id, { alias: null });
     assert.equal(answer.title, t.real);
-    assert.deepEqual(answer.values, { alias: null, fields: {}, parts: [] });
+    assert.deepEqual(answer.values, { alias: null, fields: {}, parts: [], linkedFrom: 1 });
     assert.deepEqual(await parts(), [["cover", "Older"]]);
     const bree = await read(t.bree, t.campaign, t.mira.id);
     assert.deepEqual([bree.title, bree.cover?.id], [t.real, face]);
@@ -502,6 +502,19 @@ describe("an alias", () => {
     assert.equal(log.entries().filter((l) => l.msg === "alias removed" && l.pageId === t.mira.id).length, 1);
     assert.ok(!log.lines.slice(from).join("").includes(t.real));
     await bytesHold(t.campaign);
+  });
+
+  test("a DM reads how many other DM pages link to the page, which an alias would rewrite, and no one else reads it (B3-FABLE-7)", async () => {
+    const t = await aliased();
+    assert.equal((await read(t.dm, t.campaign, t.mira.id)).values?.linkedFrom, 1, "the Docks, once, though it links twice");
+    const more = await made(t.dm, t.campaign, "More notes", "lore");
+    const [k, self, own] = [randomUUID(), randomUUID(), randomUUID()];
+    await saved(t.dm, t.campaign, more.id, newSave(0, doc(paragraph(mention(k, t.real))), { [k]: t.mira.id }));
+    await saved(t.dm, t.campaign, t.mira.id, newSave(0, doc(paragraph(mention(self, t.real))), { [self]: t.mira.id }));
+    const mine = await made(t.bree, t.campaign, "Bree's notes", "lore");
+    await saved(t.bree, t.campaign, mine.id, newSave(0, doc(paragraph(mention(own, t.real))), { [own]: t.mira.id }));
+    assert.equal((await read(t.dm, t.campaign, t.mira.id)).values?.linkedFrom, 2, "another DM page counts, the page itself and a Player's own page do not");
+    assert.equal((await read(t.bree, t.campaign, t.mira.id)).values, undefined);
   });
 
   test("while an alias stands, setting, moving or removing the cover raises the real name's time for the DMs alone, and Bree's time and list order stay (M4C3-ASTRA-01, M4C3-OPUS-2)", async () => {
@@ -810,7 +823,7 @@ describe("a value only the DMs see", () => {
     await written(t.dm, t.campaign, t.mira.id, { fields: { status: "alive" } });
     const answer = await written(t.dm, t.campaign, t.mira.id, { trueValues: { status: "dead" } });
     assert.equal(answer.fields.status, "dead");
-    assert.deepEqual(answer.values, { alias: null, fields: { status: "alive" }, parts: [{ part: "status", audience: "dms", readers: [] }] });
+    assert.deepEqual(answer.values, { alias: null, fields: { status: "alive" }, parts: [{ part: "status", audience: "dms", readers: [] }], linkedFrom: 1 });
     for (const [who, status] of [
       [t.dm, "dead"],
       [t.bree, "alive"],
@@ -1113,6 +1126,7 @@ describe("Duplicate", () => {
         { part: "status", audience: "dms", readers: [] },
         { part: "title", audience: "dms", readers: [] },
       ],
+      linkedFrom: 0,
     });
     assert.equal(copy.fields.status, "dead");
     const docks = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.docks.id}/duplicate`, t.dm);

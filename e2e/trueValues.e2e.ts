@@ -171,6 +171,8 @@ describe("an alias and a value only you see", () => {
         const form = panel.getByRole("group", { name: valueWords.useAnAlias });
         await form.getByLabel(valueWords.aliasLabel).fill(ALIAS);
         await form.getByText(valueWords.aliasStep(real, ALIAS), { exact: true }).waitFor();
+        // The Docks links to her, so the step says its links change too, with the count the server read (B3-FABLE-7).
+        await form.getByText(valueWords.linksStep(real, ALIAS, 1), { exact: true }).waitFor();
         await layoutOk(dm.page, size, "alias-step");
         await press(size, form.getByRole("button", { name: valueWords.useAlias, exact: true }));
         await dm.page.getByText(valueWords.playersSee(ALIAS), { exact: true }).first().waitFor();
@@ -399,6 +401,39 @@ const trash = async (w: Awaited<ReturnType<typeof world>>) => ok(await api(w.dm,
  * copy the DM makes gives a party page the real name or a Status only the
  * DMs read.
  */
+describe("where the alias and value controls show", () => {
+  test("a DM page in the trash shows its alias and offers no alias or value control, and a promoted DM's own page offers none (B3-FABLE-2, M4C3-ASTRA-06)", async () => {
+    const w = await world(LAPTOP);
+    await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/properties`, { alias: ALIAS }));
+    await ok(await api(w.dm, "DELETE", `/api/campaigns/${w.id}/pages/${w.mira.id}`));
+    const none = async (page: Page) => {
+      const panel = panelOf(page);
+      // The controls come once the page's store is made, so give them a moment to show before finding none.
+      await sleep(500);
+      for (const name of [valueWords.useAnAlias, valueWords.changeAlias, valueWords.removeAlias, valueWords.addValue]) {
+        assert.equal(await panel.getByRole("button", { name, exact: true }).count(), 0, name);
+      }
+    };
+    const dm = await open(LAPTOP, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
+    try {
+      await panelOf(dm.page).getByText(valueWords.playersSee(ALIAS), { exact: true }).waitFor();
+      await none(dm.page);
+      await layoutOk(dm.page, LAPTOP, "trashed-alias");
+    } finally {
+      await done(dm.context);
+    }
+    const own = await newPage(w.bree, w.id, "person", "Bree's notes");
+    await db.query("update campaign_members m set role = 'dm' from users u where u.id = m.account_id and m.campaign_id = $1 and u.email = $2", [w.id, w.bree.email]);
+    const bree = await open(LAPTOP, `/c/${w.id}/pages/${own.id}`, w.bree);
+    try {
+      await panelOf(bree.page).getByText("Who sees this").waitFor();
+      await none(bree.page);
+    } finally {
+      await done(bree.context);
+    }
+  });
+});
+
 describe("names in text a DM's editor turns into words", () => {
   const size = LAPTOP;
 

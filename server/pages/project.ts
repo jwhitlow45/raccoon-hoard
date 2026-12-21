@@ -353,13 +353,15 @@ export async function linkTitles(q: Queryable, campaignId: string, pageId: strin
  * What a DM reads beside a page's own values (docs/design/m4-audiences.md,
  * section 5.10): the alias while a real name stands apart, the page-wide
  * value of each field that has a narrower one, and each narrower value's
- * part and audience, with the chosen Players by name. Undefined for any
+ * part and audience, with the chosen Players by name, and how many other
+ * DM pages an alias would rewrite, for its step. Undefined for any
  * viewer but a DM, the previews included, so a reader's answer holds one
- * value of each part and nothing of what they do not read.
+ * value of each part and nothing of what they do not read, and for a page
+ * with an owner, which holds no such value (B3-FABLE-2, M4C3-ASTRA-06).
  */
 export async function projectValues(q: Queryable, campaignId: string, pageId: string): Promise<PageValues | undefined> {
-  const { rows } = await q.query<{ dm: boolean; title: string; aliased: boolean; parts: PageValues["parts"] | null; fields: Record<string, FieldValue> | null }>(
-    `select (select hoard_viewer_role()) = 'dm' as dm, p.title,
+  const { rows } = await q.query<{ dm: boolean; title: string; aliased: boolean; parts: PageValues["parts"] | null; fields: Record<string, FieldValue> | null; linked_from: number }>(
+    `select (select hoard_viewer_role()) = 'dm' and p.owner_id is null as dm, p.title,
             exists (select 1 from page_true_values v where v.campaign_id = p.campaign_id and v.page_id = p.id and v.part = 'title') as aliased,
             (select json_agg(json_build_object('part', v.part, 'audience', v.audience, 'readers',
                       (select coalesce(json_agg(json_build_object('id', m.account_id, 'displayName', u.display_name) order by u.display_name, m.account_id), '[]'::json)
@@ -368,13 +370,16 @@ export async function projectValues(q: Queryable, campaignId: string, pageId: st
                from page_true_values v where v.campaign_id = p.campaign_id and v.page_id = p.id) as parts,
             (select json_object_agg(f.key, f.value order by f.key) from page_fields f
               where f.campaign_id = p.campaign_id and f.page_id = p.id
-                and exists (select 1 from page_true_values v where v.campaign_id = f.campaign_id and v.page_id = f.page_id and v.part = f.key)) as fields
+                and exists (select 1 from page_true_values v where v.campaign_id = f.campaign_id and v.page_id = f.page_id and v.part = f.key)) as fields,
+            -- The other DM pages an alias would rewrite, each holding a label of a link to this page (B3-FABLE-7).
+            (select count(distinct l.source_page_id)::int from page_links l join pages s on s.campaign_id = l.campaign_id and s.id = l.source_page_id
+              where l.campaign_id = p.campaign_id and l.target_page_id = p.id and l.label is not null and s.owner_id is null and s.id <> p.id) as linked_from
        from pages p where p.campaign_id = $1 and p.id = $2`,
     [campaignId, pageId],
   );
   const row = rows[0];
   if (!row?.dm) return undefined;
-  return { alias: row.aliased ? row.title : null, fields: row.fields ?? {}, parts: row.parts ?? [] };
+  return { alias: row.aliased ? row.title : null, fields: row.fields ?? {}, parts: row.parts ?? [], linkedFrom: row.linked_from };
 }
 
 /**
