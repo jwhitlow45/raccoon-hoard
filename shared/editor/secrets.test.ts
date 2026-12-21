@@ -131,6 +131,13 @@ test("the bounds: 100 secrets, a secret's 64 KiB, the public body's 256 KiB and 
   assert.ok(!overWhole.ok && overWhole.problem === "too_big" && overWhole.part === "document" && overWhole.max === DOCUMENT_MAX_BYTES);
 });
 
+test("a document past 512 KiB with no secret is refused as its public body, past 256 KiB, with no word of secrets", () => {
+  const plain = { type: "doc", content: [text(300_000), text(300_000)] };
+  const bytes = JSON.stringify(plain).length;
+  assert.ok(bytes > DOCUMENT_MAX_BYTES);
+  assert.deepEqual(checkDocument(plain), { ok: false, problem: "too_big", part: "body", bytes, max: BODY_MAX_BYTES });
+});
+
 test("each part meets milestone 3's depth and node bounds as it will alone: a secret's blocks stand at depth 1, and its nodes count apart from the body's", () => {
   const chain = (levels: number) => {
     let node: unknown = text(1);

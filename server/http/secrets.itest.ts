@@ -381,6 +381,15 @@ describe("saving secrets", () => {
     assert.equal((await storedPage(page.id)).body_rev, 1);
   });
 
+  test("a document past 512 KiB with no secret answers the public body's page_too_big, with no part, as milestone 3 answered it", async () => {
+    const { dm, campaign } = await table();
+    const page = await made(dm, campaign);
+    const res = await save(dm, campaign, page.id, newSave(0, doc(paragraph("x".repeat(300_000)), paragraph("y".repeat(300_000)))));
+    assert.equal(res.statusCode, 400);
+    assert.deepEqual({ ...res.json<object>(), bytes: 0 }, { error: "page_too_big", max: 256 * 1024, bytes: 0 });
+    assert.equal((await storedPage(page.id)).body_rev, 0);
+  });
+
   test("saves that keep leaving out the secrets they replace are refused at the bounds on the state they leave, its count, its whole size and its handles, and change nothing (M4D-ASTRA-05)", async () => {
     const { dm, campaign } = await table();
     const page = await made(dm, campaign);

@@ -358,7 +358,8 @@ function shallowChecks(doc: unknown, max: number, secrets: boolean): BodyCheck &
   const walked = walk(doc, secrets);
   if (!walked.ok) return { ok: false, problem: "invalid", why: walked.why };
   const bytes = byteLength(JSON.stringify(doc));
-  if (bytes > max) return { ok: false, problem: "too_big", bytes };
+  // A DM's document past its size says whether it held a secret, so one that holds none is refused as its body.
+  if (bytes > max) return secrets ? { ok: false, problem: "too_big", bytes, secrets: walked.secrets } : { ok: false, problem: "too_big", bytes };
   if ((doc as Plain).type !== "doc") return { ok: false, problem: "invalid", why: "the body is no document" };
   const schemas = secrets ? DOCUMENT_NODES : NODES;
   for (const node of walked.nodes) {
@@ -428,10 +429,16 @@ export type DocumentCheck =
   | { ok: false; problem: "too_many_secrets" }
   | { ok: false; problem: "invalid"; why: string };
 
-/** The check of a DM's document, which may hold secrets at its top level (`DocumentCheck`). */
+/**
+ * The check of a DM's document, which may hold secrets at its top level
+ * (`DocumentCheck`). A document past 512 KiB that holds no secret is its
+ * public body alone, so it is refused as a body past 256 KiB, with no
+ * word of secrets, as milestone 3 refused it.
+ */
 export function checkDocument(doc: unknown): DocumentCheck {
   const whole = deepChecks(doc, DOCUMENT_MAX_BYTES, true);
   if (!whole.ok) {
+    if (whole.problem === "too_big" && whole.secrets?.length === 0) return { ok: false, problem: "too_big", part: "body", bytes: whole.bytes, max: BODY_MAX_BYTES };
     if (whole.problem === "too_big") return { ok: false, problem: "too_big", part: "document", bytes: whole.bytes, max: DOCUMENT_MAX_BYTES };
     return whole.why === TOO_MANY_SECRETS ? { ok: false, problem: "too_many_secrets" } : whole;
   }
