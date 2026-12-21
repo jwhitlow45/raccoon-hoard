@@ -126,11 +126,13 @@ export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, page
   if (locked.rowCount !== 1) return whyNotSaved(tx, actor.campaign, pageId, save);
   const secrets = await planSave(tx, actor.campaign, pageId, page, save);
   const held = { kept: new Set(secrets.kept), removed: new Set(secrets.removed) };
-  // A kept secret's links and uses stay as stored, so the sources are the public body and the secrets the document sends.
-  const sources: LinkSource[] = documentSources(secrets.body, secrets.secrets.filter((s) => s.sent));
-  const plan = await planLinks(tx, actor.campaign, pageId, sources, save.newLinks, held);
+  // The links follow every secret the state holds, a kept one from its stored body, so a public occurrence can take a
+  // kept secret's row and its sentences are charged in the state's order. A kept secret's uses stay as stored, so the
+  // images' sources are the public body and the secrets the document sends.
+  const plan = await planLinks(tx, actor.campaign, pageId, documentSources(secrets.body, secrets.secrets), save.newLinks, held);
   const refused = await refusedTargets(tx, actor.campaign, plan);
   if (refused.length > 0) throw linksRefused(refused);
+  const sources: LinkSource[] = documentSources(secrets.body, secrets.secrets.filter((s) => s.sent));
   const images = await planImages(tx, actor.campaign, pageId, page.ownerId, sources, held);
   // The body's Yjs state is built for a page that holds or held a secret (D-261206-19), from the state checked above.
   const anchors = secrets.secrets.length > 0 || secrets.removed.length > 0 || page.hasYdoc ? buildAnchors(secrets.body, secrets.secrets) : null;

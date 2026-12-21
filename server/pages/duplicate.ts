@@ -109,11 +109,13 @@ export type PageCopy = { body: unknown; fields: Array<{ key: string; value: unkn
  * source stays a body link with a dead row of its own. A row keeps the
  * source row's target when the copier reads it, else none (`copySource()`).
  * The sentences are what a save of the copy would store: the pages
- * fields' first, in the type's order, then the body's in document order,
- * charged against the page's 128 KiB (docs/design/m3-pages.md, section
- * 5.7), so the copy's first save rewrites none of them. Each secret gets a
- * new ID, and its links are rows of that secret in the DM's document's
- * order, as a save keeps them (docs/design/m4-audiences.md, section 5.9).
+ * fields' first, in the type's order, then the public body's in document
+ * order, then the secrets', charged against the page's 128 KiB
+ * (docs/design/m3-pages.md, section 5.7), so the copy's first save
+ * rewrites none of them. Each secret gets a new ID, and its links are rows
+ * of that secret, a handle the public body also holds staying the public
+ * body's, as a save keeps them (`documentSentences()`,
+ * docs/design/m4-audiences.md, section 5.9).
  */
 export function buildCopy(source: Omit<PageCopySource, "title" | "images" | "cover">, fresh: () => string = randomUUID): PageCopy {
   const targetOf = (part: string, old: string) => source.targets.get(linkKey(part, old)) ?? null;

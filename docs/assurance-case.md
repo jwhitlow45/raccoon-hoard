@@ -1133,7 +1133,11 @@ itself, these must not leak:
   [tests](../server/pages/access.itest.ts),
   [random checks](../server/pages/access.prop.itest.ts)). A save writes
   each link with the source it sits in, the public body or one secret, and
-  a handle moved into or out of a secret moves its row with it
+  a handle moved into or out of a secret moves its row with it. A handle
+  the public body holds stays the public body's, whatever secret holds it
+  too, so no secret takes away a link the public text shows its readers,
+  and the public body's sentences are charged before the secrets', so no
+  secret's sentence cuts one a reader of the public body sees
   ([links.ts](../server/pages/links.ts),
   [tests](../server/http/secrets.itest.ts),
   [random checks](../server/pages/secrets.prop.itest.ts)). **Linked from** reads the target's link

@@ -7,6 +7,7 @@ import { holds } from "#core/testing/property.ts";
 import { checkDocument, type BodyJson, type CheckedSecret } from "#shared/editor/check.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
 import { HttpError } from "../auth/http.ts";
+import { documentSentences } from "./links.ts";
 import { anchorIndex, BODY_FRAGMENT, buildAnchors, checkState, documentSources, planSecrets, type StoredSecret } from "./secrets.ts";
 
 /*
@@ -100,6 +101,28 @@ test("the sources walk the document in its order: the public blocks before each 
     ],
   );
   assert.deepEqual(documentSources(body, []), [{ secret: null, doc: body }]);
+});
+
+test("a handle the public body holds is the public body's however early a secret holding it stands, and between secrets the first holds it, with the public body's links first in the order their sentences are charged", () => {
+  const [a, b] = ids(2);
+  const [h1, h2, h3] = ["a1111111-1111-4111-8111-111111111111", "b2222222-2222-4222-8222-222222222222", "c3333333-3333-4333-8333-333333333333"];
+  const said = (text: string, link: string) => ({ type: "paragraph", content: [{ type: "text", text: `${text} ` }, { type: "pageMention", attrs: { link, text: "Mira" } }] });
+  // h1 in a secret at index 0 and again in the public body, h2 in two secrets, h3 in a later secret alone.
+  const body = doc(p("0"), said("Public", h1));
+  const links = documentSentences(
+    documentSources(body, [
+      { id: a!, at: 0, body: doc(said("First", h1), said("First", h2)) },
+      { id: b!, at: 2, body: doc(said("Second", h2), said("Second", h3)) },
+    ]),
+  );
+  assert.deepEqual(
+    links.map((l) => [l.handle, l.secret, l.full.sentence]),
+    [
+      [h1, null, "Public Mira"],
+      [h2, a, "First Mira"],
+      [h3, b, "Second Mira"],
+    ],
+  );
 });
 
 test("each anchor resolves in the body's Yjs state to its at, for any body and any index, and the state decodes to the body", () => {

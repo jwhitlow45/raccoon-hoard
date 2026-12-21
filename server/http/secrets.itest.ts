@@ -531,6 +531,53 @@ describe("links and images per source", () => {
     assert.deepEqual(await linkedFrom(corin), [], "Undo's secret is only you");
   });
 
+  /** What a reader reads of a page's links: its link map, the target's Linked from sentences, and the page's time for them. */
+  async function linksSeen(who: Who, campaign: string, page: string, target: string) {
+    const answer = await read(who, campaign, page);
+    const from = (await call("GET", `/api/campaigns/${campaign}/pages/${target}/linked-from`, who)).json<LinkedFromAnswer>().links;
+    return { links: answer.links, from: from.map((l) => [l.pageId, l.sentence, l.at, l.length]), updatedAt: answer.updatedAt };
+  }
+
+  const said = (text: string, link: string) => ({ type: "paragraph", content: [{ type: "text", text: `${text} ` }, mention(link, "the target")] });
+
+  test("a save that copies a public link's handle into an earlier secret leaves the row the public body's: a Player's link map, Linked from and page time stay as they were", async () => {
+    const { dm, bree, campaign } = await table();
+    const page = await insertPage(owner, { campaign, audience: "party", body: doc(paragraph("p")) });
+    const target = await insertPage(owner, { campaign, audience: "party", title: canary("Target") });
+    const h = randomUUID();
+    const publicOnly = doc(paragraph("p"), said("The guards answer to", h));
+    assert.equal((await save(dm, campaign, page, newSave(0, publicOnly, { newLinks: { [h]: target } }))).statusCode, 200);
+    const before = await linksSeen(bree, campaign, page, target);
+    assert.deepEqual(Object.keys(before.links), [h]);
+    // A drag copy that kept its handle, or any client: the sentence copied into a secret at index 0, before the public one.
+    const s = randomUUID();
+    const copied = doc(secret(s, said("In secret, the guards answer to", h)), paragraph("p"), said("The guards answer to", h));
+    assert.equal((await save(dm, campaign, page, newSave(1, copied))).statusCode, 200);
+    assert.deepEqual((await owner.query("select source_secret from page_links where source_page_id = $1 and id = $2", [page, h])).rows, [{ source_secret: null }]);
+    assert.deepEqual(await linksSeen(bree, campaign, page, target), before);
+    await anchorsHold(page);
+  });
+
+  test("a save whose public body holds a kept secret's handle takes the row back for the public body: a Player's link map, Linked from and page time are as before the secret took it", async () => {
+    const { dm, bree, campaign } = await table();
+    const page = await insertPage(owner, { campaign, audience: "party", body: doc(paragraph("p")) });
+    const target = await insertPage(owner, { campaign, audience: "party", title: canary("Target") });
+    const h = randomUUID();
+    const publicOnly = doc(paragraph("p"), said("The guards answer to", h));
+    assert.equal((await save(dm, campaign, page, newSave(0, publicOnly, { newLinks: { [h]: target } }))).statusCode, 200);
+    const before = await linksSeen(bree, campaign, page, target);
+    // A stored state in which a secret took the row, as the first-in-document-order rule left it: the secret at index 0,
+    // the row its own with its sentence.
+    const k = await insertSecret(owner, { campaign, page, at: 0, body: doc(said("In secret, the guards answer to", h)) });
+    await owner.query("update page_links set source_secret = $3, sentence = 'In secret, the guards answer to the target', sentence_at = 32, sentence_len = 10 where source_page_id = $1 and id = $2", [page, h, k]);
+    assert.deepEqual(Object.keys((await read(bree, campaign, page)).links), [], "the setup hides the public link from Bree");
+    // A tab whose document never held the secret saves the same public body: the secret is kept, and the public body holds h.
+    assert.equal((await save(dm, campaign, page, newSave(1, publicOnly))).statusCode, 200);
+    assert.deepEqual((await owner.query("select source_secret from page_links where source_page_id = $1 and id = $2", [page, h])).rows, [{ source_secret: null }]);
+    assert.deepEqual((await storedSecrets(page)).map((x) => x.id), [k], "the secret stays");
+    assert.deepEqual(await linksSeen(bree, campaign, page, target), before);
+  });
+
   test("an image inside a secret is a use of that secret, listed and served to its readers alone, moves between sources as no new image, and the 100 images count across the whole document", async () => {
     const { dm, bree, corin, campaign } = await table();
     const page = await insertPage(owner, { campaign, audience: "party", body: doc(paragraph("p")) });
@@ -571,6 +618,42 @@ describe("links and images per source", () => {
     const excerpt = async (who: Who) => (await call("GET", `/api/campaigns/${campaign}/pages/${page}/preview`, who)).json<{ preview: PagePreview }>().preview.excerpt;
     assert.equal(await excerpt(dm), `Public start. ${hidden} Revealed. Public end.`);
     assert.equal(await excerpt(corin), "Public start. Revealed. Public end.");
+  });
+});
+
+describe("a page's 128 KiB of sentences", () => {
+  /**
+   * Four secrets at index 0 whose 460 mentions in 300 code point sentences
+   * fill a page's 128 KiB of sentences alone, and a public paragraph after
+   * them linking the same target, with each handle's target for newLinks.
+   */
+  function fullOfSecrets(target: string) {
+    // 150 code points each side, so each sentence is cut to 300 and each secret keeps within its 64 KiB.
+    const long = "word ".repeat(30);
+    const handles = Array.from({ length: 460 }, () => randomUUID());
+    const said = (h: string) => ({ type: "paragraph", content: [{ type: "text", text: long }, mention(h, "the target"), { type: "text", text: ` ${long}` }] });
+    const ids = Array.from({ length: 4 }, () => randomUUID());
+    const publicHandle = randomUUID();
+    const body = doc(...ids.map((id, i) => secret(id, ...handles.slice(i * 115, (i + 1) * 115).map(said))), { type: "paragraph", content: [{ type: "text", text: "The guards answer to " }, mention(publicHandle, "the target"), { type: "text", text: "." }] });
+    const newLinks = Object.fromEntries([...handles, publicHandle].map((h) => [h, target]));
+    return { body, newLinks, publicHandle };
+  }
+
+  async function sentenceBytes(page: string): Promise<number> {
+    return (await owner.query<{ n: number }>("select coalesce(sum(octet_length(sentence)), 0)::int as n from page_links where source_page_id = $1", [page])).rows[0]!.n;
+  }
+
+  test("a save charges the public body's sentences before its secrets', so secrets that fill the allowance leave a public sentence after them whole, and the page keeps within 128 KiB", async () => {
+    const { dm, bree, campaign } = await table();
+    const page = await insertPage(owner, { campaign, audience: "party", body: doc(paragraph("p")) });
+    const target = await insertPage(owner, { campaign, audience: "party", title: canary("Target") });
+    const { body, newLinks, publicHandle } = fullOfSecrets(target);
+    assert.equal((await save(dm, campaign, page, newSave(0, body, { newLinks }))).statusCode, 200);
+    const from = (await call("GET", `/api/campaigns/${campaign}/pages/${target}/linked-from`, bree)).json<LinkedFromAnswer>().links;
+    assert.deepEqual(from.map((l) => [l.pageId, l.sentence]), [[page, "The guards answer to the target."]], "Bree's Linked from shows the public sentence whole");
+    assert.equal((await owner.query("select sentence from page_links where id = $1", [publicHandle])).rows[0]?.sentence, "The guards answer to the target.");
+    assert.ok(await sentenceBytes(page) <= 128 * 1024, "the page's sentences keep within 128 KiB");
+    assert.ok((await owner.query("select 1 from page_links where source_page_id = $1 and source_secret is not null and sentence = 'the target'", [page])).rowCount! > 0, "the secrets' last links keep only their own words");
   });
 });
 

@@ -31,7 +31,7 @@ import { anchorIndex, BODY_FRAGMENT } from "./secrets.ts";
  * - **A secret goes only through `deleted` or its page**: the stored secrets are the model's, whose only removal is a stored save that names one.
  * - **Every anchor resolves to its `at`** in the page's Yjs state, which decodes to the stored public body.
  * - **A DM's read is the stored state**: the public body with every secret spliced back by `at` and `place`, each place unique at its index.
- * - **Links and uses follow their source**: each attached link row's secret, and each use's, is the source that holds its handle or image in that state.
+ * - **Links and uses follow their source**: each attached link row's secret, and each use's, is the source that holds its handle or image in that state, a handle the public body holds being the public body's however early a secret holding it too stands, and otherwise the first secret's that holds it.
  * - **Order changes only between secrets at one index**, and every counted byte as `hoard_page_bytes()` gives it.
  */
 
@@ -71,12 +71,14 @@ const paragraph = (text: string): Node => ({ type: "paragraph", content: [{ type
 const tag = () => randomUUID().slice(0, 8);
 
 const stepShape = fc.oneof(
-  fc.record({ kind: fc.constant("add" as const), tab: fc.nat({ max: 1 }), at: fc.nat(), withLink: fc.boolean(), withImage: fc.boolean() }),
+  { arbitrary: fc.record({ kind: fc.constant("add" as const), tab: fc.nat({ max: 1 }), at: fc.nat(), withLink: fc.boolean(), withImage: fc.boolean() }), weight: 2 },
   fc.record({ kind: fc.constant("delete" as const), tab: fc.nat({ max: 1 }), pick: fc.nat() }),
   fc.record({ kind: fc.constant("move" as const), tab: fc.nat({ max: 1 }), from: fc.nat(), to: fc.nat() }),
   fc.record({ kind: fc.constant("edit" as const), tab: fc.nat({ max: 1 }), pick: fc.nat() }),
   fc.record({ kind: fc.constant("block" as const), tab: fc.nat({ max: 1 }), at: fc.nat(), drop: fc.boolean() }),
   fc.record({ kind: fc.constant("drift" as const), tab: fc.nat({ max: 1 }), pick: fc.nat() }),
+  // Weighted, so a copy of a handle between the public body and a secret meets a save in most runs.
+  { arbitrary: fc.record({ kind: fc.constant("copy" as const), tab: fc.nat({ max: 1 }), pick: fc.nat(), to: fc.nat(), into: fc.boolean() }), weight: 3 },
   fc.record({ kind: fc.constant("reload" as const), tab: fc.nat({ max: 1 }) }),
   fc.record({ kind: fc.constant("save" as const), tab: fc.nat({ max: 1 }) }),
   fc.record({ kind: fc.constant("both" as const) }),
@@ -197,7 +199,29 @@ function edit(tab: Tab, s: Step, target: string, image: string): void {
     const all = secrets();
     const picked = all[s.pick % Math.max(1, all.length)];
     if (picked && tab.doc.length > 1) tab.doc.splice(picked[1], 1);
+  } else if (s.kind === "copy") {
+    // A client that copies a link keeping its handle, as an in-editor drag copy did, into a secret or a public block.
+    const handles = [...new Set(tab.doc.flatMap((b) => mentionsIn(b)))];
+    const handle = handles[s.pick % Math.max(1, handles.length)];
+    if (handle === undefined) return;
+    const copied: Node = { type: "paragraph", content: [{ type: "text", text: `Copy ${tag()} ` }, { type: "pageMention", attrs: { link: handle, text: "Target" } }] };
+    const all = secrets();
+    const into = all[s.to % Math.max(1, all.length)];
+    if (s.into && into) into[0].content = [...(into[0].content ?? []), copied];
+    else tab.doc.splice(s.to % (tab.doc.length + 1), 0, copied);
   }
+}
+
+/** The mention handles a block holds, at any depth. */
+function mentionsIn(block: Node): string[] {
+  const out: string[] = [];
+  const stack: Node[] = [block];
+  while (stack.length > 0) {
+    const n = stack.pop()!;
+    if (n.type === "pageMention") out.push(n.attrs!.link as string);
+    stack.push(...(n.content ?? []));
+  }
+  return out;
 }
 
 /** The invariants every step must leave, read as the owner. */
@@ -224,21 +248,26 @@ async function invariants(campaign: string, page: string, model: ReadonlySet<str
     split.secrets.map((s) => [s.id, s.at, s.place]),
     secrets.map((s) => [s.id, s.at, s.place]),
   );
-  // Links and uses follow the source that holds them, the first in document order holding a handle twice.
+  // Links and uses follow the source that holds them: a handle the public body holds is the public body's, and one held by
+  // secrets alone is the first of them's in document order.
   const source = new Map<string, string | null>();
   const images = new Set<string>();
-  for (const block of whole.content as Node[]) {
+  const ordered = whole.content as Node[];
+  for (const block of [...ordered.filter((b) => b.type !== "secret"), ...ordered.filter((b) => b.type === "secret")]) {
     const own = block.type === "secret" ? (block.attrs!.id as string) : null;
+    for (const handle of mentionsIn(block)) if (!source.has(handle)) source.set(handle, own);
     const stack: Node[] = [block];
     while (stack.length > 0) {
       const n = stack.pop()!;
-      if (n.type === "pageMention" && !source.has(n.attrs!.link as string)) source.set(n.attrs!.link as string, own);
       if (n.type === "image") images.add(`${own ?? ""} ${n.attrs!.asset as string}`);
       stack.push(...(n.content ?? []));
     }
   }
   const links = (await owner.query<{ id: string; source_secret: string | null }>("select id, source_secret from page_links where source_page_id = $1 and detached_at is null", [page])).rows;
   for (const l of links) assert.equal(l.source_secret, source.get(l.id) ?? null, `link ${l.id} is its source's`);
+  // And a row whose handle the state holds, a kept secret's included, is attached.
+  const detached = (await owner.query<{ id: string }>("select id from page_links where source_page_id = $1 and source_part = 'body' and detached_at is not null", [page])).rows;
+  for (const l of detached) assert.equal(source.has(l.id), false, `link ${l.id}, which the state holds, is attached`);
   const uses = (await owner.query<{ k: string }>("select coalesce(source_secret::text, '') || ' ' || asset_id as k from asset_uses where page_id = $1 and part = 'body'", [page])).rows.map((r) => r.k);
   assert.deepEqual(new Set(uses), images, "each use is its source's");
   assert.equal(uses.length, images.size, "one use a source and image");

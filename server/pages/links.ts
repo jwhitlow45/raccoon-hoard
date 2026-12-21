@@ -16,13 +16,15 @@ import { bodySentences, chargeSentences, utf8Bytes, type BodyLink, type Sentence
  * row keeps the one it had, which the writer may not be able to read.
  *
  * Since milestone 4c a save syncs per source (docs/design/m4-audiences.md,
- * sections 1 and 5.9): the public body and each secret the DM's document
- * holds, a link inside a secret being a row of the page with
+ * sections 1 and 5.9): the public body and each secret the state the save
+ * leaves holds, a link inside a secret being a row of the page with
  * `source_secret` set, so its row, target and sentence read under that
  * secret's audience. A handle stays unique within its page, so it moves
- * between the body and a secret with its row. A secret the save keeps
- * without its document holding it keeps its rows as they are, and a secret
- * `deleted` names takes its rows with it through their foreign key.
+ * between the body and a secret with its row. A handle held by the public
+ * body and a secret is the public body's, so no secret takes a row its
+ * readers read in the public text. A secret the save keeps without its
+ * document holding it syncs from its stored body, and a secret `deleted`
+ * names takes its rows with it through their foreign key.
  */
 
 /** Every link row costs its sentence and this much more for the row and its index entries (section 7, D-261202-29). */
@@ -69,8 +71,9 @@ type Attached = { handle: string; sentence: Sentence; secret: string | null };
 export type LinkSource = { secret: string | null; doc: unknown };
 
 /**
- * Secrets the save does not send: those it keeps, whose attached rows stay
- * as they are, and those `deleted` names, whose rows go with them.
+ * Secrets the save does not send: those it keeps, whose stored bodies are
+ * sources that make no new link, and those `deleted` names, whose rows go
+ * with them.
  */
 export type HeldSecrets = { kept: ReadonlySet<string>; removed: ReadonlySet<string> };
 
@@ -110,13 +113,17 @@ async function rowsOf(tx: Queryable, campaignId: string, pageId: string): Promis
  * after the fields' sentences, in document order. The rows the body
  * dropped detach, and the oldest detached past 500 go.
  *
- * In a DM's document the sources are the public body and each secret it
- * sends, in document order, and a handle's row follows the first source
- * that holds it, as a handle twice in a body takes its first place. An
- * attached row of a secret the save keeps is that secret's, so the
- * document's own use of its handle is dead, as a field's is, and its
- * sentence is charged before the document's. A row of a secret `deleted`
- * names that the document no longer holds goes with that secret.
+ * In a DM's document the sources are the public body and each secret of
+ * the state the save leaves, in document order, a kept secret with its
+ * stored body. A handle's row follows the public body when the public body
+ * holds it, and otherwise the first secret that does, as a handle twice in
+ * a body takes its first place (`documentSentences()`), so a handle copied
+ * into a secret never hides the public link its readers read. The
+ * sentences are charged in that order too, the public body's before the
+ * secrets', so no secret's sentence cuts one a reader of the public body
+ * sees in Linked from. A kept secret's handle with no row is dead, since
+ * the document sent does not hold it. A row of a secret `deleted` names
+ * that no source holds goes with that secret.
  */
 export async function planLinks(
   tx: Queryable,
@@ -129,22 +136,21 @@ export async function planLinks(
   const rows = await rowsOf(tx, campaignId, pageId);
   const byHandle = new Map(rows.map((r) => [r.id, r]));
   const fields = rows.filter((r) => r.part !== "body");
-  const fixed = rows.filter((r) => r.part === "body" && r.detachedAt === null && r.secret !== null && held.kept.has(r.secret));
   const links = documentSentences(sources);
   const inBody = new Set(links.map((l) => l.handle));
   const live: Array<{ handle: string; words: string; full: Sentence; secret: string | null; kind: "keep" | "reattach" | "insert"; target?: string }> = [];
   for (const link of links) {
     const row = byHandle.get(link.handle);
     if (row === undefined) {
-      const target = Object.hasOwn(newLinks, link.handle) ? newLinks[link.handle] : undefined;
+      const sent = link.secret === null || !held.kept.has(link.secret);
+      const target = sent && Object.hasOwn(newLinks, link.handle) ? newLinks[link.handle] : undefined;
       if (target !== undefined) live.push({ ...link, kind: "insert", target: target.toLowerCase() });
       continue;
     }
     if (row.part !== "body") continue;
-    if (row.detachedAt === null && row.secret !== null && held.kept.has(row.secret)) continue;
     live.push({ ...link, kind: row.detachedAt === null ? "keep" : "reattach" });
   }
-  const fieldBytes = fields.reduce((sum, r) => sum + r.sentenceBytes, 0) + fixed.reduce((sum, r) => sum + r.sentenceBytes, 0);
+  const fieldBytes = fields.reduce((sum, r) => sum + r.sentenceBytes, 0);
   const { sentences } = chargeSentences(live, SENTENCES_MAX_BYTES - fieldBytes);
   const plan: LinkPlan = { keep: [], reattach: [], insert: [], detach: [], bytes: 0 };
   live.forEach((link, i) => {
@@ -153,8 +159,7 @@ export async function planLinks(
     else plan[link.kind].push({ handle: link.handle, sentence, secret: link.secret });
   });
   const goes = (r: Row) => r.secret !== null && held.removed.has(r.secret);
-  const stays = (r: Row) => r.secret !== null && held.kept.has(r.secret);
-  plan.detach = rows.filter((r) => r.part === "body" && r.detachedAt === null && !inBody.has(r.id) && !goes(r) && !stays(r)).map((r) => r.id);
+  plan.detach = rows.filter((r) => r.part === "body" && r.detachedAt === null && !inBody.has(r.id) && !goes(r)).map((r) => r.id);
   const reattached = new Set(plan.reattach.map((l) => l.handle));
   // The detached rows once applied, newest first as the cap keeps them: the ones this save detaches, then the rest by
   // when they were detached, ties by handle, as `capDetached()` orders them. A deleted secret's go with it.
@@ -166,21 +171,27 @@ export async function planLinks(
   const kept = detachedAfter.slice(0, DETACHED_MAX);
   plan.bytes =
     fields.reduce((sum, r) => sum + r.sentenceBytes + LINK_ROW_BYTES, 0) +
-    fixed.reduce((sum, r) => sum + r.sentenceBytes + LINK_ROW_BYTES, 0) +
     sentences.reduce((sum, s) => sum + utf8Bytes(s.sentence) + LINK_ROW_BYTES, 0) +
     kept.reduce((sum, r) => sum + r.sentenceBytes + LINK_ROW_BYTES, 0);
   return plan;
 }
 
 /**
- * Every distinct link of a DM's document in document order, each with its
- * source, the public body or the secret that holds it, its blocks read
- * source by source with one record of the handles already met, so a handle
- * held twice takes its first place, as `bodySentences()` has it in one body.
+ * Every distinct link of a DM's document, each with its source, the public
+ * body or the secret that holds it: the public body's runs first, in
+ * document order, then the secrets', in document order, read with one
+ * record of the handles already met, so a handle held twice takes its
+ * first place there, as `bodySentences()` has it in one body. So a handle
+ * the public body holds is always the public body's, however early a
+ * secret holding it too stands, and its row and sentence stay what the
+ * public body's readers read (docs/design/m4-audiences.md, As built of
+ * milestone 4c's commit 2). This order is also the order a page's
+ * sentences are charged in, after its fields'.
  */
 export function documentSentences(sources: readonly LinkSource[]): Array<BodyLink & { secret: string | null }> {
   const seen = new Set<string>();
-  return sources.flatMap((source) => bodySentences(source.doc, undefined, seen).map((link) => ({ ...link, secret: source.secret })));
+  const publicFirst = [...sources.filter((s) => s.secret === null), ...sources.filter((s) => s.secret !== null)];
+  return publicFirst.flatMap((source) => bodySentences(source.doc, undefined, seen).map((link) => ({ ...link, secret: source.secret })));
 }
 
 /**

@@ -127,3 +127,21 @@ test("the fields' sentences are charged before the body's, as a save charges the
   assert.ok(bytes <= 128 * 1024, "within the page's sentences");
   assert.ok(copy.links.some((l) => l.part === "body" && l.sentence.sentence === "Mira"), "the body's last links keep only their own words");
 });
+
+test("a copy's handle the public body and a secret both hold is the public body's, and the public body's sentences are charged before the secrets', so secrets that fill the page's 128 KiB leave a public sentence after them whole", () => {
+  let n = 0;
+  const fresh = () => `00000000-0000-4000-8000-${String(n++).padStart(12, "0")}`;
+  const long = "word ".repeat(70);
+  const said = (h: string) => ({ type: "paragraph", content: [{ type: "text", text: long }, { type: "pageMention", attrs: { link: h, text: "Mira" } }, { type: "text", text: ` ${long}` }] });
+  const handles = Array.from({ length: 460 }, (_, i) => `10000000-0000-4000-8000-${String(i).padStart(12, "0")}`);
+  const shared = H[0]!;
+  const secret = { id: "20000000-0000-4000-8000-000000000000", at: 0, place: 0, body: { type: "doc", content: [said(shared), ...handles.map(said)] }, images: [] as string[] };
+  const body = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Met " }, { type: "pageMention", attrs: { link: shared, text: "Mira" } }, { type: "text", text: " at the docks." }] }] };
+  const copy = buildCopy({ type: "person", body, fields: [], targets: new Map(), secrets: [secret] }, fresh);
+  const sharedRow = copy.links.find((l) => l.handle === "00000000-0000-4000-8000-000000000000");
+  assert.equal(sharedRow?.secret, null, "the public body's row");
+  assert.equal(sharedRow?.sentence.sentence, "Met Mira at the docks.");
+  const bytes = copy.links.reduce((sum, l) => sum + Buffer.byteLength(l.sentence.sentence), 0);
+  assert.ok(bytes <= 128 * 1024, "within the page's sentences");
+  assert.ok(copy.links.some((l) => l.secret !== null && l.sentence.sentence === "Mira"), "the secrets' last links keep only their own words");
+});
