@@ -4,6 +4,7 @@ import type { Page } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
 import type { SaveRequest } from "./autosave.ts";
 import { dmReadOf, PageStore } from "./pageStore.ts";
+import { saveFailure } from "./saveOutcome.ts";
 import { SecretDeletes } from "./secretDeletes.ts";
 
 /*
@@ -88,4 +89,31 @@ test("a closing page's save behind one refused before the route's revision check
     assert.deepEqual(sent, goes ? ["a", "b"] : ["a"], code);
     assert.equal(answer, goes ? "stored" : "network", `${code}: the editor hears no answer for it, and its edits stay in the copy`);
   }
+});
+
+test("an editor mounted twice on one store hears each send once, so a save refused by the trash on its only try leaves nothing possible (M4C2-ASTRA-11)", async () => {
+  const sent: string[] = [];
+  const made = store((req) => {
+    sent.push(req.saveId);
+    return Promise.reject(new ApiError(409, "page_in_trash", null, {}));
+  });
+  await tick();
+  const deletes = new SecretDeletes();
+  deletes.start({ rev: 1, ids: [X] }, { type: "doc", content: [] });
+  // The editor mounts, an archive change unmounts it, and it mounts again on the same store and the same deletions.
+  deletes.follow(made);
+  deletes.follow(made);
+  const req = { ...save("a", 1), doc: { type: "doc" as const, content: [{ type: "secret", attrs: { id: Y }, content: [{ type: "paragraph" }] }] } };
+  deletes.sent(req);
+  const outcome = await made.saveBody(req).then(
+    () => null,
+    (err: unknown) => saveFailure(err),
+  );
+  assert.deepEqual(sent, ["a"], "one try went");
+  assert.ok(outcome !== null);
+  deletes.answered("a", outcome);
+  assert.equal(deletes.possible("a"), false, "answered on its only try, it was never stored");
+  assert.equal(deletes.waiting(), null, "so the next editor sends nothing again");
+  deletes.add(Y);
+  assert.deepEqual(deletes.kept(), [], "and Y, which only it carried, is nothing to name");
 });

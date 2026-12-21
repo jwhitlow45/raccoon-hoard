@@ -98,6 +98,16 @@ export class SecretDeletes {
   /** The saves handed to the page's store that wait there unsent, by save ID, which `discard()` leaves, as they may still go. */
   readonly #unsent = new Set<string>();
   #whenSent: Array<() => void> = [];
+  /**
+   * The saves `discard()` gave up, those still unsent in the page's store
+   * and those out: a try of one that leaves the store afterwards, as the
+   * queued edits behind a save or a save the store sends again, tracks
+   * none of them again, while each still clears from `#unsent` as it goes
+   * (B2-FABLE-20).
+   */
+  readonly #discarded = new Set<string>();
+  /** The page's stores this registry hears each send of, once each (`follow()`). */
+  readonly #following = new WeakSet<object>();
 
   /**
    * An editor starts on the page: `read` the page's stored secrets as the
@@ -142,6 +152,21 @@ export class SecretDeletes {
   sent(req: SaveRequest): void {
     this.#track(req, false);
     this.#unsent.add(req.saveId);
+  }
+
+  /**
+   * Hears each body save as it leaves `store`, from then on and never
+   * stopped, since a closing editor's last saves leave the store after
+   * that editor has gone and the page's next editor must know them. One
+   * listener a store, however many editors of the page mount on it: an
+   * archive change unmounts and remounts the editor while the store
+   * stays, and a second listener would hear one send as a second try,
+   * whose answer then reads as lost (M4C2-ASTRA-11).
+   */
+  follow(store: { onBodySending(going: (req: SaveRequest) => void): () => void }): void {
+    if (this.#following.has(store)) return;
+    this.#following.add(store);
+    store.onBodySending((req) => this.going(req));
   }
 
   /** A save leaves the page's store as `req`, from the base it goes from, which a closing page's last edits take from the save they follow. */
@@ -243,6 +268,8 @@ export class SecretDeletes {
    * another tab stored does.
    */
   discard(): void {
+    for (const p of this.#possible) this.#discarded.add(p.req.saveId);
+    for (const id of this.#unsent) this.#discarded.add(id);
     this.#ids.clear();
     this.#possible = [];
   }
@@ -256,6 +283,7 @@ export class SecretDeletes {
   }
 
   #track(req: SaveRequest, went: boolean, lost = false): void {
+    if (this.#discarded.has(req.saveId)) return;
     const at = this.#possible.findIndex((p) => p.req.saveId === req.saveId);
     const known = this.#possible[at];
     if (known === undefined) this.#possible.push({ req, held: new Set(secretIds(req.doc)), went, lost });

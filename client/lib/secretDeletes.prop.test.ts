@@ -660,6 +660,50 @@ test("Discard gives up every deletion and every save of unknown outcome, so none
   assert.deepEqual(deletes.stored(), read(0, L), "the stored set stays the server's");
 });
 
+test("a save still queued in the page's store when the DM discards is not tracked again as it leaves, so its lost answer leaves nothing for the next editor to send (B2-FABLE-20)", async () => {
+  const deletes = new SecretDeletes();
+  deletes.start(read(0, L), body(L));
+  go(deletes, save(SAVE_1, body(L, N)));
+  // Edits queued behind the save out, handed to the store and unsent.
+  const queued = save(SAVE_2, body(L, N, A));
+  deletes.sent(queued);
+  deletes.discard();
+  deletes.answered(SAVE_1, { kind: "saved", bodyRev: 1 });
+  // The queued save leaves the store from the revision the save out was stored as, and its answer is lost.
+  deletes.going({ ...queued, baseRev: 1 });
+  deletes.answered(SAVE_2, LOST);
+  await deletes.allSent();
+  assert.equal(deletes.waiting(), null, "the discarded save is nothing the next editor sends first");
+  assert.deepEqual(deletes.unknown(), []);
+  deletes.add(A);
+  assert.deepEqual(deletes.kept(), [], "and A, which only the discarded save carried, is nothing to name");
+});
+
+test("a save out when the DM discards, sent again by the page's store after its answer was lost, is not tracked again (B2-FABLE-20)", () => {
+  const deletes = new SecretDeletes();
+  deletes.start(read(0, L), body(L));
+  const out = go(deletes, save(SAVE_1, body(L, N)));
+  deletes.discard();
+  deletes.answered(SAVE_1, LOST);
+  deletes.going(out);
+  deletes.answered(SAVE_1, LOST);
+  assert.equal(deletes.waiting(), null);
+});
+
+test("a try again waiting unsent in the page's store when the DM discards, its save settled meanwhile by a read past its base, is not tracked again as it leaves (B2-FABLE-20)", () => {
+  const deletes = new SecretDeletes();
+  deletes.start(read(0, L), body(L));
+  const out = go(deletes, save(SAVE_1, body(L, N)));
+  deletes.answered(SAVE_1, LOST);
+  // Autosave hands the store a try again, and a read past the save's base settles the save while that try waits.
+  deletes.sent(out);
+  deletes.read(read(1, L, N));
+  deletes.discard();
+  deletes.going(out);
+  deletes.answered(SAVE_1, LOST);
+  assert.equal(deletes.waiting(), null);
+});
+
 test("a save stored from a base the set never had, as a copy another tab wrote at a newer revision, settles only the saves from that base, so one from an older base that may have landed in between stays possible", () => {
   const deletes = new SecretDeletes();
   deletes.start(read(4, L), body(L));

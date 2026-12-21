@@ -213,9 +213,8 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   // whose outcome is not known, shared with every editor of the page in this tab (client/lib/secretDeletes.ts).
   const [deletes] = useState(() => tabDeletes(keepKey, signIn, latest.audience.kind !== "author"));
   useEffect(() => store.onDmRead((read) => deletes.read(read)), [store]);
-  // The base each save goes from, as the page's store sends it. Never stopped: a closing editor's last saves leave the
-  // store after this editor has gone, and the next editor in the tab must know them.
-  useEffect(() => void store.onBodySending((req) => deletes.going(req)), [store]);
+  // The base each save goes from, as the page's store sends it, heard once a store however often the editor mounts.
+  useEffect(() => deletes.follow(store), [store]);
   // A DM page, one with no owner, holds secrets, and its copy on this device is marked as a DM page's (D-261206-42).
   const dmPage = latest.audience.kind !== "author";
   // A DM page read by an account that is no DM here: whatever this tab or device kept of it unsaved was a DM's

@@ -185,6 +185,17 @@ async function saved(page: Page): Promise<void> {
 }
 
 /** A secret's frame by its label, as a screen reader names it. */
+/** Where the editor's cursor stands: inside a secret, in the page's own text, or nowhere in the editor. */
+async function cursorIn(page: Page): Promise<"secret" | "body" | null> {
+  return page.evaluate(() => {
+    type El = { closest(selector: string): unknown };
+    const node = (globalThis as unknown as { getSelection(): { anchorNode: { parentElement: El | null } | null } | null }).getSelection()?.anchorNode ?? null;
+    const at = node === null ? null : ((node as unknown as El).closest === undefined ? node.parentElement : (node as unknown as El));
+    if (at === null || at.closest(".ProseMirror") === null) return null;
+    return at.closest(".hoard-secret") === null ? "body" : "secret";
+  });
+}
+
 function secretNamed(page: Page, label: string): Locator {
   return page.getByRole("group", { name: `Secret: ${label}`, exact: true });
 }
@@ -249,16 +260,35 @@ describe("secrets in a DM's page", () => {
         await layoutOk(page, size, "slash-secret");
         await page.keyboard.press("Enter");
         await waitFor("a second secret", async () => (await secretNamed(page, "Only you").count()) === 2 || null);
+        await waitFor("the cursor in the second secret", async () => (await cursorIn(page)) === "secret" || null);
         await page.keyboard.type("A second secret.");
+        await secretNamed(page, "Only you").filter({ hasText: "A second secret." }).waitFor();
 
-        // Make secret on part of a list moves the whole list.
+        // Make secret on part of a list moves the whole list. Each step waits for the state the next one needs, the
+        // cursor in a new line outside every secret and then the list typed whole, since a busy machine can land a key
+        // before the editor has moved the cursor there, and Make secret shows only for text selected outside a secret.
         await press(size, page.getByRole("button", { name: "Add text", exact: true }));
+        await waitFor("the cursor in a new line after the secrets", async () => (await cursorIn(page)) === "body" || null);
         await page.keyboard.type("- first item");
         await page.keyboard.press("Enter");
         await page.keyboard.type("second item");
+        const second = editorOf(page).locator(":scope > ul > li", { hasText: "second item" });
+        await second.waitFor();
         for (let i = 0; i < 4; i++) await page.keyboard.press("Shift+ArrowLeft");
+        // Make secret shows while text is selected outside every secret. A full run of this file once left the four keys
+        // with no such selection, so the step selects the item's last word again, from the end of its line, until the
+        // button shows, rather than waiting on one try.
         const make = page.getByRole("button", { name: "Make secret", exact: true });
-        await make.waitFor();
+        await waitFor("Make secret for the selected item", async () => {
+          if (await make.isVisible()) return true;
+          const selected = await page.evaluate(() => (globalThis as unknown as { getSelection(): { toString(): string } | null }).getSelection()?.toString() ?? "");
+          if (selected !== "item") {
+            await second.locator("p").click();
+            await page.keyboard.press("End");
+            for (let i = 0; i < 4; i++) await page.keyboard.press("Shift+ArrowLeft");
+          }
+          return null;
+        });
         await layoutOk(page, size, "make-secret");
         await press(size, make);
         await waitFor("a third secret", async () => (await secretNamed(page, "Only you").count()) === 3 || null);
