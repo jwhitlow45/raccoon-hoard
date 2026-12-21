@@ -22,10 +22,17 @@ import { SECRETS_MAX } from "#shared/editor/check.ts";
  * None of these steps goes into the undo history. An undo of **Add a
  * secret** or **Make secret** would take a secret away, and an undo of
  * **Delete secret** would bring the old ID back, which a save that already
- * named it in `deleted` has deleted. So Ctrl+Z never adds, wraps, removes
- * or brings back a secret: **Delete secret** has its own **Undo**, which
- * brings the secret back under a new ID, only you, and the history maps
- * the steps it keeps through these.
+ * named it in `deleted` has deleted. So Ctrl+Z never adds, wraps or
+ * removes a secret: **Delete secret** has its own **Undo**, which brings
+ * the secret back under a new ID, only you, and the history maps the steps
+ * it keeps through these.
+ *
+ * An older step in the history can still hold a secret **Delete secret**
+ * took since, as the redo of a paste one of whose blocks was made a
+ * secret, or the undo of a drag that moved one. Such a secret comes back
+ * as its own **Undo** brings it back: a new secret, only you, under a new
+ * ID with new handles (`renewReturnedSecrets()`), and the line that offers
+ * that **Undo** goes, since it would bring a second copy (B2-FABLE-10).
  *
  * An older step in the history can still hold a secret made since, as a
  * paste whose blocks one of was then made a secret, and its undo, mapped
@@ -33,7 +40,7 @@ import { SECRETS_MAX } from "#shared/editor/check.ts";
  * history would try that step again at every press and stop there for
  * good. So an undo or a redo may take a secret away only to have it put
  * back at once where it stood (`keepUndoneSecrets()`): the press undoes the
- * rest of its step and moves past it, every press does something, and the
+ * rest of its step and moves past it, every press moves the history, and the
  * steps before it stay undoable.
  */
 
@@ -104,6 +111,48 @@ export function keepUndoneSecrets(transactions: readonly Transaction[], before: 
   return tr;
 }
 
+/** Secrets an undo or a redo brought back under new IDs: `ids` old to new, and their links' handles, `renewed` old to new. */
+export type Returned = { ids: Map<string, string>; renewed: Map<string, string> };
+
+/**
+ * The secrets an undo or a redo brought in whose IDs the document did not
+ * hold before: secrets **Delete secret** took, since no other step outside
+ * the history removes one (B2-FABLE-10). A save may already have named the
+ * old ID in `deleted`, so each comes back in `tr` as its own **Undo**
+ * brings it back: a new secret, only you, under a new ID from `fresh`, its
+ * links under new handles, which the editor names with their targets for
+ * the next save's `newLinks`. Null when none came back. Each replaces its
+ * own node, the same size, so the places of the others hold.
+ */
+export function renewReturnedSecrets(transactions: readonly Transaction[], before: EditorState, tr: Transaction, fresh: () => string): Returned | null {
+  if (!transactions.some((t) => t.docChanged && isHistoryTransaction(t))) return null;
+  const had = new Set(secretsIn(before.doc));
+  const back: Array<{ node: ProseMirrorNode; pos: number }> = [];
+  tr.doc.forEach((node, pos) => {
+    if (node.type.name === "secret" && !had.has(String(node.attrs.id))) back.push({ node, pos });
+  });
+  if (back.length === 0) return null;
+  const ids = new Map<string, string>();
+  const renewed = new Map<string, string>();
+  for (const { node, pos } of back) {
+    const content = renewLinks((node.content.toJSON() as unknown[] | null) ?? [], renewed, fresh) as unknown[];
+    const id = fresh();
+    ids.set(String(node.attrs.id), id);
+    tr.replaceWith(pos, pos + node.nodeSize, node.type.create({ id }, Fragment.fromJSON(node.type.schema, content)));
+  }
+  return { ids, renewed };
+}
+
+/** What happens beside the rule for secrets. */
+export type SecretHooks = {
+  /** A step that would take a secret away did not happen, as typing over a selection that holds one. */
+  refused?: () => void;
+  /** An undo or a redo brought back secrets **Delete secret** took, under new IDs with new link handles (`renewReturnedSecrets()`). */
+  returned?: (back: Returned) => void;
+  /** A new random ID, for a secret brought back and its handles. */
+  fresh?: () => string;
+};
+
 /** Whether a step the rule refused took a secret away, rather than only holding one twice. */
 function takesSecret(tr: Transaction): boolean {
   const held = new Set(secretsIn(tr.doc));
@@ -115,28 +164,37 @@ function takesSecret(tr: Transaction): boolean {
  * away, but **Delete secret** or an undo that puts it back, or hold one
  * twice, does not happen. One that would take one away, as typing over a
  * selection that holds a secret, calls `refused`, so the page says how a
- * secret goes, as it says why a paste went in whole or not at all.
+ * secret goes, as it says why a paste went in whole or not at all. An undo
+ * or a redo that brings back a secret **Delete secret** took brings it
+ * back as a new one (`renewReturnedSecrets()`) and calls `returned`.
  */
-export function secretRulesPlugin(refused: () => void = () => undefined): Plugin {
+export function secretRulesPlugin(hooks: SecretHooks = {}): Plugin {
+  const fresh = hooks.fresh ?? (() => crypto.randomUUID());
   return new Plugin({
     key: new PluginKey("hoardSecrets"),
     filterTransaction: (tr) => {
       if (mayStep(tr)) return true;
-      if (takesSecret(tr)) refused();
+      if (takesSecret(tr)) hooks.refused?.();
       return false;
     },
-    appendTransaction: (transactions, before, after) => keepUndoneSecrets(transactions, before, after),
+    appendTransaction: (transactions, before, after) => {
+      const kept = keepUndoneSecrets(transactions, before, after);
+      const tr = kept ?? after.tr;
+      const renewed = renewReturnedSecrets(transactions, before, tr, fresh);
+      if (renewed !== null) hooks.returned?.(renewed);
+      return kept !== null || renewed !== null ? tr : null;
+    },
   });
 }
 
-/** The editor's rule for secrets (`secretRulesPlugin()`), with what the page says when it refuses a step that takes one away. */
-export const SecretRules = Extension.create<{ refused: () => void }>({
+/** The editor's rule for secrets (`secretRulesPlugin()`), with what the page says and does beside it. */
+export const SecretRules = Extension.create<{ refused: () => void; returned: (back: Returned) => void }>({
   name: "hoardSecretRules",
   addOptions() {
-    return { refused: () => undefined };
+    return { refused: () => undefined, returned: () => undefined };
   },
   addProseMirrorPlugins() {
-    return [secretRulesPlugin(() => this.options.refused())];
+    return [secretRulesPlugin({ refused: () => this.options.refused(), returned: (back) => this.options.returned(back) })];
   },
 });
 

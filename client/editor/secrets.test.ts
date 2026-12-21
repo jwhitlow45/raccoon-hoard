@@ -12,7 +12,8 @@ import { pastePlugin, withinBounds } from "./plugins.ts";
 import { SecretFacts } from "./secretFacts.ts";
 import { history, isHistoryTransaction, redo, redoDepth, undo, undoDepth } from "@tiptap/pm/history";
 import { Fragment } from "@tiptap/pm/model";
-import { addSecret, afterCursor, canMakeSecret, DELETES_SECRET, deleteSecret, keepsSecrets, linkHandles, makeSecret, renewLinks, restoreSecret, roomForSecret, secretRulesPlugin, secretsIn, touchedBlocks } from "./secrets.ts";
+import { addSecret, afterCursor, canMakeSecret, DELETES_SECRET, deleteSecret, keepsSecrets, linkHandles, makeSecret, renewLinks, restoreSecret, roomForSecret, secretRulesPlugin, secretsIn, touchedBlocks, type Returned } from "./secrets.ts";
+import type { Transaction } from "@tiptap/pm/state";
 
 /*
  * Secrets in a DM's editor (docs/design/m4-audiences.md, section 5.9,
@@ -122,7 +123,7 @@ test("an undo that would hold a secret's ID twice does not happen, and a step th
 
 test("a step the rule refuses for taking a secret away says so once, as typing over a selection that holds one or Ctrl+A then Delete, while Delete secret, an undo and a step holding an ID twice say nothing", () => {
   let refused = 0;
-  const s = EditorState.create({ doc: doc(p("a"), secret(S1, p("hidden")), p("b")), plugins: [history(), secretRulesPlugin(() => refused++)] });
+  const s = EditorState.create({ doc: doc(p("a"), secret(S1, p("hidden")), p("b")), plugins: [history(), secretRulesPlugin({ refused: () => refused++ })] });
   const typedOver = s.tr.insertText("x", 1, s.doc.content.size - 1);
   assert.equal(s.applyTransaction(typedOver).transactions.length, 0);
   assert.equal(refused, 1, "typing over it");
@@ -322,4 +323,79 @@ test("a deleted secret names each link handle it held once, in order, wherever i
   const content = [{ type: "paragraph", content: [mention(H1), { type: "text", text: " and " }, mention(H2)] }, list("x"), { type: "paragraph", content: [mention(H1)] }];
   assert.deepEqual(linkHandles(content), [H1, H2]);
   assert.deepEqual(linkHandles([p("no links")]), []);
+});
+
+/** A history-keeping editor state under the rule, whose new IDs count up, and the secrets it brought back with their handles renewed. */
+function withHistory(node: ProseMirrorNode) {
+  let n = 0;
+  const returned: Returned[] = [];
+  let s = EditorState.create({ doc: node, plugins: [history(), secretRulesPlugin({ fresh: () => `00000000-0000-4000-8000-${String(++n).padStart(12, "0")}`, returned: (back) => returned.push(back) })] });
+  const apply = (tr: Transaction) => (s = s.apply(tr));
+  return { state: () => s, apply, run: (command: typeof undo) => command(s, apply), returned };
+}
+
+const mentionOf = (link: string) => ({ type: "pageMention", attrs: { link, text: "Saltmere" } });
+
+/** Pressing on, either way, never brings the deleted ID back, never holds an ID twice, and never sticks. */
+function pressesOn(h: ReturnType<typeof withHistory>, deleted: string): void {
+  for (const command of [undo, undo, redo, redo, undo, redo]) {
+    const depth = command === undo ? undoDepth : redoDepth;
+    const was = depth(h.state());
+    if (command(h.state(), h.apply)) assert.ok(depth(h.state()) < was, "a press moves past its step");
+    const ids = secretsIn(h.state().doc);
+    assert.ok(!ids.includes(deleted), "the old ID stays deleted");
+    assert.equal(new Set(ids).size, ids.length);
+  }
+}
+
+test("a redo that brings back a secret Delete secret took since brings it back as a new secret, only you, under a new ID with its links under new handles, as its own Undo would (B2-FABLE-10, first case)", () => {
+  const h = withHistory(doc(p("start")));
+  // A paste of three blocks, the middle one holding a link. Make secret on it, then Ctrl+Z keeps the secret alone.
+  const end = h.state().doc.content.size;
+  const pasted = [p("A"), { type: "paragraph", content: [{ type: "text", text: "B " }, mentionOf(H1)] }, p("C")].map((b) => editorSchema.nodeFromJSON(b));
+  h.apply(h.state().tr.replace(end, end, new Slice(Fragment.from(pasted), 0, 0)).setTime(5_000));
+  const b = inside(h.state().doc, 2);
+  h.apply(h.state().tr.setSelection(TextSelection.create(h.state().doc, b, b + 1)));
+  h.apply(makeSecret(h.state(), S1)!);
+  assert.equal(h.run(undo), true);
+  assert.deepEqual(secretsIn(h.state().doc), [S1]);
+  // Delete secret, then redo: the paste comes back, and with it the secret's blocks, under a new ID.
+  h.apply(deleteSecret(h.state(), S1)!.tr);
+  assert.deepEqual(secretsIn(h.state().doc), []);
+  assert.equal(h.run(redo), true);
+  const back = secretsIn(h.state().doc);
+  assert.equal(back.length, 1);
+  assert.notEqual(back[0], S1, "the old ID, which a save may have deleted, never comes back");
+  const node = h.state().doc.content.content.find((n) => n.type.name === "secret")!;
+  assert.equal(node.textContent, "B ", "the block's text, its mention beside it");
+  const handles = linkHandles(node.content.toJSON());
+  assert.equal(handles.length, 1);
+  assert.notEqual(handles[0], H1);
+  assert.deepEqual(h.returned, [{ ids: new Map([[S1, back[0]!]]), renewed: new Map([[H1, handles[0]!]]) }], "the editor hears the new ID and handle, to name the link's target and drop the deleted line");
+  assert.equal(checkDocument(h.state().doc.toJSON()).ok, true);
+  pressesOn(h, S1);
+});
+
+test("an undo of a drag that moved a secret, after Delete secret took it, brings it back as a new secret too, and an undo that brings none back renews nothing (B2-FABLE-10, second case)", () => {
+  const h = withHistory(doc(secret(S1, { type: "paragraph", content: [mentionOf(H1)] }), p("a"), p("b")));
+  const node = h.state().doc.child(0);
+  const moved = h.state().tr.delete(0, node.nodeSize);
+  moved.insert(moved.doc.content.size, node);
+  h.apply(moved.setTime(5_000));
+  assert.deepEqual(secretsIn(h.state().doc), [S1]);
+  h.apply(deleteSecret(h.state(), S1)!.tr);
+  assert.equal(h.run(undo), true);
+  const back = secretsIn(h.state().doc);
+  assert.equal(back.length, 1);
+  assert.notEqual(back[0], S1);
+  assert.deepEqual([...(h.returned[0]?.ids ?? [])], [[S1, back[0]]]);
+  assert.notEqual(linkHandles(h.state().doc.toJSON())[0], H1);
+  pressesOn(h, S1);
+  // An undo and a redo of plain text bring back no secret, and renew none.
+  const plain = withHistory(doc(p("a"), secret(S1, p("x"))));
+  plain.apply(plain.state().tr.insertText("b", 2).setTime(1_000));
+  assert.equal(plain.run(undo), true);
+  assert.equal(plain.run(redo), true);
+  assert.deepEqual(secretsIn(plain.state().doc), [S1]);
+  assert.deepEqual(plain.returned, []);
 });

@@ -55,7 +55,7 @@ import { SlashMenu, SlashStore } from "./slash.ts";
 import { SlashMenuView } from "./SlashMenuView.tsx";
 import { SecretFacts } from "./secretFacts.ts";
 import { secretExtension } from "./secretNode.tsx";
-import { addSecret, afterCursor, linkHandles, makeSecret, restoreSecret, roomForSecret, runDeleteSecret, SecretRules, type RemovedSecret } from "./secrets.ts";
+import { addSecret, afterCursor, linkHandles, makeSecret, restoreSecret, roomForSecret, runDeleteSecret, SecretRules, type RemovedSecret, type Returned } from "./secrets.ts";
 
 /*
  * A page's body (docs/design/m3-pages.md, sections 5.4 and 5.5, Appendix
@@ -916,7 +916,7 @@ const keepFocus = (event: { preventDefault: () => void }) => event.preventDefaul
 type LinkBack = { pageId: string; target: ShownTarget | null };
 
 /** What **Delete secret** took away, for its **Undo**: the secret, and its links' targets when it went. */
-type Deleted = { secret: RemovedSecret; targets: Map<string, LinkBack> };
+type Deleted = { id: string; secret: RemovedSecret; targets: Map<string, LinkBack> };
 
 /**
  * What an editor needs of a page's secrets (docs/design/m4-audiences.md,
@@ -1035,6 +1035,8 @@ function EditorSurface({
   imagesRef.current = images;
   // A secret Delete secret took away, for its Undo, until that or another deletion (Appendix C: "Secret deleted.").
   const [removed, setRemoved] = useState<Deleted | null>(null);
+  const removedRef = useRef(removed);
+  removedRef.current = removed;
   const secretsRef = useRef(secrets);
   secretsRef.current = secrets;
   const editorRef = useRef<Editor | null>(null);
@@ -1107,7 +1109,7 @@ function EditorSurface({
               if (pageId !== null) targets.set(handle, { pageId, target: view.resolve(handle) });
             }
             secretsRef.current.deletes.add(id);
-            setRemoved({ secret, targets });
+            setRemoved({ id, secret, targets });
           },
           (tr) => e.view.dispatch(tr),
         );
@@ -1128,6 +1130,19 @@ function EditorSurface({
         e.view.dispatch(back.tr);
         setRemoved(null);
       },
+      // Ctrl+Z or redo brought back secrets Delete secret took, as new ones (B2-FABLE-10). Their links are new links,
+      // named as Undo names them, from the page's map or from the deletion's own record, and the line whose Undo would
+      // bring a second copy goes.
+      returned: ({ ids, renewed }: Returned) => {
+        const view = linksRef.current.view;
+        const line = removedRef.current;
+        for (const [old, handle] of renewed) {
+          const pageId = view.pageOf(old);
+          const was = pageId !== null ? { pageId, target: view.resolve(old) } : line?.targets.get(old);
+          if (was !== undefined) view.made(handle, was.pageId, was.target);
+        }
+        if (line !== null && ids.has(line.id)) setRemoved(null);
+      },
     };
   }, []);
   const secretView = useMemo(() => secretExtension({ facts: secrets.facts, remove: (id) => secretSteps.remove(id) }), []);
@@ -1142,7 +1157,7 @@ function EditorSurface({
         ...linkKit,
         imageExtension(kit.deps),
         secretView,
-        SecretRules.configure({ refused: () => setSaid(EDITOR_WORDS.secretStays) }),
+        SecretRules.configure({ refused: () => setSaid(EDITOR_WORDS.secretStays), returned: (back) => secretSteps.returned(back) }),
         ImageAdding,
         HoardEditor.configure({ onNote: (words: string | null) => setSaid(words), images: kit.editorImages, links: links.view }),
         SlashMenu.configure({
