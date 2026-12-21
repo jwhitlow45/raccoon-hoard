@@ -106,6 +106,18 @@ export function bodyHandles(doc: unknown): string[] {
   return [...seen];
 }
 
+/** Whether a handle of the document names a mention and a page link both, which no save takes (`MIXED_HANDLE` in check.ts). */
+export function mixedHandles(doc: unknown): boolean {
+  const kinds = new Map<string, BlockLink["kind"]>();
+  for (const block of linkBlocks(doc)) {
+    for (const link of block.links) {
+      if ((kinds.get(link.handle) ?? link.kind) !== link.kind) return true;
+      kinds.set(link.handle, link.kind);
+    }
+  }
+  return false;
+}
+
 /**
  * The handles of `handles` a mention of the body holds. No client turns a
  * refused mention into text, since its label is the server's

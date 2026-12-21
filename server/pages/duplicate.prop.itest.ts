@@ -75,10 +75,11 @@ const pageShape = fc.record({
 const rowShape = fc.oneof(fc.nat({ max: 5 }), fc.constant("gone" as const), fc.constant("none" as const));
 
 const HANDLES = 6;
+// The first half of the handles are mentions' and the rest page links', as no handle is both (M4C3-ASTRA-11).
 const itemShape = fc.oneof(
   fc.record({ kind: fc.constant("text" as const), words: fc.constantFrom("Met", "the keeper.", "Then", "by the docks", "Dr. Vell said so!", "and") }),
-  fc.record({ kind: fc.constant("mention" as const), handle: fc.nat({ max: HANDLES - 1 }), label: fc.constantFrom("Mira", "The Docks", "Saltmere") }),
-  fc.record({ kind: fc.constant("link" as const), handle: fc.nat({ max: HANDLES - 1 }), bold: fc.boolean() }),
+  fc.record({ kind: fc.constant("mention" as const), handle: fc.nat({ max: HANDLES / 2 - 1 }), label: fc.constantFrom("Mira", "The Docks", "Saltmere") }),
+  fc.record({ kind: fc.constant("link" as const), handle: fc.nat({ max: HANDLES / 2 - 1 }).map((h) => h + HANDLES / 2), bold: fc.boolean() }),
 );
 
 const caseShape = fc.record({

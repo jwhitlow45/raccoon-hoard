@@ -1280,16 +1280,40 @@ describe("labels a save sets", () => {
     assert.equal(byteLength(JSON.stringify((await stored(page.id)).body)), BODY_MAX_BYTES);
   });
 
-  test("a handle a public page link holds first and a secret's mention holds after stores a label, so its first save and the next both pass (M4C3-ASTRA-05, B3-FABLE-12)", async () => {
+  test("a handle a page link and a mention both name is refused, in the document sent and against a kept secret, and so is a page link under a mention's row, so Linked from keeps a typed link's words before and after a hide (M4C3-ASTRA-11, M4C3-ASTRA-05)", async () => {
     const t = await table();
     const mira = await made(t.dm, t.campaign, "Mira Vell");
     const page = await made(t.dm, t.campaign, "Notes", "lore");
+    for (const p of [mira, page]) await share(t.dm, t.campaign, p.id);
+    const refusedAs = async (input: Save, error: string) => {
+      const res = await save(t.dm, t.campaign, page.id, input);
+      assert.equal(res.statusCode, 400, res.body);
+      assert.equal(res.json<{ error: string }>().error, error);
+    };
+    // One document naming a handle as a public page link and as a secret's mention.
     const [h, s] = [randomUUID(), randomUUID()];
-    const body = doc(paragraph(text("Ask "), text("her", pageLink(h)), text(".")), secret(s, paragraph(text("Only "), mention(h, "Mira Vell"), text(" knows."))));
-    await saved(t.dm, t.campaign, page.id, newSave(0, body, { [h]: mira.id }));
-    assert.deepEqual((await rows(page.id)).map((r) => [r.id, r.label]), [[h, "Mira Vell"]], "the row is a mention's, with its label");
-    const again = await save(t.dm, t.campaign, page.id, newSave(1, body));
-    assert.equal(again.statusCode, 200, again.body);
+    await refusedAs(newSave(0, doc(paragraph(text("Ask "), text("her", pageLink(h)), text(".")), secret(s, paragraph(text("Only "), mention(h, "Mira Vell"), text(" knows.")))), { [h]: mira.id }), "invalid_body");
+    assert.deepEqual(await rows(page.id), [], "nothing is stored");
+    // A typed link and a mention under handles of their own are stored, the link's row with no label.
+    const [l, m] = [randomUUID(), randomUUID()];
+    const body = doc(paragraph(text("Ask "), text("her", pageLink(l)), text(".")), secret(s, paragraph(text("Only "), mention(m, "Mira Vell"), text(" knows."))));
+    await saved(t.dm, t.campaign, page.id, newSave(0, body, { [l]: mira.id, [m]: mira.id }));
+    assert.deepEqual(new Map((await rows(page.id)).map((r) => [r.id, r.label])), new Map([[l, null], [m, "Mira Vell"]]));
+    // The secret kept from its stored body, and its mention's handle sent as a public page link.
+    await refusedAs(newSave(1, doc(paragraph(text("Ask "), text("her", pageLink(m)), text(".")))), "invalid_body");
+    // A page link under the row of a mention the save leaves out, whose label says it is a mention's.
+    const [p2, q] = [randomUUID(), randomUUID()];
+    const other = await made(t.dm, t.campaign, "Ledger", "lore");
+    await saved(t.dm, t.campaign, other.id, newSave(0, doc(paragraph(text("Ask "), mention(q, "Mira Vell"), text("."))), { [q]: mira.id }));
+    const reused = await save(t.dm, t.campaign, other.id, newSave(1, doc(paragraph(text("Ask "), text("her", pageLink(q)), text(" "), mention(p2, "Mira Vell"))), { [p2]: mira.id }));
+    assert.equal(reused.statusCode, 400, reused.body);
+    assert.deepEqual(reused.json<{ error: string; links: string[] }>().links, [q]);
+    // Linked from keeps the typed words of the page link, before and after a hide, for every reader.
+    const words = async (who: Who) => (await linkedFrom(who, t.campaign, mira.id)).filter((x) => x.pageId === page.id).map((x) => [x.sentence, x.sentence.slice(x.at, x.at + x.length)]);
+    assert.deepEqual(await words(t.bree), [["Ask her.", "her"]]);
+    await written(t.dm, t.campaign, mira.id, { alias: ALIAS });
+    assert.deepEqual(await words(t.bree), [["Ask her.", "her"]]);
+    assert.ok((await words(t.dm)).some(([sentence, own]) => sentence === "Ask her." && own === "her"), JSON.stringify(await words(t.dm)));
   });
 
   test("a forged label stores the server's, a new mention picked by a page-wide Other name stores that name, and one whose text matches none stores the title (D-261206-46, D-261206-49)", async () => {

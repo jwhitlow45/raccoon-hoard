@@ -13,6 +13,7 @@ import { bodyHandles, linkBlocks, unlinkHandles } from "./handles.ts";
 const A = "5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f";
 const B = "0e6f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b";
 const C = "c1d2e3f4-a5b6-4c7d-9e8f-0a1b2c3d4e5f";
+const D = "6c1f8f3d-2e4b-4d9f-8a32-8b7c6d5e4f30";
 const doc = (...content: unknown[]) => ({ type: "doc", content });
 const p = (...content: unknown[]) => ({ type: "paragraph", content });
 const text = (t: string, ...marks: unknown[]) => (marks.length > 0 ? { type: "text", text: t, marks } : { type: "text", text: t });
@@ -58,13 +59,13 @@ test("the same page link split by another link is two links, and a page link on 
 });
 
 test("refused links become plain text with their other marks, the line names each once, and the body still passes the check", () => {
-  const body = doc(p(text("Ask "), mention(A, "Mira Vell", [{ type: "bold" }]), text(" at "), text("the docks", pageLink(B), { type: "italic" }), text(" and "), mention(C, "Corin"), text(" and "), mention(A, "Mira Vell"), text(" of "), text("Saltmere", pageLink(C))));
+  const body = doc(p(text("Ask "), mention(A, "Mira Vell", [{ type: "bold" }]), text(" at "), text("the docks", pageLink(B), { type: "italic" }), text(" and "), mention(C, "Corin"), text(" and "), mention(A, "Mira Vell"), text(" of "), text("Saltmere", pageLink(D))));
   const { doc: after, words } = unlinkHandles(body, new Set([A, B]));
   assert.deepEqual(words, ["Mira Vell", "the docks"]);
-  assert.deepEqual(after, doc(p(text("Ask "), text("Mira Vell", { type: "bold" }), text(" at "), text("the docks", { type: "italic" }), text(" and "), mention(C, "Corin"), text(" and "), text("Mira Vell"), text(" of "), text("Saltmere", pageLink(C)))));
+  assert.deepEqual(after, doc(p(text("Ask "), text("Mira Vell", { type: "bold" }), text(" at "), text("the docks", { type: "italic" }), text(" and "), mention(C, "Corin"), text(" and "), text("Mira Vell"), text(" of "), text("Saltmere", pageLink(D)))));
   const checked = checkBody(after);
   assert.ok(checked.ok);
-  assert.deepEqual(bodyHandles(checked.doc), [C]);
+  assert.deepEqual(bodyHandles(checked.doc), [C, D]);
   // Nothing refused, nothing changed.
   assert.deepEqual(unlinkHandles(body, new Set()), { doc: body, words: [] });
 });

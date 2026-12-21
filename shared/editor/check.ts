@@ -75,6 +75,16 @@ type Walked = { ok: true; nodes: Plain[]; marks: Plain[]; secrets: unknown[] } |
 const TOO_MANY_SECRETS = "too many secrets";
 
 /**
+ * Why a document fails whose handle names a mention and a page link both.
+ * No editor step makes one: a link made or pasted takes a new handle, and a
+ * copy dragged copies each node and mark as it is. A row's label says its
+ * handle is a mention's, which **Linked from** reads to set the name in
+ * its sentence, so a page link's typed words sharing that row would be
+ * replaced (docs/design/m4-audiences.md, section 5.11, M4C3-ASTRA-11).
+ */
+export const MIXED_HANDLE = "a handle names a mention and a page link";
+
+/**
  * Step 1, without recursion. A node is the document or an object in a
  * node's `content`, a mark an object in a node's `marks`. Only these two
  * arrays nest nodes and marks, so an object anywhere else is checked for
@@ -92,6 +102,8 @@ function walk(doc: unknown, secrets: boolean): Walked {
   const nodes: Plain[] = [];
   const marks: Plain[] = [];
   const handles = new Set<string>();
+  // Each handle's kind, a mention's node or a page link's mark, since one handle is never both (M4C3-ASTRA-11).
+  const kinds = new Map<string, "mention" | "pageLink">();
   const ids: unknown[] = [];
   const partNodes: number[] = [0];
   let images = 0;
@@ -131,6 +143,11 @@ function walk(doc: unknown, secrets: boolean): Walked {
     if ((nodeDepth >= 0 || nodeDepth === -2) && isPlain(value.attrs) && typeof value.attrs.link === "string") {
       handles.add(value.attrs.link);
       if (handles.size > BODY_MAX_HANDLES) return { ok: false, why: "too many links" };
+      if (value.type === "pageMention" || value.type === "pageLink") {
+        const kind = value.type === "pageMention" ? "mention" : "pageLink";
+        if ((kinds.get(value.attrs.link) ?? kind) !== kind) return { ok: false, why: MIXED_HANDLE };
+        kinds.set(value.attrs.link, kind);
+      }
     }
     for (const [key, item] of Object.entries(value)) {
       if (!storable(key)) return { ok: false, why: "a key jsonb cannot store" };

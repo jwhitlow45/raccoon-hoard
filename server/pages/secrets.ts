@@ -1,7 +1,7 @@
 import * as Y from "yjs";
 import { prosemirrorJSONToYXmlFragment } from "y-prosemirror";
 import { BODY_MAX_BYTES, BODY_MAX_HANDLES, BODY_MAX_IMAGES, byteLength, DOCUMENT_MAX_BYTES, SECRET_MAX_BYTES, SECRETS_MAX, type BodyJson, type CheckedSecret } from "#shared/editor/check.ts";
-import { bodyHandles } from "#shared/editor/handles.ts";
+import { bodyHandles, mixedHandles } from "#shared/editor/handles.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
 import { spliceDocument } from "#shared/editor/secrets.ts";
 import { HttpError } from "../auth/http.ts";
@@ -172,7 +172,8 @@ export function checkState(plan: Pick<SecretPlan, "body" | "secrets">): void {
   const doc = stateDocument(plan);
   const bytes = byteLength(JSON.stringify(doc));
   if (bytes > DOCUMENT_MAX_BYTES) throw new HttpError(400, "page_too_big", { extra: { bytes, max: DOCUMENT_MAX_BYTES, part: "document" } });
-  if (bodyHandles(doc).length > BODY_MAX_HANDLES || imageNodes(doc) > BODY_MAX_IMAGES) throw new HttpError(400, "invalid_body", { extra: { field: "doc" } });
+  // A kept secret's stored mention and a page link the document sends under one handle are refused too (M4C3-ASTRA-11).
+  if (bodyHandles(doc).length > BODY_MAX_HANDLES || imageNodes(doc) > BODY_MAX_IMAGES || mixedHandles(doc)) throw new HttpError(400, "invalid_body", { extra: { field: "doc" } });
 }
 
 /** A source of a document's links and images: the public body's blocks, null, or a secret by its ID, and its blocks. */

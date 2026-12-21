@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BODY_MAX_BYTES, BODY_MAX_DEPTH, BODY_MAX_NODES, checkBody, tableGridFits } from "./check.ts";
+import { BODY_MAX_BYTES, BODY_MAX_DEPTH, BODY_MAX_NODES, checkBody, checkDocument, tableGridFits } from "./check.ts";
 import { autoLinks, isStoredHref, linkProblem, outsideHref } from "./links.ts";
 import { markdownBlocks } from "./markdown.ts";
 
@@ -212,10 +212,21 @@ test("an image holds its ID and a description of one line, as docs/design/m4b-im
 
 test("a body holds at most 500 distinct handles, mentions' and page links' together, and a handle used twice counts once", () => {
   const handle = (i: number) => `${i.toString(16).padStart(8, "0")}-0000-4000-8000-000000000000`;
-  const body = (n: number, twice = false) => doc(p(...Array.from({ length: n }, (_, i) => (i % 2 === 0 ? { type: "pageMention", attrs: { link: handle(twice ? 0 : i), text: "M" } } : text(`l${i}`, [{ type: "pageLink", attrs: { link: handle(twice ? 0 : i) } }])))));
+  const body = (n: number, twice = false) => doc(p(...Array.from({ length: n }, (_, i) => (i % 2 === 0 ? { type: "pageMention", attrs: { link: handle(twice ? 0 : i), text: "M" } } : text(`l${i}`, [{ type: "pageLink", attrs: { link: handle(twice ? 1 : i) } }])))));
   assert.ok(checkBody(body(500)).ok);
   refused(body(501), /too many links/);
   assert.ok(checkBody(body(600, true)).ok);
+});
+
+test("a handle a mention and a page link both name is refused, in a body and across a document's secrets (M4C3-ASTRA-11)", () => {
+  const h = "5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f";
+  const mixed = doc(p(text("Ask "), text("her", [{ type: "pageLink", attrs: { link: h } }]), text(" or "), { type: "pageMention", attrs: { link: h, text: "Mira Vell" } }));
+  refused(mixed, /a handle names a mention and a page link/);
+  const across = doc(p(text("her", [{ type: "pageLink", attrs: { link: h } }])), { type: "secret", attrs: { id: "0e6f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b" }, content: [p({ type: "pageMention", attrs: { link: h, text: "Mira Vell" } })] });
+  const checked = checkDocument(across);
+  assert.ok(!checked.ok && checked.problem === "invalid" && /a handle names a mention and a page link/.test(checked.why), JSON.stringify(checked));
+  // A mention inside a page link's run keeps its own handle, as the editor makes one.
+  assert.ok(checkBody(doc(p(text("the ", [{ type: "pageLink", attrs: { link: h } }]), { type: "pageMention", attrs: { link: "c1d2e3f4-a5b6-4c7d-9e8f-0a1b2c3d4e5f", text: "Mira Vell" }, marks: [{ type: "pageLink", attrs: { link: h } }] }))).ok);
 });
 
 test("a tab stays in text, as do four-byte characters and right-to-left text", () => {

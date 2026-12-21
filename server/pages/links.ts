@@ -166,6 +166,9 @@ export async function planLabels(tx: Queryable, campaignId: string, rows: readon
         const known = fresh.get(link.handle);
         const row = byHandle.get(link.handle);
         if (link.kind === "pageLink") {
+          // A body row with a label is a mention's, whose sentence **Linked from** sets the name in, so a page link
+          // whose typed words would take that row is refused as a mention with no label is (M4C3-ASTRA-11).
+          if (row?.part === "body" && row.label !== null) refused.add(link.handle);
           const target = row === undefined && known === undefined && Object.hasOwn(newLinks, link.handle) ? newLinks[link.handle] : undefined;
           if (target !== undefined) fresh.set(link.handle, { target: target.toLowerCase(), sent: null });
           continue;
@@ -175,11 +178,8 @@ export async function planLabels(tx: Queryable, campaignId: string, rows: readon
           else labels.set(link.handle, row.label);
           continue;
         }
-        if (known !== undefined) {
-          // A handle held by a page link and a mention is a mention, which takes a label.
-          if (known.sent === null) fresh.set(link.handle, { ...known, sent: block.text.slice(link.from, link.to) });
-          continue;
-        }
+        // A mention met again keeps the text of its first place. No handle is a page link's too (`MIXED_HANDLE`).
+        if (known !== undefined) continue;
         const target = Object.hasOwn(newLinks, link.handle) ? newLinks[link.handle] : undefined;
         if (target === undefined) refused.add(link.handle);
         else fresh.set(link.handle, { target: target.toLowerCase(), sent: block.text.slice(link.from, link.to) });
@@ -235,16 +235,14 @@ export async function planLinks(
   const fields = rows.filter((r) => r.part !== "body");
   const links = documentSentences(sources);
   const inBody = new Set(links.map((l) => l.handle));
-  // A handle a page link and a mention both hold is a mention, which takes a label, wherever the mention stands: the
-  // sentence is its first place's, a page link's words included (M4C3-ASTRA-05, B3-FABLE-12).
-  const mentioned = new Set(sources.flatMap((s) => linkBlocks(s.doc).flatMap((b) => b.links.filter((l) => l.kind === "mention").map((l) => l.handle))));
   const live: Array<{ handle: string; words: string; full: Sentence; marks: Mark[]; secret: string | null; kind: "keep" | "reattach" | "insert"; target?: string; label: string | null }> = [];
   for (const link of links) {
     const row = byHandle.get(link.handle);
     if (row === undefined) {
       const sent = link.secret === null || !held.kept.has(link.secret);
       const target = sent && Object.hasOwn(newLinks, link.handle) ? newLinks[link.handle] : undefined;
-      const label = mentioned.has(link.handle) ? (given?.labels.get(link.handle) ?? null) : null;
+      // A mention's new row stores its label, and a page link's none. No handle is both (`MIXED_HANDLE`, M4C3-ASTRA-11).
+      const label = link.kind === "mention" ? (given?.labels.get(link.handle) ?? null) : null;
       if (target !== undefined) live.push({ ...link, kind: "insert", target: target.toLowerCase(), label });
       continue;
     }

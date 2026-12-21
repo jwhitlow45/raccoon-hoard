@@ -210,26 +210,34 @@ test("a page holds 100 secrets at most, and no step adds a 101st", () => {
 });
 
 test("Delete secret leaves an empty paragraph when it was the page's only block, and Undo brings it back under a new ID with new handles", () => {
+  // A mention and a page link, each under a handle of its own, as no handle is both (M4C3-ASTRA-11).
+  const H3 = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
   const mention = { type: "pageMention", attrs: { link: H1, text: "Mira" } };
-  const only = state(doc(secret(S1, { type: "paragraph", content: [mention, { type: "text", text: " knows", marks: [{ type: "pageLink", attrs: { link: H1 } }] }] })));
+  const only = state(doc(secret(S1, { type: "paragraph", content: [mention, { type: "text", text: " knows", marks: [{ type: "pageLink", attrs: { link: H3 } }] }] })));
   const deleted = deleteSecret(only, S1)!;
   const left = only.apply(deleted.tr);
   assert.deepEqual(left.doc.toJSON(), { type: "doc", content: [{ type: "paragraph" }] });
   assert.equal(deleted.removed.index, 0);
-  const back = restoreSecret(left, deleted.removed, NEW, () => "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")!;
+  let n = 0;
+  const back = restoreSecret(left, deleted.removed, NEW, () => `bbbbbbbb-bbbb-4bbb-8bbb-${String(++n).padStart(12, "0")}`)!;
   assert.equal(back.tr.getMeta("addToHistory"), false);
   const restored = left.apply(back.tr);
   assert.deepEqual(secretsIn(restored.doc), [NEW]);
-  assert.deepEqual([...back.renewed], [[H1, "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"]]);
+  assert.deepEqual([...back.renewed], [
+    [H1, "bbbbbbbb-bbbb-4bbb-8bbb-000000000001"],
+    [H3, "bbbbbbbb-bbbb-4bbb-8bbb-000000000002"],
+  ]);
   const json = JSON.stringify(restored.doc.toJSON());
-  assert.ok(!json.includes(H1), "no old handle comes back");
+  assert.ok(!json.includes(H1) && !json.includes(H3), "no old handle comes back");
   assert.equal(restored.doc.child(0).type.name, "secret", "at its place");
   assert.equal(checkDocument(restored.doc.toJSON()).ok, true);
   assert.equal(deleteSecret(only, S2), null);
 });
 
-test("Undo of Delete secret brings a mention whose target the editor cannot name back as its text, and a page link under its handle stays a link (B2-FABLE-12)", () => {
+test("Undo of Delete secret brings a mention whose target the editor cannot name back as its text, and a page link beside it stays a link (B2-FABLE-12)", () => {
   const H2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  // The page link's own handle, as no handle is a mention's and a page link's both (M4C3-ASTRA-11).
+  const H3 = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
   const bold = [{ type: "bold" }];
   const blocks = [
     {
@@ -238,7 +246,7 @@ test("Undo of Delete secret brings a mention whose target the editor cannot name
         { type: "pageMention", attrs: { link: H1, text: "Mira" } },
         { type: "text", text: " met " },
         { type: "pageMention", attrs: { link: H2, text: "Gone" }, marks: bold },
-        { type: "text", text: " here", marks: [{ type: "pageLink", attrs: { link: H2 } }] },
+        { type: "text", text: " here", marks: [{ type: "pageLink", attrs: { link: H3 } }] },
       ],
     },
   ];
@@ -246,10 +254,11 @@ test("Undo of Delete secret brings a mention whose target the editor cannot name
   let n = 0;
   const back = restoreSecret(left, { index: 1, content: blocks }, NEW, () => `00000000-0000-4000-8000-${String(++n).padStart(12, "0")}`, (old) => old === H1)!;
   const restored = left.apply(back.tr);
-  const [h1, h2] = ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"];
+  const [h1, h2, h3] = ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000003"];
   assert.deepEqual([...back.renewed], [
     [H1, h1],
     [H2, h2],
+    [H3, h3],
   ]);
   assert.deepEqual(JSON.parse(JSON.stringify(restored.doc.child(1).toJSON())), {
     type: "secret",
@@ -261,7 +270,7 @@ test("Undo of Delete secret brings a mention whose target the editor cannot name
           { type: "pageMention", attrs: { link: h1, text: "Mira" } },
           { type: "text", text: " met " },
           { type: "text", text: "Gone", marks: bold },
-          { type: "text", text: " here", marks: [{ type: "pageLink", attrs: { link: h2 } }] },
+          { type: "text", text: " here", marks: [{ type: "pageLink", attrs: { link: h3 } }] },
         ],
       },
     ],

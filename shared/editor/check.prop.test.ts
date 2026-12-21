@@ -19,14 +19,19 @@ type Json = { type: string; attrs?: Record<string, unknown>; content?: Json[]; m
 const CHARS = ["a", "Z", " ", "\t", "é", "é", "\u{1F600}", "ß", "א", "東", "'", "’", "*", "<", "&", " ", " "];
 const textString = fc.array(fc.constantFrom(...CHARS), { minLength: 1, maxLength: 12 }).map((parts) => parts.join(""));
 const HREFS = ["https://example.com/", "https://example.com/a?b=c#d", "mailto:mira@example.com", "https://xn--caf-dma.example/"];
-/** A link handle, a UUID version 4 in lower case, from a few, so a body holds some twice. */
-const handle = fc.constantFrom("5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f", "0e6f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b", "c1d2e3f4-a5b6-4c7d-9e8f-0a1b2c3d4e5f");
-const mark = fc.oneof(fc.constant({ type: "bold" }), fc.constant({ type: "italic" }), fc.constantFrom(...HREFS).map((href) => ({ type: "link", attrs: { href } })), handle.map((link) => ({ type: "pageLink", attrs: { link } })));
+/**
+ * A link handle, a UUID version 4 in lower case, from a few, so a body holds
+ * some twice: a page link's and a mention's from pools of their own, as no
+ * handle is both (M4C3-ASTRA-11).
+ */
+const linkHandle = fc.constantFrom("5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f", "0e6f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b", "c1d2e3f4-a5b6-4c7d-9e8f-0a1b2c3d4e5f");
+const mentionHandle = fc.constantFrom("6c1f8f3d-2e4b-4d9f-8a32-8b7c6d5e4f30", "1f7a2b3c-4d5e-4f6a-9b7c-8d9e0f1a2b3c", "d2e3f4a5-b6c7-4d8e-8f9a-1b2c3d4e5f6a");
+const mark = fc.oneof(fc.constant({ type: "bold" }), fc.constant({ type: "italic" }), fc.constantFrom(...HREFS).map((href) => ({ type: "link", attrs: { href } })), linkHandle.map((link) => ({ type: "pageLink", attrs: { link } })));
 // A page link excludes an outside link, so a text holds one of the two at most.
 const marks = fc.uniqueArray(mark, { maxLength: 3, selector: (m) => (m.type === "pageLink" ? "link" : m.type) });
 const textNode: fc.Arbitrary<Json> = fc.tuple(textString, marks).map(([text, m]) => (m.length > 0 ? { type: "text", text, marks: m } : { type: "text", text }));
 const mentionText = fc.array(fc.constantFrom(...CHARS.filter((c) => c !== "\t")), { minLength: 1, maxLength: 12 }).map((parts) => parts.join(""));
-const mention: fc.Arbitrary<Json> = fc.tuple(handle, mentionText, fc.uniqueArray(fc.constantFrom({ type: "bold" }, { type: "italic" }), { maxLength: 2, selector: (m) => m.type })).map(([link, text, m]) => ({ type: "pageMention", attrs: { link, text }, ...(m.length > 0 ? { marks: m } : {}) }));
+const mention: fc.Arbitrary<Json> = fc.tuple(mentionHandle, mentionText, fc.uniqueArray(fc.constantFrom({ type: "bold" }, { type: "italic" }), { maxLength: 2, selector: (m) => m.type })).map(([link, text, m]) => ({ type: "pageMention", attrs: { link, text }, ...(m.length > 0 ? { marks: m } : {}) }));
 const inline = fc.array(fc.oneof({ weight: 6, arbitrary: textNode }, { weight: 1, arbitrary: fc.constant<Json>({ type: "hardBreak" }) }, { weight: 1, arbitrary: mention }), { maxLength: 6 });
 const paragraph = inline.map((content): Json => (content.length > 0 ? { type: "paragraph", content } : { type: "paragraph" }));
 /** An image's ID, a UUID version 4 in lower case, from a few, so a body holds one image twice now and then. */
