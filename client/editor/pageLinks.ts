@@ -100,11 +100,17 @@ function mentionCover(cover: ListCover, type: PageType, address: (imageId: strin
 /** Draws a mention into its view: its target's title as a link with its cover and its Status mark, or its stored text. */
 function drawMention(dom: HTMLElement, node: ProseMirrorNode, view: LinkView, actions: LinkActions): void {
   dom.replaceChildren();
-  const target = view.resolve(String(node.attrs.link));
+  const handle = String(node.attrs.link);
+  const target = view.resolve(handle);
+  // The stored text and the target, which a copy of a selection inside the drawn name carries in its place, as the
+  // body drawn without the editor holds them, where the editor's own copy does not see it (`copyStored()`, B3-FABLE-22).
+  dom.setAttribute("data-text", view.storedText(handle, String(node.attrs.text ?? "")));
   if (target === null) {
+    dom.removeAttribute("data-hoard-page");
     dom.append(String(node.attrs.text ?? ""));
     return;
   }
+  dom.setAttribute("data-hoard-page", target.pageId);
   const mark = markOf(target.type, target.status);
   const link = document.createElement("a");
   link.className = "hoard-mention-link";
@@ -419,7 +425,9 @@ export function linkExtensions(deps: MenuDeps & { actions: LinkActions }) {
           tag: 'span[data-type="pageMention"]',
           getAttrs: (element: HTMLElement) => {
             const pageId = pastedTarget(element);
-            const text = mentionText(element.textContent ?? "");
+            // The stored text the span names first, as every copy Hoard makes holds, so a name drawn inside it that a
+            // copy missed never becomes the mention's text (M4C3-OPUS-12).
+            const text = mentionText(element.getAttribute("data-text") ?? element.textContent ?? "");
             if (pageId === null || text === null) return false;
             const link = crypto.randomUUID();
             view.made(link, pageId, null);

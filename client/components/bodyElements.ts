@@ -119,39 +119,142 @@ function mention(node: Json, key: string): ReactNode {
   return createElement("span", { key, className: "hoard-mention", "data-type": "pageMention", "data-hoard-page": target?.pageId, "data-text": text }, inner);
 }
 
-/** The elements a copy leaves out: words for a screen reader, as a Status mark's ", dead", and a link's Status icon. A link's mark attribute goes too. */
+/**
+ * An element that draws a live name where its page stores a text every
+ * reader of the page may read, which a copy or a drag of any part of it
+ * carries whole in place of the name drawn: a mention, in the body drawn
+ * without the editor and in the editor's view of it, and a pages field's
+ * entry in the panel. The name drawn can be a real name only this reader
+ * reads (docs/design/m4-audiences.md, section 5.11).
+ */
+const STORED = 'span[data-type="pageMention"][data-text]';
+
+/** The page's text, with the editor or without it, where a copy leaves out the words drawn for a screen reader and the Status icons. */
+const TEXTS = ".hoard-body, .hoard-editor";
+
+/** The elements a copy of the page's text leaves out: words for a screen reader, as a Status mark's ", dead", and a link's Status icon. A link's mark attribute goes too. */
 const NOT_COPIED = ".hoard-sr, .hoard-link-mark";
 
+/** What no copy holds, as the browser's own copy leaves out what it does not draw. */
+const NOT_DRAWN = "[hidden], script, style, template";
+
 /** Elements that stand apart from the next one as blocks in a copy's plain text. */
-const BLOCKS = new Set(["P", "H1", "H2", "H3", "LI", "BLOCKQUOTE", "TR", "UL", "OL", "TABLE", "HR", "DIV"]);
+const BLOCKS = new Set(["P", "H1", "H2", "H3", "H4", "H5", "H6", "LI", "BLOCKQUOTE", "TR", "UL", "OL", "TABLE", "HR", "DIV", "SECTION", "ASIDE", "HEADER", "FOOTER", "MAIN", "NAV", "FORM"]);
+
+/** The clipboard's HTML and plain text for a copy or a drag. */
+export type Clipped = { html: string; text: string };
+
+function elementOf(node: Node | null): Element | null {
+  if (node === null) return null;
+  return node.nodeType === 1 ? (node as Element) : node.parentElement;
+}
+
+/** The stored-text element `node` sits in, if any. */
+function storedAround(node: Node | null): Element | null {
+  return elementOf(node)?.closest(STORED) ?? null;
+}
 
 /**
- * A copy from a body drawn without the editor, as its `copy` event
- * handler (docs/design/m4-audiences.md, section 5.11, M4C3-OPUS-8): the
- * selection's HTML and plain text, each mention as its stored text in its
- * own span naming its target, as the editor's own copy holds it, and none
- * of the words drawn for a screen reader. The title drawn for a live
- * target can be a real name only this reader reads, and a Status in words
- * a value only they read, which a paste the editor cannot name would turn
- * into text every reader reads.
+ * The selection as the clipboard takes it from the page
+ * (docs/design/m4-audiences.md, section 5.11, M4C3-OPUS-8, M4C3-ASTRA-07,
+ * B3-FABLE-18): each range grown to hold whole every stored-text element
+ * an end of it falls inside, so a part of a drawn name, as a double-click
+ * on "Vell" selects, copies as the stored text, then each such element as
+ * its stored text in its own span naming its target, as the editor's own
+ * copy holds a mention, and in the page's text none of the words drawn for
+ * a screen reader. Everything else the selection holds stays as drawn.
+ * Null when the selection holds no stored-text element and none of the
+ * page's text, as the browser's own copy then holds no name drawn for it.
  */
-export function copyStored(event: { currentTarget: Element; clipboardData: DataTransfer; preventDefault(): void }): void {
-  const selection = event.currentTarget.ownerDocument.getSelection();
-  if (selection === null || selection.isCollapsed) return;
-  const holder = event.currentTarget.ownerDocument.createElement("div");
-  for (let i = 0; i < selection.rangeCount; i++) {
-    const range = selection.getRangeAt(i);
-    if (range.intersectsNode(event.currentTarget)) holder.append(range.cloneContents());
+export function storedSelection(doc: Document): Clipped | null {
+  const selection = doc.getSelection();
+  if (selection === null || selection.isCollapsed || selection.rangeCount === 0) return null;
+  const ranges = Array.from({ length: selection.rangeCount }, (_, i) => selection.getRangeAt(i));
+  const named = Array.from(doc.querySelectorAll(`${STORED}, ${TEXTS}`));
+  if (!ranges.some((range) => named.some((el) => range.intersectsNode(el)))) return null;
+  const holder = doc.createElement("div");
+  for (const range of ranges) {
+    const grown = range.cloneRange();
+    const start = storedAround(grown.startContainer);
+    if (start !== null) grown.setStartBefore(start);
+    const end = storedAround(grown.endContainer);
+    if (end !== null) grown.setEndAfter(end);
+    const part = doc.createElement("div");
+    part.append(grown.cloneContents());
+    // A range inside the page's text clones none of its element, so the whole of it is that text.
+    const inText = elementOf(grown.commonAncestorContainer)?.closest(TEXTS) != null;
+    storedParts(part, inText);
+    holder.append(...Array.from(part.childNodes));
   }
-  for (const gone of Array.from(holder.querySelectorAll(NOT_COPIED))) gone.remove();
-  for (const marked of Array.from(holder.querySelectorAll("[data-mark]"))) marked.removeAttribute("data-mark");
-  for (const span of Array.from(holder.querySelectorAll('span[data-type="pageMention"]'))) span.replaceChildren(span.getAttribute("data-text") ?? "");
+  return clipped(holder);
+}
+
+/** One stored-text element alone, as a drag of it carries it. */
+export function storedElement(element: Element): Clipped {
+  const holder = element.ownerDocument.createElement("div");
+  holder.append(element.cloneNode(true));
+  storedParts(holder, element.closest(TEXTS) !== null);
+  return clipped(holder);
+}
+
+/** Sets each stored-text element in `root` to its stored text and leaves the screen reader's words out of the page's text in it. */
+function storedParts(root: Element, inText: boolean): void {
+  for (const gone of Array.from(root.querySelectorAll(NOT_DRAWN))) gone.remove();
+  for (const text of inText ? [root] : Array.from(root.querySelectorAll(TEXTS))) {
+    for (const gone of Array.from(text.querySelectorAll(NOT_COPIED))) gone.remove();
+    for (const marked of Array.from(text.querySelectorAll("[data-mark]"))) marked.removeAttribute("data-mark");
+  }
+  // Each names its target on itself, where a paste reads it.
+  for (const span of Array.from(root.querySelectorAll(STORED))) span.replaceChildren(span.getAttribute("data-text") ?? "");
+}
+
+function clipped(holder: Element): Clipped {
   // Read out as XHTML, each element naming its namespace, which an HTML paste ignores.
   const serializer = new XMLSerializer();
   const html = Array.from(holder.childNodes, (node) => serializer.serializeToString(node).replaceAll(' xmlns="http://www.w3.org/1999/xhtml"', "")).join("");
-  event.clipboardData.setData("text/html", html);
-  event.clipboardData.setData("text/plain", plainText(holder));
+  return { html, text: plainText(holder) };
+}
+
+/**
+ * A copy anywhere in the app, as the document's `copy` listener
+ * (docs/design/m4-audiences.md, section 5.11, M4C3-OPUS-8, B3-FABLE-18):
+ * a selection holding a stored-text element or any of the page's text
+ * goes to the clipboard as `storedSelection()` gives it, from wherever it
+ * started, a Select all included. The editor's own copy, of a selection
+ * it holds, comes first and stands. One holding neither is the browser's.
+ */
+export function copyStored(event: { clipboardData: DataTransfer | null; defaultPrevented: boolean; preventDefault(): void }, doc: Document): void {
+  if (event.defaultPrevented || event.clipboardData === null) return;
+  const data = storedSelection(doc);
+  if (data === null) return;
+  event.clipboardData.setData("text/html", data.html);
+  event.clipboardData.setData("text/plain", data.text);
   event.preventDefault();
+}
+
+/**
+ * A drag anywhere in the app, as the document's `dragstart` listener
+ * (M4C3-OPUS-12): a selection dragged carries what a copy of it would,
+ * and a stored-text element dragged alone, as a mention's link or a pages
+ * field's entry, its stored text, with the link's address kept. The
+ * editor's own drags carry its stored text already (ProseMirror's
+ * `dragstart`).
+ */
+export function dragStored(event: { target: EventTarget | null; dataTransfer: DataTransfer | null; defaultPrevented: boolean }, doc: Document): void {
+  const transfer = event.dataTransfer;
+  if (event.defaultPrevented || transfer === null || !(event.target instanceof Node)) return;
+  const target = event.target;
+  if (elementOf(target)?.closest(".ProseMirror") != null) return;
+  const selection = doc.getSelection();
+  const inSelection = selection !== null && !selection.isCollapsed && Array.from({ length: selection.rangeCount }, (_, i) => selection.getRangeAt(i)).some((range) => range.intersectsNode(target));
+  const stored = storedAround(target);
+  const data = inSelection ? storedSelection(doc) : stored === null ? null : storedElement(stored);
+  if (data === null) return;
+  const address = transfer.getData("text/uri-list");
+  transfer.clearData();
+  if (address !== "") transfer.setData("text/uri-list", address);
+  transfer.setData("text/html", data.html);
+  transfer.setData("text/plain", data.text);
 }
 
 /** A copied fragment's words, a blank line between blocks and a line break for each hard break, as the editor's plain copy reads. */

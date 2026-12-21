@@ -55,8 +55,10 @@ const KEPT: ReadonlyMap<string, readonly string[]> = new Map<string, readonly st
   ["td", ["colspan", "rowspan", "colwidth"]],
   ["th", ["colspan", "rowspan", "colwidth"]],
   ["div", []],
-  // A mention or a page link copied from Hoard names its target, which the client's parse rule reads as a new handle (section 5.7).
-  ["span", ["data-type", "data-hoard-page"]],
+  // A mention or a page link copied from Hoard names its target, which the client's parse rule reads as a new handle
+  // (section 5.7), and a mention its stored text, which the rule takes as its text over any name drawn inside it
+  // (docs/design/m4-audiences.md, section 5.11, M4C3-OPUS-12).
+  ["span", ["data-type", "data-hoard-page", "data-text"]],
   // A picture keeps its description, its address and Hoard's own marks of an image copied in Hoard, its ID, campaign and
   // budget, and drops every other attribute, `srcset` among them (docs/design/m4b-images.md, section 5.6). The client's
   // parse rule reads each as a marker of an image to add, and nothing loads in the detached document it is parsed in.

@@ -593,6 +593,223 @@ describe("names in text a DM's editor turns into words", () => {
   });
 });
 
+/** What a copy or a drag put on the clipboard, and whether the app took it from the browser. */
+type Clipped = { html: string; text: string; prevented: boolean };
+type InText = { data: string; parentElement: InElement | null };
+type InElement = { dispatchEvent(e: unknown): boolean; querySelector(s: string): InElement | null; textContent: string | null };
+type InWindow = Dom & {
+  document: { createTreeWalker(root: unknown, what: number): { nextNode(): InText | null }; createRange(): { setStart(n: unknown, at: number): void; setEnd(n: unknown, at: number): void }; body: InElement };
+  getSelection(): { removeAllRanges(): void; addRange(range: unknown): void; selectAllChildren(n: unknown): void };
+  DragEvent: new (type: string, init: object) => { defaultPrevented: boolean };
+};
+
+/**
+ * Selects `part` of the first text in `root` holding `name`, both ends in
+ * that text, as a double-click on a word or a drag across the name leaves
+ * them, then copies it, or drags it from where it starts, as the browser
+ * delivers each.
+ */
+async function clipPart(root: Locator, name: string, part: string, how: "copy" | "drag"): Promise<Clipped> {
+  return root.evaluate(
+    (el, a) => {
+      const w = globalThis as unknown as InWindow;
+      const walker = w.document.createTreeWalker(el, 4);
+      let text: InText | null = null;
+      for (let n = walker.nextNode(); n !== null; n = walker.nextNode()) {
+        if (n.data.includes(a.name)) {
+          text = n;
+          break;
+        }
+      }
+      if (text === null || text.parentElement === null) throw new Error(`no text holds ${a.name}`);
+      const from = text.data.indexOf(a.name) + a.name.indexOf(a.part);
+      const range = w.document.createRange();
+      range.setStart(text, from);
+      range.setEnd(text, from + a.part.length);
+      const selection = w.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      const dt = new w.DataTransfer();
+      const event = a.how === "copy" ? new w.ClipboardEvent("copy", { clipboardData: dt, bubbles: true, cancelable: true }) : new w.DragEvent("dragstart", { dataTransfer: dt, bubbles: true, cancelable: true });
+      const went = text.parentElement.dispatchEvent(event);
+      return { html: dt.getData("text/html"), text: dt.getData("text/plain"), prevented: !went };
+    },
+    { name, part, how },
+  );
+}
+
+/** A drag of the link `link` with nothing selected, as the browser delivers it, with the link's own data on it first. */
+async function dragLink(link: Locator): Promise<Clipped & { address: string }> {
+  return link.evaluate((el) => {
+    const w = globalThis as unknown as InWindow;
+    w.getSelection().removeAllRanges();
+    const dt = new w.DataTransfer();
+    // What the browser puts on a link it drags: its address, and its words drawn.
+    dt.setData("text/uri-list", (el as unknown as { href: string }).href);
+    dt.setData("text/plain", el.textContent ?? "");
+    dt.setData("text/html", `<a>${el.textContent ?? ""}</a>`);
+    const went = el.dispatchEvent(new w.DragEvent("dragstart", { dataTransfer: dt, bubbles: true, cancelable: true }));
+    return { html: dt.getData("text/html"), text: dt.getData("text/plain"), address: dt.getData("text/uri-list"), prevented: !went };
+  });
+}
+
+/** **Select all** and a copy, as the browser delivers them from the page's own element. */
+async function copyAll(page: Page): Promise<Clipped> {
+  return page.evaluate(() => {
+    const w = globalThis as unknown as InWindow;
+    w.getSelection().selectAllChildren(w.document.body);
+    const dt = new w.DataTransfer();
+    const went = w.document.body.dispatchEvent(new w.ClipboardEvent("copy", { clipboardData: dt, bubbles: true, cancelable: true }));
+    return { html: dt.getData("text/html"), text: dt.getData("text/plain"), prevented: !went };
+  });
+}
+
+/**
+ * The text of the elements of class `name` in a copy's HTML, which the app
+ * writes as well-formed XHTML. Read here, as the page's Trusted Types
+ * policy refuses a parse of HTML from a string.
+ */
+function textOfClass(html: string, name: string): string {
+  const out: string[] = [];
+  const own = new RegExp(`class="(?:[^"]* )?${name}(?: [^"]*)?"`);
+  let depth = 0;
+  for (const m of html.matchAll(/<(\/?)([\w-]+)((?:[^>"]|"[^"]*")*?)(\/?)>|([^<]+)/g)) {
+    if (m[5] !== undefined) {
+      if (depth > 0) out.push(m[5]);
+    } else if (m[1] === "/") {
+      if (depth > 0) depth--;
+    } else if (m[4] !== "/") {
+      if (depth > 0) depth++;
+      else if (own.test(m[3] ?? "")) depth = 1;
+    }
+  }
+  return out.join("");
+}
+
+/** That a copy or a drag holds the stored text and none of the real name, part of it or the Status only the DMs read. */
+function holdsAlias(w: Awaited<ReturnType<typeof world>>, got: Clipped, what: string): void {
+  // A drag goes on with the data the app set, so only a copy is taken from the browser.
+  if (!what.includes("drag")) assert.ok(got.prevented, `${what}: the app took it from the browser`);
+  for (const held of [got.html, got.text]) {
+    assert.ok(held.includes(ALIAS), `${what}: ${held}`);
+    for (const part of [w.mira.title, "Mira", "Vel"]) assert.ok(!held.includes(part), `${what} holds ${part}: ${held}`);
+    assert.ok(!/dead/i.test(held), `${what}: ${held}`);
+  }
+}
+
+/**
+ * A copy or a drag of part of a name drawn live (M4C3-ASTRA-07,
+ * M4C3-OPUS-12, B3-FABLE-18, B3-FABLE-22): a selection with both ends
+ * inside a mention's drawn name, in the body drawn without the editor and
+ * in the editor's view, a drag of it or of the mention's link, a pages
+ * field's entry in the panel, and **Select all** from outside the page's
+ * text, each carrying the stored text and never the real name drawn.
+ */
+describe("a copy or a drag of a name drawn live", () => {
+  const size = LAPTOP;
+  const real = (w: Awaited<ReturnType<typeof world>>) => w.mira.title;
+
+  test("in the body drawn without the editor, a part of the name, the whole name, a drag of either or of the link, and Select all carry the stored text (M4C3-ASTRA-07, M4C3-OPUS-12, B3-FABLE-18)", async () => {
+    const w = await world(size);
+    // A typed page link to her too, whose Status mark the DM reads as Dead in words for a screen reader.
+    const [m, l] = [randomUUID(), randomUUID()];
+    const linked = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Ask " }, { type: "pageMention", attrs: { link: m, text: w.mira.title } }, { type: "text", text: " at dawn, by " }, { type: "text", text: "the harbor", marks: [{ type: "pageLink", attrs: { link: l } }] }, { type: "text", text: "." }] }] };
+    const { rows: revs } = await db.query<{ body_rev: number }>("select body_rev from pages where id = $1", [w.docks.id]);
+    await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.docks.id}/body`, { baseRev: revs[0]!.body_rev, saveId: randomUUID(), doc: linked, newLinks: { [m]: w.mira.id, [l]: w.mira.id } }));
+    await hidden(w);
+    const dm = await open(size, `/c/${w.id}/pages/${w.docks.id}`, w.dm);
+    try {
+      await dm.context.route("**/assets/PageEditor-*.js", (route) => route.abort());
+      await dm.page.reload();
+      const body = dm.page.locator(".hoard-body").first();
+      await body.locator(".hoard-mention-link", { hasText: real(w) }).waitFor();
+      for (const how of ["copy", "drag"] as const) {
+        holdsAlias(w, await clipPart(body, real(w), "Vel", how), `a ${how} of a part of a word`);
+        holdsAlias(w, await clipPart(body, real(w), real(w), how), `a ${how} of the whole name`);
+      }
+      const link = await dragLink(body.locator(".hoard-mention-link").first());
+      holdsAlias(w, link, "a drag of the link");
+      assert.ok(link.address.endsWith(`/pages/${w.mira.id}`), link.address);
+      assert.ok(link.html.includes(`data-hoard-page="${w.mira.id}"`), link.html);
+      const all = await copyAll(dm.page);
+      assert.ok(all.prevented, "Select all");
+      const text = textOfClass(all.html, "hoard-body");
+      assert.equal(text, `Ask ${ALIAS} at dawn, by the harbor.`);
+      assert.ok(all.text.includes(`Ask ${ALIAS} at dawn, by the harbor.`), all.text);
+      // What the selection holds outside the page's text stays as drawn.
+      assert.ok(all.text.includes(w.docks.title), all.text);
+    } finally {
+      await done(dm.context);
+    }
+  });
+
+  test("in the editor, a part of the name its view draws and Select all from outside the editor carry the stored text (B3-FABLE-22, B3-FABLE-18)", async () => {
+    const w = await world(size);
+    await hidden(w);
+    const dm = await open(size, `/c/${w.id}/pages/${w.docks.id}`, w.dm);
+    try {
+      await editorReady(dm.page);
+      const editor = editorOf(dm.page);
+      await editor.locator(".hoard-mention-link", { hasText: real(w) }).waitFor();
+      holdsAlias(w, await clipPart(editor, real(w), "Vel", "copy"), "a copy of a part of a word");
+      holdsAlias(w, await clipPart(editor, real(w), real(w), "copy"), "a copy of the whole name");
+      const all = await copyAll(dm.page);
+      assert.ok(all.prevented, "Select all");
+      const text = textOfClass(all.html, "hoard-editor");
+      assert.ok(text.includes(`Ask ${ALIAS} at dawn.`) && !text.includes(real(w)) && !/dead/i.test(text), text);
+    } finally {
+      await done(dm.context);
+    }
+  });
+
+  test("a pasted mention's span gives the mention the stored text it names, never the words drawn inside it (M4C3-OPUS-12)", async () => {
+    const w = await world(size);
+    await hidden(w);
+    const notes = await newPage(w.dm, w.id, "lore", "Notes");
+    await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${notes.id}/audience`, { audience: "party" }));
+    const into = await open(size, `/c/${w.id}/pages/${notes.id}`, w.dm);
+    try {
+      await editorReady(into.page);
+      await editorOf(into.page).focus();
+      // A span as a drag no listener saw would carry it from the body drawn without the editor: the name drawn, with its Status in words.
+      const drawn = `<span class="hoard-mention" data-type="pageMention" data-hoard-page="${w.mira.id}" data-text="${ALIAS}"><a class="hoard-mention-link" href="/c/${w.id}/pages/${w.mira.id}" data-hoard-page="${w.mira.id}"><span class="hoard-link-name">${w.mira.title}</span><span class="hoard-sr">, dead</span></a></span>`;
+      await pasteInto(into.page, { html: `<p>Ask ${drawn} at dawn.</p>`, text: `Ask ${w.mira.title}, dead at dawn.` });
+      // The editor's own copy of it at once, before its save answers with the label, holds the text the paste gave it.
+      await selectAll(into.page);
+      const copied = await clip(into.page, "copy");
+      assert.equal(copied.text, `Ask ${ALIAS} at dawn.`);
+      assert.ok(copied.html.includes(`>${ALIAS}</span>`) && !copied.html.includes(w.mira.title) && !/dead/i.test(copied.html), copied.html);
+      await savedNow(into.page);
+      await waitFor("the paste stored", async () => (await storedText(notes.id)).includes(ALIAS) || null);
+      await nothingHidden(w, notes.id);
+    } finally {
+      await done(into.context);
+    }
+  });
+
+  test("a pages field's entry in the panel, a part of its name, the whole name and a drag of its link, carries its stored text (M4C3-OPUS-12)", async () => {
+    const w = await world(size);
+    const quest = await newPage(w.dm, w.id, "quest", "The Lamp");
+    await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${quest.id}/properties`, { fields: { giver: [{ pageId: w.mira.id }] } }));
+    await hidden(w);
+    const dm = await open(size, `/c/${w.id}/pages/${quest.id}`, w.dm);
+    try {
+      const panel = panelOf(dm.page);
+      const entry = panel.getByRole("link", { name: new RegExp(real(w).slice(0, 20)) });
+      await entry.waitFor();
+      for (const how of ["copy", "drag"] as const) {
+        holdsAlias(w, await clipPart(panel, real(w), "Vel", how), `a ${how} of a part of a word`);
+        holdsAlias(w, await clipPart(panel, real(w), real(w), how), `a ${how} of the whole name`);
+      }
+      const link = await dragLink(entry);
+      holdsAlias(w, link, "a drag of the link");
+      assert.ok(link.address.endsWith(`/pages/${w.mira.id}`), link.address);
+    } finally {
+      await done(dm.context);
+    }
+  });
+});
+
 test("no page broke the Content Security Policy or logged an error", () => {
   assert.deepEqual(seenViolations, []);
   // The body drawn without the editor shows because its test stops the editor's chunk, which the app logs.

@@ -178,7 +178,8 @@ export function PagesField({
             const shown = target?.title ?? n.text;
             return (
               <li key={n.link} style={{ display: "flex", alignItems: "center", gap: space(2), minWidth: 0 }}>
-                <span style={{ flex: 1, minWidth: 0, display: "flex", lineHeight: leading.body }}>
+                {/* A live entry names its target and holds its stored text, which a copy or a drag of it carries in place of the name drawn (`copyStored()`). */}
+                <span style={{ flex: 1, minWidth: 0, display: "flex", lineHeight: leading.body }} {...(target === null ? {} : { "data-type": "pageMention", "data-hoard-page": target.pageId, "data-text": n.text })}>
                   {target !== null ? (
                     <Link href={pagePath(calls.campaignId, target.pageId)} style={{ minWidth: 0, minHeight: touch, display: "flex", alignItems: "center", gap: space(1.5), color: color.link }}>
                       {/* The page's cover before its name, 1.25em, so the line keeps its height (docs/design/m4b-covers.md, section 5.3). */}

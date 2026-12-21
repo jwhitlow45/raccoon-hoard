@@ -43,7 +43,7 @@ const ALLOWED: Record<string, readonly string[]> = {
   td: ["colspan", "rowspan", "colwidth"],
   th: ["colspan", "rowspan", "colwidth"],
   div: [],
-  span: ["data-type", "data-hoard-page"],
+  span: ["data-type", "data-hoard-page", "data-text"],
   img: ["alt", "src", "data-hoard-image", "data-hoard-campaign", "data-hoard-owner"],
 };
 const VOID = new Set(["br", "hr", "img"]);
@@ -140,10 +140,10 @@ describe("pasted HTML", () => {
     }
   });
 
-  test("a mention or a page link copied from Hoard keeps the page it names, and nothing else of its own (section 5.7)", () => {
+  test("a mention or a page link copied from Hoard keeps the page it names and a mention its stored text, and nothing else of its own (section 5.7, M4C3-OPUS-12)", () => {
     const page = "5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f";
-    const copied = `<p>Ask <span data-type="pageMention" data-hoard-page="${page}" data-link="secret" class="x" contenteditable="false">Mira Vell</span> about <span data-type="pageLink" data-hoard-page="${page}" onclick="steal()">the docks</span></p>`;
-    assert.equal(cleanPastedHtml(copied).html, `<p>Ask <span data-type="pageMention" data-hoard-page="${page}">Mira Vell</span> about <span data-type="pageLink" data-hoard-page="${page}">the docks</span></p>`);
+    const copied = `<p>Ask <span data-type="pageMention" data-hoard-page="${page}" data-text="The Harbormaster" data-link="secret" class="x" contenteditable="false">Mira Vell</span> about <span data-type="pageLink" data-hoard-page="${page}" onclick="steal()">the docks</span></p>`;
+    assert.equal(cleanPastedHtml(copied).html, `<p>Ask <span data-type="pageMention" data-hoard-page="${page}" data-text="The Harbormaster">Mira Vell</span> about <span data-type="pageLink" data-hoard-page="${page}">the docks</span></p>`);
     // An anchor keeps its address alone, so no other element carries a page's ID through.
     assert.equal(cleanPastedHtml(`<a href="https://example.com/" data-hoard-page="${page}">x</a>`).html, '<a href="https://example.com/">x</a>');
   });
@@ -213,7 +213,7 @@ describe("pasted HTML", () => {
     // Names an object inherits, so a lookup that reads them from a plain object fails here (M3C-ASTRA-05).
     const inherited = ["constructor", "__proto__", "toString", "hasOwnProperty"];
     const names = [...Object.keys(ALLOWED), "script", "style", "iframe", "svg", "math", "img", "textarea", "title", "button", "select", "base", "meta", "object", "template", "noscript", "x-y", "scriptx", "P", "SCRIPT", ...inherited];
-    const attrNames = ["href", "src", "srcset", "alt", "onclick", "onerror", "style", "class", "width", "data-emoji", "start", "colspan", "data-type", "data-checked", "data-pm-slice", "data-hoard-page", "data-hoard-image", "data-hoard-campaign", "data-hoard-owner", "xlink:href", "=", "/", "id", ...inherited];
+    const attrNames = ["href", "src", "srcset", "alt", "onclick", "onerror", "style", "class", "width", "data-emoji", "start", "colspan", "data-type", "data-checked", "data-pm-slice", "data-hoard-page", "data-text", "data-hoard-image", "data-hoard-campaign", "data-hoard-owner", "xlink:href", "=", "/", "id", ...inherited];
     const values = fc.oneof(
       fc.string({ maxLength: 12 }),
       fc.constantFrom("javascript:alert(1)", "font-weight:bold", "font-style:italic", "font-weight:normal", "https://example.com/?a=1&amp;b=2", '">', "'", "<script>", "&quot;", "4", "taskList", "0 0 null", "1 1 []", "1 1 [&quot;bulletList&quot;,null]", "emoji", ":a:", "&lt;b&gt;", "&#10;"),
