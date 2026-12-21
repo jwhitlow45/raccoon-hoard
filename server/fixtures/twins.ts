@@ -970,8 +970,8 @@ export function hiddenTwin(c: TwinCase, rand: Rand): SeedWorld {
     if (images.length > 0) b.covers.push({ campaign: page.campaign, page: page.id, image: pick(rand, images).id, x: seededPoint(rand), y: seededPoint(rand), description: `Hidden cover ${tag()}` });
   }
 
-  // Secrets (docs/design/m4-audiences.md, section 5.9): each one the viewer cannot read rewritten, its time and place
-  // moved, its audience changed where it stays hidden, or dropped with its links, uses and order changes, and secrets
+  // Secrets (docs/design/m4-audiences.md, section 5.9): each one the viewer cannot read rewritten, its time, its index
+  // and its place moved, its audience changed where it stays hidden, or dropped with its links, uses and order changes, and secrets
   // only the twin holds, on pages the viewer reads and on pages they cannot, with order changes no viewer reads both
   // sides of. A secret the viewer reads, and its order among the others they read, stays as it is.
   b.secrets ??= [];
@@ -986,6 +986,8 @@ export function hiddenTwin(c: TwinCase, rand: Rand): SeedWorld {
     if (!secretHidden(sc)) continue;
     sc.body = doc(paragraph(text(`Hidden secret ${tag()}`)));
     sc.updatedAt = minute(1_300 + i);
+    // Every seeded secret stands at index 0 or 1, and every page's body holds a block, so either index is in it.
+    sc.at = sc.at === 0 ? 1 : 0;
     sc.place += 7;
     const ps = players(sc.campaign);
     const options: Array<Pick<SeedSecret, "audience" | "readers">> = [{ audience: "dms", readers: [] }, { audience: "party", readers: [] }, ...ps.map((r) => ({ audience: "chosen" as const, readers: [r] }))];
@@ -1009,7 +1011,10 @@ export function hiddenTwin(c: TwinCase, rand: Rand): SeedWorld {
       if (targets.length > 0) b.links.push({ campaign: page.campaign, source: page.id, id: randomUUID(), part: "body", target: pick(rand, targets).id, sentence: `Hidden secret sentence ${tag()}`, at: 0, len: 6, detachedAt: null, secret: added.id });
     }
   }
-  // Order changes between pairs at one index the viewer does not read both of: restamped, dropped or added.
+  // Order changes between pairs at one index the viewer does not read both of: those a hidden secret's move parted
+  // dropped, as a save drops them, then the rest restamped, dropped or added.
+  const atOf = new Map(b.secrets.map((sc) => [sc.id, sc.at]));
+  b.orders = b.orders.filter((o) => atOf.get(o.first) === atOf.get(o.second));
   const pairs = b.secrets.flatMap((x) => b.secrets!.filter((y) => y.page === x.page && y.at === x.at && x.id < y.id).map((y) => [x, y] as const));
   for (const [x, y] of pairs) {
     if (readsSecret(b, v, x) && readsSecret(b, v, y)) continue;
