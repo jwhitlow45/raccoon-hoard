@@ -4,7 +4,7 @@ import { SECRETS_MAX, type BodyJson } from "#shared/editor/check.ts";
 import { DELETED_MAX, SaveBodyRequest } from "#shared/editor/save.ts";
 import { secretIds } from "#shared/editor/secrets.ts";
 import { SAVE_EVERY_MS, type SaveRequest } from "./autosave.ts";
-import { DeviceStore, parseRecord } from "./deviceStore.ts";
+import { DeviceStore, parseRecord, type Edits } from "./deviceStore.ts";
 import { MemoryStorage, QueueLock, testMark } from "./deviceTesting.ts";
 import { PageCopy } from "./pageCopy.ts";
 import { SecretDeletes } from "./secretDeletes.ts";
@@ -472,4 +472,69 @@ test("a save of unknown outcome stays the copy's pending save through a resend r
     assert.deepEqual(server.secrets, [secretId(1)], `${order}: N is deleted`);
     assert.equal(next.auto.settled(), true);
   }
+});
+
+test("a copy whose pending save the background sender built only to delete, taken up after another DM saved, sends that save no more and opens on the page as read with the secret taken out, and so does a copy of deletions alone: each names the deletion over the other DM's text (M4C2-SEC-09)", async () => {
+  for (const left of ["a pending save that only deletes", "deletions alone"] as const) {
+    const { server, device, ids } = await page(2);
+    const [X, Y] = server.secrets as [string, string];
+    server.text = "stored";
+    // The copy a closed tab left of a DM page: a deletion of X with nothing else to send.
+    const taken = await device.take();
+    const alone: Edits = { campaign: CAMPAIGN, title: "Saltmere", at: 0, ackRev: 0, pending: null, body: null, newLinks: {}, deleted: [X], dm: true, props: null, kept: [], lines: [], stuck: null };
+    assert.equal(await device.store.write(taken.guard, () => alone), "ok");
+    await device.store.release(taken.guard);
+    if (left === "a pending save that only deletes") {
+      // The background sender builds its save from its read, and the answer is lost before the server saw it.
+      await device.send(server, ids, () => {
+        throw new Error("the network went");
+      });
+      const record = device.record();
+      assert.ok(record?.pending && record.deletesOnly === record.pending.saveId, left);
+      assert.equal(docOf(record.pending.doc).text, "stored");
+    } else assert.deepEqual(device.record()?.deleted, [X]);
+    // Another DM's save lands, and the page opens in a new browser tab.
+    server.rev += 1;
+    server.text = "another DM's";
+    server.lastSave = null;
+    const opened = await device.take();
+    const tab = new Tab({ read: server.read(), copy: opened.edits, ids, store: device.store, guard: opened.guard });
+    assert.deepEqual(tab.doc, { secrets: [Y], text: "another DM's" }, `${left}: the editor shows the page as read, less X`);
+    assert.deepEqual(tab.deletes.kept(), [X], left);
+    assert.equal(tab.deletes.waiting(), null, `${left}: the read settled the save built only to delete`);
+    const req = valid(tab.take(SAVE_EVERY_MS));
+    assert.deepEqual([req.baseRev, req.deleted, docOf(req.doc)], [1, [X], { secrets: [Y], text: "another DM's" }], left);
+    tab.answer(req, server.apply(req), SAVE_EVERY_MS);
+    assert.deepEqual([server.secrets, server.text], [[Y], "another DM's"], left);
+    assert.equal(tab.auto.settled(), true, left);
+  }
+});
+
+test("in the tab, a pending save the background sender built only to delete, taken up with no edit since, leaves the copy its deletions alone on a conflict or a refusal past the revision check, and keeps it pending, not stuck, on one that proves nothing; an edit since is the DM's own (M4C2-SEC-09)", () => {
+  const SAVE = "77777777-7777-4777-8777-777777777777";
+  const pending: SaveRequest = { baseRev: 1, saveId: SAVE, doc: asBody(""), newLinks: {}, deleted: [S1] };
+  const taken = (edited: boolean) => {
+    const deletes = new SecretDeletes();
+    deletes.start({ rev: 1, ids: [S1] }, asBody(""), { deleted: [S1], pending });
+    const store = new DeviceStore({ storage: () => new MemoryStorage(), lock: new QueueLock().lock, mark: testMark });
+    const copy = new PageCopy<string>(
+      { store, guard: { account: BREE, page: PAGE, epoch: "e", token: "t" }, campaign: CAMPAIGN, title: () => "Saltmere", same: (a, b) => a === b, json: asBody, deleted: () => deletes.kept(), dm: true, schedule: () => () => undefined, now: () => 0, stopped: () => undefined, changed: () => undefined },
+      { ackRev: 1, ackDoc: null, pending, pendingDoc: "", latest: null, edits: { campaign: CAMPAIGN, title: "Saltmere", at: 0, ackRev: 1, pending: null, body: null, newLinks: {}, deletesOnly: SAVE, dm: true, props: null, kept: [], lines: [], stuck: null } },
+    );
+    assert.equal(copy.edits()?.deletesOnly, SAVE, "the mark stays while the save is pending");
+    if (edited) copy.edited("typed");
+    return copy;
+  };
+  for (const outcome of [{ kind: "conflict", bodyRev: 2, secrets: [S1] }, { kind: "refused", code: "page_space", detail: {} }] as const) {
+    const copy = taken(false);
+    copy.answered(SAVE, outcome);
+    const edits = copy.edits();
+    assert.deepEqual([edits?.body, edits?.pending, edits?.stuck, edits?.deleted, edits?.deletesOnly], [null, null, null, [S1], undefined], outcome.kind);
+    const mine = taken(true);
+    mine.answered(SAVE, outcome);
+    assert.equal(mine.edits()?.body !== null && mine.edits()?.stuck !== null, true, `${outcome.kind}: an edit since is the DM's, kept and marked`);
+  }
+  const held = taken(false);
+  held.answered(SAVE, { kind: "refused", code: "page_in_trash", detail: {} });
+  assert.deepEqual([held.edits()?.pending?.saveId, held.edits()?.stuck, held.edits()?.deletesOnly], [SAVE, null, SAVE], "its outcome is not known: it goes again");
 });

@@ -1,3 +1,4 @@
+import type { BodyJson } from "#shared/editor/check.ts";
 import { secretIds } from "#shared/editor/secrets.ts";
 import type { SaveOutcome, SaveRequest } from "./autosave.ts";
 import { provesNothing } from "./saveOutcome.ts";
@@ -261,4 +262,21 @@ function after(stored: ReadonlySet<string>, save: Possible): Set<string> {
   for (const id of save.req.deleted ?? []) next.delete(id);
   for (const id of save.held) next.add(id);
   return next;
+}
+
+/**
+ * `doc` with each top-level secret `ids` names taken out, as a save that
+ * only deletes them sends the page, so it never holds an ID it names. An
+ * empty paragraph stands in for a page left with no block, as **Delete
+ * secret** leaves one.
+ */
+export function withoutSecrets(doc: BodyJson, ids: ReadonlySet<string>): BodyJson {
+  const content = (doc.content ?? []).filter((node) => !ids.has(secretIdOf(node) ?? ""));
+  return { ...doc, content: content.length > 0 ? content : [{ type: "paragraph" }] };
+}
+
+/** A top-level node's secret ID, or null when it is no secret. */
+function secretIdOf(node: unknown): string | null {
+  const n = node as { type?: unknown; attrs?: { id?: unknown } } | null;
+  return n !== null && typeof n === "object" && n.type === "secret" && typeof n.attrs?.id === "string" ? n.attrs.id : null;
 }

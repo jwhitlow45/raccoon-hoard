@@ -98,6 +98,8 @@ export class PageCopy<D> {
   #kept: KeptField[];
   #lines: string[];
   #stuck: Stuck | null;
+  /** The save ID of a pending save the background sender built only to delete, while it is the pending one (M4C2-SEC-09). */
+  #deletesOnly: string | null;
   #at: number | null;
   #cancel: (() => void) | null = null;
   #last: WriteResult | null = null;
@@ -117,6 +119,7 @@ export class PageCopy<D> {
     this.#kept = start.carried?.kept ?? start.edits?.kept ?? [];
     this.#lines = start.edits?.lines ?? [];
     this.#stuck = start.edits?.stuck ?? null;
+    this.#deletesOnly = start.pending !== null && start.edits?.deletesOnly === start.pending.saveId ? start.pending.saveId : null;
     this.#at = start.edits?.at ?? null;
   }
 
@@ -124,7 +127,8 @@ export class PageCopy<D> {
    * The edits as the copy keeps them now, or null when nothing is
    * unacknowledged. Deletions a save still owes with no save pending keep
    * the editor's document as the body, even when it is the one stored, so
-   * a reload or the background sender has a document to name them with.
+   * a reload or the background sender has a document to name them with,
+   * and stay alone when the copy has none.
    */
   edits(): Edits | null {
     const latest = this.#latest;
@@ -148,7 +152,9 @@ export class PageCopy<D> {
       lines: this.#lines,
       stuck: this.#stuck,
     };
-    if (deleted.length > 0 && (body !== null || this.#pending !== null)) edits.deleted = deleted;
+    // With no document to send them with, as after a save built only to delete met a conflict, they stay alone.
+    if (deleted.length > 0) edits.deleted = deleted;
+    if (this.#pending !== null && this.#pending.saveId === this.#deletesOnly) edits.deletesOnly = this.#deletesOnly;
     if (this.#deps.dm === true) edits.dm = true;
     if (!holdsEdits(edits)) return null;
     return edits;
@@ -284,7 +290,7 @@ export class PageCopy<D> {
       case "signed_out":
         return;
       case "refused":
-        if (provesNothing(outcome)) this.#stuck = stuckBy(outcome.code);
+        if (provesNothing(outcome)) this.#stuck = this.#onlyDeletes(saveId) ? null : stuckBy(outcome.code);
         else this.#backToBody(carried, stuckBy(outcome.code));
         break;
       case "conflict":
@@ -294,12 +300,25 @@ export class PageCopy<D> {
     void this.flush();
   }
 
-  /** The pending save will not be stored: its edits stay as the body since, marked so the page says why. */
+  /**
+   * The pending save will not be stored: its edits stay as the body since,
+   * marked so the page says why. One the background sender built only to
+   * delete, with no edit since, leaves the deletions alone, never the
+   * server's older document as the DM's text (M4C2-SEC-09).
+   */
   #backToBody(carried: D | null, stuck: Stuck | null): void {
-    this.#latest ??= carried;
+    const alone = this.#onlyDeletes(this.#pending?.saveId ?? "");
+    if (!alone) this.#latest ??= carried;
+    else this.#latest = null;
     this.#pending = null;
     this.#pendingDoc = null;
-    this.#stuck = stuck;
+    this.#stuck = alone ? null : stuck;
+  }
+
+  /** Whether `saveId` is a pending save the background sender built only to delete, and the editor has changed nothing since. */
+  #onlyDeletes(saveId: string): boolean {
+    if (saveId !== this.#deletesOnly) return false;
+    return this.#latest === null || (this.#pendingDoc !== null && this.#deps.same(this.#latest, this.#pendingDoc));
   }
 
   /** **Keep my version** after a conflict: the page no longer waits on the person. */
@@ -384,6 +403,28 @@ export class PageCopy<D> {
       void this.flush();
     }, COPY_WRITE_MS);
   }
+}
+
+/**
+ * A copy taken up as the page reads at `readRev` now (section 5.6): a
+ * pending save the background sender built only to delete, from a read
+ * older than that, is settled by it, since it can only be stored as the
+ * revision after its base, which this read either holds or passed. It goes
+ * no more, and its deletions stay with the copy's, for the editor to name
+ * against the page as read, never opening on the server's older document
+ * as the DM's text (M4C2-SEC-09).
+ */
+export function settledByRead(edits: Edits, readRev: number | null): Edits {
+  const pending = edits.pending;
+  if (pending === null || edits.deletesOnly !== pending.saveId || readRev === null || readRev <= pending.baseRev) return edits;
+  const { deletesOnly: _settled, deleted: _kept, ...rest } = edits;
+  const deleted = [...new Set([...(pending.deleted ?? []), ...(edits.deleted ?? [])])].sort();
+  return { ...rest, pending: null, ...(deleted.length > 0 ? { deleted } : {}) };
+}
+
+/** Whether a copy taken up holds deletions alone: no body since and no pending save, as the background sender leaves one after a conflict. */
+export function holdsDeletionsAlone(edits: Edits | null): edits is Edits & { deleted: string[] } {
+  return edits !== null && edits.pending === null && edits.body === null && (edits.deleted?.length ?? 0) > 0;
 }
 
 /** The mark a refusal leaves on a copy, so the page and the header say why it waits. */

@@ -12,6 +12,7 @@ import { unlinkedWords } from "./linkWords.ts";
 import { keptLabel, keptNames, stuckBy, withKept } from "./pageCopy.ts";
 import { PAGE_WORDS } from "./pageWords.ts";
 import { provesNothing, saveFailure } from "./saveOutcome.ts";
+import { withoutSecrets } from "./secretDeletes.ts";
 
 /*
  * Sending the copies kept on this device (docs/design/m3-pages.md, section
@@ -247,7 +248,10 @@ export class CopySender {
       // refused instead leaves a body since, which goes next.
       if (edits.pending === null && edits.body === null) storedDoc = { rev: edits.ackRev, doc: pending.doc };
     }
+    // A body built here only to delete is the server's document, not the DM's text, and its save is marked so.
+    const owed = edits.body === null;
     edits = owedOnly(edits, stored, storedDoc);
+    const deletesOnly = owed && edits.body !== null;
     // A save that meets `link_refused` comes back as the body since, its refused links plain text, and goes once more.
     // Each try turns at least one link into text, so the bound only stops a server that refuses without end.
     for (let tries = 0; edits.body !== null; tries++) {
@@ -262,7 +266,7 @@ export class CopySender {
       const inBody = new Set(secretIds(checked.doc));
       const deleted = (edits.deleted ?? []).filter((id) => stored.has(id) && !inBody.has(id)).sort();
       if (deleted.length > 0) req.deleted = deleted;
-      edits = withoutDeleted({ ...edits, pending: req, body: null, newLinks: {} });
+      edits = withoutDeleted({ ...withoutMark(edits), pending: req, body: null, newLinks: {}, ...(deletesOnly ? { deletesOnly: req.saveId } : {}) });
       if (!(await this.#write(guard, edits))) return "next";
       const sent = await this.#sendBody(guard, held, edits, req, stored);
       if (sent.next !== null) return sent.next;
@@ -313,11 +317,15 @@ export class CopySender {
       if (err instanceof ApiError && err.code === "session_changed") return { next: "stop", edits };
       outcome = saveFailure(err);
     }
+    // A save built only to delete, from the sender's read, holds the server's document then, never the DM's text: a
+    // conflict or a refusal that would leave it for the page leaves the deletions alone, which the next run builds
+    // again from its own read, one read a run (M4C2-SEC-09). A body since an editor wrote meanwhile is the DM's own.
+    const deletesOnly = edits.deletesOnly === req.saveId && edits.body === null;
     switch (outcome.kind) {
       case "saved": {
         for (const id of req.deleted ?? []) stored.delete(id);
         for (const id of secretIds(req.doc)) stored.add(id);
-        const next: Edits = { ...edits, pending: null, ackRev: outcome.bodyRev, stuck: null };
+        const next: Edits = { ...withoutMark(edits), pending: null, ackRev: outcome.bodyRev, stuck: null };
         return (await this.#write(guard, next)) ? { next: null, edits: next } : { next: "next", edits: next };
       }
       case "temporary":
@@ -328,7 +336,7 @@ export class CopySender {
         return { next: "stop", edits };
       case "conflict": {
         // The copy stays, its edits as the body since, until the person opens the page and chooses.
-        await this.#write(guard, backToBody(edits, req, "conflict"));
+        await this.#write(guard, deletesOnly ? deletionsAlone(edits, req) : backToBody(edits, req, "conflict"));
         return { next: "next", edits };
       }
       case "refused": {
@@ -348,12 +356,13 @@ export class CopySender {
         }
         // A refusal that proves nothing of an earlier try leaves the save's outcome unknown: it stays the pending save,
         // which goes again first, unchanged, before any later one (docs/design/m4-audiences.md, section 5.9).
+        // One built only to delete waits for no person: the next run sends it again.
         if (provesNothing(outcome)) {
-          await this.#write(guard, { ...edits, pending: req, stuck: stuckBy(outcome.code) });
+          await this.#write(guard, { ...edits, pending: req, stuck: deletesOnly ? null : stuckBy(outcome.code) });
           return { next: "next", edits };
         }
         // The refused save's new links stay with its body when no body since replaced it, as the conflict path keeps them.
-        await this.#write(guard, backToBody(edits, req, stuckBy(outcome.code)));
+        await this.#write(guard, deletesOnly ? deletionsAlone(edits, req) : backToBody(edits, req, stuckBy(outcome.code)));
         return { next: "next", edits };
       }
     }
@@ -582,14 +591,27 @@ function owedOnly(edits: Edits, stored: ReadonlySet<string>, storedDoc: StoredDo
   const owed = new Set((edits.deleted ?? []).filter((id) => stored.has(id)));
   if (owed.size === 0) return withoutDeleted(edits);
   if (storedDoc === null) return edits;
-  const content = (storedDoc.doc.content ?? []).filter((node) => !owed.has(secretIdOf(node) ?? ""));
-  return { ...edits, ackRev: storedDoc.rev, body: { ...storedDoc.doc, content }, newLinks: {} };
+  return { ...edits, ackRev: storedDoc.rev, body: withoutSecrets(storedDoc.doc, owed), newLinks: {} };
 }
 
-/** A top-level node's secret ID, or null when it is no secret. */
-function secretIdOf(node: unknown): string | null {
-  const n = node as { type?: unknown; attrs?: { id?: unknown } } | null;
-  return n !== null && typeof n === "object" && n.type === "secret" && typeof n.attrs?.id === "string" ? n.attrs.id : null;
+/** Edits without the mark of a pending save built only to delete, as one that is no longer pending. */
+function withoutMark(edits: Edits): Edits {
+  const { deletesOnly: _marked, ...rest } = edits;
+  return rest;
+}
+
+/**
+ * The copy after a save the sender built only to delete met a conflict or
+ * a refusal (M4C2-SEC-09): its deletions alone, with no body since, no
+ * pending save and no mark, so nothing of the server's older document
+ * becomes the DM's text, and the next run reads the page again and builds
+ * the save from that read.
+ */
+function deletionsAlone(edits: Edits, req: SaveRequest): Edits {
+  const next: Edits = { ...withoutMark(withoutDeleted(edits)), pending: null, body: null, newLinks: {}, stuck: null };
+  const deleted = keptDeleted(edits, req);
+  if (deleted.length > 0) next.deleted = deleted;
+  return next;
 }
 
 /** Edits without the secrets a body deletes, once that body went as the pending save, which carries them. */
@@ -614,7 +636,7 @@ function keptDeleted(edits: Edits, req: SaveRequest): string[] {
  * body since's own, and the deletions both kept.
  */
 function backToBody(edits: Edits, req: SaveRequest, stuck: Edits["stuck"]): Edits {
-  const next: Edits = { ...withoutDeleted(edits), pending: null, body: edits.body ?? (req.doc as BodyJson), newLinks: edits.body === null ? req.newLinks : edits.newLinks, stuck };
+  const next: Edits = { ...withoutMark(withoutDeleted(edits)), pending: null, body: edits.body ?? (req.doc as BodyJson), newLinks: edits.body === null ? req.newLinks : edits.newLinks, stuck };
   const deleted = keptDeleted(edits, req);
   if (deleted.length > 0) next.deleted = deleted;
   return next;
@@ -635,7 +657,7 @@ export function unlinked(edits: Edits, req: SaveRequest, handles: ReadonlySet<st
   const words = [...new Set([...sent.words, ...since.words])];
   const lines = [...edits.lines, ...words.map(unlinkedWords).filter((line) => !edits.lines.includes(line))].slice(-MAX_LINES);
   const links = Object.fromEntries(Object.entries(edits.body === null ? req.newLinks : edits.newLinks).filter(([handle]) => !handles.has(handle)));
-  const next: Edits = { ...withoutDeleted(edits), pending: null, body: since.doc as BodyJson, newLinks: links, lines, stuck: null };
+  const next: Edits = { ...withoutMark(withoutDeleted(edits)), pending: null, body: since.doc as BodyJson, newLinks: links, lines, stuck: null };
   const deleted = keptDeleted(edits, req);
   if (deleted.length > 0) next.deleted = deleted;
   return next;

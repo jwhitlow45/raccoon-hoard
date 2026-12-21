@@ -6,7 +6,7 @@ import type { Page } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
 import type { SaveRequest } from "./autosave.ts";
 import { CopySender, unsent } from "./copySender.ts";
-import { DeviceStore, MAX_KEPT, type CopyProps, type Edits, type Guard, type KeptField, type StorageLock } from "./deviceStore.ts";
+import { DeviceStore, MAX_KEPT, waitsOnPerson, type CopyProps, type Edits, type Guard, type KeptField, type StorageLock } from "./deviceStore.ts";
 import { EDITOR_WORDS } from "./editorWords.ts";
 import { MemoryStorage, QueueLock, testMark } from "./deviceTesting.ts";
 import { EpochKeeper } from "./epoch.ts";
@@ -1002,4 +1002,99 @@ test("a DM page's copy whose properties answer read only goes as a former DM's",
   await sender.run();
   assert.deepEqual(formerDm, [P1]);
   assert.equal(store.copies(BREE).length, 0);
+});
+
+test("a save the sender built only to delete that meets a conflict leaves the copy its deletions alone, with no body, no pending save and no stuck mark, never the server's document as the DM's text, and the next run deletes the secret over the other DM's text (M4C2-SEC-09)", async () => {
+  const { store, epochs, server, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1, 4);
+  const [X, Y] = [sid(1), sid(2)];
+  const page = server.pages.get(P1)!;
+  page.secrets = [X, Y];
+  page.body = "stored";
+  await keep(store, epochs, P1, edits({ deleted: [X], dm: true }));
+  // Another DM's save lands between the sender's read and its save.
+  const save = server.save.bind(server);
+  let raced = false;
+  server.save = (id, req) => {
+    if (!raced) {
+      raced = true;
+      page.rev += 1;
+      page.body = "another DM's";
+      page.lastSave = null;
+    }
+    return save(id, req);
+  };
+  await sender.run();
+  const [left] = store.copies(BREE);
+  assert.ok(left !== undefined, "the copy stays with its deletion");
+  assert.deepEqual([left.edits.body, left.edits.pending, left.edits.stuck, left.edits.deleted, left.edits.deletesOnly], [null, null, null, [X], undefined]);
+  assert.equal(waitsOnPerson(left.edits), false, "it waits for no person");
+  await sender.run();
+  assert.deepEqual(page.secrets, [Y], "the next run reads again and deletes X");
+  assert.equal(page.body, "another DM's", "and keeps the other DM's text");
+  assert.deepEqual(store.copies(BREE), []);
+});
+
+test("a save the sender built only to delete keeps its mark as the copy's pending save through a lost answer, so its resend meeting a conflict also leaves the deletions alone (M4C2-SEC-09, M4C2-ASTRA-06's confer)", async () => {
+  const { store, epochs, server, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1, 4);
+  const [X, Y] = [sid(1), sid(2)];
+  const page = server.pages.get(P1)!;
+  page.secrets = [X, Y];
+  page.body = "stored";
+  await keep(store, epochs, P1, edits({ deleted: [X], dm: true }));
+  const save = server.save.bind(server);
+  server.save = () => {
+    throw new ApiError(0, "network", null);
+  };
+  await sender.run();
+  const [held] = store.copies(BREE);
+  assert.ok(held?.edits.pending, "the save stays pending, to go again unchanged");
+  assert.equal(held.edits.deletesOnly, held.edits.pending.saveId, "marked as built only to delete, in the copy the device reads back");
+  assert.deepEqual([held.edits.body, held.edits.stuck, held.edits.pending.deleted], [null, null, [X]]);
+  // Another DM's save lands, then the copy's next run sends the pending save again, which meets the compare-and-set.
+  page.rev += 1;
+  page.body = "another DM's";
+  page.lastSave = null;
+  server.save = save;
+  await sender.run();
+  const [left] = store.copies(BREE);
+  assert.deepEqual([left?.edits.body, left?.edits.pending, left?.edits.stuck, left?.edits.deleted, left?.edits.deletesOnly], [null, null, null, [X], undefined]);
+  await sender.run();
+  assert.deepEqual(page.secrets, [Y]);
+  assert.equal(page.body, "another DM's");
+  assert.deepEqual(store.copies(BREE), []);
+});
+
+test("a save the sender built only to delete leaves the copy its deletions alone on a refusal past the revision check, and stays pending, not stuck, on one that proves nothing, so the next run sends it again (M4C2-SEC-09)", async () => {
+  for (const refusal of ["page_space", "campaign_archived"] as const) {
+    const { store, epochs, server, sender } = setUp();
+    await epochs.adopt(epochs.ticket(), BREE, S1);
+    server.add(P1, 4);
+    const [X, Y] = [sid(1), sid(2)];
+    const page = server.pages.get(P1)!;
+    page.secrets = [X, Y];
+    page.body = "stored";
+    await keep(store, epochs, P1, edits({ deleted: [X], dm: true }));
+    const save = server.save.bind(server);
+    server.save = () => {
+      throw new ApiError(409, refusal, null, refusal === "page_space" ? { max: 1, cap: "campaign" } : {});
+    };
+    await sender.run();
+    const [left] = store.copies(BREE);
+    assert.ok(left !== undefined, refusal);
+    if (refusal === "page_space") {
+      assert.deepEqual([left.edits.body, left.edits.pending, left.edits.stuck, left.edits.deleted], [null, null, null, [X]], "it was not stored: the deletion alone stays");
+    } else {
+      assert.deepEqual([left.edits.body, left.edits.stuck, left.edits.pending?.deleted], [null, null, [X]], "a try of it may have been stored: it stays pending, and waits for no person");
+      assert.equal(left.edits.deletesOnly, left.edits.pending?.saveId);
+    }
+    server.save = save;
+    await sender.run();
+    assert.deepEqual(page.secrets, [Y], `${refusal}: the next run deletes X`);
+    assert.equal(page.body, "stored");
+    assert.deepEqual(store.copies(BREE), [], refusal);
+  }
 });

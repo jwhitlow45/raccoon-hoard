@@ -287,6 +287,16 @@ export type Edits = {
    */
   deleted?: string[];
   /**
+   * The save ID of the pending save when the background sender built it
+   * only to delete, from its own read of the page, so its document is the
+   * page as the server stored it then and not the DM's text
+   * (docs/design/m4-audiences.md, section 5.9, M4C2-SEC-09). A conflict or
+   * a refusal of it leaves the deletions alone, never that document as the
+   * body since. Absent otherwise, and it says nothing once the pending save
+   * is another.
+   */
+  deletesOnly?: string;
+  /**
    * Set on a copy written for a DM page, one with no owner, so an account
    * that stops being a DM loses it whatever it holds, while its own
    * only-me pages' copies stay (section 5.7, D-261206-42). Absent on an
@@ -354,6 +364,7 @@ const EditsShape = z.object({
   body: z.object({ type: z.literal("doc") }).loose().nullable(),
   newLinks: z.record(z.string(), z.string()),
   deleted: DeletedShape.optional(),
+  deletesOnly: UUID.optional(),
   dm: z.literal(true).optional(),
   props: z
     .object({

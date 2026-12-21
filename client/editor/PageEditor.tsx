@@ -18,8 +18,8 @@ import { dmAnswer, fencedAsk, fenceNow, stands, type Fence } from "../lib/fence.
 import { Hold } from "../lib/hold.ts";
 import { EDITOR_WORDS, haltWords, keptFieldWords, statusWords, waitingWords } from "../lib/editorWords.ts";
 import { dropKept, onKept, peekKept, tabDeletes, type Kept } from "../lib/keptText.ts";
-import type { SecretDeletes } from "../lib/secretDeletes.ts";
-import { PageCopy, type Carried } from "../lib/pageCopy.ts";
+import { withoutSecrets, type SecretDeletes } from "../lib/secretDeletes.ts";
+import { holdsDeletionsAlone, PageCopy, settledByRead, type Carried } from "../lib/pageCopy.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
 import { BODY_MAX_IMAGES } from "#shared/editor/check.ts";
 import { imageAddress, previewQuery } from "../lib/imageAddress.ts";
@@ -298,13 +298,17 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
    * answer is false.
    */
   const takeUp = async (account: string, fence: Fence): Promise<boolean> => {
-    const taken = await takeUpCopy(account, latest.id, fence);
+    const held = await takeUpCopy(account, latest.id, fence);
     if (!stands(fence)) return false;
+    // A save the background sender built only to delete, from a read older than this one, goes no more (M4C2-SEC-09).
+    const taken = held === null || held.edits === null ? held : { ...held, edits: settledByRead(held.edits, revisionOf(latest)) };
     takenRef.current = taken;
     // The links the copy's edits made wait for the save that names their targets, as they did in the tab that wrote it.
     const edits = taken?.edits ?? null;
     for (const [handle, pageId] of Object.entries({ ...(edits?.pending?.newLinks ?? {}), ...(edits?.newLinks ?? {}) })) linkView.made(handle, pageId, null);
-    const body = copyBody(taken?.edits ?? null);
+    // A copy of deletions alone opens on the page as read, with the secrets it deleted taken out, as the background
+    // sender builds its save: the DM's own edits, never the server's older document.
+    const body = holdsDeletionsAlone(edits) ? withoutSecrets(serverBody.current as BodyJson, new Set(edits.deleted)) : copyBody(edits);
     if (body !== null) setCurrent((c) => ({ page: { ...c.page, body }, generation: c.generation + 1 }));
     setKept(taken?.edits?.kept ?? []);
     setLines(taken?.edits?.lines ?? []);
@@ -858,7 +862,9 @@ function openCopy(
   const pending = edits?.pending && pendingDoc !== null ? edits.pending : null;
   const server = nodeOf(serverBody, surface.schema);
   const bodySince = edits !== null && keptBody(edits.body) !== null && !(pending === null && server !== null && server.eq(doc));
-  const resuming = edits !== null && (pending !== null || bodySince);
+  // Deletions alone: the editor opened on the page as read less those secrets, which saves from the read's revision.
+  const alone = holdsDeletionsAlone(edits);
+  const resuming = edits !== null && (pending !== null || bodySince || alone);
   const copy = new PageCopy<ProseMirrorNode>(
     {
       store: device().store,
@@ -879,17 +885,17 @@ function openCopy(
       changed: hooks.changed,
     },
     {
-      ackRev: resuming ? edits.ackRev : start.rev,
+      ackRev: resuming && !alone ? edits.ackRev : start.rev,
       ackDoc: resuming ? null : start.doc,
       pending,
       pendingDoc: pending === null ? null : pendingDoc,
-      latest: resuming && bodySince ? doc : null,
+      latest: resuming && (bodySince || alone) ? doc : null,
       edits: edits === null ? null : { ...edits, body: null, pending: null },
       ...(carried === undefined ? {} : { carried }),
     },
   );
   if (!resuming) return { copy, rev: start.rev, resume: null };
-  return { copy, rev: edits.ackRev, resume: pending !== null && pendingDoc !== null ? { pending, pendingDoc } : { pending: null, unsaved: true } };
+  return { copy, rev: alone ? start.rev : edits.ackRev, resume: pending !== null && pendingDoc !== null ? { pending, pendingDoc } : { pending: null, unsaved: true } };
 }
 
 /** Refusals that mean the page, the campaign or the role moved on, so the text written since can only be copied. */
