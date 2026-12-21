@@ -1011,6 +1011,14 @@ export function hiddenTwin(c: TwinCase, rand: Rand): SeedWorld {
       if (targets.length > 0) b.links.push({ campaign: page.campaign, source: page.id, id: randomUUID(), part: "body", target: pick(rand, targets).id, sentence: `Hidden secret sentence ${tag()}`, at: 0, len: 6, detachedAt: null, secret: added.id });
     }
   }
+  // A secret only the twin holds on each page of the viewer's own, written as the owner, for the DMs or for another
+  // Player, which no route puts there. The viewer writes the page, so their stale save of it meets 409 page_changed,
+  // whose IDs only the policies keep it from: the canary for the ID of a secret they cannot read guards that answer
+  // (M4C2-SEC-10).
+  for (const page of b.pages.filter((p) => p.owner === me && readsPage(b, v, p))) {
+    const others = players(page.campaign).filter((r) => r !== me);
+    addSecret(page, others.length > 0 && rand() < 0.5 ? { audience: "chosen", readers: [pick(rand, others)] } : { audience: "dms", readers: [] }, Math.floor(rand() * 2));
+  }
   // Order changes between pairs at one index the viewer does not read both of: those a hidden secret's move parted
   // dropped, as a save drops them, then the rest restamped, dropped or added.
   const atOf = new Map(b.secrets.map((sc) => [sc.id, sc.at]));
