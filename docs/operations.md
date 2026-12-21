@@ -428,7 +428,7 @@ You can set them in `.env`, then recreate the containers with
 
 | Setting | Value |
 | --- | --- |
-| `PAGES_PER_CAMPAIGN` | how many DM pages one campaign holds, the trash included, 100 to 100,000. 5,000 by default. Setting or changing an alias rewrites every DM page that links the page in one transaction while the campaign's other writes wait. The wait follows the bytes those pages hold more than their number: about 4 seconds for 5,000 pages that fill the DMs' 256 MiB, so a higher `PAGE_BYTES_DMS` lengthens it in proportion |
+| `PAGES_PER_CAMPAIGN` | how many DM pages one campaign holds, the trash included, 100 to 100,000. 5,000 by default. Setting or changing an alias rewrites every DM page that links the page in one transaction while the campaign's other writes wait. The wait follows the bytes those pages hold more than their number: about 3 seconds for 5,000 pages that fill the DMs' 256 MiB under docker-compose.server.yml's limits, so a higher `PAGE_BYTES_DMS` lengthens it in proportion |
 | `PAGES_PER_PLAYER` | how many only-me pages each member holds in one campaign, the trash included, 1 to 10,000. 100 by default |
 | `NEW_PAGES_PER_DAY` | how many pages one account makes in a day, 1 to 10,000, counted apart for DM pages and for only-me pages. 500 by default |
 | `PAGE_BYTES_DMS` | how many bytes of text a campaign's DM pages hold, the trash included, from 1 MiB (`1048576`) to 64 GiB (`68719476736`). 256 MiB (`268435456`) by default |

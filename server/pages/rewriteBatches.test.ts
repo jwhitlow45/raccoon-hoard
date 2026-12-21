@@ -20,13 +20,13 @@ test("rounds hold at most 100 sources and 16 MiB of their bytes, in order, and a
   assert.deepEqual(rewriteBatches(sources(Array.from({ length: 100 }, () => 512 * 1_024))).map((b) => b.length), [32, 32, 32, 4]);
 });
 
-test("a source whose public body keeps its text gets no Yjs state or anchor built again, and one whose public body changes gets both (B3-FABLE-14)", () => {
+test("a source whose public body keeps its text writes no body, so its Yjs state stays, and one whose public body changes writes it, which drops the state (B3-FABLE-3, B3-FABLE-14)", () => {
   const H = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
   const S = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
   const mention = { type: "pageMention", attrs: { link: H, text: "Mira Vell" } };
   const paragraph = (...content: unknown[]) => ({ type: "paragraph", content });
   const stored = (publicMention: boolean): StoredBatch => ({
-    pages: [{ id: "p", type: "lore", body: { type: "doc", content: [publicMention ? paragraph(mention) : paragraph({ type: "text", text: "Nothing here." })] } as never, has_ydoc: true }],
+    pages: [{ id: "p", type: "lore", body: { type: "doc", content: [publicMention ? paragraph(mention) : paragraph({ type: "text", text: "Nothing here." })] } as never }],
     secrets: [{ page_id: "p", id: S, at: 1, place: 0, body: { type: "doc", content: [paragraph(mention)] } as never }],
     fields: [],
     truths: [],
@@ -34,8 +34,8 @@ test("a source whose public body keeps its text gets no Yjs state or anchor buil
   });
   const quiet = planBatch(stored(false));
   assert.deepEqual(quiet.bodies, [], "the public body and its state stay");
-  assert.deepEqual(quiet.secrets.map((s) => [s.id, s.anchor]), [[S, null]], "the secret's text changes and its anchor stays");
+  assert.deepEqual(quiet.secrets.map((s) => s.id), [S], "the secret's text changes");
   const loud = planBatch(stored(true));
-  assert.equal(loud.bodies.length, 1);
-  assert.ok(loud.bodies[0]!.ydoc !== null && loud.secrets[0]!.anchor !== null, "both built again");
+  assert.deepEqual(loud.bodies.map((b) => b.id), ["p"]);
+  assert.ok(loud.bodies[0]!.body.includes("The Harbormaster"));
 });

@@ -7,7 +7,7 @@ import type { Queryable } from "../auth/tx.ts";
 import { relabelDoc, relabelEntries } from "./labels.ts";
 import { documentSentences } from "./links.ts";
 import type { PageDeps } from "./pages.ts";
-import { buildAnchors, documentSources } from "./secrets.ts";
+import { documentSources } from "./secrets.ts";
 import { chargeSentences, fieldSentences, type Mark, type Sentence } from "./sentences.ts";
 
 /*
@@ -18,9 +18,11 @@ import { chargeSentences, fieldSentences, type Mark, type Sentence } from "./sen
  * and with it each mention's text and each pages field entry's in every
  * source's body, secrets and fields, in the same transaction, raising no
  * revision and no time. So a stored label is always a page-wide name of
- * its target, whoever reads it and whatever is hidden later. A source with
- * a Yjs state gets it and its anchors built again, and every attached row
- * of each source its sentence and marks, since a sentence carries its
+ * its target, whoever reads it and whatever is hidden later. A source whose
+ * public body changes loses its Yjs state, which its next save builds
+ * again with its secrets' anchors, so no stored state holds the old name
+ * and the rewrite builds none (B3-FABLE-3). Every attached row of each
+ * source gets its sentence and marks, since a sentence carries its
  * neighbors' labels, so a row stored before milestone 4c gets its marks
  * then (M4-SEC-10). An only-me page is left as its author wrote it, and
  * the DM's transaction could not write it.
@@ -49,7 +51,7 @@ export const REWRITE_BATCH = 100;
  */
 export const REWRITE_BATCH_BYTES = 16 * 1_048_576;
 
-type SourcePage = { id: string; type: PageType; body: BodyJson; hasYdoc: boolean };
+type SourcePage = { id: string; type: PageType; body: BodyJson };
 type SourceSecret = { pageId: string; id: string; at: number; place: number; body: BodyJson };
 type SourceRow = { pageId: string; id: string; part: string; label: string | null; detached: boolean; value: string | null };
 
@@ -142,7 +144,7 @@ export function rewriteBatches(sources: ReadonlyArray<{ id: string; bytes: numbe
 
 /** What a batch's sources hold: their pages, secrets, fields, values only some read that are lists, and link rows. */
 export type StoredBatch = {
-  pages: Array<{ id: string; type: PageType; body: BodyJson; has_ydoc: boolean }>;
+  pages: Array<{ id: string; type: PageType; body: BodyJson }>;
   secrets: Array<{ page_id: string; id: string; at: number; place: number; body: BodyJson }>;
   fields: Array<{ page_id: string; key: string; value: unknown }>;
   truths: Array<{ page_id: string; id: string; part: string; value: unknown }>;
@@ -153,8 +155,8 @@ export type StoredBatch = {
 type PlannedBatch = {
   rewritten: number;
   /** Each body written, with how many bytes its stored text grew by when that is known here, else null. */
-  bodies: Array<{ id: string; body: string | null; grew: number | null; ydoc: Buffer | null }>;
-  secrets: Array<{ pageId: string; id: string; body: string | null; grew: number | null; anchor: string | null }>;
+  bodies: Array<{ id: string; body: string; grew: number | null }>;
+  secrets: Array<{ pageId: string; id: string; body: string; grew: number | null }>;
   fields: Array<{ pageId: string; key: string; value: string }>;
   /** Each pages field's value only some read whose entries' texts changed, by its ID (section 5.10). */
   truths: Array<{ pageId: string; id: string; value: string }>;
@@ -163,7 +165,7 @@ type PlannedBatch = {
 
 /** Reads one batch of sources. */
 async function readBatch(tx: Queryable, campaignId: string, ids: readonly string[]): Promise<StoredBatch> {
-  const pages = await tx.query<StoredBatch["pages"][number]>("select p.id, p.type, p.body, p.body_ydoc is not null as has_ydoc from pages p where p.campaign_id = $1 and p.id = any($2::uuid[]) order by p.id", [campaignId, ids]);
+  const pages = await tx.query<StoredBatch["pages"][number]>("select p.id, p.type, p.body from pages p where p.campaign_id = $1 and p.id = any($2::uuid[]) order by p.id", [campaignId, ids]);
   const secrets = await tx.query<StoredBatch["secrets"][number]>("select s.page_id, s.id, s.at, s.place, s.body from page_secrets s where s.campaign_id = $1 and s.page_id = any($2::uuid[]) order by s.page_id, s.at, s.place", [campaignId, ids]);
   const fields = await tx.query<StoredBatch["fields"][number]>("select f.page_id, f.key, f.value from page_fields f where f.campaign_id = $1 and f.page_id = any($2::uuid[])", [campaignId, ids]);
   // A pages field's value only some read holds entries as its page-wide value does, so it takes their labels too.
@@ -178,7 +180,7 @@ async function readBatch(tx: Queryable, campaignId: string, ids: readonly string
   return { pages: pages.rows, secrets: secrets.rows, fields: fields.rows, truths: truths.rows, links: links.rows };
 }
 
-/** Rewrites one batch's documents and fields with its rows' labels, checks each against its limits, and plans their sentences and Yjs states. */
+/** Rewrites one batch's documents and fields with its rows' labels, checks each against its limits, and plans their sentences. */
 export function planBatch(stored: StoredBatch): PlannedBatch {
   const secretsOf = groupBy(stored.secrets.map((r): SourceSecret => ({ pageId: r.page_id, id: r.id, at: r.at, place: r.place, body: r.body })), (s) => s.pageId);
   const fieldsOf = groupBy(stored.fields, (f) => f.page_id);
@@ -189,7 +191,7 @@ export function planBatch(stored: StoredBatch): PlannedBatch {
   );
   const planned: PlannedBatch = { rewritten: 0, bodies: [], secrets: [], fields: [], truths: [], sentences: [] };
   for (const row of stored.pages) {
-    const page: SourcePage = { id: row.id, type: row.type, body: row.body, hasYdoc: row.has_ydoc };
+    const page: SourcePage = { id: row.id, type: row.type, body: row.body };
     const rows = rowsOf.get(page.id) ?? [];
     const labels = new Map(rows.flatMap((r) => (r.label === null ? [] : [[r.id, r.label] as const])));
     const body = relabelDoc(page.body, labels);
@@ -204,15 +206,10 @@ export function planBatch(stored: StoredBatch): PlannedBatch {
     const changed = body.changed || own.some((s) => s.next.changed) || values.some((v) => v.next.changed) || truths.some((t) => t.next.changed);
     if (changed) planned.rewritten++;
     planned.sentences.push(...sourceSentences(page, state, values.map((v) => ({ key: v.key, value: v.next.value })), truths.map((t) => ({ id: t.id, key: t.key, value: t.next.value })), rows));
-    // A Yjs state and its anchors follow the public body alone, so one the rewrite leaves as it was keeps both (B3-FABLE-14).
-    const anchors = page.hasYdoc && body.changed ? buildAnchors(state.body, state.secrets) : null;
-    if (body.changed || anchors !== null) planned.bodies.push({ id: page.id, body: body.changed ? JSON.stringify(state.body) : null, grew: body.changed ? body.grew : 0, ydoc: anchors === null ? null : Buffer.from(anchors.state) });
-    for (const s of own) {
-      const anchor = anchors?.anchors.get(s.id);
-      if (s.next.changed || anchor !== undefined) {
-        planned.secrets.push({ pageId: page.id, id: s.id, body: s.next.changed ? JSON.stringify(s.next.doc) : null, grew: s.next.changed ? s.next.grew : 0, anchor: anchor === undefined ? null : Buffer.from(anchor).toString("hex") });
-      }
-    }
+    // A body written here drops its Yjs state in the write, and a page whose public body stays keeps its state and
+    // anchors, which follow that body alone (B3-FABLE-14).
+    if (body.changed) planned.bodies.push({ id: page.id, body: JSON.stringify(state.body), grew: body.grew });
+    for (const s of own) if (s.next.changed) planned.secrets.push({ pageId: page.id, id: s.id, body: JSON.stringify(s.next.doc), grew: s.next.grew });
     for (const v of values) if (v.next.changed) planned.fields.push({ pageId: page.id, key: v.key, value: JSON.stringify(v.next.value) });
     for (const t of truths) if (t.next.changed) planned.truths.push({ pageId: page.id, id: t.id, value: JSON.stringify(t.next.value) });
   }
@@ -267,10 +264,16 @@ function sourceSentences(
 }
 
 /**
- * Writes a batch's rewritten bodies, Yjs states, secrets, fields and
- * sentences in one statement, touching no time and no revision, and moves
- * each page's counted bytes by what it changed, by `hoard_page_bytes()`'s
- * own rule, so the page and the DMs' total agree with it after. Counting
+ * Writes a batch's rewritten bodies, secrets, fields and sentences in one
+ * statement, touching no time and no revision, sets the Yjs state of each
+ * body it writes to null, and moves each page's counted bytes by what it
+ * changed, by `hoard_page_bytes()`'s own rule, so the page and the DMs'
+ * total agree with it after. A state follows the public body, and building
+ * it again for every source was most of Appendix A's worst case under the
+ * deploy's limits. Nothing in milestone 4c reads a state but to know one
+ * is there and to count it, and the page's next save builds it again with
+ * its secrets' anchors, whose `at` the rewrite leaves right, since a label
+ * changes text inside a mention and moves no block (B3-FABLE-3). Counting
  * each change as it is written reads each value once, where counting the
  * page again would read every part of it through the policies a second
  * time, which Appendix A's worst case cannot afford. Every part of the
@@ -284,73 +287,62 @@ function sourceSentences(
 async function writeBatch(tx: Queryable, campaignId: string, ids: readonly string[], planned: PlannedBatch, labelDeltas: ReadonlyMap<string, number>): Promise<Map<string, number>> {
   const { bodies, secrets, fields, truths, sentences } = planned;
   const written = new Map(bodies.map((b) => [b.id, b]));
-  // The documents go as one JSON list each and the Yjs states as one binary value with each one's place in it, so no
-  // large text is escaped into an array literal on the way and parsed out of one on the server.
-  const states = ids.map((id) => written.get(id)?.ydoc ?? null);
-  const offsets: number[] = [];
-  let at = 0;
-  for (const state of states) {
-    offsets.push(at);
-    at += state?.length ?? 0;
-  }
+  // The documents go as one JSON list each, so no large text is escaped into an array literal on the way and parsed
+  // out of one on the server.
   const { rows } = await tx.query<{ id: string; d: string }>(
     `with s as (
-       update page_secrets s set body = coalesce(v.j, s.body), anchor = coalesce(v.a, s.anchor)
-         from (select u.page_id, u.id, nullif(e.j, 'null'::jsonb) as j, decode(u.a, 'hex') as a, u.g, case when u.g is null then octet_length(o.body::text) end as was
-                 from unnest($9::uuid[], $10::uuid[], $12::text[], $13::bigint[]) with ordinality as u (page_id, id, a, g, n)
-                 join jsonb_array_elements($11::jsonb) with ordinality as e (j, n) on e.n = u.n
+       update page_secrets s set body = v.j
+         from (select u.page_id, u.id, e.j, u.g, case when u.g is null then octet_length(o.body::text) end as was
+                 from unnest($6::uuid[], $7::uuid[], $9::bigint[]) with ordinality as u (page_id, id, g, n)
+                 join jsonb_array_elements($8::jsonb) with ordinality as e (j, n) on e.n = u.n
                  join page_secrets o on o.campaign_id = $1 and o.page_id = u.page_id and o.id = u.id) v
         where s.campaign_id = $1 and s.page_id = v.page_id and s.id = v.id
         returning s.page_id as id, coalesce(v.g, octet_length(s.body::text) - v.was) as d),
      f as (
        update page_fields f set value = v.value::jsonb
          from (select u.page_id, u.key, u.value, octet_length(o.value::text) as was
-                 from unnest($14::uuid[], $15::text[], $16::text[]) as u (page_id, key, value)
+                 from unnest($10::uuid[], $11::text[], $12::text[]) as u (page_id, key, value)
                  join page_fields o on o.campaign_id = $1 and o.page_id = u.page_id and o.key = u.key) v
         where f.campaign_id = $1 and f.page_id = v.page_id and f.key = v.key
         returning f.page_id as id, octet_length(f.value::text) - v.was as d),
      t as (
        update page_true_values t set value = v.value::jsonb
          from (select u.page_id, u.id, u.value, octet_length(o.value::text) as was
-                 from unnest($23::uuid[], $24::uuid[], $25::text[]) as u (page_id, id, value)
+                 from unnest($19::uuid[], $20::uuid[], $21::text[]) as u (page_id, id, value)
                  join page_true_values o on o.campaign_id = $1 and o.page_id = u.page_id and o.id = u.id) v
         where t.campaign_id = $1 and t.page_id = v.page_id and t.id = v.id
         returning t.page_id as id, octet_length(t.value::text) - v.was as d),
      l as (
        update page_links l set sentence = v.s, sentence_at = v.a, sentence_len = v.n, sentence_marks = v.m
          from (select u.page_id, u.id, u.s, u.a, u.n, u.m::jsonb as m, octet_length(o.sentence) + coalesce(octet_length(o.sentence_marks::text), 0) as was
-                 from unnest($17::uuid[], $18::uuid[], $19::text[], $20::int[], $21::int[], $22::text[]) as u (page_id, id, s, a, n, m)
+                 from unnest($13::uuid[], $14::uuid[], $15::text[], $16::int[], $17::int[], $18::text[]) as u (page_id, id, s, a, n, m)
                  join page_links o on o.campaign_id = $1 and o.source_page_id = u.page_id and o.id = u.id) v
         where l.campaign_id = $1 and l.source_page_id = v.page_id and l.id = v.id and l.detached_at is null
           and (l.sentence, l.sentence_at, l.sentence_len, l.sentence_marks) is distinct from (v.s, v.a, v.n, v.m)
         returning l.source_page_id as id, octet_length(l.sentence) + coalesce(octet_length(l.sentence_marks::text), 0) - v.was as d),
      moved as (select m.id, sum(m.d) as d from (select id, d from s union all select id, d from f union all select id, d from t union all select id, d from l) m group by m.id),
      u as materialized (
-       select x.id, nullif(e.j, 'null'::jsonb) as j, case when x.yl < 0 then null else substring($4::bytea from x.yo + 1 for x.yl) end as y, x.d, x.g
-         from unnest($2::uuid[], $5::int[], $6::int[], $7::bigint[], $8::bigint[]) with ordinality as x (id, yo, yl, d, g, n)
+       select x.id, nullif(e.j, 'null'::jsonb) as j, x.d, x.g
+         from unnest($2::uuid[], $4::bigint[], $5::bigint[]) with ordinality as x (id, d, g, n)
          join jsonb_array_elements($3::jsonb) with ordinality as e (j, n) on e.n = x.n),
      v as materialized (
-       select u.id, u.j, u.y, u.d + coalesce(moved.d, 0)
+       select u.id, u.j, u.d + coalesce(moved.d, 0)
                 + case when u.j is null then 0 when u.g is not null then u.g else octet_length(u.j::text) - octet_length(o.body::text) end
-                + case when u.y is null then 0 else octet_length(u.y) - coalesce(octet_length(o.body_ydoc), 0) end as delta
+                - case when u.j is null then 0 else coalesce(octet_length(o.body_ydoc), 0) end as delta
          from u join pages o on o.campaign_id = $1 and o.id = u.id left join moved on moved.id = u.id)
-     update pages p set body = coalesce(v.j, p.body), body_ydoc = coalesce(v.y, p.body_ydoc), text_bytes = p.text_bytes + v.delta
+     update pages p set body = coalesce(v.j, p.body), body_ydoc = case when v.j is null then p.body_ydoc else null end, text_bytes = p.text_bytes + v.delta
        from v
-      where p.campaign_id = $1 and p.id = v.id and (v.j is not null or v.y is not null or v.delta <> 0)
+      where p.campaign_id = $1 and p.id = v.id and (v.j is not null or v.delta <> 0)
       returning p.id, v.delta::text as d`,
     [
       campaignId,
       ids,
       `[${ids.map((id) => written.get(id)?.body ?? "null").join(",")}]`,
-      Buffer.concat(states.flatMap((state) => (state === null ? [] : [state]))),
-      offsets,
-      states.map((state) => state?.length ?? -1),
       ids.map((id) => labelDeltas.get(id) ?? 0),
       ids.map((id) => written.get(id)?.grew ?? null),
       secrets.map((x) => x.pageId),
       secrets.map((x) => x.id),
-      `[${secrets.map((x) => x.body ?? "null").join(",")}]`,
-      secrets.map((x) => x.anchor),
+      `[${secrets.map((x) => x.body).join(",")}]`,
       secrets.map((x) => x.grew),
       fields.map((x) => x.pageId),
       fields.map((x) => x.key),

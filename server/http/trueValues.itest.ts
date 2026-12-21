@@ -346,7 +346,7 @@ describe("an alias", () => {
     await bytesHold(t.campaign);
   });
 
-  test("rewrites every label that links to the page, in bodies, secrets, pages fields and Yjs states, raising no revision or time, and leaves typed link text as typed (D-261206-43)", async () => {
+  test("rewrites every label that links to the page, in bodies, secrets and pages fields, dropping each rewritten body's Yjs state, raising no revision or time, and leaves typed link text as typed (D-261206-43, B3-FABLE-3)", async () => {
     const t = await aliased();
     const notes = await made(t.dm, t.campaign, "Notes", "lore");
     const [h, typed] = [randomUUID(), randomUUID()];
@@ -376,7 +376,7 @@ describe("an alias", () => {
     assert.deepEqual(all.filter((r) => r.id !== typed).map((r) => r.label), [ALIAS, ALIAS, ALIAS, ALIAS], "every generated label is the alias");
     assert.equal(all.find((r) => r.id === typed)?.label, null, "a page link's stays null");
     assert.ok(all.every((r) => !r.sentence.includes(t.real) || r.id === typed || r.id === h), "no stored sentence holds the real name but the typed link's own words");
-    await anchorsHold(t.docks.id);
+    assert.equal((await stored(t.docks.id)).body_ydoc, null, "the state goes with the old text, and the page's next save builds it again");
     for (const reader of [t.bree, t.corin, t.vale]) assert.ok(!JSON.stringify(await read(reader, t.campaign, t.docks.id)).includes(t.real));
     await bytesHold(t.campaign);
   });
@@ -505,18 +505,35 @@ describe("an alias", () => {
     await bytesHold(t.campaign);
   });
 
-  test("a source whose public text the alias leaves as it was keeps its Yjs state and anchors, and one whose text changes gets them built again (B3-FABLE-14)", async () => {
+  test("a source whose public text the alias changes loses its Yjs state, counted, and its next save builds it again with each secret in place, and one whose public text stays keeps its state and anchors (B3-FABLE-3, B3-FABLE-14)", async () => {
     const t = await aliased();
     const quiet = await made(t.dm, t.campaign, "Quiet notes", "lore");
     const [k, s] = [randomUUID(), randomUUID()];
     await saved(t.dm, t.campaign, quiet.id, newSave(0, doc(paragraph(text("Nothing here.")), secret(s, paragraph(text("Only "), mention(k, t.real), text(" knows.")))), { [k]: t.mira.id }));
-    const state = async (id: string) => ({ ydoc: (await stored(id)).body_ydoc?.toString("hex") ?? null, anchors: (await storedSecrets(id)).map((x) => x.anchor.toString("hex")) });
-    const [quietBefore, docksBefore] = [await state(quiet.id), await state(t.docks.id)];
-    assert.ok(quietBefore.ydoc !== null && docksBefore.ydoc !== null);
+    const harbor = await made(t.dm, t.campaign, "Harbor log", "lore");
+    const [h, x, y, sx, sy] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const harborBody = (label: string, time: string) =>
+      doc(
+        paragraph(text("Ask "), mention(h, label), text(` at ${time}.`)),
+        secret(sx, paragraph(text("Only "), mention(x, label), text(" knows."))),
+        paragraph(text("The tide turns.")),
+        secret(sy, paragraph(text("And "), mention(y, label), text(" keeps it."))),
+      );
+    await saved(t.dm, t.campaign, harbor.id, newSave(0, harborBody(t.real, "dawn"), { [h]: t.mira.id, [x]: t.mira.id, [y]: t.mira.id }));
+    const state = async (id: string) => ({ ydoc: (await stored(id)).body_ydoc?.toString("hex") ?? null, anchors: (await storedSecrets(id)).map((r) => [r.id, r.at, r.anchor.toString("hex")]) });
+    const [quietBefore, harborBefore] = [await state(quiet.id), await state(harbor.id)];
+    assert.ok(quietBefore.ydoc !== null && harborBefore.ydoc !== null);
     await written(t.dm, t.campaign, t.mira.id, { alias: ALIAS });
     assert.deepEqual(await state(quiet.id), quietBefore, "the secret's mention changed, the public text did not");
-    assert.notEqual((await state(t.docks.id)).ydoc, docksBefore.ydoc, "the Docks' public text changed");
     assert.deepEqual(names((await storedSecrets(quiet.id))[0]!.body), [["mention", ALIAS]]);
+    assert.deepEqual(await state(harbor.id), { ...harborBefore, ydoc: null }, "the public text changed, so the state goes and each secret keeps its place and anchor");
+    assert.equal((await stored(t.docks.id)).body_ydoc, null);
+    await bytesHold(t.campaign);
+    // The next save builds the state again, from the body as stored, with each secret where it was.
+    await saved(t.dm, t.campaign, harbor.id, newSave(1, harborBody(ALIAS, "noon")));
+    assert.ok((await stored(harbor.id)).body_ydoc !== null);
+    assert.deepEqual((await storedSecrets(harbor.id)).map((r) => [r.id, r.at]), [[sx, 1], [sy, 2]]);
+    await anchorsHold(harbor.id);
     await bytesHold(t.campaign);
   });
 
