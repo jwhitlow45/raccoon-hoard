@@ -7,7 +7,7 @@ import type { PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
 import { signedOut } from "../lib/session.ts";
 import { color, leading, space } from "../lib/theme.ts";
-import { TITLE_PART, TrueValues, type TrueValuesState } from "../lib/trueValues.ts";
+import { FieldDraft, TITLE_PART, TrueValues, type TrueValuesState } from "../lib/trueValues.ts";
 import { valueWords } from "../lib/valueWords.ts";
 import { Button } from "./Button.tsx";
 import { fieldStyle } from "./Field.tsx";
@@ -163,8 +163,17 @@ export function OnlyYouValue({ field, page, values, state }: { field: TypeField;
   const held = page.values?.parts.some((p) => p.part === field.key) === true;
   const stored = held ? page.fields[field.key] : undefined;
   const [adding, setAdding] = useState(false);
-  const [text, setText] = useState(asText(stored));
-  useEffect(() => setText(asText(stored)), [stored]);
+  // The DM's typing stays through a read that lands meanwhile, the one after their own write included (M4C3-ASTRA-02).
+  const [draft] = useState(() => new FieldDraft(asText(stored)));
+  const [text, setShown] = useState(draft.text);
+  const setText = (next: string) => {
+    draft.typed(next);
+    setShown(next);
+  };
+  useEffect(() => {
+    draft.stored(asText(stored));
+    setShown(draft.text);
+  }, [stored]);
   useEffect(() => {
     if (held) setAdding(false);
   }, [held]);
@@ -189,6 +198,7 @@ export function OnlyYouValue({ field, page, values, state }: { field: TypeField;
   const send = (raw: string) => {
     const value = parsed(field, raw);
     if (value === undefined) return;
+    draft.sent();
     if (value === null) {
       if (held) void values.setValue(field.key, null);
       else setAdding(false);

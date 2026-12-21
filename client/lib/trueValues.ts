@@ -16,7 +16,7 @@ import { valueWords } from "./valueWords.ts";
 
 /** What the screen shows of these writes. */
 export type TrueValuesState = {
-  /** A write out now, so a second tap sends nothing. */
+  /** A write out now. A write asked for meanwhile waits for its answer, the newest for each part (`#send()`). */
   busy: boolean;
   /** Why the last write was refused, in words, and which part it was about. */
   error: { part: string; words: string } | null;
@@ -42,12 +42,17 @@ const MOVED = ["not_found", "read_only", "campaign_archived", "page_in_trash"];
 /** The part an alias's write is about, for the line under it. */
 export const TITLE_PART = "title";
 
+/** A write that waits for the one out: its body, and who waits on its outcome. */
+type Waiting = { body: PropertiesInput; settle: Array<(stored: boolean) => void> };
+
 /** One page screen's alias and values only the DMs see, as an external store for React. */
 export class TrueValues {
   #state: TrueValuesState = { busy: false, error: null };
   readonly #listeners = new Set<() => void>();
   readonly #deps: TrueValuesDeps;
   #ended = false;
+  /** The writes asked for while one is out, by part, in the order first asked, each the newest for its part. */
+  readonly #waiting = new Map<string, Waiting>();
 
   constructor(deps: TrueValuesDeps) {
     this.#deps = deps;
@@ -66,10 +71,11 @@ export class TrueValues {
     for (const listener of this.#listeners) listener();
   }
 
-  /** The screen closed: nothing more shows. */
+  /** The screen closed: nothing more shows, and no write that waits goes. */
   end(): void {
     this.#ended = true;
     this.#listeners.clear();
+    this.#dropWaiting();
   }
 
   /** Clears a refusal's line, as when its form opens again. */
@@ -92,23 +98,68 @@ export class TrueValues {
     return this.#send(key, { trueValues: { [key]: value } });
   }
 
-  async #send(part: string, body: PropertiesInput): Promise<boolean> {
-    if (this.#state.busy) return false;
+  /**
+   * Sends one write, or, while another is out, keeps it until that one
+   * answers, so a value typed into a second field while the first's write
+   * is out is never dropped (M4C3-ASTRA-02, B3-FABLE-6). A newer write of
+   * the same part takes the place of one still waiting, and the older one's
+   * caller hears the newer's outcome. True when stored.
+   */
+  #send(part: string, body: PropertiesInput): Promise<boolean> {
+    if (this.#ended) return Promise.resolve(false);
+    if (this.#state.busy) {
+      return new Promise((settle) => {
+        const waiting = this.#waiting.get(part);
+        if (waiting === undefined) this.#waiting.set(part, { body, settle: [settle] });
+        else this.#waiting.set(part, { body, settle: [...waiting.settle, settle] });
+      });
+    }
+    return this.#go(part, body);
+  }
+
+  async #go(part: string, body: PropertiesInput): Promise<boolean> {
     const title = this.#deps.title();
-    this.#set({ busy: true, error: null });
+    // A write clears its own part's refusal, never another part's, which a write that waited behind it would hide.
+    this.#set({ busy: true, error: this.#state.error?.part === part ? null : this.#state.error });
+    let stored = false;
     try {
       await this.#deps.write(body);
-      if (!this.#stands()) return false;
-      this.#set({ busy: false });
+      if (!this.#stands()) return this.#dropWaiting();
       this.#deps.changed();
-      return true;
+      stored = true;
     } catch (err) {
-      if (!this.#stands()) return false;
-      this.#set({ busy: false, error: { part, words: refusal(err, title) } });
-      if (err instanceof ApiError && err.code === "no_session") this.#deps.signedOut();
-      else if (err instanceof ApiError && MOVED.includes(err.code ?? "")) this.#deps.moved();
-      return false;
+      if (!this.#stands()) return this.#dropWaiting();
+      this.#set({ error: { part, words: refusal(err, title) } });
+      if (err instanceof ApiError && err.code === "no_session") {
+        this.#deps.signedOut();
+        this.end();
+        return false;
+      }
+      if (err instanceof ApiError && MOVED.includes(err.code ?? "")) this.#deps.moved();
     }
+    this.#next();
+    return stored;
+  }
+
+  /** An answer that no longer belongs to this screen's sign-in: nothing that waits goes. */
+  #dropWaiting(): false {
+    for (const waiting of this.#waiting.values()) for (const settle of waiting.settle) settle(false);
+    this.#waiting.clear();
+    return false;
+  }
+
+  /** The write the first waiting part asked for goes once the one out answered, and the store is busy until none waits. */
+  #next(): void {
+    const first = this.#waiting.entries().next();
+    if (first.done === true) {
+      this.#set({ busy: false });
+      return;
+    }
+    const [part, waiting] = first.value;
+    this.#waiting.delete(part);
+    void this.#go(part, waiting.body).then((stored) => {
+      for (const settle of waiting.settle) settle(stored);
+    });
   }
 
   #stands(): boolean {
@@ -126,4 +177,40 @@ export function refusal(err: unknown, title: string): string {
   if (err instanceof ApiError && err.code === "page_too_big" && err.detail.part === "links") return valueWords.aliasTooLong;
   if (err instanceof ApiError && err.code === "page_space" && err.detail.part === "links") return valueWords.noRoomForLinks(title);
   return pageRefusal(err, { change: true });
+}
+
+/**
+ * What a field's own control shows while a DM writes its value only they
+ * see (M4C3-ASTRA-02, B3-FABLE-6): the stored value until they type, and
+ * then their own text, which a read landing meanwhile, the one after their
+ * own write included, never replaces. Once a value they typed is sent and
+ * they type no more, the next stored value shows again.
+ */
+export class FieldDraft {
+  #text: string;
+  #typed = false;
+
+  constructor(stored: string) {
+    this.#text = stored;
+  }
+
+  get text(): string {
+    return this.#text;
+  }
+
+  /** The DM typed or picked `text`. */
+  typed(text: string): void {
+    this.#text = text;
+    this.#typed = true;
+  }
+
+  /** The text as it stands went in a write: typing after this is newer than that write's answer. */
+  sent(): void {
+    this.#typed = false;
+  }
+
+  /** A read gave the field's stored value: it shows unless the DM typed since their last write went. */
+  stored(text: string): void {
+    if (!this.#typed) this.#text = text;
+  }
 }

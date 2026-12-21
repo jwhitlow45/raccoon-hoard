@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { PropertiesInput } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
-import { TITLE_PART, TrueValues, type TrueValuesDeps } from "./trueValues.ts";
+import { FieldDraft, TITLE_PART, TrueValues, type TrueValuesDeps } from "./trueValues.ts";
 import { valueWords } from "./valueWords.ts";
 
 /*
@@ -50,16 +50,67 @@ test("Use alias, Remove alias and a value only you see each send one properties 
   assert.deepEqual(h.values.snapshot(), { busy: false, error: null });
 });
 
-test("a second tap while a write is out sends nothing", async () => {
+test("a value written while another write is out waits for its answer and then goes, the newest of each field alone, so a second field's blur is never dropped (M4C3-ASTRA-02, B3-FABLE-6)", async () => {
+  const answers: Array<{ resolve: () => void; reject: (err: unknown) => void }> = [];
+  const h = harness(() => new Promise<unknown>((resolve, reject) => answers.push({ resolve: () => resolve({}), reject })));
+  const first = h.values.setValue("status", "dead");
+  assert.equal(h.values.snapshot().busy, true);
+  // The DM blurs a second field, then types it again and blurs once more, while the first write is out.
+  const second = h.values.setValue("class", "Rogue 3");
+  const again = h.values.setValue("class", "Rogue 4");
+  const alias = h.values.setAlias("The Harbormaster");
+  assert.equal(h.sent.length, 1, "nothing more goes while the first is out");
+  // The first is refused: its words stay under its field while the next goes.
+  answers[0]!.reject(new ApiError(429, "rate_limited", 60, { limit: "names:hide", max: 20 }));
+  assert.equal(await first, false);
+  await Promise.resolve();
+  assert.deepEqual(h.sent.at(-1), { trueValues: { class: "Rogue 4" } }, "the field's newest value goes, never the older one");
+  assert.equal(h.values.snapshot().error?.part, "status");
+  answers[1]!.resolve();
+  assert.deepEqual([await second, await again], [true, true], "both callers hear the write that stood for them");
+  await Promise.resolve();
+  assert.deepEqual(h.sent, [{ trueValues: { status: "dead" } }, { trueValues: { class: "Rogue 4" } }, { alias: "The Harbormaster" }]);
+  answers[2]!.resolve();
+  assert.equal(await alias, true);
+  assert.equal(h.values.snapshot().busy, false);
+  assert.equal(h.calls.changed, 2);
+});
+
+test("writes waiting behind one out go nowhere once the screen closes or the sign-in moves", async () => {
   let release!: () => void;
   const h = harness(() => new Promise<unknown>((resolve) => (release = () => resolve({}))));
-  const first = h.values.setAlias("The Harbormaster");
-  assert.equal(h.values.snapshot().busy, true);
-  assert.equal(await h.values.setAlias("Another"), false);
-  assert.equal(await h.values.setValue("status", "dead"), false);
+  const first = h.values.setValue("status", "dead");
+  const waiting = h.values.setValue("class", "Rogue 3");
+  h.fall();
   release();
-  assert.equal(await first, true);
+  assert.deepEqual([await first, await waiting], [false, false]);
   assert.equal(h.sent.length, 1);
+  const closed = harness(() => new Promise<unknown>(() => undefined));
+  void closed.values.setValue("status", "dead");
+  const behind = closed.values.setValue("class", "Rogue 3");
+  closed.values.end();
+  // A write left waiting would never settle, so the check gives it a moment rather than wait forever.
+  assert.equal(await Promise.race([behind, new Promise((settle) => setTimeout(() => settle("never settled"), 50))]), false);
+  assert.equal(closed.sent.length, 1);
+});
+
+test("a field's draft keeps the DM's typing through a read that lands meanwhile, the one after their own write included, and shows the stored value once what they typed went (M4C3-ASTRA-02)", () => {
+  const draft = new FieldDraft("Alive");
+  draft.typed("Dea");
+  draft.stored("Alive");
+  assert.equal(draft.text, "Dea", "a read while the DM types keeps their text");
+  draft.typed("Dead");
+  draft.sent();
+  // They type on while their write is out, and the read after it lands with the value they sent.
+  draft.typed("Dead, buried");
+  draft.stored("Dead");
+  assert.equal(draft.text, "Dead, buried");
+  draft.sent();
+  draft.stored("Dead, buried");
+  assert.equal(draft.text, "Dead, buried");
+  // Another DM's change shows once nothing typed here waits.
+  draft.stored("Missing");
+  assert.equal(draft.text, "Missing");
 });
 
 test("an alias too long for a page that mentions it, and no room for the links, say so, naming only the page the DM writes as it was when the write went (D-261206-47)", async () => {
