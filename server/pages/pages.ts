@@ -698,7 +698,8 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
   const onlyHides = hides && changes.length === 0 && growing.length === 0 && narrowPages.length === 0;
   await storeBytes(tx, deps, actor.campaign, page, { budget: !onlyHides });
   if (hides) {
-    const rewritten = await rewriteLabels(tx, deps, actor.campaign, page.id, (await writeTitles(tx, actor.campaign, page.id)).title);
+    // A write that only hides met no budget for the page's own bytes, so the rewrite spares all it grew (M4C3-SOL-01).
+    const rewritten = await rewriteLabels(tx, deps, actor.campaign, page.id, (await writeTitles(tx, actor.campaign, page.id)).title, onlyHides ? page.textBytes : null);
     if (alias !== null && alias.set) alias = { set: true, rewritten };
   }
   return { changed, alias };

@@ -587,6 +587,50 @@ describe("an alias", () => {
     assert.equal((await written(t.dm, t.campaign, lone.id, { alias: "Someone Else Entirely" }, tight)).values?.alias, "Someone Else Entirely");
   });
 
+  test("an alias's budget check leaves out every byte its own page grows, as a source of its own links and by the name itself, and refuses one byte past what the other sources leave, while a write that also changes a field spares only its growth as a source (M4C3-SOL-01)", async () => {
+    /** A page that mentions itself, or not, and a source that mentions it, so the alias grows both. */
+    const world = async (self = true) => {
+      const t = await table();
+      const ty = await made(t.dm, t.campaign, "Ty Morrow");
+      const source = await made(t.dm, t.campaign, "Source", "lore");
+      const [own, k] = [randomUUID(), randomUUID()];
+      if (self) await saved(t.dm, t.campaign, ty.id, newSave(0, doc(paragraph(text("I am "), mention(own, "Ty Morrow"))), { [own]: ty.id }));
+      else await saved(t.dm, t.campaign, ty.id, newSave(0, doc(paragraph(text("I am Ty Morrow")))));
+      await saved(t.dm, t.campaign, source.id, newSave(0, doc(paragraph(text("See "), mention(k, "Ty Morrow"))), { [k]: ty.id }));
+      return { ...t, ty, source };
+    };
+    const counted = async (id: string) => Number((await owner.query<{ text_bytes: string }>("select text_bytes from pages where id = $1", [id])).rows[0]!.text_bytes);
+    // What the alias grows each page by, measured on a world of the same shape with room to spare.
+    const measure = await world();
+    const before = [await counted(measure.ty.id), await counted(measure.source.id)];
+    await written(measure.dm, measure.campaign, measure.ty.id, { alias: ALIAS });
+    const own = (await counted(measure.ty.id)) - before[0]!;
+    const other = (await counted(measure.source.id)) - before[1]!;
+    assert.ok(own > 0 && other > 0, `the alias grows both pages, ${own} and ${other} bytes`);
+    const t = await world();
+    const room = async (left: number) => owner.query("update page_bytes set bytes = $2 where campaign_id = $1 and owner_id is null", [t.campaign, TIGHT - left]);
+    await room(other - 1);
+    const over = await properties(t.dm, t.campaign, t.ty.id, { alias: ALIAS }, tight);
+    assert.deepEqual([over.statusCode, over.json()], [409, { error: "page_space", max: TIGHT, cap: "campaign", part: "links" }]);
+    assert.equal((await stored(t.ty.id)).title, "Ty Morrow");
+    await room(other);
+    assert.equal((await written(t.dm, t.campaign, t.ty.id, { alias: ALIAS }, tight)).values?.alias, ALIAS, "the other sources' growth fits to the byte, whatever the page grew");
+    assert.equal(Number((await owner.query<{ bytes: string }>("select bytes from page_bytes where campaign_id = $1 and owner_id is null", [t.campaign])).rows[0]!.bytes), TIGHT + own);
+    // An alias with a Status meets the budget for the page's own bytes, so only its growth as a source is spared: what
+    // the same write grows a page that mentions no one, measured apart, counts against the budget with the source's.
+    const plain = await world(false);
+    const from = await counted(plain.ty.id);
+    await written(plain.dm, plain.campaign, plain.ty.id, { alias: ALIAS, fields: { status: "dead" } });
+    const named = (await counted(plain.ty.id)) - from;
+    const both = await world();
+    const leave = async (left: number) => owner.query("update page_bytes set bytes = $2 where campaign_id = $1 and owner_id is null", [both.campaign, TIGHT - left]);
+    await leave(named + other - 1);
+    const past = await properties(both.dm, both.campaign, both.ty.id, { alias: ALIAS, fields: { status: "dead" } }, tight);
+    assert.deepEqual([past.statusCode, past.json()], [409, { error: "page_space", max: TIGHT, cap: "campaign", part: "links" }]);
+    await leave(named + other);
+    assert.equal((await written(both.dm, both.campaign, both.ty.id, { alias: ALIAS, fields: { status: "dead" } }, tight)).values?.alias, ALIAS);
+  });
+
   test("an alias that grows only a detached label meets the free-disk stop and the budget (M4D-ASTRA-17, M4-SEC-16)", async () => {
     const t = await table();
     const ty = await made(t.dm, t.campaign, "Ty");
