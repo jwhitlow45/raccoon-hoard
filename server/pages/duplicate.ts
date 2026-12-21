@@ -119,10 +119,11 @@ export type PageCopy = { body: unknown; fields: Array<{ key: string; value: unkn
  * source stays a body link with a dead row of its own. A row keeps the
  * source row's target when the copier reads it, else none (`copySource()`).
  * The sentences are what a save of the copy would store: the pages
- * fields' first, in the type's order, then the public body's in document
- * order, then the secrets', charged against the page's 128 KiB
- * (docs/design/m3-pages.md, section 5.7), so the copy's first save
- * rewrites none of them. Each secret gets a new ID, and its links are rows
+ * fields' page-wide values first, in the type's order, then the public
+ * body's in document order, then the secrets', then the pages fields'
+ * values only the DMs read, in the type's order, charged against the
+ * page's 128 KiB (docs/design/m3-pages.md, section 5.7, M4C3-OPUS-11), so
+ * the copy's first save rewrites none of them. Each secret gets a new ID, and its links are rows
  * of that secret, a handle the public body also holds staying the public
  * body's, as a save keeps them (`documentSentences()`,
  * docs/design/m4-audiences.md, section 5.9).
@@ -153,14 +154,12 @@ export function buildCopy(source: Omit<PageCopySource, "title" | "images" | "cov
       return e ? { ...(entry as Record<string, unknown>), link: e.link } : entry;
     });
   };
-  // The type's order, a field's page-wide value before its value only the DMs read, as a save charges them.
+  // The page-wide values in the type's order, as a save charges them. The values only the DMs read come after the body.
   const byOrder = [...source.fields].sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
   const fields: PageCopy["fields"] = byOrder.filter((f) => !order.includes(f.key));
   for (const key of order) {
     const f = byOrder.find((x) => x.key === key);
     if (f !== undefined) fields.push({ ...f, value: renewEntries(key, f.value, null) });
-    const t = truths.find((x) => x.part === key);
-    if (t !== undefined) t.value = renewEntries(key, t.value, t.id);
   }
   // A body mention whose source row holds no label, or that has no row, which only a stored text past a label's bounds
   // leaves after milestone 4c's run, takes its stored text within those bounds, as the run labels a dead row, so the
@@ -190,7 +189,12 @@ export function buildCopy(source: Omit<PageCopySource, "title" | "images" | "cov
   const secrets = renewedSecrets.map((s) => ({ ...s, body: relabelDoc(s.body, labels).doc }));
   const found = documentSentences(documentSources(body as BodyJson, secrets));
   const charged = chargeSentences(found, left);
+  left = charged.left;
   const sentences = new Map(found.map((l, i) => [l.handle, { sentence: charged.sentences[i]!, marks: charged.whole[i] ? l.marks : [], secret: l.secret }]));
+  for (const key of order) {
+    const t = truths.find((x) => x.part === key);
+    if (t !== undefined) t.value = renewEntries(key, t.value, t.id);
+  }
   for (const [old, handle] of renewed) {
     const at = sentences.get(handle);
     links.push({ part: "body", handle, target: targetOf("body", old), sentence: at?.sentence ?? { sentence: "", at: 0, len: 0 }, marks: at?.marks ?? [], secret: at?.secret ?? null, label: labels.get(handle) ?? null, value: null });

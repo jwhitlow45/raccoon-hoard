@@ -352,12 +352,14 @@ export type SecretSentences = { rows: Array<{ handle: string; secret: string; se
  * and then to nothing. So a pages field written later keeps its sentence,
  * and no reader of the field learns from a cut one that unseen sentences
  * took the room (docs/design/m4-audiences.md, As built of milestone 4c's
- * commit 2). Null when the stored sentences fit, so the common write reads
- * no secret. Each sentence is the one a save would store, from its
- * secret's stored body. A row its secret's body does not hold, which no
- * save leaves, is emptied, as the next save would detach it.
+ * commit 2). The cut is null when the stored sentences fit, so the common
+ * write reads no secret. Each sentence is the one a save would store, from
+ * its secret's stored body. A row its secret's body does not hold, which no
+ * save leaves, is emptied, as the next save would detach it. Answers what
+ * the 128 KiB holds after the secrets too, which the values only the DMs
+ * read are charged against (M4C3-OPUS-11).
  */
-export async function chargeSecretSentences(tx: Queryable, campaignId: string, pageId: string, left: number): Promise<SecretSentences | null> {
+export async function chargeSecretSentences(tx: Queryable, campaignId: string, pageId: string, left: number): Promise<{ cut: SecretSentences | null; left: number }> {
   const { rows } = await tx.query<{ id: string; source_secret: string; bytes: number; marks_bytes: number }>(
     `select l.id, l.source_secret, octet_length(l.sentence) as bytes, coalesce(octet_length(l.sentence_marks::text), 0) as marks_bytes from page_links l
       where l.campaign_id = $1 and l.source_page_id = $2 and l.source_part = 'body' and l.source_secret is not null and l.detached_at is null
@@ -365,7 +367,7 @@ export async function chargeSecretSentences(tx: Queryable, campaignId: string, p
     [campaignId, pageId],
   );
   const stored = rows.reduce((sum, r) => sum + r.bytes, 0);
-  if (stored <= left) return null;
+  if (stored <= left) return { cut: null, left: left - stored };
   const { rows: secrets } = await tx.query<{ id: string; body: BodyJson }>("select s.id, s.body from page_secrets s where s.campaign_id = $1 and s.page_id = $2 order by s.at, s.place, s.id", [campaignId, pageId]);
   const ownerOf = new Map(rows.map((r) => [r.id, r.source_secret]));
   const found = documentSentences(secrets.map((s) => ({ secret: s.id, doc: s.body }))).filter((l) => l.secret !== null && ownerOf.get(l.handle) === l.secret);
@@ -375,8 +377,11 @@ export async function chargeSecretSentences(tx: Queryable, campaignId: string, p
   const cut = found.map((l, i) => ({ handle: l.handle, secret: l.secret!, sentence: charged.sentences[i]!, marks: charged.whole[i] ? l.marks : [] }));
   const marksBefore = rows.reduce((sum, r) => sum + r.marks_bytes, 0);
   return {
-    rows: [...cut, ...orphans],
-    delta: charged.sentences.reduce((sum, c) => sum + utf8Bytes(c.sentence), 0) - stored + [...cut, ...orphans].reduce((sum, r) => sum + utf8Bytes(marksText(r.marks)), 0) - marksBefore,
+    cut: {
+      rows: [...cut, ...orphans],
+      delta: charged.sentences.reduce((sum, c) => sum + utf8Bytes(c.sentence), 0) - stored + [...cut, ...orphans].reduce((sum, r) => sum + utf8Bytes(marksText(r.marks)), 0) - marksBefore,
+    },
+    left: charged.left,
   };
 }
 

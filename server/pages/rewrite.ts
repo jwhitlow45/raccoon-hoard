@@ -226,13 +226,14 @@ async function moved(writing: Promise<Map<string, number>>, deps: PageDeps, hidd
 
 /**
  * Every attached row's sentence in one source as a save stores it, from
- * its documents and fields with the labels set: the pages fields' first,
- * in the type's order, each field's page-wide value before its value only
- * the DMs read, then the public body's and the secrets', as
- * `documentSentences()` orders them, each charged against what is left of
- * the page's 128 KiB, and each sentence kept whole keeping its marks. A
- * field's entry is its row's only where the row is of that value
- * (M4C3-OPUS-9).
+ * its documents and fields with the labels set: the pages fields'
+ * page-wide values first, in the type's order, then the public body's and
+ * the secrets', as `documentSentences()` orders them, then the pages
+ * fields' values only the DMs read, in the type's order, as
+ * `chargeNarrowSentences()` charges them (M4C3-OPUS-11), each charged
+ * against what is left of the page's 128 KiB, and each sentence kept whole
+ * keeping its marks. A field's entry is its row's only where the row is of
+ * that value (M4C3-OPUS-9).
  */
 function sourceSentences(
   page: SourcePage,
@@ -252,13 +253,13 @@ function sourceSentences(
       if (row?.part === key && row.value === held) found.push({ handle: row.id, ...sentence });
     });
   };
-  for (const field of PAGE_TYPES[page.type].fields) {
-    if (field.kind !== "pages") continue;
-    entriesOf(field.label, field.key, values.find((v) => v.key === field.key)?.value, null);
+  const pagesFields = PAGE_TYPES[page.type].fields.filter((field) => field.kind === "pages");
+  for (const field of pagesFields) entriesOf(field.label, field.key, values.find((v) => v.key === field.key)?.value, null);
+  for (const link of documentSentences(documentSources(state.body, state.secrets))) if (attached.get(link.handle)?.part === "body") found.push(link);
+  for (const field of pagesFields) {
     const truth = truths.find((t) => t.key === field.key);
     if (truth !== undefined) entriesOf(field.label, field.key, truth.value, truth.id);
   }
-  for (const link of documentSentences(documentSources(state.body, state.secrets))) if (attached.get(link.handle)?.part === "body") found.push(link);
   const charged = chargeSentences(found, SENTENCES_MAX_BYTES);
   return found.map((l, i) => ({ pageId: page.id, handle: l.handle, sentence: charged.sentences[i]!, marks: charged.whole[i] ? l.marks : [] }));
 }

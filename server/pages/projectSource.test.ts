@@ -168,6 +168,14 @@ const SPLIT = path.join(SERVER, "pages", "secrets.ts");
  * nothing but a write reads there and nothing of it leaves for an answer.
  */
 const REWRITE = path.join(SERVER, "pages", "rewrite.ts");
+
+/**
+ * The link sync, which reads the entries of a page's own pages fields'
+ * values only the DMs read to charge their rows' sentences last, for a
+ * body save and a properties write alike (M4C3-OPUS-11), and writes those
+ * sentences, never an answer.
+ */
+const LINKS = path.join(SERVER, "pages", "links.ts");
 const REWRITE_READS: ReadonlySet<string> = new Set(["names a link's target", "selects a page's title or body", "secret body", "returns a link's sentence or target"]);
 
 /** Where the image pipeline's writes read what they decide on: a budget's rows for reuse, its counted bytes and the IDs a save checks (docs/design/m4b-images.md, section 5.11). */
@@ -305,10 +313,11 @@ describe("the projection's reads", () => {
     }
   });
 
-  test("no file of the server but project.ts reads a secret's body, audience or readers, or a true value, but the save's split, which reads the bodies of the secrets a save keeps, and the hide's rewrite, which reads the secrets and the pages fields' values only the DMs read that it relabels (docs/design/m4-audiences.md, section 5.3, OPUS-14, M4C3-OPUS-9)", () => {
+  test("no file of the server but project.ts reads a secret's body, audience or readers, or a true value, but the save's split, which reads the bodies of the secrets a save keeps, the hide's rewrite, which reads the secrets and the pages fields' values only the DMs read that it relabels, and the link sync, which reads a page's own such values to charge their sentences (docs/design/m4-audiences.md, section 5.3, OPUS-14, M4C3-OPUS-9, M4C3-OPUS-11)", () => {
     let own = 0;
     let split = 0;
     let relabeled = 0;
+    let charged = 0;
     for (const file of sources(SERVER)) {
       if (TEST_HELPERS.some((h) => file === h || file.startsWith(`${h}${path.sep}`))) continue;
       for (const sql of statements(readFileSync(file, "utf8"))) {
@@ -326,12 +335,17 @@ describe("the projection's reads", () => {
           relabeled++;
           continue;
         }
+        if (file === LINKS && why === "true value") {
+          charged++;
+          continue;
+        }
         assert.fail(`${path.relative(SERVER, file)}: ${why}: ${sql}`);
       }
     }
     assert.ok(own >= 3, "the projection's reads of a page's secrets, their audiences and the copy's source are what the rule catches");
     assert.ok(split >= 1, "the split's read of a kept secret's body is what the rule catches");
     assert.ok(relabeled >= 1, "the rewrite's read of the values that hold a pages field's entries is what the rule catches");
+    assert.ok(charged === 1, "the link sync's one read of a page's own values only the DMs read is what the rule catches");
     for (const sql of [
       "select s.body from page_secrets s",
       "select s.id, s.at, s.body from public.page_secrets s where s.page_id = $1",

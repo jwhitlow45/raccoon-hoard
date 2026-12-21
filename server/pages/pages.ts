@@ -8,7 +8,7 @@ import type { Queryable } from "../auth/tx.ts";
 import type { Config } from "../config.ts";
 import type { FreeDisk } from "../disk.ts";
 import { moveCover } from "./images.ts";
-import { LINK_ROW_BYTES } from "./links.ts";
+import { chargeNarrowSentences, LINK_ROW_BYTES, linkRowsOf, writeNarrowSentences, type NarrowSentences } from "./links.ts";
 import { fieldRowsNaming, keptLinksName, projectNames, projectTargets, storedTruths, writeTitles } from "./project.ts";
 import { rewriteLabels } from "./rewrite.ts";
 import { chargeSecretSentences, writeSecretSentences, type SecretSentences } from "./secrets.ts";
@@ -345,14 +345,17 @@ function storedTexts(value: unknown): Map<string, string> {
  * its title as it reads now, or keeps the handle of a row of the same
  * value that names it already, so the same write sent twice leaves the
  * field as the first did. Each row's sentence is the field's label and
- * its texts, "Location: Saltmere", charged in the type's field order, a
- * field's page-wide value before its value only the DMs read, against
- * what the page's 128 KiB of sentences has left beside the other values'
- * rows and the public body's, and the secrets' sentences are charged
- * again against what remains, cut last first (`chargeSecretSentences()`),
- * so a field never loses its sentence to a secret and the page's
- * sentences never pass 128 KiB (docs/design/m4-audiences.md, As built of
- * milestone 4c's commit 2). `replaced` names the values whose rows the
+ * its texts, "Location: Saltmere". The page-wide values are charged in
+ * the type's field order against what the page's 128 KiB of sentences has
+ * left beside the other page-wide values' rows and the public body's, the
+ * secrets' sentences are charged again against what remains, cut last
+ * first (`chargeSecretSentences()`), and the values only the DMs read,
+ * those written and those kept, last of all, in the type's field order
+ * (`chargeNarrowSentences()`), so a field never loses its sentence to a
+ * secret, no sentence a wider audience reads is cut for a value only the
+ * DMs read, and the page's sentences never pass 128 KiB
+ * (docs/design/m4-audiences.md, As built of milestone 4c's commit 2,
+ * M4C3-OPUS-11). `replaced` names the values whose rows the
  * write replaces, page-wide and narrow apart, and `stored` and
  * `storedTrue` the values as they stand.
  */
@@ -364,8 +367,8 @@ async function pagesWrites(
   replaced: { wide: readonly string[]; narrow: readonly string[] },
   stored: ReadonlyMap<string, unknown>,
   storedTrue: ReadonlyMap<string, unknown>,
-): Promise<{ writes: FieldWrite[]; secrets: SecretSentences | null }> {
-  if (requests.length === 0) return { writes: [], secrets: null };
+): Promise<{ writes: FieldWrite[]; secrets: SecretSentences | null; narrow: NarrowSentences | null }> {
+  if (requests.length === 0) return { writes: [], secrets: null, narrow: null };
   const scope = (r: PagesRequest) => `${r.narrow ? "true" : "page"} ${r.key}`;
   const kept = new Map<string, Map<string, string>>();
   /** Each value's rows outside the kept ones that name a page the write names, by page (`fieldRowsNaming()`). */
@@ -395,15 +398,16 @@ async function pagesWrites(
     if (await keptLinksName(tx, campaignId, page.id, r.key, r.narrow, keptHandles(r), ids)) throw fieldRefused(r.key);
     reused.set(scope(r), await fieldRowsNaming(tx, campaignId, page.id, r.key, r.narrow, keptHandles(r), ids));
   }
+  // What a wider audience reads is charged first: the page-wide fields the write keeps and the public body, then the
+  // page-wide values it writes, then the secrets, and the values only the DMs read last (M4C3-OPUS-11).
   const { rows } = await tx.query<{ bytes: number }>(
     `select coalesce(sum(octet_length(l.sentence)), 0)::int as bytes from page_links l
-      where l.campaign_id = $1 and l.source_page_id = $2 and l.source_secret is null
-        and not ((l.source_value is null and l.source_part = any($3::text[])) or (l.source_value is not null and l.source_part = any($4::text[])))`,
-    [campaignId, page.id, replaced.wide, replaced.narrow],
+      where l.campaign_id = $1 and l.source_page_id = $2 and l.source_secret is null and l.source_value is null and not (l.source_part = any($3::text[]))`,
+    [campaignId, page.id, replaced.wide],
   );
   let left = SENTENCES_MAX_BYTES - (rows[0]?.bytes ?? 0);
   const order = PAGE_TYPES[page.type].fields.map((f) => f.key);
-  const sorted = [...requests].sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key) || Number(a.narrow) - Number(b.narrow));
+  const sorted = [...requests].sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
   // A row the value holds already for a page it names again keeps its label, as a kept handle does.
   const reusedHandles = [...reused.values()].flatMap((m) => [...m.values()]);
   const reusedLabels = new Map<string, string>();
@@ -411,7 +415,7 @@ async function pagesWrites(
     const { rows: labelled } = await tx.query<{ id: string; label: string | null }>("select l.id, l.label from page_links l where l.campaign_id = $1 and l.source_page_id = $2 and l.id = any($3::uuid[])", [campaignId, page.id, reusedHandles]);
     for (const row of labelled) if (row.label !== null) reusedLabels.set(row.id, row.label);
   }
-  const writes = sorted.map((r): FieldWrite => {
+  const planned = sorted.map((r) => {
     const again = reused.get(scope(r));
     // A new entry's text is its target's page row title, a page-wide name, which its row keeps as its label.
     const texts = r.entries.map((e) => {
@@ -420,9 +424,10 @@ async function pagesWrites(
       return (handle === undefined ? undefined : reusedLabels.get(handle)) ?? targets.get(e.pageId)!.title;
     });
     const handles = r.entries.map((e) => ("link" in e ? e.link : (again?.get(e.pageId) ?? randomUUID())));
-    const found = fieldSentences(r.field.label, texts, handles);
-    const charged = chargeSentences(found, left);
-    left = charged.left;
+    return { r, again, texts, handles, found: fieldSentences(r.field.label, texts, handles) };
+  });
+  const written = (p: (typeof planned)[number], charged: { sentences: readonly Sentence[]; whole: readonly boolean[] }): FieldWrite => {
+    const { r, again, texts, handles, found } = p;
     const links = r.entries.map((e, i): FieldLink => {
       const sentence = charged.sentences[i]!;
       const marks = charged.whole[i] ? found[i]!.marks : [];
@@ -432,8 +437,21 @@ async function pagesWrites(
       return again?.has(e.pageId) ? { kept: true, handle, sentence, marks, label: texts[i]! } : { kept: false, handle, target: e.pageId, sentence, marks, label: texts[i]! };
     });
     return { key: r.key, value: links.map((l, i) => ({ link: l.handle, text: texts[i]! })), matchKeys: null, links, narrow: r.narrow };
+  };
+  const writes = planned.flatMap((p) => {
+    if (p.r.narrow) return [];
+    const charged = chargeSentences(p.found, left);
+    left = charged.left;
+    return [written(p, charged)];
   });
-  return { writes, secrets: await chargeSecretSentences(tx, campaignId, page.id, left) };
+  const secrets = await chargeSecretSentences(tx, campaignId, page.id, left);
+  // The values only the DMs read the write keeps, and those it writes, in the type's order, against what the secrets
+  // leave. A value it deletes takes its rows with it.
+  const narrowPlanned = planned.filter((p) => p.r.narrow);
+  const narrowRows = (await linkRowsOf(tx, campaignId, page.id)).filter((row) => !replaced.narrow.includes(row.part) || narrowPlanned.some((p) => p.r.key === row.part));
+  const narrow = await chargeNarrowSentences(tx, campaignId, page.id, secrets.left, narrowRows, new Map(narrowPlanned.map((p) => [p.r.key, p.found])));
+  for (const p of narrowPlanned) writes.push(written(p, narrow.written.get(p.r.key)!));
+  return { writes, secrets: secrets.cut, narrow: narrow.stored };
 }
 
 /**
@@ -445,7 +463,7 @@ async function pagesWrites(
  * each narrow pages write, counts the same way, its rows with it. The
  * free-disk stop reads it (section 7, M3-ASTRA-13).
  */
-async function bytesAfter(tx: Queryable, campaignId: string, page: LockedPage, writes: readonly FieldWrite[], secrets: SecretSentences | null, truths: readonly TrueWrite[]): Promise<number> {
+async function bytesAfter(tx: Queryable, campaignId: string, page: LockedPage, writes: readonly FieldWrite[], secrets: SecretSentences | null, narrowCut: NarrowSentences | null, truths: readonly TrueWrite[]): Promise<number> {
   const wide = writes.filter((w) => !("narrow" in w && w.narrow === true));
   const narrow = writes.filter((w) => "narrow" in w && w.narrow === true);
   const keys = wide.map((w) => w.key);
@@ -453,7 +471,9 @@ async function bytesAfter(tx: Queryable, campaignId: string, page: LockedPage, w
   const links =
     writes
       .flatMap((w) => ("links" in w && w.links ? w.links : []))
-      .reduce((sum, l) => sum + utf8Bytes(l.sentence.sentence) + LINK_ROW_BYTES + utf8Bytes(marksText(l.marks)) + utf8Bytes(l.label), 0) + (secrets?.delta ?? 0);
+      .reduce((sum, l) => sum + utf8Bytes(l.sentence.sentence) + LINK_ROW_BYTES + utf8Bytes(marksText(l.marks)) + utf8Bytes(l.label), 0) +
+    (secrets?.delta ?? 0) +
+    (narrowCut?.delta ?? 0);
   const trueKeys = [...truths.map((t) => t.key), ...narrow.map((w) => w.key)];
   const trueValues = [...truths.flatMap((t) => (t.value === null ? [] : [t.value])), ...narrow.map((w) => w.value)];
   const { rows } = await tx.query<{ would: string }>(
@@ -665,7 +685,7 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
   // counts, so it grows the page as a field does and is never only hiding (M4C3-SOL-02).
   const trueTitle: TrueWrite[] = input.title !== undefined && input.alias !== null && (typeof input.alias === "string" || names?.realName != null) ? [{ key: "title", value: input.title, keys: nameKeys(input.title) }] : [];
   const sized = [...growing, ...trueTitle];
-  if ((changes.length > 0 || sized.length > 0 || narrowPages.length > 0) && !(await deps.disk.free()) && (await bytesAfter(tx, actor.campaign, page, [...changes, ...narrowPages], pagesFields.secrets, sized)) > page.textBytes) {
+  if ((changes.length > 0 || sized.length > 0 || narrowPages.length > 0) && !(await deps.disk.free()) && (await bytesAfter(tx, actor.campaign, page, [...changes, ...narrowPages], pagesFields.secrets, pagesFields.narrow, sized)) > page.textBytes) {
     throw new HttpError(507, "storage_full");
   }
   let changed = false;
@@ -743,6 +763,7 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
     changed = true;
   }
   if (pagesFields.secrets !== null) await writeSecretSentences(tx, actor.campaign, page.id, pagesFields.secrets);
+  if (pagesFields.narrow !== null) await writeNarrowSentences(tx, actor.campaign, page.id, pagesFields.narrow);
   for (const truth of truer) {
     // A pages field's value only the DMs read takes its rows with it, through their key (section 1).
     if (truth.value === null) await tx.query("delete from page_true_values where campaign_id = $1 and page_id = $2 and part = $3", [actor.campaign, page.id, truth.key]);

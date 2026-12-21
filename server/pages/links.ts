@@ -1,10 +1,11 @@
 import { linkBlocks } from "#shared/editor/handles.ts";
 import { DETACHED_MAX, SENTENCES_MAX_BYTES } from "#shared/pages.ts";
+import { PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
 import { newLabel } from "./labels.ts";
 import { labelTargets } from "./project.ts";
-import { bodySentences, chargeSentences, marksText, utf8Bytes, type BodyLink, type Mark, type Sentence } from "./sentences.ts";
+import { bodySentences, chargeSentences, fieldSentences, marksText, utf8Bytes, type BodyLink, type Mark, type Sentence } from "./sentences.ts";
 
 /*
  * Syncing a page's link rows with its saved body (docs/design/m3-pages.md,
@@ -76,9 +77,10 @@ export async function retryIfLinksMoved<T>(attempt: () => Promise<T>): Promise<T
 /**
  * One of the page's link rows as the sync decides on it: never its target
  * or its sentence's text, but its label, which a save writes into the
- * documents, and the bytes its label and marks count.
+ * documents, the bytes its label and marks count, and for a pages field's
+ * value only the DMs read, that value's ID.
  */
-export type LinkRow = { id: string; part: string; secret: string | null; detachedAt: Date | null; sentenceBytes: number; label: string | null; labelBytes: number; marksBytes: number };
+export type LinkRow = { id: string; part: string; secret: string | null; value: string | null; detachedAt: Date | null; sentenceBytes: number; label: string | null; labelBytes: number; marksBytes: number };
 type Row = LinkRow;
 
 /**
@@ -114,17 +116,19 @@ export type LinkPlan = {
   bytes: number;
   /** The secrets `deleted` names, whose rows go with them once the links are applied, so the cap on detached rows leaves theirs out. */
   removed: string[];
+  /** The sentences of the rows of the values only the DMs read, charged after the body's (`chargeNarrowSentences()`). */
+  narrow: NarrowSentences;
 };
 
 /** The page's link rows, every part's and every secret's, attached or not. */
 export async function linkRowsOf(tx: Queryable, campaignId: string, pageId: string): Promise<Row[]> {
-  const { rows } = await tx.query<{ id: string; source_part: string; source_secret: string | null; detached_at: Date | null; sentence_bytes: number; label: string | null; label_bytes: number; marks_bytes: number }>(
-    `select l.id, l.source_part, l.source_secret, l.detached_at, octet_length(l.sentence) as sentence_bytes, l.label,
+  const { rows } = await tx.query<{ id: string; source_part: string; source_secret: string | null; source_value: string | null; detached_at: Date | null; sentence_bytes: number; label: string | null; label_bytes: number; marks_bytes: number }>(
+    `select l.id, l.source_part, l.source_secret, l.source_value, l.detached_at, octet_length(l.sentence) as sentence_bytes, l.label,
             coalesce(octet_length(l.label), 0) as label_bytes, coalesce(octet_length(l.sentence_marks::text), 0) as marks_bytes
        from page_links l where l.campaign_id = $1 and l.source_page_id = $2`,
     [campaignId, pageId],
   );
-  return rows.map((r) => ({ id: r.id, part: r.source_part, secret: r.source_secret, detachedAt: r.detached_at, sentenceBytes: r.sentence_bytes, label: r.label, labelBytes: r.label_bytes, marksBytes: r.marks_bytes }));
+  return rows.map((r) => ({ id: r.id, part: r.source_part, secret: r.source_secret, value: r.source_value, detachedAt: r.detached_at, sentenceBytes: r.sentence_bytes, label: r.label, labelBytes: r.label_bytes, marksBytes: r.marks_bytes }));
 }
 
 /**
@@ -247,9 +251,12 @@ export async function planLinks(
     if (row.part !== "body") continue;
     live.push({ ...link, kind: row.detachedAt === null ? "keep" : "reattach", label: null });
   }
-  const fieldBytes = fields.reduce((sum, r) => sum + r.sentenceBytes, 0);
-  const { sentences, whole } = chargeSentences(live, SENTENCES_MAX_BYTES - fieldBytes);
-  const plan: LinkPlan = { keep: [], reattach: [], insert: [], detach: [], bytes: 0, removed: [...held.removed] };
+  // A value only the DMs read is charged after everything a wider audience reads, the public body and the secrets
+  // included, so whether a sentence a Player reads is cut never turns on it (M4C3-OPUS-11).
+  const fieldBytes = fields.reduce((sum, r) => sum + (r.value === null ? r.sentenceBytes : 0), 0);
+  const { sentences, whole, left } = chargeSentences(live, SENTENCES_MAX_BYTES - fieldBytes);
+  const narrow = await chargeNarrowSentences(tx, campaignId, pageId, left, rows);
+  const plan: LinkPlan = { keep: [], reattach: [], insert: [], detach: [], bytes: 0, removed: [...held.removed], narrow: narrow.stored };
   live.forEach((link, i) => {
     const sentence = sentences[i]!;
     // A sentence cut to its own words holds no other mention.
@@ -274,9 +281,102 @@ export async function planLinks(
   const labelOf = (l: Attached) => (l.label !== null ? utf8Bytes(l.label) : (byHandle.get(l.handle)?.labelBytes ?? 0));
   plan.bytes =
     fields.reduce((sum, r) => sum + r.sentenceBytes + LINK_ROW_BYTES + r.labelBytes + r.marksBytes, 0) +
+    narrow.stored.delta +
     attached.reduce((sum, l) => sum + utf8Bytes(l.sentence.sentence) + LINK_ROW_BYTES + utf8Bytes(marksText(l.marks)) + labelOf(l), 0) +
     kept.reduce((sum, r) => sum + r.sentenceBytes + LINK_ROW_BYTES + r.labelBytes, 0);
   return plan;
+}
+
+/** The sentences of the rows of a page's values only the DMs read, by handle, and how many bytes their sentences and marks change by. */
+export type NarrowSentences = { rows: Array<{ handle: string; sentence: Sentence; marks: Mark[] }>; delta: number };
+
+/** A row of a pages field's value only the DMs read, as `chargeNarrowSentences()` reads it. */
+export type NarrowRow = Pick<LinkRow, "id" | "part" | "value" | "detachedAt" | "sentenceBytes" | "marksBytes">;
+
+/**
+ * The link sentences of a page's pages fields' values only the DMs read
+ * (docs/design/m4-audiences.md, section 5.10, M4C3-OPUS-11), charged after
+ * every sentence a wider audience reads, each page-wide field's, the public
+ * body's and the secrets', against `left`, what the page's 128 KiB holds
+ * once those are charged, in the type's field order, so they are the first
+ * cut when a later save or field write needs the room, as
+ * `chargeSecretSentences()` cuts the secrets', and take it back when it is
+ * free. Each sentence is the one a write of the value would store, from
+ * its stored entries, and a row its value does not hold is emptied, as the
+ * next write of the value would delete it. `written` holds the sentences
+ * of the values a properties write sets, by key, charged in their key's
+ * place, whose stored rows the write replaces. `rows` are the page's link
+ * rows, of which only those of a value only the DMs read count here.
+ */
+export async function chargeNarrowSentences(
+  tx: Queryable,
+  campaignId: string,
+  pageId: string,
+  left: number,
+  rows: readonly NarrowRow[],
+  written: ReadonlyMap<string, ReadonlyArray<{ words: string; full: Sentence; marks: Mark[] }>> = new Map(),
+): Promise<{ stored: NarrowSentences; written: Map<string, { sentences: Sentence[]; whole: boolean[] }> }> {
+  const narrow = rows.filter((r) => r.value !== null && r.detachedAt === null && !written.has(r.part));
+  const none = { stored: { rows: [], delta: 0 }, written: new Map<string, { sentences: Sentence[]; whole: boolean[] }>() };
+  if (narrow.length === 0 && written.size === 0) return none;
+  const ids = [...new Set(narrow.map((r) => r.value!))];
+  const { rows: values } = await tx.query<{ type: PageType; id: string | null; part: string | null; value: unknown }>(
+    `select p.type, v.id, v.part, v.value from pages p left join page_true_values v on v.campaign_id = p.campaign_id and v.page_id = p.id and v.id = any($3::uuid[])
+      where p.campaign_id = $1 and p.id = $2`,
+    [campaignId, pageId, ids],
+  );
+  const type = values[0]?.type;
+  if (type === undefined) return none;
+  const byId = new Map(narrow.map((r) => [r.id, r]));
+  const found: Array<{ handle: string | null; key: string; words: string; full: Sentence; marks: Mark[] }> = [];
+  for (const field of PAGE_TYPES[type].fields) {
+    if (field.kind !== "pages") continue;
+    const sent = written.get(field.key);
+    if (sent !== undefined) {
+      for (const s of sent) found.push({ handle: null, key: field.key, ...s });
+      continue;
+    }
+    const value = values.find((v) => v.part === field.key && v.id !== null);
+    if (value === undefined || !Array.isArray(value.value)) continue;
+    const listed = value.value.filter((e): e is { link: string; text: string } => typeof e?.link === "string" && typeof e?.text === "string");
+    const handles = listed.map((e) => e.link);
+    fieldSentences(field.label, listed.map((e) => e.text), handles).forEach((sentence, i) => {
+      const row = byId.get(handles[i]!);
+      if (row?.part === field.key && row.value === value.id) found.push({ handle: row.id, key: field.key, ...sentence });
+    });
+  }
+  const charged = chargeSentences(found, left);
+  const out = none.written;
+  const stored: NarrowSentences["rows"] = [];
+  found.forEach((f, i) => {
+    const sentence = charged.sentences[i]!;
+    const whole = charged.whole[i]!;
+    if (f.handle !== null) {
+      stored.push({ handle: f.handle, sentence, marks: whole ? f.marks : [] });
+      return;
+    }
+    const at = out.get(f.key) ?? { sentences: [], whole: [] };
+    at.sentences.push(sentence);
+    at.whole.push(whole);
+    out.set(f.key, at);
+  });
+  const met = new Set(stored.map((r) => r.handle));
+  for (const r of narrow) if (!met.has(r.id)) stored.push({ handle: r.id, sentence: { sentence: "", at: 0, len: 0 }, marks: [] });
+  const before = narrow.reduce((sum, r) => sum + r.sentenceBytes + r.marksBytes, 0);
+  const after = stored.reduce((sum, r) => sum + utf8Bytes(r.sentence.sentence) + utf8Bytes(marksText(r.marks)), 0);
+  return { stored: { rows: stored, delta: after - before }, written: out };
+}
+
+/** Writes the sentences `chargeNarrowSentences()` gave the stored rows, those that changed. The page's row lock holds every row since they were read. */
+export async function writeNarrowSentences(tx: Queryable, campaignId: string, pageId: string, cut: NarrowSentences): Promise<void> {
+  if (cut.rows.length === 0) return;
+  await tx.query(
+    `update page_links l set sentence = v.s, sentence_at = v.a, sentence_len = v.n, sentence_marks = v.m::jsonb
+       from unnest($3::uuid[], $4::text[], $5::int[], $6::int[], $7::text[]) as v (id, s, a, n, m)
+      where l.campaign_id = $1 and l.source_page_id = $2 and l.id = v.id and l.source_value is not null and l.detached_at is null
+        and (l.sentence, l.sentence_at, l.sentence_len, l.sentence_marks) is distinct from (v.s, v.a, v.n, v.m::jsonb)`,
+    [campaignId, pageId, cut.rows.map((r) => r.handle), cut.rows.map((r) => r.sentence.sentence), cut.rows.map((r) => r.sentence.at), cut.rows.map((r) => r.sentence.len), cut.rows.map((r) => JSON.stringify(r.marks))],
+  );
 }
 
 /**
@@ -329,6 +429,7 @@ function isCode(err: unknown, code: string): boolean {
  * `400 link_refused` with the handles that failed.
  */
 export async function applyLinks(tx: Queryable, campaignId: string, pageId: string, plan: LinkPlan): Promise<void> {
+  await writeNarrowSentences(tx, campaignId, pageId, plan.narrow);
   if (plan.reattach.length > 0) {
     const { rowCount } = await tx.query(
       `update page_links l set detached_at = null, sentence = v.s, sentence_at = v.a, sentence_len = v.n, source_secret = v.k, sentence_marks = v.m::jsonb

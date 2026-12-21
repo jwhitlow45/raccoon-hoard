@@ -1133,6 +1133,95 @@ describe("a value only the DMs see", () => {
     await written(t.dm, t.campaign, t.mira.id, { trueValues: { location: [{ pageId: salt.id }] }, fields: { location: [{ pageId: t.docks.id }] } });
     now = await sentences();
     assert.deepEqual([now.wide, now.narrow, now.total], ["Location: The Docks", "Saltmere", SENTENCES_MAX_BYTES - 30 + 19 + 8]);
+    // The DMs' value written first keeps its whole sentence while there is room, and the page-wide one written after it
+    // takes that room back, cutting the DMs' value to its own words (M4C3-OPUS-11).
+    await written(t.dm, t.campaign, t.mira.id, { fields: { location: null }, trueValues: { location: null } });
+    await written(t.dm, t.campaign, t.mira.id, { trueValues: { location: [{ pageId: salt.id }] } });
+    now = await sentences();
+    assert.deepEqual([now.wide, now.narrow, now.total], [null, "Location: Saltmere", SENTENCES_MAX_BYTES - 30 + 18]);
+    await written(t.dm, t.campaign, t.mira.id, { fields: { location: [{ pageId: t.docks.id }] } });
+    now = await sentences();
+    assert.deepEqual([now.wide, now.narrow, now.total], ["Location: The Docks", "Saltmere", SENTENCES_MAX_BYTES - 30 + 19 + 8]);
+    await bytesHold(t.campaign);
+  });
+
+  test("a Location only the DMs read is charged after the public body, the secrets and every page-wide field, so at the bound it leaves every sentence a Player reads as it would be without it, through a save, a field write, a hide and Duplicate (M4C3-OPUS-11)", async () => {
+    const t = await table();
+    const salt = await made(t.dm, t.campaign, "Saltmere", "place");
+    const docks = await made(t.dm, t.campaign, "The Docks", "place");
+    const [ash, birch] = [await made(t.dm, t.campaign, "Ash"), await made(t.dm, t.campaign, "Birch")];
+    for (const page of [docks, ash, birch]) await share(t.dm, t.campaign, page.id);
+    // 140 links whose sentences are 1,169 bytes each, the last 40 in a secret, so the page's 128 KiB runs out before
+    // the last of them, which keep their own words, then nothing.
+    const wide = "\u{10400}".repeat(300);
+    const handlesOf = new Map<string, string[]>();
+    const secretOf = new Map<string, string>();
+    const body = (page: string) => {
+      const handles = handlesOf.get(page) ?? Array.from({ length: 140 }, () => randomUUID());
+      handlesOf.set(page, handles);
+      const kept = secretOf.get(page) ?? randomUUID();
+      secretOf.set(page, kept);
+      const line = (h: string) => paragraph(text(wide), mention(h, "The Docks"), text("."));
+      return doc(...handles.slice(0, 100).map(line), secret(kept, ...handles.slice(100).map(line)));
+    };
+    // Ash has a Location only the DMs read before the text fills the page. Birch, the same text, has none.
+    await written(t.dm, t.campaign, ash.id, { trueValues: { location: [{ pageId: salt.id }] } });
+    for (const page of [ash, birch]) await saved(t.dm, t.campaign, page.id, newSave((await stored(page.id)).body_rev, body(page.id), Object.fromEntries(handlesOf.get(page.id)!.map((h) => [h, docks.id]))));
+    /** The public body's sentences in the text's order, and the page's own sentences in total. */
+    const publicOf = async (page: string, handles: readonly string[]) => {
+      const { rows: found } = await owner.query<{ id: string; sentence: string }>("select id, sentence from page_links where source_page_id = $1 and source_part = 'body'", [page]);
+      const by = new Map(found.map((r) => [r.id, r.sentence]));
+      return handles.map((h) => by.get(h));
+    };
+    const narrowOf = async (page: string) => {
+      const { rows: found } = await owner.query<{ sentence: string }>("select sentence from page_links where source_page_id = $1 and source_value is not null", [page]);
+      return found.map((r) => r.sentence);
+    };
+    const totalOf = async (page: string) => {
+      const { rows: found } = await owner.query<{ total: number }>("select coalesce(sum(octet_length(sentence)), 0)::int as total from page_links where source_page_id = $1", [page]);
+      return found[0]!.total;
+    };
+    const same = async (what: string, a: { id: string; handles: readonly string[] } = { id: ash.id, handles: handlesOf.get(ash.id)! }, b: { id: string; handles: readonly string[] } = { id: birch.id, handles: handlesOf.get(birch.id)! }) => {
+      const [left, right] = [await publicOf(a.id, a.handles), await publicOf(b.id, b.handles)];
+      assert.deepEqual(left, right, `${what}: every public sentence is as it would be with no value only the DMs read`);
+      // Some keep their own words alone, "The Docks" or after the hide "The Wharf", and the last keep nothing.
+      assert.ok(right.some((r) => r === "The Docks" || r === "The Wharf") && right.at(-1) === "", `${what}: the bound is reached`);
+      assert.deepEqual(await narrowOf(a.id), [""], `${what}: the value only the DMs read is cut first`);
+      for (const page of [a.id, b.id]) assert.ok((await totalOf(page)) <= SENTENCES_MAX_BYTES, `${what}: the page keeps within 128 KiB`);
+    };
+    await same("a save");
+    // A page-wide Location written later is charged before the value only the DMs read.
+    for (const page of [ash, birch]) await written(t.dm, t.campaign, page.id, { fields: { location: [{ pageId: docks.id }] } });
+    const { rows: located } = await owner.query<{ source_page_id: string; sentence: string }>("select source_page_id, sentence from page_links where source_part = 'location' and source_value is null and source_page_id = any($1::uuid[])", [[ash.id, birch.id]]);
+    assert.equal(new Set(located.map((r) => r.sentence)).size, 1, "the page-wide Location's sentence is the same on both pages");
+    for (const page of [ash, birch]) await saved(t.dm, t.campaign, page.id, newSave((await stored(page.id)).body_rev, body(page.id)));
+    await same("a save after a page-wide field");
+    // A second value only the DMs read, written at the bound, takes no room from the secrets.
+    const tide = await made(t.dm, t.campaign, "The Tide", "faction");
+    await written(t.dm, t.campaign, ash.id, { trueValues: { factions: [{ pageId: tide.id }] } });
+    const { rows: factions } = await owner.query<{ sentence: string }>("select sentence from page_links where source_page_id = $1 and source_part = 'factions'", [ash.id]);
+    assert.deepEqual(factions.map((r) => r.sentence), [""]);
+    await owner.query("delete from page_true_values where page_id = $1 and part = 'factions'", [ash.id]);
+    await owner.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [ash.id]);
+    await same("a value only the DMs read written at the bound");
+    // A hide rewrites every sentence of each source in the same order.
+    await written(t.dm, t.campaign, docks.id, { alias: "The Wharf" });
+    await same("a hide");
+    assert.deepEqual(await narrowOf(ash.id), [""]);
+    // Duplicate stores what a save of the copy would.
+    const handlesIn = (node: unknown): string[] => {
+      if (typeof node !== "object" || node === null) return [];
+      const n = node as { type?: string; attrs?: { link?: string }; content?: unknown[] };
+      return [...(n.type === "pageMention" && typeof n.attrs?.link === "string" ? [n.attrs.link] : []), ...(n.content ?? []).flatMap(handlesIn)];
+    };
+    const copies: Array<{ id: string; handles: string[] }> = [];
+    for (const page of [ash, birch]) {
+      const res = await call("POST", `/api/campaigns/${t.campaign}/pages/${page.id}/duplicate`, t.dm);
+      assert.equal(res.statusCode, 201, res.body);
+      const copy = res.json<{ page: Page }>().page.id;
+      copies.push({ id: copy, handles: [...handlesIn((await stored(copy)).body), ...(await storedSecrets(copy)).flatMap((x) => handlesIn(x.body))] });
+    }
+    await same("Duplicate", copies[0], copies[1]);
     await bytesHold(t.campaign);
   });
 
