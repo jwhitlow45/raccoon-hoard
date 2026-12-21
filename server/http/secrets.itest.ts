@@ -622,6 +622,28 @@ describe("links and images per source", () => {
     assert.deepEqual([over.statusCode, over.json()], [400, { error: "invalid_body", field: "doc" }]);
   });
 
+  test("at the 500 detached rows, a save that detaches one more and deletes a secret with detached rows of its own keeps every other detached row, since the deleted secret's go with it", async () => {
+    const { dm, campaign } = await table();
+    const target = await insertPage(owner, { campaign, audience: "party", title: canary("Target") });
+    const h = randomUUID();
+    const page = await insertPage(owner, { campaign, audience: "party", body: doc(paragraph("p"), { type: "paragraph", content: [mention(h, "the target")] }) });
+    await owner.query("insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len) values ($1, $2, $3, 'body', $4, 'the target', 0, 10)", [page, h, campaign, target]);
+    const d = await insertSecret(owner, { campaign, page, at: 2, body: doc(paragraph("gone")) });
+    // 497 detached rows of the public body, the oldest first, and 3 newer ones of the secret the save deletes: 500.
+    await owner.query(
+      `insert into page_links (source_page_id, id, campaign_id, source_part, source_secret, target_page_id, sentence, sentence_at, sentence_len, detached_at)
+       select $1, gen_random_uuid(), $2, 'body', case when i > 497 then $3::uuid end, $4, '', 0, 0, now() - make_interval(mins => 1000 - i) from generate_series(1, 500) as i`,
+      [page, campaign, d, target],
+    );
+    const oldest = (await owner.query<{ id: string }>("select id from page_links where source_page_id = $1 and detached_at is not null order by detached_at limit 1", [page])).rows[0]!.id;
+    await owner.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [page]);
+    assert.equal((await save(dm, campaign, page, newSave(0, doc(paragraph("p")), { deleted: [d] }))).statusCode, 200);
+    const detached = await owner.query<{ id: string }>("select id from page_links where source_page_id = $1 and detached_at is not null", [page]);
+    assert.equal(detached.rowCount, 498, "497 kept, and the one this save detached");
+    assert.ok(detached.rows.some((r) => r.id === oldest), "the oldest public row stays");
+    assert.ok(detached.rows.some((r) => r.id === h));
+  });
+
   test("one image in the public body on both sides of a secret is one use of the public body, stored once and counted once, so a save that changes nothing meets no free-disk stop", async () => {
     const { dm, campaign } = await table();
     const page = await insertPage(owner, { campaign, audience: "party", body: doc(paragraph("p")) });

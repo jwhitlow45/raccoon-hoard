@@ -91,6 +91,8 @@ export type LinkPlan = {
   detach: string[];
   /** The bytes every link row of the page counts once the plan is applied, by `hoard_page_bytes()`'s rule. */
   bytes: number;
+  /** The secrets `deleted` names, whose rows go with them once the links are applied, so the cap on detached rows leaves theirs out. */
+  removed: string[];
 };
 
 /** The page's link rows, every part's and every secret's, attached or not. */
@@ -152,7 +154,7 @@ export async function planLinks(
   }
   const fieldBytes = fields.reduce((sum, r) => sum + r.sentenceBytes, 0);
   const { sentences } = chargeSentences(live, SENTENCES_MAX_BYTES - fieldBytes);
-  const plan: LinkPlan = { keep: [], reattach: [], insert: [], detach: [], bytes: 0 };
+  const plan: LinkPlan = { keep: [], reattach: [], insert: [], detach: [], bytes: 0, removed: [...held.removed] };
   live.forEach((link, i) => {
     const sentence = sentences[i]!;
     if (link.kind === "insert") plan.insert.push({ handle: link.handle, sentence, secret: link.secret, target: link.target! });
@@ -260,7 +262,7 @@ export async function applyLinks(tx: Queryable, campaignId: string, pageId: stri
       [campaignId, pageId, plan.detach],
     );
     if (rowCount !== plan.detach.length) throw new LinksMoved();
-    await capDetached(tx, campaignId, pageId);
+    await capDetached(tx, campaignId, pageId, plan.removed);
   }
   if (plan.insert.length > 0) await insertLinks(tx, campaignId, pageId, plan.insert);
 }
@@ -270,14 +272,20 @@ function columns(links: readonly Attached[]): [string[], string[], number[], num
   return [links.map((l) => l.handle), links.map((l) => l.sentence.sentence), links.map((l) => l.sentence.at), links.map((l) => l.sentence.len), links.map((l) => l.secret)];
 }
 
-/** Deletes the page's oldest detached rows past 500, newest kept, ties by handle (section 5.7). */
-async function capDetached(tx: Queryable, campaignId: string, pageId: string): Promise<void> {
+/**
+ * Deletes the page's oldest detached rows past 500, newest kept, ties by
+ * handle (section 5.7). The rows of the secrets the save deletes are left
+ * out, since they go with their secrets once the links are applied, as the
+ * plan counts them.
+ */
+async function capDetached(tx: Queryable, campaignId: string, pageId: string, removed: readonly string[]): Promise<void> {
   await tx.query(
     `delete from page_links where campaign_id = $1 and source_page_id = $2 and id in (
        select d.id from page_links d
         where d.campaign_id = $1 and d.source_page_id = $2 and d.detached_at is not null
+          and (d.source_secret is null or not (d.source_secret = any($4::uuid[])))
         order by d.detached_at desc, d.id desc offset $3)`,
-    [campaignId, pageId, DETACHED_MAX],
+    [campaignId, pageId, DETACHED_MAX, removed],
   );
 }
 
