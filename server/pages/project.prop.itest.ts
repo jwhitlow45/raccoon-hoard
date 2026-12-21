@@ -786,8 +786,9 @@ function valuesOf(w: World, account: number, campaign: number, index: number): P
   // A page with an owner holds no value only some read, so a promoted DM's own page carries none (B3-FABLE-2).
   if (roleOf(w, account, campaign) !== "dm" || page.owner !== null) return undefined;
   const truths = w.truths.filter((v) => v.page === index).sort((a, b) => (a.part < b.part ? -1 : 1));
-  // The other DM pages an alias would rewrite: each with a label of a link to this page (B3-FABLE-7).
-  const sources = new Set(w.links.filter((l) => l.target === index && l.label !== null && l.source !== index && w.pages[l.source]!.campaign >= 0 && w.pages[l.source]!.owner === null).map((l) => l.source));
+  // The other DM pages that will show an alias: each outside the trash with an attached link to this page that has a
+  // label (B3-FABLE-7, M4C3-SOL-05).
+  const sources = new Set(w.links.filter((l) => l.target === index && l.label !== null && !l.detached && l.source !== index && w.pages[l.source]!.campaign >= 0 && w.pages[l.source]!.owner === null && !w.pages[l.source]!.trashed).map((l) => l.source));
   return {
     alias: truths.some((v) => v.part === "title") ? page.title : null,
     fields: Object.fromEntries(truths.flatMap((v) => (v.part !== "title" && page.fields[v.part] !== undefined ? [[v.part, page.fields[v.part]!]] : []))),

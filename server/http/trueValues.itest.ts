@@ -555,6 +555,18 @@ describe("an alias", () => {
     await saved(t.bree, t.campaign, mine.id, newSave(0, doc(paragraph(mention(own, t.real))), { [own]: t.mira.id }));
     assert.equal((await read(t.dm, t.campaign, t.mira.id)).values?.linkedFrom, 2, "another DM page counts, the page itself and a Player's own page do not");
     assert.equal((await read(t.bree, t.campaign, t.mira.id)).values, undefined);
+    // A page whose only link went, its row detached with its label, and a page in the trash show nothing (M4C3-SOL-05).
+    await saved(t.dm, t.campaign, more.id, newSave(1, doc(paragraph(text("Gone.")))));
+    const [d] = await owner.query<{ detached: boolean; label: string | null }>("select detached_at is not null as detached, label from page_links where id = $1", [k]).then((r) => r.rows);
+    assert.deepEqual(d, { detached: true, label: t.real }, "the row stays, detached, with its label, which an alias rewrites");
+    assert.equal((await read(t.dm, t.campaign, t.mira.id)).values?.linkedFrom, 1);
+    const bin = await made(t.dm, t.campaign, "Old notes", "lore");
+    const b = randomUUID();
+    await saved(t.dm, t.campaign, bin.id, newSave(0, doc(paragraph(mention(b, t.real))), { [b]: t.mira.id }));
+    assert.equal((await read(t.dm, t.campaign, t.mira.id)).values?.linkedFrom, 2);
+    const trashed = await call("DELETE", `/api/campaigns/${t.campaign}/pages/${bin.id}`, t.dm);
+    assert.ok(trashed.statusCode < 300, trashed.body);
+    assert.equal((await read(t.dm, t.campaign, t.mira.id)).values?.linkedFrom, 1);
   });
 
   test("while an alias stands, setting, moving or removing the cover raises the real name's time for the DMs alone, and Bree's time and list order stay (M4C3-ASTRA-01, M4C3-OPUS-2)", async () => {

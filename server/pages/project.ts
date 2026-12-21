@@ -360,7 +360,7 @@ export async function linkTitles(q: Queryable, campaignId: string, pageId: strin
  * with an owner, which holds no such value (B3-FABLE-2, M4C3-ASTRA-06).
  */
 export async function projectValues(q: Queryable, campaignId: string, pageId: string): Promise<PageValues | undefined> {
-  const { rows } = await q.query<{ dm: boolean; title: string; aliased: boolean; parts: PageValues["parts"] | null; fields: Record<string, FieldValue> | null; linked_from: number }>(
+  const { rows } = await q.query<{ dm: boolean; title: string; aliased: boolean; parts: PageValues["parts"] | null; fields: Record<string, FieldValue> | null; linked_from: number | null }>(
     `select (select hoard_viewer_role()) = 'dm' and p.owner_id is null as dm, p.title,
             exists (select 1 from page_true_values v where v.campaign_id = p.campaign_id and v.page_id = p.id and v.part = 'title') as aliased,
             (select json_agg(json_build_object('part', v.part, 'audience', v.audience, 'readers',
@@ -371,15 +371,19 @@ export async function projectValues(q: Queryable, campaignId: string, pageId: st
             (select json_object_agg(f.key, f.value order by f.key) from page_fields f
               where f.campaign_id = p.campaign_id and f.page_id = p.id
                 and exists (select 1 from page_true_values v where v.campaign_id = f.campaign_id and v.page_id = f.page_id and v.part = f.key)) as fields,
-            -- The other DM pages an alias would rewrite, each holding a label of a link to this page (B3-FABLE-7).
-            (select count(distinct l.source_page_id)::int from page_links l join pages s on s.campaign_id = l.campaign_id and s.id = l.source_page_id
-              where l.campaign_id = p.campaign_id and l.target_page_id = p.id and l.label is not null and s.owner_id is null and s.id <> p.id) as linked_from
+            -- The other DM pages that will show an alias, each outside the trash holding an attached link to this page
+            -- with a label (B3-FABLE-7, M4C3-SOL-05). Counted for a DM alone, the only reader of it (Opus's round 2).
+            case when (select hoard_viewer_role()) = 'dm' and p.owner_id is null then
+              (select count(distinct l.source_page_id)::int from page_links l join pages s on s.campaign_id = l.campaign_id and s.id = l.source_page_id
+                where l.campaign_id = p.campaign_id and l.target_page_id = p.id and l.label is not null and l.detached_at is null
+                  and s.owner_id is null and s.trashed_at is null and s.id <> p.id)
+            end as linked_from
        from pages p where p.campaign_id = $1 and p.id = $2`,
     [campaignId, pageId],
   );
   const row = rows[0];
   if (!row?.dm) return undefined;
-  return { alias: row.aliased ? row.title : null, fields: row.fields ?? {}, parts: row.parts ?? [], linkedFrom: row.linked_from };
+  return { alias: row.aliased ? row.title : null, fields: row.fields ?? {}, parts: row.parts ?? [], linkedFrom: row.linked_from ?? 0 };
 }
 
 /**
