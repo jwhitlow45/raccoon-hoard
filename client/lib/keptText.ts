@@ -39,7 +39,7 @@ export type Kept = { doc: BodyJson; baseRev: number; halt: Halt };
 
 const kept = new Map<string, { signIn: number; entry: Kept }>();
 const listeners = new Map<string, Set<{ signIn: number; heard: (entry: Kept) => void }>>();
-const deletions = new Map<string, { signIn: number; deletes: SecretDeletes }>();
+const deletions = new Map<string, { signIn: number; deletes: SecretDeletes; dm: boolean }>();
 
 /** Clears every entry and every page's deletions, as a new sign-in does and another sign-in taking this one over does. */
 export function clearKept(): void {
@@ -86,14 +86,35 @@ export function dropKept(key: string, signIn: number): void {
 /**
  * The page's deletions in this tab for editors opened under `signIn`, the
  * same for each of them, made by the first. Under a sign-in that is no
- * longer the tab's, a fresh one that nothing keeps.
+ * longer the tab's, a fresh one that nothing keeps. `dm` says the page is a
+ * DM page, one with no owner, as its newest editor read it.
  */
-export function tabDeletes(key: string, signIn: number): SecretDeletes {
+export function tabDeletes(key: string, signIn: number, dm = false): SecretDeletes {
   const held = deletions.get(key);
-  if (held !== undefined && held.signIn === signIn && current(signIn)) return held.deletes;
+  if (held !== undefined && held.signIn === signIn && current(signIn)) {
+    held.dm = dm;
+    return held.deletes;
+  }
   const deletes = new SecretDeletes();
-  if (current(signIn)) deletions.set(key, { signIn, deletes });
+  if (current(signIn)) deletions.set(key, { signIn, deletes, dm });
   return deletes;
+}
+
+/**
+ * Drops the deletions and the saves of unknown outcome this tab keeps for
+ * the campaign's DM pages, under the sign-in now, as an answer that shows
+ * this account is no DM there any more takes the device's copies of them
+ * (`forgetDmCopies()` in fence.ts, docs/design/m4-audiences.md, section
+ * 5.7, D-261206-42). Each is given up too, so an editor still open on such
+ * a page, or the page's next one after a promotion back, sends nothing of
+ * a DM's document again. Its own only-me pages keep theirs.
+ */
+export function forgetTabDeletes(campaign: string): void {
+  for (const [key, held] of deletions) {
+    if (!held.dm || !current(held.signIn) || !(key.startsWith(`${campaign}:`) || key.startsWith(`preview:${campaign}:`))) continue;
+    held.deletes.discard();
+    deletions.delete(key);
+  }
 }
 
 /** Calls `heard` with an entry kept for the page under `signIn` while an editor opened under it is open. Answers how to stop. */

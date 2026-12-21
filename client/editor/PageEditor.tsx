@@ -211,7 +211,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   // The secrets Delete secret deleted that a save still has to name in `deleted`, the stored secrets they are named
   // against, which only the page's reads made for this DM with no preview and the saves' answers move, and the saves
   // whose outcome is not known, shared with every editor of the page in this tab (client/lib/secretDeletes.ts).
-  const [deletes] = useState(() => tabDeletes(keepKey, signIn));
+  const [deletes] = useState(() => tabDeletes(keepKey, signIn, latest.audience.kind !== "author"));
   useEffect(() => store.onDmRead((read) => deletes.read(read)), [store]);
   // The base each save goes from, as the page's store sends it. Never stopped: a closing editor's last saves leave the
   // store after this editor has gone, and the next editor in the tab must know them.
@@ -634,11 +634,13 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   // session's stopped text, or the device's copy, which the page's read deletes (D-261206-42). The page screen says so.
   useEffect(() => {
     if (!formerDm) return;
+    // The tab's deletions and its saves of unknown outcome are a DM's document too, so they go whatever else was kept,
+    // and a promotion back sends nothing of them (M4C2-SEC-11).
+    deletes.discard();
     const account = accountId();
     const kept = peekKept(keepKey, signIn) !== null || stopped !== null || readCopyEdits !== null || (account !== null && readCopy(account, latest.id) !== null);
     if (!kept) return;
     dropKept(keepKey, signIn);
-    deletes.discard();
     setReadCopy(null);
     setStopped(null);
     keptBase.current = null;

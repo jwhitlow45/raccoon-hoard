@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Account } from "#shared/accounts.ts";
 import { ApiError } from "./api.ts";
-import { dropKept, keepText, keptKey, keptPages, onKept, peekKept, type Kept } from "./keptText.ts";
+import type { BodyJson } from "#shared/editor/check.ts";
+import type { SaveRequest } from "./autosave.ts";
+import { forgetDmCopies } from "./fence.ts";
+import { dropKept, keepText, keptKey, keptPages, onKept, peekKept, tabDeletes, type Kept } from "./keptText.ts";
+import type { SecretDeletes } from "./secretDeletes.ts";
 import { screenSession, signInTakenOver } from "./pageSession.ts";
 import { loadSession, sessionGeneration, signedIn, signedOut } from "./session.ts";
 
@@ -58,6 +62,38 @@ test("a new sign-in clears every entry at once, and text an editor of the sign-i
   assert.deepEqual(staleHeard, [], "nor hear of it");
   stop();
   stale();
+});
+
+test("an answer that shows the account is no DM here any more drops the tab's deletions and saves of unknown outcome of the campaign's DM pages, though nothing else was kept and the device keeps no copy, so a promotion back sends nothing of them (M4C2-SEC-11)", () => {
+  const signIn = sessionGeneration();
+  const X = "00000000-0000-4000-8000-000000000001";
+  const doc = (...ids: string[]): BodyJson => ({ type: "doc", content: [...ids.map((id) => ({ type: "secret", attrs: { id }, content: [{ type: "paragraph" }] })), { type: "paragraph" }] });
+  /** A page's deletions with a save of unknown outcome that carried X and a deletion of X, as a DM's editor leaves them. */
+  const possible = (key: string, dm: boolean): SecretDeletes => {
+    const deletes = tabDeletes(key, signIn, dm);
+    deletes.start({ rev: 4, ids: [] }, doc());
+    const req: SaveRequest = { baseRev: 4, saveId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", doc: doc(X), newLinks: {} };
+    deletes.sent(req);
+    deletes.going(req);
+    deletes.answered(req.saveId, { kind: "temporary", why: "network", retryAfter: null });
+    deletes.add(X);
+    assert.equal(deletes.waiting()?.saveId, req.saveId);
+    assert.equal(deletes.owes(), true);
+    return deletes;
+  };
+  const dmPage = possible(keptKey("c5", "p1"), true);
+  const ownPage = possible(keptKey("c5", "p2"), false);
+  const elsewhere = possible(keptKey("c6", "p1"), true);
+  // No text was kept and this device keeps no copy, so the answer's fence has no epoch.
+  forgetDmCopies("c5", { since: signIn, epoch: null, account: null, hold: null });
+  assert.deepEqual([dmPage.waiting(), dmPage.owes()], [null, false], "the editor still open on the page holds nothing to send");
+  const next = tabDeletes(keptKey("c5", "p1"), signIn, true);
+  assert.notEqual(next, dmPage);
+  assert.deepEqual([next.waiting(), next.owes(), next.kept()], [null, false, []], "the page's next editor, after a promotion back, sends nothing of the old save");
+  assert.equal(tabDeletes(keptKey("c5", "p2"), signIn, false), ownPage, "an only-me page of its own keeps its own");
+  assert.equal(ownPage.owes(), true);
+  assert.equal(tabDeletes(keptKey("c6", "p1"), signIn, true), elsewhere, "another campaign's DM page keeps its own");
+  assert.equal(elsewhere.owes(), true);
 });
 
 test("another sign-in taking this one over clears every entry at once, from the takeover itself, with no page screen open (M3C-ASTRA-11)", async () => {

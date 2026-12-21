@@ -2,6 +2,7 @@ import { copyForgotten, device } from "./device.ts";
 import { parseEpoch } from "./deviceStore.ts";
 import type { Page } from "#shared/pages.ts";
 import { Hold } from "./hold.ts";
+import { forgetTabDeletes } from "./keptText.ts";
 import { sessionGeneration } from "./session.ts";
 
 /*
@@ -133,7 +134,10 @@ export function dmAnswer(page: Pick<Page, "audience">): boolean {
  * it says what the previewed viewer reads, not what the DM is (OPUS-27).
  */
 export function forgetDmCopies(campaign: string, fence: Fence): void {
-  if (!stands(fence) || fence.epoch === null || fence.account === null) return;
+  if (!stands(fence)) return;
+  // What this tab keeps of the DM pages' saves goes too, on a device that keeps no copy as well (M4C2-SEC-11).
+  forgetTabDeletes(campaign);
+  if (fence.epoch === null || fence.account === null) return;
   const { store } = device();
   const which = { campaign, dm: true as const };
   if (!store.copies(fence.account).some(({ edits }) => edits.campaign === campaign && edits.dm === true)) return;
