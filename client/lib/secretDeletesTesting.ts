@@ -243,6 +243,7 @@ export class Tab {
         same: sameDoc,
         json: asBody,
         deleted: () => this.deletes.kept(),
+        possible: (saveId) => this.deletes.possible(saveId),
         dm: true,
         schedule: () => () => undefined,
         now: () => 0,

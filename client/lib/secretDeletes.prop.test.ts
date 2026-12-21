@@ -337,6 +337,10 @@ test("the model's own case: a save the trash refused as the page closed with no 
   ]);
 });
 
+test("the model's own case: a save refused by the trash on its only try, with a secret it carried deleted meanwhile, goes back to the copy's body rather than staying its pending save, so the page's next opening never stores that secret again (B2-FABLE-19)", async () => {
+  await run(0, [{ kind: "add", count: 1 }, { kind: "send" }, { kind: "delete", pick: -1 }, { kind: "answer", how: "trashed" }, { kind: "delete", pick: 0 }]);
+});
+
 const body = (...ids: string[]): BodyJson => asBody({ secrets: ids, text: "" });
 const save = (saveId: string, doc: BodyJson, deleted: string[] = [], baseRev = 0): SaveRequest => ({ baseRev, saveId, doc, newLinks: {}, ...(deleted.length > 0 ? { deleted } : {}) });
 const [L, M, N, A, B] = [1, 2, 3, 4, 5].map(secretId) as [string, string, string, string, string];
@@ -430,6 +434,9 @@ test("a refusal past the route's revision check proves the save was not stored, 
     const refused = () => {
       const deletes = new SecretDeletes();
       deletes.start(read(0, L), body(L));
+      // Its first try's answer was lost, and the try again meets the refusal.
+      go(deletes, save(SAVE_1, body(L, N)));
+      deletes.answered(SAVE_1, LOST);
       go(deletes, save(SAVE_1, body(L, N)));
       deletes.add(N);
       deletes.answered(SAVE_1, { kind: "refused", code, detail: {} });
@@ -464,6 +471,52 @@ test("a refusal past the route's revision check proves the save was not stored, 
   out.answered(SAVE_1, { kind: "signed_out" });
   out.add(N);
   assert.deepEqual(out.kept(), [N]);
+});
+
+test("a refusal that proves nothing leaves a save possible only when a try of it may have been stored unheard: one met no answer, one went again before its answer, or it went before this tab took it up; one every try of which was answered with a refusal was never stored (B2-FABLE-19)", () => {
+  const refused = { kind: "refused", code: "page_in_trash", detail: {} } as const;
+  const cases = [
+    { name: "one try, refused", lost: false, tries: (d: SecretDeletes) => void go(d, save(SAVE_1, body(L, N))) },
+    {
+      name: "a try with no answer, then one refused",
+      lost: true,
+      tries: (d: SecretDeletes) => {
+        go(d, save(SAVE_1, body(L, N)));
+        d.answered(SAVE_1, LOST);
+        go(d, save(SAVE_1, body(L, N)));
+      },
+    },
+    {
+      // The page turned read only while the try again waited in the store, which refuses it unsent, as the route would.
+      name: "a try with no answer, then one the page's store refused before it went",
+      lost: true,
+      tries: (d: SecretDeletes) => {
+        go(d, save(SAVE_1, body(L, N)));
+        d.answered(SAVE_1, LOST);
+        d.sent(save(SAVE_1, body(L, N)));
+      },
+    },
+    {
+      name: "a try the store sent again before its answer",
+      lost: true,
+      tries: (d: SecretDeletes) => {
+        go(d, save(SAVE_1, body(L, N)));
+        d.going(save(SAVE_1, body(L, N)));
+      },
+    },
+    { name: "a copy's pending save, taken up", lost: true, tries: (d: SecretDeletes) => d.start(read(0, L), body(L), { deleted: [], pending: save(SAVE_1, body(L, N)) }) },
+  ];
+  for (const { name, lost, tries } of cases) {
+    const deletes = new SecretDeletes();
+    deletes.start(read(0, L), body(L));
+    tries(deletes);
+    deletes.add(N);
+    assert.deepEqual(deletes.kept(), [N], `${name}: while the save is out, it may store N`);
+    deletes.answered(SAVE_1, refused);
+    assert.equal(deletes.waiting()?.saveId ?? null, lost ? SAVE_1 : null, `${name}: ${lost ? "possible, and the next editor sends it first" : "never stored, so nothing goes again"}`);
+    assert.deepEqual(deletes.kept(), lost ? [N] : [], name);
+    assert.equal(deletes.owes(), lost, name);
+  }
 });
 
 test("only a save's definitive answer settles it: temporary failures and refusals that prove nothing, however many, leave it possible", () => {

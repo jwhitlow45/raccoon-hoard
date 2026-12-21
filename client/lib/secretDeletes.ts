@@ -26,7 +26,9 @@ import { provesNothing } from "./saveOutcome.ts";
  * - **Possible.** A save whose outcome is not known keeps its request and
  *   its secrets apart: one handed to the page's store and not yet
  *   answered, one whose answer was lost, and one refused with nothing
- *   proved (`provesNothing()` in saveOutcome.ts). It stays possible until
+ *   proved (`provesNothing()` in saveOutcome.ts) after a try of it whose
+ *   answer was lost. One whose every try was answered, the last with such
+ *   a refusal, was never stored. It stays possible until
  *   its own answer says what became of it, stored, met by a conflict or
  *   refused past the revision check (`NOT_STORED`), or until the server's
  *   state at a revision past its base is known: a save from base B can
@@ -68,8 +70,15 @@ import { provesNothing } from "./saveOutcome.ts";
  * deletes what the DM deleted (section 5.7).
  */
 
-/** A save whose outcome is not known: the request as it last went, its secrets, and whether any try of it left the page's store. */
-type Possible = { req: SaveRequest; held: ReadonlySet<string>; went: boolean };
+/**
+ * A save whose outcome is not known: the request as it last went, its
+ * secrets, whether any try of it left the page's store, and whether one
+ * may have been stored with no answer heard here (`lost`): it met no
+ * answer, another try went before its answer, or it went before this tab
+ * took it up, as a copy's pending save. A refusal that proves nothing of
+ * an earlier try leaves the save possible only then (B2-FABLE-19).
+ */
+type Possible = { req: SaveRequest; held: ReadonlySet<string>; went: boolean; lost: boolean };
 
 /** The page's stored secrets at a revision, as a server answer made for a DM with no preview gives them. */
 export type StoredRead = { rev: number; ids: readonly string[] };
@@ -101,7 +110,7 @@ export class SecretDeletes {
    * read settles only the saves whose base it is past.
    */
   start(read: StoredRead | null, doc: unknown, earlier: CopyDeletes | null = null): void {
-    if (earlier?.pending) this.#track(earlier.pending, true);
+    if (earlier?.pending) this.#track(earlier.pending, true, true);
     if (read !== null) this.read(read);
     for (const id of earlier?.deleted ?? []) this.#ids.add(id);
     for (const id of secretIds(doc)) this.#ids.delete(id);
@@ -183,13 +192,15 @@ export class SecretDeletes {
         if (outcome.bodyRev >= this.#rev) this.#take(outcome.bodyRev, outcome.secrets);
         break;
       case "refused":
-        // A refusal past the revision check proves no try of it was stored. Any other proves nothing of a try that went.
-        if (!provesNothing(outcome) || !save.went) this.#drop(save);
+        // A refusal past the revision check proves no try of it was stored. Any other proves nothing of a try whose
+        // answer was lost, and of one that was answered, no try was stored.
+        if (!provesNothing(outcome) || !save.lost) this.#drop(save);
         break;
       case "temporary":
       case "signed_out":
         // A save that never left the page's store, as one held behind a save with no answer, was never stored.
         if (!save.went) this.#drop(save);
+        else if (outcome.kind === "temporary") this.#possible = this.#possible.map((p) => (p === save ? { ...p, lost: true } : p));
         break;
     }
     this.#prune();
@@ -203,6 +214,11 @@ export class SecretDeletes {
   /** Whether a deletion waits for a stored save to name it: unsaved work, though the body may be the one stored. */
   owes(): boolean {
     return this.#ids.size > 0;
+  }
+
+  /** Whether a save is of unknown outcome here, as the page's copy asks once these heard its answer. */
+  possible(saveId: string): boolean {
+    return this.#possible.some((p) => p.req.saveId === saveId);
   }
 
   /** The saves that went whose outcome is not known, oldest first. */
@@ -239,12 +255,13 @@ export class SecretDeletes {
     this.#prune();
   }
 
-  #track(req: SaveRequest, went: boolean): void {
+  #track(req: SaveRequest, went: boolean, lost = false): void {
     const at = this.#possible.findIndex((p) => p.req.saveId === req.saveId);
     const known = this.#possible[at];
-    if (known === undefined) this.#possible.push({ req, held: new Set(secretIds(req.doc)), went });
-    // Sent again, it may still be stored as an earlier try went. Leaving the store, it goes from the base it goes from.
-    else this.#possible[at] = { req: went ? req : known.req, held: known.held, went: known.went || went };
+    if (known === undefined) this.#possible.push({ req, held: new Set(secretIds(req.doc)), went, lost });
+    // Sent again, it may still be stored as an earlier try went, and a try that leaves before the last one's answer
+    // leaves that answer unheard. Leaving the store, it goes from the base it goes from.
+    else this.#possible[at] = { req: went ? req : known.req, held: known.held, went: known.went || went, lost: known.lost || lost || (went && known.went) };
   }
 
   /** Settles the saves that went which `which` names. One still in the page's store has no base yet. */

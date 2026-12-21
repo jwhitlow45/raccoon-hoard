@@ -886,6 +886,7 @@ function openCopy(
       json: (d) => d.toJSON() as BodyJson,
       newLinks: (body) => links.newLinks(body),
       deleted: () => page.deletes.kept(),
+      possible: (saveId) => page.deletes.possible(saveId),
       dm: page.dm,
       schedule: (run, ms) => {
         const timer = setTimeout(run, ms);

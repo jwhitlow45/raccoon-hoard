@@ -319,12 +319,12 @@ for (const firstTry of ["stored", "lost"] as const) {
 
 test("on a device that keeps no copy, a close refused before the revision check leaves the text kept in the tab and its deletions with the tab, and the page's next editor names them from its own read (B2-FABLE-16, M4C2-SEC-07)", async () => {
   const { tab, server, device, open, all, sent, now } = await replacedWhileOut();
-  // The page went to the trash meanwhile: the save out is refused, which proves nothing of a lost first try, and the
-  // edits behind it are held.
+  // The server stored the save out and another DM's save followed, then the page went to the trash. The save out's
+  // answer is lost, and its try again is refused, which proves nothing of the first try, so the edits behind it are held.
   server.apply(sent);
   server.lastSave = null;
   server.rev += 1;
-  const saved = closePage(tab, server, sent, "trashed", "stored", now + 1);
+  const saved = closePage(tab, server, sent, "lostBefore", "stored", now + 1, () => undefined, "trashed");
   assert.equal(saved, false);
   const kept = tab.kept();
   assert.equal(tab.deletes.kept().length, 101);
@@ -583,6 +583,45 @@ for (const again of ["lostBefore", "stored"] as const) {
     assert.deepEqual(server.secrets, []);
   });
 }
+
+test("the tab's copy follows the deletions on a refusal that proves nothing: a save refused on its only try goes back to the body since and is never sent again, while one refused after a try with no answer stays the pending save (B2-FABLE-19)", async () => {
+  for (const tries of ["one", "after a lost try"] as const) {
+    const { tab, server, device, ids, open } = await page(0);
+    const N = ids();
+    assert.equal(tab.add(N, 1), true);
+    const sent = valid(tab.take(SAVE_EVERY_MS));
+    let now = SAVE_EVERY_MS;
+    if (tries === "after a lost try") {
+      tab.answer(sent, LOST, now);
+      now += 60_000;
+      assert.equal(tab.take(now)?.saveId, sent.saveId);
+    }
+    tab.edit({ ...tab.doc, text: "Mira" }, ++now);
+    tab.remove(N, ++now);
+    // The page is in the trash: the save meets the refusal, which proves nothing of a try whose answer was lost.
+    tab.answer(sent, server.trashed(sent), now);
+    await tab.copy.flush();
+    const record = device.record();
+    if (tries === "one") {
+      assert.deepEqual([record?.pending ?? null, record?.stuck], [null, "trashed"], "the save goes back to the body since, marked");
+      assert.deepEqual(docOf(record?.body), { secrets: [], text: "Mira" }, "the body since is the editor's, without N");
+      assert.deepEqual(tab.deletes.kept(), [], "N was never stored");
+    } else {
+      assert.equal(record?.pending?.saveId, sent.saveId, "a try may have stored N, so the save stays pending");
+      assert.deepEqual(tab.deletes.kept(), [N]);
+    }
+    // The page comes back from the trash and opens again: N is never stored, whatever the copy held.
+    await tab.copy.close();
+    const next = await open();
+    for (let i = 0; i < 4 && !next.auto.settled(); i++) {
+      const req = next.take((now += SAVE_EVERY_MS));
+      if (req === null) break;
+      next.answer(valid(req), server.apply(req), now);
+    }
+    assert.equal(next.auto.settled(), true, tries);
+    assert.deepEqual([server.secrets, server.text], [[], "Mira"], tries);
+  }
+});
 
 test("a save of unknown outcome stays the copy's pending save through a resend refused with nothing proved, with no deletion yet, so the page's next opening sends it first and names the deletion of the secret it carried, whichever request lands first (M4C2-ASTRA-06's confer)", async () => {
   for (const order of ["the old request first", "the resend first", "the old request never"] as const) {

@@ -46,6 +46,15 @@ export type PageCopyDeps<D> = {
    * (docs/design/m4-audiences.md, section 5.9, client/lib/secretDeletes.ts).
    */
   deleted?: () => string[];
+  /**
+   * Whether the page's deletions still count a save as of unknown outcome,
+   * which they decide from its answer before the copy hears it
+   * (client/lib/secretDeletes.ts): a refusal that proves nothing keeps the
+   * pending save only then, so the copy never sends again a save they let
+   * go, every try of which was refused (B2-FABLE-19). Unset, as for the
+   * background sender, it keeps it.
+   */
+  possible?: (saveId: string) => boolean;
   /** Whether the page is a DM page, one with no owner, whose copy an account that stops being a DM loses (section 5.7, D-261206-42). */
   dm?: boolean;
   schedule: (run: () => void, ms: number) => () => void;
@@ -271,9 +280,10 @@ export class PageCopy<D> {
    * carried. A conflict or a refusal keeps its edits as the body since,
    * marked so the page says why. A temporary failure or a sign-in that
    * ended elsewhere keeps the save to go again unchanged, and so does a
-   * refusal that proves nothing of an earlier try, marked: its outcome is
-   * not known, so the page's next opening or the background sender sends
-   * it again first (docs/design/m4-audiences.md, section 5.9).
+   * refusal that proves nothing of an earlier try whose answer was lost,
+   * marked: its outcome is not known, so the page's next opening or the
+   * background sender sends it again first (docs/design/m4-audiences.md,
+   * section 5.9).
    */
   answered(saveId: string, outcome: SaveOutcome): void {
     if (this.#ended || this.#pending?.saveId !== saveId) return;
@@ -291,7 +301,7 @@ export class PageCopy<D> {
       case "signed_out":
         return;
       case "refused":
-        if (provesNothing(outcome)) this.#stuck = this.#onlyDeletes(saveId) ? null : stuckBy(outcome.code);
+        if (provesNothing(outcome) && this.#deps.possible?.(saveId) !== false) this.#stuck = this.#onlyDeletes(saveId) ? null : stuckBy(outcome.code);
         else this.#backToBody(carried, stuckBy(outcome.code));
         break;
       case "conflict":
