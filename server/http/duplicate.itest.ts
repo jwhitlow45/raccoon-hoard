@@ -435,6 +435,26 @@ describe("a copy", () => {
 });
 
 describe("refusals", () => {
+  test("a copy whose mentions take labels longer than the text its source stored, 1,800 of one handle, answers 400 page_too_big with nothing made, and a short label copies (M4C3-ASTRA-04)", async () => {
+    const { ash, campaign } = await table();
+    const mira = await page(campaign, { title: "Mira" });
+    const h = randomUUID();
+    // A body stored before milestone 4c's labels, each mention's text one letter, its row's label 200.
+    const source = await page(campaign, { type: "lore", title: "Old notes", body: doc(paragraph(...Array.from({ length: 1_800 }, (_, i) => (i === 0 ? [mention(h, "M")] : [text(" "), mention(h, "M")])).flat())) });
+    await owner.query(
+      "insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, label) values ($1, $2, $3, 'body', $4, 'M', 0, 1, $5)",
+      [source, h, campaign, mira, "L".repeat(200)],
+    );
+    const pages = async () => (await owner.query("select 1 from pages where campaign_id = $1", [campaign])).rowCount;
+    const before = await pages();
+    const refused = await duplicate(ash, campaign, source);
+    assert.equal(refused.statusCode, 400, refused.body);
+    assert.equal(refused.json<{ error: string }>().error, "page_too_big");
+    assert.equal(await pages(), before, "nothing made");
+    await owner.query("update page_links set label = 'M' where id = $1", [h]);
+    assert.equal((await copied(ash, campaign, source)).type, "lore");
+  });
+
   test("a Player meets 403 read_only at a page shared with them, a Viewer at any page, and 404 at a page they cannot read, with nothing made or spent", async () => {
     const { ash, bree, corin, vale, campaign } = await table();
     const party = await page(campaign, { audience: "party" });

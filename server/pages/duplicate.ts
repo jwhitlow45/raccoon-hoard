@@ -12,7 +12,7 @@ import { relabelDoc } from "./labels.ts";
 import { documentSentences, LinksMoved } from "./links.ts";
 import { checkCap, DAY, insertNewPage, lockCap, newPagesKey, storeBytes, type PageDeps } from "./pages.ts";
 import { copySource, linkKey, WRITES_BY_ROLE, type PageCopySource } from "./project.ts";
-import { buildAnchors, documentSources, insertSecrets } from "./secrets.ts";
+import { buildAnchors, checkState, documentSources, insertSecrets } from "./secrets.ts";
 import { chargeSentences, fieldSentences, type Mark, type Sentence } from "./sentences.ts";
 import { lockWriter, refusedWrite, writerRole } from "./writer.ts";
 
@@ -245,6 +245,9 @@ export async function duplicatePage(tx: Queryable, deps: PageDeps, actor: Actor,
   const source = await copySource(tx, actor.campaign, pageId);
   if (source === null) throw new Error("a page held by its copy was not readable to its writer");
   const copy = buildCopy(source);
+  // Each mention takes its row's label, which can be longer than the text a body stored before milestone 4c held, so
+  // the copy meets a save's bounds before anything of it is stored (M4C3-ASTRA-04).
+  checkState({ body: copy.body as BodyJson, secrets: copy.secrets.map((s) => ({ id: s.id, at: s.at, place: s.place, body: s.body as BodyJson, bytes: 0, sent: false })) });
   const copyId = randomUUID();
   // The alias stays the alias, and the real name takes " (copy)" as a title with none does, since the DM reads that
   // name as the page's (docs/design/m4-audiences.md, section 5.6, D-261206-17).
