@@ -183,14 +183,26 @@ export function refusal(err: unknown, title: string): string {
 
 /**
  * What a field's own control shows while a DM writes its value only they
- * see (M4C3-ASTRA-02, B3-FABLE-6): the stored value until they type, and
- * then their own text, which a read landing meanwhile, the one after their
- * own write included, never replaces. Once a value they typed is sent and
- * they type no more, the next stored value shows again.
+ * see (M4C3-ASTRA-02, B3-FABLE-6, M4C3-ASTRA-10): the stored value until
+ * they type, and then their own text, which a read landing meanwhile never
+ * replaces while it is typed, waits to go, is out, or was refused, so an
+ * older write's read never takes back a newer one and a refused text stays
+ * for the DM to fix. Once every write of it has answered and the newest
+ * was stored, and they type no more, the next stored value shows again.
  */
 export class FieldDraft {
   #text: string;
   #typed = false;
+  /** Raised by each write of the text, to tell them apart. */
+  #sent = 0;
+  /** The writes of the text not yet answered, queued or out, by number. */
+  readonly #out = new Set<number>();
+  /**
+   * The last write to answer was refused, so its text stays until another is
+   * stored. Writes answer in the order they were made (`TrueValues`), so the
+   * last to answer is the newest.
+   */
+  #refused = false;
 
   constructor(stored: string) {
     this.#text = stored;
@@ -206,13 +218,33 @@ export class FieldDraft {
     this.#typed = true;
   }
 
-  /** The text as it stands went in a write: typing after this is newer than that write's answer. */
-  sent(): void {
+  /** Whether a write of the text has not answered yet, so the stored value may be older than it. */
+  waiting(): boolean {
+    return this.#out.size > 0;
+  }
+
+  /**
+   * The text as it stands went in a write, queued or sent: typing after this
+   * is newer than that write's answer. Answers the call that settles it,
+   * with whether the write was stored.
+   */
+  sent(): (stored: boolean) => void {
+    const mine = ++this.#sent;
+    this.#typed = false;
+    this.#out.add(mine);
+    return (stored) => {
+      this.#out.delete(mine);
+      this.#refused = !stored;
+    };
+  }
+
+  /** The DM left the text as the field stores it, so no write goes and the next stored value shows. */
+  kept(): void {
     this.#typed = false;
   }
 
-  /** A read gave the field's stored value: it shows unless the DM typed since their last write went. */
+  /** A read gave the field's stored value: it shows unless the DM's own text is typed, waiting, out or refused. */
   stored(text: string): void {
-    if (!this.#typed) this.#text = text;
+    if (!this.#typed && this.#out.size === 0 && !this.#refused) this.#text = text;
   }
 }

@@ -278,17 +278,29 @@ export function OnlyYouValue({ field, page, values, state }: { field: TypeField;
       </Button>
     );
   }
+  // Each write settles the draft with its outcome, so an older write's read never replaces newer text and a refused
+  // text stays to fix (M4C3-ASTRA-10).
+  const write = (value: string | number | null) => {
+    const settle = draft.sent();
+    void values.setValue(field.key, value).then(settle);
+  };
   const send = (raw: string) => {
     const value = parsed(field, raw);
     if (value === undefined) return;
-    draft.sent();
     if (value === null) {
-      if (held) void values.setValue(field.key, null);
-      else setAdding(false);
+      if (held) write(null);
+      else {
+        draft.kept();
+        setAdding(false);
+      }
       return;
     }
-    if (held && asText(stored) === raw) return;
-    void values.setValue(field.key, value);
+    // The text as stored goes too while an older write waits, since that write may store something else first.
+    if (held && asText(stored) === raw && !draft.waiting()) {
+      draft.kept();
+      return;
+    }
+    write(value);
   };
   const id = `only-${field.key}`;
   return (
@@ -336,7 +348,7 @@ export function OnlyYouValue({ field, page, values, state }: { field: TypeField;
           />
         )}
         {held && (
-          <Button disabled={state.busy} onClick={() => void values.setValue(field.key, null)} aria-label={`${valueWords.remove} ${field.label}, ${valueWords.onlyYou.toLowerCase()}`}>
+          <Button disabled={state.busy} onClick={() => write(null)} aria-label={`${valueWords.remove} ${field.label}, ${valueWords.onlyYou.toLowerCase()}`}>
             {valueWords.remove}
           </Button>
         )}

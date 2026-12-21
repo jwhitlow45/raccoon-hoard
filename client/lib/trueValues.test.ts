@@ -100,12 +100,12 @@ test("a field's draft keeps the DM's typing through a read that lands meanwhile,
   draft.stored("Alive");
   assert.equal(draft.text, "Dea", "a read while the DM types keeps their text");
   draft.typed("Dead");
-  draft.sent();
+  draft.sent()(true);
   // They type on while their write is out, and the read after it lands with the value they sent.
   draft.typed("Dead, buried");
   draft.stored("Dead");
   assert.equal(draft.text, "Dead, buried");
-  draft.sent();
+  draft.sent()(true);
   draft.stored("Dead, buried");
   assert.equal(draft.text, "Dead, buried");
   // Another DM's change shows once nothing typed here waits.
@@ -187,4 +187,50 @@ test("the words never call a real name a true title, nor a value only you see a 
   }
   assert.equal(valueWords.bothValues("Status", "Alive", "Dead"), "Status: Alive · Only you: Dead");
   assert.equal(valueWords.aliasStep("Mira Vell", "The Harbormaster"), "Players who read Mira Vell see The Harbormaster from now on. Anyone who already read that name may remember it.");
+});
+
+test("a newer text submitted while an older write is out stays through that write's read, and refused stays for the DM to fix, until they type or send again (M4C3-ASTRA-10)", async () => {
+  const outs: Array<(err?: unknown) => void> = [];
+  const h = harness(() => new Promise<unknown>((resolve, reject) => outs.push((err) => (err === undefined ? resolve(undefined) : reject(err)))));
+  const draft = new FieldDraft("");
+  // As OnlyYouValue sends each, settling the draft with the write's outcome.
+  const send = (text: string) => {
+    draft.typed(text);
+    const settle = draft.sent();
+    return h.values.setValue("class", text).then(settle);
+  };
+  const a = send("Rogue 3");
+  const b = send("Rogue 4");
+  assert.equal(draft.waiting(), true);
+  // A's write is stored and its read lands, while B waits behind it.
+  outs.shift()!();
+  await a;
+  draft.stored("Rogue 3");
+  assert.equal(draft.text, "Rogue 4", "an older write's read never replaces newer text");
+  // B is refused: its text stays, with its words, for the DM to fix, through any read.
+  await Promise.resolve();
+  outs.shift()!(new ApiError(429, "rate_limited", 60, { limit: "page:writes", max: 60 }));
+  await b;
+  assert.equal(draft.waiting(), false);
+  draft.stored("Rogue 3");
+  assert.equal(draft.text, "Rogue 4", "a refused text stays");
+  assert.equal(h.values.snapshot().error?.part, "class");
+  // Sent again and stored, the next read shows the stored value.
+  const again = send("Rogue 4");
+  outs.shift()!();
+  await again;
+  draft.stored("Rogue 4");
+  draft.stored("Rogue 5");
+  assert.equal(draft.text, "Rogue 5", "once the newest write is stored, another DM's change shows");
+  // An older write refused after a newer one went changes nothing of the newer one's outcome.
+  const older = send("Rogue 6");
+  const newer = send("Rogue 7");
+  outs.shift()!(new ApiError(500, "internal", null));
+  await older;
+  await Promise.resolve();
+  outs.shift()!();
+  await newer;
+  draft.stored("Rogue 7");
+  draft.stored("Rogue 8");
+  assert.equal(draft.text, "Rogue 8");
 });
