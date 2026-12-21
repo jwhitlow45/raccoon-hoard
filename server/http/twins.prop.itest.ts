@@ -158,8 +158,9 @@ function asModelSays(read: unknown, world: SeedWorld, c: TwinCase, which: string
         links: sorted(rows.links.map((l) => `${l.source_page_id} ${l.id}`)),
         images: sorted(rows.images.map((i) => i.id)),
         uses: sorted(rows.uses.filter((u) => u.part === "body").map((u) => `${u.page_id} ${u.asset_id} ${u.source_secret ?? ""}`)),
-        // A cover is a use of part `cover`, read under its page's R with its point and words (docs/design/m4b-covers.md, section 2).
-        covers: sorted(rows.uses.filter((u) => u.part === "cover").map((u) => `${u.page_id} ${u.asset_id} ${u.focus_x} ${u.focus_y} ${u.description}`)),
+        // A cover is a use of part `cover`, read under its page's R with its point and words (docs/design/m4b-covers.md, section 2),
+        // and a true cover one of part `true_cover`, read under its real name's audience too (M4C3-OPUS-5).
+        covers: sorted(rows.uses.filter((u) => u.part === "cover" || u.part === "true_cover").map((u) => `${u.page_id} ${u.asset_id} ${u.focus_x} ${u.focus_y} ${u.description}${u.part === "true_cover" ? " true" : ""}`)),
         // Secrets and the order changes between two a viewer reads (docs/design/m4-audiences.md, section 2).
         secrets: sorted(rows.secrets.map((sc) => `${sc.page_id} ${sc.id}`)),
         orders: sorted(rows.orders.map((o) => `${o.first_id} ${o.second_id}`)),
@@ -172,7 +173,7 @@ function asModelSays(read: unknown, world: SeedWorld, c: TwinCase, which: string
         links: sorted(model.links.filter((l) => l.campaign === campaign).map((l) => `${l.source} ${l.id}`)),
         images: sorted(model.images.filter((i) => i.campaign === campaign).map((i) => i.id)),
         uses: sorted(model.uses.filter((u) => u.campaign === campaign).map((u) => `${u.page} ${u.image} ${u.secret ?? ""}`)),
-        covers: sorted(model.covers.filter((cv) => cv.campaign === campaign).map((cv) => `${cv.page} ${cv.image} ${cv.x} ${cv.y} ${cv.description}`)),
+        covers: sorted(model.covers.filter((cv) => cv.campaign === campaign).map((cv) => `${cv.page} ${cv.image} ${cv.x} ${cv.y} ${cv.description}${cv.part === "true_cover" ? " true" : ""}`)),
         secrets: sorted(model.secrets.filter((sc) => sc.campaign === campaign).map((sc) => `${sc.page} ${sc.id}`)),
         orders: sorted(model.orders.filter((o) => o.campaign === campaign).map((o) => `${o.first} ${o.second}`)),
         trueValues: sorted(model.trueValues.filter((tv) => tv.campaign === campaign).map((tv) => `${tv.page} ${tv.part}`)),

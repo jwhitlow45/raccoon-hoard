@@ -611,7 +611,8 @@ export type SeedSecret = {
 };
 
 /** A page's cover as a world seeds it: its image, its point in ten-thousandths, and its description, `''` for a decorative one. */
-export type SeedCover = { campaign: string; page: string; image: string; x: number; y: number; description: string };
+/** A page's cover, or with `part` its true cover, the face that goes with the real name while an alias stands (docs/design/m4-audiences.md, section 5.10). */
+export type SeedCover = { campaign: string; page: string; image: string; x: number; y: number; description: string; part?: "true_cover" };
 
 /**
  * An image's row, with what its files hold, base64, which a twin writes
@@ -732,9 +733,10 @@ export async function seedWorld(owner: pg.Pool, world: SeedWorld): Promise<void>
   }
   for (const u of world.uses ?? []) await insertUse(owner, u.campaign, u.page, u.image, u.secret);
   for (const cv of world.covers ?? []) {
-    await owner.query("insert into asset_uses (campaign_id, page_id, part, asset_id, focus_x, focus_y, description) values ($1, $2, 'cover', $3, $4, $5, $6)", [
+    await owner.query("insert into asset_uses (campaign_id, page_id, part, asset_id, focus_x, focus_y, description) values ($1, $2, $3, $4, $5, $6, $7)", [
       cv.campaign,
       cv.page,
+      cv.part ?? "cover",
       cv.image,
       cv.x,
       cv.y,

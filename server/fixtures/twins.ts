@@ -366,8 +366,10 @@ const truthParts = (type: PageType): string[] => ["title", ...(statuses(type).le
  * page's, one only a party page's cover uses, one only a DM page's cover
  * uses, which no one but a DM reads, covers of pages shared with one Player
  * and in the trash, and each member's own, so every viewer reads some
- * covers and not others.
+ * covers and not others. A party place's real name only the DMs read has
+ * its true cover, which a Player reads the page without (M4C3-OPUS-5).
  */
+const TRUE_COVERS = new Set(["partyPlace"]);
 const COVERS: ReadonlyArray<readonly [string, string]> = [
   ["party1", "dmParty"],
   ["partyPlace", "dmCover"],
@@ -657,7 +659,15 @@ export function buildCase(name: ViewerName, rand: Rand): TwinCase {
   world.covers = COVERS.map(([page, image], i) => {
     const spec = PAGES.find((p) => p.name === page)!;
     // Every third decorative, so an answer's empty description is compared too.
-    return { campaign: campaigns[spec.campaign ?? "c"], page: pages[page]!, image: images[image]!, x: seededPoint(rand), y: seededPoint(rand), description: i % 3 === 1 ? "" : `Cover words ${tag()}` };
+    return {
+      campaign: campaigns[spec.campaign ?? "c"],
+      page: pages[page]!,
+      image: images[image]!,
+      x: seededPoint(rand),
+      y: seededPoint(rand),
+      description: i % 3 === 1 ? "" : `Cover words ${tag()}`,
+      ...(TRUE_COVERS.has(page) ? { part: "true_cover" as const } : {}),
+    };
   });
   const secrets = Object.fromEntries(SECRETS.map((s) => [s.name, randomUUID()])) as Record<string, string>;
   world.secrets = [];
@@ -852,9 +862,11 @@ export function readsImage(w: SeedWorld, reader: Reader, image: SeedImage): bool
 }
 
 /** A use, a body's or a cover's, read under its page's R, and one inside a secret under that secret's audience too. */
-function readsUse(w: SeedWorld, reader: Reader, u: Pick<SeedUse, "page"> & { secret?: string }): boolean {
+function readsUse(w: SeedWorld, reader: Reader, u: Pick<SeedUse, "page"> & { secret?: string; part?: "true_cover" }): boolean {
   const page = w.pages.find((p) => p.id === u.page);
-  return page !== undefined && readsPage(w, reader, page) && (u.secret === undefined || readsSecretId(w, reader, u.secret));
+  if (page === undefined || !readsPage(w, reader, page) || (u.secret !== undefined && !readsSecretId(w, reader, u.secret))) return false;
+  // A true cover reads only to a reader of the real name it goes with (docs/design/m4-audiences.md, section 5.10).
+  return u.part !== "true_cover" || (w.trueValues ?? []).some((tv) => tv.page === u.page && tv.part === "title" && readsTrueValue(w, reader, tv));
 }
 
 /** What an account reads of a world by the model. */
@@ -1115,7 +1127,8 @@ export function hiddenTwin(c: TwinCase, rand: Rand): SeedWorld {
   const hiddenOfBudget = (page: SeedPage) => b.images!.filter((i) => i.campaign === page.campaign && i.owner === page.owner && !readsImage(b, v, i));
   for (const cv of [...b.covers]) {
     const page = b.pages.find((p) => p.id === cv.page)!;
-    if (readsPage(b, v, page)) continue;
+    // A true cover of a page the viewer reads is a cover they cannot read when they read no real name (M4C3-OPUS-5).
+    if (readsUse(b, v, cv)) continue;
     cv.x = seededPoint(rand);
     cv.y = seededPoint(rand);
     cv.description = `Hidden cover ${tag()}`;
@@ -1200,7 +1213,9 @@ export function hiddenTwin(c: TwinCase, rand: Rand): SeedWorld {
   // stays as it is.
   b.trueValues ??= [];
   const truthHidden = (tv: SeedTrueValue) => !readsTrueValue(a, v, tv);
-  const truthsDropped = new Set(b.trueValues.filter((tv) => truthHidden(tv) && rand() < 0.25).map((tv) => tv.id));
+  // A real name with a true cover stays, as no write leaves a true cover without one.
+  const faced = (tv: SeedTrueValue) => tv.part === "title" && (b.covers ?? []).some((cv) => cv.part === "true_cover" && cv.page === tv.page);
+  const truthsDropped = new Set(b.trueValues.filter((tv) => truthHidden(tv) && !faced(tv) && rand() < 0.25).map((tv) => tv.id));
   b.trueValues = b.trueValues.filter((tv) => !truthsDropped.has(tv.id));
   // A value's rows go with it, as the foreign key takes them.
   b.links = b.links.filter((l) => l.value === undefined || !truthsDropped.has(l.value));
