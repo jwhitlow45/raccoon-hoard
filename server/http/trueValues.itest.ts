@@ -745,6 +745,50 @@ describe("an alias", () => {
     await bytesHold(t.campaign);
   });
 
+  test("an alias whose first batch of sources grows and whose second does not is refused at a full budget, so the growth of every batch is counted (B3-FABLE-21)", async () => {
+    const t = await table();
+    const ty = await made(t.dm, t.campaign, "Ty");
+    const alias = "T".repeat(13);
+    const ids = Array.from({ length: 101 }, () => randomUUID()).sort();
+    for (const [i, id] of ids.entries()) {
+      // The last source by ID, which the second batch takes alone, holds the alias already, its sentence and marks as the
+      // rewrite would store them, so that batch changes no byte, and only the first batch grows.
+      const last = i === ids.length - 1;
+      const label = last ? alias : "Ty";
+      const h = randomUUID();
+      await owner.query("insert into pages (id, campaign_id, type, title, title_keys, audience, created_by, body) values ($1, $2, 'lore', $3, $4, 'dms', $5, $6)", [
+        id,
+        t.campaign,
+        `Source ${i}`,
+        nameKeys(`Source ${i}`),
+        t.dm.id,
+        JSON.stringify(doc(paragraph(text("See "), mention(h, label), text(".")))),
+      ]);
+      await owner.query("insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, sentence_marks, label) values ($1, $2, $3, 'body', $4, $5, 4, $6, '[]'::jsonb, $7)", [
+        id,
+        h,
+        t.campaign,
+        ty.id,
+        `See ${label}.`,
+        label.length,
+        label,
+      ]);
+      await owner.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [id]);
+    }
+    const { rows: before } = await owner.query<{ id: string; text_bytes: number }>("select id, text_bytes from pages where id = any($1::uuid[]) order by id", [ids]);
+    await owner.query("update page_bytes set bytes = $2 where campaign_id = $1 and owner_id is null", [t.campaign, TIGHT]);
+    const full = await properties(t.dm, t.campaign, ty.id, { alias }, tight);
+    assert.deepEqual([full.statusCode, full.json()], [409, { error: "page_space", max: TIGHT, cap: "campaign", part: "links" }]);
+    assert.equal((await stored(ty.id)).title, "Ty", "nothing stored");
+    // With room, the first batch grows and the second changes nothing.
+    await owner.query("update page_bytes set bytes = 0 where campaign_id = $1 and owner_id is null", [t.campaign]);
+    assert.equal((await written(t.dm, t.campaign, ty.id, { alias }, tight)).values?.alias, alias);
+    const { rows: after } = await owner.query<{ id: string; text_bytes: number }>("select id, text_bytes from pages where id = any($1::uuid[]) order by id", [ids]);
+    assert.ok(after.slice(0, 100).every((r, i) => r.text_bytes > before[i]!.text_bytes), "each source of the first batch grew");
+    assert.equal(after[100]!.text_bytes, before[100]!.text_bytes, "the second batch's source changed no byte");
+    await bytesHold(t.campaign);
+  });
+
   test("an alias that grows its sources at a full budget answers 409 page_space naming the links, an alias that shrinks them is stored, and a page nothing links is hidden whatever the budget (OPUS-32)", async () => {
     const t = await table();
     const ty = await made(t.dm, t.campaign, "Ty Morrow");
