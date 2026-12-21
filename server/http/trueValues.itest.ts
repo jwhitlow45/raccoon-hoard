@@ -6,7 +6,8 @@ import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from "fas
 import pg from "pg";
 import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import * as Y from "yjs";
-import { BODY_MAX_BYTES, byteLength } from "#shared/editor/check.ts";
+import { BODY_MAX_BYTES, byteLength, DOCUMENT_MAX_BYTES, SECRET_MAX_BYTES } from "#shared/editor/check.ts";
+import { spliceDocument } from "#shared/editor/secrets.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
 import { NAMES_HIDE_PER_HOUR, nameKeys, PAGE_SESSION_HEADER, SENTENCES_MAX_BYTES, type LinkedFromAnswer, type MatchAnswer, type Page, type PageListRow, type PagePreview, type PageProperties } from "#shared/pages.ts";
 import { buildApp } from "../app.ts";
@@ -583,6 +584,85 @@ describe("an alias", () => {
     await bytesHold(t.campaign);
   });
 
+  test("an alias too long for a secret that mentions the page, or for the whole document, is refused whole, and one that just fits is stored (B3-FABLE-4)", async () => {
+    const t = await table();
+    const ty = await made(t.dm, t.campaign, "Ty");
+    // A secret 10 bytes under its 64 KiB, its mention the page's only one.
+    const inSecret = await made(t.dm, t.campaign, "Secret notes", "lore");
+    const [h, s] = [randomUUID(), randomUUID()];
+    const secretDoc = (pad: number) => doc(paragraph(text("Open.")), secret(s, paragraph(text("See "), mention(h, "Ty"), text(".")), paragraph(text("y".repeat(pad)))));
+    await saved(t.dm, t.campaign, inSecret.id, newSave(0, secretDoc(1_000), { [h]: ty.id }));
+    const secretBytes = byteLength(JSON.stringify((await storedSecrets(inSecret.id))[0]!.body));
+    await saved(t.dm, t.campaign, inSecret.id, newSave(1, secretDoc(1_000 + SECRET_MAX_BYTES - 10 - secretBytes)));
+    assert.equal(byteLength(JSON.stringify((await storedSecrets(inSecret.id))[0]!.body)), SECRET_MAX_BYTES - 10);
+    const refused = await properties(t.dm, t.campaign, ty.id, { alias: "T".repeat(13) });
+    assert.deepEqual([refused.statusCode, refused.json()], [400, { error: "page_too_big", part: "links" }]);
+    assert.equal((await stored(ty.id)).title, "Ty", "nothing stored");
+    await owner.query("delete from pages where id = $1", [inSecret.id]);
+    // A document 10 bytes under its 512 KiB, each part well within its own bound.
+    const whole = await made(t.dm, t.campaign, "Long notes", "lore");
+    const k = randomUUID();
+    const ids = [0, 1, 2, 3, 4].map(() => randomUUID());
+    const wholeDoc = (pad: number) =>
+      doc(
+        paragraph(text("See "), mention(k, "Ty"), text(".")),
+        ...[0, 1, 2].map(() => paragraph(text("x".repeat(80_000)))),
+        ...ids.map((id, i) => secret(id, paragraph(text("z".repeat(i === 4 ? pad : 60_000))))),
+      );
+    await saved(t.dm, t.campaign, whole.id, newSave(0, wholeDoc(1_000), { [k]: ty.id }));
+    const documentBytes = async () => {
+      const body = (await stored(whole.id)).body;
+      const secrets = (await storedSecrets(whole.id)).map((x) => ({ id: x.id, at: x.at, body: x.body }));
+      return byteLength(JSON.stringify(spliceDocument(body, secrets)));
+    };
+    const before = await documentBytes();
+    await saved(t.dm, t.campaign, whole.id, newSave(1, wholeDoc(1_000 + DOCUMENT_MAX_BYTES - 10 - before)));
+    assert.equal(await documentBytes(), DOCUMENT_MAX_BYTES - 10);
+    const past = await properties(t.dm, t.campaign, ty.id, { alias: "T".repeat(13) });
+    assert.deepEqual([past.statusCode, past.json()], [400, { error: "page_too_big", part: "links" }]);
+    assert.deepEqual((await rows(whole.id)).map((r) => r.label), ["Ty"]);
+    assert.equal((await written(t.dm, t.campaign, ty.id, { alias: "T".repeat(12) })).values?.alias, "T".repeat(12));
+    assert.equal(await documentBytes(), DOCUMENT_MAX_BYTES);
+    await bytesHold(t.campaign);
+  });
+
+  test("an alias over 101 sources rewrites them in two batches, the first's write out while the second is planned, and a source past its bound in the second refuses the whole write (B3-FABLE-4)", async () => {
+    const t = await table();
+    const ty = await made(t.dm, t.campaign, "Ty");
+    const sources: string[] = [];
+    for (let i = 0; i < 101; i++) {
+      const id = randomUUID();
+      const h = randomUUID();
+      await owner.query("insert into pages (id, campaign_id, type, title, title_keys, audience, created_by, body) values ($1, $2, 'lore', $3, $4, 'dms', $5, $6)", [
+        id,
+        t.campaign,
+        `Source ${i}`,
+        nameKeys(`Source ${i}`),
+        t.dm.id,
+        JSON.stringify(doc(paragraph(text("See "), mention(h, "Ty"), text(".")))),
+      ]);
+      await owner.query("insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, label) values ($1, $2, $3, 'body', $4, 'See Ty.', 4, 2, 'Ty')", [id, h, t.campaign, ty.id]);
+      await owner.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [id]);
+      sources.push(id);
+    }
+    // The last source by ID, which the second batch takes, padded to 10 bytes under its body's bound.
+    const last = [...sources].sort().at(-1)!;
+    const h = (await rows(last))[0]!.id;
+    const padded = (pad: number) => doc(paragraph(text("See "), mention(h, "Ty"), text(".")), ...[0, 1, 2].map(() => paragraph(text("x".repeat(80_000)))), paragraph(text("y".repeat(pad))));
+    const size = byteLength(JSON.stringify(padded(1_000)));
+    await owner.query("update pages set body = $2 where id = $1", [last, JSON.stringify(padded(1_000 + BODY_MAX_BYTES - 10 - size))]);
+    await owner.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [last]);
+    const refused = await properties(t.dm, t.campaign, ty.id, { alias: "T".repeat(13) });
+    assert.deepEqual([refused.statusCode, refused.json()], [400, { error: "page_too_big", part: "links" }]);
+    const labels = async () => (await owner.query<{ label: string }>("select distinct label from page_links where target_page_id = $1", [ty.id])).rows.map((r) => r.label);
+    assert.deepEqual(await labels(), ["Ty"], "the first batch's write rolled back with the refusal");
+    assert.equal((await written(t.dm, t.campaign, ty.id, { alias: "T".repeat(12) })).values?.alias, "T".repeat(12));
+    assert.deepEqual(await labels(), ["T".repeat(12)]);
+    const { rows: bodies } = await owner.query<{ n: number }>("select count(*)::int as n from pages where id = any($1::uuid[]) and body::text like '%' || $2 || '%'", [sources, "T".repeat(12)]);
+    assert.equal(bodies[0]!.n, 101, "every source in both batches holds the alias");
+    await bytesHold(t.campaign);
+  });
+
   test("an alias that grows its sources at a full budget answers 409 page_space naming the links, an alias that shrinks them is stored, and a page nothing links is hidden whatever the budget (OPUS-32)", async () => {
     const t = await table();
     const ty = await made(t.dm, t.campaign, "Ty Morrow");
@@ -1025,6 +1105,22 @@ describe("a value only the DMs see", () => {
 });
 
 describe("labels a save sets", () => {
+  test("a kept mention whose label outgrows the text the save sent meets the body's bound after the label is set, and one that fits to the byte is stored (B3-FABLE-4)", async () => {
+    const t = await table();
+    const mira = await made(t.dm, t.campaign, "Mira Vell");
+    const page = await made(t.dm, t.campaign, "Notes", "lore");
+    const h = randomUUID();
+    await saved(t.dm, t.campaign, page.id, newSave(0, doc(paragraph(mention(h, "Mira Vell"))), { [h]: mira.id }));
+    // The editor sends "Mira" for the handle, which takes its row's label, 5 bytes longer, before the bound is checked.
+    const filled = (pad: number) => doc(paragraph(text("See "), mention(h, "Mira"), text(".")), ...[0, 1, 2].map(() => paragraph(text("x".repeat(80_000)))), paragraph(text("y".repeat(pad))));
+    const size = byteLength(JSON.stringify(filled(1_000)));
+    const over = await save(t.dm, t.campaign, page.id, newSave(1, filled(1_000 + BODY_MAX_BYTES - 4 - size)));
+    assert.equal(over.statusCode, 400, over.body);
+    assert.equal(over.json<{ error: string }>().error, "page_too_big");
+    await saved(t.dm, t.campaign, page.id, newSave(1, filled(1_000 + BODY_MAX_BYTES - 5 - size)));
+    assert.equal(byteLength(JSON.stringify((await stored(page.id)).body)), BODY_MAX_BYTES);
+  });
+
   test("a handle a public page link holds first and a secret's mention holds after stores a label, so its first save and the next both pass (M4C3-ASTRA-05, B3-FABLE-12)", async () => {
     const t = await table();
     const mira = await made(t.dm, t.campaign, "Mira Vell");
