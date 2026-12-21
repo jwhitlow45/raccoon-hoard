@@ -56,7 +56,7 @@ import { SlashMenu, SlashStore } from "./slash.ts";
 import { SlashMenuView } from "./SlashMenuView.tsx";
 import { SecretFacts } from "./secretFacts.ts";
 import { secretExtension } from "./secretNode.tsx";
-import { addSecret, afterCursor, deleteSecret, linkHandles, makeSecret, restoreSecret, roomForSecret, SecretRules, type RemovedSecret } from "./secrets.ts";
+import { addSecret, afterCursor, linkHandles, makeSecret, restoreSecret, roomForSecret, runDeleteSecret, SecretRules, type RemovedSecret } from "./secrets.ts";
 
 /*
  * A page's body (docs/design/m3-pages.md, sections 5.4 and 5.5, Appendix
@@ -1084,18 +1084,22 @@ function EditorSurface({
       remove: (id: string) => {
         const e = live();
         if (e === null) return;
-        const done = deleteSecret(e.state, id);
-        if (done === null) return;
-        // Each link's target as it is now: the save that deletes the secret takes its links from the page's map.
-        const view = linksRef.current.view;
-        const targets = new Map<string, LinkBack>();
-        for (const handle of linkHandles(done.removed.content)) {
-          const pageId = view.pageOf(handle);
-          if (pageId !== null) targets.set(handle, { pageId, target: view.resolve(handle) });
-        }
-        e.view.dispatch(done.tr);
-        secretsRef.current.deletes.add(id);
-        setRemoved({ secret: done.removed, targets });
+        runDeleteSecret(
+          e.state,
+          id,
+          (secret) => {
+            // Each link's target as it is now: the save that deletes the secret takes its links from the page's map.
+            const view = linksRef.current.view;
+            const targets = new Map<string, LinkBack>();
+            for (const handle of linkHandles(secret.content)) {
+              const pageId = view.pageOf(handle);
+              if (pageId !== null) targets.set(handle, { pageId, target: view.resolve(handle) });
+            }
+            secretsRef.current.deletes.add(id);
+            setRemoved({ secret, targets });
+          },
+          (tr) => e.view.dispatch(tr),
+        );
       },
       undo: ({ secret, targets }: Deleted) => {
         const e = live();

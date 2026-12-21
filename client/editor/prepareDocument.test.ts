@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BODY_MAX_BYTES, DOCUMENT_MAX_BYTES, SECRET_MAX_BYTES } from "#shared/editor/check.ts";
-import { Autosave, type Prepared } from "../lib/autosave.ts";
+import { BODY_MAX_BYTES, DOCUMENT_MAX_BYTES, SECRET_MAX_BYTES, type BodyJson } from "#shared/editor/check.ts";
+import { editorSchema } from "#shared/editor/schema.ts";
+import { EditorState, type Transaction } from "@tiptap/pm/state";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { Autosave, SAVE_EVERY_MS, type Prepared, type SaveRequest } from "../lib/autosave.ts";
+import { DeviceStore } from "../lib/deviceStore.ts";
+import { MemoryStorage, QueueLock, testMark } from "../lib/deviceTesting.ts";
+import { PageCopy } from "../lib/pageCopy.ts";
+import { SecretDeletes } from "../lib/secretDeletes.ts";
+import { runDeleteSecret, secretRulesPlugin } from "./secrets.ts";
 import { prepareDocument } from "./session.ts";
 
 /*
@@ -67,4 +75,55 @@ test("a save that deletes nothing sends no deleted, as a page without secrets al
   auto.edited("c", 10_001);
   const closing = auto.close(10_002);
   assert.deepEqual(closing.at(-1)?.req.deleted, [S1]);
+});
+
+test("Delete secret on the secret whose size stopped autosave sends deleted with its ID at once, and the device's copy keeps it in its pending save", () => {
+  const deletes = new SecretDeletes();
+  const loaded = editorSchema.nodeFromJSON(doc(p("a"), secret(S1, p("hidden"))));
+  deletes.mayHold(loaded.toJSON());
+  let state = EditorState.create({ doc: loaded, plugins: [secretRulesPlugin()] });
+  const copy = new PageCopy<ProseMirrorNode>(
+    {
+      store: new DeviceStore({ storage: () => new MemoryStorage(), lock: new QueueLock().lock, mark: testMark }),
+      guard: { account: "6f1c1d8e-8a43-4a8e-9a55-0e8e8a7d6c01", page: "55555555-5555-4555-8555-000000000001", epoch: "e", token: "t" },
+      campaign: "33333333-3333-4333-8333-333333333333",
+      title: () => "Saltmere",
+      same: (a, b) => a.eq(b),
+      json: (d) => d.toJSON() as BodyJson,
+      deleted: (body) => deletes.deleted(body),
+      dm: true,
+      schedule: () => () => undefined,
+      now: () => 0,
+      stopped: () => undefined,
+      changed: () => undefined,
+    },
+    { ackRev: 1, ackDoc: loaded, pending: null, pendingDoc: null, latest: null, edits: null },
+  );
+  const auto = new Autosave<ProseMirrorNode>({ rev: 1, doc: loaded, same: (a, b) => a.eq(b), prepare: (d) => prepareDocument(d.toJSON(), { deleted: (json) => deletes.sending(json) }), newId: () => "77777777-7777-4777-8777-777777777777", live: () => true });
+  const sent: SaveRequest[] = [];
+  let now = 0;
+  // As PageSession.edited() runs on each dispatch: the copy hears the edit, then autosave, then what is due goes.
+  const dispatch = (tr: Transaction) => {
+    state = state.apply(tr);
+    copy.edited(state.doc);
+    auto.edited(state.doc, now);
+    const req = auto.take(now);
+    if (req !== null) {
+      // The page's store hands the save to the copy as it sends it (client/lib/pageStore.ts).
+      copy.carries(req.saveId, state.doc);
+      void copy.sending(req);
+      sent.push(req);
+    }
+  };
+  // The DM writes the secret past its 64 KiB, and autosave stops on it.
+  const inSecret = 3 + "hidden".length + 1;
+  dispatch(state.tr.insertText("x".repeat(SECRET_MAX_BYTES), inSecret));
+  now = SAVE_EVERY_MS;
+  assert.equal(auto.take(now), null);
+  assert.equal(auto.halted()?.kind, "too_big");
+  // Then deletes it: the save it makes due at once names it.
+  assert.equal(runDeleteSecret(state, S1, () => deletes.add(S1), dispatch), true);
+  assert.equal(sent.length, 1, "the save went during the dispatch");
+  assert.deepEqual(sent[0]?.deleted, [S1]);
+  assert.deepEqual(copy.edits()?.pending?.deleted, [S1], "and the copy's pending save names it");
 });

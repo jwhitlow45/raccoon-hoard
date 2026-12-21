@@ -248,6 +248,23 @@ export function deleteSecret(state: EditorState, id: string): { tr: Transaction;
 }
 
 /**
+ * **Delete secret** as the editor runs it: `record` hears the secret, so
+ * the deletion is kept for the saves, and only then is the step
+ * dispatched. A dispatch reaches autosave at once, and a save due then, as
+ * the first after a halt the secret's own size caused, goes before
+ * anything after the dispatch runs: recorded after, it would leave the
+ * secret out without naming it, and the server would keep it. False when
+ * the document holds no such secret.
+ */
+export function runDeleteSecret(state: EditorState, id: string, record: (removed: RemovedSecret) => void, dispatch: (tr: Transaction) => void): boolean {
+  const done = deleteSecret(state, id);
+  if (done === null) return false;
+  record(done.removed);
+  dispatch(done.tr);
+  return true;
+}
+
+/**
  * **Undo** of **Delete secret** (D-261206-31, OPUS-19): the secret's
  * blocks back where it stood, in a new secret, only you, since the old ID
  * is deleted once a save names it. Its links come back under new handles,
