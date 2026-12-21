@@ -106,7 +106,9 @@ function applied(page: SavedPage, save: BodySave): boolean {
  * written by then, so a refusal rolls back nothing of this save.
  *
  * With secrets (docs/design/m4-audiences.md, section 5.9), once the page's
- * row is locked: a page with an owner holds none (`400 invalid_body`), the
+ * row is locked and its revision read as the save's base, so a stale save
+ * answers `409 page_changed` before any refusal of the state it would
+ * leave: a page with an owner holds none (`400 invalid_body`), the
  * stored secrets are read, the state the save leaves is planned and
  * checked against the page's bounds (M4D-ASTRA-05), the body's Yjs state
  * and every anchor are built from it, and the links and uses are planned
@@ -122,8 +124,10 @@ export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, page
   if (applied(page, save)) return page.bodyRev;
   if (archived) throw new HttpError(409, "campaign_archived");
   if (page.trashed) throw new HttpError(409, "page_in_trash");
-  const locked = await tx.query("select 1 from pages p where p.campaign_id = $1 and p.id = $2 for no key update", [actor.campaign, pageId]);
-  if (locked.rowCount !== 1) return whyNotSaved(tx, actor.campaign, pageId, save);
+  const locked = await tx.query<{ body_rev: number }>("select p.body_rev from pages p where p.campaign_id = $1 and p.id = $2 for no key update", [actor.campaign, pageId]);
+  // A save from an older revision answers `409 page_changed` before the state it would leave is checked, since the
+  // secrets stored since can put that state past a bound no edit of this save's document fixes.
+  if (locked.rowCount !== 1 || locked.rows[0]?.body_rev !== save.baseRev) return whyNotSaved(tx, actor.campaign, pageId, save);
   const secrets = await planSave(tx, actor.campaign, pageId, page, save);
   const held = { kept: new Set(secrets.kept), removed: new Set(secrets.removed) };
   // The links follow every secret the state holds, a kept one from its stored body, so a public occurrence can take a

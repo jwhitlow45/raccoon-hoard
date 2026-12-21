@@ -410,6 +410,16 @@ describe("saving secrets", () => {
     assert.equal((await owner.query("select 1 from page_links where source_page_id = $1", [linked.id])).rowCount, 0);
   });
 
+  test("a stale save whose document and the secrets stored since pass 100 answers 409 page_changed, which the editor offers to resolve, not a refusal its edit cannot fix", async () => {
+    const { dm, campaign } = await table();
+    const page = await made(dm, campaign);
+    // Another tab stored 60 secrets from revision 0, and this one, still at 0, sends 50 of its own.
+    assert.equal((await save(dm, campaign, page.id, newSave(0, doc(paragraph("a"), ...Array.from({ length: 60 }, () => secret(randomUUID(), paragraph("theirs"))))))).statusCode, 200);
+    const stale = await save(dm, campaign, page.id, newSave(0, doc(paragraph("a"), ...Array.from({ length: 50 }, () => secret(randomUUID(), paragraph("mine"))))));
+    assert.deepEqual([stale.statusCode, stale.json()], [409, { error: "page_changed", bodyRev: 1 }]);
+    assert.equal((await storedSecrets(page.id)).length, 60);
+  });
+
   test("the Yjs state and every anchor are written at each save of a page that holds or held a secret, and not for one that never did", async () => {
     const { dm, campaign } = await table();
     const plain = await made(dm, campaign);
