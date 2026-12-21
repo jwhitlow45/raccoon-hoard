@@ -11,8 +11,8 @@ import { lockWriterRole, writerRole } from "./writer.ts";
 /*
  * The body save (docs/design/m3-pages.md, sections 5.5, 6 and 7): a
  * compare-and-set on `body_rev`, with a save ID so a retry whose answer
- * was lost reads as done. The route has checked the body with
- * `checkBody()` before this runs, outside the transaction, and answers
+ * was lost reads as done. The route has checked the document with
+ * `checkDocument()` before this runs, outside the transaction, and answers
  * from server/pages/project.ts once this returns. The body's links are
  * synced with its page's link rows in the same transaction
  * (server/pages/links.ts), and its images with its page's uses

@@ -411,7 +411,7 @@ create table if not exists page_secrets (
   at int not null check (at >= 0),         -- the top-level index the anchor resolves to in the stored body
   place int not null check (place >= 0),   -- its order among the secrets at the same index
   created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now(),  -- the newest change to its body
+  updated_at timestamptz not null default now(),  -- the newest change to its body or its index
   primary key (page_id, id),
   foreign key (campaign_id, page_id) references pages (campaign_id, id) on delete cascade,
   check ((audience = 'chosen') = (cardinality(readers) > 0) and cardinality(readers) <= 500)

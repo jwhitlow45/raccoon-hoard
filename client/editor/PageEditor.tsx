@@ -12,11 +12,10 @@ import { LinkPreviewCard } from "../components/LinkPreview.tsx";
 import { EDIT_FIXES, loadsShownBody, type Halt, type SaveOutcome, type SaveRequest } from "../lib/autosave.ts";
 import { onConnection, useOnline } from "../lib/connection.ts";
 import { copyForgotten, device } from "../lib/device.ts";
-import { dmAnswer } from "../lib/fence.ts";
 import { SecretDeletes } from "../lib/secretDeletes.ts";
 import { SECRET_WORDS } from "../lib/secretWords.ts";
 import type { Edits, KeptField } from "../lib/deviceStore.ts";
-import { fencedAsk, fenceNow, stands, type Fence } from "../lib/fence.ts";
+import { dmAnswer, fencedAsk, fenceNow, stands, type Fence } from "../lib/fence.ts";
 import { Hold } from "../lib/hold.ts";
 import { EDITOR_WORDS, haltWords, keptFieldWords, statusWords, waitingWords } from "../lib/editorWords.ts";
 import { dropKept, onKept, peekKept, type Kept } from "../lib/keptText.ts";
@@ -907,7 +906,6 @@ type LinkBack = { pageId: string; target: ShownTarget | null };
 /** What **Delete secret** took away, for its **Undo**: the secret, and its links' targets when it went. */
 type Deleted = { secret: RemovedSecret; targets: Map<string, LinkBack> };
 
-/** The editor itself, made again with a new history whenever the page's body is loaded again. */
 /**
  * What an editor needs of a page's secrets (docs/design/m4-audiences.md,
  * section 5.9): their facts, the deletions every save names, and whether
@@ -915,6 +913,7 @@ type Deleted = { secret: RemovedSecret; targets: Map<string, LinkBack> };
  */
 type SurfaceSecrets = { facts: SecretFacts; deletes: SecretDeletes; writes: boolean };
 
+/** The editor itself, made again with a new history whenever the page's body is loaded again. */
 function EditorSurface({
   body,
   editable,

@@ -68,7 +68,7 @@ function isPlain(value: unknown): value is Plain {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** What the walk found: each node and each mark, for their schemas, and each secret's ID in document order, or why the body fails. */
+/** What the walk found: each node and each mark, for their schemas, and each secret's ID, for their count and the check that none shows twice, or why the body fails. */
 type Walked = { ok: true; nodes: Plain[]; marks: Plain[]; secrets: unknown[] } | { ok: false; why: string };
 
 /** Why a DM's document past its 100 secrets fails, so the check can say it apart. */
@@ -97,7 +97,7 @@ function walk(doc: unknown, secrets: boolean): Walked {
   let images = 0;
   const jsonMax = secrets ? DOCUMENT_JSON_MAX_DEPTH : JSON_MAX_DEPTH;
   // Each entry: a value, its JSON depth, its node depth when it is a node, else -1, or -2 for a mark, and its part:
-  // 0 for the public body, or one past a secret's place in the document.
+  // 0 for the public body, or a number of each secret's own, the count of secrets met when the walk met it.
   const stack: Array<[unknown, number, number, number]> = [[doc, 0, 0, 0]];
   while (stack.length > 0) {
     const [value, jsonDepth, nodeDepth, part] = stack.pop()!;
