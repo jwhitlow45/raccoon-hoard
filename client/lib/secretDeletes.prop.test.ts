@@ -86,14 +86,17 @@ class Tab {
   auto: Autosave<Doc>;
   constructor(start: { rev: number; doc: Doc; resume?: { pending: SaveRequest; pendingDoc: Doc } | { pending: null; unsaved: true }; deleted?: string[] }, ids: () => string) {
     this.doc = start.doc;
-    for (const id of start.deleted ?? []) this.deletes.add(id);
+    // The body it opens on, a copy's pending save and the deletions the copy kept are what the server may hold.
+    for (const id of start.deleted ?? []) this.deletes.carried(id);
+    this.deletes.mayHold(asBody(start.doc));
+    if (start.resume?.pending) this.deletes.mayHold(start.resume.pending.doc);
     this.auto = new Autosave<Doc>({
       rev: start.rev,
       doc: start.doc,
       same: (a, b) => JSON.stringify(a) === JSON.stringify(b),
       prepare: (doc) => {
         const json = asBody(doc);
-        return { ok: true, doc: json, newLinks: {}, deleted: this.deletes.deleted(json) };
+        return { ok: true, doc: json, newLinks: {}, deleted: this.deletes.sending(json) };
       },
       newId: ids,
       live: () => true,
@@ -229,6 +232,7 @@ test("every deletion reaches the server through conflicts, lost answers and relo
 test("a save names only deletions its document no longer holds, until one that named them is stored", () => {
   const deletes = new SecretDeletes();
   const held = asBody({ secrets: ["s1"], text: "" });
+  deletes.mayHold(asBody({ secrets: ["s1", "s2"], text: "" }));
   deletes.add("s1");
   deletes.add("s2");
   assert.deepEqual(deletes.deleted(held), ["s2"], "a secret Use the newer page showed again is no longer named");
@@ -237,4 +241,17 @@ test("a save names only deletions its document no longer holds, until one that n
   deletes.acknowledged(undefined);
   assert.deepEqual(deletes.pending(), ["s1"]);
   assert.equal(textOf(held), "");
+});
+
+test("a secret no save carried is deleted with nothing to name, one a save carried is named whether or not its answer came, and one a copy names stays named", () => {
+  const deletes = new SecretDeletes();
+  deletes.mayHold(asBody({ secrets: ["loaded"], text: "" }));
+  deletes.add("never-sent");
+  assert.deepEqual(deletes.pending(), [], "a secret added and deleted before any save went is nothing to the server");
+  assert.deepEqual(deletes.sending(asBody({ secrets: ["loaded", "sent"], text: "" })), []);
+  deletes.add("sent");
+  deletes.add("loaded");
+  assert.deepEqual(deletes.deleted(asBody({ secrets: [], text: "" })), ["loaded", "sent"], "a save went with it, whose answer may have been lost after the server stored it");
+  deletes.carried("copied");
+  assert.deepEqual(deletes.pending(), ["copied", "loaded", "sent"]);
 });

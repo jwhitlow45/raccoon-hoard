@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { BodyJson } from "#shared/editor/check.ts";
+import { SaveBodyRequest } from "#shared/editor/save.ts";
 import { secretIds } from "#shared/editor/secrets.ts";
-import { DeviceStore } from "./deviceStore.ts";
+import { DeviceStore, parseRecord } from "./deviceStore.ts";
 import { MemoryStorage, QueueLock, testMark } from "./deviceTesting.ts";
 import { PageCopy } from "./pageCopy.ts";
 import { SecretDeletes } from "./secretDeletes.ts";
@@ -45,6 +46,7 @@ function copyOf(dm: boolean, deletes: SecretDeletes): PageCopy<string> {
 
 test("a DM page's copy is marked, and its body since keeps the secrets it deleted", () => {
   const deletes = new SecretDeletes();
+  deletes.mayHold(asBody(S1));
   const copy = copyOf(true, deletes);
   deletes.add(S1);
   copy.edited("");
@@ -61,4 +63,28 @@ test("an only-me page's copy has no mark, and a body that deletes nothing names 
   assert.equal(edits?.dm, undefined);
   assert.equal(edits?.deleted, undefined);
   assert.equal(copyOf(true, new SecretDeletes()).edits(), null, "a copy with nothing unacknowledged holds nothing, its mark alone included");
+});
+
+test("past 100 secrets added and deleted offline, a save and the device's copy stay valid, and a deleted secret a save carried and lost the answer to is still named", () => {
+  const deletes = new SecretDeletes();
+  // The page was read holding S1.
+  deletes.mayHold(asBody(S1));
+  const copy = copyOf(true, deletes);
+  for (let i = 0; i < 101; i++) {
+    const id = `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+    copy.edited(`${S1},${id}`);
+    deletes.add(id);
+    copy.edited(S1);
+  }
+  copy.edited("");
+  deletes.add(S1);
+  const save = { baseRev: 1, saveId: "77777777-7777-4777-8777-777777777777", doc: asBody(""), newLinks: {}, deleted: deletes.deleted(asBody("")) };
+  assert.deepEqual(save.deleted, [S1], "only the secret the server holds is named");
+  assert.equal(SaveBodyRequest.safeParse(save).success, true, "the save is one the server takes");
+  assert.notEqual(parseRecord(JSON.stringify({ v: 1, holder: "t", edits: copy.edits() })), null, "the device's copy reads back");
+  // A save carries a new secret and its answer is lost, so the server may hold it: deleting it is named.
+  const sent = "88888888-8888-4888-8888-888888888888";
+  deletes.sending(asBody(sent));
+  deletes.add(sent);
+  assert.deepEqual(deletes.deleted(asBody("")), [S1, sent]);
 });

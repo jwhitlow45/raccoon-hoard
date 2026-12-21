@@ -299,8 +299,11 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     // The links the copy's edits made wait for the save that names their targets, as they did in the tab that wrote it.
     const edits = taken?.edits ?? null;
     for (const [handle, pageId] of Object.entries({ ...(edits?.pending?.newLinks ?? {}), ...(edits?.newLinks ?? {}) })) linkView.made(handle, pageId, null);
-    // So do the secrets they deleted: every save from here names them until one that does is stored.
-    for (const id of [...(edits?.pending?.deleted ?? []), ...(edits?.deleted ?? [])]) deletes.add(id);
+    // So do the secrets they deleted: every save from here names them until one that does is stored. The copy's
+    // secrets, its pending save's among them, are ones the server may hold.
+    for (const id of [...(edits?.pending?.deleted ?? []), ...(edits?.deleted ?? [])]) deletes.carried(id);
+    deletes.mayHold(edits?.pending?.doc);
+    deletes.mayHold(edits?.body);
     const body = copyBody(taken?.edits ?? null);
     if (body !== null) setCurrent((c) => ({ page: { ...c.page, body }, generation: c.generation + 1 }));
     setKept(taken?.edits?.kept ?? []);
@@ -477,6 +480,10 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     }
     const rev = kept && keptBase.current !== null ? keptBase.current : behind ? revisionOf(latest) : revisionOf(current.page);
     keptBase.current = null;
+    // The secrets the page was read with, and those of the body the editor opens on, a copy's or text kept from an
+    // editor before, are ones the server may hold, so deleting one is named.
+    deletes.mayHold(serverBody.current);
+    deletes.mayHold(surface.state.doc.toJSON());
     setStopped(null);
     let made: PageSession | null = null;
     // The copy taken up with the lock goes to the first editor alone. A later one on the same hold, as after another
@@ -528,7 +535,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       send: saveBody,
       copy: opened.copy,
       newLinks: (doc) => linkView.newLinks(doc),
-      deleted: (doc) => deletes.deleted(doc),
+      deleted: (doc) => deletes.sending(doc),
       saved: (req, answer) => {
         const links = (answer as { links?: unknown } | undefined)?.links;
         linkView.acknowledged(req.newLinks, typeof links === "object" && links !== null ? (links as LinkMap) : null);
