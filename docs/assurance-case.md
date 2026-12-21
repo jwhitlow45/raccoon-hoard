@@ -1114,17 +1114,43 @@ itself, these must not leak:
   policies, for a viewer who can read that page outside the trash
   ([m3-pages.md](design/m3-pages.md#1-data-model),
   [project.ts](../server/pages/project.ts)). For any other viewer, it
-  renders as the text its author typed, with nothing to click, in the
-  editor and in the body drawn without it
+  renders as its stored text, with nothing to click, in the editor and in
+  the body drawn without it
   ([linkView.ts](../client/editor/linkView.ts),
-  [bodyElements.ts](../client/components/bodyElements.ts)). A handle
+  [bodyElements.ts](../client/components/bodyElements.ts)). A link's text
+  is what its author typed. A mention's and a pages field entry's is the
+  server's label, kept in the link row and set by every save whatever the
+  device sent: a page-wide name of the target, its title or an Other name
+  everyone reads, never a real name or a value only some read, and a
+  mention with no row and no label is refused with `400 link_refused`
+  until the writer removes it ([labels.ts](../server/pages/labels.ts),
+  [links.ts](../server/pages/links.ts),
+  [tests](../server/http/trueValues.itest.ts),
+  [D-261206-46](design/m4-audiences.md#15-decisions)). A handle
   resolves only among its own page's rows, so a save answers the same
   whatever handles other pages hold, and a new link names its target in the
   save's request, which the server reads under the policies, answering
   `400 link_refused` for one that is missing, unreadable or in another
   campaign ([links.ts](../server/pages/links.ts),
-  [tests](../server/http/pageLinks.itest.ts)). A page with an alias will
-  show the alias wherever its reader would see the title.
+  [tests](../server/http/pageLinks.itest.ts)). A page with an alias shows
+  the alias wherever its reader would see the title, and the real name
+  only to its readers: each title, Status mark, Other name and field value
+  in an answer is the viewer's own, read under the true value's policy,
+  and each mention, entry, excerpt and sentence reads as the title its
+  viewer reads ([project.ts](../server/pages/project.ts),
+  [labels.ts](../server/pages/labels.ts),
+  [tests](../server/http/trueValues.itest.ts),
+  [random checks](../server/pages/project.prop.itest.ts),
+  [D-261206-35](design/m4-audiences.md#15-decisions)). A write that sets or
+  changes an alias, or hides Other names, rewrites every label that links
+  to the page in every DM page's body, secrets, fields and Yjs state in
+  the same transaction, holding the campaign's writes, so no stored text
+  keeps a hidden name for a member who joins, rejoins or is promoted
+  later, and it is refused whole when a page would pass a limit or the
+  DMs' budget ([rewrite.ts](../server/pages/rewrite.ts),
+  [canaries](../server/http/twins.prop.itest.ts),
+  [D-261206-43](design/m4-audiences.md#15-decisions),
+  [D-261206-47](design/m4-audiences.md#15-decisions)).
 - **Backlinks**, from the links table kept per source block, so a link
   inside a secret stays secret. A link row inside a secret, or in a DM-only
   field value, reads only to that item's readers,
@@ -1154,7 +1180,9 @@ itself, these must not leak:
 - **Mention suggestions, the quick switcher and stub pages.** For a player,
   a name that matches only a hidden page behaves as if no page had it. The
   `@` menu's matches run under the pages policies and never name a page
-  in the trash, so such a name offers the create row, and a stub made
+  in the trash, and match a real name or an Other name only the DMs read
+  only for a viewer who reads it, so such a name offers the create row
+  ([tests](../server/http/trueValues.itest.ts)), and a stub made
   there takes its maker's own audience, cap and budgets
   ([project.ts](../server/pages/project.ts),
   [tests](../server/http/pageLinks.itest.ts)). The typed text travels in
@@ -1479,8 +1507,10 @@ These come from leaks found in other campaign tools
   [D-261206-48](design/m4-audiences.md#15-decisions)). It copies a page's
   secrets the same way, each the DMs' alone under a new ID, with no readers,
   no history and no order changes
-  ([tests](../server/http/secrets.itest.ts)). Copying DM-only field values
-  and true names with it is milestone 4c's, and templates and copies of a
+  ([tests](../server/http/secrets.itest.ts)). It copies a real name, with
+  " (copy)", the alias as it stands and every value only some read, each
+  the DMs' alone, and each link row's label
+  ([tests](../server/http/trueValues.itest.ts)). Templates and copies of a
   campaign come later.
 - **A spoiler check before an audience widens** (v1). A link renders as
   plain text for a reader who cannot open its page, so the name in it still

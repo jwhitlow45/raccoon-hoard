@@ -2,7 +2,8 @@ import type { BodyJson, CheckedSecret } from "#shared/editor/check.ts";
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
 import { applyImages, IMAGE_USE_BYTES, planImages, STORED_COVER_BYTES, type ImagePlan } from "./images.ts";
-import { applyLinks, linksRefused, planLinks, refusedTargets, type LinkPlan, type LinkSource } from "./links.ts";
+import { relabelDoc } from "./labels.ts";
+import { applyLinks, linkRowsOf, linksRefused, planLabels, planLinks, refusedTargets, type LinkPlan, type LinkSource } from "./links.ts";
 import { projectConflict, WRITES_BY_ROLE } from "./project.ts";
 import { storeBytes, type PageDeps } from "./pages.ts";
 import { buildAnchors, checkState, deleteSecrets, documentSources, ORDER_CHANGE_BYTES, planSecrets, storedSecrets, writeOrderChanges, writeSecrets, type Anchors, type SecretPlan } from "./secrets.ts";
@@ -121,7 +122,9 @@ function applied(page: SavedPage, save: BodySave): boolean {
  * answers `409 page_changed` before any refusal of the state it would
  * leave: a page with an owner holds none (`400 invalid_body`), the
  * stored secrets are read, the state the save leaves is planned and
- * checked against the page's bounds (M4D-ASTRA-05), the body's Yjs state
+ * checked against the page's bounds (M4D-ASTRA-05), its generated labels
+ * are set by the server, a mention handle it cannot label answering
+ * `400 link_refused`, and its bounds are checked again, the body's Yjs state
  * and every anchor are built from it, and the links and uses are planned
  * per source. After the update, the secrets are written, then the links,
  * which may move into a new secret or out of a deleted one, then every
@@ -141,10 +144,18 @@ export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, page
   if (locked.rowCount !== 1 || locked.rows[0]?.body_rev !== save.baseRev) return whyNotSaved(tx, actor.campaign, pageId, save);
   const secrets = await planSave(tx, actor.campaign, pageId, page, save);
   const held = { kept: new Set(secrets.kept), removed: new Set(secrets.removed) };
+  // Every generated label is the server's (docs/design/m4-audiences.md, section 5.11, D-261206-46): set in the public
+  // body and each secret the save sends before anything else is checked or stored, and the state's bounds checked
+  // again, since a label can be longer than the text sent (M4-SEC-15, D-261206-47).
+  const rows = await linkRowsOf(tx, actor.campaign, pageId);
+  const named = await planLabels(tx, actor.campaign, rows, documentSources(secrets.body, secrets.secrets), save.newLinks, held.kept);
+  if (named.refused.length > 0) throw linksRefused(named.refused);
+  setLabels(secrets, named.labels);
+  checkState(secrets);
   // The links follow every secret the state holds, a kept one from its stored body, so a public occurrence can take a
   // kept secret's row and its sentences are charged in the state's order. A kept secret's uses stay as stored, so the
   // images' sources are the public body and the secrets the document sends.
-  const plan = await planLinks(tx, actor.campaign, pageId, documentSources(secrets.body, secrets.secrets), save.newLinks, held);
+  const plan = await planLinks(tx, actor.campaign, pageId, documentSources(secrets.body, secrets.secrets), save.newLinks, held, { rows, labels: named.labels });
   const refused = await refusedTargets(tx, actor.campaign, plan);
   if (refused.length > 0) throw linksRefused(refused);
   const sources: LinkSource[] = documentSources(secrets.body, secrets.secrets.filter((s) => s.sent));
@@ -197,6 +208,18 @@ async function planSave(tx: Queryable, campaignId: string, pageId: string, page:
 
 
 /**
+ * Writes the server's labels into the state a save leaves: the public body
+ * and each secret the document sent. A kept secret's stored body already
+ * holds its labels, since every save and every rewrite of a hidden name
+ * set them, and the save does not write it.
+ */
+function setLabels(plan: SecretPlan, labels: ReadonlyMap<string, string>): void {
+  if (labels.size === 0) return;
+  plan.body = relabelDoc(plan.body, labels).doc as BodyJson;
+  for (const secret of plan.secrets) if (secret.sent) secret.body = relabelDoc(secret.body, labels).doc as BodyJson;
+}
+
+/**
  * Whether storing the save's state with its planned link rows and uses
  * would make the page count more bytes, by `hoard_page_bytes()`'s rule, in
  * one read (section 7, M3-ASTRA-13): the new body's text, its Yjs state as
@@ -207,9 +230,9 @@ async function planSave(tx: Queryable, campaignId: string, pageId: string, page:
  * (docs/design/m4b-images.md, section 5.7), 64 bytes for each order
  * change the save keeps or stamps, and the stored cover as it is, which `text_bytes`
  * holds too, so only the save's own change decides
- * (docs/design/m4b-covers.md, section 5.5). The labels and sentence marks a
- * link row counts are commit 3's to estimate, as milestone 4c's commit 1
- * left them (docs/design/m4-audiences.md, As built).
+ * (docs/design/m4b-covers.md, section 5.5). The link rows count their
+ * labels and sentence marks too, a detached row's label included, as
+ * `hoard_page_bytes()` does (M4D-ASTRA-17).
  */
 async function grows(tx: Queryable, campaignId: string, pageId: string, doc: string, secrets: SecretPlan, anchors: Anchors | null, plan: LinkPlan, images: ImagePlan): Promise<boolean> {
   const sent = secrets.secrets.filter((s) => s.sent);

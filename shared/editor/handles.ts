@@ -107,6 +107,19 @@ export function bodyHandles(doc: unknown): string[] {
 }
 
 /**
+ * The handles of `handles` a mention of the body holds. No client turns a
+ * refused mention into text, since its label is the server's
+ * (docs/design/m4-audiences.md, section 5.11, D-261206-46), so a refusal
+ * that names one waits for the writer, while a refused page link, whose
+ * text was typed, still becomes text.
+ */
+export function mentionHandles(doc: unknown, handles: ReadonlySet<string>): Set<string> {
+  const found = new Set<string>();
+  for (const block of linkBlocks(doc)) for (const link of block.links) if (link.kind === "mention" && handles.has(link.handle)) found.add(link.handle);
+  return found;
+}
+
+/**
  * The body with the links of `handles` turned into plain text, as the
  * editor and a background send do when the save route answers
  * `400 link_refused` (section 5.7): each such mention becomes its stored

@@ -106,6 +106,27 @@ function reads(copier: number, p: ModelPage): boolean {
   return p.audience === "party" || (p.audience === "chosen" && role === "player" && p.readers.includes(copier));
 }
 
+/** A body with every mention of a handle under the first text a mention of it holds, in document order. */
+function firstTexts(body: unknown): unknown {
+  const first = new Map<string, string>();
+  const find = (node: unknown): void => {
+    if (Array.isArray(node)) return node.forEach(find);
+    if (typeof node !== "object" || node === null) return;
+    const n = node as { type?: string; attrs?: { link?: string; text?: string }; content?: unknown };
+    if (n.type === "pageMention" && n.attrs?.link !== undefined && !first.has(n.attrs.link)) first.set(n.attrs.link, n.attrs.text ?? "");
+    find(n.content);
+  };
+  find(body);
+  const set = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(set);
+    if (typeof node !== "object" || node === null) return node;
+    const n = node as { type?: string; attrs?: { link?: string; text?: string }; content?: unknown };
+    if (n.type === "pageMention" && n.attrs?.link !== undefined) return { ...n, attrs: { ...n.attrs, text: first.get(n.attrs.link) } };
+    return n.content === undefined ? n : { ...n, content: set(n.content) };
+  };
+  return set(body);
+}
+
 /** The body a case writes, in `checkBody()`'s canonical form, as a stored body is. */
 function bodyOf(c: Case, handles: readonly string[], fieldHandle: string | null): unknown {
   const paragraphs = c.body.map((items) => {
@@ -228,7 +249,8 @@ test("every handle in a copy has a row, none is the source's, and no row names a
       const newBody = handlesOf(copy.body);
       assert.equal(newBody.length, oldBody.length);
       const map = new Map(oldBody.map((h, i) => [h, newBody[i]!]));
-      assert.deepEqual(copy.body, renamed(body, map));
+      // Each mention reads its row's label, here its handle's first stored text, as the rows were seeded with none.
+      assert.deepEqual(copy.body, firstTexts(renamed(body, map)));
       const copyFields = (await owner.query<{ key: string; value: unknown; match_keys: string[] | null }>("select key, value, match_keys from page_fields where page_id = $1 order by key", [made.pageId])).rows;
       const expectedRows = new Map<string, string | null>();
       for (const [old, handle] of map) expectedRows.set(`body ${handle}`, keeps.get(`body ${old}`) ?? null);

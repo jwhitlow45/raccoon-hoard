@@ -337,7 +337,7 @@ describe("the preview's transaction", () => {
 
   test("a DM demoted between two of the preview's statements reads nothing from the next on (D-261206-37)", async () => {
     const t = await table();
-    const fields = "select f.key, f.value from page_fields f";
+    const fields = "select f.key, f.value, false as narrow from page_fields f";
     const held = latch();
     const reached = latch();
     let pause = false;

@@ -15,6 +15,9 @@ import { CoverActions, CoverLine, HeaderCover, useCoverWide, useCovers } from ".
 import { PreviewAsMenu } from "../components/Preview.tsx";
 import { PropertiesPanel } from "../components/PropertiesPanel.tsx";
 import { AudienceControl, SharingNotice, useSharing } from "../components/Sharing.tsx";
+import { useTrueValues } from "../components/TrueValues.tsx";
+import { AudienceChip } from "../components/AudienceChip.tsx";
+import { valueWords } from "../lib/valueWords.ts";
 import type { StatusLine } from "../editor/PageEditor.tsx";
 import { commonWords } from "../lib/accountWords.ts";
 import { headerFrame } from "../lib/coverView.ts";
@@ -149,6 +152,8 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   useEffect(() => shown(lost ? "none" : page ? { type: page.type, title: page.title } : null), [lost, page?.type, page?.title]);
   // A DM reads the page's history, and one who writes it shares it from the chip (docs/design/m4-audiences.md, sections 5.2 and 5.5).
   const { sharing, state: shared } = useSharing({ campaignId, page, store, session, moved: retry });
+  // A DM who writes the page sets its alias and the values only the DMs see (docs/design/m4-audiences.md, section 5.10).
+  const { values, state: valuesState } = useTrueValues({ campaignId, page, store, session, moved: retry });
   // A writer of the page sets, moves, describes and removes its cover from its header, and a tab that previews changes
   // nothing (docs/design/m4b-covers.md, sections 5.1 and 8).
   const { covers, state: coverState } = useCovers({ campaignId, page, store, session, uploads, moved: retry, writes: state !== null && editable(state) && !preview });
@@ -306,7 +311,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   };
   const mark = markOf(page.type, typeof page.fields.status === "string" ? page.fields.status : null);
   const status = statusWords(page.type, typeof page.fields.status === "string" ? page.fields.status : null);
-  const panel = <PropertiesPanel store={store} state={state} dmCount={dmCount} calls={calls} role={role} sharing={shared} />;
+  const panel = <PropertiesPanel store={store} state={state} dmCount={dmCount} calls={calls} role={role} sharing={shared} values={archived || preview ? null : values} valuesState={valuesState} />;
   // A DM's menu holds **Preview as…** whatever else it holds, a page they read but cannot change now included. A preview has no menu.
   const dmMenu = role === "dm" && !preview;
   const previewAs = dmMenu ? <PreviewAsMenu campaignId={campaignId} chosen={() => setMenuOpen(false)} disabled={copying} /> : null;
@@ -404,6 +409,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
             </span>
           )}
           <AudienceControl page={page} sharing={archived ? null : sharing} state={shared} dmCount={dmCount} wide={wide} />
+          {page.values?.alias != null && <AudienceChip kind="party">{valueWords.playersSee(page.values.alias)}</AudienceChip>}
           {/* The save status (section 5.5), read out as it changes. Its name says what it is without "Status", the field's label. */}
           <span role="status" aria-label="Autosave" style={{ marginLeft: "auto", display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: space(2), color: saveStatus?.tone === "warning" ? color.dangerText : color.textMuted }}>
             {/* The words wrap: the line for a device that keeps no copy is longer than a phone is wide. As a flex item they

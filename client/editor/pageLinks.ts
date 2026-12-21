@@ -289,7 +289,10 @@ function menuSuggestion(deps: MenuDeps): Omit<SuggestionOptions<MatchRow, Mentio
         else dom.removeAttribute("aria-activedescendant");
       };
       const mention = (row: MatchRow): MentionAttrs | null => {
-        const text = mentionText(row.name ?? row.title);
+        // The name the mention stores is the server's, a page-wide one (docs/design/m4-audiences.md, section 5.11), so the
+        // text sent is the row's `text`, which the save keeps when it is the page-wide Other name picked, while the editor
+        // shows the title the DM reads from the link map.
+        const text = mentionText(row.text);
         if (text === null) return null;
         const link = crypto.randomUUID();
         deps.view.made(link, row.id, { pageId: row.id, title: row.title, type: row.type, status: row.status, cover: row.cover });
@@ -316,7 +319,7 @@ function menuSuggestion(deps: MenuDeps): Omit<SuggestionOptions<MatchRow, Mentio
             const range = trigger.now();
             trigger.stop();
             if (menu !== asked || range === null) return;
-            const attrs = mention({ id: page.id, title: page.title, type: page.type, status: null, name: null, cover: null });
+            const attrs = mention({ id: page.id, title: page.title, type: page.type, status: null, name: null, text: page.title, cover: null });
             if (attrs !== null) insertMention(editor, range, attrs, { late: true });
           },
           (err: unknown) => {

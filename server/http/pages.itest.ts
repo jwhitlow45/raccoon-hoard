@@ -184,10 +184,28 @@ describe("making a page", () => {
     assert.equal(res.statusCode, 201, res.body);
     assert.equal(res.headers["cache-control"], "no-store");
     const { page } = res.json<{ page: Page }>();
-    assert.deepEqual(Object.keys(page).sort(), ["audience", "body", "bodyRev", "canEdit", "cover", "fields", "id", "images", "links", "secrets", "title", "trash", "trashed", "type", "updatedAt"]);
+    // A DM reads what every reader reads beside the page's own values, none yet (docs/design/m4-audiences.md, section 5.10).
+    assert.deepEqual(Object.keys(page).sort(), ["audience", "body", "bodyRev", "canEdit", "cover", "fields", "id", "images", "links", "secrets", "title", "trash", "trashed", "type", "updatedAt", "values"]);
     assert.deepEqual(
       { ...page, id: "", updatedAt: "" },
-      { id: "", type: "place", title: `Caf\u00e9 Noir ${tag}`, audience: { kind: "dms", readers: [] }, fields: {}, body: { type: "doc", content: [{ type: "paragraph" }] }, bodyRev: 0, links: {}, images: [], cover: null, updatedAt: "", canEdit: true, trashed: false, trash: null, secrets: [] },
+      {
+        id: "",
+        type: "place",
+        title: `Caf\u00e9 Noir ${tag}`,
+        audience: { kind: "dms", readers: [] },
+        fields: {},
+        body: { type: "doc", content: [{ type: "paragraph" }] },
+        bodyRev: 0,
+        links: {},
+        images: [],
+        cover: null,
+        updatedAt: "",
+        canEdit: true,
+        trashed: false,
+        trash: null,
+        secrets: [],
+        values: { alias: null, fields: {}, parts: [] },
+      },
     );
     const mine = await made(player, campaign, "character");
     assert.deepEqual(mine.audience, { kind: "author" });
@@ -371,7 +389,8 @@ describe("properties", () => {
     assert.equal(res.statusCode, 200, res.body);
     const answer = res.json<{ properties: PageProperties; links: Record<string, unknown> }>();
     assert.deepEqual(Object.keys(answer).sort(), ["links", "properties"]);
-    assert.deepEqual(Object.keys(answer.properties).sort(), ["fields", "id", "title", "type", "updatedAt"]);
+    assert.deepEqual(Object.keys(answer.properties).sort(), ["fields", "id", "title", "type", "updatedAt", "values"]);
+    assert.deepEqual(answer.properties.values, { alias: null, fields: {}, parts: [] });
     assert.equal(answer.properties.title, title);
     assert.deepEqual(answer.properties.fields.other_names, names);
     assert.equal(answer.properties.fields.status, "dead");

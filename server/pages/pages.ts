@@ -1,16 +1,18 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyBaseLogger } from "fastify";
-import { EMPTY_BODY, fieldValue, keptFields, nameKeys, SENTENCES_MAX_BYTES, type MadeAudience, type NewPageInput, type PageCap, type PagesFieldEntry, type PropertiesInput } from "#shared/pages.ts";
+import { EMPTY_BODY, fieldValue, keptFields, NAMES_HIDE_PER_HOUR, nameKeys, SENTENCES_MAX_BYTES, type MadeAudience, type NewPageInput, type PageCap, type PagesFieldEntry, type PropertiesInput } from "#shared/pages.ts";
 import { fieldOf, OTHER_NAMES, PAGE_TYPES, type Field, type PageType } from "#shared/pageTypes.ts";
 import { enforceNamed, HttpError } from "../auth/http.ts";
 import type { SlowLimits } from "../auth/ratelimit.ts";
 import type { Queryable } from "../auth/tx.ts";
 import type { Config } from "../config.ts";
 import type { FreeDisk } from "../disk.ts";
+import { moveCover } from "./images.ts";
 import { LINK_ROW_BYTES } from "./links.ts";
-import { fieldRowsNaming, keptLinksName, projectFields, projectTargets } from "./project.ts";
+import { fieldRowsNaming, keptLinksName, projectNames, projectTargets, storedTruths, writeTitles } from "./project.ts";
+import { rewriteLabels } from "./rewrite.ts";
 import { chargeSecretSentences, writeSecretSentences, type SecretSentences } from "./secrets.ts";
-import { chargeSentences, fieldSentences, utf8Bytes, type Sentence } from "./sentences.ts";
+import { chargeSentences, fieldSentences, marksText, utf8Bytes, type Mark, type Sentence } from "./sentences.ts";
 import { lockWriter, refusedWrite, requireWriter, writerRole, type WriterRole } from "./writer.ts";
 
 /*
@@ -203,12 +205,13 @@ async function storedFields(tx: Queryable, campaignId: string, pageId: string): 
  * and the refusal counts only the asker's own pages (D-261202-29), the
  * DMs' whatever their audience (docs/design/m4-audiences.md, D-261206-8).
  */
-export async function storeBytes(tx: Queryable, deps: PageDeps, campaignId: string, page: Pick<LockedPage, "id" | "ownerId" | "textBytes">): Promise<void> {
+export async function storeBytes(tx: Queryable, deps: PageDeps, campaignId: string, page: Pick<LockedPage, "id" | "ownerId" | "textBytes">, opts: { budget: boolean } = { budget: true }): Promise<void> {
   const stored = await tx.query<{ text_bytes: number }>("update pages set text_bytes = hoard_page_bytes(id) where campaign_id = $1 and id = $2 returning text_bytes", [campaignId, page.id]);
   const after = stored.rows[0]?.text_bytes;
   // The page is this transaction's own or held under its row's lock, so the update touches it.
   if (stored.rowCount !== 1 || after === undefined) throw new Error("a page held by its write was not updated");
-  if (after <= page.textBytes) return;
+  // Hiding a page's own name is never refused (docs/design/m4-audiences.md, section 5.10, OPUS-32).
+  if (after <= page.textBytes || !opts.budget) return;
   const { rows } = await tx.query<{ bytes: string }>("select b.bytes from page_bytes b where b.campaign_id = $1 and b.owner_id is not distinct from $2", [campaignId, page.ownerId]);
   const cap = capOf(page.ownerId, deps.config);
   if (Number(rows[0]?.bytes ?? 0) > cap.bytes) throw new HttpError(409, "page_space", { extra: { max: cap.bytes, cap: cap.name } });
@@ -219,7 +222,7 @@ export async function storeBytes(tx: Queryable, deps: PageDeps, campaignId: stri
  * field keeps, by its handle alone, or a new one with its new handle and
  * its target (D-261202-38).
  */
-type FieldLink = { kept: true; handle: string; sentence: Sentence } | { kept: false; handle: string; target: string; sentence: Sentence };
+type FieldLink = { kept: true; handle: string; sentence: Sentence; marks: Mark[]; label: string } | { kept: false; handle: string; target: string; sentence: Sentence; marks: Mark[]; label: string };
 type NewFieldLink = Extract<FieldLink, { kept: false }>;
 
 /**
@@ -328,13 +331,15 @@ async function pagesWrites(tx: Queryable, campaignId: string, page: LockedPage, 
   for (const r of requests) {
     const handles = keptHandles(r);
     if (handles.length === 0) continue;
-    const { rows } = await tx.query<{ id: string }>(
-      "select l.id from page_links l where l.campaign_id = $1 and l.source_page_id = $2 and l.source_part = $3 and l.id = any($4::uuid[]) and l.detached_at is null",
+    const { rows } = await tx.query<{ id: string; label: string | null }>(
+      "select l.id, l.label from page_links l where l.campaign_id = $1 and l.source_page_id = $2 and l.source_part = $3 and l.id = any($4::uuid[]) and l.detached_at is null",
       [campaignId, page.id, r.key, handles],
     );
     const held = new Set(rows.map((row) => row.id));
     const texts = storedTexts(stored.get(r.key));
     if (handles.some((h) => !held.has(h) || !texts.has(h))) throw fieldRefused(r.key);
+    // A kept entry's text is its row's label, the server's own (docs/design/m4-audiences.md, section 5.11, D-261206-46).
+    for (const row of rows) if (row.label !== null) texts.set(row.id, row.label);
     kept.set(r.key, texts);
   }
   const targets = await projectTargets(tx, campaignId, [...new Set(requests.flatMap(newPageIds))]);
@@ -354,16 +359,31 @@ async function pagesWrites(tx: Queryable, campaignId: string, page: LockedPage, 
   let left = SENTENCES_MAX_BYTES - (rows[0]?.bytes ?? 0);
   const order = PAGE_TYPES[page.type].fields.map((f) => f.key);
   const sorted = [...requests].sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
+  // A row the field holds already for a page it names again keeps its label, as a kept handle does.
+  const reusedHandles = [...reused.values()].flatMap((m) => [...m.values()]);
+  const reusedLabels = new Map<string, string>();
+  if (reusedHandles.length > 0) {
+    const { rows: labelled } = await tx.query<{ id: string; label: string | null }>("select l.id, l.label from page_links l where l.campaign_id = $1 and l.source_page_id = $2 and l.id = any($3::uuid[])", [campaignId, page.id, reusedHandles]);
+    for (const row of labelled) if (row.label !== null) reusedLabels.set(row.id, row.label);
+  }
   const writes = sorted.map((r): FieldWrite => {
-    const texts = r.entries.map((e) => ("link" in e ? kept.get(r.key)!.get(e.link)! : targets.get(e.pageId)!.title));
-    const charged = chargeSentences(fieldSentences(r.field.label, texts), left);
+    // A new entry's text is its target's page row title, a page-wide name, which its row keeps as its label.
+    const texts = r.entries.map((e) => {
+      if ("link" in e) return kept.get(r.key)!.get(e.link)!;
+      const again = reused.get(r.key)?.get(e.pageId);
+      return (again === undefined ? undefined : reusedLabels.get(again)) ?? targets.get(e.pageId)!.title;
+    });
+    const handles = r.entries.map((e) => ("link" in e ? e.link : (reused.get(r.key)?.get(e.pageId) ?? randomUUID())));
+    const found = fieldSentences(r.field.label, texts, handles);
+    const charged = chargeSentences(found, left);
     left = charged.left;
     const links = r.entries.map((e, i): FieldLink => {
       const sentence = charged.sentences[i]!;
-      if ("link" in e) return { kept: true, handle: e.link, sentence };
+      const marks = charged.whole[i] ? found[i]!.marks : [];
+      const handle = handles[i]!;
+      if ("link" in e) return { kept: true, handle, sentence, marks, label: texts[i]! };
       // A page the field names already keeps its row, so the same write twice changes nothing more (B5-OPUS-16).
-      const again = reused.get(r.key)?.get(e.pageId);
-      return again !== undefined ? { kept: true, handle: again, sentence } : { kept: false, handle: randomUUID(), target: e.pageId, sentence };
+      return reused.get(r.key)?.has(e.pageId) ? { kept: true, handle, sentence, marks, label: texts[i]! } : { kept: false, handle, target: e.pageId, sentence, marks, label: texts[i]! };
     });
     return { key: r.key, value: links.map((l, i) => ({ link: l.handle, text: texts[i]! })), matchKeys: null, links };
   });
@@ -378,17 +398,25 @@ async function pagesWrites(tx: Queryable, campaignId: string, page: LockedPage, 
  * it cuts change by (`secrets`). The free-disk stop reads it (section 7,
  * M3-ASTRA-13).
  */
-async function bytesAfter(tx: Queryable, campaignId: string, page: LockedPage, writes: readonly FieldWrite[], secrets: SecretSentences | null): Promise<number> {
+async function bytesAfter(tx: Queryable, campaignId: string, page: LockedPage, writes: readonly FieldWrite[], secrets: SecretSentences | null, truths: readonly TrueWrite[]): Promise<number> {
   const keys = writes.map((w) => w.key);
   const values = writes.flatMap((w) => (w.value === null ? [] : [w.value]));
-  const links = writes.flatMap((w) => ("links" in w && w.links ? w.links : [])).reduce((sum, l) => sum + utf8Bytes(l.sentence.sentence) + LINK_ROW_BYTES, 0) + (secrets?.delta ?? 0);
+  const links =
+    writes
+      .flatMap((w) => ("links" in w && w.links ? w.links : []))
+      .reduce((sum, l) => sum + utf8Bytes(l.sentence.sentence) + LINK_ROW_BYTES + utf8Bytes(marksText(l.marks)) + utf8Bytes(l.label), 0) + (secrets?.delta ?? 0);
+  const trueKeys = truths.map((t) => t.key);
+  const trueValues = truths.flatMap((t) => (t.value === null ? [] : [t.value]));
   const { rows } = await tx.query<{ would: string }>(
     `select ($3::bigint
              - coalesce((select sum(octet_length(f.value::text)) from page_fields f where f.campaign_id = $1 and f.page_id = $2 and f.key = any($4::text[])), 0)
-             - coalesce((select sum(octet_length(l.sentence) + ${LINK_ROW_BYTES}) from page_links l where l.campaign_id = $1 and l.source_page_id = $2 and l.source_part = any($4::text[])), 0)
+             - coalesce((select sum(octet_length(l.sentence) + ${LINK_ROW_BYTES} + coalesce(octet_length(l.sentence_marks::text), 0) + coalesce(octet_length(l.label), 0))
+                           from page_links l where l.campaign_id = $1 and l.source_page_id = $2 and l.source_part = any($4::text[])), 0)
              + coalesce((select sum(octet_length(v::text)) from jsonb_array_elements($5::jsonb) v), 0)
-             + $6::bigint)::text as would`,
-    [campaignId, page.id, page.textBytes, keys, JSON.stringify(values), links],
+             + $6::bigint
+             - coalesce((select sum(octet_length(t.value::text)) from page_true_values t where t.campaign_id = $1 and t.page_id = $2 and t.part = any($7::text[])), 0)
+             + coalesce((select sum(octet_length(v::text)) from jsonb_array_elements($8::jsonb) v), 0))::text as would`,
+    [campaignId, page.id, page.textBytes, keys, JSON.stringify(values), links, trueKeys, JSON.stringify(trueValues)],
   );
   return Number(rows[0]?.would ?? 0);
 }
@@ -412,15 +440,54 @@ function sameNames(a: readonly string[], b: readonly string[]): boolean {
  * write never saw, so it answers `409 names_changed` with the stored list,
  * read through project.ts, and the client applies its own edits to it once.
  * Two writes from one base therefore make one write and one refusal
- * (section 6, rule 5).
+ * (section 6, rule 5). In milestone 4c a true Other names list takes
+ * `trueNamesBase` the same way, `part` naming it.
  */
-async function checkNamesBase(tx: Queryable, campaignId: string, pageId: string, stored: ReadonlyMap<string, unknown>, writes: readonly FieldWrite[], base: readonly string[]): Promise<void> {
-  const now = namesList(stored.get(OTHER_NAMES));
-  const sent = namesList(writes.find((w) => w.key === OTHER_NAMES)?.value);
+async function checkNamesBase(tx: Queryable, campaignId: string, pageId: string, part: "page" | "true", now: readonly string[], sent: readonly string[], base: readonly string[]): Promise<void> {
   if (sameNames(now, base) || sameNames(now, sent)) return;
-  const names = (await projectFields(tx, campaignId, pageId))[OTHER_NAMES];
-  throw new HttpError(409, "names_changed", { extra: { names: namesList(names) } });
+  throw new HttpError(409, "names_changed", { extra: { names: await projectNames(tx, campaignId, pageId, part) } });
 }
+
+/** A write of a part's value only some of the page's readers read, null deleting it: a field's, or a true Other names list's with its keys. */
+type TrueWrite = { key: string; value: unknown; keys: string[] | null };
+
+/**
+ * The values only the DMs see that a write sends (docs/design/m4-audiences.md,
+ * section 5.10), checked against the page's type as its fields are: each
+ * key a field of the type with a value its kind takes, a true Other names
+ * list under `other_names`, and null deleting one. A pages field's own
+ * links would need their own rows, so no value only some read of one is
+ * taken yet, and the title's goes through `alias` and `title`.
+ */
+function checkedTruths(type: PageType, input: Pick<PropertiesInput, "trueValues">): TrueWrite[] {
+  const out: TrueWrite[] = [];
+  for (const [key, value] of Object.entries(input.trueValues ?? {})) {
+    const field = fieldOf(type, key);
+    const refused = new HttpError(400, "invalid_body", { extra: { field: `trueValues.${key}` } });
+    if (field === undefined || field.kind === "pages") throw refused;
+    if (value === null || (field.kind === "names" && Array.isArray(value) && value.length === 0)) {
+      out.push({ key, value: null, keys: null });
+      continue;
+    }
+    const stored = fieldValue(field, value);
+    if (stored === undefined) throw refused;
+    out.push({ key, value: stored, keys: field.kind === "names" ? [...new Set((stored as string[]).flatMap((n) => nameKeys(n)))] : null });
+  }
+  return out;
+}
+
+/**
+ * Whether a write hides a name (section 5.11, D-261206-43): it sets or
+ * changes an alias, or moves Other names into a list only the DMs read.
+ * Such a write rewrites every label that links to the page, so it holds
+ * the campaign's lock exclusively and counts against `names:hide`.
+ */
+export function hidesName(input: Pick<PropertiesInput, "alias" | "trueValues">): boolean {
+  return typeof input.alias === "string" || Array.isArray(input.trueValues?.[OTHER_NAMES]);
+}
+
+/** What a properties write did, for its log line: whether anything changed, and an alias set or removed with the sources it rewrote. */
+export type PropertiesOutcome = { changed: boolean; alias: { set: true; rewritten: number } | { set: false } | null };
 
 /**
  * Changes a page's title, Other names and fields, the title and fields
@@ -431,26 +498,95 @@ async function checkNamesBase(tx: Queryable, campaignId: string, pageId: string,
  * stop when the disk is short and the change would grow the page. A value of null deletes its field with
  * its links, and a pages field's new value replaces its links. When
  * anything changed, `updated_at` rises and the counted bytes are stored
- * again. Whether anything changed.
+ * again.
+ *
+ * Since milestone 4c, on a DM's page (docs/design/m4-audiences.md,
+ * section 5.10): `alias` makes the page's title its real name, a true
+ * value only the DMs read with its keys, and the alias its page row title,
+ * moving its cover to the real name's, or changes an alias that stands,
+ * and null gives the page its real name back, moving the cover back first
+ * and then deleting the real name, so no write leaves a true cover with no
+ * real name. While an alias stands, `title` changes the real name. Each of
+ * `trueValues` writes or deletes a field's value only the DMs see,
+ * raising its own time and never the page's. A write that hides a name
+ * (`hidesName()`) takes the campaign's lock exclusively in place of the
+ * shared one, never after it, counts against `names:hide`, and then
+ * rewrites every label that links to the page in the same transaction
+ * (server/pages/rewrite.ts, section 5.11, D-261206-43), refused whole when
+ * a source would pass a limit or the DMs' budget, while hiding the page's
+ * own name is never refused for its own bytes (OPUS-32).
  */
-export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor, pageId: string, input: PropertiesInput): Promise<boolean> {
-  await requireWriter(tx, actor);
+export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor, pageId: string, input: PropertiesInput, log?: Pick<FastifyBaseLogger, "info">): Promise<PropertiesOutcome> {
+  const hides = hidesName(input);
+  if (hides) {
+    await writerRole(tx, actor);
+    enforceNamed(await deps.limits.reserve(tx, `names:hide:${actor.account}`, 3_600, NAMES_HIDE_PER_HOUR), "names:hide", log ?? { info: () => undefined }, { max: NAMES_HIDE_PER_HOUR });
+    await lockWriter(tx, actor, "exclusive");
+  } else {
+    await requireWriter(tx, actor);
+  }
   const page = await lockPage(tx, actor.campaign, pageId);
+  const narrow = input.alias !== undefined || input.trueValues !== undefined;
+  // Only a DM's page holds a real name or a value only some of its readers read (section 1).
+  if (narrow && page.ownerId !== null) throw new HttpError(400, "invalid_body", { extra: { field: input.alias !== undefined ? "alias" : "trueValues" } });
   const checked = checkedWrites(page.type, input);
+  const truths = checkedTruths(page.type, input);
   const stored = await storedFields(tx, actor.campaign, page.id);
-  if (input.otherNames !== undefined) await checkNamesBase(tx, actor.campaign, page.id, stored, checked.writes, input.otherNamesBase ?? []);
+  const storedTrue = narrow ? await storedTruths(tx, actor.campaign, page.id) : new Map<string, unknown>();
+  if (input.otherNames !== undefined) {
+    const sent = namesList(checked.writes.find((w) => w.key === OTHER_NAMES)?.value);
+    await checkNamesBase(tx, actor.campaign, page.id, "page", namesList(stored.get(OTHER_NAMES)), sent, input.otherNamesBase ?? []);
+  }
+  const trueNames = truths.find((t) => t.key === OTHER_NAMES);
+  if (trueNames !== undefined) await checkNamesBase(tx, actor.campaign, page.id, "true", namesList(storedTrue.get(OTHER_NAMES)), namesList(trueNames.value), input.trueNamesBase ?? []);
   const plain = checked.writes.filter((w) => JSON.stringify(stored.get(w.key) ?? null) !== JSON.stringify(w.value));
+  const truer = truths.filter((t) => JSON.stringify(storedTrue.get(t.key) ?? null) !== JSON.stringify(t.value));
   // A pages field's write always counts as a change, since its rows' sentences are written again. They are charged beside every row the change keeps.
   const replaced = [...plain.map((w) => w.key), ...checked.pages.map((r) => r.key)];
   const pagesFields = await pagesWrites(tx, actor.campaign, page, checked.pages, replaced, stored);
   const changes = [...plain, ...pagesFields.writes];
-  if (changes.length > 0 && !(await deps.disk.free()) && (await bytesAfter(tx, actor.campaign, page, changes, pagesFields.secrets)) > page.textBytes) {
+  // The values the DMs alone see grow the page as any field does. Hiding a name is never refused for the page's own
+  // bytes (OPUS-32), so a true Other names list is left out here, and an alias's own bytes are too.
+  const growing = truer.filter((t) => t.key !== OTHER_NAMES);
+  if ((changes.length > 0 || growing.length > 0) && !(await deps.disk.free()) && (await bytesAfter(tx, actor.campaign, page, changes, pagesFields.secrets, growing)) > page.textBytes) {
     throw new HttpError(507, "storage_full");
   }
   let changed = false;
+  let touched = false;
+  let alias: PropertiesOutcome["alias"] = null;
+  const names = narrow || input.title !== undefined ? await writeTitles(tx, actor.campaign, page.id) : null;
+  let realName = names?.realName ?? null;
+  if (input.alias === null && realName !== null) {
+    // The real name back for every reader of the page: its face first, then the name, so no true cover is ever left
+    // with no real name beside it (As built of milestone 4c's commit 1).
+    await moveCover(tx, actor.campaign, page.id, "true_cover", "cover");
+    await setPageTitle(tx, actor.campaign, page.id, realName);
+    await tx.query("delete from page_true_values where campaign_id = $1 and page_id = $2 and part = 'title'", [actor.campaign, page.id]);
+    realName = null;
+    changed = touched = true;
+    alias = { set: false };
+  } else if (typeof input.alias === "string") {
+    if (realName === null) {
+      // The title as it stands becomes the real name, only the DMs reading it, and the face goes with it.
+      realName = names?.title ?? "";
+      await insertTruth(tx, actor.campaign, page.id, "title", realName, nameKeys(realName));
+      await moveCover(tx, actor.campaign, page.id, "cover", "true_cover");
+      changed = true;
+    }
+    if (await setPageTitle(tx, actor.campaign, page.id, input.alias)) changed = touched = true;
+    alias = { set: true, rewritten: 0 };
+  }
   if (input.title !== undefined) {
-    const renamed = await tx.query("update pages set title = $3, title_keys = $4 where campaign_id = $1 and id = $2 and title is distinct from $3", [actor.campaign, page.id, input.title, nameKeys(input.title)]);
-    changed = (renamed.rowCount ?? 0) > 0;
+    if (realName !== null) {
+      // While an alias stands, the heading the DM edits is the real name, its own time raised and never the page's.
+      const renamed = await tx.query(
+        "update page_true_values set value = to_jsonb($3::text), keys = $4, updated_at = now() where campaign_id = $1 and page_id = $2 and part = 'title' and value is distinct from to_jsonb($3::text)",
+        [actor.campaign, page.id, input.title, nameKeys(input.title)],
+      );
+      if ((renamed.rowCount ?? 0) > 0) changed = true;
+    } else if (await setPageTitle(tx, actor.campaign, page.id, input.title)) {
+      changed = touched = true;
+    }
   }
   const gone = changes.filter((w) => w.value === null).map((w) => w.key);
   if (gone.length > 0) await deleteFields(tx, actor.campaign, page.id, gone);
@@ -479,10 +615,39 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
     }
   }
   if (pagesFields.secrets !== null) await writeSecretSentences(tx, actor.campaign, page.id, pagesFields.secrets);
-  if (!changed && changes.length === 0) return false;
-  await touch(tx, actor.campaign, page.id);
-  await storeBytes(tx, deps, actor.campaign, page);
-  return true;
+  for (const truth of truer) {
+    if (truth.value === null) await tx.query("delete from page_true_values where campaign_id = $1 and page_id = $2 and part = $3", [actor.campaign, page.id, truth.key]);
+    else if (storedTrue.has(truth.key)) {
+      await tx.query("update page_true_values set value = $4::jsonb, keys = $5, updated_at = now() where campaign_id = $1 and page_id = $2 and part = $3", [actor.campaign, page.id, truth.key, JSON.stringify(truth.value), truth.keys]);
+    } else await insertTruth(tx, actor.campaign, page.id, truth.key, truth.value, truth.keys);
+    changed = true;
+  }
+  if (changes.length > 0) changed = touched = true;
+  if (!changed) return { changed: false, alias };
+  if (touched) await touch(tx, actor.campaign, page.id);
+  // The page's own bytes meet its budget unless the write only hides a name (OPUS-32).
+  const onlyHides = hides && changes.length === 0 && growing.length === 0;
+  await storeBytes(tx, deps, actor.campaign, page, { budget: !onlyHides });
+  if (hides) {
+    const rewritten = await rewriteLabels(tx, deps, actor.campaign, page.id, (await writeTitles(tx, actor.campaign, page.id)).title);
+    if (alias !== null && alias.set) alias = { set: true, rewritten };
+  }
+  return { changed, alias };
+}
+
+/** Inserts a part's value only the DMs read, audience `dms`, with no readers, as every narrower value starts (section 5.10). */
+async function insertTruth(tx: Queryable, campaignId: string, pageId: string, part: string, value: unknown, keys: string[] | null): Promise<void> {
+  const { rowCount } = await tx.query(
+    "insert into page_true_values (campaign_id, page_id, id, part, value, keys, audience) values ($1, $2, $3, $4, $5::jsonb, $6, 'dms')",
+    [campaignId, pageId, randomUUID(), part, JSON.stringify(value), keys],
+  );
+  if (rowCount !== 1) throw new Error("a page's value only the DMs read was not stored");
+}
+
+/** Sets a page row's title and its keys, whether it changed. */
+async function setPageTitle(tx: Queryable, campaignId: string, pageId: string, title: string): Promise<boolean> {
+  const renamed = await tx.query("update pages set title = $3, title_keys = $4 where campaign_id = $1 and id = $2 and title is distinct from $3", [campaignId, pageId, title, nameKeys(title)]);
+  return (renamed.rowCount ?? 0) > 0;
 }
 
 /**
@@ -493,10 +658,10 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
 async function rewriteKeptLinks(tx: Queryable, campaignId: string, pageId: string, key: string, links: readonly FieldLink[]): Promise<void> {
   if (links.length === 0) return;
   const { rowCount } = await tx.query(
-    `update page_links l set sentence = v.s, sentence_at = v.a, sentence_len = v.n
-       from (select u.id, u.s, u.a, u.n from unnest($4::uuid[], $5::text[], $6::int[], $7::int[]) as u (id, s, a, n)) v
+    `update page_links l set sentence = v.s, sentence_at = v.a, sentence_len = v.n, sentence_marks = v.m::jsonb
+       from (select u.id, u.s, u.a, u.n, u.m from unnest($4::uuid[], $5::text[], $6::int[], $7::int[], $8::text[]) as u (id, s, a, n, m)) v
       where l.campaign_id = $1 and l.source_page_id = $2 and l.source_part = $3 and l.id = v.id`,
-    [campaignId, pageId, key, links.map((l) => l.handle), links.map((l) => l.sentence.sentence), links.map((l) => l.sentence.at), links.map((l) => l.sentence.len)],
+    [campaignId, pageId, key, links.map((l) => l.handle), links.map((l) => l.sentence.sentence), links.map((l) => l.sentence.at), links.map((l) => l.sentence.len), links.map((l) => JSON.stringify(l.marks))],
   );
   if (rowCount !== links.length) throw new Error("a pages field's kept links were not all held");
 }
@@ -510,10 +675,21 @@ async function insertFieldLinks(tx: Queryable, campaignId: string, pageId: strin
   if (links.length === 0) return;
   try {
     const { rowCount } = await tx.query(
-      `insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len)
-       select $2, v.id, $1, $3, v.t, v.s, v.a, v.n
-         from (select u.id, u.t, u.s, u.a, u.n from unnest($4::uuid[], $5::uuid[], $6::text[], $7::int[], $8::int[]) as u (id, t, s, a, n)) v`,
-      [campaignId, pageId, key, links.map((l) => l.handle), links.map((l) => l.target), links.map((l) => l.sentence.sentence), links.map((l) => l.sentence.at), links.map((l) => l.sentence.len)],
+      `insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, sentence_marks, label)
+       select $2, v.id, $1, $3, v.t, v.s, v.a, v.n, v.m::jsonb, v.l
+         from (select u.id, u.t, u.s, u.a, u.n, u.m, u.l from unnest($4::uuid[], $5::uuid[], $6::text[], $7::int[], $8::int[], $9::text[], $10::text[]) as u (id, t, s, a, n, m, l)) v`,
+      [
+        campaignId,
+        pageId,
+        key,
+        links.map((l) => l.handle),
+        links.map((l) => l.target),
+        links.map((l) => l.sentence.sentence),
+        links.map((l) => l.sentence.at),
+        links.map((l) => l.sentence.len),
+        links.map((l) => JSON.stringify(l.marks)),
+        links.map((l) => l.label),
+      ],
     );
     if (rowCount !== links.length) throw new Error("a pages field's links were not all stored");
   } catch (err) {
@@ -547,8 +723,14 @@ export async function changeType(tx: Queryable, deps: PageDeps, actor: Actor, pa
   const page = await lockPage(tx, actor.campaign, pageId);
   if (page.type === type) return null;
   const stored = await storedFields(tx, actor.campaign, page.id);
-  const { dropped } = keptFields(page.type, type, Object.fromEntries(stored));
-  if (dropped.length > 0) await deleteFields(tx, actor.campaign, page.id, dropped);
+  const { dropped: pageWide } = keptFields(page.type, type, Object.fromEntries(stored));
+  if (pageWide.length > 0) await deleteFields(tx, actor.campaign, page.id, pageWide);
+  // A value only the DMs see goes by the same rule as its field's page-wide value (docs/design/m4-audiences.md,
+  // section 5.10), so no value stays under a key or a kind the new type does not have.
+  const truths = page.ownerId === null ? await storedTruths(tx, actor.campaign, page.id) : new Map<string, unknown>();
+  const { dropped: narrow } = keptFields(page.type, type, Object.fromEntries(truths));
+  if (narrow.length > 0) await tx.query("delete from page_true_values where campaign_id = $1 and page_id = $2 and part = any($3::text[])", [actor.campaign, page.id, narrow]);
+  const dropped = [...pageWide, ...narrow.filter((key) => !pageWide.includes(key))];
   const moved = await tx.query("update pages set type = $3, updated_at = now() where campaign_id = $1 and id = $2", [actor.campaign, page.id, type]);
   if (moved.rowCount !== 1) throw new Error("a page held by its write was not updated");
   await storeBytes(tx, deps, actor.campaign, page);

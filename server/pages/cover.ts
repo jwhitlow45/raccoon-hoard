@@ -2,7 +2,7 @@ import type { CoverInput } from "#shared/pages.ts";
 import { COVER_POINT_STEPS } from "#shared/pages.ts";
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
-import { planCover, sameCover, storedCover, writeCover, type CoverWrite } from "./images.ts";
+import { planCover, sameCover, storedCover, writeCover, type CoverPart, type CoverWrite } from "./images.ts";
 import { lockPage, storeBytes, touch, type PageDeps } from "./pages.ts";
 import { requireWriter } from "./writer.ts";
 
@@ -42,13 +42,25 @@ export async function setCover(tx: Queryable, deps: PageDeps, actor: Actor, page
   await requireWriter(tx, actor);
   const page = await lockPage(tx, actor.campaign, pageId);
   if (cover !== null) await planCover(tx, actor.campaign, page.ownerId, cover.image);
-  const old = await storedCover(tx, actor.campaign, page.id);
-  if (cover === null ? old === null : await sameCover(tx, actor.campaign, page.id, cover)) return false;
-  await writeCover(tx, actor.campaign, page.id, old, cover);
+  const part = await coverPart(tx, actor.campaign, page.id);
+  const old = await storedCover(tx, actor.campaign, page.id, part);
+  if (cover === null ? old === null : await sameCover(tx, actor.campaign, page.id, cover, part)) return false;
+  await writeCover(tx, actor.campaign, page.id, old, cover, part);
   if (!(await deps.disk.free()) && (await grew(tx, actor.campaign, page.id))) throw new HttpError(507, "storage_full");
   await touch(tx, actor.campaign, page.id);
   await storeBytes(tx, deps, actor.campaign, page);
   return true;
+}
+
+/**
+ * The cover a writer changes: while an alias stands, the true cover, the
+ * face that goes with the real name the writer reads, so players who read
+ * only the alias never see it (docs/design/m4-audiences.md, section 5.10),
+ * and otherwise the page's own. Only a DM writes a page with a real name.
+ */
+async function coverPart(tx: Queryable, campaignId: string, pageId: string): Promise<CoverPart> {
+  const { rowCount } = await tx.query("select 1 from page_true_values v where v.campaign_id = $1 and v.page_id = $2 and v.part = 'title'", [campaignId, pageId]);
+  return rowCount === 1 ? "true_cover" : "cover";
 }
 
 /**

@@ -158,6 +158,17 @@ export function secretReads(sql: string): "secret body" | "secret audience" | "t
 /** The save's split, which reads the bodies of the secrets a save keeps, for the bounds on the state it leaves (section 5.9), and the secrets' link sentences the properties route charges again. */
 const SPLIT = path.join(SERVER, "pages", "secrets.ts");
 
+/**
+ * The rewrite of a hidden name (docs/design/m4-audiences.md, section 5.11,
+ * D-261206-43): it finds the rows that link to the page whose name is
+ * hidden, and reads the bodies, secrets and fields of their sources to
+ * write the page-wide title into them, and the sizes of the old and new
+ * values its write returns to move each page's counted bytes, which
+ * nothing but a write reads there and nothing of it leaves for an answer.
+ */
+const REWRITE = path.join(SERVER, "pages", "rewrite.ts");
+const REWRITE_READS: ReadonlySet<string> = new Set(["names a link's target", "selects a page's title or body", "secret body", "returns a link's sentence or target"]);
+
 /** Where the image pipeline's writes read what they decide on: a budget's rows for reuse, its counted bytes and the IDs a save checks (docs/design/m4b-images.md, section 5.11). */
 const IMAGES = path.join(SERVER, "images");
 /** The body save's use sync, which reads the IDs a save checks and nothing else of an image (docs/design/m4b-images.md, section 5.7). */
@@ -186,10 +197,19 @@ describe("the projection's reads", () => {
     assert.ok(files.includes(PROJECTION), "the scan reaches project.ts");
     assert.ok(files.some((f) => f.endsWith(`${path.sep}pages${path.sep}pages.ts`)), "the scan reaches the page writes");
     assert.ok(files.some((f) => f.endsWith(`${path.sep}pages${path.sep}links.ts`)), "the scan reaches the link sync");
+    let rewrite = 0;
     for (const file of files) {
       if (file === PROJECTION) continue;
-      for (const sql of statements(readFileSync(file, "utf8"))) assert.equal(projectionOnly(sql), null, `${path.relative(SERVER, file)}: ${sql}`);
+      for (const sql of statements(readFileSync(file, "utf8"))) {
+        const why = projectionOnly(sql);
+        if (file === REWRITE && why !== null && REWRITE_READS.has(why)) {
+          rewrite++;
+          continue;
+        }
+        assert.equal(why, null, `${path.relative(SERVER, file)}: ${sql}`);
+      }
     }
+    assert.ok(rewrite >= 2, "the rewrite's reads of the rows that link to the page and of its sources' bodies are what the rule catches");
   });
 
   test("the projection's own statements are what the rule catches, and the writes' are not", () => {
@@ -296,7 +316,7 @@ describe("the projection's reads", () => {
           own++;
           continue;
         }
-        if (file === SPLIT && why === "secret body") {
+        if ((file === SPLIT || file === REWRITE) && why === "secret body") {
           split++;
           continue;
         }

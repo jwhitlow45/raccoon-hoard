@@ -208,14 +208,17 @@ describe("saving links", () => {
     });
     const rows = await linkRows(page.id);
     const byId = new Map(rows.map((r) => [r.id, r]));
-    assert.deepEqual(byId.get(a), { id: a, source_part: "body", target_page_id: mira.id, sentence: "Mira met Mira Vell at the harbor.", sentence_at: 9, sentence_len: 9, detached: false });
-    assert.deepEqual(byId.get(b), { id: b, source_part: "body", target_page_id: harbor.id, sentence: "Mira met Mira Vell at the harbor.", sentence_at: 22, sentence_len: 10, detached: false });
+    // A mention's text is the server's label, its target's title, whatever the editor sent (D-261206-46).
+    const sentence = `Mira met ${mira.title} at the harbor.`;
+    assert.deepEqual(byId.get(a), { id: a, source_part: "body", target_page_id: mira.id, sentence, sentence_at: 9, sentence_len: mira.title.length, detached: false });
+    assert.deepEqual(byId.get(b), { id: b, source_part: "body", target_page_id: harbor.id, sentence, sentence_at: 13 + mira.title.length, sentence_len: 10, detached: false });
     assert.deepEqual((await read(dm, campaign, page.id)).links, answer.links);
     await bytesHold(campaign);
     // New words around a kept link rewrite its sentence, and words that stay the same leave it as it was.
     const reworded = doc(paragraph(text("Later, "), mention(a, "Mira Vell"), text(" left "), text("the harbor", pageLink(b)), text(".")));
     assert.equal((await save(dm, campaign, page.id, newSave(1, reworded))).statusCode, 200);
-    assert.deepEqual((await linkRows(page.id)).map((r) => [r.id, r.sentence, r.sentence_at]).sort(), [[a, "Later, Mira Vell left the harbor.", 7], [b, "Later, Mira Vell left the harbor.", 22]].sort());
+    const later = `Later, ${mira.title} left the harbor.`;
+    assert.deepEqual((await linkRows(page.id)).map((r) => [r.id, r.sentence, r.sentence_at]).sort(), [[a, later, 7], [b, later, 13 + mira.title.length]].sort());
     await bytesHold(campaign);
   });
 
@@ -245,14 +248,18 @@ describe("saving links", () => {
     assert.equal((await linkRows(page.id))[0]?.target_page_id, trashed.id);
   });
 
-  test("dead handles stay as they are, a newLinks entry the body lacks or for a handle with a row is ignored, and a body mention of a field's handle stays a dead link", async () => {
+  test("a dead page link stays as it is, a mention with no row is refused, a newLinks entry the body lacks or for a handle with a row is ignored, and a body mention of a field's handle stays a dead link", async () => {
     const { dm, campaign } = await table();
     const page = await made(dm, campaign);
     const [mira, saltmere, other] = [await made(dm, campaign), await made(dm, campaign, "place"), await made(dm, campaign)];
     assert.equal((await properties(dm, campaign, page.id, { fields: { location: [{ pageId: saltmere.id }] } })).statusCode, 200);
     const fieldRow = (await linkRows(page.id))[0]!;
     const [dead, kept, absent] = [randomUUID(), randomUUID(), randomUUID()];
-    const first = await save(dm, campaign, page.id, newSave(0, linking(dead, kept, fieldRow.id), { [kept]: mira.id, [absent]: mira.id, [fieldRow.id]: other.id }));
+    // A mention's handle with no row has no label the server could store, so the save is refused, while a page link's
+    // stays the dead link it was (M4C1-OPUS-8).
+    const rowless = await save(dm, campaign, page.id, newSave(0, linking(dead)));
+    assert.deepEqual([rowless.statusCode, rowless.json()], [400, { error: "link_refused", links: [dead] }]);
+    const first = await save(dm, campaign, page.id, newSave(0, linking(kept, dead, fieldRow.id), { [kept]: mira.id, [absent]: mira.id, [fieldRow.id]: other.id }));
     assert.equal(first.statusCode, 200, first.body);
     const map = first.json<SaveBodyAnswer>().links;
     assert.deepEqual(Object.keys(map).sort(), [fieldRow.id, kept].sort());
@@ -261,7 +268,7 @@ describe("saving links", () => {
     assert.deepEqual(rows.map((r) => r.id).sort(), [fieldRow.id, kept].sort(), "no row for the dead handle, the absent one or a second for the field's");
     assert.deepEqual(rows.find((r) => r.id === fieldRow.id), fieldRow, "the field's row is untouched");
     // A newLinks entry for a handle that already has a row cannot move it.
-    assert.equal((await save(dm, campaign, page.id, newSave(1, linking(dead, kept, fieldRow.id), { [kept]: other.id }))).statusCode, 200);
+    assert.equal((await save(dm, campaign, page.id, newSave(1, linking(kept, dead, fieldRow.id), { [kept]: other.id }))).statusCode, 200);
     assert.equal((await linkRows(page.id)).find((r) => r.id === kept)?.target_page_id, mira.id);
     const stored = (await owner.query<{ body: unknown }>("select body from pages where id = $1", [page.id])).rows[0]!.body;
     assert.ok(JSON.stringify(stored).includes(dead), "the dead handle stays in the body");
@@ -346,16 +353,25 @@ describe("saving links", () => {
     const gone = await save(dm, campaign, page.id, newSave(0, linking(a, b), { [a]: t1.id, [b]: t2.id }), hooked);
     assert.deepEqual([gone.statusCode, gone.json()], [400, { error: "link_refused", links: [a] }]);
     assert.equal(await bodyRev(page.id), 0);
-    // A detached row purged between the plan and the reattach: the save runs again, the handle dead.
-    const c = randomUUID();
-    assert.equal((await save(dm, campaign, page.id, newSave(0, linking(c), { [c]: t2.id }))).statusCode, 200);
+    // A detached row purged between the plan and the reattach: the save runs again, a page link's handle dead, and a
+    // mention's, which then has no row and no label, refused (M4C1-OPUS-8).
+    const [c, d] = [randomUUID(), randomUUID()];
+    const typed = (h: string) => doc(paragraph(text("At "), text("the harbor", pageLink(h)), text(".")));
+    assert.equal((await save(dm, campaign, page.id, newSave(0, typed(c), { [c]: t2.id }))).statusCode, 200);
     assert.equal((await save(dm, campaign, page.id, newSave(1, doc(paragraph(text("Dropped.")))))).statusCode, 200);
     hook = { match: /^update page_links l set detached_at = null/, run: async () => void (await owner.query("delete from page_links where source_page_id = $1 and id = $2", [page.id, c])) };
-    const again = await save(dm, campaign, page.id, newSave(2, linking(c)), hooked);
+    const again = await save(dm, campaign, page.id, newSave(2, typed(c)), hooked);
     assert.deepEqual([again.statusCode, again.json()], [200, { bodyRev: 3, links: {}, images: [] }]);
     assert.equal(hook, null, "the interference ran");
     assert.deepEqual(await linkRows(page.id), []);
     await bytesHold(campaign);
+    assert.equal((await save(dm, campaign, page.id, newSave(3, linking(d), { [d]: t2.id }))).statusCode, 200);
+    assert.equal((await save(dm, campaign, page.id, newSave(4, doc(paragraph(text("Dropped again.")))))).statusCode, 200);
+    hook = { match: /^update page_links l set detached_at = null/, run: async () => void (await owner.query("delete from page_links where source_page_id = $1 and id = $2", [page.id, d])) };
+    const refused = await save(dm, campaign, page.id, newSave(5, linking(d)), hooked);
+    assert.deepEqual([refused.statusCode, refused.json()], [400, { error: "link_refused", links: [d] }]);
+    assert.equal(hook, null, "the interference ran");
+    assert.equal(await bodyRev(page.id), 5, "nothing stored, the row's own count left to the purge this stands in for");
   });
 
   test("a batch of new links refused by a write that goes away before each is tried alone saves them all, refusing none (B5-OPUS-08)", async () => {
@@ -565,7 +581,7 @@ describe("matching names", () => {
     assert.equal((await match(dm, campaign, { q: "" })).json<{ pages: MatchRow[] }>().pages.length, 8);
     // A row carries the Status mark's key, and at most 8 rows come back.
     assert.equal((await properties(dm, campaign, vel.id, { fields: { status: "destroyed" } })).statusCode, 200);
-    assert.deepEqual((await match(dm, campaign, { q: "vel", types: ["place"] })).json<{ pages: MatchRow[] }>().pages[0], { id: vel.id, title: "Vel", type: "place", status: "destroyed", name: null, cover: null });
+    assert.deepEqual((await match(dm, campaign, { q: "vel", types: ["place"] })).json<{ pages: MatchRow[] }>().pages[0], { id: vel.id, title: "Vel", type: "place", status: "destroyed", name: null, text: "Vel", cover: null });
     assert.equal((await match(dm, campaign, { q: "item" })).json<{ pages: MatchRow[] }>().pages.length, 6);
     for (const bad of [{}, { q: "x".repeat(257) }, { q: "vel", types: [] }, { q: "vel", types: ["dragon"] }, { q: 5 }]) assert.equal((await match(dm, campaign, bad)).statusCode, 400, JSON.stringify(bad));
     assert.ok(velvet && mira);
@@ -631,7 +647,7 @@ describe("Linked from", () => {
       "A's field link, then 3 of B's 5 body links",
     );
     assert.equal(answer.links[0]?.sentence.slice(answer.links[0].at, answer.links[0].at + answer.links[0].length), target.title);
-    for (const l of answer.links.slice(1)) assert.ok(["Mira", "the harbor"].includes(l.sentence.slice(l.at, l.at + l.length)), l.sentence);
+    for (const l of answer.links.slice(1)) assert.ok([target.title, "the harbor"].includes(l.sentence.slice(l.at, l.at + l.length)), l.sentence);
     assert.equal(answer.links[0]?.sentence, `Location: ${target.title}`);
     assert.deepEqual((await linkedFrom(player, campaign, theirs.id)).json(), { links: [], more: 0 });
     assert.equal((await linkedFrom(player, campaign, target.id)).statusCode, 404, "a page the asker cannot read");
@@ -700,8 +716,9 @@ describe("previews", () => {
     assert.deepEqual((await preview(dm, campaign, page.id)).json(), { preview: { title: page.title, type: "person", status: null, otherNames: [], excerpt: "", cover: null } });
     assert.equal((await properties(dm, campaign, page.id, { otherNames: ["Harbormaster"], otherNamesBase: [], fields: { status: "missing" } })).statusCode, 200);
     const h = randomUUID();
-    const body = doc({ type: "heading", attrs: { level: 1 }, content: [text("Heading")] }, paragraph(text("Met   "), mention(h, "Mira Vell"), text(" here."), { type: "hardBreak" }, text("Next line.")), paragraph(text("y".repeat(400))));
-    assert.equal((await save(dm, campaign, page.id, newSave(0, body))).statusCode, 200);
+    const mira = await made(dm, campaign, "person", "Mira Vell");
+    const body = doc({ type: "heading", attrs: { level: 1 }, content: [text("Heading")] }, paragraph(text("Met   "), mention(h, "Mira"), text(" here."), { type: "hardBreak" }, text("Next line.")), paragraph(text("y".repeat(400))));
+    assert.equal((await save(dm, campaign, page.id, newSave(0, body, { [h]: mira.id }))).statusCode, 200);
     const shown = (await preview(dm, campaign, page.id)).json<{ preview: PagePreview }>().preview;
     assert.deepEqual([shown.status, shown.otherNames], ["missing", ["Harbormaster"]]);
     assert.ok(shown.excerpt.startsWith("Heading Met Mira Vell here. Next line. yyy"), shown.excerpt);

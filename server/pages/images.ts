@@ -1,5 +1,6 @@
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
+import { coverToMove } from "./project.ts";
 
 /*
  * Syncing a page's image uses with its saved body
@@ -41,12 +42,13 @@ export const IMAGE_USE_BYTES = 128;
 /**
  * What a page's stored cover counts of its text, by `hoard_page_bytes()`'s
  * rule: 128 bytes for its use and its description's UTF-8 bytes, or 0 for
- * a page with none (docs/design/m4b-covers.md, section 1). An expression
+ * a page with none (docs/design/m4b-covers.md, section 1), its true cover's
+ * too where an alias stands (docs/design/m4-audiences.md, section 5.10). An expression
  * over `p`, for a save's growth check, whose count leaves the cover as it
  * is and so counts it on both sides (section 5.5).
  */
 export const STORED_COVER_BYTES = `coalesce((select sum(${IMAGE_USE_BYTES} + octet_length(u.description)) from asset_uses u
-                                     where u.campaign_id = p.campaign_id and u.page_id = p.id and u.part = 'cover'), 0)`;
+                                     where u.campaign_id = p.campaign_id and u.page_id = p.id and u.part in ('cover', 'true_cover')), 0)`;
 
 /** A use of an image by a page's body or by one of its secrets, by the secret's ID, null for the public body. */
 export type SourceUse = { secret: string | null; id: string };
@@ -194,21 +196,48 @@ export async function planCover(tx: Queryable, campaignId: string, ownerId: stri
   if (!(await budgetImages(tx, campaignId, ownerId, [image])).has(image)) throw imagesRefused([image]);
 }
 
+/**
+ * Which of a page's covers a write changes: its page-wide `cover`, or its
+ * `true_cover`, the face that goes with its real name while an alias
+ * stands (docs/design/m4-audiences.md, section 5.10).
+ */
+export type CoverPart = "cover" | "true_cover";
+
 /** The image of a page's stored cover, or null for a page with none. The page's row is locked, so it holds until the write ends. */
-export async function storedCover(tx: Queryable, campaignId: string, pageId: string): Promise<string | null> {
-  const { rows } = await tx.query<{ asset_id: string }>("select u.asset_id from asset_uses u where u.campaign_id = $1 and u.page_id = $2 and u.part = 'cover'", [campaignId, pageId]);
+export async function storedCover(tx: Queryable, campaignId: string, pageId: string, part: CoverPart = "cover"): Promise<string | null> {
+  const { rows } = await tx.query<{ asset_id: string }>("select u.asset_id from asset_uses u where u.campaign_id = $1 and u.page_id = $2 and u.part = $3", [campaignId, pageId, part]);
   return rows[0]?.asset_id ?? null;
 }
 
 /** Whether the stored cover is this one, image, point and description alike, compared in the statement so no description is read. */
-export async function sameCover(tx: Queryable, campaignId: string, pageId: string, cover: CoverWrite): Promise<boolean> {
+export async function sameCover(tx: Queryable, campaignId: string, pageId: string, cover: CoverWrite, part: CoverPart = "cover"): Promise<boolean> {
   const { rowCount } = await tx.query(
     `select u.asset_id from asset_uses u
-      where u.campaign_id = $1 and u.page_id = $2 and u.part = 'cover'
+      where u.campaign_id = $1 and u.page_id = $2 and u.part = $7
         and u.asset_id = $3 and u.focus_x = $4 and u.focus_y = $5 and u.description = $6`,
-    [campaignId, pageId, cover.image, cover.x, cover.y, cover.description],
+    [campaignId, pageId, cover.image, cover.x, cover.y, cover.description, part],
   );
   return rowCount === 1;
+}
+
+/**
+ * Moves a page's cover from one part to the other, its image, point and
+ * description as they are, when it has one: the page-wide cover to the
+ * true cover when an alias is first set, so the face goes with the real
+ * name, and back when the alias is removed (docs/design/m4-audiences.md,
+ * section 5.10). The image is locked first, as every write of a use locks
+ * it, and the row is replaced, since the app's role updates no use. A
+ * cover already at `to` goes first, so the page holds one of each at most.
+ */
+export async function moveCover(tx: Queryable, campaignId: string, pageId: string, from: CoverPart, to: CoverPart): Promise<void> {
+  const moved = await coverToMove(tx, campaignId, pageId, from);
+  if (moved === null) return;
+  const there = await storedCover(tx, campaignId, pageId, to);
+  await lockImages(tx, [moved.image, ...(there === null ? [] : [there])].sort());
+  if (there !== null) await tx.query("delete from asset_uses where campaign_id = $1 and page_id = $2 and part = $3", [campaignId, pageId, to]);
+  const { rowCount } = await tx.query("delete from asset_uses where campaign_id = $1 and page_id = $2 and part = $3", [campaignId, pageId, from]);
+  if (rowCount !== 1) throw new Error("a page's cover changed while its write held the page");
+  await insertCover(tx, campaignId, pageId, moved, to);
 }
 
 /**
@@ -220,20 +249,20 @@ export async function sameCover(tx: Queryable, campaignId: string, pageId: strin
  * description is a new row too. The page's row is locked, so no other
  * write of its cover runs between the read of `old` and this.
  */
-export async function writeCover(tx: Queryable, campaignId: string, pageId: string, old: string | null, cover: CoverWrite | null): Promise<void> {
+export async function writeCover(tx: Queryable, campaignId: string, pageId: string, old: string | null, cover: CoverWrite | null, part: CoverPart = "cover"): Promise<void> {
   await lockImages(tx, [...(old === null ? [] : [old]), ...(cover === null ? [] : [cover.image])]);
   if (old !== null) {
-    const { rowCount } = await tx.query("delete from asset_uses where campaign_id = $1 and page_id = $2 and part = 'cover' and asset_id = $3", [campaignId, pageId, old]);
+    const { rowCount } = await tx.query("delete from asset_uses where campaign_id = $1 and page_id = $2 and part = $4 and asset_id = $3", [campaignId, pageId, old, part]);
     if (rowCount !== 1) throw new Error("a page's cover changed while its write held the page");
   }
-  if (cover !== null) await insertCover(tx, campaignId, pageId, cover);
+  if (cover !== null) await insertCover(tx, campaignId, pageId, cover, part);
 }
 
 /** Inserts a page's cover row, whose image the caller has locked and which is of the page's own budget. */
-export async function insertCover(tx: Queryable, campaignId: string, pageId: string, cover: CoverWrite): Promise<void> {
+export async function insertCover(tx: Queryable, campaignId: string, pageId: string, cover: CoverWrite, part: CoverPart = "cover"): Promise<void> {
   const { rowCount } = await tx.query(
-    "insert into asset_uses (campaign_id, page_id, part, asset_id, focus_x, focus_y, description) values ($1, $2, 'cover', $3, $4, $5, $6)",
-    [campaignId, pageId, cover.image, cover.x, cover.y, cover.description],
+    "insert into asset_uses (campaign_id, page_id, part, asset_id, focus_x, focus_y, description) values ($1, $2, $7, $3, $4, $5, $6)",
+    [campaignId, pageId, cover.image, cover.x, cover.y, cover.description, part],
   );
   if (rowCount !== 1) throw new Error("a page's cover was not stored");
 }

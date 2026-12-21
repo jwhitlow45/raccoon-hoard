@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { after, before, describe, test } from "node:test";
 import { runSettings } from "#core/testing/property.ts";
 import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
+import { PREVIEW_HEADER, PREVIEW_PARTY } from "#shared/preview.ts";
 import { setPreview, withReadOnlyScope, withScope } from "../campaigns/scope.ts";
 import { storedImagePaths } from "../images/paths.ts";
 import {
@@ -24,13 +25,14 @@ import {
   visibleTo,
   writeImageFiles,
   pointText,
+  readsPage,
   type Answer,
   type Twin,
   type TwinCase,
   type TwinRoute,
 } from "../fixtures/twins.ts";
 import { startEgressStub, type EgressStub } from "../fixtures/egressStub.ts";
-import { seedWorld, type SeedWorld } from "../itesting.ts";
+import { freshIp, seedWorld, type SeedWorld } from "../itesting.ts";
 import { PREVIEW_ROUTES, QUERY_PREVIEW_ROUTES } from "./preview.ts";
 import { PIPELINE } from "../images/budget.ts";
 
@@ -114,6 +116,7 @@ async function readAsViewer(t: Twin, c: TwinCase): Promise<unknown> {
         imageBytes: preview === undefined ? await rows("select * from image_bytes order by campaign_id, owner_id nulls first") : [],
         secrets: await rows("select * from page_secrets order by page_id, id"),
         orders: await rows("select * from secret_order_changes order by page_id, first_id, second_id"),
+        trueValues: await rows("select * from page_true_values order by page_id, part"),
       };
     });
   }
@@ -142,6 +145,7 @@ function asModelSays(read: unknown, world: SeedWorld, c: TwinCase, which: string
           uses: Use[];
           secrets: Array<{ page_id: string; id: string }>;
           orders: Array<{ first_id: string; second_id: string }>;
+          trueValues: Array<{ page_id: string; part: string }>;
         }
       >
     )[campaign]!;
@@ -159,6 +163,8 @@ function asModelSays(read: unknown, world: SeedWorld, c: TwinCase, which: string
         // Secrets and the order changes between two a viewer reads (docs/design/m4-audiences.md, section 2).
         secrets: sorted(rows.secrets.map((sc) => `${sc.page_id} ${sc.id}`)),
         orders: sorted(rows.orders.map((o) => `${o.first_id} ${o.second_id}`)),
+        // Real names and values only some of a page's readers read (docs/design/m4-audiences.md, section 5.10).
+        trueValues: sorted(rows.trueValues.map((tv) => `${tv.page_id} ${tv.part}`)),
       },
       {
         pages: sorted(model.pages.filter((p) => p.campaign === campaign).map((p) => p.id)),
@@ -169,6 +175,7 @@ function asModelSays(read: unknown, world: SeedWorld, c: TwinCase, which: string
         covers: sorted(model.covers.filter((cv) => cv.campaign === campaign).map((cv) => `${cv.page} ${cv.image} ${cv.x} ${cv.y} ${cv.description}`)),
         secrets: sorted(model.secrets.filter((sc) => sc.campaign === campaign).map((sc) => `${sc.page} ${sc.id}`)),
         orders: sorted(model.orders.filter((o) => o.campaign === campaign).map((o) => `${o.first} ${o.second}`)),
+        trueValues: sorted(model.trueValues.filter((tv) => tv.campaign === campaign).map((tv) => `${tv.page} ${tv.part}`)),
       },
       `${which}: the viewer's scope reads what the model gives it`,
     );
@@ -191,6 +198,8 @@ async function rowsOf(t: Twin, c: TwinCase): Promise<unknown> {
     images: await rows("select * from assets where campaign_id = any($1) order by id"),
     uses: await rows("select * from asset_uses where campaign_id = any($1) order by page_id, part, asset_id"),
     imageBytes: await rows("select * from image_bytes where campaign_id = any($1) order by campaign_id, owner_id nulls first"),
+    secrets: await rows("select * from page_secrets where campaign_id = any($1) order by page_id, id"),
+    trueValues: await rows("select * from page_true_values where campaign_id = any($1) order by page_id, part"),
   };
 }
 
@@ -230,6 +239,19 @@ describe("every catalog route answers alike in twins apart only in rows the view
         if (name !== "ash" && name !== "wren") assert.ok(planted.has("text"), "a secret's text is planted");
         if (name !== "none" && name !== "lee") assert.ok(visibleTo(c.world, c.viewer.reader).secrets.length > 0, "the viewer reads some secrets");
         if (name !== "ash" && name !== "bree" && !previewing) assert.ok(planted.has("the name"), "the other campaign's name is planted");
+        // Every viewer but the DMs meets a real name, a true Other name and a field's value it cannot read, and every viewer the
+        // label of a mention in a page it cannot read (docs/design/m4-audiences.md, sections 5.10 and 5.11).
+        if (name !== "ash" && name !== "wren") {
+          for (const what of ["a real name it cannot read", "a true other_names value it cannot read", "a true class value it cannot read"]) assert.ok(planted.has(what), `${what} is planted`);
+          assert.ok([...canaries.ids.values()].includes("the ID of a true value it cannot read"), "the IDs of true values are planted");
+        }
+        assert.ok(planted.has("the label"), "a hidden mention's label is planted");
+        if (name !== "none" && name !== "lee") assert.ok(visibleTo(c.world, c.viewer.reader).trueValues.length > 0, "the viewer reads some true values");
+        // A real name or a value only the DMs or another Player read stands in twin B alone on a page the viewer reads.
+        if (!["ash", "wren", "none", "lee"].includes(name)) {
+          const onlyB = twin.trueValues!.filter((tv) => !c.world.trueValues!.some((x) => x.id === tv.id));
+          assert.ok(onlyB.some((tv) => readsPage(twin, c.viewer.reader, twin.pages.find((p) => p.id === tv.page)!)), "twin B alone holds a value the viewer cannot read on a page they read");
+        }
         const r = new TwinRun(a, b, VIEWER_LABELS[name], [c.world, twin], canaries);
         // A preview writes nothing: every row the routes could change stands as it was in twin A, whose rows no change between steps touches.
         const before = previewing ? await rowsOf(a, c) : null;
@@ -348,11 +370,29 @@ describe("the harness fails twins that differ where the viewer can see", () => {
     assert.throws(() => assertTwins(c.world, twin, c.viewer.account), /differ only in rows the viewer cannot read/);
   });
 
+  // Bree reads the party page's real name, so its page row title, the alias, shows in its menu's rows alone, and these
+  // tests change the title of a page shared with her that has no alias.
   test("a title the viewer reads, changed in one twin, fails the same body", async () => {
-    const { c, run } = await ready((twin, c) => void (twin.pages.find((p) => p.id === c.pages.party1)!.title = "Changed where Bree reads it"));
-    await assert.rejects(run.call("GET /api/campaigns/:id/pages/:pageId", page(c, "party1"), c.viewer.reads), /the same headers but Date/);
-    const { c: d, run: same } = await ready((twin, d) => void (twin.pages.find((p) => p.id === d.pages.party1)!.title = twin.pages.find((p) => p.id === d.pages.party1)!.title.replace(/.$/, "z")));
-    await assert.rejects(same.call("GET /api/campaigns/:id/pages/:pageId", page(d, "party1"), d.viewer.reads), /the same body/);
+    const { c, run } = await ready((twin, c) => void (twin.pages.find((p) => p.id === c.pages.chosenB)!.title = "Changed where Bree reads it"));
+    await assert.rejects(run.call("GET /api/campaigns/:id/pages/:pageId", page(c, "chosenB"), c.viewer.reads), /the same headers but Date/);
+    const { c: d, run: same } = await ready((twin, d) => void (twin.pages.find((p) => p.id === d.pages.chosenB)!.title = twin.pages.find((p) => p.id === d.pages.chosenB)!.title.replace(/.$/, "z")));
+    await assert.rejects(same.call("GET /api/campaigns/:id/pages/:pageId", page(d, "chosenB"), d.viewer.reads), /the same body/);
+  });
+
+  test("a real name or a Status the viewer reads, changed in one twin, fails, and a real name it cannot read is a canary (docs/design/m4-audiences.md, section 5.10)", async () => {
+    const truth = (w: SeedWorld, id: string, part: string) => w.trueValues!.find((tv) => tv.page === id && tv.part === part)!;
+    const { c, run } = await ready((twin, c) => void (truth(twin, c.pages.party1!, "title").value = "Changed where Bree reads it"));
+    await assert.rejects(run.call("GET /api/campaigns/:id/pages/:pageId", page(c, "party1"), c.viewer.reads), /the same headers but Date|the same body/, "a real name revealed to the party");
+    const { c: d, run: status } = await ready((twin, d) => {
+      const tv = truth(twin, d.pages.chosenB!, "status");
+      tv.value = tv.value === "dead" ? "alive" : "dead";
+    });
+    await assert.rejects(status.call("GET /api/campaigns/:id/pages/:pageId", page(d, "chosenB"), d.viewer.reads), /the same headers but Date|the same body/, "a Status only Bree and the DMs read");
+    const { c: e, twin } = await ready();
+    const canaries = canariesFor([e.world, twin], e.viewer.account);
+    assert.equal(canaries.text.get(truth(e.world, e.pages.partyPlace!, "title").value as string), "a real name it cannot read", "the real name behind the alias Bree reads");
+    canaries.text.set(truth(e.world, e.pages.party1!, "title").value as string, "a planted real name");
+    await assert.rejects(new TwinRun(a, b, "Bree", [e.world, twin], canaries).call("GET /api/campaigns/:id/pages/:pageId", page(e, "party1"), e.viewer.reads), /holds a planted real name/);
   });
 
   test("a time written in one twin alone, before the first step or between two steps, fails", async () => {
@@ -370,10 +410,10 @@ describe("the harness fails twins that differ where the viewer can see", () => {
   test("a page the viewer cannot read, named in an answer, is a canary", async () => {
     const { c, twin } = await ready();
     const canaries = canariesFor([c.world, twin], c.viewer.account);
-    const title = c.world.pages.find((p) => p.id === c.pages.party1)!.title;
+    const title = c.world.pages.find((p) => p.id === c.pages.chosenB)!.title;
     canaries.text.set(title, "a planted title");
     const run = new TwinRun(a, b, "Bree", [c.world, twin], canaries);
-    await assert.rejects(run.call("GET /api/campaigns/:id/pages/:pageId", page(c, "party1"), c.viewer.reads), /holds a planted title/);
+    await assert.rejects(run.call("GET /api/campaigns/:id/pages/:pageId", page(c, "chosenB"), c.viewer.reads), /holds a planted title/);
   });
 
   test("an image the viewer reads, its file changed in one twin, fails, and one it cannot read is a canary", async () => {
@@ -484,5 +524,270 @@ describe("the harness fails twins that differ where the viewer can see", () => {
     const { c, run } = await ready();
     await a.owner.query("insert into rate_events (key, at) values ($1, now())", [`pages:new:only-me:${c.accounts.bree}`]);
     await assert.rejects(run.call("GET /api/campaigns/:id", `/api/campaigns/${c.campaign}`, c.viewer.reads), /slow limits spent alike/);
+  });
+});
+
+/**
+ * Names in text after an alias (docs/design/m4-audiences.md, section 12's
+ * Canaries row, D-261206-35, D-261206-43, OPUS-31): a text written before
+ * an alias names the real name to a member who joins, rejoins or is
+ * promoted later, and to every reader of a source once a party page's real
+ * name is hidden again, unless every stored label holds the alias. Each
+ * case builds its campaign through the routes as the app's role, on twin
+ * A's app, and seeds as the owner only what no route writes yet: members,
+ * their departures and promotions, a secret's party audience and a real
+ * name's reveal and its hiding again. Every catalog route that reads is
+ * then called as each reader, and no answer may hold the real name, while
+ * the DMs, and a reader it was revealed to, read it where the design says.
+ */
+describe("no reader reads a real name in any text after an alias, whenever they joined and whatever was revealed and hidden again", () => {
+  type Who = { id: string; session: { id: string; token: string } };
+  type Page = { id: string; title: string; type: string; body: unknown; secrets: Array<{ id: string; body: unknown }>; bodyRev: number | null; fields: Record<string, unknown>; links: Record<string, { title: string }>; values?: unknown };
+  const tag = () => randomBytes(5).toString("hex");
+  const text = (t: string) => ({ type: "text", text: t });
+  const mention = (link: string, label: string) => ({ type: "pageMention", attrs: { link, text: label } });
+  const paragraph = (...content: unknown[]) => ({ type: "paragraph", content });
+  const secret = (id: string, ...blocks: unknown[]) => ({ type: "secret", attrs: { id }, content: blocks });
+  const doc = (...content: unknown[]) => ({ type: "doc", content });
+
+  /** A request as the browser sends it, on twin A's app, with a preview's header when one is named. */
+  function ask(method: "GET" | "POST", url: string, who: Who, body?: unknown, preview?: string) {
+    const headers: Record<string, string> = { "sec-fetch-site": "same-origin", cookie: `hoard=${who.session.token}`, [PAGE_SESSION_HEADER]: who.session.id };
+    if (body !== undefined) headers["content-type"] = "application/json";
+    if (preview !== undefined) headers[PREVIEW_HEADER] = preview;
+    return a.app.inject({ method, url, remoteAddress: freshIp(), headers, ...(body === undefined ? {} : { payload: JSON.stringify(body) }) });
+  }
+
+  async function ok<T>(res: ReturnType<typeof ask>, status = 200): Promise<T> {
+    const answer = await res;
+    assert.equal(answer.statusCode, status, answer.body);
+    return answer.json<T>();
+  }
+
+  /**
+   * A campaign of a DM, Bree and Corin as Players, Vale as a Viewer, a
+   * Player who will leave and come back, a Viewer who will be promoted,
+   * and an account that will join, each with a session of its own, and
+   * the DM with two more for the previews' reads.
+   */
+  async function table() {
+    const names = ["dm", "bree", "corin", "vale", "rejoiner", "promoted", "joiner", "dmAsJoiner", "dmAsParty"] as const;
+    const accounts = ["dm", "bree", "corin", "vale", "rejoiner", "promoted", "joiner"] as const;
+    const ids = Object.fromEntries(accounts.map((n) => [n, randomUUID()])) as Record<(typeof accounts)[number], string>;
+    const who = Object.fromEntries(
+      names.map((n) => [n, { id: ids[n.startsWith("dmAs") ? "dm" : (n as (typeof accounts)[number])], session: { id: randomUUID(), token: randomBytes(32).toString("base64url") } }]),
+    ) as Record<(typeof names)[number], Who>;
+    const campaign = randomUUID();
+    const joined = new Date("2025-01-06T10:00:00.000Z");
+    const world: SeedWorld = {
+      accounts: accounts.map((n) => ({ id: ids[n], email: `${n}-${tag()}@example.com`, displayName: `${n} ${tag()}` })),
+      sessions: names.map((n) => ({ id: who[n].session.id, account: who[n].id, token: who[n].session.token })),
+      campaigns: [{ id: campaign, name: `Canary campaign ${tag()}`, createdBy: ids.dm, createdAt: joined }],
+      members: (
+        [
+          ["dm", "dm"],
+          ["bree", "player"],
+          ["corin", "player"],
+          ["vale", "viewer"],
+          ["rejoiner", "player"],
+          ["promoted", "viewer"],
+        ] as const
+      ).map(([n, role]) => ({ campaign, account: ids[n], role, joinedAt: joined })),
+      departures: [],
+      pages: [],
+      fields: [],
+      links: [],
+      reveals: [],
+    };
+    await seedWorld(a.owner, world);
+    return { who, campaign };
+  }
+
+  /**
+   * Mira, a party person, and Spy, a person only the DMs read, each with a
+   * real name that is a canary, mentioned in one sentence of the party's
+   * Docks with Corvin, a party person, and again in a secret of Docks the
+   * party reads, Spy in a party Letter's From and Mira in a party Quest's
+   * giver, all written before any alias, so every stored label and
+   * sentence first holds the real names.
+   */
+  async function written(t: Awaited<ReturnType<typeof table>>) {
+    const base = `/api/campaigns/${t.campaign}/pages`;
+    const made = async (type: string, title: string) => (await ok<{ page: Page }>(ask("POST", base, t.who.dm, { type, title }), 201)).page;
+    const real = { mira: `Mira ${tag()}`, spy: `Spy ${tag()}` };
+    const mira = await made("person", real.mira);
+    const spy = await made("person", real.spy);
+    const corvin = await made("person", `Corvin ${tag()}`);
+    const docks = await made("place", `Docks ${tag()}`);
+    const letter = await made("handout", `Letter ${tag()}`);
+    const quest = await made("quest", `Quest ${tag()}`);
+    for (const page of [mira, corvin, docks, letter, quest]) await ok(ask("POST", `${base}/${page.id}/audience`, t.who.dm, { audience: "party" }));
+    const h = { mira: randomUUID(), corvin: randomUUID(), spy: randomUUID(), secretMira: randomUUID(), secretSpy: randomUUID(), secret: randomUUID() };
+    const body = (names: { mira: string; spy: string }) =>
+      doc(
+        paragraph(text("Ask "), mention(h.mira, names.mira), text(" and "), mention(h.corvin, corvin.title), text(" and "), mention(h.spy, names.spy), text(" at dawn.")),
+        secret(h.secret, paragraph(text("Only "), mention(h.secretMira, names.mira), text(" and "), mention(h.secretSpy, names.spy), text(" know."))),
+      );
+    const newLinks = { [h.mira]: mira.id, [h.corvin]: corvin.id, [h.spy]: spy.id, [h.secretMira]: mira.id, [h.secretSpy]: spy.id };
+    await ok(ask("POST", `${base}/${docks.id}/body`, t.who.dm, { baseRev: 0, saveId: randomUUID(), doc: body(real), newLinks }));
+    // Every secret a route makes is only the DMs' until milestone 4c's commit 4, so the party's is seeded.
+    await a.owner.query("update page_secrets set audience = 'party' where page_id = $1 and id = $2", [docks.id, h.secret]);
+    await ok(ask("POST", `${base}/${letter.id}/properties`, t.who.dm, { fields: { from: [{ pageId: spy.id }] } }));
+    await ok(ask("POST", `${base}/${quest.id}/properties`, t.who.dm, { fields: { giver: [{ pageId: mira.id }] } }));
+    const { rows } = await a.owner.query<{ n: number }>("select count(*)::int as n from page_links where campaign_id = $1 and label = any($2)", [t.campaign, [real.mira, real.spy]]);
+    assert.equal(rows[0]!.n, 6, "every label first holds the real name");
+    return { base, real, mira, spy, corvin, docks, letter, quest, h, body, pages: [mira, spy, corvin, docks, letter, quest] };
+  }
+
+  /** Sets an alias as the DM, through the properties route, which rewrites every label that links to the page. */
+  async function alias(t: Awaited<ReturnType<typeof table>>, w: Awaited<ReturnType<typeof written>>, page: Page, name: string): Promise<void> {
+    await ok(ask("POST", `${w.base}/${page.id}/properties`, t.who.dm, { alias: name }));
+  }
+
+  /**
+   * Every catalog route that reads, as one reader, over every page of the
+   * case: the campaign, each type's list by name and by last change, the
+   * menu by words of every name, each page, its preview, Linked from and
+   * history, the trash and Who knows what. Answers each answer by where it
+   * came from.
+   */
+  async function everything(t: Awaited<ReturnType<typeof table>>, w: Awaited<ReturnType<typeof written>>, who: Who, preview?: string, more: string[] = []): Promise<Map<string, { statusCode: number; body: string }>> {
+    const out = new Map<string, { statusCode: number; body: string }>();
+    const get = async (url: string) => out.set(`GET ${url}`, await ask("GET", url, who, undefined, preview));
+    await get(`/api/campaigns/${t.campaign}`);
+    for (const type of ["person", "place", "handout", "quest"]) for (const sort of ["name", "changed"]) await get(`${w.base}?type=${type}&sort=${sort}`);
+    const words = [...new Set([...Object.values(w.real), ...more].flatMap((n) => n.toLowerCase().split(" ")))];
+    for (const q of ["", ...words]) out.set(`match ${q}`, await ask("POST", `${w.base}/match`, who, { q }, preview));
+    for (const page of w.pages) for (const part of ["", "/preview", "/linked-from", "/history"]) await get(`${w.base}/${page.id}${part}`);
+    await get(`/api/campaigns/${t.campaign}/trash`);
+    await get(`/api/campaigns/${t.campaign}/who-knows-what?member=party`);
+    for (const [where, res] of out) assert.ok(res.statusCode !== 500, `${where}: no server error (${res.body})`);
+    return out;
+  }
+
+  /** That no answer holds any of `names`, nor the words that make each one its own, and no reader's page answer says there is more. */
+  function clean(answers: ReadonlyMap<string, { statusCode: number; body: string }>, names: readonly string[], label: string): void {
+    for (const [where, res] of answers) {
+      for (const name of names) for (const word of [name, name.split(" ").at(-1)!]) assert.ok(!res.body.includes(word), `${label}, ${where}: the answer holds a real name (${res.body})`);
+      if (res.statusCode === 200 && where.startsWith("GET ") && /\/pages\/[0-9a-f-]{36}$/.test(where)) assert.equal(JSON.parse(res.body).page.values, undefined, `${label}, ${where}: no reader learns there is more`);
+    }
+  }
+
+  /** Each mention's text in a document, by handle. */
+  function mentionTexts(node: unknown, out = new Map<string, string>()): Map<string, string> {
+    if (typeof node !== "object" || node === null) return out;
+    const n = node as { type?: string; attrs?: { link?: string; text?: string }; content?: unknown[] };
+    if (n.type === "pageMention" && n.attrs?.link) out.set(n.attrs.link, n.attrs.text ?? "");
+    for (const child of n.content ?? []) mentionTexts(child, out);
+    return out;
+  }
+
+  /** That no stored row of the campaign holds a real name but its own true value: titles, bodies, Yjs states, secrets, fields, labels and sentences. */
+  async function storedClean(campaign: string, names: readonly string[]): Promise<void> {
+    for (const name of names) {
+      const { rows } = await a.owner.query<{ held: string }>(
+        `select 'page ' || id as held from pages where campaign_id = $1 and (title like '%' || $2 || '%' or body::text like '%' || $2 || '%' or position(convert_to($2, 'UTF8') in coalesce(body_ydoc, ''::bytea)) > 0)
+         union all select 'secret ' || id from page_secrets where campaign_id = $1 and body::text like '%' || $2 || '%'
+         union all select 'field ' || key from page_fields where campaign_id = $1 and value::text like '%' || $2 || '%'
+         union all select 'link ' || id from page_links where campaign_id = $1 and (label like '%' || $2 || '%' or sentence like '%' || $2 || '%')`,
+        [campaign, name],
+      );
+      assert.deepEqual(rows, [], `no stored text holds ${name}`);
+    }
+  }
+
+  test("a member who joins, rejoins or is promoted after an alias reads no real name in any body, pages field, excerpt, sentence or match, and no stored text or Yjs state holds one (D-261206-43)", async () => {
+    const t = await table();
+    const w = await written(t);
+    // The Player who comes back read the real names once, and leaves before the alias.
+    assert.equal((await ok<{ page: Page }>(ask("GET", `${w.base}/${w.mira.id}`, t.who.rejoiner))).page.title, w.real.mira);
+    await a.owner.query("delete from campaign_members where campaign_id = $1 and account_id = $2", [t.campaign, t.who.rejoiner.id]);
+    const names = { mira: `The Harbormaster ${tag()}`, spy: `The Stranger ${tag()}` };
+    await alias(t, w, w.mira, names.mira);
+    await alias(t, w, w.spy, names.spy);
+    await a.owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, 'player'), ($1, $3, 'player')", [t.campaign, t.who.joiner.id, t.who.rejoiner.id]);
+    await a.owner.query("update campaign_members set role = 'player' where campaign_id = $1 and account_id = $2", [t.campaign, t.who.promoted.id]);
+    await storedClean(t.campaign, Object.values(w.real));
+
+    // The DMs read every real name, in each mention, the menu and Linked from (sections 5.10 and 5.11).
+    const dm = await ok<{ page: Page }>(ask("GET", `${w.base}/${w.docks.id}`, t.who.dm));
+    assert.deepEqual([...mentionTexts(dm.page.body)], [[w.h.mira, w.real.mira], [w.h.corvin, w.corvin.title], [w.h.spy, w.real.spy]], "a DM reads each real name in the body");
+    assert.equal((await ok<{ page: Page }>(ask("GET", `${w.base}/${w.mira.id}`, t.who.dm))).page.title, w.real.mira);
+    const found = await ok<{ pages: Array<{ id: string; title: string; text: string }> }>(ask("POST", `${w.base}/match`, t.who.dm, { q: w.real.spy.split(" ")[1] }));
+    assert.deepEqual(found.pages.map((p) => [p.id, p.title, p.text]), [[w.spy.id, w.real.spy, names.spy]], "a DM finds a page by its real name, and a mention picked there stores the alias");
+    const dmLinked = await ok<{ links: Array<{ sentence: string }> }>(ask("GET", `${w.base}/${w.corvin.id}/linked-from`, t.who.dm));
+    assert.deepEqual(dmLinked.links.map((l) => l.sentence), [`Ask ${w.real.mira} and ${w.corvin.title} and ${w.real.spy} at dawn.`]);
+
+    const readers: Array<[string, Who, string?]> = [
+      ["the joiner", t.who.joiner],
+      ["the rejoiner", t.who.rejoiner],
+      ["the promoted Player", t.who.promoted],
+      ["Bree", t.who.bree],
+      ["Vale", t.who.vale],
+      ["the DM previewing the joiner", t.who.dmAsJoiner, t.who.joiner.id],
+      ["the DM previewing the party", t.who.dmAsParty, PREVIEW_PARTY],
+    ];
+    for (const [label, who, preview] of readers) {
+      clean(await everything(t, w, who, preview, Object.values(names)), Object.values(w.real), label);
+      // Each mention reads as the alias: Mira's as the title the reader reads, Spy's as its stored label, the alias since the rewrite.
+      const docks = await ok<{ page: Page }>(ask("GET", `${w.base}/${w.docks.id}`, who, undefined, preview));
+      assert.deepEqual([...mentionTexts(docks.page.body)], [[w.h.mira, names.mira], [w.h.corvin, w.corvin.title], [w.h.spy, names.spy]], `${label} reads each alias in the body`);
+      assert.deepEqual([...mentionTexts(docks.page.secrets[0]?.body)], [[w.h.secretMira, names.mira], [w.h.secretSpy, names.spy]], `${label} reads each alias in the secret`);
+      const letter = await ok<{ page: Page }>(ask("GET", `${w.base}/${w.letter.id}`, who, undefined, preview));
+      assert.deepEqual((letter.page.fields.from as Array<{ text: string }>).map((e) => e.text), [names.spy], `${label} reads the alias in a pages field`);
+      const linked = await ok<{ links: Array<{ sentence: string }> }>(ask("GET", `${w.base}/${w.corvin.id}/linked-from`, who, undefined, preview));
+      assert.deepEqual(linked.links.map((l) => l.sentence), [`Ask ${names.mira} and ${w.corvin.title} and ${names.spy} at dawn.`], `${label} reads each alias in a neighbor's sentence`);
+    }
+    const lines = a.log.text;
+    for (const name of Object.values(w.real)) assert.ok(!lines.includes(name), "no log line holds a real name");
+  });
+
+  test("after a party page's real name is revealed, a DM saves a source, the name is hidden again and the page hidden, no reader of a source reads it and no stored text holds it (OPUS-31)", async () => {
+    const t = await table();
+    const w = await written(t);
+    const names = { mira: `The Harbormaster ${tag()}`, spy: `The Stranger ${tag()}` };
+    await alias(t, w, w.mira, names.mira);
+    await alias(t, w, w.spy, names.spy);
+    // Revealed to the party, as commit 4's route will, so Bree reads the real name wherever the page's name shows.
+    await a.owner.query("update page_true_values set audience = 'party' where page_id = $1 and part = 'title'", [w.mira.id]);
+    const mira = await ok<{ page: Page }>(ask("GET", `${w.base}/${w.mira.id}`, t.who.bree));
+    assert.equal(mira.page.title, w.real.mira, "Bree reads the real name revealed to her");
+    const docks = await ok<{ page: Page }>(ask("GET", `${w.base}/${w.docks.id}`, t.who.bree));
+    assert.equal(mentionTexts(docks.page.body).get(w.h.mira), w.real.mira, "and in each mention of it");
+    assert.equal(docks.page.links[w.h.mira]?.title, w.real.mira, "and in the link map");
+    const found = await ok<{ pages: Array<{ id: string; title: string; text: string }> }>(ask("POST", `${w.base}/match`, t.who.bree, { q: w.real.mira.split(" ")[1] }));
+    assert.deepEqual(found.pages.map((p) => [p.id, p.title, p.text]), [[w.mira.id, w.real.mira, names.mira]], "and finds it by the real name, a mention picked there storing the alias");
+    const linked = await ok<{ links: Array<{ sentence: string }> }>(ask("GET", `${w.base}/${w.corvin.id}/linked-from`, t.who.bree));
+    assert.deepEqual(linked.links.map((l) => l.sentence), [`Ask ${w.real.mira} and ${w.corvin.title} and ${names.spy} at dawn.`]);
+
+    // The DM's editor holds the real names it reads, and sends them, with a new mention typed as the real name.
+    const read = await ok<{ page: Page }>(ask("GET", `${w.base}/${w.docks.id}`, t.who.dm));
+    const again = randomUUID();
+    const sent = w.body(w.real) as { content: unknown[] };
+    sent.content.push(paragraph(text("Again "), mention(again, w.real.mira), text(".")));
+    await ok(ask("POST", `${w.base}/${w.docks.id}/body`, t.who.dm, { baseRev: read.page.bodyRev, saveId: randomUUID(), doc: sent, newLinks: { [again]: w.mira.id } }));
+    await ok(ask("POST", `${w.base}/${w.quest.id}/properties`, t.who.dm, { fields: { giver: [{ pageId: w.mira.id }] } }));
+    await storedClean(t.campaign, Object.values(w.real));
+
+    // Hide again, as commit 4's route will, then the page itself from everyone but the DMs, so each reader of a source reads its stored labels.
+    await a.owner.query("update page_true_values set audience = 'dms' where page_id = $1 and part = 'title'", [w.mira.id]);
+    await ok(ask("POST", `${w.base}/${w.mira.id}/audience`, t.who.dm, { audience: "dms" }));
+    await storedClean(t.campaign, Object.values(w.real));
+    const readers: Array<[string, Who, string?]> = [
+      ["Bree", t.who.bree],
+      ["Corin", t.who.corin],
+      ["Vale", t.who.vale],
+      ["the DM previewing Bree", t.who.dmAsJoiner, t.who.bree.id],
+      ["the DM previewing the party", t.who.dmAsParty, PREVIEW_PARTY],
+    ];
+    for (const [label, who, preview] of readers) {
+      clean(await everything(t, w, who, preview, Object.values(names)), Object.values(w.real), label);
+      const page = await ok<{ page: Page }>(ask("GET", `${w.base}/${w.docks.id}`, who, undefined, preview));
+      assert.deepEqual([...mentionTexts(page.page.body)], [[w.h.mira, names.mira], [w.h.corvin, w.corvin.title], [w.h.spy, names.spy], [again, names.mira]], `${label} reads the stored alias in each mention`);
+      const sentences = await ok<{ links: Array<{ sentence: string }> }>(ask("GET", `${w.base}/${w.corvin.id}/linked-from`, who, undefined, preview));
+      assert.deepEqual(sentences.links.map((l) => l.sentence), [`Ask ${names.mira} and ${w.corvin.title} and ${names.spy} at dawn.`], `${label} reads the stored alias in a neighbor's sentence`);
+    }
+    const lines = a.log.text;
+    for (const name of Object.values(w.real)) assert.ok(!lines.includes(name), "no log line holds a real name");
   });
 });

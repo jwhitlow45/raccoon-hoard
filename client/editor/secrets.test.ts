@@ -12,7 +12,7 @@ import { pastePlugin, withinBounds } from "./plugins.ts";
 import { SecretFacts } from "./secretFacts.ts";
 import { history, isHistoryTransaction, redo, redoDepth, undo, undoDepth } from "@tiptap/pm/history";
 import { Fragment } from "@tiptap/pm/model";
-import { addSecret, afterCursor, canMakeSecret, DeletedLinks, DELETES_SECRET, deleteSecret, keepsSecrets, linkHandles, makeSecret, renewLinks, restoreSecret, roomForSecret, secretRulesPlugin, secretsIn, touchedBlocks, type Returned } from "./secrets.ts";
+import { addSecret, afterCursor, canMakeSecret, DeletedLinks, DELETES_SECRET, deleteSecret, keepsSecrets, linkHandles, makeSecret, renewLinks, renewReturnedSecrets, restoreSecret, roomForSecret, secretRulesPlugin, secretsIn, touchedBlocks, type Returned } from "./secrets.ts";
 import type { Transaction } from "@tiptap/pm/state";
 
 /*
@@ -228,6 +228,72 @@ test("Delete secret leaves an empty paragraph when it was the page's only block,
   assert.equal(deleteSecret(only, S2), null);
 });
 
+test("Undo of Delete secret brings a mention whose target the editor cannot name back as its text, and a page link under its handle stays a link (B2-FABLE-12)", () => {
+  const H2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const bold = [{ type: "bold" }];
+  const blocks = [
+    {
+      type: "paragraph",
+      content: [
+        { type: "pageMention", attrs: { link: H1, text: "Mira" } },
+        { type: "text", text: " met " },
+        { type: "pageMention", attrs: { link: H2, text: "Gone" }, marks: bold },
+        { type: "text", text: " here", marks: [{ type: "pageLink", attrs: { link: H2 } }] },
+      ],
+    },
+  ];
+  const left = state(doc(p("a")));
+  let n = 0;
+  const back = restoreSecret(left, { index: 1, content: blocks }, NEW, () => `00000000-0000-4000-8000-${String(++n).padStart(12, "0")}`, (old) => old === H1)!;
+  const restored = left.apply(back.tr);
+  const [h1, h2] = ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"];
+  assert.deepEqual([...back.renewed], [
+    [H1, h1],
+    [H2, h2],
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(restored.doc.child(1).toJSON())), {
+    type: "secret",
+    attrs: { id: NEW },
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          { type: "pageMention", attrs: { link: h1, text: "Mira" } },
+          { type: "text", text: " met " },
+          { type: "text", text: "Gone", marks: bold },
+          { type: "text", text: " here", marks: [{ type: "pageLink", attrs: { link: h2 } }] },
+        ],
+      },
+    ],
+  }, "the mention of a page it can name keeps a new handle, the other is its words with their marks, and the page link stays");
+  assert.equal(checkDocument(restored.doc.toJSON()).ok, true);
+});
+
+test("an undo that brings back two secrets puts each in its own place when the first one's dead mention turns into longer text", () => {
+  const H2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const before = state(doc(p("a")));
+  const dead = { type: "paragraph", content: [{ type: "pageMention", attrs: { link: H1, text: "Gone for good" } }] };
+  const live = { type: "paragraph", content: [mentionOf(H2), { type: "text", text: " stays" }] };
+  const nodes = [secret(S1, dead), secret(S2, live)].map((n) => editorSchema.nodeFromJSON(n));
+  // As the history plugin marks its own steps, so the rule takes this one for an undo.
+  const tr = before.tr.insert(before.doc.content.size, Fragment.from(nodes)).setMeta("history$", { redo: false });
+  assert.equal(isHistoryTransaction(tr), true);
+  let n = 0;
+  const back = renewReturnedSecrets([tr], before, tr, () => `00000000-0000-4000-8000-${String(++n).padStart(12, "0")}`, (handle) => handle === H2)!;
+  assert.deepEqual([...back.ids.keys()], [S1, S2]);
+  assert.deepEqual(
+    tr.doc.content.content.map((node) => [node.type.name, node.textContent]),
+    [
+      ["paragraph", "a"],
+      ["secret", "Gone for good"],
+      ["secret", " stays"],
+    ],
+  );
+  assert.equal(linkHandles(tr.doc.child(2).toJSON()).length, 1);
+  assert.notEqual(linkHandles(tr.doc.child(2).toJSON())[0], H2);
+  assert.equal(checkDocument(tr.doc.toJSON()).ok, true);
+});
+
 test("renewing links gives each handle one new handle, however often it shows", () => {
   let n = 0;
   const renewed = new Map<string, string>();
@@ -274,7 +340,7 @@ test("a drag that copies a secret drops nothing and says nothing, and one that m
   assert.deepEqual(said, []);
 });
 
-test("a drag that copies links within the page drops them under new handles, each the next save names in newLinks with its target, a dead one staying dead, and a move keeps its own", () => {
+test("a drag that copies links within the page drops them under new handles, each the next save names in newLinks with its target, a dead mention dropping as its text, and a move keeps its own", () => {
   const H2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
   const PAGE = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
   const mention = (link: string) => ({ type: "pageMention", attrs: { link, text: "Saltmere" } });
@@ -300,10 +366,13 @@ test("a drag that copies links within the page drops them under new handles, eac
   current.doc.descendants((n) => {
     if (n.type.name === "pageMention") handles.push(String(n.attrs.link));
   });
-  assert.equal(handles.length, 4);
+  // The dead mention drops as its text: under a new handle with no target it is no link the server takes, and would hold
+  // the save with link_refused (docs/design/m4-audiences.md, section 5.11).
+  assert.equal(handles.length, 3);
   assert.deepEqual(handles.slice(0, 2), [H1, H2], "the original keeps its handles");
-  const [copied, dead] = handles.slice(2) as [string, string];
-  assert.ok(![H1, H2].includes(copied) && ![H1, H2].includes(dead) && copied !== dead, "the copy holds new handles");
+  const [copied] = handles.slice(2) as [string];
+  assert.ok(![H1, H2].includes(copied), "the copy holds a new handle");
+  assert.equal(current.doc.child(current.doc.childCount - 1).textContent, "Saltmere", "the dead mention's copy is its text");
   assert.deepEqual(links.newLinks(current.doc.toJSON()), { [copied]: PAGE }, "the next save names the copy's target, and none for the dead link");
   assert.equal(links.resolve(copied)?.title, "Saltmere", "the copy shows its target at once");
   // The same through the editor's image-aware drop, which checks the page's bounds first.
@@ -314,7 +383,7 @@ test("a drag that copies links within the page drops them under new handles, eac
   current.doc.descendants((n) => {
     if (n.type.name === "pageMention") again.push(String(n.attrs.link));
   });
-  assert.equal(new Set(again).size, 6, "a second copy, under handles of its own");
+  assert.equal(new Set(again).size, 4, "a second copy, under a handle of its own");
 });
 
 test("a deleted secret names each link handle it held once, in order, wherever it stands, for its Undo to link again", () => {

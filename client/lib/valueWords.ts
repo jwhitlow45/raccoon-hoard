@@ -1,0 +1,28 @@
+/*
+ * The words of an alias and of a value only the DMs see
+ * (docs/design/m4-audiences.md, section 5.10, Appendix C). A real name is
+ * never called a true title, and a value only you see never a true value
+ * or a DM-only field.
+ */
+export const valueWords = {
+  useAnAlias: "Use an alias",
+  useAlias: "Use alias",
+  aliasLabel: "Title players see",
+  aliasPlaceholder: "The Harbormaster",
+  removeAlias: "Remove alias",
+  changeAlias: "Change alias",
+  cancel: "Cancel",
+  addValue: "Add a value only you see",
+  onlyYou: "Only you",
+  remove: "Remove",
+  aliasTooLong: "This name is too long for a page that mentions it. Try a shorter name.",
+  noRoomForLinks: (title: string) => `There isn't room to change the links to ${title}. Free some space, then try again.`,
+  /** The step before an alias is set: who reads which name from now on, and who may remember the real one. */
+  aliasStep: (title: string, alias: string) => `Players who read ${title} see ${alias} from now on. Anyone who already read that name may remember it.`,
+  /** The step before an alias is removed. */
+  removeStep: (title: string) => `Players who read this page see ${title} from now on.`,
+  /** The chip under a DM's title while an alias stands. */
+  playersSee: (alias: string) => `Players see ${alias}`,
+  /** A field's two values for a DM: "Status: Alive · Only you: Dead". */
+  bothValues: (label: string, pageWide: string | null, only: string) => (pageWide === null ? `${label}: Only you: ${only}` : `${label}: ${pageWide} · Only you: ${only}`),
+} as const;

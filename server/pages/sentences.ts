@@ -13,14 +13,31 @@ import { SENTENCE_MAX } from "#shared/pages.ts";
  * points around the link with "…" at a cut end. Every sentence a page
  * stores is then charged against its 128 KiB of sentences, its fields'
  * first, then its body's in document order, and a link past what is left
- * keeps as much of its own words as fits, then an empty sentence.
+ * keeps as much of its own words as fits, then an empty sentence. Since
+ * milestone 4c each whole sentence also keeps where the other mentions it
+ * holds sit (`marks`), and a sentence cut to its own words keeps none.
  */
 
 /** A stored sentence, and where the link's own words sit in it, in UTF-16 units. */
 export type Sentence = { sentence: string; at: number; len: number };
 
-/** A link of a body: its handle, its own words, and its whole sentence before the budget is charged. */
-export type BodyLink = { handle: string; words: string; full: Sentence };
+/**
+ * Another mention in a link's sentence, `[handle, at, length]`: where its
+ * text starts in the sentence and how long it is, in UTF-16 units, so the
+ * projection can set it to the title each viewer reads
+ * (docs/design/m4-audiences.md, section 5.11, `sentence_marks`).
+ */
+export type Mark = [string, number, number];
+
+/**
+ * A link of a body: its handle, whether a mention or a page link holds it,
+ * its own words, its whole sentence before the budget is charged, and the
+ * other mentions that sentence holds whole.
+ */
+export type BodyLink = { handle: string; kind: "mention" | "pageLink"; words: string; full: Sentence; marks: Mark[] };
+
+/** Where a sentence's text came from in its block: `text.slice(start, end)`, after `head` units of "…". */
+type Window = { start: number; end: number; head: number };
 
 /** A sentence is joined to its neighbors while it is shorter than this, in code points (section 5.7). */
 export const JOIN_UNDER = 80;
@@ -79,6 +96,11 @@ const SPACE = /\s/;
  * code points around the link.
  */
 export function sentenceOf(text: string, starts: readonly number[], from: number, to: number): Sentence {
+  return sentenceWindow(text, starts, from, to).sentence;
+}
+
+/** `sentenceOf()` with the window of the block's text it kept, from which the other mentions' marks are read. */
+function sentenceWindow(text: string, starts: readonly number[], from: number, to: number): { sentence: Sentence; window: Window } {
   // The sentence holding the link's start, then each sentence up to the one holding its last unit.
   const at = (index: number) => {
     let i = 0;
@@ -108,7 +130,7 @@ export function sentenceOf(text: string, starts: readonly number[], from: number
   let e = endOf(last);
   while (s < from && SPACE.test(text[s]!)) s++;
   while (e > to && SPACE.test(text[e - 1]!)) e--;
-  return cutAround(text, s, e, from, to);
+  return cutWindow(text, s, e, from, to);
 }
 
 /**
@@ -119,9 +141,14 @@ export function sentenceOf(text: string, starts: readonly number[], from: number
  * beyond the link however long its sentence.
  */
 export function cutAround(text: string, s: number, e: number, from: number, to: number): Sentence {
+  return cutWindow(text, s, e, from, to).sentence;
+}
+
+/** `cutAround()` with the window of `text` it kept. */
+function cutWindow(text: string, s: number, e: number, from: number, to: number): { sentence: Sentence; window: Window } {
   const linkFrom = Math.max(s, Math.min(from, e));
   const linkTo = Math.max(linkFrom, Math.min(to, e));
-  if (codePoints(text, s, e, SENTENCE_MAX + 1) <= SENTENCE_MAX) return { sentence: text.slice(s, e), at: linkFrom - s, len: linkTo - linkFrom };
+  if (codePoints(text, s, e, SENTENCE_MAX + 1) <= SENTENCE_MAX) return { sentence: { sentence: text.slice(s, e), at: linkFrom - s, len: linkTo - linkFrom }, window: { start: s, end: e, head: 0 } };
   // Code points kept, and whether each end is cut, which costs one more for its "…".
   const cost = (a: number, b: number, used: number) => used + (a > s ? 1 : 0) + (b < e ? 1 : 0);
   let a = linkFrom;
@@ -145,7 +172,22 @@ export function cutAround(text: string, s: number, e: number, from: number, to: 
   }
   const head = a > s ? ELLIPSIS : "";
   const tail = b < e ? ELLIPSIS : "";
-  return { sentence: head + text.slice(a, b) + tail, at: head.length + (linkFrom - a), len: wordsTo - linkFrom };
+  return { sentence: { sentence: head + text.slice(a, b) + tail, at: head.length + (linkFrom - a), len: wordsTo - linkFrom }, window: { start: a, end: b, head: head.length } };
+}
+
+/**
+ * The marks of the other mentions a sentence's window holds whole, in the
+ * order they stand: a mention cut by the window keeps its stored label as
+ * it stands, a page-wide name, so it needs none. A link of the same handle
+ * as the sentence's own is no other mention.
+ */
+function marksIn(window: Window, own: string, others: ReadonlyArray<{ handle: string; kind: "mention" | "pageLink"; from: number; to: number }>): Mark[] {
+  const marks: Mark[] = [];
+  for (const o of others) {
+    if (o.kind !== "mention" || o.handle === own || o.from < window.start || o.to > window.end || o.to <= o.from) continue;
+    marks.push([o.handle, window.head + (o.from - window.start), o.to - o.from]);
+  }
+  return marks;
 }
 
 /**
@@ -170,23 +212,38 @@ function blockSentences(block: LinkBlock, segment: Segment, seen: Set<string>): 
   if (fresh.length === 0) return [];
   const starts = segment(block.text);
   if (starts.length === 0 || starts[0] !== 0) starts.unshift(0);
-  return fresh.map((link) => ({ handle: link.handle, words: block.text.slice(link.from, link.to), full: sentenceOf(block.text, starts, link.from, link.to) }));
+  return fresh.map((link) => {
+    const { sentence, window } = sentenceWindow(block.text, starts, link.from, link.to);
+    return { handle: link.handle, kind: link.kind, words: block.text.slice(link.from, link.to), full: sentence, marks: marksIn(window, link.handle, block.links) };
+  });
 }
 
 /**
  * A pages field's sentence for each of its targets, "Location: Saltmere"
  * or "Factions: The Gilded Hand, The Tide", each marking its own title and
- * cut to 300 code points around it.
+ * cut to 300 code points around it, with a mark for each other entry it
+ * holds whole when `handles` names the entries, since each entry's text is
+ * a generated label too (docs/design/m4-audiences.md, section 5.11).
  */
-export function fieldSentences(label: string, titles: readonly string[]): Array<{ words: string; full: Sentence }> {
+export function fieldSentences(label: string, titles: readonly string[], handles?: readonly string[]): Array<{ words: string; full: Sentence; marks: Mark[] }> {
   const head = `${label}: `;
   const text = head + titles.join(", ");
+  const entries: Array<{ handle: string; kind: "mention"; from: number; to: number }> = [];
   let at = head.length;
-  return titles.map((title) => {
-    const from = at;
+  for (const [i, title] of titles.entries()) {
+    entries.push({ handle: handles?.[i] ?? "", kind: "mention", from: at, to: at + title.length });
     at += title.length + 2;
-    return { words: title, full: cutAround(text, 0, text.length, from, from + title.length) };
+  }
+  return entries.map((entry, i) => {
+    const { sentence, window } = cutWindow(text, 0, text.length, entry.from, entry.to);
+    const marks = handles === undefined ? [] : marksIn(window, entry.handle, entries.filter((_, j) => j !== i));
+    return { words: titles[i]!, full: sentence, marks };
   });
+}
+
+/** Marks as `jsonb::text` writes them, one space after each comma, so a write counts their bytes as `hoard_page_bytes()` does. */
+export function marksText(marks: readonly Mark[]): string {
+  return `[${marks.map(([handle, at, length]) => `[${JSON.stringify(handle)}, ${at}, ${length}]`).join(", ")}]`;
 }
 
 /**
@@ -197,11 +254,13 @@ export function fieldSentences(label: string, titles: readonly string[]): Array<
  * stored sentence is charged, a fallback's included. Returns the
  * sentences and the bytes left.
  */
-export function chargeSentences(links: ReadonlyArray<{ words: string; full: Sentence }>, left: number): { sentences: Sentence[]; left: number } {
+export function chargeSentences(links: ReadonlyArray<{ words: string; full: Sentence }>, left: number): { sentences: Sentence[]; left: number; whole: boolean[] } {
   const sentences: Sentence[] = [];
+  const kept: boolean[] = [];
   let room = Math.max(0, left);
   for (const link of links) {
     const whole = utf8Bytes(link.full.sentence);
+    kept.push(whole <= room);
     if (whole <= room) {
       sentences.push(link.full);
       room -= whole;
@@ -222,5 +281,5 @@ export function chargeSentences(links: ReadonlyArray<{ words: string; full: Sent
     sentences.push({ sentence: words.slice(0, end), at: 0, len: end });
     room -= bytes;
   }
-  return { sentences, left: room };
+  return { sentences, left: room, whole: kept };
 }

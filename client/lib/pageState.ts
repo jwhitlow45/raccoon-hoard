@@ -1,5 +1,5 @@
 import type { Role } from "#shared/campaigns.ts";
-import { cleanTitle, fieldValue, pageTitleProblem, textFieldProblem, type FieldValue, type LinkMap, type Page, type PageAudience, type PageCover, type PageProperties, type PropertiesInput } from "#shared/pages.ts";
+import { cleanTitle, fieldValue, pageTitleProblem, pageWideFields, textFieldProblem, type FieldValue, type LinkMap, type Page, type PageAudience, type PageCover, type PageProperties, type PropertiesInput } from "#shared/pages.ts";
 import { fieldOf, OTHER_NAMES, type PageType } from "#shared/pageTypes.ts";
 import { wellFormed } from "#shared/wellFormed.ts";
 import { ApiError } from "./api.ts";
@@ -343,8 +343,9 @@ export function asText(value: FieldValue | string | number | null | undefined): 
   return value === null || value === undefined ? "" : String(value);
 }
 
+/** What the server stored as a draft's key reads to a writer: the title the writer reads, and a field's page-wide value, which a field write changes. */
 function serverText(page: Page, key: string): string {
-  return key === TITLE ? page.title : asText(page.fields[key]);
+  return key === TITLE ? page.title : asText(pageWideFields(page)[key]);
 }
 
 /** A draft's text as a write would send it, or the words that keep it from going, or `gone` for a field the type lacks. */
@@ -505,8 +506,8 @@ export function typeChanging(state: PageState): boolean {
 }
 
 /** The page's Other names, or none. */
-export function otherNamesOf(page: Pick<Page, "fields">): string[] {
-  const names = page.fields[OTHER_NAMES];
+export function otherNamesOf(page: Pick<Page, "fields" | "values">): string[] {
+  const names = pageWideFields(page)[OTHER_NAMES];
   return Array.isArray(names) ? names.filter((n): n is string => typeof n === "string") : [];
 }
 
@@ -1107,6 +1108,11 @@ function namesChanged(state: PageState, op: Extract<Op, { kind: "names" | "props
 
 /** `page` with `names` as its Other names. */
 function withNames(page: Page, names: readonly string[]): Page {
+  // A DM's page whose Other names only the DMs read in full keeps the page-wide list beside the true one.
+  if (page.values?.parts.some((p) => p.part === OTHER_NAMES)) {
+    const { [OTHER_NAMES]: _wide, ...wide } = page.values.fields;
+    return { ...page, values: { ...page.values, fields: names.length === 0 ? wide : { ...wide, [OTHER_NAMES]: [...names] } } };
+  }
   const { [OTHER_NAMES]: _old, ...fields } = page.fields;
   return { ...page, fields: names.length === 0 ? fields : { ...fields, [OTHER_NAMES]: [...names] } };
 }

@@ -141,11 +141,16 @@ const pageLink = (link: string) => ({ type: "pageLink", attrs: { link } });
 const paragraph = (...content: unknown[]) => ({ type: "paragraph", content });
 const doc = (...content: unknown[]) => ({ type: "doc", content });
 
-/** A link row of a page as the owner writes it: its part, its handle and its target, with a sentence a save would replace. */
-async function linkRow(campaign: string, source: string, part: string, target: string | null, handle = randomUUID()): Promise<string> {
+/**
+ * A link row of a page as the owner writes it: its part, its handle and its
+ * target, with a sentence a save would replace, and the label its mention
+ * or field entry holds, as every save and milestone 4c's run store one, or
+ * none for a page link's (docs/design/m4-audiences.md, section 5.11).
+ */
+async function linkRow(campaign: string, source: string, part: string, target: string | null, label: string | null = null, handle = randomUUID()): Promise<string> {
   await owner.query(
-    "insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len) values ($1, $2, $3, $4, $5, 'a sentence', 0, 1)",
-    [source, handle, campaign, part, target],
+    "insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, label) values ($1, $2, $3, $4, $5, 'a sentence', 0, 1, $6)",
+    [source, handle, campaign, part, target, label],
   );
   return handle;
 }
@@ -214,7 +219,15 @@ async function richPage(t: Awaited<ReturnType<typeof table>>) {
   const binned = await page(campaign, { title: canary("Binned"), trashedAt: new Date() });
   const gone = await page(campaign, { title: canary("Gone") });
   const source = await page(campaign, { title: canary("Mira Vell") });
-  const h = { kept: await linkRow(campaign, source, "body", kept), binned: await linkRow(campaign, source, "body", binned), hidden: await linkRow(campaign, source, "body", hideout), gone: await linkRow(campaign, source, "body", gone), rowless: randomUUID(), linked: await linkRow(campaign, source, "body", kept), place: await linkRow(campaign, source, "location", hideout) };
+  const h = {
+    kept: await linkRow(campaign, source, "body", kept, "Kept"),
+    binned: await linkRow(campaign, source, "body", binned, "Binned"),
+    hidden: await linkRow(campaign, source, "body", hideout, "the hideout"),
+    gone: await linkRow(campaign, source, "body", gone, "Gone"),
+    rowless: randomUUID(),
+    linked: await linkRow(campaign, source, "body", kept),
+    place: await linkRow(campaign, source, "location", hideout, "The hideout"),
+  };
   // Deleted for good, which leaves the row dead (target null).
   await owner.query("delete from pages where id = $1", [gone]);
   const body = doc(

@@ -2,6 +2,7 @@ import { ApiError } from "./api.ts";
 import { editsChanging, KEPT_TEXT_MAX, keptValue, type CopyDrafts, type CopyProps, type KeptField } from "./deviceStore.ts";
 import { PAGE_REFUSED } from "./linkWords.ts";
 import { keptLabel, keptNames } from "./pageCopy.ts";
+import { pageWideFields } from "#shared/pages.ts";
 import { OTHER_NAMES } from "#shared/pageTypes.ts";
 import { namesEdits, otherNamesOf, parseDraft, supersedeInput, TITLE, unsentDrafts, unsentProperties, withoutKeys, type PageState, type Superseded } from "./pageState.ts";
 import type { PageStore } from "./pageStore.ts";
@@ -116,7 +117,7 @@ export function pagesTitles(store: PageStore, props: CopyProps | null, before: R
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(props?.fields ?? {})) {
     if (!Array.isArray(value)) continue;
-    const stored = state.server?.fields[key];
+    const stored = state.server === null ? undefined : pageWideFields(state.server)[key];
     const texts = new Map(Array.isArray(stored) ? stored.flatMap((e) => (typeof e === "object" && e !== null && "link" in e && "text" in e ? [[String(e.link), String(e.text)] as const] : [])) : []);
     const titles = value.map((entry) => ("link" in entry ? (state.server?.links[entry.link]?.title ?? texts.get(entry.link) ?? null) : store.targetTitle(entry.pageId)));
     const known = titles.filter((t): t is string => t !== null);

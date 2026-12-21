@@ -784,7 +784,7 @@ test("the run reads a properties-only copy under hoard.storage, after a page scr
 });
 
 
-test("a background send that meets link_refused turns those links into plain text in the copy, sends again, and leaves a line for the page's next opening", async () => {
+test("a background send that meets link_refused for a page link turns it into plain text in the copy, sends again, and leaves a line for the page's next opening", async () => {
   const { store, epochs, server, sender } = setUp();
   await epochs.adopt(epochs.ticket(), BREE, S1);
   server.add(P1);
@@ -793,13 +793,18 @@ test("a background send that meets link_refused turns those links into plain tex
   const page = "bbbbbbbb-0000-4000-8000-000000000001";
   const doc: BodyJson = {
     type: "doc",
-    content: [{ type: "paragraph", content: [{ type: "text", text: "Ask " }, { type: "pageMention", attrs: { link: gone, text: "Mira Vell" } }, { type: "text", text: " and " }, { type: "pageMention", attrs: { link: kept, text: "Corin" } }] }],
+    content: [
+      {
+        type: "paragraph",
+        content: [{ type: "text", text: "Ask " }, { type: "text", text: "Mira Vell", marks: [{ type: "pageLink", attrs: { link: gone } }] }, { type: "text", text: " and " }, { type: "pageMention", attrs: { link: kept, text: "Corin" } }],
+      },
+    ],
   };
   server.refused.add(gone);
   await keep(store, epochs, P1, edits({ pending: { baseRev: 0, saveId: SAVE_A, doc, newLinks: { [gone]: page, [kept]: page } } }));
   await sender.run();
   const savedDoc = JSON.stringify(server.stored.get(P1));
-  assert.ok(savedDoc.includes('"text":"Ask Mira Vell and "') && !savedDoc.includes(gone), "the refused mention went as its text, joined with the text around it");
+  assert.ok(savedDoc.includes('"text":"Ask Mira Vell and "') && !savedDoc.includes(gone), "the refused page link went as its text, joined with the text around it");
   assert.ok(savedDoc.includes(kept), "the other link stayed");
   const saves = server.sent.filter((s) => s.startsWith("save"));
   assert.equal(saves.length, 2, "refused once, then sent again");
@@ -807,6 +812,24 @@ test("a background send that meets link_refused turns those links into plain tex
   const left = store.copies(BREE);
   assert.deepEqual(left.map((c) => c.edits.lines), [["Mira Vell isn't available, so its link became plain text."]], "the copy stays only for its line");
   assert.equal(left[0]?.edits.body, null);
+});
+
+test("a background send that meets link_refused for a mention keeps it a mention, and the copy waits marked for the DM, never turned into text (D-261206-46)", async () => {
+  const { store, epochs, server, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  const gone = "aaaaaaaa-0000-4000-8000-000000000004";
+  const page = "bbbbbbbb-0000-4000-8000-000000000004";
+  const doc: BodyJson = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Ask " }, { type: "pageMention", attrs: { link: gone, text: "Mira Vell" } }] }] };
+  server.refused.add(gone);
+  await keep(store, epochs, P1, edits({ pending: { baseRev: 0, saveId: SAVE_A, doc, newLinks: { [gone]: page } } }));
+  await sender.run();
+  assert.equal(server.sent.filter((s) => s.startsWith("save")).length, 1, "sent once, and not again by itself");
+  assert.equal(server.stored.get(P1), undefined, "nothing stored");
+  const [left] = store.copies(BREE);
+  assert.equal(left?.edits.stuck, "refused", "the copy waits, marked");
+  assert.ok(JSON.stringify(left?.edits.body).includes('"type":"pageMention"') && JSON.stringify(left?.edits.body).includes(gone), "the mention stays a mention");
+  assert.deepEqual(left?.edits.lines, [], "no line says it became text");
 });
 
 test("a server that answers link_refused without end gets 5 sends of the body, then the copy waits as refused", async () => {

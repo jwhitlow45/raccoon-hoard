@@ -174,6 +174,9 @@ describe("the change from milestone 3 (D-261206-9)", () => {
       await link(two, twos[1]!, twos[0]!);
       // The departed Player leaves as a route would, through the trigger that records a departure.
       await owner.query("delete from campaign_members where campaign_id = $1 and account_id = $2", [one, departed]);
+      // Each page counts its bytes as milestone 3 stored them, as its saves would have, so milestone 4c's recount
+      // (db/schema.sql's label run) finds nothing to move and every budget row reads as before.
+      await owner.query("update pages set text_bytes = hoard_page_bytes(id)");
 
       const scopes: Scope[] = [];
       for (const accountId of [dm1, dm2, p1, p2, viewer, departed, dm3]) {

@@ -1974,6 +1974,9 @@ describe("the body without the editor", () => {
     const mira = await newPage(dm, campaign.id, "person", "Mira Vell");
     await pageRoute(dm, `/api/campaigns/${campaign.id}/pages/${mira.id}/properties`, { fields: { status: "dead" } });
     const image = await uploadedImage(dm, campaign.id, made.id);
+    // The dead mention's row, its target gone and its label kept, as milestone 4c's run or a target deleted for good leaves
+    // one: a mention with no row is refused, since a mention's words are the server's label (docs/design/m4-audiences.md, section 5.11).
+    await db.query("insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, label) values ($1, $2, $3, 'body', null, 'Corin', 0, 5, 'Corin')", [made.id, LINKED.deadMention, campaign.id]);
     await pageRoute(dm, `/api/campaigns/${campaign.id}/pages/${made.id}/body`, { baseRev: 0, saveId: "e0e0e0e0-0000-4000-8000-000000000001", doc: everyShapeWith(image), newLinks: { [LINKED.mention]: mira.id, [LINKED.pageLink]: mira.id, [LINKED.inner]: mira.id } });
     const path = `/c/${campaign.id}/pages/${made.id}`;
     const context = await newContext(LAPTOP, dm);

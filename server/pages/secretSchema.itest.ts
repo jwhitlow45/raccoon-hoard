@@ -3,7 +3,8 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { describe, test } from "node:test";
 import pg from "pg";
-import { checkBody, type BodyJson } from "#shared/editor/check.ts";
+import { checkBody, checkDocument, type BodyJson } from "#shared/editor/check.ts";
+import { spliceDocument } from "#shared/editor/secrets.ts";
 import { PropertiesBody } from "#shared/pages.ts";
 import { HttpError } from "../auth/http.ts";
 import { SlowLimits } from "../auth/ratelimit.ts";
@@ -23,11 +24,13 @@ import { setProperties, type PageDeps } from "./pages.ts";
  * columns and keys, `hoard_page_bytes()` counting what 4c adds, with the
  * hooks milestone 4b's notes leave for 4c: a use inside a secret and a true
  * cover (docs/design/m4b-images.md and docs/design/m4b-covers.md, section
- * 11). On milestone 4b's database the run changes no stored row and no
- * count, so the free-disk stop's estimates still match what a write stores,
- * and every member reads what they read before. The label fill, the dead
- * rows and the recount are commit 3's (the note's As built). Rows are made
- * as the owner, past the policies, so each refusal here is the table's own.
+ * 11). On milestone 4b's database, and on one of 4c's first commits, the
+ * label run (commit 3) labels each row from its own body, gives each
+ * rowless mention a dead row, clears every detached row's label and counts
+ * every page again, once, so the free-disk stop's estimates still match
+ * what a write stores, and every member reads what they read before. Rows
+ * are made as the owner, past the policies, so each refusal here is the
+ * table's own.
  */
 
 const FOREIGN_KEY = "23503";
@@ -443,7 +446,7 @@ describe("milestone 4b's database under milestone 4c's schema", () => {
   const paragraph = (...content: unknown[]) => ({ type: "paragraph", content });
   const rollback = new Error("roll back");
 
-  test("keeps every stored row and count as milestone 4b left them, so with the disk short a save and a properties write are refused exactly when they grow their page (M4C1-ASTRA-01, M4C1-OPUS-3)", async () => {
+  test("the label run labels every attached row from its own body, gives each rowless mention a dead row, leaves a text past 200 code points alone, counts every page again, and runs once (M4C1-OPUS-2, OPUS-35, M4-SEC-16)", async () => {
     const db = await scratchDatabase();
     const owner = ownerPool(db.url);
     let app: pg.Pool | undefined;
@@ -458,37 +461,74 @@ describe("milestone 4b's database under milestone 4c's schema", () => {
         await insertPage(owner, { campaign: w.campaign, createdBy: w.dm, title: "Old Harbor", type: "place" }),
         await insertPage(owner, { campaign: w.campaign, createdBy: w.dm, title: "Saltmere", type: "place" }),
       ];
-      // Every row commit 3's fill will label: an attached mention, a pages field's entry and a detached row, beside a
-      // mention with no row, milestone 3's dead link, which the fill will give one.
+      // An attached mention, a pages field's entry and a detached row, beside a mention with no row, milestone 3's dead
+      // link, which the run gives a row.
       const [handle, rowless, entry, detached] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
       const words = (text: string) => paragraph({ type: "text", text });
       const body = (last: string) => ({ type: "doc", content: [paragraph(mention(handle, "Mira Vell"), { type: "text", text: " met " }, mention(rowless, "Old Bram")), words(last)] });
       const source = await insertPage(owner, { campaign: w.campaign, createdBy: w.dm, title: "Ledger", body: body("a") });
       await owner.query(`insert into page_fields (campaign_id, page_id, key, value) values ($1, $2, 'location', $3)`, [w.campaign, source, JSON.stringify([{ link: entry, text: "The Docks" }])]);
-      const link = (id: string, part: string, target: string, detachedAt: Date | null) =>
+      const link = (page: string, id: string, part: string, target: string, detachedAt: Date | null) =>
         owner.query("insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, detached_at) values ($1, $2, $3, $4, $5, 'Mira Vell met Old Bram.', 0, 9, $6)", [
-          source,
+          page,
           id,
           w.campaign,
           part,
           target,
           detachedAt,
         ]);
-      await link(handle, "body", mira, null);
-      await link(entry, "location", docks, null);
-      await link(detached, "body", harbor, new Date());
+      await link(source, handle, "body", mira, null);
+      await link(source, entry, "location", docks, null);
+      await link(source, detached, "body", harbor, new Date());
+      // Text no save stores: past 200 code points, attached and rowless, empty, and words with spaces and a character
+      // past the Basic Multilingual Plane around them, which a dead row's sentence counts in UTF-16 units.
+      const [long, longRowless, empty, dragon] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+      const tooLong = "é".repeat(201);
+      const odd = await insertPage(owner, {
+        campaign: w.campaign,
+        createdBy: w.dm,
+        title: "Odd",
+        type: "lore",
+        body: { type: "doc", content: [paragraph(mention(long, tooLong), mention(longRowless, tooLong), mention(empty, ""), mention(dragon, " Bram \u{1F409} "))] },
+      });
+      await link(odd, long, "body", mira, null);
       await owner.query("update pages set text_bytes = hoard_page_bytes(id) where campaign_id = $1", [w.campaign]);
       const stored = async () => ({
         pages: (await owner.query("select id, text_bytes from pages where campaign_id = $1 order by id", [w.campaign])).rows,
         budgets: (await owner.query("select owner_id, bytes from page_bytes where campaign_id = $1 order by owner_id nulls first", [w.campaign])).rows,
-        links: (await owner.query("select id, source_part, target_page_id, sentence, sentence_at, sentence_len, detached_at from page_links where campaign_id = $1 order by id", [w.campaign])).rows,
+        links: (
+          await owner.query(
+            "select source_page_id, id, source_part, source_secret, target_page_id, sentence, sentence_at, sentence_len, label, sentence_marks, detached_at from page_links where campaign_id = $1 order by source_page_id, id",
+            [w.campaign],
+          )
+        ).rows,
       });
-      const before = await stored();
 
       await runSchemaOn(owner, TEST_APP_ROLE);
-      assert.deepEqual(await stored(), before, "no new row, no row changed and no count moved");
-      assert.equal((await owner.query("select count(*)::int as n from page_links where label is not null or sentence_marks is not null")).rows[0].n, 0, "and no label");
-      assert.equal((await owner.query("select count(*)::int as n from pages where text_bytes <> hoard_page_bytes(id)")).rows[0].n, 0, "every page counts by the new rule what it stored");
+      const after = await stored();
+      const row = (id: string) => after.links.find((l: { id: string }) => l.id === id) as Record<string, unknown> | undefined;
+      assert.equal(row(handle)?.label, "Mira Vell", "an attached mention's row takes its stored text");
+      assert.equal(row(entry)?.label, "The Docks", "a pages field's row takes its entry's");
+      assert.equal(row(detached)?.label, null, "a detached row takes none");
+      assert.deepEqual(
+        [row(rowless)?.target_page_id, row(rowless)?.source_part, row(rowless)?.source_secret, row(rowless)?.sentence, row(rowless)?.sentence_at, row(rowless)?.sentence_len, row(rowless)?.label, row(rowless)?.detached_at],
+        [null, "body", null, "Old Bram", 0, 8, "Old Bram", null],
+        "a rowless mention gets a dead row of its own words",
+      );
+      assert.equal(row(long)?.label, null, "a stored text past 200 code points sets no label");
+      assert.equal(row(longRowless), undefined, "and makes no dead row");
+      assert.equal(row(empty), undefined, "nor does an empty one");
+      assert.deepEqual([row(dragon)?.sentence, row(dragon)?.sentence_len, row(dragon)?.label], ["Bram \u{1F409}", 7, " Bram \u{1F409} "], "a dead row's sentence is its words trimmed, counted in UTF-16 units");
+      assert.equal((await owner.query("select count(*)::int as n from pages where text_bytes <> hoard_page_bytes(id)")).rows[0].n, 0, "every page counts its labels and dead rows");
+      const total = (await owner.query<{ n: string }>("select sum(text_bytes)::text as n from pages where campaign_id = $1 and owner_id is null", [w.campaign])).rows[0]!.n;
+      assert.equal(String(after.budgets[0]?.bytes), total, "the DMs' budget moved with them");
+      assert.equal((await owner.query("select labels_set from server_facts")).rows[0].labels_set, true);
+      // The run is keyed on its mark: a second one finds it and changes nothing, labels a save cleared included.
+      await owner.query("update page_links set label = null where id = $1", [entry]);
+      await runSchemaOn(owner, TEST_APP_ROLE);
+      assert.equal((await owner.query("select label from page_links where id = $1", [entry])).rows[0].label, null);
+      await owner.query("update page_links set label = 'The Docks' where id = $1", [entry]);
+      assert.deepEqual(await stored(), after, "no row changed and no count moved");
 
       const actor = { account: w.dm, campaign: w.campaign };
       const deps = (free: boolean): PageDeps => ({
@@ -505,28 +545,28 @@ describe("milestone 4b's database under milestone 4c's schema", () => {
         await saveBody(tx, d, actor, source, { baseRev, saveId: randomUUID(), body: doc.doc as BodyJson, secrets: [], newLinks: {}, deleted: [] });
       };
       const place = (target: string): Write => (tx, d) => setProperties(tx, d, actor, source, PropertiesBody.parse({ fields: { location: [{ pageId: target }] } }));
-      // A save and a properties write first build each row's sentence as the app builds it, so each write below changes
-      // only what it names.
+      // A save and a properties write first build each row's sentence and marks as the app builds them, so each write
+      // below changes only what it names. The dead row the run made lets the page save (OPUS-35).
       await withScope(app, actor, (tx) => save("a")(tx, deps(true)));
       await withScope(app, actor, (tx) => place(docks)(tx, deps(true)));
       const writes: Array<[string, Write, boolean]> = [
         ["a save that adds a letter", save("ab"), true],
         ["a save that changes it", save("b"), false],
-        ["a pages field moved to a longer title, its stored row replaced", place(harbor), true],
+        ["a pages field moved to a longer title, its stored row and label replaced", place(harbor), true],
         ["one moved to a shorter title", place(saltmere), false],
       ];
       for (const [label, write, grows] of writes) {
         // What the write would store with the disk free, rolled back, then how it ends with the disk short.
         const counted = await textBytes(owner);
-        let after = counted;
+        let written = counted;
         await withScope(app, actor, async (tx) => {
           await write(tx, deps(true));
-          after = await textBytes(tx);
+          written = await textBytes(tx);
           throw rollback;
         }).catch((err: unknown) => {
           if (err !== rollback) throw err;
         });
-        assert.equal(after > counted, grows, `${label} ${grows ? "grows" : "keeps or shrinks"} the page`);
+        assert.equal(written > counted, grows, `${label} ${grows ? "grows" : "keeps or shrinks"} the page`);
         const answer: string | null = await withScope(app, actor, (tx) => write(tx, deps(false))).then(
           () => null,
           (err: unknown) => {
@@ -535,8 +575,102 @@ describe("milestone 4b's database under milestone 4c's schema", () => {
           },
         );
         assert.equal(answer, grows ? "storage_full" : null, label);
-        assert.equal(await textBytes(owner), grows ? counted : after, `${label} stores what it counts`);
+        assert.equal(await textBytes(owner), grows ? counted : written, `${label} stores what it counts`);
       }
+      assert.equal((await owner.query("select count(*)::int as n from pages where text_bytes <> hoard_page_bytes(id)")).rows[0].n, 0);
+    } finally {
+      await app?.end();
+      await owner.end();
+      await db.drop();
+    }
+  });
+
+  test("on a database of milestone 4c's first commits, the run sets a row's label from the body its own secret names, gives a rowless handle the public body's dead row or else its first secret's, clears every detached row's label, and records a total past its budget as it is (M4C1-OPUS-9, M4C1-OPUS-11, M4C1-OPUS-12)", async () => {
+    const db = await scratchDatabase();
+    const owner = ownerPool(db.url);
+    let app: pg.Pool | undefined;
+    try {
+      await runSchemaOn(owner, TEST_APP_ROLE);
+      await login(db.url);
+      // Commits 1 and 2 stored secrets and labels with no mark of the run, and round 1 gave detached rows titles.
+      await owner.query("alter table server_facts drop column labels_set");
+      app = testPool({ connectionString: db.url, max: 2 });
+      const w = await world(owner);
+      const mira = await insertPage(owner, { campaign: w.campaign, createdBy: w.dm, title: "Mira Vell" });
+      const harbor = await insertPage(owner, { campaign: w.campaign, createdBy: w.dm, title: "Old Harbor", type: "place" });
+      const [x, a, y, z, v, d, e] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+      const doc = (...content: unknown[]) => ({ type: "doc", content });
+      const publicBody = doc(paragraph(mention(x, "Public words"), mention(a, "Mira public"), mention(z, "Zed"), mention(e, "Mira Vell")));
+      const page = await insertPage(owner, { campaign: w.campaign, createdBy: w.dm, title: "Ledger", body: publicBody });
+      const [s1, s2] = [randomUUID(), randomUUID()];
+      await insertSecret(owner, { campaign: w.campaign, page, id: s1, at: 1, body: doc(paragraph(mention(x, "Secret words"), mention(a, "Mira secret"), mention(y, "Why one"), mention(v, "Vee"))) });
+      await insertSecret(owner, { campaign: w.campaign, page, id: s2, at: 0, body: doc(paragraph(mention(y, "Why two"), mention(z, "Zed secret"))) });
+      const link = (id: string, secret: string | null, target: string, label: string | null, detachedAt: Date | null) =>
+        owner.query(
+          "insert into page_links (source_page_id, id, campaign_id, source_part, source_secret, target_page_id, sentence, sentence_at, sentence_len, label, detached_at) values ($1, $2, $3, 'body', $4, $5, 'Words.', 0, 5, $6, $7)",
+          [page, id, w.campaign, secret, target, label, detachedAt],
+        );
+      await link(x, s1, mira, null, null);
+      await link(a, null, mira, null, null);
+      await link(e, null, mira, "Stale", null);
+      await link(d, null, harbor, "Old Harbor", new Date());
+      // Rows seeded past the app count nothing yet, so the DMs' total may have no row before the run.
+      const budgetBefore = (await owner.query<{ bytes: string }>("select bytes::text from page_bytes where campaign_id = $1 and owner_id is null", [w.campaign])).rows[0]?.bytes ?? "0";
+
+      await runSchemaOn(owner, TEST_APP_ROLE);
+      const rows = (await owner.query<{ id: string; source_secret: string | null; target_page_id: string | null; label: string | null; sentence: string; detached_at: Date | null }>(
+        "select id, source_secret, target_page_id, label, sentence, detached_at from page_links where source_page_id = $1",
+        [page],
+      )).rows;
+      const of = (id: string) => rows.find((r) => r.id === id);
+      assert.equal(of(x)?.label, "Secret words", "a row of a secret takes that secret's text, never the public body's");
+      assert.equal(of(a)?.label, "Mira public", "a row of the public body takes the public body's, never a secret's");
+      assert.equal(of(e)?.label, "Mira Vell", "a label stored before the run is set again from its body");
+      assert.equal(of(d)?.label, null, "a detached row's label, round 1's title, is cleared");
+      assert.deepEqual([of(z)?.source_secret, of(z)?.label, of(z)?.target_page_id], [null, "Zed", null], "a rowless handle the public body holds gets the public body's dead row");
+      assert.deepEqual([of(y)?.source_secret, of(y)?.label, of(y)?.sentence], [s2, "Why two", "Why two"], "one held by two secrets, the first in document order's");
+      assert.deepEqual([of(v)?.source_secret, of(v)?.label], [s1, "Vee"], "one held by one secret, that secret's");
+      assert.equal(rows.length, 7);
+      assert.equal((await owner.query("select count(*)::int as n from pages where text_bytes <> hoard_page_bytes(id)")).rows[0].n, 0, "every page counted again");
+      const total = (await owner.query<{ n: string }>("select sum(text_bytes)::text as n from pages where campaign_id = $1 and owner_id is null", [w.campaign])).rows[0]!.n;
+      const budget = (await owner.query<{ bytes: string }>("select bytes::text from page_bytes where campaign_id = $1 and owner_id is null", [w.campaign])).rows[0]!.bytes;
+      assert.equal(budget, total);
+      assert.ok(Number(budget) > Number(budgetBefore), "the labels and dead rows grew the DMs' total");
+
+      // The dead rows the run made let the page save (OPUS-35), each mention keeping its row.
+      const actor = { account: w.dm, campaign: w.campaign };
+      const deps = (max: number): PageDeps => ({
+        limits: new SlowLimits(app!),
+        config: { PAGES_PER_CAMPAIGN: 100, PAGES_PER_PLAYER: 100, NEW_PAGES_PER_DAY: 500, PAGE_BYTES_DMS: max, PAGE_BYTES_PER_PLAYER: 1_000_000 },
+        disk: new FreeDisk(undefined, async () => ({ bavail: 1n << 40n, bsize: 1n })),
+      });
+      const secrets = (await owner.query<{ id: string; at: number; body: BodyJson }>("select id, at, body from page_secrets where page_id = $1 order by at, place", [page])).rows;
+      const sent = checkDocument(spliceDocument(doc(paragraph(mention(a, "Mira public"), mention(z, "Zed"), mention(e, "Mira Vell"))), secrets.map((s) => ({ ...s, updatedAt: "" }))));
+      assert.ok(sent.ok, JSON.stringify(sent));
+      await withScope(app, actor, (tx) => saveBody(tx, deps(1_000_000), actor, page, { baseRev: 0, saveId: randomUUID(), body: sent.body, secrets: sent.secrets, newLinks: {}, deleted: [] }));
+      const saved = (await owner.query<{ id: string; label: string | null; detached: boolean }>("select id, label, detached_at is not null as detached from page_links where source_page_id = $1", [page])).rows;
+      assert.deepEqual(
+        new Map(saved.map((r) => [r.id, [r.label, r.detached]])),
+        new Map([
+          [x, ["Secret words", false]],
+          [a, ["Mira public", false]],
+          [e, ["Mira Vell", false]],
+          [d, [null, true]],
+          [z, ["Zed", false]],
+          [y, ["Why two", false]],
+          [v, ["Vee", false]],
+        ]),
+      );
+      // With the DMs' budget below the total the run recorded, as on a full campaign, a write that grows a page is
+      // refused and one that shrinks it goes in (M4-SEC-16).
+      const status = (value: string, max: number) => withScope(app!, actor, (tx) => setProperties(tx, deps(max), actor, mira, PropertiesBody.parse({ fields: { status: value } })));
+      await status("alive", 1_000_000);
+      const now = Number((await owner.query<{ bytes: string }>("select bytes::text from page_bytes where campaign_id = $1 and owner_id is null", [w.campaign])).rows[0]!.bytes);
+      await status("missing", now - 1).then(
+        () => assert.fail("a growing write went in past the budget"),
+        (err: unknown) => assert.equal((err as HttpError).code, "page_space"),
+      );
+      await status("dead", now - 1);
     } finally {
       await app?.end();
       await owner.end();

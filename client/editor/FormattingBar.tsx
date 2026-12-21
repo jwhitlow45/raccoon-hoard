@@ -406,12 +406,18 @@ function LinkRow({ editor, href, handle, links, editing, close, edit }: { editor
     );
   }
 
-  /** Links the selection, or the page's title typed at the cursor, to the page with a new handle (section 5.7). */
+  /**
+   * Links the selection, or the page's name typed at the cursor, to the
+   * page with a new handle (section 5.7). The name typed is the row's
+   * page-wide one, never a real name only the DMs read, since a page
+   * link's text stays as typed for every reader of the page
+   * (docs/design/m4-audiences.md, section 5.11).
+   */
   const linkPage = (page: MatchRow) => {
     if (links === null || creating.current !== null) return;
     const link = crypto.randomUUID();
     links.view.made(link, page.id, { pageId: page.id, title: page.title, type: page.type, status: page.status });
-    const done = editor.state.selection.empty && !editor.isActive("link") && !editor.isActive("pageLink") ? insertLinkedPage(editor, page.title, link) : editor.chain().focus().extendMarkRange(editor.isActive("link") ? "link" : "pageLink").setMark("pageLink", { link }).run();
+    const done = editor.state.selection.empty && !editor.isActive("link") && !editor.isActive("pageLink") ? insertLinkedPage(editor, page.text, link) : editor.chain().focus().extendMarkRange(editor.isActive("link") ? "link" : "pageLink").setMark("pageLink", { link }).run();
     if (done) close();
   };
   /**
@@ -436,7 +442,7 @@ function LinkRow({ editor, href, handle, links, editing, close, edit }: { editor
         rememberType(type);
         const still = alive.current && creating.current === asked && textRef.current === asked.text && editor.state.doc === asked.doc && editor.state.selection.eq(asked.selection) && menu !== null && menu.take(turn);
         settle();
-        if (still) linkPage({ id: page.id, title: page.title, type: page.type, status: null, name: null, cover: null });
+        if (still) linkPage({ id: page.id, title: page.title, type: page.type, status: null, name: null, text: page.title, cover: null });
       },
       (err: unknown) => {
         settle();

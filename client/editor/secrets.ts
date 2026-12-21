@@ -129,10 +129,12 @@ export type Returned = { ids: Map<string, string>; renewed: Map<string, string> 
  * old ID in `deleted`, so each comes back in `tr` as its own **Undo**
  * brings it back: a new secret, only you, under a new ID from `fresh`, its
  * links under new handles, which the editor names with their targets for
- * the next save's `newLinks`. Null when none came back. Each replaces its
- * own node, the same size, so the places of the others hold.
+ * the next save's `newLinks`. Null when none came back. A mention whose
+ * target the editor cannot name comes back as its text
+ * (`deadMentionsAsText()`), which changes its secret's size, so each
+ * place is mapped through the replacements before it.
  */
-export function renewReturnedSecrets(transactions: readonly Transaction[], before: EditorState, tr: Transaction, fresh: () => string): Returned | null {
+export function renewReturnedSecrets(transactions: readonly Transaction[], before: EditorState, tr: Transaction, fresh: () => string, known: (handle: string, secret: string) => boolean = () => true): Returned | null {
   if (!transactions.some((t) => t.docChanged && isHistoryTransaction(t))) return null;
   const had = new Set(secretsIn(before.doc));
   const back: Array<{ node: ProseMirrorNode; pos: number }> = [];
@@ -142,11 +144,16 @@ export function renewReturnedSecrets(transactions: readonly Transaction[], befor
   if (back.length === 0) return null;
   const ids = new Map<string, string>();
   const renewed = new Map<string, string>();
+  const start = tr.steps.length;
   for (const { node, pos } of back) {
-    const content = renewLinks((node.content.toJSON() as unknown[] | null) ?? [], renewed, fresh) as unknown[];
+    const old = String(node.attrs.id);
+    const mine = new Map<string, string>();
+    const content = deadMentionsAsText(renewLinks((node.content.toJSON() as unknown[] | null) ?? [], mine, fresh), mine, (handle) => known(handle, old)) as unknown[];
+    for (const [from, to] of mine) renewed.set(from, to);
     const id = fresh();
     ids.set(String(node.attrs.id), id);
-    tr.replaceWith(pos, pos + node.nodeSize, node.type.create({ id }, Fragment.fromJSON(node.type.schema, content)));
+    const mapping = tr.mapping.slice(start);
+    tr.replaceWith(mapping.map(pos), mapping.map(pos + node.nodeSize), node.type.create({ id }, Fragment.fromJSON(node.type.schema, content)));
   }
   return { ids, renewed };
 }
@@ -174,6 +181,11 @@ export class DeletedLinks<T> {
    * page's map while no save has dropped it, or the one its deletion kept.
    * A handle with neither stays the dead link it was.
    */
+  /** Whether the deletion of the secret `id` recorded where its link `handle` pointed. */
+  knows(id: string, handle: string): boolean {
+    return this.#bySecret.get(id)?.has(handle) === true;
+  }
+
   targets(back: Returned, current: (handle: string) => T | null): Array<[string, T]> {
     const kept = [...back.ids.keys()].flatMap((id) => {
       const targets = this.#bySecret.get(id);
@@ -196,6 +208,13 @@ export type SecretHooks = {
   returned?: (back: Returned) => void;
   /** A new random ID, for a secret brought back and its handles. */
   fresh?: () => string;
+  /**
+   * Whether the editor can name the target of a link a secret brought back
+   * held, by its old handle and the secret's old ID: one it cannot comes
+   * back as text, since a mention with a new handle and no target is no
+   * link the server takes (docs/design/m4-audiences.md, section 5.11).
+   */
+  known?: (handle: string, secret: string) => boolean;
 };
 
 /** Whether a step takes a secret away, rather than only holding one twice: one the rule refuses unless it is **Delete secret** or an undo that puts it back. */
@@ -226,7 +245,7 @@ export function secretRulesPlugin(hooks: SecretHooks = {}): Plugin {
     appendTransaction: (transactions, before, after) => {
       const kept = keepUndoneSecrets(transactions, before, after);
       const tr = kept ?? after.tr;
-      const renewed = renewReturnedSecrets(transactions, before, tr, fresh);
+      const renewed = renewReturnedSecrets(transactions, before, tr, fresh, hooks.known);
       if (renewed !== null) hooks.returned?.(renewed);
       return kept !== null || renewed !== null ? tr : null;
     },
@@ -234,13 +253,13 @@ export function secretRulesPlugin(hooks: SecretHooks = {}): Plugin {
 }
 
 /** The editor's rule for secrets (`secretRulesPlugin()`), with what the page says and does beside it. */
-export const SecretRules = Extension.create<{ refused: () => void; returned: (back: Returned) => void }>({
+export const SecretRules = Extension.create<{ refused: () => void; returned: (back: Returned) => void; known: (handle: string, secret: string) => boolean }>({
   name: "hoardSecretRules",
   addOptions() {
-    return { refused: () => undefined, returned: () => undefined };
+    return { refused: () => undefined, returned: () => undefined, known: () => true };
   },
   addProseMirrorPlugins() {
-    return [secretRulesPlugin({ refused: () => this.options.refused(), returned: (back) => this.options.returned(back) })];
+    return [secretRulesPlugin({ refused: () => this.options.refused(), returned: (back) => this.options.returned(back), known: (handle, secret) => this.options.known(handle, secret) })];
   },
 });
 
@@ -375,10 +394,10 @@ export function runDeleteSecret(state: EditorState, id: string, record: (removed
  * `renewed`, old to new, so each is a new link whose target the next save
  * sends in `newLinks`, as a paste's are. Null when the page holds 100.
  */
-export function restoreSecret(state: EditorState, removed: RemovedSecret, id: string, fresh: () => string = () => crypto.randomUUID()): { tr: Transaction; renewed: Map<string, string> } | null {
+export function restoreSecret(state: EditorState, removed: RemovedSecret, id: string, fresh: () => string = () => crypto.randomUUID(), known: (old: string) => boolean = () => true): { tr: Transaction; renewed: Map<string, string> } | null {
   if (!roomForSecret(state.doc)) return null;
   const renewed = new Map<string, string>();
-  const content = renewLinks(removed.content, renewed, fresh) as unknown[];
+  const content = deadMentionsAsText(renewLinks(removed.content, renewed, fresh), renewed, known) as unknown[];
   const node = secretType(state.schema).create({ id }, Fragment.fromJSON(state.schema, content));
   const pos = before(state.doc, removed.index);
   const tr = state.tr.insert(pos, node).scrollIntoView();
@@ -387,6 +406,35 @@ export function restoreSecret(state: EditorState, removed: RemovedSecret, id: st
 
 function isPlain(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * JSON whose renewed mentions the editor cannot name a target for turned
+ * into text, as a paste turns a mention of a page it cannot name: a new
+ * handle with no target and no row is no link the server takes, so a
+ * mention under one would hold the save (docs/design/m4-audiences.md,
+ * section 5.11, D-261206-46). Each keeps its words and its other marks. A
+ * page link under such a handle stays, since a save keeps a page link with
+ * no row as the dead link it was. `renewed` maps old handles to new.
+ */
+export function deadMentionsAsText(value: unknown, renewed: ReadonlyMap<string, string>, known: (old: string) => boolean): unknown {
+  const dead = new Set([...renewed].filter(([old]) => !known(old)).map(([, handle]) => handle));
+  if (dead.size === 0) return value;
+  const walk = (item: unknown): unknown => {
+    if (Array.isArray(item)) {
+      return item.flatMap((child) => {
+        if (isPlain(child) && child.type === "pageMention" && isPlain(child.attrs) && typeof child.attrs.link === "string" && dead.has(child.attrs.link)) {
+          const text = typeof child.attrs.text === "string" ? child.attrs.text : "";
+          if (text === "") return [];
+          return [Array.isArray(child.marks) && child.marks.length > 0 ? { type: "text", text, marks: child.marks } : { type: "text", text }];
+        }
+        return [walk(child)];
+      });
+    }
+    if (!isPlain(item)) return item;
+    return Object.fromEntries(Object.entries(item).map(([key, child]) => [key, key === "attrs" ? child : walk(child)]));
+  };
+  return walk(value);
 }
 
 /** The link handles a secret's blocks hold, each once, in order: what **Undo** must name again once a save forgot them. */

@@ -15,7 +15,7 @@ import { IMAGE_WORDS } from "../lib/imageWords.ts";
 import { imagesIn, placeAt, placeAtCursor, type AddingPlace } from "./imageAdding.ts";
 import { PastedImages, takeMarkers, type PastedPlace } from "./pastedImages.ts";
 import type { ShownTarget } from "./linkView.ts";
-import { CHECKING, renewLinks, takesSecret } from "./secrets.ts";
+import { CHECKING, deadMentionsAsText, renewLinks, takesSecret } from "./secrets.ts";
 
 /*
  * What the editor does on this side beyond the schema
@@ -454,7 +454,8 @@ export function renewDropped(slice: Slice, links: DropLinks, schema: Schema, fre
   if (slice.size === 0) return slice;
   const json = slice.toJSON() as { content: unknown[]; openStart?: number; openEnd?: number };
   const renewed = new Map<string, string>();
-  const content = renewLinks(json.content, renewed, fresh);
+  // A mention the editor cannot name a target for drops as text, since its new handle would hold the save.
+  const content = deadMentionsAsText(renewLinks(json.content, renewed, fresh), renewed, (old) => links.pageOf(old) !== null);
   if (renewed.size === 0) return slice;
   for (const [old, handle] of renewed) {
     const pageId = links.pageOf(old);

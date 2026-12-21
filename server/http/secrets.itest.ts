@@ -411,7 +411,9 @@ describe("saving secrets", () => {
     const keptHandles = Array.from({ length: 300 }, () => randomUUID());
     const keptSecret = randomUUID();
     const mentions = (handles: string[]) => ({ type: "paragraph", content: handles.map((h) => mention(h, "M")) });
-    assert.equal((await save(dm, campaign, linked.id, newSave(0, doc(paragraph("a"), secret(keptSecret, mentions(keptHandles)))))).statusCode, 200);
+    // The kept ones are dead page links, which hold their handles with no row, as a mention with no row cannot (M4C1-OPUS-8).
+    const deadLinks = (handles: string[]) => ({ type: "paragraph", content: handles.map((h) => ({ type: "text", text: "M", marks: [{ type: "pageLink", attrs: { link: h } }] })) });
+    assert.equal((await save(dm, campaign, linked.id, newSave(0, doc(paragraph("a"), secret(keptSecret, deadLinks(keptHandles)))))).statusCode, 200);
     const sentHandles = Array.from({ length: 201 }, () => randomUUID());
     const handles = await save(dm, campaign, linked.id, newSave(1, doc(paragraph("a"), secret(randomUUID(), mentions(sentHandles))), { newLinks: Object.fromEntries(sentHandles.map((h) => [h, targetPage.id])) }));
     assert.deepEqual([handles.statusCode, handles.json()], [400, { error: "invalid_body", field: "doc" }]);
@@ -755,20 +757,24 @@ describe("a page's 128 KiB of sentences", () => {
   test("a save charges the public body's sentences before its secrets', so secrets that fill the allowance leave a public sentence after them whole, and the page keeps within 128 KiB", async () => {
     const { dm, bree, campaign } = await table();
     const page = await insertPage(owner, { campaign, audience: "party", body: doc(paragraph("p")) });
-    const target = await insertPage(owner, { campaign, audience: "party", title: canary("Target") });
+    const title = canary("Target");
+    const target = await insertPage(owner, { campaign, audience: "party", title });
     const { body, newLinks, publicHandle } = fullOfSecrets(target);
     assert.equal((await save(dm, campaign, page, newSave(0, body, { newLinks }))).statusCode, 200);
+    // Each mention's words are the server's label, its target's title (D-261206-46).
     const from = (await call("GET", `/api/campaigns/${campaign}/pages/${target}/linked-from`, bree)).json<LinkedFromAnswer>().links;
-    assert.deepEqual(from.map((l) => [l.pageId, l.sentence]), [[page, "The guards answer to the target."]], "Bree's Linked from shows the public sentence whole");
-    assert.equal((await owner.query("select sentence from page_links where id = $1", [publicHandle])).rows[0]?.sentence, "The guards answer to the target.");
+    assert.deepEqual(from.map((l) => [l.pageId, l.sentence]), [[page, `The guards answer to ${title}.`]], "Bree's Linked from shows the public sentence whole");
+    assert.equal((await owner.query("select sentence from page_links where id = $1", [publicHandle])).rows[0]?.sentence, `The guards answer to ${title}.`);
     assert.ok(await sentenceBytes(page) <= 128 * 1024, "the page's sentences keep within 128 KiB");
-    assert.ok((await owner.query("select 1 from page_links where source_page_id = $1 and source_secret is not null and sentence = 'the target'", [page])).rowCount! > 0, "the secrets' last links keep only their own words");
+    const secretSentences = (await owner.query<{ sentence: string }>("select sentence from page_links where source_page_id = $1 and source_secret is not null", [page])).rows.map((r) => r.sentence);
+    assert.ok(secretSentences.some((sentence) => sentence !== "" && title.startsWith(sentence)), "the secrets' last links keep only their own words, as far as the allowance goes");
   });
 
   test("a pages field entry written after secrets filled the allowance keeps its whole sentence, the secrets' sentences shrink, and the page keeps within 128 KiB", async () => {
     const { dm, bree, campaign } = await table();
     const page = await insertPage(owner, { campaign, audience: "party", type: "person", body: doc(paragraph("p")) });
-    const target = await insertPage(owner, { campaign, audience: "party", title: canary("Target") });
+    const title = canary("Target");
+    const target = await insertPage(owner, { campaign, audience: "party", title });
     const place = await insertPage(owner, { campaign, audience: "party", type: "place", title: "Saltmere" });
     const { body, newLinks } = fullOfSecrets(target);
     assert.equal((await save(dm, campaign, page, newSave(0, body, { newLinks }))).statusCode, 200);
@@ -785,7 +791,7 @@ describe("a page's 128 KiB of sentences", () => {
     assert.deepEqual(from.map((l) => [l.pageId, l.sentence]), [[page, "Location: Saltmere"]], "Bree's Linked from shows the field's sentence whole");
     assert.ok((await secretBytes()) < before, "the secrets' sentences shrink");
     assert.equal((await owner.query("select sentence from page_links where id = $1", [orphan])).rows[0]?.sentence, "", "the row its secret does not hold is emptied, as the next save would detach it");
-    assert.equal((await owner.query("select sentence from page_links where source_page_id = $1 and source_secret is null and source_part = 'body'", [page])).rows[0]?.sentence, "The guards answer to the target.", "the public sentence stays whole");
+    assert.equal((await owner.query("select sentence from page_links where source_page_id = $1 and source_secret is null and source_part = 'body'", [page])).rows[0]?.sentence, `The guards answer to ${title}.`, "the public sentence stays whole");
     assert.ok(await sentenceBytes(page) <= 128 * 1024, "the page's sentences keep within 128 KiB");
     const counted = await owner.query<{ ok: boolean }>("select text_bytes = hoard_page_bytes(id) as ok from pages where id = $1", [page]);
     assert.equal(counted.rows[0]?.ok, true, "the page counts its sentences as they are");

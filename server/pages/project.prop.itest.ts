@@ -12,6 +12,7 @@ import {
   matchKey,
   nameKeys,
   PAGE_LIST_SIZE,
+  PREVIEW_EXCERPT_MAX,
   PropertiesBody,
   PURGE_DAYS,
   type FieldValue,
@@ -26,6 +27,7 @@ import {
   type PageListRow,
   type PagePreview,
   type PageSort,
+  type PageValues,
   type TrashRow,
 } from "#shared/pages.ts";
 import { PAGE_TYPE_KEYS, type PageType } from "#shared/pageTypes.ts";
@@ -92,7 +94,21 @@ import { projectAudience, projectCounts, projectImage, projectLinkedFrom, projec
  * link maps, Linked from, uses and image reads of what is inside a secret,
  * must be the model's, and a secret added, rewritten or given an image, or
  * an order change stamped, where the account cannot read it changes none
- * of its answers.
+ * of its answers. Grown to true values, aliases and names in text by
+ * milestone 4c's commit 3 (docs/design/m4-audiences.md, sections 5.10 and
+ * 5.11): real names standing apart from the page row's title, its alias,
+ * and Status, Class and Other names only some read, of every audience on
+ * DM pages, seeded as the owner, and every link row with a label, null for
+ * a page link's, and a sentence with marks or, as stored before 4c, none,
+ * each mention in a body or a secret carrying its row's label. Every
+ * title, Status mark, Other name and field value in every answer is the
+ * viewer's, the menu matches by the keys the viewer reads and gives the
+ * text a mention picked from a row stores, `updatedAt` takes readable true
+ * values, a DM alone receives `values`, and every mention's, pages field
+ * entry's, excerpt's and sentence's words name each target the viewer
+ * reads by the viewer's title and any other by its stored label, all as
+ * the model says. A true value added, rewritten or stamped, or an alias
+ * changed, where the account cannot read it changes none of its answers.
  */
 
 const { seed, runs } = runSettings(process.env);
@@ -148,8 +164,17 @@ type PageModel = {
   updatedAt: number;
   fields: Record<string, FieldValue>;
 };
-/** A link row, and for one inside a secret that secret's ID (docs/design/m4-audiences.md, section 1, Links). */
-type LinkModel = { source: number; handle: string; target: number | null; part: string; detached: boolean; sentence: string; at: number; length: number; secret?: string };
+/** A piece of a link row's sentence: words as stored, the link's own words, or another mention its marks place, by handle, with the label stored there. */
+type Piece = string | { own: true } | { mark: string; text: string };
+const OWN: Piece = { own: true };
+/**
+ * A link row, and for one inside a secret that secret's ID (docs/design/m4-audiences.md, section 1, Links). `label` is
+ * the server's text for a mention's or a pages field entry's row, null for a page link's, whose words were typed, and
+ * for a detached row (section 5.11). `words` are the link's own words as stored, its label where it has one. Its
+ * sentence is `pieces`, held with marks for the other mentions it names unless `marked` is false, as a row stored
+ * before milestone 4c is.
+ */
+type LinkModel = { source: number; handle: string; target: number | null; part: string; detached: boolean; label: string | null; words: string; pieces: Piece[]; marked: boolean; secret?: string };
 /** An image of a campaign, in the DMs' budget or an account's own, and the pages of that budget that use it, by place (docs/design/m4b-images.md, section 1). */
 type ImageModel = { id: string; campaign: number; owner: number | null; uses: number[]; width?: number; height?: number; phone?: boolean };
 /** A page's cover (docs/design/m4b-covers.md, section 1): an image of its page's own budget by its place in the world's images, its point in ten-thousandths and its description. */
@@ -161,6 +186,13 @@ type CoverModel = { image: number; x: number; y: number; description: string };
 type SecretModel = { page: number; id: string; at: number; place: number; audience: "dms" | "party" | "chosen"; readers: number[]; updatedAt: number; text: string; images: number[] };
 /** An order change between two secrets of one page at one index, first by ID, and when (section 5.9). */
 type OrderModel = { page: number; first: string; second: string; changedAt: number };
+/** The parts a value only some read may stand for here: the real name, and a field of a type that has it (m3-pages.md, Appendix B). */
+type TruthPart = "title" | "status" | "class" | "other_names";
+/**
+ * A value of a DM page only some of its readers read (docs/design/m4-audiences.md, section 5.10): its page by place,
+ * its part, its value as stored, a real name as a string, its audience with its chosen Players, and its time.
+ */
+type TruthModel = { page: number; part: TruthPart; value: FieldValue; audience: "dms" | "party" | "chosen"; readers: number[]; updatedAt: number };
 type World = {
   campaigns: Array<{ id: string; roles: Array<Role | null>; archived: boolean }>;
   pages: PageModel[];
@@ -169,9 +201,14 @@ type World = {
   covers: Map<number, CoverModel>;
   secrets: SecretModel[];
   orders: OrderModel[];
+  truths: TruthModel[];
 };
+/** How a link's own words came to be: its target's title, an Other name of it, a title it had before a retitle, or typed, a page link's. */
+type LabelKind = "title" | "name" | "stale" | "typed";
 
 const titleShape = fc.array(fc.constantFrom("a", "b"), { minLength: 1, maxLength: 2 }).map((t) => t.join(""));
+/** A real name or a true Other name, which may hold a letter no page row title or page-wide name holds, so a query can find a page by it alone. */
+const realNameShape = fc.array(fc.constantFrom("a", "b", "c"), { minLength: 1, maxLength: 2 }).map((t) => t.join(""));
 const pageShape = fc.record({
   campaign: fc.nat({ max: 1 }),
   type: fc.constantFrom(...TYPES),
@@ -195,6 +232,8 @@ const worldShape = fc.record({
   ),
   pages: fc.array(pageShape, { minLength: 1, maxLength: 12 }),
   links: fc.array(fc.record({ source: fc.nat(), target: fc.option(fc.nat(), { nil: null }), part: fc.constantFrom("body", "location"), detached: fc.boolean() }), { maxLength: 8 }),
+  // Each two or three attached mentions in one page's public body, by place, so their sentences mark one another.
+  mentions: fc.array(fc.record({ source: fc.nat(), targets: fc.array(fc.option(fc.nat(), { nil: null }), { minLength: 2, maxLength: 3 }) }), { maxLength: 2 }),
   images: fc.array(fc.record({ campaign: fc.nat({ max: 1 }), owner: fc.option(fc.nat({ max: ACCOUNTS - 1 }), { nil: null }), uses: fc.array(fc.nat(), { maxLength: 3 }) }), { maxLength: 5 }),
   // Each a page by place and an image by place, kept only where the image is of the page's own budget, the first for a page winning.
   covers: fc.array(fc.record({ page: fc.nat(), image: fc.nat(), x: fc.nat({ max: COVER_POINT_STEPS }), y: fc.nat({ max: COVER_POINT_STEPS }), described: fc.boolean() }), { maxLength: 5 }),
@@ -213,6 +252,25 @@ const worldShape = fc.record({
   ),
   // Each a pair of secrets by place, kept only where both are of one page at one index.
   orders: fc.array(fc.record({ secret: fc.nat(), other: fc.nat(), changedAt: fc.nat({ max: 30 }) }), { maxLength: 2 }),
+  // Each on a DM page by place, kept only where one is, once a page and part, and only for a field its type has.
+  truths: fc.array(
+    fc.record({
+      page: fc.nat(),
+      part: fc.constantFrom<TruthPart>("title", "status", "class", "other_names"),
+      name: realNameShape,
+      names: fc.array(realNameShape, { minLength: 1, maxLength: 2 }),
+      status: fc.constantFrom("alive", "dead", "missing"),
+      audience: fc.constantFrom<TruthModel["audience"]>("dms", "party", "chosen"),
+      readers: fc.array(fc.boolean(), { minLength: ACCOUNTS, maxLength: ACCOUNTS }),
+      updatedAt: fc.nat({ max: 30 }),
+    }),
+    { maxLength: 6 },
+  ),
+  // Each link's words by its place among the links made, `links` first, then `mentions`, then those inside secrets: how
+  // its label came to be, whether its sentence holds marks, and how many other mentions of its block the sentence
+  // names. One for each link a world can make, 8, 6 and one in each of 4 secrets. An example may hold fewer, and a link
+  // past its list is labeled with its target's title and names no other.
+  words: fc.array(fc.record({ label: fc.constantFrom<LabelKind>("title", "name", "stale", "typed"), marked: fc.boolean(), marks: fc.nat({ max: 2 }) }), { minLength: 18, maxLength: 18 }),
 });
 
 type Shape<A> = A extends fc.Arbitrary<infer T> ? T : never;
@@ -225,7 +283,7 @@ const changeShape = fc.record({
   account: fc.nat({ max: ACCOUNTS - 1 }),
   campaign: fc.nat({ max: 1 }),
   pick: fc.nat(),
-  what: fc.constantFrom("retitle", "trash", "untrash", "retype", "field", "delete", "add", "link", "share", "readers", "image", "use", "cover", "secret", "secretText", "secretImage", "order"),
+  what: fc.constantFrom("retitle", "trash", "untrash", "retype", "field", "delete", "add", "link", "share", "readers", "image", "use", "cover", "secret", "secretText", "secretImage", "order", "truth", "truthValue", "alias"),
 });
 
 /** Seeds a world as the owner, in two new campaigns, and returns its model. */
@@ -247,21 +305,28 @@ async function seedWorld(shape: Shape<typeof worldShape>): Promise<World> {
     await insertModelPage(campaigns, page);
     pages.push(page);
   }
+  // Every link row is made first and stored once all are known, since a sentence holds the labels of the mentions around it.
   const links: LinkModel[] = [];
+  const wordsOf = (n: number) => shape.words[n] ?? { label: "title" as const, marked: false, marks: 0 };
   for (const l of shape.links) {
     const source = l.source % pages.length;
     // A link's target is in its source's campaign, as the foreign key holds it. Another campaign's page is named only by the reads below.
     const sameCampaign = pages.flatMap((p, i) => (p.campaign === pages[source]!.campaign ? [i] : []));
     const target = l.target === null ? null : (sameCampaign[l.target % sameCampaign.length] ?? null);
-    const handle = randomUUID();
-    const link: LinkModel = { source, handle, target, part: l.part, detached: l.detached, sentence: `Sentence ${handle.slice(0, 8)}`, at: 0, length: 1 };
-    await insertModelLink(campaigns, pages, link);
-    links.push(link);
+    links.push(labelled(pages, { source, handle: randomUUID(), target, part: l.part, detached: l.detached }, wordsOf(links.length).label));
   }
-  // A Location row of a page whose type has the field is one of its entries, detached or not, with a text of its own.
+  for (const m of shape.mentions) {
+    const source = m.source % pages.length;
+    const sameCampaign = pages.flatMap((p, i) => (p.campaign === pages[source]!.campaign ? [i] : []));
+    for (const t of m.targets) {
+      const target = t === null ? null : (sameCampaign[t % sameCampaign.length] ?? null);
+      links.push(labelled(pages, { source, handle: randomUUID(), target, part: "body", detached: false }, wordsOf(links.length).label));
+    }
+  }
+  // A Location row of a page whose type has the field is one of its entries, detached or not, its text the row's label, or a text of its own for a detached row, which keeps none.
   for (const [i, page] of pages.entries()) {
     if (!LOCATED.includes(page.type)) continue;
-    const entries = links.filter((l) => l.source === i && l.part === "location").map((l, n) => ({ link: l.handle, text: `T${n}` }));
+    const entries = links.filter((l) => l.source === i && l.part === "location").map((l, n) => ({ link: l.handle, text: l.label ?? `T${n}` }));
     if (entries.length === 0) continue;
     page.fields.location = entries;
     await owner.query("insert into page_fields (campaign_id, page_id, key, value) values ($1, $2, 'location', $3)", [campaigns[page.campaign]!.id, page.id, JSON.stringify(entries)]);
@@ -312,15 +377,32 @@ async function seedWorld(shape: Shape<typeof worldShape>): Promise<World> {
       text: `Secret ${randomUUID().slice(0, 8)}`,
       images: image === undefined ? [] : [image],
     };
-    await insertModelSecret(campaigns, pages, images, secret);
     secrets.push(secret);
     if (sh.link !== null) {
       const sameCampaign = pages.flatMap((p, i) => (p.campaign === pages[page]!.campaign ? [i] : []));
-      const handle = randomUUID();
-      const link: LinkModel = { source: page, handle, target: sameCampaign[sh.link % sameCampaign.length] ?? null, part: "body", detached: false, sentence: `Inside ${handle.slice(0, 8)}`, at: 0, length: 1, secret: secret.id };
-      await insertModelLink(campaigns, pages, link);
-      links.push(link);
+      const target = sameCampaign[sh.link % sameCampaign.length] ?? null;
+      links.push(labelled(pages, { source: page, handle: randomUUID(), target, part: "body", detached: false, secret: secret.id }, wordsOf(links.length).label));
     }
+  }
+  for (const [n, link] of links.entries()) setSentence(links, link, wordsOf(n));
+  for (const secret of secrets) await insertModelSecret(campaigns, pages, { links, images }, secret);
+  for (const link of links) await insertModelLink(campaigns, pages, link);
+  for (const i of pages.keys()) await writeBody(campaigns, pages, links, i);
+  // True values seeded as the owner on DM pages, each read under its page's R and its own audience (section 2). The
+  // page row's title is the alias wherever a real name stands apart from it.
+  const truths: TruthModel[] = [];
+  for (const t of shape.truths) {
+    const dmPages = pages.flatMap((p, n) => (p.owner === null ? [n] : []));
+    const page = dmPages[t.page % Math.max(1, dmPages.length)];
+    if (page === undefined) continue;
+    const p = pages[page]!;
+    if (truths.some((v) => v.page === page && v.part === t.part) || !partFits(p, t.part)) continue;
+    const roles = campaigns[p.campaign]!.roles;
+    const readers = t.audience === "chosen" ? t.readers.flatMap((on, i) => (on && roles[i] === "player" ? [i] : [])) : [];
+    const value = t.part === "title" ? t.name : t.part === "status" ? t.status : t.part === "class" ? `Class ${t.name}` : t.names;
+    const truth: TruthModel = { page, part: t.part, value, audience: t.audience === "chosen" && readers.length === 0 ? "dms" : t.audience, readers, updatedAt: BASE + t.updatedAt * 1_000 };
+    await insertModelTruth(campaigns, pages, truth);
+    truths.push(truth);
   }
   const orders: OrderModel[] = [];
   for (const o of shape.orders) {
@@ -332,23 +414,141 @@ async function seedWorld(shape: Shape<typeof worldShape>): Promise<World> {
     await insertModelOrder(campaigns, pages, order);
     orders.push(order);
   }
-  return { campaigns, pages, links, images, covers, secrets, orders };
+  return { campaigns, pages, links, images, covers, secrets, orders, truths };
 }
 
-/** A secret as the owner, its body a paragraph of its text and the images it uses, with each use a row of the secret. */
-async function insertModelSecret(campaigns: World["campaigns"], pages: PageModel[], images: ImageModel[], secret: SecretModel): Promise<void> {
+/**
+ * A link row's label and own words as a save of milestone 4c stores them (docs/design/m4-audiences.md, section 5.11).
+ * A mention's or a pages field entry's label is a page-wide name of its target: its title, one of its Other names, or
+ * a title it had before a retitle, which no retitle rewrites. A dead row keeps the name it had before its target went.
+ * A page link's words were typed, and a detached row keeps no label (M4C1-OPUS-1). Its sentence is set once its
+ * block's rows are all made.
+ */
+function labelled(pages: PageModel[], link: Omit<LinkModel, "label" | "words" | "pieces" | "marked">, kind: LabelKind): LinkModel {
+  const tag = link.handle.slice(0, 4);
+  const target = link.target === null ? null : pages[link.target]!;
+  const names = target !== null && Array.isArray(target.fields.other_names) ? (target.fields.other_names as string[]) : [];
+  const label = link.detached || (kind === "typed" && link.part === "body") ? null : target === null || kind === "stale" ? `Was ${tag}` : kind === "name" && names.length > 0 ? names.at(-1)! : target.title;
+  return { ...link, label, words: label ?? `typed ${tag}`, pieces: [`S${tag} `, OWN], marked: false };
+}
+
+/**
+ * Sets a link row's sentence. A pages field entry's is the field's label and its text, as the properties write stores
+ * it. A body's or a secret's holds its own words and up to two other mentions of its block, one before them and one
+ * after, so a title read in place of the first moves where the link's own words start.
+ */
+function setSentence(links: readonly LinkModel[], link: LinkModel, words: { marked: boolean; marks: number }): void {
+  if (link.part !== "body") {
+    Object.assign(link, { pieces: ["Location: ", OWN], marked: true });
+    return;
+  }
+  const others = blockLinks(links, link.source, link.secret).filter((o) => o !== link && o.label !== null).slice(0, words.marks);
+  const mark = (o: LinkModel): Piece => ({ mark: o.handle, text: o.label! });
+  const before = others.filter((_, i) => i % 2 === 1).flatMap((o) => [mark(o), " met "]);
+  const after = others.filter((_, i) => i % 2 === 0).flatMap((o) => [" near ", mark(o)]);
+  Object.assign(link, { pieces: [...before, `S${link.handle.slice(0, 4)} `, OWN, ...after], marked: words.marked });
+}
+
+/** The attached links of the page's public body, or of one of its secrets, which its document holds as mentions and page links, in the order they were made. */
+function blockLinks(links: readonly LinkModel[], source: number, secret: string | undefined): LinkModel[] {
+  return links.filter((l) => l.source === source && l.secret === secret && l.part === "body" && !l.detached);
+}
+
+/**
+ * A link row's sentence with its own words as `own` and each other mention its marks place as `mark` reads it, and where
+ * its own words start in the result and how long they are, in UTF-16 units. Its stored form reads each as stored.
+ */
+function sentenceOf(link: LinkModel, own: string, mark: (handle: string, stored: string) => string): { sentence: string; at: number; length: number } {
+  let sentence = "";
+  let at = 0;
+  for (const piece of link.pieces) {
+    if (typeof piece === "string") sentence += piece;
+    else if ("own" in piece) {
+      at = sentence.length;
+      sentence += own;
+    } else sentence += mark(piece.mark, piece.text);
+  }
+  return { sentence, at, length: own.length };
+}
+
+/** What `sentence_marks` holds for a row: each other mention's handle, where its stored label starts and how long it is, or null for a row stored before marks. */
+function storedMarks(link: LinkModel): Array<[string, number, number]> | null {
+  if (!link.marked) return null;
+  const marks: Array<[string, number, number]> = [];
+  let at = 0;
+  for (const piece of link.pieces) {
+    const text = typeof piece === "string" ? piece : "own" in piece ? link.words : piece.text;
+    if (typeof piece !== "string" && "mark" in piece) marks.push([piece.mark, at, text.length]);
+    at += text.length;
+  }
+  return marks;
+}
+
+/** The titles a viewer reads for a document's handles. A handle missing reads as its row's label, which every stored document holds. */
+type Titles = ReadonlyMap<string, string>;
+const STORED: Titles = new Map();
+
+/** A link as its document holds it: a mention with its label, or the title `titles` gives its handle, or a page link's typed words, plain here since no answer reads its mark. */
+function linkNode(link: LinkModel, titles: Titles): unknown {
+  return link.label === null ? { type: "text", text: link.words } : { type: "pageMention", attrs: { link: link.handle, text: titles.get(link.handle) ?? link.label } };
+}
+
+/** A page's public body: one paragraph of its mentions and page links, or an empty one, so a secret stands at either index. */
+function bodyOf(links: readonly LinkModel[], index: number, titles: Titles): unknown {
+  const nodes = blockLinks(links, index, undefined).flatMap((l, n) => [...(n === 0 ? [] : [{ type: "text", text: " and " }]), linkNode(l, titles)]);
+  return nodes.length === 0 ? EMPTY_BODY : { type: "doc", content: [{ type: "paragraph", content: nodes }] };
+}
+
+/** Stores a page's public body as the model holds it, for one whose body holds a link. */
+async function writeBody(campaigns: World["campaigns"], pages: PageModel[], links: readonly LinkModel[], index: number): Promise<void> {
+  if (blockLinks(links, index, undefined).length === 0) return;
+  const p = pages[index]!;
+  await owner.query("update pages set body = $3 where campaign_id = $1 and id = $2", [campaigns[p.campaign]!.id, p.id, JSON.stringify(bodyOf(links, index, STORED))]);
+}
+
+/** A secret as the owner, its body a paragraph of its text and its links, and the images it uses, with each use a row of the secret. */
+async function insertModelSecret(campaigns: World["campaigns"], pages: PageModel[], w: Pick<World, "links" | "images">, secret: SecretModel): Promise<void> {
   const p = pages[secret.page]!;
   const campaign = campaigns[p.campaign]!.id;
   await owner.query(
     "insert into page_secrets (campaign_id, page_id, id, audience, readers, body, anchor, at, place, updated_at) values ($1, $2, $3, $4, $5, $6, '\\x01', $7, $8, $9)",
-    [campaign, p.id, secret.id, secret.audience, secret.readers.map((r) => accounts[r]!).sort(), JSON.stringify(secretBody(images, secret)), secret.at, secret.place, new Date(secret.updatedAt)],
+    [campaign, p.id, secret.id, secret.audience, secret.readers.map((r) => accounts[r]!).sort(), JSON.stringify(secretBody(w, secret, STORED)), secret.at, secret.place, new Date(secret.updatedAt)],
   );
-  for (const n of secret.images) await insertUse(owner, campaign, p.id, images[n]!.id, secret.id);
+  for (const n of secret.images) await insertUse(owner, campaign, p.id, w.images[n]!.id, secret.id);
 }
 
-/** A secret's body as seeded and as its reader receives it. */
-function secretBody(images: ImageModel[], secret: SecretModel): unknown {
-  return { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: secret.text }] }, ...secret.images.map((n) => ({ type: "image", attrs: { alt: "", asset: images[n]!.id } }))] };
+/** A secret's body as seeded, and with a viewer's `titles` as its reader receives it. */
+function secretBody(w: Pick<World, "links" | "images">, secret: SecretModel, titles: Titles): unknown {
+  const links = blockLinks(w.links, secret.page, secret.id).flatMap((l) => [{ type: "text", text: " " }, linkNode(l, titles)]);
+  return {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text: secret.text }, ...links] }, ...secret.images.map((n) => ({ type: "image", attrs: { alt: "", asset: w.images[n]!.id } }))],
+  };
+}
+
+/** Whether a page's type has the field a true value stands for, as the properties route keeps them. Every page has a title and Other names. */
+function partFits(p: PageModel, part: TruthPart): boolean {
+  return part === "status" ? p.type !== "place" : part === "class" ? p.type === "character" : true;
+}
+
+/** A true value as the owner, with the keys a write stores beside a real name and true Other names. */
+async function insertModelTruth(campaigns: World["campaigns"], pages: PageModel[], truth: TruthModel): Promise<void> {
+  const p = pages[truth.page]!;
+  await owner.query("insert into page_true_values (campaign_id, page_id, id, part, value, keys, audience, readers, updated_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)", [
+    campaigns[p.campaign]!.id,
+    p.id,
+    randomUUID(),
+    truth.part,
+    JSON.stringify(truth.value),
+    truthKeys(truth),
+    truth.audience,
+    truth.readers.map((r) => accounts[r]!).sort(),
+    new Date(truth.updatedAt),
+  ]);
+}
+
+function truthKeys(truth: TruthModel): string[] | null {
+  return truth.part === "title" ? nameKeys(truth.value as string) : namesKeys(truth.part, truth.value);
 }
 
 async function insertModelOrder(campaigns: World["campaigns"], pages: PageModel[], order: OrderModel): Promise<void> {
@@ -394,10 +594,25 @@ function namesKeys(key: string, value: FieldValue): string[] | null {
 
 async function insertModelLink(campaigns: World["campaigns"], pages: PageModel[], link: LinkModel): Promise<void> {
   const source = pages[link.source]!;
+  const stored = sentenceOf(link, link.words, (_, text) => text);
+  const marks = storedMarks(link);
   await owner.query(
-    `insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, detached_at, source_secret)
-     values ($1, $2, $3, $4, $5, $7, $8, $9, case when $6 then now() end, $10)`,
-    [source.id, link.handle, campaigns[source.campaign]!.id, link.part, link.target === null ? null : pages[link.target]!.id, link.detached, link.sentence, link.at, link.length, link.secret ?? null],
+    `insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, detached_at, source_secret, sentence_marks, label)
+     values ($1, $2, $3, $4, $5, $7, $8, $9, case when $6 then now() end, $10, $11, $12)`,
+    [
+      source.id,
+      link.handle,
+      campaigns[source.campaign]!.id,
+      link.part,
+      link.target === null ? null : pages[link.target]!.id,
+      link.detached,
+      stored.sentence,
+      stored.at,
+      stored.length,
+      link.secret ?? null,
+      marks === null ? null : JSON.stringify(marks),
+      link.label,
+    ],
   );
 }
 
@@ -443,12 +658,22 @@ function readable(w: World, account: number, campaign: number, p: PageModel): bo
   return (p.audience === "party" && (role === "player" || role === "viewer")) || (p.audience === "chosen" && role === "player" && p.readers.includes(account));
 }
 
-/** A secret its page's R and its own audience let the account read (docs/design/m4-audiences.md, section 2). */
-function readsSecret(w: World, account: number, campaign: number, s: SecretModel): boolean {
-  const page = w.pages[s.page]!;
-  if (!readable(w, account, campaign, page)) return false;
+/**
+ * A secret or a true value its page's R and its own audience let the account read (docs/design/m4-audiences.md,
+ * section 2): every one for a DM, the party's for a Player or a Viewer, and a chosen one for a Player it names.
+ */
+function readsPart(w: World, account: number, campaign: number, part: { page: number; audience: "dms" | "party" | "chosen"; readers: number[] }): boolean {
+  if (!readable(w, account, campaign, w.pages[part.page]!)) return false;
   const role = roleOf(w, account, campaign);
-  return role === "dm" || (s.audience === "party" && (role === "player" || role === "viewer")) || (s.audience === "chosen" && role === "player" && s.readers.includes(account));
+  return role === "dm" || (part.audience === "party" && (role === "player" || role === "viewer")) || (part.audience === "chosen" && role === "player" && part.readers.includes(account));
+}
+
+function readsSecret(w: World, account: number, campaign: number, s: SecretModel): boolean {
+  return readsPart(w, account, campaign, s);
+}
+
+function readsTruth(w: World, account: number, campaign: number, v: TruthModel): boolean {
+  return readsPart(w, account, campaign, v);
 }
 
 /** A link row the account reads, its page's and, for one inside a secret, that secret's. */
@@ -458,16 +683,91 @@ function linkReadable(w: World, account: number, campaign: number, l: LinkModel)
   return s !== undefined && readsSecret(w, account, campaign, s);
 }
 
+/** The true value of a part of a readable page that the account reads, if any. */
+function truthRead(w: World, account: number, campaign: number, page: PageModel, part: TruthPart): TruthModel | undefined {
+  const index = w.pages.indexOf(page);
+  return w.truths.find((v) => v.page === index && v.part === part && readsTruth(w, account, campaign, v));
+}
+
+/** The title the account reads of a readable page (section 5.10): its real name where it reads it, else the page row's title, the alias where one stands. */
+function titleOf(w: World, account: number, campaign: number, page: PageModel): string {
+  return (truthRead(w, account, campaign, page, "title")?.value as string | undefined) ?? page.title;
+}
+
+/** A field's value as the account reads it: its true value where it reads one, else its page-wide value, else none. */
+function valueOf(w: World, account: number, campaign: number, page: PageModel, key: "status" | "other_names"): FieldValue | undefined {
+  return truthRead(w, account, campaign, page, key)?.value ?? page.fields[key];
+}
+
+/** The Status mark the account reads of a readable page, so a death only the DMs read marks nothing for anyone else. */
+function statusOf(w: World, account: number, campaign: number, page: PageModel): string | null {
+  const status = valueOf(w, account, campaign, page, "status");
+  return typeof status === "string" ? status : null;
+}
+
+/** The Other names the account reads of a readable page. */
+function namesOf(w: World, account: number, campaign: number, page: PageModel): string[] {
+  const names = valueOf(w, account, campaign, page, "other_names");
+  return Array.isArray(names) ? (names as string[]) : [];
+}
+
 /**
- * A page's last change for the account (section 5.3, M4-SEC-12): the newest of its own, its readable secrets' and the
- * order changes between two secrets it reads.
+ * The title the account reads for each attached handle of a page whose target it reads, in the trash or not
+ * (section 5.11, D-261206-35), which each mention, pages field entry, excerpt and sentence mark shows in place of the
+ * stored label. A target it cannot read, or one deleted for good, has none, so its words stay the label.
+ */
+function titlesOf(w: World, account: number, campaign: number, source: number): Map<string, string> {
+  const titles = new Map<string, string>();
+  for (const l of w.links) {
+    if (l.source !== source || l.detached || l.target === null || !linkReadable(w, account, campaign, l)) continue;
+    const target = w.pages[l.target]!;
+    if (readable(w, account, campaign, target)) titles.set(l.handle, titleOf(w, account, campaign, target));
+  }
+  return titles;
+}
+
+/**
+ * A readable page's fields as the account reads them (section 5.10): each true value it reads in place of the
+ * page-wide value, a field only some read none at all to anyone else, and each pages field entry's text the title
+ * `titles` gives its handle, else its stored text.
+ */
+function fieldsOf(w: World, account: number, campaign: number, index: number, titles: Titles): Record<string, FieldValue> {
+  const page = w.pages[index]!;
+  const fields: Record<string, FieldValue> = {};
+  for (const [key, value] of Object.entries(page.fields)) {
+    fields[key] = key === "location" ? (value as Array<{ link: string; text: string }>).map((e) => ({ link: e.link, text: titles.get(e.link) ?? e.text })) : value;
+  }
+  for (const v of w.truths) if (v.page === index && v.part !== "title" && readsTruth(w, account, campaign, v)) fields[v.part] = v.value;
+  return Object.fromEntries(Object.entries(fields).sort(([a], [b]) => (a < b ? -1 : 1)));
+}
+
+/**
+ * What a DM reads beside a page's own values (section 5.10): the alias while a real name stands apart, the page-wide
+ * value of each field with a narrower one, and every narrower value's part and audience with its chosen Players by
+ * name. Nothing for anyone else, the previewed Player and the party included.
+ */
+function valuesOf(w: World, account: number, campaign: number, index: number): PageValues | undefined {
+  if (roleOf(w, account, campaign) !== "dm") return undefined;
+  const page = w.pages[index]!;
+  const truths = w.truths.filter((v) => v.page === index).sort((a, b) => (a.part < b.part ? -1 : 1));
+  return {
+    alias: truths.some((v) => v.part === "title") ? page.title : null,
+    fields: Object.fromEntries(truths.flatMap((v) => (v.part !== "title" && page.fields[v.part] !== undefined ? [[v.part, page.fields[v.part]!]] : []))),
+    parts: truths.map((v) => ({ part: v.part, audience: v.audience, readers: byName(v.readers).map((r) => ({ id: accounts[r]!, displayName: nameOf(r) })) })),
+  };
+}
+
+/**
+ * A page's last change for the account (section 5.3, M4-SEC-12): the newest of its own, its readable secrets', the
+ * order changes between two secrets it reads and its readable true values'.
  */
 function viewerUpdatedAt(w: World, account: number, campaign: number, page: PageModel): number {
   const index = w.pages.indexOf(page);
   const reads = (id: string) => w.secrets.some((s) => s.id === id && readsSecret(w, account, campaign, s));
   const secrets = w.secrets.filter((s) => s.page === index && readsSecret(w, account, campaign, s)).map((s) => s.updatedAt);
   const orders = w.orders.filter((o) => o.page === index && reads(o.first) && reads(o.second)).map((o) => o.changedAt);
-  return Math.max(page.updatedAt, ...secrets, ...orders);
+  const truths = w.truths.filter((v) => v.page === index && readsTruth(w, account, campaign, v)).map((v) => v.updatedAt);
+  return Math.max(page.updatedAt, ...secrets, ...orders, ...truths);
 }
 
 /** The secrets of a page the account reads, by index and order there. */
@@ -529,7 +829,7 @@ function linkMapOf(w: World, account: number, campaign: number, source: number):
   for (const l of shown) {
     const t = w.pages[l.target!]!;
     if (!readable(w, account, campaign, t) || t.trashed) continue;
-    map[l.handle] = { pageId: t.id, title: t.title, type: t.type, status: typeof t.fields.status === "string" ? t.fields.status : null, part: l.part, cover: listCoverOf(w, t) };
+    map[l.handle] = { pageId: t.id, title: titleOf(w, account, campaign, t), type: t.type, status: statusOf(w, account, campaign, t), part: l.part, cover: listCoverOf(w, t) };
   }
   return map;
 }
@@ -538,13 +838,15 @@ function pageOf(w: World, account: number, campaign: number, id: string): PageAn
   const i = w.pages.findIndex((p) => p.id === id);
   const p = w.pages[i];
   if (!p || !readable(w, account, campaign, p)) return null;
+  const titles = titlesOf(w, account, campaign, i);
+  const values = valuesOf(w, account, campaign, i);
   return {
     id: p.id,
     type: p.type,
-    title: p.title,
+    title: titleOf(w, account, campaign, p),
     audience: audienceOf(w, account, campaign, p),
-    fields: Object.fromEntries(Object.entries(p.fields).sort(([a], [b]) => (a < b ? -1 : 1))),
-    body: EMPTY_BODY,
+    fields: fieldsOf(w, account, campaign, i, titles),
+    body: bodyOf(w.links, i, titles),
     // Every seeded body is at its first revision, which goes only to a writer (D-261206-15).
     bodyRev: writable(w, account, campaign, p) ? 0 : null,
     links: linkMapOf(w, account, campaign, i),
@@ -561,11 +863,12 @@ function pageOf(w: World, account: number, campaign: number, id: string): PageAn
     // Its cover's image is never among its body's `images`, unless the body uses it too (docs/design/m4b-covers.md, section 5.5).
     cover: pageCoverOf(w, p),
     secrets: secretsOf(w, account, campaign, i).map((s) => {
-      const base = { id: s.id, at: s.at, body: secretBody(w.images, s), updatedAt: new Date(s.updatedAt).toISOString() };
+      const base = { id: s.id, at: s.at, body: secretBody(w, s, titles), updatedAt: new Date(s.updatedAt).toISOString() };
       if (roleOf(w, account, campaign) === "dm") return { ...base, audience: s.audience, readers: byName(s.readers).map((r) => ({ id: accounts[r]!, displayName: nameOf(r) })) };
       if (s.audience === "chosen" && s.readers.includes(account)) return { ...base, you: true as const };
       return base;
     }),
+    ...(values === undefined ? {} : { values }),
   };
 }
 
@@ -606,7 +909,15 @@ function trashOf(w: World, account: number, campaign: number): TrashRow[] {
   return w.pages
     .filter((p) => readable(w, account, campaign, p) && p.trashed && writesByRole(w, account, campaign, p))
     .sort((a, b) => b.trashedAt - a.trashedAt || (a.id < b.id ? 1 : -1))
-    .map((p) => ({ id: p.id, title: p.title, type: p.type, trashedAt: new Date(p.trashedAt).toISOString(), trashedBy: trasherOf(w, p), purgeAt: new Date(p.trashedAt + PURGE_DAYS * DAY).toISOString(), cover: listCoverOf(w, p) }));
+    .map((p) => ({
+      id: p.id,
+      title: titleOf(w, account, campaign, p),
+      type: p.type,
+      trashedAt: new Date(p.trashedAt).toISOString(),
+      trashedBy: trasherOf(w, p),
+      purgeAt: new Date(p.trashedAt + PURGE_DAYS * DAY).toISOString(),
+      cover: listCoverOf(w, p),
+    }));
 }
 
 function countsOf(w: World, account: number, campaign: number): PageCounts {
@@ -617,7 +928,9 @@ function countsOf(w: World, account: number, campaign: number): PageCounts {
 
 function listOf(w: World, account: number, campaign: number, type: PageType, sort: PageSort, after: string | undefined): ListAnswer {
   const at = (p: PageModel) => viewerUpdatedAt(w, account, campaign, p);
-  const before = (a: PageModel, b: PageModel): boolean => (sort === "name" ? a.title < b.title || (a.title === b.title && a.id < b.id) : at(a) > at(b) || (at(a) === at(b) && a.id > b.id));
+  // By the title the account reads, the cursor's included, so no page is placed by a name its reader does not see (section 5.10).
+  const title = (p: PageModel) => titleOf(w, account, campaign, p);
+  const before = (a: PageModel, b: PageModel): boolean => (sort === "name" ? title(a) < title(b) || (title(a) === title(b) && a.id < b.id) : at(a) > at(b) || (at(a) === at(b) && a.id > b.id));
   let rows = w.pages.filter((p) => readable(w, account, campaign, p) && !p.trashed && p.type === type).sort((a, b) => (before(a, b) ? -1 : 1));
   if (after !== undefined) {
     const cursor = w.pages.find((p) => p.id === after && readable(w, account, campaign, p));
@@ -626,64 +939,95 @@ function listOf(w: World, account: number, campaign: number, type: PageType, sor
   }
   const pages: PageListRow[] = rows.slice(0, PAGE_LIST_SIZE).map((p) => ({
     id: p.id,
-    title: p.title,
+    title: title(p),
     type: p.type,
-    status: typeof p.fields.status === "string" ? p.fields.status : null,
-    otherName: Array.isArray(p.fields.other_names) ? ((p.fields.other_names[0] as string | undefined) ?? null) : null,
+    status: statusOf(w, account, campaign, p),
+    otherName: namesOf(w, account, campaign, p)[0] ?? null,
     updatedAt: new Date(at(p)).toISOString(),
     cover: listCoverOf(w, p),
   }));
   return { pages, after: rows.length > PAGE_LIST_SIZE ? (pages.at(-1)?.id ?? null) : null };
 }
 
-/** What the page menu answers (section 5.7): matches by key in the model's order, or the pages changed last for an empty key, and whether any match's key is the text's. */
+/**
+ * What the page menu answers (section 5.7): matches by key in the model's order, or the pages changed last for an
+ * empty key, and whether any match's key is the text's. A page matches by the names the account reads (section
+ * 5.10): its page row's title and page-wide Other names, which every reader of it reads, and its real name and true
+ * Other names only where the account reads them, so a hidden name never matches. A row shows the title and Other names
+ * the account reads, and `text` is what a mention picked from it stores (section 5.11, D-261206-49): the page row's
+ * title when that matched, else the first page-wide Other name that matched, else again the page row's title, so a
+ * row found by a real name or a true Other name stores a page-wide name all the same.
+ */
 function matchesOf(w: World, account: number, campaign: number, q: string, types: PageType[] | undefined): MatchAnswer {
   const key = matchKey(q);
-  const status = (p: PageModel) => (typeof p.fields.status === "string" ? p.fields.status : null);
   const pool = w.pages.filter((p) => readable(w, account, campaign, p) && !p.trashed && (types === undefined || types.includes(p.type)));
+  const title = (p: PageModel) => titleOf(w, account, campaign, p);
   if (key === "") {
     const at = (p: PageModel) => viewerUpdatedAt(w, account, campaign, p);
     const pages = pool
       .sort((a, b) => at(b) - at(a) || (a.id < b.id ? 1 : -1))
       .slice(0, MATCH_MAX)
-      .map((p) => ({ id: p.id, title: p.title, type: p.type, status: status(p), name: null, cover: listCoverOf(w, p) }));
+      .map((p) => ({ id: p.id, title: title(p), type: p.type, status: statusOf(w, account, campaign, p), name: null, text: p.title, cover: listCoverOf(w, p) }));
     return { pages, exact: false };
   }
-  const names = (p: PageModel) => (Array.isArray(p.fields.other_names) ? (p.fields.other_names as string[]) : []);
+  const starts = (names: readonly string[]) => names.find((n) => nameKeys(n).some((k) => k.startsWith(key)));
   const ranked = pool.flatMap((p) => {
-    const titleKeys = nameKeys(p.title);
-    const nameKeyList = names(p).flatMap((n) => nameKeys(n));
+    const wideNames = Array.isArray(p.fields.other_names) ? (p.fields.other_names as string[]) : [];
+    const realName = truthRead(w, account, campaign, p, "title")?.value as string | undefined;
+    const trueNames = truthRead(w, account, campaign, p, "other_names")?.value as string[] | undefined;
+    const titleKeys = [...nameKeys(p.title), ...(realName === undefined ? [] : nameKeys(realName))];
+    const nameKeyList = [...wideNames, ...(trueNames ?? [])].flatMap((n) => nameKeys(n));
     const byTitle = titleKeys.some((k) => k.startsWith(key));
     const byName = nameKeyList.some((k) => k.startsWith(key));
     if (!byTitle && !byName) return [];
     const exact = titleKeys.includes(key) || nameKeyList.includes(key);
-    const rank = titleKeys[0]?.startsWith(key) ? 0 : byTitle ? 1 : 2;
-    const name = byTitle ? null : (names(p).find((n) => nameKeys(n).some((k) => k.startsWith(key))) ?? null);
-    return [{ p, exact, rank, name }];
+    const rank = nameKeys(title(p))[0]?.startsWith(key) ? 0 : byTitle ? 1 : 2;
+    const name = byTitle ? null : (starts(namesOf(w, account, campaign, p)) ?? null);
+    const text = nameKeys(p.title).some((k) => k.startsWith(key)) ? p.title : (starts(wideNames) ?? p.title);
+    return [{ p, exact, rank, name, text }];
   });
-  ranked.sort((a, b) => Number(b.exact) - Number(a.exact) || a.rank - b.rank || [...a.p.title].length - [...b.p.title].length || (a.p.title < b.p.title ? -1 : a.p.title > b.p.title ? 1 : 0) || (a.p.id < b.p.id ? -1 : 1));
-  const pages: MatchRow[] = ranked.slice(0, MATCH_MAX).map(({ p, name }) => ({ id: p.id, title: p.title, type: p.type, status: status(p), name, cover: listCoverOf(w, p) }));
+  ranked.sort((a, b) => {
+    const [x, y] = [title(a.p), title(b.p)];
+    return Number(b.exact) - Number(a.exact) || a.rank - b.rank || [...x].length - [...y].length || (x < y ? -1 : x > y ? 1 : 0) || (a.p.id < b.p.id ? -1 : 1);
+  });
+  const pages: MatchRow[] = ranked.slice(0, MATCH_MAX).map(({ p, name, text }) => ({ id: p.id, title: title(p), type: p.type, status: statusOf(w, account, campaign, p), name, text, cover: listCoverOf(w, p) }));
   return { pages, exact: ranked.some((r) => r.exact) };
 }
 
 /**
- * A hover preview (section 5.8): a readable page outside the trash. Every model page's body is empty, so its excerpt
- * is the text of the secrets the account reads, spliced in by index and order (docs/design/m4-audiences.md, section 5.9).
+ * A hover preview (section 5.8): a readable page outside the trash, with the title, Status and Other names the account
+ * reads. Its excerpt is the account's own document as plain text (docs/design/m4-audiences.md, sections 5.9 and 5.11):
+ * the secrets it reads before the public body's one block, that block, then those after it, each block's words joined
+ * by a space, each mention as the title the account reads for its target, else its label, cut to the excerpt's length.
  */
 function previewOf(w: World, account: number, campaign: number, id: string): PagePreview | null {
-  const p = w.pages.find((page) => page.id === id);
+  const index = w.pages.findIndex((page) => page.id === id);
+  const p = w.pages[index];
   if (!p || !readable(w, account, campaign, p) || p.trashed) return null;
+  const titles = titlesOf(w, account, campaign, index);
+  const words = (l: LinkModel) => (l.label === null ? l.words : (titles.get(l.handle) ?? l.label));
+  const secretText = (s: SecretModel) => [s.text, ...blockLinks(w.links, index, s.id).map(words)].join(" ");
+  const secrets = secretsOf(w, account, campaign, index);
+  const blocks = [...secrets.filter((s) => s.at === 0).map(secretText), blockLinks(w.links, index, undefined).map(words).join(" and "), ...secrets.filter((s) => s.at > 0).map(secretText)];
+  const plain = blocks.join(" ").replace(/\s+/g, " ").trim();
+  const points = [...plain];
   return {
-    title: p.title,
+    title: titleOf(w, account, campaign, p),
     type: p.type,
-    status: typeof p.fields.status === "string" ? p.fields.status : null,
-    otherNames: Array.isArray(p.fields.other_names) ? (p.fields.other_names as string[]) : [],
-    excerpt: secretsOf(w, account, campaign, w.pages.indexOf(p)).map((s) => s.text).join(" "),
+    status: statusOf(w, account, campaign, p),
+    otherNames: namesOf(w, account, campaign, p),
+    excerpt: points.length > PREVIEW_EXCERPT_MAX ? `${points.slice(0, PREVIEW_EXCERPT_MAX).join("").trimEnd()}…` : plain,
     cover: listCoverOf(w, p),
   };
 }
 
-/** Linked from (section 5.8): readable sources outside the trash, not the page itself, through attached links, by title, 3 sentences each, the public body's first, then its secrets'. */
+/**
+ * Linked from (section 5.8): readable sources outside the trash, not the page itself, through attached links, by the
+ * title the account reads, 3 sentences each, the public body's first, then its secrets'. Each sentence reads as the
+ * account reads it (docs/design/m4-audiences.md, section 5.11, OPUS-28): a label's own words the title it reads for
+ * this page, typed words as typed, and each other mention its marks place the title it reads for that mention's
+ * target, else its stored label, so a row with no marks keeps every other mention's label.
+ */
 function linkedFromOf(w: World, account: number, campaign: number, id: string): LinkedFromAnswer | null {
   const index = w.pages.findIndex((p) => p.id === id);
   const target = w.pages[index];
@@ -694,21 +1038,27 @@ function linkedFromOf(w: World, account: number, campaign: number, id: string): 
     if (l.target !== index || l.detached || l.source === index || !readable(w, account, campaign, source) || source.trashed || !linkReadable(w, account, campaign, l)) continue;
     bySource.set(l.source, [...(bySource.get(l.source) ?? []), l]);
   }
+  const title = (p: PageModel) => titleOf(w, account, campaign, p);
   const sources = [...bySource.keys()].sort((a, b) => {
     const [x, y] = [w.pages[a]!, w.pages[b]!];
-    return x.title < y.title ? -1 : x.title > y.title ? 1 : x.id < y.id ? -1 : 1;
+    return title(x) < title(y) ? -1 : title(x) > title(y) ? 1 : x.id < y.id ? -1 : 1;
   });
   const links = sources.slice(0, LINKED_FROM_PAGES).flatMap((i) => {
     const p = w.pages[i]!;
+    const titles = titlesOf(w, account, campaign, i);
     const own = bySource.get(i)!.sort((a, b) => Number(a.part !== "body") - Number(b.part !== "body") || Number(a.secret !== undefined) - Number(b.secret !== undefined) || (a.handle < b.handle ? -1 : 1));
-    return own
-      .slice(0, LINKED_FROM_SENTENCES)
-      .map((l) => ({ pageId: p.id, title: p.title, type: p.type, status: typeof p.fields.status === "string" ? p.fields.status : null, sentence: l.sentence, at: l.at, length: l.length, cover: listCoverOf(w, p) }));
+    return own.slice(0, LINKED_FROM_SENTENCES).map((l) => {
+      const read = sentenceOf(l, l.label === null ? l.words : title(target), (handle, stored) => (l.marked ? (titles.get(handle) ?? stored) : stored));
+      return { pageId: p.id, title: title(p), type: p.type, status: statusOf(w, account, campaign, p), sentence: read.sentence, at: read.at, length: read.length, cover: listCoverOf(w, p) };
+    });
   });
   return { links, more: Math.max(0, sources.length - LINKED_FROM_PAGES) };
 }
 
-/** The page menu's questions each account asks: empty, by each letter and pair, in another case, with no match, and for a pages field's types. */
+/**
+ * The page menu's questions each account asks: empty, by each letter and pair, in another case, with no match, for a
+ * pages field's types, and by a letter only real names and true Other names hold, which no hidden one may answer.
+ */
 const QUERIES: Array<[string, PageType[] | undefined]> = [
   ["", undefined],
   ["a", undefined],
@@ -718,6 +1068,8 @@ const QUERIES: Array<[string, PageType[] | undefined]> = [
   ["zz", undefined],
   ["", ["place"]],
   ["a", ["place", "character"]],
+  ["c", undefined],
+  ["C a", ["person"]],
 ];
 
 /**
@@ -736,9 +1088,10 @@ function previewed(w: World, campaign: number): World {
     images: w.images.map((i) => (i.owner === null ? i : { ...i, owner: -1 })),
     // An only-me page's cover goes with its page, which the preview reads as gone.
     covers: w.covers,
-    // Secrets are on DM pages alone, read by the viewer functions as the Player or a Viewer reads them.
+    // Secrets and true values are on DM pages alone, read by the viewer functions as the Player or a Viewer reads them.
     secrets: w.secrets,
     orders: w.orders,
+    truths: w.truths,
   };
 }
 
@@ -792,7 +1145,8 @@ async function answers(w: World, account: number, campaign: number, cursors: str
   const want = {
     pages: ids.map((id) => {
       const page = pageOf(w, account, campaign, id);
-      return [page, page && { properties: { id: page.id, type: page.type, title: page.title, fields: page.fields, updatedAt: page.updatedAt }, links: page.links }, page && page.audience];
+      const properties = page && { id: page.id, type: page.type, title: page.title, fields: page.fields, updatedAt: page.updatedAt, ...(page.values === undefined ? {} : { values: page.values }) };
+      return [page, page && { properties, links: page.links }, page && page.audience];
     }),
     counts: countsOf(w, account, campaign),
     lists: lists.map(([type, sort, after]) => listOf(w, account, campaign, type, sort, after)),
@@ -853,9 +1207,12 @@ async function writeLocation(w: World, write: Shape<typeof writeShape>, n: numbe
   assert.equal(outcome, refusal, `a Location write by account ${write.account} keeping ${kept.length} and adding ${added === null ? "none" : added.title}`);
   if (refusal !== null) return;
   const keptHandles = new Set(kept.map((e) => e.link));
+  // A page the field names already through an attached row it does not keep keeps that row and its label (B5-OPUS-16).
+  const addedIndex = added === null ? -1 : w.pages.indexOf(added);
+  const reused = w.links.filter((l) => l.source === index && l.part === "location" && !l.detached && l.target === addedIndex && !keptHandles.has(l.handle)).sort((a, b) => (a.handle < b.handle ? -1 : 1))[0];
   w.links = w.links.filter((l) => !(l.source === index && l.part === "location" && !keptHandles.has(l.handle)));
-  // One entry at most, so its sentence is the label and its text whole.
-  for (const e of kept) Object.assign(rowOf(e.link)!, { sentence: `Location: ${e.text}`, at: 10, length: e.text.length });
+  // One entry at most, so its sentence is the field's label and its text whole, a kept entry's its row's label.
+  for (const e of kept) setSentence(w.links, rowOf(e.link)!, { marked: true, marks: 0 });
   if (added === null) {
     if (kept.length === 0) delete page.fields.location;
     else page.fields.location = kept;
@@ -864,8 +1221,10 @@ async function writeLocation(w: World, write: Shape<typeof writeShape>, n: numbe
     const { rows } = await owner.query<{ id: string }>("select id from page_links where source_page_id = $1 and source_part = 'location'", [page.id]);
     assert.equal(rows.length, 1);
     const handle = rows[0]!.id;
-    w.links.push({ source: index, handle, target: w.pages.indexOf(added), part: "location", detached: false, sentence: `Location: ${added.title}`, at: 10, length: added.title.length });
-    page.fields.location = [{ link: handle, text: added.title }];
+    // A new entry's label is its target's page row title, the alias where one stands, never a real name (section 5.11).
+    const label = reused?.label ?? added.title;
+    w.links.push({ source: index, handle, target: addedIndex, part: "location", detached: false, label, words: label, pieces: ["Location: ", OWN], marked: true });
+    page.fields.location = [{ link: handle, text: label }];
   }
   // The write's own time, set apart from every other page's so the lists sort as the model does.
   page.updatedAt = BASE + 40_000 + n * 1_000;
@@ -943,7 +1302,7 @@ async function changeUnreadable(w: World, change: Shape<typeof changeShape>): Pr
     const at = change.pick % 2;
     const secret: SecretModel = { page, id: randomUUID(), at, place: w.secrets.filter((x) => x.page === page && x.at === at).length, ...kind, updatedAt: BASE + 50_000, text: `Hidden ${randomUUID().slice(0, 8)}`, images: [] };
     if (readsSecret(w, change.account, change.campaign, secret)) return false;
-    await insertModelSecret(c, w.pages, w.images, secret);
+    await insertModelSecret(c, w.pages, w, secret);
     w.secrets.push(secret);
     return true;
   }
@@ -963,7 +1322,7 @@ async function changeUnreadable(w: World, change: Shape<typeof changeShape>): Pr
       secret.text = `Rewritten ${randomUUID().slice(0, 8)}`;
     }
     secret.updatedAt = BASE + 60_000 + change.pick;
-    await owner.query("update page_secrets set body = $2, updated_at = $3 where id = $1 and page_id = $4", [secret.id, JSON.stringify(secretBody(w.images, secret)), new Date(secret.updatedAt), p.id]);
+    await owner.query("update page_secrets set body = $2, updated_at = $3 where id = $1 and page_id = $4", [secret.id, JSON.stringify(secretBody(w, secret, STORED)), new Date(secret.updatedAt), p.id]);
     return true;
   }
   if (change.what === "order") {
@@ -976,6 +1335,34 @@ async function changeUnreadable(w: World, change: Shape<typeof changeShape>): Pr
     const order: OrderModel = { page: a.page, first: a.id, second: b.id, changedAt: BASE + 70_000 + change.pick };
     w.orders = [...w.orders.filter((o) => !(o.first === a.id && o.second === b.id)), order];
     await insertModelOrder(c, w.pages, order);
+    return true;
+  }
+  if (change.what === "truth") {
+    // A true value the account cannot read: of an audience it is not in on a DM page it reads, or any on a DM page it
+    // cannot. A real name added there leaves the page row's title as the alias every other reader reads.
+    const dmPages = w.pages.flatMap((p, n) => (p.campaign === change.campaign && p.owner === null ? [n] : []));
+    const page = dmPages[change.pick % Math.max(1, dmPages.length)];
+    if (page === undefined) return false;
+    const p = w.pages[page]!;
+    const parts = (["title", "status", "class", "other_names"] as const).filter((part) => partFits(p, part) && !w.truths.some((v) => v.page === page && v.part === part));
+    const part = parts[change.pick % Math.max(1, parts.length)];
+    if (part === undefined) return false;
+    const others = othersIn(change.campaign);
+    const kinds: Array<Pick<TruthModel, "audience" | "readers">> = [{ audience: "dms", readers: [] }, { audience: "party", readers: [] }, ...others.map((r) => ({ audience: "chosen" as const, readers: [r] }))];
+    const truth: TruthModel = { page, part, value: hiddenValue(part, change.pick), ...kinds[change.pick % kinds.length]!, updatedAt: BASE + 80_000 + change.pick };
+    if (readsTruth(w, change.account, change.campaign, truth)) return false;
+    await insertModelTruth(c, w.pages, truth);
+    w.truths.push(truth);
+    return true;
+  }
+  if (change.what === "truthValue") {
+    // A true value the account cannot read rewritten with its time raised, or its time alone raised, as a write of it raises its own time and never the page's.
+    const unread = w.truths.filter((v) => w.pages[v.page]!.campaign >= 0 && !readsTruth(w, change.account, change.campaign, v));
+    const truth = unread[change.pick % Math.max(1, unread.length)];
+    if (!truth) return false;
+    if (change.pick % 3 !== 0) truth.value = hiddenValue(truth.part, change.pick + 1);
+    truth.updatedAt = BASE + 90_000 + change.pick;
+    await owner.query("update page_true_values set value = $3, keys = $4, updated_at = $5 where page_id = $1 and part = $2", [w.pages[truth.page]!.id, truth.part, JSON.stringify(truth.value), truthKeys(truth), new Date(truth.updatedAt)]);
     return true;
   }
   if (change.what === "cover") {
@@ -1043,6 +1430,7 @@ async function changeUnreadable(w: World, change: Shape<typeof changeShape>): Pr
       w.covers.delete(index);
       w.secrets = w.secrets.filter((x) => x.page !== index);
       w.orders = w.orders.filter((o) => o.page !== index);
+      w.truths = w.truths.filter((v) => v.page !== index);
       page.campaign = -1;
       return true;
     case "share":
@@ -1061,15 +1449,33 @@ async function changeUnreadable(w: World, change: Shape<typeof changeShape>): Pr
       return true;
     }
     case "link": {
+      // A mention in the hidden page's body, its sentence marking the mention before it there, if any.
       const target = w.pages.findIndex((p) => p.campaign === page.campaign && p.id !== page.id);
-      const handle = randomUUID();
-      const link: LinkModel = { source: index, handle, target: target < 0 ? null : target, part: "body", detached: false, sentence: `Sentence ${handle.slice(0, 8)}`, at: 0, length: 1 };
-      await insertModelLink(c, w.pages, link);
+      const link = labelled(w.pages, { source: index, handle: randomUUID(), target: target < 0 ? null : target, part: "body", detached: false }, "title");
       w.links.push(link);
+      setSentence(w.links, link, { marked: true, marks: 1 });
+      await insertModelLink(c, w.pages, link);
+      await writeBody(c, w.pages, w.links, index);
+      return true;
+    }
+    case "alias": {
+      // A new alias for a page whose real name stands apart, where the account cannot read the page. The labels that name
+      // it are rows of other pages, which a write that sets an alias rewrites (section 5.11) and this change leaves.
+      if (!w.truths.some((v) => v.page === index && v.part === "title")) return false;
+      page.title = page.title === "ab" ? "ba" : "ab";
+      await owner.query("update pages set title = $2, title_keys = $3 where id = $1", [page.id, page.title, nameKeys(page.title)]);
       return true;
     }
   }
   return false;
+}
+
+/** A true value a change writes where the account cannot read it, one of a few for each part, so most rewrites change what it holds. */
+function hiddenValue(part: TruthPart, pick: number): FieldValue {
+  if (part === "title") return ["c", "ca", "cb"][pick % 3]!;
+  if (part === "status") return ["alive", "dead", "missing"][pick % 3]!;
+  if (part === "class") return `Hidden class ${pick}`;
+  return [["c"], ["ac", "b"]][pick % 2]!;
 }
 
 /** No account picked as a reader, for the examples' pages. */
@@ -1093,6 +1499,9 @@ const DELETE_THEN_CHANGE: Example = [
     covers: [],
     secrets: [],
     orders: [],
+    truths: [],
+    mentions: [],
+    words: [],
   },
   [0],
   [
@@ -1127,6 +1536,9 @@ const LINKED_FROM_EXAMPLE: Example = [
     covers: [],
     secrets: [],
     orders: [],
+    truths: [],
+    mentions: [],
+    words: [],
   },
   [],
   [{ account: 0, campaign: 0, pick: 0, what: "link" }],
@@ -1163,6 +1575,9 @@ const KEPT_EXAMPLE: Example = [
     covers: [],
     secrets: [],
     orders: [],
+    truths: [],
+    mentions: [],
+    words: [],
   },
   [],
   [{ account: 0, campaign: 0, pick: 1, what: "retitle" }],
@@ -1198,6 +1613,9 @@ const TRASH_EXAMPLE: Example = [
     covers: [],
     secrets: [],
     orders: [],
+    truths: [],
+    mentions: [],
+    words: [],
   },
   [2],
   [
@@ -1243,6 +1661,9 @@ const SHARED_EXAMPLE: Example = [
     covers: [],
     secrets: [],
     orders: [],
+    truths: [],
+    mentions: [],
+    words: [],
   },
   [1],
   [
@@ -1306,6 +1727,9 @@ const COVER_EXAMPLE: Example = [
     ],
     secrets: [],
     orders: [],
+    truths: [],
+    mentions: [],
+    words: [],
   },
   [0, 3],
   [
@@ -1346,6 +1770,9 @@ const SECRETS_EXAMPLE: Example = [
       { page: 1, audience: "dms", readers: NONE, at: 0, updatedAt: 30, link: 0, image: null },
     ],
     orders: [{ secret: 1, other: 2, changedAt: 9 }],
+    truths: [],
+    mentions: [],
+    words: [],
   },
   [0],
   [
@@ -1355,6 +1782,78 @@ const SECRETS_EXAMPLE: Example = [
     { account: 2, campaign: 0, pick: 0, what: "order" },
   ],
   [],
+];
+
+/**
+ * Names (docs/design/m4-audiences.md, sections 5.10 and 5.11): a party page whose real name only Player 1 reads, its
+ * death only the DMs and a true Other name only Player 2, a place whose real name only Player 2 reads, a DM page with a
+ * real name and a Class the party would read but cannot read the page, a party character whose real name everyone
+ * reads and whose Class only Player 1 does, and a party page in the trash whose real name only the DMs read. The place
+ * names the others in its body, by their titles, by a title from before a retitle and by a typed page link, with
+ * marked and unmarked sentences, and in two secrets, and Player 2's page names the first in its Location by its Other
+ * name. A DM then puts the place in that Location, by its alias, and a true value is added, stamped, rewritten, an
+ * alias changed and a link made where Player 1, Player 2 or the Viewer cannot read them.
+ */
+const NAMES_EXAMPLE: Example = [
+  {
+    campaigns: [
+      { roles: ["dm", "player", "player", "viewer", null], archived: false },
+      { roles: ["dm", null, null, null, null], archived: false },
+    ],
+    pages: [
+      { campaign: 0, type: "person", title: "ab", owner: null, audience: "party", readers: NONE, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 1, status: "alive", otherNames: ["ba"] },
+      { campaign: 0, type: "place", title: "b", owner: null, audience: "party", readers: NONE, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 2, status: null, otherNames: null },
+      { campaign: 0, type: "character", title: "bb", owner: null, audience: "dms", readers: NONE, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 3, status: null, otherNames: null },
+      { campaign: 0, type: "person", title: "ba", owner: null, audience: "chosen", readers: [false, false, true, false, false], trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 4, status: null, otherNames: null },
+      { campaign: 0, type: "character", title: "a", owner: null, audience: "party", readers: NONE, trashed: false, trashedAt: 0, trashedBy: null, updatedAt: 5, status: null, otherNames: null },
+      { campaign: 0, type: "person", title: "aa", owner: null, audience: "party", readers: NONE, trashed: true, trashedAt: 1, trashedBy: 0, updatedAt: 6, status: null, otherNames: null },
+    ],
+    links: [
+      { source: 1, target: 0, part: "body", detached: false },
+      { source: 1, target: 2, part: "body", detached: false },
+      { source: 1, target: 4, part: "body", detached: false },
+      { source: 3, target: 0, part: "location", detached: false },
+      { source: 3, target: 2, part: "body", detached: false },
+      { source: 1, target: 5, part: "body", detached: false },
+      { source: 4, target: 0, part: "body", detached: false },
+    ],
+    images: [],
+    covers: [],
+    secrets: [
+      { page: 1, audience: "party", readers: NONE, at: 1, updatedAt: 10, link: 0, image: null },
+      { page: 1, audience: "chosen", readers: [false, true, false, false, false], at: 0, updatedAt: 11, link: 2, image: null },
+    ],
+    orders: [],
+    mentions: [],
+    truths: [
+      { page: 0, part: "title", name: "ca", names: ["c"], status: "alive", audience: "chosen", readers: [false, true, false, false, false], updatedAt: 25 },
+      { page: 0, part: "status", name: "c", names: ["c"], status: "dead", audience: "dms", readers: NONE, updatedAt: 3 },
+      { page: 0, part: "other_names", name: "c", names: ["cb"], status: "alive", audience: "chosen", readers: [false, false, true, false, false], updatedAt: 4 },
+      { page: 1, part: "title", name: "cb", names: ["c"], status: "alive", audience: "chosen", readers: [false, false, true, false, false], updatedAt: 7 },
+      { page: 2, part: "title", name: "c", names: ["c"], status: "alive", audience: "dms", readers: NONE, updatedAt: 5 },
+      { page: 2, part: "class", name: "b", names: ["c"], status: "alive", audience: "party", readers: NONE, updatedAt: 6 },
+      { page: 4, part: "title", name: "cc", names: ["c"], status: "alive", audience: "party", readers: NONE, updatedAt: 26 },
+      { page: 4, part: "class", name: "a", names: ["c"], status: "alive", audience: "chosen", readers: [false, true, false, false, false], updatedAt: 8 },
+      { page: 5, part: "title", name: "ac", names: ["c"], status: "alive", audience: "dms", readers: NONE, updatedAt: 9 },
+    ],
+    words: [
+      { label: "title", marked: true, marks: 2 },
+      { label: "stale", marked: true, marks: 1 },
+      { label: "typed", marked: true, marks: 2 },
+      { label: "name", marked: false, marks: 0 },
+      { label: "title", marked: true, marks: 0 },
+      { label: "title", marked: false, marks: 1 },
+    ],
+  },
+  [0, 4],
+  [
+    { account: 3, campaign: 0, pick: 2, what: "truth" },
+    { account: 2, campaign: 0, pick: 0, what: "truthValue" },
+    { account: 1, campaign: 0, pick: 1, what: "truthValue" },
+    { account: 3, campaign: 0, pick: 0, what: "alias" },
+    { account: 1, campaign: 0, pick: 0, what: "link" },
+  ],
+  [{ account: 0, page: 3, keep: [false], add: 1 }],
 ];
 
 test("every output of the projection equals the model's for every account in every scope, after Location writes that keep links by handle, and changes to rows an account cannot read change none of its answers", async () => {
@@ -1399,6 +1898,6 @@ test("every output of the projection equals the model's for every account in eve
         assert.deepEqual(now.got, now.want, `account ${change.account} after a ${change.what}`);
       }
     }),
-    { seed, numRuns: runs ?? 25, examples: [DELETE_THEN_CHANGE, LINKED_FROM_EXAMPLE, KEPT_EXAMPLE, TRASH_EXAMPLE, SHARED_EXAMPLE, COVER_EXAMPLE, SECRETS_EXAMPLE] },
+    { seed, numRuns: runs ?? 25, examples: [DELETE_THEN_CHANGE, LINKED_FROM_EXAMPLE, KEPT_EXAMPLE, TRASH_EXAMPLE, SHARED_EXAMPLE, COVER_EXAMPLE, SECRETS_EXAMPLE, NAMES_EXAMPLE] },
   );
 });

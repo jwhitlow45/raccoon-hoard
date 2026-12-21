@@ -222,10 +222,10 @@ async function waitingOn(event: string): Promise<void> {
 }
 
 /** The cover write's statements a test holds it at: the old cover's delete, after both images are locked, or the new cover's insert, after the delete. */
-const COVER_DELETE = /delete from asset_uses where campaign_id = \$1 and page_id = \$2 and part = 'cover'/;
+const COVER_DELETE = /delete from asset_uses where campaign_id = \$1 and page_id = \$2 and part = \$4 and asset_id = \$3/;
 const COVER_INSERT = /insert into asset_uses \(campaign_id, page_id, part, asset_id, focus_x, focus_y, description\)/;
 /** The cover write's read of the stored cover, after the campaign's lock, the page's row and the plan of its image. */
-const COVER_READ = /^select u\.asset_id from asset_uses u where u\.campaign_id = \$1 and u\.page_id = \$2 and u\.part = 'cover'$/;
+const COVER_READ = /^select u\.asset_id from asset_uses u where u\.campaign_id = \$1 and u\.page_id = \$2 and u\.part = \$3$/;
 
 const deadlocks = () => log.entries().filter((e) => e.msg === "request deadlocked").length;
 

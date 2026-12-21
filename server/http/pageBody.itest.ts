@@ -238,7 +238,8 @@ describe("saving a body", () => {
     const page = await made(dm, campaign);
     const target = await made(dm, campaign);
     const handle = randomUUID();
-    await owner.query("insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len) values ($1, $2, $3, 'body', $4, '', 0, 0)", [page.id, handle, campaign, target.id]);
+    // A mention's row as milestone 4c stores it, with its label (D-261206-46).
+    await owner.query("insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, label) values ($1, $2, $3, 'body', $4, '', 0, 0, 'Mira')", [page.id, handle, campaign, target.id]);
     // Every save holds the link's mention, so the sync keeps its row attached.
     const linked = (text: string) => ({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: `${text} ` }, { type: "pageMention", attrs: { link: handle, text: "Mira" } }] }] });
     const first = newSave(0, linked(canary()));

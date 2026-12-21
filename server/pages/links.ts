@@ -1,7 +1,10 @@
+import { linkBlocks } from "#shared/editor/handles.ts";
 import { DETACHED_MAX, SENTENCES_MAX_BYTES } from "#shared/pages.ts";
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
-import { bodySentences, chargeSentences, utf8Bytes, type BodyLink, type Sentence } from "./sentences.ts";
+import { newLabel } from "./labels.ts";
+import { labelTargets } from "./project.ts";
+import { bodySentences, chargeSentences, marksText, utf8Bytes, type BodyLink, type Mark, type Sentence } from "./sentences.ts";
 
 /*
  * Syncing a page's link rows with its saved body (docs/design/m3-pages.md,
@@ -25,6 +28,15 @@ import { bodySentences, chargeSentences, utf8Bytes, type BodyLink, type Sentence
  * readers read in the public text. A secret the save keeps without its
  * document holding it syncs from its stored body, and a secret `deleted`
  * names takes its rows with it through their foreign key.
+ *
+ * Since milestone 4c's commit 3 the server sets every generated label
+ * (docs/design/m4-audiences.md, section 5.11, D-261206-46, D-261206-49):
+ * `planLabels()` gives each mention handle the label its row holds, or a
+ * new handle the label its target gives it, and refuses any other mention
+ * handle, the body save writes those labels into the documents before it
+ * checks or stores anything, and each row's sentence then keeps the marks
+ * of the other mentions it holds (`sentence_marks`), so the projection
+ * can set each to the title its viewer reads.
  */
 
 /** Every link row costs its sentence and this much more for the row and its index entries (section 7, D-261202-29). */
@@ -61,11 +73,20 @@ export async function retryIfLinksMoved<T>(attempt: () => Promise<T>): Promise<T
   }
 }
 
-/** One of the page's link rows as the sync decides on it: never its target or its sentence's text. */
-type Row = { id: string; part: string; secret: string | null; detachedAt: Date | null; sentenceBytes: number };
+/**
+ * One of the page's link rows as the sync decides on it: never its target
+ * or its sentence's text, but its label, which a save writes into the
+ * documents, and the bytes its label and marks count.
+ */
+export type LinkRow = { id: string; part: string; secret: string | null; detachedAt: Date | null; sentenceBytes: number; label: string | null; labelBytes: number; marksBytes: number };
+type Row = LinkRow;
 
-/** A link the body keeps attached, with the sentence it stores now and the secret that holds it, null for the public body. */
-type Attached = { handle: string; sentence: Sentence; secret: string | null };
+/**
+ * A link the body keeps attached, with the sentence it stores now, the
+ * marks of the other mentions in it, the secret that holds it, null for the
+ * public body, and for a new row its label.
+ */
+type Attached = { handle: string; sentence: Sentence; marks: Mark[]; secret: string | null; label: string | null };
 
 /** A source of a save's links, in the DM's document's order: the public body's blocks, null, or a secret by its ID, and its blocks. */
 export type LinkSource = { secret: string | null; doc: unknown };
@@ -96,13 +117,78 @@ export type LinkPlan = {
 };
 
 /** The page's link rows, every part's and every secret's, attached or not. */
-async function rowsOf(tx: Queryable, campaignId: string, pageId: string): Promise<Row[]> {
-  const { rows } = await tx.query<{ id: string; source_part: string; source_secret: string | null; detached_at: Date | null; sentence_bytes: number }>(
-    `select l.id, l.source_part, l.source_secret, l.detached_at, octet_length(l.sentence) as sentence_bytes
+export async function linkRowsOf(tx: Queryable, campaignId: string, pageId: string): Promise<Row[]> {
+  const { rows } = await tx.query<{ id: string; source_part: string; source_secret: string | null; detached_at: Date | null; sentence_bytes: number; label: string | null; label_bytes: number; marks_bytes: number }>(
+    `select l.id, l.source_part, l.source_secret, l.detached_at, octet_length(l.sentence) as sentence_bytes, l.label,
+            coalesce(octet_length(l.label), 0) as label_bytes, coalesce(octet_length(l.sentence_marks::text), 0) as marks_bytes
        from page_links l where l.campaign_id = $1 and l.source_page_id = $2`,
     [campaignId, pageId],
   );
-  return rows.map((r) => ({ id: r.id, part: r.source_part, secret: r.source_secret, detachedAt: r.detached_at, sentenceBytes: r.sentence_bytes }));
+  return rows.map((r) => ({ id: r.id, part: r.source_part, secret: r.source_secret, detachedAt: r.detached_at, sentenceBytes: r.sentence_bytes, label: r.label, labelBytes: r.label_bytes, marksBytes: r.marks_bytes }));
+}
+
+/**
+ * The labels of a save (docs/design/m4-audiences.md, section 5.11,
+ * D-261206-46, D-261206-49), by handle, for every mention the sources the
+ * save sends hold: a handle the page stores, attached or detached, in the
+ * body or a field, takes its row's label, which stays right after its
+ * target is deleted for good. A new handle `newLinks` names, whose target
+ * the writer reads, takes `newLabel()` of the text the save sent and the
+ * target's page row title and page-wide Other names. Any other mention
+ * handle is refused: one with no row and no target named, one whose
+ * target the writer cannot read, and one whose row holds no label, as a
+ * detached row from before milestone 4c does (M4C1-OPUS-8). A page link's
+ * text was typed, so its handles take no label and stay milestone 3's.
+ * A kept secret's mentions are its stored body's, which no save sends, so
+ * none of them is refused here. A new page link whose target the writer
+ * cannot read is refused here too, so one answer names every handle the
+ * save cannot take, as milestone 3's did.
+ */
+export async function planLabels(tx: Queryable, campaignId: string, rows: readonly Row[], sources: readonly LinkSource[], newLinks: Readonly<Record<string, string>>, kept: ReadonlySet<string>): Promise<{ labels: Map<string, string>; refused: string[] }> {
+  const byHandle = new Map(rows.map((r) => [r.id, r]));
+  const labels = new Map<string, string>();
+  const refused = new Set<string>();
+  /**
+   * Each new handle's target and, for a mention, the text the save sent
+   * with it, at its first place. A new page link's target is read here
+   * too, so one refusal names every handle the save cannot link.
+   */
+  const fresh = new Map<string, { target: string; sent: string | null }>();
+  for (const source of sources) {
+    if (source.secret !== null && kept.has(source.secret)) continue;
+    for (const block of linkBlocks(source.doc)) {
+      for (const link of block.links) {
+        if (labels.has(link.handle) || refused.has(link.handle)) continue;
+        const known = fresh.get(link.handle);
+        const row = byHandle.get(link.handle);
+        if (link.kind === "pageLink") {
+          const target = row === undefined && known === undefined && Object.hasOwn(newLinks, link.handle) ? newLinks[link.handle] : undefined;
+          if (target !== undefined) fresh.set(link.handle, { target: target.toLowerCase(), sent: null });
+          continue;
+        }
+        if (row !== undefined) {
+          if (row.label === null) refused.add(link.handle);
+          else labels.set(link.handle, row.label);
+          continue;
+        }
+        if (known !== undefined) {
+          // A handle held by a page link and a mention is a mention, which takes a label.
+          if (known.sent === null) fresh.set(link.handle, { ...known, sent: block.text.slice(link.from, link.to) });
+          continue;
+        }
+        const target = Object.hasOwn(newLinks, link.handle) ? newLinks[link.handle] : undefined;
+        if (target === undefined) refused.add(link.handle);
+        else fresh.set(link.handle, { target: target.toLowerCase(), sent: block.text.slice(link.from, link.to) });
+      }
+    }
+  }
+  const targets = await labelTargets(tx, campaignId, [...new Set([...fresh.values()].map((f) => f.target))]);
+  for (const [handle, { target, sent }] of fresh) {
+    const read = targets.get(target);
+    if (read === undefined) refused.add(handle);
+    else if (sent !== null) labels.set(handle, newLabel(sent, read));
+  }
+  return { labels, refused: [...refused].sort() };
 }
 
 /**
@@ -126,6 +212,10 @@ async function rowsOf(tx: Queryable, campaignId: string, pageId: string): Promis
  * sees in Linked from. A kept secret's handle with no row is dead, since
  * the document sent does not hold it. A row of a secret `deleted` names
  * that no source holds goes with that secret.
+ *
+ * `given` passes the rows the save already read and the labels
+ * `planLabels()` gave, which each new mention's row stores, and every
+ * sentence kept whole keeps the marks of the other mentions it holds.
  */
 export async function planLinks(
   tx: Queryable,
@@ -134,47 +224,55 @@ export async function planLinks(
   sources: readonly LinkSource[],
   newLinks: Readonly<Record<string, string>>,
   held: HeldSecrets = NO_SECRETS,
+  given: { rows: readonly Row[]; labels: ReadonlyMap<string, string> } | null = null,
 ): Promise<LinkPlan> {
-  const rows = await rowsOf(tx, campaignId, pageId);
+  const rows = given?.rows ?? (await linkRowsOf(tx, campaignId, pageId));
   const byHandle = new Map(rows.map((r) => [r.id, r]));
   const fields = rows.filter((r) => r.part !== "body");
   const links = documentSentences(sources);
   const inBody = new Set(links.map((l) => l.handle));
-  const live: Array<{ handle: string; words: string; full: Sentence; secret: string | null; kind: "keep" | "reattach" | "insert"; target?: string }> = [];
+  const live: Array<{ handle: string; words: string; full: Sentence; marks: Mark[]; secret: string | null; kind: "keep" | "reattach" | "insert"; target?: string; label: string | null }> = [];
   for (const link of links) {
     const row = byHandle.get(link.handle);
     if (row === undefined) {
       const sent = link.secret === null || !held.kept.has(link.secret);
       const target = sent && Object.hasOwn(newLinks, link.handle) ? newLinks[link.handle] : undefined;
-      if (target !== undefined) live.push({ ...link, kind: "insert", target: target.toLowerCase() });
+      const label = link.kind === "mention" ? (given?.labels.get(link.handle) ?? null) : null;
+      if (target !== undefined) live.push({ ...link, kind: "insert", target: target.toLowerCase(), label });
       continue;
     }
     if (row.part !== "body") continue;
-    live.push({ ...link, kind: row.detachedAt === null ? "keep" : "reattach" });
+    live.push({ ...link, kind: row.detachedAt === null ? "keep" : "reattach", label: null });
   }
   const fieldBytes = fields.reduce((sum, r) => sum + r.sentenceBytes, 0);
-  const { sentences } = chargeSentences(live, SENTENCES_MAX_BYTES - fieldBytes);
+  const { sentences, whole } = chargeSentences(live, SENTENCES_MAX_BYTES - fieldBytes);
   const plan: LinkPlan = { keep: [], reattach: [], insert: [], detach: [], bytes: 0, removed: [...held.removed] };
   live.forEach((link, i) => {
     const sentence = sentences[i]!;
-    if (link.kind === "insert") plan.insert.push({ handle: link.handle, sentence, secret: link.secret, target: link.target! });
-    else plan[link.kind].push({ handle: link.handle, sentence, secret: link.secret });
+    // A sentence cut to its own words holds no other mention.
+    const marks = whole[i] ? link.marks : [];
+    if (link.kind === "insert") plan.insert.push({ handle: link.handle, sentence, marks, secret: link.secret, target: link.target!, label: link.label });
+    else plan[link.kind].push({ handle: link.handle, sentence, marks, secret: link.secret, label: null });
   });
   const goes = (r: Row) => r.secret !== null && held.removed.has(r.secret);
   plan.detach = rows.filter((r) => r.part === "body" && r.detachedAt === null && !inBody.has(r.id) && !goes(r)).map((r) => r.id);
   const reattached = new Set(plan.reattach.map((l) => l.handle));
   // The detached rows once applied, newest first as the cap keeps them: the ones this save detaches, then the rest by
-  // when they were detached, ties by handle, as `capDetached()` orders them. A deleted secret's go with it.
+  // when they were detached, ties by handle, as `capDetached()` orders them. A deleted secret's go with it. A row
+  // detached keeps its label and loses its sentence and marks.
   const stillDetached = rows.filter((r) => r.part === "body" && r.detachedAt !== null && !reattached.has(r.id) && !goes(r));
   const detachedAfter = [
-    ...plan.detach.map((id) => ({ id, at: Number.POSITIVE_INFINITY, sentenceBytes: 0 })),
-    ...stillDetached.map((r) => ({ id: r.id, at: r.detachedAt!.getTime(), sentenceBytes: r.sentenceBytes })),
+    ...plan.detach.map((id) => ({ id, at: Number.POSITIVE_INFINITY, sentenceBytes: 0, labelBytes: byHandle.get(id)?.labelBytes ?? 0 })),
+    ...stillDetached.map((r) => ({ id: r.id, at: r.detachedAt!.getTime(), sentenceBytes: r.sentenceBytes + r.marksBytes, labelBytes: r.labelBytes })),
   ].sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
   const kept = detachedAfter.slice(0, DETACHED_MAX);
+  // Each row counts as `hoard_page_bytes()` counts it: its sentence, 256 bytes, its marks and its label.
+  const attached = [...plan.keep, ...plan.reattach, ...plan.insert];
+  const labelOf = (l: Attached) => (l.label !== null ? utf8Bytes(l.label) : (byHandle.get(l.handle)?.labelBytes ?? 0));
   plan.bytes =
-    fields.reduce((sum, r) => sum + r.sentenceBytes + LINK_ROW_BYTES, 0) +
-    sentences.reduce((sum, s) => sum + utf8Bytes(s.sentence) + LINK_ROW_BYTES, 0) +
-    kept.reduce((sum, r) => sum + r.sentenceBytes + LINK_ROW_BYTES, 0);
+    fields.reduce((sum, r) => sum + r.sentenceBytes + LINK_ROW_BYTES + r.labelBytes + r.marksBytes, 0) +
+    attached.reduce((sum, l) => sum + utf8Bytes(l.sentence.sentence) + LINK_ROW_BYTES + utf8Bytes(marksText(l.marks)) + labelOf(l), 0) +
+    kept.reduce((sum, r) => sum + r.sentenceBytes + LINK_ROW_BYTES + r.labelBytes, 0);
   return plan;
 }
 
@@ -230,8 +328,8 @@ function isCode(err: unknown, code: string): boolean {
 export async function applyLinks(tx: Queryable, campaignId: string, pageId: string, plan: LinkPlan): Promise<void> {
   if (plan.reattach.length > 0) {
     const { rowCount } = await tx.query(
-      `update page_links l set detached_at = null, sentence = v.s, sentence_at = v.a, sentence_len = v.n, source_secret = v.k
-         from (select u.id, u.s, u.a, u.n, u.k from unnest($3::uuid[], $4::text[], $5::int[], $6::int[], $7::uuid[]) as u (id, s, a, n, k)) v
+      `update page_links l set detached_at = null, sentence = v.s, sentence_at = v.a, sentence_len = v.n, source_secret = v.k, sentence_marks = v.m::jsonb
+         from (select u.id, u.s, u.a, u.n, u.k, u.m from unnest($3::uuid[], $4::text[], $5::int[], $6::int[], $7::uuid[], $8::text[]) as u (id, s, a, n, k, m)) v
         where l.campaign_id = $1 and l.source_page_id = $2 and l.id = v.id and l.source_part = 'body' and l.detached_at is not null`,
       [campaignId, pageId, ...columns(plan.reattach)],
     );
@@ -241,12 +339,12 @@ export async function applyLinks(tx: Queryable, campaignId: string, pageId: stri
     // Only sentences that changed are written. The count read beside the update, from the statement's own snapshot,
     // is every row it was to keep, so a row gone meanwhile still shows.
     const { rows } = await tx.query<{ present: number }>(
-      `with v as (select u.id, u.s, u.a, u.n, u.k from unnest($3::uuid[], $4::text[], $5::int[], $6::int[], $7::uuid[]) as u (id, s, a, n, k)),
+      `with v as (select u.id, u.s, u.a, u.n, u.k, u.m::jsonb as m from unnest($3::uuid[], $4::text[], $5::int[], $6::int[], $7::uuid[], $8::text[]) as u (id, s, a, n, k, m)),
             changed as (
-              update page_links l set sentence = v.s, sentence_at = v.a, sentence_len = v.n, source_secret = v.k
+              update page_links l set sentence = v.s, sentence_at = v.a, sentence_len = v.n, source_secret = v.k, sentence_marks = v.m
                 from v
                where l.campaign_id = $1 and l.source_page_id = $2 and l.id = v.id and l.source_part = 'body' and l.detached_at is null
-                 and (l.sentence, l.sentence_at, l.sentence_len, l.source_secret) is distinct from (v.s, v.a, v.n, v.k)
+                 and (l.sentence, l.sentence_at, l.sentence_len, l.source_secret, l.sentence_marks) is distinct from (v.s, v.a, v.n, v.k, v.m)
               returning l.id)
        select (select count(*) from page_links l join v on v.id = l.id
                 where l.campaign_id = $1 and l.source_page_id = $2 and l.source_part = 'body' and l.detached_at is null)::int as present,
@@ -257,7 +355,7 @@ export async function applyLinks(tx: Queryable, campaignId: string, pageId: stri
   }
   if (plan.detach.length > 0) {
     const { rowCount } = await tx.query(
-      `update page_links set sentence = '', sentence_at = 0, sentence_len = 0, detached_at = now()
+      `update page_links set sentence = '', sentence_at = 0, sentence_len = 0, sentence_marks = null, detached_at = now()
         where campaign_id = $1 and source_page_id = $2 and id = any($3::uuid[]) and source_part = 'body' and detached_at is null`,
       [campaignId, pageId, plan.detach],
     );
@@ -267,9 +365,9 @@ export async function applyLinks(tx: Queryable, campaignId: string, pageId: stri
   if (plan.insert.length > 0) await insertLinks(tx, campaignId, pageId, plan.insert);
 }
 
-/** The columns of a batch of attached links, for `unnest()`: handles, sentences, where each link's words sit, and its secret. */
-function columns(links: readonly Attached[]): [string[], string[], number[], number[], Array<string | null>] {
-  return [links.map((l) => l.handle), links.map((l) => l.sentence.sentence), links.map((l) => l.sentence.at), links.map((l) => l.sentence.len), links.map((l) => l.secret)];
+/** The columns of a batch of attached links, for `unnest()`: handles, sentences, where each link's words sit, its secret, and its marks as JSON. */
+function columns(links: readonly Attached[]): [string[], string[], number[], number[], Array<string | null>, string[]] {
+  return [links.map((l) => l.handle), links.map((l) => l.sentence.sentence), links.map((l) => l.sentence.at), links.map((l) => l.sentence.len), links.map((l) => l.secret), links.map((l) => JSON.stringify(l.marks))];
 }
 
 /**
@@ -289,9 +387,9 @@ async function capDetached(tx: Queryable, campaignId: string, pageId: string, re
   );
 }
 
-const INSERT_LINKS = `insert into page_links (source_page_id, id, campaign_id, source_part, source_secret, target_page_id, sentence, sentence_at, sentence_len)
-  select $2, v.id, $1, 'body', v.k, v.t, v.s, v.a, v.n
-    from (select u.id, u.t, u.s, u.a, u.n, u.k from unnest($3::uuid[], $4::uuid[], $5::text[], $6::int[], $7::int[], $8::uuid[]) as u (id, t, s, a, n, k)) v`;
+const INSERT_LINKS = `insert into page_links (source_page_id, id, campaign_id, source_part, source_secret, target_page_id, sentence, sentence_at, sentence_len, sentence_marks, label)
+  select $2, v.id, $1, 'body', v.k, v.t, v.s, v.a, v.n, v.m::jsonb, v.l
+    from (select u.id, u.t, u.s, u.a, u.n, u.k, u.m, u.l from unnest($3::uuid[], $4::uuid[], $5::text[], $6::int[], $7::int[], $8::uuid[], $9::text[], $10::text[]) as u (id, t, s, a, n, k, m, l)) v`;
 
 /**
  * Inserts the new links in one statement. When a key or a foreign key
@@ -300,7 +398,7 @@ const INSERT_LINKS = `insert into page_links (source_page_id, id, campaign_id, s
  * handles that failed.
  */
 async function insertLinks(tx: Queryable, campaignId: string, pageId: string, links: ReadonlyArray<Attached & { target: string }>): Promise<void> {
-  const args = (batch: ReadonlyArray<Attached & { target: string }>) => [campaignId, pageId, batch.map((l) => l.handle), batch.map((l) => l.target), ...columns(batch).slice(1)];
+  const args = (batch: ReadonlyArray<Attached & { target: string }>) => [campaignId, pageId, batch.map((l) => l.handle), batch.map((l) => l.target), ...columns(batch).slice(1), batch.map((l) => l.label)];
   await tx.query("savepoint new_links");
   try {
     const { rowCount } = await tx.query(INSERT_LINKS, args(links));

@@ -533,8 +533,25 @@ export type SeedWorld = {
   departures: Array<{ campaign: string; account: string; id: string; departedAt: Date }>;
   pages: SeedPage[];
   fields: Array<{ campaign: string; page: string; key: string; value: unknown; matchKeys: string[] | null; updatedAt: Date }>;
-  /** Link rows, each of its source page's body or a field, or of a secret by its ID (docs/design/m4-audiences.md, section 1, Links). */
-  links: Array<{ campaign: string; source: string; id: string; part: string; target: string | null; sentence: string; at: number; len: number; detachedAt: Date | null; secret?: string }>;
+  /**
+   * Link rows, each of its source page's body or a field, or of a secret by its ID (docs/design/m4-audiences.md, section 1,
+   * Links), with the server's label of a mention's or a pages field entry's row and the marks of the other mentions its
+   * sentence holds (section 5.11). A row with neither is one stored before milestone 4c.
+   */
+  links: Array<{
+    campaign: string;
+    source: string;
+    id: string;
+    part: string;
+    target: string | null;
+    sentence: string;
+    at: number;
+    len: number;
+    detachedAt: Date | null;
+    secret?: string;
+    label?: string | null;
+    marks?: Array<[string, number, number]> | null;
+  }>;
   reveals: Array<{ campaign: string; page: string; id: string; from: string; fromReaders: string[]; to: string; toReaders: string[]; by: string | null; seq: number; at: Date }>;
   /** Images and the pages that use them (docs/design/m4b-images.md, section 1), for the worlds that hold any. */
   images?: SeedImage[];
@@ -550,6 +567,26 @@ export type SeedWorld = {
   secrets?: SeedSecret[];
   /** Order changes between two secrets of one page at one index, first by ID. */
   orders?: Array<{ campaign: string; page: string; first: string; second: string; changedAt: Date }>;
+  /** DM pages' real names and values only some of their readers read (docs/design/m4-audiences.md, section 5.10, Appendix K), for the worlds that hold any. */
+  trueValues?: SeedTrueValue[];
+};
+
+/**
+ * A page's value only some of its readers read as a world seeds it: its
+ * part, `title` for a real name or a field's key, its value in the field
+ * kind's shape, its `matchKey()` keys for a title or a names list, its
+ * audience with its chosen Players, and its own time.
+ */
+export type SeedTrueValue = {
+  campaign: string;
+  page: string;
+  id: string;
+  part: string;
+  value: unknown;
+  keys: string[] | null;
+  audience: "dms" | "party" | "chosen";
+  readers: string[];
+  updatedAt: Date;
 };
 
 /**
@@ -662,11 +699,18 @@ export async function seedWorld(owner: pg.Pool, world: SeedWorld): Promise<void>
   for (const o of world.orders ?? []) {
     await owner.query("insert into secret_order_changes (campaign_id, page_id, first_id, second_id, changed_at) values ($1, $2, $3, $4, $5)", [o.campaign, o.page, o.first, o.second, o.changedAt]);
   }
+  for (const v of world.trueValues ?? []) {
+    await owner.query(
+      `insert into page_true_values (campaign_id, page_id, id, part, value, keys, audience, readers, updated_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [v.campaign, v.page, v.id, v.part, JSON.stringify(v.value), v.keys, v.audience, [...v.readers].sort(), v.updatedAt],
+    );
+  }
   for (const l of world.links) {
     await owner.query(
-      `insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, detached_at${l.secret === undefined ? "" : ", source_secret"})
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9${l.secret === undefined ? "" : ", $10"})`,
-      [l.source, l.id, l.campaign, l.part, l.target, l.sentence, l.at, l.len, l.detachedAt, ...(l.secret === undefined ? [] : [l.secret])],
+      `insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, detached_at, label, sentence_marks${l.secret === undefined ? "" : ", source_secret"})
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11${l.secret === undefined ? "" : ", $12"})`,
+      [l.source, l.id, l.campaign, l.part, l.target, l.sentence, l.at, l.len, l.detachedAt, l.label ?? null, l.marks == null ? null : JSON.stringify(l.marks), ...(l.secret === undefined ? [] : [l.secret])],
     );
   }
   for (const r of world.reveals) {

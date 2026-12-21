@@ -1,5 +1,5 @@
 import { checkDocument, type BodyJson } from "#shared/editor/check.ts";
-import { unlinkHandles } from "#shared/editor/handles.ts";
+import { mentionHandles, unlinkHandles } from "#shared/editor/handles.ts";
 import { secretIds } from "#shared/editor/secrets.ts";
 import type { Page } from "#shared/pages.ts";
 import { OTHER_NAMES } from "#shared/pageTypes.ts";
@@ -252,8 +252,8 @@ export class CopySender {
     const owed = edits.body === null;
     edits = owedOnly(edits, stored, storedDoc);
     const deletesOnly = owed && edits.body !== null;
-    // A save that meets `link_refused` comes back as the body since, its refused links plain text, and goes once more.
-    // Each try turns at least one link into text, so the bound only stops a server that refuses without end.
+    // A save that meets `link_refused` for page links alone comes back as the body since, those links plain text, and goes
+    // once more. Each try turns at least one link into text, so the bound only stops a server that refuses without end.
     for (let tries = 0; edits.body !== null; tries++) {
       const checked = checkDocument(edits.body);
       if (!checked.ok || tries >= LINK_TRIES) {
@@ -350,8 +350,12 @@ export class CopySender {
           return { next: "next", edits };
         }
         const refused = outcome.code === "link_refused" ? outcome.detail.links : undefined;
-        if (Array.isArray(refused)) {
-          const next = unlinked(edits, req, new Set(refused.filter((h): h is string => typeof h === "string")));
+        const handles = new Set(Array.isArray(refused) ? refused.filter((h): h is string => typeof h === "string") : []);
+        // A refused mention is never turned into text by a device: the copy waits, marked, until the DM opens the page
+        // and removes the link (docs/design/m4-audiences.md, sections 5.7 and 5.11, D-261206-46). A refused page link,
+        // whose text was typed, becomes text, and the body goes again.
+        if (Array.isArray(refused) && mentionHandles(edits.body ?? req.doc, handles).size === 0 && mentionHandles(req.doc, handles).size === 0) {
+          const next = unlinked(edits, req, handles);
           return (await this.#write(guard, next)) ? { next: null, edits: next } : { next: "next", edits: next };
         }
         // A refusal that proves nothing of an earlier try leaves the save's outcome unknown: it stays the pending save,

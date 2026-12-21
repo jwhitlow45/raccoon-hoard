@@ -1,4 +1,5 @@
 import type { Editor, JSONContent, Range } from "@tiptap/core";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import type { BodyJson } from "#shared/editor/check.ts";
 
 /*
@@ -83,6 +84,41 @@ export function removeImages(editor: Editor, ids: ReadonlySet<string>): boolean 
     if (node.type.name !== "image") return !node.isTextblock;
     if (ids.has(String(node.attrs.asset))) found.push([pos, pos + node.nodeSize]);
     return false;
+  });
+  if (found.length === 0) return false;
+  const tr = state.tr;
+  for (const [from, to] of found.reverse()) tr.delete(from, to);
+  editor.view.dispatch(tr);
+  return true;
+}
+
+/**
+ * The handles of `handles` that a mention in `doc` holds: the refused
+ * links the editor holds the save for, since no client turns a mention
+ * into text (docs/design/m4-audiences.md, section 5.11, D-261206-46).
+ */
+export function mentionsOf(doc: ProseMirrorNode, handles: readonly string[]): Set<string> {
+  const wanted = new Set(handles);
+  const found = new Set<string>();
+  doc.descendants((node) => {
+    if (node.type.name === "pageMention" && wanted.has(String(node.attrs.link))) found.add(String(node.attrs.link));
+    return !node.isLeaf;
+  });
+  return found;
+}
+
+/** The handles a `400 link_refused` names. */
+export function refusedHandles(detail: Readonly<Record<string, unknown>>): string[] {
+  return Array.isArray(detail.links) ? detail.links.filter((h): h is string => typeof h === "string") : [];
+}
+
+/** **Remove link**: deletes each mention of the refused handles, which the next save then leaves out. */
+export function removeMentions(editor: Editor, handles: ReadonlySet<string>): boolean {
+  const { state } = editor;
+  const found: Array<[number, number]> = [];
+  state.doc.descendants((node, pos) => {
+    if (node.type.name === "pageMention" && handles.has(String(node.attrs.link))) found.push([pos, pos + node.nodeSize]);
+    return !node.isLeaf;
   });
   if (found.length === 0) return false;
   const tr = state.tr;

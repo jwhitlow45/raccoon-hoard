@@ -7,6 +7,7 @@ import { ApiError } from "../lib/api.ts";
 import type { SaveRequest } from "../lib/autosave.ts";
 import { SecretDeletes } from "../lib/secretDeletes.ts";
 import { Server } from "../lib/secretDeletesTesting.ts";
+import { mentionsOf, refusedHandles } from "./content.ts";
 import { PageSession } from "./session.ts";
 
 /*
@@ -38,6 +39,47 @@ function session(rev: number) {
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+test("a link_refused naming a mention holds the save, sending nothing more until the writer removes it, while one naming page links alone turns them into text and saves again (D-261206-46)", async () => {
+  const H = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const P = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const held = editorSchema.nodeFromJSON({
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "pageMention", attrs: { link: H, text: "Mira" } }, { type: "text", text: " at " }, { type: "text", text: "the docks", marks: [{ type: "pageLink", attrs: { link: P } }] }] }],
+  });
+  assert.deepEqual([...mentionsOf(held, [H, P, "cccccccc-cccc-4ccc-8ccc-cccccccccccc"])], [H], "only a mention holds the save");
+  assert.deepEqual(refusedHandles({ links: [H, 5, P] }), [H, P]);
+  assert.deepEqual(refusedHandles({}), []);
+  for (const mention of [true, false]) {
+    const sent: Array<{ req: SaveRequest; fail: (err: unknown) => void; answer: (value: unknown) => void }> = [];
+    const asked: string[][] = [];
+    const made = new PageSession({
+      rev: 1,
+      doc: body("A"),
+      signedIn: () => true,
+      signedOut: quiet,
+      send: (req) => new Promise((answer, fail) => sent.push({ req, answer, fail })),
+      unlink: (handles) => {
+        asked.push([...handles]);
+        return mention ? null : body("the docks as text");
+      },
+    });
+    made.edited(held);
+    void made.finish();
+    sent[0]!.fail(new ApiError(400, "link_refused", null, { links: mention ? [H] : [P] }));
+    await settle();
+    assert.deepEqual(asked, [mention ? [H] : [P]]);
+    if (mention) {
+      void made.finish();
+      assert.equal(sent.length, 1, "nothing more goes while the mention stays");
+      assert.deepEqual(made.view().halt, { kind: "refused", code: "link_refused", detail: { links: [H] } });
+    } else {
+      void made.finish();
+      assert.equal(sent.length, 2, "the page link's text goes in the next save");
+      assert.deepEqual(sent[1]!.req.doc, body("the docks as text").toJSON());
+    }
+  }
+});
 
 test("text kept from a closed editor builds on the highest revision its saves were stored as, one answered after the close included", async () => {
   const { made, sent } = session(1);

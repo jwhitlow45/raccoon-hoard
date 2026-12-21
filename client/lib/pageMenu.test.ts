@@ -12,7 +12,7 @@ import { createTitle, MATCH_DELAY_MS, PageMenu, rememberType, startingType } fro
  * made last on this device, else Person.
  */
 
-const row = (title: string, extra: Partial<MatchRow> = {}): MatchRow => ({ id: `id-${title}`, title, type: "person", status: null, name: null, cover: null, ...extra });
+const row = (title: string, extra: Partial<MatchRow> = {}): MatchRow => ({ id: `id-${title}`, title, type: "person", status: null, name: null, text: title, cover: null, ...extra });
 
 /** A menu on a fake clock and a fake match route, which answers each ask when the test says. */
 function harness(opts: { canCreate?: boolean; online?: boolean; types?: PageType[] } = {}) {

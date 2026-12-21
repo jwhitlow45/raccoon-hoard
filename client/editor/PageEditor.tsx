@@ -37,7 +37,7 @@ import type { PageStore } from "../lib/pageStore.ts";
 import { accountId, sessionGeneration, signedOut } from "../lib/session.ts";
 import { color, font, leading, radius, space, touch } from "../lib/theme.ts";
 import "../editor.css";
-import { addTextAtEnd, removeImages, startingContent } from "./content.ts";
+import { addTextAtEnd, mentionsOf, refusedHandles, removeImages, removeMentions, startingContent } from "./content.ts";
 import { followProps, type Replay } from "../lib/copyProps.ts";
 import { copyBody, discardCopy, keptBody, keptText, nodeOf, readCopy, takeUpCopy, type TakenCopy } from "./deviceCopy.ts";
 import { FormattingBar, type BarCover, type BarImage, type BarLinks } from "./FormattingBar.tsx";
@@ -569,10 +569,14 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
         if (Array.isArray(shown)) facts.set(shown);
       },
       unlink: (handles) => {
-        const words = unlinkInEditor(surface, new Set(handles));
-        linkView.forget(handles);
+        // A refused mention is never turned into text: its label is the server's, so the save waits until the DM removes
+        // it (docs/design/m4-audiences.md, section 5.11, D-261206-46). A page link's text was typed, and becomes text.
+        const held = mentionsOf(surface.state.doc, handles);
+        const links = handles.filter((h) => !held.has(h));
+        const words = unlinkInEditor(surface, new Set(links));
+        linkView.forget(links);
         if (mounted.current) setUnlinked((shown) => [...new Set([...shown, ...words.map(unlinkedWords)])]);
-        return surface.state.doc;
+        return held.size > 0 ? null : surface.state.doc;
       },
       ...(resume ? { resume } : {}),
     });
@@ -1144,7 +1148,7 @@ function EditorSurface({
         const e = live();
         if (e === null) return;
         if (!roomForSecret(e.state.doc)) return say(SECRET_WORDS.tooMany);
-        const back = restoreSecret(e.state, secret, crypto.randomUUID());
+        const back = restoreSecret(e.state, secret, crypto.randomUUID(), undefined, (old) => targets.has(old));
         if (back === null) return;
         // Each link comes back as a new link, its target sent in the next save's newLinks as a paste's is (OPUS-19). A
         // link whose target this editor could not name comes back as the dead link it was.
@@ -1159,6 +1163,9 @@ function EditorSurface({
       // Ctrl+Z or redo brought back secrets Delete secret took, as new ones (B2-FABLE-10). Their links are new links,
       // named as Undo names them, from the page's map or from each deletion's own record, kept past a save that
       // dropped the links from the map and past a later deletion, and the line whose Undo would bring a second copy goes.
+      // Whether a link a secret history brings back held can be named with its target, from the page's map or from
+      // that secret's deletion: one that cannot comes back as text (docs/design/m4-audiences.md, section 5.11).
+      known: (handle: string, secret: string) => linksRef.current.view.pageOf(handle) !== null || deletedLinks.knows(secret, handle),
       returned: (back: Returned) => {
         const view = linksRef.current.view;
         const now = (old: string): LinkBack | null => {
@@ -1183,7 +1190,7 @@ function EditorSurface({
         ...linkKit,
         imageExtension(kit.deps),
         secretView,
-        SecretRules.configure({ refused: () => setSaid(EDITOR_WORDS.secretStays), returned: (back) => secretSteps.returned(back) }),
+        SecretRules.configure({ refused: () => setSaid(EDITOR_WORDS.secretStays), returned: (back) => secretSteps.returned(back), known: (handle, secret) => secretSteps.known(handle, secret) }),
         ImageAdding,
         HoardEditor.configure({ onNote: (words: string | null) => setSaid(words), images: kit.editorImages, links: links.view }),
         SlashMenu.configure({
@@ -1349,6 +1356,10 @@ function EditorSurface({
         {copied ? `${words} ${EDITOR_WORDS.copied}` : words}
       </Line>
     );
+  } else if (halt?.kind === "refused" && halt.code === "link_refused" && editor !== null && mentionsOf(editor.state.doc, refusedHandles(halt.detail)).size > 0) {
+    // A mention whose page isn't available holds the save until the DM removes it (docs/design/m4-audiences.md, section 5.11).
+    const refused = mentionsOf(editor.state.doc, refusedHandles(halt.detail));
+    haltLine = <Line actions={editable ? <Button onClick={() => removeMentions(editor, refused)}>{EDITOR_WORDS.removeLink}</Button> : undefined}>{EDITOR_WORDS.linkHeld}</Line>;
   } else if (halt?.kind === "refused" && halt.code === "image_refused") {
     // An image the page cannot use holds the save until the writer removes it, and no client turns it into anything else (D-261208-121).
     const refused = new Set(Array.isArray(halt.detail.ids) ? halt.detail.ids.filter((id): id is string => typeof id === "string") : []);

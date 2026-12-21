@@ -1,6 +1,6 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import type { Role } from "#shared/campaigns.ts";
-import type { FieldValue } from "#shared/pages.ts";
+import { pageWideFields, type FieldValue } from "#shared/pages.ts";
 import { PAGE_TYPES, type Field as TypeField } from "#shared/pageTypes.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
 import { linkedFromHeading } from "../lib/linkWords.ts";
@@ -8,8 +8,10 @@ import { makesPages } from "../lib/newPage.ts";
 import { editable, heldNameOf, namesLocked, namesOf, textOf, type PageState } from "../lib/pageState.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import type { SharingState } from "../lib/sharing.ts";
+import type { TrueValues, TrueValuesState } from "../lib/trueValues.ts";
 import { whoSeesWords } from "../lib/audienceWords.ts";
 import { heldNameWords, PAGE_WORDS } from "../lib/pageWords.ts";
+import { valueWords } from "../lib/valueWords.ts";
 import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { fieldStyle } from "./Field.tsx";
@@ -17,6 +19,7 @@ import { Icon } from "./Icon.tsx";
 import { LinkedFrom } from "./LinkedFrom.tsx";
 import { PagesField } from "./PagesField.tsx";
 import { WhoSeesThis } from "./Sharing.tsx";
+import { AliasControl, OnlyYouValue, takesOnlyYou } from "./TrueValues.tsx";
 
 /**
  * The properties panel (docs/design/m3-pages.md, sections 5.3 and 8,
@@ -30,9 +33,11 @@ import { WhoSeesThis } from "./Sharing.tsx";
  * `notice` is a refusal that outlives the field it was about, such as one
  * the type no longer has, and `readError` says the read that would tell
  * failed. **Who sees this** shows the page's audience, and a DM its
- * history (docs/design/m4-audiences.md, section 5.5).
+ * history (docs/design/m4-audiences.md, section 5.5), and since milestone
+ * 4c a DM who writes the page its alias, and each field the value only
+ * the DMs see (section 5.10, client/components/TrueValues.tsx).
  */
-export function PropertiesPanel({ store, state, dmCount, calls, role, sharing }: { store: PageStore; state: PageState; dmCount: number; calls: LinkCalls; role: Role; sharing: SharingState | null }) {
+export function PropertiesPanel({ store, state, dmCount, calls, role, sharing, values = null, valuesState = null }: { store: PageStore; state: PageState; dmCount: number; calls: LinkCalls; role: Role; sharing: SharingState | null; values?: TrueValues | null; valuesState?: TrueValuesState | null }) {
   const [linkedTitle, setLinkedTitle] = useState(linkedFromHeading(null));
   const page = state.server;
   if (page === null) return null;
@@ -40,6 +45,8 @@ export function PropertiesPanel({ store, state, dmCount, calls, role, sharing }:
   const links = { calls, canCreate: canEdit, audience: role === "dm" ? ("dms" as const) : ("author" as const) };
   const details = PAGE_TYPES[page.type].fields.filter((f) => f.kind !== "names");
   const shown = details.filter((f) => canEdit || page.fields[f.key] !== undefined);
+  // A DM reads a field's value only they see beside its page-wide one (docs/design/m4-audiences.md, section 5.10).
+  const onlyYou = page.values !== undefined;
   const names = namesOf(state);
   return (
     <aside aria-label="Properties" style={{ display: "flex", flexDirection: "column", gap: space(5), minWidth: 0 }}>
@@ -56,7 +63,12 @@ export function PropertiesPanel({ store, state, dmCount, calls, role, sharing }:
           {shown.length === 0 ? (
             <p style={muted}>{PAGE_WORDS.noFields}</p>
           ) : (
-            shown.map((f) => <FieldRow key={`${page.type}-${f.key}`} field={f} store={store} state={state} canEdit={canEdit} links={links} />)
+            shown.map((f) => (
+              <div key={`${page.type}-${f.key}`} style={{ display: "flex", flexDirection: "column", gap: space(1.5), width: "100%", minWidth: 0 }}>
+                <FieldRow field={f} store={store} state={state} canEdit={canEdit} links={links} />
+                {onlyYou && takesOnlyYou(f) && <OnlyYouValue field={f} page={page} values={canEdit ? values : null} state={canEdit ? valuesState : null} />}
+              </div>
+            ))
           )}
         </Group>
       )}
@@ -69,6 +81,8 @@ export function PropertiesPanel({ store, state, dmCount, calls, role, sharing }:
       )}
       <Group title="Who sees this">
         <WhoSeesThis page={page} words={whoSeesWords(page.audience, dmCount)} state={sharing} />
+        {values !== null && valuesState !== null && <AliasControl page={page} values={values} state={valuesState} />}
+        {values === null && page.values?.alias != null && <p style={muted}>{valueWords.playersSee(page.values.alias)}</p>}
       </Group>
       <Group title={linkedTitle}>
         <LinkedFrom pageId={page.id} calls={calls} heading={setLinkedTitle} writesPages={makesPages(state.membership.role, state.membership.archived)} />
@@ -90,7 +104,8 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
 function FieldRow({ field, store, state, canEdit, links }: { field: TypeField; store: PageStore; state: PageState; canEdit: boolean; links: { calls: LinkCalls; canCreate: boolean; audience: "dms" | "author" } }) {
   const [adding, setAdding] = useState(false);
   const id = `field-${field.key}`;
-  const stored = state.server?.fields[field.key];
+  // A field's page-wide value, which its control writes, while a DM reads the one only they see below it.
+  const stored = state.server === null ? undefined : pageWideFields(state.server)[field.key];
   const draft = state.drafts[field.key];
   const empty = stored === undefined && draft === undefined;
   // A field emptied and saved goes back to **Add**.
@@ -100,7 +115,7 @@ function FieldRow({ field, store, state, canEdit, links }: { field: TypeField; s
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: space(1.5), width: "100%", minWidth: 0 }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: space(2), minWidth: 0 }}>
-        <label htmlFor={canEdit ? id : undefined} style={{ fontSize: font.small, color: color.textMuted, whiteSpace: "nowrap" }}>
+        <label id={`${id}-label`} htmlFor={canEdit ? id : undefined} style={{ fontSize: font.small, color: color.textMuted, whiteSpace: "nowrap" }}>
           {field.label}
         </label>
         {canEdit && empty && !adding && (

@@ -1,0 +1,759 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { after, before, describe, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from "fastify";
+import pg from "pg";
+import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
+import * as Y from "yjs";
+import { BODY_MAX_BYTES, byteLength } from "#shared/editor/check.ts";
+import { editorSchema } from "#shared/editor/schema.ts";
+import { NAMES_HIDE_PER_HOUR, nameKeys, PAGE_SESSION_HEADER, type LinkedFromAnswer, type MatchAnswer, type Page, type PageListRow, type PagePreview, type PageProperties } from "#shared/pages.ts";
+import { buildApp } from "../app.ts";
+import { SessionStore } from "../auth/sessions.ts";
+import { withTx } from "../auth/tx.ts";
+import { loadConfig } from "../config.ts";
+import { freshIp, insertAccount, insertImage, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
+import { anchorIndex, BODY_FRAGMENT } from "../pages/secrets.ts";
+import { LogCapture } from "../testing.ts";
+
+/**
+ * Aliases, values only the DMs see and names in text
+ * (docs/design/m4-audiences.md, sections 5.10 and 5.11, section 12's True
+ * values and Names in text rows, D-261206-35, D-261206-43, D-261206-46,
+ * D-261206-47, D-261206-49): every title, Status mark, Other name and
+ * field value in an answer is its viewer's, a real name and a hidden
+ * Other name never match for anyone who reads the alias, labels are the
+ * server's on every save, a write that hides a name rewrites every label
+ * that links to the page in the same transaction and is refused whole at
+ * a limit, and each mention, entry, excerpt and sentence reads as its
+ * viewer's title. Every request runs as the app's role, and only rows no
+ * route writes yet are seeded as the owner.
+ */
+
+let db: Awaited<ReturnType<typeof scratchDatabase>>;
+let pool: pg.Pool;
+let owner: pg.Pool;
+let app: FastifyInstance;
+/** The app on a disk short of space, where a write that grows a page meets the free-disk stop. */
+let lowDisk: FastifyInstance;
+/** The app with the DMs' budget at its least, 1 MiB, which a test fills. */
+let tight: FastifyInstance;
+const TIGHT = 1_048_576;
+const log = new LogCapture();
+const canaries: string[] = [];
+const openers: Array<() => void> = [];
+
+function config(env: Record<string, string> = {}) {
+  return loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE, ...env });
+}
+
+before(async () => {
+  db = await scratchDatabase();
+  await prepareTestDatabase(db.url);
+  pool = testPool({ connectionString: db.url });
+  owner = ownerPool(db.url);
+  app = await buildApp({ config: config(), pool, log, dist: null });
+  lowDisk = await buildApp({ config: config(), pool, log, dist: null, measureDisk: async () => ({ bavail: 1_048_576, bsize: 1_024 }) });
+  tight = await buildApp({ config: config({ PAGE_BYTES_DMS: String(TIGHT) }), pool, log, dist: null });
+});
+
+after(async () => {
+  for (const open of openers) open();
+  for (const a of [app, lowDisk, tight]) await a?.close();
+  await pool?.end();
+  await owner?.end();
+  await db?.drop();
+});
+
+type Who = { id: string; cookie: string; session: string };
+type Role = "dm" | "player" | "viewer";
+
+async function member(): Promise<Who> {
+  const id = await insertAccount(pool, { email: `canary-${randomUUID().slice(0, 8)}@example.com`, displayName: `Canary ${randomUUID().slice(0, 8)}` });
+  const store = new SessionStore(pool, { name: "hoard", secure: false });
+  const row = await withTx(pool, (tx) => store.startSession(tx, { cookies: {}, headers: {}, log: { info: () => undefined } }, id));
+  assert.ok(row);
+  return { id, cookie: row.token, session: row.id };
+}
+
+async function seeded(members: Array<[Who, Role]>): Promise<string> {
+  const id = randomUUID();
+  await owner.query("insert into campaigns (id, name, created_by) values ($1, $2, $3)", [id, `Campaign ${id.slice(0, 8)}`, members[0]?.[0].id ?? null]);
+  for (const [who, role] of members) await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, $3)", [id, who.id, role]);
+  return id;
+}
+
+/** A table: a DM and a co-DM, Bree and Corin as Players, Vale as a Viewer. */
+async function table() {
+  const [dm, codm, bree, corin, vale] = [await member(), await member(), await member(), await member(), await member()];
+  const campaign = await seeded([
+    [dm, "dm"],
+    [codm, "dm"],
+    [bree, "player"],
+    [corin, "player"],
+    [vale, "viewer"],
+  ]);
+  return { dm, codm, bree, corin, vale, campaign };
+}
+
+/** A name only the DMs read, which no answer to anyone else and no log line may hold. */
+function canary(prefix: string): string {
+  const text = `${prefix} ${randomUUID().slice(0, 8)}`;
+  canaries.push(text);
+  return text;
+}
+
+async function call(method: InjectOptions["method"], url: string, who: Who | null, body?: unknown, on: FastifyInstance = app): Promise<LightMyRequestResponse> {
+  const headers = { "sec-fetch-site": "same-origin", ...(body === undefined ? {} : { "content-type": "application/json" }), ...(who ? { cookie: `hoard=${who.cookie}`, [PAGE_SESSION_HEADER]: who.session } : {}) };
+  return on.inject({ method, url, remoteAddress: freshIp(), headers, ...(body === undefined ? {} : { payload: JSON.stringify(body) }) });
+}
+
+async function made(who: Who, campaign: string, title: string, type = "person"): Promise<Page> {
+  const res = await call("POST", `/api/campaigns/${campaign}/pages`, who, { type, title });
+  assert.equal(res.statusCode, 201, res.body);
+  return res.json<{ page: Page }>().page;
+}
+
+async function read(who: Who, campaign: string, page: string): Promise<Page> {
+  const res = await call("GET", `/api/campaigns/${campaign}/pages/${page}`, who);
+  assert.equal(res.statusCode, 200, res.body);
+  return res.json<{ page: Page }>().page;
+}
+
+const properties = (who: Who, campaign: string, page: string, body: unknown, on: FastifyInstance = app) => call("POST", `/api/campaigns/${campaign}/pages/${page}/properties`, who, body, on);
+
+async function written(who: Who, campaign: string, page: string, body: unknown, on: FastifyInstance = app): Promise<PageProperties> {
+  const res = await properties(who, campaign, page, body, on);
+  assert.equal(res.statusCode, 200, res.body);
+  return res.json<{ properties: PageProperties }>().properties;
+}
+
+async function share(dm: Who, campaign: string, page: string): Promise<void> {
+  const res = await call("POST", `/api/campaigns/${campaign}/pages/${page}/audience`, dm, { audience: "party" });
+  assert.equal(res.statusCode, 200, res.body);
+}
+
+type Save = { baseRev: number; saveId: string; doc: unknown; newLinks?: Record<string, string> };
+const newSave = (baseRev: number, doc: unknown, newLinks: Record<string, string> = {}): Save => ({ baseRev, saveId: randomUUID(), doc, newLinks });
+const save = (who: Who, campaign: string, page: string, input: Save, on: FastifyInstance = app) => call("POST", `/api/campaigns/${campaign}/pages/${page}/body`, who, input, on);
+
+async function saved(who: Who, campaign: string, page: string, input: Save): Promise<void> {
+  const res = await save(who, campaign, page, input);
+  assert.equal(res.statusCode, 200, res.body);
+}
+
+const text = (t: string, marks?: unknown[]) => (marks ? { type: "text", text: t, marks } : { type: "text", text: t });
+const mention = (link: string, label: string) => ({ type: "pageMention", attrs: { link, text: label } });
+const pageLink = (link: string) => [{ type: "pageLink", attrs: { link } }];
+const paragraph = (...content: unknown[]) => ({ type: "paragraph", content });
+const secret = (id: string, ...blocks: unknown[]) => ({ type: "secret", attrs: { id }, content: blocks });
+const doc = (...content: unknown[]) => ({ type: "doc", content });
+
+async function match(who: Who, campaign: string, q: string): Promise<MatchAnswer["pages"]> {
+  const res = await call("POST", `/api/campaigns/${campaign}/pages/match`, who, { q });
+  assert.equal(res.statusCode, 200, res.body);
+  return res.json<MatchAnswer>().pages;
+}
+
+async function listed(who: Who, campaign: string, type = "person"): Promise<PageListRow[]> {
+  const res = await call("GET", `/api/campaigns/${campaign}/pages?type=${type}&sort=name`, who);
+  assert.equal(res.statusCode, 200, res.body);
+  return res.json<{ pages: PageListRow[] }>().pages;
+}
+
+async function linkedFrom(who: Who, campaign: string, page: string): Promise<LinkedFromAnswer["links"]> {
+  const res = await call("GET", `/api/campaigns/${campaign}/pages/${page}/linked-from`, who);
+  assert.equal(res.statusCode, 200, res.body);
+  return res.json<LinkedFromAnswer>().links;
+}
+
+async function preview(who: Who, campaign: string, page: string): Promise<PagePreview> {
+  const res = await call("GET", `/api/campaigns/${campaign}/pages/${page}/preview`, who);
+  assert.equal(res.statusCode, 200, res.body);
+  return res.json<{ preview: PagePreview }>().preview;
+}
+
+/** Each sentence's own words, the text its row's link stands for, as its reader reads them. */
+const ownWords = (links: LinkedFromAnswer["links"]) => links.map((l) => l.sentence.slice(l.at, l.at + l.length));
+
+/** The link rows of a page as the owner reads them, by handle. */
+async function rows(page: string) {
+  const { rows: found } = await owner.query<{ id: string; source_part: string; target_page_id: string | null; label: string | null; sentence: string; sentence_marks: Array<[string, number, number]> | null; detached: boolean }>(
+    "select id, source_part, target_page_id, label, sentence, sentence_marks, detached_at is not null as detached from page_links where source_page_id = $1 order by id",
+    [page],
+  );
+  return found;
+}
+
+async function stored(page: string) {
+  const { rows: found } = await owner.query<{ title: string; body: unknown; body_rev: number; body_ydoc: Buffer | null; updated_at: Date; text_bytes: number }>(
+    "select title, body, body_rev, body_ydoc, updated_at, text_bytes from pages where id = $1",
+    [page],
+  );
+  assert.ok(found[0]);
+  return found[0];
+}
+
+async function storedSecrets(page: string) {
+  const { rows: found } = await owner.query<{ id: string; at: number; body: unknown; anchor: Buffer; updated_at: Date }>("select id, at, body, anchor, updated_at from page_secrets where page_id = $1 order by at, place", [page]);
+  return found;
+}
+
+/** That every page of a campaign counts what `hoard_page_bytes()` gives it. */
+async function bytesHold(campaign: string): Promise<void> {
+  const { rows: found } = await owner.query<{ id: string; ok: boolean }>("select id, text_bytes = hoard_page_bytes(id) as ok from pages where campaign_id = $1", [campaign]);
+  for (const row of found) assert.ok(row.ok, `page ${row.id} counts its bytes`);
+}
+
+/** Every mention's text and every typed link's text in a document, in order, with its kind. */
+function names(node: unknown): Array<[string, string]> {
+  const out: Array<[string, string]> = [];
+  const walk = (n: unknown): void => {
+    if (typeof n !== "object" || n === null) return;
+    const value = n as { type?: string; text?: string; attrs?: { text?: string }; marks?: Array<{ type: string }>; content?: unknown[] };
+    if (value.type === "pageMention") out.push(["mention", value.attrs?.text ?? ""]);
+    if (value.type === "text" && value.marks?.some((m) => m.type === "pageLink")) out.push(["typed", value.text ?? ""]);
+    for (const child of value.content ?? []) walk(child);
+  };
+  walk(node);
+  return out;
+}
+
+/** That the page's Yjs state decodes to its stored public body and each secret's anchor resolves to its `at` (M4-SEC-11). */
+async function anchorsHold(page: string): Promise<void> {
+  const p = await stored(page);
+  assert.ok(p.body_ydoc);
+  const ydoc = new Y.Doc();
+  Y.applyUpdate(ydoc, p.body_ydoc);
+  const decoded = yXmlFragmentToProseMirrorRootNode(ydoc.getXmlFragment(BODY_FRAGMENT), editorSchema).toJSON();
+  ydoc.destroy();
+  assert.deepEqual(decoded, editorSchema.nodeFromJSON(p.body).toJSON(), "the Yjs state holds the stored public body");
+  for (const s of await storedSecrets(page)) assert.equal(anchorIndex(p.body_ydoc, s.anchor), s.at, `secret ${s.id}'s anchor resolves to its at`);
+}
+
+/**
+ * A pool whose connections hold the first statement `match` finds until
+ * the test opens the gate, so a test holds a request at a step of its
+ * transaction with the locks it took before that step.
+ */
+function heldAt(match: RegExp): { pool: pg.Pool; reached: Promise<void>; open: () => void } {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let arrived!: () => void;
+  const reached = new Promise<void>((resolve) => (arrived = resolve));
+  let armed = true;
+  openers.push(release);
+  const wrap = (client: pg.PoolClient) =>
+    new Proxy(client, {
+      get(target, prop) {
+        if (prop === "query") {
+          return async (sql: unknown, values?: unknown[]) => {
+            if (armed && typeof sql === "string" && match.test(sql)) {
+              armed = false;
+              arrived();
+              await held;
+            }
+            return target.query(sql as string, values);
+          };
+        }
+        const value = Reflect.get(target, prop, target) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  const gated = new Proxy(pool, {
+    get(target, prop) {
+      if (prop === "connect") return async () => wrap(await target.connect());
+      const value = Reflect.get(target, prop, target) as unknown;
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return { pool: gated, reached, open: release };
+}
+
+/** Waits until a backend of this database waits on a lock of `event`, or fails after 5 seconds. */
+async function waitingOn(event: string): Promise<void> {
+  for (let i = 0; i < 500; i++) {
+    const { rows: found } = await owner.query<{ n: number }>("select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and wait_event = $1", [event]);
+    if ((found[0]?.n ?? 0) > 0) return;
+    await delay(10);
+  }
+  throw new Error(`no request waited on a ${event} lock`);
+}
+
+/**
+ * A party person, its real name a canary, and a party place that mentions
+ * it twice, once in its public text and once in a secret only the DMs read.
+ */
+async function aliased() {
+  const t = await table();
+  const real = canary("Mira Vell");
+  const mira = await made(t.dm, t.campaign, real);
+  const docks = await made(t.dm, t.campaign, "The Docks", "place");
+  const [a, b, s] = [randomUUID(), randomUUID(), randomUUID()];
+  const body = doc(paragraph(text("Ask "), mention(a, real), text(" at dawn.")), secret(s, paragraph(text("Only "), mention(b, real), text(" knows."))));
+  await saved(t.dm, t.campaign, docks.id, newSave(0, body, { [a]: mira.id, [b]: mira.id }));
+  await share(t.dm, t.campaign, mira.id);
+  await share(t.dm, t.campaign, docks.id);
+  return { ...t, real, mira, docks, a, b, s, body };
+}
+
+const ALIAS = "The Harbormaster";
+
+describe("an alias", () => {
+  test("keeps the title as a real name only the DMs read, and every other reader reads the alias in the page, the list, the link map, the menu, the preview and Linked from, where the real name never matches", async () => {
+    const t = await aliased();
+    const from = log.lines.length;
+    const before = await stored(t.mira.id);
+    const answer = await written(t.dm, t.campaign, t.mira.id, { alias: ALIAS });
+    assert.equal(answer.title, t.real, "the DM reads the real name");
+    assert.deepEqual(answer.values, { alias: ALIAS, fields: {}, parts: [{ part: "title", audience: "dms", readers: [] }] });
+    const after = await stored(t.mira.id);
+    assert.equal(after.title, ALIAS, "the page row holds the alias");
+    assert.ok(after.updated_at > before.updated_at, "every reader reads a new title");
+    const { rows: truth } = await owner.query<{ value: unknown; keys: string[]; audience: string }>("select value, keys, audience from page_true_values where page_id = $1", [t.mira.id]);
+    assert.deepEqual(truth.map((r) => [r.value, r.audience]), [[t.real, "dms"]]);
+    assert.deepEqual(truth[0]!.keys, nameKeys(t.real), "the real name keeps its keys, for the DMs' menu");
+    for (const reader of [t.bree, t.vale]) {
+      const page = await read(reader, t.campaign, t.mira.id);
+      assert.equal(page.title, ALIAS);
+      assert.equal(page.values, undefined, "no reader learns there is more");
+      assert.equal((await listed(reader, t.campaign)).find((r) => r.id === t.mira.id)?.title, ALIAS);
+      const docks = await read(reader, t.campaign, t.docks.id);
+      assert.equal(docks.links[t.a]?.title, ALIAS);
+      assert.deepEqual(names(docks.body), [["mention", ALIAS]]);
+      assert.deepEqual(await match(reader, t.campaign, "mira"), [], "the real name never matches");
+      assert.deepEqual((await match(reader, t.campaign, "harbormaster")).map((p) => [p.id, p.title, p.text]), [[t.mira.id, ALIAS, ALIAS]]);
+      assert.equal((await preview(reader, t.campaign, t.mira.id)).title, ALIAS);
+      assert.ok((await preview(reader, t.campaign, t.docks.id)).excerpt.includes(ALIAS));
+      assert.deepEqual(ownWords(await linkedFrom(reader, t.campaign, t.mira.id)), [ALIAS]);
+      for (const answer of [page, docks, await preview(reader, t.campaign, t.docks.id), await linkedFrom(reader, t.campaign, t.mira.id)]) assert.ok(!JSON.stringify(answer).includes(t.real), "no answer holds the real name");
+    }
+    // The DM finds the real name, and a mention picked from it stores the alias.
+    assert.deepEqual((await match(t.dm, t.campaign, "mira")).map((p) => [p.id, p.title, p.text]), [[t.mira.id, t.real, ALIAS]]);
+    const dmDocks = await read(t.dm, t.campaign, t.docks.id);
+    assert.equal(dmDocks.links[t.a]?.title, t.real);
+    assert.deepEqual(names(dmDocks.body), [["mention", t.real]], "the DM reads the real name in each mention");
+    assert.deepEqual(names(dmDocks.secrets[0]?.body), [["mention", t.real]]);
+    assert.deepEqual(ownWords(await linkedFrom(t.dm, t.campaign, t.mira.id)), [t.real, t.real]);
+    assert.ok((await preview(t.dm, t.campaign, t.docks.id)).excerpt.includes(t.real));
+    // One line with IDs and a count alone.
+    const lines = log.entries().filter((l) => l.msg === "alias set" && l.pageId === t.mira.id);
+    assert.equal(lines.length, 1);
+    assert.deepEqual([lines[0]!.campaignId, lines[0]!.accountId, lines[0]!.rewritten], [t.campaign, t.dm.id, 1]);
+    assert.ok(!log.lines.slice(from).join("").includes(ALIAS), "no line holds a name");
+    await bytesHold(t.campaign);
+  });
+
+  test("rewrites every label that links to the page, in bodies, secrets, pages fields and Yjs states, raising no revision or time, and leaves typed link text as typed (D-261206-43)", async () => {
+    const t = await aliased();
+    const notes = await made(t.dm, t.campaign, "Notes", "lore");
+    const [h, typed] = [randomUUID(), randomUUID()];
+    await saved(t.dm, t.campaign, notes.id, newSave(0, doc(paragraph(text("Met "), mention(h, t.real), text(" and "), text(t.real, pageLink(typed)), text("."))), { [h]: t.mira.id, [typed]: t.mira.id }));
+    const letter = await made(t.dm, t.campaign, "A letter", "handout");
+    await written(t.dm, t.campaign, letter.id, { fields: { from: [{ pageId: t.mira.id }] } });
+    const sources = [t.docks.id, notes.id, letter.id];
+    const before = await Promise.all(sources.map((id) => stored(id)));
+    const secretBefore = (await storedSecrets(t.docks.id))[0]!;
+    const fieldBefore = (await owner.query<{ updated_at: Date }>("select updated_at from page_fields where page_id = $1", [letter.id])).rows[0]!;
+    const answer = await written(t.dm, t.campaign, t.mira.id, { alias: ALIAS });
+    assert.equal(answer.title, t.real);
+    const after = await Promise.all(sources.map((id) => stored(id)));
+    after.forEach((page, i) => {
+      assert.equal(page.body_rev, before[i]!.body_rev, "no revision raised");
+      assert.equal(page.updated_at.getTime(), before[i]!.updated_at.getTime(), "no time raised");
+    });
+    assert.deepEqual(names(after[0]!.body), [["mention", ALIAS]]);
+    assert.deepEqual(names(after[1]!.body), [["mention", ALIAS], ["typed", t.real]], "typed link text stays as the DM typed it");
+    const secretAfter = (await storedSecrets(t.docks.id))[0]!;
+    assert.deepEqual(names(secretAfter.body), [["mention", ALIAS]]);
+    assert.equal(secretAfter.updated_at.getTime(), secretBefore.updated_at.getTime(), "the secret's time stays");
+    const field = (await owner.query<{ value: Array<{ text: string }>; updated_at: Date }>("select value, updated_at from page_fields where page_id = $1", [letter.id])).rows[0]!;
+    assert.deepEqual(field.value.map((e) => e.text), [ALIAS]);
+    assert.equal(field.updated_at.getTime(), fieldBefore.updated_at.getTime(), "the field's time stays");
+    const all = (await Promise.all(sources.map((id) => rows(id)))).flat();
+    assert.deepEqual(all.filter((r) => r.id !== typed).map((r) => r.label), [ALIAS, ALIAS, ALIAS, ALIAS], "every generated label is the alias");
+    assert.equal(all.find((r) => r.id === typed)?.label, null, "a page link's stays null");
+    assert.ok(all.every((r) => !r.sentence.includes(t.real) || r.id === typed || r.id === h), "no stored sentence holds the real name but the typed link's own words");
+    await anchorsHold(t.docks.id);
+    for (const reader of [t.bree, t.corin, t.vale]) assert.ok(!JSON.stringify(await read(reader, t.campaign, t.docks.id)).includes(t.real));
+    await bytesHold(t.campaign);
+  });
+
+  test("a rewrite counts each page's bytes as hoard_page_bytes() does, for names with quotes, backslashes, accents and characters past the Basic Multilingual Plane", async () => {
+    const t = await aliased();
+    const letter = await made(t.dm, t.campaign, "A letter", "handout");
+    await written(t.dm, t.campaign, letter.id, { fields: { from: [{ pageId: t.mira.id }] } });
+    for (const alias of ['The "Knife" of \\ Saltmere', "Café Noir \u{1F409}", "Ty"]) {
+      await written(t.dm, t.campaign, t.mira.id, { alias });
+      assert.deepEqual(names((await stored(t.docks.id)).body), [["mention", alias]]);
+      await bytesHold(t.campaign);
+    }
+  });
+
+  test("each mention, entry, excerpt and sentence reads as its viewer's title, and a real name the party reads needs no rewrite when it is hidden again (D-261206-35, OPUS-31)", async () => {
+    const t = await aliased();
+    await written(t.dm, t.campaign, t.mira.id, { alias: ALIAS });
+    // Revealed to the party as commit 4's route will, which the owner seeds here, Bree reads the real name everywhere.
+    await owner.query("update page_true_values set audience = 'party' where page_id = $1", [t.mira.id]);
+    assert.equal((await read(t.bree, t.campaign, t.mira.id)).title, t.real);
+    assert.deepEqual(names((await read(t.bree, t.campaign, t.docks.id)).body), [["mention", t.real]]);
+    assert.deepEqual(ownWords(await linkedFrom(t.bree, t.campaign, t.mira.id)), [t.real]);
+    assert.deepEqual((await match(t.bree, t.campaign, "mira")).map((p) => [p.id, p.title, p.text]), [[t.mira.id, t.real, ALIAS]], "a match stores the alias, which every reader reads");
+    // Hidden again, nothing needs a rewrite: no stored label ever held the real name.
+    await owner.query("update page_true_values set audience = 'dms' where page_id = $1", [t.mira.id]);
+    assert.ok(!JSON.stringify(await read(t.bree, t.campaign, t.docks.id)).includes(t.real));
+    assert.ok(!JSON.stringify(await linkedFrom(t.bree, t.campaign, t.mira.id)).includes(t.real));
+    const { rows: held } = await owner.query<{ n: number }>("select count(*)::int as n from page_links where label = $1", [t.real]);
+    assert.equal(held[0]!.n, 0, "no stored label holds the real name");
+  });
+
+  test("a save sent from an editor that still holds the real name stores the alias, after the target is deleted for good too (D-261206-46)", async () => {
+    const t = await aliased();
+    await written(t.dm, t.campaign, t.mira.id, { alias: ALIAS });
+    const rev = (await stored(t.docks.id)).body_rev;
+    await saved(t.codm, t.campaign, t.docks.id, newSave(rev, t.body));
+    assert.deepEqual(names((await stored(t.docks.id)).body), [["mention", ALIAS]], "the server's label is stored, never the editor's");
+    assert.deepEqual(names((await storedSecrets(t.docks.id))[0]!.body), [["mention", ALIAS]]);
+    await owner.query("delete from pages where id = $1", [t.mira.id]);
+    await saved(t.codm, t.campaign, t.docks.id, newSave(rev + 1, t.body));
+    assert.deepEqual(names((await stored(t.docks.id)).body), [["mention", ALIAS]], "the dead row's label is the alias");
+    assert.deepEqual(names((await storedSecrets(t.docks.id))[0]!.body), [["mention", ALIAS]]);
+  });
+
+  test("a save that waits on the campaign's lock behind a write hiding a name stores the new label, never the one it was sent with (D-261206-43)", async () => {
+    const t = await aliased();
+    const gate = heldAt(/^update page_links l set label = \$3 from pages p/);
+    const held = await buildApp({ config: config(), pool: gate.pool, log, dist: null });
+    try {
+      const hiding = properties(t.dm, t.campaign, t.mira.id, { alias: ALIAS }, held);
+      await Promise.race([gate.reached, hiding.then((res) => assert.fail(`answered ${res.statusCode} before its rewrite: ${res.body}`))]);
+      const rev = (await stored(t.docks.id)).body_rev;
+      const saving = save(t.codm, t.campaign, t.docks.id, newSave(rev, t.body));
+      await waitingOn("advisory");
+      gate.open();
+      assert.equal((await hiding).statusCode, 200);
+      const res = await saving;
+      assert.equal(res.statusCode, 200, res.body);
+      assert.deepEqual(names((await stored(t.docks.id)).body), [["mention", ALIAS]]);
+      assert.deepEqual(names((await storedSecrets(t.docks.id))[0]!.body), [["mention", ALIAS]]);
+    } finally {
+      gate.open();
+      await held.close();
+    }
+  });
+
+  test("Use an alias moves the cover to the real name and Remove alias moves it back before it deletes the real name", async () => {
+    const t = await aliased();
+    const face = await insertImage(owner, { campaign: t.campaign, createdBy: t.dm.id });
+    const cover = (description: string) => call("POST", `/api/campaigns/${t.campaign}/pages/${t.mira.id}/cover`, t.dm, { cover: { image: face, x: 0.5, y: 0.5, description } });
+    assert.equal((await cover("A face")).statusCode, 200);
+    await written(t.dm, t.campaign, t.mira.id, { alias: ALIAS });
+    const parts = async () => (await owner.query<{ part: string; description: string }>("select part, description from asset_uses where page_id = $1 order by part", [t.mira.id])).rows.map((r) => [r.part, r.description]);
+    assert.deepEqual(await parts(), [["true_cover", "A face"]], "the face goes with the real name");
+    assert.equal((await read(t.bree, t.campaign, t.mira.id)).cover, null, "Bree sees no face");
+    assert.equal((await read(t.dm, t.campaign, t.mira.id)).cover?.id, face, "the DM sees it");
+    // While the alias stands, the cover route writes the real name's face.
+    assert.equal((await cover("Older")).statusCode, 200);
+    assert.deepEqual(await parts(), [["true_cover", "Older"]]);
+    const from = log.lines.length;
+    const answer = await written(t.dm, t.campaign, t.mira.id, { alias: null });
+    assert.equal(answer.title, t.real);
+    assert.deepEqual(answer.values, { alias: null, fields: {}, parts: [] });
+    assert.deepEqual(await parts(), [["cover", "Older"]]);
+    const bree = await read(t.bree, t.campaign, t.mira.id);
+    assert.deepEqual([bree.title, bree.cover?.id], [t.real, face]);
+    assert.equal((await owner.query("select 1 from page_true_values where page_id = $1", [t.mira.id])).rowCount, 0);
+    assert.equal(log.entries().filter((l) => l.msg === "alias removed" && l.pageId === t.mira.id).length, 1);
+    assert.ok(!log.lines.slice(from).join("").includes(t.real));
+    await bytesHold(t.campaign);
+  });
+
+  test("while an alias stands, a new title is the real name, its time raised for the DMs alone", async () => {
+    const t = await aliased();
+    await written(t.dm, t.campaign, t.mira.id, { alias: ALIAS });
+    const before = await read(t.bree, t.campaign, t.mira.id);
+    await delay(5);
+    const renamed = canary("Mira Vell the Elder");
+    assert.equal((await written(t.dm, t.campaign, t.mira.id, { title: renamed })).title, renamed);
+    assert.equal((await stored(t.mira.id)).title, ALIAS);
+    assert.equal((await read(t.bree, t.campaign, t.mira.id)).updatedAt, before.updatedAt, "Bree's time stays");
+    assert.ok(new Date((await read(t.dm, t.campaign, t.mira.id)).updatedAt) > new Date(before.updatedAt), "the DM's moves");
+    assert.deepEqual((await match(t.dm, t.campaign, "elder")).map((p) => p.id), [t.mira.id]);
+    assert.deepEqual(await match(t.bree, t.campaign, "elder"), []);
+  });
+
+  test("an alias too long for a page that mentions the page is refused whole, and one that just fits is stored (D-261206-47)", async () => {
+    const t = await table();
+    const ty = await made(t.dm, t.campaign, "Ty");
+    const big = await made(t.dm, t.campaign, "Big", "lore");
+    const h = randomUUID();
+    const filled = (pad: number) => doc(paragraph(text("See "), mention(h, "Ty"), text(".")), ...[0, 1, 2].map(() => paragraph(text("x".repeat(80_000)))), paragraph(text("y".repeat(pad))));
+    await saved(t.dm, t.campaign, big.id, newSave(0, filled(1_000), { [h]: ty.id }));
+    // The body padded to 10 bytes under its limit, so a label 10 bytes longer fits and one 11 longer does not.
+    const size = byteLength(JSON.stringify((await stored(big.id)).body));
+    await saved(t.dm, t.campaign, big.id, newSave(1, filled(1_000 + BODY_MAX_BYTES - 10 - size)));
+    assert.equal(byteLength(JSON.stringify((await stored(big.id)).body)), BODY_MAX_BYTES - 10);
+    const refused = await properties(t.dm, t.campaign, ty.id, { alias: "T".repeat(13) });
+    assert.deepEqual([refused.statusCode, refused.json()], [400, { error: "page_too_big", part: "links" }]);
+    assert.equal((await stored(ty.id)).title, "Ty", "nothing stored");
+    assert.equal((await owner.query("select 1 from page_true_values where page_id = $1", [ty.id])).rowCount, 0);
+    assert.deepEqual((await rows(big.id)).map((r) => r.label), ["Ty"]);
+    assert.equal((await written(t.dm, t.campaign, ty.id, { alias: "T".repeat(12) })).values?.alias, "T".repeat(12));
+    assert.equal(byteLength(JSON.stringify((await stored(big.id)).body)), BODY_MAX_BYTES);
+    await bytesHold(t.campaign);
+  });
+
+  test("an alias that grows its sources at a full budget answers 409 page_space naming the links, an alias that shrinks them is stored, and a page nothing links is hidden whatever the budget (OPUS-32)", async () => {
+    const t = await table();
+    const ty = await made(t.dm, t.campaign, "Ty Morrow");
+    const source = await made(t.dm, t.campaign, "Source", "lore");
+    const k = randomUUID();
+    await saved(t.dm, t.campaign, source.id, newSave(0, doc(paragraph(text("See "), mention(k, "Ty Morrow"))), { [k]: ty.id }));
+    await owner.query("update page_bytes set bytes = $2 where campaign_id = $1 and owner_id is null", [t.campaign, TIGHT]);
+    const full = await properties(t.dm, t.campaign, ty.id, { alias: ALIAS }, tight);
+    assert.deepEqual([full.statusCode, full.json()], [409, { error: "page_space", max: TIGHT, cap: "campaign", part: "links" }]);
+    assert.equal((await stored(ty.id)).title, "Ty Morrow");
+    assert.deepEqual((await rows(source.id)).map((r) => r.label), ["Ty Morrow"]);
+    assert.equal((await written(t.dm, t.campaign, ty.id, { alias: "Ty" }, tight)).values?.alias, "Ty", "a shorter label grows nothing");
+    const lone = await made(t.dm, t.campaign, "Lone");
+    await owner.query("update page_bytes set bytes = $2 where campaign_id = $1 and owner_id is null", [t.campaign, TIGHT]);
+    assert.equal((await written(t.dm, t.campaign, lone.id, { alias: "Someone Else Entirely" }, tight)).values?.alias, "Someone Else Entirely");
+  });
+
+  test("an alias that grows only a detached label meets the free-disk stop and the budget (M4D-ASTRA-17, M4-SEC-16)", async () => {
+    const t = await table();
+    const ty = await made(t.dm, t.campaign, "Ty");
+    const source = await made(t.dm, t.campaign, "Source", "lore");
+    const k = randomUUID();
+    await saved(t.dm, t.campaign, source.id, newSave(0, doc(paragraph(text("See "), mention(k, "Ty"))), { [k]: ty.id }));
+    await saved(t.dm, t.campaign, source.id, newSave(1, doc(paragraph(text("Gone.")))));
+    assert.deepEqual((await rows(source.id)).map((r) => [r.detached, r.label]), [[true, "Ty"]], "a detached row keeps its label");
+    const stopped = await properties(t.dm, t.campaign, ty.id, { alias: ALIAS }, lowDisk);
+    assert.deepEqual([stopped.statusCode, stopped.json<{ error: string }>().error], [507, "storage_full"]);
+    assert.equal((await stored(ty.id)).title, "Ty", "nothing stored");
+    const budget = (await owner.query<{ bytes: string }>("select bytes from page_bytes where campaign_id = $1 and owner_id is null", [t.campaign])).rows[0]!.bytes;
+    await owner.query("update page_bytes set bytes = $2 where campaign_id = $1 and owner_id is null", [t.campaign, TIGHT]);
+    const full = await properties(t.dm, t.campaign, ty.id, { alias: ALIAS }, tight);
+    assert.equal(full.statusCode, 409, full.body);
+    assert.deepEqual((await rows(source.id)).map((r) => r.label), ["Ty"]);
+    await owner.query("update page_bytes set bytes = $2 where campaign_id = $1 and owner_id is null", [t.campaign, budget]);
+    await written(t.dm, t.campaign, ty.id, { alias: ALIAS });
+    assert.deepEqual((await rows(source.id)).map((r) => r.label), [ALIAS], "the detached row's label is rewritten too");
+    await bytesHold(t.campaign);
+  });
+
+  test("names:hide allows 20 writes that hide a name an hour per account and answers the 21st 429, while a write that hides nothing is never counted", async () => {
+    const t = await table();
+    const page = await made(t.dm, t.campaign, "Ty");
+    for (let i = 0; i < NAMES_HIDE_PER_HOUR; i++) assert.equal((await properties(t.dm, t.campaign, page.id, { alias: `Alias ${i}` })).statusCode, 200);
+    const refused = await properties(t.dm, t.campaign, page.id, { alias: "One more" });
+    assert.deepEqual([refused.statusCode, refused.json()], [429, { error: "rate_limited", max: NAMES_HIDE_PER_HOUR, limit: "names:hide" }]);
+    assert.equal((await written(t.dm, t.campaign, page.id, { title: "A new real name" })).title, "A new real name", "a title hides nothing");
+    assert.equal((await written(t.dm, t.campaign, page.id, { alias: null })).values?.alias, null, "Remove alias hides nothing");
+    assert.equal((await written(t.codm, t.campaign, page.id, { alias: "Another DM's" })).values?.alias, "Another DM's", "each account counts its own");
+  });
+
+  test("a page with an owner takes no alias or value only some read, and a Player writes neither", async () => {
+    const t = await table();
+    const mine = await made(t.bree, t.campaign, "My note");
+    for (const body of [{ alias: "x" }, { trueValues: { status: "dead" } }]) {
+      const res = await properties(t.bree, t.campaign, mine.id, body);
+      assert.equal(res.statusCode, 400, res.body);
+    }
+    const party = await made(t.dm, t.campaign, "Ty");
+    await share(t.dm, t.campaign, party.id);
+    for (const body of [{ alias: "x" }, { trueValues: { status: "dead" } }]) assert.equal((await properties(t.bree, t.campaign, party.id, body)).statusCode, 403);
+    assert.equal((await stored(party.id)).title, "Ty");
+    assert.equal((await stored(mine.id)).title, "My note");
+  });
+});
+
+describe("a value only the DMs see", () => {
+  test("Status Alive for the party and Dead for the DMs marks each reader's Status, in the page, the list, the link map, the menu and the preview", async () => {
+    const t = await aliased();
+    await written(t.dm, t.campaign, t.mira.id, { fields: { status: "alive" } });
+    const answer = await written(t.dm, t.campaign, t.mira.id, { trueValues: { status: "dead" } });
+    assert.equal(answer.fields.status, "dead");
+    assert.deepEqual(answer.values, { alias: null, fields: { status: "alive" }, parts: [{ part: "status", audience: "dms", readers: [] }] });
+    for (const [who, status] of [
+      [t.dm, "dead"],
+      [t.bree, "alive"],
+      [t.vale, "alive"],
+    ] as const) {
+      assert.equal((await read(who, t.campaign, t.mira.id)).fields.status, status);
+      assert.equal((await listed(who, t.campaign)).find((r) => r.id === t.mira.id)?.status, status);
+      assert.equal((await read(who, t.campaign, t.docks.id)).links[t.a]?.status, status);
+      assert.equal((await match(who, t.campaign, "mira")).find((p) => p.id === t.mira.id)?.status, status);
+      assert.equal((await preview(who, t.campaign, t.mira.id)).status, status);
+    }
+    assert.ok(!JSON.stringify(await read(t.bree, t.campaign, t.mira.id)).includes("dead"));
+    await bytesHold(t.campaign);
+  });
+
+  test("a field with only a value the DMs see shows to them alone, and its change moves only their time", async () => {
+    const t = await table();
+    const hero = await made(t.dm, t.campaign, "Hero", "character");
+    await share(t.dm, t.campaign, hero.id);
+    const before = await read(t.bree, t.campaign, hero.id);
+    await delay(5);
+    const spy = canary("Spy");
+    const answer = await written(t.dm, t.campaign, hero.id, { trueValues: { class: spy } });
+    assert.equal(answer.fields.class, spy);
+    assert.deepEqual(answer.values?.fields, {}, "no page-wide value");
+    const bree = await read(t.bree, t.campaign, hero.id);
+    assert.equal(bree.fields.class, undefined);
+    assert.equal(bree.updatedAt, before.updatedAt, "Bree's time stays");
+    assert.ok(new Date((await read(t.dm, t.campaign, hero.id)).updatedAt) > new Date(before.updatedAt));
+    assert.ok(!JSON.stringify(bree).includes(spy));
+    const gone = await written(t.dm, t.campaign, hero.id, { trueValues: { class: null } });
+    assert.equal(gone.fields.class, undefined);
+    assert.equal((await owner.query("select 1 from page_true_values where page_id = $1", [hero.id])).rowCount, 0);
+    await bytesHold(t.campaign);
+  });
+
+  test("a value the field's kind does not take, a key the type lacks and a pages field are refused, and Change type drops a value with the field it belonged to", async () => {
+    const t = await aliased();
+    for (const trueValues of [{ status: "sleeping" }, { nope: "x" }, { location: [{ pageId: t.docks.id }] }]) {
+      const res = await properties(t.dm, t.campaign, t.mira.id, { trueValues });
+      assert.equal(res.statusCode, 400, res.body);
+    }
+    await written(t.dm, t.campaign, t.mira.id, { alias: ALIAS, trueValues: { status: "dead" } });
+    const res = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.mira.id}/type`, t.dm, { type: "lore" });
+    assert.equal(res.statusCode, 200, res.body);
+    assert.ok(res.json<{ dropped: string[] }>().dropped.includes("status"));
+    const parts = (await owner.query<{ part: string }>("select part from page_true_values where page_id = $1 order by part", [t.mira.id])).rows.map((r) => r.part);
+    assert.deepEqual(parts, ["title"], "the real name stays, as the title is no field");
+  });
+
+  test("Other names only the DMs read take their base, never match for a reader, and move every label to the title (D-261206-43, M4-NAMES-BASE)", async () => {
+    const t = await aliased();
+    await written(t.dm, t.campaign, t.mira.id, { otherNames: ["Harbormaster"], otherNamesBase: [] });
+    const notes = await made(t.dm, t.campaign, "Notes", "lore");
+    const h = randomUUID();
+    await saved(t.dm, t.campaign, notes.id, newSave(0, doc(paragraph(text("Ask the "), mention(h, "Harbormaster"))), { [h]: t.mira.id }));
+    assert.deepEqual((await rows(notes.id)).map((r) => r.label), ["Harbormaster"]);
+    const hidden = canary("Nightjar");
+    const answer = await written(t.dm, t.campaign, t.mira.id, { otherNames: [], otherNamesBase: ["Harbormaster"], trueValues: { other_names: ["Harbormaster", hidden] }, trueNamesBase: [] });
+    assert.deepEqual(answer.fields.other_names, ["Harbormaster", hidden]);
+    assert.deepEqual((await rows(notes.id)).map((r) => r.label), [t.real], "the label moved to the title");
+    assert.deepEqual(names((await stored(notes.id)).body), [["mention", t.real]]);
+    for (const q of ["nightjar", "harbormaster"]) {
+      assert.deepEqual(await match(t.bree, t.campaign, q), [], `${q} matches nothing for Bree`);
+      assert.deepEqual((await match(t.dm, t.campaign, q)).map((p) => [p.id, p.text]), [[t.mira.id, t.real]], "the DM finds it, and a mention picked from it stores the title");
+    }
+    assert.equal((await read(t.bree, t.campaign, t.mira.id)).fields.other_names, undefined);
+    assert.deepEqual((await preview(t.bree, t.campaign, t.mira.id)).otherNames, []);
+    const stale = await properties(t.dm, t.campaign, t.mira.id, { trueValues: { other_names: ["Other"] }, trueNamesBase: [] });
+    assert.deepEqual([stale.statusCode, stale.json()], [409, { error: "names_changed", names: ["Harbormaster", hidden] }]);
+    assert.ok(!JSON.stringify(await read(t.bree, t.campaign, t.mira.id)).includes(hidden));
+  });
+});
+
+describe("labels a save sets", () => {
+  test("a forged label stores the server's, a new mention picked by a page-wide Other name stores that name, and one whose text matches none stores the title (D-261206-46, D-261206-49)", async () => {
+    const t = await table();
+    const mira = await made(t.dm, t.campaign, "Mira Vell");
+    await written(t.dm, t.campaign, mira.id, { otherNames: ["Harbormaster"], otherNamesBase: [] });
+    await written(t.dm, t.campaign, mira.id, { trueValues: { other_names: ["Nightjar"] }, trueNamesBase: [] });
+    const page = await made(t.dm, t.campaign, "Notes", "lore");
+    const [byName, forged, hidden] = [randomUUID(), randomUUID(), randomUUID()];
+    const sent = doc(paragraph(mention(byName, "harbormaster"), text(" and "), mention(forged, "Anything at all"), text(" and "), mention(hidden, "Nightjar")));
+    await saved(t.dm, t.campaign, page.id, newSave(0, sent, { [byName]: mira.id, [forged]: mira.id, [hidden]: mira.id }));
+    const labels = new Map((await rows(page.id)).map((r) => [r.id, r.label]));
+    assert.equal(labels.get(byName), "Harbormaster", "a page-wide Other name picked stays as stored");
+    assert.equal(labels.get(forged), "Mira Vell", "other text takes the title");
+    assert.equal(labels.get(hidden), "Mira Vell", "a hidden Other name is never a label");
+    assert.deepEqual(names((await stored(page.id)).body), [
+      ["mention", "Harbormaster"],
+      ["mention", "Mira Vell"],
+      ["mention", "Mira Vell"],
+    ]);
+    // Each row's sentence marks the other mentions it holds.
+    for (const row of await rows(page.id)) {
+      assert.deepEqual(
+        (row.sentence_marks ?? []).map(([handle]) => handle).sort(),
+        [byName, forged, hidden].filter((handle) => handle !== row.id).sort(),
+      );
+    }
+    // A kept handle's forged text stores its row's label.
+    await saved(t.dm, t.campaign, page.id, newSave(1, doc(paragraph(mention(byName, "Forged again"), text(" and "), mention(forged, "Nightjar"), text(" and "), mention(hidden, "x")))));
+    assert.deepEqual(names((await stored(page.id)).body), [
+      ["mention", "Harbormaster"],
+      ["mention", "Mira Vell"],
+      ["mention", "Mira Vell"],
+    ]);
+    await bytesHold(t.campaign);
+  });
+
+  test("a mention whose handle has no row, or a detached row with no label, answers link_refused, and a page link with no row stays the dead link it was (M4C1-OPUS-8)", async () => {
+    const t = await table();
+    const mira = await made(t.dm, t.campaign, "Mira");
+    const page = await made(t.dm, t.campaign, "Notes", "lore");
+    const rowless = randomUUID();
+    const refused = await save(t.dm, t.campaign, page.id, newSave(0, doc(paragraph(mention(rowless, "Mira")))));
+    assert.deepEqual([refused.statusCode, refused.json()], [400, { error: "link_refused", links: [rowless] }]);
+    // A detached row from before milestone 4c, its label null.
+    const old = randomUUID();
+    await owner.query(
+      "insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, detached_at) values ($1, $2, $3, 'body', $4, '', 0, 0, now())",
+      [page.id, old, t.campaign, mira.id],
+    );
+    const back = await save(t.dm, t.campaign, page.id, newSave(0, doc(paragraph(mention(old, "Mira")))));
+    assert.deepEqual([back.statusCode, back.json()], [400, { error: "link_refused", links: [old] }]);
+    // The same handles as page links: one reattaches and the other stays dead, as milestone 3's do.
+    await saved(t.dm, t.campaign, page.id, newSave(0, doc(paragraph(text("Mira", pageLink(old)), text(" and "), text("lost", pageLink(rowless))))));
+    assert.deepEqual((await rows(page.id)).map((r) => [r.id, r.detached, r.label]), [[old, false, null]]);
+  });
+
+  test("a sentence stored before milestone 4c reads its own words as the viewer's title, and an alias gives it its marks without a save of its source (OPUS-28, M4-SEC-10)", async () => {
+    const t = await aliased();
+    const corvin = await made(t.dm, t.campaign, "Corvin", "person");
+    await share(t.dm, t.campaign, corvin.id);
+    const rev = (await stored(t.docks.id)).body_rev;
+    const c = randomUUID();
+    await saved(t.dm, t.campaign, t.docks.id, newSave(rev, doc(paragraph(text("Ask "), mention(t.a, t.real), text(" and "), mention(c, "Corvin"), text(" at dawn.")), secret(t.s, paragraph(text("Only "), mention(t.b, t.real), text(" knows.")))), { [c]: corvin.id }));
+    // The source's rows as milestone 4b stored them: no marks.
+    await owner.query("update page_links set sentence_marks = null where source_page_id = $1", [t.docks.id]);
+    assert.deepEqual(ownWords(await linkedFrom(t.bree, t.campaign, t.mira.id)), [t.real]);
+    await written(t.dm, t.campaign, t.mira.id, { alias: ALIAS });
+    assert.ok((await rows(t.docks.id)).every((r) => Array.isArray(r.sentence_marks)), "the rewrite gave every attached row its marks");
+    assert.deepEqual((await linkedFrom(t.bree, t.campaign, corvin.id)).map((l) => l.sentence), [`Ask ${ALIAS} and Corvin at dawn.`], "a neighbor's sentence reads the alias too");
+    assert.deepEqual(ownWords(await linkedFrom(t.bree, t.campaign, t.mira.id)), [ALIAS]);
+    assert.equal((await linkedFrom(t.dm, t.campaign, corvin.id))[0]?.sentence, `Ask ${t.real} and Corvin at dawn.`);
+  });
+});
+
+describe("Duplicate", () => {
+  test("copies each value only some read as only the DMs, the real name with (copy) and the alias as it stands, and each row's label", async () => {
+    const t = await aliased();
+    await written(t.dm, t.campaign, t.mira.id, { alias: ALIAS, trueValues: { status: "dead" } });
+    await owner.query("update page_true_values set audience = 'party' where page_id = $1 and part = 'status'", [t.mira.id]);
+    const res = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.mira.id}/duplicate`, t.dm);
+    assert.equal(res.statusCode, 201, res.body);
+    const copy = res.json<{ page: Page }>().page;
+    assert.equal(copy.title, `${t.real} (copy)`);
+    assert.deepEqual(copy.values, {
+      alias: ALIAS,
+      fields: {},
+      parts: [
+        { part: "status", audience: "dms", readers: [] },
+        { part: "title", audience: "dms", readers: [] },
+      ],
+    });
+    assert.equal(copy.fields.status, "dead");
+    const docks = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.docks.id}/duplicate`, t.dm);
+    assert.equal(docks.statusCode, 201, docks.body);
+    const copied = docks.json<{ page: Page }>().page;
+    assert.deepEqual((await rows(copied.id)).map((r) => r.label), [ALIAS, ALIAS]);
+    assert.deepEqual(names(copied.body), [["mention", t.real]], "the DM reads the real name in the copy too");
+    await bytesHold(t.campaign);
+  });
+});
+
+describe("canaries", () => {
+  test("no real name or hidden value reaches a log line", () => {
+    const logged = log.lines.join("");
+    for (const name of canaries) assert.ok(!logged.includes(name), `a log line holds ${name}`);
+  });
+});

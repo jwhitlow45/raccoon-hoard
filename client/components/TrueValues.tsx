@@ -1,0 +1,280 @@
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { pageTitleProblem, type FieldValue, type Page } from "#shared/pages.ts";
+import type { Field as TypeField } from "#shared/pageTypes.ts";
+import { setPageProperties } from "../lib/api.ts";
+import { fenceNow, stands } from "../lib/fence.ts";
+import type { PageStore } from "../lib/pageStore.ts";
+import type { ScreenSession } from "../lib/pageSession.ts";
+import { signedOut } from "../lib/session.ts";
+import { color, leading, space } from "../lib/theme.ts";
+import { TITLE_PART, TrueValues, type TrueValuesState } from "../lib/trueValues.ts";
+import { valueWords } from "../lib/valueWords.ts";
+import { Button } from "./Button.tsx";
+import { fieldStyle } from "./Field.tsx";
+
+/*
+ * A DM's alias and values only the DMs see (docs/design/m4-audiences.md,
+ * sections 5.10 and 8, Appendix C): **Use an alias** and **Remove alias**
+ * in **Who sees this**, each after its step, and under each field the
+ * value only the DMs read, "Only you: Dead", or **Add a value only you
+ * see**. client/lib/trueValues.ts holds what they do and
+ * client/lib/valueWords.ts what they say.
+ */
+
+/** One page screen's writes of its alias and values, made for a DM who writes the page, else null. */
+export function useTrueValues({ campaignId, page, store, session, moved }: { campaignId: string; page: Page | null; store: PageStore | null; session: ScreenSession | null; moved: () => void }): { values: TrueValues | null; state: TrueValuesState | null } {
+  const writes = page !== null && page.values !== undefined && page.canEdit;
+  const latest = useRef({ page, store, moved });
+  latest.current = { page, store, moved };
+  const [values, setValues] = useState<TrueValues | null>(null);
+  const pageId = page?.id ?? null;
+  useEffect(() => {
+    if (!writes || session === null || pageId === null) return;
+    const fence = fenceNow();
+    const made = new TrueValues({
+      write: (body) => session.run((id) => setPageProperties(id, campaignId, pageId, body)),
+      title: () => latest.current.page?.title ?? "",
+      changed: () => latest.current.store?.dispatch({ type: "read" }),
+      moved: () => {
+        latest.current.store?.dispatch({ type: "read" });
+        latest.current.moved();
+      },
+      stands: () => stands(fence),
+      signedOut: () => signedOut(fence.since),
+    });
+    setValues(made);
+    return () => {
+      made.end();
+      setValues(null);
+    };
+  }, [writes, session, campaignId, pageId]);
+  const state = useSyncExternalStore(values?.subscribe ?? noSubscribe, values?.snapshot ?? noState);
+  return { values, state: values === null ? null : state };
+}
+
+const noSubscribe = () => () => undefined;
+const noState = (): TrueValuesState | null => null;
+
+/**
+ * **Use an alias** and **Remove alias** (section 5.10), in **Who sees
+ * this**: the form for the title players see with the step that says who
+ * reads which name from now on, or the alias that stands with its removal
+ * and its step.
+ */
+export function AliasControl({ page, values, state }: { page: Page; values: TrueValues; state: TrueValuesState }) {
+  const alias = page.values?.alias ?? null;
+  const [open, setOpen] = useState<"set" | "remove" | null>(null);
+  const [typed, setTyped] = useState("");
+  const error = state.error?.part === TITLE_PART ? state.error.words : null;
+  const valid = pageTitleProblem(typed.trim()) === null;
+  const close = () => {
+    setOpen(null);
+    setTyped("");
+  };
+  if (open === "set") {
+    return (
+      <div role="group" aria-label={valueWords.useAnAlias} style={column}>
+        <label htmlFor="alias-title" style={{ color: color.textMuted }}>
+          {valueWords.aliasLabel}
+        </label>
+        <input id="alias-title" type="text" autoComplete="off" autoFocus value={typed} placeholder={valueWords.aliasPlaceholder} onChange={(e) => setTyped(e.target.value)} style={fieldStyle} />
+        {valid && <p style={line}>{valueWords.aliasStep(page.title, typed.trim())}</p>}
+        {error !== null && (
+          <p role="status" style={{ ...line, color: color.dangerText }}>
+            {error}
+          </p>
+        )}
+        <div style={row}>
+          <Button kind="primary" disabled={!valid || state.busy} onClick={() => void values.setAlias(typed.trim()).then((done) => done && close())}>
+            {valueWords.useAlias}
+          </Button>
+          <Button onClick={close}>{valueWords.cancel}</Button>
+        </div>
+      </div>
+    );
+  }
+  if (alias === null) {
+    return (
+      <Button
+        onClick={() => {
+          values.dismiss();
+          setOpen("set");
+        }}
+      >
+        {valueWords.useAnAlias}
+      </Button>
+    );
+  }
+  return (
+    <div style={column}>
+      <p style={line}>{valueWords.playersSee(alias)}</p>
+      {open === "remove" ? (
+        <div role="group" aria-label={valueWords.removeAlias} style={column}>
+          <p style={line}>{valueWords.removeStep(page.title)}</p>
+          {error !== null && (
+            <p role="status" style={{ ...line, color: color.dangerText }}>
+              {error}
+            </p>
+          )}
+          <div style={row}>
+            <Button kind="primary" disabled={state.busy} onClick={() => void values.removeAlias().then((done) => done && close())}>
+              {valueWords.removeAlias}
+            </Button>
+            <Button onClick={close}>{valueWords.cancel}</Button>
+          </div>
+        </div>
+      ) : (
+        <div style={row}>
+          <Button
+            onClick={() => {
+              values.dismiss();
+              setOpen("remove");
+              setTyped("");
+            }}
+          >
+            {valueWords.removeAlias}
+          </Button>
+          <Button
+            onClick={() => {
+              values.dismiss();
+              setTyped(alias);
+              setOpen("set");
+            }}
+          >
+            {valueWords.changeAlias}
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The kinds of field whose value only the DMs see the panel writes here: one value, chosen or typed. */
+export function takesOnlyYou(field: TypeField): boolean {
+  return field.kind === "text" || field.kind === "number" || field.kind === "choice" || field.kind === "date";
+}
+
+/**
+ * Under a field, for a DM (section 5.10): the value only the DMs read,
+ * "Only you: Dead", with its control and **Remove** while they write the
+ * page, or **Add a value only you see** while it has none.
+ */
+export function OnlyYouValue({ field, page, values, state }: { field: TypeField; page: Page; values: TrueValues | null; state: TrueValuesState | null }) {
+  const held = page.values?.parts.some((p) => p.part === field.key) === true;
+  const stored = held ? page.fields[field.key] : undefined;
+  const [adding, setAdding] = useState(false);
+  const [text, setText] = useState(asText(stored));
+  useEffect(() => setText(asText(stored)), [stored]);
+  useEffect(() => {
+    if (held) setAdding(false);
+  }, [held]);
+  if (values === null || state === null) {
+    return held && stored !== undefined ? <p style={line}>{`${valueWords.onlyYou}: ${shown(field, stored)}`}</p> : null;
+  }
+  const error = state.error?.part === field.key ? state.error.words : null;
+  if (!held && !adding) {
+    return (
+      // Described by its field's label rather than named by it, so the field's own label still names its control alone.
+      <Button
+        onClick={() => {
+          values.dismiss();
+          setAdding(true);
+        }}
+        aria-describedby={`field-${field.key}-label`}
+      >
+        {valueWords.addValue}
+      </Button>
+    );
+  }
+  const send = (raw: string) => {
+    const value = parsed(field, raw);
+    if (value === undefined) return;
+    if (value === null) {
+      if (held) void values.setValue(field.key, null);
+      else setAdding(false);
+      return;
+    }
+    if (held && asText(stored) === raw) return;
+    void values.setValue(field.key, value);
+  };
+  const id = `only-${field.key}`;
+  return (
+    <div style={{ ...column, width: "100%" }}>
+      <label htmlFor={id} style={{ fontSize: 14, color: color.textMuted, whiteSpace: "nowrap" }}>
+        {`${field.label}, ${valueWords.onlyYou.toLowerCase()}`}
+      </label>
+      <div style={row}>
+        {field.kind === "choice" ? (
+          <select
+            id={id}
+            value={text}
+            autoFocus={!held}
+            disabled={state.busy}
+            onChange={(e) => {
+              setText(e.target.value);
+              send(e.target.value);
+            }}
+            style={{ ...fieldStyle, flex: 1 }}
+          >
+            <option value="">None</option>
+            {field.choices.map((c) => (
+              <option key={c.key} value={c.key}>
+                {c.label}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <input
+            id={id}
+            type={field.kind === "date" ? "date" : "text"}
+            inputMode={field.kind === "number" ? "numeric" : undefined}
+            autoComplete="off"
+            autoFocus={!held}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onBlur={() => send(text)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                send(text);
+              }
+            }}
+            style={{ ...fieldStyle, flex: 1 }}
+          />
+        )}
+        {held && (
+          <Button disabled={state.busy} onClick={() => void values.setValue(field.key, null)} aria-label={`${valueWords.remove} ${field.label}, ${valueWords.onlyYou.toLowerCase()}`}>
+            {valueWords.remove}
+          </Button>
+        )}
+      </div>
+      {error !== null && (
+        <p role="status" style={{ ...line, color: color.dangerText }}>
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function asText(value: FieldValue | undefined): string {
+  return value === undefined ? "" : String(value);
+}
+
+/** A typed value as the route takes it, null for an emptied one, or undefined while it cannot go, as a number with letters. */
+function parsed(field: TypeField, raw: string): string | number | null | undefined {
+  const text = raw.trim();
+  if (text === "") return null;
+  if (field.kind === "number") return /^-?\d+$/.test(text) ? Number(text) : undefined;
+  return text;
+}
+
+/** A stored value as a reader sees it: a choice's label, the rest as stored. */
+export function shown(field: TypeField, value: FieldValue): string {
+  if (field.kind === "choice") return field.choices.find((c) => c.key === value)?.label ?? String(value);
+  return String(value);
+}
+
+const column: CSSProperties = { display: "flex", flexDirection: "column", alignItems: "flex-start", gap: space(2), minWidth: 0 };
+const row: CSSProperties = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: space(2), width: "100%" };
+const line: CSSProperties = { margin: 0, lineHeight: leading.body, overflowWrap: "anywhere" };

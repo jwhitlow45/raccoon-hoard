@@ -120,7 +120,7 @@ export function PagesField({ field, value, links, canEdit, store, calls, canCrea
         creating.current = false;
         rememberType(type);
         setBusy(false);
-        if (menu.take(turn)) pick({ id: page.id, title: page.title, type: page.type, status: null, name: null, cover: null });
+        if (menu.take(turn)) pick({ id: page.id, title: page.title, type: page.type, status: null, name: null, text: page.title, cover: null });
       },
       (err: unknown) => {
         creating.current = false;

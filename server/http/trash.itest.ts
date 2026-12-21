@@ -477,10 +477,11 @@ describe("the purge beside other writes", () => {
     const again = { type: "doc", content: [{ type: "paragraph", content: [{ type: "pageMention", attrs: { link: kept, text: other.title } }] }] };
     const [back] = await raced(c, 2, () => [call("POST", `/api/campaigns/${c}/pages/${linked.id}/body`, dm, { baseRev: rev, saveId: randomUUID(), doc: again, newLinks: {} }), purgePages(pool, quiet).then(() => null)]);
     const second = back as LightMyRequestResponse;
-    assert.equal(second.statusCode, 200, second.body);
     const row = await owner.query<{ detached: boolean }>("select detached_at is not null as detached from page_links where source_page_id = $1 and id = $2", [linked.id, kept]);
-    // Saved first, the row is attached and the purge leaves it. Purged first, the handle reads as dead and stays as it is.
-    assert.ok(row.rows.length === 0 || row.rows[0]?.detached === false, JSON.stringify(row.rows));
+    // Saved first, the row is attached and the purge leaves it. Purged first, the mention's handle has no row and no
+    // label, so the save is refused, as any mention with no row is (M4C1-OPUS-8).
+    if (second.statusCode === 200) assert.equal(row.rows[0]?.detached, false, JSON.stringify(row.rows));
+    else assert.deepEqual([second.statusCode, second.json(), row.rows.length], [400, { error: "link_refused", links: [kept] }, 0]);
     await bytesHold(c);
   });
 

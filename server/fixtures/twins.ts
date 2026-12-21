@@ -14,7 +14,7 @@ import { createEgress, type Egress } from "../egress.ts";
 import { loadConfig } from "../config.ts";
 import { storedImagePaths } from "../images/paths.ts";
 import { ihdr, pngOf } from "../images/testing.ts";
-import { freshIp, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool, type SeedCover, type SeedImage, type SeedPage, type SeedSecret, type SeedWorld } from "../itesting.ts";
+import { freshIp, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool, type SeedCover, type SeedImage, type SeedPage, type SeedSecret, type SeedTrueValue, type SeedWorld } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 import { PIPELINE } from "../images/budget.ts";
 
@@ -47,6 +47,14 @@ import { PIPELINE } from "../images/budget.ts";
  * The twin changes, drops and adds every secret its viewer cannot read,
  * its links, uses and order changes with it, and the canaries take each
  * such secret's text, ID and readers.
+ *
+ * Its commit 3 grows the world to real names behind aliases, DM-only field
+ * values and true Other names lists, of every audience (section 5.10), and
+ * to the server's labels with the sentence marks of each link row (section
+ * 5.11). The twin changes, drops and adds every such value its viewer
+ * cannot read, on pages they read too, and the canaries take each one's
+ * names, ID and readers, and the labels of mentions in parts they cannot
+ * read.
  */
 
 // The catalog.
@@ -304,6 +312,52 @@ const ORDERS: ReadonlyArray<readonly [string, string]> = [
 ];
 
 /**
+ * Values only some of a DM page's readers read (docs/design/m4-audiences.md,
+ * section 5.10, Appendix K): a party page's real name revealed to the party
+ * and its Status only the DMs read, a real name only the DMs read behind
+ * the alias the party reads, a true Other names list only the DMs read, a
+ * real name both of a chosen page's Players read, so each is named to the
+ * other in its reader list, a Status for one Player, a class only the DMs
+ * read beside the one its Player reads, a DM page's real name, and the
+ * other campaign's, where Ash is a Player and Bree a Viewer.
+ */
+const TRUTHS: ReadonlyArray<{ page: string; part: string; audience: "dms" | "party" | "chosen"; readers?: Account[] }> = [
+  { page: "party1", part: "title", audience: "party" },
+  { page: "party1", part: "status", audience: "dms" },
+  { page: "partyPlace", part: "title", audience: "dms" },
+  { page: "partyLore", part: "other_names", audience: "dms" },
+  { page: "chosenBC", part: "title", audience: "chosen", readers: ["bree", "corin"] },
+  { page: "chosenB", part: "status", audience: "chosen", readers: ["bree"] },
+  { page: "chosenC", part: "class", audience: "dms" },
+  { page: "dms1", part: "title", audience: "dms" },
+  { page: "c2party", part: "title", audience: "party" },
+  { page: "c2dms", part: "other_names", audience: "dms" },
+];
+
+/**
+ * A value for a part of a page only some of its readers read: a real name
+ * with its keys, a Status other than `old`, a names list with its keys, or
+ * a text field's words. Names hold the world's title words, so the menu's
+ * matches by those words meet real names and true Other names too.
+ */
+function truthOf(rand: Rand, type: PageType, part: string, old: unknown, hidden: boolean): Pick<SeedTrueValue, "value" | "keys"> {
+  const word = hidden ? "Hidden" : "True";
+  if (part === "title") {
+    const name = `${pick(rand, WORDS)} ${word} ${tag()}`;
+    return { value: name, keys: nameKeys(name) };
+  }
+  if (part === "status") return { value: pick(rand, statuses(type).filter((s) => s !== old)), keys: null };
+  if (part === "other_names") {
+    const names = [`${pick(rand, WORDS)} ${word} ${tag()}`, `${word} name ${tag()}`];
+    return { value: names, keys: [...new Set(names.flatMap((n) => nameKeys(n)))] };
+  }
+  return { value: `${word} ${part} ${tag()}`, keys: null };
+}
+
+/** The parts a page of a type may hold a value only some read of, the title's among them, for the twin's added values. */
+const truthParts = (type: PageType): string[] => ["title", ...(statuses(type).length > 0 ? ["status"] : []), "other_names"];
+
+/**
  * Pages' covers (docs/design/m4b-covers.md, sections 1 and 5.2), each an
  * image of its page's own budget: one also in its page's body and another
  * page's, one only a party page's cover uses, one only a DM page's cover
@@ -431,9 +485,51 @@ export type TwinCase = {
 const WRITE_DEVICES = 8;
 
 const text = (t: string) => ({ type: "text", text: t });
-const mention = (link: string) => ({ type: "pageMention", attrs: { link, text: "a link" } });
+/** A mention as an editor sends it: the server sets its text to its row's label (docs/design/m4-audiences.md, section 5.11). */
+const mention = (link: string, label = "a link") => ({ type: "pageMention", attrs: { link, text: label } });
 const paragraph = (...content: unknown[]) => ({ type: "paragraph", content });
 const doc = (...content: unknown[]) => ({ type: "doc", content });
+
+/** A label the run seeds: neutral words of its own, as a label keeps the name it was set to while its target may be renamed since. */
+const label = () => `Label ${tag()}`;
+
+/**
+ * A paragraph of mentions as a save stores it (docs/design/m4-audiences.md,
+ * section 5.11): `lead`, then each target's mention with its row's label as
+ * its text, a null target a dead row, and each row with its label and a
+ * sentence of its own words among the other mentions' labels, which its
+ * marks place. Each sentence starts with words of its own, so no two rows'
+ * sentences are alike and a hidden row's is a canary no other answer holds.
+ * Labels are not their targets' titles, since a hidden page's title is a
+ * canary wherever a source its viewer reads names it.
+ */
+function mentionRows(campaign: string, source: string, lead: string, targets: ReadonlyArray<string | null>, secret?: string): { content: unknown[]; rows: SeedWorld["links"] } {
+  const handles = targets.map(() => randomUUID());
+  const labels = targets.map(() => label());
+  const content: unknown[] = [text(lead)];
+  for (const [i, handle] of handles.entries()) content.push(mention(handle, labels[i]!), text(" and "));
+  content.push(text("the end."));
+  const rows = handles.map((handle, i) => {
+    const head = `Sentence ${tag()}: `;
+    const places = labels.map((l, j) => [head.length + labels.slice(0, j).reduce((n, x) => n + x.length + 5, 0), l.length] as const);
+    const marks = handles.flatMap((other, j): Array<[string, number, number]> => (j === i ? [] : [[other, places[j]![0], places[j]![1]]]));
+    return {
+      campaign,
+      source,
+      id: handle,
+      part: "body",
+      target: targets[i]!,
+      sentence: `${head}${labels.join(" and ")}.`,
+      at: places[i]![0],
+      len: places[i]![1],
+      detachedAt: null,
+      label: labels[i]!,
+      marks,
+      ...(secret === undefined ? {} : { secret }),
+    };
+  });
+  return { content, rows };
+}
 
 /** The pages field of a type that names places, or null for a type with none. */
 export function placeField(type: PageType): string | null {
@@ -447,7 +543,11 @@ function statuses(type: PageType): string[] {
   return field?.kind === "choice" ? field.choices.map((c) => c.key) : [];
 }
 
-/** The world one viewer is tested in, with that viewer's devices. Mention labels and place texts are neutral, as a writer may type anything there. */
+/**
+ * The world one viewer is tested in, with that viewer's devices. Labels,
+ * which mentions and place entries show, are neutral words, since a label
+ * keeps the name it was set to however its target is renamed or hidden.
+ */
 export function buildCase(name: ViewerName, rand: Rand): TwinCase {
   const accounts = Object.fromEntries(ACCOUNTS.map((a) => [a, randomUUID()])) as Record<Account, string>;
   const world: SeedWorld = { accounts: [], sessions: [], campaigns: [], members: [], departures: [], pages: [], fields: [], links: [], reveals: [], images: [], uses: [] };
@@ -462,16 +562,10 @@ export function buildCase(name: ViewerName, rand: Rand): TwinCase {
   for (const [i, spec] of PAGES.entries()) {
     const campaign = campaigns[spec.campaign ?? "c"];
     const id = pages[spec.name]!;
-    const content: unknown[] = [text(`Body ${tag()} `)];
-    const link = (part: string, target: string | null, detached = false) => {
-      const handle = randomUUID();
-      world.links.push({ campaign, source: id, id: handle, part, target, sentence: `Sentence ${tag()}`, at: 0, len: 6, detachedAt: detached ? minute(400 + i) : null });
-      return handle;
-    };
-    for (const target of spec.mentions ?? []) content.push(mention(link("body", pages[target]!)), text(" and "));
-    if (spec.dead) content.push(mention(link("body", null)), text(" and "));
-    if (spec.detached) link("body", pages[spec.detached]!, true);
-    content.push(text("the end."));
+    const { content, rows } = mentionRows(campaign, id, `Body ${tag()} `, [...(spec.mentions ?? []).map((t) => pages[t]!), ...(spec.dead ? [null] : [])]);
+    world.links.push(...rows);
+    // A row its body no longer holds keeps the label it had and loses its sentence's marks, as a save detaches it.
+    if (spec.detached) world.links.push({ campaign, source: id, id: randomUUID(), part: "body", target: pages[spec.detached]!, sentence: `Sentence ${tag()}`, at: 0, len: 6, detachedAt: minute(400 + i), label: label(), marks: null });
     world.pages.push({
       id,
       campaign,
@@ -500,7 +594,13 @@ export function buildCase(name: ViewerName, rand: Rand): TwinCase {
       }
     }
     const key = placeField(spec.type);
-    if (spec.place && key) field(key, [{ link: link(key, pages[spec.place]!), text: `Place ${tag()}` }]);
+    if (spec.place && key) {
+      // An entry's text is its row's label, and its sentence the field's own words (section 5.11).
+      const entry = { link: randomUUID(), text: label() };
+      const head = `Sentence ${tag()}: `;
+      world.links.push({ campaign, source: id, id: entry.link, part: key, target: pages[spec.place]!, sentence: `${head}${entry.text}`, at: head.length, len: entry.text.length, detachedAt: null, label: entry.text, marks: [] });
+      field(key, [entry]);
+    }
   }
   const seqs = new Map<string, number>();
   for (const [i, [page, by, from, fromReaders, to, toReaders]] of HISTORY.entries()) {
@@ -562,13 +662,8 @@ export function buildCase(name: ViewerName, rand: Rand): TwinCase {
     const page = PAGES.find((p) => p.name === spec.page)!;
     const campaign = campaigns[page.campaign ?? "c"];
     const id = secrets[spec.name]!;
-    const content: unknown[] = [text(`Secret body ${tag()} `)];
-    for (const target of spec.mentions ?? []) {
-      const handle = randomUUID();
-      world.links.push({ campaign, source: pages[spec.page]!, id: handle, part: "body", target: pages[target]!, sentence: `Secret sentence ${tag()}`, at: 0, len: 6, detachedAt: null, secret: id });
-      content.push(mention(handle), text(" and "));
-    }
-    content.push(text("the end."));
+    const { content, rows } = mentionRows(campaign, pages[spec.page]!, `Secret body ${tag()} `, (spec.mentions ?? []).map((t) => pages[t]!), id);
+    world.links.push(...rows);
     const blocks: unknown[] = [paragraph(...content)];
     if (spec.image) {
       blocks.push({ type: "image", attrs: { asset: images[spec.image]!, alt: "" } });
@@ -592,6 +687,21 @@ export function buildCase(name: ViewerName, rand: Rand): TwinCase {
     const [first, second] = [secrets[x]!, secrets[y]!].sort();
     const page = world.secrets!.find((sc) => sc.id === first)!;
     return { campaign: page.campaign, page: page.page, first: first!, second: second!, changedAt: minute(170 + i) };
+  });
+  world.trueValues = TRUTHS.map((spec, i) => {
+    const page = PAGES.find((p) => p.name === spec.page)!;
+    const old = world.fields.find((f) => f.page === pages[spec.page] && f.key === spec.part)?.value;
+    return {
+      campaign: campaigns[page.campaign ?? "c"],
+      page: pages[spec.page]!,
+      id: randomUUID(),
+      part: spec.part,
+      ...truthOf(rand, page.type, spec.part, old, false),
+      audience: spec.audience,
+      readers: (spec.readers ?? []).map((r) => accounts[r]),
+      // Past every page's and secret's own time, so a value a viewer reads moves its page's time for them.
+      updatedAt: minute(180 + i),
+    };
   });
 
   const preview = name === "ashAsBree" ? accounts.bree : name === "ashAsParty" ? PREVIEW_PARTY : null;
@@ -680,10 +790,24 @@ type SeedOrder = NonNullable<SeedWorld["orders"]>[number];
  * section 2).
  */
 export function readsSecret(w: SeedWorld, reader: Reader, sc: SeedSecret): boolean {
-  const page = w.pages.find((p) => p.id === sc.page);
+  return readsNarrower(w, reader, sc);
+}
+
+/** A part of a page with an audience of its own, a secret or a true value: its page's R, then that audience as R reads a page's. */
+function readsNarrower(w: SeedWorld, reader: Reader, item: Pick<SeedSecret, "campaign" | "page" | "audience" | "readers">): boolean {
+  const page = w.pages.find((p) => p.id === item.page);
   if (!page || !readsPage(w, reader, page)) return false;
-  const role = roleOf(w, reader, sc.campaign);
-  return role === "dm" || (sc.audience === "party" && (role === "player" || role === "viewer")) || (sc.audience === "chosen" && role === "player" && sc.readers.includes(accountOf(reader)!));
+  const role = roleOf(w, reader, item.campaign);
+  return role === "dm" || (item.audience === "party" && (role === "player" || role === "viewer")) || (item.audience === "chosen" && role === "player" && item.readers.includes(accountOf(reader)!));
+}
+
+/**
+ * A real name or a value only some of a page's readers read: its page's
+ * R, then its own audience, as a secret's (docs/design/m4-audiences.md,
+ * section 2, `true_values_read`).
+ */
+export function readsTrueValue(w: SeedWorld, reader: Reader, tv: SeedTrueValue): boolean {
+  return readsNarrower(w, reader, tv);
 }
 
 function readsSecretId(w: SeedWorld, reader: Reader, id: string): boolean {
@@ -730,6 +854,7 @@ export type Visible = {
   imageBytes: Array<[string, number]>;
   secrets: SeedSecret[];
   orders: SeedOrder[];
+  trueValues: SeedTrueValue[];
 };
 
 /** Every row of a world the account reads by the model, each table in a fixed order, with the budgets' rows it reads. */
@@ -766,6 +891,7 @@ export function visibleTo(w: SeedWorld, reader: Reader): Visible {
     imageBytes: isPreview(reader) ? [] : [...imageBytes.entries()].sort(),
     secrets: byId((w.secrets ?? []).filter((sc) => readsSecret(w, reader, sc))),
     orders: (w.orders ?? []).filter((o) => readsOrder(w, reader, o)).sort((x, y) => (`${x.first} ${x.second}` < `${y.first} ${y.second}` ? -1 : 1)),
+    trueValues: (w.trueValues ?? []).filter((tv) => readsTrueValue(w, reader, tv)).sort((x, y) => (`${x.page} ${x.part}` < `${y.page} ${y.part}` ? -1 : 1)),
   };
 }
 
@@ -814,6 +940,8 @@ export function hiddenTwin(c: TwinCase, rand: Rand): SeedWorld {
       if (kept.length > 0) Object.assign(p, pick(rand, kept));
     }
   }
+  /** The new text of each place entry of a page the viewer cannot read, by handle, which its row's label follows. */
+  const relabeled = new Map<string, string>();
   for (const f of b.fields) {
     const page = a.pages.find((p) => p.id === f.page)!;
     if (!hidden(page)) continue;
@@ -827,12 +955,21 @@ export function hiddenTwin(c: TwinCase, rand: Rand): SeedWorld {
     } else if (typeof f.value === "string") {
       f.value = `Hidden ${tag()}`;
     } else if (Array.isArray(f.value)) {
-      f.value = (f.value as Array<{ link: string; text: string }>).map((e) => ({ link: e.link, text: `Hidden place ${tag()}` }));
+      f.value = (f.value as Array<{ link: string; text: string }>).map((e) => {
+        relabeled.set(e.link, `Hidden place ${tag()}`);
+        return { link: e.link, text: relabeled.get(e.link)! };
+      });
     }
   }
   for (const l of b.links) {
     if (readsLink(a, v, l)) continue;
     l.sentence = `Hidden sentence ${tag()}`;
+    l.at = 0;
+    l.len = 6;
+    l.marks = null;
+    // A label in a part the viewer reads stays, as that part shows it: one of a page or a secret they cannot read changes with its words.
+    const from = a.pages.find((p) => p.id === l.source)!;
+    if (l.label != null && (hidden(from) || (l.secret !== undefined && !readsSecretId(a, v, l.secret)))) l.label = relabeled.get(l.id) ?? `Hidden label ${tag()}`;
     if (rand() < 0.5) l.detachedAt = l.detachedAt === null ? minute(950) : null;
     const source = b.pages.find((p) => p.id === l.source)!;
     const targets = b.pages.filter((p) => p.campaign === source.campaign && !readsLink(b, v, { ...l, target: p.id }));
@@ -874,17 +1011,17 @@ export function hiddenTwin(c: TwinCase, rand: Rand): SeedWorld {
   add(c.campaign, { ...linker, id: randomUUID(), type: "place", title: `${pick(rand, WORDS)} ${tag()}`, body: doc(paragraph(text(`Added body ${tag()}`))) });
   const seen = a.pages.filter((p) => p.campaign === c.campaign && readsPage(a, v, p) && p.trashedAt === null);
   const place = seen.find((p) => p.type === "place");
-  for (const target of seen.slice(0, 3)) b.links.push({ campaign: c.campaign, source: linker.id, id: randomUUID(), part: "body", target: target.id, sentence: `Hidden sentence ${tag()}`, at: 0, len: 6, detachedAt: null });
+  for (const target of seen.slice(0, 3)) b.links.push({ campaign: c.campaign, source: linker.id, id: randomUUID(), part: "body", target: target.id, sentence: `Hidden sentence ${tag()}`, at: 0, len: 6, detachedAt: null, label: `Hidden label ${tag()}`, marks: [] });
   const names = [`Alias ${tag()}`];
   b.fields.push({ campaign: c.campaign, page: linker.id, key: "other_names", value: names, matchKeys: names.flatMap((n) => nameKeys(n)), updatedAt: minute(990) });
   if (place) {
-    const handle = randomUUID();
-    b.links.push({ campaign: c.campaign, source: linker.id, id: handle, part: "location", target: place.id, sentence: `Location: hidden ${tag()}`, at: 10, len: 6, detachedAt: null });
-    b.fields.push({ campaign: c.campaign, page: linker.id, key: "location", value: [{ link: handle, text: `Hidden place ${tag()}` }], matchKeys: null, updatedAt: minute(990) });
+    const entry = { link: randomUUID(), text: `Hidden place ${tag()}` };
+    b.links.push({ campaign: c.campaign, source: linker.id, id: entry.link, part: "location", target: place.id, sentence: `Location: ${entry.text}`, at: 10, len: entry.text.length, detachedAt: null, label: entry.text, marks: [] });
+    b.fields.push({ campaign: c.campaign, page: linker.id, key: "location", value: [entry], matchKeys: null, updatedAt: minute(990) });
   }
   // A row from a page the viewer reads to one they cannot, which only its writers read (D-261206-7).
   const source = seen.find((p) => !writesByRole(a, v, p));
-  if (source) b.links.push({ campaign: c.campaign, source: source.id, id: randomUUID(), part: "body", target: linker.id, sentence: `Hidden sentence ${tag()}`, at: 0, len: 6, detachedAt: null });
+  if (source) b.links.push({ campaign: c.campaign, source: source.id, id: randomUUID(), part: "body", target: linker.id, sentence: `Hidden sentence ${tag()}`, at: 0, len: 6, detachedAt: null, label: `Hidden label ${tag()}`, marks: [] });
   // Past the DMs' cap, and past each other Player's, so a count of pages the viewer cannot read would refuse their own new page.
   if (role !== "dm") {
     const dmPages = b.pages.filter((p) => p.campaign === c.campaign && p.owner === null).length;
@@ -1008,7 +1145,7 @@ export function hiddenTwin(c: TwinCase, rand: Rand): SeedWorld {
     const added = addSecret(page, rand() < 0.5 || ps.length === 0 ? { audience: "dms", readers: [] } : { audience: "chosen", readers: [pick(rand, ps)] }, Math.floor(rand() * 2));
     if (added && rand() < 0.5) {
       const targets = b.pages.filter((p) => p.campaign === page.campaign && readsPage(b, v, p));
-      if (targets.length > 0) b.links.push({ campaign: page.campaign, source: page.id, id: randomUUID(), part: "body", target: pick(rand, targets).id, sentence: `Hidden secret sentence ${tag()}`, at: 0, len: 6, detachedAt: null, secret: added.id });
+      if (targets.length > 0) b.links.push({ campaign: page.campaign, source: page.id, id: randomUUID(), part: "body", target: pick(rand, targets).id, sentence: `Hidden secret sentence ${tag()}`, at: 0, len: 6, detachedAt: null, secret: added.id, label: `Hidden label ${tag()}`, marks: [] });
     }
   }
   // A secret only the twin holds on each page of the viewer's own, written as the owner, for the DMs or for another
@@ -1031,6 +1168,55 @@ export function hiddenTwin(c: TwinCase, rand: Rand): SeedWorld {
     if (at >= 0 && roll < 0.3) b.orders.splice(at, 1);
     else if (at >= 0) b.orders[at]!.changedAt = minute(1_400 + at);
     else if (roll < 0.5) b.orders.push({ campaign: x.campaign, page: x.page, first: x.id, second: y.id, changedAt: minute(1_450 + b.orders.length) });
+  }
+
+  // Values only some of a page's readers read (docs/design/m4-audiences.md, section 5.10): each one the viewer cannot
+  // read given a new value, keys and time, its audience changed where it stays hidden, or dropped, and values only the
+  // twin holds on the world's DM pages, those the viewer reads among them, so a real name behind the alias they read, a
+  // Status only the DMs read and a hidden true Other names list each stand in one twin alone. A value the viewer reads
+  // stays as it is.
+  b.trueValues ??= [];
+  const truthHidden = (tv: SeedTrueValue) => !readsTrueValue(a, v, tv);
+  const truthsDropped = new Set(b.trueValues.filter((tv) => truthHidden(tv) && rand() < 0.25).map((tv) => tv.id));
+  b.trueValues = b.trueValues.filter((tv) => !truthsDropped.has(tv.id));
+  for (const [i, tv] of b.trueValues.entries()) {
+    if (!truthHidden(tv)) continue;
+    const page = b.pages.find((p) => p.id === tv.page)!;
+    Object.assign(tv, truthOf(rand, page.type as PageType, tv.part, tv.value, true), { updatedAt: minute(1_700 + i) });
+    const ps = players(tv.campaign);
+    const options: Array<Pick<SeedTrueValue, "audience" | "readers">> = [{ audience: "dms", readers: [] }, { audience: "party", readers: [] }, ...ps.map((r) => ({ audience: "chosen" as const, readers: [r] }))];
+    const kept = options.filter((o) => !readsTrueValue(b, v, { ...tv, ...o }));
+    if (kept.length > 0 && rand() < 0.6) Object.assign(tv, pick(rand, kept));
+  }
+  for (const page of b.pages.filter((p) => p.owner === null && a.pages.some((q) => q.id === p.id))) {
+    for (const part of truthParts(page.type as PageType)) {
+      if (b.trueValues.some((tv) => tv.page === page.id && tv.part === part) || rand() < 0.6) continue;
+      const others = players(page.campaign).filter((r) => r !== me);
+      const old = b.fields.find((f) => f.page === page.id && f.key === part)?.value;
+      const tv: SeedTrueValue = {
+        campaign: page.campaign,
+        page: page.id,
+        id: randomUUID(),
+        part,
+        ...truthOf(rand, page.type as PageType, part, old, true),
+        ...(rand() < 0.5 || others.length === 0 ? { audience: "dms" as const, readers: [] } : { audience: "chosen" as const, readers: [pick(rand, others)] }),
+        updatedAt: minute(1_750 + b.trueValues.length),
+      };
+      if (!readsTrueValue(b, v, tv)) b.trueValues.push(tv);
+    }
+  }
+  // At least one on a DM page the viewer reads, where one has a part free, so no seed leaves a run without one.
+  const readable = b.pages.filter((p) => p.owner === null && readsPage(b, v, p) && a.pages.some((q) => q.id === p.id));
+  const added = (tv: SeedTrueValue) => !(a.trueValues ?? []).some((x) => x.id === tv.id);
+  const truths = b.trueValues;
+  if (roleOf(a, v, c.campaign) !== "dm" && !truths.some((tv) => added(tv) && readable.some((p) => p.id === tv.page))) {
+    for (const page of readable) {
+      const part = truthParts(page.type as PageType).find((x) => !truths.some((tv) => tv.page === page.id && tv.part === x));
+      if (part === undefined) continue;
+      const old = b.fields.find((f) => f.page === page.id && f.key === part)?.value;
+      truths.push({ campaign: page.campaign, page: page.id, id: randomUUID(), part, ...truthOf(rand, page.type as PageType, part, old, true), audience: "dms", readers: [], updatedAt: minute(1_790) });
+      break;
+    }
   }
 
   // History, which only a campaign's DMs read.
@@ -1076,7 +1262,8 @@ export function assertTwins(a: SeedWorld, b: SeedWorld, reader: Reader): void {
  * built): a hidden page retitled, its body rewritten, moved to the trash
  * or out, or for a page with no owner its audience and readers changed
  * with a history row beside it, each only where the page stays one the
- * viewer cannot read. `b` follows the database. Answers what it planted,
+ * viewer cannot read, or a value only some read that the viewer cannot,
+ * on any DM page. `b` follows the database. Answers what it planted,
  * for the canaries, or null when no page the viewer cannot read is left.
  */
 export async function hiddenChange(c: TwinCase, b: SeedWorld, owner: pg.Pool, rand: Rand): Promise<HiddenChange | null> {
@@ -1085,8 +1272,9 @@ export async function hiddenChange(c: TwinCase, b: SeedWorld, owner: pg.Pool, ra
   if (hidden.length === 0) return null;
   const page = pick(rand, hidden);
   const stays = (q: Partial<SeedPage>) => !readsPage(b, v, { ...page, ...q });
-  const kinds = ["title", "body", "trash", "cover", "secret", ...(page.owner === null ? ["audience"] : [])] as const;
+  const kinds = ["title", "body", "trash", "cover", "secret", "truth", ...(page.owner === null ? ["audience"] : [])] as const;
   const kind = pick(rand, kinds);
+  if (kind === "truth") return hiddenTruth(c, b, owner, rand);
   if (kind === "secret") {
     // A secret the viewer cannot read rewritten with its time moved, or one added to a DM page they cannot read
     // (docs/design/m4-audiences.md, section 5.9), so its text is a canary from here on.
@@ -1167,6 +1355,64 @@ export async function hiddenChange(c: TwinCase, b: SeedWorld, owner: pg.Pool, ra
   b.reveals.push(row);
   // History reads only to the campaign's DMs, and a DM reads every page with no owner, so this row is one the viewer cannot read.
   return { campaign: page.campaign, text: [], ids: [row.id, row.at.toISOString()], readers: to.readers.filter((r) => r !== accountOf(v)) };
+}
+
+/**
+ * A value the viewer cannot read given a new one with its time moved, or
+ * one added to a DM page, more often one they read, as a real name behind
+ * the alias they read, a Status only the DMs read or a hidden true Other
+ * names list (docs/design/m4-audiences.md, section 5.10), made in twin B
+ * alone as the owner, so its names are canaries from here on. A DM reads
+ * every such value, so nothing changes for one.
+ */
+async function hiddenTruth(c: TwinCase, b: SeedWorld, owner: pg.Pool, rand: Rand): Promise<HiddenChange> {
+  const v = c.viewer.reader;
+  const truths = (b.trueValues ??= []);
+  const unread = truths.filter((tv) => !readsTrueValue(b, v, tv));
+  const nothing = { campaign: c.campaign, text: [], ids: [], readers: [] };
+  let tv: SeedTrueValue;
+  if (unread.length > 0 && rand() < 0.5) {
+    tv = pick(rand, unread);
+    const page = b.pages.find((p) => p.id === tv.page)!;
+    Object.assign(tv, truthOf(rand, page.type as PageType, tv.part, tv.value, true), { updatedAt: minute(1_800 + Math.floor(rand() * 100)) });
+    await owner.query("update page_true_values set value = $3, keys = $4, updated_at = $5 where page_id = $1 and part = $2", [tv.page, tv.part, JSON.stringify(tv.value), tv.keys, tv.updatedAt]);
+  } else {
+    const dmPages = b.pages.filter((p) => p.owner === null && (rand() < 0.4 || readsPage(b, v, p)));
+    const open = dmPages.flatMap((p) => truthParts(p.type as PageType).flatMap((part) => (truths.some((x) => x.page === p.id && x.part === part) ? [] : [[p, part] as const])));
+    if (open.length === 0) return nothing;
+    const [page, part] = pick(rand, open);
+    const others = b.members.filter((m) => m.campaign === page.campaign && m.role === "player" && m.account !== accountOf(v)).map((m) => m.account);
+    const old = b.fields.find((f) => f.page === page.id && f.key === part)?.value;
+    tv = {
+      campaign: page.campaign,
+      page: page.id,
+      id: randomUUID(),
+      part,
+      ...truthOf(rand, page.type as PageType, part, old, true),
+      ...(rand() < 0.5 || others.length === 0 ? { audience: "dms" as const, readers: [] } : { audience: "chosen" as const, readers: [pick(rand, others)] }),
+      updatedAt: minute(1_900 + truths.length),
+    };
+    if (readsTrueValue(b, v, tv)) return nothing;
+    truths.push(tv);
+    await owner.query("insert into page_true_values (campaign_id, page_id, id, part, value, keys, audience, readers, updated_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)", [
+      tv.campaign,
+      tv.page,
+      tv.id,
+      tv.part,
+      JSON.stringify(tv.value),
+      tv.keys,
+      tv.audience,
+      tv.readers,
+      tv.updatedAt,
+    ]);
+  }
+  return { campaign: tv.campaign, text: tv.part === "status" ? [] : truthTexts(tv.value), ids: [tv.id], readers: tv.readers.filter((r) => r !== accountOf(v)) };
+}
+
+/** A true value's words as a canary holds them: a name, each name of a list, or a field's text. */
+function truthTexts(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  return Array.isArray(value) ? value.filter((x): x is string => typeof x === "string") : [];
 }
 
 /** What a hidden change planted: text and IDs no answer may hold, and reader IDs no answer of its campaign may hold. */
@@ -1260,6 +1506,31 @@ export function canariesFor(worlds: readonly SeedWorld[], reader: Reader): Canar
       if (readsSecret(w, reader, sc)) continue;
       ids.set(sc.id, "the ID of a secret it cannot read");
       for (const t of bodyTexts(sc.body)) text.set(t, "text of a secret it cannot read");
+    }
+  }
+  // A value the viewer cannot read (docs/design/m4-audiences.md, section 5.10): a real name, each true Other name and a
+  // field's words, its ID, and for a viewer who is no DM there the other accounts it names. A Status is no canary, as
+  // its words are its type's choices, but the twins hold different ones where the viewer cannot read them, which the
+  // comparison of their answers finds.
+  for (const w of worlds) {
+    for (const tv of w.trueValues ?? []) {
+      if (roleOf(w, reader, tv.campaign) !== "dm") {
+        const own = readers.get(tv.campaign) ?? new Map<string, string>();
+        readers.set(tv.campaign, own);
+        for (const r of tv.readers) if (r !== account) own.set(r, "a reader's account ID");
+      }
+      if (readsTrueValue(w, reader, tv)) continue;
+      ids.set(tv.id, "the ID of a true value it cannot read");
+      if (tv.part === "status") continue;
+      for (const t of truthTexts(tv.value)) text.set(t, tv.part === "title" ? "a real name it cannot read" : `a true ${tv.part} value it cannot read`);
+    }
+  }
+  // The label of a mention in a page or a secret the viewer cannot read (section 5.11), which no part they read holds.
+  for (const w of worlds) {
+    for (const l of w.links) {
+      if (l.label == null || readsLink(w, reader, l)) continue;
+      const source = w.pages.find((p) => p.id === l.source);
+      if (source === undefined || !readsPage(w, reader, source) || (l.secret !== undefined && !readsSecretId(w, reader, l.secret))) text.set(l.label, "the label of a link it cannot read");
     }
   }
   // A cover of a page the viewer cannot read: its words and its point, unless a cover they read holds the same point
@@ -1991,6 +2262,9 @@ export async function sweep(
     if (res.statusCode === 201 && id === C) made.push(res.json<{ page: { id: string } }>().page.id);
   }
 
+  /** The answers to the run's alias writes and writes of values only the DMs see, which a DM stores and no one else ever does. */
+  const aliasOutcomes: number[] = [];
+  const truthOutcomes: number[] = [];
   for (const [i, id] of shuffled(rand, narrow ? targets.slice(0, 2) : targets).entries()) {
     const page = pageOf(id);
     const type = (page?.type ?? "person") as PageType;
@@ -1998,8 +2272,12 @@ export async function sweep(
     // A reader receives no revision (D-261206-15), so a save from one starts from none.
     const baseRev = read.statusCode === 200 ? (read.json<{ page: { bodyRev: number | null } }>().page.bodyRev ?? 0) : 0;
     // A names write carries the list stored before it as its base (docs/design/m4-audiences.md, section 5.8): the list read
-    // here, then the first write's once it stored one.
-    const readNames = read.statusCode === 200 ? namesIn(read.json<{ page: { fields: Record<string, unknown> } }>().page.fields) : [];
+    // here, then the first write's once it stored one. Where a true Other names list stands, a DM reads it among the
+    // fields and the page-wide list beside it (section 5.10), and each write takes its own list's base.
+    const readPage = read.statusCode === 200 ? read.json<{ page: { fields: Record<string, unknown>; values?: { fields: Record<string, unknown>; parts: Array<{ part: string }> } } }>().page : null;
+    const trueListed = readPage?.values?.parts.some((p) => p.part === "other_names") ?? false;
+    const readNames = readPage === null ? [] : namesIn(trueListed ? readPage.values!.fields : readPage.fields);
+    const readTrueNames = trueListed ? namesIn(readPage!.fields) : [];
     const save = (target: string) => {
       const handle = run.known(randomUUID());
       return { baseRev, saveId: run.known(randomUUID()), doc: doc(paragraph(text(`Saved ${tag()} `), mention(handle), text("."))), newLinks: { [handle]: target } };
@@ -2035,6 +2313,22 @@ export async function sweep(
       ...(key ? { fields: { [key]: [{ pageId: placeSeen }] } } : {}),
     });
     namesBaseHeld(`${v.label}: the run's own names base was refused on the second write to ${id}`, secondWrite);
+    // Writes that hide a name or set a value only the DMs see (docs/design/m4-audiences.md, sections 5.10 and 5.11), on
+    // every third page: an alias, which counts against names:hide for any writer before the page is read and for a DM
+    // rewrites every label that links to the page, then a Status only the DMs see where the type has one, else a true
+    // Other names list on the base the run read, which hides names too, and on every sixth page the alias removed again.
+    // A Player's own page takes neither, and a page they read or cannot read refuses both, after the spend.
+    if (i % 3 === 0) {
+      const path = `/api/campaigns/${C}/pages/${id}/properties`;
+      const { a: aliased } = await run.call("POST /api/campaigns/:id/pages/:pageId/properties", path, writer(), { alias: `${pick(rand, WORDS)} alias ${tag()}` });
+      aliasOutcomes.push(aliased.statusCode);
+      const choices = statuses(type);
+      const truth = choices.length > 0 ? { trueValues: { status: pick(rand, choices) } } : { trueValues: { other_names: [`${pick(rand, WORDS)} true ${tag()}`] }, trueNamesBase: readTrueNames };
+      const trueWrite = await run.call("POST /api/campaigns/:id/pages/:pageId/properties", path, writer(), truth);
+      namesBaseHeld(`${v.label}: the run's own true names base was refused on ${id}`, trueWrite);
+      truthOutcomes.push(trueWrite.a.statusCode);
+      if (i % 6 === 0) await run.call("POST /api/campaigns/:id/pages/:pageId/properties", path, writer(), { alias: null });
+    }
     await run.call("POST /api/campaigns/:id/pages/:pageId/type", `/api/campaigns/${C}/pages/${id}/type`, writer(), { type: type === "person" ? "character" : type === "character" ? "person" : type === "lore" ? "handout" : "lore" });
     await covers(id, page, i, await uploads(id));
     await run.call("DELETE /api/campaigns/:id/trash/:pageId", `/api/campaigns/${C}/trash/${id}`, writer());
@@ -2058,6 +2352,11 @@ export async function sweep(
   for (const id of made) {
     const write = await run.call("POST /api/campaigns/:id/pages/:pageId/properties", `/api/campaigns/${C}/pages/${id}/properties`, writer(), { otherNames: [`Made ${tag()}`], otherNamesBase: [], fields: { location: [{ pageId: placeSeen }] } });
     namesBaseHeld(`${v.label}: the run's own names base was refused on the new page ${id}`, write);
+  }
+
+  for (const [what, outcomes] of [["an alias", aliasOutcomes], ["a value only the DMs see", truthOutcomes]] as const) {
+    if (v.reads.preview === undefined && roleOf(a, v.reader, C) === "dm") assert.ok(outcomes.includes(200), `${v.label}: a DM stored ${what} (${outcomes.join(", ")})`);
+    else assert.ok(outcomes.length > 0 && !outcomes.includes(200), `${v.label}: no one but a DM stored ${what} (${outcomes.join(", ")})`);
   }
 
   await reads(narrow ? targets : [...targets, ...made, ...copies], false);

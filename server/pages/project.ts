@@ -27,6 +27,7 @@ import {
   type PageProperties,
   type PageSecret,
   type PageSort,
+  type PageValues,
   type SharedAudience,
   type TrashRow,
 } from "#shared/pages.ts";
@@ -36,6 +37,7 @@ import { PAGE_TYPE_KEYS, type PageType } from "#shared/pageTypes.ts";
 import { KNOWS_PAGE_SIZE, type KnowsEntriesAnswer, type KnowsEntry, type KnowsMember } from "#shared/whoKnows.ts";
 import type { Queryable } from "../auth/tx.ts";
 import { readableImage, type ReadableImage } from "../images/paths.ts";
+import { marksOf, relabelEntries, viewerDoc, viewerSentence, type LabelTarget } from "./labels.ts";
 
 /*
  * The projection's first part (docs/design/m3-pages.md, section 2): every
@@ -151,7 +153,31 @@ const SECRET_AUDIENCE = `(select hoard_viewer_role()) = 'dm' as audience_dm,
  */
 export const VIEWER_UPDATED_AT = (p: string) => `greatest(${p}.updated_at,
             (select max(s.updated_at) from page_secrets s where s.campaign_id = ${p}.campaign_id and s.page_id = ${p}.id),
-            (select max(o.changed_at) from secret_order_changes o where o.campaign_id = ${p}.campaign_id and o.page_id = ${p}.id))`;
+            (select max(o.changed_at) from secret_order_changes o where o.campaign_id = ${p}.campaign_id and o.page_id = ${p}.id),
+            (select max(v.updated_at) from page_true_values v where v.campaign_id = ${p}.campaign_id and v.page_id = ${p}.id))`;
+
+/**
+ * The title a viewer reads of a page (docs/design/m4-audiences.md, section
+ * 5.10): its real name, the true value of `title`, when the policies let
+ * them read it, else the page row's title, the alias where one stands. An
+ * expression over a page's alias.
+ */
+export const VIEWER_TITLE = (p: string) =>
+  `coalesce((select v.value #>> '{}' from page_true_values v where v.campaign_id = ${p}.campaign_id and v.page_id = ${p}.id and v.part = 'title'), ${p}.title)`;
+
+/**
+ * A field's value as a viewer reads it (section 5.10): its true value when
+ * the policies let them read it, else its page-wide row, else null, so a
+ * field only some read is no field at all to anyone else. `key` is a
+ * fixed key of this file, never a request's. An expression over a page's
+ * alias, as jsonb.
+ */
+const VIEWER_FIELD = (p: string, key: "status" | "other_names") =>
+  `coalesce((select v.value from page_true_values v where v.campaign_id = ${p}.campaign_id and v.page_id = ${p}.id and v.part = '${key}'),
+            (select f.value from page_fields f where f.campaign_id = ${p}.campaign_id and f.page_id = ${p}.id and f.key = '${key}'))`;
+
+/** The Status mark a viewer reads of a page, as text: the value they read, so a death the DM keeps secret marks nothing for players. */
+const VIEWER_STATUS = (p: string) => `(${VIEWER_FIELD(p, "status")} #>> '{}')`;
 
 /**
  * The secrets of a readable page its viewer reads (section 5.9): each
@@ -219,12 +245,23 @@ const PURGE_AT = `p.trashed_at + interval '${PURGE_DAYS} days'`;
  * cover joins it to the rows it sends, after its own order and limit, so
  * the lookup runs once a row sent rather than once a candidate, and a
  * page the viewer cannot read is never a row to join. The plan test
- * (server/pages/coverPlans.itest.ts) counts its loops.
+ * (server/pages/coverPlans.itest.ts) counts its loops. Where an alias
+ * stands, the page's face is its true cover, read under the real name, so
+ * a viewer who reads the real name reads it, and anyone else the page-wide
+ * cover, if any (docs/design/m4-audiences.md, section 5.10). Each part is
+ * its own lookup, so each uses its own partial index, and the true cover
+ * comes first.
  */
 const COVER = (page: string) => `left join lateral (
-         select a.id as cover_id, a.width as cover_width, a.height as cover_height, u.focus_x as cover_x, u.focus_y as cover_y
-           from asset_uses u join assets a on a.campaign_id = u.campaign_id and a.id = u.asset_id
-          where u.campaign_id = ${page}.campaign_id and u.page_id = ${page}.id and u.part = 'cover') cover on true`;
+         select c.cover_id, c.cover_width, c.cover_height, c.cover_x, c.cover_y from (
+           select 0 as rank, a.id as cover_id, a.width as cover_width, a.height as cover_height, u.focus_x as cover_x, u.focus_y as cover_y
+             from asset_uses u join assets a on a.campaign_id = u.campaign_id and a.id = u.asset_id
+            where u.campaign_id = ${page}.campaign_id and u.page_id = ${page}.id and u.part = 'true_cover'
+           union all
+           select 1, a.id, a.width, a.height, u.focus_x, u.focus_y
+             from asset_uses u join assets a on a.campaign_id = u.campaign_id and a.id = u.asset_id
+            where u.campaign_id = ${page}.campaign_id and u.page_id = ${page}.id and u.part = 'cover') c
+         order by c.rank limit 1) cover on true`;
 
 /** The columns `COVER` answers, for a statement that selects them by name. */
 const COVER_COLUMNS = "cover.cover_id, cover.cover_width, cover.cover_height, cover.cover_x, cover.cover_y";
@@ -242,7 +279,7 @@ export async function projectPage(q: Queryable, campaignId: string, pageId: stri
   // `bodyRev` goes only with `canEdit`, and the trash's state only to O, each decided in the statement, so neither
   // leaves the database for anyone else (section 5.3, D-261206-15, D-261206-32).
   const { rows } = await q.query<PageRow>(
-    `select p.id, p.type, p.title, p.body, case when ${CAN_EDIT} then p.body_rev end as body_rev, ${VIEWER_UPDATED_AT("p")} as updated_at,
+    `select p.id, p.type, ${VIEWER_TITLE("p")} as title, p.body, case when ${CAN_EDIT} then p.body_rev end as body_rev, ${VIEWER_UPDATED_AT("p")} as updated_at,
             p.trashed_at is not null as trashed, ${CAN_EDIT} as can_edit,
             case when ${WRITES_BY_ROLE} then ${TRASHED_BY} end as trashed_by, case when ${WRITES_BY_ROLE} then ${PURGE_AT} end as purge_at,
             ${AUDIENCE}
@@ -251,15 +288,19 @@ export async function projectPage(q: Queryable, campaignId: string, pageId: stri
   );
   const row = rows[0];
   if (!row) return null;
+  // Every mention's and pages field entry's text is the title the viewer reads for each target they read, and its
+  // stored label, a page-wide name, for any other (docs/design/m4-audiences.md, section 5.11, D-261206-35).
+  const titles = await linkTitles(q, campaignId, pageId);
+  const values = await projectValues(q, campaignId, pageId);
   return {
     id: row.id,
     type: row.type,
     title: row.title,
     audience: audienceOf(row),
-    fields: await projectFields(q, campaignId, pageId),
-    body: row.body,
+    fields: await projectFields(q, campaignId, pageId, titles),
+    body: viewerDoc(row.body, titles),
     // Beside the body, so the answer names the document's handles in its order before the link map names them by handle.
-    secrets: await projectSecrets(q, campaignId, pageId),
+    secrets: (await projectSecrets(q, campaignId, pageId)).map((secret) => ({ ...secret, body: viewerDoc(secret.body, titles) })),
     bodyRev: row.body_rev,
     links: await projectLinks(q, campaignId, pageId),
     updatedAt: row.updated_at.toISOString(),
@@ -268,7 +309,54 @@ export async function projectPage(q: Queryable, campaignId: string, pageId: stri
     trash: row.trashed && row.purge_at !== null ? { by: row.trashed_by, purgeAt: row.purge_at.toISOString() } : null,
     images: await projectImages(q, campaignId, pageId),
     cover: await projectCover(q, campaignId, pageId),
+    ...(values === undefined ? {} : { values }),
   };
+}
+
+/**
+ * The title the viewer reads for the target of each attached handle of a
+ * readable page whose target they read, in the trash or not, by handle
+ * (docs/design/m4-audiences.md, section 5.11, D-261206-35): what each
+ * mention and pages field entry shows them. A target they cannot read, or
+ * one deleted for good, has no entry, so its text stays its stored label,
+ * a page-wide name.
+ */
+export async function linkTitles(q: Queryable, campaignId: string, pageId: string): Promise<Map<string, string>> {
+  const { rows } = await q.query<{ handle: string; title: string }>(
+    `select l.id as handle, ${VIEWER_TITLE("t")} as title
+       from page_links l join pages t on t.campaign_id = l.campaign_id and t.id = l.target_page_id
+      where l.campaign_id = $1 and l.source_page_id = $2 and l.detached_at is null`,
+    [campaignId, pageId],
+  );
+  return new Map(rows.map((r) => [r.handle, r.title]));
+}
+
+/**
+ * What a DM reads beside a page's own values (docs/design/m4-audiences.md,
+ * section 5.10): the alias while a real name stands apart, the page-wide
+ * value of each field that has a narrower one, and each narrower value's
+ * part and audience, with the chosen Players by name. Undefined for any
+ * viewer but a DM, the previews included, so a reader's answer holds one
+ * value of each part and nothing of what they do not read.
+ */
+export async function projectValues(q: Queryable, campaignId: string, pageId: string): Promise<PageValues | undefined> {
+  const { rows } = await q.query<{ dm: boolean; title: string; aliased: boolean; parts: PageValues["parts"] | null; fields: Record<string, FieldValue> | null }>(
+    `select (select hoard_viewer_role()) = 'dm' as dm, p.title,
+            exists (select 1 from page_true_values v where v.campaign_id = p.campaign_id and v.page_id = p.id and v.part = 'title') as aliased,
+            (select json_agg(json_build_object('part', v.part, 'audience', v.audience, 'readers',
+                      (select coalesce(json_agg(json_build_object('id', m.account_id, 'displayName', u.display_name) order by u.display_name, m.account_id), '[]'::json)
+                         from campaign_members m join users u on u.id = m.account_id
+                        where m.campaign_id = v.campaign_id and m.account_id = any(v.readers))) order by v.part)
+               from page_true_values v where v.campaign_id = p.campaign_id and v.page_id = p.id) as parts,
+            (select json_object_agg(f.key, f.value order by f.key) from page_fields f
+              where f.campaign_id = p.campaign_id and f.page_id = p.id
+                and exists (select 1 from page_true_values v where v.campaign_id = f.campaign_id and v.page_id = f.page_id and v.part = f.key)) as fields
+       from pages p where p.campaign_id = $1 and p.id = $2`,
+    [campaignId, pageId],
+  );
+  const row = rows[0];
+  if (!row?.dm) return undefined;
+  return { alias: row.aliased ? row.title : null, fields: row.fields ?? {}, parts: row.parts ?? [] };
 }
 
 /**
@@ -298,13 +386,16 @@ export async function projectImages(q: Queryable, campaignId: string, pageId: st
  * (docs/design/m4b-covers.md, sections 4 and 5.2): its use of part `cover`
  * under R and its image under I, with the image's size and phone flag, the
  * point in the API's units and the description, or null for a page with
- * none or one the scope cannot read.
+ * none or one the scope cannot read. A true cover the viewer reads, with
+ * the real name, stands in for the page-wide one (docs/design/m4-audiences.md,
+ * section 5.10).
  */
 export async function projectCover(q: Queryable, campaignId: string, pageId: string): Promise<PageCover | null> {
   const { rows } = await q.query<{ id: string; width: number; height: number; phone: boolean; focus_x: number; focus_y: number; description: string }>(
     `select a.id, a.width, a.height, a.phone, u.focus_x, u.focus_y, u.description
        from asset_uses u join assets a on a.campaign_id = u.campaign_id and a.id = u.asset_id
-      where u.campaign_id = $1 and u.page_id = $2 and u.part = 'cover'`,
+      where u.campaign_id = $1 and u.page_id = $2 and u.part in ('cover', 'true_cover')
+      order by u.part = 'true_cover' desc limit 1`,
     [campaignId, pageId],
   );
   const row = rows[0];
@@ -334,24 +425,61 @@ export async function projectImage(q: Queryable, campaignId: string, imageId: st
 
 /** A page's properties and link map without its body, as a write of them answers, or null when the scope reads no such page. */
 export async function projectProperties(q: Queryable, campaignId: string, pageId: string): Promise<{ properties: PageProperties; links: LinkMap } | null> {
-  const { rows } = await q.query<Pick<PageRow, "id" | "type" | "title" | "updated_at">>(`select p.id, p.type, p.title, ${VIEWER_UPDATED_AT("p")} as updated_at from pages p where p.campaign_id = $1 and p.id = $2`, [
+  const { rows } = await q.query<Pick<PageRow, "id" | "type" | "title" | "updated_at">>(`select p.id, p.type, ${VIEWER_TITLE("p")} as title, ${VIEWER_UPDATED_AT("p")} as updated_at from pages p where p.campaign_id = $1 and p.id = $2`, [
     campaignId,
     pageId,
   ]);
   const row = rows[0];
   if (!row) return null;
+  const values = await projectValues(q, campaignId, pageId);
   return {
-    properties: { id: row.id, type: row.type, title: row.title, fields: await projectFields(q, campaignId, pageId), updatedAt: row.updated_at.toISOString() },
+    properties: { id: row.id, type: row.type, title: row.title, fields: await projectFields(q, campaignId, pageId, await linkTitles(q, campaignId, pageId)), updatedAt: row.updated_at.toISOString(), ...(values === undefined ? {} : { values }) },
     links: await projectLinks(q, campaignId, pageId),
   };
 }
 
-/** A readable page's fields, `{key: value}`, by key. The fields policy reads them only through their page's R. */
-export async function projectFields(q: Queryable, campaignId: string, pageId: string): Promise<Record<string, FieldValue>> {
-  const { rows } = await q.query<{ key: string; value: FieldValue }>("select f.key, f.value from page_fields f where f.campaign_id = $1 and f.page_id = $2 order by f.key", [campaignId, pageId]);
+/**
+ * A readable page's fields as its viewer reads them, `{key: value}`, by
+ * key (docs/design/m4-audiences.md, section 5.10): each field's true value
+ * where the policies let the viewer read one, else its page-wide value,
+ * and a field only some read is no field at all to anyone else. The fields
+ * policy reads them only through their page's R. Each pages field entry's
+ * text is the title `titles` gives its handle, else its stored label.
+ */
+export async function projectFields(q: Queryable, campaignId: string, pageId: string, titles: ReadonlyMap<string, string> = new Map()): Promise<Record<string, FieldValue>> {
+  const { rows } = await q.query<{ key: string; value: FieldValue; narrow: boolean }>(
+    `select f.key, f.value, false as narrow from page_fields f where f.campaign_id = $1 and f.page_id = $2
+      union all
+     select v.part, v.value, true from page_true_values v where v.campaign_id = $1 and v.page_id = $2 and v.part <> 'title'`,
+    [campaignId, pageId],
+  );
+  const pageWide = new Map<string, FieldValue>();
+  const narrower = new Map<string, FieldValue>();
+  for (const row of rows) (row.narrow ? narrower : pageWide).set(row.key, row.value);
   const fields: Record<string, FieldValue> = {};
-  for (const row of rows) fields[row.key] = row.value;
+  for (const key of [...new Set([...pageWide.keys(), ...narrower.keys()])].sort()) {
+    const value = narrower.get(key) ?? pageWide.get(key)!;
+    fields[key] = titles.size === 0 ? value : (relabelEntries(value, titles).value as FieldValue);
+  }
   return fields;
+}
+
+/**
+ * A page's Other names as every reader of it reads them, the page-wide
+ * list, none for a page with no row, read under the policies: what a
+ * names write compares its base with, and answers `409 names_changed` with
+ * (docs/design/m4-audiences.md, section 5.8). `part` names the list only
+ * the DMs read, the true value of `other_names`, for `trueNamesBase`.
+ */
+export async function projectNames(q: Queryable, campaignId: string, pageId: string, part: "page" | "true"): Promise<string[]> {
+  const { rows } = await q.query<{ value: unknown }>(
+    part === "page"
+      ? "select f.value from page_fields f where f.campaign_id = $1 and f.page_id = $2 and f.key = 'other_names'"
+      : "select v.value from page_true_values v where v.campaign_id = $1 and v.page_id = $2 and v.part = 'other_names'",
+    [campaignId, pageId],
+  );
+  const value = rows[0]?.value;
+  return Array.isArray(value) ? value.filter((n): n is string => typeof n === "string") : [];
 }
 
 /**
@@ -363,10 +491,9 @@ export async function projectFields(q: Queryable, campaignId: string, pageId: st
  */
 export async function projectLinks(q: Queryable, campaignId: string, pageId: string): Promise<LinkMap> {
   const { rows } = await q.query<{ handle: string; page_id: string; title: string; type: PageType; status: string | null; part: string } & CoverColumns>(
-    `select l.id as handle, t.id as page_id, t.title, t.type, s.value #>> '{}' as status, l.source_part as part, ${COVER_COLUMNS}
+    `select l.id as handle, t.id as page_id, ${VIEWER_TITLE("t")} as title, t.type, ${VIEWER_STATUS("t")} as status, l.source_part as part, ${COVER_COLUMNS}
        from page_links l
        join pages t on t.campaign_id = l.campaign_id and t.id = l.target_page_id and t.trashed_at is null
-       left join page_fields s on s.campaign_id = t.campaign_id and s.page_id = t.id and s.key = 'status'
        ${COVER("t")}
       where l.campaign_id = $1 and l.source_page_id = $2 and l.detached_at is null
       order by l.id`,
@@ -386,7 +513,7 @@ export async function projectLinks(q: Queryable, campaignId: string, pageId: str
  */
 export async function projectTrash(q: Queryable, campaignId: string): Promise<TrashRow[]> {
   const { rows } = await q.query<{ id: string; title: string; type: PageType; trashed_at: Date; trashed_by: string | null; purge_at: Date } & CoverColumns>(
-    `select p.id, p.title, p.type, p.trashed_at, ${TRASHED_BY} as trashed_by, ${PURGE_AT} as purge_at, ${COVER_COLUMNS}
+    `select p.id, ${VIEWER_TITLE("p")} as title, p.type, p.trashed_at, ${TRASHED_BY} as trashed_by, ${PURGE_AT} as purge_at, ${COVER_COLUMNS}
        from pages p ${COVER("p")}
       where p.campaign_id = $1 and p.trashed_at is not null and ${WRITES_BY_ROLE}
       order by p.trashed_at desc, p.id desc`,
@@ -548,7 +675,7 @@ export const WHO_KNOWS_SQL = `with rel as materialized (
            or (c.id is not null and (s.part > c.part or (s.part = c.part and (s.sort_at < c.sort_at or (s.sort_at = c.sort_at and s.id >= c.id)))))
         order by s.part, s.sort_at desc, s.id
         limit $4)
-select s.id, p.title, p.type, s.reads, s.trashed, s.at, s.hidden, s.via, ${AUDIENCE}, ${COVER_COLUMNS}
+select s.id, ${VIEWER_TITLE("p")} as title, p.type, s.reads, s.trashed, s.at, s.hidden, s.via, ${AUDIENCE}, ${COVER_COLUMNS}
   from shown s join pages p on p.campaign_id = $1 and p.id = s.id
   ${COVER("p")}
  order by s.part, s.sort_at desc, s.id`;
@@ -593,23 +720,24 @@ export async function projectList(q: Queryable, campaignId: string, opts: { type
   }
   const byName = opts.sort === "name";
   // The cursor's place in the same statement, so a change to it between two reads cannot skip or repeat rows.
+  // By the title the viewer reads, the real name where they read it (docs/design/m4-audiences.md, section 5.10), so
+  // the order and the cursor never place a page by a name its reader does not see.
   const place =
     opts.after === undefined
       ? ""
       : byName
-        ? "and (p.title, p.id) > (select c.title, c.id from pages c where c.campaign_id = $1 and c.id = $3)"
+        ? `and (${VIEWER_TITLE("p")}, p.id) > (select ${VIEWER_TITLE("c")}, c.id from pages c where c.campaign_id = $1 and c.id = $3)`
         : `and (${VIEWER_UPDATED_AT("p")}, p.id) < (select ${VIEWER_UPDATED_AT("c")}, c.id from pages c where c.campaign_id = $1 and c.id = $3)`;
-  const order = (t: string, at: string) => (byName ? `${t}.title, ${t}.id` : `${at} desc, ${t}.id desc`);
+  const order = (t: string, title: string, at: string) => (byName ? `${title}, ${t}.id` : `${at} desc, ${t}.id desc`);
   const { rows } = await q.query<{ id: string; title: string; type: PageType; status: string | null; other_name: string | null; updated_at: Date } & CoverColumns>(
     `select l.id, l.title, l.type, l.status, l.other_name, l.updated_at, ${COVER_COLUMNS}
-       from (select p.id, p.campaign_id, p.title, p.type, s.value #>> '{}' as status, o.value ->> 0 as other_name, ${VIEWER_UPDATED_AT("p")} as updated_at
+       from (select p.id, p.campaign_id, ${VIEWER_TITLE("p")} as title, p.type, ${VIEWER_STATUS("p")} as status, ${VIEWER_FIELD("p", "other_names")} ->> 0 as other_name,
+                    ${VIEWER_UPDATED_AT("p")} as updated_at
                from pages p
-               left join page_fields s on s.campaign_id = p.campaign_id and s.page_id = p.id and s.key = 'status'
-               left join page_fields o on o.campaign_id = p.campaign_id and o.page_id = p.id and o.key = 'other_names'
               where p.campaign_id = $1 and p.type = $2 and p.trashed_at is null ${place}
-              order by ${order("p", VIEWER_UPDATED_AT("p"))} limit ${PAGE_LIST_SIZE + 1}) l
+              order by ${order("p", VIEWER_TITLE("p"), VIEWER_UPDATED_AT("p"))} limit ${PAGE_LIST_SIZE + 1}) l
        ${COVER("l")}
-      order by ${order("l", "l.updated_at")}`,
+      order by ${order("l", "l.title", "l.updated_at")}`,
     opts.after === undefined ? [campaignId, opts.type] : [campaignId, opts.type, opts.after],
   );
   const more = rows.length > PAGE_LIST_SIZE;
@@ -630,6 +758,55 @@ export async function projectTargets(q: Queryable, campaignId: string, ids: read
 }
 
 /**
+ * The pages new labels may name, by ID, as the writer reads them under the
+ * policies, in the trash or not: each one's page row title and page-wide
+ * Other names, never a name of `page_true_values`. A page missing, hidden
+ * or another campaign's is left out alike.
+ */
+export async function labelTargets(tx: Queryable, campaignId: string, ids: readonly string[]): Promise<Map<string, LabelTarget>> {
+  if (ids.length === 0) return new Map();
+  const { rows } = await tx.query<{ id: string; title: string; names: unknown }>(
+    `select p.id, p.title, o.value as names from pages p
+       left join page_fields o on o.campaign_id = p.campaign_id and o.page_id = p.id and o.key = 'other_names'
+      where p.campaign_id = $1 and p.id = any($2::uuid[])`,
+    [campaignId, ids],
+  );
+  return new Map(rows.map((r) => [r.id, { title: r.title, names: Array.isArray(r.names) ? r.names.filter((n): n is string => typeof n === "string") : [] }]));
+}
+
+/**
+ * What a properties write reads of its page's names to decide on them,
+ * under the page's lock (docs/design/m4-audiences.md, section 5.10): the
+ * page row title, which an alias first set keeps as the real name, and the
+ * real name, the true value of `title`, or null. Never for an answer.
+ */
+export async function writeTitles(q: Queryable, campaignId: string, pageId: string): Promise<{ title: string; realName: string | null }> {
+  const { rows } = await q.query<{ title: string; real_name: unknown }>(
+    `select p.title, (select v.value from page_true_values v where v.campaign_id = p.campaign_id and v.page_id = p.id and v.part = 'title') as real_name
+       from pages p where p.campaign_id = $1 and p.id = $2`,
+    [campaignId, pageId],
+  );
+  const row = rows[0];
+  return { title: row?.title ?? "", realName: typeof row?.real_name === "string" ? row.real_name : null };
+}
+
+/** A page's values only some of its readers read, by part, the title's left out, as a DM writer reads them to decide a write on them. Never for an answer. */
+export async function storedTruths(q: Queryable, campaignId: string, pageId: string): Promise<Map<string, unknown>> {
+  const { rows } = await q.query<{ part: string; value: unknown }>("select v.part, v.value from page_true_values v where v.campaign_id = $1 and v.page_id = $2 and v.part <> 'title'", [campaignId, pageId]);
+  return new Map(rows.map((r) => [r.part, r.value]));
+}
+
+/** A page's cover of one part as a move writes it again elsewhere: its image, point and description, or null. Never for an answer. */
+export async function coverToMove(q: Queryable, campaignId: string, pageId: string, part: "cover" | "true_cover"): Promise<{ image: string; x: number; y: number; description: string } | null> {
+  const { rows } = await q.query<{ asset_id: string; focus_x: number; focus_y: number; description: string }>(
+    "select u.asset_id, u.focus_x, u.focus_y, u.description from asset_uses u where u.campaign_id = $1 and u.page_id = $2 and u.part = $3",
+    [campaignId, pageId, part],
+  );
+  const use = rows[0];
+  return use ? { image: use.asset_id, x: use.focus_x, y: use.focus_y, description: use.description } : null;
+}
+
+/**
  * What **Duplicate** copies of a page its writer holds `for share`
  * (docs/design/m4-audiences.md, section 5.6): its type, title and body,
  * its fields as stored, and each attached link row by its part and handle
@@ -642,8 +819,10 @@ export async function projectTargets(q: Queryable, campaignId: string, ids: read
  * whether its image is also in the body or not (docs/design/m4b-covers.md,
  * section 5.5), and since milestone 4c its secrets with their places and
  * bodies, each link row's secret and each use's, so the copy keeps each
- * where it was (docs/design/m4-audiences.md, section 5.6). It goes only
- * into its writer's own new page, never into an answer.
+ * where it was, each link row's label, and the values only some of its
+ * readers read, its real name and its true cover among them
+ * (docs/design/m4-audiences.md, section 5.6). It goes only into its
+ * writer's own new page, never into an answer.
  */
 export type PageCopySource = {
   type: PageType;
@@ -652,12 +831,18 @@ export type PageCopySource = {
   fields: Array<{ key: string; value: unknown; matchKeys: string[] | null }>;
   /** The readable target of each attached link row, or null, keyed by `linkKey()`. */
   targets: Map<string, string | null>;
+  /** Each attached link row's label, a page-wide name, or null for a page link's, keyed by `linkKey()`, which the copy's row keeps (D-261206-48). */
+  labels: Map<string, string | null>;
+  /** The page's values only some of its readers read, the real name's among them, each copied only you (section 5.6). */
+  truths: Array<{ part: string; value: unknown; keys: string[] | null }>;
   /** The IDs of the images the page's body uses, sorted, each of the page's own budget, so of its copy's. */
   images: string[];
   /** The page's secrets, by `at`, then `place`, each with its body, and the images each one uses, sorted. */
   secrets: Array<{ id: string; at: number; place: number; body: unknown; images: string[] }>;
   /** Its cover's image, point in ten-thousandths and description, as stored, or null. The image is of the page's own budget too. */
   cover: { image: string; x: number; y: number; description: string } | null;
+  /** Its true cover, the face that goes with its real name, the same way, or null. */
+  trueCover: { image: string; x: number; y: number; description: string } | null;
 };
 
 /** A link row's key in `PageCopySource.targets`: its part and its handle, since a handle is unique within its page and the part says where it sits. */
@@ -673,8 +858,8 @@ export async function copySource(q: Queryable, campaignId: string, pageId: strin
     [campaignId, pageId],
   );
   // The target joins under the pages policies, so a page the writer cannot read reads as no page, as a deleted one does.
-  const links = await q.query<{ handle: string; part: string; target: string | null }>(
-    `select l.id as handle, l.source_part as part, t.id as target
+  const links = await q.query<{ handle: string; part: string; target: string | null; label: string | null }>(
+    `select l.id as handle, l.source_part as part, t.id as target, l.label
        from page_links l
        left join pages t on t.campaign_id = l.campaign_id and t.id = l.target_page_id
       where l.campaign_id = $1 and l.source_page_id = $2 and l.detached_at is null`,
@@ -688,20 +873,27 @@ export async function copySource(q: Queryable, campaignId: string, pageId: strin
     "select s.id, s.at, s.place, s.body from page_secrets s where s.campaign_id = $1 and s.page_id = $2 order by s.at, s.place",
     [campaignId, pageId],
   );
-  const covers = await q.query<{ asset_id: string; focus_x: number; focus_y: number; description: string }>(
-    "select u.asset_id, u.focus_x, u.focus_y, u.description from asset_uses u where u.campaign_id = $1 and u.page_id = $2 and u.part = 'cover'",
+  const covers = await q.query<{ part: string; asset_id: string; focus_x: number; focus_y: number; description: string }>(
+    "select u.part, u.asset_id, u.focus_x, u.focus_y, u.description from asset_uses u where u.campaign_id = $1 and u.page_id = $2 and u.part in ('cover', 'true_cover')",
     [campaignId, pageId],
   );
-  const cover = covers.rows[0];
+  const truths = await q.query<{ part: string; value: unknown; keys: string[] | null }>("select v.part, v.value, v.keys from page_true_values v where v.campaign_id = $1 and v.page_id = $2 order by v.part", [campaignId, pageId]);
+  const coverOf = (part: string) => {
+    const use = covers.rows.find((u) => u.part === part);
+    return use ? { image: use.asset_id, x: use.focus_x, y: use.focus_y, description: use.description } : null;
+  };
   return {
     type: page.type,
     title: page.title,
     body: page.body,
     fields: fields.rows.map((f) => ({ key: f.key, value: f.value, matchKeys: f.match_keys })),
     targets: new Map(links.rows.map((l) => [linkKey(l.part, l.handle), l.target])),
+    labels: new Map(links.rows.map((l) => [linkKey(l.part, l.handle), l.label])),
+    truths: truths.rows.map((t) => ({ part: t.part, value: t.value, keys: t.keys })),
     images: uses.rows.filter((u) => u.source_secret === null).map((u) => u.asset_id),
     secrets: secrets.rows.map((r) => ({ id: r.id, at: r.at, place: r.place, body: r.body, images: uses.rows.filter((u) => u.source_secret === r.id).map((u) => u.asset_id) })),
-    cover: cover ? { image: cover.asset_id, x: cover.focus_x, y: cover.focus_y, description: cover.description } : null,
+    cover: coverOf("cover"),
+    trueCover: coverOf("true_cover"),
   };
 }
 
@@ -765,12 +957,26 @@ export async function projectMatches(q: Queryable, campaignId: string, text: str
   const key = matchKey(text);
   const typed = types === undefined ? null : [...types];
   if (key === "") {
-    const { rows } = await q.query<{ id: string; title: string; type: PageType; status: string | null } & CoverColumns>(RECENT_PAGES_SQL, [campaignId, typed]);
-    return { pages: rows.map((r) => ({ id: r.id, title: r.title, type: r.type, status: r.status, name: null, cover: listCover(r) })), exact: false };
+    const { rows } = await q.query<{ id: string; title: string; page_title: string; type: PageType; status: string | null } & CoverColumns>(RECENT_PAGES_SQL, [campaignId, typed]);
+    return { pages: rows.map((r) => ({ id: r.id, title: r.title, type: r.type, status: r.status, name: null, text: r.page_title, cover: listCover(r) })), exact: false };
   }
-  const { rows } = await q.query<{ id: string; title: string; type: PageType; status: string | null; names: unknown; by_title: boolean; exact: boolean } & CoverColumns>(MATCHES_SQL, [campaignId, key, typed]);
+  const { rows } = await q.query<{ id: string; title: string; page_title: string; type: PageType; status: string | null; names: unknown; wide_names: unknown; by_title: boolean; by_wide_title: boolean; exact: boolean } & CoverColumns>(MATCHES_SQL, [
+    campaignId,
+    key,
+    typed,
+  ]);
   return {
-    pages: rows.map((r) => ({ id: r.id, title: r.title, type: r.type, status: r.status, name: r.by_title ? null : matchedName(r.names, key), cover: listCover(r) })),
+    pages: rows.map((r) => ({
+      id: r.id,
+      title: r.title,
+      type: r.type,
+      status: r.status,
+      name: r.by_title ? null : matchedName(r.names, key),
+      // What a mention picked from the row stores, a page-wide name, whichever name the viewer matched it by
+      // (docs/design/m4-audiences.md, section 5.11, D-261206-49).
+      text: r.by_wide_title ? r.page_title : (matchedName(r.wide_names, key) ?? r.page_title),
+      cover: listCover(r),
+    })),
     // An exact key sorts first, so the first row has one when any matched page does. A row's shown name cannot say it,
     // since a page whose title also matches shows none however exactly an Other name matched.
     exact: rows[0]?.exact === true,
@@ -780,12 +986,13 @@ export async function projectMatches(q: Queryable, campaignId: string, text: str
 /**
  * The menu's 8 pages changed last, for text whose key is empty, apart so
  * the plan test reads the same text, by the viewer's last change
- * (`VIEWER_UPDATED_AT`). `$1` is the campaign and `$2` the types or null.
+ * (`VIEWER_UPDATED_AT`), each with the title and Status the viewer reads
+ * and its page row title, which a mention picked from it stores. `$1` is
+ * the campaign and `$2` the types or null.
  */
-export const RECENT_PAGES_SQL = `select l.id, l.title, l.type, l.status, ${COVER_COLUMNS}
-       from (select p.id, p.campaign_id, p.title, p.type, s.value #>> '{}' as status, ${VIEWER_UPDATED_AT("p")} as updated_at
+export const RECENT_PAGES_SQL = `select l.id, l.title, l.page_title, l.type, l.status, ${COVER_COLUMNS}
+       from (select p.id, p.campaign_id, ${VIEWER_TITLE("p")} as title, p.title as page_title, p.type, ${VIEWER_STATUS("p")} as status, ${VIEWER_UPDATED_AT("p")} as updated_at
                from pages p
-               left join page_fields s on s.campaign_id = p.campaign_id and s.page_id = p.id and s.key = 'status'
               where p.campaign_id = $1 and p.trashed_at is null and ($2::text[] is null or p.type = any($2::text[]))
               order by ${VIEWER_UPDATED_AT("p")} desc, p.id desc limit ${MATCH_MAX}) l
        ${COVER("l")}
@@ -795,22 +1002,32 @@ export const RECENT_PAGES_SQL = `select l.id, l.title, l.type, l.status, ${COVER
  * The menu's matches for a key, apart so the plan test reads the same
  * text. `$1` is the campaign, `$2` the key and `$3` the types or null. The
  * order's keys are kept as columns of the limited rows, so the rows sent
- * keep their order once their covers are joined.
+ * keep their order once their covers are joined. A page matches by the
+ * keys of the names its viewer reads (docs/design/m4-audiences.md, section
+ * 5.10): its page row's title and page-wide Other names, and the real name
+ * and true Other names only where the policies let the viewer read them,
+ * so a real name or a hidden Other name never matches for a reader who
+ * sees the alias. Each row carries the title and Other names the viewer
+ * reads, and its page-wide ones, which a mention picked from it stores.
  */
-export const MATCHES_SQL = `select l.id, l.title, l.type, l.status, l.names, l.by_title, l.exact, ${COVER_COLUMNS}
-       from (select p.id, p.campaign_id, p.title, p.type, s.value #>> '{}' as status, o.value as names, m.by_title, m.exact,
-                    case when m.title_start then 0 when m.by_title then 1 else 2 end as title_rank, char_length(p.title) as title_length
+export const MATCHES_SQL = `select l.id, l.title, l.page_title, l.type, l.status, l.names, l.wide_names, l.by_title, l.by_wide_title, l.exact, ${COVER_COLUMNS}
+       from (select p.id, p.campaign_id, coalesce(tt.value #>> '{}', p.title) as title, p.title as page_title, p.type, ${VIEWER_STATUS("p")} as status,
+                    coalesce(tn.value, o.value) as names, o.value as wide_names, m.by_title, m.by_wide_title, m.exact,
+                    case when m.title_start then 0 when m.by_title then 1 else 2 end as title_rank, char_length(coalesce(tt.value #>> '{}', p.title)) as title_length
                from pages p
-               left join page_fields s on s.campaign_id = p.campaign_id and s.page_id = p.id and s.key = 'status'
                left join page_fields o on o.campaign_id = p.campaign_id and o.page_id = p.id and o.key = 'other_names'
+               left join page_true_values tt on tt.campaign_id = p.campaign_id and tt.page_id = p.id and tt.part = 'title'
+               left join page_true_values tn on tn.campaign_id = p.campaign_id and tn.page_id = p.id and tn.part = 'other_names'
                cross join lateral (select
-                 exists (select 1 from unnest(p.title_keys) k where k = $2) or exists (select 1 from unnest(o.match_keys) k where k = $2) as exact,
-                 coalesce(starts_with(p.title_keys[1], $2), false) as title_start,
-                 exists (select 1 from unnest(p.title_keys) k where starts_with(k, $2)) as by_title,
-                 exists (select 1 from unnest(o.match_keys) k where starts_with(k, $2)) as by_name) m
+                 exists (select 1 from unnest(p.title_keys) k where k = $2) or exists (select 1 from unnest(tt.keys) k where k = $2)
+                   or exists (select 1 from unnest(o.match_keys) k where k = $2) or exists (select 1 from unnest(tn.keys) k where k = $2) as exact,
+                 coalesce(starts_with((coalesce(tt.keys, p.title_keys))[1], $2), false) as title_start,
+                 exists (select 1 from unnest(p.title_keys) k where starts_with(k, $2)) or exists (select 1 from unnest(tt.keys) k where starts_with(k, $2)) as by_title,
+                 exists (select 1 from unnest(p.title_keys) k where starts_with(k, $2)) as by_wide_title,
+                 exists (select 1 from unnest(o.match_keys) k where starts_with(k, $2)) or exists (select 1 from unnest(tn.keys) k where starts_with(k, $2)) as by_name) m
               where p.campaign_id = $1 and p.trashed_at is null and ($3::text[] is null or p.type = any($3::text[]))
                 and (m.by_title or m.by_name)
-              order by m.exact desc, title_rank, title_length, p.title, p.id
+              order by m.exact desc, title_rank, title_length, title, p.id
               limit ${MATCH_MAX}) l
        ${COVER("l")}
       order by l.exact desc, l.title_rank, l.title_length, l.title, l.id`;
@@ -837,15 +1054,51 @@ function matchedName(names: unknown, key: string): string | null {
 export async function projectLinkedFrom(q: Queryable, campaignId: string, pageId: string): Promise<LinkedFromAnswer | null> {
   const { rowCount } = await q.query("select 1 from pages p where p.campaign_id = $1 and p.id = $2", [campaignId, pageId]);
   if (rowCount !== 1) return null;
-  const { rows } = await q.query<{ id: string; title: string; type: PageType; status: string | null; total: number; sentence: string; sentence_at: number; sentence_len: number } & CoverColumns>(LINKED_FROM_SQL, [
-    campaignId,
-    pageId,
-  ]);
+  const { rows } = await q.query<{ id: string; title: string; type: PageType; status: string | null; total: number; sentence: string; sentence_at: number; sentence_len: number; generated: boolean; marks: unknown; own: string } & CoverColumns>(
+    LINKED_FROM_SQL,
+    [campaignId, pageId],
+  );
   const total = rows[0]?.total ?? 0;
+  const titles = await markTitles(
+    q,
+    campaignId,
+    rows.flatMap((r) => (marksOf(r.marks) ?? []).map(([handle]) => ({ source: r.id, handle }))),
+  );
   return {
-    links: rows.map((r) => ({ pageId: r.id, title: r.title, type: r.type, status: r.status, sentence: r.sentence, at: r.sentence_at, length: r.sentence_len, cover: listCover(r) })),
+    links: rows.map((r) => {
+      // The sentence as the viewer reads it (docs/design/m4-audiences.md, section 5.11, OPUS-28): the link's own words,
+      // a generated label, the title they read for this page, and each other mention its marks place the title they
+      // read for its target, or its stored label for one they cannot read. Typed link text stays as typed.
+      const read = viewerSentence({ text: r.sentence, at: r.sentence_at, length: r.sentence_len }, r.generated ? r.own : null, marksOf(r.marks), titles.get(r.id) ?? new Map());
+      return { pageId: r.id, title: r.title, type: r.type, status: r.status, sentence: read.text, at: read.at, length: read.length, cover: listCover(r) };
+    }),
     more: Math.max(0, total - LINKED_FROM_PAGES),
   };
+}
+
+/**
+ * The title the viewer reads for the target of each other mention Linked
+ * from's sentences mark, by source page and handle, a target they cannot
+ * read left out, so its mention keeps its stored label. One statement for
+ * every sentence sent, apart from Linked from's own, whose plan reads the
+ * target's links once.
+ */
+async function markTitles(q: Queryable, campaignId: string, marked: ReadonlyArray<{ source: string; handle: string }>): Promise<Map<string, Map<string, string>>> {
+  const out = new Map<string, Map<string, string>>();
+  if (marked.length === 0) return out;
+  const { rows } = await q.query<{ source: string; handle: string; title: string }>(
+    `select m.source_page_id as source, m.id as handle, ${VIEWER_TITLE("t")} as title
+       from unnest($2::uuid[], $3::uuid[]) as k (source, handle)
+       join page_links m on m.campaign_id = $1 and m.source_page_id = k.source and m.id = k.handle and m.detached_at is null
+       join pages t on t.campaign_id = m.campaign_id and t.id = m.target_page_id`,
+    [campaignId, marked.map((m) => m.source), marked.map((m) => m.handle)],
+  );
+  for (const row of rows) {
+    const titles = out.get(row.source) ?? new Map<string, string>();
+    titles.set(row.handle, row.title);
+    out.set(row.source, titles);
+  }
+  return out;
 }
 
 /**
@@ -855,21 +1108,22 @@ export async function projectLinkedFrom(q: Queryable, campaignId: string, pageId
  * (docs/design/m4b-covers.md, section 5.2).
  */
 export const LINKED_FROM_SQL = `with l as materialized (
-       select l.source_page_id, l.sentence, l.sentence_at, l.sentence_len,
+       select l.source_page_id, l.sentence, l.sentence_at, l.sentence_len, l.label is not null as generated, l.sentence_marks,
               row_number() over (partition by l.source_page_id order by l.source_part <> 'body', l.source_secret is not null, l.id) as k
          from page_links l
         where l.campaign_id = $1 and l.target_page_id = $2 and l.detached_at is null and l.source_page_id <> $2),
      src as (
-       select s.id, s.campaign_id, s.title, s.type, st.value #>> '{}' as status,
+       select s.id, s.campaign_id, s.title, s.type, s.status,
               row_number() over (order by s.title, s.id) as n, count(*) over () as total
          from (select distinct l.source_page_id from l) d
-         join pages s on s.campaign_id = $1 and s.id = d.source_page_id and s.trashed_at is null
-         left join page_fields st on st.campaign_id = s.campaign_id and st.page_id = s.id and st.key = 'status'),
+         cross join lateral (select p.id, p.campaign_id, ${VIEWER_TITLE("p")} as title, p.type, ${VIEWER_STATUS("p")} as status
+                               from pages p where p.campaign_id = $1 and p.id = d.source_page_id and p.trashed_at is null) s),
      shown as materialized (
        select src.id, src.title, src.type, src.status, src.n, src.total, ${COVER_COLUMNS}
          from src ${COVER("src")}
         where src.n <= ${LINKED_FROM_PAGES})
-select shown.id, shown.title, shown.type, shown.status, shown.total::int as total, l.sentence, l.sentence_at, l.sentence_len,
+select shown.id, shown.title, shown.type, shown.status, shown.total::int as total, l.sentence, l.sentence_at, l.sentence_len, l.generated,
+       l.sentence_marks as marks, (select ${VIEWER_TITLE("o")} from pages o where o.campaign_id = $1 and o.id = $2) as own,
        shown.cover_id, shown.cover_width, shown.cover_height, shown.cover_x, shown.cover_y
   from shown
   join l on l.source_page_id = shown.id and l.k <= ${LINKED_FROM_SENTENCES}
@@ -891,14 +1145,13 @@ export async function projectPreview(q: Queryable, campaignId: string, pageId: s
   const otherNames = Array.isArray(row.names) ? row.names.filter((n): n is string => typeof n === "string") : [];
   const secrets = await q.query<{ id: string; at: number; body: unknown }>("select s.id, s.at, s.body from page_secrets s where s.campaign_id = $1 and s.page_id = $2 order by s.at, s.place", [campaignId, pageId]);
   const doc = secrets.rows.length === 0 ? row.body : spliceDocument(row.body, secrets.rows);
-  return { title: row.title, type: row.type, status: row.status, otherNames, excerpt: excerptOf(doc), cover: listCover(row) };
+  // Each mention in the excerpt reads as the title the viewer reads for its target (section 5.11, D-261206-35).
+  return { title: row.title, type: row.type, status: row.status, otherNames, excerpt: excerptOf(viewerDoc(doc, await linkTitles(q, campaignId, pageId))), cover: listCover(row) };
 }
 
-/** A preview's statement, apart so the plan test reads the same text: one page, with its cover. */
-export const PREVIEW_SQL = `select p.title, p.type, p.body, s.value #>> '{}' as status, o.value as names, ${COVER_COLUMNS}
+/** A preview's statement, apart so the plan test reads the same text: one page, with its cover, its title, Status and Other names as its viewer reads them. */
+export const PREVIEW_SQL = `select ${VIEWER_TITLE("p")} as title, p.type, p.body, ${VIEWER_STATUS("p")} as status, ${VIEWER_FIELD("p", "other_names")} as names, ${COVER_COLUMNS}
        from pages p
-       left join page_fields s on s.campaign_id = p.campaign_id and s.page_id = p.id and s.key = 'status'
-       left join page_fields o on o.campaign_id = p.campaign_id and o.page_id = p.id and o.key = 'other_names'
        ${COVER("p")}
       where p.campaign_id = $1 and p.id = $2 and p.trashed_at is null`;
 

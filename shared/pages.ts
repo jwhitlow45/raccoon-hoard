@@ -391,7 +391,51 @@ export type Page = {
    * other secret, nothing of where one sits and no count.
    */
   secrets: PageSecret[];
+  /**
+   * For a DM, what every reader of the page reads where a narrower value
+   * stands (docs/design/m4-audiences.md, section 5.10): the alias, the
+   * page-wide value of each field that has a value only some read, and
+   * each such part with its audience. `title` and `fields` above are the
+   * viewer's own, so a DM reads the real name and each such value there.
+   * Absent for anyone else, who reads one value of each part.
+   */
+  values?: PageValues;
 };
+
+/**
+ * A part's narrower value as a DM reads it (docs/design/m4-audiences.md,
+ * sections 5.10 and 5.12): its part, `title` or a field's key, and its
+ * audience, with the chosen Players by name.
+ */
+export type TrueValuePart = { part: string; audience: SharedAudience; readers: AudienceReader[] };
+
+/**
+ * What a DM reads beside a page's own values (section 5.10): `alias`, the
+ * page's title as every other reader reads it while a real name stands
+ * apart, else null, `fields`, the page-wide value of each field with a
+ * narrower one, none for a field only some read, and `parts`, every
+ * narrower value's part and audience.
+ */
+export type PageValues = { alias: string | null; fields: Record<string, FieldValue>; parts: TrueValuePart[] };
+
+/**
+ * A page's fields as every reader of it reads them, what a DM's screen
+ * writes when it writes `fields` or Other names: the page's own fields,
+ * each one with a narrower value read from `values` instead, and none for
+ * a field only some read. Anyone but a DM reads one value of each field,
+ * so theirs are the page's own.
+ */
+export function pageWideFields(page: Pick<Page, "fields" | "values">): Record<string, FieldValue> {
+  if (page.values === undefined) return page.fields;
+  const out: Record<string, FieldValue> = { ...page.fields };
+  for (const { part } of page.values.parts) {
+    if (part === "title") continue;
+    const wide = page.values.fields[part];
+    if (wide === undefined) delete out[part];
+    else out[part] = wide;
+  }
+  return out;
+}
 
 /**
  * A secret as its reader receives it (docs/design/m4-audiences.md,
@@ -405,7 +449,7 @@ export type Page = {
 export type PageSecret = { id: string; at: number; body: unknown; updatedAt: string; audience?: SharedAudience; readers?: AudienceReader[]; you?: true };
 
 /** A page's properties, without its body, as the properties and type routes answer them. */
-export type PageProperties = Pick<Page, "id" | "type" | "title" | "fields" | "updatedAt">;
+export type PageProperties = Pick<Page, "id" | "type" | "title" | "fields" | "updatedAt" | "values">;
 
 /** A row of a type's list (section 5.9). `status` is the Status choice's key, which the list shows with its mark. */
 export type PageListRow = { id: string; title: string; type: PageType; status: string | null; otherName: string | null; updatedAt: string; cover: ListCover | null };
@@ -472,6 +516,14 @@ export type FieldInputValue = z.input<typeof FieldInput>;
  * with `otherNamesBase`, the list the screen or device copy built them on,
  * which the route compares with the stored list (docs/design/m4-audiences.md,
  * section 5.8), so neither comes without the other.
+ *
+ * Since milestone 4c, for a DM (docs/design/m4-audiences.md, section
+ * 5.10): `alias`, the title players see, which keeps the page's title as
+ * its real name only the DMs read, changes an alias already set, and for
+ * null gives the page its real name back. While an alias stands, `title`
+ * changes the real name. `trueValues` writes a field's value only the DMs
+ * see, by key, null deleting it, a true Other names list under
+ * `other_names` with `trueNamesBase` as Other names take their base.
  */
 export const PropertiesBody = z
   .object({
@@ -483,8 +535,16 @@ export const PropertiesBody = z
       .refine((fields) => Object.keys(fields).length <= FIELDS_MAX, "at most 20 fields")
       .refine((fields) => !(OTHER_NAMES in fields), "Other names come in otherNames")
       .optional(),
+    alias: PageTitle.nullable().optional(),
+    trueValues: z
+      // A true Other names list comes as a list of names, as `otherNames` does, and the type's check takes one under `other_names` alone.
+      .record(z.string().regex(/^[a-z_]{1,32}$/), z.union([FieldInput, z.array(z.string().max(1_024)).max(10)]))
+      .refine((fields) => Object.keys(fields).length <= FIELDS_MAX, "at most 20 fields")
+      .optional(),
+    trueNamesBase: z.array(z.string().max(1_024)).max(10).optional(),
   })
-  .refine((body) => (body.otherNames === undefined) === (body.otherNamesBase === undefined), { message: "Other names come with their base", path: ["otherNamesBase"] });
+  .refine((body) => (body.otherNames === undefined) === (body.otherNamesBase === undefined), { message: "Other names come with their base", path: ["otherNamesBase"] })
+  .refine((body) => (body.trueValues?.[OTHER_NAMES] === undefined) === (body.trueNamesBase === undefined), { message: "Other names come with their base", path: ["trueNamesBase"] });
 export type PropertiesInput = z.input<typeof PropertiesBody>;
 
 /** `POST .../pages/:pageId/type`. */
@@ -500,10 +560,19 @@ export const PageListQuery = z.object({
 /**
  * The budgets a `429 rate_limited` from a page route names, so New page can
  * say which: the account's own new pages each day, counted apart for DM
- * pages and only-me pages (section 7, D-261202-25). The answer carries the
- * server's number as `max`.
+ * pages and only-me pages (section 7, D-261202-25), and since milestone 4c
+ * the writes that hide a name each hour (`names:hide`). The answer carries
+ * the server's number as `max`.
  */
-export const PAGE_LIMITS = ["pages:new"] as const;
+export const PAGE_LIMITS = ["pages:new", "names:hide"] as const;
+
+/**
+ * Writes that hide a name an account may make in an hour, `names:hide`
+ * (docs/design/m4-audiences.md, section 7): each holds the campaign's
+ * writes while it rewrites the labels that link to the page, so this
+ * bounds how often one DM can hold them.
+ */
+export const NAMES_HIDE_PER_HOUR = 20;
 export type PageLimit = (typeof PAGE_LIMITS)[number];
 
 /** Which cap or budget a `409 page_limit` or `409 page_space` names: the campaign's DM pages, or the asker's own only-me pages. */
@@ -529,9 +598,13 @@ export type MatchInput = z.input<typeof MatchBody>;
 /**
  * A page the match route answers (section 5.7): its title, type and
  * Status, and `name`, the Other name that matched when only one did, as
- * in "Mira Vell · also Harbormaster", else null.
+ * in "Mira Vell · also Harbormaster", else null, each as the asker reads
+ * it. `text` is what a mention picked from the row stores: the page's
+ * page-wide Other name it was picked by, else its page-wide title, the
+ * only names the save keeps as a label (docs/design/m4-audiences.md,
+ * section 5.11, D-261206-49).
  */
-export type MatchRow = { id: string; title: string; type: PageType; status: string | null; name: string | null; cover: ListCover | null };
+export type MatchRow = { id: string; title: string; type: PageType; status: string | null; name: string | null; text: string; cover: ListCover | null };
 
 /**
  * The match route's answer: the pages, and `exact`, whether any page it

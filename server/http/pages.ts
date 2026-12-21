@@ -205,7 +205,11 @@ export async function registerPageRoutes(app: FastifyInstance, deps: AuthDeps, o
       const pageId = pageIdOf(req);
       writes.take(session.sessionId, req.log);
       return withScope(pool, actor, async (tx) => {
-        await setProperties(tx, pageDeps, actor, pageId, input);
+        const done = await setProperties(tx, pageDeps, actor, pageId, input, req.log);
+        // An alias's line holds IDs and a count alone, never a name (docs/design/m4-audiences.md, section 9, Appendix E).
+        const alias = done.changed ? done.alias : null;
+        if (alias?.set === true) afterCommit(tx, () => req.log.info({ campaignId: actor.campaign, pageId, accountId: actor.account, rewritten: alias.rewritten }, "alias set"));
+        else if (alias?.set === false) afterCommit(tx, () => req.log.info({ campaignId: actor.campaign, pageId, accountId: actor.account }, "alias removed"));
         return readBack(await projectProperties(tx, actor.campaign, pageId));
       });
     });

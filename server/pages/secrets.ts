@@ -7,7 +7,7 @@ import { spliceDocument } from "#shared/editor/secrets.ts";
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
 import { documentSentences } from "./links.ts";
-import { chargeSentences, utf8Bytes, type Sentence } from "./sentences.ts";
+import { chargeSentences, marksText, utf8Bytes, type Mark, type Sentence } from "./sentences.ts";
 
 /*
  * A save's secrets (docs/design/m4-audiences.md, sections 1, 5.9, 6 and 7,
@@ -339,8 +339,8 @@ export async function writeOrderChanges(tx: Queryable, campaignId: string, pageI
   );
 }
 
-/** The secrets' link sentences a write cuts: each row's new sentence, by handle and secret, and how many bytes the page's sentences change by. */
-export type SecretSentences = { rows: Array<{ handle: string; secret: string; sentence: Sentence }>; delta: number };
+/** The secrets' link sentences a write cuts: each row's new sentence and marks, by handle and secret, and how many bytes the page's rows change by, sentences and marks together. */
+export type SecretSentences = { rows: Array<{ handle: string; secret: string; sentence: Sentence; marks: Mark[] }>; delta: number };
 
 /**
  * The page's secrets' link sentences charged again against `left`, what
@@ -358,8 +358,8 @@ export type SecretSentences = { rows: Array<{ handle: string; secret: string; se
  * save leaves, is emptied, as the next save would detach it.
  */
 export async function chargeSecretSentences(tx: Queryable, campaignId: string, pageId: string, left: number): Promise<SecretSentences | null> {
-  const { rows } = await tx.query<{ id: string; source_secret: string; bytes: number }>(
-    `select l.id, l.source_secret, octet_length(l.sentence) as bytes from page_links l
+  const { rows } = await tx.query<{ id: string; source_secret: string; bytes: number; marks_bytes: number }>(
+    `select l.id, l.source_secret, octet_length(l.sentence) as bytes, coalesce(octet_length(l.sentence_marks::text), 0) as marks_bytes from page_links l
       where l.campaign_id = $1 and l.source_page_id = $2 and l.source_part = 'body' and l.source_secret is not null and l.detached_at is null
       order by l.id`,
     [campaignId, pageId],
@@ -371,10 +371,12 @@ export async function chargeSecretSentences(tx: Queryable, campaignId: string, p
   const found = documentSentences(secrets.map((s) => ({ secret: s.id, doc: s.body }))).filter((l) => l.secret !== null && ownerOf.get(l.handle) === l.secret);
   const charged = chargeSentences(found, left);
   const met = new Set(found.map((l) => l.handle));
-  const orphans = rows.filter((r) => !met.has(r.id)).map((r) => ({ handle: r.id, secret: r.source_secret, sentence: { sentence: "", at: 0, len: 0 } }));
+  const orphans = rows.filter((r) => !met.has(r.id)).map((r) => ({ handle: r.id, secret: r.source_secret, sentence: { sentence: "", at: 0, len: 0 }, marks: [] as Mark[] }));
+  const cut = found.map((l, i) => ({ handle: l.handle, secret: l.secret!, sentence: charged.sentences[i]!, marks: charged.whole[i] ? l.marks : [] }));
+  const marksBefore = rows.reduce((sum, r) => sum + r.marks_bytes, 0);
   return {
-    rows: [...found.map((l, i) => ({ handle: l.handle, secret: l.secret!, sentence: charged.sentences[i]! })), ...orphans],
-    delta: charged.sentences.reduce((sum, c) => sum + utf8Bytes(c.sentence), 0) - stored,
+    rows: [...cut, ...orphans],
+    delta: charged.sentences.reduce((sum, c) => sum + utf8Bytes(c.sentence), 0) - stored + [...cut, ...orphans].reduce((sum, r) => sum + utf8Bytes(marksText(r.marks)), 0) - marksBefore,
   };
 }
 
@@ -382,10 +384,10 @@ export async function chargeSecretSentences(tx: Queryable, campaignId: string, p
 export async function writeSecretSentences(tx: Queryable, campaignId: string, pageId: string, cut: SecretSentences): Promise<void> {
   if (cut.rows.length === 0) return;
   await tx.query(
-    `update page_links l set sentence = v.s, sentence_at = v.a, sentence_len = v.n
-       from unnest($3::uuid[], $4::uuid[], $5::text[], $6::int[], $7::int[]) as v (id, k, s, a, n)
+    `update page_links l set sentence = v.s, sentence_at = v.a, sentence_len = v.n, sentence_marks = v.m::jsonb
+       from unnest($3::uuid[], $4::uuid[], $5::text[], $6::int[], $7::int[], $8::text[]) as v (id, k, s, a, n, m)
       where l.campaign_id = $1 and l.source_page_id = $2 and l.id = v.id and l.source_part = 'body' and l.source_secret = v.k and l.detached_at is null
-        and (l.sentence, l.sentence_at, l.sentence_len) is distinct from (v.s, v.a, v.n)`,
-    [campaignId, pageId, cut.rows.map((r) => r.handle), cut.rows.map((r) => r.secret), cut.rows.map((r) => r.sentence.sentence), cut.rows.map((r) => r.sentence.at), cut.rows.map((r) => r.sentence.len)],
+        and (l.sentence, l.sentence_at, l.sentence_len, l.sentence_marks) is distinct from (v.s, v.a, v.n, v.m::jsonb)`,
+    [campaignId, pageId, cut.rows.map((r) => r.handle), cut.rows.map((r) => r.secret), cut.rows.map((r) => r.sentence.sentence), cut.rows.map((r) => r.sentence.at), cut.rows.map((r) => r.sentence.len), cut.rows.map((r) => JSON.stringify(r.marks))],
   );
 }

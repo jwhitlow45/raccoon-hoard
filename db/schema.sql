@@ -420,6 +420,19 @@ create table if not exists page_secrets (
 -- each member's removal or role change reads its campaign's few chosen rows rather than every campaign's.
 create index if not exists page_secrets_readers on page_secrets (campaign_id) where cardinality(readers) > 0;
 
+-- Bodies, Yjs states and secrets are compressed with lz4 where the server has it. A write that hides a name writes
+-- every page that links the page again in one transaction, and lz4 does it in about two thirds of pglz's time, which
+-- keeps the worst case the bounds allow within Appendix A's 5 seconds (D-261206-43). A value keeps the method it was
+-- stored with until it is written again, and a server built without lz4 keeps pglz. Neither changes a stored byte
+-- count, which is of the values as written.
+do $$
+begin
+  alter table pages alter column body set compression lz4, alter column body_ydoc set compression lz4;
+  alter table page_secrets alter column body set compression lz4;
+exception when feature_not_supported then
+  null;
+end $$;
+
 -- A page's real name, or a field's value, that some of its readers do not read (section 5.10).
 create table if not exists page_true_values (
   campaign_id uuid not null,
@@ -454,9 +467,10 @@ create table if not exists secret_order_changes (
 
 -- A link inside a secret, or in a true value's pages field, is a link row of the page with its source item set, so the
 -- row, its target and its sentence are read under that item's audience (section 1, Links). A label is the server's
--- text for a mention's or a pages field entry's row (D-261206-46), and null for a page link's. Milestone 4c's commit 3
--- sets it on every save and fills it once for the rows stored before then, so until that commit no row holds one and
--- hoard_page_bytes() counts every stored page as milestone 4b did (docs/design/m4-audiences.md, As built).
+-- text for a mention's or a pages field entry's row (D-261206-46), and null for a page link's. Every save and every
+-- write of a pages field sets it, and the run near the end of this file sets it once for the rows stored before
+-- then. Sentence marks place each other mention a row's sentence holds, so the projection can set each to the title
+-- its viewer reads (section 5.11).
 alter table page_links add column if not exists source_secret uuid;  -- set for a link inside a secret
 alter table page_links add column if not exists source_value uuid;   -- set for a link in a true value's pages field
 alter table page_links add column if not exists sentence_marks jsonb; -- [[handle, at, length]] of each other mention in the sentence
@@ -1832,6 +1846,77 @@ create or replace function hoard_named_campaigns(account uuid) returns setof uui
          where (account = public.hoard_account_id() or session_user = current_user) is true
            and (a.owner_id = account or a.created_by = account)
         order by 1 $$;
+
+-- The run that sets milestone 4c's labels on the links stored before them, once, keyed on a mark of its own
+-- (docs/design/m4-audiences.md, section 5.11 and Appendix K, D-261206-46, D-261206-48, M4-SEC-16), not on adding
+-- `label`, which milestone 4c's first commit added. A run interrupted rolls back with the rest of the file, so the
+-- mark and what it marks go in together.
+alter table server_facts add column if not exists labels_set boolean not null default false;
+
+-- Every label is set from the stored text of the body the row's own source names, the public body's for a row of
+-- no secret and that secret's body for one of a secret (M4C1-OPUS-9, M4C1-OPUS-12), or the field's stored entry for
+-- a pages field's row, and only within a label's 1 to 200 code points, so one stray body never stops a start
+-- (M4C1-OPUS-2). A detached row gets none: its target may have been hidden and renamed since its mention went, and
+-- a label would put that name in front of every reader of the page the mention comes back to. So every detached
+-- row's label is null, round 1's titles on development databases included (M4C1-OPUS-1, M4C1-OPUS-11), and a save
+-- meets such a mention as a handle the page does not hold. Each mention handle a stored body holds with no row of
+-- its page gets a dead row, its target null, its label the stored text and its sentence the mention's own words,
+-- trimmed as JavaScript's trim() trims and counted in UTF-16 units, so its page saves after the run (OPUS-35). A
+-- handle the public body holds is the public body's, one held by secrets alone the first of them in document order,
+-- as a save decides (server/pages/links.ts). The run does not charge a dead row's sentence against its page's
+-- 128 KiB, so a page at that bound sits past it until its next save. Then every page's counted bytes are set again
+-- by hoard_page_bytes(), which moves each page_bytes row, and a total past its budget is recorded as it is, since
+-- a budget refuses only a write that grows it, so a full budget refuses the campaign's next growing write and
+-- nothing before it (M4-SEC-16).
+do $$
+declare
+  -- The characters JavaScript's String.prototype.trim() takes off: its white space and line terminators.
+  spaces constant text := E' \t\n\u000b\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
+begin
+  if (select labels_set from server_facts) then
+    return;
+  end if;
+  create temporary table hoard_stored_mentions on commit drop as
+    select p.campaign_id, p.id as page_id, null::uuid as secret, -1 as at, -1 as place, m.n,
+           (m.node #>> '{attrs,link}')::uuid as handle, m.node #>> '{attrs,text}' as text
+      from pages p, jsonb_path_query(p.body, 'strict $.** ? (@.type == "pageMention")') with ordinality as m (node, n)
+     where m.node #>> '{attrs,link}' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    union all
+    select s.campaign_id, s.page_id, s.id, s.at, s.place, m.n,
+           (m.node #>> '{attrs,link}')::uuid, m.node #>> '{attrs,text}'
+      from page_secrets s, jsonb_path_query(s.body, 'strict $.** ? (@.type == "pageMention")') with ordinality as m (node, n)
+     where m.node #>> '{attrs,link}' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
+  update page_links set label = null where label is not null;
+  -- An attached row of a body takes the first stored text of its handle in the body its own source names.
+  update page_links l set label = f.text
+    from (select distinct on (m.page_id, m.secret, m.handle) m.page_id, m.secret, m.handle, m.text
+            from hoard_stored_mentions m
+           where char_length(m.text) between 1 and 200
+           order by m.page_id, m.secret, m.handle, m.n) f
+   where l.source_page_id = f.page_id and l.id = f.handle and l.source_secret is not distinct from f.secret
+     and l.source_part = 'body' and l.detached_at is null;
+  -- An attached row of a pages field takes its entry's stored text, in the field's row or in its true value.
+  update page_links l set label = e.entry ->> 'text'
+    from page_fields f, jsonb_path_query(f.value, 'lax $[*] ? (@.type() == "object")') as e (entry)
+   where f.page_id = l.source_page_id and f.key = l.source_part and l.source_value is null and l.detached_at is null
+     and e.entry ->> 'link' = l.id::text and char_length(e.entry ->> 'text') between 1 and 200;
+  update page_links l set label = e.entry ->> 'text'
+    from page_true_values v, jsonb_path_query(v.value, 'lax $[*] ? (@.type() == "object")') as e (entry)
+   where v.page_id = l.source_page_id and v.id = l.source_value and v.part = l.source_part and l.detached_at is null
+     and e.entry ->> 'link' = l.id::text and char_length(e.entry ->> 'text') between 1 and 200;
+  insert into page_links (source_page_id, id, campaign_id, source_part, source_secret, target_page_id,
+                          sentence, sentence_at, sentence_len, label)
+    select d.page_id, d.handle, d.campaign_id, 'body', d.secret, null, d.words, 0,
+           char_length(d.words) + (select count(*) from regexp_matches(d.words, '[\U00010000-\U0010FFFF]', 'g'))::int, d.text
+      from (select distinct on (m.page_id, m.handle) m.campaign_id, m.page_id, m.handle, m.secret, m.text, btrim(m.text, spaces) as words
+              from hoard_stored_mentions m
+             where char_length(m.text) between 1 and 200
+               and not exists (select 1 from page_links l where l.source_page_id = m.page_id and l.id = m.handle)
+             order by m.page_id, m.handle, m.secret is not null, m.at, m.place, m.n) d;
+  drop table hoard_stored_mentions;
+  update pages set text_bytes = hoard_page_bytes(id) where text_bytes is distinct from hoard_page_bytes(id);
+  update server_facts set labels_set = true;
+end $$;
 
 -- The app's grants, by the role's name. The definer functions are granted the same way.
 do $$

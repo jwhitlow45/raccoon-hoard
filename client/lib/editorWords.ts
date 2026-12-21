@@ -55,6 +55,8 @@ export const EDITOR_WORDS = {
   reload: "Your last changes can't be saved. Copy your text, then reload the page.",
   imageHeld: "An image here isn't available to this page, so your changes aren't saved. Remove the image to save them.",
   removeImage: "Remove image",
+  linkHeld: "A link here points to a page that isn't available, so your changes aren't saved. Remove the link to save them.",
+  removeLink: "Remove link",
   tooMuch: "That's too much to paste into one page.",
   secretStays: "A secret stays until you choose Delete secret in its menu.",
   shortOfSpace: "The server is short of space, so your changes wait on this device.",
@@ -113,6 +115,8 @@ export function haltWords(halt: Halt, kept = true): string {
           return pageSpaceWords(new ApiError(409, "page_space", null, halt.detail), true);
         case "image_refused":
           return EDITOR_WORDS.imageHeld;
+        case "link_refused":
+          return EDITOR_WORDS.linkHeld;
         case "page_too_big": {
           const bytes = halt.detail.bytes;
           const part = halt.detail.part === "secret" || halt.detail.part === "document" ? halt.detail.part : undefined;

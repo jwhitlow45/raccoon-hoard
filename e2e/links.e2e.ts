@@ -367,7 +367,7 @@ describe("links, mentions and stubs", () => {
     }
   });
 
-  test("a link the server refuses turns into plain text with a line, a link to a page in the trash reads as its text, and a copied mention pastes as a new handle", async () => {
+  test("a mention the server refuses holds the save until Remove link, a page link it refuses turns into plain text with a line, a link to a page in the trash reads as its text, and a copied mention pastes as a new handle", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
     const mira = await newPage(dm, campaign.id, "person", "Mira Vell");
@@ -379,12 +379,29 @@ describe("links, mentions and stubs", () => {
       await typeAtEnd(page, "See @Salt");
       await menu(page).getByRole("option", { name: /Saltmere/ }).waitFor();
       await page.keyboard.press("Enter");
-      // The target goes for good before the save names it, so the save answers link_refused.
+      // The target goes for good before the save names it, so the save answers link_refused. A mention's words are the
+      // server's, so it holds the save until it is removed (docs/design/m4-audiences.md, section 5.11).
       await db.query("delete from pages where id = $1", [gone.id]);
-      await page.getByText("Saltmere isn't available, so its link became plain text.").waitFor();
+      await page.getByText("A link here points to a page that isn't available, so your changes aren't saved. Remove the link to save them.").waitFor();
+      await page.getByRole("button", { name: "Remove link", exact: true }).click();
       await saved(page);
       const body = await storedBody(notes.id);
-      assert.ok(body.includes("Saltmere") && !body.includes("pageMention"), "the link went as its text");
+      assert.ok(body.includes("See") && !body.includes("pageMention") && !body.includes("Saltmere"), "the mention went");
+      assert.deepEqual(await linkRows(notes.id), []);
+      // A page link's words were typed, so a refused one becomes its text, with a line.
+      const port = await newPage(dm, campaign.id, "place", "Port Ash");
+      await typeAtEnd(page, " by the port");
+      for (let i = 0; i < "port".length; i++) await page.keyboard.press("Shift+ArrowLeft");
+      await page.getByRole("button", { name: "Link", exact: true }).click();
+      await page.getByRole("combobox", { name: "Address or page" }).fill("Port");
+      await page.getByRole("listbox", { name: "Pages" }).getByRole("option", { name: /Port Ash/ }).waitFor();
+      await db.query("delete from pages where id = $1", [port.id]);
+      await page.getByRole("button", { name: "Save link" }).click();
+      // The line names the link's own words, as typed.
+      await page.getByText("port isn't available, so its link became plain text.").waitFor();
+      await saved(page);
+      const typed = await storedBody(notes.id);
+      assert.ok(typed.includes("by the port") && !typed.includes('"type":"pageLink"'), "the link went as its text");
       assert.deepEqual(await linkRows(notes.id), []);
       // A mention, copied and pasted on another page, names its page in the clipboard and gets a new handle there.
       await typeAtEnd(page, " and @Mira");
@@ -443,16 +460,19 @@ describe("links, mentions and stubs", () => {
       await page.getByText("Use an address that starts with https:// or mailto:.").waitFor();
       assert.equal(await page.getByRole("listbox", { name: "Pages" }).count(), 0, "no page menu for an address");
       await page.getByRole("combobox", { name: "Address or page" }).press("Escape");
-      // A pasted copy naming a page this writer cannot read, or no page at all, never becomes a link (B5-OPUS-12).
+      // A pasted copy naming a page this writer cannot read, or no page at all, never becomes a link (B5-OPUS-12). The
+      // mention of a page they cannot read holds the save until Remove link, as any refused mention does, and the rest
+      // paste as their text (docs/design/m4-audiences.md, section 5.11).
       const player = await signedUpAccount(server, { displayName: "Corin" });
       await addMember(campaign.id, player.email, "player");
       const hidden = await newPage(player, campaign.id, "person", "Hidden Heron");
       await typeAtEnd(page, " ");
       await paste(page, `<p><span data-type="pageMention" data-hoard-page="${hidden.id}">Hidden Heron</span> and <span data-type="pageMention" data-hoard-page="not-a-page">Odd Otter</span> and <span data-type="pageLink" data-hoard-page="${hidden.id.toUpperCase()}x">Wry Wren</span></p>`);
-      await page.getByText("Hidden Heron isn't available, so its link became plain text.").waitFor();
+      await page.getByText("A link here points to a page that isn't available, so your changes aren't saved. Remove the link to save them.").waitFor();
+      await page.getByRole("button", { name: "Remove link", exact: true }).click();
       await saved(page);
       const pasted = await storedBody(other.id);
-      assert.ok(pasted.includes("Hidden Heron") && pasted.includes("Odd Otter") && pasted.includes("Wry Wren"), "each pasted as its text");
+      assert.ok(!pasted.includes("Hidden Heron") && pasted.includes("Odd Otter") && pasted.includes("Wry Wren"), "the mention went, the rest pasted as their text");
       assert.equal(pasted.includes(hidden.id), false);
       assert.equal((await linkRows(other.id)).some((r) => r.target === hidden.id), false, "no row names the hidden page");
     } finally {

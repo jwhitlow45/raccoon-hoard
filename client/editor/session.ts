@@ -54,11 +54,13 @@ export type SessionOptions = {
   /** A save the server stored, with its answer, so the links it made are the map's from then on (M3E-ASTRA-01). */
   saved?: (req: SaveRequest, answer: unknown) => void;
   /**
-   * Turns the links a save's `400 link_refused` named into plain text in
-   * the editor, and answers the document it leaves, which the next save
-   * carries (section 5.7).
+   * Turns the page links a save's `400 link_refused` named into plain text
+   * in the editor, and answers the document it leaves, which the next save
+   * carries (section 5.7), or null while a mention it named stays, which
+   * the editor holds until the writer removes it, so the refusal stands
+   * (docs/design/m4-audiences.md, section 5.11, D-261206-46).
    */
-  unlink?: (handles: readonly string[]) => ProseMirrorNode;
+  unlink?: (handles: readonly string[]) => ProseMirrorNode | null;
   /** A copy taken up again: its pending save, which goes first and unchanged, or its unsaved body alone (Autosave's `resume`). */
   resume?: { pending: SaveRequest; pendingDoc: ProseMirrorNode } | { pending: null; unsaved: true };
   now?: () => number;
@@ -232,7 +234,7 @@ export class PageSession {
     const refused = outcome.kind === "refused" && outcome.code === "link_refused" ? outcome.detail.links : undefined;
     if (Array.isArray(refused) && this.opts.unlink !== undefined && !this.disposed) {
       const doc = this.opts.unlink(refused.filter((h): h is string => typeof h === "string"));
-      this.edited(doc);
+      if (doc !== null) this.edited(doc);
     }
     return outcome;
   }
