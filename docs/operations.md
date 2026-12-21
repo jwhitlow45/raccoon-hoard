@@ -438,8 +438,9 @@ You can set them in `.env`, then recreate the containers with
 A page's bytes are its text, its secrets, its fields and its links,
 counted as stored, the copy of its text the server keeps for live editing
 to come on a page that holds or held a secret, close to the text's own
-size again, 64 bytes for each pair of secrets whose order changed, and 128
-bytes for each image it shows.
+size again, 64 bytes for each pair of secrets whose order changed and for
+each stamp a deleted secret leaves, one for the DMs and one for each Player
+it was shared with by name, and 128 bytes for each image it shows.
 A change that makes a page larger is refused once its writers' pages are
 past their limit, and one that makes it smaller always saves. Lowering a
 limit deletes nothing. A campaign's page text is bounded by

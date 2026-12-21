@@ -122,8 +122,10 @@ export type PageCopy = { body: unknown; fields: Array<{ key: string; value: unkn
  * fields' page-wide values first, in the type's order, then the public
  * body's in document order, then the secrets', then the pages fields'
  * values only the DMs read, in the type's order, charged against the
- * page's 128 KiB (docs/design/m3-pages.md, section 5.7, M4C3-OPUS-11), so
- * the copy's first save rewrites none of them. Each secret gets a new ID, and its links are rows
+ * page's 128 KiB (docs/design/m3-pages.md, section 5.7, M4C3-OPUS-11),
+ * which is a save's order by rank, since every item of a copy is only you
+ * (`chargeItemSentences()`), so the copy's first save rewrites none of
+ * them. Each secret gets a new ID, and its links are rows
  * of that secret, a handle the public body also holds staying the public
  * body's, as a save keeps them (`documentSentences()`,
  * docs/design/m4-audiences.md, section 5.9).

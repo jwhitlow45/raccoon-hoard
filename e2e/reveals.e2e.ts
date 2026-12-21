@@ -1,0 +1,431 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { after, before, describe, test } from "node:test";
+import pg from "pg";
+import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
+import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
+import { REVEAL_WORDS } from "../client/lib/revealWords.ts";
+import { SECRET_WORDS } from "../client/lib/secretWords.ts";
+import { valueWords } from "../client/lib/valueWords.ts";
+import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
+import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
+import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
+
+/**
+ * Revealing a secret, a real name and a field's value, and hiding each
+ * again, in the browser (docs/design/m4-audiences.md, sections 5.9, 5.12
+ * and 8, Appendix C, and section 12's Flows end to end and Narrow screens
+ * rows for milestone 4c's commit 4). A DM reads the chips that count the
+ * page's items by audience, reveals a secret from its menu and the real
+ * name and a Status only they see from their rows, each through the
+ * page's picker with its own heading and words, and Bree reads exactly
+ * those, while Corin reads none. **Hide again** on a row asks first and
+ * **Undo** brings the reveal back. A reveal to a Player who cannot read the
+ * page yet says so. **Who knows what** lists each item with its page. A
+ * secret the party reads lays out as its blocks would with no secret,
+ * in the editor and in the body drawn without it (M4C2-SEC-03), and a
+ * stored secret the editor's document left out comes back with a line
+ * (M4C2-SEC-06). Each state passes the layout checks at 320, 360, 390, 768
+ * and 1,280 px, with an 80-character title and a 40-character display name.
+ */
+
+type Size = { width: number; height: number; phone: boolean };
+const PHONE: Size = { width: 390, height: 844, phone: true };
+const LAPTOP: Size = { width: 1280, height: 800, phone: false };
+const SIZES: readonly Size[] = [{ width: 320, height: 640, phone: true }, { width: 360, height: 740, phone: true }, PHONE, { width: 768, height: 1024, phone: false }, LAPTOP];
+const ALIAS = "The Harbormaster";
+/** A display name of 40 characters, which every line that names a Player must hold. */
+const LONG_NAME = "Bree Ashworth-Lantern of the Tidewater K";
+
+const shots = new Shots(SHOT_DIR === "0" ? null : SHOT_DIR);
+let server: Server;
+let browser: Browser;
+let db: pg.Pool;
+const consoles: ConsoleWatch[] = [];
+const seenViolations: string[] = [];
+
+before(async () => {
+  server = await startServer({ port: E2E_PORT, databaseUrl: DATABASE_URL, env: { NEW_CAMPAIGNS_PER_DAY: "50" } });
+  db = new pg.Pool({ connectionString: DATABASE_URL });
+  await clearLoopbackLimits();
+  browser = await launchChrome();
+});
+
+after(async () => {
+  await browser?.close();
+  await db?.end();
+  await server?.stop();
+});
+
+const RECORD_VIOLATIONS = `
+  window.__violations = [];
+  document.addEventListener("securitypolicyviolation", (e) => window.__violations.push(e.violatedDirective + " " + e.blockedURI + " " + (e.sample || "")));
+`;
+
+async function open(size: Size, path: string, account: TestAccount): Promise<{ context: BrowserContext; page: Page }> {
+  const context = await browser.newContext({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: 2, isMobile: size.phone, hasTouch: size.phone });
+  await useSession(context, server, account);
+  await context.addInitScript(RECORD_VIOLATIONS);
+  const page = await context.newPage();
+  const watch = new ConsoleWatch();
+  watch.attach(page);
+  consoles.push(watch);
+  await page.goto(server.origin + path);
+  await page.locator("main").first().waitFor();
+  return { context, page };
+}
+
+async function done(context: BrowserContext): Promise<void> {
+  for (const page of context.pages()) {
+    if (page.isClosed()) continue;
+    const found = await page.evaluate(() => (globalThis as unknown as { __violations: string[] }).__violations).catch(() => []);
+    for (const v of found) seenViolations.push(`${page.url()}: ${v}`);
+  }
+  await context.close();
+}
+
+async function layoutOk(page: Page, size: Size, name: string, opts: { fullPage?: boolean } = {}): Promise<void> {
+  await page.evaluate(() => (globalThis as unknown as { document: { fonts: { ready: Promise<unknown> } } }).document.fonts.ready);
+  await shots.take(page, `m4c4-${name}-${size.width}`, opts);
+  assert.deepEqual(await checkSideways(page), [], `${name} at ${size.width} px`);
+  assert.deepEqual(await checkCrumbs(page), [], `${name} at ${size.width} px`);
+  if (size.phone) {
+    // A link inside a sentence is as tall as its line, as WCAG 2.5.8 allows for inline links.
+    const inline = await page.locator(".hoard-editor a, .hoard-body a").allTextContents();
+    const small = (await checkTargets(page)).filter((p) => !inline.some((text) => p.startsWith(`<a> "${text.trim().slice(0, 40)}"`)));
+    assert.deepEqual(small, [], `${name} at ${size.width} px`);
+  }
+}
+
+/** Taps on a phone and clicks elsewhere, as a person would. */
+async function press(size: Size, target: Locator): Promise<void> {
+  if (size.phone) await target.tap();
+  else await target.click();
+}
+
+async function sessionOf(account: TestAccount): Promise<string> {
+  const res = await fetch(`${server.origin}/api/account`, { headers: { cookie: `hoard=${account.cookie}` } });
+  return ((await res.json()) as { sessionId: string }).sessionId;
+}
+
+async function api(account: TestAccount, method: string, path: string, body?: unknown): Promise<Response> {
+  return fetch(server.origin + path, {
+    method,
+    headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), origin: server.origin, cookie: `hoard=${account.cookie}`, [PAGE_SESSION_HEADER]: await sessionOf(account) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+}
+
+async function ok(res: Response): Promise<void> {
+  if (!res.ok) throw new Error(`${res.url} answered ${res.status}: ${await res.text()}`);
+}
+
+async function newPage(account: TestAccount, campaignId: string, type: string, title: string): Promise<PageAnswer> {
+  const res = await api(account, "POST", `/api/campaigns/${campaignId}/pages`, { type, title });
+  if (res.status !== 201) throw new Error(`a new page answered ${res.status}: ${await res.text()}`);
+  return ((await res.json()) as { page: PageAnswer }).page;
+}
+
+const panelOf = (page: Page) => page.getByRole("complementary", { name: "Properties" });
+const pickerOf = (page: Page) => page.getByRole("dialog");
+
+async function editorReady(page: Page): Promise<void> {
+  await page.getByText(/any text to edit it\. Type \/ for blocks, @ to link a page/).waitFor();
+}
+
+async function status(page: Page): Promise<string> {
+  return ((await page.getByRole("status", { name: "Autosave" }).textContent()) ?? "").trim();
+}
+
+const paragraph = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
+
+/** What a person's DM-only parts are now, as the owner reads them. */
+async function audiences(pageId: string): Promise<Array<[string, string]>> {
+  const { rows } = await db.query<{ what: string; audience: string }>(
+    "select 'secret' as what, audience from page_secrets where page_id = $1 union all select part, audience from page_true_values where page_id = $1 order by 1",
+    [pageId],
+  );
+  return rows.map((r) => [r.what, r.audience]);
+}
+
+/**
+ * A DM, Bree and Corin as Players, and a party person with an
+ * 80-character real name behind an alias, a Status only the DMs see, and
+ * a secret only the DMs read among her open text.
+ */
+async function world(size: Size) {
+  await clearLoopbackLimits();
+  const dm = await signedUpAccount(server, { displayName: "Ash" });
+  const bree = await signedUpAccount(server, { displayName: LONG_NAME });
+  const corin = await signedUpAccount(server, { displayName: "Corin" });
+  const campaign = await newCampaign(server, dm, longCampaignName());
+  await addMember(campaign.id, bree.email, "player");
+  await addMember(campaign.id, corin.email, "player");
+  const mira = await newPage(dm, campaign.id, "person", `Mira Vell ${size.width}, Harbormaster of Saltmere, Keeper of the Lamps on the Long Pier and the Old Wall`.slice(0, 80));
+  const secret = randomUUID();
+  const doc = { type: "doc", content: [paragraph("She keeps the harbor's ledgers."), { type: "secret", attrs: { id: secret }, content: [paragraph("The ledgers are forged.")] }, paragraph("Ask her at dawn.")] };
+  await ok(await api(dm, "POST", `/api/campaigns/${campaign.id}/pages/${mira.id}/body`, { baseRev: 0, saveId: randomUUID(), doc }));
+  await ok(await api(dm, "POST", `/api/campaigns/${campaign.id}/pages/${mira.id}/properties`, { fields: { status: "alive" } }));
+  await ok(await api(dm, "POST", `/api/campaigns/${campaign.id}/pages/${mira.id}/properties`, { alias: ALIAS, trueValues: { status: "dead" } }));
+  await ok(await api(dm, "POST", `/api/campaigns/${campaign.id}/pages/${mira.id}/audience`, { audience: "party" }));
+  const ids = await db.query<{ id: string; display_name: string }>("select id, display_name from users where email = any($1)", [[bree.email, corin.email]]);
+  const idOf = (who: TestAccount) => ids.rows.find((r) => r.display_name === who.displayName)!.id;
+  return { id: campaign.id, dm, bree, corin, mira, real: mira.title, secret, breeId: idOf(bree), corinId: idOf(corin) };
+}
+
+/** Picks Chosen players and Bree in the open picker. */
+async function pickBree(size: Size, picker: Locator): Promise<void> {
+  await press(size, picker.getByText("Chosen players", { exact: true }));
+  await press(size, picker.getByText(LONG_NAME, { exact: true }));
+}
+
+describe("revealing and hiding again", () => {
+  for (const size of SIZES) {
+    test(`a DM reveals a secret, the real name and a Status to Bree, who reads exactly those while Corin reads none, then hides the real name again and undoes it, at ${size.width} px`, async () => {
+      const w = await world(size);
+      const dm = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
+      try {
+        await editorReady(dm.page);
+        // The chips count each kind by audience, under the title (Appendix C).
+        for (const words of ["1 secret only you see", "Real name only you see", "1 value only you see", valueWords.playersSee(ALIAS)]) await dm.page.getByText(words, { exact: true }).first().waitFor();
+        await layoutOk(dm.page, size, "chips");
+
+        // The secret, from its menu.
+        const frame = dm.page.getByRole("group", { name: "Secret: Only you" });
+        await press(size, frame.getByRole("button", { name: SECRET_WORDS.menu, exact: true }));
+        await press(size, frame.getByRole("button", { name: SECRET_WORDS.reveal, exact: true }));
+        const picker = pickerOf(dm.page);
+        await picker.getByRole("heading", { name: "Reveal this secret" }).waitFor();
+        await pickBree(size, picker);
+        await picker.getByText(`${LONG_NAME} sees it the next time ${LONG_NAME} opens a page or comes back to the app.`, { exact: false }).waitFor();
+        await layoutOk(dm.page, size, "reveal-secret-picker", { fullPage: false });
+        await press(size, picker.getByRole("button", { name: REVEAL_WORDS.revealNow, exact: true }));
+        await picker.waitFor({ state: "hidden" });
+        const notice = dm.page.getByRole("status").filter({ hasText: `Shared with ${LONG_NAME}.` });
+        await notice.getByRole("button", { name: "Undo", exact: true }).waitFor();
+        await dm.page.getByRole("group", { name: `Secret: Shared with ${LONG_NAME}` }).waitFor();
+        await dm.page.getByText(`1 shared with ${LONG_NAME}`, { exact: true }).first().waitFor();
+        await layoutOk(dm.page, size, "reveal-secret-done");
+
+        // The real name and the Status, from their rows.
+        const panel = panelOf(dm.page);
+        await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.reveal} the real name`, exact: true }));
+        await picker.getByRole("heading", { name: "Reveal the real name" }).waitFor();
+        await pickBree(size, picker);
+        await press(size, picker.getByRole("button", { name: REVEAL_WORDS.revealNow, exact: true }));
+        await picker.waitFor({ state: "hidden" });
+        await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.reveal} Status`, exact: true }));
+        await picker.getByRole("heading", { name: "Reveal Status" }).waitFor();
+        await pickBree(size, picker);
+        await press(size, picker.getByRole("button", { name: REVEAL_WORDS.revealNow, exact: true }));
+        await picker.waitFor({ state: "hidden" });
+        await panel.getByLabel(`Status, shared with ${LONG_NAME}`, { exact: true }).waitFor();
+        await waitFor("every item shared with Bree", async () => JSON.stringify(await audiences(w.mira.id)) === JSON.stringify([["secret", "chosen"], ["status", "chosen"], ["title", "chosen"]]) || null);
+        await layoutOk(dm.page, size, "revealed-rows");
+      } finally {
+        await done(dm.context);
+      }
+
+      // Bree reads the secret with its blue frame, the real name and the Status only some read. Corin reads none.
+      const bree = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.bree);
+      try {
+        await bree.page.getByRole("heading", { level: 1, name: w.real }).waitFor();
+        await bree.page.getByRole("group", { name: "Secret: Shared with you" }).filter({ hasText: "The ledgers are forged." }).waitFor();
+        await panelOf(bree.page).getByText("Dead", { exact: true }).first().waitFor();
+        await layoutOk(bree.page, size, "player-revealed");
+      } finally {
+        await done(bree.context);
+      }
+      const corin = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.corin);
+      try {
+        await corin.page.getByRole("heading", { level: 1, name: ALIAS }).waitFor();
+        await sleep(300);
+        const text = (await corin.page.locator("main").first().textContent()) ?? "";
+        assert.ok(!text.includes(w.real) && !text.includes("forged") && !text.includes("Dead"), "Corin reads none of what was shown to Bree");
+      } finally {
+        await done(corin.context);
+      }
+
+      // Hide again on the real name's row asks first, and Undo brings the reveal back.
+      const again = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
+      try {
+        const panel = panelOf(again.page);
+        await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.hideAgain}: the real name`, exact: true }));
+        const step = panel.getByRole("group", { name: `${REVEAL_WORDS.hideAgain}: the real name` });
+        await step.getByText(`Hide the real name from ${LONG_NAME}? Anyone who already read it may remember it.`, { exact: true }).waitFor();
+        await layoutOk(again.page, size, "hide-again-step");
+        await press(size, step.getByRole("button", { name: REVEAL_WORDS.hideAgain, exact: true }));
+        const hidden = again.page.getByRole("status").filter({ hasText: `Hidden from ${LONG_NAME}.` });
+        await hidden.waitFor();
+        await waitFor("the real name only the DMs'", async () => (await audiences(w.mira.id)).some(([what, a]) => what === "title" && a === "dms") || null);
+        await layoutOk(again.page, size, "hidden-again");
+        await press(size, hidden.getByRole("button", { name: "Undo", exact: true }));
+        await again.page.getByRole("status").filter({ hasText: "The real name is back as it was." }).waitFor();
+        await waitFor("the real name Bree's again", async () => (await audiences(w.mira.id)).some(([what, a]) => what === "title" && a === "chosen") || null);
+        // The item's history, below its picker.
+        await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.reveal} the real name`, exact: true }));
+        const picker = pickerOf(again.page);
+        await picker.getByRole("list", { name: "History" }).getByRole("listitem").nth(2).waitFor();
+        await layoutOk(again.page, size, "item-history", { fullPage: false });
+        await press(size, picker.getByRole("button", { name: "Cancel", exact: true }));
+      } finally {
+        await done(again.context);
+      }
+    });
+
+    test(`a reveal to a Player who cannot read the page yet says so, and Who knows what lists each item with its page, at ${size.width} px`, async () => {
+      const w = await world(size);
+      await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/audience`, { audience: "dms" }));
+      const dm = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
+      try {
+        await editorReady(dm.page);
+        const frame = dm.page.getByRole("group", { name: "Secret: Only you" });
+        await press(size, frame.getByRole("button", { name: SECRET_WORDS.menu, exact: true }));
+        await press(size, frame.getByRole("button", { name: SECRET_WORDS.reveal, exact: true }));
+        const picker = pickerOf(dm.page);
+        await pickBree(size, picker);
+        await picker.getByText(`${LONG_NAME} can't read this page yet, so ${LONG_NAME} sees this once you share the page.`, { exact: true }).waitFor();
+        await layoutOk(dm.page, size, "reveal-not-yet", { fullPage: false });
+        await press(size, picker.getByRole("button", { name: REVEAL_WORDS.revealNow, exact: true }));
+        await picker.waitFor({ state: "hidden" });
+        await dm.page.getByText(`${LONG_NAME} sees this once ${LONG_NAME} can read the page.`, { exact: true }).waitFor();
+      } finally {
+        await done(dm.context);
+      }
+      // Shared with Bree, the page and its secret are hers, and so is the real name once it is shown to her.
+      await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/audience`, { audience: "chosen", readers: [w.breeId] }));
+      await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/audience`, { audience: "chosen", readers: [w.breeId], item: { kind: "title" } }));
+      const knows = await open(size, `/c/${w.id}/who-knows-what`, w.dm);
+      try {
+        await press(size, knows.page.getByRole("button", { name: new RegExp(`^${LONG_NAME}`) }).first());
+        await knows.page.getByText("Secret: The ledgers are forged.", { exact: true }).waitFor();
+        await knows.page.getByText("Real name", { exact: true }).waitFor();
+        await layoutOk(knows.page, size, "who-knows-items");
+      } finally {
+        await done(knows.context);
+      }
+    });
+  }
+});
+
+/** Each top-level block's place under the body's top, and its height, in CSS pixels. */
+/** The line over a page's text when the editor's code could not load (client/pages/PageView.tsx). */
+const EDITOR_FAILED = "The editor couldn't load, so this page shows read only. Reload to edit it.";
+
+/**
+ * Reloads `tab` with the editor's code refused, and waits for the line
+ * that says so, as e2e/trueValues.e2e.ts does. The body drawn while the
+ * editor loads goes once its load fails, for the one under that line, so a
+ * measure taken before could read an element no longer in the page.
+ */
+async function withoutEditor(tab: { context: BrowserContext; page: Page }): Promise<void> {
+  await tab.context.route("**/assets/PageEditor-*.js", (route) => route.abort());
+  await tab.page.reload();
+  await tab.page.getByText(EDITOR_FAILED).waitFor();
+}
+
+async function blockPlaces(page: Page, body: Locator): Promise<Array<[string, number, number]>> {
+  await page.evaluate(() => (globalThis as unknown as { document: { fonts: { ready: Promise<unknown> } } }).document.fonts.ready);
+  return body.evaluate((root) => {
+    type Box = { top: number; height: number };
+    type El = { tagName: string; children: ArrayLike<El>; getBoundingClientRect(): Box; matches(s: string): boolean; querySelectorAll(s: string): ArrayLike<El> };
+    const el = root as unknown as El;
+    const top = el.getBoundingClientRect().top;
+    const blocks = Array.from(el.querySelectorAll("h1, h2, h3, p, hr, ul, ol, blockquote")).filter((b) => !b.matches("li p, li ul, li ol, blockquote p, [contenteditable=false] p"));
+    return blocks.map((b) => {
+      const r = b.getBoundingClientRect();
+      return [b.tagName, Math.round((r.top - top) * 10) / 10, Math.round(r.height * 10) / 10] as [string, number, number];
+    });
+  });
+}
+
+describe("a secret the party reads", () => {
+  for (const size of [PHONE, LAPTOP]) {
+    test(`lays out exactly as its blocks would with no secret around them, in the editor and in the body drawn without it (M4C2-SEC-03), at ${size.width} px`, async () => {
+      const w = await world(size);
+      const blocks = [
+        { type: "heading", attrs: { level: 2 }, content: [{ type: "text", text: "The harbor" }] },
+        paragraph("Tides at dawn."),
+        { type: "horizontalRule" },
+        { type: "bulletList", content: [{ type: "listItem", content: [paragraph("One")] }] },
+        { type: "heading", attrs: { level: 3 }, content: [{ type: "text", text: "Ledgers" }] },
+        paragraph("Kept below."),
+      ];
+      const open1 = await newPage(w.dm, w.id, "lore", "Open blocks");
+      const inSecret = await newPage(w.dm, w.id, "lore", "Blocks in a secret");
+      const secret = randomUUID();
+      // A page that starts with the blocks, then one that starts with a secret holding them, both after a block too.
+      await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${open1.id}/body`, { baseRev: 0, saveId: randomUUID(), doc: { type: "doc", content: [...blocks, paragraph("After."), ...blocks] } }));
+      await ok(
+        await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${inSecret.id}/body`, {
+          baseRev: 0,
+          saveId: randomUUID(),
+          doc: { type: "doc", content: [{ type: "secret", attrs: { id: secret }, content: blocks }, paragraph("After."), { type: "secret", attrs: { id: randomUUID() }, content: blocks }] },
+        }),
+      );
+      for (const id of [open1.id, inSecret.id]) await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${id}/audience`, { audience: "party" }));
+      const ids = (await db.query<{ id: string }>("select id from page_secrets where page_id = $1", [inSecret.id])).rows.map((r) => r.id);
+      for (const id of ids) await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${inSecret.id}/audience`, { audience: "party", item: { kind: "secret", id } }));
+      for (const drawn of ["editor", "body"] as const) {
+        const reader = await open(size, `/c/${w.id}/pages/${open1.id}`, w.bree);
+        try {
+          const body = drawn === "editor" ? reader.page.locator(".hoard-editor") : reader.page.locator(".hoard-body");
+          if (drawn === "body") await withoutEditor(reader);
+          await body.getByText("Kept below.").first().waitFor();
+          const plain = await blockPlaces(reader.page, body);
+          await reader.page.goto(`${server.origin}/c/${w.id}/pages/${inSecret.id}`);
+          const other = drawn === "editor" ? reader.page.locator(".hoard-editor") : reader.page.locator(".hoard-body");
+          // The editor's code stays refused on this tab, so the next page draws its body without it too.
+          if (drawn === "body") await reader.page.getByText(EDITOR_FAILED).waitFor();
+          await other.getByText("Kept below.").first().waitFor();
+          assert.equal(await other.locator(".hoard-secret-plain").count(), 2, "both secrets read as ordinary text");
+          const secretPlaces = await blockPlaces(reader.page, other);
+          assert.deepEqual(secretPlaces, plain, `the ${drawn} lays the secret's blocks out as the page's own`);
+          await layoutOk(reader.page, size, `party-secret-${drawn}`);
+        } finally {
+          await done(reader.context);
+        }
+      }
+    });
+  }
+});
+
+describe("a stored secret the editor did not show", () => {
+  for (const size of [PHONE, LAPTOP]) {
+    test(`comes back in place with a line after the next save, and the save after that keeps it (M4C2-SEC-06), at ${size.width} px`, async () => {
+      const w = await world(size);
+      const dm = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
+      try {
+        await editorReady(dm.page);
+        // Another DM's secret, stored at the page's revision this editor already has, as a save the editor's document
+        // left out keeps it: the owner writes it straight in, where no route can.
+        const other = randomUUID();
+        await db.query(
+          "insert into page_secrets (campaign_id, page_id, id, audience, body, anchor, at, place) values ($1, $2, $3, 'dms', $4, '\\x01', 2, 0)",
+          [w.id, w.mira.id, other, JSON.stringify({ type: "doc", content: [paragraph("A secret another DM kept.")] })],
+        );
+        await dm.page.getByRole("textbox", { name: "Page text" }).getByText("Ask her at dawn.").click();
+        await dm.page.keyboard.press("End");
+        await dm.page.keyboard.type(" Bring tea.");
+        await dm.page.getByText(SECRET_WORDS.keptBack(1), { exact: true }).waitFor({ timeout: 20_000 });
+        await dm.page.getByRole("group", { name: "Secret: Only you" }).filter({ hasText: "A secret another DM kept." }).waitFor();
+        await waitFor("Saved", async () => (await status(dm.page)).startsWith("Saved") || null, 20_000);
+        await sleep(1_500);
+        await waitFor("Saved", async () => (await status(dm.page)).startsWith("Saved") || null, 20_000);
+        const { rows } = await db.query<{ n: number }>("select count(*)::int as n from page_secrets where page_id = $1", [w.mira.id]);
+        assert.equal(rows[0]?.n, 2, "both secrets stay");
+        await layoutOk(dm.page, size, "kept-back");
+      } finally {
+        await done(dm.context);
+      }
+    });
+  }
+});
+
+test("no page broke the Content Security Policy or logged an error", () => {
+  assert.deepEqual(seenViolations, []);
+  // The body drawn without the editor shows because its test stops the editor's chunk, which the app logs.
+  const errors = consoles.flatMap((c) => c.errors).filter((e) => !/Failed to load resource|net::ERR_INTERNET_DISCONNECTED|net::ERR_FAILED|Failed to fetch dynamically imported module: \S+\/assets\/PageEditor-/.test(e));
+  assert.deepEqual(errors, []);
+});

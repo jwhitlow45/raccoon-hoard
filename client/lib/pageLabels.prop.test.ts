@@ -16,9 +16,10 @@ import { initialPage, nextToSend, reducePage, requestOf, TITLE, type Outcome, ty
  * text, and the panel each entry's, so a text from before a hide would
  * give a hidden name. The reducer is driven by random steps: the DM's title, Other
  * names, alias, a copy's properties, **Change type** and body saves, with
- * the editor's mention texts any name, reads, audience and cover changes,
- * the archive, the device's copy kept or let go, and another DM's hides
- * between any two. Each request is answered with the labels the server
+ * the editor's mention texts any name, an item's reveal or hide, whose
+ * answer sets no page, reads, audience and cover changes, the archive,
+ * the device's copy kept or let go, and another DM's hides between any
+ * two. Each request is answered with the labels the server
  * stores then, without them, or refused in any of the ways a route
  * refuses. The fake server writes each label into the body and the pages
  * fields a read or a properties write answers, as the real one does: a
@@ -151,6 +152,7 @@ type Step =
   | { kind: "alias"; name: number | null }
   | { kind: "props"; name: number; names: boolean }
   | { kind: "retype" }
+  | { kind: "reveal" }
   | { kind: "save"; shape: number; texts: number[] }
   | { kind: "read" }
   | { kind: "audience" }
@@ -172,6 +174,7 @@ const step: fc.Arbitrary<Step> = fc.oneof(
   { weight: 2, arbitrary: fc.record({ kind: fc.constant("alias" as const), name: fc.option(name, { nil: null }) }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("props" as const), name, names: fc.boolean() }) },
   { weight: 1, arbitrary: fc.constant({ kind: "retype" as const }) },
+  { weight: 1, arbitrary: fc.constant({ kind: "reveal" as const }) },
   { weight: 3, arbitrary: fc.record({ kind: fc.constant("save" as const), shape: fc.integer({ min: 0, max: 2 }), texts: fc.array(name, { minLength: 4, maxLength: 4 }) }) },
   { weight: 2, arbitrary: fc.constant({ kind: "read" as const }) },
   { weight: 1, arbitrary: fc.constant({ kind: "audience" as const }) },
@@ -214,6 +217,8 @@ function served(server: Server, request: Request, how: "labels" | "bare", shapes
     const labels = how === "labels" ? { labels: { ...server.labels } } : {};
     return { bodySaved: { body: request.req.doc, bodyRev: server.rev }, links: linksOf(server), ...labels };
   }
+  // The audience route answers the item's audience alone, which the reducer sets nowhere.
+  if (request.kind === "reveal") return { revealed: true };
   if (request.kind === "retype") server.type = request.to;
   else {
     const body: PropertiesInput = request.body;
@@ -291,7 +296,7 @@ function readsWaiting(state: PageState): number {
 
 /** GONE, KEPT, READ AGAIN and NO LOOP, for the answer `outcome` that took `before` to `after`. */
 function goneHolds(server: Server, before: PageState, after: PageState, outcome: Outcome, where: string): void {
-  const labels = "page" in outcome ? outcome.page.labels : "error" in outcome ? undefined : outcome.labels;
+  const labels = "page" in outcome ? outcome.page.labels : "error" in outcome || "revealed" in outcome ? undefined : outcome.labels;
   // Taken: every answer that sets the page keeps its labels' object.
   if (labels !== undefined && after.server !== null && after.server.labels === labels) {
     for (const { handle } of heldEntries(after)) assert.ok(!server.gone.has(handle), `GONE: entry ${handle} ${where}`);
@@ -351,6 +356,9 @@ function run(steps: readonly Step[]): void {
       case "retype":
         // Both types hold Location and Factions, so the fields stay.
         state = reducePage(state, { type: "changeType", to: server.type === "person" ? "character" : "person" });
+        break;
+      case "reveal":
+        state = reducePage(state, { type: "sendReveal", ask: ++asks });
         break;
       case "save": {
         // The editor's document holds whatever texts it last had, a name from before a hide among them.

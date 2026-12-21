@@ -7,16 +7,18 @@ import { changeAudience, retryIfLockedOut } from "../audiences/audiences.ts";
 import { requireMember } from "../campaigns/membership.ts";
 import { withScope } from "../campaigns/scope.ts";
 import type { PageDeps } from "../pages/pages.ts";
-import { projectAudience, projectHistory, projectKnowsMembers, projectWhoKnows } from "../pages/project.ts";
+import { projectHistory, projectItemAudience, projectKnowsMembers, projectWhoKnows } from "../pages/project.ts";
 import type { PageWrites } from "../pages/writes.ts";
 import type { AuthDeps } from "./deps.ts";
 import { actorOf, pageIdOf } from "./pagePaths.ts";
 
 /**
  * Sharing a page and its history (docs/design/m4-audiences.md, sections 4,
- * 5.2 and 5.5): the audience route, which a DM writer sends to share a page
- * with the party or chosen Players, hide it again, or undo either, a
- * page's history for its DMs, and **Who knows what** for them. Each first checks the session binding
+ * 5.2, 5.5 and 5.12): the audience route, which a DM writer sends to share
+ * a page with the party or chosen Players, hide it again, or undo either,
+ * and to reveal or hide again a secret, a real name or a field's value
+ * (`item`), a page's history, its items' included, for its DMs, and **Who
+ * knows what** for them. Each first checks the session binding
  * (`409 session_changed`, D-261202-34), as every page route does. The
  * audience route takes `page:writes`, the same counter as every other page
  * write, and runs in server/audiences/. Answers come from
@@ -36,12 +38,15 @@ export async function registerAudienceRoutes(app: FastifyInstance, deps: AuthDep
       writes.take(session.sessionId, req.log);
       return retryIfLockedOut(() =>
         withScope(pool, actor, async (tx) => {
-          const changed = await changeAudience(tx, pageDeps, actor, pageId, { audience: input.audience, readers: input.readers ?? [], from: input.from });
+          const item = input.item ?? { kind: "page" };
+          const changed = await changeAudience(tx, pageDeps, actor, pageId, { audience: input.audience, readers: input.readers ?? [], from: input.from, item });
           if (changed) {
-            afterCommit(tx, () => req.log.info({ campaignId: actor.campaign, pageId, accountId: actor.account, item: "page", from: changed.from, to: changed.to, readers: changed.readers }, "audience changed"));
+            // IDs, audiences and a count alone (Appendix E): a secret by its ID and a field by its key, never a value.
+            const of = item.kind === "secret" ? { secretId: item.id } : item.kind === "field" ? { key: item.key } : {};
+            afterCommit(tx, () => req.log.info({ campaignId: actor.campaign, pageId, accountId: actor.account, item: item.kind, ...of, from: changed.from, to: changed.to, readers: changed.readers }, "audience changed"));
           }
-          const audience = await projectAudience(tx, actor.campaign, pageId);
-          if (audience === null) throw new Error("a page whose audience this transaction changed was not readable to its writer");
+          const audience = await projectItemAudience(tx, actor.campaign, pageId, item);
+          if (audience === null) throw new Error("an item whose audience this transaction changed was not readable to its writer");
           return { audience };
         }),
       );

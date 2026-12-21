@@ -27,6 +27,10 @@ export const SECRET_WORDS = {
   sharedWithYou: "Shared with you",
   tooMany: `This page holds ${SECRETS_MAX} secrets, the most a page may hold.`,
   formerDm: "You're not a DM here any more, so your unsaved changes to this page were deleted from this device.",
+  reveal: "Reveal…",
+  /** A save kept stored secrets the editor did not show, which it shows again (M4C2-SEC-06). */
+  keptBack: (count: number) =>
+    count === 1 ? "A secret this page holds wasn't on your screen, so it's back in place. Check it before you share anything." : `${count} secrets this page holds weren't on your screen, so they're back in place. Check them before you share anything.`,
 } as const;
 
 /** A secret's label: its look and its words, or null where it reads as ordinary text, as one the party reads does for a reader (D-261206-21). */

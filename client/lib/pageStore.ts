@@ -50,8 +50,13 @@ function cannotWrite(state: PageState): ApiError {
   return new ApiError(403, "read_only", null);
 }
 
-/** An editor's body save, a copy's properties or a DM's alias or value only the DMs see, waiting on the store: how to settle it, and whether it was taken out of the queue unsent. */
-type BodyAsk = { resolve: (answer: unknown) => void; reject: (error: unknown) => void; signal: AbortSignal | undefined; aborted: boolean };
+/**
+ * An editor's body save, a copy's properties, a DM's alias or value only
+ * the DMs see or a reveal of an item, waiting on the store: how to settle
+ * it, whether it was taken out of the queue unsent, and for a reveal how
+ * to send it once its turn comes.
+ */
+type BodyAsk = { resolve: (answer: unknown) => void; reject: (error: unknown) => void; signal: AbortSignal | undefined; aborted: boolean; send?: () => Promise<unknown> };
 
 /**
  * What the page's copy on the device asks of the store while this tab keeps
@@ -478,6 +483,32 @@ export class PageStore {
     });
   }
 
+  /**
+   * A DM's reveal or hide of one of the page's items (client/lib/reveals.ts),
+   * sent by `send` when its turn in the page's queue comes, as an alias's or
+   * a value's write goes, settling with the audience route's answer or its
+   * error. So a read sent before it never answers after it, and nothing on
+   * the page shows the audience the item had once the change is stored. The
+   * route answers the item's audience alone, so the caller reads the page
+   * again after it, in the same queue.
+   */
+  sendReveal<T>(send: () => Promise<T>): Promise<T> {
+    if (!this.#live()) return Promise.reject(noAnswer());
+    const ask = ++this.#asks;
+    return new Promise((resolve, reject) => {
+      this.#bodyAsks.set(ask, { resolve: (answer) => resolve(answer as T), reject, signal: undefined, aborted: false, send });
+      this.dispatch({ type: "sendReveal", ask });
+      this.#settleWaiters();
+    });
+  }
+
+  /** A reveal's turn: its own request, whose answer settles its caller and changes nothing on the page. */
+  #reveal(ask: number): Promise<Outcome> {
+    const send = this.#bodyAsks.get(ask)?.send;
+    if (send === undefined) return Promise.reject(noAnswer());
+    return this.#settled(ask, send()).then((): Outcome => ({ revealed: true }));
+  }
+
   /** Ends the store: nothing more is sent, and no answer changes it. */
   end(): void {
     if (this.#state.ended) return;
@@ -586,7 +617,7 @@ export class PageStore {
     }
     // A save on its way when the store ends settles now too: the editor has closed or its sign-in has ended.
     // A copy's properties held for the connection still wait.
-    const asked = new Set([...this.#state.sent, ...this.#state.queue, ...this.#state.held].flatMap((o) => (o.kind === "body" || o.kind === "props" || o.kind === "values" ? [o.ask] : [])));
+    const asked = new Set([...this.#state.sent, ...this.#state.queue, ...this.#state.held].flatMap((o) => (o.kind === "body" || o.kind === "props" || o.kind === "values" || o.kind === "reveal" ? [o.ask] : [])));
     for (const [ask, entry] of this.#bodyAsks) {
       if (asked.has(ask)) continue;
       this.#bodyAsks.delete(ask);
@@ -701,7 +732,9 @@ export class PageStore {
               ? this.#sendBody(request)
               : request.kind === "values"
                 ? this.#settled(request.ask, transport.write(request.body))
-                : transport.retype(request.to).then(({ properties, links, labels }) => ({ properties, links, ...(labels === undefined ? {} : { labels }) }));
+                : request.kind === "reveal"
+                  ? this.#reveal(request.ask)
+                  : transport.retype(request.to).then(({ properties, links, labels }) => ({ properties, links, ...(labels === undefined ? {} : { labels }) }));
       sent.then(
         (outcome) => this.#answer(op, outcome),
         (error: unknown) => this.#answer(op, { error }),
@@ -787,7 +820,7 @@ export class PageStore {
     // carried (M4-NAMES-BASE), still go, and their call waits for that answer. Queued again, they may be out already,
     // as a listener of the step above can send them.
     if (op.kind === "props" && "error" in outcome && ![...this.#state.held, ...this.#state.queue, ...this.#state.sent].some((o) => o.id === op.id)) this.#settleAsk(op.ask, (entry) => entry.reject(outcome.error));
-    if (op.kind === "values" && "error" in outcome) this.#settleAsk(op.ask, (entry) => entry.reject(outcome.error));
+    if ((op.kind === "values" || op.kind === "reveal") && "error" in outcome) this.#settleAsk(op.ask, (entry) => entry.reject(outcome.error));
     if (!("error" in outcome)) this.#heldTries = 0;
     if (!("error" in outcome) && this.#state.held.length > 0 && !this.#state.closing) this.resend();
     // A write held for the connection tries again on autosave's steps, even while the browser says it is online and
@@ -813,8 +846,9 @@ export class PageStore {
       // The index counts each type's pages, and this one just moved.
       if (changed) this.#deps.retry();
     }
-    // A DM's alias or value only the DMs see asks for the campaign again from its own control, which hears its refusal.
-    if ("error" in outcome && op.kind !== "read" && op.kind !== "values" && movedOn(outcome.error)) this.#deps.retry();
+    // A DM's alias, value only the DMs see or reveal asks for the campaign again from its own control, which hears its
+    // refusal.
+    if ("error" in outcome && op.kind !== "read" && op.kind !== "values" && op.kind !== "reveal" && movedOn(outcome.error)) this.#deps.retry();
     this.#pump();
   }
 }

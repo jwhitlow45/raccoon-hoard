@@ -253,6 +253,42 @@ const HISTORY: ReadonlyArray<readonly [string, Account, string, Account[], strin
 ];
 
 /**
+ * Changes of an item's audience the world's history holds (section 5.12),
+ * after its page's own: a secret's by its name in SECRETS, or a real name's,
+ * a true cover's among them, or a field value's by its part, each read
+ * only by the campaign's DMs.
+ */
+const ITEM_HISTORY: ReadonlyArray<{ page: string; by: Account; item: { secret: string } | { part: string }; from: string; fromReaders?: Account[]; to: string; toReaders?: Account[] }> = [
+  { page: "party1", by: "ash", item: { secret: "party1Party" }, from: "dms", to: "party" },
+  { page: "party1", by: "wren", item: { secret: "party1Bree" }, from: "dms", to: "chosen", toReaders: ["bree"] },
+  { page: "party1", by: "ash", item: { part: "title" }, from: "dms", to: "party" },
+  // The real name an alias hid on a page the party reads, whose true cover goes with it.
+  { page: "partyPlace", by: "ash", item: { part: "title" }, from: "party", to: "dms" },
+  { page: "chosenBC", by: "ash", item: { part: "title" }, from: "chosen", fromReaders: ["bree"], to: "chosen", toReaders: ["bree", "corin"] },
+  { page: "chosenB", by: "wren", item: { part: "status" }, from: "dms", to: "chosen", toReaders: ["bree"] },
+  { page: "chosenB", by: "ash", item: { secret: "chosenBParty" }, from: "dms", to: "party" },
+  { page: "dms1", by: "ash", item: { secret: "dms1Party" }, from: "dms", to: "party" },
+  { page: "c2party", by: "kit", item: { part: "title" }, from: "dms", to: "party" },
+];
+
+/**
+ * Deleted secrets' stamps (M4C2-SEC-05): the DMs' row and a Player's, each
+ * past every other time of its page, so a stamp a viewer reads moves its
+ * page's time for them and one they cannot read moves nothing.
+ */
+const STAMPS: ReadonlyArray<{ page: string; reader: Account | null }> = [
+  { page: "party1", reader: null },
+  { page: "party1", reader: "bree" },
+  { page: "party1", reader: "corin" },
+  { page: "chosenB", reader: null },
+  { page: "chosenB", reader: "bree" },
+  { page: "partyLore", reader: "corin" },
+  { page: "dms1", reader: null },
+  { page: "c2party", reader: null },
+  { page: "c2party", reader: "ash" },
+];
+
+/**
  * Images of each budget (docs/design/m4b-images.md, sections 1 and 2): the
  * DMs' used on party, DM, chosen and trashed pages and one unused, each
  * member's own used on their only-me page or unused, a departed Player's,
@@ -487,7 +523,7 @@ export type TwinCase = {
 };
 
 /** Enough sessions that none passes `page:writes` 120 a minute, with each page's sharing and uploads among its writes. */
-const WRITE_DEVICES = 8;
+const WRITE_DEVICES = 12;
 
 const text = (t: string) => ({ type: "text", text: t });
 /** A mention as an editor sends it: the server sets its text to its row's label (docs/design/m4-audiences.md, section 5.11). */
@@ -726,6 +762,31 @@ export function buildCase(name: ViewerName, rand: Rand): TwinCase {
     world.links.push({ campaign: tv.campaign, source: tv.page, id: entry.link, part: spec.part, target: pages[spec.place]!, sentence: `Location: ${entry.text}`, at: 10, len: entry.text.length, detachedAt: null, label: entry.text, marks: [], value: tv.id });
   }
 
+  for (const [i, spec] of ITEM_HISTORY.entries()) {
+    const seq = (seqs.get(spec.page) ?? 0) + 1;
+    seqs.set(spec.page, seq);
+    const page = PAGES.find((p) => p.name === spec.page)!;
+    const item = "secret" in spec.item ? { item: "secret" as const, secret: secrets[spec.item.secret]! } : spec.item.part === "title" ? { item: "title" as const } : { item: "field" as const, key: spec.item.part };
+    world.reveals.push({
+      campaign: campaigns[page.campaign ?? "c"],
+      page: pages[spec.page]!,
+      id: randomUUID(),
+      ...item,
+      from: spec.from,
+      fromReaders: (spec.fromReaders ?? []).map((r) => accounts[r]),
+      to: spec.to,
+      toReaders: (spec.toReaders ?? []).map((r) => accounts[r]),
+      by: accounts[spec.by],
+      seq,
+      at: new Date(BASE + 57 * 60_000 + i * 61_009 + 457),
+    });
+  }
+  world.stamps = STAMPS.map((spec, i) => {
+    const page = PAGES.find((p) => p.name === spec.page)!;
+    // Odd milliseconds past every secret's, value's and order change's own time.
+    return { campaign: campaigns[page.campaign ?? "c"], page: pages[spec.page]!, reader: spec.reader === null ? null : accounts[spec.reader], at: new Date(BASE + 195 * 60_000 + i * 59_011 + 789) };
+  });
+
   const preview = name === "ashAsBree" ? accounts.bree : name === "ashAsParty" ? PREVIEW_PARTY : null;
   const account = name === "none" ? null : name === "ashAsBree" || name === "ashAsParty" ? accounts.ash : accounts[name];
   const reader: Reader = preview === null ? account : { dm: accounts.ash, campaign: campaigns.c, as: preview === PREVIEW_PARTY ? null : preview };
@@ -844,6 +905,20 @@ function readsSecretId(w: SeedWorld, reader: Reader, id: string): boolean {
   return sc !== undefined && readsSecret(w, reader, sc);
 }
 
+type SeedStamp = NonNullable<SeedWorld["stamps"]>[number];
+
+/**
+ * A deleted secret's stamp: its page's R, then the DMs' row and every
+ * Player's to a DM by the viewer role, and a Player's own to that Player,
+ * as a preview reads as the Player it names (M4C2-SEC-05).
+ */
+export function readsStamp(w: SeedWorld, reader: Reader, t: SeedStamp): boolean {
+  const page = w.pages.find((p) => p.id === t.page);
+  if (!page || !readsPage(w, reader, page)) return false;
+  const role = roleOf(w, reader, t.campaign);
+  return role === "dm" || (t.reader !== null && role === "player" && accountOf(reader) === t.reader);
+}
+
 /** An order change reads only to a reader of both its secrets (M4-SEC-12). */
 const readsOrder = (w: SeedWorld, reader: Reader, o: SeedOrder) => readsSecretId(w, reader, o.first) && readsSecretId(w, reader, o.second);
 
@@ -886,6 +961,7 @@ export type Visible = {
   secrets: SeedSecret[];
   orders: SeedOrder[];
   trueValues: SeedTrueValue[];
+  stamps: SeedStamp[];
 };
 
 /** Every row of a world the account reads by the model, each table in a fixed order, with the budgets' rows it reads. */
@@ -923,6 +999,7 @@ export function visibleTo(w: SeedWorld, reader: Reader): Visible {
     secrets: byId((w.secrets ?? []).filter((sc) => readsSecret(w, reader, sc))),
     orders: (w.orders ?? []).filter((o) => readsOrder(w, reader, o)).sort((x, y) => (`${x.first} ${x.second}` < `${y.first} ${y.second}` ? -1 : 1)),
     trueValues: (w.trueValues ?? []).filter((tv) => readsTrueValue(w, reader, tv)).sort((x, y) => (`${x.page} ${x.part}` < `${y.page} ${y.part}` ? -1 : 1)),
+    stamps: (w.stamps ?? []).filter((t) => readsStamp(w, reader, t)).sort((x, y) => (`${x.page} ${x.reader ?? ""}` < `${y.page} ${y.reader ?? ""}` ? -1 : 1)),
   };
 }
 
@@ -950,6 +1027,7 @@ export function hiddenTwin(c: TwinCase, rand: Rand): SeedWorld {
   b.fields = b.fields.filter((f) => !gone.has(f.page));
   b.links = b.links.filter((l) => !gone.has(l.source));
   b.reveals = b.reveals.filter((r) => !gone.has(r.page));
+  b.stamps = (b.stamps ?? []).filter((t) => !gone.has(t.page));
 
   for (const [i, p] of b.pages.entries()) {
     if (!hidden(p)) continue;
@@ -1263,7 +1341,24 @@ export function hiddenTwin(c: TwinCase, rand: Rand): SeedWorld {
     }
   }
 
-  // History, which only a campaign's DMs read.
+  // Deleted secrets' stamps (M4C2-SEC-05): each one the viewer cannot read moved past every time they read, or dropped,
+  // and stamps only the twin holds, the DMs' and other Players', on DM pages, those the viewer reads among them, so a
+  // stamp that moved a viewer's page time would part the twins' answers. A stamp the viewer reads stays as it is.
+  const stampHidden = (t: SeedStamp) => !readsStamp(a, v, t);
+  b.stamps = b.stamps.filter((t) => !stampHidden(t) || rand() >= 0.25);
+  for (const [i, t] of b.stamps.entries()) if (stampHidden(t)) t.at = new Date(BASE + 1_380 * 60_000 + i * 1_019 + 3);
+  for (const page of b.pages.filter((p) => p.owner === null && (readsPage(b, v, p) || rand() < 0.5))) {
+    for (const reader of [null, ...players(page.campaign).filter((r) => r !== me)]) {
+      const stamp = { campaign: page.campaign, page: page.id, reader, at: new Date(BASE + 1_390 * 60_000 + b.stamps.length * 1_021 + 5) };
+      if (b.stamps.some((t) => t.page === page.id && t.reader === reader) || readsStamp(b, v, stamp) || rand() < 0.4) continue;
+      b.stamps.push(stamp);
+    }
+  }
+
+  // History, which only a campaign's DMs read: a secret's changes go with it, as the foreign key takes them, and each
+  // campaign whose DMs the viewer is not one of gains a page's changes and an item's, a secret's and a real name's.
+  const secretsLeft = new Set(b.secrets.map((sc) => sc.id));
+  b.reveals = b.reveals.filter((r) => r.secret === undefined || secretsLeft.has(r.secret));
   for (const campaign of [c.campaign, c.other]) {
     if (roleOf(a, v, campaign) === "dm") continue;
     const rows = b.reveals.filter((r) => r.campaign === campaign);
@@ -1271,9 +1366,17 @@ export function hiddenTwin(c: TwinCase, rand: Rand): SeedWorld {
     b.reveals = b.reveals.filter((r) => r !== dropped);
     for (const r of b.reveals) if (r.campaign === campaign) r.at = new Date(r.at.getTime() + 7_000 + Math.floor(rand() * 1_000));
     const ps = players(campaign);
+    const seqOf = (page: string) => Math.max(0, ...b.reveals.filter((r) => r.page === page).map((r) => r.seq)) + 1;
     for (const page of shuffled(rand, b.pages.filter((p) => p.campaign === campaign && p.owner === null)).slice(0, 2)) {
-      const seq = Math.max(0, ...b.reveals.filter((r) => r.page === page.id).map((r) => r.seq)) + 1;
-      b.reveals.push({ campaign, page: page.id, id: randomUUID(), from: "dms", fromReaders: [], to: "chosen", toReaders: ps.slice(0, 1), by: c.accounts.wren, seq, at: new Date(BASE + 90 * 60_000 + b.reveals.length * 1_009 + 7) });
+      b.reveals.push({ campaign, page: page.id, id: randomUUID(), from: "dms", fromReaders: [], to: "chosen", toReaders: ps.slice(0, 1), by: c.accounts.wren, seq: seqOf(page.id), at: new Date(BASE + 90 * 60_000 + b.reveals.length * 1_009 + 7) });
+    }
+    const sc = shuffled(rand, b.secrets.filter((x) => x.campaign === campaign))[0];
+    if (sc !== undefined) {
+      b.reveals.push({ campaign, page: sc.page, id: randomUUID(), item: "secret", secret: sc.id, from: "dms", fromReaders: [], to: "party", toReaders: [], by: c.accounts.wren, seq: seqOf(sc.page), at: new Date(BASE + 92 * 60_000 + b.reveals.length * 1_013 + 9) });
+    }
+    const page = shuffled(rand, b.pages.filter((p) => p.campaign === campaign && p.owner === null))[0];
+    if (page !== undefined) {
+      b.reveals.push({ campaign, page: page.id, id: randomUUID(), item: "title", from: "party", fromReaders: [], to: "dms", toReaders: [], by: c.accounts.wren, seq: seqOf(page.id), at: new Date(BASE + 94 * 60_000 + b.reveals.length * 1_017 + 13) });
     }
   }
   // A campaign's name reads as the account asking reads it, a preview's DM included.
@@ -1316,9 +1419,11 @@ export async function hiddenChange(c: TwinCase, b: SeedWorld, owner: pg.Pool, ra
   if (hidden.length === 0) return null;
   const page = pick(rand, hidden);
   const stays = (q: Partial<SeedPage>) => !readsPage(b, v, { ...page, ...q });
-  const kinds = ["title", "body", "trash", "cover", "secret", "truth", ...(page.owner === null ? ["audience"] : [])] as const;
+  const kinds = ["title", "body", "trash", "cover", "secret", "truth", "reveal", "stamp", ...(page.owner === null ? ["audience"] : [])] as const;
   const kind = pick(rand, kinds);
   if (kind === "truth") return hiddenTruth(c, b, owner, rand);
+  if (kind === "reveal") return hiddenReveal(c, b, owner, rand);
+  if (kind === "stamp") return hiddenStamp(c, b, owner, rand);
   if (kind === "secret") {
     // A secret the viewer cannot read rewritten with its time moved, or one added to a DM page they cannot read
     // (docs/design/m4-audiences.md, section 5.9), so its text is a canary from here on.
@@ -1454,6 +1559,64 @@ async function hiddenTruth(c: TwinCase, b: SeedWorld, owner: pg.Pool, rand: Rand
   return { campaign: tv.campaign, text: tv.part === "status" ? [] : truthTexts(tv.value), ids: [tv.id], readers: tv.readers.filter((r) => r !== accountOf(v)) };
 }
 
+/**
+ * A secret or a value only some read that the viewer cannot read, given
+ * another audience they cannot read either, with its history row beside
+ * it, as the audience route writes both (docs/design/m4-audiences.md,
+ * section 5.12), made in twin B alone as the owner. History reads only to
+ * a campaign's DMs, and a DM reads every item, so the row is one the
+ * viewer cannot read, and its ID, its time and the readers it names are
+ * canaries from here on.
+ */
+async function hiddenReveal(c: TwinCase, b: SeedWorld, owner: pg.Pool, rand: Rand): Promise<HiddenChange> {
+  const v = c.viewer.reader;
+  const nothing = { campaign: c.campaign, text: [], ids: [], readers: [] };
+  type Item = { kind: "secret"; row: SeedSecret } | { kind: "value"; row: SeedTrueValue };
+  const items: Item[] = [
+    ...(b.secrets ?? []).filter((sc) => !readsSecret(b, v, sc)).map((row) => ({ kind: "secret" as const, row })),
+    ...(b.trueValues ?? []).filter((tv) => !readsTrueValue(b, v, tv)).map((row) => ({ kind: "value" as const, row })),
+  ];
+  if (items.length === 0) return nothing;
+  const item = pick(rand, items);
+  const row = item.row;
+  const ps = b.members.filter((m) => m.campaign === row.campaign && m.role === "player").map((m) => m.account);
+  const options: Array<Pick<SeedSecret, "audience" | "readers">> = [{ audience: "dms", readers: [] }, { audience: "party", readers: [] }, ...ps.map((r) => ({ audience: "chosen" as const, readers: [r] }))];
+  const reads = (o: Pick<SeedSecret, "audience" | "readers">) => (item.kind === "secret" ? readsSecret(b, v, { ...item.row, ...o }) : readsTrueValue(b, v, { ...item.row, ...o }));
+  const kept = options.filter((o) => !reads(o) && (o.audience !== row.audience || o.readers.join() !== row.readers.join()));
+  if (kept.length === 0) return nothing;
+  const to = pick(rand, kept);
+  const seq = Math.max(0, ...b.reveals.filter((r) => r.page === row.page).map((r) => r.seq)) + 1;
+  const what = item.kind === "secret" ? { item: "secret" as const, secret: item.row.id } : item.row.part === "title" ? { item: "title" as const } : { item: "field" as const, key: item.row.part };
+  // A time apart from every seeded one, and from any a run's step can hold, since it sits in 2025.
+  const entry = { campaign: row.campaign, page: row.page, id: randomUUID(), ...what, from: row.audience, fromReaders: row.readers, to: to.audience, toReaders: to.readers, by: c.accounts.wren, seq, at: new Date(BASE + 130 * 60_000 + b.reveals.length * 1_031 + 17) };
+  Object.assign(row, to);
+  if (item.kind === "secret") await owner.query("update page_secrets set audience = $3, readers = $4 where page_id = $1 and id = $2", [row.page, item.row.id, to.audience, to.readers]);
+  else await owner.query("update page_true_values set audience = $3, readers = $4 where page_id = $1 and part = $2", [row.page, item.row.part, to.audience, to.readers]);
+  await owner.query(
+    `insert into reveals (campaign_id, page_id, id, item, secret_id, field_key, from_audience, from_readers, to_audience, to_readers, by_id, seq, at)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+    [entry.campaign, entry.page, entry.id, entry.item, entry.secret ?? null, entry.key ?? null, entry.from, entry.fromReaders, entry.to, entry.toReaders, entry.by, entry.seq, entry.at],
+  );
+  b.reveals.push(entry);
+  return { campaign: row.campaign, text: [], ids: [entry.id, entry.at.toISOString()], readers: [...entry.fromReaders, ...to.readers].filter((r) => r !== accountOf(v)) };
+}
+
+/**
+ * A deleted secret's stamp the viewer cannot read moved to a new time, as
+ * another deletion moves it (M4C2-SEC-05), made in twin B alone as the
+ * owner, so a page time that took it would part the twins' answers and its
+ * time is a canary from here on.
+ */
+async function hiddenStamp(c: TwinCase, b: SeedWorld, owner: pg.Pool, rand: Rand): Promise<HiddenChange> {
+  const v = c.viewer.reader;
+  const hidden = (b.stamps ?? []).filter((t) => !readsStamp(b, v, t));
+  if (hidden.length === 0) return { campaign: c.campaign, text: [], ids: [], readers: [] };
+  const t = pick(rand, hidden);
+  t.at = new Date(BASE + 1_395 * 60_000 + Math.floor(rand() * 50_000) * 2 + 1);
+  await owner.query("update secret_stamps set stamped_at = $3 where page_id = $1 and reader is not distinct from $2", [t.page, t.reader, t.at]);
+  return { campaign: t.campaign, text: [], ids: [t.at.toISOString()], readers: [] };
+}
+
 /** A true value's words as a canary holds them: a name, each name of a list, a field's text, or each pages field entry's text. */
 function truthTexts(value: unknown): string[] {
   if (typeof value === "string") return [value];
@@ -1533,6 +1696,8 @@ export function canariesFor(worlds: readonly SeedWorld[], reader: Reader): Canar
       ids.set(r.id, "a history row's ID");
       ids.set(r.at.toISOString(), "a history row's time");
     }
+    // A deleted secret's stamp shows only as its page's time, so its time is the canary (M4C2-SEC-05).
+    for (const t of w.stamps ?? []) if (!readsStamp(w, reader, t)) ids.set(t.at.toISOString(), "a deleted secret's stamp time");
     for (const c of w.campaigns) if (roleOf(w, actorOf(reader), c.id) === null) text.set(c.name, "the name of a campaign it is no member of");
     for (const i of w.images ?? []) {
       if (readsImage(w, reader, i)) continue;
@@ -2128,7 +2293,36 @@ export async function sweep(
     // The audience its asker read, as Who knows what sends it (D-261207-7): the page's own, then one no page can have.
     await run.call("POST /api/campaigns/:id/pages/:pageId/audience", path, writer(), { ...back, from: { kind: back.audience, readers: back.readers ?? [] } });
     await run.call("POST /api/campaigns/:id/pages/:pageId/audience", path, writer(), { audience: "party", from: { kind: "chosen", readers: [c.accounts.vale] } });
+    // Its items (section 5.12): its first secret, its real name and a value of a field, each revealed to the party,
+    // narrowed to chosen Players on the audience its asker read, back to its own on the one before, and the first once
+    // more on a stale read, so for a DM each change and its history row land alike in both twins and for anyone else
+    // each is refused alike. The page's first secret may be one only twin A holds, or one a save above deleted, which
+    // answers alike too, and on the first page a secret no page holds and a real name it may not hold.
+    const sc = (a.secrets ?? []).find((x) => x.page === id);
+    const truth = (a.trueValues ?? []).find((x) => x.page === id && x.part !== "title");
+    // A page the world gives no item reveals only on the first, so the run's writes stay within its devices.
+    if (!sc && !(a.trueValues ?? []).some((x) => x.page === id) && !firstReveal) return;
+    const items: Array<{ item: unknown; own: { audience: string; readers?: string[] } }> = [
+      ...(sc ? [{ item: { kind: "secret", id: sc.id }, own: ownOf(sc) }] : []),
+      { item: { kind: "title" }, own: ownOf((a.trueValues ?? []).find((x) => x.page === id && x.part === "title")) },
+      ...(truth ? [{ item: { kind: "field", key: truth.part }, own: ownOf(truth) }] : []),
+      ...(firstReveal ? [{ item: { kind: "secret", id: madeUp }, own: { audience: "dms" } }] : []),
+    ];
+    firstReveal = false;
+    for (const [k, { item, own }] of items.entries()) {
+      const steps = [
+        { audience: "party", item },
+        { audience: "chosen", readers: chosen, item, from: { kind: "party", readers: [] } },
+        { ...own, item, from: { kind: "chosen", readers: chosen } },
+        ...(k === 0 ? [{ audience: "party", item, from: { kind: "chosen", readers: [c.accounts.vale] } }] : []),
+      ];
+      for (const body of steps) itemOutcomes.push((await run.call("POST /api/campaigns/:id/pages/:pageId/audience", path, writer(), body)).a.statusCode);
+    }
   };
+  const itemOutcomes: number[] = [];
+  /** An item's audience as the route takes it back, or only you for one the world does not hold. */
+  const ownOf = (x: Pick<SeedSecret, "audience" | "readers"> | undefined) => (x === undefined ? { audience: "dms" } : x.audience === "chosen" ? { audience: "chosen", readers: x.readers } : { audience: x.audience });
+  let firstReveal = true;
 
   let device = 0;
   let writes = 0;
@@ -2403,6 +2597,9 @@ export async function sweep(
     namesBaseHeld(`${v.label}: the run's own names base was refused on the new page ${id}`, write);
   }
 
+  // A DM's reveals changed items, met stale reads and items no page holds, and no one else's changed any (section 5.12).
+  if (!narrow && v.reads.preview === undefined && roleOf(a, v.reader, C) === "dm") for (const status of [200, 404, 409]) assert.ok(itemOutcomes.includes(status), `${v.label}: a DM's reveals met ${status} (${[...new Set(itemOutcomes)].join(", ")})`);
+  else assert.ok(!itemOutcomes.includes(200), `${v.label}: no one but a DM revealed an item`);
   for (const [what, outcomes] of [["an alias", aliasOutcomes], ["a value only the DMs see", truthOutcomes]] as const) {
     if (v.reads.preview === undefined && roleOf(a, v.reader, C) === "dm") assert.ok(outcomes.includes(200), `${v.label}: a DM stored ${what} (${outcomes.join(", ")})`);
     else assert.ok(outcomes.length > 0 && !outcomes.includes(200), `${v.label}: no one but a DM stored ${what} (${outcomes.join(", ")})`);

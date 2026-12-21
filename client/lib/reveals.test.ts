@@ -1,0 +1,236 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { CampaignMember } from "#shared/campaigns.ts";
+import type { AudienceInput, HistoryChange, Page, PageAudience, RevealItem, TrueValuePart } from "#shared/pages.ts";
+import { ApiError } from "./api.ts";
+import { PageStore } from "./pageStore.ts";
+import { ItemReveals, itemKey, storeReveals, type RevealsDeps } from "./reveals.ts";
+
+/**
+ * Revealing an item and hiding it again on one page screen
+ * (docs/design/m4-audiences.md, section 5.12): each change names its item
+ * and the audience its screen showed as `from`, **Undo** builds on the
+ * audience the change answered, the page reads again after each change and
+ * after a refusal that says the screen is stale, an item's history lists
+ * its own changes alone, and opening another item ends the one before.
+ */
+
+const member = (accountId: string, displayName: string): CampaignMember => ({ accountId, displayName, role: "player", you: false });
+
+function harness(opts: { change?: (body: AudienceInput) => Promise<PageAudience>; history?: readonly HistoryChange[] } = {}) {
+  const sent: AudienceInput[] = [];
+  let reads = 0;
+  // What the screen shows of each item: it moves only when the page's read lands, which the test does by hand.
+  const shown = new Map<string, PageAudience>();
+  const deps: RevealsDeps = {
+    transport: {
+      change: (body) => {
+        sent.push(body);
+        return (opts.change ?? ((b) => Promise.resolve({ kind: b.audience, readers: (b.readers ?? []).map((id) => ({ id, displayName: id.toUpperCase() })) })))(body);
+      },
+      history: () => Promise.resolve(opts.history ?? []),
+      members: () => Promise.resolve([member("b", "Bree"), member("c", "Corin")]),
+    },
+    audience: (item) => shown.get(itemKey(item)) ?? { kind: "dms", readers: [] },
+    name: (item) => (item.kind === "secret" ? "This secret" : "The real name"),
+    read: () => void (reads += 1),
+    moved: () => undefined,
+    stands: () => true,
+    signedOut: () => undefined,
+    stale: "stale",
+  };
+  return { reveals: new ItemReveals(deps), sent, reads: () => reads, shown };
+}
+
+const secret: RevealItem = { kind: "secret", id: "s1" };
+
+test("a reveal names its item and the audience its screen showed, reads the page again, and Undo builds on what it answered", async () => {
+  const { reveals, sent, reads } = harness();
+  const sharing = reveals.open(secret);
+  // The picker reads the Players as it opens, before the DM picks.
+  await sharing.readPlayers();
+  assert.equal(await sharing.share({ kind: "chosen", readers: ["b"] }), true);
+  assert.deepEqual(sent[0], { audience: "chosen", readers: ["b"], item: secret, from: { kind: "dms", readers: [] } });
+  assert.equal(reads(), 1, "the page reads again for its secrets");
+  assert.deepEqual(sharing.snapshot().notice, { words: "Shared with Bree.", undo: { kind: "dms", readers: [] } });
+  // The page's read has not landed, so the screen still shows only you: Undo builds on the answer, not on that.
+  assert.equal(await sharing.undo(), true);
+  assert.deepEqual(sent[1], { audience: "dms", item: secret, from: { kind: "chosen", readers: ["b"] } });
+});
+
+test("a stale screen's refusal says so and reads the page again, and the item's history is its own", async () => {
+  const change = (item: HistoryChange["item"], extra: Partial<HistoryChange> = {}): HistoryChange => ({ id: `${item}${extra.secretId ?? extra.key ?? ""}`, item, at: "2026-12-06T21:41:00.000Z", by: "Ash", from: { kind: "dms", readers: [] }, to: { kind: "party", readers: [] }, ...extra });
+  const { reveals, reads } = harness({
+    change: () => Promise.reject(new ApiError(409, "audience_changed", null)),
+    history: [change("page"), change("secret", { secretId: "s1" }), change("secret", { secretId: "s2" }), change("title"), change("field", { key: "status" })],
+  });
+  const sharing = reveals.open(secret);
+  await sharing.readHistory();
+  assert.deepEqual(sharing.snapshot().history?.map((c) => c.id), ["secrets1"]);
+  assert.equal(await sharing.share({ kind: "party", readers: [] }), false);
+  assert.equal(sharing.snapshot().error, "stale");
+  assert.equal(reads(), 1);
+});
+
+test("opening another item ends the one before, and opening the same one again keeps its controller and clears its line, as the page's picker does", async () => {
+  const { reveals } = harness();
+  const first = reveals.open(secret);
+  await first.share({ kind: "party", readers: [] });
+  assert.equal(first.snapshot().notice?.words, "Shared with the party.");
+  assert.equal(reveals.open({ kind: "secret", id: "s1" }), first, "the same item keeps its controller");
+  assert.equal(first.snapshot().notice, null);
+  const title = reveals.open({ kind: "title" });
+  assert.notEqual(title, first);
+  assert.equal(await first.share({ kind: "dms", readers: [] }), false, "the ended controller takes no answer");
+  assert.equal(first.snapshot().notice, null, "and shows nothing more");
+  reveals.end();
+  assert.equal(await title.share({ kind: "party", readers: [] }), false, "an answer after the screen closed shows nothing");
+  assert.equal(itemKey({ kind: "field", key: "status" }), "field/status");
+});
+
+/**
+ * A DM's page whose Status only the DMs read at first, on a server that
+ * stores each reveal as its request arrives and answers each request with
+ * the server as it stood when the request went, held until the test lets
+ * it answer, as a slow connection does.
+ */
+function slowPage(opts: { trashed?: boolean } = {}) {
+  let audience: TrueValuePart["audience"] = "dms";
+  let retried = 0;
+  const out: Array<{ kind: "read" | "reveal"; answer: () => void; refuse: (error: unknown) => void }> = [];
+  const page = (): Page => ({
+    id: "8f8a3c1e-2b4d-4e6f-9a0b-1c2d3e4f5a6b",
+    type: "person",
+    title: "Mira Vell",
+    audience: { kind: "party", readers: [] },
+    fields: { status: "alive" },
+    values: { alias: null, fields: { status: "dead" }, parts: [{ part: "status", audience, readers: [] }], linkedFrom: 0 },
+    body: { type: "doc", content: [{ type: "paragraph" }] },
+    bodyRev: 1,
+    links: {},
+    labels: {},
+    updatedAt: "",
+    canEdit: true,
+    trashed: opts.trashed === true,
+    trash: null,
+    images: [],
+    cover: null,
+    secrets: [],
+  });
+  const store = new PageStore(
+    { role: "dm", archived: false },
+    {
+      transport: {
+        read: () => {
+          const now = page();
+          return new Promise((resolve, reject) => out.push({ kind: "read", answer: () => resolve(now), refuse: reject }));
+        },
+        write: () => Promise.reject(new Error("not asked")),
+        retype: () => Promise.reject(new Error("not asked")),
+        saveBody: () => Promise.reject(new Error("not asked")),
+      },
+      generation: () => 0,
+      schedule: () => () => undefined,
+      signedOut: () => undefined,
+      retry: () => void retried++,
+    },
+  );
+  const changes: AudienceInput[] = [];
+  const change = (body: AudienceInput): Promise<PageAudience> => {
+    changes.push(body);
+    return new Promise((resolve, reject) =>
+      out.push({
+        kind: "reveal",
+        answer: () => {
+          audience = body.audience;
+          resolve({ kind: body.audience, readers: [] });
+        },
+        refuse: reject,
+      }),
+    );
+  };
+  return { store, out, change, changes, shown: () => store.snapshot().server?.values?.parts[0]?.audience, retried: () => retried };
+}
+
+const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+const status: RevealItem = { kind: "field", key: "status" };
+
+test("a hide asked while the read after a reveal is out goes after that read, so once the hide is stored no read is out that would show the item revealed again (M4C3-ASTRA-12's rule)", async () => {
+  const s = slowPage();
+  s.out.shift()!.answer();
+  await settled();
+  const queued = storeReveals(s.store, s.change);
+  const shown: unknown[] = [s.shown()];
+  s.store.subscribe(() => {
+    const now = s.shown();
+    if (shown.at(-1) !== now) shown.push(now);
+  });
+  const revealed = queued.change({ audience: "party", item: status, from: { kind: "dms", readers: [] } });
+  await settled();
+  assert.deepEqual(s.out.map((o) => o.kind), ["reveal"]);
+  const before = s.store.snapshot().server;
+  s.out.shift()!.answer();
+  assert.deepEqual(await revealed, { kind: "party", readers: [] });
+  await settled();
+  // Only a page the store is given passes through its labels (M4C3-ASTRA-14), and the reveal's answer gives none.
+  assert.equal(s.store.snapshot().server, before, "the reveal's answer leaves the page as it was, its body and labels included");
+  queued.read();
+  await settled();
+  // The reveal is stored, and the read after it went with the server as the reveal left it, an answer slow to come.
+  assert.deepEqual(s.out.map((o) => o.kind), ["read"]);
+  // What is still out once the hide is stored: a read sent before it would answer after it with the item revealed.
+  let outWhenHidden: string[] | null = null;
+  const hide = queued.change({ audience: "dms", item: status, from: { kind: "party", readers: [] } }).then((answer) => {
+    outWhenHidden = s.out.map((o) => o.kind);
+    return answer;
+  });
+  await settled();
+  assert.deepEqual(s.out.map((o) => o.kind), ["read"], "the hide waits for the read out, which then can never answer after it");
+  s.out.shift()!.answer();
+  await settled();
+  assert.equal(s.shown(), "party", "the read shows the reveal while the hide waits");
+  assert.deepEqual(s.out.map((o) => o.kind), ["reveal"]);
+  s.out.shift()!.answer();
+  assert.deepEqual(await hide, { kind: "dms", readers: [] });
+  queued.read();
+  await settled();
+  s.out.shift()!.answer();
+  await settled();
+  assert.deepEqual(outWhenHidden, [], "no read sent before the hide is out once it is stored");
+  assert.equal(s.shown(), "dms");
+  assert.deepEqual(shown, ["dms", "party", "dms"], "the item shows its audiences in the order they were stored");
+  assert.equal(s.out.length, 0);
+  assert.equal(s.changes.length, 2);
+});
+
+test("a reveal in the page's queue settles with its own refusal, the queue goes on, the store asks for the campaign only through the reveal's control, and none is sent while the page cannot be written", async () => {
+  const s = slowPage();
+  s.out.shift()!.answer();
+  await settled();
+  const queued = storeReveals(s.store, s.change);
+  const refused = queued.change({ audience: "party", item: status, from: { kind: "dms", readers: [] } });
+  await settled();
+  s.out.shift()!.refuse(new ApiError(404, "not_found", null));
+  await assert.rejects(refused, (err: unknown) => err instanceof ApiError && err.code === "not_found");
+  await settled();
+  assert.equal(s.retried(), 0, "the reveal's control asks for the campaign itself");
+  // The store read the page again for a refusal that says it moved on, and goes on with the next ask.
+  while (s.out[0]?.kind === "read") {
+    s.out.shift()!.answer();
+    await settled();
+  }
+  const next = queued.change({ audience: "party", item: status, from: { kind: "dms", readers: [] } });
+  await settled();
+  assert.deepEqual(s.out.map((o) => o.kind), ["reveal"]);
+  s.out.shift()!.answer();
+  assert.deepEqual(await next, { kind: "party", readers: [] });
+
+  const trashed = slowPage({ trashed: true });
+  trashed.out.shift()!.answer();
+  await settled();
+  const none = storeReveals(trashed.store, trashed.change).change({ audience: "party", item: status, from: { kind: "dms", readers: [] } });
+  await assert.rejects(none, (err: unknown) => err instanceof ApiError && err.code === "page_in_trash");
+  await settled();
+  assert.equal(trashed.changes.length, 0, "no reveal is sent for a page in the trash");
+  assert.equal(trashed.out.length, 0);
+});

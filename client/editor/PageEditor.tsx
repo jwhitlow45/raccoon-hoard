@@ -55,7 +55,7 @@ import { SlashMenu, SlashStore } from "./slash.ts";
 import { SlashMenuView } from "./SlashMenuView.tsx";
 import { SecretFacts } from "./secretFacts.ts";
 import { secretExtension } from "./secretNode.tsx";
-import { addSecret, afterCursor, DeletedLinks, linkHandles, makeSecret, restoreSecret, roomForSecret, runDeleteSecret, SecretRules, type RemovedSecret, type Returned } from "./secrets.ts";
+import { addSecret, afterCursor, DeletedLinks, linkHandles, makeSecret, restoreSecret, roomForSecret, runDeleteSecret, SecretRules, showKept, type RemovedSecret, type Returned } from "./secrets.ts";
 
 /*
  * A page's body (docs/design/m3-pages.md, sections 5.4 and 5.5, Appendix
@@ -170,6 +170,8 @@ export type PageEditorProps = {
    * (docs/design/m4-audiences.md, section 5.7, D-261206-42).
    */
   formerDm?: () => void;
+  /** **Reveal…** on a secret, which opens the page screen's picker for it, or null where the reader changes no audience (section 5.12). */
+  revealSecret?: ((id: string) => void) | null;
 };
 
 /** Why text kept as an editor closed was not saved: the refusal of its last save, or the line it already showed, or words that say to reload. */
@@ -184,7 +186,7 @@ function copyHeld(pageId: string): boolean {
   return account !== null && readCopy(account, pageId) !== null;
 }
 
-export default function PageEditor({ page: latest, campaignId, canEdit, readOnly, narrow, store, read, saveBody, beforeClose, onStatus, campaignMoved, keepKey, copies = true, keep, calls, canCreate, audience, restore = null, trashLine, images = null, formerDm: toldFormerDm }: PageEditorProps) {
+export default function PageEditor({ page: latest, campaignId, canEdit, readOnly, narrow, store, read, saveBody, beforeClose, onStatus, campaignMoved, keepKey, copies = true, keep, calls, canCreate, audience, restore = null, trashLine, images = null, formerDm: toldFormerDm, revealSecret = null }: PageEditorProps) {
   // The sign-in this editor opened under: what it keeps is that sign-in's, and nothing of it outlives it (M3C-ASTRA-08).
   const [signIn] = useState(sessionGeneration);
   // The page's link map and the links made here, which every view of a link reads (section 5.7), and its previews (section 5.8).
@@ -209,6 +211,23 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   );
   useEffect(() => () => previews.end(), []);
   const [unlinked, setUnlinked] = useState<string[]>([]);
+  // The line a save that kept secrets this editor did not show leaves, until the editor closes (M4C2-SEC-06).
+  const [keptBack, setKeptBack] = useState<string | null>(null);
+  /**
+   * Reads the page again and puts back the secrets a save kept that the
+   * editor's document left out, from that read, with a line. A read that
+   * fails, or one that no longer holds them, changes nothing: the next
+   * save's answer names them again.
+   */
+  const showKeptSecrets = async (editor: Editor, kept: readonly string[]) => {
+    const fresh = await read();
+    if (fresh === null || !mounted.current || editor.isDestroyed) return;
+    const back = (fresh.secrets ?? []).filter((s) => kept.includes(s.id));
+    const tr = showKept(editor.state, back);
+    if (tr === null) return;
+    editor.view.dispatch(tr);
+    setKeptBack(SECRET_WORDS.keptBack(back.length));
+  };
   // The facts of the images the page shows, from its reads, its saves' answers and each upload's (docs/design/m4b-images.md, section 5.3).
   const [facts] = useState(() => new ImageFacts(latest.images));
   useEffect(() => facts.set(latest.images), [latest.images]);
@@ -584,6 +603,11 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
           linkView.setLabels(labels as Record<string, string>);
           queueMicrotask(() => storeLabels(surface, labels as Record<string, string>));
         }
+        // Stored secrets the save kept that this document left out, as another DM's secret behind Keep my version: the
+        // editor reads the page again and shows them where they stand, never deleting one by leaving it out
+        // (docs/design/m4-audiences.md, section 5.9, M4C2-SEC-06).
+        const kept = (answer as { kept?: unknown } | undefined)?.kept;
+        if (Array.isArray(kept) && kept.length > 0) void showKeptSecrets(surface, kept.filter((id): id is string => typeof id === "string"));
       },
       unlink: (handles) => {
         // A refused mention is never turned into text: its label is the server's, so the save waits until the DM removes
@@ -793,12 +817,12 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       session={mode === "edit" ? session : null}
       notice={notice}
       copyLine={copyLine}
-      lines={[...lines, ...unlinked]}
+      lines={[...lines, ...unlinked, ...(keptBack === null ? [] : [keptBack])]}
       kept={shownKept}
       links={barLinks}
       previews={previews}
       images={{ facts, calls: images, campaignId, budget: latest.audience.kind === "author" ? (accountId() ?? "") : "dms" }}
-      secrets={{ facts: secretFacts, deletes, writes: dmPage }}
+      secrets={{ facts: secretFacts, deletes, writes: dmPage, reveal: revealSecret }}
       type={latest.type}
       dropField={readOnlyCopy === null ? (key) => {
         copyRef.current?.dropKept(key);
@@ -967,7 +991,7 @@ type Deleted = { id: string; secret: RemovedSecret; targets: Map<string, LinkBac
  * section 5.9): their facts, the deletions every save names, and whether
  * the page holds secrets at all, a DM page, one with no owner.
  */
-type SurfaceSecrets = { facts: SecretFacts; deletes: SecretDeletes; writes: boolean };
+type SurfaceSecrets = { facts: SecretFacts; deletes: SecretDeletes; writes: boolean; reveal: ((id: string) => void) | null };
 
 /** The editor itself, made again with a new history whenever the page's body is loaded again. */
 function EditorSurface({
@@ -1195,7 +1219,7 @@ function EditorSurface({
       },
     };
   }, []);
-  const secretView = useMemo(() => secretExtension({ facts: secrets.facts, remove: (id) => secretSteps.remove(id) }), []);
+  const secretView = useMemo(() => secretExtension({ facts: secrets.facts, remove: (id) => secretSteps.remove(id), reveal: () => secretsRef.current.reveal }), []);
 
   const editor = useEditor(
     {

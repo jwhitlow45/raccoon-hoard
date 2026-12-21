@@ -1,7 +1,7 @@
 import { Component, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import type { Role } from "#shared/campaigns.ts";
 import type { PageImage } from "#shared/images.ts";
-import { keptFields, pageTitle, type LinkMap, type Page, type PageSecret } from "#shared/pages.ts";
+import { keptFields, pageTitle, type LinkMap, type Page, type PageSecret, type RevealItem } from "#shared/pages.ts";
 import { PAGE_TYPE_KEYS, PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
 import { Button } from "../components/Button.tsx";
 import { CampaignLoadingColumn } from "../components/CampaignHome.tsx";
@@ -15,6 +15,7 @@ import { CoverActions, CoverLine, HeaderCover, useCoverWide, useCovers } from ".
 import { PreviewAsMenu } from "../components/Preview.tsx";
 import { PropertiesPanel } from "../components/PropertiesPanel.tsx";
 import { AudienceControl, SharingNotice, useSharing } from "../components/Sharing.tsx";
+import { ItemChips, ItemNotice, RevealPicker, useItemReveals } from "../components/Reveals.tsx";
 import { useTrueValues } from "../components/TrueValues.tsx";
 import { AudienceChip } from "../components/AudienceChip.tsx";
 import { valueWords } from "../lib/valueWords.ts";
@@ -154,6 +155,16 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   const { sharing, state: shared } = useSharing({ campaignId, page, store, session, moved: retry });
   // A DM who writes the page sets its alias and the values only the DMs see (docs/design/m4-audiences.md, section 5.10).
   const { values, state: valuesState } = useTrueValues({ campaignId, page, store, session, moved: retry });
+  // A DM who writes the page reveals its secrets, its real name and its values and hides them again, each through the
+  // page's own picker (docs/design/m4-audiences.md, section 5.12).
+  const reveals = useItemReveals({ campaignId, page, store, session, moved: retry });
+  const [picking, setPicking] = useState(false);
+  const revealing = reveals !== null && !archived && !preview ? reveals : null;
+  const openReveal = (item: RevealItem) => {
+    if (revealing === null) return;
+    revealing.open(item);
+    setPicking(true);
+  };
   // A writer of the page sets, moves, describes and removes its cover from its header, and a tab that previews changes
   // nothing (docs/design/m4b-covers.md, sections 5.1 and 8).
   const { covers, state: coverState } = useCovers({ campaignId, page, store, session, uploads, moved: retry, writes: state !== null && editable(state) && !preview });
@@ -311,7 +322,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   };
   const mark = markOf(page.type, typeof page.fields.status === "string" ? page.fields.status : null);
   const status = statusWords(page.type, typeof page.fields.status === "string" ? page.fields.status : null);
-  const panel = <PropertiesPanel store={store} state={state} dmCount={dmCount} calls={calls} role={role} sharing={shared} values={archived || preview ? null : values} valuesState={valuesState} />;
+  const panel = <PropertiesPanel store={store} state={state} dmCount={dmCount} calls={calls} role={role} sharing={shared} values={archived || preview ? null : values} valuesState={valuesState} reveals={revealing} openReveal={openReveal} />;
   // A DM's menu holds **Preview as…** whatever else it holds, a page they read but cannot change now included. A preview has no menu.
   const dmMenu = role === "dm" && !preview;
   const previewAs = dmMenu ? <PreviewAsMenu campaignId={campaignId} chosen={() => setMenuOpen(false)} disabled={copying} /> : null;
@@ -409,7 +420,9 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
             </span>
           )}
           <AudienceControl page={page} sharing={archived ? null : sharing} state={shared} dmCount={dmCount} wide={wide} />
-          {page.values?.alias != null && <AudienceChip kind="party">{valueWords.playersSee(page.values.alias)}</AudienceChip>}
+          {/* While the party reads the real name too, the alias is no one's name, so the chip goes. */}
+          {page.values?.alias != null && page.values.parts.find((p) => p.part === "title")?.audience !== "party" && <AudienceChip kind="party">{valueWords.playersSee(page.values.alias)}</AudienceChip>}
+          <ItemChips page={page} />
           {/* The save status (section 5.5), read out as it changes. Its name says what it is without "Status", the field's label. */}
           <span role="status" aria-label="Autosave" style={{ marginLeft: "auto", display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: space(2), color: saveStatus?.tone === "warning" ? color.dangerText : color.textMuted }}>
             {/* The words wrap: the line for a device that keeps no copy is longer than a phone is wide. As a flex item they
@@ -420,6 +433,8 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
         </div>
         {/* An archived campaign's DM still reads the history, but no line with **Undo** shows there, as a share answered after the archive would leave one. */}
         <SharingNotice sharing={archived ? null : sharing} state={shared} />
+        <ItemNotice reveals={revealing} />
+        {picking && revealing !== null && <RevealPicker reveals={revealing} page={page} dmCount={dmCount} wide={wide} onClose={() => setPicking(false)} />}
         {formerDm && (
           <p role="status" style={{ margin: 0, lineHeight: leading.body, overflowWrap: "anywhere" }}>
             {SECRET_WORDS.formerDm}
@@ -464,6 +479,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
               trashLine={setEditorTrashLine}
               images={uploads}
               formerDm={() => setFormerDm(true)}
+              revealSecret={revealing === null ? null : (id) => openReveal({ kind: "secret", id })}
               keep={(entry, signIn) => {
                 if (preview) return;
                 // Asked as the editor closes, once its last saves are answered: the store says then whether the page is still there.

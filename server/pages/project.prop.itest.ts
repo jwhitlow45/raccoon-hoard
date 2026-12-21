@@ -22,12 +22,14 @@ import {
   type MatchAnswer,
   type MatchRow,
   type Page as PageAnswer,
+  type PageAudience,
   type PageCounts,
   type PageCover,
   type PageListRow,
   type PagePreview,
   type PageSort,
   type PageValues,
+  type RevealItem,
   type TrashRow,
 } from "#shared/pages.ts";
 import { PAGE_TYPE_KEYS, type PageType } from "#shared/pageTypes.ts";
@@ -38,7 +40,7 @@ import { FreeDisk } from "../disk.ts";
 import { EMPTY_BODY, insertAccount, insertImage, insertUse, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
 import { PIPELINE } from "../images/budget.ts";
 import { setProperties, type PageDeps } from "./pages.ts";
-import { projectAudience, projectCounts, projectImage, projectLinkedFrom, projectList, projectMatches, projectPage, projectPreview, projectProperties, projectTrash, type ListAnswer } from "./project.ts";
+import { projectAudience, projectCounts, projectImage, projectItemAudience, projectLinkedFrom, projectList, projectMatches, projectPage, projectPreview, projectProperties, projectTrash, type ListAnswer } from "./project.ts";
 
 /**
  * The projection against an independent visibility model
@@ -196,6 +198,11 @@ type TruthPart = "title" | "status" | "class" | "other_names" | "location";
  * place, its part, its value as stored, a real name as a string, its audience with its chosen Players, and its time.
  */
 type TruthModel = { id: string; page: number; part: TruthPart; value: FieldValue; audience: "dms" | "party" | "chosen"; readers: number[]; updatedAt: number };
+/**
+ * A deleted secret's stamp (M4C2-SEC-05): its DM page by place, its reader, a Player of the page's campaign or null
+ * for the DMs, and its time.
+ */
+type StampModel = { page: number; reader: number | null; at: number };
 type World = {
   campaigns: Array<{ id: string; roles: Array<Role | null>; archived: boolean }>;
   pages: PageModel[];
@@ -205,6 +212,7 @@ type World = {
   secrets: SecretModel[];
   orders: OrderModel[];
   truths: TruthModel[];
+  stamps: StampModel[];
 };
 /** How a link's own words came to be: its target's title, an Other name of it, a title it had before a retitle, or typed, a page link's. */
 type LabelKind = "title" | "name" | "stale" | "typed";
@@ -275,6 +283,8 @@ const worldShape = fc.record({
   // names. One for each link a world can make, 8, 6 and one in each of 4 secrets. An example may hold fewer, and a link
   // past its list is labeled with its target's title and names no other.
   words: fc.array(fc.record({ label: fc.constantFrom<LabelKind>("title", "name", "stale", "typed"), marked: fc.boolean(), marks: fc.nat({ max: 2 }) }), { minLength: 18, maxLength: 18 }),
+  // Each on a DM page by place, kept only where one is, once a page and reader, for the DMs or a Player of the campaign.
+  stamps: fc.array(fc.record({ page: fc.nat(), reader: fc.option(fc.nat({ max: ACCOUNTS - 1 }), { nil: null }), at: fc.nat({ max: 30 }) }), { maxLength: 3 }),
 });
 
 type Shape<A> = A extends fc.Arbitrary<infer T> ? T : never;
@@ -287,7 +297,7 @@ const changeShape = fc.record({
   account: fc.nat({ max: ACCOUNTS - 1 }),
   campaign: fc.nat({ max: 1 }),
   pick: fc.nat(),
-  what: fc.constantFrom("retitle", "trash", "untrash", "retype", "field", "delete", "add", "link", "share", "readers", "image", "use", "cover", "secret", "secretText", "secretImage", "order", "truth", "truthValue", "alias"),
+  what: fc.constantFrom("retitle", "trash", "untrash", "retype", "field", "delete", "add", "link", "share", "readers", "image", "use", "cover", "secret", "secretText", "secretImage", "order", "truth", "truthValue", "alias", "stamp"),
 });
 
 /** Seeds a world as the owner, in two new campaigns, and returns its model. */
@@ -432,7 +442,24 @@ async function seedWorld(shape: Shape<typeof worldShape>): Promise<World> {
     await insertModelOrder(campaigns, pages, order);
     orders.push(order);
   }
-  return { campaigns, pages, links, images, covers, secrets, orders, truths };
+  const stamps: StampModel[] = [];
+  for (const t of shape.stamps) {
+    const page = t.page % pages.length;
+    const p = pages[page]!;
+    if (p.owner !== null || (t.reader !== null && campaigns[p.campaign]!.roles[t.reader] !== "player") || stamps.some((x) => x.page === page && x.reader === t.reader)) continue;
+    const stamp: StampModel = { page, reader: t.reader, at: BASE + t.at * 1_000 };
+    await insertModelStamp(campaigns, pages, stamp);
+    stamps.push(stamp);
+  }
+  return { campaigns, pages, links, images, covers, secrets, orders, truths, stamps };
+}
+
+async function insertModelStamp(campaigns: World["campaigns"], pages: PageModel[], stamp: StampModel): Promise<void> {
+  const p = pages[stamp.page]!;
+  await owner.query(
+    "insert into secret_stamps (campaign_id, page_id, reader, stamped_at) values ($1, $2, $3, $4) on conflict on constraint secret_stamps_key do update set stamped_at = excluded.stamped_at",
+    [campaigns[p.campaign]!.id, p.id, stamp.reader === null ? null : accounts[stamp.reader], new Date(stamp.at)],
+  );
 }
 
 /**
@@ -801,9 +828,16 @@ function valuesOf(w: World, account: number, campaign: number, index: number): P
   };
 }
 
+/** A deleted secret's stamp: its page's R, then every stamp for a DM and a Player's own for that Player (M4C2-SEC-05). */
+function readsStamp(w: World, account: number, campaign: number, t: StampModel): boolean {
+  if (!readable(w, account, campaign, w.pages[t.page]!)) return false;
+  const role = roleOf(w, account, campaign);
+  return role === "dm" || (t.reader === account && role === "player");
+}
+
 /**
  * A page's last change for the account (section 5.3, M4-SEC-12): the newest of its own, its readable secrets', the
- * order changes between two secrets it reads and its readable true values'.
+ * order changes between two secrets it reads, its readable true values' and its readable deleted secrets' stamps.
  */
 function viewerUpdatedAt(w: World, account: number, campaign: number, page: PageModel): number {
   const index = w.pages.indexOf(page);
@@ -811,7 +845,8 @@ function viewerUpdatedAt(w: World, account: number, campaign: number, page: Page
   const secrets = w.secrets.filter((s) => s.page === index && readsSecret(w, account, campaign, s)).map((s) => s.updatedAt);
   const orders = w.orders.filter((o) => o.page === index && reads(o.first) && reads(o.second)).map((o) => o.changedAt);
   const truths = w.truths.filter((v) => v.page === index && readsTruth(w, account, campaign, v)).map((v) => v.updatedAt);
-  return Math.max(page.updatedAt, ...secrets, ...orders, ...truths);
+  const stamps = w.stamps.filter((t) => t.page === index && readsStamp(w, account, campaign, t)).map((t) => t.at);
+  return Math.max(page.updatedAt, ...secrets, ...orders, ...truths, ...stamps);
 }
 
 /** The secrets of a page the account reads, by index and order there. */
@@ -914,6 +949,22 @@ function pageOf(w: World, account: number, campaign: number, id: string): PageAn
     ...(values === undefined ? {} : { values }),
     ...(writable(w, account, campaign, p) ? { labels: labelsOf(w, account, campaign, i) } : {}),
   };
+}
+
+/**
+ * An item's audience as the audience route answers it (section 5.12): a secret's or a true value's the account reads,
+ * in the shape the page's answer gives a secret's, or null for one it cannot read or no page holds.
+ */
+function itemAudienceOf(w: World, account: number, campaign: number, pageId: string, item: RevealItem): PageAudience | null {
+  const index = w.pages.findIndex((p) => p.id === pageId);
+  const part =
+    item.kind === "secret"
+      ? w.secrets.find((x) => x.page === index && x.id === item.id && readsSecret(w, account, campaign, x))
+      : w.truths.find((v) => v.page === index && v.part === (item.kind === "title" ? "title" : item.kind === "field" ? item.key : "") && readsTruth(w, account, campaign, v));
+  if (part === undefined) return null;
+  if (roleOf(w, account, campaign) === "dm") return { kind: part.audience, readers: byName(part.readers).map((r) => ({ id: accounts[r]!, displayName: nameOf(r) })) };
+  if (part.audience === "chosen" && part.readers.includes(account)) return { kind: "chosen", you: true };
+  return { kind: "party" };
 }
 
 /** Accounts by display name, then by ID, as a DM reads chosen Players. */
@@ -1137,6 +1188,7 @@ function previewed(w: World, campaign: number): World {
     secrets: w.secrets,
     orders: w.orders,
     truths: w.truths,
+    stamps: w.stamps,
   };
 }
 
@@ -1162,10 +1214,25 @@ async function answers(w: World, account: number, campaign: number, cursors: str
           await setPreview(tx, preview === "party" ? "party" : accounts[preview]!);
           return fn(tx);
         });
+  // Every item of the pages asked for, a secret by its ID or a true value by its part, and a secret no page holds (section 5.12).
+  const items = ids.flatMap((pageId): Array<[string, RevealItem]> => {
+    const index = w.pages.findIndex((p) => p.id === pageId);
+    return [
+      ...w.secrets.filter((x) => x.page === index).map((x): [string, RevealItem] => [pageId, { kind: "secret", id: x.id }]),
+      ...w.truths.filter((v) => v.page === index).map((v): [string, RevealItem] => [pageId, v.part === "title" ? { kind: "title" } : { kind: "field", key: v.part }]),
+      [pageId, { kind: "secret", id: MADE_UP_IMAGE }],
+    ];
+  });
   const got = await read(async (tx) => {
     const id = w.campaigns[campaign]!.id;
     const pages: unknown[] = [];
     for (const pageId of ids) pages.push([await projectPage(tx, id, pageId), await projectProperties(tx, id, pageId), await projectAudience(tx, id, pageId)]);
+    // Only the items the account reads are listed, so an item added where it cannot read it leaves the list as it was.
+    const itemAudiences: Array<[string, PageAudience]> = [];
+    for (const [pageId, item] of items) {
+      const audience = await projectItemAudience(tx, id, pageId, item);
+      if (audience !== null) itemAudiences.push([`${pageId} ${JSON.stringify(item)}`, audience]);
+    }
     const counts = await projectCounts(tx, id);
     const listed: ListAnswer[] = [];
     for (const [type, sort, after] of lists) listed.push(await projectList(tx, id, { type, sort, after }));
@@ -1181,7 +1248,7 @@ async function answers(w: World, account: number, campaign: number, cursors: str
     }
     images.sort();
     const uses = (await tx.query<{ u: string }>("select page_id || ' ' || part || ' ' || asset_id as u from asset_uses")).rows.map((r) => r.u).sort();
-    return { pages, counts, lists: listed, matches, around, trash: await projectTrash(tx, id), images, uses };
+    return { pages, itemAudiences, counts, lists: listed, matches, around, trash: await projectTrash(tx, id), images, uses };
   });
   if (preview !== undefined) {
     w = previewed(w, campaign);
@@ -1193,6 +1260,10 @@ async function answers(w: World, account: number, campaign: number, cursors: str
       const properties = page && { id: page.id, type: page.type, title: page.title, fields: page.fields, updatedAt: page.updatedAt, ...(page.values === undefined ? {} : { values: page.values }) };
       // A writer's properties answer carries the labels with its map, as a read does (M4C3-OPUS-13).
       return [page, page && { properties, links: page.links, ...(page.labels === undefined ? {} : { labels: page.labels }) }, page && page.audience];
+    }),
+    itemAudiences: items.flatMap(([pageId, item]) => {
+      const audience = itemAudienceOf(w, account, campaign, pageId, item);
+      return audience === null ? [] : [[`${pageId} ${JSON.stringify(item)}`, audience]];
     }),
     counts: countsOf(w, account, campaign),
     lists: lists.map(([type, sort, after]) => listOf(w, account, campaign, type, sort, after)),
@@ -1414,6 +1485,21 @@ async function changeUnreadable(w: World, change: Shape<typeof changeShape>): Pr
     w.truths.push(truth);
     return true;
   }
+  if (change.what === "stamp") {
+    // A deleted secret's stamp the account cannot read moved past every other time, as a later deletion moves it, or one
+    // added for the DMs or another Player on a DM page, so a page time that took it would part from the model's.
+    const at = BASE + 100_000 + change.pick;
+    const unread = w.stamps.filter((t) => w.pages[t.page]!.campaign >= 0 && !readsStamp(w, change.account, change.campaign, t));
+    const dmPages = w.pages.flatMap((p, n) => (p.campaign === change.campaign && p.owner === null ? [n] : []));
+    const readers = [null, ...othersIn(change.campaign)];
+    const added = dmPages.flatMap((page) => readers.map((reader) => ({ page, reader, at }))).filter((t) => !w.stamps.some((x) => x.page === t.page && x.reader === t.reader) && !readsStamp(w, change.account, change.campaign, t));
+    const options = [...unread.map((t) => ({ ...t, at })), ...added];
+    const stamp = options[change.pick % Math.max(1, options.length)];
+    if (!stamp) return false;
+    w.stamps = [...w.stamps.filter((t) => !(t.page === stamp.page && t.reader === stamp.reader)), stamp];
+    await insertModelStamp(c, w.pages, stamp);
+    return true;
+  }
   if (change.what === "truthValue") {
     // A true value the account cannot read rewritten with its time raised, or its time alone raised, as a write of it raises its own time and never the page's.
     const unread = w.truths.filter((v) => w.pages[v.page]!.campaign >= 0 && !readsTruth(w, change.account, change.campaign, v));
@@ -1491,6 +1577,7 @@ async function changeUnreadable(w: World, change: Shape<typeof changeShape>): Pr
       w.secrets = w.secrets.filter((x) => x.page !== index);
       w.orders = w.orders.filter((o) => o.page !== index);
       w.truths = w.truths.filter((v) => v.page !== index);
+      w.stamps = w.stamps.filter((t) => t.page !== index);
       page.campaign = -1;
       return true;
     case "share":
@@ -1559,6 +1646,7 @@ const DELETE_THEN_CHANGE: Example = [
     covers: [],
     secrets: [],
     orders: [],
+    stamps: [],
     truths: [],
     mentions: [],
     words: [],
@@ -1596,6 +1684,7 @@ const LINKED_FROM_EXAMPLE: Example = [
     covers: [],
     secrets: [],
     orders: [],
+    stamps: [],
     truths: [],
     mentions: [],
     words: [],
@@ -1635,6 +1724,7 @@ const KEPT_EXAMPLE: Example = [
     covers: [],
     secrets: [],
     orders: [],
+    stamps: [],
     truths: [],
     mentions: [],
     words: [],
@@ -1673,6 +1763,7 @@ const TRASH_EXAMPLE: Example = [
     covers: [],
     secrets: [],
     orders: [],
+    stamps: [],
     truths: [],
     mentions: [],
     words: [],
@@ -1721,6 +1812,7 @@ const SHARED_EXAMPLE: Example = [
     covers: [],
     secrets: [],
     orders: [],
+    stamps: [],
     truths: [],
     mentions: [],
     words: [],
@@ -1787,6 +1879,7 @@ const COVER_EXAMPLE: Example = [
     ],
     secrets: [],
     orders: [],
+    stamps: [],
     truths: [],
     mentions: [],
     words: [],
@@ -1806,8 +1899,9 @@ const COVER_EXAMPLE: Example = [
  * Secrets (docs/design/m4-audiences.md, section 5.9): on the party page, one only the DMs read, one the party reads and
  * one chosen for Player 1, at one index, with an order change between the party's and Player 1's and a link and an
  * image inside Player 1's, and one on the DMs' page, the newest of all. Every role reads its own, and its page time
- * moves only for what it reads. Then a secret, a rewrite, an image and an order change where Player 2 or the Viewer
- * cannot read them.
+ * moves only for what it reads, the party page's by deleted secrets' stamps too: the DMs' and Player 1's, newer than
+ * every secret there. Then a secret, a rewrite, an image, an order change and a stamp where Player 2 or the Viewer
+ * cannot read them (M4C2-SEC-05).
  */
 const SECRETS_EXAMPLE: Example = [
   {
@@ -1833,6 +1927,10 @@ const SECRETS_EXAMPLE: Example = [
     truths: [],
     mentions: [],
     words: [],
+    stamps: [
+      { page: 0, reader: null, at: 24 },
+      { page: 0, reader: 1, at: 22 },
+    ],
   },
   [0],
   [
@@ -1840,6 +1938,8 @@ const SECRETS_EXAMPLE: Example = [
     { account: 2, campaign: 0, pick: 1, what: "secretText" },
     { account: 3, campaign: 0, pick: 0, what: "secretImage" },
     { account: 2, campaign: 0, pick: 0, what: "order" },
+    { account: 2, campaign: 0, pick: 0, what: "stamp" },
+    { account: 3, campaign: 0, pick: 1, what: "stamp" },
   ],
   [],
 ];
@@ -1884,6 +1984,7 @@ const NAMES_EXAMPLE: Example = [
       { page: 1, audience: "chosen", readers: [false, true, false, false, false], at: 0, updatedAt: 11, link: 2, image: null },
     ],
     orders: [],
+    stamps: [],
     mentions: [],
     truths: [
       { page: 0, part: "title", name: "ca", names: ["c"], status: "alive", audience: "chosen", readers: [false, true, false, false, false], updatedAt: 25 },

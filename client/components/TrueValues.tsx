@@ -8,6 +8,7 @@ import type { ScreenSession } from "../lib/pageSession.ts";
 import { signedOut } from "../lib/session.ts";
 import { color, leading, space } from "../lib/theme.ts";
 import { FieldDraft, storeWrites, TITLE_PART, TrueValues, type TrueValuesState } from "../lib/trueValues.ts";
+import { partWords } from "../lib/revealWords.ts";
 import { valueWords } from "../lib/valueWords.ts";
 import { Button } from "./Button.tsx";
 import { fieldStyle } from "./Field.tsx";
@@ -183,7 +184,8 @@ export function OnlyYouPages({
   store: PageStore;
   links: { calls: LinkCalls; canCreate: boolean; audience: Audience };
 }) {
-  const held = page.values?.parts.some((p) => p.part === field.key) === true;
+  const part = page.values?.parts.find((p) => p.part === field.key);
+  const held = part !== undefined;
   const stored = held ? page.fields[field.key] : undefined;
   const [adding, setAdding] = useState(false);
   useEffect(() => {
@@ -207,7 +209,7 @@ export function OnlyYouPages({
   const id = `only-${field.key}`;
   const error = state?.error?.part === field.key ? state.error.words : null;
   // Its own name in each control's label, "Change Location, only you", apart from the page-wide value's beside it.
-  const named = { ...field, label: `${field.label}, ${valueWords.onlyYou.toLowerCase()}` };
+  const named = { ...field, label: `${field.label}, ${part === undefined ? valueWords.onlyYou.toLowerCase() : partWords(part)}` };
   return (
     <div style={{ ...column, width: "100%" }}>
       <label htmlFor={writes && adding ? id : undefined} style={{ fontSize: 14, color: color.textMuted, whiteSpace: "nowrap" }}>
@@ -243,7 +245,8 @@ export function OnlyYouPages({
  * page, or **Add a value only you see** while it has none.
  */
 export function OnlyYouValue({ field, page, values, state }: { field: TypeField; page: Page; values: TrueValues | null; state: TrueValuesState | null }) {
-  const held = page.values?.parts.some((p) => p.part === field.key) === true;
+  const part = page.values?.parts.find((p) => p.part === field.key);
+  const held = part !== undefined;
   const stored = held ? page.fields[field.key] : undefined;
   const [adding, setAdding] = useState(false);
   // The DM's typing stays through a read that lands meanwhile, the one after their own write included (M4C3-ASTRA-02).
@@ -261,7 +264,7 @@ export function OnlyYouValue({ field, page, values, state }: { field: TypeField;
     if (held) setAdding(false);
   }, [held]);
   if (values === null || state === null) {
-    return held && stored !== undefined ? <p style={line}>{`${valueWords.onlyYou}: ${shown(field, stored)}`}</p> : null;
+    return held && stored !== undefined ? <p style={line}>{`${part.audience === "dms" ? valueWords.onlyYou : partWords(part)}: ${shown(field, stored)}`}</p> : null;
   }
   const error = state.error?.part === field.key ? state.error.words : null;
   if (!held && !adding) {
@@ -303,10 +306,12 @@ export function OnlyYouValue({ field, page, values, state }: { field: TypeField;
     write(value);
   };
   const id = `only-${field.key}`;
+  // Named for who reads it, "Status, only you" or after a reveal "Status, shared with Bree" (section 5.12).
+  const whom = part === undefined ? valueWords.onlyYou.toLowerCase() : partWords(part);
   return (
     <div style={{ ...column, width: "100%" }}>
-      <label htmlFor={id} style={{ fontSize: 14, color: color.textMuted, whiteSpace: "nowrap" }}>
-        {`${field.label}, ${valueWords.onlyYou.toLowerCase()}`}
+      <label htmlFor={id} style={{ fontSize: 14, color: color.textMuted, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: "100%" }}>
+        {`${field.label}, ${whom}`}
       </label>
       <div style={row}>
         {field.kind === "choice" ? (
@@ -348,7 +353,7 @@ export function OnlyYouValue({ field, page, values, state }: { field: TypeField;
           />
         )}
         {held && (
-          <Button disabled={state.busy} onClick={() => write(null)} aria-label={`${valueWords.remove} ${field.label}, ${valueWords.onlyYou.toLowerCase()}`}>
+          <Button disabled={state.busy} onClick={() => write(null)} aria-label={`${valueWords.remove} ${field.label}, ${whom}`}>
             {valueWords.remove}
           </Button>
         )}

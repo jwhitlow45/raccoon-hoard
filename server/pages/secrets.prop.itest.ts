@@ -135,7 +135,7 @@ test("random saves of two tabs with secrets keep every stored secret until delet
       };
       for (const step of steps) {
         if (step.kind === "audience") {
-          // As commit 4's route would change it: no time, place or anchor moves.
+          // As the audience route changes it: no time, place or anchor moves.
           const ids = [...model].sort();
           const id = ids[step.pick % Math.max(1, ids.length)];
           if (id !== undefined) await owner.query("update page_secrets set audience = $2, readers = $3 where page_id = $1 and id = $4", [page, step.to, step.to === "chosen" ? [player] : [], id]);
@@ -235,7 +235,7 @@ function mentionsIn(block: Node): string[] {
 async function invariants(campaign: string, page: string, model: ReadonlySet<string>): Promise<void> {
   const p = (await owner.query<{ body: BodyJson; body_ydoc: Buffer | null; ok: boolean }>("select body, body_ydoc, text_bytes = hoard_page_bytes(id) as ok from pages where id = $1", [page])).rows[0]!;
   assert.equal(p.ok, true, "text_bytes counts the page");
-  const secrets = (await owner.query<{ id: string; at: number; place: number; anchor: Buffer; body: BodyJson }>("select id, at, place, anchor, body from page_secrets where page_id = $1 order by at, place", [page])).rows;
+  const secrets = (await owner.query<{ id: string; at: number; place: number; anchor: Buffer; body: BodyJson; audience: string; readers: string[] }>("select id, at, place, anchor, body, audience, readers from page_secrets where page_id = $1 order by at, place", [page])).rows;
   assert.deepEqual(new Set(secrets.map((s) => s.id)), model, "a secret goes only through deleted");
   const blocks = (p.body.content ?? []).length;
   const places = new Set(secrets.map((s) => `${s.at} ${s.place}`));
@@ -256,11 +256,18 @@ async function invariants(campaign: string, page: string, model: ReadonlySet<str
     secrets.map((s) => [s.id, s.at, s.place]),
   );
   // Links and uses follow the source that holds them: a handle the public body holds is the public body's, and one held by
-  // secrets alone is the first of them's in document order.
+  // secrets alone is the one with the widest audience's, the party's before a chosen Player's before only you, the
+  // first in document order of one audience (server/audiences/ranks.ts).
   const source = new Map<string, string | null>();
   const images = new Set<string>();
   const ordered = whole.content as Node[];
-  for (const block of [...ordered.filter((b) => b.type !== "secret"), ...ordered.filter((b) => b.type === "secret")]) {
+  const rankOf = (block: Node) => {
+    const s = secrets.find((x) => x.id === block.attrs!.id);
+    const kind = s?.audience === "party" ? 1 : s?.audience === "chosen" ? 2 : 3;
+    return `${kind}:${String(999 - (s?.readers.length ?? 0)).padStart(3, "0")}:${[...(s?.readers ?? [])].sort().join(",")}`;
+  };
+  const bySecretRank = ordered.filter((b) => b.type === "secret").sort((a, b) => (rankOf(a) < rankOf(b) ? -1 : rankOf(a) > rankOf(b) ? 1 : 0));
+  for (const block of [...ordered.filter((b) => b.type !== "secret"), ...bySecretRank]) {
     const own = block.type === "secret" ? (block.attrs!.id as string) : null;
     for (const handle of mentionsIn(block)) if (!source.has(handle)) source.set(handle, own);
     const stack: Node[] = [block];

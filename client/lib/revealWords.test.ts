@@ -1,0 +1,68 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { Page, PageSecret, TrueValuePart } from "#shared/pages.ts";
+import { itemAudience, itemChips, itemName, notYetWords, partWords, revealHeading } from "./revealWords.ts";
+
+/**
+ * The words of revealing a page's items (docs/design/m4-audiences.md,
+ * section 5.12, Appendix C): the chips that count them by audience, the
+ * picker's heading, the line for a Player who cannot read the page yet,
+ * and a value's row.
+ */
+
+const bree = { id: "b", displayName: "Bree" };
+const corin = { id: "c", displayName: "Corin" };
+const secret = (id: string, audience: PageSecret["audience"], readers: PageSecret["readers"] = []): PageSecret => ({ id, at: 0, body: {}, updatedAt: "", ...(audience === undefined ? {} : { audience, readers }) });
+const part = (name: string, audience: TrueValuePart["audience"], readers: TrueValuePart["readers"] = []): TrueValuePart => ({ part: name, audience, readers });
+
+function page(secrets: PageSecret[], parts: TrueValuePart[] | null): Pick<Page, "secrets" | "values" | "type"> {
+  return { type: "person", secrets, ...(parts === null ? {} : { values: { alias: "The Harbormaster", fields: {}, parts, linkedFrom: 0 } }) };
+}
+
+test("the chips count each kind by audience, only you first, as Appendix C writes them", () => {
+  assert.deepEqual(
+    itemChips(page([secret("a", "dms"), secret("b", "dms"), secret("c", "chosen", [bree]), secret("d", "party")], [part("title", "dms"), part("status", "dms")])).map((c) => [c.look, c.words]),
+    [
+      ["only", "2 secrets only you see"],
+      ["only", "Real name only you see"],
+      ["only", "1 value only you see"],
+      ["chosen", "1 shared with Bree"],
+      ["party", "1 secret the party sees"],
+    ],
+  );
+  assert.deepEqual(
+    itemChips(page([secret("a", "chosen", [bree, corin]), secret("b", "chosen", [corin, bree])], [part("title", "chosen", [bree]), part("status", "party"), part("location", "party")])).map((c) => c.words),
+    ["Real name shared with Bree", "2 shared with Bree and Corin", "2 values the party sees"],
+  );
+  // A reader's answer names no item's audience, so a reader's page shows no chip.
+  assert.deepEqual(itemChips(page([secret("a", undefined)], null)), []);
+});
+
+test("the picker names each item, and says who cannot read the page yet", () => {
+  assert.equal(revealHeading({ kind: "secret", id: "a" }, { type: "person" }), "Reveal this secret");
+  assert.equal(revealHeading({ kind: "title" }, { type: "person" }), "Reveal the real name");
+  assert.equal(revealHeading({ kind: "field", key: "status" }, { type: "person" }), "Reveal Status");
+  assert.equal(itemName({ kind: "field", key: "location" }, { type: "person" }), "Location");
+  const names = new Map([
+    ["b", "Bree"],
+    ["c", "Corin"],
+  ]);
+  assert.equal(notYetWords({ kind: "dms", readers: [] }, { kind: "chosen", readers: ["b"] }, names), "Bree can't read this page yet, so Bree sees this once you share the page.");
+  assert.equal(notYetWords({ kind: "chosen", readers: [corin] }, { kind: "chosen", readers: ["b", "c"] }, names), "Bree can't read this page yet, so Bree sees this once you share the page.");
+  assert.equal(notYetWords({ kind: "dms", readers: [] }, { kind: "chosen", readers: ["b", "c"] }, names), "Bree and Corin can't read this page yet, so they see this once you share the page.");
+  assert.equal(notYetWords({ kind: "party", readers: [] }, { kind: "chosen", readers: ["b"] }, names), null);
+  assert.equal(notYetWords({ kind: "chosen", readers: [bree] }, { kind: "chosen", readers: ["b"] }, names), null);
+  assert.match(notYetWords({ kind: "chosen", readers: [bree] }, { kind: "party", readers: [] }, names) ?? "", /^Not every player can read this page yet/);
+  assert.equal(notYetWords({ kind: "party", readers: [] }, { kind: "party", readers: [] }, names), null);
+});
+
+test("a value's row names who reads it, and an item's audience comes from the DM's answer", () => {
+  assert.equal(partWords(part("status", "dms")), "only you");
+  assert.equal(partWords(part("status", "chosen", [bree])), "shared with Bree");
+  assert.equal(partWords(part("status", "party")), "the party sees it");
+  const p = page([secret("a", "chosen", [bree])], [part("title", "party")]);
+  assert.deepEqual(itemAudience(p, { kind: "secret", id: "a" }), { kind: "chosen", readers: [bree] });
+  assert.deepEqual(itemAudience(p, { kind: "title" }), { kind: "party", readers: [] });
+  assert.equal(itemAudience(p, { kind: "field", key: "status" }), null, "a value removed since has no audience");
+  assert.equal(itemAudience(p, { kind: "secret", id: "gone" }), null);
+});

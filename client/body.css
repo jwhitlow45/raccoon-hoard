@@ -240,12 +240,37 @@
   white-space: normal;
 }
 
-/* A secret's blocks stand apart as a body's do, inside its frame or, for a reader of the party's, with none
-   (docs/design/m4-audiences.md, section 5.9). The editor holds them in the element TipTap gives a node view's
-   content, and the read-only body right in the secret's own. */
-:is(.hoard-editor, .hoard-body) .hoard-secret [data-node-view-content-react] > * + *,
+/* A framed secret's blocks stand apart inside its frame (docs/design/m4-audiences.md, section 5.9). The editor holds
+   them in the element TipTap gives a node view's content, and the read-only body in an element of its own. */
+:is(.hoard-editor, .hoard-body) .hoard-secret:not(.hoard-secret-plain) [data-node-view-content-react] > * + *,
 :is(.hoard-editor, .hoard-body) .hoard-secret-content > * + *,
-:is(.hoard-editor, .hoard-body) .hoard-secret > * + * {
+:is(.hoard-editor, .hoard-body) .hoard-secret:not(.hoard-secret-plain) > * + * {
+  margin-top: 0.75em;
+}
+
+/* A secret its reader reads as the party does is ordinary text (D-261206-21), so it lays out exactly as its blocks
+   would with no secret around them (M4C2-SEC-03): its wrappers, the read-only body's, TipTap's and the node view's
+   content, take no space of their own and margins pass through them, and each block takes the space a block of the
+   body takes at its place. That space is at no specificity of its own, so a heading's, a paragraph's, a list's and a
+   rule's own margins win inside as they do in the body, and a page that starts with such a secret, or a frame just
+   before it, sets its first block's as the body's first block, or the block after a frame, has it. */
+.hoard-body > .hoard-secret-plain,
+.hoard-editor > .node-secret > .hoard-secret-plain,
+.hoard-editor .hoard-secret-plain > [data-node-view-content-react] {
+  margin-top: 0;
+}
+
+:where(.hoard-body > .hoard-secret-plain, .hoard-editor .hoard-secret-plain > [data-node-view-content-react]) > * {
+  margin-top: 0.75em;
+}
+
+.hoard-body > .hoard-secret-plain:first-child > :first-child,
+.hoard-editor > .node-secret:first-child > .hoard-secret-plain > [data-node-view-content-react] > :first-child {
+  margin-top: 0;
+}
+
+.hoard-body > .hoard-secret:not(.hoard-secret-plain) + .hoard-secret-plain > :first-child,
+.hoard-editor > .node-secret:has(> .hoard-secret:not(.hoard-secret-plain)) + .node-secret > .hoard-secret-plain > [data-node-view-content-react] > :first-child {
   margin-top: 0.75em;
 }
 
@@ -280,7 +305,7 @@
   margin-top: 0;
 }
 
-.hoard-editor > * + .node-secret > .hoard-secret {
+.hoard-editor > * + .node-secret > .hoard-secret:not(.hoard-secret-plain) {
   margin-top: 0.75em;
 }
 

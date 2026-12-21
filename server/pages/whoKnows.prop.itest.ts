@@ -10,7 +10,7 @@ import { changeAudience } from "../audiences/audiences.ts";
 import type { SlowLimits } from "../auth/ratelimit.ts";
 import { withScope } from "../campaigns/scope.ts";
 import { FreeDisk } from "../disk.ts";
-import { insertAccount, insertImage, insertPage, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
+import { insertAccount, insertImage, insertPage, insertSecret, insertTrueValue, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
 import type { PageDeps } from "./pages.ts";
 import { projectWhoKnows } from "./project.ts";
 
@@ -24,13 +24,18 @@ import { projectWhoKnows } from "./project.ts";
  * changing role, pages moved to the trash and back, and the oldest kept
  * change of a page trimmed as the trims would. Every list, each current
  * Player's and the party's, read through `projectWhoKnows()` as the DM
- * under the policies, must equal the model's. Its invariants:
+ * under the policies, must equal the model's. Since milestone 4c each page
+ * holds a secret, a real name and a Status only some read, which reveals
+ * and hides through the same writer change, and a step deletes a page's
+ * Status, so its entry goes while its history stays (section 5.12). Its
+ * invariants:
  *
  * - **Reads now** is exactly the DM pages outside the trash whose current audience is the party's, or chosen Players' naming the member, whatever history holds, so a page read now is never missing (D-261206-39).
  * - **Its date** is the newest kept change that let the member read the page when the one before did not, unless a kept change since took it away, else none, "Shared before the history kept".
  * - **No longer reads** is exactly the other DM pages a kept change let the member read on either side, each dated by the newest such change, hidden when that change took it away.
  * - **The party's changes count for every Player**, those who joined after them and those who left and came back included.
- * - **The order** is what they read now, then what they no longer read, each newest first, then by page ID, and each entry's audience is the page's own.
+ * - **The order** is what they read now, then what they no longer read, each newest first, then by the entry's key, and each entry's audience is its own, the page's or the item's.
+ * - **An item** is read now exactly while its page and its own audience both let the member read it, dated by its own changes, and listed as no longer read only while its page holds it and the member reads the page or a kept change of the page let them.
  * - **Each entry's cover** is its page's, as the DM reads it, set, moved and removed among the steps (docs/design/m4b-covers.md, section 12's Projection row).
  */
 
@@ -39,8 +44,11 @@ const ACCOUNTS = 6;
 const PAGES = 4;
 type Role = "dm" | "player" | "viewer";
 type Side = { kind: "dms" | "party" | "chosen"; readers: number[] };
-type ModelPage = { id: string; audience: Side; trashed: boolean; cover: ListCover | null };
-type ModelChange = { page: string; seq: number; from: Side; to: Side };
+type ItemKind = "page" | "secret" | "title" | "field";
+type ModelItem = { kind: Exclude<ItemKind, "page">; key: string; audience: Side };
+type ModelPage = { id: string; audience: Side; trashed: boolean; cover: ListCover | null; items: ModelItem[] };
+type ModelChange = { page: string; item: ItemKind; key: string; seq: number; from: Side; to: Side };
+const ITEMS = ["page", "secret", "title", "field"] as const;
 
 let db: Awaited<ReturnType<typeof scratchDatabase>>;
 let owner: pg.Pool;
@@ -72,7 +80,12 @@ const DEPS: PageDeps = {
 const roleShape = fc.option(fc.constantFrom<Role>("dm", "player", "viewer"), { nil: null });
 
 const stepShape = fc.oneof(
-  { weight: 5, arbitrary: fc.record({ kind: fc.constant("share" as const), page: fc.nat({ max: PAGES - 1 }), to: fc.constantFrom<Side["kind"]>("dms", "party", "chosen"), mask: fc.nat({ max: (1 << ACCOUNTS) - 1 }) }) },
+  {
+    weight: 7,
+    arbitrary: fc.record({ kind: fc.constant("share" as const), page: fc.nat({ max: PAGES - 1 }), item: fc.constantFrom(...ITEMS), to: fc.constantFrom<Side["kind"]>("dms", "party", "chosen"), mask: fc.nat({ max: (1 << ACCOUNTS) - 1 }) }),
+  },
+  // A page's Status only some read deleted, its history kept, as Remove does.
+  { weight: 1, arbitrary: fc.record({ kind: fc.constant("unvalue" as const), page: fc.nat({ max: PAGES - 1 }) }) },
   { weight: 2, arbitrary: fc.record({ kind: fc.constant("role" as const), account: fc.integer({ min: 1, max: ACCOUNTS - 1 }), role: roleShape }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("trash" as const), page: fc.nat({ max: PAGES - 1 }) }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("trim" as const), page: fc.nat({ max: PAGES - 1 }) }) },
@@ -89,36 +102,57 @@ function lets(side: Side, who: number | "party"): boolean {
 const same = (a: Side, b: Side) => a.kind === b.kind && a.readers.join() === b.readers.join();
 
 /** What the model expects of one entry, without its time, which the database's clock wrote. */
-type Expected = { pageId: string; reads: boolean; trashed: boolean; audience: Side; change: { page: string; seq: number; hidden: boolean; via: string } | null; cover: ListCover | null };
+type Expected = {
+  entry: string;
+  item: ItemKind;
+  key: string;
+  pageId: string;
+  reads: boolean;
+  trashed: boolean;
+  audience: Side;
+  change: { page: string; seq: number; hidden: boolean; via: string } | null;
+  cover: ListCover | null;
+};
+
+/** An entry's key, as `after` sends it back: the page's ID, or the page's ID with its item. */
+const entryKey = (page: string, item: ItemKind, key: string) => (item === "page" ? page : `${page}/${item}/${key}`);
 
 /** The model's list for one member: walked change by change, newest first, rather than the statement's maxima. */
 function modelList(pages: readonly ModelPage[], history: readonly ModelChange[], who: number | "party"): Expected[] {
   const out: Expected[] = [];
   for (const p of pages) {
-    const kept = history.filter((c) => c.page === p.id && (lets(c.from, who) || lets(c.to, who))).sort((a, b) => b.seq - a.seq);
-    const reads = !p.trashed && lets(p.audience, who);
-    let dating: ModelChange | null = null;
-    if (reads) {
-      for (const c of kept) {
-        if (lets(c.from, who) && !lets(c.to, who)) break;
-        if (lets(c.to, who) && !lets(c.from, who)) {
-          dating = c;
-          break;
+    const pageReads = !p.trashed && lets(p.audience, who);
+    const pageKept = history.some((c) => c.page === p.id && c.item === "page" && (lets(c.from, who) || lets(c.to, who)));
+    for (const it of [{ kind: "page" as const, key: "", audience: p.audience }, ...p.items]) {
+      const kept = history.filter((c) => c.page === p.id && c.item === it.kind && c.key === it.key && (lets(c.from, who) || lets(c.to, who))).sort((a, b) => b.seq - a.seq);
+      const reads = pageReads && lets(it.audience, who);
+      let dating: ModelChange | null = null;
+      if (reads) {
+        for (const c of kept) {
+          if (lets(c.from, who) && !lets(c.to, who)) break;
+          if (lets(c.to, who) && !lets(c.from, who)) {
+            dating = c;
+            break;
+          }
         }
+      } else {
+        // An item someone was shown on a page they never read is not theirs to remember.
+        if (kept.length === 0 || (it.kind !== "page" && !pageReads && !pageKept)) continue;
+        dating = kept[0]!;
       }
-    } else {
-      if (kept.length === 0) continue;
-      dating = kept[0]!;
+      const hidden = dating !== null && lets(dating.from, who) && !lets(dating.to, who);
+      out.push({
+        entry: entryKey(p.id, it.kind, it.key),
+        item: it.kind,
+        key: it.key,
+        pageId: p.id,
+        reads,
+        trashed: p.trashed,
+        audience: it.audience,
+        change: dating === null ? null : { page: dating.page, seq: dating.seq, hidden, via: hidden ? dating.from.kind : dating.to.kind },
+        cover: p.cover,
+      });
     }
-    const hidden = dating !== null && lets(dating.from, who) && !lets(dating.to, who);
-    out.push({
-      pageId: p.id,
-      reads,
-      trashed: p.trashed,
-      audience: p.audience,
-      change: dating === null ? null : { page: dating.page, seq: dating.seq, hidden, via: hidden ? dating.from.kind : dating.to.kind },
-      cover: p.cover,
-    });
   }
   return out;
 }
@@ -131,7 +165,20 @@ test("every Player's list and the party's equal the model's, through shares, hid
       await owner.query("insert into campaigns (id, name, created_by) values ($1, 'Who knows campaign', $2)", [campaign, accounts[0]]);
       for (const [i, role] of roles.entries()) if (role) await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, $3)", [campaign, accounts[i], role]);
       const pages: ModelPage[] = [];
-      for (let i = 0; i < PAGES; i++) pages.push({ id: await insertPage(owner, { campaign, textBytes: 0 }), audience: { kind: "dms", readers: [] }, trashed: false, cover: null });
+      for (let i = 0; i < PAGES; i++) {
+        const id = await insertPage(owner, { campaign, textBytes: 0 });
+        // Each page's secret, real name and Status only the DMs read to start, as every new item is.
+        const secret = await insertSecret(owner, { campaign, page: id });
+        await insertTrueValue(owner, { campaign, page: id, part: "title", value: `Real name ${i}` });
+        await insertTrueValue(owner, { campaign, page: id, part: "status", value: "dead" });
+        const dms = (): Side => ({ kind: "dms", readers: [] });
+        const items: ModelItem[] = [
+          { kind: "secret", key: secret, audience: dms() },
+          { kind: "title", key: "", audience: dms() },
+          { kind: "field", key: "status", audience: dms() },
+        ];
+        pages.push({ id, audience: dms(), trashed: false, cover: null, items });
+      }
       // Two images of the DMs' budget, each its own size, for the covers the steps set.
       const images = [
         { id: await insertImage(owner, { campaign, createdBy: accounts[0], width: 640, height: 480 }), width: 640, height: 480 },
@@ -149,16 +196,25 @@ test("every Player's list and the party's equal the model's, through shares, hid
           const page = pages[step.page]!;
           const players = roles.flatMap((r, i) => (r === "player" && step.mask & (1 << i) ? [i] : []));
           if (step.to === "chosen" && players.length === 0) continue;
+          const target = step.item === "page" ? null : page.items.find((it) => it.kind === step.item);
+          if (target === undefined) continue;
+          const was = target === null ? page.audience : target.audience;
           const to: Side = { kind: step.to, readers: step.to === "chosen" ? players : [] };
           const ids = to.readers.map((i) => accounts[i]!);
-          const changed = await withScope(app, dm, (tx) => changeAudience(tx, DEPS, dm, page.id, { audience: to.kind, readers: ids }));
+          const item = target === null ? { kind: "page" as const } : target.kind === "secret" ? { kind: "secret" as const, id: target.key } : target.kind === "title" ? { kind: "title" as const } : { kind: "field" as const, key: target.key };
+          const changed = await withScope(app, dm, (tx) => changeAudience(tx, DEPS, dm, page.id, { audience: to.kind, readers: ids, item }));
           // The model keeps readers in account order and the database in ID order, so compare as sets.
-          assert.equal(changed === null, same({ ...page.audience, readers: [...page.audience.readers].sort() }, { ...to, readers: [...to.readers].sort() }));
+          assert.equal(changed === null, same({ ...was, readers: [...was.readers].sort() }, { ...to, readers: [...to.readers].sort() }));
           if (changed === null) continue;
           // One past the page's highest kept, as the route numbers it, so a page whose every change was trimmed starts again at 1.
           const seq = Math.max(0, ...history.filter((c) => c.page === page.id).map((c) => c.seq)) + 1;
-          history.push({ page: page.id, seq, from: page.audience, to });
-          page.audience = to;
+          history.push({ page: page.id, item: step.item, key: target === null ? "" : target.key, seq, from: was, to });
+          if (target === null) page.audience = to;
+          else target.audience = to;
+        } else if (step.kind === "unvalue") {
+          const page = pages[step.page]!;
+          await owner.query("delete from page_true_values where page_id = $1 and part = 'status'", [page.id]);
+          page.items = page.items.filter((it) => it.kind !== "field");
         } else if (step.kind === "role") {
           const was = roles[step.account];
           if (step.role === null) await owner.query("delete from campaign_members where campaign_id = $1 and account_id = $2", [campaign, accounts[step.account]]);
@@ -166,10 +222,14 @@ test("every Player's list and the party's equal the model's, through shares, hid
           roles[step.account] = step.role;
           // A member who stops being a Player leaves every reader list, with no history, and an emptied list falls back to only you (D-261206-3).
           if (was === "player" && step.role !== "player") {
+            const forget = (side: Side): Side => {
+              if (side.kind !== "chosen") return side;
+              const readers = side.readers.filter((r) => r !== step.account);
+              return readers.length === 0 ? { kind: "dms", readers: [] } : { kind: "chosen", readers };
+            };
             for (const p of pages) {
-              if (p.audience.kind !== "chosen") continue;
-              const readers = p.audience.readers.filter((r) => r !== step.account);
-              p.audience = readers.length === 0 ? { kind: "dms", readers: [] } : { kind: "chosen", readers };
+              p.audience = forget(p.audience);
+              for (const it of p.items) it.audience = forget(it.audience);
             }
           }
         } else if (step.kind === "cover") {
@@ -194,11 +254,16 @@ test("every Player's list and the party's equal the model's, through shares, hid
       }
 
       // The model's history and pages are the database's, so what follows compares the lists alone.
-      const stored = (await owner.query<{ page_id: string; seq: number; from_audience: string; from_readers: string[]; to_audience: string; to_readers: string[]; at: Date }>("select page_id, seq, from_audience, from_readers, to_audience, to_readers, at from reveals where campaign_id = $1", [campaign])).rows;
+      const stored = (
+        await owner.query<{ page_id: string; item: string; key: string; seq: number; from_audience: string; from_readers: string[]; to_audience: string; to_readers: string[]; at: Date }>(
+          "select page_id, item, coalesce(secret_id::text, field_key, '') as key, seq, from_audience, from_readers, to_audience, to_readers, at from reveals where campaign_id = $1",
+          [campaign],
+        )
+      ).rows;
       const ids = (side: Side) => side.readers.map((i) => accounts[i]!).sort();
       assert.deepEqual(
-        stored.map((r) => [r.page_id, r.seq, r.from_audience, r.from_readers, r.to_audience, r.to_readers]).sort(),
-        history.map((c) => [c.page, c.seq, c.from.kind, ids(c.from), c.to.kind, ids(c.to)]).sort(),
+        stored.map((r) => JSON.stringify([r.page_id, r.item, r.key, r.seq, r.from_audience, r.from_readers, r.to_audience, r.to_readers])).sort(),
+        history.map((c) => JSON.stringify([c.page, c.item, c.key, c.seq, c.from.kind, ids(c.from), c.to.kind, ids(c.to)])).sort(),
       );
       for (const p of pages) {
         const row = (await owner.query<{ audience: string; readers: string[] }>("select audience, readers from pages where id = $1", [p.id])).rows[0]!;
@@ -213,11 +278,24 @@ test("every Player's list and the party's equal the model's, through shares, hid
         assert.equal(got.after, null);
         const expected = modelList(pages, history, who)
           .map((e) => ({ ...e, at: e.change === null ? null : at.get(`${e.change.page} ${e.change.seq}`)! }))
-          .sort((a, b) => (a.reads !== b.reads ? (a.reads ? -1 : 1) : (b.at?.getTime() ?? -Infinity) - (a.at?.getTime() ?? -Infinity) || (a.pageId < b.pageId ? -1 : 1)));
-        const shape = (e: KnowsEntry) => ({ pageId: e.pageId, reads: e.reads, trashed: e.trashed, audience: { kind: e.audience.kind, readers: (e.audience.readers ?? []).map((r) => r.id).sort() }, change: e.change, cover: e.cover });
+          .sort((a, b) => (a.reads !== b.reads ? (a.reads ? -1 : 1) : (b.at?.getTime() ?? -Infinity) - (a.at?.getTime() ?? -Infinity) || (a.entry < b.entry ? -1 : 1)));
+        const shape = (e: KnowsEntry) => ({
+          entry: e.entry,
+          item: e.item,
+          key: e.secretId ?? e.key ?? "",
+          pageId: e.pageId,
+          reads: e.reads,
+          trashed: e.trashed,
+          audience: { kind: e.audience.kind, readers: (e.audience.readers ?? []).map((r) => r.id).sort() },
+          change: e.change,
+          cover: e.cover,
+        });
         assert.deepEqual(
           got.entries.map(shape),
           expected.map((e) => ({
+            entry: e.entry,
+            item: e.item,
+            key: e.key,
             pageId: e.pageId,
             reads: e.reads,
             trashed: e.trashed,

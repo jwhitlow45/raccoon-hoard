@@ -1,5 +1,5 @@
 import type { CampaignMember } from "#shared/campaigns.ts";
-import type { AudienceIds, AudienceInput, HistoryChange, Page, PageAudience } from "#shared/pages.ts";
+import type { AudienceIds, AudienceInput, HistoryChange, Page, PageAudience, RevealItem } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
 import { AUDIENCE_WORDS, audienceChangedWords, doneWords, pickedGoneWords, undoneWords, type Names } from "./audienceWords.ts";
 import { pageReadWords, pageRefusal } from "./pageWords.ts";
@@ -12,7 +12,10 @@ import { pageReadWords, pageRefusal } from "./pageWords.ts";
  * page's history, read again after each change, and the campaign's
  * Players for the picker. Only a DM uses it: one who writes the page to
  * change its audience, and any DM to read its history. The server decides
- * every change again under its lock.
+ * every change again under its lock. Since milestone 4c the same
+ * controller reveals a secret, a real name or a field's value and hides
+ * it again (section 5.12, `item`), sending the audience its screen showed
+ * as `from`, so a stale screen never widens an item further than the DM saw.
  */
 
 /** What the screen shows of sharing. */
@@ -60,6 +63,15 @@ export type SharingDeps = {
    * hold.
    */
   known?: () => Names;
+  /**
+   * The item a change is of, absent for the page itself (section 5.12). An
+   * item's change sends the audience the screen showed as `from`, and **Undo**
+   * the one its change answered, so a screen older than the item is refused
+   * with `409 audience_changed` rather than widen it further than the DM saw.
+   */
+  item?: RevealItem;
+  /** Words for `409 audience_changed`, in place of **Who knows what**'s, with what the screen does then. */
+  stale?: { words: () => string; then: () => void };
 };
 
 /**
@@ -111,6 +123,8 @@ export class Sharing {
   /** Raised by each history read, so only the newest answer shows. */
   #historyAsk = 0;
   #ended = false;
+  /** The audience the last change answered, which **Undo** of an item sends as `from`, since the screen's read of it may not have landed. */
+  #answered: PageAudience | null = null;
 
   constructor(deps: SharingDeps) {
     this.#deps = deps;
@@ -182,14 +196,14 @@ export class Sharing {
     if (this.#state.busy || before === null) return false;
     const from = idsOf(before);
     const names = this.#names(before);
-    return this.#send(to, () => ({ words: doneWords(from, to, names), undo: from }));
+    return this.#send(to, () => ({ words: doneWords(from, to, names), undo: from }), before);
   }
 
   /** **Undo**: sends the audience before the last change, as a change of its own, with its own history row. */
   async undo(): Promise<boolean> {
     const back = this.#state.notice?.undo;
     if (this.#state.busy || back === undefined || back === null) return false;
-    return this.#send(back, () => ({ words: undoneWords(this.#deps.title()), undo: null }));
+    return this.#send(back, () => ({ words: undoneWords(this.#deps.title()), undo: null }), this.#answered ?? this.#deps.audience());
   }
 
   /** Each account's name the line may need: the screen's own, then the Players' and the page's readers'. */
@@ -197,12 +211,16 @@ export class Sharing {
     return new Map([...(this.#deps.known?.() ?? []), ...namesFrom(audience, this.#state.players)]);
   }
 
-  async #send(to: AudienceIds, notice: () => { words: string; undo: AudienceIds | null }): Promise<boolean> {
+  async #send(to: AudienceIds, notice: () => { words: string; undo: AudienceIds | null }, shown: PageAudience | null): Promise<boolean> {
     const names = this.#names(this.#deps.audience());
     this.#set({ busy: true, error: null });
     try {
-      const audience = await this.#deps.transport.change(bodyOf(to));
+      const item = this.#deps.item;
+      // An item's change says which audience its screen showed, so the server refuses one built on a stale screen.
+      const body: AudienceInput = item === undefined || item.kind === "page" ? bodyOf(to) : { ...bodyOf(to), item, ...(shown === null ? {} : { from: { kind: shown.kind, readers: [...idsOf(shown).readers] } }) };
+      const audience = await this.#deps.transport.change(body);
       if (!this.#stands()) return false;
+      this.#answered = audience;
       const words = notice();
       this.#deps.changed(audience);
       this.#set({ busy: false, notice: words });
@@ -213,6 +231,7 @@ export class Sharing {
       this.#set({ busy: false, error: this.#refusal(err, names) });
       if (err instanceof ApiError && err.code === "no_session") this.#deps.signedOut();
       else if (err instanceof ApiError && err.code === "readers_changed") void this.readPlayers();
+      else if (err instanceof ApiError && err.code === "audience_changed") this.#deps.stale?.then();
       else if (err instanceof ApiError && MOVED.includes(err.code ?? "")) this.#deps.moved();
       return false;
     }
@@ -224,7 +243,7 @@ export class Sharing {
       return pickedGoneWords(ids, names);
     }
     if (err instanceof ApiError && err.code === "read_only") return AUDIENCE_WORDS.readOnly;
-    if (err instanceof ApiError && err.code === "audience_changed") return audienceChangedWords(this.#deps.title());
+    if (err instanceof ApiError && err.code === "audience_changed") return this.#deps.stale?.words() ?? audienceChangedWords(this.#deps.title());
     return pageRefusal(err, { change: true });
   }
 }

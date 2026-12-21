@@ -1,6 +1,6 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import type { Role } from "#shared/campaigns.ts";
-import { pageWideFields, type FieldValue } from "#shared/pages.ts";
+import { pageWideFields, type FieldValue, type RevealItem } from "#shared/pages.ts";
 import { PAGE_TYPES, type Field as TypeField } from "#shared/pageTypes.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
 import { linkedFromHeading } from "../lib/linkWords.ts";
@@ -19,7 +19,9 @@ import { Icon } from "./Icon.tsx";
 import { LinkedFrom } from "./LinkedFrom.tsx";
 import { PagesField } from "./PagesField.tsx";
 import { WhoSeesThis } from "./Sharing.tsx";
+import { ValueReveal } from "./Reveals.tsx";
 import { AliasControl, OnlyYouPages, OnlyYouValue, takesOnlyYou } from "./TrueValues.tsx";
+import type { ItemReveals } from "../lib/reveals.ts";
 
 /**
  * The properties panel (docs/design/m3-pages.md, sections 5.3 and 8,
@@ -37,7 +39,30 @@ import { AliasControl, OnlyYouPages, OnlyYouValue, takesOnlyYou } from "./TrueVa
  * 4c a DM who writes the page its alias, and each field the value only
  * the DMs see (section 5.10, client/components/TrueValues.tsx).
  */
-export function PropertiesPanel({ store, state, dmCount, calls, role, sharing, values = null, valuesState = null }: { store: PageStore; state: PageState; dmCount: number; calls: LinkCalls; role: Role; sharing: SharingState | null; values?: TrueValues | null; valuesState?: TrueValuesState | null }) {
+export function PropertiesPanel({
+  store,
+  state,
+  dmCount,
+  calls,
+  role,
+  sharing,
+  values = null,
+  valuesState = null,
+  reveals = null,
+  openReveal = () => undefined,
+}: {
+  store: PageStore;
+  state: PageState;
+  dmCount: number;
+  calls: LinkCalls;
+  role: Role;
+  sharing: SharingState | null;
+  values?: TrueValues | null;
+  valuesState?: TrueValuesState | null;
+  /** The page's reveals, for a DM who writes it, else null (docs/design/m4-audiences.md, section 5.12). */
+  reveals?: ItemReveals | null;
+  openReveal?: (item: RevealItem) => void;
+}) {
   const [linkedTitle, setLinkedTitle] = useState(linkedFromHeading(null));
   const page = state.server;
   if (page === null) return null;
@@ -73,6 +98,7 @@ export function PropertiesPanel({ store, state, dmCount, calls, role, sharing, v
                   ) : (
                     <OnlyYouValue field={f} page={page} values={canEdit ? values : null} state={canEdit ? valuesState : null} />
                   ))}
+                {onlyYou && canEdit && reveals !== null && <ValueReveal item={{ kind: "field", key: f.key }} page={page} reveals={reveals} open={openReveal} />}
               </div>
             ))
           )}
@@ -88,6 +114,7 @@ export function PropertiesPanel({ store, state, dmCount, calls, role, sharing, v
       <Group title="Who sees this">
         <WhoSeesThis page={page} words={whoSeesWords(page.audience, dmCount)} state={sharing} />
         {canEdit && values !== null && valuesState !== null && <AliasControl page={page} values={values} state={valuesState} />}
+        {canEdit && reveals !== null && page.values?.alias != null && <ValueReveal item={{ kind: "title" }} page={page} reveals={reveals} open={openReveal} />}
         {!(canEdit && values !== null) && page.values?.alias != null && <p style={muted}>{valueWords.playersSee(page.values.alias)}</p>}
       </Group>
       <Group title={linkedTitle}>

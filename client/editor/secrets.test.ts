@@ -12,7 +12,7 @@ import { pastePlugin, withinBounds } from "./plugins.ts";
 import { SecretFacts } from "./secretFacts.ts";
 import { history, isHistoryTransaction, redo, redoDepth, undo, undoDepth } from "@tiptap/pm/history";
 import { Fragment } from "@tiptap/pm/model";
-import { addSecret, afterCursor, canMakeSecret, DeletedLinks, DELETES_SECRET, deleteSecret, keepsSecrets, linkHandles, makeSecret, renewLinks, renewReturnedSecrets, restoreSecret, roomForSecret, secretRulesPlugin, secretsIn, touchedBlocks, type Returned } from "./secrets.ts";
+import { addSecret, afterCursor, canMakeSecret, DeletedLinks, DELETES_SECRET, deleteSecret, keepsSecrets, linkHandles, makeSecret, renewLinks, renewReturnedSecrets, restoreSecret, roomForSecret, secretRulesPlugin, secretsIn, showKept, touchedBlocks, type Returned } from "./secrets.ts";
 import type { Transaction } from "@tiptap/pm/state";
 
 /*
@@ -545,4 +545,22 @@ test("a secret history brings back after its deletion was stored and another sec
   // A handle the page's map still names takes its target from there, and one neither knows stays dead.
   const live = new DeletedLinks<string>();
   assert.deepEqual(live.targets({ ids: new Map([[S1, NEW]]), renewed: new Map([[H1, "new-1"], [H2, "new-2"]]) }, (old) => (old === H2 ? PB : null)), [["new-2", PB]]);
+});
+
+test("a save's kept secrets come back at their index among the public blocks, after the secrets there, outside the history, and never twice (M4C2-SEC-06)", () => {
+  const S3 = "33333333-3333-4333-8333-333333333333";
+  const s = EditorState.create({ doc: doc(p("a"), secret(S1, p("one")), p("b"), p("c")), plugins: [history(), secretRulesPlugin()] });
+  const tr = showKept(s, [
+    { id: S2, at: 1, body: { type: "doc", content: [p("two")] } },
+    { id: S3, at: 3, body: { type: "doc", content: [p("three")] } },
+    { id: S1, at: 0, body: { type: "doc", content: [p("held already")] } },
+  ])!;
+  assert.equal(tr.getMeta("addToHistory"), false);
+  const after = s.apply(tr);
+  assert.deepEqual(
+    after.doc.toJSON().content.map((n: { type: string; attrs?: { id: string } }) => (n.type === "secret" ? n.attrs!.id : n.type)),
+    ["paragraph", S1, S2, "paragraph", "paragraph", S3],
+  );
+  assert.equal(undoDepth(after), 0, "nothing for Ctrl+Z to take away");
+  assert.equal(showKept(after, [{ id: S2, at: 1, body: { type: "doc", content: [p("two")] } }]), null, "a secret the document holds is never added twice");
 });

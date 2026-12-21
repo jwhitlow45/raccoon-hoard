@@ -470,6 +470,22 @@ create table if not exists secret_order_changes (
   foreign key (campaign_id, page_id) references pages (campaign_id, id) on delete cascade
 );
 
+-- When a secret that **Delete secret** took was last read, kept for those who read it, so a reader of a deleted secret
+-- sees the page changed and no one else does (docs/design/m4-audiences.md, section 5.3, M4C2-SEC-05). One row a page
+-- for the DMs, `reader` null, and one for each Player a deleted secret shared with them by name was read by, each
+-- moved to their newest such deletion. A deleted secret the party read moves the page's own time instead, since every
+-- reader of the page read it. A page holds one row for its DMs and one for each Player at most, each counted 64 bytes,
+-- and a Player leaves every row with their reader list (hoard_forget_reader()).
+create table if not exists secret_stamps (
+  campaign_id uuid not null,
+  page_id uuid not null,
+  reader uuid,                             -- a Player who read the secret by name, or null for the DMs
+  stamped_at timestamptz not null default now(),
+  constraint secret_stamps_key unique nulls not distinct (page_id, reader),
+  foreign key (campaign_id, page_id) references pages (campaign_id, id) on delete cascade
+);
+create index if not exists secret_stamps_readers on secret_stamps (campaign_id, reader) where reader is not null;
+
 -- A link inside a secret, or in a true value's pages field, is a link row of the page with its source item set, so the
 -- row, its target and its sentence are read under that item's audience (section 1, Links). A label is the server's
 -- text for a mention's or a pages field entry's row (D-261206-46), and null for a page link's. Every save and every
@@ -916,8 +932,8 @@ create or replace function hoard_page_cap_lock(c uuid, owner uuid) returns bigin
 -- row's sentence with 256 bytes for the row and its index entries, and 128 bytes for each use of an image,
 -- its body's and its cover's, and a cover's description's bytes too (docs/design/m4b-images.md, section 1,
 -- D-261208-107, docs/design/m4b-covers.md, section 1). Since milestone 4c also its body's Yjs state, each
--- secret's body, each true value's value, 64 bytes for each order change, and each link row's sentence marks
--- and label, a detached row's included, since hiding a name can grow a label alone (docs/design/m4-audiences.md,
+-- secret's body, each true value's value, 64 bytes for each order change and each deleted secret's stamp
+-- (M4C2-SEC-05), and each link row's sentence marks and label, a detached row's included, since hiding a name can grow a label alone (docs/design/m4-audiences.md,
 -- section 1, M4D-ASTRA-17, M4-SEC-16). Only a write counts them, for a page its writer reads whole, since a
 -- reader who is not O of a page reads only some of its link rows, and every DM reads a DM page's secrets and
 -- true values.
@@ -931,7 +947,8 @@ create or replace function hoard_page_bytes(page uuid) returns int language sql 
                            where u.page_id = p.id), 0)
               + coalesce((select sum(octet_length(s.body::text)) from public.page_secrets s where s.page_id = p.id), 0)
               + coalesce((select sum(octet_length(v.value::text)) from public.page_true_values v where v.page_id = p.id), 0)
-              + coalesce((select 64 * count(*) from public.secret_order_changes o where o.page_id = p.id), 0))::int
+              + coalesce((select 64 * count(*) from public.secret_order_changes o where o.page_id = p.id), 0)
+              + coalesce((select 64 * count(*) from public.secret_stamps t where t.page_id = p.id), 0))::int
           from public.pages p where p.id = page $$;
 -- Moves a page's change of counted bytes into its writers' row, in the writer's transaction, except in the
 -- cascade of an account's or a campaign's deletion, which deletes that row (D-261202-29). The app's role may
@@ -1194,7 +1211,7 @@ drop trigger if exists secret_deleting on page_secrets;
 create trigger secret_deleting before delete on page_secrets for each row execute function hoard_lock_history();
 
 -- Takes a Player who leaves, is removed or stops being a Player out of every reader list in the campaign, its
--- pages', secrets' and true values' alike, an emptied list falling back to only you (D-261206-3, and
+-- pages', secrets' and true values' alike, and deletes their deleted secrets' stamps, an emptied list falling back to only you (D-261206-3, and
 -- docs/design/m4-audiences.md, section 2, for milestone 4c). A list is never put back, so a rejoin starts in none. It
 -- writes no history and no updated_at. It runs as the owner, so it refuses any table but campaign_members, and
 -- the app's role may not execute it. It acts only while the campaign exists, as hoard_keep_a_dm() and
@@ -1227,6 +1244,7 @@ begin
          audience = case when audience = 'chosen' and cardinality(array_remove(readers, old.account_id)) = 0
                          then 'dms' else audience end
    where campaign_id = old.campaign_id and cardinality(readers) > 0 and old.account_id = any(readers);
+  delete from public.secret_stamps where campaign_id = old.campaign_id and reader = old.account_id;
   return null;
 end $$;
 drop trigger if exists campaign_member_forgotten on campaign_members;
@@ -1394,6 +1412,44 @@ drop policy if exists order_changes_delete on secret_order_changes;
 create policy order_changes_delete on secret_order_changes for delete
   using (campaign_id = (select hoard_campaign_id())
          and exists (select 1 from pages p where p.campaign_id = secret_order_changes.campaign_id and p.id = secret_order_changes.page_id
+                       and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+                       and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
+                         or p.owner_id = (select hoard_account_id()))));
+
+-- A deleted secret's stamp reads under its page's R to the readers it was kept for, as a preview reads it as the
+-- viewer it names: a Player's to that Player alone, and every stamp to a DM, who read every deleted secret and whose
+-- own row is never older than a Player's, so hoard_page_bytes() counts them all for a DM writer (M4C2-SEC-05). It is
+-- written as a secret is.
+alter table secret_stamps enable row level security;
+drop policy if exists stamps_read on secret_stamps;
+create policy stamps_read on secret_stamps for select using (
+  campaign_id = (select hoard_campaign_id())
+  and exists (select 1 from pages p where p.campaign_id = secret_stamps.campaign_id and p.id = secret_stamps.page_id)
+  and ((select hoard_viewer_role()) = 'dm'
+    or (reader is not null and (select hoard_viewer_role()) = 'player' and (select hoard_viewer_id()) = reader)));
+drop policy if exists stamps_make on secret_stamps;
+create policy stamps_make on secret_stamps for insert with check (
+  campaign_id = (select hoard_campaign_id())
+  and exists (select 1 from pages p where p.campaign_id = secret_stamps.campaign_id and p.id = secret_stamps.page_id
+                and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+                and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
+                  or p.owner_id = (select hoard_account_id()))));
+drop policy if exists stamps_change on secret_stamps;
+create policy stamps_change on secret_stamps for update
+  using (campaign_id = (select hoard_campaign_id())
+         and exists (select 1 from pages p where p.campaign_id = secret_stamps.campaign_id and p.id = secret_stamps.page_id
+                       and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+                       and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
+                         or p.owner_id = (select hoard_account_id()))))
+  with check (campaign_id = (select hoard_campaign_id())
+              and exists (select 1 from pages p where p.campaign_id = secret_stamps.campaign_id and p.id = secret_stamps.page_id
+                              and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+                              and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
+                                or p.owner_id = (select hoard_account_id()))));
+drop policy if exists stamps_delete on secret_stamps;
+create policy stamps_delete on secret_stamps for delete
+  using (campaign_id = (select hoard_campaign_id())
+         and exists (select 1 from pages p where p.campaign_id = secret_stamps.campaign_id and p.id = secret_stamps.page_id
                        and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
                        and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
                          or p.owner_id = (select hoard_account_id()))));
@@ -1952,13 +2008,14 @@ begin
                  'source_secret, source_value, sentence_marks, label), '
                  'update (sentence, sentence_at, sentence_len, detached_at, source_secret, source_value, sentence_marks, label) on page_links to %I', app);
   execute format('grant select on page_owner_departures, page_bytes to %I', app);
-  -- A secret, a true value and an order change keep their campaign, page and ID, and a true value its part, as
-  -- inserted (docs/design/m4-audiences.md, Appendix B). Every other column is the DMs' to write, under the policies.
-  execute format('revoke all on page_secrets, page_true_values, secret_order_changes from %I', app);
-  execute format('grant select, delete, insert on page_secrets, page_true_values, secret_order_changes to %I', app);
+  -- A secret, a true value, an order change and a deleted secret's stamp keep their campaign, page and ID, a true
+  -- value its part and a stamp its reader, as inserted (docs/design/m4-audiences.md, Appendix B). Every other column is the DMs' to write, under the policies.
+  execute format('revoke all on page_secrets, page_true_values, secret_order_changes, secret_stamps from %I', app);
+  execute format('grant select, delete, insert on page_secrets, page_true_values, secret_order_changes, secret_stamps to %I', app);
   execute format('grant update (audience, readers, body, anchor, at, place, updated_at) on page_secrets to %I', app);
   execute format('grant update (value, keys, audience, readers, updated_at) on page_true_values to %I', app);
   execute format('grant update (changed_at) on secret_order_changes to %I', app);
+  execute format('grant update (stamped_at) on secret_stamps to %I', app);
   -- A change of history is inserted whole and never changed, and only its triggers delete one (OPUS-25). Only
   -- those triggers touch history_bytes.
   execute format('revoke all on reveals, history_bytes from %I', app);

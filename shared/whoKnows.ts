@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ListCover, PageAudience } from "./pages.ts";
+import type { ListCover, PageAudience, RevealItemKind } from "./pages.ts";
 import type { PageType } from "./pageTypes.ts";
 
 /*
@@ -7,7 +7,9 @@ import type { PageType } from "./pageTypes.ts";
  * D-261206-16, D-261206-39): for a campaign's DMs alone, each Player, then
  * the party, and for one of them what they read now, from the current
  * audiences, reader lists and trash, then what they read before and no
- * longer do, from history, 100 at a time.
+ * longer do, from history, 100 at a time. Since milestone 4c a list holds
+ * a page's secrets, its real name and its fields' values only some read
+ * beside the page itself, each an entry of its own with its page.
  */
 
 /** The most entries one request answers (section 7). */
@@ -22,12 +24,23 @@ const Uuid = z
   .transform((id) => id.toLowerCase());
 
 /**
+ * An entry's place in a member's list, which a request after the first 100
+ * sends back as `after`: its page's ID for the page itself, and the page's
+ * ID with the item for a secret, the real name or a field's value,
+ * `<page>/secret/<id>`, `<page>/title/` or `<page>/field/<key>`.
+ */
+const EntryKey = z
+  .string()
+  .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:\/secret\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\/title\/|\/field\/[a-z_]{1,32})?$/i)
+  .transform((key) => key.toLowerCase());
+
+/**
  * `GET .../who-knows-what?member=&after=`: no member for the list of
  * members, else a Player's account ID, in any case, or `party`, and after
- * the first 100 the last entry's page ID. `after` goes with a member alone.
+ * the first 100 the last entry's key. `after` goes with a member alone.
  */
 export const WhoKnowsQuery = z
-  .object({ member: z.union([z.literal(PARTY), Uuid]).optional(), after: Uuid.optional() })
+  .object({ member: z.union([z.literal(PARTY), Uuid]).optional(), after: EntryKey.optional() })
   .refine((q) => q.after === undefined || q.member !== undefined, { message: "after goes with a member", path: ["after"] });
 export type WhoKnowsInput = z.input<typeof WhoKnowsQuery>;
 
@@ -43,16 +56,25 @@ export type KnowsMember = { id: string; displayName: string; role: "player" };
 export type KnowsChange = { at: string; hidden: boolean; via: "party" | "chosen" };
 
 /**
- * One page of a member's list. `reads` says whether they read it now, from
- * the page's current audience, readers and trash, never from history.
- * `change` is, for a page they read, the change that gave it to them, or
- * null once history no longer keeps it, and for one they no longer read,
- * the newest change kept that gave or took it, which "may remember" dates.
- * `audience` is the page's audience as a DM reads it, which **Share again**
- * widens, and `cover` its cover as a DM reads it (docs/design/m4b-covers.md,
- * section 4).
+ * One entry of a member's list: a page, or one of its items
+ * (docs/design/m4-audiences.md, sections 5.5 and 5.12), `item` saying which,
+ * with the secret's ID and its first words, or the field's key. `entry` is
+ * its place in the list, which `after` sends back. `reads` says whether
+ * they read it now, from the current audiences, readers and trash, never
+ * from history: an item only while they read its page too. `change` is,
+ * for an entry they read, the change of it that gave it to them, or null
+ * once history no longer keeps it, and for one they no longer read, the
+ * newest change of it kept that gave or took it, which "may remember"
+ * dates. `audience` is the entry's own audience as a DM reads it, the
+ * page's or the item's, which **Share again** widens, and `cover` its
+ * page's cover as a DM reads it (docs/design/m4b-covers.md, section 4).
  */
 export type KnowsEntry = {
+  entry: string;
+  item: RevealItemKind;
+  secretId?: string;
+  key?: string;
+  excerpt?: string;
   pageId: string;
   title: string;
   type: PageType;
@@ -66,5 +88,5 @@ export type KnowsEntry = {
 /** The list of members: each Player, by display name. The party is always there and needs no row. */
 export type KnowsMembersAnswer = { members: KnowsMember[] };
 
-/** A member's list: what they read now, newest first, then what they no longer read, newest first, and the last entry's page ID when more follow. */
+/** A member's list: what they read now, newest first, then what they no longer read, newest first, and the last entry's key when more follow. */
 export type KnowsEntriesAnswer = { entries: KnowsEntry[]; after: string | null };

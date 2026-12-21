@@ -2,10 +2,11 @@ import { BODY_MAX_BYTES, byteLength, DOCUMENT_MAX_BYTES, SECRET_MAX_BYTES, type 
 import { spliceDocument } from "#shared/editor/secrets.ts";
 import { SENTENCES_MAX_BYTES } from "#shared/pages.ts";
 import { fieldOf, PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
+import { chargeRanks, DMS_RANK, NO_RANKS, type ChargeRanks } from "../audiences/ranks.ts";
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
 import { relabelDoc, relabelEntries } from "./labels.ts";
-import { documentSentences } from "./links.ts";
+import { byRank, bySecret, documentSentences, rankedSources, type RankedLinks } from "./links.ts";
 import type { PageDeps } from "./pages.ts";
 import { documentSources } from "./secrets.ts";
 import { chargeSentences, fieldSentences, type Mark, type Sentence } from "./sentences.ts";
@@ -149,6 +150,8 @@ export type StoredBatch = {
   fields: Array<{ page_id: string; key: string; value: unknown }>;
   truths: Array<{ page_id: string; id: string; part: string; value: unknown }>;
   links: Array<{ source_page_id: string; id: string; source_part: string; label: string | null; detached: boolean; source_value: string | null }>;
+  /** Each source's items' ranks by their audiences, which order its secrets as a save does (server/audiences/ranks.ts). */
+  ranks: ReadonlyMap<string, ChargeRanks>;
 };
 
 /** What a batch writes, and how many of its sources' stored text changed. */
@@ -177,7 +180,7 @@ async function readBatch(tx: Queryable, campaignId: string, ids: readonly string
     "select l.source_page_id, l.id, l.source_part, l.label, l.detached_at is not null as detached, l.source_value from page_links l where l.campaign_id = $1 and l.source_page_id = any($2::uuid[])",
     [campaignId, ids],
   );
-  return { pages: pages.rows, secrets: secrets.rows, fields: fields.rows, truths: truths.rows, links: links.rows };
+  return { pages: pages.rows, secrets: secrets.rows, fields: fields.rows, truths: truths.rows, links: links.rows, ranks: await chargeRanks(tx, campaignId, ids) };
 }
 
 /** Rewrites one batch's documents and fields with its rows' labels, checks each against its limits, and plans their sentences. */
@@ -205,7 +208,7 @@ export function planBatch(stored: StoredBatch): PlannedBatch {
     if (state.secrets.length > 0 && byteLength(JSON.stringify(spliceDocument(state.body, state.secrets))) > DOCUMENT_MAX_BYTES) throw tooBig();
     const changed = body.changed || own.some((s) => s.next.changed) || values.some((v) => v.next.changed) || truths.some((t) => t.next.changed);
     if (changed) planned.rewritten++;
-    planned.sentences.push(...sourceSentences(page, state, values.map((v) => ({ key: v.key, value: v.next.value })), truths.map((t) => ({ id: t.id, key: t.key, value: t.next.value })), rows));
+    planned.sentences.push(...sourceSentences(page, state, values.map((v) => ({ key: v.key, value: v.next.value })), truths.map((t) => ({ id: t.id, key: t.key, value: t.next.value })), rows, stored.ranks.get(page.id) ?? NO_RANKS));
     // A body written here drops its Yjs state in the write, and a page whose public body stays keeps its state and
     // anchors, which follow that body alone (B3-FABLE-14).
     if (body.changed) planned.bodies.push({ id: page.id, body: JSON.stringify(state.body), grew: body.grew });
@@ -227,13 +230,14 @@ async function moved(writing: Promise<Map<string, number>>, deps: PageDeps, hidd
 /**
  * Every attached row's sentence in one source as a save stores it, from
  * its documents and fields with the labels set: the pages fields'
- * page-wide values first, in the type's order, then the public body's and
- * the secrets', as `documentSentences()` orders them, then the pages
- * fields' values only the DMs read, in the type's order, as
- * `chargeNarrowSentences()` charges them (M4C3-OPUS-11), each charged
- * against what is left of the page's 128 KiB, and each sentence kept whole
- * keeping its marks. A field's entry is its row's only where the row is of
- * that value (M4C3-OPUS-9).
+ * page-wide values first, in the type's order, then the public body's,
+ * then each item's by its audience's rank, widest first, a secret's before
+ * a value's of one rank (server/audiences/ranks.ts, M4C3-OPUS-11): the
+ * secrets' as `documentSentences()` orders them and the pages fields'
+ * values only some read in the type's order. Each is charged against what
+ * is left of the page's 128 KiB, and each sentence kept whole keeps its
+ * marks. A field's entry is its row's only where the row is of that value
+ * (M4C3-OPUS-9).
  */
 function sourceSentences(
   page: SourcePage,
@@ -241,25 +245,29 @@ function sourceSentences(
   values: ReadonlyArray<{ key: string; value: unknown }>,
   truths: ReadonlyArray<{ id: string; key: string; value: unknown }>,
   rows: readonly SourceRow[],
+  ranks: ChargeRanks,
 ): RowSentence[] {
   const attached = new Map(rows.filter((r) => !r.detached).map((r) => [r.id, r]));
-  const found: Array<{ handle: string; words: string; full: Sentence; marks: Mark[] }> = [];
-  const entriesOf = (label: string, key: string, value: unknown, held: string | null) => {
-    if (!Array.isArray(value)) return;
+  type Found = { handle: string; words: string; full: Sentence; marks: Mark[] };
+  const entriesOf = (label: string, key: string, value: unknown, held: string | null): Found[] => {
+    if (!Array.isArray(value)) return [];
     const listed = value.filter((e): e is { link: string; text: string } => typeof e?.link === "string" && typeof e?.text === "string");
     const handles = listed.map((e) => e.link);
-    fieldSentences(label, listed.map((e) => e.text), handles).forEach((sentence, i) => {
+    return fieldSentences(label, listed.map((e) => e.text), handles).flatMap((sentence, i) => {
       const row = attached.get(handles[i]!);
-      if (row?.part === key && row.value === held) found.push({ handle: row.id, ...sentence });
+      return row?.part === key && row.value === held ? [{ handle: row.id, ...sentence }] : [];
     });
   };
   const pagesFields = PAGE_TYPES[page.type].fields.filter((field) => field.kind === "pages");
-  for (const field of pagesFields) entriesOf(field.label, field.key, values.find((v) => v.key === field.key)?.value, null);
-  for (const link of documentSentences(documentSources(state.body, state.secrets))) if (attached.get(link.handle)?.part === "body") found.push(link);
+  const found: Found[] = pagesFields.flatMap((field) => entriesOf(field.label, field.key, values.find((v) => v.key === field.key)?.value, null));
+  const links = documentSentences(rankedSources(documentSources(state.body, state.secrets), ranks)).filter((l) => attached.get(l.handle)?.part === "body");
+  found.push(...links.filter((l) => l.secret === null));
+  const items: Array<RankedLinks<Found>> = bySecret(links).map(([id, own]) => ({ rank: ranks.secrets.get(id) ?? DMS_RANK, kind: 0, links: own }));
   for (const field of pagesFields) {
     const truth = truths.find((t) => t.key === field.key);
-    if (truth !== undefined) entriesOf(field.label, field.key, truth.value, truth.id);
+    if (truth !== undefined) items.push({ rank: ranks.values.get(truth.id) ?? DMS_RANK, kind: 1, links: entriesOf(field.label, field.key, truth.value, truth.id) });
   }
+  found.push(...byRank(items));
   const charged = chargeSentences(found, SENTENCES_MAX_BYTES);
   return found.map((l, i) => ({ pageId: page.id, handle: l.handle, sentence: charged.sentences[i]!, marks: charged.whole[i] ? l.marks : [] }));
 }

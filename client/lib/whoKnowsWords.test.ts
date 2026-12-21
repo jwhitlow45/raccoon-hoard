@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { KnowsEntry } from "#shared/whoKnows.ts";
-import { emptyWords, entryLine, entryWords, KNOWS_WORDS, memberRowWords, notPlayerWords, partyRowWords, shareAgainName, whoWords, type KnowsWho } from "./whoKnowsWords.ts";
+import { itemWords, emptyWords, entryLine, entryWords, KNOWS_WORDS, memberRowWords, notPlayerWords, partyRowWords, shareAgainName, whoWords, type KnowsWho } from "./whoKnowsWords.ts";
 
 /** The words of Who knows what (docs/design/m4-audiences.md, section 5.5, Appendix C). */
 
@@ -11,7 +11,7 @@ const now = new Date("2026-12-07T12:00:00");
 const dec = (day: number) => new Date(2026, 11, day, 9, 41).toISOString();
 
 function entry(over: Partial<KnowsEntry>): KnowsEntry {
-  return { pageId: "p", title: "Mira Vell", type: "person", reads: true, trashed: false, audience: { kind: "chosen", readers: [{ id: "b", displayName: "Bree" }] }, change: { at: dec(4), hidden: false, via: "chosen" }, cover: null, ...over };
+  return { entry: "p", item: "page", pageId: "p", title: "Mira Vell", type: "person", reads: true, trashed: false, audience: { kind: "chosen", readers: [{ id: "b", displayName: "Bree" }] }, change: { at: dec(4), hidden: false, via: "chosen" }, cover: null, ...over };
 }
 
 test("the screen's own words, as Appendix C writes them", () => {
@@ -58,4 +58,14 @@ test("a Player who is no Player now, and Share again's name", () => {
   assert.equal(notPlayerWords(bree), "Bree isn't a player here any more.");
   assert.equal(shareAgainName("Ledger"), "Share again: Ledger");
   assert.ok(shareAgainName("Ledger").startsWith(KNOWS_WORDS.shareAgain), "the accessible name starts with the words the button shows");
+});
+
+test("an item's row says what it is under its page's title, and its Share again names it", () => {
+  assert.equal(itemWords(entry({})), null);
+  assert.equal(itemWords(entry({ item: "secret", secretId: "s", excerpt: "The ledger is forged" })), "Secret: The ledger is forged");
+  assert.equal(itemWords(entry({ item: "secret", secretId: "s", excerpt: "" })), "Secret");
+  assert.equal(itemWords(entry({ item: "title" })), "Real name");
+  assert.equal(itemWords(entry({ item: "field", key: "status" })), "Status");
+  assert.equal(shareAgainName("Mira Vell", "Real name"), "Share again: Mira Vell, real name");
+  assert.equal(shareAgainName("Mira Vell"), "Share again: Mira Vell");
 });

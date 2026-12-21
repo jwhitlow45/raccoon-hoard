@@ -1,44 +1,44 @@
 import { randomUUID } from "node:crypto";
-import { widens, type Audience, type AudienceIds, type SharedAudience } from "#shared/pages.ts";
+import { widens, type Audience, type AudienceIds, type RevealItem, type SharedAudience } from "#shared/pages.ts";
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
-import { storeBytes, type PageDeps } from "../pages/pages.ts";
+import { chargeAfterReveal, storeBytes, type PageDeps } from "../pages/pages.ts";
 import { refusedWrite, requireWriter } from "../pages/writer.ts";
 
 /*
- * Every change of a page's audience (docs/design/m4-audiences.md, sections
- * 5.2 and 6, D-261206-11): the one module that writes `pages.audience` and
- * `pages.readers` and the history row beside them, in the same
- * transaction, so no change commits without its row and no path records a
- * departure as a hide. server/audiences/source.test.ts fails any other
- * server file that writes either column or a history row. It runs in one
- * campaign-scope transaction as the app's role, under milestone 3's lock
- * order: the campaign's lock in shared mode and the write right read again
- * under it, then the page's row, then the campaign's `history_bytes` row,
- * which the history trigger takes, then history rows. Nothing here builds
- * an answer: the route reads what it sends back through
- * server/pages/project.ts.
+ * Every change of an audience (docs/design/m4-audiences.md, sections 5.2,
+ * 5.12 and 6, D-261206-11): the one module that writes the audience and
+ * readers of a page, a secret or a true value, and the history row beside
+ * them, in the same transaction, so no change commits without its row and
+ * no path records a departure as a hide. server/audiences/source.test.ts
+ * fails any other server file that writes those columns or a history row.
+ * It runs in one campaign-scope transaction as the app's role, under
+ * milestone 3's lock order: the campaign's lock in shared mode and the
+ * write right read again under it, then the page's row, then the item's,
+ * then the campaign's `history_bytes` row, which the history trigger
+ * takes, then history rows. Nothing here builds an answer: the route reads
+ * what it sends back through server/pages/project.ts.
  */
 
 type Actor = { account: string; campaign: string };
 
 /**
- * An audience a DM asks for, with its Players' IDs, and when the asker
- * sends one, the audience they read, which the page must still have
- * (D-261207-7).
+ * An audience a DM asks for, with its Players' IDs, the item it is for,
+ * the page itself when absent, and when the asker sends one, the audience
+ * they read, which the item must still have (D-261207-7).
  */
-export type AudienceChange = { audience: SharedAudience; readers: readonly string[]; from?: AudienceIds | undefined };
+export type AudienceChange = { audience: SharedAudience; readers: readonly string[]; from?: AudienceIds | undefined; item?: RevealItem | undefined };
 
-/** A change that was made, for the route's log line: the audiences before and after and how many Players the page is shared with now. */
-export type Changed = { from: Audience; to: Audience; readers: number };
+/** A change that was made, for the route's log line: its item, the audiences before and after and how many Players it is shared with now. */
+export type Changed = { item: RevealItem; from: Audience; to: Audience; readers: number };
 
-/** The SQLSTATE of a check, which `hoard_check_readers()` raises as `pages_readers_players` for a list naming anyone but a current Player. */
+/** The SQLSTATE of a check, which `hoard_check_readers()` raises as `<table>_readers_players` for a list naming anyone but a current Player. */
 const CHECK_VIOLATION = "23514";
 /** The SQLSTATE `hoard_check_readers()` raises when a membership change holds the campaign's lock (D-261207-2). */
 const LOCK_NOT_AVAILABLE = "55P03";
 
 /** Whether two audiences are one, each with its readers sorted and listed once. */
-function sameAudience(a: AudienceIds, b: AudienceIds): boolean {
+export function sameAudience(a: AudienceIds, b: AudienceIds): boolean {
   return a.kind === b.kind && a.readers.join() === b.readers.join();
 }
 
@@ -48,40 +48,74 @@ export function readerList(ids: readonly string[]): string[] {
 }
 
 /**
- * Changes a page's audience (section 5.2), in this order:
+ * How an item's audience is read under its lock and written, past the
+ * page's own: a secret's row by ID, or the true value of the real name or
+ * of a field by its part (docs/design/m4-audiences.md, sections 1 and
+ * 5.12). Each statement takes the campaign, the page and the item's key.
+ */
+const ITEM_SQL = {
+  secret: {
+    lock: "select i.audience, i.readers from page_secrets i where i.campaign_id = $1 and i.page_id = $2 and i.id = $3 for no key update",
+    set: "update page_secrets set audience = $4, readers = $5 where campaign_id = $1 and page_id = $2 and id = $3",
+  },
+  value: {
+    lock: "select i.audience, i.readers from page_true_values i where i.campaign_id = $1 and i.page_id = $2 and i.part = $3 for no key update",
+    set: "update page_true_values set audience = $4, readers = $5 where campaign_id = $1 and page_id = $2 and part = $3",
+  },
+} as const;
+
+/** An item's statements and key: a secret's ID, or a true value's part, `title` for the real name. */
+function itemRow(item: Exclude<RevealItem, { kind: "page" }>): { sql: (typeof ITEM_SQL)[keyof typeof ITEM_SQL]; key: string } {
+  if (item.kind === "secret") return { sql: ITEM_SQL.secret, key: item.id };
+  return { sql: ITEM_SQL.value, key: item.kind === "title" ? "title" : item.key };
+}
+
+/**
+ * Changes the audience of a page or of one of its items (sections 5.2 and
+ * 5.12), in this order:
  *
  * 1. `requireWriter()`: a member who writes, the campaign's lock in shared
  *    mode, and the role and the archive read again under it.
- * 2. The page's row `for no key update` under W, so two changes to one page,
- *    and a change and a body save, serialize on it (section 6, rule 2). A
- *    page the actor reads but does not write answers `403 read_only`, and
- *    one they cannot read `404 not_found` (`refusedWrite()`). A page in the
- *    trash is changed too, so a DM can hide a page before restoring it.
+ * 2. The page's row `for no key update` under W, so two changes to one page
+ *    or its items, and a change and a body save, serialize on it (section
+ *    6, rule 2). A page the actor reads but does not write answers `403
+ *    read_only`, and one they cannot read `404 not_found`
+ *    (`refusedWrite()`). A page in the trash is changed too, so a DM can
+ *    hide a page before restoring it.
  * 3. An only-me page answers `400 invalid_body`: its audience is its
- *    owner's until milestone 6. When the request says which audience its
- *    asker read, a page whose audience is no longer that one answers `409
- *    audience_changed`, so a change built on a stale read, such as **Share
- *    again** from a list another DM has changed since, never shares a page
- *    again with someone just hidden from it (D-261207-7). It is decided
- *    under the page's lock, and only for a writer of the page, so no one
- *    learns an audience they could not read.
- * 4. Each reader must be a current Player of the campaign, or the change
+ *    owner's until milestone 6, and it holds no item. An item's own row is
+ *    then locked, after the page's, as a save locks them (section 6, rule
+ *    2): a secret, or the true value of the real name or a field. One the
+ *    page no longer holds answers `409 audience_changed` to a request that
+ *    says what it read, since the screen that sent it is older than the
+ *    page, and `404 not_found` otherwise.
+ * 4. When the request says which audience its asker read, an item whose
+ *    audience is no longer that one answers `409 audience_changed`, so a
+ *    change built on a stale read, such as **Share again** from a list
+ *    another DM has changed since or **Reveal…** on a secret's frame drawn
+ *    before another DM hid it, never shares an item again with someone
+ *    just hidden from it (D-261207-7). It is decided under the page's
+ *    lock, and only for a writer of the page, so no one learns an
+ *    audience they could not read.
+ * 5. Each reader must be a current Player of the campaign, or the change
  *    answers `409 readers_changed` with the IDs that are not. A membership
- *    change takes the campaign's lock exclusively, so none can land between
- *    this check and the commit, and one that waited for the lock to leave
- *    takes the account out of the list through `hoard_forget_reader()`.
- * 5. The audience the page has already answers with no write and no
+ *    change takes the campaign's lock exclusively, so none can land
+ *    between this check and the commit, and one that waited for the lock
+ *    to leave takes the account out of the list through
+ *    `hoard_forget_reader()`.
+ * 6. The audience the item has already answers with no write and no
  *    history row, so the same request sent twice records one change.
- * 6. A widening meets the free-disk stop. A narrowing never does, since
+ * 7. A widening meets the free-disk stop. A narrowing never does, since
  *    history has an allowance of its own that its trigger keeps
- *    (D-261206-44), so hiding a page always works.
- * 7. The update, the history row numbered one past the page's highest
- *    under the page's lock (OPUS-30), whose trigger keeps the page's newest
- *    500 changes and the campaign's 32 MiB, and `storeBytes()`. Neither
- *    `updated_at` nor `body_rev` moves, since sharing changes nothing a
- *    reader reads in the page.
+ *    (D-261206-44), so hiding a page or an item always works.
+ * 8. The update, the history row with its item, numbered one past the
+ *    page's highest under the page's lock (OPUS-30), whose trigger keeps
+ *    the page's newest 500 changes and the campaign's 32 MiB, and for a
+ *    page `storeBytes()`. No content time moves, the page's, a secret's
+ *    or a true value's, since an audience changes nothing in what a reader
+ *    of the item reads (M4-SEC-12), and neither does `body_rev`.
  *
- * Returns the change made, or null when the page already had that audience.
+ * Returns the change made, or null when the item already had that audience.
  */
 export async function changeAudience(tx: Queryable, deps: PageDeps, actor: Actor, pageId: string, to: AudienceChange): Promise<Changed | null> {
   await requireWriter(tx, actor);
@@ -92,30 +126,159 @@ export async function changeAudience(tx: Queryable, deps: PageDeps, actor: Actor
   const page = rows[0];
   if (!page) throw await refusedWrite(tx, actor.campaign, pageId);
   if (page.audience === "author") throw new HttpError(400, "invalid_body", { extra: { field: "audience" } });
+  const item: RevealItem = to.item ?? { kind: "page" };
+  const stored = item.kind === "page" ? { audience: page.audience, readers: page.readers } : await lockItem(tx, actor.campaign, pageId, item);
+  if (stored === null) throw to.from !== undefined ? new HttpError(409, "audience_changed") : new HttpError(404, "not_found", { extra: { field: "item" } });
   const readers = to.audience === "chosen" ? readerList(to.readers) : [];
-  const from: AudienceIds = { kind: page.audience, readers: readerList(page.readers) };
+  const from: AudienceIds = { kind: stored.audience, readers: readerList(stored.readers) };
   if (to.from !== undefined && !sameAudience(from, { kind: to.from.kind, readers: readerList(to.from.readers) })) throw new HttpError(409, "audience_changed");
   const next: AudienceIds = { kind: to.audience, readers };
   await requirePlayers(tx, actor.campaign, readers);
   if (sameAudience(from, next)) return null;
   if (widens(from, next) && !(await deps.disk.free())) throw new HttpError(507, "storage_full");
   try {
-    const moved = await tx.query("update pages set audience = $3, readers = $4 where campaign_id = $1 and id = $2", [actor.campaign, pageId, next.kind, readers]);
-    if (moved.rowCount !== 1) throw new Error("a page held by its audience change was not updated");
+    const moved =
+      item.kind === "page"
+        ? await tx.query("update pages set audience = $3, readers = $4 where campaign_id = $1 and id = $2", [actor.campaign, pageId, next.kind, readers])
+        : await updateItem(tx, actor.campaign, pageId, item, next.kind, readers);
+    if (moved.rowCount !== 1) throw new Error("an item held by its audience change was not updated");
   } catch (err) {
     // The database holds the same rule for any path that skips the check above (D-261207-2). Under this route's
     // lock it cannot refuse a list the check passed, so whatever it names is one the request added.
     if (isRefusedList(err)) throw new HttpError(409, "readers_changed", { extra: { ids: readers.filter((r) => !from.readers.includes(r)) } });
     throw err;
   }
+  await recordChange(tx, actor, pageId, item, from, next);
+  if (item.kind === "page") await storeBytes(tx, deps, actor.campaign, { id: pageId, ownerId: page.owner_id, textBytes: page.text_bytes });
+  else await chargeAfterReveal(tx, deps, actor.campaign, { id: pageId, ownerId: page.owner_id, textBytes: page.text_bytes }, item, widens(from, next));
+  return { item, from: from.kind, to: next.kind, readers: readers.length };
+}
+
+/** An item's stored audience, its row locked after its page's, or null when the page no longer holds it. */
+async function lockItem(tx: Queryable, campaignId: string, pageId: string, item: Exclude<RevealItem, { kind: "page" }>): Promise<{ audience: Audience; readers: string[] } | null> {
+  const row = itemRow(item);
+  const { rows } = await tx.query<{ audience: Audience; readers: string[] }>(row.sql.lock, [campaignId, pageId, row.key]);
+  return rows[0] ?? null;
+}
+
+/** Writes an item's audience and readers, and nothing else of it, so neither its value nor its time moves. */
+async function updateItem(tx: Queryable, campaignId: string, pageId: string, item: Exclude<RevealItem, { kind: "page" }>, audience: Audience, readers: readonly string[]): Promise<{ rowCount: number | null }> {
+  const row = itemRow(item);
+  return tx.query(row.sql.set, [campaignId, pageId, row.key, audience, readers]);
+}
+
+/**
+ * Records a change of audience in the page's history, numbered one past
+ * its highest under the page's row lock, which the caller holds (section
+ * 6, rule 6, OPUS-30): its item, with the secret's ID or the field's key,
+ * and the audiences before and after. The history trigger then locks the
+ * campaign's `history_bytes` row after the page's and trims. The alias's
+ * steps record the real name's change through this too (section 5.10).
+ */
+export async function recordChange(tx: Queryable, actor: Actor, pageId: string, item: RevealItem, from: AudienceIds, to: AudienceIds): Promise<void> {
   const { rows: top } = await tx.query<{ seq: number }>("select coalesce(max(r.seq), 0) + 1 as seq from reveals r where r.campaign_id = $1 and r.page_id = $2", [actor.campaign, pageId]);
   await tx.query(
-    `insert into reveals (campaign_id, page_id, id, item, from_audience, from_readers, to_audience, to_readers, by_id, seq)
-     values ($1, $2, $3, 'page', $4, $5, $6, $7, $8, $9)`,
-    [actor.campaign, pageId, randomUUID(), from.kind, from.readers, next.kind, next.readers, actor.account, top[0]?.seq ?? 1],
+    `insert into reveals (campaign_id, page_id, id, item, secret_id, field_key, from_audience, from_readers, to_audience, to_readers, by_id, seq)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+    [
+      actor.campaign,
+      pageId,
+      randomUUID(),
+      item.kind,
+      item.kind === "secret" ? item.id : null,
+      item.kind === "field" ? item.key : null,
+      from.kind,
+      readerList(from.readers),
+      to.kind,
+      readerList(to.readers),
+      actor.account,
+      top[0]?.seq ?? 1,
+    ],
   );
-  await storeBytes(tx, deps, actor.campaign, { id: pageId, ownerId: page.owner_id, textBytes: page.text_bytes });
-  return { from: from.kind, to: next.kind, readers: readers.length };
+}
+
+/** Every reader of a page reads a part with no narrower value, which an item's audience writes as the party's (section 1). */
+const EVERY_READER: AudienceIds = { kind: "party", readers: [] };
+const DMS_ALONE: AudienceIds = { kind: "dms", readers: [] };
+
+/**
+ * Whether anyone but the DMs reads the page: its audience under the row
+ * lock the caller holds. A name only the DMs read changes no one's access.
+ */
+async function readBeyondDms(tx: Queryable, campaignId: string, pageId: string): Promise<boolean> {
+  const { rows } = await tx.query<{ audience: Audience }>("select p.audience from pages p where p.campaign_id = $1 and p.id = $2", [campaignId, pageId]);
+  return rows[0] !== undefined && rows[0].audience !== "dms";
+}
+
+/**
+ * Records **Use an alias** as the change it makes to the real name
+ * (docs/design/m4-audiences.md, sections 5.10 and 5.12): every reader of
+ * the page read the title, and now only the DMs read it, so it is hidden
+ * again from them, and **Who knows what** says they may remember it. It
+ * records nothing on a page only the DMs read, whose name no one else
+ * read. The caller holds the page's row lock and has just made the real
+ * name.
+ */
+export async function realNameHidden(tx: Queryable, actor: Actor, pageId: string): Promise<void> {
+  if (await readBeyondDms(tx, actor.campaign, pageId)) await recordChange(tx, actor, pageId, { kind: "title" }, EVERY_READER, DMS_ALONE);
+}
+
+/**
+ * Records **Remove alias** as a reveal of the real name to every reader of
+ * the page, with its history row (section 5.10), from the audience it had,
+ * read here before the caller deletes it. A real name every reader already
+ * read changes nothing, and neither does one on a page only the DMs read.
+ * The caller holds the page's row lock.
+ */
+export async function realNameRevealed(tx: Queryable, actor: Actor, pageId: string): Promise<void> {
+  const { rows } = await tx.query<{ audience: Audience; readers: string[] }>(
+    "select v.audience, v.readers from page_true_values v where v.campaign_id = $1 and v.page_id = $2 and v.part = 'title' for no key update",
+    [actor.campaign, pageId],
+  );
+  const real = rows[0];
+  if (real === undefined || real.audience === "party" || !(await readBeyondDms(tx, actor.campaign, pageId))) return;
+  await recordChange(tx, actor, pageId, { kind: "title" }, { kind: real.audience, readers: real.readers }, EVERY_READER);
+}
+
+/**
+ * Who read the secrets a save deletes, so each of them sees the page
+ * changed and no one else does (docs/design/m4-audiences.md, section 5.3,
+ * M4C2-SEC-05): `party` when the party read one, which every reader of the
+ * page did, and otherwise the Players a secret shared by name was read by,
+ * those of its readers who read the page now. The DMs read every one.
+ * Read under the page's row lock before the secrets go, or null when the
+ * page stores none of them.
+ */
+export type DeletionStamps = { party: boolean; readers: string[] };
+
+export async function deletionStamps(tx: Queryable, campaignId: string, pageId: string, ids: readonly string[]): Promise<DeletionStamps | null> {
+  if (ids.length === 0) return null;
+  const { rows } = await tx.query<{ audience: Audience; readers: string[] }>("select s.audience, s.readers from page_secrets s where s.campaign_id = $1 and s.page_id = $2 and s.id = any($3::uuid[])", [
+    campaignId,
+    pageId,
+    ids,
+  ]);
+  if (rows.length === 0) return null;
+  const { rows: pages } = await tx.query<{ audience: Audience; readers: string[] }>("select p.audience, p.readers from pages p where p.campaign_id = $1 and p.id = $2", [campaignId, pageId]);
+  const page = pages[0];
+  const readsPage = (id: string) => page !== undefined && (page.audience === "party" || (page.audience === "chosen" && page.readers.includes(id)));
+  const readers = readerList(rows.flatMap((r) => (r.audience === "chosen" ? r.readers : [])).filter(readsPage));
+  return { party: rows.some((r) => r.audience === "party"), readers };
+}
+
+/**
+ * Keeps the stamps of a save's deletions (M4C2-SEC-05): the DMs' row and
+ * each Player's, moved to now, and the page's own time when the party read
+ * a deleted secret. A stamp counts 64 bytes of its page, which the save
+ * counts after this (`hoard_page_bytes()`).
+ */
+export async function writeDeletionStamps(tx: Queryable, campaignId: string, pageId: string, stamps: DeletionStamps): Promise<void> {
+  await tx.query(
+    `insert into secret_stamps (campaign_id, page_id, reader) select $1, $2, r from unnest(array[null]::uuid[] || $3::uuid[]) as r
+     on conflict on constraint secret_stamps_key do update set stamped_at = excluded.stamped_at`,
+    [campaignId, pageId, stamps.readers],
+  );
+  if (stamps.party) await tx.query("update pages set updated_at = now() where campaign_id = $1 and id = $2", [campaignId, pageId]);
 }
 
 /**
@@ -132,9 +295,10 @@ async function requirePlayers(tx: Queryable, campaignId: string, ids: readonly s
   if (not.length > 0) throw new HttpError(409, "readers_changed", { extra: { ids: not } });
 }
 
+/** Whether an error is `hoard_check_readers()` refusing a list, on a page, a secret or a true value alike. */
 function isRefusedList(err: unknown): boolean {
   const e = err as { code?: unknown; constraint?: unknown } | null;
-  return e?.code === CHECK_VIOLATION && e.constraint === "pages_readers_players";
+  return e?.code === CHECK_VIOLATION && ["pages_readers_players", "page_secrets_readers_players", "page_true_values_readers_players"].includes(String(e.constraint));
 }
 
 /** Whether an error is `hoard_check_readers()` meeting a membership change that holds the campaign's lock. */

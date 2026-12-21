@@ -147,7 +147,16 @@ export type Op =
    * (M4C3-ASTRA-12), but it is never the copy's, never held and never sent
    * again: its caller shows a refusal and the DM acts on it.
    */
-  | { id: number; epoch: number; kind: "values"; body: PropertiesInput; ask: number };
+  | { id: number; epoch: number; kind: "values"; body: PropertiesInput; ask: number }
+  /**
+   * A DM's reveal or hide of one of the page's items, a secret, the real
+   * name or a value (client/lib/reveals.ts), sent through the audience
+   * route by the store's caller and settling its `ask`. It goes in its
+   * turn, as a value's write does, so no read sent before it answers after
+   * it and shows the item's audience as it was (M4C3-ASTRA-12), and like
+   * one it is never the copy's, never held and never sent again.
+   */
+  | { id: number; epoch: number; kind: "reveal"; ask: number };
 
 export type PageState = {
   /** The last ID or version given out. */
@@ -256,7 +265,7 @@ export type PropertiesAnswer = { properties: PageProperties; links: LinkMap; lab
 /** A body save's answer: the body sent and its revision, the link map, and for a writer the labels that go with that map (M4C3-OPUS-14). */
 export type BodySaved = { bodySaved: { body: unknown; bodyRev: number }; links: LinkMap; labels?: Record<string, string> };
 
-export type Outcome = { page: Page } | PropertiesAnswer | BodySaved | { error: unknown };
+export type Outcome = { page: Page } | PropertiesAnswer | BodySaved | { revealed: true } | { error: unknown };
 
 export type PageEvent =
   | { type: "read" }
@@ -274,6 +283,7 @@ export type PageEvent =
   | { type: "sendAgain"; req: SaveRequest; ask: number }
   | { type: "sendProps"; input: PropertiesInput; ask: number; names?: boolean }
   | { type: "sendValues"; body: PropertiesInput; ask: number }
+  | { type: "sendReveal"; ask: number }
   /**
    * A copy's Other names, taken up again, join the list this screen
    * intends, on the base the copy kept with them, if any, and with the
@@ -314,13 +324,14 @@ export type PageEvent =
   | { type: "answer"; id: number; outcome: Outcome }
   | { type: "end" };
 
-/** What a queued op sends: a read, a properties write, **Change type**, a body save, a copy's properties, which settle `ask`, or a DM's alias or value only the DMs see, which settles its own. */
+/** What a queued op sends: a read, a properties write, **Change type**, a body save, a copy's properties, which settle `ask`, or a DM's alias or value only the DMs see or reveal of an item, which settles its own. */
 export type Request =
   | { kind: "read" }
   | { kind: "write"; body: PropertiesInput; ask?: number; copy?: true }
   | { kind: "retype"; to: PageType }
   | { kind: "body"; req: SaveRequest; ask: number }
-  | { kind: "values"; body: PropertiesInput; ask: number };
+  | { kind: "values"; body: PropertiesInput; ask: number }
+  | { kind: "reveal"; ask: number };
 
 /** A write of the page's copy that never went: the copy ended or another tab holds it now. Neither held nor said. */
 export class CopyEnded extends Error {
@@ -701,6 +712,7 @@ function namesCarried(state: PageState, op: Op): readonly string[] | null {
 export function requestOf(state: PageState, op: Op): Request | null {
   if (op.kind === "read") return { kind: "read" };
   if (op.kind === "values") return { kind: "values", body: op.body, ask: op.ask };
+  if (op.kind === "reveal") return { kind: "reveal", ask: op.ask };
   if (state.server === null) return null;
   if (op.kind === "type") return { kind: "retype", to: op.to };
   if (op.kind === "body") return { kind: "body", req: op.req, ask: op.ask };
@@ -803,6 +815,9 @@ function reduceEvent(state: PageState, event: PageEvent): PageState {
     case "sendValues":
       if (!mayQueue(state)) return state;
       return enqueue(state, { kind: "values", body: event.body, ask: event.ask });
+    case "sendReveal":
+      if (!mayQueue(state)) return state;
+      return enqueue(state, { kind: "reveal", ask: event.ask });
     case "adoptNames": {
       if (!mayQueue(state) || state.server === null) return state;
       // A names edit still waiting goes over the copy's list (M3D-R4-OPUS-1). One can wait only from before this
@@ -1070,6 +1085,8 @@ function followUp(state: PageState, saveId: string, bodyRev: number): PageState 
 function answered(state: PageState, op: Op, outcome: Outcome): PageState {
   if ("error" in outcome) return refused(state, op, outcome.error);
   if ("page" in outcome) return readAnswered(state, op, outcome.page);
+  // A reveal's answer is the item's audience alone, so the page shows it from the read its caller queues behind it.
+  if ("revealed" in outcome) return state;
   if ("bodySaved" in outcome) {
     const next = op.kind === "body" ? followUp(state, op.req.saveId, outcome.bodySaved.bodyRev) : state;
     if (next.server === null) return next;
@@ -1422,9 +1439,9 @@ function refused(state: PageState, op: Op, error: unknown): PageState {
   }
   const words = pageRefusal(error, { change: true });
   let next = movedOn(error) ? reducePage(state, { type: "read" }) : state;
-  // The editor says why its own save was refused, a copy's sender its properties', and the alias's and the values'
-  // controls their own.
-  if (op.kind === "body" || op.kind === "props" || op.kind === "values") return next;
+  // The editor says why its own save was refused, a copy's sender its properties', and the alias's, the values' and an
+  // item's reveal controls their own.
+  if (op.kind === "body" || op.kind === "props" || op.kind === "values" || op.kind === "reveal") return next;
   if (op.kind === "type") return { ...next, typeError: words };
   // A refused names write says so, and the names it carried go back to the server's.
   if (op.kind === "names") return { ...next, namesError: words };

@@ -554,7 +554,8 @@ export type SeedWorld = {
     label?: string | null;
     marks?: Array<[string, number, number]> | null;
   }>;
-  reveals: Array<{ campaign: string; page: string; id: string; from: string; fromReaders: string[]; to: string; toReaders: string[]; by: string | null; seq: number; at: Date }>;
+  /** Changes of audience, each of its page or, since milestone 4c, of one of its items: a secret by ID, the real name, or a field's value by its key. */
+  reveals: Array<{ campaign: string; page: string; id: string; item?: "page" | "secret" | "title" | "field"; secret?: string; key?: string; from: string; fromReaders: string[]; to: string; toReaders: string[]; by: string | null; seq: number; at: Date }>;
   /** Images and the pages that use them (docs/design/m4b-images.md, section 1), for the worlds that hold any. */
   images?: SeedImage[];
   /** Uses by a page's body, or by one of its secrets when `secret` names it (docs/design/m4b-images.md, section 11). */
@@ -571,6 +572,8 @@ export type SeedWorld = {
   orders?: Array<{ campaign: string; page: string; first: string; second: string; changedAt: Date }>;
   /** DM pages' real names and values only some of their readers read (docs/design/m4-audiences.md, section 5.10, Appendix K), for the worlds that hold any. */
   trueValues?: SeedTrueValue[];
+  /** Deleted secrets' stamps (M4C2-SEC-05): one a page for its DMs, `reader` null, and one for each Player a deleted secret was shared with by name. */
+  stamps?: Array<{ campaign: string; page: string; reader: string | null; at: Date }>;
 };
 
 /**
@@ -702,6 +705,9 @@ export async function seedWorld(owner: pg.Pool, world: SeedWorld): Promise<void>
   for (const o of world.orders ?? []) {
     await owner.query("insert into secret_order_changes (campaign_id, page_id, first_id, second_id, changed_at) values ($1, $2, $3, $4, $5)", [o.campaign, o.page, o.first, o.second, o.changedAt]);
   }
+  for (const t of world.stamps ?? []) {
+    await owner.query("insert into secret_stamps (campaign_id, page_id, reader, stamped_at) values ($1, $2, $3, $4)", [t.campaign, t.page, t.reader, t.at]);
+  }
   for (const v of world.trueValues ?? []) {
     await owner.query(
       `insert into page_true_values (campaign_id, page_id, id, part, value, keys, audience, readers, updated_at)
@@ -718,9 +724,9 @@ export async function seedWorld(owner: pg.Pool, world: SeedWorld): Promise<void>
   }
   for (const r of world.reveals) {
     await owner.query(
-      `insert into reveals (campaign_id, page_id, id, item, from_audience, from_readers, to_audience, to_readers, by_id, seq, at)
-       values ($1, $2, $3, 'page', $4, $5, $6, $7, $8, $9, $10)`,
-      [r.campaign, r.page, r.id, r.from, [...r.fromReaders].sort(), r.to, [...r.toReaders].sort(), r.by, r.seq, r.at],
+      `insert into reveals (campaign_id, page_id, id, item, secret_id, field_key, from_audience, from_readers, to_audience, to_readers, by_id, seq, at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+      [r.campaign, r.page, r.id, r.item ?? "page", r.secret ?? null, r.key ?? null, r.from, [...r.fromReaders].sort(), r.to, [...r.toReaders].sort(), r.by, r.seq, r.at],
     );
   }
   // Each image unused at first, its time given, so the use trigger's own change to it is the same in every world seeded alike.

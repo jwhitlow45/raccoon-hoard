@@ -1,4 +1,4 @@
-import type { AudienceIds } from "#shared/pages.ts";
+import type { AudienceIds, RevealItem } from "#shared/pages.ts";
 import type { KnowsEntry } from "#shared/whoKnows.ts";
 import { idsOf } from "./sharing.ts";
 import type { KnowsWho } from "./whoKnowsWords.ts";
@@ -11,12 +11,13 @@ import type { KnowsWho } from "./whoKnowsWords.ts";
  */
 
 /**
- * The audience **Share again** sends for a page the open list's member no
- * longer reads: the party for the party's list, and for a Player the
- * page's chosen Players with them added, or them alone when only the DMs
- * read it. Null when no change can let them read it: a page the party
- * reads already, which they no longer read only from the trash, or an
- * only-me page.
+ * The audience **Share again** sends for an entry the open list's member
+ * no longer reads, a page or one of its items: the party for the party's
+ * list, and for a Player the entry's chosen Players with them added, or
+ * them alone when only the DMs read it. Null when no change of the entry
+ * can let them read it: one the party reads already, which they no longer
+ * read only from the trash, an item whose own audience names them but
+ * whose page does not, or an only-me page.
  */
 export function shareAgainTo(entry: Pick<KnowsEntry, "audience">, who: KnowsWho): AudienceIds | null {
   const now = idsOf(entry.audience);
@@ -36,8 +37,16 @@ export function sharesAgain(entry: Pick<KnowsEntry, "reads" | "trashed" | "audie
   return !entry.reads && !entry.trashed && !archived && shareAgainTo(entry, who) !== null;
 }
 
-/** The next 100 entries after those shown, each page once: a page whose place moved between the two reads keeps the place it was shown at. */
+/** The next 100 entries after those shown, each entry once: one whose place moved between the two reads keeps the place it was shown at. */
 export function appendEntries(shown: readonly KnowsEntry[], more: readonly KnowsEntry[]): KnowsEntry[] {
-  const seen = new Set(shown.map((e) => e.pageId));
-  return [...shown, ...more.filter((e) => !seen.has(e.pageId))];
+  const seen = new Set(shown.map((e) => e.entry));
+  return [...shown, ...more.filter((e) => !seen.has(e.entry))];
+}
+
+/** The item an entry is of, as the audience route takes it (docs/design/m4-audiences.md, section 5.12). */
+export function itemOf(entry: Pick<KnowsEntry, "item" | "secretId" | "key">): RevealItem {
+  if (entry.item === "secret" && entry.secretId !== undefined) return { kind: "secret", id: entry.secretId };
+  if (entry.item === "field" && entry.key !== undefined) return { kind: "field", key: entry.key };
+  if (entry.item === "title") return { kind: "title" };
+  return { kind: "page" };
 }

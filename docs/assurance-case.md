@@ -1174,12 +1174,21 @@ itself, these must not leak:
   a handle moved into or out of a secret moves its row with it. A handle
   the public body holds stays the public body's, whatever secret holds it
   too, so no secret takes away a link the public text shows its readers,
-  and the fields' and the public body's sentences are charged before the
-  secrets', in a save and in a properties write alike, so no secret's
-  sentence cuts one a reader of the page sees
+  one two secrets hold is the one with the wider audience's, and one a
+  secret kept from another device shares with a secret the save sends is
+  renewed in the kept one, so each secret's readers read a live link. The
+  page-wide fields' and the public body's sentences are charged first,
+  then each secret's and each DM-only field value's by its audience, the
+  party's before chosen players', more readers first, before the DMs'
+  alone, in a save, a properties write, a reveal, **Hide again** and a
+  hidden name's rewrite alike, so no sentence is cut for text its reader
+  cannot read. Two lists of chosen players that do not nest, Bree's and
+  Corin's, cannot both come first, and the one with more readers does
   ([links.ts](../server/pages/links.ts),
+  [ranks.ts](../server/audiences/ranks.ts),
   [secrets.ts](../server/pages/secrets.ts),
   [tests](../server/http/secrets.itest.ts),
+  [reveal tests](../server/http/reveals.itest.ts),
   [random checks](../server/pages/secrets.prop.itest.ts)). **Linked from** reads the target's link
   rows, then joins their source pages under the pages policies, so a page
   and the sentence around its link reach only readers of that page, and a
@@ -1208,14 +1217,18 @@ itself, these must not leak:
   [tests](../server/http/pages.itest.ts)).
 - **Timestamps.** A page's "edited" time for a viewer is the newest change
   among the parts they can read: its public body and fields, each secret
-  they read, and each swap of two such secrets' order, in the page, the
-  lists and their "changed" order alike. A change of its audience moves no
-  time, nor does another secret coming, going or moving beside one they
-  read, and a page's body revision goes only to those who may write it, so a reader
+  and DM-only field value they read, each swap of two such secrets'
+  order, and the deletion of a secret they read, which leaves a stamp
+  read only by its readers, in the page, the lists and their "changed"
+  order alike. A change of its audience, or of a secret's, a true name's
+  or a field value's, moves no time, nor does another secret coming,
+  going or moving beside one they read, and a page's body revision goes
+  only to those who may write it, so a reader
   never sees a number move for a change they cannot see
   ([project.ts](../server/pages/project.ts),
   [tests](../server/http/audiences.itest.ts),
   [secrets' tests](../server/http/secrets.itest.ts),
+  [reveal tests](../server/http/reveals.itest.ts),
   [random checks](../server/pages/project.prop.itest.ts),
   [D-261206-15](design/m4-audiences.md#15-decisions)).
 - **Who else reads a page.** A DM reads a page's chosen Players by name. A
@@ -1231,13 +1244,15 @@ itself, these must not leak:
 - **History**, per audience as exploration.md's
   [rule 6](design/exploration.md#rules) sets out. A secret's text lives in
   its own document, so it never sits in the history of the page that shows
-  it. The changes of a page's audience read to its campaign's DMs alone,
-  and no preview reads them. A page's history route answers anyone but a
+  it. The changes of a page's audience, and of each secret's, real name's
+  and field value's, read to its campaign's DMs alone, and no preview
+  reads them. A page's history route answers anyone but a
   DM `403 dm_only` before it reads the page, and names each Player and the
   DM who made a change only while they are still members
   ([schema.sql](../db/schema.sql),
   [tests](../server/pages/history.itest.ts),
-  [route tests](../server/http/audiences.itest.ts)).
+  [route tests](../server/http/audiences.itest.ts),
+  [reveal tests](../server/http/reveals.itest.ts)).
 - **View as**, which uses the same server path as the player's own device,
   minus that player's "only me" notes and journal. A DM's **Preview as**
   sends a header naming a Player or the party, which one global hook lets
@@ -1366,7 +1381,8 @@ itself, these must not leak:
   built in the projection as the DM reads under the policies, and only a
   DM receives it: its route answers anyone else `403 dm_only` before it
   reads anything. What a member reads now comes from each page's current
-  audience, readers and trash, never from history, so it is listed
+  audience, readers and trash, and each secret's, real name's and field
+  value's on a page they read, never from history, so it is listed
   exactly even after its history is trimmed, and history only dates it
   and lists what the member read before
   ([project.ts](../server/pages/project.ts),

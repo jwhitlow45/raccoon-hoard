@@ -259,19 +259,47 @@ const ReaderIds = z
   .max(READERS_MAX);
 
 /**
- * `POST .../pages/:pageId/audience` (docs/design/m4-audiences.md, section
- * 5.2): the audience the page should have, with its Players for `chosen`,
- * as account IDs in any order and any case. Readers go with `chosen`
- * alone, at least one, and no other audience names any. `from`, when sent,
- * is the audience the asker read, and the change is made only while the
- * page still has it, else `409 audience_changed` (D-261207-7). **Who knows
- * what** sends it, and the picker, which reads the page as it is, does not.
+ * What a change of audience is of (docs/design/m4-audiences.md, section
+ * 5.12): the page itself, one of its secrets by ID, its real name, the
+ * true value of `title`, or a field's value only some read, by the
+ * field's key.
+ */
+export const REVEAL_ITEMS = ["page", "secret", "title", "field"] as const;
+export type RevealItemKind = (typeof REVEAL_ITEMS)[number];
+export type RevealItem = { kind: "page" } | { kind: "secret"; id: string } | { kind: "title" } | { kind: "field"; key: string };
+
+const RevealItemBody = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("page") }),
+  z.object({
+    kind: z.literal("secret"),
+    id: z
+      .string()
+      .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)
+      .transform((id) => id.toLowerCase()),
+  }),
+  z.object({ kind: z.literal("title") }),
+  // A field's key as m3-pages.md's Appendix B shapes it. The real name goes as `title`, never as a field.
+  z.object({ kind: z.literal("field"), key: z.string().regex(/^[a-z_]{1,32}$/).refine((key) => key !== "title") }),
+]);
+
+/**
+ * `POST .../pages/:pageId/audience` (docs/design/m4-audiences.md, sections
+ * 5.2 and 5.12): the audience the item should have, with its Players for
+ * `chosen`, as account IDs in any order and any case. Readers go with
+ * `chosen` alone, at least one, and no other audience names any. `item`
+ * says what changes, the page itself when absent. `from`, when sent, is
+ * the audience the asker read, and the change is made only while the item
+ * still has it, else `409 audience_changed` (D-261207-7). **Who knows
+ * what** sends it, and so does every **Reveal…** of an item inside a page,
+ * since a screen may show an item older than the one stored. The page's
+ * own picker, which reads the page as it is, does not.
  */
 export const AudienceBody = z
   .object({
     audience: z.enum(SHARED_AUDIENCES),
     readers: ReaderIds.optional(),
     from: z.object({ kind: z.enum(AUDIENCES), readers: ReaderIds }).optional(),
+    item: RevealItemBody.optional(),
   })
   .refine((body) => (body.audience === "chosen") === (body.readers !== undefined && body.readers.length > 0), { message: "chosen Players go with chosen alone", path: ["readers"] });
 export type AudienceInput = z.input<typeof AudienceBody>;
@@ -299,22 +327,30 @@ export function narrows(from: AudienceIds, to: AudienceIds): boolean {
   return widens(to, from);
 }
 
-/** The audience route's answer: the page's audience as its DM now reads it. */
+/** The audience route's answer: the audience of the item it changed, the page or one of its items, as its DM now reads it. */
 export type AudienceAnswer = { audience: PageAudience };
 
 /** An audience as a change of it recorded it, each Player by display name while still a member of the campaign, else null for "a former member". */
 export type HistoryAudience = { kind: Audience; readers: Array<{ id: string; displayName: string | null }> };
 
 /**
- * One change of a page's audience, as its history lists it for a DM
- * (docs/design/m4-audiences.md, section 5.5): when, who made it, by display
- * name while still a member of the campaign, else null, and the audience
- * before and after. `item` is `page` until milestone 4c's secrets and
- * true values.
+ * One change of an audience on a page, as its history lists it for a DM
+ * (docs/design/m4-audiences.md, sections 5.5 and 5.12): what it was of,
+ * the page, a secret by `secretId`, the real name, or a field's value by
+ * `key`, when, who made it, by display name while still a member of the
+ * campaign, else null, and the audience before and after.
  */
-export type HistoryChange = { id: string; item: "page"; at: string; by: string | null; from: HistoryAudience; to: HistoryAudience };
+export type HistoryChange = { id: string; item: RevealItemKind; secretId?: string; key?: string; at: string; by: string | null; from: HistoryAudience; to: HistoryAudience };
 
-/** `GET .../pages/:pageId/history`: a page's changes of audience, newest first, at most 500. */
+/** Whether a change in a page's history is of an item. */
+export function changeOf(change: Pick<HistoryChange, "item" | "secretId" | "key">, item: RevealItem): boolean {
+  if (change.item !== item.kind) return false;
+  if (item.kind === "secret") return change.secretId === item.id;
+  if (item.kind === "field") return change.key === item.key;
+  return true;
+}
+
+/** `GET .../pages/:pageId/history`: the changes of a page's audience and of its items', newest first, at most 500 in all. */
 export type HistoryAnswer = { changes: HistoryChange[] };
 
 /** The most changes a page's history keeps and lists (docs/design/m4-audiences.md, section 7). */

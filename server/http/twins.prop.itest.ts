@@ -117,6 +117,7 @@ async function readAsViewer(t: Twin, c: TwinCase): Promise<unknown> {
         secrets: await rows("select * from page_secrets order by page_id, id"),
         orders: await rows("select * from secret_order_changes order by page_id, first_id, second_id"),
         trueValues: await rows("select * from page_true_values order by page_id, part"),
+        stamps: await rows("select * from secret_stamps order by page_id, reader nulls first"),
       };
     });
   }
@@ -146,6 +147,7 @@ function asModelSays(read: unknown, world: SeedWorld, c: TwinCase, which: string
           secrets: Array<{ page_id: string; id: string }>;
           orders: Array<{ first_id: string; second_id: string }>;
           trueValues: Array<{ page_id: string; part: string }>;
+          stamps: Array<{ page_id: string; reader: string | null; stamped_at: Date }>;
         }
       >
     )[campaign]!;
@@ -166,6 +168,8 @@ function asModelSays(read: unknown, world: SeedWorld, c: TwinCase, which: string
         orders: sorted(rows.orders.map((o) => `${o.first_id} ${o.second_id}`)),
         // Real names and values only some of a page's readers read (docs/design/m4-audiences.md, section 5.10).
         trueValues: sorted(rows.trueValues.map((tv) => `${tv.page_id} ${tv.part}`)),
+        // Deleted secrets' stamps, the DMs' and a Player's own (M4C2-SEC-05).
+        stamps: sorted(rows.stamps.map((t) => `${t.page_id} ${t.reader ?? "dms"} ${t.stamped_at.toISOString()}`)),
       },
       {
         pages: sorted(model.pages.filter((p) => p.campaign === campaign).map((p) => p.id)),
@@ -177,6 +181,7 @@ function asModelSays(read: unknown, world: SeedWorld, c: TwinCase, which: string
         secrets: sorted(model.secrets.filter((sc) => sc.campaign === campaign).map((sc) => `${sc.page} ${sc.id}`)),
         orders: sorted(model.orders.filter((o) => o.campaign === campaign).map((o) => `${o.first} ${o.second}`)),
         trueValues: sorted(model.trueValues.filter((tv) => tv.campaign === campaign).map((tv) => `${tv.page} ${tv.part}`)),
+        stamps: sorted(model.stamps.filter((t) => t.campaign === campaign).map((t) => `${t.page} ${t.reader ?? "dms"} ${t.at.toISOString()}`)),
       },
       `${which}: the viewer's scope reads what the model gives it`,
     );
@@ -201,6 +206,7 @@ async function rowsOf(t: Twin, c: TwinCase): Promise<unknown> {
     imageBytes: await rows("select * from image_bytes where campaign_id = any($1) order by campaign_id, owner_id nulls first"),
     secrets: await rows("select * from page_secrets where campaign_id = any($1) order by page_id, id"),
     trueValues: await rows("select * from page_true_values where campaign_id = any($1) order by page_id, part"),
+    stamps: await rows("select * from secret_stamps where campaign_id = any($1) order by page_id, reader nulls first"),
   };
 }
 
@@ -236,6 +242,9 @@ describe("every catalog route answers alike in twins apart only in rows the view
           assert.ok(visibleTo(c.world, c.viewer.reader).covers.length > 0, "the viewer reads some covers");
         }
         if (name !== "ash") assert.ok(planted.has("a reader's account ID"), "reader IDs are planted");
+        // Every viewer but the DMs meets a deleted secret's stamp it cannot read (M4C2-SEC-05).
+        if (name !== "ash" && name !== "wren") assert.ok(planted.has("a deleted secret's stamp time"), "stamp times are planted");
+        if (name === "bree" || name === "corin" || name === "ashAsBree") assert.ok(visibleTo(c.world, c.viewer.reader).stamps.length > 0, "the viewer reads a stamp of their own");
         // Every viewer but the DMs reads some secrets of a page and not others (docs/design/m4-audiences.md, section 5.9).
         if (name !== "ash" && name !== "wren") assert.ok(planted.has("text"), "a secret's text is planted");
         if (name !== "none" && name !== "lee") assert.ok(visibleTo(c.world, c.viewer.reader).secrets.length > 0, "the viewer reads some secrets");

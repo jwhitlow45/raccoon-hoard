@@ -13,15 +13,20 @@ import type { SecretFacts } from "./secretFacts.ts";
  * The editor's secret (docs/design/m4-audiences.md, sections 5.9 and 8,
  * Appendix C): the shared schema's node in its frame, its label from the
  * page's answer (client/editor/secretFacts.ts), and for a DM who edits the
- * page the secret's menu, which holds **Delete secret** with its step.
- * **Reveal…** joins the menu with milestone 4c's commit 4, whose audience
- * route takes a secret as its item. A reader's secret shows its frame and
- * label only where it is shared with them by name, and one they read as
- * the party does reads as ordinary text.
+ * page the secret's menu, which holds **Reveal…**, which opens the page's
+ * audience picker for the secret (section 5.12), and **Delete secret**
+ * with its step. A reader's secret shows its frame and label only where
+ * it is shared with them by name, and one they read as the party does
+ * reads as ordinary text.
  */
 
-/** What an editor's secrets read and do: their facts, and **Delete secret**, which the editor runs with its own steps. */
-export type SecretViewDeps = { facts: SecretFacts; remove: (id: string) => void };
+/**
+ * What an editor's secrets read and do: their facts, **Delete secret**,
+ * which the editor runs with its own steps, and **Reveal…**, which the
+ * page screen runs, or null where the page reveals nothing, as a secret
+ * the server does not store yet.
+ */
+export type SecretViewDeps = { facts: SecretFacts; remove: (id: string) => void; reveal: () => ((id: string) => void) | null };
 
 /** Events from the secret's own controls are theirs, not the editor's. */
 function fromControl(event: Event): boolean {
@@ -60,6 +65,7 @@ function SecretView({ node, editor, deps }: ReactNodeViewProps & { deps: SecretV
     );
   }
   const past = pastPageWords(deps.facts.page(), secret);
+  const reveal = deps.reveal();
   return (
     <NodeViewWrapper className="hoard-secret" data-hoard-secret={id} role="group" aria-label={`${SECRET_WORDS.secret}: ${label.words}`} style={secretBox(label)}>
       <SecretHead label={label}>
@@ -72,6 +78,17 @@ function SecretView({ node, editor, deps }: ReactNodeViewProps & { deps: SecretV
       {past !== null && <SecretLine>{past}</SecretLine>}
       {editable && menu === "open" && (
         <div contentEditable={false} suppressContentEditableWarning data-secret-control role="group" aria-label={SECRET_WORDS.menu} onMouseDown={keepFocus} style={row}>
+          {/* Only a secret the page's answer carries is stored, so only it has an audience to change. */}
+          {reveal !== null && secret !== undefined && (
+            <Button
+              onClick={() => {
+                setMenu("closed");
+                reveal(id);
+              }}
+            >
+              {SECRET_WORDS.reveal}
+            </Button>
+          )}
           <Button kind="danger" onClick={() => setMenu("step")}>
             {SECRET_WORDS.deleteSecret}
           </Button>

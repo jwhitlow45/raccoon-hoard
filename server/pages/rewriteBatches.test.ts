@@ -31,6 +31,7 @@ test("a source whose public body keeps its text writes no body, so its Yjs state
     fields: [],
     truths: [],
     links: [{ source_page_id: "p", id: H, source_part: "body", label: "The Harbormaster", detached: false, source_value: null }],
+    ranks: new Map(),
   });
   const quiet = planBatch(stored(false));
   assert.deepEqual(quiet.bodies, [], "the public body and its state stay");

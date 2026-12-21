@@ -54,11 +54,14 @@ export type SaveBodyInput = z.input<typeof SaveBodyRequest>;
  * The save route's answer: the revision the body now has, and the page's
  * link map and the facts of the images its body uses, projected when it
  * answers, so an image pasted by its ID is sized as the page's own are
- * (docs/design/m4b-images.md, section 5.3), and the stored label of each
+ * (docs/design/m4b-images.md, section 5.3), the stored label of each
  * link row that has one, by handle, which the editor sets its mentions'
- * text to (docs/design/m4-audiences.md, section 5.11).
+ * text to (docs/design/m4-audiences.md, section 5.11), and `kept`, the
+ * IDs of the stored secrets the page holds that the save's document left
+ * out, which the editor shows again from a fresh read, so a DM never
+ * reveals or keeps a secret the screen does not show (M4C2-SEC-06).
  */
-export type SaveBodyAnswer = { bodyRev: number; links: LinkMap; images: PageImage[]; labels: Record<string, string> };
+export type SaveBodyAnswer = { bodyRev: number; links: LinkMap; images: PageImage[]; labels: Record<string, string>; kept: string[] };
 
 /**
  * `409 page_changed`, beside its code: the revision the page's body has

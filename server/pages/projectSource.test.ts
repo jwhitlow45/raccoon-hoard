@@ -155,6 +155,12 @@ export function secretReads(sql: string): "secret body" | "secret audience" | "t
   return null;
 }
 
+/** Whether a statement's select lists and returning name a true value's audience and readers and nothing else of it. */
+function audienceAlone(sql: string): boolean {
+  const lists = [...selectLists(sql), /\breturning\b([\s\S]*)$/.exec(sql)?.[1] ?? ""];
+  return lists.every((list) => !/\b(value|keys)\b|(?:^|[\s,])(?:[a-z_][a-z0-9_]*\.)?\*/.test(list));
+}
+
 /** The save's split, which reads the bodies of the secrets a save keeps, for the bounds on the state it leaves (section 5.9), and the secrets' link sentences the properties route charges again. */
 const SPLIT = path.join(SERVER, "pages", "secrets.ts");
 
@@ -313,11 +319,12 @@ describe("the projection's reads", () => {
     }
   });
 
-  test("no file of the server but project.ts reads a secret's body, audience or readers, or a true value, but the save's split, which reads the bodies of the secrets a save keeps, the hide's rewrite, which reads the secrets and the pages fields' values only the DMs read that it relabels, and the link sync, which reads a page's own such values to charge their sentences (docs/design/m4-audiences.md, section 5.3, OPUS-14, M4C3-OPUS-9, M4C3-OPUS-11)", () => {
+  test("no file of the server but project.ts reads a secret's body, audience or readers, or a true value, but the save's split, which reads the bodies of the secrets a save keeps, the hide's rewrite, which reads the secrets and the pages fields' values only the DMs read that it relabels, the link sync, which reads a page's own such values to charge their sentences, and the audience's writer, which reads an item's audience and readers (docs/design/m4-audiences.md, sections 5.3 and 5.12, OPUS-14, M4C3-OPUS-9, M4C3-OPUS-11)", () => {
     let own = 0;
     let split = 0;
     let relabeled = 0;
     let charged = 0;
+    let audiences = 0;
     for (const file of sources(SERVER)) {
       if (TEST_HELPERS.some((h) => file === h || file.startsWith(`${h}${path.sep}`))) continue;
       for (const sql of statements(readFileSync(file, "utf8"))) {
@@ -339,6 +346,13 @@ describe("the projection's reads", () => {
           charged++;
           continue;
         }
+        // The audience's one writer reads an item's audience and readers, never its body or value, to decide and record
+        // a reveal, and a deleted secret's to stamp its readers, and ranks a page's items by them for the order their
+        // sentences are charged in (docs/design/m4-audiences.md, sections 5.3 and 5.12).
+        if (file.startsWith(`${AUDIENCES}${path.sep}`) && (why === "secret audience" || (why === "true value" && audienceAlone(sql)))) {
+          audiences++;
+          continue;
+        }
         assert.fail(`${path.relative(SERVER, file)}: ${why}: ${sql}`);
       }
     }
@@ -346,6 +360,10 @@ describe("the projection's reads", () => {
     assert.ok(split >= 1, "the split's read of a kept secret's body is what the rule catches");
     assert.ok(relabeled >= 1, "the rewrite's read of the values that hold a pages field's entries is what the rule catches");
     assert.ok(charged === 1, "the link sync's one read of a page's own values only the DMs read is what the rule catches");
+    assert.ok(audiences >= 3, "the audience writer's reads of a secret's and a true value's audience are what the rule catches");
+    assert.equal(audienceAlone("select i.audience, i.readers from page_true_values i where i.part = $3 for no key update"), true);
+    assert.equal(audienceAlone("select i.audience, i.value from page_true_values i"), false);
+    assert.equal(audienceAlone("select v.keys from page_true_values v"), false);
     for (const sql of [
       "select s.body from page_secrets s",
       "select s.id, s.at, s.body from public.page_secrets s where s.page_id = $1",

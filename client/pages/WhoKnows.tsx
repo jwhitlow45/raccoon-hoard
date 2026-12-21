@@ -16,8 +16,8 @@ import { pagePath } from "../lib/router.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
 import { idsOf, Sharing, type SharingState } from "../lib/sharing.ts";
 import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
-import { appendEntries, shareAgainTo, sharesAgain } from "../lib/whoKnows.ts";
-import { emptyWords, entryWords, KNOWS_WORDS, memberRowWords, notPlayerWords, partyRowWords, shareAgainName, whoWords, type KnowsWho } from "../lib/whoKnowsWords.ts";
+import { appendEntries, itemOf, shareAgainTo, sharesAgain } from "../lib/whoKnows.ts";
+import { emptyWords, entryWords, itemWords, KNOWS_WORDS, memberRowWords, notPlayerWords, partyRowWords, shareAgainName, whoWords, type KnowsWho } from "../lib/whoKnowsWords.ts";
 
 type Members = { status: "loading" } | { status: "failed"; error: unknown } | { status: "ready"; members: KnowsMember[] };
 type Entries = { status: "loading" } | { status: "failed"; error: unknown } | { status: "ready"; entries: KnowsEntry[]; after: string | null; more: "idle" | "asking" };
@@ -174,7 +174,8 @@ export function WhoKnows({ campaign, narrow, retry }: { campaign: Pick<Campaign,
       transport: {
         change: async (body) => {
           try {
-            const audience = await session.run((id) => changeAudience(id, campaign.id, entry.pageId, { ...body, from: { kind: read.kind, readers: [...idsOf(read).readers] } }));
+            // An item's entry changes the item, the page's own its page (docs/design/m4-audiences.md, section 5.12).
+            const audience = await session.run((id) => changeAudience(id, campaign.id, entry.pageId, { ...body, item: itemOf(entry), from: { kind: read.kind, readers: [...idsOf(read).readers] } }));
             read = audience;
             return audience;
           } catch (err) {
@@ -395,7 +396,7 @@ function EntryLists({ who, entries, archived, campaignId, busy, shareAgain, afte
         ) : (
           <ul style={list}>
             {now.map((e) => (
-              <EntryRow key={e.pageId} entry={e} who={who} campaignId={campaignId} share={null} busy={busy} />
+              <EntryRow key={e.entry} entry={e} who={who} campaignId={campaignId} share={null} busy={busy} />
             ))}
           </ul>
         )}
@@ -405,7 +406,7 @@ function EntryLists({ who, entries, archived, campaignId, busy, shareAgain, afte
           <h3 style={sub}>{KNOWS_WORDS.noLonger}</h3>
           <ul style={list}>
             {before.map((e) => (
-              <EntryRow key={e.pageId} entry={e} who={who} campaignId={campaignId} share={sharesAgain(e, who, archived) ? () => shareAgain(e) : null} busy={busy} />
+              <EntryRow key={e.entry} entry={e} who={who} campaignId={campaignId} share={sharesAgain(e, who, archived) ? () => shareAgain(e) : null} busy={busy} />
             ))}
           </ul>
         </section>
@@ -421,6 +422,8 @@ function EntryLists({ who, entries, archived, campaignId, busy, shareAgain, afte
 
 /** An entry: its title, which opens the page, its line, and **Share again** where it applies. */
 function EntryRow({ entry, who, campaignId, share, busy }: { entry: KnowsEntry; who: KnowsWho; campaignId: string; share: (() => void) | null; busy: boolean }) {
+  // A secret, a real name or a value says what it is under its page's title (docs/design/m4-audiences.md, section 5.12).
+  const item = itemWords(entry);
   return (
     <li style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${space(2)}px ${space(3)}px`, padding: `${space(2)}px ${space(3)}px`, borderRadius: radius.md, background: color.surface, border: `1px solid ${color.border}`, minWidth: 0 }}>
       <div style={{ flex: "1 1 200px", minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
@@ -429,10 +432,11 @@ function EntryRow({ entry, who, campaignId, share, busy }: { entry: KnowsEntry; 
           <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{entry.title}</span>
           <span style={{ flex: "0 0 auto", color: color.textMuted, fontSize: font.small, fontWeight: weight.regular }}>{PAGE_TYPES[entry.type].label}</span>
         </Link>
+        {item !== null && <span style={{ fontSize: font.small, color: color.text, lineHeight: leading.body, overflowWrap: "anywhere" }}>{item}</span>}
         <span style={{ fontSize: font.small, color: color.textMuted, lineHeight: leading.body, overflowWrap: "anywhere" }}>{entryWords(entry, who)}</span>
       </div>
       {share !== null && (
-        <Button aria-label={shareAgainName(entry.title)} aria-busy={busy || undefined} onClick={() => !busy && share()}>
+        <Button aria-label={shareAgainName(entry.title, item)} aria-busy={busy || undefined} onClick={() => !busy && share()}>
           {KNOWS_WORDS.shareAgain}
         </Button>
       )}

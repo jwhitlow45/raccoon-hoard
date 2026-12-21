@@ -1,3 +1,4 @@
+import { PAGE_TYPES } from "#shared/pageTypes.ts";
 import type { KnowsEntry, KnowsMember } from "#shared/whoKnows.ts";
 import { shortDayWords } from "./trashWords.ts";
 
@@ -94,7 +95,25 @@ export function notPlayerWords(who: KnowsWho): string {
   return who.kind === "party" ? "This list isn't available any more." : `${who.displayName} isn't a player here any more.`;
 }
 
-/** **Share again**'s accessible name, which starts with its words and names the page, since a list holds one button for each. */
-export function shareAgainName(title: string): string {
-  return `${KNOWS_WORDS.shareAgain}: ${title}`;
+/** **Share again**'s accessible name, which starts with its words and names the entry, since a list holds one button for each. */
+export function shareAgainName(title: string, item: string | null = null): string {
+  return `${KNOWS_WORDS.shareAgain}: ${title}${item === null ? "" : `, ${item.charAt(0).toLowerCase()}${item.slice(1)}`}`;
+}
+
+/**
+ * What an entry is of, past its page, for its row (section 5.12): "Secret:
+ * The ledger is forged" with the secret's first words, "Real name", or the
+ * field's label. Null for the page itself.
+ */
+export function itemWords(entry: Pick<KnowsEntry, "item" | "excerpt" | "key" | "type">): string | null {
+  switch (entry.item) {
+    case "page":
+      return null;
+    case "secret":
+      return entry.excerpt === undefined || entry.excerpt === "" ? "Secret" : `Secret: ${entry.excerpt}`;
+    case "title":
+      return "Real name";
+    case "field":
+      return PAGE_TYPES[entry.type].fields.find((f) => f.key === entry.key)?.label ?? entry.key ?? "Field";
+  }
 }

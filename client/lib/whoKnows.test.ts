@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { PageAudience } from "#shared/pages.ts";
 import type { KnowsEntry } from "#shared/whoKnows.ts";
-import { appendEntries, shareAgainTo, sharesAgain } from "./whoKnows.ts";
+import { appendEntries, itemOf, shareAgainTo, sharesAgain } from "./whoKnows.ts";
 import type { KnowsWho } from "./whoKnowsWords.ts";
 
 /** What Who knows what decides on the device: Share again's audience, where it is offered, and the next 100 entries (docs/design/m4-audiences.md, section 5.5). */
@@ -14,7 +14,7 @@ const dms: PageAudience = { kind: "dms", readers: [] };
 const partyAudience: PageAudience = { kind: "party", readers: [] };
 
 function entry(over: Partial<KnowsEntry>): KnowsEntry {
-  return { pageId: "p", title: "Ledger", type: "lore", reads: false, trashed: false, audience: dms, change: null, cover: null, ...over };
+  return { entry: over.pageId ?? "p", item: "page", pageId: "p", title: "Ledger", type: "lore", reads: false, trashed: false, audience: dms, change: null, cover: null, ...over };
 }
 
 test("Share again asks for the party on the party's list, and adds the Player to the page's chosen Players", () => {
@@ -48,4 +48,21 @@ test("the next 100 entries join those shown, each page once, a moved one keeping
     ["a", "b", "c"],
   );
   assert.deepEqual(appendEntries([], [c!]).map((e) => e.pageId), ["c"]);
+});
+
+test("an item's entry is its own: Share again sends its item, an item whose audience names the member waits for its page, and a page's items each join the list once", () => {
+  assert.deepEqual(itemOf(entry({ item: "secret", secretId: "s1" })), { kind: "secret", id: "s1" });
+  assert.deepEqual(itemOf(entry({ item: "title" })), { kind: "title" });
+  assert.deepEqual(itemOf(entry({ item: "field", key: "status" })), { kind: "field", key: "status" });
+  assert.deepEqual(itemOf(entry({})), { kind: "page" });
+  // Shared with Bree already, so only sharing the page lets her read it, which its own entry offers.
+  assert.equal(sharesAgain(entry({ item: "secret", secretId: "s1", audience: chosen("b") }), bree, false), false);
+  assert.equal(sharesAgain(entry({ item: "secret", secretId: "s1", audience: dms }), bree, false), true);
+  const page = entry({ pageId: "a", entry: "a" });
+  const secret = entry({ pageId: "a", entry: "a/secret/s1", item: "secret", secretId: "s1" });
+  const title = entry({ pageId: "a", entry: "a/title/", item: "title" });
+  assert.deepEqual(
+    appendEntries([page, secret], [secret, title]).map((e) => e.entry),
+    ["a", "a/secret/s1", "a/title/"],
+  );
 });

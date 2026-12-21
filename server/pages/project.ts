@@ -28,6 +28,8 @@ import {
   type PageSecret,
   type PageSort,
   type PageValues,
+  type RevealItem,
+  type RevealItemKind,
   type SharedAudience,
   type TrashRow,
 } from "#shared/pages.ts";
@@ -128,33 +130,37 @@ function audienceOf(row: AudienceRow): PageAudience {
 }
 
 /**
- * A secret's audience as its reader may read it
- * (docs/design/m4-audiences.md, sections 4 and 5.9, D-261206-21): the
+ * A secret's or a true value's audience as its reader may read it
+ * (docs/design/m4-audiences.md, sections 4, 5.9 and 5.12, D-261206-21): the
  * kind with the chosen Players by name for a DM, `you` for a chosen Player
  * it lists, and nothing for anyone else, who reads it as the party does,
- * as ordinary text. Columns over `s`.
+ * as ordinary text. Columns over the item's alias, `i`.
  */
-const SECRET_AUDIENCE = `(select hoard_viewer_role()) = 'dm' as audience_dm,
-            (s.audience = 'chosen' and (select hoard_viewer_role()) = 'player' and (select hoard_viewer_id()) = any(s.readers)) as audience_you,
-            case when (select hoard_viewer_role()) = 'dm' then s.audience end as audience,
+const ITEM_AUDIENCE = (i: "s" | "v") => `(select hoard_viewer_role()) = 'dm' as audience_dm,
+            (${i}.audience = 'chosen' and (select hoard_viewer_role()) = 'player' and (select hoard_viewer_id()) = any(${i}.readers)) as audience_you,
+            case when (select hoard_viewer_role()) = 'dm' then ${i}.audience end as audience,
             case when (select hoard_viewer_role()) = 'dm' then
               (select coalesce(json_agg(json_build_object('id', m.account_id, 'displayName', u.display_name) order by u.display_name, m.account_id), '[]'::json)
                  from campaign_members m join users u on u.id = m.account_id
-                where m.campaign_id = s.campaign_id and m.account_id = any(s.readers))
+                where m.campaign_id = ${i}.campaign_id and m.account_id = any(${i}.readers))
             end as audience_readers`;
+
+const SECRET_AUDIENCE = ITEM_AUDIENCE("s");
 
 /**
  * When a page last changed for its viewer (docs/design/m4-audiences.md,
  * section 5.3, M4-SEC-12): the newest of its row's own time and those of
- * the secrets and order changes the policies let the viewer read, so a
- * change confined to a secret a reader cannot read, or to the order of two
- * secrets they do not both read, moves nothing of theirs. An expression
- * over a page's alias.
+ * the secrets, order changes, true values and deleted secrets' stamps the
+ * policies let the viewer read, so a change confined to a secret a reader
+ * cannot read, or to the order of two secrets they do not both read, moves
+ * nothing of theirs, and a secret they read that **Delete secret** took
+ * moves theirs alone (M4C2-SEC-05). An expression over a page's alias.
  */
 export const VIEWER_UPDATED_AT = (p: string) => `greatest(${p}.updated_at,
             (select max(s.updated_at) from page_secrets s where s.campaign_id = ${p}.campaign_id and s.page_id = ${p}.id),
             (select max(o.changed_at) from secret_order_changes o where o.campaign_id = ${p}.campaign_id and o.page_id = ${p}.id),
-            (select max(v.updated_at) from page_true_values v where v.campaign_id = ${p}.campaign_id and v.page_id = ${p}.id))`;
+            (select max(v.updated_at) from page_true_values v where v.campaign_id = ${p}.campaign_id and v.page_id = ${p}.id),
+            (select max(t.stamped_at) from secret_stamps t where t.campaign_id = ${p}.campaign_id and t.page_id = ${p}.id))`;
 
 /**
  * The title a viewer reads of a page (docs/design/m4-audiences.md, section
@@ -218,12 +224,48 @@ export async function projectConflict(q: Queryable, campaignId: string, pageId: 
   return row ? { bodyRev: row.body_rev, secrets: row.secrets } : null;
 }
 
+/**
+ * The IDs of the stored secrets of a page the writer reads that a save's
+ * document did not send (docs/design/m4-audiences.md, section 5.9,
+ * M4C2-SEC-06), in the body's order: what the save kept without its
+ * document holding it, which the save's answer names so the editor shows
+ * it again. Only the body save asks, after its writer check, so a DM reads
+ * every ID. The order is the secrets' places, not their IDs, so two pages
+ * alike but for their secrets' IDs, as a copy and its original, answer
+ * alike.
+ */
+export async function projectKept(q: Queryable, campaignId: string, pageId: string, sent: readonly string[]): Promise<string[]> {
+  const { rows } = await q.query<{ id: string }>("select s.id from page_secrets s where s.campaign_id = $1 and s.page_id = $2 and not (s.id = any($3::uuid[])) order by s.at, s.place, s.id", [campaignId, pageId, sent]);
+  return rows.map((r) => r.id);
+}
+
 /** A page's audience alone, as the audience route answers it, or null when the scope reads no such page. */
 export async function projectAudience(q: Queryable, campaignId: string, pageId: string): Promise<PageAudience | null> {
   const { rows } = await q.query<AudienceRow>(`select ${AUDIENCE} from pages p where p.campaign_id = $1 and p.id = $2`, [campaignId, pageId]);
   const row = rows[0];
   return row ? audienceOf(row) : null;
 }
+
+/**
+ * The audience of a page or of one of its items, as the audience route
+ * answers it (docs/design/m4-audiences.md, section 5.12): a secret's or a
+ * true value's in the shape its reader may read it, which is a DM's for
+ * the route's only asker, or null when the scope reads no such item.
+ */
+export async function projectItemAudience(q: Queryable, campaignId: string, pageId: string, item: RevealItem): Promise<PageAudience | null> {
+  if (item.kind === "page") return projectAudience(q, campaignId, pageId);
+  const { rows } =
+    item.kind === "secret"
+      ? await q.query<ItemAudienceRow>(`select ${SECRET_AUDIENCE} from page_secrets s where s.campaign_id = $1 and s.page_id = $2 and s.id = $3`, [campaignId, pageId, item.id])
+      : await q.query<ItemAudienceRow>(`select ${ITEM_AUDIENCE("v")} from page_true_values v where v.campaign_id = $1 and v.page_id = $2 and v.part = $3`, [campaignId, pageId, item.kind === "title" ? "title" : item.key]);
+  const row = rows[0];
+  if (!row) return null;
+  if (row.audience_dm && row.audience !== null) return { kind: row.audience, readers: row.audience_readers ?? [] };
+  if (row.audience_you) return { kind: "chosen", you: true };
+  return { kind: "party" };
+}
+
+type ItemAudienceRow = { audience_dm: boolean; audience_you: boolean; audience: SharedAudience | null; audience_readers: Array<{ id: string; displayName: string }> | null };
 
 /**
  * Who moved a trashed page there, by display name while they are still a
@@ -567,24 +609,46 @@ const HISTORY_READERS = (column: "from_readers" | "to_readers") =>
       from unnest(r.${column}) with ordinality as x (id, n))`;
 
 /**
- * A page's history for a DM (docs/design/m4-audiences.md, section 5.5):
- * its changes of audience, newest first by `seq`, the order they took the
- * page's lock (OPUS-30), at most 500, each with who made it and the
- * Players on each side by name while they are still members, else null
- * for "a former member". History reads only to a DM, as its read policy
- * says, and the page under R. Null when the scope reads no such page.
+ * A page's history for a DM (docs/design/m4-audiences.md, sections 5.5 and
+ * 5.12): the changes of its audience and of its items', a secret's, its
+ * real name's and its fields' values', newest first by `seq`, the order
+ * they took the page's lock (OPUS-30), at most 500, each with its item,
+ * who made it and the Players on each side by name while they are still
+ * members, else null for "a former member". A secret's changes go with
+ * it. History reads only to a DM, as its read policy says, and the page
+ * under R. Null when the scope reads no such page.
  */
 export async function projectHistory(q: Queryable, campaignId: string, pageId: string): Promise<HistoryChange[] | null> {
   const { rowCount } = await q.query("select 1 from pages p where p.campaign_id = $1 and p.id = $2", [campaignId, pageId]);
   if (rowCount !== 1) return null;
-  const { rows } = await q.query<{ id: string; item: "page"; at: Date; by: string | null; from_audience: Audience; to_audience: Audience; from_readers: HistoryAudience["readers"]; to_readers: HistoryAudience["readers"] }>(
-    `select r.id, r.item, r.at, ${MEMBER_NAME("r.by_id")} as by, r.from_audience, r.to_audience,
+  const { rows } = await q.query<{
+    id: string;
+    item: RevealItemKind;
+    secret_id: string | null;
+    field_key: string | null;
+    at: Date;
+    by: string | null;
+    from_audience: Audience;
+    to_audience: Audience;
+    from_readers: HistoryAudience["readers"];
+    to_readers: HistoryAudience["readers"];
+  }>(
+    `select r.id, r.item, r.secret_id, r.field_key, r.at, ${MEMBER_NAME("r.by_id")} as by, r.from_audience, r.to_audience,
             ${HISTORY_READERS("from_readers")} as from_readers, ${HISTORY_READERS("to_readers")} as to_readers
-       from reveals r where r.campaign_id = $1 and r.page_id = $2 and r.item = 'page'
+       from reveals r where r.campaign_id = $1 and r.page_id = $2
       order by r.seq desc limit ${HISTORY_MAX}`,
     [campaignId, pageId],
   );
-  return rows.map((r) => ({ id: r.id, item: r.item, at: r.at.toISOString(), by: r.by, from: { kind: r.from_audience, readers: r.from_readers }, to: { kind: r.to_audience, readers: r.to_readers } }));
+  return rows.map((r) => ({
+    id: r.id,
+    item: r.item,
+    ...(r.secret_id === null ? {} : { secretId: r.secret_id }),
+    ...(r.field_key === null ? {} : { key: r.field_key }),
+    at: r.at.toISOString(),
+    by: r.by,
+    from: { kind: r.from_audience, readers: r.from_readers },
+    to: { kind: r.to_audience, readers: r.to_readers },
+  }));
 }
 
 /**
@@ -610,27 +674,33 @@ export async function projectKnowsMembers(q: Queryable, campaignId: string): Pro
 const LETS_READ = (audience: string, readers: string) => `(${audience} = 'party' or ($2::uuid is not null and ${audience} = 'chosen' and $2::uuid = any(${readers})))`;
 
 /**
- * Who knows what for one member (docs/design/m4-audiences.md, section 5.5,
- * D-261206-16, D-261206-39), as the DM reads it under the policies, in two
- * parts, each newest first, 100 entries a request, paged by the last
- * entry's page ID:
+ * Who knows what for one member (docs/design/m4-audiences.md, sections 5.5
+ * and 5.12, D-261206-16, D-261206-39), as the DM reads it under the
+ * policies, in two parts, each newest first, 100 entries a request, paged
+ * by the last entry's key. An entry is a DM page, or one of its items: a
+ * secret, its real name or a field's value only some read, each with its
+ * page.
  *
  * - **Reads now:** each DM page the member reads now, from its current
  *   audience, readers and trash, never from history, so a page whose
- *   history was trimmed is still listed. It is dated by the change that
- *   gave it to them, the newest kept that let them read it when the one
- *   before did not, unless a change kept since took it away. Otherwise its
- *   change is null, "Shared before the history kept".
+ *   history was trimmed is still listed, and each item of such a page
+ *   whose own audience lets them read it. It is dated by the change of it
+ *   that gave it to them, the newest kept that let them read it when the
+ *   one before did not, unless a change kept since took it away. Otherwise
+ *   its change is null, "Shared before the history kept".
  * - **No longer reads:** each DM page they do not read now that a change
  *   kept in history let them read, before it or after it, dated by the
  *   newest such change: a hide, or the share before they left and
- *   rejoined, or before the page went to the trash.
+ *   rejoined, or before the page went to the trash. An item is listed the
+ *   same way by its own changes, while the page still holds it and only
+ *   when they read its page now or a kept change of the page let them, so
+ *   an item shown to someone who never read its page is not listed.
  *
  * A change to the party counts for every Player, those who joined later
  * included, since they read the page now (section 5.5). The member must be
  * a Player of the campaign now, else `"not_a_player"`. The cursor's place
  * is read in the same statement, so the next request starts after it as it
- * stands then, and `"no_cursor"` answers a cursor that names no page of
+ * stands then, and `"no_cursor"` answers a cursor that names no entry of
  * the member's list.
  */
 export async function projectWhoKnows(q: Queryable, campaignId: string, member: string | null, after?: string): Promise<KnowsEntriesAnswer | "no_cursor" | "not_a_player"> {
@@ -638,7 +708,24 @@ export async function projectWhoKnows(q: Queryable, campaignId: string, member: 
     const { rowCount } = await q.query("select 1 from campaign_members m where m.campaign_id = $1 and m.account_id = $2 and m.role = 'player'", [campaignId, member]);
     if (rowCount !== 1) return "not_a_player";
   }
-  const { rows } = await q.query<{ id: string; title: string; type: PageType; reads: boolean; trashed: boolean; at: Date | null; hidden: boolean | null; via: "party" | "chosen" | null } & AudienceRow & CoverColumns>(WHO_KNOWS_SQL, [
+  const { rows } = await q.query<
+    {
+      id: string;
+      entry: string;
+      item: RevealItemKind;
+      ikey: string;
+      title: string;
+      type: PageType;
+      reads: boolean;
+      trashed: boolean;
+      at: Date | null;
+      hidden: boolean | null;
+      via: "party" | "chosen" | null;
+      item_audience: { kind: SharedAudience; readers: Array<{ id: string; displayName: string }> } | null;
+      secret_body: unknown;
+    } & AudienceRow &
+      CoverColumns
+  >(WHO_KNOWS_SQL, [
     campaignId,
     member,
     after ?? null,
@@ -646,74 +733,112 @@ export async function projectWhoKnows(q: Queryable, campaignId: string, member: 
     KNOWS_PAGE_SIZE + (after === undefined ? 1 : 2),
   ]);
   if (after !== undefined) {
-    if (rows[0]?.id !== after) return "no_cursor";
+    if (rows[0]?.entry !== after) return "no_cursor";
     rows.shift();
   }
   const more = rows.length > KNOWS_PAGE_SIZE;
   const entries: KnowsEntry[] = rows.slice(0, KNOWS_PAGE_SIZE).map((r) => ({
+    entry: r.entry,
+    item: r.item,
+    ...(r.item === "secret" ? { secretId: r.ikey, excerpt: excerptOf(r.secret_body).slice(0, KNOWS_EXCERPT_MAX) } : {}),
+    ...(r.item === "field" ? { key: r.ikey } : {}),
     pageId: r.id,
     title: r.title,
     type: r.type,
     reads: r.reads,
     trashed: r.trashed,
-    audience: audienceOf(r),
+    audience: r.item === "page" || r.item_audience === null ? audienceOf(r) : r.item_audience,
     change: r.at === null || r.hidden === null || r.via === null ? null : { at: r.at.toISOString(), hidden: r.hidden, via: r.via },
     cover: listCover(r),
   }));
-  return { entries, after: more ? (entries.at(-1)?.pageId ?? null) : null };
+  return { entries, after: more ? (entries.at(-1)?.entry ?? null) : null };
 }
+
+/** How much of a secret's words its entry in Who knows what carries, so the DM tells two secrets of a page apart. */
+const KNOWS_EXCERPT_MAX = 80;
+
+/** A chosen list by display name, as a DM reads a page's. An expression over an item's alias. */
+const READERS_JSON = (i: string) => `(select coalesce(json_agg(json_build_object('id', m.account_id, 'displayName', u.display_name) order by u.display_name, m.account_id), '[]'::json)
+                 from campaign_members m join users u on u.id = m.account_id
+                where m.campaign_id = ${i}.campaign_id and m.account_id = any(${i}.readers))`;
 
 /**
  * Who knows what's statement, apart so the plan test and the probe read
- * the same text. `$1` is the campaign, `$2` the member or null for the party, `$3` the
- * cursor's page or null, and `$4` how many rows to read. `rel` holds each
- * page change kept that let the member read the page before it or after
- * it, `had` and `has` saying which, and each page's dating change is then
- * found by `seq`, the order the changes took the page's lock (OPUS-30).
- * The cursor's place is found once, in `cur`, and joined, so a later
- * request costs what the first does: a test for it inside each row's
- * filter reads `placed` again for every row (hoard-m4-build4's OPUS-1),
- * which server/http/whoKnows.itest.ts fails in the plan. The cursor's own
- * row comes first, then those after it. Titles, audiences and covers are
- * read only for the rows sent (docs/design/m4b-covers.md, section 5.2).
+ * the same text. `$1` is the campaign, `$2` the member or null for the
+ * party, `$3` the cursor's entry or null, and `$4` how many rows to read.
+ * `rel` holds each kept change, of a page or one of its items, that let
+ * the member read it before it or after it, `had` and `has` saying which,
+ * and each entry's dating change is then found by `seq`, the order the
+ * changes took the page's lock (OPUS-30). `dm_pages` reads each DM page
+ * once with whether the member reads it now or a kept change of it let
+ * them, which an item no longer read needs, and `items` holds every page
+ * and every item the page holds now. An entry's key is its page's ID, and
+ * for an item the page's ID with the item's, which also orders entries
+ * that share a time. The cursor's place is found once, in `cur`, and
+ * joined, so a later request costs what the first does: a test for it
+ * inside each row's filter reads `placed` again for every row
+ * (hoard-m4-build4's OPUS-1), which server/http/whoKnows.itest.ts fails in
+ * the plan. The cursor's own row comes first, then those after it. Titles,
+ * audiences, a secret's words and covers are read only for the rows sent
+ * (docs/design/m4b-covers.md, section 5.2).
  */
 export const WHO_KNOWS_SQL = `with rel as materialized (
-       select r.page_id, r.seq, r.at, r.from_audience, r.to_audience,
+       select r.page_id, r.item, coalesce(r.secret_id::text, r.field_key, '') as ikey, r.seq, r.at, r.from_audience, r.to_audience,
               ${LETS_READ("r.from_audience", "r.from_readers")} as had,
               ${LETS_READ("r.to_audience", "r.to_readers")} as has
          from reveals r
-        where r.campaign_id = $1 and r.item = 'page'
+        where r.campaign_id = $1
           and (${LETS_READ("r.from_audience", "r.from_readers")} or ${LETS_READ("r.to_audience", "r.to_readers")})),
      kept as (
-       select rel.page_id,
+       select rel.page_id, rel.item, rel.ikey,
               max(rel.seq) filter (where rel.has and not rel.had) as gave,
               max(rel.seq) filter (where rel.had and not rel.has) as took,
               max(rel.seq) as last
-         from rel group by rel.page_id),
+         from rel group by rel.page_id, rel.item, rel.ikey),
+     dm_pages as materialized (
+       select p.id, p.trashed_at is null and ${LETS_READ("p.audience", "p.readers")} as reads, p.trashed_at is not null as trashed,
+              k.page_id is not null as kept_page
+         from pages p left join kept k on k.page_id = p.id and k.item = 'page'
+        where p.campaign_id = $1 and p.owner_id is null),
+     items as (
+       select d.id as page_id, 'page'::text as item, ''::text as ikey, d.reads, d.trashed, d.reads or d.kept_page as known from dm_pages d
+       union all
+       select s.page_id, 'secret', s.id::text, d.reads and ${LETS_READ("s.audience", "s.readers")}, d.trashed, d.reads or d.kept_page
+         from page_secrets s join dm_pages d on d.id = s.page_id where s.campaign_id = $1
+       union all
+       select v.page_id, case when v.part = 'title' then 'title' else 'field' end, case when v.part = 'title' then '' else v.part end,
+              d.reads and ${LETS_READ("v.audience", "v.readers")}, d.trashed, d.reads or d.kept_page
+         from page_true_values v join dm_pages d on d.id = v.page_id where v.campaign_id = $1),
      listed as (
-       select p.id, p.trashed_at is null and ${LETS_READ("p.audience", "p.readers")} as reads, p.trashed_at is not null as trashed, k.gave, k.took, k.last
-         from pages p left join kept k on k.page_id = p.id
-        where p.campaign_id = $1 and p.owner_id is null
-          and (k.page_id is not null or (p.trashed_at is null and ${LETS_READ("p.audience", "p.readers")}))),
+       select i.page_id, i.item, i.ikey, i.reads, i.trashed, k.gave, k.took, k.last
+         from items i left join kept k on k.page_id = i.page_id and k.item = i.item and k.ikey = i.ikey
+        where i.reads or (k.page_id is not null and i.known)),
      placed as (
-       select l.id, l.reads, l.trashed, case when l.reads then 0 else 1 end as part,
+       select l.page_id, l.item, l.ikey, case when l.item = 'page' then l.page_id::text else l.page_id::text || '/' || l.item || '/' || l.ikey end as entry,
+              l.reads, l.trashed, case when l.reads then 0 else 1 end as part,
               coalesce(x.at, '-infinity'::timestamptz) as sort_at, x.at,
               x.had and not x.has as hidden,
               case when x.had and not x.has then x.from_audience else x.to_audience end as via
          from listed l
-         left join rel x on x.page_id = l.id
+         left join rel x on x.page_id = l.page_id and x.item = l.item and x.ikey = l.ikey
               and x.seq = case when l.reads then case when l.gave > coalesce(l.took, 0) then l.gave end else l.last end),
-     cur as (select c.part, c.sort_at, c.id from placed c where c.id = $3::uuid),
+     cur as (select c.part, c.sort_at, c.entry from placed c where c.entry = $3::text),
      shown as (
        select s.* from placed s left join cur c on true
-        where $3::uuid is null
-           or (c.id is not null and (s.part > c.part or (s.part = c.part and (s.sort_at < c.sort_at or (s.sort_at = c.sort_at and s.id >= c.id)))))
-        order by s.part, s.sort_at desc, s.id
+        where $3::text is null
+           or (c.entry is not null and (s.part > c.part or (s.part = c.part and (s.sort_at < c.sort_at or (s.sort_at = c.sort_at and s.entry >= c.entry)))))
+        order by s.part, s.sort_at desc, s.entry
         limit $4)
-select s.id, ${VIEWER_TITLE("p")} as title, p.type, s.reads, s.trashed, s.at, s.hidden, s.via, ${AUDIENCE}, ${COVER_COLUMNS}
-  from shown s join pages p on p.campaign_id = $1 and p.id = s.id
+select s.page_id as id, s.entry, s.item, s.ikey, ${VIEWER_TITLE("p")} as title, p.type, s.reads, s.trashed, s.at, s.hidden, s.via, ${AUDIENCE},
+       case when si.id is not null then json_build_object('kind', si.audience, 'readers', ${READERS_JSON("si")})
+            when vi.id is not null then json_build_object('kind', vi.audience, 'readers', ${READERS_JSON("vi")}) end as item_audience,
+       si.body as secret_body, ${COVER_COLUMNS}
+  from shown s join pages p on p.campaign_id = $1 and p.id = s.page_id
+  left join page_secrets si on s.item = 'secret' and si.campaign_id = $1 and si.page_id = s.page_id and si.id::text = s.ikey
+  left join page_true_values vi on s.item in ('title', 'field') and vi.campaign_id = $1 and vi.page_id = s.page_id
+        and vi.part = case when s.item = 'title' then 'title' else s.ikey end
   ${COVER("p")}
- order by s.part, s.sort_at desc, s.id`;
+ order by s.part, s.sort_at desc, s.entry`;
 
 /**
  * How many only-me pages the account owns in the campaign, the trash
@@ -807,6 +932,22 @@ export async function labelTargets(tx: Queryable, campaignId: string, ids: reado
     [campaignId, ids],
   );
   return new Map(rows.map((r) => [r.id, { title: r.title, names: Array.isArray(r.names) ? r.names.filter((n): n is string => typeof n === "string") : [] }]));
+}
+
+/**
+ * The target of each of a page's body rows `handles` names, null for a
+ * row whose target is gone, for a save that gives a kept secret's handle
+ * its own row to the same page (`sharedWithKept()` in
+ * server/pages/links.ts). The writer reads every row of a page it writes
+ * whole. Never for an answer.
+ */
+export async function bodyRowTargets(q: Queryable, campaignId: string, pageId: string, handles: readonly string[]): Promise<Map<string, string | null>> {
+  if (handles.length === 0) return new Map();
+  const { rows } = await q.query<{ id: string; target_page_id: string | null }>(
+    "select l.id, l.target_page_id from page_links l where l.campaign_id = $1 and l.source_page_id = $2 and l.source_part = 'body' and l.id = any($3::uuid[])",
+    [campaignId, pageId, handles],
+  );
+  return new Map(rows.map((r) => [r.id, r.target_page_id]));
 }
 
 /**

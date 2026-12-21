@@ -165,8 +165,9 @@ async function untouched(tables: string[]): Promise<Record<string, Record<string
  * DM page's cover, so a cover's row is among those no scope reads
  * (docs/design/m4b-covers.md, section 12, Catalog and no scope). And on the
  * DM page two secrets the party reads, with their order change, a link and
- * an image's use inside one, its real name and its true cover, and a DM-only
- * Status (docs/design/m4-audiences.md, section 12, Catalog and no scope).
+ * an image's use inside one, its real name and its true cover, a DM-only
+ * Status, and a deleted secret's stamps (docs/design/m4-audiences.md,
+ * section 12, Catalog and no scope).
  */
 async function seedPages(world: World): Promise<void> {
   for (const [campaign, dm, player] of [
@@ -204,6 +205,8 @@ async function seedPages(world: World): Promise<void> {
     await insertTrueValue(owner, { campaign, page: dms, part: "title", value: "The Old Harbor", audience: "party" });
     await insertTrueValue(owner, { campaign, page: dms, part: "status", value: "dead" });
     await owner.query("insert into asset_uses (campaign_id, page_id, part, asset_id, focus_x, focus_y, description) values ($1, $2, 'true_cover', $3, 0, 0, '')", [campaign, dms, pictured]);
+    // A deleted secret's stamps, the DMs' and a Player's (M4C2-SEC-05).
+    await owner.query("insert into secret_stamps (campaign_id, page_id, reader) values ($1, $2, null), ($1, $2, $3)", [campaign, dms, player]);
   }
 }
 
@@ -230,6 +233,7 @@ describe("no scope reads nothing", () => {
       "pages",
       "reveals",
       "secret_order_changes",
+      "secret_stamps",
     ]);
     const before = await Promise.all(tables.map(ownerCount));
     assert.ok(before.every((n) => n > 0), "every table holds rows to hide");
@@ -249,12 +253,12 @@ describe("no scope reads nothing", () => {
       "every column of a change but its time, which the database sets",
     );
     assert.deepEqual(await grantsOf("history_bytes"), { select: false, insert: null, update: null, delete: false });
-    // A secret, a true value and an order change keep their campaign, page and ID, and a true value its part, as inserted
-    // (docs/design/m4-audiences.md, Appendix B).
+    // A secret, a true value, an order change and a deleted secret's stamp keep their campaign, page and ID, a true value
+    // its part and a stamp its reader, as inserted (docs/design/m4-audiences.md, Appendix B).
     const updatable = await owner.query<{ table: string; columns: string[] }>(
       `select c.relname as table, array_agg(a.attname::text order by a.attname) as columns
          from pg_class c join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
-        where c.relname in ('page_secrets', 'page_true_values', 'secret_order_changes') and c.relnamespace = 'public'::regnamespace
+        where c.relname in ('page_secrets', 'page_true_values', 'secret_order_changes', 'secret_stamps') and c.relnamespace = 'public'::regnamespace
           and has_column_privilege($1, c.oid, a.attnum, 'UPDATE')
         group by 1 order by 1`,
       [TEST_APP_ROLE],
@@ -263,8 +267,9 @@ describe("no scope reads nothing", () => {
       { table: "page_secrets", columns: ["anchor", "at", "audience", "body", "place", "readers", "updated_at"] },
       { table: "page_true_values", columns: ["audience", "keys", "readers", "updated_at", "value"] },
       { table: "secret_order_changes", columns: ["changed_at"] },
+      { table: "secret_stamps", columns: ["stamped_at"] },
     ]);
-    for (const table of ["page_secrets", "page_true_values", "secret_order_changes"]) {
+    for (const table of ["page_secrets", "page_true_values", "secret_order_changes", "secret_stamps"]) {
       const grants = await grantsOf(table);
       assert.deepEqual([grants.select, grants.insert, grants.delete], [true, "campaign_id", true], `${table} is read, put in whole and deleted under its policies`);
     }

@@ -1,0 +1,114 @@
+import { changeOf, type HistoryChange, type PageAudience, type RevealItem } from "#shared/pages.ts";
+import type { PageStore } from "./pageStore.ts";
+import { Sharing, type SharingTransport } from "./sharing.ts";
+
+/*
+ * Revealing a page's items and hiding them again, as one page screen does
+ * it (docs/design/m4-audiences.md, sections 5.12 and 8): one `Sharing`
+ * controller for the item the DM last opened, a secret, the real name or a
+ * field's value, which the audience picker and the line with **Undo** use
+ * as the page's own do. Opening another item ends the one before, so one
+ * line with **Undo** shows at a time. Each change sends the audience the
+ * screen showed as `from`, so a stale screen is refused rather than widen
+ * an item further than the DM saw, and reads the page again after.
+ */
+
+/**
+ * A page screen's reveals through its page's store: each change in the
+ * store's queue, as the alias and the values go (`storeWrites()`), and the
+ * read after it in the same queue. So no read sent before a reveal or a
+ * hide answers after it, and nothing that shows an item's audience from
+ * the page, the chips, a value's row or the audience the picker sends as
+ * `from`, shows the one it had once the change is stored (M4C3-ASTRA-12's
+ * rule).
+ */
+export function storeReveals(store: Pick<PageStore, "sendReveal" | "dispatch">, change: SharingTransport["change"]): { change: SharingTransport["change"]; read: () => void } {
+  return { change: (body) => store.sendReveal(() => change(body)), read: () => store.dispatch({ type: "read" }) };
+}
+
+/** What an item's controller needs of the page screen. */
+export type RevealsDeps = {
+  /** The audience route under the screen's session, and the page's history and the campaign's members, as the page's own sharing reads them. */
+  transport: SharingTransport;
+  /** The item's audience as the screen shows it now, or null when the page no longer holds it. */
+  audience: (item: RevealItem) => PageAudience | null;
+  /** The item as the lines name it, "this secret", "the real name", "Status". */
+  name: (item: RevealItem) => string;
+  /** Reads the page again: after each change, and when a refusal says the screen is stale. */
+  read: () => void;
+  /** A refusal that means the page or the campaign changed: the page and the campaign read again. */
+  moved: () => void;
+  /** Whether an answer still belongs to the sign-in and the screen it was asked under. */
+  stands: () => boolean;
+  signedOut: () => void;
+  /** Words for `409 audience_changed`. */
+  stale: string;
+};
+
+/** The item one controller is for, as a key: the page's items differ by kind, secret and field. */
+export function itemKey(item: RevealItem): string {
+  return item.kind === "secret" ? `secret/${item.id}` : item.kind === "field" ? `field/${item.key}` : item.kind;
+}
+
+export class ItemReveals {
+  readonly #deps: RevealsDeps;
+  #current: { item: RevealItem; sharing: Sharing } | null = null;
+  readonly #listeners = new Set<() => void>();
+  #ended = false;
+
+  constructor(deps: RevealsDeps) {
+    this.#deps = deps;
+  }
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  };
+
+  /** The item last opened and its controller, or null. */
+  readonly snapshot = (): { item: RevealItem; sharing: Sharing } | null => this.#current;
+
+  /**
+   * The controller for an item, made when another item, or none, was open,
+   * with its history and the Players read at once, as the page's picker
+   * reads them when it opens.
+   */
+  open(item: RevealItem): Sharing {
+    if (this.#current !== null && itemKey(this.#current.item) === itemKey(item)) {
+      this.#current.sharing.dismiss();
+      void this.#current.sharing.readPlayers();
+      return this.#current.sharing;
+    }
+    this.#current?.sharing.end();
+    const deps = this.#deps;
+    const sharing = new Sharing({
+      transport: {
+        change: deps.transport.change,
+        // The page's history holds every item's changes, and an item's picker lists its own.
+        history: async () => (await deps.transport.history()).filter((c: HistoryChange) => changeOf(c, item)),
+        members: deps.transport.members,
+      },
+      audience: () => deps.audience(item),
+      title: () => deps.name(item),
+      // The answer is the item's audience alone, so the screen reads the page again for its secrets and values.
+      changed: () => deps.read(),
+      moved: deps.moved,
+      stands: () => !this.#ended && deps.stands(),
+      signedOut: deps.signedOut,
+      item,
+      stale: { words: () => deps.stale, then: deps.read },
+    });
+    this.#current = { item, sharing };
+    if (!this.#ended) for (const listener of [...this.#listeners]) listener();
+    void sharing.readHistory();
+    void sharing.readPlayers();
+    return sharing;
+  }
+
+  /** The screen closed, or its reader is no DM who writes the page: nothing more shows. */
+  end(): void {
+    this.#ended = true;
+    this.#current?.sharing.end();
+    this.#listeners.clear();
+  }
+}

@@ -290,6 +290,45 @@ function outsideHistory(tr: Transaction): Transaction {
   return tr.setMeta("addToHistory", false);
 }
 
+/** Where a secret at `at` stands: after that many public blocks and every secret before the next one. */
+function atPublic(doc: ProseMirrorNode, at: number): number {
+  let pos = 0;
+  let seen = 0;
+  for (let i = 0; i < doc.childCount; i++) {
+    const child = doc.child(i);
+    if (child.type.name !== "secret") {
+      if (seen === at) return pos;
+      seen++;
+    }
+    pos += child.nodeSize;
+  }
+  return pos;
+}
+
+/**
+ * Puts back the stored secrets a save kept without the document holding
+ * them, from a fresh read of the page, each at its index among the public
+ * blocks, where the server keeps it (docs/design/m4-audiences.md, section
+ * 5.9, M4C2-SEC-06): the editor shows a secret the page holds rather than
+ * leave the DM unaware of it, and never deletes one by leaving it out. A
+ * secret the document holds already, or past the page's 100, stays out.
+ * Outside the history, as every step of this file. Null when none comes back.
+ */
+export function showKept(state: EditorState, kept: ReadonlyArray<{ id: string; at: number; body: unknown }>): Transaction | null {
+  const held = new Set(secretsIn(state.doc));
+  const back = kept.filter((s) => !held.has(s.id));
+  if (back.length === 0) return null;
+  let tr = state.tr;
+  // From the last index to the first, so each insert leaves the places of those before it where they were.
+  for (const secret of [...back].sort((a, b) => b.at - a.at)) {
+    if (!roomForSecret(tr.doc)) break;
+    const content = (secret.body as { content?: unknown }).content;
+    const node = secretType(state.schema).create({ id: secret.id }, Fragment.fromJSON(state.schema, Array.isArray(content) ? content : []));
+    tr = tr.insert(atPublic(tr.doc, secret.at), node);
+  }
+  return tr.docChanged ? outsideHistory(tr) : null;
+}
+
 /**
  * An empty secret, one empty paragraph, as the top-level node at `index`,
  * with the cursor in it: **Add a secret** at the end, `/secret` after the
