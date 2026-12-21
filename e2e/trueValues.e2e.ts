@@ -23,7 +23,8 @@ import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
  * every reader the real name back. An alias with no room to change the
  * links to the page is refused in words naming that page, and a mention
  * whose page isn't available holds the save until the DM removes it. Each
- * state passes the layout checks at 390 and 1,280 px, and every page
+ * state passes the layout checks at 320, 360, 390, 768 and 1,280 px, with
+ * an 80-character title, and every page
  * records each `securitypolicyviolation` and console error, which the
  * last test fails on.
  */
@@ -31,7 +32,8 @@ import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 type Size = { width: number; height: number; phone: boolean };
 const PHONE: Size = { width: 390, height: 844, phone: true };
 const LAPTOP: Size = { width: 1280, height: 800, phone: false };
-const SIZES: readonly Size[] = [PHONE, LAPTOP];
+// The narrow screens secrets.e2e.ts checks too, with an 80-character title, which the alias step names (B3-FABLE-11).
+const SIZES: readonly Size[] = [{ width: 320, height: 640, phone: true }, { width: 360, height: 740, phone: true }, PHONE, { width: 768, height: 1024, phone: false }, LAPTOP];
 const ALIAS = "The Harbormaster";
 /** The editor's line and button for a mention that holds the save (client/lib/editorWords.ts). */
 const LINK_HELD = "A link here points to a page that isn't available, so your changes aren't saved. Remove the link to save them.";
@@ -149,7 +151,7 @@ async function world(size: Size) {
   const bree = await signedUpAccount(server, { displayName: "Bree" });
   const campaign = await newCampaign(server, dm, longCampaignName());
   await addMember(campaign.id, bree.email, "player");
-  const mira = await newPage(dm, campaign.id, "person", `Mira Vell ${size.width}`);
+  const mira = await newPage(dm, campaign.id, "person", `Mira Vell ${size.width}, Harbormaster of Saltmere, Keeper of the Lamps on the Long Pier and the Old Wall`.slice(0, 80));
   await ok(await api(dm, "POST", `/api/campaigns/${campaign.id}/pages/${mira.id}/properties`, { fields: { status: "alive" } }));
   const docks = await newPage(dm, campaign.id, "place", "The Docks");
   const h = randomUUID();
@@ -275,6 +277,9 @@ describe("an alias and a value only you see", () => {
 
     test(`an alias with no room to change the links to the page is refused in words that name it, storing nothing, at ${size.width} px`, async () => {
       const w = await world(size);
+      // The Docks' mention stored when Mira had a short name, so the alias grows it, past the 80-character title it has now.
+      await db.query("update page_links set label = 'Mira', sentence = 'Ask Mira at dawn.', sentence_len = 4 where source_page_id = $1 and target_page_id = $2", [w.docks.id, w.mira.id]);
+      await db.query("update pages set body = replace(body::text, $2, 'Mira')::jsonb where id = $1", [w.docks.id, w.mira.title]);
       // The DMs' budget full, as the owner records it, so the labels the alias would grow have no room.
       await db.query("update page_bytes set bytes = 68719476736 where campaign_id = $1 and owner_id is null", [w.id]);
       const dm = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
@@ -465,8 +470,9 @@ describe("names in text a DM's editor turns into words", () => {
       // Another DM's tab sets the alias and moves the page to the trash, while this editor holds the real name as its text.
       await hidden(w);
       await trash(w);
-      await editorOf(dm.page).getByText("at dawn.").click();
-      await dm.page.keyboard.press("End");
+      // To the end of the text by keys: a click on the line could land on the mention, which is a link, as long as the title.
+      await editorOf(dm.page).focus();
+      await dm.page.keyboard.press("ControlOrMeta+End");
       await dm.page.keyboard.type(" Bring rope.");
       await savedNow(dm.page);
       await waitFor("the mention reads as its stored text", async () => !((await editorOf(dm.page).textContent()) ?? "").includes(w.mira.title) || null);
@@ -496,8 +502,9 @@ describe("names in text a DM's editor turns into words", () => {
         assert.ok(held.includes(ALIAS) && !held.includes(w.mira.title) && !/dead/i.test(held), held);
       }
       await trash(w);
-      await editorOf(dm.page).getByText("at dawn.").first().click();
-      await dm.page.keyboard.press("End");
+      // To the end of the text by keys: a click on the line could land on the mention, which is a link, as long as the title.
+      await editorOf(dm.page).focus();
+      await dm.page.keyboard.press("ControlOrMeta+End");
       await dm.page.keyboard.press("Enter");
       await pasteInto(dm.page, copied);
       await savedNow(dm.page);
