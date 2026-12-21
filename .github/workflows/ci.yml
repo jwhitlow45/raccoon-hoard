@@ -91,7 +91,9 @@ jobs:
 
   integration:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # The suite takes 10 to 14 minutes on a runner and grows with each
+    # milestone, and 15 cancelled main's runs that were otherwise passing.
+    timeout-minutes: 25
     services:
       # The development database of docker-compose.yml: postgres 17 on
       # Alpine, by the digest docker-compose.server.yml pins, with the same
