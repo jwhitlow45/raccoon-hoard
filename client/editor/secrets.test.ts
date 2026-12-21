@@ -6,6 +6,7 @@ import { Slice, type Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { EditorState, NodeSelection, Plugin, TextSelection } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import type { LinkMap } from "#shared/pages.ts";
+import { EDITOR_WORDS } from "../lib/editorWords.ts";
 import { LinkView } from "./linkView.ts";
 import { pastePlugin, withinBounds } from "./plugins.ts";
 import { SecretFacts } from "./secretFacts.ts";
@@ -117,6 +118,20 @@ test("an undo that would hold a secret's ID twice does not happen, and a step th
   const twice = s.tr.insert(0, s.doc.child(1)).setMeta("history$", { redo: false });
   assert.equal(isHistoryTransaction(twice), true);
   assert.equal(s.applyTransaction(twice).transactions.length, 0, "an undo's step holding the ID twice is refused");
+});
+
+test("a step the rule refuses for taking a secret away says so once, as typing over a selection that holds one or Ctrl+A then Delete, while Delete secret, an undo and a step holding an ID twice say nothing", () => {
+  let refused = 0;
+  const s = EditorState.create({ doc: doc(p("a"), secret(S1, p("hidden")), p("b")), plugins: [history(), secretRulesPlugin(() => refused++)] });
+  const typedOver = s.tr.insertText("x", 1, s.doc.content.size - 1);
+  assert.equal(s.applyTransaction(typedOver).transactions.length, 0);
+  assert.equal(refused, 1, "typing over it");
+  assert.equal(s.applyTransaction(s.tr.delete(0, s.doc.content.size)).transactions.length, 0);
+  assert.equal(refused, 2, "Ctrl+A then Delete");
+  s.applyTransaction(deleteSecret(s, S1)!.tr);
+  s.applyTransaction(s.tr.insert(0, s.doc.child(1)));
+  assert.equal(refused, 2, "Delete secret, and a step that holds an ID twice, which no paste or drop makes");
+  assert.equal(EDITOR_WORDS.secretStays.includes("Delete secret"), true, "the words name Delete secret");
 });
 
 test("a secret moved within the page keeps its ID, and one held twice does not happen", () => {

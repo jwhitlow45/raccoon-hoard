@@ -1120,7 +1120,7 @@ function EditorSurface({
         ...linkKit,
         imageExtension(kit.deps),
         secretView,
-        SecretRules,
+        SecretRules.configure({ refused: () => setSaid(EDITOR_WORDS.secretStays) }),
         ImageAdding,
         HoardEditor.configure({ onNote: (words: string | null) => setSaid(words), images: kit.editorImages, links: links.view }),
         SlashMenu.configure({

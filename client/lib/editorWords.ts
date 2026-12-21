@@ -56,6 +56,7 @@ export const EDITOR_WORDS = {
   imageHeld: "An image here isn't available to this page, so your changes aren't saved. Remove the image to save them.",
   removeImage: "Remove image",
   tooMuch: "That's too much to paste into one page.",
+  secretStays: "A secret stays until you choose Delete secret in its menu.",
   shortOfSpace: "The server is short of space, so your changes wait on this device.",
   shortOfSpaceInTab: "The server is short of space, so your changes wait in this tab.",
   noBlock: "No block matches.",

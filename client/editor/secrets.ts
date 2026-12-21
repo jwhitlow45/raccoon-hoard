@@ -104,20 +104,39 @@ export function keepUndoneSecrets(transactions: readonly Transaction[], before: 
   return tr;
 }
 
-/** The editor's rule for secrets, as a plugin: a step that would take one away, but **Delete secret** or an undo that puts it back, or hold one twice, does not happen. */
-export function secretRulesPlugin(): Plugin {
+/** Whether a step the rule refused took a secret away, rather than only holding one twice. */
+function takesSecret(tr: Transaction): boolean {
+  const held = new Set(secretsIn(tr.doc));
+  return secretsIn(tr.before).some((id) => !held.has(id));
+}
+
+/**
+ * The editor's rule for secrets, as a plugin: a step that would take one
+ * away, but **Delete secret** or an undo that puts it back, or hold one
+ * twice, does not happen. One that would take one away, as typing over a
+ * selection that holds a secret, calls `refused`, so the page says how a
+ * secret goes, as it says why a paste went in whole or not at all.
+ */
+export function secretRulesPlugin(refused: () => void = () => undefined): Plugin {
   return new Plugin({
     key: new PluginKey("hoardSecrets"),
-    filterTransaction: (tr) => mayStep(tr),
+    filterTransaction: (tr) => {
+      if (mayStep(tr)) return true;
+      if (takesSecret(tr)) refused();
+      return false;
+    },
     appendTransaction: (transactions, before, after) => keepUndoneSecrets(transactions, before, after),
   });
 }
 
-/** The editor's rule for secrets (`secretRulesPlugin()`). */
-export const SecretRules = Extension.create({
+/** The editor's rule for secrets (`secretRulesPlugin()`), with what the page says when it refuses a step that takes one away. */
+export const SecretRules = Extension.create<{ refused: () => void }>({
   name: "hoardSecretRules",
+  addOptions() {
+    return { refused: () => undefined };
+  },
   addProseMirrorPlugins() {
-    return [secretRulesPlugin()];
+    return [secretRulesPlugin(() => this.options.refused())];
   },
 });
 
