@@ -10,6 +10,7 @@ import { ApiError } from "./api.ts";
 import type { SaveRequest } from "./autosave.ts";
 import { editable, initialPage, namesOf, nextToSend, reducePage, requestOf, shownPage, textOf, typeChanging, type Outcome, type PageEvent, type PageState } from "./pageState.ts";
 import { closeStore, drainingStore, PageStore } from "./pageStore.ts";
+import { provesNothing, saveFailure } from "./saveOutcome.ts";
 
 /*
  * A model test of a page screen's client state (commit 2's review, round
@@ -113,7 +114,7 @@ type Request = {
   reject: (error: unknown) => void;
 };
 /** One of the editor's body saves: its request, the signal it may abort, how it settled, and whether it was aborted before it went or asked while the page could not be written. */
-type BodyAsk = { req: SaveRequest; abort: AbortController; settled: boolean; abortedUnsent: boolean; unwritable: boolean; saved: boolean; failed: boolean };
+type BodyAsk = { req: SaveRequest; abort: AbortController; settled: boolean; abortedUnsent: boolean; unwritable: boolean; saved: boolean; failed: boolean; follows: string | null };
 
 function asBody(text: string): BodyJson {
   return { type: "doc", content: [text === "" ? { type: "paragraph" } : { type: "paragraph", content: [{ type: "text", text }] }] };
@@ -206,6 +207,10 @@ class Harness {
   bodyIds = 0;
   /** The body saves that went out, by save ID, since the store builds a closing save's base as it sends it. */
   readonly bodiesSent = new Set<string>();
+  /** The body saves the server stored, by save ID, whether or not their answer reached the tab. */
+  readonly bodiesStored = new Set<string>();
+  /** Whether each body save's last answer delivered says what became of it, by save ID: no answer and a refusal that proves nothing do not. */
+  readonly bodyKnownOutcome = new Map<string, boolean>();
   /** Another tab saved the body at least once, so a save of this tab's may meet a conflict. */
   remoteBodies = 0;
   /** The body saves each screen's editor handed over as it closed, whether the server would have taken a write then, and when. */
@@ -285,6 +290,10 @@ class Harness {
       const ask = this.bodyAsks.find((a) => a.req.saveId === sent.saveId);
       assert.ok(!ask?.abortedUnsent, "a body save went after its editor gave up on it");
       assert.ok(!ask?.unwritable, "a body save asked while the page could not be written went");
+      // No save goes from a base while another from that base has an outcome not known (M4C2-ASTRA-08): a closing
+      // editor's last edits go only once the save they follow never went, or was answered with what became of it.
+      const follows = ask?.follows ?? null;
+      if (follows !== null && this.bodiesSent.has(follows)) assert.equal(this.bodyKnownOutcome.get(follows), true, "a save handed over behind another went while that one's outcome was not known");
       this.bodiesSent.add(sent.saveId);
     }
     return new Promise((resolve, reject) => this.requests.push({ ...request, account: this.account, session: this.storeSession, store, answer: null, version: 0, resolve, reject }));
@@ -345,6 +354,7 @@ class Harness {
     this.bodyRev++;
     this.bodyText = (req.doc.content?.[0] as { content?: Array<{ text: string }> } | undefined)?.content?.[0]?.text ?? "";
     this.bodySave = req.saveId;
+    this.bodiesStored.add(req.saveId);
     return { ok: { bodyRev: this.bodyRev, links: {} } };
   }
 
@@ -439,6 +449,10 @@ class Harness {
     this.requests.splice(this.requests.indexOf(request), 1);
     const answer = request.answer;
     assert.ok(answer !== null);
+    if (request.kind === "body" && request.req !== undefined) {
+      const failed = "error" in answer ? saveFailure(answer.error) : null;
+      this.bodyKnownOutcome.set(request.req.saveId, failed === null || (failed.kind !== "temporary" && !provesNothing(failed)));
+    }
     // What the open screen knows comes from its own store's answers. A closed one's still reach the server.
     const own = request.store === this.current;
     const failedRead = own && request.kind === "read" && "error" in answer && answer.error.code !== "session_changed";
@@ -507,7 +521,7 @@ class Harness {
     // for an archive or a role that cannot write it, is refused, never sent.
     const s = this.state;
     const unwritable = s.view === "gone" || (s.view === "ready" && !editable(s)) || (s.paused && (s.membership.archived || s.server?.canEdit !== true || s.server.trashed));
-    const ask: BodyAsk = { req, abort: new AbortController(), settled: false, abortedUnsent: false, unwritable, saved: false, failed: false };
+    const ask: BodyAsk = { req, abort: new AbortController(), settled: false, abortedUnsent: false, unwritable, saved: false, failed: false, follows: after?.req.saveId ?? null };
     this.bodyAsks.push(ask);
     this.store.saveBody(req, ask.abort.signal, after?.req ?? null).then(
       (answer) => {
@@ -754,6 +768,14 @@ class Harness {
         if (request !== undefined) this.fail(request, ev.how);
         return;
       }
+      case "lose": {
+        const request = pick(
+          this.requests.filter((r) => r.kind === "body" && r.answer !== null && "ok" in r.answer),
+          ev.pick,
+        );
+        if (request !== undefined) request.answer = { error: new ApiError(0, "network", null) };
+        return;
+      }
       case "switch":
         this.generation++;
         this.account = "B";
@@ -910,6 +932,8 @@ type Ev =
   | { e: "archive" }
   | { e: "learn" }
   | { e: "fail"; pick: number; how: number }
+  /** The server stored a body save, and its answer is lost on the way back. */
+  | { e: "lose"; pick: number }
   | { e: "switch" }
   | { e: "otherTab" }
   | { e: "unmount" }
@@ -941,6 +965,7 @@ const ev: fc.Arbitrary<Ev> = fc.oneof(
   { weight: 1, arbitrary: fc.record({ e: fc.constant("archive" as const) }) },
   { weight: 2, arbitrary: fc.record({ e: fc.constant("learn" as const) }) },
   { weight: 3, arbitrary: fc.record({ e: fc.constant("fail" as const), pick: n, how: n }) },
+  { weight: 1, arbitrary: fc.record({ e: fc.constant("lose" as const), pick: n }) },
   { weight: 1, arbitrary: fc.record({ e: fc.constant("switch" as const) }) },
   { weight: 1, arbitrary: fc.record({ e: fc.constant("otherTab" as const) }) },
   { weight: 1, arbitrary: fc.record({ e: fc.constant("unmount" as const) }) },
@@ -996,9 +1021,16 @@ async function run(audience: "dms" | "author", role: Role, events: readonly Ev[]
   // changed after it closed, which drops what waits as it drops the fields' writes.
   for (const closing of h.closingAsks) {
     if (!closing.writable || closing.ask.unwritable || closing.ask.abortedUnsent || closing.step <= h.lastDrop || h.switched || h.sessionChanged) continue;
+    // Behind a save whose outcome stayed unknown, after it went again, the typing stays with the editor, never sent from
+    // that base (M4C2-ASTRA-08).
+    const follows = closing.ask.follows;
+    if (follows !== null && h.bodyKnownOutcome.get(follows) === false) {
+      assert.ok(!h.bodiesSent.has(closing.ask.req.saveId), "a save handed over behind one whose outcome is not known went");
+      continue;
+    }
     assert.ok(h.bodiesSent.has(closing.ask.req.saveId), "the body save handed over at close never went");
     // And it is stored, typing made while a save was out included, unless it failed or another tab saved the body.
-    if (!closing.ask.failed && h.remoteBodies === 0) assert.ok(closing.ask.saved, `the body save ${closing.ask.req.saveId} handed over at close was not stored`);
+    if (!closing.ask.failed && h.remoteBodies === 0) assert.ok(h.bodiesStored.has(closing.ask.req.saveId), `the body save ${closing.ask.req.saveId} handed over at close was not stored`);
   }
   return h;
 }
@@ -1391,8 +1423,11 @@ test("D-261202-33: typing made while a body save is out goes as the screen close
     { name: "answered after the close", events: [...typed, { e: "typeBody", v: 3 }, { e: "unmount" }], rev: 2 },
     { name: "stored before the close, answered after", events: [...typed, processed(), { e: "typeBody", v: 3 }, { e: "unmount" }], rev: 2 },
     { name: "answered before the close", events: [...typed, processed(), deliver(), { e: "typeBody", v: 3 }, { e: "unmount" }], rev: 2 },
-    // The save out failed before the server saw it: the one behind it carries its body too, from its base.
-    { name: "failed", events: [...typed, { e: "fail", pick: 0, how: 0 }, { e: "typeBody", v: 3 }, { e: "unmount" }], rev: 1 },
+    // The save out failed before the server saw it: it goes again first, with its own save ID, and the one behind it
+    // builds on its answer (M4C2-ASTRA-08).
+    { name: "failed", events: [...typed, { e: "fail", pick: 0, how: 0 }, { e: "typeBody", v: 3 }, { e: "unmount" }], rev: 2 },
+    // Refused past the revision check, the save out was not stored: the one behind it carries its body too, from its base.
+    { name: "refused", events: [...typed, { e: "fail", pick: 0, how: 2 }, { e: "typeBody", v: 3 }, { e: "unmount" }], rev: 1 },
   ];
   for (const { name, events, rev } of orders) {
     const h = await run("dms", "dm", events);
@@ -1400,6 +1435,44 @@ test("D-261202-33: typing made while a body save is out goes as the screen close
     assert.equal(h.bodyRev, rev, name);
     assert.ok(h.state.ended, name);
     assert.ok(h.bodyAsks.every((a) => a.settled), name);
+  }
+});
+
+test("M4C2-ASTRA-08: typing handed over behind a save out that met no answer waits while that save goes again with its own save ID, goes on that try's answer, and stays unsent when that try meets none either, never from the same base", async () => {
+  for (const second of ["stored", "lost"] as const) {
+    const h = new Harness("dms", "dm");
+    await h.settle();
+    for (const ev of [{ e: "typeBody", v: 1 }, { e: "body" }, { e: "typeBody", v: 3 }, { e: "unmount" }, processed()] as Ev[]) {
+      await h.act(ev);
+      h.check();
+    }
+    // The server stored the save out, and its answer was lost.
+    const out = h.requests[0]!;
+    assert.equal(h.bodyRev, 1);
+    out.answer = { error: new ApiError(0, "network", null) };
+    await h.deliver(out);
+    assert.equal(h.requests.length, 1, "one request at a time");
+    assert.deepEqual(h.requests[0]!.req, out.req, `${second}: the save out goes again first, unchanged`);
+    const again = h.requests[0]!;
+    if (second === "stored") {
+      h.process(again);
+      await h.deliver(again);
+      const behind = h.requests[0]!;
+      assert.equal(behind.req?.baseRev, 1, "the typing behind builds on the revision its first try was stored as");
+      h.process(behind);
+      await h.deliver(behind);
+      assert.deepEqual([h.bodyText, h.bodyRev], ["Mira", 2]);
+    } else {
+      h.fail(again, 0);
+      await h.deliver(again);
+      await flush();
+      assert.equal(h.requests.length, 0, "the typing behind never goes from that base");
+      assert.deepEqual([h.bodyText, h.bodyRev], ["a", 1], "the server keeps the save out's body");
+      const behind = h.closingAsks[0]!.ask;
+      assert.ok(behind.settled && !behind.saved && !h.bodiesSent.has(behind.req.saveId), "the editor hears no answer for it, so its text is kept");
+    }
+    assert.ok(h.state.ended, second);
+    assert.ok(h.bodyAsks.every((a) => a.settled), second);
   }
 });
 

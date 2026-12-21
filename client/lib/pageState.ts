@@ -121,9 +121,11 @@ export type Op =
    * `ask` is the store's own number for the editor's call, which its answer
    * settles. `follows` names the body save this one was handed over behind
    * as the screen closed: once that save is stored, this one builds on its
-   * revision (D-261202-33).
+   * revision (D-261202-33). `again` marks a save the store sends a second
+   * time, ahead of the one behind it, because its first answer was lost
+   * (`followUp()`).
    */
-  | { id: number; epoch: number; kind: "body"; req: SaveRequest; ask: number; follows?: string }
+  | { id: number; epoch: number; kind: "body"; req: SaveRequest; ask: number; follows?: string; again?: true }
   /**
    * A device copy's title and fields, sent again as one write, settling the
    * sender's call `ask` (section 5.6). `names` sends the intended Other
@@ -246,6 +248,8 @@ export type PageEvent =
   | { type: "removeName"; name: string }
   | { type: "changeType"; to: PageType }
   | { type: "saveBody"; req: SaveRequest; ask: number; follows?: string }
+  /** A body save handed over behind another met no answer: that one goes again first, unchanged, for its own call. */
+  | { type: "sendAgain"; req: SaveRequest; ask: number }
   | { type: "sendProps"; input: PropertiesInput; ask: number; names?: boolean }
   /**
    * A copy's Other names, taken up again, join the list this screen
@@ -719,6 +723,10 @@ function reduceEvent(state: PageState, event: PageEvent): PageState {
     case "saveBody":
       if (!mayQueue(state)) return state;
       return enqueue(state, { kind: "body", req: event.req, ask: event.ask, ...(event.follows === undefined ? {} : { follows: event.follows }) });
+    case "sendAgain":
+      // Only ahead of a save still waiting behind it, which never goes before this one is answered.
+      if (!state.queue.some((o) => o.kind === "body" && o.follows === event.req.saveId)) return state;
+      return enqueue(state, { kind: "body", req: event.req, ask: event.ask, again: true }, true);
     case "sendProps":
       if (!mayQueue(state)) return state;
       return enqueue(state, { kind: "props", input: event.input, ask: event.ask, ...(event.names === true ? { names: true } : {}) });
@@ -962,7 +970,11 @@ function withServer(state: PageState, page: Page, names = true): PageState {
  * the revision that save was stored as, as every write is built from the
  * last answer when its turn comes. One whose predecessor was not stored
  * keeps that save's base, and carries its body too, since each save carries
- * the whole body (D-261202-33).
+ * the whole body (D-261202-33). It goes only once the outcome of the save
+ * it follows is known, so no two saves from one base are ever of unknown
+ * outcome together (docs/design/m4-audiences.md, section 5.9): the page's
+ * store sends a save that met no answer again first (`sendAgain`), and
+ * holds back the saves behind one whose outcome stays unknown.
  */
 function followUp(state: PageState, saveId: string, bodyRev: number): PageState {
   if (!state.queue.some((o) => o.kind === "body" && o.follows === saveId)) return state;

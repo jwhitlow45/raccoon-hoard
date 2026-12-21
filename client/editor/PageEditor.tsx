@@ -325,6 +325,10 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
    * the page go, and the page offers **Edit here** again (M3D-SEC-12).
    */
   const takeUpAndEdit = async (account: string, fence: Fence, held: Held, acquisition: Hold, replaceKept: boolean | null): Promise<void> => {
+    // The last edits of an editor closed in this mount, as when the role changed away and back, may still wait in the
+    // page's store behind a save out. This editor starts once they went or were answered, so it sends again the save
+    // that went last and never one beside it from the same base (docs/design/m4-audiences.md, section 5.9).
+    await deletes.allSent();
     if (replaceKept !== null) await reload(replaceKept, fence);
     if (stands(fence) && (await takeUp(account, fence))) return setMode("edit");
     if (!acquisition.holds() || !held.here.holds()) return;
@@ -380,9 +384,11 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       copyRef.current = null;
       const sent = leaving ? leaving.close() : Promise.resolve(null);
       // The copy keeps what the last writes leave unacknowledged, once the store has sent them, then lets the page go.
+      // Edits still unsent then stay in the copy, behind the save it records as going, and never go after it is let go.
       const closing = sent.then(async (outcome) => {
         if (copy !== null) {
           await storeDone(store);
+          store.holdUnsent();
           await copy.close();
           store.keepCopies(null);
         }

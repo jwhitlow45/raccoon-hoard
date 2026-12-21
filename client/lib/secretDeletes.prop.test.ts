@@ -32,11 +32,13 @@ import { asBody, closePage, Device, docOf, sameDoc, secretId, Server, Tab, type 
  *   deleted that the server stores and its document does not hold, and a
  *   closing page's last edits name every one, whatever became of the save
  *   out.
- * - the saves that went whose outcome is not known all went from one base,
- *   so at most one of them is stored, and no new save goes while one is:
- *   only the newest of them, sent again.
- * - the device's copy reads back after every step, its deletions within
- *   200, so it keeps later edits.
+ * - at most one save that went has an outcome not known, and no save goes
+ *   while it is but that one, sent again: no new save of autosave's, and no
+ *   closing page's last edits, which go once the save they follow has a
+ *   known outcome, the store sending it again first when its answer was
+ *   lost.
+ * - the deletions kept stay within 200, and the device's copy reads back
+ *   after every step, its deletions within 200, so it keeps later edits.
  * - the server loses no secret but one a DM deleted.
  * - once every save is answered and stored, the server holds the editor's
  *   secrets, but one another device deleted since, and none the DM
@@ -57,7 +59,7 @@ type Step =
   | { kind: "otherDevice"; drop: number | null }
   | { kind: "keepMine" }
   | { kind: "reload"; stored: boolean; via: Via }
-  | { kind: "close"; out: How | "refused" | "trashed"; last: How; via: Via }
+  | { kind: "close"; out: How | "refused" | "trashed"; last: How; again: How; via: Via }
   | { kind: "handoff"; lands: boolean; heard: boolean };
 
 const how = fc.constantFrom<How>("stored", "lostAfter", "lostBefore");
@@ -75,7 +77,7 @@ const step: fc.Arbitrary<Step> = fc.oneof(
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("otherDevice" as const), drop: fc.option(fc.nat(99), { nil: null }) }) },
   { weight: 2, arbitrary: fc.constant({ kind: "keepMine" as const }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("reload" as const), stored: fc.boolean(), via }) },
-  { weight: 1, arbitrary: fc.record({ kind: fc.constant("close" as const), out: fc.constantFrom<How | "refused" | "trashed">("stored", "lostAfter", "lostBefore", "refused", "trashed"), last: how, via }) },
+  { weight: 1, arbitrary: fc.record({ kind: fc.constant("close" as const), out: fc.constantFrom<How | "refused" | "trashed">("stored", "lostAfter", "lostBefore", "refused", "trashed"), last: how, again: how, via }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("handoff" as const), lands: fc.boolean(), heard: fc.boolean() }) },
 );
 
@@ -124,8 +126,9 @@ async function run(start: number, steps: readonly Step[]): Promise<void> {
       assert.ok(deletedHere.has(id), "a save names a secret the DM did not delete");
     }
     if (whose === "other") return;
+    // A closing page's last edits go only once the save they follow has a known outcome, as a new save of autosave's.
+    assert.ok(tab.deletes.unknown().every((r) => r.saveId === req.saveId), "a new save went while another's outcome was not known");
     if (whose === "own") {
-      assert.ok(tab.deletes.unknown().every((r) => r.saveId === req.saveId), "a new save went while another's outcome was not known");
       const may = new Set([...tab.deletes.stored().ids, ...tab.deletes.unknown().flatMap((r) => secretIds(r.doc))]);
       for (const id of named) assert.ok(may.has(id), "a save names a secret neither the stored set nor a save of unknown outcome holds");
     }
@@ -271,15 +274,17 @@ async function run(start: number, steps: readonly Step[]): Promise<void> {
         // keeps what they leave, and so does the text kept in this browser tab when the close does not say saved.
         const out: SaveRequest | null = inFlight;
         inFlight = null;
-        // On a device that keeps no copy, the page's last edits go behind a save out that met no answer (D-261202-33).
-        const saved = closePage(tab, server, out, s.out, s.last, now, (req, follows) => check(req, follows ? "follower" : "own"), s.via !== "kept");
+        // A save out that met no answer goes again first, answered as `again` says, and the page's last edits go behind it
+        // only once its outcome is known.
+        const saved = closePage(tab, server, out, s.out, s.last, now, (req, follows) => check(req, follows ? "follower" : "own"), s.again);
         remember();
         await reopen(s.via, saved ? null : tab.kept());
         break;
       }
     }
     remember();
-    assert.ok(new Set(tab.deletes.unknown().map((r) => r.baseRev)).size <= 1, "the saves of unknown outcome all went from one base");
+    assert.ok(tab.deletes.unknown().length <= 1, "at most one save that went has an outcome not known");
+    assert.ok(tab.deletes.kept().length <= DELETED_MAX, "the deletions kept stay within 200");
     for (const id of everStored) if (!server.secrets.includes(id)) assert.ok(deletedEver.has(id), "the server lost a secret no DM deleted");
     const edits = tab.copy.edits();
     if (edits !== null) {
@@ -325,9 +330,9 @@ test("the model's own case: a save the trash refused as the page closed with no 
   await run(2, [
     { kind: "delete", pick: -1 },
     { kind: "send" },
-    { kind: "close", out: "trashed", last: "stored", via: "kept" },
+    { kind: "close", out: "trashed", last: "stored", again: "stored", via: "kept" },
     { kind: "deleteAll" },
-    { kind: "close", out: "stored", last: "lostBefore", via: "tab" },
+    { kind: "close", out: "stored", last: "lostBefore", again: "stored", via: "tab" },
     { kind: "add", count: 2 },
   ]);
 });

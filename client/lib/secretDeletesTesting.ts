@@ -365,17 +365,19 @@ export function answer(server: Server, req: SaveRequest, how: Answer): SaveOutco
 /**
  * The page closes with `out` on the wire, as PageSession, the page's store
  * and PageEditor close it (D-261202-33): the store answers the save out
- * first, as `outHow` says, then sends each save the page handed it, the
- * one behind a stored save built on that save's revision, and one behind a
- * save with a refusal that proves nothing, or with no answer while the
- * device keeps the copy (`keeps`), held unsent (client/lib/pageStore.ts),
- * each answered as `lastHow` says. The copy and the deletions hear every
- * answer. `check` sees each save as it goes, `follows` set for one behind
- * the save out. Answers whether the session's close says saved: only when
- * the last save answered carried the editor's document and no deletion is
- * owed.
+ * first, as `outHow` says, then sends each save the page handed it, each
+ * answered as `lastHow` says. One that meets no answer with a save handed
+ * over behind it goes again first, unchanged, answered as `againHow` says,
+ * and its call hears that try's answer alone. The save behind it goes once
+ * its outcome is known, built on its revision when it was stored, and stays
+ * unsent behind one whose outcome stays unknown: no answer, or a refusal
+ * that proves nothing (client/lib/pageStore.ts). The copy and the
+ * deletions hear every answer. `check` sees each save as it goes,
+ * `follows` set for one behind the save out. Answers whether the session's
+ * close says saved: only when the last save answered carried the editor's
+ * document and no deletion is owed.
  */
-export function closePage(tab: Tab, server: Server, out: SaveRequest | null, outHow: Answer, lastHow: Answer, now: number, check: (req: SaveRequest, follows: boolean) => void = () => undefined, keeps = true): boolean {
+export function closePage(tab: Tab, server: Server, out: SaveRequest | null, outHow: Answer, lastHow: Answer, now: number, check: (req: SaveRequest, follows: boolean) => void = () => undefined, againHow: Answer = lastHow): boolean {
   const settledBefore = tab.auto.settled();
   const handed = tab.close(now);
   const queue = [...(out === null ? [] : [{ req: out, after: null, went: true }]), ...handed.map((c) => ({ ...c, went: false }))];
@@ -384,7 +386,7 @@ export function closePage(tab: Tab, server: Server, out: SaveRequest | null, out
   for (const item of queue) {
     let req = item.req;
     const before = item.after === null ? undefined : answers.get(item.after.saveId);
-    if (before !== undefined && ((keeps && before.kind === "temporary") || provesNothing(before))) {
+    if (before !== undefined && (before.kind === "temporary" || provesNothing(before))) {
       tab.heard(req, LOST);
       answers.set(req.saveId, LOST);
       last = { req, outcome: LOST };
@@ -395,7 +397,11 @@ export function closePage(tab: Tab, server: Server, out: SaveRequest | null, out
       check(req, item.after !== null);
       tab.sends(req);
     }
-    const outcome = answer(server, req, item.went ? outHow : lastHow);
+    let outcome = answer(server, req, item.went ? outHow : lastHow);
+    if (outcome.kind === "temporary" && queue.some((q) => q.after?.saveId === req.saveId)) {
+      tab.sends(req);
+      outcome = answer(server, req, againHow);
+    }
     tab.heard(req, outcome);
     answers.set(req.saveId, outcome);
     last = { req, outcome };

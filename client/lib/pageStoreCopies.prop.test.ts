@@ -54,8 +54,9 @@ import { PAGE_WORDS, pageRefusal } from "./pageWords.ts";
  *   written over since, is stored, or still in the copy, and a field value
  *   the type lost is kept apart in the hold's copy now (M3D-ASTRA-11).
  * - **Recorded first**: every body save is recorded before it goes, and
- *   when the save out meets no answer as the screen closes, the save handed
- *   over behind it stays in the copy, unsent, rather than conflicting with
+ *   when the save out meets no answer as the screen closes, it goes again
+ *   first, and the save handed over behind it goes only on that try's
+ *   answer, else stays in the copy, unsent, rather than conflicting with
  *   it.
  */
 
@@ -550,7 +551,43 @@ test("without the copy, a lost connection is refused with words, as before", asy
   assert.equal(m.store.snapshot().held.length, 0);
 });
 
-test("a save out that meets no answer as the screen closes leaves the save handed over behind it unsent, for the copy to resend after it", async () => {
+test("a save out that meets no answer as the screen closes goes again first with its own save ID, the save handed over behind it goes on that try's answer, and when it meets none either stays unsent, for the copy to resend after it (M4C2-ASTRA-08)", async () => {
+  for (const again of ["answered", "lost"] as const) {
+    const m = new Model();
+    m.keep(true);
+    await m.answer("ok");
+    const first: SaveRequest = { baseRev: 0, saveId: "save-a", doc: asBody("first"), newLinks: {} };
+    const out = m.store.saveBody(first).catch((e: unknown) => e);
+    await flush();
+    const behind = m.store.saveBody({ baseRev: 0, saveId: "save-b", doc: asBody("first and more"), newLinks: {} }, undefined, first).catch((e: unknown) => e);
+    m.store.close();
+    // The first save reached the server, and its answer was lost.
+    const p = m.pending.shift();
+    m.rev = 1;
+    m.lastSave = "save-a";
+    p?.reject(new ApiError(0, "network", null));
+    await flush();
+    assert.deepEqual(m.bodiesSent, ["save-a", "save-a"], `${again}: it goes again first, unchanged`);
+    if (again === "answered") {
+      // Answered by its save ID: the save behind it builds on the revision it was stored as.
+      await m.answer("ok");
+      assert.deepEqual(await out, { bodyRev: 1, links: {} }, "its call settles with that try's answer");
+      assert.equal(m.pending[0]?.req?.baseRev, 1);
+      await m.answer("ok");
+      assert.deepEqual(await behind, { bodyRev: 2, links: {} });
+      assert.deepEqual(m.bodiesSent, ["save-a", "save-a", "save-b"]);
+    } else {
+      await m.answer("network");
+      assert.equal(((await out) as ApiError).code, "network");
+      const err = (await behind) as ApiError;
+      assert.equal(err.code, "network");
+      assert.deepEqual(m.bodiesSent, ["save-a", "save-a"], "the save behind never goes from the same base");
+    }
+    assert.equal(m.store.snapshot().ended, true);
+  }
+});
+
+test("the save handed over behind a save out is taken out unsent as the copy is let go after the close's bound, so it never goes after the copy that keeps its edits (M4C2-ASTRA-08)", async () => {
   const m = new Model();
   m.keep(true);
   await m.answer("ok");
@@ -559,16 +596,12 @@ test("a save out that meets no answer as the screen closes leaves the save hande
   await flush();
   const behind = m.store.saveBody({ baseRev: 0, saveId: "save-b", doc: asBody("first and more"), newLinks: {} }, undefined, first).catch((e: unknown) => e);
   m.store.close();
-  // The first save reached the server, and its answer was lost.
-  const p = m.pending.shift();
-  m.rev = 1;
-  m.lastSave = "save-a";
-  p?.reject(new ApiError(0, "network", null));
-  await flush();
-  await out;
-  const err = (await behind) as ApiError;
-  assert.equal(err.code, "network");
-  assert.deepEqual(m.bodiesSent, ["save-a"]);
+  // The close's bound passed with the save out still on the wire: the editor lets its copy go, which keeps the edits.
+  m.store.holdUnsent();
+  assert.equal(((await behind) as ApiError).code, "network", "the editor hears no answer for it");
+  await m.answer("ok");
+  assert.deepEqual(await out, { bodyRev: 1, links: {} }, "the save out still lands");
+  assert.deepEqual(m.bodiesSent, ["save-a"], "the save behind never went");
   assert.equal(m.store.snapshot().ended, true);
 });
 

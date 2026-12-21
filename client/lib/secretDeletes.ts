@@ -44,16 +44,19 @@ import { provesNothing } from "./saveOutcome.ts";
  * One of these lives in the tab for each page and sign-in (`tabDeletes()`
  * in keptText.ts), so the page's next editor in the tab, after a stop or a
  * close, keeps the saves the last one left possible and hears their
- * answers. That editor sends the newest one that went first, unchanged
- * (`waiting()`), as a copy's pending save goes first, and no new save
- * goes before its answer: a stored first try answers by its save ID, and
- * one not stored lands then or meets the compare-and-set. So the saves
- * that went whose outcome is not known all went from one base, and at most
- * one of them is stored: autosave's save out, and on a device that keeps
- * no copy, a closing page's last edits, which go behind it once it met no
- * answer (D-261202-33). The newer one's answer settles both, so a new save
- * names at most the page's 100 stored secrets and one such save's 100,
- * within the route's 200.
+ * answers. No save goes from a base while another from that base has an
+ * outcome not known. That editor starts once no save handed to the page's
+ * store waits there unsent (`allSent()`), sends the one that went first,
+ * unchanged (`waiting()`), as a copy's pending save goes first, and no new
+ * save goes before its answer: a stored first try answers by its save ID,
+ * and one not stored lands then or meets the compare-and-set. A closing
+ * page's last edits go behind the save out only once its outcome is known,
+ * the page's store sending it again first when its answer was lost, and
+ * stay in the kept text and the copy when it stays unknown (`followUp()` in
+ * pageState.ts). So at most one save that went has an outcome not known,
+ * and the deletions kept, every save's `deleted` and the copy's list name
+ * at most the page's 100 stored secrets and that save's 100, within the
+ * route's 200.
  *
  * Naming every stored secret the document leaves out was rejected: a
  * broken editor could then delete a secret by dropping it (D-261206-20).
@@ -65,16 +68,7 @@ import { provesNothing } from "./saveOutcome.ts";
  * deletes what the DM deleted (section 5.7).
  */
 
-/**
- * A save whose outcome is not known: the request as it last went, its
- * secrets, and whether any try of it left the page's store. Of two that
- * went from one base, only one can be stored, and every save made after the
- * newer went lands only where the older was not stored: from that base, as
- * the newer meets the compare-and-set if the older was stored, or behind
- * the newer once it was. So no new save names a deletion only the older
- * holds, which keeps a save within 200, though the deletion is kept for a
- * conflict's IDs to name.
- */
+/** A save whose outcome is not known: the request as it last went, its secrets, and whether any try of it left the page's store. */
 type Possible = { req: SaveRequest; held: ReadonlySet<string>; went: boolean };
 
 /** The page's stored secrets at a revision, as a server answer made for a DM with no preview gives them. */
@@ -92,6 +86,9 @@ export class SecretDeletes {
   readonly #ids = new Set<string>();
   /** The saves whose outcome is not known, oldest first. */
   #possible: Possible[] = [];
+  /** The saves handed to the page's store that wait there unsent, by save ID, which `discard()` leaves, as they may still go. */
+  readonly #unsent = new Set<string>();
+  #whenSent: Array<() => void> = [];
 
   /**
    * An editor starts on the page: `read` the page's stored secrets as the
@@ -123,29 +120,43 @@ export class SecretDeletes {
   }
 
   /**
-   * A save's `deleted` for `doc`, sorted: each deletion kept of a secret
-   * the page may store where this save can land, which covers whatever
-   * became of the save out it may follow. An ID `doc` holds again is no
-   * longer deleted.
+   * A save's `deleted` for `doc`, sorted: each deletion kept, every one of
+   * a secret the page may store, which covers whatever became of the save
+   * out it may follow. An ID `doc` holds again is no longer deleted.
    */
   deleted(doc: unknown): string[] {
     for (const id of secretIds(doc)) this.#ids.delete(id);
-    const after = this.#possible.filter((p, i) => !p.went || !this.#possible.slice(i + 1).some((q) => q.went && q.req.baseRev === p.req.baseRev));
-    return [...this.#ids].filter((id) => this.#stored.has(id) || after.some((p) => p.held.has(id))).sort();
+    return this.kept();
   }
 
   /** A save was handed to the page's store, or sent again: possible until its outcome is known. */
   sent(req: SaveRequest): void {
     this.#track(req, false);
+    this.#unsent.add(req.saveId);
   }
 
   /** A save leaves the page's store as `req`, from the base it goes from, which a closing page's last edits take from the save they follow. */
   going(req: SaveRequest): void {
     this.#track(req, true);
+    this.#gone(req.saveId);
+  }
+
+  /**
+   * Settles once no save handed to the page's store waits there unsent, as
+   * a closing page's last edits behind a save out do. The page's next
+   * editor in the tab starts only then, so it sends again the save that
+   * went last and never one beside it (docs/design/m4-audiences.md,
+   * section 5.9). Each such save goes or is answered within its 30
+   * seconds, as autosave gives up waiting then.
+   */
+  allSent(): Promise<void> {
+    if (this.#unsent.size === 0) return Promise.resolve();
+    return new Promise((resolve) => this.#whenSent.push(resolve));
   }
 
   /** A save's answer, one an editor before this one in the tab sent included. A save no longer possible changes nothing. */
   answered(saveId: string, outcome: SaveOutcome): void {
+    this.#gone(saveId);
     const save = this.#possible.find((p) => p.req.saveId === saveId);
     if (save === undefined) return;
     switch (outcome.kind) {
@@ -243,6 +254,14 @@ export class SecretDeletes {
 
   #drop(save: Possible): void {
     this.#possible = this.#possible.filter((p) => p !== save);
+  }
+
+  /** A save left the page's store or was answered: no longer unsent. */
+  #gone(saveId: string): void {
+    if (!this.#unsent.delete(saveId) || this.#unsent.size > 0) return;
+    const waiting = this.#whenSent;
+    this.#whenSent = [];
+    for (const resolve of waiting) resolve();
   }
 
   /** Whether the page may store a secret: the stored state or a save of unknown outcome holds it. */

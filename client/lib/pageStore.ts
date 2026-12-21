@@ -349,9 +349,11 @@ export class PageStore {
         "abort",
         () => {
           const op = this.#state.queue.find((o) => o.kind === "body" && o.ask === ask);
-          if (op === undefined) return;
+          if (op?.kind !== "body") return;
           entry.aborted = true;
           this.#step({ type: "skip", id: op.id });
+          // A save sent again went once already, so its outcome stays unknown, and the saves behind it never go.
+          if (op.again === true) this.#holdFollowers(op.req.saveId);
           this.#settleWaiters();
         },
         { once: true },
@@ -595,14 +597,10 @@ export class PageStore {
             if (go) await this.#released();
             return go && this.#copy === copy && this.#live() ? send() : Promise.reject(noAnswer());
           });
-    const settle = (done: (entry: BodyAsk) => void) => {
-      const entry = this.#bodyAsks.get(ask);
-      this.#bodyAsks.delete(ask);
-      if (entry !== undefined) done(entry);
-    };
+    // A refusal or no answer settles the editor's call in `#answer`, which may send the save again first.
     raw.then(
-      (answer) => settle((entry) => entry.resolve(answer)),
-      (error: unknown) => settle((entry) => entry.reject(error)),
+      (answer) => this.#settleAsk(ask, (entry) => entry.resolve(answer)),
+      () => undefined,
     );
     return raw.then((answer): Outcome => {
       const { bodyRev, links } = (answer ?? {}) as { bodyRev?: unknown; links?: LinkMap };
@@ -703,20 +701,64 @@ export class PageStore {
     }
   }
 
+  /**
+   * Takes every body save still waiting in the queue out unsent, as the
+   * editor's copy on the device is let go after its close: the editor
+   * counts them as no answer, and their edits stay in the copy, behind the
+   * save it records as the last that went, which the page's next editor
+   * sends again first. Sent after the copy was let go, they would leave
+   * that copy's pending save older than what this tab sent
+   * (docs/design/m4-audiences.md, section 5.9).
+   */
+  holdUnsent(): void {
+    if (this.#state.ended) return;
+    for (const op of this.#state.queue) {
+      if (op.kind !== "body") continue;
+      const entry = this.#bodyAsks.get(op.ask);
+      if (entry !== undefined) entry.aborted = true;
+      this.#step({ type: "skip", id: op.id });
+    }
+    this.#pump();
+  }
+
+  /**
+   * Whether a body save that met no answer goes again before the saves
+   * handed over behind it: once, unchanged, while its editor still waits on
+   * it. A stored first try answers `200` by its save ID, and one not stored
+   * lands then or meets the compare-and-set, so the saves behind it build
+   * on a known outcome (docs/design/m4-audiences.md, section 5.9).
+   */
+  #goesAgain(op: Op, error: unknown): boolean {
+    if (op.kind !== "body" || op.again === true || this.#state.ended || this.#deps.generation() !== this.#since) return false;
+    const entry = this.#bodyAsks.get(op.ask);
+    if (entry === undefined || entry.signal?.aborted === true || saveFailure(error).kind !== "temporary") return false;
+    return this.#state.queue.some((o) => o.kind === "body" && o.follows === op.req.saveId);
+  }
+
   #answer(op: Op, outcome: Outcome): void {
+    const again = "error" in outcome && this.#goesAgain(op, outcome.error);
+    // The editor's call settles with the route's own refusal or error, unless the save goes again for it.
+    if (op.kind === "body" && "error" in outcome && !again) this.#settleAsk(op.ask, (entry) => entry.reject(outcome.error));
     if (!this.#live()) return;
     if ("error" in outcome && outcome.error instanceof ApiError && outcome.error.code === "no_session") {
       this.#deps.signedOut(this.#since);
       this.end();
       return;
     }
-    // A body save that met no answer, while the copy keeps it, leaves the saves handed over behind it in the copy too:
-    // sent now from its old base they would conflict with it if it was stored, and the copy resends it first. One met
-    // by a refusal that leaves open whether a try of it was stored leaves them too, copy or not: nothing goes until
-    // an editor reads the page again and knows what it stores (docs/design/m4-audiences.md, section 5.9).
+    // No save goes from a base while another from that base has an outcome not known (docs/design/m4-audiences.md,
+    // section 5.9). So the saves handed over behind a body save that met no answer wait while it goes again first,
+    // and stay unsent when that try meets none either, or when a refusal leaves open whether a try of it was stored:
+    // the editor counts them as no answer, its text and the copy keep their edits, and the page's next editor sends
+    // that save again first.
     if (op.kind === "body" && "error" in outcome) {
+      if (again) {
+        this.#step({ type: "answer", id: op.id, outcome });
+        this.#step({ type: "sendAgain", req: op.req, ask: op.ask });
+        this.#pump();
+        return;
+      }
       const failed = saveFailure(outcome.error);
-      if ((this.#state.keeps && failed.kind === "temporary") || provesNothing(failed)) this.#holdFollowers(op.req.saveId);
+      if (failed.kind === "temporary" || provesNothing(failed)) this.#holdFollowers(op.req.saveId);
     }
     const heldBefore = this.#state.held.length;
     this.#step({ type: "answer", id: op.id, outcome });
