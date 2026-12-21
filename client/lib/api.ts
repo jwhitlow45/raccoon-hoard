@@ -373,10 +373,13 @@ export function setPageProperties(session: string, campaignId: string, pageId: s
 /**
  * A page's cover (docs/design/m4b-covers.md, section 5.1): set, moved or
  * described, or removed with null, answered with the cover as the page
- * answer carries it and the page's `updatedAt`.
+ * answer carries it and the page's `updatedAt`. `sawAlias` says whether
+ * the screen showed an alias, which decides the face the write is for,
+ * sent only when it did, since the server reads none as none
+ * (docs/design/m4-audiences.md, section 5.10, B3-FABLE-17).
  */
-export function setPageCover(session: string, campaignId: string, pageId: string, cover: { image: string; x: number; y: number; description: string } | null): Promise<CoverAnswer> {
-  return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/cover`, { cover }, bound(session));
+export function setPageCover(session: string, campaignId: string, pageId: string, cover: { image: string; x: number; y: number; description: string } | null, sawAlias: boolean): Promise<CoverAnswer> {
+  return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/cover`, sawAlias ? { cover, sawAlias } : { cover }, bound(session));
 }
 
 /** **Change type**, which answers the fields it dropped beside the properties. */

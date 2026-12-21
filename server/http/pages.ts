@@ -230,7 +230,7 @@ export async function registerPageRoutes(app: FastifyInstance, deps: AuthDeps, o
       writes.take(session.sessionId, req.log);
       const cover = input.cover === null ? null : coverWrite(input.cover);
       return withScope(pool, actor, async (tx) => {
-        const changed = await setCover(tx, pageDeps, actor, pageId, cover);
+        const changed = await setCover(tx, pageDeps, actor, pageId, cover, input.sawAlias ?? false);
         if (changed) afterCommit(tx, () => req.log.info({ campaignId: actor.campaign, pageId, accountId: actor.account, imageId: cover?.image ?? null }, "page cover changed"));
         return readBack(await projectCoverAnswer(tx, actor.campaign, pageId));
       });

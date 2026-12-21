@@ -32,6 +32,8 @@ export const PAGE_WORDS = {
   namesWait: "This device has earlier changes to these names waiting to save. You can change them once they're saved.",
   // docs/design/m4-audiences.md, section 5.8: a names write refused a second time for another device's change.
   namesChanged: "Other names changed on another device. Check them, then add yours again.",
+  /** A title or cover write made while the screen showed an alias that no longer stands, or none where one now does (B3-FABLE-17). */
+  aliasChanged: "This page's alias changed on another device. Check it, then make your change again.",
 } as const;
 
 /** What a name typed as the Other names locked says while they wait (D-261202-43). */
@@ -186,6 +188,7 @@ export function pageRefusal(err: unknown, opts: { change: boolean }): string {
   if (err.code === "storage_full") return opts.change ? "The server is short of space, so this change isn't saved. Try again later." : PAGE_WORDS.shortOfSpace;
   if (err.code === "invalid_body" && err.detail.field === "title") return titleProblemWords("characters");
   if (err.code === "names_changed") return PAGE_WORDS.namesChanged;
+  if (err.code === "alias_changed") return PAGE_WORDS.aliasChanged;
   return commonWords(err);
 }
 

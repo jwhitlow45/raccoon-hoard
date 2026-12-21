@@ -456,6 +456,7 @@ function sameNames(a: readonly string[], b: readonly string[]): boolean {
 export function unsentProperties(state: PageState): CopyProps | null {
   const ops = pending(state);
   let title: string | undefined;
+  let sawAlias: boolean | undefined;
   // Typed as the route takes each value, and copied key by key rather than by Object.assign, so a value the copy's
   // shape does not take is a type error here, as a pages field's list once was (B5-OPUS-16). A pages field is one
   // key's value, its whole list, never merged as Other names are.
@@ -465,12 +466,20 @@ export function unsentProperties(state: PageState): CopyProps | null {
       if (op.key === TITLE) title = asText(op.value);
       else fields[op.key] = op.value;
     } else if (op.kind === "props") {
-      if (op.input.title !== undefined) title = op.input.title;
+      if (op.input.title !== undefined) {
+        title = op.input.title;
+        sawAlias = op.input.sawAlias;
+      }
       for (const [key, value] of Object.entries(op.input.fields ?? {})) fields[key] = value;
     }
   }
   const props: CopyProps = {};
-  if (title !== undefined) props.title = title;
+  if (title !== undefined) {
+    props.title = title;
+    // What the screen showed when the title was typed, which the copy carries to the server, kept only when it showed
+    // an alias, since the server reads none as none (B3-FABLE-17).
+    if (sawAlias ?? state.server?.values?.alias != null) props.sawAlias = true;
+  }
   // The whole list the screen intends, so the copy never keeps part of it (M3D-ASTRA-15).
   if (state.names !== null && state.server !== null) {
     props.otherNames = [...state.names];
@@ -539,7 +548,10 @@ export function nextToSend(state: PageState): Op | null {
 /** `input` without the properties `keys` name (the title, Other names or a field's key), or null once nothing is left. */
 export function withoutKeys(input: CopyProps, keys: readonly string[]): CopyProps | null {
   const left: CopyProps = { ...input };
-  if (keys.includes(TITLE)) delete left.title;
+  if (keys.includes(TITLE)) {
+    delete left.title;
+    delete left.sawAlias;
+  }
   if (keys.includes(OTHER_NAMES)) {
     delete left.otherNames;
     delete left.otherNamesBase;
@@ -645,11 +657,15 @@ export function requestOf(state: PageState, op: Op): Request | null {
   const names = namesCarried(state, op);
   // With the list it was built on, which the server compares with the stored one (M4-NAMES-BASE).
   const sent = names === null ? null : { otherNames: [...names], otherNamesBase: [...state.namesBase] };
+  // A title written while the screen shows an alias says so, and the server refuses a title whose screen saw otherwise
+  // than the page holds, rather than write the other name (B3-FABLE-17). A copy's properties carry what their screen
+  // saw when they were made, never what this one shows: a copy that says nothing saw no alias.
+  const seen = state.server.values?.alias != null ? { sawAlias: true } : {};
   if (op.kind === "props") {
     const body: PropertiesInput = sent === null ? op.input : { ...op.input, ...sent };
     return Object.keys(body).length === 0 ? null : { kind: "write", body, ask: op.ask, ...copy };
   }
-  if (op.kind === "set") return { kind: "write", body: op.key === TITLE ? { title: asText(op.value) } : { fields: { [op.key]: op.value } }, ...copy };
+  if (op.kind === "set") return { kind: "write", body: op.key === TITLE ? { title: asText(op.value), ...seen } : { fields: { [op.key]: op.value } }, ...copy };
   // The whole list, so one sent again lands as once (M3D-ASTRA-14), and none when the server holds it already.
   return sent === null ? null : { kind: "write", body: sent, ...copy };
 }
@@ -1047,7 +1063,7 @@ function sessionEnded(state: PageState): PageState {
 
 /** A refusal that means the page or the campaign moved on, so the page is read again. */
 export function movedOn(error: unknown): boolean {
-  return error instanceof ApiError && ["not_found", "read_only", "campaign_archived", "page_in_trash"].includes(error.code ?? "");
+  return error instanceof ApiError && ["not_found", "read_only", "campaign_archived", "page_in_trash", "alias_changed"].includes(error.code ?? "");
 }
 
 /**

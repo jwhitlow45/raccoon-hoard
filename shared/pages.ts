@@ -538,10 +538,15 @@ export type FieldInputValue = z.input<typeof FieldInput>;
  * changes the real name. `trueValues` writes a field's value only the DMs
  * see, by key, null deleting it, a true Other names list under
  * `other_names` with `trueNamesBase` as Other names take their base.
+ * `sawAlias` says whether the screen or device copy that wrote `title`
+ * showed an alias, absent read as none, and a title whose screen saw
+ * otherwise than the page holds now answers `409 alias_changed`, so it
+ * never lands on the other name (B3-FABLE-17).
  */
 export const PropertiesBody = z
   .object({
     title: PageTitle.optional(),
+    sawAlias: z.boolean().optional(),
     otherNames: z.array(z.string().max(1_024)).max(10).optional(),
     otherNamesBase: z.array(z.string().max(1_024)).max(10).optional(),
     fields: z
@@ -705,6 +710,8 @@ const CoverDescription = z
  */
 export const CoverBody = z.object({
   cover: z.union([z.null(), z.object({ image: z.string().regex(UUID_V4), x: CoverPoint, y: CoverPoint, description: CoverDescription })]),
+  // Whether the screen showed an alias, so a write for one face never lands on the other (B3-FABLE-17). Absent reads as none.
+  sawAlias: z.boolean().optional(),
 });
 export type CoverInput = z.input<typeof CoverBody>;
 

@@ -657,6 +657,10 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
   // bytes (OPUS-32), so a true Other names list is left out here, and an alias's own bytes are too.
   const growing = truer.filter((t) => t.key !== OTHER_NAMES);
   const names = narrow || input.title !== undefined ? await writeTitles(tx, actor.campaign, page.id) : null;
+  // A title is the real name while an alias stands and the page's own title otherwise, so one written by a screen that
+  // saw the other state, an alias set or removed elsewhere since, is refused rather than landing on the wrong name. An
+  // alias written with it decides which name it is, and a flag that is absent reads as no alias (B3-FABLE-17).
+  if (input.title !== undefined && input.alias === undefined && (input.sawAlias ?? false) !== (names?.realName != null)) throw new HttpError(409, "alias_changed");
   // A title written while an alias stands, or set with one, is the real name, a value only the DMs read that the page
   // counts, so it grows the page as a field does and is never only hiding (M4C3-SOL-02).
   const trueTitle: TrueWrite[] = input.title !== undefined && input.alias !== null && (typeof input.alias === "string" || names?.realName != null) ? [{ key: "title", value: input.title, keys: nameKeys(input.title) }] : [];

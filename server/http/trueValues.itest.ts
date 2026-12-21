@@ -482,15 +482,15 @@ describe("an alias", () => {
   test("Use an alias moves the cover to the real name and Remove alias moves it back before it deletes the real name", async () => {
     const t = await aliased();
     const face = await insertImage(owner, { campaign: t.campaign, createdBy: t.dm.id });
-    const cover = (description: string) => call("POST", `/api/campaigns/${t.campaign}/pages/${t.mira.id}/cover`, t.dm, { cover: { image: face, x: 0.5, y: 0.5, description } });
+    const cover = (description: string, sawAlias = false) => call("POST", `/api/campaigns/${t.campaign}/pages/${t.mira.id}/cover`, t.dm, { cover: { image: face, x: 0.5, y: 0.5, description }, sawAlias });
     assert.equal((await cover("A face")).statusCode, 200);
     await written(t.dm, t.campaign, t.mira.id, { alias: ALIAS });
     const parts = async () => (await owner.query<{ part: string; description: string }>("select part, description from asset_uses where page_id = $1 order by part", [t.mira.id])).rows.map((r) => [r.part, r.description]);
     assert.deepEqual(await parts(), [["true_cover", "A face"]], "the face goes with the real name");
     assert.equal((await read(t.bree, t.campaign, t.mira.id)).cover, null, "Bree sees no face");
     assert.equal((await read(t.dm, t.campaign, t.mira.id)).cover?.id, face, "the DM sees it");
-    // While the alias stands, the cover route writes the real name's face.
-    assert.equal((await cover("Older")).statusCode, 200);
+    // While the alias stands, the cover route writes the real name's face, for a screen that saw the alias.
+    assert.equal((await cover("Older", true)).statusCode, 200);
     assert.deepEqual(await parts(), [["true_cover", "Older"]]);
     const from = log.lines.length;
     const answer = await written(t.dm, t.campaign, t.mira.id, { alias: null });
@@ -538,7 +538,7 @@ describe("an alias", () => {
       const before = await read(t.bree, t.campaign, t.mira.id);
       const dmBefore = await read(t.dm, t.campaign, t.mira.id);
       await delay(5);
-      const res = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.mira.id}/cover`, t.dm, { cover });
+      const res = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.mira.id}/cover`, t.dm, { cover, sawAlias: true });
       assert.equal(res.statusCode, 200, res.body);
       assert.equal((await owner.query("select 1 from asset_uses where page_id = $1 and part = 'true_cover'", [t.mira.id])).rowCount, cover === null ? 0 : 1);
       assert.equal((await read(t.bree, t.campaign, t.mira.id)).updatedAt, before.updatedAt, "Bree's time stays");
@@ -549,13 +549,44 @@ describe("an alias", () => {
     await bytesHold(t.campaign);
   });
 
+  test("a title or cover written by a screen that saw otherwise than the page holds now answers 409 alias_changed, either way, and an old copy with no flag reads as having seen none (B3-FABLE-17)", async () => {
+    const t = await aliased();
+    const face = await insertImage(owner, { campaign: t.campaign, createdBy: t.dm.id });
+    const cover = (sawAlias?: boolean) => call("POST", `/api/campaigns/${t.campaign}/pages/${t.mira.id}/cover`, t.dm, { cover: { image: face, x: 0.5, y: 0.5, description: "A face" }, ...(sawAlias === undefined ? {} : { sawAlias }) });
+    // A screen opened before another DM set the alias: its title and its cover meet the conflict, and nothing changes.
+    const opened = await stored(t.mira.id);
+    await written(t.codm, t.campaign, t.mira.id, { alias: ALIAS });
+    for (const body of [{ title: "Mira the Elder", sawAlias: false }, { title: "Mira the Elder" }]) {
+      const res = await properties(t.dm, t.campaign, t.mira.id, body);
+      assert.deepEqual([res.statusCode, res.json()], [409, { error: "alias_changed" }], JSON.stringify(body));
+    }
+    for (const sawAlias of [false, undefined]) assert.deepEqual([(await cover(sawAlias)).statusCode, (await cover(sawAlias)).json()], [409, { error: "alias_changed" }]);
+    assert.equal((await stored(t.mira.id)).title, ALIAS);
+    assert.equal((await owner.query("select 1 from page_true_values where page_id = $1 and part = 'title' and value = to_jsonb($2::text)", [t.mira.id, opened.title])).rowCount, 1, "the real name stands");
+    assert.equal((await owner.query("select 1 from asset_uses where page_id = $1", [t.mira.id])).rowCount, 0, "no cover written");
+    // Read again, the screen sees the alias, and both go to the real name and its face.
+    assert.equal((await written(t.dm, t.campaign, t.mira.id, { title: "Mira the Elder", sawAlias: true })).title, "Mira the Elder");
+    assert.equal((await cover(true)).statusCode, 200);
+    assert.deepEqual((await owner.query<{ part: string }>("select part from asset_uses where page_id = $1", [t.mira.id])).rows.map((r) => r.part), ["true_cover"]);
+    // The other way: a screen that saw the alias after another DM removed it.
+    await written(t.codm, t.campaign, t.mira.id, { alias: null });
+    const late = await properties(t.dm, t.campaign, t.mira.id, { title: "The Old Name", sawAlias: true });
+    assert.deepEqual([late.statusCode, late.json()], [409, { error: "alias_changed" }]);
+    assert.deepEqual([(await cover(true)).statusCode, (await cover(true)).json()], [409, { error: "alias_changed" }]);
+    assert.equal((await stored(t.mira.id)).title, "Mira the Elder");
+    // A copy made before the flag existed has none, which reads as no alias, so with no alias standing it applies.
+    assert.equal((await written(t.dm, t.campaign, t.mira.id, { title: "Mira Vell Again" })).title, "Mira Vell Again");
+    // A title sent with an alias decides which name it is, whatever the screen saw.
+    assert.equal((await written(t.dm, t.campaign, t.mira.id, { alias: ALIAS, title: "Mira at Last", sawAlias: false })).title, "Mira at Last");
+  });
+
   test("while an alias stands, a new title is the real name, its time raised for the DMs alone", async () => {
     const t = await aliased();
     await written(t.dm, t.campaign, t.mira.id, { alias: ALIAS });
     const before = await read(t.bree, t.campaign, t.mira.id);
     await delay(5);
     const renamed = canary("Mira Vell the Elder");
-    assert.equal((await written(t.dm, t.campaign, t.mira.id, { title: renamed })).title, renamed);
+    assert.equal((await written(t.dm, t.campaign, t.mira.id, { title: renamed, sawAlias: true })).title, renamed);
     assert.equal((await stored(t.mira.id)).title, ALIAS);
     assert.equal((await read(t.bree, t.campaign, t.mira.id)).updatedAt, before.updatedAt, "Bree's time stays");
     assert.ok(new Date((await read(t.dm, t.campaign, t.mira.id)).updatedAt) > new Date(before.updatedAt), "the DM's moves");
@@ -729,10 +760,10 @@ describe("an alias", () => {
     const ty = await made(t.dm, t.campaign, "Ty");
     await written(t.dm, t.campaign, ty.id, { alias: ALIAS });
     const longer = "Ty Morrow of the Salt Roads";
-    const stopped = await properties(t.dm, t.campaign, ty.id, { title: longer }, lowDisk);
+    const stopped = await properties(t.dm, t.campaign, ty.id, { title: longer, sawAlias: true }, lowDisk);
     assert.deepEqual([stopped.statusCode, stopped.json<{ error: string }>().error], [507, "storage_full"]);
     assert.equal((await read(t.dm, t.campaign, ty.id)).title, "Ty", "nothing stored");
-    assert.equal((await written(t.dm, t.campaign, ty.id, { title: "T" }, lowDisk)).title, "T", "a shorter real name frees bytes and goes");
+    assert.equal((await written(t.dm, t.campaign, ty.id, { title: "T", sawAlias: true }, lowDisk)).title, "T", "a shorter real name frees bytes and goes");
     // A page nothing links, at a full budget: an alias alone is never refused for the page's own bytes, but one sent
     // with a new title is a change of the page's, refused whole.
     const lone = await made(t.dm, t.campaign, "Lone");
@@ -773,7 +804,7 @@ describe("an alias", () => {
     for (let i = 0; i < NAMES_HIDE_PER_HOUR; i++) assert.equal((await properties(t.dm, t.campaign, page.id, { alias: `Alias ${i}` })).statusCode, 200);
     const refused = await properties(t.dm, t.campaign, page.id, { alias: "One more" });
     assert.deepEqual([refused.statusCode, refused.json()], [429, { error: "rate_limited", max: NAMES_HIDE_PER_HOUR, limit: "names:hide" }]);
-    assert.equal((await written(t.dm, t.campaign, page.id, { title: "A new real name" })).title, "A new real name", "a title hides nothing");
+    assert.equal((await written(t.dm, t.campaign, page.id, { title: "A new real name", sawAlias: true })).title, "A new real name", "a title hides nothing");
     assert.equal((await written(t.dm, t.campaign, page.id, { alias: null })).values?.alias, null, "Remove alias hides nothing");
     assert.equal((await written(t.codm, t.campaign, page.id, { alias: "Another DM's" })).values?.alias, "Another DM's", "each account counts its own");
   });

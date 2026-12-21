@@ -94,7 +94,7 @@ export const KEPT_TEXT_MAX = 1_024;
  * from another writer's (docs/design/m4-audiences.md, section 5.8).
  * `otherNamesSent` never goes to the server (`propertiesInput()`).
  */
-export type CopyProps = { title?: string; otherNames?: string[]; otherNamesBase?: string[]; otherNamesSent?: string[][]; fields?: Record<string, FieldInputValue> };
+export type CopyProps = { title?: string; sawAlias?: boolean; otherNames?: string[]; otherNamesBase?: string[]; otherNamesSent?: string[][]; fields?: Record<string, FieldInputValue> };
 
 /** The most lists `otherNamesSent` keeps, the newest, as a device offline for long sends its list again and again. */
 export const SENT_MAX = 10;
@@ -369,6 +369,8 @@ const EditsShape = z.object({
   props: z
     .object({
       title: z.string().max(1_024).optional(),
+      // Whether the screen showed an alias when the title was typed. A copy made before it existed has none, read as no alias.
+      sawAlias: z.boolean().optional(),
       otherNames: z.array(z.string().max(1_024)).max(NAMES_MAX).optional(),
       otherNamesBase: z.array(z.string().max(1_024)).max(NAMES_MAX).optional(),
       otherNamesSent: z.array(z.array(z.string().max(1_024)).max(NAMES_MAX)).max(SENT_MAX).optional(),
@@ -812,7 +814,10 @@ export class DeviceStore {
       const props = record?.edits?.props ?? null;
       if (record === null || record.edits === null || props === null) return;
       const left: CopyProps = { ...props };
-      if (by.keys.includes("title")) delete left.title;
+      if (by.keys.includes("title")) {
+        delete left.title;
+        delete left.sawAlias;
+      }
       if (left.fields !== undefined) {
         const fields = { ...left.fields };
         for (const k of by.keys) delete fields[k];

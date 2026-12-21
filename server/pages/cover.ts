@@ -40,13 +40,17 @@ export function coverWrite(cover: NonNullable<CoverInput["cover"]>): CoverWrite 
  * A true cover's write raises the real name's time in place of the page's,
  * since only the real name's readers see that face, so a Player who reads
  * the alias sees no change and the page keeps its place in their lists
- * (M4C3-ASTRA-01, M4C3-OPUS-2).
+ * (M4C3-ASTRA-01, M4C3-OPUS-2). `sawAlias`, whether the screen showed an
+ * alias, must match whether one stands under the page's lock, else `409
+ * alias_changed`, so a write meant for one face never lands on the other
+ * (B3-FABLE-17).
  */
-export async function setCover(tx: Queryable, deps: PageDeps, actor: Actor, pageId: string, cover: CoverWrite | null): Promise<boolean> {
+export async function setCover(tx: Queryable, deps: PageDeps, actor: Actor, pageId: string, cover: CoverWrite | null, sawAlias = false): Promise<boolean> {
   await requireWriter(tx, actor);
   const page = await lockPage(tx, actor.campaign, pageId);
   if (cover !== null) await planCover(tx, actor.campaign, page.ownerId, cover.image);
   const part = await coverPart(tx, actor.campaign, page.id);
+  if (sawAlias !== (part === "true_cover")) throw new HttpError(409, "alias_changed");
   const old = await storedCover(tx, actor.campaign, page.id, part);
   if (cover === null ? old === null : await sameCover(tx, actor.campaign, page.id, cover, part)) return false;
   await writeCover(tx, actor.campaign, page.id, old, cover, part);

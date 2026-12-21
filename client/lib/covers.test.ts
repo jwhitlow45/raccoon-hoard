@@ -7,6 +7,7 @@ import { COVER_WORDS, coverRefusalWords, markerWords } from "./coverWords.ts";
 import { Covers, writeOf, type CoverWrite, type CoversDeps } from "./covers.ts";
 import type { ImageSource } from "./imageAdds.ts";
 import { initialPage, reducePage } from "./pageState.ts";
+import { PAGE_WORDS } from "./pageWords.ts";
 
 /*
  * A page's cover changed on one page screen (docs/design/m4b-covers.md,
@@ -92,7 +93,9 @@ test("Undo once the image is gone says the picture isn't available, and keeps th
 test("refusals say why in Appendix A's words or milestone 3's, and those that mean the page moved read it again", async () => {
   assert.equal(coverRefusalWords(new ApiError(400, "invalid_body", null, { field: "cover" })), "That cover couldn't be saved. Try again.");
   assert.equal(coverRefusalWords(new ApiError(400, "image_refused", null, { ids: [] })), COVER_WORDS.refused);
-  for (const code of ["not_found", "read_only", "campaign_archived", "page_in_trash"] as const) {
+  // An alias set or removed on another device since the screen read the page reads it again too (B3-FABLE-17).
+  assert.equal(coverRefusalWords(new ApiError(409, "alias_changed", null)), PAGE_WORDS.aliasChanged);
+  for (const code of ["not_found", "read_only", "campaign_archived", "page_in_trash", "alias_changed"] as const) {
     const h = harness({ write: () => Promise.reject(new ApiError(code === "not_found" ? 404 : code === "read_only" ? 403 : 409, code, null)) });
     assert.equal(await h.covers.save(writeOf(stored)), false);
     assert.equal(h.calls.moved, 1, code);

@@ -55,8 +55,8 @@ export type CoversDeps = {
   online: () => boolean;
 };
 
-/** The refusals that mean the page or the campaign changed under the screen, which then reads both again. */
-const MOVED = ["not_found", "read_only", "campaign_archived", "page_in_trash"];
+/** The refusals that mean the page or the campaign changed under the screen, which then reads both again, an alias set or removed elsewhere among them. */
+const MOVED = ["not_found", "read_only", "campaign_archived", "page_in_trash", "alias_changed"];
 
 /** A stored cover as the route takes it back. */
 export function writeOf(cover: PageCover): CoverWrite {
