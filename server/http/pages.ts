@@ -27,7 +27,7 @@ import { isDataError, saveBody } from "../pages/body.ts";
 import { coverWrite, setCover } from "../pages/cover.ts";
 import { duplicatePage } from "../pages/duplicate.ts";
 import { retryIfLinksMoved } from "../pages/links.ts";
-import { changeType, createPage, hidesName, retryIfRoleMoved, setProperties, spendHide, type PageDeps } from "../pages/pages.ts";
+import { changeType, createPage, mayHide, retryIfRoleMoved, setProperties, spendHide, type PageDeps } from "../pages/pages.ts";
 import { projectCoverAnswer, projectImages, projectLabels, projectLinkedFrom, projectLinks, projectList, projectMatches, projectPage, projectPreview, projectProperties } from "../pages/project.ts";
 import { PageWrites } from "../pages/writes.ts";
 import { registerAudienceRoutes } from "./audiences.ts";
@@ -207,7 +207,7 @@ export async function registerPageRoutes(app: FastifyInstance, deps: AuthDeps, o
       // A DM's hide spends its slot first, in a transaction of its own, so a hide refused later counts too, and runs
       // again on the hide path when the actor became a DM under the shared lock (M4C3-ASTRA-03).
       return retryIfRoleMoved(async () => {
-        const hide = hidesName(input) && (await withScope(pool, actor, (tx) => spendHide(tx, pageDeps, actor, req.log)));
+        const hide = mayHide(input) && (await withScope(pool, actor, (tx) => spendHide(tx, pageDeps, actor, pageId, input, req.log)));
         return withScope(pool, actor, async (tx) => {
           const done = await setProperties(tx, pageDeps, actor, pageId, input, { hide });
           // An alias's line holds IDs and a count alone, never a name (docs/design/m4-audiences.md, section 9, Appendix E).

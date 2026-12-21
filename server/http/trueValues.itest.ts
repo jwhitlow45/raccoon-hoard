@@ -760,6 +760,35 @@ describe("an alias", () => {
     }
   });
 
+  test("a page-wide Other names write while a list only the DMs read stands is a hide, which moves a label off a name it took away, and an empty true list deletes it like null and hides nothing (M4C3-OPUS-3, B3-FABLE-13)", async () => {
+    const t = await table();
+    const mira = await made(t.dm, t.campaign, "Mira Vell");
+    const slots = async () => (await owner.query("select 1 from rate_events where key = $1", [`names:hide:${t.dm.id}`])).rowCount;
+    // With no list only the DMs read, a page-wide names write hides nothing.
+    await written(t.dm, t.campaign, mira.id, { otherNames: ["Harbormaster"], otherNamesBase: [] });
+    await written(t.dm, t.campaign, mira.id, { otherNames: ["Harbormaster", "Old Mira"], otherNamesBase: ["Harbormaster"] });
+    assert.equal(await slots(), 0);
+    // The DMs' list holds Harbormaster too, and a mention picked by the page-wide name stores it.
+    const hidden = canary("Nightjar");
+    await written(t.dm, t.campaign, mira.id, { trueValues: { other_names: ["Harbormaster", hidden] }, trueNamesBase: [] });
+    assert.equal(await slots(), 1);
+    const notes = await made(t.dm, t.campaign, "Notes", "lore");
+    await share(t.dm, t.campaign, notes.id);
+    const h = randomUUID();
+    await saved(t.dm, t.campaign, notes.id, newSave(0, doc(paragraph(text("Ask the "), mention(h, "Harbormaster"))), { [h]: mira.id }));
+    assert.deepEqual((await rows(notes.id)).map((r) => r.label), ["Harbormaster"]);
+    // The page-wide list lets it go, so only the DMs read that name now.
+    await written(t.dm, t.campaign, mira.id, { otherNames: ["Old Mira"], otherNamesBase: ["Harbormaster", "Old Mira"] });
+    assert.equal(await slots(), 2, "the page-wide write was a hide");
+    assert.deepEqual((await rows(notes.id)).map((r) => r.label), ["Mira Vell"], "the label moved to the title");
+    assert.deepEqual(names((await stored(notes.id)).body), [["mention", "Mira Vell"]]);
+    assert.ok(!JSON.stringify(await read(t.bree, t.campaign, notes.id)).includes("Harbormaster"));
+    // An empty true list deletes it as null does, and spends nothing.
+    await written(t.dm, t.campaign, mira.id, { trueValues: { other_names: [] }, trueNamesBase: ["Harbormaster", hidden] });
+    assert.equal((await owner.query("select 1 from page_true_values where page_id = $1 and part = 'other_names'", [mira.id])).rowCount, 0);
+    assert.equal(await slots(), 2);
+  });
+
   test("a page with an owner takes no alias or value only some read, and a Player writes neither", async () => {
     const t = await table();
     const mine = await made(t.bree, t.campaign, "My note");

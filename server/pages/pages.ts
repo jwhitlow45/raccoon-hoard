@@ -538,8 +538,29 @@ function checkedTruths(type: PageType, input: Pick<PropertiesInput, "trueValues"
  * Such a write rewrites every label that links to the page, so it holds
  * the campaign's lock exclusively and counts against `names:hide`.
  */
-export function hidesName(input: Pick<PropertiesInput, "alias" | "trueValues">): boolean {
-  return typeof input.alias === "string" || Array.isArray(input.trueValues?.[OTHER_NAMES]);
+function hidesName(input: Pick<PropertiesInput, "alias" | "trueValues">): boolean {
+  const trueNames = input.trueValues?.[OTHER_NAMES];
+  // An empty list deletes the true one, as null does, and hides nothing (B3-FABLE-13).
+  return typeof input.alias === "string" || (Array.isArray(trueNames) && trueNames.length > 0);
+}
+
+/**
+ * Whether a write may hide a name, before the page is read: `hidesName()`,
+ * or a page-wide Other names write, which hides a name when a list only
+ * the DMs read stands, since a name it takes off the page-wide list may
+ * be one of that list's (M4C3-OPUS-3). `hides()` decides that under the
+ * campaign's lock.
+ */
+export function mayHide(input: Pick<PropertiesInput, "alias" | "trueValues" | "otherNames">): boolean {
+  return hidesName(input) || input.otherNames !== undefined;
+}
+
+/** Whether the write hides a name, with the page's true Other names read for a page-wide Other names write. */
+async function hides(tx: Queryable, actor: Actor, pageId: string, input: PropertiesInput): Promise<boolean> {
+  if (hidesName(input)) return true;
+  if (input.otherNames === undefined) return false;
+  const { rowCount } = await tx.query("select 1 from page_true_values v where v.campaign_id = $1 and v.page_id = $2 and v.part = $3", [actor.campaign, pageId, OTHER_NAMES]);
+  return rowCount === 1;
 }
 
 /**
@@ -561,8 +582,8 @@ function hideLock(campaignId: string): string {
  * write by anyone else takes the shared path, as every other properties
  * write does. Answers whether the write takes the hide path.
  */
-export async function spendHide(tx: Queryable, deps: PageDeps, actor: Actor, log: Pick<FastifyBaseLogger, "info">): Promise<boolean> {
-  if ((await writerRole(tx, actor)) !== "dm") return false;
+export async function spendHide(tx: Queryable, deps: PageDeps, actor: Actor, pageId: string, input: PropertiesInput, log: Pick<FastifyBaseLogger, "info">): Promise<boolean> {
+  if ((await writerRole(tx, actor)) !== "dm" || !(await hides(tx, actor, pageId, input))) return false;
   enforceNamed(await deps.limits.reserve(tx, `names:hide:${actor.account}`, 3_600, NAMES_HIDE_PER_HOUR), "names:hide", log, { max: NAMES_HIDE_PER_HOUR });
   return true;
 }
@@ -602,13 +623,12 @@ export type PropertiesOutcome = { changed: boolean; alias: { set: true; rewritte
  * throws `RoleMoved`, so the route runs it again on the hide path.
  */
 export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor, pageId: string, input: PropertiesInput, opts: { hide: boolean } = { hide: false }): Promise<PropertiesOutcome> {
-  const hides = hidesName(input);
-  if (hides && opts.hide) {
+  if (opts.hide) {
     await writerRole(tx, actor);
     const { rows: tried } = await tx.query<{ held: boolean }>("select pg_try_advisory_xact_lock($1::bigint) as held", [hideLock(actor.campaign)]);
     if (tried[0]?.held !== true) throw new HttpError(429, "busy", { retryAfter: 2 });
     await lockWriter(tx, actor, "exclusive");
-  } else if ((await requireWriter(tx, actor)) === "dm" && hides) {
+  } else if ((await requireWriter(tx, actor)) === "dm" && (await hides(tx, actor, pageId, input))) {
     throw new RoleMoved();
   }
   const page = await lockPage(tx, actor.campaign, pageId);
@@ -729,11 +749,9 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
   if (!changed) return { changed: false, alias };
   if (touched) await touch(tx, actor.campaign, page.id);
   // The page's own bytes meet its budget unless the write only hides a name (OPUS-32). A new title is no hiding.
-  const onlyHides = hides && changes.length === 0 && growing.length === 0 && narrowPages.length === 0 && input.title === undefined;
+  const onlyHides = opts.hide && changes.length === 0 && growing.length === 0 && narrowPages.length === 0 && input.title === undefined;
   await storeBytes(tx, deps, actor.campaign, page, { budget: !onlyHides });
-  if (hides) {
-    // Only the hide path, under the campaign's lock held exclusively, rewrites labels.
-    if (!opts.hide) throw new Error("a write that hides a name came by the shared path");
+  if (opts.hide) {
     // A write that only hides met no budget for the page's own bytes, so the rewrite spares all it grew (M4C3-SOL-01).
     const rewritten = await rewriteLabels(tx, deps, actor.campaign, page.id, (await writeTitles(tx, actor.campaign, page.id)).title, onlyHides ? page.textBytes : null);
     if (alias !== null && alias.set) alias = { set: true, rewritten };
