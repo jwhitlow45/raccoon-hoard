@@ -135,6 +135,12 @@ test("an alias too long for a page that mentions it, and no room for the links, 
   assert.equal(field.values.snapshot().error?.part, "status");
   field.values.dismiss();
   assert.equal(field.values.snapshot().error, null);
+  // Another hide running in the campaign answers at once, in words of its own (M4C3-ASTRA-03).
+  const busy = harness(async () => {
+    throw new ApiError(429, "busy", 2);
+  });
+  assert.equal(await busy.values.setAlias("The Harbormaster"), false);
+  assert.deepEqual(busy.values.snapshot().error, { part: TITLE_PART, words: valueWords.hideBusy });
 });
 
 test("a refusal that means the page or the campaign changed reads both again, and a lost sign-in signs out", async () => {

@@ -685,6 +685,81 @@ describe("an alias", () => {
     assert.equal((await written(t.codm, t.campaign, page.id, { alias: "Another DM's" })).values?.alias, "Another DM's", "each account counts its own");
   });
 
+  test("a hide refused after its slot was spent still counts, so 20 refused hides leave the 21st 429 (M4C3-ASTRA-03)", async () => {
+    const t = await table();
+    const ty = await made(t.dm, t.campaign, "Ty Morrow");
+    const source = await made(t.dm, t.campaign, "Source", "lore");
+    const k = randomUUID();
+    await saved(t.dm, t.campaign, source.id, newSave(0, doc(paragraph(text("See "), mention(k, "Ty Morrow"))), { [k]: ty.id }));
+    await owner.query("update page_bytes set bytes = $2 where campaign_id = $1 and owner_id is null", [t.campaign, TIGHT]);
+    for (let i = 0; i < NAMES_HIDE_PER_HOUR; i++) {
+      const res = await properties(t.dm, t.campaign, ty.id, { alias: `${ALIAS} ${i}` }, tight);
+      assert.equal(res.json<{ error: string }>().error, "page_space");
+    }
+    const refused = await properties(t.dm, t.campaign, ty.id, { alias: "One more" }, tight);
+    assert.deepEqual([refused.statusCode, refused.json()], [429, { error: "rate_limited", max: NAMES_HIDE_PER_HOUR, limit: "names:hide" }]);
+  });
+
+  test("a second hide while one runs in the campaign answers 429 busy at once, and other writes wait as before (M4C3-OPUS-4)", async () => {
+    const t = await aliased();
+    const ty = await made(t.dm, t.campaign, "Ty");
+    const gate = heldAt(/^update page_links l set label = \$3 from pages p/);
+    const held = await buildApp({ config: config(), pool: gate.pool, log, dist: null });
+    try {
+      const hiding = properties(t.dm, t.campaign, t.mira.id, { alias: ALIAS }, held);
+      await Promise.race([gate.reached, hiding.then((res) => assert.fail(`answered ${res.statusCode} before its rewrite: ${res.body}`))]);
+      const second = await Promise.race([properties(t.codm, t.campaign, ty.id, { alias: "Someone" }), delay(5_000).then(() => null)]);
+      assert.ok(second !== null, "the second hide waited");
+      assert.deepEqual([second.statusCode, second.json(), second.headers["retry-after"]], [429, { error: "busy" }, "2"]);
+      assert.equal((await stored(ty.id)).title, "Ty", "nothing stored");
+      gate.open();
+      assert.equal((await hiding).statusCode, 200);
+      assert.equal((await written(t.codm, t.campaign, ty.id, { alias: "Someone" })).values?.alias, "Someone", "once the first is done, the next goes");
+    } finally {
+      gate.open();
+      await held.close();
+    }
+  });
+
+  test("a Player's alias spends no slot and never asks for the campaign's lock alone, and an actor made a DM while their write waited runs it again as a hide (M4C3-ASTRA-03)", async () => {
+    const t = await table();
+    const mine = await made(t.bree, t.campaign, "My note");
+    const slots = async (who: Who) => (await owner.query("select 1 from rate_events where key = $1", [`names:hide:${who.id}`])).rowCount;
+    // Another transaction holds the campaign's lock shared, as any write does: an exclusive ask would wait on it.
+    const blocker = await owner.connect();
+    try {
+      await blocker.query("begin");
+      await blocker.query("select pg_advisory_xact_lock_shared(hoard_campaign_lock($1::uuid))", [t.campaign]);
+      const answer = await Promise.race([properties(t.bree, t.campaign, mine.id, { alias: "x" }), delay(3_000).then(() => null)]);
+      assert.ok(answer !== null, "the Player's write waited on the campaign's lock");
+      assert.equal(answer.statusCode, 400, answer.body);
+    } finally {
+      await blocker.query("rollback");
+      blocker.release();
+    }
+    assert.equal(await slots(t.bree), 0, "no slot spent");
+    // Corin reads as a Player when the slot would be spent, and is a DM when the write reads the role under the lock.
+    const party = await made(t.dm, t.campaign, "Ty");
+    await share(t.dm, t.campaign, party.id);
+    const gate = heldAt(/^select pg_advisory_xact_lock_shared\(hoard_campaign_lock/);
+    const held = await buildApp({ config: config(), pool: gate.pool, log, dist: null });
+    try {
+      const write = properties(t.corin, t.campaign, party.id, { alias: ALIAS }, held);
+      await Promise.race([gate.reached, write.then((res) => assert.fail(`answered ${res.statusCode} before its lock: ${res.body}`))]);
+      assert.equal(await slots(t.corin), 0, "a Player spent nothing");
+      await owner.query("update campaign_members set role = 'dm' where campaign_id = $1 and account_id = $2", [t.campaign, t.corin.id]);
+      gate.open();
+      const res = await write;
+      assert.equal(res.statusCode, 200, res.body);
+      assert.equal(res.json<{ properties: PageProperties }>().properties.values?.alias, ALIAS);
+      assert.equal(await slots(t.corin), 1, "the hide path spent its slot");
+      assert.equal((await stored(party.id)).title, ALIAS);
+    } finally {
+      gate.open();
+      await held.close();
+    }
+  });
+
   test("a page with an owner takes no alias or value only some read, and a Player writes neither", async () => {
     const t = await table();
     const mine = await made(t.bree, t.campaign, "My note");

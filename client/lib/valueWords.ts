@@ -17,6 +17,8 @@ export const valueWords = {
   remove: "Remove",
   aliasTooLong: "This name is too long for a page that mentions it. Try a shorter name.",
   noRoomForLinks: (title: string) => `There isn't room to change the links to ${title}. Free some space, then try again.`,
+  /** A hide while another runs in the campaign, which answers at once rather than wait (M4C3-ASTRA-03). */
+  hideBusy: "A name in this campaign is being changed. Try again in a moment.",
   /** The step before an alias is set: who reads which name from now on, and who may remember the real one. */
   aliasStep: (title: string, alias: string) => `Players who read ${title} see ${alias} from now on. Anyone who already read that name may remember it.`,
   /** The step before an alias is removed. */

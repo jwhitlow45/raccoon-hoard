@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { FastifyBaseLogger } from "fastify";
 import { EMPTY_BODY, fieldValue, keptFields, NAMES_HIDE_PER_HOUR, nameKeys, SENTENCES_MAX_BYTES, type MadeAudience, type NewPageInput, type PageCap, type PagesFieldEntry, type PropertiesInput } from "#shared/pages.ts";
 import { fieldOf, OTHER_NAMES, PAGE_TYPES, type Field, type PageType } from "#shared/pageTypes.ts";
@@ -542,6 +542,31 @@ export function hidesName(input: Pick<PropertiesInput, "alias" | "trueValues">):
   return typeof input.alias === "string" || Array.isArray(input.trueValues?.[OTHER_NAMES]);
 }
 
+/**
+ * A hide's own lock, one a campaign (M4C3-ASTRA-03, B3-FABLE-5): tried with
+ * no wait before the campaign's lock is taken exclusively, so a second hide
+ * while one runs answers at once rather than queueing every write of the
+ * campaign behind it. A key of its own, never the campaign's lock, which
+ * every ordinary write holds shared. An advisory lock, so it holds across
+ * server instances.
+ */
+function hideLock(campaignId: string): string {
+  return createHash("sha256").update(`raccoon-hoard hide\0${campaignId}`).digest().readBigInt64BE(0).toString();
+}
+
+/**
+ * Spends a hide's `names:hide` slot in a short transaction of its own,
+ * before the write, so a hide refused later counts too (M4C3-ASTRA-03,
+ * B3-FABLE-1). The role is read first, so only a DM spends one, and a
+ * write by anyone else takes the shared path, as every other properties
+ * write does. Answers whether the write takes the hide path.
+ */
+export async function spendHide(tx: Queryable, deps: PageDeps, actor: Actor, log: Pick<FastifyBaseLogger, "info">): Promise<boolean> {
+  if ((await writerRole(tx, actor)) !== "dm") return false;
+  enforceNamed(await deps.limits.reserve(tx, `names:hide:${actor.account}`, 3_600, NAMES_HIDE_PER_HOUR), "names:hide", log, { max: NAMES_HIDE_PER_HOUR });
+  return true;
+}
+
 /** What a properties write did, for its log line: whether anything changed, and an alias set or removed with the sources it rewrote. */
 export type PropertiesOutcome = { changed: boolean; alias: { set: true; rewritten: number } | { set: false } | null };
 
@@ -564,22 +589,27 @@ export type PropertiesOutcome = { changed: boolean; alias: { set: true; rewritte
  * and then deleting the real name, so no write leaves a true cover with no
  * real name. While an alias stands, `title` changes the real name. Each of
  * `trueValues` writes or deletes a field's value only the DMs see,
- * raising its own time and never the page's. A write that hides a name
- * (`hidesName()`) takes the campaign's lock exclusively in place of the
- * shared one, never after it, counts against `names:hide`, and then
- * rewrites every label that links to the page in the same transaction
- * (server/pages/rewrite.ts, section 5.11, D-261206-43), refused whole when
- * a source would pass a limit or the DMs' budget, while hiding the page's
- * own name is never refused for its own bytes (OPUS-32).
+ * raising its own time and never the page's. A DM's write that hides a
+ * name (`hidesName()`), its slot spent by `spendHide()` and `hide` set,
+ * tries the campaign's hide lock with no wait, `429 busy` while another
+ * hide holds it, then takes the campaign's lock exclusively in place of
+ * the shared one, never after it, and rewrites every label that links to
+ * the page in the same transaction (server/pages/rewrite.ts, section
+ * 5.11, D-261206-43), refused whole when a source would pass a limit or
+ * the DMs' budget, while hiding the page's own name is never refused for
+ * its own bytes (OPUS-32). Any other write takes the lock shared, and one
+ * that hides from an actor made a DM since `spendHide()` read the role
+ * throws `RoleMoved`, so the route runs it again on the hide path.
  */
-export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor, pageId: string, input: PropertiesInput, log?: Pick<FastifyBaseLogger, "info">): Promise<PropertiesOutcome> {
+export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor, pageId: string, input: PropertiesInput, opts: { hide: boolean } = { hide: false }): Promise<PropertiesOutcome> {
   const hides = hidesName(input);
-  if (hides) {
+  if (hides && opts.hide) {
     await writerRole(tx, actor);
-    enforceNamed(await deps.limits.reserve(tx, `names:hide:${actor.account}`, 3_600, NAMES_HIDE_PER_HOUR), "names:hide", log ?? { info: () => undefined }, { max: NAMES_HIDE_PER_HOUR });
+    const { rows: tried } = await tx.query<{ held: boolean }>("select pg_try_advisory_xact_lock($1::bigint) as held", [hideLock(actor.campaign)]);
+    if (tried[0]?.held !== true) throw new HttpError(429, "busy", { retryAfter: 2 });
     await lockWriter(tx, actor, "exclusive");
-  } else {
-    await requireWriter(tx, actor);
+  } else if ((await requireWriter(tx, actor)) === "dm" && hides) {
+    throw new RoleMoved();
   }
   const page = await lockPage(tx, actor.campaign, pageId);
   const narrow = input.alias !== undefined || input.trueValues !== undefined;
@@ -702,6 +732,8 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
   const onlyHides = hides && changes.length === 0 && growing.length === 0 && narrowPages.length === 0 && input.title === undefined;
   await storeBytes(tx, deps, actor.campaign, page, { budget: !onlyHides });
   if (hides) {
+    // Only the hide path, under the campaign's lock held exclusively, rewrites labels.
+    if (!opts.hide) throw new Error("a write that hides a name came by the shared path");
     // A write that only hides met no budget for the page's own bytes, so the rewrite spares all it grew (M4C3-SOL-01).
     const rewritten = await rewriteLabels(tx, deps, actor.campaign, page.id, (await writeTitles(tx, actor.campaign, page.id)).title, onlyHides ? page.textBytes : null);
     if (alias !== null && alias.set) alias = { set: true, rewritten };
