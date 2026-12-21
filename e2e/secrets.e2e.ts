@@ -184,7 +184,6 @@ async function saved(page: Page): Promise<void> {
   await waitFor("Saved", async () => (await status(page)).startsWith("Saved"), 20_000);
 }
 
-/** A secret's frame by its label, as a screen reader names it. */
 /** Where the editor's cursor stands: inside a secret, in the page's own text, or nowhere in the editor. */
 async function cursorIn(page: Page): Promise<"secret" | "body" | null> {
   return page.evaluate(() => {
@@ -196,6 +195,7 @@ async function cursorIn(page: Page): Promise<"secret" | "body" | null> {
   });
 }
 
+/** A secret's frame by its label, as a screen reader names it. */
 function secretNamed(page: Page, label: string): Locator {
   return page.getByRole("group", { name: `Secret: ${label}`, exact: true });
 }
