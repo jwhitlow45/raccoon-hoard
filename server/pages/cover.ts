@@ -37,6 +37,10 @@ export function coverWrite(cover: NonNullable<CoverInput["cover"]>): CoverWrite 
  * growth, counted as a save's, meets the free-disk stop (`507
  * storage_full`), then `updated_at` rises and the counted bytes are stored,
  * meeting the page's budget (`409 page_space`). Whether anything changed.
+ * A true cover's write raises the real name's time in place of the page's,
+ * since only the real name's readers see that face, so a Player who reads
+ * the alias sees no change and the page keeps its place in their lists
+ * (M4C3-ASTRA-01, M4C3-OPUS-2).
  */
 export async function setCover(tx: Queryable, deps: PageDeps, actor: Actor, pageId: string, cover: CoverWrite | null): Promise<boolean> {
   await requireWriter(tx, actor);
@@ -47,9 +51,15 @@ export async function setCover(tx: Queryable, deps: PageDeps, actor: Actor, page
   if (cover === null ? old === null : await sameCover(tx, actor.campaign, page.id, cover, part)) return false;
   await writeCover(tx, actor.campaign, page.id, old, cover, part);
   if (!(await deps.disk.free()) && (await grew(tx, actor.campaign, page.id))) throw new HttpError(507, "storage_full");
-  await touch(tx, actor.campaign, page.id);
+  if (part === "true_cover") await touchRealName(tx, actor.campaign, page.id);
+  else await touch(tx, actor.campaign, page.id);
   await storeBytes(tx, deps, actor.campaign, page);
   return true;
+}
+
+async function touchRealName(tx: Queryable, campaignId: string, pageId: string): Promise<void> {
+  const touched = await tx.query("update page_true_values set updated_at = now() where campaign_id = $1 and page_id = $2 and part = 'title'", [campaignId, pageId]);
+  if (touched.rowCount !== 1) throw new Error("a real name held by its page's write was not updated");
 }
 
 /**

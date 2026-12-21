@@ -504,6 +504,37 @@ describe("an alias", () => {
     await bytesHold(t.campaign);
   });
 
+  test("while an alias stands, setting, moving or removing the cover raises the real name's time for the DMs alone, and Bree's time and list order stay (M4C3-ASTRA-01, M4C3-OPUS-2)", async () => {
+    const t = await aliased();
+    const later = await made(t.dm, t.campaign, "Zed");
+    await share(t.dm, t.campaign, later.id);
+    await written(t.dm, t.campaign, t.mira.id, { alias: ALIAS });
+    const face = await insertImage(owner, { campaign: t.campaign, createdBy: t.dm.id });
+    const changed = async (who: Who) => {
+      const res = await call("GET", `/api/campaigns/${t.campaign}/pages?type=person&sort=changed`, who);
+      assert.equal(res.statusCode, 200, res.body);
+      return res.json<{ pages: PageListRow[] }>().pages.map((p) => p.id);
+    };
+    // Zed changed after Mira, so Bree's list by last change has Zed first.
+    await delay(5);
+    await written(t.dm, t.campaign, later.id, { fields: { status: "alive" } });
+    const order = await changed(t.bree);
+    assert.deepEqual(order.slice(0, 2), [later.id, t.mira.id]);
+    for (const cover of [{ image: face, x: 0.5, y: 0.5, description: "A face" }, { image: face, x: 0.25, y: 0.5, description: "A face" }, null]) {
+      const before = await read(t.bree, t.campaign, t.mira.id);
+      const dmBefore = await read(t.dm, t.campaign, t.mira.id);
+      await delay(5);
+      const res = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.mira.id}/cover`, t.dm, { cover });
+      assert.equal(res.statusCode, 200, res.body);
+      assert.equal((await owner.query("select 1 from asset_uses where page_id = $1 and part = 'true_cover'", [t.mira.id])).rowCount, cover === null ? 0 : 1);
+      assert.equal((await read(t.bree, t.campaign, t.mira.id)).updatedAt, before.updatedAt, "Bree's time stays");
+      assert.deepEqual(await changed(t.bree), order, "and her list's order");
+      assert.ok(new Date((await read(t.dm, t.campaign, t.mira.id)).updatedAt) > new Date(dmBefore.updatedAt), "the DM's moves");
+      assert.equal((await changed(t.dm))[0], t.mira.id, "to the top of their list");
+    }
+    await bytesHold(t.campaign);
+  });
+
   test("while an alias stands, a new title is the real name, its time raised for the DMs alone", async () => {
     const t = await aliased();
     await written(t.dm, t.campaign, t.mira.id, { alias: ALIAS });
