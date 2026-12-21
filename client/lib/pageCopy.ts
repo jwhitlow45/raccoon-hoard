@@ -3,6 +3,7 @@ import { matchKey } from "#shared/pages.ts";
 import { fieldOf, OTHER_NAMES, PAGE_TYPE_KEYS } from "#shared/pageTypes.ts";
 import type { SaveOutcome, SaveRequest } from "./autosave.ts";
 import { EDITOR_WORDS } from "./editorWords.ts";
+import { provesNothing } from "./saveOutcome.ts";
 import { holdsEdits, KEPT_TEXT_MAX, MAX_KEPT, MAX_LINES, type CopyDrafts, type CopyProps, type DeviceStore, type Edits, type Guard, type KeptField, type KeptNameEdit, type Stuck, type WriteResult } from "./deviceStore.ts";
 
 /*
@@ -262,7 +263,10 @@ export class PageCopy<D> {
    * A body save's answer. Saved, the copy forgets the save and what it
    * carried. A conflict or a refusal keeps its edits as the body since,
    * marked so the page says why. A temporary failure or a sign-in that
-   * ended elsewhere keeps the save to go again unchanged.
+   * ended elsewhere keeps the save to go again unchanged, and so does a
+   * refusal that proves nothing of an earlier try, marked: its outcome is
+   * not known, so the page's next opening or the background sender sends
+   * it again first (docs/design/m4-audiences.md, section 5.9).
    */
   answered(saveId: string, outcome: SaveOutcome): void {
     if (this.#ended || this.#pending?.saveId !== saveId) return;
@@ -279,16 +283,23 @@ export class PageCopy<D> {
       case "temporary":
       case "signed_out":
         return;
-      case "conflict":
-      case "refused": {
-        this.#latest ??= carried;
-        this.#pending = null;
-        this.#pendingDoc = null;
-        this.#stuck = outcome.kind === "conflict" ? "conflict" : stuckBy(outcome.code);
+      case "refused":
+        if (provesNothing(outcome)) this.#stuck = stuckBy(outcome.code);
+        else this.#backToBody(carried, stuckBy(outcome.code));
         break;
-      }
+      case "conflict":
+        this.#backToBody(carried, "conflict");
+        break;
     }
     void this.flush();
+  }
+
+  /** The pending save will not be stored: its edits stay as the body since, marked so the page says why. */
+  #backToBody(carried: D | null, stuck: Stuck | null): void {
+    this.#latest ??= carried;
+    this.#pending = null;
+    this.#pendingDoc = null;
+    this.#stuck = stuck;
   }
 
   /** **Keep my version** after a conflict: the page no longer waits on the person. */

@@ -12,13 +12,13 @@ import { LinkPreviewCard } from "../components/LinkPreview.tsx";
 import { EDIT_FIXES, loadsShownBody, type Halt, type SaveOutcome, type SaveRequest } from "../lib/autosave.ts";
 import { onConnection, useOnline } from "../lib/connection.ts";
 import { copyForgotten, device } from "../lib/device.ts";
-import { SecretDeletes, type StoredRead } from "../lib/secretDeletes.ts";
 import { SECRET_WORDS } from "../lib/secretWords.ts";
 import type { Edits, KeptField } from "../lib/deviceStore.ts";
 import { dmAnswer, fencedAsk, fenceNow, stands, type Fence } from "../lib/fence.ts";
 import { Hold } from "../lib/hold.ts";
 import { EDITOR_WORDS, haltWords, keptFieldWords, statusWords, waitingWords } from "../lib/editorWords.ts";
-import { dropKept, onKept, peekKept, type Kept } from "../lib/keptText.ts";
+import { dropKept, onKept, peekKept, tabDeletes, type Kept } from "../lib/keptText.ts";
+import type { SecretDeletes } from "../lib/secretDeletes.ts";
 import { PageCopy, type Carried } from "../lib/pageCopy.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
 import { BODY_MAX_IMAGES } from "#shared/editor/check.ts";
@@ -208,10 +208,14 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   // Each secret's audience as the page's answer names it, which its frame shows, and the page's own (docs/design/m4-audiences.md, section 5.9).
   const [secretFacts] = useState(() => new SecretFacts(latest.secrets ?? [], latest.audience));
   useEffect(() => secretFacts.set(latest.secrets ?? [], latest.audience), [latest.secrets, latest.audience]);
-  // The secrets Delete secret deleted that a save still has to name in `deleted`, and the stored secrets they are named
-  // against, which only the page's reads made for this DM with no preview and the saves' answers move (client/lib/secretDeletes.ts).
-  const [deletes] = useState(() => new SecretDeletes());
+  // The secrets Delete secret deleted that a save still has to name in `deleted`, the stored secrets they are named
+  // against, which only the page's reads made for this DM with no preview and the saves' answers move, and the saves
+  // whose outcome is not known, shared with every editor of the page in this tab (client/lib/secretDeletes.ts).
+  const [deletes] = useState(() => tabDeletes(keepKey, signIn));
   useEffect(() => store.onDmRead((read) => deletes.read(read)), [store]);
+  // The base each save goes from, as the page's store sends it. Never stopped: a closing editor's last saves leave the
+  // store after this editor has gone, and the next editor in the tab must know them.
+  useEffect(() => void store.onBodySending((req) => deletes.going(req)), [store]);
   // A DM page, one with no owner, holds secrets, and its copy on this device is marked as a DM page's (D-261206-42).
   const dmPage = latest.audience.kind !== "author";
   // A DM page read by an account that is no DM here: whatever this tab or device kept of it unsaved was a DM's
@@ -236,9 +240,6 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   stoppedRef.current = stopped;
   /** The revision the text shown after a stop builds on, so saving it again conflicts when the page moved on meanwhile. */
   const keptBase = useRef<number | null>(restored?.baseRev ?? null);
-  // The deletions text kept after a stop carries, which the editor that saves that text names, and the stored secrets they
-  // were kept against (client/lib/keptText.ts).
-  const keptDeleted = useRef<{ deleted: readonly string[]; stored: StoredRead | null }>({ deleted: restored?.deleted ?? [], stored: restored?.stored ?? null });
   // The newest revision this editor has had, from the body it loaded or a session's answers, kept once a session ends.
   // Revisions only rise, so the highest is the one to compare a read with.
   const known = useRef(revisionOf(latest));
@@ -410,7 +411,6 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
         return;
       }
       keptBase.current = entry.baseRev;
-      keptDeleted.current = { deleted: entry.deleted ?? [], stored: entry.stored ?? null };
       setCurrent((c) => ({ page: { ...c.page, body: entry.doc }, generation: c.generation + 1 }));
       setStoppedKept(copyHeld(latest.id));
       setStopped(entry.halt);
@@ -430,10 +430,8 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       // Its base is read once its last saves are answered: the highest revision they stored (M3C-OPUS-12).
       void closingRef.current.then((outcome) => {
         const baseRev = leaving ? Math.max(base ?? 0, leaving.storedRevision()) : (base ?? fallback);
-        // The deletions go with the text, every answer heard, with the stored secrets they were kept against, so the next
-        // editor still names those the page may store, though its own read be older than this text's base.
-        const deleted = deletes.kept();
-        keep(outcome?.kind === "saved" ? null : { doc, baseRev, halt: keptHalt(outcome, halt), ...(deleted.length > 0 ? { deleted, stored: deletes.stored() } : {}) }, signIn);
+        // The deletions and a save whose answer was lost stay with the tab's deletions, which the next editor shares.
+        keep(outcome?.kind === "saved" ? null : { doc, baseRev, halt: keptHalt(outcome, halt) }, signIn);
       });
     };
   }, []);
@@ -519,14 +517,18 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     });
     // The stored secrets a deletion is named against come from the page's newest read made for this DM with no
     // preview, never from a body this tab holds: the copy's draft, text kept after a stop or the editor's own document
-    // (M4C2-SEC-07). A copy's edits taken up bring the deletions the copy kept and its pending save out, and text kept
-    // after a stop the deletions it kept (client/lib/secretDeletes.ts).
+    // (M4C2-SEC-07). A copy's edits taken up bring the deletions the copy kept and its pending save, and the tab's
+    // deletions keep what the editors before this one left (client/lib/secretDeletes.ts).
     const resumed = opened.resume === null ? null : (taken?.edits ?? null);
-    const fromKept = kept ? keptDeleted.current : { deleted: [], stored: null };
-    keptDeleted.current = { deleted: [], stored: null };
-    const earlier = resumed === null && fromKept.deleted.length === 0 ? null : { deleted: [...(resumed?.pending?.deleted ?? []), ...(resumed?.deleted ?? []), ...fromKept.deleted], pending: opened.resume?.pending ?? null };
-    const dmRead = store.dmRead();
-    deletes.start(fromKept.stored !== null && (dmRead === null || fromKept.stored.rev > dmRead.rev) ? fromKept.stored : dmRead, surface.state.doc.toJSON(), earlier);
+    const earlier = resumed === null ? null : { deleted: [...(resumed.pending?.deleted ?? []), ...(resumed.deleted ?? [])], pending: opened.resume?.pending ?? null };
+    deletes.start(store.dmRead(), surface.state.doc.toJSON(), earlier);
+    // A save an editor before this one left with its outcome not known, which the read did not settle, goes first and
+    // unchanged, as a copy's pending save does, and no new save goes before its answer (section 5.9).
+    const waiting = opened.resume === null ? deletes.waiting() : null;
+    const waitingDoc = waiting === null ? null : nodeOf(waiting.doc, surface.schema);
+    const resume = opened.resume ?? (waiting !== null && waitingDoc !== null ? { pending: waiting, pendingDoc: waitingDoc } : null);
+    // The copy records that save with its own document when it goes, as it does a pending save it took up.
+    if (opened.resume === null && waiting !== null && waitingDoc !== null) opened.copy?.carries(waiting.saveId, waitingDoc);
     copyRef.current = opened.copy;
     if (opened.copy !== null) {
       const copy = opened.copy;
@@ -538,7 +540,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     } else store.keepCopies(null);
     made = new PageSession({
       rev: opened.rev,
-      doc: opened.resume ? surface.state.doc : stored,
+      doc: resume ? surface.state.doc : stored,
       signedIn: () => sessionGeneration() === since,
       signedOut: () => signedOut(since),
       send: saveBody,
@@ -560,9 +562,9 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
         if (mounted.current) setUnlinked((shown) => [...new Set([...shown, ...words.map(unlinkedWords)])]);
         return surface.state.doc;
       },
-      ...(opened.resume ? { resume: opened.resume } : {}),
+      ...(resume ? { resume } : {}),
     });
-    if (!opened.resume && behind) made.edited(surface.state.doc);
+    if (!resume && behind) made.edited(surface.state.doc);
     setSession(made);
     // A copy made for another body on the same hold sends nothing again: it keeps what the one before still had unstored,
     // the titles of its pages fields included (M3E-ASTRA-10).
@@ -623,6 +625,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     const kept = peekKept(keepKey, signIn) !== null || stopped !== null || readCopyEdits !== null || (account !== null && readCopy(account, latest.id) !== null);
     if (!kept) return;
     dropKept(keepKey, signIn);
+    deletes.discard();
     setReadCopy(null);
     setStopped(null);
     keptBase.current = null;
@@ -687,6 +690,8 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     setConfirming(null);
     const { got } = await fencedAsk(held.here, () => held.lock.steal(), (acquisition) => acquisition);
     if (got === null) return;
+    // Nothing unsaved of this page in this tab goes either: no deletion, and no save whose answer was lost.
+    deletes.discard();
     await takeUpAndEdit(account, got.fence, held, got.acquisition, true);
   };
 
@@ -695,6 +700,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     const account = accountId();
     if (account === null) return;
     if (!(await discardCopy(account, latest.id))) return;
+    deletes.discard();
     setReadCopy(null);
     setStopped(null);
     serverBody.current = latest.body;

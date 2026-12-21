@@ -6,6 +6,7 @@ import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { ApiError } from "../lib/api.ts";
 import type { SaveRequest } from "../lib/autosave.ts";
 import { SecretDeletes } from "../lib/secretDeletes.ts";
+import { Server } from "../lib/secretDeletesTesting.ts";
 import { PageSession } from "./session.ts";
 
 /*
@@ -81,18 +82,24 @@ const secretId = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12
 const withSecrets = (text: string, ids: readonly string[]) => editorSchema.nodeFromJSON({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }, ...ids.map((id) => ({ type: "secret", attrs: { id }, content: [{ type: "paragraph" }] }))] });
 
 /** A session wired to the page's deletions as client/editor/PageEditor.tsx wires it (client/lib/secretDeletes.ts). */
-function withDeletes(rev: number, doc: ProseMirrorNode, deletes: SecretDeletes, owes: () => boolean = () => deletes.owes()) {
+function withDeletes(rev: number, doc: ProseMirrorNode, deletes: SecretDeletes, owes: () => boolean = () => deletes.owes(), resume?: { pending: SaveRequest; pendingDoc: ProseMirrorNode }) {
   const sent: Array<{ req: SaveRequest; after: SaveRequest | null; answer: (value: unknown) => void; fail: (err: unknown) => void }> = [];
   const made = new PageSession({
     rev,
     doc,
     signedIn: () => true,
     signedOut: quiet,
-    send: (req, _signal, after) => new Promise((answer, fail) => sent.push({ req, after, answer, fail })),
+    // The page's store sends a save at once, and the last edits a close hands it behind the save out once that is answered.
+    send: (req, _signal, after) =>
+      new Promise((answer, fail) => {
+        if (after === null) deletes.going(req);
+        sent.push({ req, after, answer, fail });
+      }),
     deleted: (json) => deletes.deleted(json),
     sent: (req) => deletes.sent(req),
     answered: (req, outcome) => deletes.answered(req.saveId, outcome),
     owes,
+    ...(resume === undefined ? {} : { resume }),
   });
   return { made, sent };
 }
@@ -122,7 +129,9 @@ test("Keep my version names every deletion the conflict's IDs hold in one save, 
   const deletes = new SecretDeletes();
   deletes.start({ rev: 1, ids: Array.from({ length: 51 }, (_, i) => secretId(i)) }, withSecrets("A", []).toJSON(), { deleted: Array.from({ length: 51 }, (_, i) => secretId(i)), pending: null });
   const earlier = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-  deletes.sent({ baseRev: 1, saveId: earlier, doc: withSecrets("A", replacements).toJSON() as SaveRequest["doc"], newLinks: {}, deleted: Array.from({ length: 51 }, (_, i) => secretId(i)) });
+  const out: SaveRequest = { baseRev: 1, saveId: earlier, doc: withSecrets("A", replacements).toJSON() as SaveRequest["doc"], newLinks: {}, deleted: Array.from({ length: 51 }, (_, i) => secretId(i)) };
+  deletes.sent(out);
+  deletes.going(out);
   for (const id of replacements) deletes.add(id);
   deletes.answered(earlier, { kind: "temporary", why: "network", retryAfter: null });
   deletes.answered(earlier, { kind: "conflict", bodyRev: 3, secrets: replacements });
@@ -187,4 +196,68 @@ test("a deletion owed while the body is the one stored is unsaved work: the sess
   owed = true;
   other.sent[0]!.answer({ bodyRev: 2, links: {} });
   assert.equal(await closing, null);
+});
+
+/** The save route's answer to `req` from the server's model, as the page's store hands it to the session. */
+function route(server: Server, req: SaveRequest): { answer: unknown } | { error: unknown } {
+  const outcome = server.apply(req);
+  if (outcome.kind === "saved") return { answer: { bodyRev: outcome.bodyRev, links: {} } };
+  if (outcome.kind === "conflict") return { error: new ApiError(409, "page_changed", null, { bodyRev: outcome.bodyRev, secrets: [...outcome.secrets] }) };
+  return { error: new ApiError(400, "invalid_body", null, {}) };
+}
+
+function reply(to: { answer: (value: unknown) => void; fail: (err: unknown) => void }, result: { answer: unknown } | { error: unknown }): void {
+  if ("answer" in result) to.answer(result.answer);
+  else to.fail(result.error);
+}
+
+test("a save whose answer was lost as its editor closed goes first and unchanged from the page's next editor in the tab, and a read at its base leaves it possible, so a new secret it carried and the DM then deleted is deleted whichever request lands first (M4C2-ASTRA-06)", async () => {
+  const S = secretId(7);
+  for (const order of ["the old request first", "the resend first", "the old request after the next save", "the old request never"] as const) {
+    const server = new Server();
+    const deletes = new SecretDeletes();
+    deletes.start(server.stored(), withSecrets("A", []).toJSON());
+    // On a device with no copy, the DM adds S, and the save that carries it meets a network failure while the server
+    // can still store it. The page closes, its one resend meets no answer either, and the tab keeps the text.
+    const first = withDeletes(0, withSecrets("A", []), deletes);
+    first.made.edited(withSecrets("A", [S]));
+    void first.made.finish();
+    const old = first.sent[0]!.req;
+    first.sent[0]!.fail(new Error("the network went"));
+    await settle();
+    const closing = first.made.close();
+    assert.equal(first.sent[1]?.req.saveId, old.saveId, `${order}: the close sends it again`);
+    first.sent[1]!.fail(new Error("the network went"));
+    assert.equal((await closing)?.kind, "temporary", `${order}: the close does not say saved`);
+    // The page opens again from a read made before the save lands, at its base, which settles nothing.
+    deletes.read(server.stored());
+    assert.equal(deletes.waiting()?.saveId, old.saveId, `${order}: a read at its base leaves it possible`);
+    const kept = withSecrets("A", [S]);
+    deletes.start(server.stored(), kept.toJSON());
+    const waiting = deletes.waiting();
+    assert.ok(waiting !== null, `${order}: the next editor sends it first`);
+    const next = withDeletes(0, kept, deletes, undefined, { pending: waiting, pendingDoc: editorSchema.nodeFromJSON(waiting.doc) });
+    // The DM deletes S before another save starts. The deletion is kept and owed, so the editor does not say saved.
+    deletes.add(S);
+    next.made.edited(withSecrets("A", []));
+    assert.deepEqual(deletes.kept(), [S], order);
+    assert.equal(next.made.settled(), false, `${order}: the body matches the read, but a deletion is owed`);
+    // Every save goes at once from here, as it would after its pause.
+    const finished = next.made.finish();
+    const resend = next.sent[0]!;
+    assert.equal(resend.req.saveId, old.saveId, `${order}: the save of unknown outcome goes first, unchanged`);
+    assert.deepEqual(resend.req, old);
+    if (order === "the old request first") server.apply(old);
+    reply(resend, route(server, resend.req));
+    if (order === "the resend first") assert.equal(server.apply(old).kind, "saved", "the old request is answered by its save ID");
+    await settle();
+    const last = next.sent[1]!;
+    assert.deepEqual(last.req.deleted, [S], `${order}: the next save names S`);
+    reply(last, route(server, last.req));
+    await settle();
+    if (order === "the old request after the next save") assert.equal(server.apply(old).kind, "conflict", "the old request meets the compare-and-set");
+    assert.equal(server.secrets.includes(S), false, `${order}: S is deleted`);
+    assert.equal(await finished, true, order);
+    assert.deepEqual([deletes.kept(), deletes.waiting()], [[], null], order);
+  }
 });

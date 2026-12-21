@@ -128,6 +128,8 @@ export class PageStore {
   /** The page's stored secrets as the newest read made for a DM with no preview gave them, and who hears each. */
   #dmRead: StoredRead | null = null;
   readonly #dmReadListeners = new Set<(read: StoredRead) => void>();
+  /** Who hears each body save as it leaves the store, as it goes. */
+  readonly #bodyListeners = new Set<(req: SaveRequest) => void>();
   /** The editor's reads, by op ID, told the page as it shows once the read answers, or null. */
   readonly #readWaiters = new Map<number, Array<(page: Page | null) => void>>();
   /** The editor's body saves, by the number each call took. */
@@ -384,6 +386,18 @@ export class PageStore {
     return () => this.#dmReadListeners.delete(heard);
   }
 
+  /**
+   * Calls `going` with each body save as it leaves the store, just before
+   * its request, as it goes: a closing page's last edits from the revision
+   * the save they follow was stored as (`followUp()` in pageState.ts), so
+   * the editor's deletions know the base each save went from
+   * (client/lib/secretDeletes.ts). Answers how to stop.
+   */
+  onBodySending(going: (req: SaveRequest) => void): () => void {
+    this.#bodyListeners.add(going);
+    return () => this.#bodyListeners.delete(going);
+  }
+
   /** Reads the page in its turn, for the editor's **Edit here** and **Use the newer page**: the page as it shows once the read answers, or null. */
   readNow(): Promise<Page | null> {
     if (!this.#live()) return Promise.resolve(null);
@@ -570,12 +584,16 @@ export class PageStore {
     // Checked again after that write, as the copy may have been let go or the store ended while it waited (M3D-ASTRA-13).
     // That write can wait on another tab's hold of the device's copies, so a preview may have started meanwhile, and
     // the save waits for it to end before it checks (M4E-SOL-01).
+    const send = () => {
+      for (const going of [...this.#bodyListeners]) going(req);
+      return this.#deps.transport.saveBody(req, signal);
+    };
     const raw =
       copy === null
-        ? this.#deps.transport.saveBody(req, signal)
+        ? send()
         : copy.sending(req).then(async (go) => {
             if (go) await this.#released();
-            return go && this.#copy === copy && this.#live() ? this.#deps.transport.saveBody(req, signal) : Promise.reject(noAnswer());
+            return go && this.#copy === copy && this.#live() ? send() : Promise.reject(noAnswer());
           });
     const settle = (done: (entry: BodyAsk) => void) => {
       const entry = this.#bodyAsks.get(ask);

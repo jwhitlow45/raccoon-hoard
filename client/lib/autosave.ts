@@ -127,7 +127,7 @@ export type AutosaveOptions<D> = {
    */
   resume?: { pending: SaveRequest; pendingDoc: D } | { pending: null; unsaved: true };
   /**
-   * Whether a secret **Delete secret** deleted is still stored, so the
+   * Whether a secret **Delete secret** deleted may still be stored, so the
    * body counts as unsaved until a stored save names it, even when it is
    * the one stored, as text kept after a stop or a copy taken up can be
    * (client/lib/secretDeletes.ts). The save that names it is then a save

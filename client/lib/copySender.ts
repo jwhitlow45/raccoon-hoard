@@ -11,7 +11,7 @@ import { dmAnswer } from "./fence.ts";
 import { unlinkedWords } from "./linkWords.ts";
 import { keptLabel, keptNames, stuckBy, withKept } from "./pageCopy.ts";
 import { PAGE_WORDS } from "./pageWords.ts";
-import { saveFailure } from "./saveOutcome.ts";
+import { provesNothing, saveFailure } from "./saveOutcome.ts";
 
 /*
  * Sending the copies kept on this device (docs/design/m3-pages.md, section
@@ -345,6 +345,12 @@ export class CopySender {
         if (Array.isArray(refused)) {
           const next = unlinked(edits, req, new Set(refused.filter((h): h is string => typeof h === "string")));
           return (await this.#write(guard, next)) ? { next: null, edits: next } : { next: "next", edits: next };
+        }
+        // A refusal that proves nothing of an earlier try leaves the save's outcome unknown: it stays the pending save,
+        // which goes again first, unchanged, before any later one (docs/design/m4-audiences.md, section 5.9).
+        if (provesNothing(outcome)) {
+          await this.#write(guard, { ...edits, pending: req, stuck: stuckBy(outcome.code) });
+          return { next: "next", edits };
         }
         // The refused save's new links stay with its body when no body since replaced it, as the conflict path keeps them.
         await this.#write(guard, backToBody(edits, req, stuckBy(outcome.code)));

@@ -45,10 +45,10 @@ export type SessionOptions = {
   /** Each save's answer, a closing page's last saves' included, as the copy hears them, so the deletions know what is stored. */
   answered?: (req: SaveRequest, outcome: SaveOutcome) => void;
   /**
-   * Whether a deleted secret is still stored with no stored save that
-   * named it: unsaved work even when the body is the one stored, which
-   * autosave saves (Autosave's `owes`) and the close never answers as
-   * saved (client/lib/secretDeletes.ts).
+   * Whether a deletion of a secret the page may store waits for a stored
+   * save to name it: unsaved work even when the body is the one stored,
+   * which autosave saves (Autosave's `owes`) and the close never answers
+   * as saved (client/lib/secretDeletes.ts).
    */
   owes?: () => boolean;
   /** A save the server stored, with its answer, so the links it made are the map's from then on (M3E-ASTRA-01). */

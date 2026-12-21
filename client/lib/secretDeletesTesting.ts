@@ -17,12 +17,14 @@ import { SecretDeletes, type StoredRead } from "./secretDeletes.ts";
  * client/lib/secretDeletes.ts. The tab wires autosave, the deletions and
  * the page's copy on the device as client/editor/PageEditor.tsx and
  * client/editor/session.ts wire them: each save checked by
- * `prepareDocument()`, the deletions told of each save as it goes and of
- * each answer before the copy and autosave, the stored secrets taken from
- * the page's read, a copy taken up as `openCopy()` takes it up, and text
- * kept after a stop taken up as the editor takes it up. The server keeps
- * the save route's rule for secrets and its order of refusals, and the
- * device keeps its copies as a browser's storage does.
+ * `prepareDocument()`, the deletions told of each save as it is handed to
+ * the page's store and as it leaves it, and of each answer before the copy
+ * and autosave, the stored secrets taken from the page's read, a copy
+ * taken up as `openCopy()` takes it up, and text kept after a stop taken
+ * up as the editor takes it up, by an editor that shares the tab's
+ * deletions and sends first a save of unknown outcome they hold. The
+ * server keeps the save route's rule for secrets and its order of
+ * refusals, and the device keeps its copies as a browser's storage does.
  */
 
 /** A document as the tests write it: its secrets at the top, in order, then a line of text. */
@@ -126,8 +128,8 @@ export class Server {
   }
 }
 
-/** Text an editor kept after a stop, as client/lib/keptText.ts keeps it: its document, the revision it builds on, its deletions, and the stored secrets they were kept against. */
-export type KeptText = { doc: Doc; baseRev: number; deleted: readonly string[]; stored: StoredRead };
+/** Text an editor kept after a stop, as client/lib/keptText.ts keeps it: its document and the revision it builds on. The tab's deletions stay with the tab. */
+export type KeptText = { doc: Doc; baseRev: number };
 
 /** One device signed in as Bree, whose tabs each take the page's copy with a token of their own. */
 export class Device {
@@ -195,18 +197,21 @@ export type TabStart = {
   ids: () => string;
   store: DeviceStore;
   guard: Guard;
+  /** The tab's deletions (`tabDeletes()` in keptText.ts): the last editor's in the same browser tab, or a fresh one. */
+  deletes?: SecretDeletes;
 };
 
 /** One tab that edits the page and keeps its copy. */
 export class Tab {
   doc: Doc;
-  readonly deletes = new SecretDeletes();
+  readonly deletes: SecretDeletes;
   readonly auto: Autosave<Doc>;
   readonly copy: PageCopy<Doc>;
   /** The highest revision any of this tab's saves was stored as, as text kept from it builds on (M3C-OPUS-12). */
   storedRev: number;
 
-  constructor({ read, copy: taken, kept = null, ids, store, guard }: TabStart) {
+  constructor({ read, copy: taken, kept = null, ids, store, guard, deletes = new SecretDeletes() }: TabStart) {
+    this.deletes = deletes;
     const pending = taken?.pending ?? null;
     const pendingDoc = pending === null ? null : docOf(pending.doc);
     const bodySince = taken !== null && taken.body !== null && !(pending === null && sameDoc(read.doc, docOf(taken.body)));
@@ -214,11 +219,11 @@ export class Tab {
     // The editor opens on the copy's body, or its pending save's, as copyBody() gives it, or on text kept after a stop.
     this.doc = kept !== null && resuming === null ? kept.doc : taken?.body ? docOf(taken.body) : (pendingDoc ?? read.doc);
     // The stored secrets come from the page's read alone, never from the copy's draft or the kept text (M4C2-SEC-07).
-    const earlier = resuming !== null ? { deleted: [...(pending?.deleted ?? []), ...(resuming.deleted ?? [])], pending } : kept !== null ? { deleted: kept.deleted, pending: null } : null;
-    // As PageEditor takes them, the newer of the page's read and the stored secrets text kept after a stop was kept against.
-    const stored = kept !== null && resuming === null && kept.stored.rev > read.rev ? kept.stored : { rev: read.rev, ids: read.doc.secrets };
-    this.deletes.start(stored, asBody(this.doc), earlier);
+    const earlier = resuming !== null ? { deleted: [...(pending?.deleted ?? []), ...(resuming.deleted ?? [])], pending } : null;
+    this.deletes.start({ rev: read.rev, ids: read.doc.secrets }, asBody(this.doc), earlier);
     const fromKept = kept !== null && resuming === null;
+    // A save an editor before this one in the tab left with its outcome not known goes first, unchanged.
+    const waiting = resuming === null ? this.deletes.waiting() : null;
     // Text kept after a stop saves from the revision it builds on, over the page's newest body (PageEditor's `behind`).
     const rev = resuming?.ackRev ?? (fromKept ? kept.baseRev : read.rev);
     this.storedRev = rev;
@@ -246,17 +251,20 @@ export class Tab {
         edits: taken === null ? null : { ...taken, body: null, pending: null },
       },
     );
+    const resume = resuming !== null ? (pending !== null && pendingDoc !== null ? { pending, pendingDoc } : { pending: null, unsaved: true as const }) : waiting !== null ? { pending: waiting, pendingDoc: docOf(waiting.doc) } : null;
     this.auto = new Autosave<Doc>({
       rev,
-      doc: fromKept ? read.doc : this.doc,
+      doc: fromKept && resume === null ? read.doc : this.doc,
       same: sameDoc,
       prepare: (doc) => prepareDocument(asBody(doc), { deleted: (json) => this.deletes.deleted(json) }),
       newId: ids,
       live: () => true,
       owes: () => this.deletes.owes(),
-      ...(resuming === null ? {} : { resume: pending !== null && pendingDoc !== null ? { pending, pendingDoc } : { pending: null, unsaved: true as const } }),
+      ...(resume === null ? {} : { resume }),
     });
-    if (fromKept) this.auto.edited(this.doc, 0);
+    if (fromKept && resume === null) this.auto.edited(this.doc, 0);
+    // The copy records the save sent again with its own document, as PageEditor tells it.
+    if (resuming === null && waiting !== null) this.copy.carries(waiting.saveId, docOf(waiting.doc));
   }
 
   edit(doc: Doc, now: number): void {
@@ -294,10 +302,11 @@ export class Tab {
     return req;
   }
 
-  /** A save goes: the deletions hear of it, and the page's store records it in the copy as the pending save first. */
+  /** A save goes: the deletions hear of it, and the page's store records it in the copy as the pending save first, then sends it. */
   go(req: SaveRequest): void {
     this.deletes.sent(req);
     void this.copy.sending(req);
+    this.deletes.going(req);
   }
 
   /** A save's answer, heard by the deletions, then the copy, then autosave, as PageSession hears it. */
@@ -323,14 +332,15 @@ export class Tab {
     return saves;
   }
 
-  /** The page's store sends a save the page handed it as it closed: the copy records it as the pending save first. */
+  /** The page's store sends a save the page handed it as it closed, from the base it goes from: the copy records it as the pending save first. */
   sends(req: SaveRequest): void {
     void this.copy.sending(req);
+    this.deletes.going(req);
   }
 
   /** The text this tab keeps as it closes, when its close did not say saved, as PageEditor's cleanup keeps it. */
   kept(): KeptText {
-    return { doc: this.doc, baseRev: this.storedRev, deleted: this.deletes.kept(), stored: this.deletes.stored() };
+    return { doc: this.doc, baseRev: this.storedRev };
   }
 }
 
@@ -353,14 +363,15 @@ export function answer(server: Server, req: SaveRequest, how: Answer): SaveOutco
  * and PageEditor close it (D-261202-33): the store answers the save out
  * first, as `outHow` says, then sends each save the page handed it, the
  * one behind a stored save built on that save's revision, and one behind a
- * save with no answer, or with a refusal that proves nothing, held unsent
- * (client/lib/pageStore.ts), each answered as `lastHow` says. The copy and
- * the deletions hear every answer. `check` sees each save as it goes,
- * `follows` set for one behind the save out. Answers whether the session's
- * close says saved: only when the last save answered carried the editor's
- * document and no deletion is owed.
+ * save with a refusal that proves nothing, or with no answer while the
+ * device keeps the copy (`keeps`), held unsent (client/lib/pageStore.ts),
+ * each answered as `lastHow` says. The copy and the deletions hear every
+ * answer. `check` sees each save as it goes, `follows` set for one behind
+ * the save out. Answers whether the session's close says saved: only when
+ * the last save answered carried the editor's document and no deletion is
+ * owed.
  */
-export function closePage(tab: Tab, server: Server, out: SaveRequest | null, outHow: Answer, lastHow: Answer, now: number, check: (req: SaveRequest, follows: boolean) => void = () => undefined): boolean {
+export function closePage(tab: Tab, server: Server, out: SaveRequest | null, outHow: Answer, lastHow: Answer, now: number, check: (req: SaveRequest, follows: boolean) => void = () => undefined, keeps = true): boolean {
   const settledBefore = tab.auto.settled();
   const handed = tab.close(now);
   const queue = [...(out === null ? [] : [{ req: out, after: null, went: true }]), ...handed.map((c) => ({ ...c, went: false }))];
@@ -369,7 +380,7 @@ export function closePage(tab: Tab, server: Server, out: SaveRequest | null, out
   for (const item of queue) {
     let req = item.req;
     const before = item.after === null ? undefined : answers.get(item.after.saveId);
-    if (before !== undefined && (before.kind === "temporary" || provesNothing(before))) {
+    if (before !== undefined && ((keeps && before.kind === "temporary") || provesNothing(before))) {
       tab.heard(req, LOST);
       answers.set(req.saveId, LOST);
       last = { req, outcome: LOST };

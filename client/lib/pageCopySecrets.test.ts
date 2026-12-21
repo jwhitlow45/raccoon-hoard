@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { BodyJson } from "#shared/editor/check.ts";
+import { SECRETS_MAX, type BodyJson } from "#shared/editor/check.ts";
 import { DELETED_MAX, SaveBodyRequest } from "#shared/editor/save.ts";
 import { secretIds } from "#shared/editor/secrets.ts";
 import { SAVE_EVERY_MS, type SaveRequest } from "./autosave.ts";
@@ -110,9 +110,10 @@ async function page(count: number) {
   let n = 0;
   const ids = () => secretId(++n);
   server.secrets = Array.from({ length: count }, ids);
-  const open = async (kept: KeptText | null = null): Promise<Tab> => {
+  /** The page opens again: from the device's copy in a new browser tab, or from the text a tab kept, sharing its deletions. */
+  const open = async (kept: KeptText | null = null, deletes?: SecretDeletes): Promise<Tab> => {
     const taken = await device.take();
-    return new Tab({ read: server.read(), copy: kept === null ? taken.edits : null, kept, ids, store: device.store, guard: taken.guard });
+    return new Tab({ read: server.read(), copy: kept === null ? taken.edits : null, kept, ids, store: device.store, guard: taken.guard, ...(deletes === undefined ? {} : { deletes }) });
   };
   return { device, server, ids, open, tab: await open() };
 }
@@ -299,7 +300,7 @@ for (const firstTry of ["stored", "lost"] as const) {
   });
 }
 
-test("on a device that keeps no copy, a close refused before the revision check leaves the text and its deletions kept in the tab, and the page's next editor names them from its own read (B2-FABLE-16, M4C2-SEC-07)", async () => {
+test("on a device that keeps no copy, a close refused before the revision check leaves the text kept in the tab and its deletions with the tab, and the page's next editor names them from its own read (B2-FABLE-16, M4C2-SEC-07)", async () => {
   const { tab, server, device, open, all, sent, now } = await replacedWhileOut();
   // The page went to the trash meanwhile: the save out is refused, which proves nothing of a lost first try, and the
   // edits behind it are held.
@@ -309,12 +310,12 @@ test("on a device that keeps no copy, a close refused before the revision check 
   const saved = closePage(tab, server, sent, "trashed", "stored", now + 1);
   assert.equal(saved, false);
   const kept = tab.kept();
-  assert.equal(kept.deleted.length, 101);
+  assert.equal(tab.deletes.kept().length, 101);
   // The page is restored. No copy is on the device, so the next editor opens on the kept text, its stored secrets from
   // the page's read, never from that text.
   device.storage.items.clear();
   await device.adopt();
-  const next = await open(kept);
+  const next = await open(kept, tab.deletes);
   assert.deepEqual(next.deletes.stored(), { rev: server.rev, ids: [...server.secrets].sort() });
   let at = now + 1;
   for (let i = 0; i < 4 && !next.auto.settled(); i++) {
@@ -357,7 +358,7 @@ test("a secret only a save whose answer was lost carried, deleted once a resend 
   }
 });
 
-test("text kept after a stop, taken up by an editor whose read is older than the text's base, still names the deletion it kept, by the stored secrets it was kept against, never by its own document, live and through the copy, whose body is the one stored (M4C2-SEC-07, B2-FABLE-16)", async () => {
+test("text kept after a stop, taken up by an editor whose read is older than the text's base, still names the deletion the tab kept, by the stored secrets the tab's answers gave, never by its own document, live and through the copy, whose body is the one stored (M4C2-SEC-07, B2-FABLE-16)", async () => {
   for (const recover of ["live", "background"] as const) {
     const { tab, server, device, ids } = await page(0);
     const staleRead = server.read();
@@ -371,13 +372,13 @@ test("text kept after a stop, taken up by an editor whose read is older than the
     assert.deepEqual(second.deleted, [Y]);
     assert.equal(closePage(tab, server, second, "trashed", "stored", 3 * SAVE_EVERY_MS), false);
     const kept = tab.kept();
-    assert.deepEqual([kept.deleted, kept.stored], [[Y], { rev: 1, ids: [Y] }]);
+    assert.deepEqual([tab.deletes.kept(), tab.deletes.stored()], [[Y], { rev: 1, ids: [Y] }]);
     // The page reopens in the same browser tab from a read made before that first save was stored, whose body is the
     // kept text's: only the deletion is unsaved, and the copy keeps it with a body to send.
     device.storage.items.clear();
     await device.adopt();
     const taken = await device.take();
-    const next = new Tab({ read: staleRead, copy: null, kept, ids, store: device.store, guard: taken.guard });
+    const next = new Tab({ read: staleRead, copy: null, kept, ids, store: device.store, guard: taken.guard, deletes: tab.deletes });
     assert.deepEqual(next.deletes.stored(), { rev: 1, ids: [Y] });
     assert.equal(await next.copy.flush(), "ok");
     const copy = device.record();
@@ -392,5 +393,83 @@ test("text kept after a stop, taken up by an editor whose read is older than the
       next.answer(req, server.apply(req), 5 * SAVE_EVERY_MS);
     }
     assert.deepEqual(server.secrets, [], recover);
+  }
+});
+
+for (const keeps of [true, false] as const) {
+  test(`reopened three times at one revision with every answer lost, ${keeps ? "with the device's copy" : "on a device that keeps no copy"}, each editor replacing every secret it shows with 100 new ones: no save and no copy's list passes 200, and every deletion of a stored secret reaches the server (M4C2-ASTRA-06's confer, the bound)`, async () => {
+    const { device, server, ids, tab: first } = await page(SECRETS_MAX);
+    const stored = [...server.secrets];
+    let tab = first;
+    let now = 0;
+    const deleted: string[] = [];
+    for (let round = 0; round < 4; round++) {
+      // The DM deletes every secret the editor shows and adds 100 in their place. The save out goes, the page closes
+      // with those edits behind it, and every answer is lost before the server stores anything.
+      for (const id of [...tab.doc.secrets]) {
+        tab.remove(id, ++now);
+        deleted.push(id);
+      }
+      for (let i = 0; i < SECRETS_MAX; i++) assert.equal(tab.add(ids(), ++now), true);
+      const out = valid(tab.take((now += SAVE_EVERY_MS)));
+      assert.equal(closePage(tab, server, out, "lostBefore", "lostBefore", ++now, (req) => void valid(req), keeps), false);
+      assert.equal(new Set(tab.deletes.unknown().map((r) => r.baseRev)).size, 1, "every save of unknown outcome went from one base");
+      assert.equal(server.rev, 0, "nothing was stored");
+      if (keeps) await keepsLaterEdits(tab, device, ++now);
+      // The page opens again in the same browser tab from a read at the same revision.
+      await tab.copy.close();
+      if (!keeps) {
+        device.storage.items.clear();
+        await device.adopt();
+      }
+      const taken = await device.take();
+      tab = new Tab({ read: server.read(), copy: keeps ? taken.edits : null, kept: keeps ? null : tab.kept(), ids, store: device.store, guard: taken.guard, deletes: tab.deletes });
+      assert.ok(tab.auto.pendingSave() !== null, "the save of unknown outcome goes first");
+    }
+    // Every answer comes now.
+    for (let i = 0; i < 6 && !tab.auto.settled(); i++) {
+      if (tab.auto.halted()?.kind === "conflict") tab.keepMine(++now);
+      const req = tab.take((now += SAVE_EVERY_MS));
+      if (req === null) break;
+      tab.answer(valid(req), server.apply(req), now);
+    }
+    assert.equal(tab.auto.settled(), true);
+    for (const id of stored) assert.ok(!server.secrets.includes(id), `${id}, stored and deleted, is still stored`);
+    for (const id of deleted) assert.ok(!server.secrets.includes(id), `${id} the DM deleted is stored`);
+    assert.equal(server.secrets.length, SECRETS_MAX, "the last editor's 100 are stored");
+    assert.ok(device.readsBack());
+  });
+}
+
+test("a save of unknown outcome stays the copy's pending save through a resend refused with nothing proved, with no deletion yet, so the page's next opening sends it first and names the deletion of the secret it carried, whichever request lands first (M4C2-ASTRA-06's confer)", async () => {
+  for (const order of ["the old request first", "the resend first", "the old request never"] as const) {
+    const { tab, server, device, ids, open } = await page(1);
+    const N = ids();
+    assert.equal(tab.add(N, 1), true);
+    const sent = valid(tab.take(SAVE_EVERY_MS));
+    // Its first try is still on its way to the server, and its answer is lost. The resend meets the trash, before the
+    // route's revision check, which proves nothing of the first try.
+    tab.answer(sent, { kind: "temporary", why: "network", retryAfter: null }, SAVE_EVERY_MS);
+    const again = valid(tab.take(SAVE_EVERY_MS + 60_000));
+    assert.equal(again.saveId, sent.saveId);
+    tab.answer(again, { kind: "refused", code: "page_in_trash", detail: {} }, SAVE_EVERY_MS + 60_000);
+    assert.equal(await tab.copy.flush(), "ok");
+    assert.deepEqual([device.record()?.pending?.saveId, device.record()?.stuck, device.record()?.deleted], [sent.saveId, "trashed", undefined], `${order}: the copy keeps it, with no deletion`);
+    await tab.copy.close();
+    // The page is restored and opens again in a new browser tab, from a read made before the first try lands, and the
+    // DM deletes N before any save goes.
+    const next = await open();
+    next.remove(N, 200_000);
+    assert.deepEqual(next.deletes.kept(), [N], `${order}: the deletion is kept, as the pending save may store N`);
+    if (order === "the old request first") server.apply(sent);
+    const resend = valid(next.take(260_000));
+    assert.equal(JSON.stringify(resend), JSON.stringify(sent), `${order}: it goes first and unchanged`);
+    next.answer(resend, server.apply(resend), 260_000);
+    if (order === "the resend first") assert.equal(server.apply(sent).kind, "saved", "the old request is answered by its save ID");
+    const last = valid(next.take(320_000));
+    assert.deepEqual(last.deleted, [N], `${order}: the next save names N`);
+    next.answer(last, server.apply(last), 320_000);
+    assert.deepEqual(server.secrets, [secretId(1)], `${order}: N is deleted`);
+    assert.equal(next.auto.settled(), true);
   }
 });

@@ -968,7 +968,7 @@ test("a copy that holds only deletions sends a save of the page as its own read 
   assert.deepEqual(store.copies(BREE), []);
 });
 
-test("a pending save refused with nothing proved leaves the copy waiting for its page, its deletions kept, and nothing more goes until a read (B2-FABLE-13)", async () => {
+test("a pending save refused with nothing proved stays the copy's pending save, to go again first and unchanged, beside its body since and its deletions, and nothing more goes (B2-FABLE-13, M4C2-ASTRA-06)", async () => {
   const { store, epochs, server, sender } = setUp();
   await epochs.adopt(epochs.ticket(), BREE, S1);
   server.add(P1);
@@ -985,8 +985,9 @@ test("a pending save refused with nothing proved leaves the copy waiting for its
   await sender.run();
   assert.deepEqual(tried, [SAVE_A], "the pending save went, and the body since did not");
   assert.deepEqual(
-    store.copies(BREE).map((c) => [c.edits.stuck, c.edits.pending, c.edits.deleted]),
-    [["archived", null, [X, Y]]],
+    store.copies(BREE).map((c) => [c.edits.stuck, c.edits.pending, textOf(c.edits.body), c.edits.deleted]),
+    [["archived", pending, "first and more", [X, Y]]],
+    "its outcome is not known: a try of it may have been stored before the archive",
   );
 });
 

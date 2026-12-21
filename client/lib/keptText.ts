@@ -1,7 +1,7 @@
 import type { BodyJson } from "#shared/editor/check.ts";
 import type { Halt } from "./autosave.ts";
-import type { StoredRead } from "./secretDeletes.ts";
 import { onTakenOver, signInTakenOver } from "./pageSession.ts";
+import { SecretDeletes } from "./secretDeletes.ts";
 import { onNewSignIn, sessionGeneration } from "./session.ts";
 
 /*
@@ -23,24 +23,28 @@ import { onNewSignIn, sessionGeneration } from "./session.ts";
  * open (M3C-ASTRA-11). The page screen drops its page's entry when the
  * page is no longer there to read. Commit 4's device copies keep unsaved
  * text across reloads too.
+ *
+ * The page's deletions and its saves of unknown outcome live here too, one
+ * `SecretDeletes` for each page and sign-in, which every editor of the
+ * page in the tab shares (client/lib/secretDeletes.ts,
+ * docs/design/m4-audiences.md, section 5.9). So the next editor, after a
+ * stop or a close, names the deletions the last one kept and sends first
+ * the save it left whose answer was lost, and an answer that comes after
+ * the last editor closed still reaches it, so a deletion outlives an
+ * editor on a device that keeps no copy.
  */
 
-/**
- * What an editor left: its document, the revision that document builds
- * on, why it was not saved, and the secrets **Delete secret** deleted that
- * the page may still store, with the stored secrets they were kept
- * against, as the server's answers gave them, which the next editor names
- * (client/lib/secretDeletes.ts, docs/design/m4-audiences.md, section 5.9),
- * so a deletion outlives a device that keeps no copy.
- */
-export type Kept = { doc: BodyJson; baseRev: number; halt: Halt; deleted?: readonly string[]; stored?: StoredRead };
+/** What an editor left: its document, the revision that document builds on, and why it was not saved. */
+export type Kept = { doc: BodyJson; baseRev: number; halt: Halt };
 
 const kept = new Map<string, { signIn: number; entry: Kept }>();
 const listeners = new Map<string, Set<{ signIn: number; heard: (entry: Kept) => void }>>();
+const deletions = new Map<string, { signIn: number; deletes: SecretDeletes }>();
 
-/** Clears every entry, as a new sign-in does and another sign-in taking this one over does. */
+/** Clears every entry and every page's deletions, as a new sign-in does and another sign-in taking this one over does. */
 export function clearKept(): void {
   kept.clear();
+  deletions.clear();
 }
 
 onNewSignIn(clearKept);
@@ -77,6 +81,19 @@ export function peekKept(key: string, signIn: number): Kept | null {
 /** Drops the page's entry kept under `signIn`, as when the text was stored after all or the page is gone. */
 export function dropKept(key: string, signIn: number): void {
   if (kept.get(key)?.signIn === signIn) kept.delete(key);
+}
+
+/**
+ * The page's deletions in this tab for editors opened under `signIn`, the
+ * same for each of them, made by the first. Under a sign-in that is no
+ * longer the tab's, a fresh one that nothing keeps.
+ */
+export function tabDeletes(key: string, signIn: number): SecretDeletes {
+  const held = deletions.get(key);
+  if (held !== undefined && held.signIn === signIn && current(signIn)) return held.deletes;
+  const deletes = new SecretDeletes();
+  if (current(signIn)) deletions.set(key, { signIn, deletes });
+  return deletes;
 }
 
 /** Calls `heard` with an entry kept for the page under `signIn` while an editor opened under it is open. Answers how to stop. */
