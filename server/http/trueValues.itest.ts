@@ -8,7 +8,7 @@ import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import * as Y from "yjs";
 import { BODY_MAX_BYTES, byteLength } from "#shared/editor/check.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
-import { NAMES_HIDE_PER_HOUR, nameKeys, PAGE_SESSION_HEADER, type LinkedFromAnswer, type MatchAnswer, type Page, type PageListRow, type PagePreview, type PageProperties } from "#shared/pages.ts";
+import { NAMES_HIDE_PER_HOUR, nameKeys, PAGE_SESSION_HEADER, SENTENCES_MAX_BYTES, type LinkedFromAnswer, type MatchAnswer, type Page, type PageListRow, type PagePreview, type PageProperties } from "#shared/pages.ts";
 import { buildApp } from "../app.ts";
 import { SessionStore } from "../auth/sessions.ts";
 import { withTx } from "../auth/tx.ts";
@@ -647,9 +647,135 @@ describe("a value only the DMs see", () => {
     await bytesHold(t.campaign);
   });
 
-  test("a value the field's kind does not take, a key the type lacks and a pages field are refused, and Change type drops a value with the field it belonged to", async () => {
+  test("a Location only the DMs read is a pages field's value with link rows of its own, which no reader of the page-wide value reads, and each write and delete of either keeps to its own rows (section 5.10, M4C3-OPUS-9)", async () => {
     const t = await aliased();
-    for (const trueValues of [{ status: "sleeping" }, { nope: "x" }, { location: [{ pageId: t.docks.id }] }]) {
+    const salt = await made(t.dm, t.campaign, "Saltmere", "place");
+    await share(t.dm, t.campaign, salt.id);
+    const location = (page: Page | PageProperties) => (page.fields.location ?? []) as Array<{ link: string; text: string }>;
+    // The party reads Mira at the Docks, and the DMs at Saltmere.
+    await written(t.dm, t.campaign, t.mira.id, { fields: { location: [{ pageId: t.docks.id }] } });
+    const answer = await written(t.dm, t.campaign, t.mira.id, { trueValues: { location: [{ pageId: salt.id }] } });
+    assert.deepEqual(location(answer).map((e) => e.text), ["Saltmere"], "the DM reads the value only they see");
+    assert.deepEqual((answer.values?.fields.location as Array<{ text: string }>).map((e) => e.text), ["The Docks"], "beside the page-wide one");
+    const wide = (await rows(t.mira.id)).filter((r) => r.source_part === "location");
+    const { rows: scoped } = await owner.query<{ id: string; source_value: string | null; target_page_id: string; label: string; sentence: string }>(
+      "select id, source_value, target_page_id, label, sentence from page_links where source_page_id = $1 and source_part = 'location' order by source_value nulls first",
+      [t.mira.id],
+    );
+    assert.equal(wide.length, 2);
+    const { rows: truth } = await owner.query<{ id: string }>("select id from page_true_values where page_id = $1 and part = 'location'", [t.mira.id]);
+    assert.deepEqual(
+      scoped.map((r) => [r.source_value, r.target_page_id, r.label, r.sentence]),
+      [
+        [null, t.docks.id, "The Docks", "Location: The Docks"],
+        [truth[0]!.id, salt.id, "Saltmere", "Location: Saltmere"],
+      ],
+      "each value has its own row, the narrower one carrying its ID",
+    );
+    const dm = await read(t.dm, t.campaign, t.mira.id);
+    assert.deepEqual(Object.values(dm.links).map((l) => l.title).sort(), ["Saltmere", "The Docks"]);
+    for (const reader of [t.bree, t.vale]) {
+      const page = await read(reader, t.campaign, t.mira.id);
+      assert.deepEqual(location(page).map((e) => e.text), ["The Docks"]);
+      assert.deepEqual(Object.values(page.links).map((l) => l.title), ["The Docks"]);
+      assert.deepEqual((await linkedFrom(reader, t.campaign, salt.id)).map((l) => l.sentence), [], "no reader of the page-wide value reads the DMs' sentence");
+      assert.deepEqual((await linkedFrom(reader, t.campaign, t.docks.id)).filter((l) => l.pageId === t.mira.id).map((l) => l.sentence), ["Location: The Docks"]);
+    }
+    assert.deepEqual((await linkedFrom(t.dm, t.campaign, salt.id)).map((l) => l.sentence), ["Location: Saltmere"]);
+    // The page-wide value names Saltmere too: a row of its own, never the DMs' value's, which keeps its handle.
+    const narrowHandle = scoped[1]!.id;
+    await written(t.dm, t.campaign, t.mira.id, { fields: { location: [{ pageId: salt.id }] } });
+    const both = await owner.query<{ id: string; source_value: string | null }>("select id, source_value from page_links where source_page_id = $1 and source_part = 'location' and target_page_id = $2 order by source_value nulls first", [t.mira.id, salt.id]);
+    assert.equal(both.rows.length, 2);
+    assert.equal(both.rows[1]!.id, narrowHandle);
+    assert.deepEqual((await linkedFrom(t.bree, t.campaign, salt.id)).map((l) => l.sentence), ["Location: Saltmere"], "Bree reads the page-wide sentence alone");
+    // A kept handle of the other value is no handle of this one.
+    const crossed = await properties(t.dm, t.campaign, t.mira.id, { fields: { location: [{ link: narrowHandle }] } });
+    assert.deepEqual([crossed.statusCode, crossed.json<{ error: string }>().error], [400, "link_refused"]);
+    const back = await properties(t.dm, t.campaign, t.mira.id, { trueValues: { location: [{ link: both.rows[0]!.id }] } });
+    assert.deepEqual([back.statusCode, back.json<{ error: string }>().error], [400, "link_refused"]);
+    // Deleting the page-wide value leaves the DMs' value and its row, and deleting theirs leaves no row of it.
+    await written(t.dm, t.campaign, t.mira.id, { fields: { location: null } });
+    assert.deepEqual((await owner.query("select id from page_links where source_page_id = $1 and source_part = 'location'", [t.mira.id])).rows, [{ id: narrowHandle }]);
+    assert.deepEqual(location(await read(t.dm, t.campaign, t.mira.id)).map((e) => e.link), [narrowHandle]);
+    await bytesHold(t.campaign);
+    await written(t.dm, t.campaign, t.mira.id, { trueValues: { location: null } });
+    assert.equal((await owner.query("select 1 from page_links where source_page_id = $1 and source_part = 'location'", [t.mira.id])).rowCount, 0);
+    await bytesHold(t.campaign);
+  });
+
+  test("a Location only the DMs read takes the alias of the page it names, raising no time, is copied by Duplicate with new handles and rows of its own, and goes with its field on Change type (D-261206-43, M4C3-OPUS-6, M4C3-OPUS-9)", async () => {
+    const t = await aliased();
+    const salt = await made(t.dm, t.campaign, canary("Saltmere"), "place");
+    await written(t.dm, t.campaign, t.mira.id, { trueValues: { location: [{ pageId: salt.id }] } });
+    const before = await owner.query<{ updated_at: Date }>("select updated_at from page_true_values where page_id = $1 and part = 'location'", [t.mira.id]);
+    await written(t.dm, t.campaign, salt.id, { alias: "The Salt Cellar" });
+    const { rows: truth } = await owner.query<{ id: string; value: Array<{ link: string; text: string }>; updated_at: Date }>("select id, value, updated_at from page_true_values where page_id = $1 and part = 'location'", [t.mira.id]);
+    assert.deepEqual(truth[0]!.value.map((e) => e.text), ["The Salt Cellar"], "the rewrite sets the DMs' entry to the alias");
+    assert.equal(truth[0]!.updated_at.getTime(), before.rows[0]!.updated_at.getTime(), "and raises no time");
+    const { rows: row } = await owner.query<{ label: string; sentence: string }>("select label, sentence from page_links where source_page_id = $1 and source_value = $2", [t.mira.id, truth[0]!.id]);
+    assert.deepEqual(row.map((r) => [r.label, r.sentence]), [["The Salt Cellar", "Location: The Salt Cellar"]]);
+    await bytesHold(t.campaign);
+    // Duplicate: the copy's value only the DMs read has a new ID and new handles, each with a row of the copy carrying it.
+    const res = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.mira.id}/duplicate`, t.dm);
+    assert.equal(res.statusCode, 201, res.body);
+    const copy = res.json<{ page: Page }>().page;
+    const { rows: copied } = await owner.query<{ id: string; value: Array<{ link: string; text: string }> }>("select id, value from page_true_values where page_id = $1 and part = 'location'", [copy.id]);
+    assert.notEqual(copied[0]!.id, truth[0]!.id);
+    assert.notEqual(copied[0]!.value[0]!.link, truth[0]!.value[0]!.link);
+    const { rows: copyRows } = await owner.query<{ id: string; source_value: string; target_page_id: string; label: string }>("select id, source_value, target_page_id, label from page_links where source_page_id = $1 and source_part = 'location'", [copy.id]);
+    assert.deepEqual(copyRows.map((r) => [r.id, r.source_value, r.target_page_id, r.label]), [[copied[0]!.value[0]!.link, copied[0]!.id, salt.id, "The Salt Cellar"]]);
+    assert.equal(copy.links[copied[0]!.value[0]!.link]?.pageId, salt.id);
+    await bytesHold(t.campaign);
+    // Change type drops the value with its rows.
+    const changed = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.mira.id}/type`, t.dm, { type: "lore" });
+    assert.equal(changed.statusCode, 200, changed.body);
+    assert.equal((await owner.query("select 1 from page_links where source_page_id = $1 and source_part = 'location'", [t.mira.id])).rowCount, 0);
+    await bytesHold(t.campaign);
+  });
+
+  test("a Location only the DMs read is charged against the page's 128 KiB of sentences after the page-wide one, which keeps its sentence whole, and the page never stores more (M4C3-OPUS-9)", async () => {
+    const t = await aliased();
+    const salt = await made(t.dm, t.campaign, "Saltmere", "place");
+    // Body rows whose sentences leave 30 bytes, seeded as the owner.
+    await owner.query(
+      `insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len)
+       select $1, gen_random_uuid(), $2, 'body', $3, repeat('s', 1024), 0, 1 from generate_series(1, 127) g`,
+      [t.mira.id, t.campaign, t.docks.id],
+    );
+    const { rows: own } = await owner.query<{ total: number }>("select coalesce(sum(octet_length(sentence)), 0)::int as total from page_links where source_page_id = $1", [t.mira.id]);
+    await owner.query(
+      "insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len) values ($1, $2, $3, 'body', $4, repeat('s', $5::int), 0, 1)",
+      [t.mira.id, randomUUID(), t.campaign, t.docks.id, SENTENCES_MAX_BYTES - 30 - own[0]!.total],
+    );
+    await owner.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [t.mira.id]);
+    const sentences = async () => {
+      const { rows: found } = await owner.query<{ wide: string | null; narrow: string | null; total: number }>(
+        `select max(sentence) filter (where source_part = 'location' and source_value is null) as wide,
+                max(sentence) filter (where source_part = 'location' and source_value is not null) as narrow,
+                sum(octet_length(sentence))::int as total
+           from page_links where source_page_id = $1`,
+        [t.mira.id],
+      );
+      return found[0]!;
+    };
+    // Written one after the other, the DMs' value takes what the page-wide one left, 30 bytes less its 19, too few for
+    // its whole sentence, so it keeps its own words alone.
+    await written(t.dm, t.campaign, t.mira.id, { fields: { location: [{ pageId: t.docks.id }] } });
+    await written(t.dm, t.campaign, t.mira.id, { trueValues: { location: [{ pageId: salt.id }] } });
+    let now = await sentences();
+    assert.deepEqual([now.wide, now.narrow, now.total], ["Location: The Docks", "Saltmere", SENTENCES_MAX_BYTES - 30 + 19 + 8]);
+    // Written in one request, the page-wide value is charged first whichever the request names first.
+    await written(t.dm, t.campaign, t.mira.id, { fields: { location: null }, trueValues: { location: null } });
+    await written(t.dm, t.campaign, t.mira.id, { trueValues: { location: [{ pageId: salt.id }] }, fields: { location: [{ pageId: t.docks.id }] } });
+    now = await sentences();
+    assert.deepEqual([now.wide, now.narrow, now.total], ["Location: The Docks", "Saltmere", SENTENCES_MAX_BYTES - 30 + 19 + 8]);
+    await bytesHold(t.campaign);
+  });
+
+  test("a value the field's kind does not take and a key the type lacks are refused, and Change type drops a value with the field it belonged to", async () => {
+    const t = await aliased();
+    for (const trueValues of [{ status: "sleeping" }, { nope: "x" }, { location: ["Saltmere"] }, { location: [{ pageId: t.mira.id }] }]) {
       const res = await properties(t.dm, t.campaign, t.mira.id, { trueValues });
       assert.equal(res.statusCode, 400, res.body);
     }

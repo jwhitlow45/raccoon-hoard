@@ -172,9 +172,9 @@ const OWN: Piece = { own: true };
  * the server's text for a mention's or a pages field entry's row, null for a page link's, whose words were typed, and
  * for a detached row (section 5.11). `words` are the link's own words as stored, its label where it has one. Its
  * sentence is `pieces`, held with marks for the other mentions it names unless `marked` is false, as a row stored
- * before milestone 4c is.
+ * before milestone 4c is. A row of a pages field's value only some read names that value by `value` (M4C3-OPUS-9).
  */
-type LinkModel = { source: number; handle: string; target: number | null; part: string; detached: boolean; label: string | null; words: string; pieces: Piece[]; marked: boolean; secret?: string };
+type LinkModel = { source: number; handle: string; target: number | null; part: string; detached: boolean; label: string | null; words: string; pieces: Piece[]; marked: boolean; secret?: string; value?: string };
 /** An image of a campaign, in the DMs' budget or an account's own, and the pages of that budget that use it, by place (docs/design/m4b-images.md, section 1). */
 type ImageModel = { id: string; campaign: number; owner: number | null; uses: number[]; width?: number; height?: number; phone?: boolean };
 /** A page's cover (docs/design/m4b-covers.md, section 1): an image of its page's own budget by its place in the world's images, its point in ten-thousandths and its description. */
@@ -186,13 +186,16 @@ type CoverModel = { image: number; x: number; y: number; description: string };
 type SecretModel = { page: number; id: string; at: number; place: number; audience: "dms" | "party" | "chosen"; readers: number[]; updatedAt: number; text: string; images: number[] };
 /** An order change between two secrets of one page at one index, first by ID, and when (section 5.9). */
 type OrderModel = { page: number; first: string; second: string; changedAt: number };
-/** The parts a value only some read may stand for here: the real name, and a field of a type that has it (m3-pages.md, Appendix B). */
-type TruthPart = "title" | "status" | "class" | "other_names";
 /**
- * A value of a DM page only some of its readers read (docs/design/m4-audiences.md, section 5.10): its page by place,
- * its part, its value as stored, a real name as a string, its audience with its chosen Players, and its time.
+ * The parts a value only some read may stand for here: the real name, and a field of a type that has it (m3-pages.md,
+ * Appendix B), a pages field among them, whose entries are link rows of the value's own (M4C3-OPUS-9).
  */
-type TruthModel = { page: number; part: TruthPart; value: FieldValue; audience: "dms" | "party" | "chosen"; readers: number[]; updatedAt: number };
+type TruthPart = "title" | "status" | "class" | "other_names" | "location";
+/**
+ * A value of a DM page only some of its readers read (docs/design/m4-audiences.md, section 5.10): its ID, its page by
+ * place, its part, its value as stored, a real name as a string, its audience with its chosen Players, and its time.
+ */
+type TruthModel = { id: string; page: number; part: TruthPart; value: FieldValue; audience: "dms" | "party" | "chosen"; readers: number[]; updatedAt: number };
 type World = {
   campaigns: Array<{ id: string; roles: Array<Role | null>; archived: boolean }>;
   pages: PageModel[];
@@ -252,11 +255,12 @@ const worldShape = fc.record({
   ),
   // Each a pair of secrets by place, kept only where both are of one page at one index.
   orders: fc.array(fc.record({ secret: fc.nat(), other: fc.nat(), changedAt: fc.nat({ max: 30 }) }), { maxLength: 2 }),
-  // Each on a DM page by place, kept only where one is, once a page and part, and only for a field its type has.
+  // Each on a DM page by place, kept only where one is, once a page and part, and only for a field its type has. A
+  // Location's one entry is a page of the campaign by its time, or none past the campaign's last.
   truths: fc.array(
     fc.record({
       page: fc.nat(),
-      part: fc.constantFrom<TruthPart>("title", "status", "class", "other_names"),
+      part: fc.constantFrom<TruthPart>("title", "status", "class", "other_names", "location"),
       name: realNameShape,
       names: fc.array(realNameShape, { minLength: 1, maxLength: 2 }),
       status: fc.constantFrom("alive", "dead", "missing"),
@@ -399,8 +403,22 @@ async function seedWorld(shape: Shape<typeof worldShape>): Promise<World> {
     if (truths.some((v) => v.page === page && v.part === t.part) || !partFits(p, t.part)) continue;
     const roles = campaigns[p.campaign]!.roles;
     const readers = t.audience === "chosen" ? t.readers.flatMap((on, i) => (on && roles[i] === "player" ? [i] : [])) : [];
+    const audience = t.audience === "chosen" && readers.length === 0 ? "dms" : t.audience;
+    if (t.part === "location") {
+      // Its entry's row names the value, so the value is stored first, its entry the row's label.
+      const sameCampaign = pages.flatMap((q, i) => (q.campaign === p.campaign ? [i] : []));
+      const target = sameCampaign[t.updatedAt % (sameCampaign.length + 1)] ?? null;
+      const truth: TruthModel = { id: randomUUID(), page, part: "location", value: [], audience, readers, updatedAt: BASE + t.updatedAt * 1_000 };
+      const link = locationOf(pages, { source: page, target, value: truth.id }, wordsOf(links.length).label);
+      truth.value = [{ link: link.handle, text: link.label! }];
+      await insertModelTruth(campaigns, pages, truth);
+      await insertModelLink(campaigns, pages, link);
+      links.push(link);
+      truths.push(truth);
+      continue;
+    }
     const value = t.part === "title" ? t.name : t.part === "status" ? t.status : t.part === "class" ? `Class ${t.name}` : t.names;
-    const truth: TruthModel = { page, part: t.part, value, audience: t.audience === "chosen" && readers.length === 0 ? "dms" : t.audience, readers, updatedAt: BASE + t.updatedAt * 1_000 };
+    const truth: TruthModel = { id: randomUUID(), page, part: t.part, value, audience, readers, updatedAt: BASE + t.updatedAt * 1_000 };
     await insertModelTruth(campaigns, pages, truth);
     truths.push(truth);
   }
@@ -430,6 +448,13 @@ function labelled(pages: PageModel[], link: Omit<LinkModel, "label" | "words" | 
   const names = target !== null && Array.isArray(target.fields.other_names) ? (target.fields.other_names as string[]) : [];
   const label = link.detached || (kind === "typed" && link.part === "body") ? null : target === null || kind === "stale" ? `Was ${tag}` : kind === "name" && names.length > 0 ? names.at(-1)! : target.title;
   return { ...link, label, words: label ?? `typed ${tag}`, pieces: [`S${tag} `, OWN], marked: false };
+}
+
+/** The attached row of a Location value only some read: its one entry, labeled as a page-wide entry is, its sentence the field's. */
+function locationOf(pages: PageModel[], link: { source: number; target: number | null; value: string }, kind: LabelKind): LinkModel {
+  const row = labelled(pages, { source: link.source, handle: randomUUID(), target: link.target, part: "location", detached: false, value: link.value }, kind);
+  setSentence([], row, { marked: true, marks: 0 });
+  return row;
 }
 
 /**
@@ -528,7 +553,7 @@ function secretBody(w: Pick<World, "links" | "images">, secret: SecretModel, tit
 
 /** Whether a page's type has the field a true value stands for, as the properties route keeps them. Every page has a title and Other names. */
 function partFits(p: PageModel, part: TruthPart): boolean {
-  return part === "status" ? p.type !== "place" : part === "class" ? p.type === "character" : true;
+  return part === "status" ? p.type !== "place" : part === "class" ? p.type === "character" : part === "location" ? LOCATED.includes(p.type) : true;
 }
 
 /** A true value as the owner, with the keys a write stores beside a real name and true Other names. */
@@ -537,7 +562,7 @@ async function insertModelTruth(campaigns: World["campaigns"], pages: PageModel[
   await owner.query("insert into page_true_values (campaign_id, page_id, id, part, value, keys, audience, readers, updated_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)", [
     campaigns[p.campaign]!.id,
     p.id,
-    randomUUID(),
+    truth.id,
     truth.part,
     JSON.stringify(truth.value),
     truthKeys(truth),
@@ -597,8 +622,8 @@ async function insertModelLink(campaigns: World["campaigns"], pages: PageModel[]
   const stored = sentenceOf(link, link.words, (_, text) => text);
   const marks = storedMarks(link);
   await owner.query(
-    `insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, detached_at, source_secret, sentence_marks, label)
-     values ($1, $2, $3, $4, $5, $7, $8, $9, case when $6 then now() end, $10, $11, $12)`,
+    `insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, detached_at, source_secret, sentence_marks, label, source_value)
+     values ($1, $2, $3, $4, $5, $7, $8, $9, case when $6 then now() end, $10, $11, $12, $13)`,
     [
       source.id,
       link.handle,
@@ -612,6 +637,7 @@ async function insertModelLink(campaigns: World["campaigns"], pages: PageModel[]
       link.secret ?? null,
       marks === null ? null : JSON.stringify(marks),
       link.label,
+      link.value ?? null,
     ],
   );
 }
@@ -676,8 +702,12 @@ function readsTruth(w: World, account: number, campaign: number, v: TruthModel):
   return readsPart(w, account, campaign, v);
 }
 
-/** A link row the account reads, its page's and, for one inside a secret, that secret's. */
+/** A link row the account reads, its page's and, for one inside a secret or a value only some read, that secret's or value's. */
 function linkReadable(w: World, account: number, campaign: number, l: LinkModel): boolean {
+  if (l.value !== undefined) {
+    const v = w.truths.find((x) => x.id === l.value);
+    return v !== undefined && readsTruth(w, account, campaign, v);
+  }
   if (l.secret === undefined) return true;
   const s = w.secrets.find((x) => x.id === l.secret);
   return s !== undefined && readsSecret(w, account, campaign, s);
@@ -740,10 +770,9 @@ function labelsOf(w: World, account: number, campaign: number, source: number): 
 function fieldsOf(w: World, account: number, campaign: number, index: number, titles: Titles): Record<string, FieldValue> {
   const page = w.pages[index]!;
   const fields: Record<string, FieldValue> = {};
-  for (const [key, value] of Object.entries(page.fields)) {
-    fields[key] = key === "location" ? (value as Array<{ link: string; text: string }>).map((e) => ({ link: e.link, text: titles.get(e.link) ?? e.text })) : value;
-  }
-  for (const v of w.truths) if (v.page === index && v.part !== "title" && readsTruth(w, account, campaign, v)) fields[v.part] = v.value;
+  const entries = (key: string, value: FieldValue) => (key === "location" ? (value as Array<{ link: string; text: string }>).map((e) => ({ link: e.link, text: titles.get(e.link) ?? e.text })) : value);
+  for (const [key, value] of Object.entries(page.fields)) fields[key] = entries(key, value);
+  for (const v of w.truths) if (v.page === index && v.part !== "title" && readsTruth(w, account, campaign, v)) fields[v.part] = entries(v.part, v.value);
   return Object.fromEntries(Object.entries(fields).sort(([a], [b]) => (a < b ? -1 : 1)));
 }
 
@@ -1194,7 +1223,9 @@ async function writeLocation(w: World, write: Shape<typeof writeShape>, n: numbe
   const added = write.add === null ? null : w.pages[write.add % w.pages.length]!;
   if (kept.length === 0 && added === null && entries.length === 0) return;
   const request = [...kept.map((e) => ({ link: e.link })), ...(added === null ? [] : [{ pageId: added.id }])];
-  const rowOf = (handle: string) => w.links.find((l) => l.source === index && l.part === "location" && l.handle === handle);
+  // The write is of the page-wide value, and a Location only the DMs read keeps its own rows (M4C3-OPUS-9).
+  const wide = (l: LinkModel) => l.source === index && l.part === "location" && l.value === undefined;
+  const rowOf = (handle: string) => w.links.find((l) => wide(l) && l.handle === handle);
   const refusal =
     request.length > 1
       ? "invalid_body"
@@ -1216,8 +1247,8 @@ async function writeLocation(w: World, write: Shape<typeof writeShape>, n: numbe
   const keptHandles = new Set(kept.map((e) => e.link));
   // A page the field names already through an attached row it does not keep keeps that row and its label (B5-OPUS-16).
   const addedIndex = added === null ? -1 : w.pages.indexOf(added);
-  const reused = w.links.filter((l) => l.source === index && l.part === "location" && !l.detached && l.target === addedIndex && !keptHandles.has(l.handle)).sort((a, b) => (a.handle < b.handle ? -1 : 1))[0];
-  w.links = w.links.filter((l) => !(l.source === index && l.part === "location" && !keptHandles.has(l.handle)));
+  const reused = w.links.filter((l) => wide(l) && !l.detached && l.target === addedIndex && !keptHandles.has(l.handle)).sort((a, b) => (a.handle < b.handle ? -1 : 1))[0];
+  w.links = w.links.filter((l) => !(wide(l) && !keptHandles.has(l.handle)));
   // One entry at most, so its sentence is the field's label and its text whole, a kept entry's its row's label.
   for (const e of kept) setSentence(w.links, rowOf(e.link)!, { marked: true, marks: 0 });
   if (added === null) {
@@ -1225,7 +1256,7 @@ async function writeLocation(w: World, write: Shape<typeof writeShape>, n: numbe
     else page.fields.location = kept;
   } else {
     // The handle a new page gets is the write's own, so it is the one thing the model reads back.
-    const { rows } = await owner.query<{ id: string }>("select id from page_links where source_page_id = $1 and source_part = 'location'", [page.id]);
+    const { rows } = await owner.query<{ id: string }>("select id from page_links where source_page_id = $1 and source_part = 'location' and source_value is null", [page.id]);
     assert.equal(rows.length, 1);
     const handle = rows[0]!.id;
     // A new entry's label is its target's page row title, the alias where one stands, never a real name (section 5.11).
@@ -1351,14 +1382,25 @@ async function changeUnreadable(w: World, change: Shape<typeof changeShape>): Pr
     const page = dmPages[change.pick % Math.max(1, dmPages.length)];
     if (page === undefined) return false;
     const p = w.pages[page]!;
-    const parts = (["title", "status", "class", "other_names"] as const).filter((part) => partFits(p, part) && !w.truths.some((v) => v.page === page && v.part === part));
+    const parts = (["title", "status", "class", "other_names", "location"] as const).filter((part) => partFits(p, part) && !w.truths.some((v) => v.page === page && v.part === part));
     const part = parts[change.pick % Math.max(1, parts.length)];
     if (part === undefined) return false;
     const others = othersIn(change.campaign);
     const kinds: Array<Pick<TruthModel, "audience" | "readers">> = [{ audience: "dms", readers: [] }, { audience: "party", readers: [] }, ...others.map((r) => ({ audience: "chosen" as const, readers: [r] }))];
-    const truth: TruthModel = { page, part, value: hiddenValue(part, change.pick), ...kinds[change.pick % kinds.length]!, updatedAt: BASE + 80_000 + change.pick };
+    const truth: TruthModel = { id: randomUUID(), page, part, value: [], ...kinds[change.pick % kinds.length]!, updatedAt: BASE + 80_000 + change.pick };
     if (readsTruth(w, change.account, change.campaign, truth)) return false;
-    await insertModelTruth(c, w.pages, truth);
+    if (part === "location") {
+      // A Location only some read, naming a page the account reads or not, whose row is the value's and as hidden as it.
+      const sameCampaign = w.pages.flatMap((q, i) => (q.campaign === p.campaign ? [i] : []));
+      const link = locationOf(w.pages, { source: page, target: sameCampaign[change.pick % sameCampaign.length] ?? null, value: truth.id }, "title");
+      truth.value = [{ link: link.handle, text: link.label! }];
+      await insertModelTruth(c, w.pages, truth);
+      await insertModelLink(c, w.pages, link);
+      w.links.push(link);
+    } else {
+      truth.value = hiddenValue(part, change.pick);
+      await insertModelTruth(c, w.pages, truth);
+    }
     w.truths.push(truth);
     return true;
   }
@@ -1367,7 +1409,8 @@ async function changeUnreadable(w: World, change: Shape<typeof changeShape>): Pr
     const unread = w.truths.filter((v) => w.pages[v.page]!.campaign >= 0 && !readsTruth(w, change.account, change.campaign, v));
     const truth = unread[change.pick % Math.max(1, unread.length)];
     if (!truth) return false;
-    if (change.pick % 3 !== 0) truth.value = hiddenValue(truth.part, change.pick + 1);
+    // A Location's entries are its rows', so its time alone is raised.
+    if (change.pick % 3 !== 0 && truth.part !== "location") truth.value = hiddenValue(truth.part, change.pick + 1);
     truth.updatedAt = BASE + 90_000 + change.pick;
     await owner.query("update page_true_values set value = $3, keys = $4, updated_at = $5 where page_id = $1 and part = $2", [w.pages[truth.page]!.id, truth.part, JSON.stringify(truth.value), truthKeys(truth), new Date(truth.updatedAt)]);
     return true;
@@ -1478,7 +1521,7 @@ async function changeUnreadable(w: World, change: Shape<typeof changeShape>): Pr
 }
 
 /** A true value a change writes where the account cannot read it, one of a few for each part, so most rewrites change what it holds. */
-function hiddenValue(part: TruthPart, pick: number): FieldValue {
+function hiddenValue(part: Exclude<TruthPart, "location">, pick: number): FieldValue {
   if (part === "title") return ["c", "ca", "cb"][pick % 3]!;
   if (part === "status") return ["alive", "dead", "missing"][pick % 3]!;
   if (part === "class") return `Hidden class ${pick}`;
@@ -1842,6 +1885,10 @@ const NAMES_EXAMPLE: Example = [
       { page: 4, part: "title", name: "cc", names: ["c"], status: "alive", audience: "party", readers: NONE, updatedAt: 26 },
       { page: 4, part: "class", name: "a", names: ["c"], status: "alive", audience: "chosen", readers: [false, true, false, false, false], updatedAt: 8 },
       { page: 5, part: "title", name: "ac", names: ["c"], status: "alive", audience: "dms", readers: NONE, updatedAt: 9 },
+      // A Location only the DMs read beside the page-wide one the write below replaces, both naming the place, and one
+      // a chosen Player reads, each with a row of its own (M4C3-OPUS-9).
+      { page: 3, part: "location", name: "c", names: ["c"], status: "alive", audience: "dms", readers: NONE, updatedAt: 8 },
+      { page: 4, part: "location", name: "c", names: ["c"], status: "alive", audience: "chosen", readers: [false, true, false, false, false], updatedAt: 15 },
     ],
     words: [
       { label: "title", marked: true, marks: 2 },

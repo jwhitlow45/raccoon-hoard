@@ -32,9 +32,38 @@ function namedOf(value: FieldValue | undefined): Named[] {
  * menu, limited to the field's types, its create row included. A change
  * sends the whole list again through the page's store: `{link}` for each
  * entry it keeps, readable or not, and `{pageId}` for a page newly named,
- * so no change drops a link its writer cannot see (D-261202-38).
+ * so no change drops a link its writer cannot see (D-261202-38). With
+ * `write` it writes the field's value only the DMs see instead
+ * (docs/design/m4-audiences.md, section 5.10, M4C3-OPUS-9), which answers
+ * whether it was stored and says why not under the field itself.
  */
-export function PagesField({ field, value, links, canEdit, store, calls, canCreate, audience, id, adding, setAdding }: { field: Extract<Field, { kind: "pages" }>; value: FieldValue | undefined; links: LinkMap; canEdit: boolean; store: PageStore; calls: LinkCalls; canCreate: boolean; audience: Audience; id: string; adding: boolean; setAdding: (on: boolean) => void }) {
+export function PagesField({
+  field,
+  value,
+  links,
+  canEdit,
+  store,
+  calls,
+  canCreate,
+  audience,
+  id,
+  adding,
+  setAdding,
+  write,
+}: {
+  field: Extract<Field, { kind: "pages" }>;
+  value: FieldValue | undefined;
+  links: LinkMap;
+  canEdit: boolean;
+  store: PageStore;
+  calls: LinkCalls;
+  canCreate: boolean;
+  audience: Audience;
+  id: string;
+  adding: boolean;
+  setAdding: (on: boolean) => void;
+  write?: (value: PagesFieldEntry[] | null) => Promise<boolean>;
+}) {
   const named = namedOf(value);
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -75,6 +104,15 @@ export function PagesField({ field, value, links, canEdit, store, calls, canCrea
   const send = (entries: PagesFieldEntry[]) => {
     setBusy(true);
     setError(null);
+    if (write !== undefined) {
+      void write(entries.length === 0 ? null : entries).then((stored) => {
+        setBusy(false);
+        if (!stored) return;
+        setAdding(false);
+        setText("");
+      });
+      return;
+    }
     store.sendProperties({ fields: { [field.key]: entries.length === 0 ? null : entries } }).then(
       () => {
         setBusy(false);

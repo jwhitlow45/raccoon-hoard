@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
-import { pageTitleProblem, type FieldValue, type Page } from "#shared/pages.ts";
+import { pageTitleProblem, type Audience, type FieldValue, type Page } from "#shared/pages.ts";
 import type { Field as TypeField } from "#shared/pageTypes.ts";
 import { setPageProperties } from "../lib/api.ts";
 import { fenceNow, stands } from "../lib/fence.ts";
+import type { LinkCalls } from "../lib/linkCalls.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
 import { signedOut } from "../lib/session.ts";
@@ -11,6 +12,7 @@ import { FieldDraft, TITLE_PART, TrueValues, type TrueValuesState } from "../lib
 import { valueWords } from "../lib/valueWords.ts";
 import { Button } from "./Button.tsx";
 import { fieldStyle } from "./Field.tsx";
+import { PagesField } from "./PagesField.tsx";
 
 /*
  * A DM's alias and values only the DMs see (docs/design/m4-audiences.md,
@@ -149,9 +151,84 @@ export function AliasControl({ page, values, state }: { page: Page; values: True
   );
 }
 
-/** The kinds of field whose value only the DMs see the panel writes here: one value, chosen or typed. */
+/** The kinds of field whose value only the DMs see the panel writes here: one value, chosen or typed, or the pages a pages field names. */
 export function takesOnlyYou(field: TypeField): boolean {
-  return field.kind === "text" || field.kind === "number" || field.kind === "choice" || field.kind === "date";
+  return field.kind === "text" || field.kind === "number" || field.kind === "choice" || field.kind === "date" || field.kind === "pages";
+}
+
+/**
+ * Under a pages field, for a DM (section 5.10, M4C3-OPUS-9): the pages
+ * only the DMs read it names, "Location, only you", each a link while it
+ * reads, with the field's own controls while they write the page, or
+ * **Add a value only you see** while it has none. Its entries are link
+ * rows of the value's own, which no reader of the page-wide value reads.
+ */
+export function OnlyYouPages({
+  field,
+  page,
+  values,
+  state,
+  store,
+  links,
+}: {
+  field: Extract<TypeField, { kind: "pages" }>;
+  page: Page;
+  values: TrueValues | null;
+  state: TrueValuesState | null;
+  store: PageStore;
+  links: { calls: LinkCalls; canCreate: boolean; audience: Audience };
+}) {
+  const held = page.values?.parts.some((p) => p.part === field.key) === true;
+  const stored = held ? page.fields[field.key] : undefined;
+  const [adding, setAdding] = useState(false);
+  useEffect(() => {
+    if (held) setAdding(false);
+  }, [held]);
+  const writes = values !== null && state !== null;
+  if (!held && !(writes && adding)) {
+    if (!writes) return null;
+    return (
+      <Button
+        onClick={() => {
+          values.dismiss();
+          setAdding(true);
+        }}
+        aria-describedby={`field-${field.key}-label`}
+      >
+        {valueWords.addValue}
+      </Button>
+    );
+  }
+  const id = `only-${field.key}`;
+  const error = state?.error?.part === field.key ? state.error.words : null;
+  // Its own name in each control's label, "Change Location, only you", apart from the page-wide value's beside it.
+  const named = { ...field, label: `${field.label}, ${valueWords.onlyYou.toLowerCase()}` };
+  return (
+    <div style={{ ...column, width: "100%" }}>
+      <label htmlFor={writes && adding ? id : undefined} style={{ fontSize: 14, color: color.textMuted, whiteSpace: "nowrap" }}>
+        {named.label}
+      </label>
+      <PagesField
+        field={named}
+        value={stored}
+        links={page.links}
+        canEdit={writes}
+        store={store}
+        calls={links.calls}
+        canCreate={links.canCreate}
+        audience={links.audience}
+        id={id}
+        adding={adding}
+        setAdding={setAdding}
+        write={(value) => (values === null ? Promise.resolve(false) : values.setValue(field.key, value))}
+      />
+      {error !== null && (
+        <p role="status" style={{ ...line, color: color.dangerText }}>
+          {error}
+        </p>
+      )}
+    </div>
+  );
 }
 
 /**

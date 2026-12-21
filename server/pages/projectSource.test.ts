@@ -161,8 +161,9 @@ const SPLIT = path.join(SERVER, "pages", "secrets.ts");
 /**
  * The rewrite of a hidden name (docs/design/m4-audiences.md, section 5.11,
  * D-261206-43): it finds the rows that link to the page whose name is
- * hidden, and reads the bodies, secrets and fields of their sources to
- * write the page-wide title into them, and the sizes of the old and new
+ * hidden, and reads the bodies, secrets, fields and pages fields' values
+ * only the DMs read of their sources to write the page-wide title into
+ * them (M4C3-OPUS-9), and the sizes of the old and new
  * values its write returns to move each page's counted bytes, which
  * nothing but a write reads there and nothing of it leaves for an answer.
  */
@@ -304,9 +305,10 @@ describe("the projection's reads", () => {
     }
   });
 
-  test("no file of the server but project.ts reads a secret's body, audience or readers, or a true value, but the save's split, which reads the bodies of the secrets a save keeps (docs/design/m4-audiences.md, section 5.3, OPUS-14)", () => {
+  test("no file of the server but project.ts reads a secret's body, audience or readers, or a true value, but the save's split, which reads the bodies of the secrets a save keeps, and the hide's rewrite, which reads the secrets and the pages fields' values only the DMs read that it relabels (docs/design/m4-audiences.md, section 5.3, OPUS-14, M4C3-OPUS-9)", () => {
     let own = 0;
     let split = 0;
+    let relabeled = 0;
     for (const file of sources(SERVER)) {
       if (TEST_HELPERS.some((h) => file === h || file.startsWith(`${h}${path.sep}`))) continue;
       for (const sql of statements(readFileSync(file, "utf8"))) {
@@ -320,11 +322,16 @@ describe("the projection's reads", () => {
           split++;
           continue;
         }
+        if (file === REWRITE && why === "true value") {
+          relabeled++;
+          continue;
+        }
         assert.fail(`${path.relative(SERVER, file)}: ${why}: ${sql}`);
       }
     }
     assert.ok(own >= 3, "the projection's reads of a page's secrets, their audiences and the copy's source are what the rule catches");
     assert.ok(split >= 1, "the split's read of a kept secret's body is what the rule catches");
+    assert.ok(relabeled >= 1, "the rewrite's read of the values that hold a pages field's entries is what the rule catches");
     for (const sql of [
       "select s.body from page_secrets s",
       "select s.id, s.at, s.body from public.page_secrets s where s.page_id = $1",

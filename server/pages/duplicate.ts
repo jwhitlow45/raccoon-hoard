@@ -101,13 +101,16 @@ export function renewHandles(doc: unknown, renewed: Map<string, string>, fresh: 
  * its secret's new ID or null, and the source row's label, a page-wide
  * name already, null for a page link's (D-261206-48).
  */
-export type CopiedLink = { part: string; handle: string; target: string | null; sentence: Sentence; marks: Mark[]; secret: string | null; label: string | null };
+export type CopiedLink = { part: string; handle: string; target: string | null; sentence: Sentence; marks: Mark[]; secret: string | null; label: string | null; value: string | null };
+
+/** A value only some of the page's readers read, as the copy holds it: its new ID, its part and value, its links under new handles. */
+export type CopiedTruth = { id: string; part: string; value: unknown; keys: string[] | null };
 
 /** A secret of the copy: its new ID, its place, its body with new handles, and the images it uses. */
 export type CopiedSecret = { id: string; at: number; place: number; body: unknown; images: string[] };
 
-/** The copy's body, fields, secrets and link rows, built from what `copySource()` read. */
-export type PageCopy = { body: unknown; fields: Array<{ key: string; value: unknown; matchKeys: string[] | null }>; links: CopiedLink[]; secrets: CopiedSecret[] };
+/** The copy's body, fields, secrets, values only some read and link rows, built from what `copySource()` read. */
+export type PageCopy = { body: unknown; fields: Array<{ key: string; value: unknown; matchKeys: string[] | null }>; links: CopiedLink[]; secrets: CopiedSecret[]; truths: CopiedTruth[] };
 
 /**
  * Builds the copy from its source: the body and each pages field with a
@@ -124,30 +127,41 @@ export type PageCopy = { body: unknown; fields: Array<{ key: string; value: unkn
  * body's, as a save keeps them (`documentSentences()`,
  * docs/design/m4-audiences.md, section 5.9).
  */
-export function buildCopy(source: Omit<PageCopySource, "title" | "images" | "cover" | "trueCover" | "truths" | "labels"> & Partial<Pick<PageCopySource, "labels">>, fresh: () => string = randomUUID): PageCopy {
+export function buildCopy(source: Omit<PageCopySource, "title" | "images" | "cover" | "trueCover" | "truths" | "labels"> & Partial<Pick<PageCopySource, "labels" | "truths">>, fresh: () => string = randomUUID): PageCopy {
   const targetOf = (part: string, old: string) => source.targets.get(linkKey(part, old)) ?? null;
   const labelOf = (part: string, old: string) => source.labels?.get(linkKey(part, old)) ?? null;
   const links: CopiedLink[] = [];
   let left = SENTENCES_MAX_BYTES;
   const order = PAGE_TYPES[source.type].fields.map((f) => f.key);
-  const byOrder = [...source.fields].sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
-  const fields = byOrder.map((f) => {
-    const field = fieldOf(source.type, f.key);
-    if (field?.kind !== "pages" || !Array.isArray(f.value)) return f;
-    const entries = (f.value as unknown[]).map((entry) => (isPlain(entry) && typeof entry.link === "string" ? { old: entry.link, link: fresh(), text: typeof entry.text === "string" ? entry.text : "" } : null));
+  // Each value only some read takes a new ID, which its pages field's rows carry, so they read under its audience
+  // alone, as the source's do (M4C3-OPUS-9).
+  const truths: CopiedTruth[] = (source.truths ?? []).map((t) => ({ id: fresh(), part: t.part, value: t.value, keys: t.keys }));
+  /** A pages field's list with a new handle for each entry, and a row for each, charged in order. `value` names the copy's value only the DMs read that holds them. */
+  const renewEntries = (key: string, list: unknown, value: string | null): unknown => {
+    const field = fieldOf(source.type, key);
+    if (field?.kind !== "pages" || !Array.isArray(list)) return list;
+    const entries = (list as unknown[]).map((entry) => (isPlain(entry) && typeof entry.link === "string" ? { old: entry.link, link: fresh(), text: typeof entry.text === "string" ? entry.text : "" } : null));
     const kept = entries.flatMap((e) => (e === null ? [] : [e]));
     const found = fieldSentences(field.label, kept.map((e) => e.text), kept.map((e) => e.link));
     const charged = chargeSentences(found, left);
     left = charged.left;
     kept.forEach((e, i) =>
-      links.push({ part: f.key, handle: e.link, target: targetOf(f.key, e.old), sentence: charged.sentences[i]!, marks: charged.whole[i] ? found[i]!.marks : [], secret: null, label: labelOf(f.key, e.old) }),
+      links.push({ part: key, handle: e.link, target: targetOf(key, e.old), sentence: charged.sentences[i]!, marks: charged.whole[i] ? found[i]!.marks : [], secret: null, label: labelOf(key, e.old), value }),
     );
-    const value = (f.value as unknown[]).map((entry, i) => {
+    return (list as unknown[]).map((entry, i) => {
       const e = entries[i];
       return e ? { ...(entry as Record<string, unknown>), link: e.link } : entry;
     });
-    return { ...f, value };
-  });
+  };
+  // The type's order, a field's page-wide value before its value only the DMs read, as a save charges them.
+  const byOrder = [...source.fields].sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
+  const fields: PageCopy["fields"] = byOrder.filter((f) => !order.includes(f.key));
+  for (const key of order) {
+    const f = byOrder.find((x) => x.key === key);
+    if (f !== undefined) fields.push({ ...f, value: renewEntries(key, f.value, null) });
+    const t = truths.find((x) => x.part === key);
+    if (t !== undefined) t.value = renewEntries(key, t.value, t.id);
+  }
   // A body mention whose source row holds no label, or that has no row, which only a stored text past a label's bounds
   // leaves after milestone 4c's run, takes its stored text within those bounds, as the run labels a dead row, so the
   // copy's first save keeps it.
@@ -179,9 +193,9 @@ export function buildCopy(source: Omit<PageCopySource, "title" | "images" | "cov
   const sentences = new Map(found.map((l, i) => [l.handle, { sentence: charged.sentences[i]!, marks: charged.whole[i] ? l.marks : [], secret: l.secret }]));
   for (const [old, handle] of renewed) {
     const at = sentences.get(handle);
-    links.push({ part: "body", handle, target: targetOf("body", old), sentence: at?.sentence ?? { sentence: "", at: 0, len: 0 }, marks: at?.marks ?? [], secret: at?.secret ?? null, label: labels.get(handle) ?? null });
+    links.push({ part: "body", handle, target: targetOf("body", old), sentence: at?.sentence ?? { sentence: "", at: 0, len: 0 }, marks: at?.marks ?? [], secret: at?.secret ?? null, label: labels.get(handle) ?? null, value: null });
   }
-  return { body, fields, links, secrets };
+  return { body, fields, links, secrets, truths };
 }
 
 /**
@@ -237,14 +251,14 @@ export async function duplicatePage(tx: Queryable, deps: PageDeps, actor: Actor,
   const realName = source.truths.find((t) => t.part === "title");
   const named = typeof realName?.value === "string" ? copyTitle(realName.value) : null;
   await insertNewPage(tx, actor, { id: copyId, type: source.type, title: named === null ? copyTitle(source.title) : source.title, audience, ownerId, body: copy.body });
-  for (const truth of source.truths) {
+  for (const truth of copy.truths) {
     // Each value only some read starts only you, with no readers and no reveal (D-261206-17).
     const value = truth.part === "title" && named !== null ? named : truth.value;
     const keys = truth.part === "title" && named !== null ? nameKeys(named) : truth.keys;
     const put = await tx.query("insert into page_true_values (campaign_id, page_id, id, part, value, keys, audience) values ($1, $2, $3, $4, $5::jsonb, $6, 'dms')", [
       actor.campaign,
       copyId,
-      randomUUID(),
+      truth.id,
       truth.part,
       JSON.stringify(value),
       keys,
@@ -284,10 +298,10 @@ async function insertCopiedLinks(tx: Queryable, campaignId: string, copyId: stri
   if (links.length === 0) return;
   try {
     const { rowCount } = await tx.query(
-      `insert into page_links (source_page_id, id, campaign_id, source_part, source_secret, target_page_id, sentence, sentence_at, sentence_len, sentence_marks, label)
-       select $2, v.id, $1, v.p, v.k, v.t, v.s, v.a, v.n, v.m::jsonb, v.l
-         from (select u.id, u.p, u.k, u.t, u.s, u.a, u.n, u.m, u.l
-                 from unnest($3::uuid[], $4::text[], $5::uuid[], $6::text[], $7::int[], $8::int[], $9::uuid[], $10::text[], $11::text[]) as u (id, p, t, s, a, n, k, m, l)) v`,
+      `insert into page_links (source_page_id, id, campaign_id, source_part, source_secret, source_value, target_page_id, sentence, sentence_at, sentence_len, sentence_marks, label)
+       select $2, v.id, $1, v.p, v.k, v.v, v.t, v.s, v.a, v.n, v.m::jsonb, v.l
+         from (select u.id, u.p, u.k, u.v, u.t, u.s, u.a, u.n, u.m, u.l
+                 from unnest($3::uuid[], $4::text[], $5::uuid[], $6::text[], $7::int[], $8::int[], $9::uuid[], $10::text[], $11::text[], $12::uuid[]) as u (id, p, t, s, a, n, k, m, l, v)) v`,
       [
         campaignId,
         copyId,
@@ -300,6 +314,7 @@ async function insertCopiedLinks(tx: Queryable, campaignId: string, copyId: stri
         links.map((l) => l.secret),
         links.map((l) => JSON.stringify(l.marks)),
         links.map((l) => l.label),
+        links.map((l) => l.value),
       ],
     );
     if (rowCount !== links.length) throw new Error("a copy's links were not all stored");

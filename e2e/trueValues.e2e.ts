@@ -15,8 +15,9 @@ import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
  * (docs/design/m4-audiences.md, sections 5.10, 5.11 and 8, Appendix C, and
  * section 12's Flows end to end and Narrow screens rows for milestone 4c's
  * commit 3). A DM gives a person an alias with **Use an alias** after its
- * step, and a Status only they see with **Add a value only you see**,
- * while keeping the real name and its Status in their own view. A Player
+ * step, and a Status and a Location only they see with **Add a value
+ * only you see**, while keeping the real name and its Status in their own
+ * view. A Player
  * reads the alias in the page and in a mention of it, and the party's
  * Status, and never the real name. **Remove alias** after its step gives
  * every reader the real name back. An alias with no room to change the
@@ -226,6 +227,47 @@ describe("an alias and a value only you see", () => {
         await back.page.locator(".hoard-mention-link", { hasText: real }).first().waitFor();
       } finally {
         await done(back.context);
+      }
+    });
+
+    test(`a DM gives a person a Location only they see from the page menu, beside the party's, Bree reads the party's alone, and Remove takes it away, at ${size.width} px`, async () => {
+      const w = await world(size);
+      await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/properties`, { fields: { location: [{ pageId: w.docks.id }] } }));
+      // A place Bree reads, so a row of the DMs' value that reached her would show as a link.
+      const salt = await newPage(w.dm, w.id, "place", `Saltmere ${size.width}`);
+      await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${salt.id}/audience`, { audience: "party" }));
+      const dm = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
+      try {
+        const panel = panelOf(dm.page);
+        await press(size, panel.locator('button[aria-describedby="field-location-label"]'));
+        await dm.page.keyboard.type("Saltmere");
+        const menu = panel.getByRole("listbox", { name: "Location, only you" });
+        await press(size, menu.getByRole("option", { name: new RegExp(`^${salt.title}`) }).first());
+        await panel.getByRole("button", { name: "Change Location, only you", exact: true }).waitFor();
+        await panel.getByRole("link", { name: salt.title }).waitFor();
+        await panel.getByRole("link", { name: "The Docks" }).first().waitFor();
+        const { rows } = await db.query<{ target: string; value: string | null }>("select target_page_id as target, source_value as value from page_links where source_page_id = $1 and source_part = 'location' order by source_value nulls first", [w.mira.id]);
+        assert.deepEqual(rows.map((r) => [r.target, r.value === null]), [[w.docks.id, true], [salt.id, false]], "the DMs' value has a row of its own");
+        await layoutOk(dm.page, size, "only-you-location");
+      } finally {
+        await done(dm.context);
+      }
+      const bree = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.bree);
+      try {
+        await panelOf(bree.page).getByRole("link", { name: "The Docks" }).first().waitFor();
+        assert.ok(!((await bree.page.locator("main").first().textContent()) ?? "").includes(salt.title), "Bree reads the party's Location alone");
+      } finally {
+        await done(bree.context);
+      }
+      const again = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
+      try {
+        const panel = panelOf(again.page);
+        await press(size, panel.getByRole("button", { name: `Remove ${salt.title}`, exact: true }));
+        await panel.locator('button[aria-describedby="field-location-label"]').waitFor();
+        assert.deepEqual(await storedParts(w.mira.id), []);
+        await panel.getByRole("link", { name: "The Docks" }).first().waitFor();
+      } finally {
+        await done(again.context);
       }
     });
 

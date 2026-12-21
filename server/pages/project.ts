@@ -918,15 +918,17 @@ export async function copySource(q: Queryable, campaignId: string, pageId: strin
  * write naming one again is refused as a repeat (D-261202-38). Only a
  * yes or no leaves here, never which target, and the IDs come from the
  * write's own pages, each one its writer may read, so the answer tells the
- * writer nothing of a target they cannot read.
+ * writer nothing of a target they cannot read. `narrow` reads the rows of
+ * the field's value only the DMs read, else the page-wide value's, since
+ * both hold the same part (M4C3-OPUS-9).
  */
-export async function keptLinksName(q: Queryable, campaignId: string, pageId: string, part: string, handles: readonly string[], ids: readonly string[]): Promise<boolean> {
+export async function keptLinksName(q: Queryable, campaignId: string, pageId: string, part: string, narrow: boolean, handles: readonly string[], ids: readonly string[]): Promise<boolean> {
   if (handles.length === 0 || ids.length === 0) return false;
   const { rows } = await q.query<{ named: boolean }>(
     `select exists (select 1 from page_links l
-                     where l.campaign_id = $1 and l.source_page_id = $2 and l.source_part = $3
+                     where l.campaign_id = $1 and l.source_page_id = $2 and l.source_part = $3 and (l.source_value is not null) = $6
                        and l.id = any($4::uuid[]) and l.target_page_id = any($5::uuid[])) as named`,
-    [campaignId, pageId, part, handles, ids],
+    [campaignId, pageId, part, handles, ids, narrow],
   );
   return rows[0]?.named === true;
 }
@@ -938,16 +940,19 @@ export async function keptLinksName(q: Queryable, campaignId: string, pageId: st
  * same write sent twice, as a copy's sent again after its answer was lost
  * or before the copy heard it, leaves the field as the first did
  * (B5-OPUS-16). The IDs are the write's own pages, each read as readable
- * first, so the answer names no page its writer cannot read.
+ * first, so the answer names no page its writer cannot read. `narrow`
+ * reads the rows of the field's value only the DMs read, else the
+ * page-wide value's, so neither takes the other's row, whose sentence its
+ * readers read (M4C3-OPUS-9).
  */
-export async function fieldRowsNaming(q: Queryable, campaignId: string, pageId: string, part: string, kept: readonly string[], ids: readonly string[]): Promise<Map<string, string>> {
+export async function fieldRowsNaming(q: Queryable, campaignId: string, pageId: string, part: string, narrow: boolean, kept: readonly string[], ids: readonly string[]): Promise<Map<string, string>> {
   if (ids.length === 0) return new Map();
   const { rows } = await q.query<{ id: string; target: string }>(
     `select l.id, l.target_page_id as target from page_links l
-      where l.campaign_id = $1 and l.source_page_id = $2 and l.source_part = $3 and l.detached_at is null
+      where l.campaign_id = $1 and l.source_page_id = $2 and l.source_part = $3 and (l.source_value is not null) = $6 and l.detached_at is null
         and not (l.id = any($4::uuid[])) and l.target_page_id = any($5::uuid[])
       order by l.id`,
-    [campaignId, pageId, part, kept, ids],
+    [campaignId, pageId, part, kept, ids, narrow],
   );
   const byPage = new Map<string, string>();
   for (const row of rows) if (!byPage.has(row.target)) byPage.set(row.target, row.id);

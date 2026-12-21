@@ -1,4 +1,4 @@
-import type { PropertiesInput } from "#shared/pages.ts";
+import type { PagesFieldEntry, PropertiesInput } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
 import { pageRefusal } from "./pageWords.ts";
 import { valueWords } from "./valueWords.ts";
@@ -93,8 +93,8 @@ export class TrueValues {
     return this.#send(TITLE_PART, { alias: null });
   }
 
-  /** A field's value only the DMs see, or null to delete it. */
-  setValue(key: string, value: string | number | null): Promise<boolean> {
+  /** A field's value only the DMs see, a pages field's as its entries, or null to delete it. */
+  setValue(key: string, value: string | number | PagesFieldEntry[] | null): Promise<boolean> {
     return this.#send(key, { trueValues: { [key]: value } });
   }
 

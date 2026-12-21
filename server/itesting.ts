@@ -536,7 +536,8 @@ export type SeedWorld = {
   /**
    * Link rows, each of its source page's body or a field, or of a secret by its ID (docs/design/m4-audiences.md, section 1,
    * Links), with the server's label of a mention's or a pages field entry's row and the marks of the other mentions its
-   * sentence holds (section 5.11). A row with neither is one stored before milestone 4c.
+   * sentence holds (section 5.11). A row with neither is one stored before milestone 4c. A row of a pages field's value
+   * only some read names that value by `value` (M4C3-OPUS-9).
    */
   links: Array<{
     campaign: string;
@@ -549,6 +550,7 @@ export type SeedWorld = {
     len: number;
     detachedAt: Date | null;
     secret?: string;
+    value?: string;
     label?: string | null;
     marks?: Array<[string, number, number]> | null;
   }>;
@@ -708,9 +710,9 @@ export async function seedWorld(owner: pg.Pool, world: SeedWorld): Promise<void>
   }
   for (const l of world.links) {
     await owner.query(
-      `insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, detached_at, label, sentence_marks${l.secret === undefined ? "" : ", source_secret"})
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11${l.secret === undefined ? "" : ", $12"})`,
-      [l.source, l.id, l.campaign, l.part, l.target, l.sentence, l.at, l.len, l.detachedAt, l.label ?? null, l.marks == null ? null : JSON.stringify(l.marks), ...(l.secret === undefined ? [] : [l.secret])],
+      `insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, detached_at, label, sentence_marks, source_secret, source_value)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+      [l.source, l.id, l.campaign, l.part, l.target, l.sentence, l.at, l.len, l.detachedAt, l.label ?? null, l.marks == null ? null : JSON.stringify(l.marks), l.secret ?? null, l.value ?? null],
     );
   }
   for (const r of world.reveals) {

@@ -318,10 +318,12 @@ const ORDERS: ReadonlyArray<readonly [string, string]> = [
  * the alias the party reads, a true Other names list only the DMs read, a
  * real name both of a chosen page's Players read, so each is named to the
  * other in its reader list, a Status for one Player, a class only the DMs
- * read beside the one its Player reads, a DM page's real name, and the
- * other campaign's, where Ash is a Player and Bree a Viewer.
+ * read beside the one its Player reads, a Location only the DMs read on a
+ * page Bree reads, naming a place she reads through a row of its own, a DM
+ * page's real name, and the other campaign's, where Ash is a Player and
+ * Bree a Viewer.
  */
-const TRUTHS: ReadonlyArray<{ page: string; part: string; audience: "dms" | "party" | "chosen"; readers?: Account[] }> = [
+const TRUTHS: ReadonlyArray<{ page: string; part: string; audience: "dms" | "party" | "chosen"; readers?: Account[]; place?: string }> = [
   { page: "party1", part: "title", audience: "party" },
   { page: "party1", part: "status", audience: "dms" },
   { page: "partyPlace", part: "title", audience: "dms" },
@@ -329,6 +331,7 @@ const TRUTHS: ReadonlyArray<{ page: string; part: string; audience: "dms" | "par
   { page: "chosenBC", part: "title", audience: "chosen", readers: ["bree", "corin"] },
   { page: "chosenB", part: "status", audience: "chosen", readers: ["bree"] },
   { page: "chosenC", part: "class", audience: "dms" },
+  { page: "chosenB", part: "location", audience: "dms", place: "chosenBC" },
   { page: "dms1", part: "title", audience: "dms" },
   { page: "c2party", part: "title", audience: "party" },
   { page: "c2dms", part: "other_names", audience: "dms" },
@@ -703,6 +706,15 @@ export function buildCase(name: ViewerName, rand: Rand): TwinCase {
       updatedAt: minute(180 + i),
     };
   });
+  // A Location's entry is a row of the value's own, its text the row's label, a name no page-wide entry holds, so its
+  // sentence and label are canaries for a viewer who cannot read the value (M4C3-OPUS-9).
+  for (const [i, spec] of TRUTHS.entries()) {
+    if (spec.place === undefined) continue;
+    const tv = world.trueValues[i]!;
+    const entry = { link: randomUUID(), text: `Old wharf ${tag()}` };
+    Object.assign(tv, { value: [entry], keys: null });
+    world.links.push({ campaign: tv.campaign, source: tv.page, id: entry.link, part: spec.part, target: pages[spec.place]!, sentence: `Location: ${entry.text}`, at: 10, len: entry.text.length, detachedAt: null, label: entry.text, marks: [], value: tv.id });
+  }
 
   const preview = name === "ashAsBree" ? accounts.bree : name === "ashAsParty" ? PREVIEW_PARTY : null;
   const account = name === "none" ? null : name === "ashAsBree" || name === "ashAsParty" ? accounts.ash : accounts[name];
@@ -768,8 +780,10 @@ type SeedReveal = SeedWorld["reveals"][number];
 export function readsLink(w: SeedWorld, reader: Reader, l: SeedLink): boolean {
   const source = w.pages.find((p) => p.id === l.source);
   if (!source || !readsPage(w, reader, source)) return false;
-  // A link inside a secret reads only to that secret's readers (docs/design/m4-audiences.md, section 2).
+  // A link inside a secret reads only to that secret's readers (docs/design/m4-audiences.md, section 2), and one of a
+  // value only some read to that value's (M4C3-OPUS-9).
   if (l.secret !== undefined && !readsSecretId(w, reader, l.secret)) return false;
+  if (l.value !== undefined && !readsTrueValueId(w, reader, l.value)) return false;
   if (writesByRole(w, reader, source) || l.target === null) return true;
   const target = w.pages.find((p) => p.id === l.target);
   return target !== undefined && readsPage(w, reader, target);
@@ -808,6 +822,11 @@ function readsNarrower(w: SeedWorld, reader: Reader, item: Pick<SeedSecret, "cam
  */
 export function readsTrueValue(w: SeedWorld, reader: Reader, tv: SeedTrueValue): boolean {
   return readsNarrower(w, reader, tv);
+}
+
+function readsTrueValueId(w: SeedWorld, reader: Reader, id: string): boolean {
+  const tv = (w.trueValues ?? []).find((x) => x.id === id);
+  return tv !== undefined && readsTrueValue(w, reader, tv);
 }
 
 function readsSecretId(w: SeedWorld, reader: Reader, id: string): boolean {
@@ -967,9 +986,13 @@ export function hiddenTwin(c: TwinCase, rand: Rand): SeedWorld {
     l.at = 0;
     l.len = 6;
     l.marks = null;
-    // A label in a part the viewer reads stays, as that part shows it: one of a page or a secret they cannot read changes with its words.
+    // A label in a part the viewer reads stays, as that part shows it: one of a page, a secret or a value they cannot read
+    // changes with its words, and a value's entry follows its row's label.
     const from = a.pages.find((p) => p.id === l.source)!;
-    if (l.label != null && (hidden(from) || (l.secret !== undefined && !readsSecretId(a, v, l.secret)))) l.label = relabeled.get(l.id) ?? `Hidden label ${tag()}`;
+    if (l.value !== undefined && !readsTrueValueId(a, v, l.value)) relabeled.set(l.id, `Hidden place ${tag()}`);
+    if (l.label != null && (hidden(from) || (l.secret !== undefined && !readsSecretId(a, v, l.secret)) || (l.value !== undefined && !readsTrueValueId(a, v, l.value)))) {
+      l.label = relabeled.get(l.id) ?? `Hidden label ${tag()}`;
+    }
     if (rand() < 0.5) l.detachedAt = l.detachedAt === null ? minute(950) : null;
     const source = b.pages.find((p) => p.id === l.source)!;
     const targets = b.pages.filter((p) => p.campaign === source.campaign && !readsLink(b, v, { ...l, target: p.id }));
@@ -1179,10 +1202,16 @@ export function hiddenTwin(c: TwinCase, rand: Rand): SeedWorld {
   const truthHidden = (tv: SeedTrueValue) => !readsTrueValue(a, v, tv);
   const truthsDropped = new Set(b.trueValues.filter((tv) => truthHidden(tv) && rand() < 0.25).map((tv) => tv.id));
   b.trueValues = b.trueValues.filter((tv) => !truthsDropped.has(tv.id));
+  // A value's rows go with it, as the foreign key takes them.
+  b.links = b.links.filter((l) => l.value === undefined || !truthsDropped.has(l.value));
   for (const [i, tv] of b.trueValues.entries()) {
     if (!truthHidden(tv)) continue;
     const page = b.pages.find((p) => p.id === tv.page)!;
-    Object.assign(tv, truthOf(rand, page.type as PageType, tv.part, tv.value, true), { updatedAt: minute(1_700 + i) });
+    // A pages field's entries are its rows', each with the text its row's label took above.
+    const next = Array.isArray(tv.value) && tv.value.some((e) => typeof e === "object")
+      ? { value: (tv.value as Array<{ link: string; text: string }>).map((e) => ({ link: e.link, text: relabeled.get(e.link) ?? e.text })) }
+      : truthOf(rand, page.type as PageType, tv.part, tv.value, true);
+    Object.assign(tv, next, { updatedAt: minute(1_700 + i) });
     const ps = players(tv.campaign);
     const options: Array<Pick<SeedTrueValue, "audience" | "readers">> = [{ audience: "dms", readers: [] }, { audience: "party", readers: [] }, ...ps.map((r) => ({ audience: "chosen" as const, readers: [r] }))];
     const kept = options.filter((o) => !readsTrueValue(b, v, { ...tv, ...o }));
@@ -1374,7 +1403,8 @@ async function hiddenTruth(c: TwinCase, b: SeedWorld, owner: pg.Pool, rand: Rand
   if (unread.length > 0 && rand() < 0.5) {
     tv = pick(rand, unread);
     const page = b.pages.find((p) => p.id === tv.page)!;
-    Object.assign(tv, truthOf(rand, page.type as PageType, tv.part, tv.value, true), { updatedAt: minute(1_800 + Math.floor(rand() * 100)) });
+    // A pages field's entries are its rows', so its time alone moves.
+    Object.assign(tv, tv.part === "location" ? {} : truthOf(rand, page.type as PageType, tv.part, tv.value, true), { updatedAt: minute(1_800 + Math.floor(rand() * 100)) });
     await owner.query("update page_true_values set value = $3, keys = $4, updated_at = $5 where page_id = $1 and part = $2", [tv.page, tv.part, JSON.stringify(tv.value), tv.keys, tv.updatedAt]);
   } else {
     const dmPages = b.pages.filter((p) => p.owner === null && (rand() < 0.4 || readsPage(b, v, p)));
@@ -1409,10 +1439,10 @@ async function hiddenTruth(c: TwinCase, b: SeedWorld, owner: pg.Pool, rand: Rand
   return { campaign: tv.campaign, text: tv.part === "status" ? [] : truthTexts(tv.value), ids: [tv.id], readers: tv.readers.filter((r) => r !== accountOf(v)) };
 }
 
-/** A true value's words as a canary holds them: a name, each name of a list, or a field's text. */
+/** A true value's words as a canary holds them: a name, each name of a list, a field's text, or each pages field entry's text. */
 function truthTexts(value: unknown): string[] {
   if (typeof value === "string") return [value];
-  return Array.isArray(value) ? value.filter((x): x is string => typeof x === "string") : [];
+  return Array.isArray(value) ? value.map((x) => (typeof x === "string" ? x : (x as { text?: unknown } | null)?.text)).filter((x): x is string => typeof x === "string") : [];
 }
 
 /** What a hidden change planted: text and IDs no answer may hold, and reader IDs no answer of its campaign may hold. */
@@ -1530,7 +1560,11 @@ export function canariesFor(worlds: readonly SeedWorld[], reader: Reader): Canar
     for (const l of w.links) {
       if (l.label == null || readsLink(w, reader, l)) continue;
       const source = w.pages.find((p) => p.id === l.source);
-      if (source === undefined || !readsPage(w, reader, source) || (l.secret !== undefined && !readsSecretId(w, reader, l.secret))) text.set(l.label, "the label of a link it cannot read");
+      if (source === undefined || !readsPage(w, reader, source) || (l.secret !== undefined && !readsSecretId(w, reader, l.secret)) || (l.value !== undefined && !readsTrueValueId(w, reader, l.value))) {
+        text.set(l.label, "the label of a link it cannot read");
+      }
+      // A row of a value it cannot read has a handle only that value names.
+      if (l.value !== undefined && !readsTrueValueId(w, reader, l.value)) ids.set(l.id, "the handle of an entry of a value it cannot read");
     }
   }
   // A cover of a page the viewer cannot read: its words and its point, unless a cover they read holds the same point

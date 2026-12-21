@@ -1,7 +1,7 @@
 import { BODY_MAX_BYTES, byteLength, DOCUMENT_MAX_BYTES, SECRET_MAX_BYTES, type BodyJson } from "#shared/editor/check.ts";
 import { spliceDocument } from "#shared/editor/secrets.ts";
 import { SENTENCES_MAX_BYTES } from "#shared/pages.ts";
-import { PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
+import { fieldOf, PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
 import { relabelDoc, relabelEntries } from "./labels.ts";
@@ -42,7 +42,7 @@ export const REWRITE_BATCH = 100;
 
 type SourcePage = { id: string; type: PageType; body: BodyJson; hasYdoc: boolean; textBytes: number };
 type SourceSecret = { pageId: string; id: string; at: number; place: number; body: BodyJson };
-type SourceRow = { pageId: string; id: string; part: string; label: string | null; detached: boolean };
+type SourceRow = { pageId: string; id: string; part: string; label: string | null; detached: boolean; value: string | null };
 
 /** A row's sentence as the rewrite stores it. */
 type RowSentence = { pageId: string; handle: string; sentence: Sentence; marks: Mark[] };
@@ -107,12 +107,13 @@ export async function rewriteLabels(tx: Queryable, deps: PageDeps, campaignId: s
   return rewritten;
 }
 
-/** What a batch's sources hold: their pages, secrets, fields and link rows. */
+/** What a batch's sources hold: their pages, secrets, fields, values only some read that are lists, and link rows. */
 type StoredBatch = {
   pages: Array<{ id: string; type: PageType; body: BodyJson; has_ydoc: boolean; text_bytes: number }>;
   secrets: Array<{ page_id: string; id: string; at: number; place: number; body: BodyJson }>;
   fields: Array<{ page_id: string; key: string; value: unknown }>;
-  links: Array<{ source_page_id: string; id: string; source_part: string; label: string | null; detached: boolean }>;
+  truths: Array<{ page_id: string; id: string; part: string; value: unknown }>;
+  links: Array<{ source_page_id: string; id: string; source_part: string; label: string | null; detached: boolean; source_value: string | null }>;
 };
 
 /** What a batch writes, and how many of its sources' stored text changed. */
@@ -122,6 +123,8 @@ type PlannedBatch = {
   bodies: Array<{ id: string; body: string | null; grew: number | null; ydoc: Buffer | null }>;
   secrets: Array<{ pageId: string; id: string; body: string | null; grew: number | null; anchor: string | null }>;
   fields: Array<{ pageId: string; key: string; value: string }>;
+  /** Each pages field's value only some read whose entries' texts changed, by its ID (section 5.10). */
+  truths: Array<{ pageId: string; id: string; value: string }>;
   sentences: RowSentence[];
 };
 
@@ -130,22 +133,28 @@ async function readBatch(tx: Queryable, campaignId: string, ids: readonly string
   const pages = await tx.query<StoredBatch["pages"][number]>("select p.id, p.type, p.body, p.body_ydoc is not null as has_ydoc, p.text_bytes from pages p where p.campaign_id = $1 and p.id = any($2::uuid[]) order by p.id", [campaignId, ids]);
   const secrets = await tx.query<StoredBatch["secrets"][number]>("select s.page_id, s.id, s.at, s.place, s.body from page_secrets s where s.campaign_id = $1 and s.page_id = any($2::uuid[]) order by s.page_id, s.at, s.place", [campaignId, ids]);
   const fields = await tx.query<StoredBatch["fields"][number]>("select f.page_id, f.key, f.value from page_fields f where f.campaign_id = $1 and f.page_id = any($2::uuid[])", [campaignId, ids]);
-  const links = await tx.query<StoredBatch["links"][number]>(
-    "select l.source_page_id, l.id, l.source_part, l.label, l.detached_at is not null as detached from page_links l where l.campaign_id = $1 and l.source_page_id = any($2::uuid[])",
+  // A pages field's value only some read holds entries as its page-wide value does, so it takes their labels too.
+  const truths = await tx.query<StoredBatch["truths"][number]>(
+    "select v.page_id, v.id, v.part, v.value from page_true_values v where v.campaign_id = $1 and v.page_id = any($2::uuid[]) and v.part <> 'other_names' and jsonb_typeof(v.value) = 'array'",
     [campaignId, ids],
   );
-  return { pages: pages.rows, secrets: secrets.rows, fields: fields.rows, links: links.rows };
+  const links = await tx.query<StoredBatch["links"][number]>(
+    "select l.source_page_id, l.id, l.source_part, l.label, l.detached_at is not null as detached, l.source_value from page_links l where l.campaign_id = $1 and l.source_page_id = any($2::uuid[])",
+    [campaignId, ids],
+  );
+  return { pages: pages.rows, secrets: secrets.rows, fields: fields.rows, truths: truths.rows, links: links.rows };
 }
 
 /** Rewrites one batch's documents and fields with its rows' labels, checks each against its limits, and plans their sentences and Yjs states. */
 function planBatch(stored: StoredBatch): PlannedBatch {
   const secretsOf = groupBy(stored.secrets.map((r): SourceSecret => ({ pageId: r.page_id, id: r.id, at: r.at, place: r.place, body: r.body })), (s) => s.pageId);
   const fieldsOf = groupBy(stored.fields, (f) => f.page_id);
+  const truthsOf = groupBy(stored.truths, (t) => t.page_id);
   const rowsOf = groupBy(
-    stored.links.map((r): SourceRow => ({ pageId: r.source_page_id, id: r.id, part: r.source_part, label: r.label, detached: r.detached })),
+    stored.links.map((r): SourceRow => ({ pageId: r.source_page_id, id: r.id, part: r.source_part, label: r.label, detached: r.detached, value: r.source_value })),
     (r) => r.pageId,
   );
-  const planned: PlannedBatch = { rewritten: 0, bodies: [], secrets: [], fields: [], sentences: [] };
+  const planned: PlannedBatch = { rewritten: 0, bodies: [], secrets: [], fields: [], truths: [], sentences: [] };
   for (const row of stored.pages) {
     const page: SourcePage = { id: row.id, type: row.type, body: row.body, hasYdoc: row.has_ydoc, textBytes: row.text_bytes };
     const rows = rowsOf.get(page.id) ?? [];
@@ -153,14 +162,15 @@ function planBatch(stored: StoredBatch): PlannedBatch {
     const body = relabelDoc(page.body, labels);
     const own = (secretsOf.get(page.id) ?? []).map((s) => ({ ...s, next: relabelDoc(s.body, labels) }));
     const values = (fieldsOf.get(page.id) ?? []).map((f) => ({ key: f.key, next: relabelEntries(f.value, labels) }));
+    const truths = (truthsOf.get(page.id) ?? []).filter((t) => fieldOf(page.type, t.part)?.kind === "pages").map((t) => ({ id: t.id, key: t.part, next: relabelEntries(t.value, labels) }));
     const state = { body: body.doc as BodyJson, secrets: own.map((s) => ({ id: s.id, at: s.at, place: s.place, body: s.next.doc as BodyJson })) };
     // Checked as a save checks the state it leaves, after the labels are set and before anything is stored (D-261206-47).
     if (byteLength(JSON.stringify(state.body)) > BODY_MAX_BYTES) throw tooBig();
     for (const s of state.secrets) if (byteLength(JSON.stringify(s.body)) > SECRET_MAX_BYTES) throw tooBig();
     if (state.secrets.length > 0 && byteLength(JSON.stringify(spliceDocument(state.body, state.secrets))) > DOCUMENT_MAX_BYTES) throw tooBig();
-    const changed = body.changed || own.some((s) => s.next.changed) || values.some((v) => v.next.changed);
+    const changed = body.changed || own.some((s) => s.next.changed) || values.some((v) => v.next.changed) || truths.some((t) => t.next.changed);
     if (changed) planned.rewritten++;
-    planned.sentences.push(...sourceSentences(page, state, values.map((v) => ({ key: v.key, value: v.next.value })), rows));
+    planned.sentences.push(...sourceSentences(page, state, values.map((v) => ({ key: v.key, value: v.next.value })), truths.map((t) => ({ id: t.id, key: t.key, value: t.next.value })), rows));
     const anchors = page.hasYdoc ? buildAnchors(state.body, state.secrets) : null;
     if (body.changed || anchors !== null) planned.bodies.push({ id: page.id, body: body.changed ? JSON.stringify(state.body) : null, grew: body.changed ? body.grew : 0, ydoc: anchors === null ? null : Buffer.from(anchors.state) });
     for (const s of own) {
@@ -170,6 +180,7 @@ function planBatch(stored: StoredBatch): PlannedBatch {
       }
     }
     for (const v of values) if (v.next.changed) planned.fields.push({ pageId: page.id, key: v.key, value: JSON.stringify(v.next.value) });
+    for (const t of truths) if (t.next.changed) planned.truths.push({ pageId: page.id, id: t.id, value: JSON.stringify(t.next.value) });
   }
   return planned;
 }
@@ -185,24 +196,36 @@ async function moved(writing: Promise<Map<string, number>>, deps: PageDeps, hidd
 /**
  * Every attached row's sentence in one source as a save stores it, from
  * its documents and fields with the labels set: the pages fields' first,
- * in the type's order, then the public body's and the secrets', as
+ * in the type's order, each field's page-wide value before its value only
+ * the DMs read, then the public body's and the secrets', as
  * `documentSentences()` orders them, each charged against what is left of
- * the page's 128 KiB, and each sentence kept whole keeping its marks.
+ * the page's 128 KiB, and each sentence kept whole keeping its marks. A
+ * field's entry is its row's only where the row is of that value
+ * (M4C3-OPUS-9).
  */
-function sourceSentences(page: SourcePage, state: { body: BodyJson; secrets: ReadonlyArray<{ id: string; at: number; body: unknown }> }, values: ReadonlyArray<{ key: string; value: unknown }>, rows: readonly SourceRow[]): RowSentence[] {
+function sourceSentences(
+  page: SourcePage,
+  state: { body: BodyJson; secrets: ReadonlyArray<{ id: string; at: number; body: unknown }> },
+  values: ReadonlyArray<{ key: string; value: unknown }>,
+  truths: ReadonlyArray<{ id: string; key: string; value: unknown }>,
+  rows: readonly SourceRow[],
+): RowSentence[] {
   const attached = new Map(rows.filter((r) => !r.detached).map((r) => [r.id, r]));
   const found: Array<{ handle: string; words: string; full: Sentence; marks: Mark[] }> = [];
+  const entriesOf = (label: string, key: string, value: unknown, held: string | null) => {
+    if (!Array.isArray(value)) return;
+    const listed = value.filter((e): e is { link: string; text: string } => typeof e?.link === "string" && typeof e?.text === "string");
+    const handles = listed.map((e) => e.link);
+    fieldSentences(label, listed.map((e) => e.text), handles).forEach((sentence, i) => {
+      const row = attached.get(handles[i]!);
+      if (row?.part === key && row.value === held) found.push({ handle: row.id, ...sentence });
+    });
+  };
   for (const field of PAGE_TYPES[page.type].fields) {
     if (field.kind !== "pages") continue;
-    const entries = values.find((v) => v.key === field.key)?.value;
-    if (!Array.isArray(entries)) continue;
-    const listed = entries.filter((e): e is { link: string; text: string } => typeof e?.link === "string" && typeof e?.text === "string");
-    const texts = listed.map((e) => e.text);
-    const handles = listed.map((e) => e.link);
-    fieldSentences(field.label, texts, handles).forEach((sentence, i) => {
-      const handle = handles[i]!;
-      if (attached.get(handle)?.part === field.key) found.push({ handle, ...sentence });
-    });
+    entriesOf(field.label, field.key, values.find((v) => v.key === field.key)?.value, null);
+    const truth = truths.find((t) => t.key === field.key);
+    if (truth !== undefined) entriesOf(field.label, field.key, truth.value, truth.id);
   }
   for (const link of documentSentences(documentSources(state.body, state.secrets))) if (attached.get(link.handle)?.part === "body") found.push(link);
   const charged = chargeSentences(found, SENTENCES_MAX_BYTES);
@@ -225,7 +248,7 @@ function sourceSentences(page: SourcePage, state: { body: BodyJson; secrets: Rea
  * page's change.
  */
 async function writeBatch(tx: Queryable, campaignId: string, ids: readonly string[], planned: PlannedBatch, labelDeltas: ReadonlyMap<string, number>): Promise<Map<string, number>> {
-  const { bodies, secrets, fields, sentences } = planned;
+  const { bodies, secrets, fields, truths, sentences } = planned;
   const written = new Map(bodies.map((b) => [b.id, b]));
   // The documents go as one JSON list each and the Yjs states as one binary value with each one's place in it, so no
   // large text is escaped into an array literal on the way and parsed out of one on the server.
@@ -252,6 +275,13 @@ async function writeBatch(tx: Queryable, campaignId: string, ids: readonly strin
                  join page_fields o on o.campaign_id = $1 and o.page_id = u.page_id and o.key = u.key) v
         where f.campaign_id = $1 and f.page_id = v.page_id and f.key = v.key
         returning f.page_id as id, octet_length(f.value::text) - v.was as d),
+     t as (
+       update page_true_values t set value = v.value::jsonb
+         from (select u.page_id, u.id, u.value, octet_length(o.value::text) as was
+                 from unnest($23::uuid[], $24::uuid[], $25::text[]) as u (page_id, id, value)
+                 join page_true_values o on o.campaign_id = $1 and o.page_id = u.page_id and o.id = u.id) v
+        where t.campaign_id = $1 and t.page_id = v.page_id and t.id = v.id
+        returning t.page_id as id, octet_length(t.value::text) - v.was as d),
      l as (
        update page_links l set sentence = v.s, sentence_at = v.a, sentence_len = v.n, sentence_marks = v.m
          from (select u.page_id, u.id, u.s, u.a, u.n, u.m::jsonb as m, octet_length(o.sentence) + coalesce(octet_length(o.sentence_marks::text), 0) as was
@@ -260,7 +290,7 @@ async function writeBatch(tx: Queryable, campaignId: string, ids: readonly strin
         where l.campaign_id = $1 and l.source_page_id = v.page_id and l.id = v.id and l.detached_at is null
           and (l.sentence, l.sentence_at, l.sentence_len, l.sentence_marks) is distinct from (v.s, v.a, v.n, v.m)
         returning l.source_page_id as id, octet_length(l.sentence) + coalesce(octet_length(l.sentence_marks::text), 0) - v.was as d),
-     moved as (select m.id, sum(m.d) as d from (select id, d from s union all select id, d from f union all select id, d from l) m group by m.id),
+     moved as (select m.id, sum(m.d) as d from (select id, d from s union all select id, d from f union all select id, d from t union all select id, d from l) m group by m.id),
      u as materialized (
        select x.id, nullif(e.j, 'null'::jsonb) as j, case when x.yl < 0 then null else substring($4::bytea from x.yo + 1 for x.yl) end as y, x.d, x.g
          from unnest($2::uuid[], $5::int[], $6::int[], $7::bigint[], $8::bigint[]) with ordinality as x (id, yo, yl, d, g, n)
@@ -297,6 +327,9 @@ async function writeBatch(tx: Queryable, campaignId: string, ids: readonly strin
       sentences.map((r) => r.sentence.at),
       sentences.map((r) => r.sentence.len),
       sentences.map((r) => JSON.stringify(r.marks)),
+      truths.map((x) => x.pageId),
+      truths.map((x) => x.id),
+      truths.map((x) => x.value),
     ],
   );
   return new Map(rows.map((r) => [r.id, Number(r.d)]));

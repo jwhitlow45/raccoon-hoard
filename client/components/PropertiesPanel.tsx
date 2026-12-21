@@ -19,7 +19,7 @@ import { Icon } from "./Icon.tsx";
 import { LinkedFrom } from "./LinkedFrom.tsx";
 import { PagesField } from "./PagesField.tsx";
 import { WhoSeesThis } from "./Sharing.tsx";
-import { AliasControl, OnlyYouValue, takesOnlyYou } from "./TrueValues.tsx";
+import { AliasControl, OnlyYouPages, OnlyYouValue, takesOnlyYou } from "./TrueValues.tsx";
 
 /**
  * The properties panel (docs/design/m3-pages.md, sections 5.3 and 8,
@@ -66,7 +66,13 @@ export function PropertiesPanel({ store, state, dmCount, calls, role, sharing, v
             shown.map((f) => (
               <div key={`${page.type}-${f.key}`} style={{ display: "flex", flexDirection: "column", gap: space(1.5), width: "100%", minWidth: 0 }}>
                 <FieldRow field={f} store={store} state={state} canEdit={canEdit} links={links} />
-                {onlyYou && takesOnlyYou(f) && <OnlyYouValue field={f} page={page} values={canEdit ? values : null} state={canEdit ? valuesState : null} />}
+                {onlyYou &&
+                  takesOnlyYou(f) &&
+                  (f.kind === "pages" ? (
+                    <OnlyYouPages field={f} page={page} values={canEdit ? values : null} state={canEdit ? valuesState : null} store={store} links={links} />
+                  ) : (
+                    <OnlyYouValue field={f} page={page} values={canEdit ? values : null} state={canEdit ? valuesState : null} />
+                  ))}
               </div>
             ))
           )}
