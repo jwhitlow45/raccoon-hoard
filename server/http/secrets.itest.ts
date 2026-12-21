@@ -425,8 +425,56 @@ describe("saving secrets", () => {
     // Another tab stored 60 secrets from revision 0, and this one, still at 0, sends 50 of its own.
     assert.equal((await save(dm, campaign, page.id, newSave(0, doc(paragraph("a"), ...Array.from({ length: 60 }, () => secret(randomUUID(), paragraph("theirs"))))))).statusCode, 200);
     const stale = await save(dm, campaign, page.id, newSave(0, doc(paragraph("a"), ...Array.from({ length: 50 }, () => secret(randomUUID(), paragraph("mine"))))));
-    assert.deepEqual([stale.statusCode, stale.json()], [409, { error: "page_changed", bodyRev: 1 }]);
-    assert.equal((await storedSecrets(page.id)).length, 60);
+    const theirs = (await storedSecrets(page.id)).map((sc) => sc.id).sort();
+    assert.equal(theirs.length, 60);
+    assert.deepEqual([stale.statusCode, stale.json()], [409, { error: "page_changed", bodyRev: 1, secrets: theirs }]);
+  });
+
+  test("409 page_changed names, by ID, the stored secrets its writer reads at the revision it gives: a DM every one, a page's owner only those of the party and chosen for them, and none when they read none", async () => {
+    const { dm, bree, corin, campaign } = await table();
+    // The DMs' page, with a secret of each audience seeded as the owner beside the DM's own.
+    const page = await made(dm, campaign);
+    const own = randomUUID();
+    assert.equal((await save(dm, campaign, page.id, newSave(0, doc(paragraph("a"), secret(own, paragraph(canary())))))).statusCode, 200);
+    const seededIds = [
+      await insertSecret(owner, { campaign, page: page.id, audience: "party", body: doc(paragraph(canary())), place: 1 }),
+      await insertSecret(owner, { campaign, page: page.id, audience: "chosen", readers: [bree.id], body: doc(paragraph(canary())), place: 2 }),
+    ];
+    const stale = await save(dm, campaign, page.id, newSave(0, doc(paragraph("mine"))));
+    assert.deepEqual([stale.statusCode, stale.json()], [409, { error: "page_changed", bodyRev: 1, secrets: [own, ...seededIds].sort() }]);
+    // Bree's own page, which no route gives a secret: seeded as the owner with one of each audience, she is told only
+    // of the party's and the one chosen for her, never the DMs' or Corin's, and once those go, of none.
+    const hers = await made(bree, campaign);
+    assert.equal((await save(bree, campaign, hers.id, newSave(0, doc(paragraph("a"))))).statusCode, 200);
+    const party = await insertSecret(owner, { campaign, page: hers.id, audience: "party", body: doc(paragraph(canary())) });
+    const forBree = await insertSecret(owner, { campaign, page: hers.id, audience: "chosen", readers: [bree.id], body: doc(paragraph(canary())), place: 1 });
+    const hidden = [
+      await insertSecret(owner, { campaign, page: hers.id, audience: "dms", body: doc(paragraph(canary())), place: 2 }),
+      await insertSecret(owner, { campaign, page: hers.id, audience: "chosen", readers: [corin.id], body: doc(paragraph(canary())), place: 3 }),
+    ];
+    const told = await save(bree, campaign, hers.id, newSave(0, doc(paragraph("b"))));
+    assert.deepEqual([told.statusCode, told.json()], [409, { error: "page_changed", bodyRev: 1, secrets: [party, forBree].sort() }]);
+    for (const id of hidden) assert.ok(!told.body.includes(id), "an ID she cannot read is in the answer");
+    await owner.query("delete from page_secrets where page_id = $1 and id = any($2::uuid[])", [hers.id, [party, forBree]]);
+    const none = await save(bree, campaign, hers.id, newSave(0, doc(paragraph("c"))));
+    assert.deepEqual([none.statusCode, none.json()], [409, { error: "page_changed", bodyRev: 1, secrets: [] }]);
+    assert.equal((await storedSecrets(hers.id)).length, 2, "a refused save changes nothing");
+  });
+
+  test("a save names up to 200 deletions, an ID the page does not store ignored, and 201 is refused before anything is read", async () => {
+    const { dm, campaign } = await table();
+    const page = await made(dm, campaign);
+    const stored = Array.from({ length: 100 }, () => randomUUID());
+    assert.equal((await save(dm, campaign, page.id, newSave(0, doc(paragraph("a"), ...stored.map((id) => secret(id, paragraph("x"))))))).statusCode, 200);
+    // As a page's last edits behind a save whose answer has not come name the deletions either of its outcomes leaves.
+    const never = Array.from({ length: 100 }, () => randomUUID());
+    const over = await save(dm, campaign, page.id, newSave(1, doc(paragraph("b")), { deleted: [...stored, ...never, randomUUID()] }));
+    assert.deepEqual([over.statusCode, over.json()], [400, { error: "invalid_body", field: "deleted" }]);
+    assert.equal((await storedPage(page.id)).body_rev, 1);
+    const res = await save(dm, campaign, page.id, newSave(1, doc(paragraph("b")), { deleted: [...stored, ...never] }));
+    assert.equal(res.statusCode, 200, res.body);
+    assert.deepEqual(await storedSecrets(page.id), []);
+    await anchorsHold(page.id);
   });
 
   test("the Yjs state and every anchor are written at each save of a page that holds or held a secret, and not for one that never did", async () => {

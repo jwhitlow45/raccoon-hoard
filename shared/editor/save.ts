@@ -17,13 +17,23 @@ const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f
 export const BODY_REV_MAX = 2_147_483_646;
 
 /**
+ * The most IDs a save's `deleted` holds: the page's stored secrets and
+ * those of the one save before it whose answer has not come, 100 each. A
+ * page's last edits go behind a save still out, and name the deletions
+ * either outcome of that save leaves (docs/design/m4-audiences.md, section
+ * 5.9, client/lib/secretDeletes.ts).
+ */
+export const DELETED_MAX = 2 * SECRETS_MAX;
+
+/**
  * `POST .../pages/:pageId/body`: the revision the save starts from, a new
  * random save ID, the document, each new link's target page by its
- * handle, and the secrets **Delete secret** deleted since the page's last
- * stored save, by ID (docs/design/m4-audiences.md, section 5.9,
- * D-261206-20): a stored secret the document leaves out stays unless
- * `deleted` names it. A save whose answer was lost is sent again
- * unchanged, and the server knows it by its save ID.
+ * handle, and the secrets **Delete secret** deleted that the page may
+ * still store, by ID, at most 200 (docs/design/m4-audiences.md, section
+ * 5.9, D-261206-20): a stored secret the document leaves out stays unless
+ * `deleted` names it, and an ID the page does not store is ignored. A save
+ * whose answer was lost is sent again unchanged, and the server knows it by
+ * its save ID.
  */
 export const SaveBodyRequest = z.object({
   baseRev: z.number().int().min(0).max(BODY_REV_MAX),
@@ -35,7 +45,7 @@ export const SaveBodyRequest = z.object({
     .default({}),
   deleted: z
     .array(z.string().regex(UUID_V4).transform((id) => id.toLowerCase()))
-    .max(SECRETS_MAX)
+    .max(DELETED_MAX)
     .default([]),
 });
 export type SaveBodyInput = z.input<typeof SaveBodyRequest>;
@@ -47,6 +57,23 @@ export type SaveBodyInput = z.input<typeof SaveBodyRequest>;
  * (docs/design/m4b-images.md, section 5.3).
  */
 export type SaveBodyAnswer = { bodyRev: number; links: LinkMap; images: PageImage[] };
+
+/**
+ * `409 page_changed`, beside its code: the revision the page's body has
+ * now and the IDs of the stored secrets its writer reads at that
+ * revision, read in one statement under the policies
+ * (docs/design/m4-audiences.md, section 5.9). The editor names a deletion
+ * against them, so **Keep my version** knows what the page stores
+ * whatever became of a save whose answer was lost. A page holds at most
+ * 100 secrets, so a longer list is no answer the editor takes.
+ */
+export const PageChangedAnswer = z.object({
+  bodyRev: z.number().int().min(0),
+  secrets: z
+    .array(z.string().regex(UUID_V4).transform((id) => id.toLowerCase()))
+    .max(SECRETS_MAX),
+});
+export type PageChangedAnswer = z.output<typeof PageChangedAnswer>;
 
 /**
  * The save route's body limit (docs/design/m4-audiences.md, section 7): a

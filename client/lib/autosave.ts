@@ -46,7 +46,7 @@ export type Temporary = "network" | "server" | "busy" | "storage";
 export type SaveOutcome =
   | { kind: "saved"; bodyRev: number }
   | { kind: "temporary"; why: Temporary; retryAfter: number | null }
-  | { kind: "conflict"; bodyRev: number }
+  | { kind: "conflict"; bodyRev: number; secrets: readonly string[] }
   | { kind: "refused"; code: string; detail: Readonly<Record<string, unknown>> }
   | { kind: "signed_out" };
 
@@ -129,8 +129,9 @@ export type AutosaveOptions<D> = {
   /**
    * Whether a secret **Delete secret** deleted is still stored, so the
    * body counts as unsaved until a stored save names it, even when it is
-   * the one stored, as after a save that could name only the page's 100
-   * (client/lib/secretDeletes.ts).
+   * the one stored, as text kept after a stop or a copy taken up can be
+   * (client/lib/secretDeletes.ts). The save that names it is then a save
+   * that only deletes.
    */
   owes?: () => boolean;
   /**

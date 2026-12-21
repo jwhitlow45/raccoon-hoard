@@ -44,7 +44,12 @@ export type SessionOptions = {
   sent?: (req: SaveRequest) => void;
   /** Each save's answer, a closing page's last saves' included, as the copy hears them, so the deletions know what is stored. */
   answered?: (req: SaveRequest, outcome: SaveOutcome) => void;
-  /** Whether a deleted secret is still stored with no stored save that named it, which keeps the body unsaved (Autosave's `owes`). */
+  /**
+   * Whether a deleted secret is still stored with no stored save that
+   * named it: unsaved work even when the body is the one stored, which
+   * autosave saves (Autosave's `owes`) and the close never answers as
+   * saved (client/lib/secretDeletes.ts).
+   */
   owes?: () => boolean;
   /** A save the server stored, with its answer, so the links it made are the map's from then on (M3E-ASTRA-01). */
   saved?: (req: SaveRequest, answer: unknown) => void;
@@ -288,7 +293,10 @@ export class PageSession {
    * A save stored says the editor's document is only when it carried that
    * document: when autosave had stopped, as past the size bound, or a
    * closing save could not be made, the last save is an older body's, and
-   * this settles with null rather than its answer (M3C-ASTRA-09).
+   * this settles with null rather than its answer (M3C-ASTRA-09). So it
+   * does while a deletion is still owed once every answer is in, as after
+   * a save that only some outcomes left needing none, and the text and the
+   * deletions are kept for the page's next editor.
    */
   close(): Promise<SaveOutcome | null> {
     if (this.closing) return this.closing;
@@ -305,7 +313,7 @@ export class PageSession {
       const bound = setTimeout(() => resolve(null), FLUSH_MS);
       void this.last.then((outcome) => {
         clearTimeout(bound);
-        resolve(outcome?.kind === "saved" && !carried ? null : outcome);
+        resolve(outcome?.kind === "saved" && (!carried || this.opts.owes?.() === true) ? null : outcome);
       });
     });
     return this.closing;

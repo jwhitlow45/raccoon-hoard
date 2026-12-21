@@ -39,8 +39,8 @@ export type PageCopyDeps<D> = {
   /** The targets of the links the editor made that a body holds, which a save of the body since carries in `newLinks` (section 5.7). */
   newLinks?: (doc: BodyJson) => Record<string, string>;
   /**
-   * The secrets **Delete secret** deleted that a save may still have to
-   * name, kept beside the body since and the pending save, at most 200
+   * The secrets **Delete secret** deleted that the page may still store,
+   * kept beside the body since and the pending save, at most 200
    * (docs/design/m4-audiences.md, section 5.9, client/lib/secretDeletes.ts).
    */
   deleted?: () => string[];
@@ -119,11 +119,19 @@ export class PageCopy<D> {
     this.#at = start.edits?.at ?? null;
   }
 
-  /** The edits as the copy keeps them now, or null when nothing is unacknowledged. */
+  /**
+   * The edits as the copy keeps them now, or null when nothing is
+   * unacknowledged. Deletions a save still owes with no save pending keep
+   * the editor's document as the body, even when it is the one stored, so
+   * a reload or the background sender has a document to name them with.
+   */
   edits(): Edits | null {
     const latest = this.#latest;
     const base = this.#pending !== null ? this.#pendingDoc : this.#ackDoc;
-    const body = latest !== null && (base === null || !this.#deps.same(latest, base)) ? this.#deps.json(latest) : null;
+    const deleted = this.#deps.deleted?.() ?? [];
+    const since = latest !== null && (base === null || !this.#deps.same(latest, base));
+    const owed = this.#pending === null && deleted.length > 0 ? (latest ?? this.#ackDoc) : null;
+    const body = since ? this.#deps.json(latest) : owed !== null ? this.#deps.json(owed) : null;
     const edits: Edits = {
       campaign: this.#deps.campaign,
       title: this.#deps.title(),
@@ -139,8 +147,7 @@ export class PageCopy<D> {
       lines: this.#lines,
       stuck: this.#stuck,
     };
-    const deleted = body === null && this.#pending === null ? [] : (this.#deps.deleted?.() ?? []);
-    if (deleted.length > 0) edits.deleted = deleted;
+    if (deleted.length > 0 && (body !== null || this.#pending !== null)) edits.deleted = deleted;
     if (this.#deps.dm === true) edits.dm = true;
     if (!holdsEdits(edits)) return null;
     return edits;

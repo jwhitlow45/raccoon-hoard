@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { SECRETS_MAX, type BodyJson } from "#shared/editor/check.ts";
+import type { BodyJson } from "#shared/editor/check.ts";
+import { DELETED_MAX } from "#shared/editor/save.ts";
 import { matchKey, type FieldInputValue } from "#shared/pages.ts";
 import type { SaveRequest } from "./autosave.ts";
 
@@ -82,14 +83,6 @@ export const MAX_LINES = 20;
 
 /** The longest text a kept value holds, so a pages field's titles kept as text fit it too (B5-OPUS-16). */
 export const KEPT_TEXT_MAX = 1_024;
-
-/**
- * The most deletions a copy keeps beside its pending save: those of the
- * page's stored secrets and those of the secrets only its pending save
- * holds, 100 each (client/lib/secretDeletes.ts). A save itself names at
- * most the page's 100.
- */
-export const DELETED_KEPT_MAX = 2 * SECRETS_MAX;
 
 /**
  * The title, Other names and fields not yet acknowledged, as the properties
@@ -283,13 +276,14 @@ export type Edits = {
   /** `body`'s new links' targets by handle. */
   newLinks: Record<string, string>;
   /**
-   * The secrets **Delete secret** deleted that a save may still have to
-   * name, beside `body` and the pending save, which names its own
-   * (docs/design/m4-audiences.md, section 5.9): those the page's stored
-   * secrets hold, then those only the pending save holds, at most 200. A
-   * save of `body` names those the page's read then holds
-   * (client/lib/secretDeletes.ts). Absent when none, and from a copy
-   * written before secrets.
+   * The secrets **Delete secret** deleted that the page may still store,
+   * beside `body` and the pending save (docs/design/m4-audiences.md,
+   * section 5.9): those of the page's stored secrets and those of the
+   * secrets only the pending save holds, at most 200
+   * (client/lib/secretDeletes.ts). A save of `body` names those the page's
+   * read then holds. While this holds any and the pending save is null,
+   * `body` holds the document to send them with. Absent when none, and
+   * from a copy written before secrets.
    */
   deleted?: string[];
   /**
@@ -340,11 +334,8 @@ const PagesShape = z
   .min(1)
   .max(5);
 
-/** The secrets a save deletes, as many as a page holds. */
-const DeletedShape = z.array(UUID).max(SECRETS_MAX);
-
-/** The deletions a copy keeps beside its body and its pending save. */
-const KeptDeletedShape = z.array(UUID).max(DELETED_KEPT_MAX);
+/** The secrets a save deletes, and the deletions a copy keeps beside its body and its pending save, as many as the route takes. */
+const DeletedShape = z.array(UUID).max(DELETED_MAX);
 
 const SaveShape = z.object({
   baseRev: z.number().int().min(0),
@@ -362,7 +353,7 @@ const EditsShape = z.object({
   pending: SaveShape.nullable(),
   body: z.object({ type: z.literal("doc") }).loose().nullable(),
   newLinks: z.record(z.string(), z.string()),
-  deleted: KeptDeletedShape.optional(),
+  deleted: DeletedShape.optional(),
   dm: z.literal(true).optional(),
   props: z
     .object({
@@ -436,9 +427,9 @@ export function forgets(which: Forgotten, page: string, record: CopyRecord | nul
   return which.dm !== true || record.edits.dm === true;
 }
 
-/** Whether edits hold anything to send or to show: a save, a body, properties, drafts, kept values or lines. */
+/** Whether edits hold anything to send or to show: a save, a body, deletions a save still owes, properties, drafts, kept values or lines. */
 export function holdsEdits(edits: Edits | null): boolean {
-  return edits !== null && (edits.pending !== null || edits.body !== null || edits.props !== null || (edits.drafts ?? null) !== null || edits.kept.length > 0 || edits.lines.length > 0);
+  return edits !== null && (edits.pending !== null || edits.body !== null || (edits.deleted?.length ?? 0) > 0 || edits.props !== null || (edits.drafts ?? null) !== null || edits.kept.length > 0 || edits.lines.length > 0);
 }
 
 export type DeviceStoreDeps = {

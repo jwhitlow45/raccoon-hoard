@@ -174,6 +174,24 @@ export async function projectSecrets(q: Queryable, campaignId: string, pageId: s
   });
 }
 
+/**
+ * A body save's conflict (docs/design/m4-audiences.md, section 5.9): the
+ * page's revision and the IDs of the stored secrets its writer reads, by
+ * ID, in one statement, so both are of one state, or null when the scope
+ * reads no such page. Only the save's `whyNotSaved()` asks, after the
+ * writer check, so a DM reads every ID and a page with an owner holds
+ * none, and the policies decide what any other writer would be told.
+ */
+export async function projectConflict(q: Queryable, campaignId: string, pageId: string): Promise<{ bodyRev: number; secrets: string[] } | null> {
+  const { rows } = await q.query<{ body_rev: number; secrets: string[] }>(
+    `select p.body_rev, array(select s.id::text from page_secrets s where s.campaign_id = p.campaign_id and s.page_id = p.id order by s.id) as secrets
+       from pages p where p.campaign_id = $1 and p.id = $2`,
+    [campaignId, pageId],
+  );
+  const row = rows[0];
+  return row ? { bodyRev: row.body_rev, secrets: row.secrets } : null;
+}
+
 /** A page's audience alone, as the audience route answers it, or null when the scope reads no such page. */
 export async function projectAudience(q: Queryable, campaignId: string, pageId: string): Promise<PageAudience | null> {
   const { rows } = await q.query<AudienceRow>(`select ${AUDIENCE} from pages p where p.campaign_id = $1 and p.id = $2`, [campaignId, pageId]);

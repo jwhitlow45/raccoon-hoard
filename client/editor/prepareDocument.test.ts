@@ -80,7 +80,7 @@ test("a save that deletes nothing sends no deleted, as a page without secrets al
 test("Delete secret on the secret whose size stopped autosave sends deleted with its ID at once, and the device's copy keeps it in its pending save", () => {
   const deletes = new SecretDeletes();
   const loaded = editorSchema.nodeFromJSON(doc(p("a"), secret(S1, p("hidden"))));
-  deletes.start(loaded.toJSON(), loaded.toJSON());
+  deletes.start({ rev: 1, ids: [S1] }, loaded.toJSON());
   let state = EditorState.create({ doc: loaded, plugins: [secretRulesPlugin()] });
   const copy = new PageCopy<ProseMirrorNode>(
     {

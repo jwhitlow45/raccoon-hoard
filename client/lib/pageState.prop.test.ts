@@ -341,7 +341,7 @@ class Harness {
     if (this.bodySave === req.saveId && this.bodyRev === req.baseRev + 1) return { ok: { bodyRev: this.bodyRev, links: {} } };
     if (this.archived) return refuse(409, "campaign_archived");
     if (!this.canWrite(account)) return refuse(403, "read_only");
-    if (this.bodyRev !== req.baseRev) return refuse(409, "page_changed", { bodyRev: this.bodyRev });
+    if (this.bodyRev !== req.baseRev) return refuse(409, "page_changed", { bodyRev: this.bodyRev, secrets: [] });
     this.bodyRev++;
     this.bodyText = (req.doc.content?.[0] as { content?: Array<{ text: string }> } | undefined)?.content?.[0]?.text ?? "";
     this.bodySave = req.saveId;

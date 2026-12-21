@@ -99,7 +99,7 @@ class Server {
   save(bound: string | null, req: SaveRequest): { bodyRev: number } {
     this.#admit(bound);
     if (req.saveId === this.lastSave && this.rev === req.baseRev + 1) return { bodyRev: this.rev };
-    if (req.baseRev !== this.rev) throw new ApiError(409, "page_changed", null, { bodyRev: this.rev });
+    if (req.baseRev !== this.rev) throw new ApiError(409, "page_changed", null, { bodyRev: this.rev, secrets: [] });
     this.rev += 1;
     this.body = textOf(req.doc);
     this.lastSave = req.saveId;
@@ -110,7 +110,7 @@ class Server {
 /** What an answer to a save means, as saveOutcome.ts reads it. */
 function outcomeOf(err: unknown): SaveOutcome {
   if (!(err instanceof ApiError)) return { kind: "temporary", why: "server", retryAfter: null };
-  if (err.code === "page_changed") return { kind: "conflict", bodyRev: Number(err.detail.bodyRev) };
+  if (err.code === "page_changed") return { kind: "conflict", bodyRev: Number(err.detail.bodyRev), secrets: [] };
   if (err.code === "no_session") return { kind: "signed_out" };
   if (err.status === 0) return { kind: "temporary", why: "network", retryAfter: null };
   return { kind: "refused", code: err.code ?? "unknown", detail: err.detail };

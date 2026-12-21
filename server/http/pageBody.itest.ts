@@ -205,7 +205,7 @@ describe("saving a body", () => {
     }
   });
 
-  test("two saves from one base make one 200 and one 409 page_changed with the current revision, and the first's body stays", async () => {
+  test("two saves from one base make one 200 and one 409 page_changed with the current revision and no secret, and the first's body stays", async () => {
     const [dm, codm] = [await member(), await member()];
     const campaign = await seeded([
       [dm, "dm"],
@@ -218,7 +218,7 @@ describe("saving a body", () => {
     assert.deepEqual(codes, [200, 409]);
     const won = answers[0]?.statusCode === 200 ? a : b;
     const lost = answers.find((r) => r.statusCode === 409);
-    assert.deepEqual(lost?.json(), { error: "page_changed", bodyRev: 1 });
+    assert.deepEqual(lost?.json(), { error: "page_changed", bodyRev: 1, secrets: [] });
     const after = await stored(page.id);
     assert.equal(after.body_save, won.saveId);
     assert.equal(after.body_rev, 1);

@@ -293,7 +293,7 @@ class Model {
     }
     else if (p.kind === "read") p.resolve(this.page());
     else if (p.kind === "body" && p.req) {
-      if (p.req.baseRev !== this.rev && !(p.req.saveId === this.lastSave && this.rev === p.req.baseRev + 1)) p.reject(new ApiError(409, "page_changed", null, { bodyRev: this.rev }));
+      if (p.req.baseRev !== this.rev && !(p.req.saveId === this.lastSave && this.rev === p.req.baseRev + 1)) p.reject(new ApiError(409, "page_changed", null, { bodyRev: this.rev, secrets: [] }));
       else {
         if (p.req.saveId !== this.lastSave) {
           this.rev += 1;

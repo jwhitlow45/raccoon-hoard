@@ -48,7 +48,7 @@ class ModelServer {
   /** Applies a save and answers it, as the route does. */
   apply(req: SaveRequest): SaveOutcome {
     if (req.saveId === this.lastSave && this.rev === req.baseRev + 1) return { kind: "saved", bodyRev: this.rev };
-    if (this.rev !== req.baseRev) return { kind: "conflict", bodyRev: this.rev };
+    if (this.rev !== req.baseRev) return { kind: "conflict", bodyRev: this.rev, secrets: [] };
     this.rev += 1;
     this.body = textOf(req.doc);
     this.lastSave = req.saveId;
@@ -414,7 +414,7 @@ describe("autosave", () => {
     save.edited("mine", 0);
     const sent = save.take(SAVE_PAUSE_MS);
     assert.equal(sent?.baseRev, 3);
-    save.answered({ kind: "conflict", bodyRev: 5 }, 2_000);
+    save.answered({ kind: "conflict", bodyRev: 5, secrets: [] }, 2_000);
     assert.equal(save.status(), "not_saved");
     assert.equal(save.dueAt(), null);
     save.edited("mine2", 2_100);
@@ -500,7 +500,7 @@ describe("autosave", () => {
     const stopped = newAutosave(0, "");
     stopped.edited("a", 0);
     assert.ok(stopped.take(SAVE_PAUSE_MS));
-    stopped.answered({ kind: "conflict", bodyRev: 2 }, 1_100);
+    stopped.answered({ kind: "conflict", bodyRev: 2, secrets: [] }, 1_100);
     stopped.edited("ab", 1_200);
     assert.deepEqual(stopped.close(1_300), []);
   });
@@ -609,7 +609,7 @@ describe("autosave from a copy on the device (commit 4)", () => {
     assert.equal(save.unsaved(), true);
     const req = save.take(0);
     assert.equal(req?.baseRev, 4);
-    save.answered({ kind: "conflict", bodyRev: 6 }, 5);
+    save.answered({ kind: "conflict", bodyRev: 6, secrets: [] }, 5);
     assert.deepEqual(save.halted(), { kind: "conflict", bodyRev: 6 });
   });
 });

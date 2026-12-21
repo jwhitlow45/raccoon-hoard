@@ -5,7 +5,7 @@ import type { Page } from "#shared/pages.ts";
 import { OTHER_NAMES } from "#shared/pageTypes.ts";
 import { ApiError } from "./api.ts";
 import type { SaveRequest } from "./autosave.ts";
-import { changedNames, DELETED_KEPT_MAX, holdsEdits, keptValue, mergeNames, NAMES_MAX, ownEdits, propertiesInput, waitsOnPerson, withSent, type CopyProps, type DeviceStore, type Edits, type Guard, type KeptField } from "./deviceStore.ts";
+import { changedNames, holdsEdits, keptValue, mergeNames, NAMES_MAX, ownEdits, propertiesInput, waitsOnPerson, withSent, type CopyProps, type DeviceStore, type Edits, type Guard, type KeptField } from "./deviceStore.ts";
 import type { EpochKeeper } from "./epoch.ts";
 import { dmAnswer } from "./fence.ts";
 import { unlinkedWords } from "./linkWords.ts";
@@ -210,7 +210,8 @@ export class CopySender {
     }
     if (claimed.kind !== "ok") return "next";
     let edits = claimed.edits;
-    if (edits === null || waitsOnPerson(edits) || (edits.pending === null && edits.body === null && edits.props === null)) {
+    // A copy that holds only deletions still goes on to the page's read, which its save is made from.
+    if (edits === null || waitsOnPerson(edits) || (edits.pending === null && edits.body === null && edits.props === null && (edits.deleted ?? []).length === 0)) {
       await store.release(guard);
       return "next";
     }
@@ -232,14 +233,21 @@ export class CopySender {
       await this.#write(guard, { ...edits, stuck: page.trashed ? "trashed" : "read_only" });
       return "next";
     }
-    // The secrets the page stores as read, which a DM reads all of: a deletion the copy kept is named only for one of
-    // them, so a save's `deleted` stays within the page's 100 (client/lib/secretDeletes.ts). Each save stored moves them.
+    // The secrets the page stores as read, which a DM reads all of with no preview: a deletion the copy kept is named
+    // only for one of them, so a save's `deleted` stays within the page's 100 (client/lib/secretDeletes.ts). Each save
+    // stored moves them, and the document the page then stores is that save's, as the read's is before any.
     const stored = new Set((page.secrets ?? []).map((s) => s.id));
+    let storedDoc: StoredDoc | null = page.bodyRev === null ? null : { rev: page.bodyRev, doc: page.body as BodyJson };
     if (edits.pending !== null) {
-      const sent = await this.#sendBody(guard, held, edits, edits.pending, stored);
+      const pending = edits.pending;
+      const sent = await this.#sendBody(guard, held, edits, pending, stored);
       if (sent.next !== null) return sent.next;
       edits = sent.edits;
+      // Stored with no body since, the page's document is the pending save's, at the revision it was stored as. A link
+      // refused instead leaves a body since, which goes next.
+      if (edits.pending === null && edits.body === null) storedDoc = { rev: edits.ackRev, doc: pending.doc };
     }
+    edits = owedOnly(edits, stored, storedDoc);
     // A save that meets `link_refused` comes back as the body since, its refused links plain text, and goes once more.
     // Each try turns at least one link into text, so the bound only stops a server that refuses without end.
     for (let tries = 0; edits.body !== null; tries++) {
@@ -552,6 +560,32 @@ function sameValue(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+/** The document the page stores at a revision: the sender's read's, or that of a save of this run once stored. */
+type StoredDoc = { rev: number; doc: BodyJson };
+
+/**
+ * A copy with no body to send and no save pending that still owes
+ * deletions (docs/design/m4-audiences.md, section 5.9): they go in a save
+ * that only deletes, of the document the page stores, as the sender's own
+ * read or the save it just stored left it, from that revision, with the
+ * named secrets taken out, so it never holds an ID it names. A copy that
+ * owes none the page stores keeps none.
+ */
+function owedOnly(edits: Edits, stored: ReadonlySet<string>, storedDoc: StoredDoc | null): Edits {
+  if (edits.body !== null || edits.pending !== null) return edits;
+  const owed = new Set((edits.deleted ?? []).filter((id) => stored.has(id)));
+  if (owed.size === 0) return withoutDeleted(edits);
+  if (storedDoc === null) return edits;
+  const content = (storedDoc.doc.content ?? []).filter((node) => !owed.has(secretIdOf(node) ?? ""));
+  return { ...edits, ackRev: storedDoc.rev, body: { ...storedDoc.doc, content }, newLinks: {} };
+}
+
+/** A top-level node's secret ID, or null when it is no secret. */
+function secretIdOf(node: unknown): string | null {
+  const n = node as { type?: unknown; attrs?: { id?: unknown } } | null;
+  return n !== null && typeof n === "object" && n.type === "secret" && typeof n.attrs?.id === "string" ? n.attrs.id : null;
+}
+
 /** Edits without the secrets a body deletes, once that body went as the pending save, which carries them. */
 function withoutDeleted(edits: Edits): Edits {
   const { deleted: _sent, ...rest } = edits;
@@ -564,7 +598,7 @@ function withoutDeleted(edits: Edits): Edits {
  * them, and the save's, as the sender's own save took them out of the copy.
  */
 function keptDeleted(edits: Edits, req: SaveRequest): string[] {
-  return [...new Set([...(edits.deleted ?? []), ...(req.deleted ?? [])])].slice(0, DELETED_KEPT_MAX);
+  return [...new Set([...(edits.deleted ?? []), ...(req.deleted ?? [])])].sort();
 }
 
 /**

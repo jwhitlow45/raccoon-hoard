@@ -21,7 +21,13 @@ test("a failed save is temporary for no answer, a 5xx, a 507, a 429 and an answe
   assert.deepEqual(saveFailure(new ApiError(507, "storage_full", null)), { kind: "temporary", why: "storage", retryAfter: null });
   assert.deepEqual(saveFailure(new ApiError(429, "rate_limited", 30)), { kind: "temporary", why: "busy", retryAfter: 30 });
   assert.deepEqual(saveFailure(new ApiError(429, "busy", 2)), { kind: "temporary", why: "busy", retryAfter: 2 });
-  assert.deepEqual(saveFailure(new ApiError(409, "page_changed", null, { error: "page_changed", bodyRev: 7 })), { kind: "conflict", bodyRev: 7 });
+  const X = "00000000-0000-4000-8000-00000000000a";
+  assert.deepEqual(saveFailure(new ApiError(409, "page_changed", null, { error: "page_changed", bodyRev: 7, secrets: [X.toUpperCase()] })), { kind: "conflict", bodyRev: 7, secrets: [X] });
+  // Without the stored secrets' IDs, or with more than a page holds, a conflict is no answer the editor can build on
+  // (docs/design/m4-audiences.md, section 5.9).
+  for (const detail of [{ bodyRev: 7 }, { bodyRev: 7, secrets: ["not an id"] }, { bodyRev: 7, secrets: Array.from({ length: 101 }, () => X) }, { bodyRev: -1, secrets: [] }]) {
+    assert.equal(saveFailure(new ApiError(409, "page_changed", null, { error: "page_changed", ...detail })).kind, "refused", JSON.stringify(detail).slice(0, 40));
+  }
   assert.deepEqual(saveFailure(new ApiError(401, "no_session", null)), { kind: "signed_out" });
   for (const [status, code] of [
     [409, "page_in_trash"],

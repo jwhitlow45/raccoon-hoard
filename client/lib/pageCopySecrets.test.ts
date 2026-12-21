@@ -1,15 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { BodyJson } from "#shared/editor/check.ts";
-import { SaveBodyRequest } from "#shared/editor/save.ts";
+import { DELETED_MAX, SaveBodyRequest } from "#shared/editor/save.ts";
 import { secretIds } from "#shared/editor/secrets.ts";
 import { SAVE_EVERY_MS, type SaveRequest } from "./autosave.ts";
-import { copyKey, DeviceStore, parseRecord, type CopyRecord, type Edits, type Guard } from "./deviceStore.ts";
+import { DeviceStore, parseRecord } from "./deviceStore.ts";
 import { MemoryStorage, QueueLock, testMark } from "./deviceTesting.ts";
-import { EpochKeeper } from "./epoch.ts";
 import { PageCopy } from "./pageCopy.ts";
 import { SecretDeletes } from "./secretDeletes.ts";
-import { docOf, secretId, Server, Tab } from "./secretDeletesTesting.ts";
+import { closePage, Device, docOf, secretId, Server, Tab, type KeptText } from "./secretDeletesTesting.ts";
 
 /*
  * A page's copy and its secrets (docs/design/m4-audiences.md, section 5.7):
@@ -17,9 +16,11 @@ import { docOf, secretId, Server, Tab } from "./secretDeletesTesting.ts";
  * loses it (D-261206-42), and the copy keeps the secrets **Delete secret**
  * deleted beside its body and its pending save, so a reload or the
  * background sender still deletes them (section 5.9). A save names at most
- * the page's 100 and the copy keeps at most 200, however the DM adds and
- * deletes secrets while a save is out or offline, and the copy goes on
- * keeping later edits (M4C2-ASTRA-03).
+ * 200, the page's stored secrets and those of the one save out, and so
+ * does the copy, however the DM adds and deletes secrets while a save is
+ * out or offline, and the copy goes on keeping later edits (M4C2-ASTRA-03).
+ * Each of the review's reproductions ends with every secret the DM deleted
+ * gone from the server (M4C2-ASTRA-04, M4C2-ASTRA-05).
  */
 
 const BREE = "6f1c1d8e-8a43-4a8e-9a55-0e8e8a7d6c01";
@@ -53,7 +54,7 @@ function copyOf(dm: boolean, deletes: SecretDeletes): PageCopy<string> {
 
 test("a DM page's copy is marked, and its body since keeps the secrets it deleted", () => {
   const deletes = new SecretDeletes();
-  deletes.start(asBody(S1), asBody(S1));
+  deletes.start({ rev: 1, ids: [S1] }, asBody(S1));
   const copy = copyOf(true, deletes);
   deletes.add(S1);
   copy.edited("");
@@ -75,7 +76,7 @@ test("an only-me page's copy has no mark, and a body that deletes nothing names 
 test("past 100 secrets added and deleted offline, a save and the device's copy stay valid, and only the stored secret is named", () => {
   const deletes = new SecretDeletes();
   // The page was read holding S1.
-  deletes.start(asBody(S1), asBody(S1));
+  deletes.start({ rev: 1, ids: [S1] }, asBody(S1));
   const copy = copyOf(true, deletes);
   for (let i = 0; i < 101; i++) {
     const id = secretId(i);
@@ -91,25 +92,8 @@ test("past 100 secrets added and deleted offline, a save and the device's copy s
   assert.notEqual(parseRecord(JSON.stringify({ v: 1, holder: "t", edits: copy.edits() })), null, "the device's copy reads back");
 });
 
-/** A device signed in as Bree, whose tabs each take the page's copy with a token of their own. */
-async function device(): Promise<{ store: DeviceStore; record: () => CopyRecord | null; take: (token: string) => Promise<{ guard: Guard; edits: Edits | null }> }> {
-  const storage = new MemoryStorage();
-  const store = new DeviceStore({ storage: () => storage, lock: new QueueLock().lock, mark: testMark });
-  const epochs = new EpochKeeper({ store, post: () => undefined });
-  assert.equal(await epochs.adopt(epochs.ticket(), BREE, SESSION), "adopted");
-  return {
-    store,
-    record: () => parseRecord(storage.items.get(copyKey(BREE, PAGE)) ?? null),
-    take: async (token) => {
-      const guard: Guard = { account: BREE, page: PAGE, epoch: epochs.mine() ?? "", token };
-      const claimed = await store.claim(guard);
-      assert.equal(claimed.kind, "ok");
-      return { guard, edits: claimed.kind === "ok" ? claimed.edits : null };
-    },
-  };
-}
 
-/** A save the route takes: at most 100 deletions, none of them a secret its own document holds. */
+/** A save the route takes: at most 200 deletions, none of them a secret its own document holds. */
 function valid(req: SaveRequest | null): SaveRequest {
   assert.ok(req !== null, "a save is due");
   assert.equal(SaveBodyRequest.safeParse(req).success, true, `a save of ${req.deleted?.length ?? 0} deletions is one the route takes`);
@@ -118,30 +102,46 @@ function valid(req: SaveRequest | null): SaveRequest {
   return req;
 }
 
-/** Writes the copy, which the device must keep, then an edit after it, which the copy must keep too. */
-async function keepsLaterEdits(tab: Tab, record: () => CopyRecord | null, now: number): Promise<void> {
-  assert.equal(await tab.copy.flush(), "ok", "the device keeps the copy");
-  assert.notEqual(record(), null, "and parseRecord() reads it back");
-  tab.edit({ ...tab.doc, text: `edited at ${now}` }, now);
-  assert.equal(await tab.copy.flush(), "ok");
-  assert.equal(docOf(record()?.edits?.body).text, `edited at ${now}`, "the copy keeps the edit made after");
-}
-
-/**
- * The first reproduction of M4C2-ASTRA-03: a page read with 51 stored
- * secrets, each deleted, a save of 50 new ones in their place, and those
- * deleted while it is out. The tests then store the save, refuse it, or
- * store it with its answer lost before another device's save, so its next
- * try meets a conflict that cannot tell whether it was stored.
- */
-async function replacedWhileOut(): Promise<{ tab: Tab; server: Server; stored: string[]; replacements: string[]; sent: SaveRequest; now: number }> {
-  const { store, record, take } = await device();
+/** A device signed in as Bree, the page's server holding `count` secrets, and a tab on the page, which `open()` opens again. */
+async function page(count: number) {
+  const device = new Device();
+  await device.adopt();
   const server = new Server();
   let n = 0;
   const ids = () => secretId(++n);
-  server.secrets = Array.from({ length: 51 }, ids);
+  server.secrets = Array.from({ length: count }, ids);
+  const open = async (kept: KeptText | null = null): Promise<Tab> => {
+    const taken = await device.take();
+    return new Tab({ read: server.read(), copy: kept === null ? taken.edits : null, kept, ids, store: device.store, guard: taken.guard });
+  };
+  return { device, server, ids, open, tab: await open() };
+}
+
+/** Writes the copy, which the device must keep and read back within 200 deletions, then an edit after it, which the copy must keep too. */
+async function keepsLaterEdits(tab: Tab, device: Device, now: number): Promise<void> {
+  assert.equal(await tab.copy.flush(), "ok", "the device keeps the copy");
+  assert.ok(device.readsBack() && device.record() !== null, "and parseRecord() reads it back");
+  assert.ok((device.record()?.deleted?.length ?? 0) <= DELETED_MAX);
+  tab.edit({ ...tab.doc, text: `edited at ${now}` }, now);
+  assert.equal(await tab.copy.flush(), "ok");
+  assert.equal(docOf(device.record()?.body).text, `edited at ${now}`, "the copy keeps the edit made after");
+}
+
+/** Every secret the DM deleted is gone from the server, and the device's copy reads back. */
+function allGone(server: Server, deleted: readonly string[], device: Device): void {
+  for (const id of deleted) assert.ok(!server.secrets.includes(id), `${id} the DM deleted is still stored`);
+  assert.ok(device.readsBack());
+}
+
+/**
+ * The first reproduction of M4C2-ASTRA-03, which M4C2-ASTRA-04 builds on:
+ * a page read with 51 stored secrets, each deleted, a save of 50 new ones
+ * in their place, and those deleted while it is out.
+ */
+async function replacedWhileOut() {
+  const made = await page(51);
+  const { tab, server, ids, device } = made;
   const stored = [...server.secrets];
-  const tab = new Tab({ read: server.read(), copy: null, ids, store, guard: (await take("t1")).guard });
   let now = 0;
   for (const id of stored) tab.remove(id, ++now);
   const replacements = Array.from({ length: 50 }, ids);
@@ -150,92 +150,247 @@ async function replacedWhileOut(): Promise<{ tab: Tab; server: Server; stored: s
   const sent = valid(tab.take(now));
   assert.deepEqual(sent.deleted, stored, "the save names the stored secrets it deletes");
   for (const id of replacements) tab.remove(id, ++now);
-  await keepsLaterEdits(tab, record, ++now);
-  const kept = record()?.edits;
+  await keepsLaterEdits(tab, device, ++now);
+  const kept = device.record();
   assert.equal(kept?.deleted?.length, 101, "the copy keeps the 51 stored and the 50 the save out carries");
   assert.deepEqual(kept?.pending?.deleted, stored, "beside its pending save, whose own names the 51");
-  return { tab, server, stored, replacements, sent, now };
+  return { ...made, stored, replacements, all: [...stored, ...replacements], sent, now };
 }
 
 test("51 stored secrets deleted and 50 sent in their place, then deleted while that save is out: once it is stored, the next save names the 50", async () => {
-  const { tab, server, replacements, sent, now } = await replacedWhileOut();
+  const { tab, server, device, replacements, all, sent, now } = await replacedWhileOut();
   tab.answer(sent, server.apply(sent), now);
   const next = valid(tab.take(now + SAVE_EVERY_MS));
   assert.deepEqual(next.deleted, replacements);
   tab.answer(next, server.apply(next), now + SAVE_EVERY_MS);
-  assert.deepEqual(server.secrets, []);
+  allGone(server, all, device);
   assert.equal(tab.auto.settled(), true);
 });
 
-test("the same save refused stored nothing: the next save names the 51 stored, and the 50 that never reached the server are dropped", async () => {
-  const { tab, server, stored, sent, now } = await replacedWhileOut();
+test("the same save refused past the revision check stored nothing: the next save names the 51 stored, and the 50 that never reached the server are dropped", async () => {
+  const { tab, server, device, stored, all, sent, now } = await replacedWhileOut();
   tab.answer(sent, server.refuse(sent), now);
   assert.equal(tab.auto.halted()?.kind, "refused");
   // An edit clears a refusal it may fix, and the body goes again.
   tab.edit({ ...tab.doc, text: "smaller" }, now + 1);
   const next = valid(tab.take(now + 1 + SAVE_EVERY_MS));
   assert.deepEqual(next.deleted, stored);
-  assert.deepEqual(tab.deletes.pending(), stored);
+  assert.deepEqual(tab.deletes.kept(), stored);
   tab.answer(next, server.apply(next), now + 1 + SAVE_EVERY_MS);
-  assert.deepEqual(server.secrets, []);
+  allGone(server, all, device);
   assert.equal(tab.auto.settled(), true);
 });
 
-test("the same save stored with its answer lost, then a conflict once another device saved: either may be stored, so Keep my version names 100 of the 101, then the last", async () => {
-  const { tab, server, stored, replacements, sent, now } = await replacedWhileOut();
+for (const firstTry of ["stored", "lost"] as const) {
+  test(`the same save, its answer lost (first try ${firstTry}), then a conflict once another device saved: the conflict names what the server stores, Keep my version names all of it in one save, and closed before that save's answer nothing is owed (M4C2-ASTRA-04, first path)`, async () => {
+    const { tab, server, device, all, sent, now } = await replacedWhileOut();
+    if (firstTry === "stored") server.apply(sent);
+    tab.answer(sent, { kind: "temporary", why: "network", retryAfter: null }, now);
+    // Another DM's save of the page's text lands before this one goes again.
+    server.rev += 1;
+    server.lastSave = null;
+    const again = tab.take(now + 60_000);
+    assert.equal(again?.saveId, sent.saveId, "the save goes again unchanged");
+    const conflict = server.apply(sent);
+    assert.equal(conflict.kind, "conflict");
+    tab.answer(sent, conflict, now + 60_000);
+    assert.deepEqual(tab.deletes.stored().ids, [...server.secrets].sort(), "the stored set is the server's own");
+    tab.keepMine(now + 60_001);
+    const mine = valid(tab.take(now + 60_001));
+    assert.deepEqual(mine.deleted, [...server.secrets].sort(), "every deletion the page stores, the 50 or the 51");
+    // The page closes before that save is answered: its document is the editor's, so nothing goes behind it.
+    assert.equal(closePage(tab, server, mine, "stored", "stored", now + 60_002), true, "the close says saved");
+    allGone(server, all, device);
+    await tab.copy.close();
+    assert.equal(device.record(), null, "the copy goes: nothing is left");
+  });
+}
+
+for (const first of ["refused", "stored", "lostAfter"] as const) {
+  test(`the same page closed with the save out ${first} and the DM's last edits behind it: the save behind names all 101, and every deletion reaches the server (M4C2-ASTRA-04, second path, B2-FABLE-14)`, async () => {
+    const { tab, server, device, ids, open, all, sent, now } = await replacedWhileOut();
+    const follower: SaveRequest[] = [];
+    const saved = closePage(tab, server, sent, first, "stored", now + 1, (req, follows) => {
+      valid(req);
+      if (follows) follower.push(req);
+    });
+    if (first === "lostAfter") {
+      // Held behind a save with no answer: the copy keeps the save out first, then the edits behind it.
+      assert.equal(follower.length, 0);
+      assert.equal(saved, false);
+    } else {
+      assert.deepEqual(follower[0]?.deleted, [...all].sort(), "whichever way the save out went");
+      assert.equal(saved, true);
+    }
+    await tab.copy.close();
+    if (first === "lostAfter") {
+      // The page's next opening takes the copy up: the save out goes again and is answered by its save ID, then the
+      // edits behind it name the 50 it stored.
+      const next = await open();
+      const resent = valid(next.take(now + SAVE_EVERY_MS));
+      assert.equal(resent.saveId, sent.saveId);
+      next.answer(resent, server.apply(resent), now + SAVE_EVERY_MS);
+      const last = valid(next.take(now + 2 * SAVE_EVERY_MS));
+      next.answer(last, server.apply(last), now + 2 * SAVE_EVERY_MS);
+      assert.equal(next.auto.settled(), true);
+      void ids;
+    }
+    allGone(server, all, device);
+  });
+}
+
+test("a copy left by a close whose save out had no answer, recovered in the background: the save goes again, then the edits behind it with their deletions, and the copy goes (M4C2-ASTRA-04, third path)", async () => {
+  const { tab, server, device, ids, all, sent, now } = await replacedWhileOut();
+  // The server stored the save out, and the answer was lost: the store holds the edits behind it.
+  assert.equal(closePage(tab, server, sent, "lostAfter", "stored", now + 1), false);
+  await tab.copy.close();
+  const kept = device.record();
+  assert.ok(kept?.pending !== null && kept?.body !== null && (kept?.deleted?.length ?? 0) <= DELETED_MAX);
+  await device.send(server, ids, valid);
+  allGone(server, all, device);
+  assert.equal(device.record(), null, "nothing is left");
+});
+
+for (const firstTry of ["stored", "lost"] as const) {
+  test(`deleting 51 stored, sending 50 in their place with the answer lost (first try ${firstTry}), a conflict, deleting what the server stores, sending 100 new and deleting them while that save is out keeps every deletion within 200, and each reaches the server, live and through the copy (M4C2-ASTRA-05)`, async () => {
+    for (const recover of ["live", "copy", "background"] as const) {
+      const { tab, server, device, ids, open, all, sent, now } = await replacedWhileOut();
+      let at = now;
+      if (firstTry === "stored") server.apply(sent);
+      tab.answer(sent, { kind: "temporary", why: "network", retryAfter: null }, ++at);
+      server.rev += 1;
+      server.lastSave = null;
+      tab.take((at += 60_000));
+      tab.answer(sent, server.apply(sent), at);
+      tab.keepMine(++at);
+      // Whatever the server stores of the 101, the editor no longer shows, and 100 new go in a save from the newer revision.
+      const fresh = Array.from({ length: 100 }, ids);
+      for (const id of fresh) assert.equal(tab.add(id, ++at), true);
+      const second = valid(tab.take((at += SAVE_EVERY_MS)));
+      assert.deepEqual(second.deleted, [...server.secrets].sort());
+      for (const id of fresh) tab.remove(id, ++at);
+      await keepsLaterEdits(tab, device, ++at);
+      assert.ok((device.record()?.deleted?.length ?? 0) <= DELETED_MAX, `${recover}: the copy's list keeps within 200`);
+      assert.equal(tab.deletes.kept().length, server.secrets.length + 100, `${recover}: none is cut`);
+      const deleted = [...all, ...fresh];
+      if (recover === "live") {
+        tab.answer(second, server.apply(second), ++at);
+        const last = valid(tab.take((at += SAVE_EVERY_MS)));
+        assert.deepEqual(last.deleted, fresh);
+        tab.answer(last, server.apply(last), at);
+        assert.equal(tab.auto.settled(), true);
+      } else {
+        // The tab goes with the second save stored and its answer lost, and the copy is recovered.
+        server.apply(second);
+        await tab.copy.close();
+        if (recover === "background") await device.send(server, ids, valid);
+        else {
+          const next = await open();
+          for (let i = 0; i < 3 && !next.auto.settled(); i++) {
+            const req = valid(next.take((at += SAVE_EVERY_MS)));
+            next.answer(req, server.apply(req), at);
+          }
+          assert.equal(next.auto.settled(), true);
+        }
+      }
+      for (const id of deleted) assert.ok(!server.secrets.includes(id), `${recover}: ${id} the DM deleted is still stored`);
+      assert.ok(device.readsBack());
+    }
+  });
+}
+
+test("on a device that keeps no copy, a close refused before the revision check leaves the text and its deletions kept in the tab, and the page's next editor names them from its own read (B2-FABLE-16, M4C2-SEC-07)", async () => {
+  const { tab, server, device, open, all, sent, now } = await replacedWhileOut();
+  // The page went to the trash meanwhile: the save out is refused, which proves nothing of a lost first try, and the
+  // edits behind it are held.
   server.apply(sent);
-  tab.answer(sent, { kind: "temporary", why: "network", retryAfter: null }, now);
-  // Another DM's save of the page's text lands before this one goes again.
-  server.rev += 1;
   server.lastSave = null;
-  const again = tab.take(now + 60_000);
-  assert.equal(again?.saveId, sent.saveId, "the save goes again unchanged");
-  tab.answer(sent, server.apply(sent), now + 60_000);
-  assert.equal(tab.auto.halted()?.kind, "conflict");
-  tab.auto.keepMine(now + 60_001);
-  const first = valid(tab.take(now + 60_001));
-  assert.equal(first.deleted?.length, 100);
-  const left = [...stored, ...replacements].sort().slice(100);
-  assert.deepEqual(tab.copy.edits()?.body, null, "the save out carries the editor's document");
-  assert.ok(left.every((id) => tab.copy.edits()?.deleted?.includes(id)), "and the copy keeps beside it the deletion it could not name");
-  tab.answer(first, server.apply(first), now + 60_001);
-  const last = valid(tab.take(now + 60_002));
-  assert.deepEqual(last.deleted, left, "the one left goes in the save after, though the body is the one stored");
-  tab.answer(last, server.apply(last), now + 60_002);
-  assert.deepEqual(server.secrets, []);
-  assert.equal(tab.auto.settled(), true);
+  server.rev += 1;
+  const saved = closePage(tab, server, sent, "trashed", "stored", now + 1);
+  assert.equal(saved, false);
+  const kept = tab.kept();
+  assert.equal(kept.deleted.length, 101);
+  // The page is restored. No copy is on the device, so the next editor opens on the kept text, its stored secrets from
+  // the page's read, never from that text.
+  device.storage.items.clear();
+  await device.adopt();
+  const next = await open(kept);
+  assert.deepEqual(next.deletes.stored(), { rev: server.rev, ids: [...server.secrets].sort() });
+  let at = now + 1;
+  for (let i = 0; i < 4 && !next.auto.settled(); i++) {
+    const req = valid(next.take((at += SAVE_EVERY_MS)));
+    const outcome = server.apply(req);
+    next.answer(req, outcome, at);
+    if (outcome.kind === "conflict") next.keepMine(at);
+  }
+  assert.equal(next.auto.settled(), true);
+  allGone(server, all, device);
 });
 
-test("an unsent copy of 51 stored secrets taken up, each deleted and 50 added in their place, then taken up again and the 50 deleted: only the 51 are named", async () => {
-  const { store, record, take } = await device();
-  const server = new Server();
-  let n = 0;
-  const ids = () => secretId(++n);
-  server.secrets = Array.from({ length: 51 }, ids);
-  const stored = [...server.secrets];
-  let now = 0;
-  // A tab writes text it could not send: its copy holds the page's 51 secrets.
-  const first = new Tab({ read: server.read(), copy: null, ids, store, guard: (await take("t1")).guard });
-  first.edit({ ...first.doc, text: "offline" }, ++now);
-  assert.equal(await first.copy.flush(), "ok");
-  assert.equal(secretIds(record()?.edits?.body).length, 51);
-  // The next opening takes it up, deletes the 51 and adds 50 in their place, and sends nothing.
-  const taken = await take("t2");
-  const second = new Tab({ read: server.read(), copy: taken.edits, ids, store, guard: taken.guard });
-  for (const id of stored) second.remove(id, ++now);
-  const replacements = Array.from({ length: 50 }, ids);
-  for (const id of replacements) assert.equal(second.add(id, ++now), true);
-  assert.equal(await second.copy.flush(), "ok");
-  assert.deepEqual(record()?.edits?.deleted, stored);
-  // The opening after takes that copy up and deletes the 50, which no save carried.
-  const again = await take("t3");
-  const third = new Tab({ read: server.read(), copy: again.edits, ids, store, guard: again.guard });
-  for (const id of replacements) third.remove(id, ++now);
-  await keepsLaterEdits(third, record, ++now);
-  assert.deepEqual(record()?.edits?.deleted, stored, "the copy keeps the 51 stored alone");
-  const req = valid(third.take(now + SAVE_EVERY_MS));
-  assert.deepEqual(req.deleted, stored);
-  third.answer(req, server.apply(req), now + SAVE_EVERY_MS);
-  assert.deepEqual(server.secrets, []);
-  assert.equal(third.auto.settled(), true);
+test("a secret only a save whose answer was lost carried, deleted once a resend of it was refused before the route, reaches the server when the page opens again, from the copy or after the background sender (B2-FABLE-13)", async () => {
+  for (const recover of ["copy", "background"] as const) {
+    const { tab, server, device, ids, open } = await page(1);
+    const N = ids();
+    assert.equal(tab.add(N, 1), true);
+    const sent = valid(tab.take(SAVE_EVERY_MS));
+    server.apply(sent);
+    tab.answer(sent, { kind: "temporary", why: "network", retryAfter: null }, SAVE_EVERY_MS);
+    const again = valid(tab.take(SAVE_EVERY_MS + 60_000));
+    assert.equal(again.saveId, sent.saveId);
+    tab.answer(again, { kind: "refused", code: "status_403", detail: {} }, SAVE_EVERY_MS + 60_000);
+    // Autosave waits for a read, and the editor still takes typing: Delete secret goes on N, which the server stores.
+    tab.remove(N, SAVE_EVERY_MS + 60_001);
+    assert.equal(tab.take(SAVE_EVERY_MS + 120_000), null, `${recover}: no save goes before a read`);
+    assert.equal(await tab.copy.flush(), "ok");
+    assert.deepEqual(device.record()?.deleted, [N], `${recover}: the copy keeps the deletion`);
+    await tab.copy.close();
+    if (recover === "background") await device.send(server, ids, valid);
+    const next = await open();
+    let at = 200_000;
+    for (let i = 0; i < 5; i++) {
+      if (next.auto.halted()?.kind === "conflict") next.keepMine(++at);
+      const req = next.take((at += 60_000));
+      if (req === null) break;
+      next.answer(valid(req), server.apply(req), at);
+    }
+    assert.deepEqual(server.secrets, [secretId(1)], `${recover}: N is deleted`);
+  }
+});
+
+test("text kept after a stop, taken up by an editor whose read is older than the text's base, still names the deletion it kept, by the stored secrets it was kept against, never by its own document, live and through the copy, whose body is the one stored (M4C2-SEC-07, B2-FABLE-16)", async () => {
+  for (const recover of ["live", "background"] as const) {
+    const { tab, server, device, ids } = await page(0);
+    const staleRead = server.read();
+    // The DM adds a secret, which a save stores, then deletes it, and that save is refused before the revision check.
+    const Y = ids();
+    tab.add(Y, 1);
+    const first = valid(tab.take(SAVE_EVERY_MS));
+    tab.answer(first, server.apply(first), SAVE_EVERY_MS);
+    tab.remove(Y, SAVE_EVERY_MS + 1);
+    const second = valid(tab.take(3 * SAVE_EVERY_MS));
+    assert.deepEqual(second.deleted, [Y]);
+    assert.equal(closePage(tab, server, second, "trashed", "stored", 3 * SAVE_EVERY_MS), false);
+    const kept = tab.kept();
+    assert.deepEqual([kept.deleted, kept.stored], [[Y], { rev: 1, ids: [Y] }]);
+    // The page reopens in the same browser tab from a read made before that first save was stored, whose body is the
+    // kept text's: only the deletion is unsaved, and the copy keeps it with a body to send.
+    device.storage.items.clear();
+    await device.adopt();
+    const taken = await device.take();
+    const next = new Tab({ read: staleRead, copy: null, kept, ids, store: device.store, guard: taken.guard });
+    assert.deepEqual(next.deletes.stored(), { rev: 1, ids: [Y] });
+    assert.equal(await next.copy.flush(), "ok");
+    const copy = device.record();
+    assert.deepEqual([copy?.ackRev, copy?.body === null ? null : secretIds(copy?.body), copy?.deleted], [1, [], [Y]], recover);
+    if (recover === "background") {
+      // The tab goes before any save: the background sender sends the copy's body with its deletion.
+      await next.copy.close();
+      await device.send(server, ids, valid);
+    } else {
+      const req = valid(next.take(5 * SAVE_EVERY_MS));
+      assert.deepEqual(req.deleted, [Y]);
+      next.answer(req, server.apply(req), 5 * SAVE_EVERY_MS);
+    }
+    assert.deepEqual(server.secrets, [], recover);
+  }
 });

@@ -1999,6 +1999,10 @@ export async function sweep(
     const hidden = hiddenLinks[i % hiddenLinks.length] ?? madeUp;
     await run.call("POST /api/campaigns/:id/pages/:pageId/body", `/api/campaigns/${C}/pages/${id}/body`, writer(), save(hidden));
     await run.call("POST /api/campaigns/:id/pages/:pageId/body", `/api/campaigns/${C}/pages/${id}/body`, writer(), save(linkTo));
+    // Once more from the revision read before those two, as a tab that missed them sends: a writer whose save stored
+    // meets 409 page_changed, with the IDs of the secrets they read at the page's revision (docs/design/m4-audiences.md,
+    // section 5.9), alike in both twins, and anyone else the refusal they met before.
+    await run.call("POST /api/campaigns/:id/pages/:pageId/body", `/api/campaigns/${C}/pages/${id}/body`, writer(), save(linkTo));
     // A save with a new secret of its own that names in `deleted` every secret either twin holds, those the viewer cannot
     // read included (docs/design/m4-audiences.md, section 5.9): a page's save reads only its own secrets, so the answer is
     // the same whatever the twin holds. Every eighth page alone, from the revision read again, so it is no conflict.

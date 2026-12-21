@@ -321,7 +321,7 @@ test("a final body save in conflict sends no copy: the page stays open with the 
   const { store: s } = store({
     saveBody: () => {
       conflicts += 1;
-      return Promise.reject(new ApiError(409, "page_changed", null, { bodyRev: 2 }));
+      return Promise.reject(new ApiError(409, "page_changed", null, { bodyRev: 2, secrets: [] }));
     },
   });
   await tick();

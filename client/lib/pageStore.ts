@@ -6,7 +6,8 @@ import { RETRY_LATER_MS, RETRY_STEPS_MS, type SaveRequest } from "./autosave.ts"
 import { device, useWaitingNames } from "./device.ts";
 import { dmAnswer, fenceNow, forgetCopies, forgetDmCopies, stands, type Fence } from "./fence.ts";
 import { CopyEnded, heldNameOf, initialPage, movedOn, nextToSend, reducePage, requestOf, shownPage, supersededBy, TITLE, type Superseded, type Membership, type Op, type Outcome, type PageEvent, type PageState } from "./pageState.ts";
-import { saveFailure } from "./saveOutcome.ts";
+import { provesNothing, saveFailure } from "./saveOutcome.ts";
+import type { StoredRead } from "./secretDeletes.ts";
 import { linkCalls, type LinkCalls } from "./linkCalls.ts";
 import { screenSession, type ScreenSession } from "./pageSession.ts";
 import { held, onPreviewChange, onReleased, viewerRead } from "./preview.ts";
@@ -124,6 +125,9 @@ export class PageStore {
   readonly #typeWaiters = new Map<number, (changed: boolean) => void>();
   /** Whether the store before this one still has writes to send. */
   #waiting = false;
+  /** The page's stored secrets as the newest read made for a DM with no preview gave them, and who hears each. */
+  #dmRead: StoredRead | null = null;
+  readonly #dmReadListeners = new Set<(read: StoredRead) => void>();
   /** The editor's reads, by op ID, told the page as it shows once the read answers, or null. */
   readonly #readWaiters = new Map<number, Array<(page: Page | null) => void>>();
   /** The editor's body saves, by the number each call took. */
@@ -354,6 +358,30 @@ export class PageStore {
       // A page that cannot be written queues nothing, and this refuses at once.
       this.#settleWaiters();
     });
+  }
+
+  /**
+   * A read of the page answered for a DM, sent with no preview header: its
+   * revision and the IDs of the secrets it stores, the one source of the
+   * editor's stored secrets beside its saves' answers
+   * (client/lib/secretDeletes.ts, docs/design/m4-audiences.md, section 5.9).
+   * A read older than one heard already changes nothing.
+   */
+  heardDmRead(read: StoredRead): void {
+    if (this.#dmRead !== null && read.rev < this.#dmRead.rev) return;
+    this.#dmRead = read;
+    for (const listener of [...this.#dmReadListeners]) listener(read);
+  }
+
+  /** The newest read heard by `heardDmRead()`, or null. */
+  dmRead(): StoredRead | null {
+    return this.#dmRead;
+  }
+
+  /** Calls `heard` with each read `heardDmRead()` takes. Answers how to stop. */
+  onDmRead(heard: (read: StoredRead) => void): () => void {
+    this.#dmReadListeners.add(heard);
+    return () => this.#dmReadListeners.delete(heard);
   }
 
   /** Reads the page in its turn, for the editor's **Edit here** and **Use the newer page**: the page as it shows once the read answers, or null. */
@@ -665,8 +693,13 @@ export class PageStore {
       return;
     }
     // A body save that met no answer, while the copy keeps it, leaves the saves handed over behind it in the copy too:
-    // sent now from its old base they would conflict with it if it was stored, and the copy resends it first.
-    if (op.kind === "body" && "error" in outcome && this.#state.keeps && saveFailure(outcome.error).kind === "temporary") this.#holdFollowers(op.req.saveId);
+    // sent now from its old base they would conflict with it if it was stored, and the copy resends it first. One met
+    // by a refusal that leaves open whether a try of it was stored leaves them too, copy or not: nothing goes until
+    // an editor reads the page again and knows what it stores (docs/design/m4-audiences.md, section 5.9).
+    if (op.kind === "body" && "error" in outcome) {
+      const failed = saveFailure(outcome.error);
+      if ((this.#state.keeps && failed.kind === "temporary") || provesNothing(failed)) this.#holdFollowers(op.req.saveId);
+    }
     const heldBefore = this.#state.held.length;
     this.#step({ type: "answer", id: op.id, outcome });
     // A copy's properties held for the connection, or queued again after another device changed the Other names they
@@ -704,6 +737,19 @@ export class PageStore {
 }
 
 /** A page's store's key among the closed ones: the sign-in, the campaign and the page. */
+/**
+ * The stored secrets a page read tells the editor (client/lib/secretDeletes.ts,
+ * docs/design/m4-audiences.md, section 5.9): only a read made for a DM, sent
+ * with no preview header, at a revision, says which secrets the page
+ * stores, as a DM reads every one. A previewed read is the viewer's, and
+ * leaves out the secrets they do not read, so it tells nothing
+ * (M4C2-SEC-07).
+ */
+export function dmReadOf(page: Page, previewed: boolean): StoredRead | null {
+  if (previewed || !dmAnswer(page) || page.bodyRev === null) return null;
+  return { rev: page.bodyRev, ids: (page.secrets ?? []).map((secret) => secret.id) };
+}
+
 export function storeKey(campaignId: string, pageId: string): string {
   return `${sessionGeneration()}:${campaignId}:${pageId}`;
 }
@@ -906,6 +952,8 @@ export function usePageStore(campaignId: string, pageId: string, membership: Mem
           // go, as the campaign's read takes them (docs/design/m4-audiences.md, section 5.7, D-261206-42). A previewed one
           // is the viewer's, and changes nothing on the device (OPUS-27).
           if (!previewed && !dmAnswer(page)) forgetDmCopies(campaignId, fence);
+          const stored = dmReadOf(page, previewed);
+          if (stored !== null) made.heardDmRead(stored);
           return page;
         },
         (err: unknown) => {

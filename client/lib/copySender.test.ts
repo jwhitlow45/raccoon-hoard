@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { BodyJson } from "#shared/editor/check.ts";
-import { secretIds } from "#shared/editor/secrets.ts";
+import { secretIds, spliceDocument } from "#shared/editor/secrets.ts";
 import type { Page } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
 import type { SaveRequest } from "./autosave.ts";
@@ -71,7 +71,9 @@ class Server {
     if (this.offline) throw new ApiError(0, "network", null);
     const p = this.pages.get(id);
     if (!p) throw new ApiError(404, "not_found", null);
-    return { id, type: "place", title: p.title, audience: this.dm ? { kind: "party", readers: [] } : { kind: "party" }, fields: p.names.length === 0 ? {} : { other_names: [...p.names] }, body: body(p.body), bodyRev: p.canEdit ? p.rev : null, links: {}, updatedAt: "", canEdit: p.canEdit, trashed: false, trash: null, images: [], cover: null, secrets: p.secrets.map((s) => ({ id: s, at: 0, body: { type: "doc", content: [{ type: "paragraph" }] }, updatedAt: "" })) };
+    // Spliced as the client's read gives it (client/lib/api.ts), each secret after the page's one block.
+    const secrets = p.secrets.map((s) => ({ id: s, at: 1, body: { type: "doc" as const, content: [{ type: "paragraph" }] }, updatedAt: "" }));
+    return { id, type: "place", title: p.title, audience: this.dm ? { kind: "party", readers: [] } : { kind: "party" }, fields: p.names.length === 0 ? {} : { other_names: [...p.names] }, body: spliceDocument(body(p.body), secrets), bodyRev: p.canEdit ? p.rev : null, links: {}, updatedAt: "", canEdit: p.canEdit, trashed: false, trash: null, images: [], cover: null, secrets };
   }
 
   save(id: string, req: SaveRequest): { bodyRev: number } {
@@ -83,7 +85,7 @@ class Server {
     if (!p) throw new ApiError(404, "not_found", null);
     if (!p.canEdit) throw new ApiError(403, "read_only", null);
     if (p.lastSave === req.saveId && p.rev === req.baseRev + 1) return { bodyRev: p.rev };
-    if (p.rev !== req.baseRev) throw new ApiError(409, "page_changed", null, { bodyRev: p.rev });
+    if (p.rev !== req.baseRev) throw new ApiError(409, "page_changed", null, { bodyRev: p.rev, secrets: [...p.secrets].sort() });
     if (this.refuseAlways !== null) throw new ApiError(400, "link_refused", null, { links: [this.refuseAlways] });
     if (this.spaceFull) throw new ApiError(409, "page_space", null, { max: 1, cap: "campaign" });
     const refused = Object.keys(req.newLinks).filter((h) => this.refused.has(h) && JSON.stringify(req.doc).includes(h));
@@ -927,18 +929,64 @@ test("a copy's deletions are named only for the secrets the page's read holds an
   assert.deepEqual(store.copies(BREE), []);
 });
 
-test("a copy whose pending save named 100 of its deletions keeps the rest beside its body once that save meets a conflict", async () => {
+const sid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const withSecrets = (text: string, ids: readonly string[]): BodyJson => ({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }, ...ids.map((s) => ({ type: "secret", attrs: { id: s }, content: [{ type: "paragraph" }] }))] });
+
+test("a copy whose pending save left a deletion unnamed, with no body since, sends a save that only deletes, of that save's document, once it is stored (M4C2-ASTRA-04)", async () => {
   const { store, epochs, server, sender } = setUp();
   await epochs.adopt(epochs.ticket(), BREE, S1);
-  server.add(P1, 2);
-  const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-  const deleted = Array.from({ length: 101 }, (_, i) => id(i));
-  const pending: SaveRequest = { baseRev: 1, saveId: SAVE_A, doc: body("first"), newLinks: {}, deleted: deleted.slice(0, 100) };
+  server.add(P1, 1);
+  // A copy an older build wrote: its pending save named 100 of the 101 deletions it kept, its body the one sent.
+  const deleted = Array.from({ length: 101 }, (_, i) => sid(i));
+  server.pages.get(P1)!.secrets = [...deleted, sid(500)];
+  const pending: SaveRequest = { baseRev: 1, saveId: SAVE_A, doc: withSecrets("first", [sid(500)]), newLinks: {}, deleted: deleted.slice(0, 100) };
   await keep(store, epochs, P1, edits({ ackRev: 1, pending, deleted, dm: true }));
   await sender.run();
+  assert.deepEqual(server.deleted, [deleted.slice(0, 100), [deleted[100]]]);
+  assert.match(server.sent.at(-1) ?? "", new RegExp(`^save ${P1} 2 first `), "from the revision the pending save was stored as, with its document");
+  assert.deepEqual(server.pages.get(P1)?.secrets, [sid(500)], "every deleted secret is gone, and the one the document holds stays");
+  assert.deepEqual(store.copies(BREE), []);
+});
+
+test("a copy that holds only deletions sends a save of the page as its own read gave it, the named secrets taken out, from that read's revision, and one whose secrets the page no longer stores goes", async () => {
+  const { store, epochs, server, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1, 4);
+  server.add(P2, 2);
+  const [X, Y, Z] = [sid(1), sid(2), sid(3)];
+  server.pages.get(P1)!.secrets = [X, Y];
+  server.pages.get(P1)!.body = "stored";
+  await keep(store, epochs, P1, edits({ at: 1, deleted: [X], dm: true }));
+  await keep(store, epochs, P2, edits({ at: 2, deleted: [Z], dm: true }));
+  await sender.run();
+  assert.deepEqual(server.deleted, [[X]], "nothing goes for a deletion the page does not store");
+  const sent = server.stored.get(P1);
+  assert.deepEqual(secretIds(sent), [Y], "the document holds the secret it keeps and never the one it names");
+  assert.equal(textOf(sent), "stored");
+  assert.deepEqual(server.pages.get(P1)?.secrets, [Y]);
+  assert.equal(server.pages.get(P1)?.rev, 5);
+  assert.deepEqual(store.copies(BREE), []);
+});
+
+test("a pending save refused with nothing proved leaves the copy waiting for its page, its deletions kept, and nothing more goes until a read (B2-FABLE-13)", async () => {
+  const { store, epochs, server, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  const [X, Y] = [sid(1), sid(2)];
+  server.pages.get(P1)!.secrets = [X];
+  // The campaign is archived between the read and the save, which the route answers before its revision check.
+  const tried: string[] = [];
+  server.save = (_page, req) => {
+    tried.push(req.saveId);
+    throw new ApiError(409, "campaign_archived", null);
+  };
+  const pending: SaveRequest = { baseRev: 0, saveId: SAVE_A, doc: withSecrets("first", [Y]), newLinks: {}, deleted: [X] };
+  await keep(store, epochs, P1, edits({ pending, body: withSecrets("first and more", []), deleted: [X, Y], dm: true }));
+  await sender.run();
+  assert.deepEqual(tried, [SAVE_A], "the pending save went, and the body since did not");
   assert.deepEqual(
     store.copies(BREE).map((c) => [c.edits.stuck, c.edits.pending, c.edits.deleted]),
-    [["conflict", null, deleted]],
+    [["archived", null, [X, Y]]],
   );
 });
 

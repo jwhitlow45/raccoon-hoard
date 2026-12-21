@@ -1,5 +1,6 @@
 import type { BodyJson } from "#shared/editor/check.ts";
 import type { Halt } from "./autosave.ts";
+import type { StoredRead } from "./secretDeletes.ts";
 import { onTakenOver, signInTakenOver } from "./pageSession.ts";
 import { onNewSignIn, sessionGeneration } from "./session.ts";
 
@@ -24,8 +25,15 @@ import { onNewSignIn, sessionGeneration } from "./session.ts";
  * text across reloads too.
  */
 
-/** What an editor left: its document, the revision that document builds on, and why it was not saved. */
-export type Kept = { doc: BodyJson; baseRev: number; halt: Halt };
+/**
+ * What an editor left: its document, the revision that document builds
+ * on, why it was not saved, and the secrets **Delete secret** deleted that
+ * the page may still store, with the stored secrets they were kept
+ * against, as the server's answers gave them, which the next editor names
+ * (client/lib/secretDeletes.ts, docs/design/m4-audiences.md, section 5.9),
+ * so a deletion outlives a device that keeps no copy.
+ */
+export type Kept = { doc: BodyJson; baseRev: number; halt: Halt; deleted?: readonly string[]; stored?: StoredRead };
 
 const kept = new Map<string, { signIn: number; entry: Kept }>();
 const listeners = new Map<string, Set<{ signIn: number; heard: (entry: Kept) => void }>>();

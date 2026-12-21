@@ -3,7 +3,7 @@ import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
 import { applyImages, IMAGE_USE_BYTES, planImages, STORED_COVER_BYTES, type ImagePlan } from "./images.ts";
 import { applyLinks, linksRefused, planLinks, refusedTargets, type LinkPlan, type LinkSource } from "./links.ts";
-import { WRITES_BY_ROLE } from "./project.ts";
+import { projectConflict, WRITES_BY_ROLE } from "./project.ts";
 import { storeBytes, type PageDeps } from "./pages.ts";
 import { buildAnchors, checkState, deleteSecrets, documentSources, ORDER_CHANGE_BYTES, planSecrets, storedSecrets, writeOrderChanges, writeSecrets, type Anchors, type SecretPlan } from "./secrets.ts";
 import { lockWriterRole, writerRole } from "./writer.ts";
@@ -102,8 +102,19 @@ function applied(page: SavedPage, save: BodySave): boolean {
  *
  * Each statement checks that it touched the row it expected. When the
  * update did not, it reads why in the same order, and any other revision
- * answers `409 page_changed` with the page's current one. Nothing has been
- * written by then, so a refusal rolls back nothing of this save.
+ * answers `409 page_changed` with the page's current one and the IDs of
+ * the secrets stored at it. Nothing has been written by then, so a
+ * refusal rolls back nothing of this save.
+ *
+ * Where a refusal stands says what it proves of a save sent again after a
+ * lost answer (docs/design/m4-audiences.md, section 5.9). The write
+ * right's `403` and `404` come before the applied check, and the archive
+ * and the trash after it, so another save stored since can hide that the
+ * first try was stored: those prove nothing. Every refusal of the state,
+ * the links, the images and the page's bytes comes after the revision is
+ * read as the save's base under the page's lock, and the revision only
+ * rises, so each proves the first try was not stored, as a refusal of the
+ * request itself does, which its first try met too.
  *
  * With secrets (docs/design/m4-audiences.md, section 5.9), once the page's
  * row is locked and its revision read as the save's base, so a stale save
@@ -167,7 +178,11 @@ export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, page
  * with an owner holds no secret, a secret the document holds cannot also
  * be in `deleted`, and the state the save leaves, its sent, kept and
  * deleted secrets together, must keep within the page's bounds. Each is a
- * refusal of the body, so it answers before anything is written.
+ * refusal of the body, so it answers before anything is written. An ID in
+ * `deleted` the page does not store is ignored, since `planSecrets()`
+ * deletes only stored rows `deleted` names: the editor names each deletion
+ * the page may store, as a save whose answer it has not heard may have
+ * left (client/lib/secretDeletes.ts).
  */
 async function planSave(tx: Queryable, campaignId: string, pageId: string, page: SavedPage, save: BodySave): Promise<SecretPlan> {
   const invalid = () => new HttpError(400, "invalid_body", { extra: { field: "doc" } });
@@ -235,14 +250,21 @@ async function grows(tx: Queryable, campaignId: string, pageId: string, doc: str
  * the page gone or unreadable, one the actor reads but does not write,
  * this same save applied meanwhile by a retry that raced it, which answers
  * as a success since the body is this save's, the page in the trash, then
- * another revision. A role change or an archive cannot land meanwhile,
- * since each waits for the shared lock this save holds.
+ * another revision, with the IDs of the secrets the actor reads at it
+ * (`projectConflict()`). A role change or an archive cannot land
+ * meanwhile, since each waits for the shared lock this save holds.
  */
 async function whyNotSaved(tx: Queryable, campaignId: string, pageId: string, save: BodySave): Promise<number> {
   const page = await writablePage(tx, campaignId, pageId);
   if (applied(page, save)) return page.bodyRev;
   if (page.trashed) throw new HttpError(409, "page_in_trash");
-  if (page.bodyRev !== save.baseRev) throw new HttpError(409, "page_changed", { extra: { bodyRev: page.bodyRev } });
+  if (page.bodyRev !== save.baseRev) {
+    // The revision and the IDs come from one statement, so the editor never pairs one state's IDs with another's
+    // revision. Revisions only rise, so one read after the check is still not the save's base.
+    const changed = await projectConflict(tx, campaignId, pageId);
+    if (changed === null) throw new HttpError(404, "not_found");
+    throw new HttpError(409, "page_changed", { extra: changed });
+  }
   throw new Error("a body save touched no row of a page it can read at its base revision");
 }
 

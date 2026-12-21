@@ -12,7 +12,7 @@ import { LinkPreviewCard } from "../components/LinkPreview.tsx";
 import { EDIT_FIXES, loadsShownBody, type Halt, type SaveOutcome, type SaveRequest } from "../lib/autosave.ts";
 import { onConnection, useOnline } from "../lib/connection.ts";
 import { copyForgotten, device } from "../lib/device.ts";
-import { SecretDeletes } from "../lib/secretDeletes.ts";
+import { SecretDeletes, type StoredRead } from "../lib/secretDeletes.ts";
 import { SECRET_WORDS } from "../lib/secretWords.ts";
 import type { Edits, KeptField } from "../lib/deviceStore.ts";
 import { dmAnswer, fencedAsk, fenceNow, stands, type Fence } from "../lib/fence.ts";
@@ -208,8 +208,10 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   // Each secret's audience as the page's answer names it, which its frame shows, and the page's own (docs/design/m4-audiences.md, section 5.9).
   const [secretFacts] = useState(() => new SecretFacts(latest.secrets ?? [], latest.audience));
   useEffect(() => secretFacts.set(latest.secrets ?? [], latest.audience), [latest.secrets, latest.audience]);
-  // The secrets Delete secret deleted that a save still has to name in `deleted`, and the stored secrets they are named against (client/lib/secretDeletes.ts).
+  // The secrets Delete secret deleted that a save still has to name in `deleted`, and the stored secrets they are named
+  // against, which only the page's reads made for this DM with no preview and the saves' answers move (client/lib/secretDeletes.ts).
   const [deletes] = useState(() => new SecretDeletes());
+  useEffect(() => store.onDmRead((read) => deletes.read(read)), [store]);
   // A DM page, one with no owner, holds secrets, and its copy on this device is marked as a DM page's (D-261206-42).
   const dmPage = latest.audience.kind !== "author";
   // A DM page read by an account that is no DM here: whatever this tab or device kept of it unsaved was a DM's
@@ -234,6 +236,9 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   stoppedRef.current = stopped;
   /** The revision the text shown after a stop builds on, so saving it again conflicts when the page moved on meanwhile. */
   const keptBase = useRef<number | null>(restored?.baseRev ?? null);
+  // The deletions text kept after a stop carries, which the editor that saves that text names, and the stored secrets they
+  // were kept against (client/lib/keptText.ts).
+  const keptDeleted = useRef<{ deleted: readonly string[]; stored: StoredRead | null }>({ deleted: restored?.deleted ?? [], stored: restored?.stored ?? null });
   // The newest revision this editor has had, from the body it loaded or a session's answers, kept once a session ends.
   // Revisions only rise, so the highest is the one to compare a read with.
   const known = useRef(revisionOf(latest));
@@ -405,6 +410,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
         return;
       }
       keptBase.current = entry.baseRev;
+      keptDeleted.current = { deleted: entry.deleted ?? [], stored: entry.stored ?? null };
       setCurrent((c) => ({ page: { ...c.page, body: entry.doc }, generation: c.generation + 1 }));
       setStoppedKept(copyHeld(latest.id));
       setStopped(entry.halt);
@@ -424,7 +430,10 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       // Its base is read once its last saves are answered: the highest revision they stored (M3C-OPUS-12).
       void closingRef.current.then((outcome) => {
         const baseRev = leaving ? Math.max(base ?? 0, leaving.storedRevision()) : (base ?? fallback);
-        keep(outcome?.kind === "saved" ? null : { doc, baseRev, halt: keptHalt(outcome, halt) }, signIn);
+        // The deletions go with the text, every answer heard, with the stored secrets they were kept against, so the next
+        // editor still names those the page may store, though its own read be older than this text's base.
+        const deleted = deletes.kept();
+        keep(outcome?.kind === "saved" ? null : { doc, baseRev, halt: keptHalt(outcome, halt), ...(deleted.length > 0 ? { deleted, stored: deletes.stored() } : {}) }, signIn);
       });
     };
   }, []);
@@ -508,11 +517,16 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
         if (added.length > 0) setLines((shown) => (added.every((line) => shown.includes(line)) ? shown : [...shown, ...added.filter((line) => !shown.includes(line))]));
       },
     });
-    // The stored secrets a deletion is named against are those of the body autosave starts from, as the page's read
-    // gave it. A copy's edits taken up start from the page's read instead, never the copy's draft, with the deletions
-    // the copy kept and its pending save out (client/lib/secretDeletes.ts).
+    // The stored secrets a deletion is named against come from the page's newest read made for this DM with no
+    // preview, never from a body this tab holds: the copy's draft, text kept after a stop or the editor's own document
+    // (M4C2-SEC-07). A copy's edits taken up bring the deletions the copy kept and its pending save out, and text kept
+    // after a stop the deletions it kept (client/lib/secretDeletes.ts).
     const resumed = opened.resume === null ? null : (taken?.edits ?? null);
-    deletes.start(resumed === null ? stored.toJSON() : serverBody.current, surface.state.doc.toJSON(), resumed === null ? null : { deleted: [...(resumed.pending?.deleted ?? []), ...(resumed.deleted ?? [])], pending: opened.resume?.pending ?? null });
+    const fromKept = kept ? keptDeleted.current : { deleted: [], stored: null };
+    keptDeleted.current = { deleted: [], stored: null };
+    const earlier = resumed === null && fromKept.deleted.length === 0 ? null : { deleted: [...(resumed?.pending?.deleted ?? []), ...(resumed?.deleted ?? []), ...fromKept.deleted], pending: opened.resume?.pending ?? null };
+    const dmRead = store.dmRead();
+    deletes.start(fromKept.stored !== null && (dmRead === null || fromKept.stored.rev > dmRead.rev) ? fromKept.stored : dmRead, surface.state.doc.toJSON(), earlier);
     copyRef.current = opened.copy;
     if (opened.copy !== null) {
       const copy = opened.copy;
