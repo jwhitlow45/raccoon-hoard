@@ -1136,9 +1136,11 @@ itself, these must not leak:
   a handle moved into or out of a secret moves its row with it. A handle
   the public body holds stays the public body's, whatever secret holds it
   too, so no secret takes away a link the public text shows its readers,
-  and the public body's sentences are charged before the secrets', so no
-  secret's sentence cuts one a reader of the public body sees
+  and the fields' and the public body's sentences are charged before the
+  secrets', in a save and in a properties write alike, so no secret's
+  sentence cuts one a reader of the page sees
   ([links.ts](../server/pages/links.ts),
+  [secrets.ts](../server/pages/secrets.ts),
   [tests](../server/http/secrets.itest.ts),
   [random checks](../server/pages/secrets.prop.itest.ts)). **Linked from** reads the target's link
   rows, then joins their source pages under the pages policies, so a page

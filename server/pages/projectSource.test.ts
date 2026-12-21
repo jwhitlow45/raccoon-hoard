@@ -26,7 +26,9 @@ import { fileURLToPath } from "node:url";
  * milestone 4c's tables (docs/design/m4-audiences.md, section 5.3,
  * OPUS-14): only project.ts reads a secret's body, audience or readers, or
  * a true value, for an answer, and the save's split, server/pages/secrets.ts,
- * reads the bodies of the secrets a save keeps, which its bounds count. A
+ * reads the bodies of the secrets a save keeps, which its bounds count, and
+ * of a page's secrets whose link sentences the properties route charges
+ * again. A
  * page's Yjs state holds its body's text, so it reads as the body does,
  * but for whether it is there and the bytes it counts.
  */
@@ -153,7 +155,7 @@ export function secretReads(sql: string): "secret body" | "secret audience" | "t
   return null;
 }
 
-/** The save's split, which reads the bodies of the secrets a save keeps, for the bounds on the state it leaves (section 5.9). */
+/** The save's split, which reads the bodies of the secrets a save keeps, for the bounds on the state it leaves (section 5.9), and the secrets' link sentences the properties route charges again. */
 const SPLIT = path.join(SERVER, "pages", "secrets.ts");
 
 /** Where the image pipeline's writes read what they decide on: a budget's rows for reuse, its counted bytes and the IDs a save checks (docs/design/m4b-images.md, section 5.11). */

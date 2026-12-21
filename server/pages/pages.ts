@@ -9,6 +9,7 @@ import type { Config } from "../config.ts";
 import type { FreeDisk } from "../disk.ts";
 import { LINK_ROW_BYTES } from "./links.ts";
 import { fieldRowsNaming, keptLinksName, projectFields, projectTargets } from "./project.ts";
+import { chargeSecretSentences, writeSecretSentences, type SecretSentences } from "./secrets.ts";
 import { chargeSentences, fieldSentences, utf8Bytes, type Sentence } from "./sentences.ts";
 import { lockWriter, refusedWrite, requireWriter, writerRole, type WriterRole } from "./writer.ts";
 
@@ -313,11 +314,14 @@ function storedTexts(value: unknown): Map<string, string> {
  * sent twice leaves the field as the first did. Each row's
  * sentence is the field's label and its texts, "Location: Saltmere",
  * charged in the type's field order against what the page's 128 KiB of
- * sentences has left beside the rows the change keeps, so the page's
- * sentences never pass it.
+ * sentences has left beside the other fields' rows and the public body's,
+ * and the secrets' sentences are charged again against what remains, cut
+ * last first (`chargeSecretSentences()`), so a field never loses its
+ * sentence to a secret and the page's sentences never pass 128 KiB
+ * (docs/design/m4-audiences.md, As built of milestone 4c's commit 2).
  */
-async function pagesWrites(tx: Queryable, campaignId: string, page: LockedPage, requests: readonly PagesRequest[], replaced: readonly string[], stored: ReadonlyMap<string, unknown>): Promise<FieldWrite[]> {
-  if (requests.length === 0) return [];
+async function pagesWrites(tx: Queryable, campaignId: string, page: LockedPage, requests: readonly PagesRequest[], replaced: readonly string[], stored: ReadonlyMap<string, unknown>): Promise<{ writes: FieldWrite[]; secrets: SecretSentences | null }> {
+  if (requests.length === 0) return { writes: [], secrets: null };
   const kept = new Map<string, Map<string, string>>();
   /** Each field's rows outside the kept ones that name a page the write names, by page (`fieldRowsNaming()`). */
   const reused = new Map<string, Map<string, string>>();
@@ -344,13 +348,13 @@ async function pagesWrites(tx: Queryable, campaignId: string, page: LockedPage, 
     reused.set(r.key, await fieldRowsNaming(tx, campaignId, page.id, r.key, keptHandles(r), ids));
   }
   const { rows } = await tx.query<{ bytes: number }>(
-    "select coalesce(sum(octet_length(l.sentence)), 0)::int as bytes from page_links l where l.campaign_id = $1 and l.source_page_id = $2 and not (l.source_part = any($3::text[]))",
+    "select coalesce(sum(octet_length(l.sentence)), 0)::int as bytes from page_links l where l.campaign_id = $1 and l.source_page_id = $2 and l.source_secret is null and not (l.source_part = any($3::text[]))",
     [campaignId, page.id, replaced],
   );
   let left = SENTENCES_MAX_BYTES - (rows[0]?.bytes ?? 0);
   const order = PAGE_TYPES[page.type].fields.map((f) => f.key);
   const sorted = [...requests].sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
-  return sorted.map((r) => {
+  const writes = sorted.map((r): FieldWrite => {
     const texts = r.entries.map((e) => ("link" in e ? kept.get(r.key)!.get(e.link)! : targets.get(e.pageId)!.title));
     const charged = chargeSentences(fieldSentences(r.field.label, texts), left);
     left = charged.left;
@@ -363,19 +367,21 @@ async function pagesWrites(tx: Queryable, campaignId: string, page: LockedPage, 
     });
     return { key: r.key, value: links.map((l, i) => ({ link: l.handle, text: texts[i]! })), matchKeys: null, links };
   });
+  return { writes, secrets: await chargeSecretSentences(tx, campaignId, page.id, left) };
 }
 
 /**
  * The bytes a page would count after its field writes, by
  * `hoard_page_bytes()`'s rule, in one read: what it counts now, less the
  * values it replaces or deletes and their link rows, plus the new values
- * as jsonb writes them and the new link rows. The free-disk stop reads it
- * (section 7, M3-ASTRA-13).
+ * as jsonb writes them, the new link rows, and what the secrets' sentences
+ * it cuts change by (`secrets`). The free-disk stop reads it (section 7,
+ * M3-ASTRA-13).
  */
-async function bytesAfter(tx: Queryable, campaignId: string, page: LockedPage, writes: readonly FieldWrite[]): Promise<number> {
+async function bytesAfter(tx: Queryable, campaignId: string, page: LockedPage, writes: readonly FieldWrite[], secrets: SecretSentences | null): Promise<number> {
   const keys = writes.map((w) => w.key);
   const values = writes.flatMap((w) => (w.value === null ? [] : [w.value]));
-  const links = writes.flatMap((w) => ("links" in w && w.links ? w.links : [])).reduce((sum, l) => sum + utf8Bytes(l.sentence.sentence) + LINK_ROW_BYTES, 0);
+  const links = writes.flatMap((w) => ("links" in w && w.links ? w.links : [])).reduce((sum, l) => sum + utf8Bytes(l.sentence.sentence) + LINK_ROW_BYTES, 0) + (secrets?.delta ?? 0);
   const { rows } = await tx.query<{ would: string }>(
     `select ($3::bigint
              - coalesce((select sum(octet_length(f.value::text)) from page_fields f where f.campaign_id = $1 and f.page_id = $2 and f.key = any($4::text[])), 0)
@@ -436,8 +442,9 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
   const plain = checked.writes.filter((w) => JSON.stringify(stored.get(w.key) ?? null) !== JSON.stringify(w.value));
   // A pages field's write always counts as a change, since its rows' sentences are written again. They are charged beside every row the change keeps.
   const replaced = [...plain.map((w) => w.key), ...checked.pages.map((r) => r.key)];
-  const changes = [...plain, ...(await pagesWrites(tx, actor.campaign, page, checked.pages, replaced, stored))];
-  if (changes.length > 0 && !(await deps.disk.free()) && (await bytesAfter(tx, actor.campaign, page, changes)) > page.textBytes) {
+  const pagesFields = await pagesWrites(tx, actor.campaign, page, checked.pages, replaced, stored);
+  const changes = [...plain, ...pagesFields.writes];
+  if (changes.length > 0 && !(await deps.disk.free()) && (await bytesAfter(tx, actor.campaign, page, changes, pagesFields.secrets)) > page.textBytes) {
     throw new HttpError(507, "storage_full");
   }
   let changed = false;
@@ -471,6 +478,7 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
       await insertFieldLinks(tx, actor.campaign, page.id, write.key, write.links.filter((l): l is NewFieldLink => !l.kept));
     }
   }
+  if (pagesFields.secrets !== null) await writeSecretSentences(tx, actor.campaign, page.id, pagesFields.secrets);
   if (!changed && changes.length === 0) return false;
   await touch(tx, actor.campaign, page.id);
   await storeBytes(tx, deps, actor.campaign, page);
