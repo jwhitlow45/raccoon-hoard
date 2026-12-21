@@ -1607,14 +1607,14 @@ describe("docker/backup-images.sh", { concurrency: false }, () => {
     const schemaOf = () =>
       withDb(async (db) => (await db.query<{ owner: string; acl: string; comment: string }>("select nspowner::regrole::text as owner, nspacl::text as acl, obj_description(oid, 'pg_namespace') as comment from pg_namespace where nspname = 'public'")).rows[0]);
     const schemaBefore = await schemaOf();
-    // What a newer build's schema run adds, standing in for milestone 4c's tables.
+    // What a newer build's schema run adds, as a table no schema of this build makes.
     const newer = async () => {
       await withDb(async (db) => {
-        await db.query("create table public.page_secrets (campaign_id uuid not null, page_id uuid not null, body text not null, foreign key (campaign_id, page_id) references public.pages (campaign_id, id) on delete cascade)");
-        await db.query("alter table public.page_secrets enable row level security");
-        await db.query("create policy page_secrets_read on public.page_secrets using (exists (select 1 from public.pages p where p.campaign_id = page_secrets.campaign_id and p.id = page_secrets.page_id and p.campaign_id = public.hoard_campaign_id()))");
-        await db.query("create trigger page_secrets_bytes after delete on public.page_secrets for each row execute function public.hoard_page_bytes_moved()");
-        await db.query("insert into public.page_secrets values ($1, $2, 'The vault is under the docks.')", [campaignId, pageId]);
+        await db.query("create table public.page_notes (campaign_id uuid not null, page_id uuid not null, body text not null, foreign key (campaign_id, page_id) references public.pages (campaign_id, id) on delete cascade)");
+        await db.query("alter table public.page_notes enable row level security");
+        await db.query("create policy page_notes_read on public.page_notes using (exists (select 1 from public.pages p where p.campaign_id = page_notes.campaign_id and p.id = page_notes.page_id and p.campaign_id = public.hoard_campaign_id()))");
+        await db.query("create trigger page_notes_bytes after delete on public.page_notes for each row execute function public.hoard_page_bytes_moved()");
+        await db.query("insert into public.page_notes values ($1, $2, 'The vault is under the docks.')", [campaignId, pageId]);
       });
     };
     await newer();
@@ -1623,7 +1623,7 @@ describe("docker/backup-images.sh", { concurrency: false }, () => {
       assert.equal(await count("select 1 from assets where id = $1", [image!.id]), 1, `${what}: its image`);
       assert.equal(await count("select 1 from campaign_members where campaign_id = $1 and account_id = $2 and role = 'dm'", [campaignId, dm.id]), 1, `${what}: its DM`);
     };
-    const secrets = () => withDb(async (db) => (await db.query<{ found: boolean }>("select to_regclass('public.page_secrets') is not null as found")).rows[0]!.found);
+    const notes = () => withDb(async (db) => (await db.query<{ found: boolean }>("select to_regclass('public.page_notes') is not null as found")).rows[0]!.found);
 
     // Stopped with the schema dropped and the dump not yet in: nothing of it was committed.
     const run = await Detached.start("restore", [name], { BACKUP_TEST_PAUSE: "emptied" });
@@ -1634,8 +1634,8 @@ describe("docker/backup-images.sh", { concurrency: false }, () => {
     );
     await run.kill();
     await waitFor("the stopped restore's session gone", async () => (await count("select 1 from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and backend_type = 'client backend'")) === 0);
-    assert.equal(await secrets(), true, "the newer table is still there");
-    assert.equal(await count("select 1 from page_secrets"), 1, "with its row");
+    assert.equal(await notes(), true, "the newer table is still there");
+    assert.equal(await count("select 1 from page_notes"), 1, "with its row");
     await whole("rolled back");
     assert.equal(await count("select 1 from restore_pending"), 1, "and the mark, committed before, stays");
     await assert.rejects(finishFromVolume(), { message: RESTORE_NOT_AT_END });
@@ -1653,12 +1653,12 @@ describe("docker/backup-images.sh", { concurrency: false }, () => {
     } finally {
       await asApp(`mv /backups/whole.hold ${dump}`, { backups: "rw" });
     }
-    assert.equal(await secrets(), true, "a failed dump leaves the newer table");
+    assert.equal(await notes(), true, "a failed dump leaves the newer table");
     await whole("failed");
 
     const again = await restore(name);
     assert.equal(again.code, 0, again.stdout + again.stderr);
-    assert.equal(await secrets(), false, "the database is the dump's alone");
+    assert.equal(await notes(), false, "the database is the dump's alone");
     await whole("restored");
     assert.equal(await count("select 1 from restore_pending"), 1, "the mark's row kept through the drop, so the server still refuses to start");
     assert.ok(await finishFromVolume());
