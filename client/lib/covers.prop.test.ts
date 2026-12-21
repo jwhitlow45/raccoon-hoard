@@ -44,6 +44,8 @@ type Op =
   | { kind: "undo" }
   | { kind: "writeAnswer"; with: "ok" | "refused" | "moved" | "gone" }
   | { kind: "online"; on: boolean }
+  /** Another DM sets or removes the page's alias, and this screen reads it. */
+  | { kind: "alias" }
   | { kind: "dismiss" }
   | { kind: "end" };
 
@@ -57,11 +59,12 @@ const op: fc.Arbitrary<Op> = fc.oneof(
   { weight: 4, arbitrary: fc.record({ kind: fc.constant("writeAnswer" as const), with: fc.constantFrom("ok" as const, "ok" as const, "refused" as const, "moved" as const, "gone" as const) }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("online" as const), on: fc.boolean() }) },
   { weight: 1, arbitrary: fc.constant({ kind: "dismiss" as const }) },
+  { weight: 2, arbitrary: fc.constant({ kind: "alias" as const }) },
   { weight: 1, arbitrary: fc.constant({ kind: "end" as const }) },
 );
 
 type Out<T> = { resolve: (v: T) => void; reject: (e: unknown) => void; answered: boolean };
-type WriteOut = Out<CoverAnswer> & { sent: CoverWrite | null };
+type WriteOut = Out<CoverAnswer> & { sent: CoverWrite | null; saw: boolean };
 type UploadOut = Out<ImageFacts> & { signal: AbortSignal; result: Promise<ImageFacts | null>; cancelled: boolean };
 
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -69,7 +72,7 @@ const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 const cover = (n: number): PageCover => ({ id: `image-${n}`, width: 800, height: 600, phone: false, x: (n % 10) / 10, y: 0.5, description: `Cover ${n}` });
 
 /** How often the runs reached each case that matters, so a generator that never reaches one fails the test. */
-const reached = { writes: 0, undos: 0, cancelledLate: 0, refusedWrites: 0, offlineRefused: 0, endedOut: 0, endedAnswers: 0, endedDismissed: 0 };
+const reached = { writes: 0, undos: 0, undosAcross: 0, cancelledLate: 0, refusedWrites: 0, offlineRefused: 0, endedOut: 0, endedAnswers: 0, endedDismissed: 0 };
 
 async function run(ops: readonly Op[]): Promise<void> {
   let online = true;
@@ -87,14 +90,18 @@ async function run(ops: readonly Op[]): Promise<void> {
   const removedBefore: PageCover[] = [];
   /** What each undo sent, in order. */
   const undos: Array<CoverWrite | null> = [];
+  /** Each removal sent: the cover it removed and whether the screen showed an alias then. */
+  const removals: Array<{ cover: CoverWrite; sawAlias: boolean }> = [];
+  /** Whether the screen shows an alias now. */
+  let alias = false;
   let pendingUpload: { signal: AbortSignal; out: Out<ImageFacts> } | null = null;
 
   const covers = new Covers({
     transport: {
-      write: (sent) => {
+      write: (sent, saw) => {
         assert.ok(online, "offline sends nothing");
         assert.ok(!writes.some((w) => !w.answered), "one write at a time");
-        return new Promise<CoverAnswer>((resolve, reject) => writes.push({ sent, resolve, reject, answered: false }));
+        return new Promise<CoverAnswer>((resolve, reject) => writes.push({ sent, saw, resolve, reject, answered: false }));
       },
       upload: (_source, signal) => {
         assert.ok(online, "offline sends nothing");
@@ -105,6 +112,7 @@ async function run(ops: readonly Op[]): Promise<void> {
       },
     },
     cover: () => shown,
+    sawAlias: () => alias,
     changed: (answer) => {
       assert.ok(!ended, "no answer is shown after the screen ended");
       const last = writes.at(-1);
@@ -150,16 +158,25 @@ async function run(ops: readonly Op[]): Promise<void> {
         if (o.with !== "ok") assert.equal(facts, null);
         break;
       }
-      case "save":
+      case "save": {
         if (!online && !covers.snapshot().busy && !ended) reached.offlineRefused += 1;
-        void covers.save({ image: `image-${next}`, x: (next % 10) / 10, y: 0.25, description: `Saved ${next++}` });
+        const count = writes.length;
+        // As a sheet sends what the screen showed as it opened.
+        const sheetSaw: boolean = alias;
+        void covers.save({ image: `image-${next}`, x: (next % 10) / 10, y: 0.25, description: `Saved ${next++}` }, sheetSaw);
+        if (writes.length > count) assert.equal(writes.at(-1)!.saw, sheetSaw, "a save goes with what its sheet saw");
         break;
+      }
       case "remove": {
         const before = shown;
         const busy = covers.snapshot().busy;
         const count = writes.length;
         void covers.remove();
-        if (writes.length > count && before !== null && !busy) removedBefore.push(before);
+        if (writes.length > count && before !== null && !busy) {
+          removedBefore.push(before);
+          assert.equal(writes.at(-1)!.saw, alias, "a removal goes with what the screen shows as it is made");
+          removals.push({ cover: writeOf(before), sawAlias: alias });
+        }
         break;
       }
       case "undo": {
@@ -169,7 +186,11 @@ async function run(ops: readonly Op[]): Promise<void> {
         if (writes.length > count) {
           reached.undos += 1;
           undos.push(writes.at(-1)!.sent);
-          assert.deepEqual(writes.at(-1)!.sent, offered, "Undo sends the line's cover");
+          assert.deepEqual(writes.at(-1)!.sent, offered?.cover, "Undo sends the line's cover");
+          // On the face it was removed from, whatever the screen shows now (M4C3-ASTRA-09).
+          assert.equal(writes.at(-1)!.saw, offered?.sawAlias, "Undo goes with what its removal saw");
+          assert.ok(removals.some((r) => JSON.stringify(r) === JSON.stringify(offered)), "Undo offers a removal's cover and face");
+          if (offered?.sawAlias !== alias) reached.undosAcross += 1;
         }
         break;
       }
@@ -193,6 +214,9 @@ async function run(ops: readonly Op[]): Promise<void> {
       case "dismiss":
         if (atEnd !== null && (atEnd.notice !== null || atEnd.error !== null)) reached.endedDismissed += 1;
         covers.dismiss();
+        break;
+      case "alias":
+        alias = !alias;
         break;
       case "end":
         covers.end();

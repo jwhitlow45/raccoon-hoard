@@ -89,6 +89,8 @@ export function CoverSheet({ campaignId, page, budget, covers, state, open, wide
         },
         open,
         page.cover,
+        // What the screen shows as the sheet opens, which its save goes with (M4C3-ASTRA-09).
+        page.values?.alias != null,
       ),
   );
   const { view, picked, blob, fetching, said } = useSyncExternalStore(flow.subscribe, flow.snapshot);

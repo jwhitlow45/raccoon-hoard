@@ -22,6 +22,14 @@ import { imageRefusalWords } from "./imageWords.ts";
 /** A cover as the route takes it: an image of the page's budget, the part to center, each from 0 to 1, and its description. */
 export type CoverWrite = { image: string; x: number; y: number; description: string };
 
+/**
+ * The cover **Undo** sets again, and whether the screen showed an alias
+ * when it was removed, so the undo goes for the cover it took away, the
+ * true one or the page's own, whatever a read shows later
+ * (B3-FABLE-17, M4C3-ASTRA-09).
+ */
+export type CoverUndo = { cover: CoverWrite; sawAlias: boolean };
+
 /** What the screen shows of the cover's changes. */
 export type CoversState = {
   /** A cover write out now, so a second tap sends nothing. */
@@ -29,14 +37,15 @@ export type CoversState = {
   /** Whether a picture for the cover is on its way to the server. */
   uploading: boolean;
   /** The line a removal or an undo left, and the cover **Undo** sets again, or null after an undo. */
-  notice: { words: string; undo: CoverWrite | null } | null;
+  notice: { words: string; undo: CoverUndo | null } | null;
   /** Why the last write or upload was refused, in words. */
   error: string | null;
 };
 
 /** How the cover reaches the server, each call under the page screen's session (client/lib/api.ts). */
 export type CoversTransport = {
-  write(cover: CoverWrite | null): Promise<CoverAnswer>;
+  /** `sawAlias`: whether the screen showed an alias when the change was begun, which the route checks (B3-FABLE-17). */
+  write(cover: CoverWrite | null, sawAlias: boolean): Promise<CoverAnswer>;
   /** A picture's bytes read from where it came, drawn down as the editor's are, and uploaded for the page (`sendImage()`). */
   upload(source: ImageSource, signal: AbortSignal): Promise<ImageFacts>;
 };
@@ -45,6 +54,8 @@ export type CoversDeps = {
   transport: CoversTransport;
   /** The cover as the screen shows it now. */
   cover: () => PageCover | null;
+  /** Whether the screen shows an alias now, which a removal records as its context. */
+  sawAlias: () => boolean;
   /** Shows a write's answer at once, with a read of the page behind it (the page store's `cover` event). */
   changed: (answer: CoverAnswer) => void;
   /** A refusal that means the page or the campaign changed: both read again and show why. */
@@ -146,27 +157,31 @@ export class Covers {
     this.#set({ uploading: false });
   }
 
-  /** Sets, moves or describes the cover. True once the route stored it, or the page already had it, so the sheet closes. */
-  save(cover: CoverWrite): Promise<boolean> {
-    return this.#send(cover, () => null);
+  /**
+   * Sets, moves or describes the cover, for the face the sheet showed when
+   * it opened (`sawAlias`). True once the route stored it, or the page
+   * already had it, so the sheet closes.
+   */
+  save(cover: CoverWrite, sawAlias: boolean): Promise<boolean> {
+    return this.#send(cover, sawAlias, () => null);
   }
 
-  /** **Remove cover**, which leaves "Cover removed." with **Undo** back to the cover removed. */
+  /** **Remove cover**, which leaves "Cover removed." with **Undo** back to the cover removed, for the face the screen showed. */
   remove(): Promise<boolean> {
     const before = this.#deps.cover();
     if (before === null) return Promise.resolve(false);
-    const undo = writeOf(before);
-    return this.#send(null, () => ({ words: COVER_WORDS.removed, undo }));
+    const undo: CoverUndo = { cover: writeOf(before), sawAlias: this.#deps.sawAlias() };
+    return this.#send(null, undo.sawAlias, () => ({ words: COVER_WORDS.removed, undo }));
   }
 
-  /** **Undo**: sets the cover removed again, which the route refuses once its image is gone. */
+  /** **Undo**: sets the cover removed again, on the face it was removed from, which the route refuses once its image is gone or the alias changed. */
   undo(): Promise<boolean> {
     const back = this.#state.notice?.undo;
     if (back === undefined || back === null) return Promise.resolve(false);
-    return this.#send(back, () => ({ words: COVER_WORDS.back, undo: null }));
+    return this.#send(back.cover, back.sawAlias, () => ({ words: COVER_WORDS.back, undo: null }));
   }
 
-  async #send(cover: CoverWrite | null, notice: () => CoversState["notice"]): Promise<boolean> {
+  async #send(cover: CoverWrite | null, sawAlias: boolean, notice: () => CoversState["notice"]): Promise<boolean> {
     if (this.#state.busy || this.#ended) return false;
     if (!this.#deps.online()) {
       this.#set({ error: COVER_WORDS.offline });
@@ -174,14 +189,16 @@ export class Covers {
     }
     this.#set({ busy: true, error: null });
     try {
-      const answer = await this.#deps.transport.write(cover);
+      const answer = await this.#deps.transport.write(cover, sawAlias);
       if (!this.#stands()) return false;
       this.#deps.changed(answer);
       this.#set({ busy: false, notice: notice() });
       return true;
     } catch (err) {
       if (!this.#stands()) return false;
-      this.#set({ busy: false, error: coverRefusalWords(err) });
+      // An alias changed since: the **Undo** offered was for the other face, so it goes with the words.
+      const aliasMoved = err instanceof ApiError && err.code === "alias_changed";
+      this.#set({ busy: false, error: coverRefusalWords(err), ...(aliasMoved ? { notice: null } : {}) });
       this.#settle(err);
       return false;
     }

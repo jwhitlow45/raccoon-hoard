@@ -8,6 +8,7 @@ import { CoverSheetFlow, type SheetFacts, type SheetStep } from "./coverSheet.ts
 import { Covers, type CoverWrite } from "./covers.ts";
 import { COVER_WORDS } from "./coverWords.ts";
 import { IMAGE_WORDS } from "./imageWords.ts";
+import { PAGE_WORDS } from "./pageWords.ts";
 
 /*
  * One opening of the cover's sheet (docs/design/m4b-covers.md, sections
@@ -30,18 +31,19 @@ type Held<T> = { resolve: (v: T) => void; reject: (e: unknown) => void };
 
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-function harness(opts: { open?: SheetStep; cover?: PageCover | null; known?: readonly SheetFacts[]; online?: () => boolean } = {}) {
+function harness(opts: { open?: SheetStep; cover?: PageCover | null; known?: readonly SheetFacts[]; online?: () => boolean; sawAlias?: boolean } = {}) {
   const uploads: Array<Held<ImageFacts> & { signal: AbortSignal }> = [];
-  const writes: Array<Held<CoverAnswer> & { sent: CoverWrite | null }> = [];
+  const writes: Array<Held<CoverAnswer> & { sent: CoverWrite | null; saw: boolean }> = [];
   const facts: Array<Held<SheetFacts | null> & { id: string }> = [];
   const blobs = { made: [] as string[], revoked: [] as string[] };
   const calls = { closed: 0, dismissed: 0 };
   const covers = new Covers({
     transport: {
-      write: (sent) => new Promise((resolve, reject) => writes.push({ sent, resolve, reject })),
+      write: (sent, saw) => new Promise((resolve, reject) => writes.push({ sent, saw, resolve, reject })),
       upload: (_source, signal) => new Promise((resolve, reject) => uploads.push({ signal, resolve, reject })),
     },
     cover: () => opts.cover ?? null,
+    sawAlias: () => false,
     changed: () => undefined,
     moved: () => undefined,
     stands: () => true,
@@ -71,6 +73,7 @@ function harness(opts: { open?: SheetStep; cover?: PageCover | null; known?: rea
     },
     opts.open ?? { step: "choose", mode: "add" },
     opts.cover ?? null,
+    opts.sawAlias ?? false,
   );
   return { flow, covers, uploads, writes, facts, blobs, calls };
 }
@@ -229,4 +232,19 @@ test("a file that is no image, or a paste offline, says why and uploads nothing"
   assert.equal(offline.flow.snapshot().said, COVER_WORDS.offline);
   assert.equal(h.uploads.length + offline.uploads.length, 0);
   assert.equal(offline.flow.snapshot().view, "choose");
+});
+
+test("a sheet saves for the cover it showed as it opened, whatever a read shows meanwhile, and one refused as the alias changed closes with the words left in the header's line (M4C3-ASTRA-09)", async () => {
+  const cover: PageCover = { id: "0b6d2f0e-1d1c-4b7a-8a52-3c1f4e2d7a11", width: 400, height: 300, phone: false, x: 0.5, y: 0.5, description: "Only the DMs see this" };
+  for (const saw of [true, false]) {
+    const h = harness({ open: { step: "describe" }, cover, sawAlias: saw });
+    const saving = h.flow.save({ ...h.flow.snapshot().picked!, description: "Changed" });
+    await flush();
+    assert.equal(h.writes.length, 1);
+    assert.equal(h.writes[0]!.saw, saw, "the save goes with what the sheet saw as it opened");
+    h.writes[0]!.reject(new ApiError(409, "alias_changed", null));
+    await saving;
+    assert.equal(h.calls.closed, 1, "the sheet closes");
+    assert.equal(h.covers.snapshot().error, PAGE_WORDS.aliasChanged, "and the words stay for the header's line");
+  }
 });

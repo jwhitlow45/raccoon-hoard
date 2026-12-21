@@ -54,13 +54,15 @@ export function useCovers({ campaignId, page, store, session, uploads, moved, wr
     const fence = fenceNow();
     const made = new Covers({
       transport: {
-        // Whether the screen shows an alias, so the server refuses a write meant for the other face (B3-FABLE-17).
-        write: (cover) => session.run((id) => setPageCover(id, campaignId, pageId, cover, latest.current.page?.values?.alias != null)),
+        // With what the screen showed when the change began, never what it shows as it goes, so the server refuses a
+        // write meant for the other face (B3-FABLE-17, M4C3-ASTRA-09).
+        write: (cover, sawAlias) => session.run((id) => setPageCover(id, campaignId, pageId, cover, sawAlias)),
         // A busy server is asked again as the editor's image adds ask it, so a slot an earlier upload or fetch still
         // holds for a moment refuses nothing (D-261218-13).
         upload: (source, signal) => retryBusy(() => sendImage(source, signal, uploads), signal),
       },
       cover: () => latest.current.page?.cover ?? null,
+      sawAlias: () => latest.current.page?.values?.alias != null,
       changed: (answer) => latest.current.store?.dispatch({ type: "cover", cover: answer.cover, updatedAt: answer.updatedAt }),
       moved: () => {
         latest.current.store?.dispatch({ type: "read" });

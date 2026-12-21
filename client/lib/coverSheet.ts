@@ -2,6 +2,7 @@ import { cleanDescription, COVER_POINT_START, COVER_POINT_STEPS, type PageCover 
 import type { CoverPaste } from "./coverPaste.ts";
 import type { Covers } from "./covers.ts";
 import { COVER_WORDS } from "./coverWords.ts";
+import { PAGE_WORDS } from "./pageWords.ts";
 import type { ImageSource } from "./imageAdds.ts";
 import { checkImageFile, PickError } from "./imageUpload.ts";
 
@@ -68,9 +69,16 @@ export class CoverSheetFlow {
   readonly #deps: SheetDeps;
   /** Raised by each pick, paste, cancel and leave, and as the sheet goes. */
   #attempt = 0;
+  /**
+   * Whether the screen showed an alias as the sheet opened, so its save
+   * goes for the cover it showed, the true one or the page's own, whatever
+   * a read shows while it is open (B3-FABLE-17, M4C3-ASTRA-09).
+   */
+  readonly #sawAlias: boolean;
 
-  constructor(deps: SheetDeps, open: SheetStep, cover: PageCover | null) {
+  constructor(deps: SheetDeps, open: SheetStep, cover: PageCover | null, sawAlias: boolean) {
     this.#deps = deps;
+    this.#sawAlias = sawAlias;
     this.#state = { view: open.step, picked: open.step !== "choose" && cover !== null ? { ...cover } : null, blob: null, fetching: false, said: null };
   }
 
@@ -153,14 +161,21 @@ export class CoverSheetFlow {
     this.#set({ picked: next });
   }
 
-  /** **Save**: the sheet closes once the route stored the cover, and a picture the page can no longer use is chosen again (Appendix A's words). */
+  /**
+   * **Save**: the sheet closes once the route stored the cover, and a
+   * picture the page can no longer use is chosen again (Appendix A's
+   * words). One refused because the alias changed since the sheet opened
+   * closes it too, leaving the words in the header's line, so the DM opens
+   * it again on the cover the page shows now.
+   */
   async save(cover: Picked): Promise<void> {
     // A save is no pick, so the marker moved while it waits keeps it the sheet's. Leaving, or the sheet going, is.
     const mine = this.#attempt;
-    const ok = await this.#deps.covers().save({ image: cover.id, x: point(cover.x), y: point(cover.y), description: cleanDescription(cover.description) });
+    const ok = await this.#deps.covers().save({ image: cover.id, x: point(cover.x), y: point(cover.y), description: cleanDescription(cover.description) }, this.#sawAlias);
     if (this.#attempt !== mine) return;
-    if (ok) this.#deps.close();
-    else if (this.#deps.covers().snapshot().error === COVER_WORDS.refused) this.#set({ view: "choose" });
+    const error = this.#deps.covers().snapshot().error;
+    if (ok || error === PAGE_WORDS.aliasChanged) this.#deps.close();
+    else if (error === COVER_WORDS.refused) this.#set({ view: "choose" });
   }
 
   /** A picture chosen: **Move**, its part to center in the middle, its description the one it came with, and the last words gone. */
