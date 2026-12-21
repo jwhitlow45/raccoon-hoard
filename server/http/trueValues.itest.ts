@@ -631,6 +631,27 @@ describe("an alias", () => {
     assert.equal((await written(both.dm, both.campaign, both.ty.id, { alias: ALIAS, fields: { status: "dead" } }, tight)).values?.alias, ALIAS);
   });
 
+  test("a real name written while an alias stands meets the free-disk stop, and an alias set with a new title meets the page's budget, since neither only hides (M4C3-SOL-02)", async () => {
+    const t = await table();
+    const ty = await made(t.dm, t.campaign, "Ty");
+    await written(t.dm, t.campaign, ty.id, { alias: ALIAS });
+    const longer = "Ty Morrow of the Salt Roads";
+    const stopped = await properties(t.dm, t.campaign, ty.id, { title: longer }, lowDisk);
+    assert.deepEqual([stopped.statusCode, stopped.json<{ error: string }>().error], [507, "storage_full"]);
+    assert.equal((await read(t.dm, t.campaign, ty.id)).title, "Ty", "nothing stored");
+    assert.equal((await written(t.dm, t.campaign, ty.id, { title: "T" }, lowDisk)).title, "T", "a shorter real name frees bytes and goes");
+    // A page nothing links, at a full budget: an alias alone is never refused for the page's own bytes, but one sent
+    // with a new title is a change of the page's, refused whole.
+    const lone = await made(t.dm, t.campaign, "Lone");
+    const full = async () => owner.query("update page_bytes set bytes = $2 where campaign_id = $1 and owner_id is null", [t.campaign, TIGHT]);
+    await full();
+    const both = await properties(t.dm, t.campaign, lone.id, { alias: "Someone Else", title: "Lone Wanderer" }, tight);
+    assert.deepEqual([both.statusCode, both.json()], [409, { error: "page_space", max: TIGHT, cap: "campaign" }]);
+    assert.equal((await stored(lone.id)).title, "Lone", "nothing stored");
+    await full();
+    assert.equal((await written(t.dm, t.campaign, lone.id, { alias: "Someone Else" }, tight)).values?.alias, "Someone Else");
+  });
+
   test("an alias that grows only a detached label meets the free-disk stop and the budget (M4D-ASTRA-17, M4-SEC-16)", async () => {
     const t = await table();
     const ty = await made(t.dm, t.campaign, "Ty");

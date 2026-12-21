@@ -606,13 +606,17 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
   // The values the DMs alone see grow the page as any field does. Hiding a name is never refused for the page's own
   // bytes (OPUS-32), so a true Other names list is left out here, and an alias's own bytes are too.
   const growing = truer.filter((t) => t.key !== OTHER_NAMES);
-  if ((changes.length > 0 || growing.length > 0 || narrowPages.length > 0) && !(await deps.disk.free()) && (await bytesAfter(tx, actor.campaign, page, [...changes, ...narrowPages], pagesFields.secrets, growing)) > page.textBytes) {
+  const names = narrow || input.title !== undefined ? await writeTitles(tx, actor.campaign, page.id) : null;
+  // A title written while an alias stands, or set with one, is the real name, a value only the DMs read that the page
+  // counts, so it grows the page as a field does and is never only hiding (M4C3-SOL-02).
+  const trueTitle: TrueWrite[] = input.title !== undefined && input.alias !== null && (typeof input.alias === "string" || names?.realName != null) ? [{ key: "title", value: input.title, keys: nameKeys(input.title) }] : [];
+  const sized = [...growing, ...trueTitle];
+  if ((changes.length > 0 || sized.length > 0 || narrowPages.length > 0) && !(await deps.disk.free()) && (await bytesAfter(tx, actor.campaign, page, [...changes, ...narrowPages], pagesFields.secrets, sized)) > page.textBytes) {
     throw new HttpError(507, "storage_full");
   }
   let changed = false;
   let touched = false;
   let alias: PropertiesOutcome["alias"] = null;
-  const names = narrow || input.title !== undefined ? await writeTitles(tx, actor.campaign, page.id) : null;
   let realName = names?.realName ?? null;
   if (input.alias === null && realName !== null) {
     // The real name back for every reader of the page: its face first, then the name, so no true cover is ever left
@@ -694,8 +698,8 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
   if (changes.length > 0) changed = touched = true;
   if (!changed) return { changed: false, alias };
   if (touched) await touch(tx, actor.campaign, page.id);
-  // The page's own bytes meet its budget unless the write only hides a name (OPUS-32).
-  const onlyHides = hides && changes.length === 0 && growing.length === 0 && narrowPages.length === 0;
+  // The page's own bytes meet its budget unless the write only hides a name (OPUS-32). A new title is no hiding.
+  const onlyHides = hides && changes.length === 0 && growing.length === 0 && narrowPages.length === 0 && input.title === undefined;
   await storeBytes(tx, deps, actor.campaign, page, { budget: !onlyHides });
   if (hides) {
     // A write that only hides met no budget for the page's own bytes, so the rewrite spares all it grew (M4C3-SOL-01).
