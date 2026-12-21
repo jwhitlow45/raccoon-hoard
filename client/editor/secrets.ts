@@ -151,6 +151,43 @@ export function renewReturnedSecrets(transactions: readonly Transaction[], befor
   return { ids, renewed };
 }
 
+/**
+ * What the links of each secret **Delete secret** took pointed at when it
+ * went, by the secret's ID, kept for as long as the editor's history can
+ * bring that secret back, so the new handles a secret brought back gets
+ * name their targets in the next save's `newLinks` (M4C2-ASTRA-07). A
+ * save that deleted the secret drops its links from the page's map, and a
+ * later deletion takes the "Secret deleted." line, so neither can be all
+ * there is: each deletion's record stays, apart from that line's **Undo**.
+ */
+export class DeletedLinks<T> {
+  readonly #bySecret = new Map<string, ReadonlyMap<string, T>>();
+
+  /** **Delete secret** took the secret `id`, whose links' targets by handle were `targets`. */
+  took(id: string, targets: ReadonlyMap<string, T>): void {
+    this.#bySecret.set(id, targets);
+  }
+
+  /**
+   * Each new handle of a link history brought back with a secret, and its
+   * target: the one `current` still names for the old handle, as the
+   * page's map while no save has dropped it, or the one its deletion kept.
+   * A handle with neither stays the dead link it was.
+   */
+  targets(back: Returned, current: (handle: string) => T | null): Array<[string, T]> {
+    const kept = [...back.ids.keys()].flatMap((id) => {
+      const targets = this.#bySecret.get(id);
+      return targets === undefined ? [] : [targets];
+    });
+    const out: Array<[string, T]> = [];
+    for (const [old, handle] of back.renewed) {
+      const target = current(old) ?? kept.find((targets) => targets.has(old))?.get(old);
+      if (target !== undefined) out.push([handle, target]);
+    }
+    return out;
+  }
+}
+
 /** What happens beside the rule for secrets. */
 export type SecretHooks = {
   /** A step that would take a secret away did not happen, as typing over a selection that holds one. */

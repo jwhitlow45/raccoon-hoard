@@ -55,7 +55,7 @@ import { SlashMenu, SlashStore } from "./slash.ts";
 import { SlashMenuView } from "./SlashMenuView.tsx";
 import { SecretFacts } from "./secretFacts.ts";
 import { secretExtension } from "./secretNode.tsx";
-import { addSecret, afterCursor, linkHandles, makeSecret, restoreSecret, roomForSecret, runDeleteSecret, SecretRules, type RemovedSecret, type Returned } from "./secrets.ts";
+import { addSecret, afterCursor, DeletedLinks, linkHandles, makeSecret, restoreSecret, roomForSecret, runDeleteSecret, SecretRules, type RemovedSecret, type Returned } from "./secrets.ts";
 
 /*
  * A page's body (docs/design/m3-pages.md, sections 5.4 and 5.5, Appendix
@@ -1088,6 +1088,8 @@ function EditorSurface({
 
   // The secrets' steps (client/editor/secrets.ts), each dispatched on the editor that shows the page now, on a DM page alone.
   const secretSteps = useMemo(() => {
+    // What each deleted secret's links pointed at, for every secret history can still bring back (M4C2-ASTRA-07).
+    const deletedLinks = new DeletedLinks<LinkBack>();
     const live = () => {
       const e = editorRef.current;
       return e === null || e.isDestroyed || !editingRef.current || !secretsRef.current.writes ? null : e;
@@ -1121,6 +1123,7 @@ function EditorSurface({
               if (pageId !== null) targets.set(handle, { pageId, target: view.resolve(handle) });
             }
             secretsRef.current.deletes.add(id);
+            deletedLinks.took(id, targets);
             setRemoved({ id, secret, targets });
           },
           (tr) => e.view.dispatch(tr),
@@ -1143,17 +1146,17 @@ function EditorSurface({
         setRemoved(null);
       },
       // Ctrl+Z or redo brought back secrets Delete secret took, as new ones (B2-FABLE-10). Their links are new links,
-      // named as Undo names them, from the page's map or from the deletion's own record, and the line whose Undo would
-      // bring a second copy goes.
-      returned: ({ ids, renewed }: Returned) => {
+      // named as Undo names them, from the page's map or from each deletion's own record, kept past a save that
+      // dropped the links from the map and past a later deletion, and the line whose Undo would bring a second copy goes.
+      returned: (back: Returned) => {
         const view = linksRef.current.view;
-        const line = removedRef.current;
-        for (const [old, handle] of renewed) {
+        const now = (old: string): LinkBack | null => {
           const pageId = view.pageOf(old);
-          const was = pageId !== null ? { pageId, target: view.resolve(old) } : line?.targets.get(old);
-          if (was !== undefined) view.made(handle, was.pageId, was.target);
-        }
-        if (line !== null && ids.has(line.id)) setRemoved(null);
+          return pageId === null ? null : { pageId, target: view.resolve(old) };
+        };
+        for (const [handle, was] of deletedLinks.targets(back, now)) view.made(handle, was.pageId, was.target);
+        const line = removedRef.current;
+        if (line !== null && back.ids.has(line.id)) setRemoved(null);
       },
     };
   }, []);

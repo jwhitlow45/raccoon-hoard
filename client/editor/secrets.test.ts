@@ -7,12 +7,12 @@ import { EditorState, NodeSelection, Plugin, TextSelection } from "@tiptap/pm/st
 import type { EditorView } from "@tiptap/pm/view";
 import type { LinkMap } from "#shared/pages.ts";
 import { EDITOR_WORDS } from "../lib/editorWords.ts";
-import { LinkView } from "./linkView.ts";
+import { LinkView, type ShownTarget } from "./linkView.ts";
 import { pastePlugin, withinBounds } from "./plugins.ts";
 import { SecretFacts } from "./secretFacts.ts";
 import { history, isHistoryTransaction, redo, redoDepth, undo, undoDepth } from "@tiptap/pm/history";
 import { Fragment } from "@tiptap/pm/model";
-import { addSecret, afterCursor, canMakeSecret, DELETES_SECRET, deleteSecret, keepsSecrets, linkHandles, makeSecret, renewLinks, restoreSecret, roomForSecret, secretRulesPlugin, secretsIn, touchedBlocks, type Returned } from "./secrets.ts";
+import { addSecret, afterCursor, canMakeSecret, DeletedLinks, DELETES_SECRET, deleteSecret, keepsSecrets, linkHandles, makeSecret, renewLinks, restoreSecret, roomForSecret, secretRulesPlugin, secretsIn, touchedBlocks, type Returned } from "./secrets.ts";
 import type { Transaction } from "@tiptap/pm/state";
 
 /*
@@ -420,4 +420,51 @@ test("a paste over a selection that holds a secret says the secret stays, once, 
   const html = { files: [], getData: (type: string) => (type === "text/html" ? "<p>x</p>" : "") };
   plugin.props.handlePaste!.call(plugin, { state: plain, dispatch: () => undefined } as unknown as EditorView, { clipboardData: html } as unknown as ClipboardEvent, big);
   assert.deepEqual(said, [EDITOR_WORDS.tooMuch]);
+});
+
+test("a secret history brings back after its deletion was stored and another secret was deleted gets its links' targets from its own deletion's record, so its new handles go in newLinks rather than turning dead (M4C2-ASTRA-07)", () => {
+  const H2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const [PA, PB] = ["33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444"];
+  const target = (pageId: string) => ({ pageId, title: "Saltmere", type: "place" as const, status: null, cover: null, part: "body" });
+  const view = new LinkView({ [H1]: target(PA), [H2]: target(PB) } satisfies LinkMap, (id) => id);
+  const deletedLinks = new DeletedLinks<{ pageId: string; target: ShownTarget | null }>();
+  const h = withHistory(doc(secret(S1, { type: "paragraph", content: [mentionOf(H1)] }), secret(S2, { type: "paragraph", content: [mentionOf(H2)] }), p("a"), p("b")));
+  /** Delete secret as the editor runs it: each link's target as it is now, recorded with the secret's ID. */
+  const remove = (id: string) => {
+    let node: ProseMirrorNode | null = null;
+    h.state().doc.forEach((child) => {
+      if (child.type.name === "secret" && child.attrs.id === id) node = child;
+    });
+    const targets = new Map<string, { pageId: string; target: ShownTarget | null }>();
+    for (const handle of linkHandles((node as ProseMirrorNode | null)?.content.toJSON())) {
+      const pageId = view.pageOf(handle);
+      if (pageId !== null) targets.set(handle, { pageId, target: view.resolve(handle) });
+    }
+    deletedLinks.took(id, targets);
+    h.apply(deleteSecret(h.state(), id)!.tr);
+  };
+  // Drag S1 to the end, Delete secret on it, and its save is stored: the page's map no longer holds its link.
+  const node = h.state().doc.child(0);
+  const moved = h.state().tr.delete(0, node.nodeSize);
+  moved.insert(moved.doc.content.size, node);
+  h.apply(moved.setTime(5_000));
+  remove(S1);
+  view.acknowledged({}, { [H2]: target(PB) });
+  assert.equal(view.pageOf(H1), null);
+  // Then Delete secret on S2, whose "Secret deleted." line now offers Undo, and Ctrl+Z undoes the drag.
+  remove(S2);
+  assert.equal(h.run(undo), true);
+  const back = h.returned.at(-1)!;
+  assert.deepEqual([...back.ids.keys()], [S1], "S1 comes back under a new ID");
+  const handle = back.renewed.get(H1)!;
+  for (const [made, was] of deletedLinks.targets(back, (old) => {
+    const pageId = view.pageOf(old);
+    return pageId === null ? null : { pageId, target: view.resolve(old) };
+  }))
+    view.made(made, was.pageId, was.target);
+  assert.deepEqual(view.newLinks(h.state().doc.toJSON()), { [handle]: PA }, "the next save names its link's target");
+  assert.equal(view.resolve(handle)?.pageId, PA, "and the link shows live meanwhile");
+  // A handle the page's map still names takes its target from there, and one neither knows stays dead.
+  const live = new DeletedLinks<string>();
+  assert.deepEqual(live.targets({ ids: new Map([[S1, NEW]]), renewed: new Map([[H1, "new-1"], [H2, "new-2"]]) }, (old) => (old === H2 ? PB : null)), [["new-2", PB]]);
 });
