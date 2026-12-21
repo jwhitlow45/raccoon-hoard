@@ -537,14 +537,18 @@ backup_steps() {
   # restore's mark, the rows of sessions, email links and rate counts,
   # which a restore must never bring back, and large objects, which the
   # app never makes and any role that reaches the database can
-  # (D-261218-17). Then the whole archive is read back, every table's data
-  # and not only the catalog, which pg_restore --list alone would read. The
+  # (D-261218-17). It names no column's compression method, so it restores
+  # onto a Postgres 17 built with or without lz4, and the schema's run in
+  # finish-restore sets the method again (docs/design/m4-audiences.md, the
+  # As built of milestone 4c's commit 3's review fixes). Then the whole
+  # archive is read back, every table's data and not only the catalog,
+  # which pg_restore --list alone would read. The
   # test's `cut` stands for a dump the disk cut short after pg_dump
   # answered.
   case ${BACKUP_TEST_DUMP:-} in
     fail) sh -c 'printf PGDMP > "$1"; exit 3' sh "$part" ;;
     *)
-      pg_dump --format=custom --exclude-table=public.restore_pending --no-large-objects \
+      pg_dump --format=custom --exclude-table=public.restore_pending --no-large-objects --no-toast-compression \
         --exclude-table-data=public.auth_sessions --exclude-table-data=public.email_tokens \
         --exclude-table-data=public.rate_events --file="$part"
       ;;
@@ -899,7 +903,11 @@ restore_locked() {
   # goes back into the restored record, and the mark says the database is
   # back. A dump that fails here leaves no way out but fixing its cause and
   # running the restore again, since a database that was not restored must
-  # never serve (D-261212-17).
+  # never serve (D-261212-17). The dump names no compression method, so the
+  # session writes every value with lz4 where this server has it, as the
+  # schema compresses bodies, Yjs states and secrets, which keeps the first
+  # write that hides a name after a restore within its bound
+  # (docs/design/m4-audiences.md, Appendix A).
   say "Restoring the database from $name..."
   # First the large objects, a thousand a transaction until none is left,
   # since each unlink holds a lock to its transaction's end, and the tens
@@ -917,6 +925,7 @@ restore_locked() {
   if ! {
     printf '%s\n' \
       "set client_min_messages = error;" \
+      "select pg_catalog.set_config('default_toast_compression', 'lz4', false) from pg_catalog.pg_settings where name = 'default_toast_compression' and 'lz4' = any(enumvals);" \
       "begin;" \
       "create schema hoard_restore_mark;" \
       "alter table public.restore_pending set schema hoard_restore_mark;" \

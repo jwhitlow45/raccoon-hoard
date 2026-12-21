@@ -929,7 +929,10 @@ by that user alone:
 - `<name>.dump`, the whole database, read back whole before it counts. It
   leaves out the rows of signed-in devices, email links and rate counts,
   which a restore must never bring back, and large objects, which the app
-  never makes. A restore deletes any the database holds.
+  never makes. A restore deletes any the database holds. It names no
+  compression method, so it restores onto any Postgres 17, with or
+  without lz4. The restore writes each long value with lz4 where the
+  server has it, and on a server without lz4 a hide runs slower.
 - `<name>.files`, the image files the dump's rows name: each image's full
   file, its phone file when it has one, and its small file.
 - `images/`, a copy of each of those files, taken from its place or, for

@@ -87,6 +87,30 @@ describe("db/schema.sql's page tables", () => {
     }
   });
 
+  test("compress bodies, Yjs states and secrets with lz4, and set it again at each start on a column that lost it, as a restored dump leaves them (B3-FABLE-9)", async () => {
+    const db = await scratchDatabase();
+    const pool = ownerPool(db.url);
+    const methods = async () =>
+      (
+        await pool.query<{ col: string; method: string }>(
+          `select c.relname || '.' || a.attname as col, a.attcompression::text as method from pg_attribute a join pg_class c on c.oid = a.attrelid
+            where (c.relname, a.attname) in (('pages', 'body'), ('pages', 'body_ydoc'), ('page_secrets', 'body')) order by 1`,
+        )
+      ).rows.map((r) => [r.col, r.method]);
+    try {
+      await runSchemaOn(pool, TEST_APP_ROLE);
+      assert.deepEqual(await methods(), [["page_secrets.body", "l"], ["pages.body", "l"], ["pages.body_ydoc", "l"]]);
+      // A restore's dump names no method, so its tables come back with the default, until the schema runs again.
+      await pool.query("alter table pages alter column body set compression default, alter column body_ydoc set compression default");
+      await pool.query("alter table page_secrets alter column body set compression default");
+      await runSchemaOn(pool, TEST_APP_ROLE);
+      assert.deepEqual(await methods(), [["page_secrets.body", "l"], ["pages.body", "l"], ["pages.body_ydoc", "l"]]);
+    } finally {
+      await pool.end();
+      await db.drop();
+    }
+  });
+
   test("join milestone 2's database, keeping its rows and format 1, taking back the trigger function's grant, and milestone 2's file still applies to it, going back", async () => {
     const db = await scratchDatabase();
     const pool = ownerPool(db.url);

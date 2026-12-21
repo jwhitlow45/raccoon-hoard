@@ -424,11 +424,16 @@ create index if not exists page_secrets_readers on page_secrets (campaign_id) wh
 -- every page that links the page again in one transaction, and lz4 does it in about two thirds of pglz's time, which
 -- keeps the worst case the bounds allow within Appendix A's 5 seconds (D-261206-43). A value keeps the method it was
 -- stored with until it is written again, and a server built without lz4 keeps pglz. Neither changes a stored byte
--- count, which is of the values as written.
+-- count, which is of the values as written. This runs at every start, so a database restored from a backup, whose
+-- dump names no method, takes lz4 again, and it alters only a column without it, since each alter locks its table.
 do $$
 begin
-  alter table pages alter column body set compression lz4, alter column body_ydoc set compression lz4;
-  alter table page_secrets alter column body set compression lz4;
+  if exists (select 1 from pg_attribute where attrelid = 'public.pages'::regclass and attname in ('body', 'body_ydoc') and attcompression <> 'l') then
+    alter table pages alter column body set compression lz4, alter column body_ydoc set compression lz4;
+  end if;
+  if exists (select 1 from pg_attribute where attrelid = 'public.page_secrets'::regclass and attname = 'body' and attcompression <> 'l') then
+    alter table page_secrets alter column body set compression lz4;
+  end if;
 exception when feature_not_supported then
   null;
 end $$;

@@ -966,6 +966,19 @@ describe("docker/backup-images.sh", { concurrency: false }, () => {
     const player = await account();
     const c = await campaign([[dm.id, "dm"], [player.id, "player"]]);
     const [stays, swept] = await addImages(c, 2);
+    // A body large enough to be compressed, which the schema stores with lz4 (docs/design/m4-audiences.md, Appendix A).
+    const long = randomUUID();
+    const words = Array.from({ length: 400 }, (_, i) => `The tide turns at the harbor wall ${i}.`).join(" ");
+    await withDb((db) =>
+      db.query("insert into pages (id, campaign_id, type, title, title_keys, audience, created_by, body, text_bytes) values ($1, $2, 'lore', 'Tides', '{tides}', 'dms', $3, $4, 0)", [
+        long,
+        c,
+        dm.id,
+        JSON.stringify({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: words }] }] }),
+      ]),
+    );
+    const compression = () => withDb(async (db) => (await db.query<{ method: string | null; column: string }>("select pg_column_compression(p.body) as method, (select a.attcompression::text from pg_attribute a where a.attrelid = 'pages'::regclass and a.attname = 'body') as column from pages p where p.id = $1", [long])).rows[0]);
+    assert.deepEqual(await compression(), { method: "lz4", column: "l" });
     // The backup copies the swept image from the trash, where the mover took it after the dump.
     const run = await Detached.start("backup", ["once"], { BACKUP_TEST_PAUSE: "planned" });
     await run.pausedAt("planned");
@@ -1003,10 +1016,14 @@ describe("docker/backup-images.sh", { concurrency: false }, () => {
     assert.ok(lines(await asApp(`cat ${IMAGES}/deleted-accounts`)).includes(player.id), "and so does the image volume's file");
     await assert.rejects(startDb(), { message: RESTORE_UNFINISHED });
     assert.equal((await volumeFile("restore-pending"))?.trim(), "restored", "its end written into its mark");
+    // The dump names no compression method, so a server built without lz4 could restore it, and this one's restore
+    // writes each value with lz4, the column's own method coming back with the schema's run (B3-FABLE-9).
+    assert.deepEqual(await compression(), { method: "lz4", column: "" });
 
     // finish-restore, as the admin command runs it, on the image volume's own files.
     const done = await finishFromVolume();
     assert.ok(done?.accounts.includes(player.id));
+    assert.deepEqual(await compression(), { method: "lz4", column: "l" });
     assert.equal(await count("select 1 from users where id = $1", [player.id]), 0);
     assert.equal(await count("select 1 from restore_pending"), 0);
     assert.equal(await volumeFile("restore-pending"), null);
