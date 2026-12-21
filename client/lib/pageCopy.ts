@@ -4,6 +4,7 @@ import { fieldOf, OTHER_NAMES, PAGE_TYPE_KEYS } from "#shared/pageTypes.ts";
 import type { SaveOutcome, SaveRequest } from "./autosave.ts";
 import { EDITOR_WORDS } from "./editorWords.ts";
 import { provesNothing } from "./saveOutcome.ts";
+import { withoutSecrets } from "./secretDeletes.ts";
 import { holdsEdits, KEPT_TEXT_MAX, MAX_KEPT, MAX_LINES, type CopyDrafts, type CopyProps, type DeviceStore, type Edits, type Guard, type KeptField, type KeptNameEdit, type Stuck, type WriteResult } from "./deviceStore.ts";
 
 /*
@@ -425,6 +426,23 @@ export function settledByRead(edits: Edits, readRev: number | null): Edits {
 /** Whether a copy taken up holds deletions alone: no body since and no pending save, as the background sender leaves one after a conflict. */
 export function holdsDeletionsAlone(edits: Edits | null): edits is Edits & { deleted: string[] } {
   return edits !== null && edits.pending === null && edits.body === null && (edits.deleted?.length ?? 0) > 0;
+}
+
+/** The page as one read gave it to an editor: its body, and the revision that body is at. */
+export type PageRead = { body: unknown; rev: number };
+
+/**
+ * A copy an editor takes up with the page's lock, against `read`, the
+ * newest read the editor has, whose body and revision come from one answer
+ * and go together (M4C2-ASTRA-09): a pending save the background sender
+ * built only to delete goes no more once that read is past its base
+ * (`settledByRead()`), and a copy left with deletions alone opens on that
+ * read's body with the secrets it deleted taken out, as the sender builds
+ * its save. `body` is null when the editor opens on the copy's own body.
+ */
+export function takenAt(edits: Edits, read: PageRead): { edits: Edits; body: BodyJson | null } {
+  const settled = settledByRead(edits, read.rev);
+  return { edits: settled, body: holdsDeletionsAlone(settled) ? withoutSecrets(read.body as BodyJson, new Set(settled.deleted)) : null };
 }
 
 /** The mark a refusal leaves on a copy, so the page and the header say why it waits. */

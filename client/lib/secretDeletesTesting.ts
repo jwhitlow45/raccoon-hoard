@@ -8,9 +8,9 @@ import { CopySender } from "./copySender.ts";
 import { copyKey, DeviceStore, parseRecord, type Edits, type Guard } from "./deviceStore.ts";
 import { MemoryStorage, QueueLock, testMark } from "./deviceTesting.ts";
 import { EpochKeeper } from "./epoch.ts";
-import { holdsDeletionsAlone, PageCopy, settledByRead } from "./pageCopy.ts";
+import { holdsDeletionsAlone, PageCopy, takenAt } from "./pageCopy.ts";
 import { provesNothing } from "./saveOutcome.ts";
-import { SecretDeletes, withoutSecrets, type StoredRead } from "./secretDeletes.ts";
+import { SecretDeletes, type StoredRead } from "./secretDeletes.ts";
 
 /*
  * A DM's page in one tab and the server that stores it, for the tests of
@@ -212,8 +212,11 @@ export class Tab {
 
   constructor({ read, copy: held, kept = null, ids, store, guard, deletes = new SecretDeletes() }: TabStart) {
     this.deletes = deletes;
-    // A save the background sender built only to delete, from a read older than this one, goes no more (PageEditor's takeUp).
-    const taken = held === null ? null : settledByRead(held, read.rev);
+    // A save the background sender built only to delete, from a read older than this one, goes no more, and a copy of
+    // deletions alone opens on the read less those secrets: takenAt(), with the read's body and revision, as PageEditor's
+    // takeUp calls it.
+    const opened = held === null ? null : takenAt(held, { body: asBody(read.doc), rev: read.rev });
+    const taken = opened?.edits ?? null;
     const pending = taken?.pending ?? null;
     const pendingDoc = pending === null ? null : docOf(pending.doc);
     const bodySince = taken !== null && taken.body !== null && !(pending === null && sameDoc(read.doc, docOf(taken.body)));
@@ -221,7 +224,7 @@ export class Tab {
     const resuming = taken !== null && (pending !== null || bodySince || alone) ? taken : null;
     // The editor opens on the copy's body, or its pending save's, as copyBody() gives it, on the page as read less the
     // secrets a copy of deletions alone deleted, or on text kept after a stop.
-    this.doc = kept !== null && resuming === null ? kept.doc : alone ? docOf(withoutSecrets(asBody(read.doc), new Set(taken.deleted))) : taken?.body ? docOf(taken.body) : (pendingDoc ?? read.doc);
+    this.doc = kept !== null && resuming === null ? kept.doc : opened?.body ? docOf(opened.body) : taken?.body ? docOf(taken.body) : (pendingDoc ?? read.doc);
     // The stored secrets come from the page's read alone, never from the copy's draft or the kept text (M4C2-SEC-07).
     const earlier = resuming !== null ? { deleted: [...(pending?.deleted ?? []), ...(resuming.deleted ?? [])], pending } : null;
     this.deletes.start({ rev: read.rev, ids: read.doc.secrets }, asBody(this.doc), earlier);

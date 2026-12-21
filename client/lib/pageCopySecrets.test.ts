@@ -6,7 +6,7 @@ import { secretIds } from "#shared/editor/secrets.ts";
 import { SAVE_EVERY_MS, type SaveRequest } from "./autosave.ts";
 import { DeviceStore, parseRecord, type Edits } from "./deviceStore.ts";
 import { MemoryStorage, QueueLock, testMark } from "./deviceTesting.ts";
-import { PageCopy } from "./pageCopy.ts";
+import { PageCopy, takenAt, type PageRead } from "./pageCopy.ts";
 import { SecretDeletes } from "./secretDeletes.ts";
 import { answer, closePage, Device, docOf, secretId, Server, Tab, type Answer, type KeptText } from "./secretDeletesTesting.ts";
 
@@ -651,6 +651,28 @@ test("a copy whose pending save the background sender built only to delete, take
     assert.deepEqual([server.secrets, server.text], [[Y], "another DM's"], left);
     assert.equal(tab.auto.settled(), true, left);
   }
+});
+
+test("an editor that reads the page again before it takes up the copy checks the pending save against that read, whose body it opens on: a save built only to delete from the first read's revision goes no more once the page moved on (M4C2-ASTRA-09)", () => {
+  const [X, Y, Z] = [secretId(1), secretId(2), secretId(3)];
+  const SAVE = "77777777-7777-4777-8777-777777777777";
+  const pending: SaveRequest = { baseRev: 4, saveId: SAVE, doc: asBody(Y), newLinks: {}, deleted: [X] };
+  const edits: Edits = { campaign: CAMPAIGN, title: "Saltmere", at: 0, ackRev: 4, pending, body: null, newLinks: {}, deletesOnly: SAVE, dm: true, props: null, kept: [], lines: [], stuck: null };
+  // The editor drew the page at revision 4, the save's base: there the save goes first, as it may still land.
+  const drawn: PageRead = { body: asBody(`${X},${Y}`), rev: 4 };
+  assert.equal(takenAt(edits, drawn).edits.pending?.saveId, SAVE);
+  assert.equal(takenAt(edits, drawn).body, null, "and the editor opens on the save's own document");
+  // Its read again, just before the take-up, answers revision 5, another DM's save that added Z.
+  const read: PageRead = { body: asBody(`${X},${Y},${Z}`), rev: 5 };
+  const opened = takenAt(edits, read);
+  assert.equal(opened.edits.pending, null, "the save goes no more");
+  assert.deepEqual(opened.edits.deleted, [X], "its deletion stays with the copy");
+  assert.deepEqual(secretIds(opened.body), [Y, Z], "the editor opens on that read's body, less X");
+  // The tab the tests drive takes the copy up the same way.
+  const read5 = { rev: 5, doc: { secrets: [X, Y, Z], text: "" } };
+  const store = new DeviceStore({ storage: () => new MemoryStorage(), lock: new QueueLock().lock, mark: testMark });
+  const tab = new Tab({ read: read5, copy: edits, ids: () => secretId(9), store, guard: { account: BREE, page: PAGE, epoch: "e", token: "t" } });
+  assert.deepEqual([tab.doc.secrets, tab.auto.pendingSave(), tab.deletes.kept()], [[Y, Z], null, [X]]);
 });
 
 test("in the tab, a pending save the background sender built only to delete, taken up with no edit since, leaves the copy its deletions alone on a conflict or a refusal past the revision check, and keeps it pending, not stuck, on one that proves nothing; an edit since is the DM's own (M4C2-SEC-09)", () => {

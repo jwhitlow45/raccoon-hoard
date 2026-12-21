@@ -18,8 +18,8 @@ import { dmAnswer, fencedAsk, fenceNow, stands, type Fence } from "../lib/fence.
 import { Hold } from "../lib/hold.ts";
 import { EDITOR_WORDS, haltWords, keptFieldWords, statusWords, waitingWords } from "../lib/editorWords.ts";
 import { dropKept, onKept, peekKept, tabDeletes, type Kept } from "../lib/keptText.ts";
-import { withoutSecrets, type SecretDeletes } from "../lib/secretDeletes.ts";
-import { holdsDeletionsAlone, PageCopy, settledByRead, type Carried } from "../lib/pageCopy.ts";
+import type { SecretDeletes } from "../lib/secretDeletes.ts";
+import { holdsDeletionsAlone, PageCopy, takenAt, type Carried, type PageRead } from "../lib/pageCopy.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
 import { BODY_MAX_IMAGES } from "#shared/editor/check.ts";
 import { imageAddress, previewQuery } from "../lib/imageAddress.ts";
@@ -255,8 +255,9 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   const copyRef = useRef<PageCopy<ProseMirrorNode> | null>(null);
   // The copy's properties sent again and not yet stored, which a copy made for another body on the hold keeps.
   const replayRef = useRef<Replay | null>(null);
-  // The body the server stored as the page was read, beside a copy's that the editor opened on.
-  const serverBody = useRef<unknown>(latest.body);
+  // The body the server stored as the page was read, beside a copy's that the editor opened on, with its revision,
+  // always from one read, so a copy taken up is checked against the read whose body it opens on (M4C2-ASTRA-09).
+  const serverRead = useRef<PageRead>({ body: latest.body, rev: revisionOf(latest) });
   const titleRef = useRef(latest.title);
   titleRef.current = latest.title;
   // What the copy kept for this opening: field values the type no longer has, and lines.
@@ -280,14 +281,14 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
    * kept after a stop stays unless the person chose to give it up: the read
    * still brings the page's newest body, which autosave starts from, so the
    * text saves from the revision it builds on and meets a conflict when the
-   * page moved on (M3C-OPUS-11).
+   * page moved on (M3C-OPUS-11). Answers the read, or null.
    */
-  const reload = async (replaceKept: boolean, fence: Fence | null = null): Promise<boolean> => {
+  const reload = async (replaceKept: boolean, fence: Fence | null = null): Promise<PageRead | null> => {
     const page = await read();
-    if (page === null || (fence !== null && !stands(fence))) return false;
-    serverBody.current = page.body;
+    if (page === null || (fence !== null && !stands(fence))) return null;
+    serverRead.current = { body: page.body, rev: revisionOf(page) };
     if (replaceKept || stoppedRef.current === null) setCurrent((c) => ({ page, generation: c.generation + 1 }));
-    return true;
+    return serverRead.current;
   };
 
   /**
@@ -295,20 +296,22 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
    * and shows what it kept for this opening. Under the take-up's `fence`:
    * once the hold went to another tab, or the sign-in moved, while it
    * waited, nothing is taken and nothing shows (M3D-ASTRA-17), and the
-   * answer is false.
+   * answer is false. `at` is the newest read, its body and its revision
+   * together.
    */
-  const takeUp = async (account: string, fence: Fence): Promise<boolean> => {
+  const takeUp = async (account: string, fence: Fence, at: PageRead): Promise<boolean> => {
     const held = await takeUpCopy(account, latest.id, fence);
     if (!stands(fence)) return false;
-    // A save the background sender built only to delete, from a read older than this one, goes no more (M4C2-SEC-09).
-    const taken = held === null || held.edits === null ? held : { ...held, edits: settledByRead(held.edits, revisionOf(latest)) };
+    // A save the background sender built only to delete, from a read older than this one, goes no more, and a copy of
+    // deletions alone opens on the page as read, with the secrets it deleted taken out, as the sender builds its save:
+    // the DM's own edits, never the server's older document (M4C2-SEC-09).
+    const opened = held?.edits ? takenAt(held.edits, at) : null;
+    const taken = held === null || opened === null ? held : { ...held, edits: opened.edits };
     takenRef.current = taken;
     // The links the copy's edits made wait for the save that names their targets, as they did in the tab that wrote it.
     const edits = taken?.edits ?? null;
     for (const [handle, pageId] of Object.entries({ ...(edits?.pending?.newLinks ?? {}), ...(edits?.newLinks ?? {}) })) linkView.made(handle, pageId, null);
-    // A copy of deletions alone opens on the page as read, with the secrets it deleted taken out, as the background
-    // sender builds its save: the DM's own edits, never the server's older document.
-    const body = holdsDeletionsAlone(edits) ? withoutSecrets(serverBody.current as BodyJson, new Set(edits.deleted)) : copyBody(edits);
+    const body = opened?.body ?? copyBody(edits);
     if (body !== null) setCurrent((c) => ({ page: { ...c.page, body }, generation: c.generation + 1 }));
     setKept(taken?.edits?.kept ?? []);
     setLines(taken?.edits?.lines ?? []);
@@ -329,8 +332,8 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     // page's store behind a save out. This editor starts once they went or were answered, so it sends again the save
     // that went last and never one beside it from the same base (docs/design/m4-audiences.md, section 5.9).
     await deletes.allSent();
-    if (replaceKept !== null) await reload(replaceKept, fence);
-    if (stands(fence) && (await takeUp(account, fence))) return setMode("edit");
+    const fresh = replaceKept === null ? null : await reload(replaceKept, fence);
+    if (stands(fence) && (await takeUp(account, fence, fresh ?? serverRead.current))) return setMode("edit");
     if (!acquisition.holds() || !held.here.holds()) return;
     held.lock.letGo(acquisition);
     setMode("dropped");
@@ -506,7 +509,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       carried = previous.carry();
       previous.end();
     }
-    const opened = openCopy(taken, surface, { rev, doc: stored }, serverBody.current, campaignId, () => titleRef.current, carried, linkView, { deletes, dm: dmPage }, {
+    const opened = openCopy(taken, surface, { rev, doc: stored }, serverRead.current.body, campaignId, () => titleRef.current, carried, linkView, { deletes, dm: dmPage }, {
       stopped: (why) => {
         if (why === "ended") device().epochs.heard();
         made?.end();
@@ -639,7 +642,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     setReadCopy(null);
     setStopped(null);
     keptBase.current = null;
-    serverBody.current = latest.body;
+    serverRead.current = { body: latest.body, rev: revisionOf(latest) };
     // The text on screen may be the DM's document a stop kept, so the page as this account reads it now takes its place.
     setCurrent((c) => ({ page: latest, generation: c.generation + 1 }));
     copyForgotten(latest.id, "former_dm");
@@ -655,7 +658,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     // A reader's page carries no revision, so each body a read brings shows, as long as nothing unsaved is on screen.
     const newer = latest.bodyRev === null ? !unsaved && JSON.stringify(latest.body) !== JSON.stringify(current.page.body) : loadsShownBody(latest.bodyRev, Math.max(known.current, sessionRef.current?.revision() ?? 0), unsaved);
     if (!newer) return;
-    serverBody.current = latest.body;
+    serverRead.current = { body: latest.body, rev: revisionOf(latest) };
     setCurrent((c) => ({ page: latest, generation: c.generation + 1 }));
   }, [latest.bodyRev, latest.body, mode, session, stopped]);
 
@@ -713,7 +716,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     deletes.discard();
     setReadCopy(null);
     setStopped(null);
-    serverBody.current = latest.body;
+    serverRead.current = { body: latest.body, rev: revisionOf(latest) };
     setCurrent((c) => ({ page: latest, generation: c.generation + 1 }));
   };
 
