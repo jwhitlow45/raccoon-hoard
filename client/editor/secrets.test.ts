@@ -9,7 +9,9 @@ import type { LinkMap } from "#shared/pages.ts";
 import { LinkView } from "./linkView.ts";
 import { pastePlugin, withinBounds } from "./plugins.ts";
 import { SecretFacts } from "./secretFacts.ts";
-import { addSecret, afterCursor, canMakeSecret, DELETES_SECRET, deleteSecret, keepsSecrets, linkHandles, makeSecret, renewLinks, restoreSecret, roomForSecret, secretsIn, touchedBlocks } from "./secrets.ts";
+import { history, isHistoryTransaction, redo, redoDepth, undo, undoDepth } from "@tiptap/pm/history";
+import { Fragment } from "@tiptap/pm/model";
+import { addSecret, afterCursor, canMakeSecret, DELETES_SECRET, deleteSecret, keepsSecrets, linkHandles, makeSecret, renewLinks, restoreSecret, roomForSecret, secretRulesPlugin, secretsIn, touchedBlocks } from "./secrets.ts";
 
 /*
  * Secrets in a DM's editor (docs/design/m4-audiences.md, section 5.9,
@@ -54,6 +56,67 @@ test("a step that removes a secret does not happen, but Delete secret's, which n
   assert.deepEqual(secretsIn(s.applyTransaction(deleted.tr).state.doc), []);
   // A step naming another secret removes none it does not name.
   assert.equal(keepsSecrets(typedOver.setMeta(DELETES_SECRET, [S2])), false);
+});
+
+test("Ctrl+Z never sticks: after a paste whose middle block was made a secret, each undo does something, the paste's undo keeping the secret, the typed edit before it undone next, and then nothing is left", () => {
+  let s = EditorState.create({ doc: doc(p("start")), plugins: [history(), secretRulesPlugin()] });
+  const apply = (tr: import("@tiptap/pm/state").Transaction) => (s = s.apply(tr));
+  const run = (command: typeof undo) => command(s, (tr) => apply(tr));
+  const blocks = () => s.doc.toJSON().content.map((n: { type: string; attrs?: { id?: string }; content?: Array<{ content?: Array<{ text?: string }> }> }) => (n.type === "secret" ? `secret ${n.attrs?.id}: ${n.content?.[0]?.content?.[0]?.text ?? ""}` : (n.content?.[0] as { text?: string } | undefined)?.text ?? ""));
+  // An edit of its own, then a paste of three blocks a while later, each one event.
+  apply(s.tr.insertText(" one", 6).setTime(1_000));
+  const end = s.doc.content.size;
+  apply(s.tr.replace(end, end, new Slice(Fragment.from([editorSchema.nodeFromJSON(p("A")), editorSchema.nodeFromJSON(p("B")), editorSchema.nodeFromJSON(p("C"))]), 0, 0)).setTime(5_000));
+  assert.equal(undoDepth(s), 2);
+  // Make secret on B, which no history holds.
+  const b = inside(s.doc, 2);
+  apply(s.tr.setSelection(TextSelection.create(s.doc, b, b + 1)));
+  apply(makeSecret(s, S1)!);
+  assert.deepEqual(blocks(), ["start one", "A", `secret ${S1}: B`, "C"]);
+  assert.equal(undoDepth(s), 2);
+  assert.equal(run(undo), true);
+  assert.deepEqual(blocks(), ["start one", `secret ${S1}: B`], "the paste is undone but its secret, which stays where it stood");
+  assert.equal(undoDepth(s), 1);
+  assert.equal(run(undo), true);
+  assert.deepEqual(blocks(), ["start", `secret ${S1}: B`], "the edit before the paste is undone");
+  assert.equal(undoDepth(s), 0);
+  assert.equal(undo(s), false, "nothing is left, so the bar's Undo is off");
+  assert.equal(run(undo), false);
+  // Redo brings the edit back, and the paste's redo, which would take the secret away again, keeps it too.
+  assert.equal(run(redo), true);
+  assert.equal(run(redo), true);
+  assert.deepEqual(secretsIn(s.doc), [S1]);
+  assert.equal(redoDepth(s), 0);
+  assert.equal(undoDepth(s), 2);
+});
+
+test("an undo that took away several secrets puts each back in its order, after the block its place now falls inside", () => {
+  let s = EditorState.create({ doc: doc(p("Helloworld")), plugins: [history(), secretRulesPlugin()] });
+  const apply = (tr: import("@tiptap/pm/state").Transaction) => (s = s.apply(tr));
+  // Four blocks pasted into the middle of a paragraph, which splits it around them.
+  apply(s.tr.replace(6, 6, new Slice(Fragment.from(["A", "B", "C", "D"].map((t) => editorSchema.nodeFromJSON(p(t)))), 0, 0)).setTime(5_000));
+  assert.deepEqual(s.doc.content.content.map((n) => n.textContent), ["Hello", "A", "B", "C", "D", "world"]);
+  for (const [index, id] of [[2, S1], [4, S2]] as const) {
+    const at = inside(s.doc, index);
+    apply(s.tr.setSelection(TextSelection.create(s.doc, at, at + 1)));
+    apply(makeSecret(s, id)!);
+  }
+  assert.equal(undo(s, (tr) => apply(tr)), true);
+  assert.deepEqual(
+    s.doc.content.content.map((n) => (n.type.name === "secret" ? `${String(n.attrs.id)} ${n.textContent}` : n.textContent)),
+    ["Helloworld", `${S1} B`, `${S2} D`],
+    "the paragraph joined again, and both secrets after it in their order",
+  );
+});
+
+test("an undo that would hold a secret's ID twice does not happen, and a step that is no undo still may not take one away", () => {
+  const s = EditorState.create({ doc: doc(p("a"), secret(S1, p("hidden"))), plugins: [history(), secretRulesPlugin()] });
+  const typedOver = s.tr.replaceWith(0, s.doc.content.size, editorSchema.nodes.paragraph!.create());
+  assert.equal(s.applyTransaction(typedOver).transactions.length, 0);
+  // An undo's step carries the history's meta, under its plugin key's name.
+  const twice = s.tr.insert(0, s.doc.child(1)).setMeta("history$", { redo: false });
+  assert.equal(isHistoryTransaction(twice), true);
+  assert.equal(s.applyTransaction(twice).transactions.length, 0, "an undo's step holding the ID twice is refused");
 });
 
 test("a secret moved within the page keeps its ID, and one held twice does not happen", () => {

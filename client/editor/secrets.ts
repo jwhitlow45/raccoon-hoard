@@ -1,7 +1,8 @@
 import { Extension } from "@tiptap/core";
+import { isHistoryTransaction } from "@tiptap/pm/history";
 import { Fragment, Slice, type Node as ProseMirrorNode, type Schema } from "@tiptap/pm/model";
 import { NodeSelection, Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
-import { ReplaceAroundStep } from "@tiptap/pm/transform";
+import { Mapping, ReplaceAroundStep } from "@tiptap/pm/transform";
 import { SECRETS_MAX } from "#shared/editor/check.ts";
 
 /*
@@ -19,13 +20,21 @@ import { SECRETS_MAX } from "#shared/editor/check.ts";
  * copies a secret, since the server keeps one secret for each ID.
  *
  * None of these steps goes into the undo history. An undo of **Add a
- * secret** or **Make secret** would take a secret away, which the rule
- * refuses, so the history would stop there for good, and an undo of
+ * secret** or **Make secret** would take a secret away, and an undo of
  * **Delete secret** would bring the old ID back, which a save that already
  * named it in `deleted` has deleted. So Ctrl+Z never adds, wraps, removes
  * or brings back a secret: **Delete secret** has its own **Undo**, which
  * brings the secret back under a new ID, only you, and the history maps
  * the steps it keeps through these.
+ *
+ * An older step in the history can still hold a secret made since, as a
+ * paste whose blocks one of was then made a secret, and its undo, mapped
+ * through the wrap, would take the secret away with the rest. Refused, the
+ * history would try that step again at every press and stop there for
+ * good. So an undo or a redo may take a secret away only to have it put
+ * back at once where it stood (`keepUndoneSecrets()`): the press undoes the
+ * rest of its step and moves past it, every press does something, and the
+ * steps before it stay undoable.
  */
 
 /** The meta a **Delete secret** step carries: the IDs of the secrets it deletes. */
@@ -54,11 +63,61 @@ export function keepsSecrets(tr: Transaction): boolean {
   return secretsIn(tr.before).every((id) => held.has(id) || deletes.has(id));
 }
 
-/** The editor's rule for secrets, as a plugin: a step that would take one away, but **Delete secret**, or hold one twice, does not happen. */
+/**
+ * Whether a step may happen: one that keeps the document's secrets, or an
+ * undo or a redo that holds no ID twice, whose secrets taken away come
+ * back in the same dispatch (`keepUndoneSecrets()`).
+ */
+export function mayStep(tr: Transaction): boolean {
+  if (keepsSecrets(tr)) return true;
+  if (!isHistoryTransaction(tr)) return false;
+  const ids = secretsIn(tr.doc);
+  return new Set(ids).size === ids.length;
+}
+
+/** `pos` when it is a top-level boundary, else the boundary after the top-level block it is inside, where a secret may stand. */
+function topLevelAt(doc: ProseMirrorNode, pos: number): number {
+  const $pos = doc.resolve(pos);
+  return $pos.depth === 0 ? pos : $pos.after(1);
+}
+
+/**
+ * The secrets an undo or a redo took away, put back whole, as they were,
+ * where they stood, at the top-level boundary nearest, in their order: the
+ * rest of the step stays undone, and the history moves past it. Null when
+ * no history step took one.
+ */
+export function keepUndoneSecrets(transactions: readonly Transaction[], before: EditorState, after: EditorState): Transaction | null {
+  if (!transactions.some((tr) => tr.docChanged && isHistoryTransaction(tr))) return null;
+  const now = new Set(secretsIn(after.doc));
+  const lost: Array<{ node: ProseMirrorNode; pos: number }> = [];
+  before.doc.forEach((node, pos) => {
+    if (node.type.name === "secret" && !now.has(String(node.attrs.id))) lost.push({ node, pos });
+  });
+  if (lost.length === 0) return null;
+  const mapping = new Mapping();
+  for (const tr of transactions) mapping.appendMapping(tr.mapping);
+  const tr = after.tr;
+  // Each place is found in the document the step left, then mapped past the secrets already put back, so two that
+  // fall at one place keep their order.
+  for (const { node, pos } of lost) tr.insert(tr.mapping.map(topLevelAt(after.doc, mapping.map(pos, -1))), node);
+  return tr;
+}
+
+/** The editor's rule for secrets, as a plugin: a step that would take one away, but **Delete secret** or an undo that puts it back, or hold one twice, does not happen. */
+export function secretRulesPlugin(): Plugin {
+  return new Plugin({
+    key: new PluginKey("hoardSecrets"),
+    filterTransaction: (tr) => mayStep(tr),
+    appendTransaction: (transactions, before, after) => keepUndoneSecrets(transactions, before, after),
+  });
+}
+
+/** The editor's rule for secrets (`secretRulesPlugin()`). */
 export const SecretRules = Extension.create({
   name: "hoardSecretRules",
   addProseMirrorPlugins() {
-    return [new Plugin({ key: new PluginKey("hoardSecrets"), filterTransaction: (tr) => keepsSecrets(tr) })];
+    return [secretRulesPlugin()];
   },
 });
 
