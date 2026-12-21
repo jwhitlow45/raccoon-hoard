@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { BODY_MAX_BYTES } from "#shared/editor/check.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
-import type { SaveRequest } from "../lib/autosave.ts";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import type { SaveOutcome, SaveRequest } from "../lib/autosave.ts";
+import { SecretDeletes } from "../lib/secretDeletes.ts";
 import { PageSession } from "./session.ts";
 
 /*
@@ -72,4 +74,93 @@ test("a close says the editor's text was stored only when the save answered carr
   const stored = second.made.close();
   second.sent[0]!.answer({ bodyRev: 2, links: {} });
   assert.deepEqual(await stored, { kind: "saved", bodyRev: 2 });
+});
+
+const secretId = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const withSecrets = (text: string, ids: readonly string[]) => editorSchema.nodeFromJSON({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }, ...ids.map((id) => ({ type: "secret", attrs: { id }, content: [{ type: "paragraph" }] }))] });
+
+/** A session wired to the page's deletions as client/editor/PageEditor.tsx wires it (client/lib/secretDeletes.ts). */
+function withDeletes(rev: number, doc: ProseMirrorNode, deletes: SecretDeletes) {
+  const sent: Array<{ req: SaveRequest; answer: (value: unknown) => void }> = [];
+  const made = new PageSession({
+    rev,
+    doc,
+    signedIn: () => true,
+    signedOut: quiet,
+    send: (req) => new Promise((answer) => sent.push({ req, answer })),
+    deleted: (json) => deletes.deleted(json),
+    sent: (req) => deletes.sent(req),
+    answered: (req, outcome) => deletes.answered(req.saveId, outcome),
+    owes: () => deletes.owes(),
+  });
+  return { made, sent };
+}
+
+test("the deletions hear each save the session sends and its answer, so a secret a stored save carried is named once the DM deletes it", async () => {
+  const X = secretId(1);
+  const deletes = new SecretDeletes();
+  const read = withSecrets("A", []);
+  deletes.start(read.toJSON(), read.toJSON());
+  const { made, sent } = withDeletes(1, read, deletes);
+  made.edited(withSecrets("A", [X]));
+  void made.finish();
+  assert.equal(sent.length, 1);
+  sent[0]!.answer({ bodyRev: 2, links: {} });
+  await settle();
+  assert.deepEqual(deletes.stored(), [X], "the secret the stored save carried is stored");
+  deletes.add(X);
+  made.edited(withSecrets("A", []));
+  void made.finish();
+  assert.deepEqual(sent[1]?.req.deleted, [X]);
+});
+
+test("a save that could name only 100 deletions is followed at once by one that names the rest, its body the one stored", async () => {
+  const stored = Array.from({ length: 51 }, (_, i) => secretId(i));
+  const replacements = Array.from({ length: 50 }, (_, i) => secretId(100 + i));
+  const deletes = new SecretDeletes();
+  const read = withSecrets("A", stored);
+  deletes.start(read.toJSON(), read.toJSON());
+  for (const id of stored) deletes.add(id);
+  // An earlier save carried the replacements, and met a conflict after its answer was lost, so either may be stored.
+  const earlier = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  deletes.sent({ baseRev: 1, saveId: earlier, doc: withSecrets("A", replacements).toJSON() as SaveRequest["doc"], newLinks: {}, deleted: stored });
+  const lost: SaveOutcome = { kind: "temporary", why: "network", retryAfter: null };
+  deletes.answered(earlier, lost);
+  deletes.answered(earlier, { kind: "conflict", bodyRev: 2 });
+  for (const id of replacements) deletes.add(id);
+  // Keep my version: the DM's document, with neither, saves from the newer revision.
+  const { made, sent } = withDeletes(2, withSecrets("A", []), deletes);
+  made.edited(withSecrets("B", []));
+  const finished = made.finish();
+  assert.equal(sent[0]?.req.deleted?.length, 100);
+  sent[0]!.answer({ bodyRev: 3, links: {} });
+  await settle();
+  assert.equal(sent.length, 2, "the next save goes at once");
+  assert.deepEqual(sent[1]?.req.doc, sent[0]?.req.doc);
+  assert.deepEqual(sent[1]?.req.deleted, [...stored, ...replacements].sort().slice(100));
+  sent[1]!.answer({ bodyRev: 4, links: {} });
+  assert.equal(await finished, true);
+  assert.equal(made.settled(), true);
+});
+
+test("a closing page's last save behind the save out names a secret only that save carried, and the deletions hear both answers after the close", async () => {
+  const X = secretId(1);
+  const deletes = new SecretDeletes();
+  const read = withSecrets("A", []);
+  deletes.start(read.toJSON(), read.toJSON());
+  const { made, sent } = withDeletes(1, read, deletes);
+  made.edited(withSecrets("A", [X]));
+  void made.finish();
+  deletes.add(X);
+  made.edited(withSecrets("A", []));
+  const closing = made.close();
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[1]?.req.deleted, [X], "named in case the save out is stored");
+  sent[0]!.answer({ bodyRev: 2, links: {} });
+  await settle();
+  assert.deepEqual(deletes.stored(), [X], "the save out was stored after the close");
+  sent[1]!.answer({ bodyRev: 3, links: {} });
+  assert.deepEqual(await closing, { kind: "saved", bodyRev: 3 });
+  assert.deepEqual(deletes.stored(), []);
+  assert.deepEqual(deletes.kept(), [], "nothing is left for the copy to keep");
 });

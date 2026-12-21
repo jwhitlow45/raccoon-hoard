@@ -80,7 +80,7 @@ test("a save that deletes nothing sends no deleted, as a page without secrets al
 test("Delete secret on the secret whose size stopped autosave sends deleted with its ID at once, and the device's copy keeps it in its pending save", () => {
   const deletes = new SecretDeletes();
   const loaded = editorSchema.nodeFromJSON(doc(p("a"), secret(S1, p("hidden"))));
-  deletes.mayHold(loaded.toJSON());
+  deletes.start(loaded.toJSON(), loaded.toJSON());
   let state = EditorState.create({ doc: loaded, plugins: [secretRulesPlugin()] });
   const copy = new PageCopy<ProseMirrorNode>(
     {
@@ -90,7 +90,7 @@ test("Delete secret on the secret whose size stopped autosave sends deleted with
       title: () => "Saltmere",
       same: (a, b) => a.eq(b),
       json: (d) => d.toJSON() as BodyJson,
-      deleted: (body) => deletes.deleted(body),
+      deleted: () => deletes.kept(),
       dm: true,
       schedule: () => () => undefined,
       now: () => 0,
@@ -99,7 +99,7 @@ test("Delete secret on the secret whose size stopped autosave sends deleted with
     },
     { ackRev: 1, ackDoc: loaded, pending: null, pendingDoc: null, latest: null, edits: null },
   );
-  const auto = new Autosave<ProseMirrorNode>({ rev: 1, doc: loaded, same: (a, b) => a.eq(b), prepare: (d) => prepareDocument(d.toJSON(), { deleted: (json) => deletes.sending(json) }), newId: () => "77777777-7777-4777-8777-777777777777", live: () => true });
+  const auto = new Autosave<ProseMirrorNode>({ rev: 1, doc: loaded, same: (a, b) => a.eq(b), prepare: (d) => prepareDocument(d.toJSON(), { deleted: (json) => deletes.deleted(json) }), newId: () => "77777777-7777-4777-8777-777777777777", live: () => true });
   const sent: SaveRequest[] = [];
   let now = 0;
   // As PageSession.edited() runs on each dispatch: the copy hears the edit, then autosave, then what is due goes.
@@ -111,6 +111,7 @@ test("Delete secret on the secret whose size stopped autosave sends deleted with
     if (req !== null) {
       // The page's store hands the save to the copy as it sends it (client/lib/pageStore.ts).
       copy.carries(req.saveId, state.doc);
+      deletes.sent(req);
       void copy.sending(req);
       sent.push(req);
     }

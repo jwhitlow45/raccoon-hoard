@@ -38,8 +38,12 @@ export type PageCopyDeps<D> = {
   json: (doc: D) => BodyJson;
   /** The targets of the links the editor made that a body holds, which a save of the body since carries in `newLinks` (section 5.7). */
   newLinks?: (doc: BodyJson) => Record<string, string>;
-  /** The secrets deleted that a body no longer holds, which a save of the body since carries in `deleted` (docs/design/m4-audiences.md, section 5.9). */
-  deleted?: (doc: BodyJson) => string[];
+  /**
+   * The secrets **Delete secret** deleted that a save may still have to
+   * name, kept beside the body since and the pending save, at most 200
+   * (docs/design/m4-audiences.md, section 5.9, client/lib/secretDeletes.ts).
+   */
+  deleted?: () => string[];
   /** Whether the page is a DM page, one with no owner, whose copy an account that stops being a DM loses (section 5.7, D-261206-42). */
   dm?: boolean;
   schedule: (run: () => void, ms: number) => () => void;
@@ -135,7 +139,7 @@ export class PageCopy<D> {
       lines: this.#lines,
       stuck: this.#stuck,
     };
-    const deleted = body === null ? [] : (this.#deps.deleted?.(body) ?? []);
+    const deleted = body === null && this.#pending === null ? [] : (this.#deps.deleted?.() ?? []);
     if (deleted.length > 0) edits.deleted = deleted;
     if (this.#deps.dm === true) edits.dm = true;
     if (!holdsEdits(edits)) return null;

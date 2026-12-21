@@ -127,6 +127,13 @@ export type AutosaveOptions<D> = {
    */
   resume?: { pending: SaveRequest; pendingDoc: D } | { pending: null; unsaved: true };
   /**
+   * Whether a secret **Delete secret** deleted is still stored, so the
+   * body counts as unsaved until a stored save names it, even when it is
+   * the one stored, as after a save that could name only the page's 100
+   * (client/lib/secretDeletes.ts).
+   */
+  owes?: () => boolean;
+  /**
    * Whether the sign-in and the page screen that made this autosave still
    * stand. Once either has ended, autosave ends: nothing more is sent, not
    * a save, a retry or an edit's next save, so none goes under another
@@ -201,9 +208,9 @@ export class Autosave<D> {
     }
   }
 
-  /** Whether the editor holds a body the server has not stored, as far as this tab knows. */
+  /** Whether the editor holds a body or a deletion the server has not stored, as far as this tab knows. */
   unsaved(): boolean {
-    return this.ackDoc === null || !this.opts.same(this.editorDoc, this.ackDoc);
+    return this.ackDoc === null || !this.opts.same(this.editorDoc, this.ackDoc) || this.opts.owes?.() === true;
   }
 
   /** When the next save goes out, or null when none is due: one at a time, after a pause in typing or a while of it, or when its retry comes. */

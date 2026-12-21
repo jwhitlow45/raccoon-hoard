@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { BodyJson } from "#shared/editor/check.ts";
+import { secretIds } from "#shared/editor/secrets.ts";
 import type { Page } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
 import type { SaveRequest } from "./autosave.ts";
@@ -40,7 +41,7 @@ function textOf(doc: unknown): string {
  * only over the list they were built on (M4-NAMES-BASE).
  */
 class Server {
-  readonly pages = new Map<string, { rev: number; body: string; lastSave: string | null; type: string; fields: Record<string, unknown>; title: string; names: string[]; canEdit: boolean }>();
+  readonly pages = new Map<string, { rev: number; body: string; lastSave: string | null; type: string; fields: Record<string, unknown>; title: string; names: string[]; canEdit: boolean; secrets: string[] }>();
   readonly sent: string[] = [];
   offline = false;
   /** New links whose targets the server refuses, as for a page gone, and the last body each page stored. */
@@ -62,7 +63,7 @@ class Server {
   readonly deleted: Array<string[] | undefined> = [];
 
   add(id: string, rev = 0): void {
-    this.pages.set(id, { rev, body: "", lastSave: null, type: "place", fields: {}, title: "Saltmere", names: [], canEdit: true });
+    this.pages.set(id, { rev, body: "", lastSave: null, type: "place", fields: {}, title: "Saltmere", names: [], canEdit: true, secrets: [] });
   }
 
   page(id: string): Page {
@@ -70,7 +71,7 @@ class Server {
     if (this.offline) throw new ApiError(0, "network", null);
     const p = this.pages.get(id);
     if (!p) throw new ApiError(404, "not_found", null);
-    return { id, type: "place", title: p.title, audience: this.dm ? { kind: "party", readers: [] } : { kind: "party" }, fields: p.names.length === 0 ? {} : { other_names: [...p.names] }, body: body(p.body), bodyRev: p.canEdit ? p.rev : null, links: {}, updatedAt: "", canEdit: p.canEdit, trashed: false, trash: null, images: [], cover: null, secrets: [] };
+    return { id, type: "place", title: p.title, audience: this.dm ? { kind: "party", readers: [] } : { kind: "party" }, fields: p.names.length === 0 ? {} : { other_names: [...p.names] }, body: body(p.body), bodyRev: p.canEdit ? p.rev : null, links: {}, updatedAt: "", canEdit: p.canEdit, trashed: false, trash: null, images: [], cover: null, secrets: p.secrets.map((s) => ({ id: s, at: 0, body: { type: "doc", content: [{ type: "paragraph" }] }, updatedAt: "" })) };
   }
 
   save(id: string, req: SaveRequest): { bodyRev: number } {
@@ -88,6 +89,9 @@ class Server {
     const refused = Object.keys(req.newLinks).filter((h) => this.refused.has(h) && JSON.stringify(req.doc).includes(h));
     if (refused.length > 0) throw new ApiError(400, "link_refused", null, { links: refused.sort() });
     this.stored.set(id, req.doc);
+    // The save route's rule for secrets: those the document holds, and each stored one it leaves out that `deleted` does not name.
+    const held = secretIds(req.doc);
+    p.secrets = [...held, ...p.secrets.filter((s) => !held.includes(s) && !(req.deleted ?? []).includes(s))];
     p.rev += 1;
     p.body = textOf(req.doc);
     p.lastSave = req.saveId;
@@ -892,6 +896,7 @@ test("a body's deleted secrets go with its save, and a conflict keeps them besid
   const SECRET = "77777777-7777-4777-8777-777777777777";
   server.add(P1);
   server.add(P2, 3);
+  for (const page of [P1, P2]) server.pages.get(page)!.secrets = [SECRET];
   await keep(store, epochs, P1, edits({ at: 1, body: body("one"), deleted: [SECRET], dm: true }));
   await keep(store, epochs, P2, edits({ at: 2, body: body("two"), deleted: [SECRET], dm: true }));
   await sender.run();
@@ -900,6 +905,40 @@ test("a body's deleted secrets go with its save, and a conflict keeps them besid
   assert.deepEqual(
     left.map((c) => [c.page, c.edits.stuck, c.edits.deleted, c.edits.dm]),
     [[P2, "conflict", [SECRET], true]],
+  );
+});
+
+test("a copy's deletions are named only for the secrets the page's read holds and those its pending save stored, so each save names at most 100", async () => {
+  const { store, epochs, server, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const withSecrets = (text: string, ids: string[]): BodyJson => ({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }, ...ids.map((s) => ({ type: "secret", attrs: { id: s }, content: [{ type: "paragraph" }] }))] });
+  // The page stores 51 secrets. The copy's pending save deletes them and carries 50 in their place, and its body since
+  // deletes those too. Its deletions also name one no save carried, which no tab keeps but an older copy could.
+  const stored = Array.from({ length: 51 }, (_, i) => id(i));
+  const replacements = Array.from({ length: 50 }, (_, i) => id(100 + i));
+  server.pages.get(P1)!.secrets = [...stored];
+  const pending: SaveRequest = { baseRev: 0, saveId: SAVE_A, doc: withSecrets("first", replacements), newLinks: {}, deleted: stored };
+  await keep(store, epochs, P1, edits({ pending, body: withSecrets("first and more", []), deleted: [...stored, ...replacements, id(999)], dm: true }));
+  await sender.run();
+  assert.deepEqual(server.deleted, [stored, replacements], "the pending save goes unchanged, then the body since names the 50 it stored");
+  assert.deepEqual(server.pages.get(P1)?.secrets, []);
+  assert.deepEqual(store.copies(BREE), []);
+});
+
+test("a copy whose pending save named 100 of its deletions keeps the rest beside its body once that save meets a conflict", async () => {
+  const { store, epochs, server, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1, 2);
+  const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const deleted = Array.from({ length: 101 }, (_, i) => id(i));
+  const pending: SaveRequest = { baseRev: 1, saveId: SAVE_A, doc: body("first"), newLinks: {}, deleted: deleted.slice(0, 100) };
+  await keep(store, epochs, P1, edits({ ackRev: 1, pending, deleted, dm: true }));
+  await sender.run();
+  assert.deepEqual(
+    store.copies(BREE).map((c) => [c.edits.stuck, c.edits.pending, c.edits.deleted]),
+    [["conflict", null, deleted]],
   );
 });
 

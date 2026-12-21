@@ -84,6 +84,14 @@ export const MAX_LINES = 20;
 export const KEPT_TEXT_MAX = 1_024;
 
 /**
+ * The most deletions a copy keeps beside its pending save: those of the
+ * page's stored secrets and those of the secrets only its pending save
+ * holds, 100 each (client/lib/secretDeletes.ts). A save itself names at
+ * most the page's 100.
+ */
+export const DELETED_KEPT_MAX = 2 * SECRETS_MAX;
+
+/**
  * The title, Other names and fields not yet acknowledged, as the properties
  * route takes them, a pages field's list included (B5-OPUS-16). Other names
  * keep the list they were built on, `otherNamesBase`, so a replay after
@@ -275,10 +283,13 @@ export type Edits = {
   /** `body`'s new links' targets by handle. */
   newLinks: Record<string, string>;
   /**
-   * The secrets **Delete secret** deleted that `body` no longer holds and
-   * no stored save named, which a save of `body` carries in `deleted`
-   * (docs/design/m4-audiences.md, section 5.9). Absent when none, and from
-   * a copy written before secrets.
+   * The secrets **Delete secret** deleted that a save may still have to
+   * name, beside `body` and the pending save, which names its own
+   * (docs/design/m4-audiences.md, section 5.9): those the page's stored
+   * secrets hold, then those only the pending save holds, at most 200. A
+   * save of `body` names those the page's read then holds
+   * (client/lib/secretDeletes.ts). Absent when none, and from a copy
+   * written before secrets.
    */
   deleted?: string[];
   /**
@@ -329,8 +340,11 @@ const PagesShape = z
   .min(1)
   .max(5);
 
-/** The secrets a save or a body deletes, as many as a page holds. */
+/** The secrets a save deletes, as many as a page holds. */
 const DeletedShape = z.array(UUID).max(SECRETS_MAX);
+
+/** The deletions a copy keeps beside its body and its pending save. */
+const KeptDeletedShape = z.array(UUID).max(DELETED_KEPT_MAX);
 
 const SaveShape = z.object({
   baseRev: z.number().int().min(0),
@@ -348,7 +362,7 @@ const EditsShape = z.object({
   pending: SaveShape.nullable(),
   body: z.object({ type: z.literal("doc") }).loose().nullable(),
   newLinks: z.record(z.string(), z.string()),
-  deleted: DeletedShape.optional(),
+  deleted: KeptDeletedShape.optional(),
   dm: z.literal(true).optional(),
   props: z
     .object({

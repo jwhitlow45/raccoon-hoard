@@ -1,10 +1,11 @@
 import { checkDocument, type BodyJson } from "#shared/editor/check.ts";
 import { unlinkHandles } from "#shared/editor/handles.ts";
+import { secretIds } from "#shared/editor/secrets.ts";
 import type { Page } from "#shared/pages.ts";
 import { OTHER_NAMES } from "#shared/pageTypes.ts";
 import { ApiError } from "./api.ts";
 import type { SaveRequest } from "./autosave.ts";
-import { changedNames, holdsEdits, keptValue, mergeNames, NAMES_MAX, ownEdits, propertiesInput, waitsOnPerson, withSent, type CopyProps, type DeviceStore, type Edits, type Guard, type KeptField } from "./deviceStore.ts";
+import { changedNames, DELETED_KEPT_MAX, holdsEdits, keptValue, mergeNames, NAMES_MAX, ownEdits, propertiesInput, waitsOnPerson, withSent, type CopyProps, type DeviceStore, type Edits, type Guard, type KeptField } from "./deviceStore.ts";
 import type { EpochKeeper } from "./epoch.ts";
 import { dmAnswer } from "./fence.ts";
 import { unlinkedWords } from "./linkWords.ts";
@@ -231,8 +232,11 @@ export class CopySender {
       await this.#write(guard, { ...edits, stuck: page.trashed ? "trashed" : "read_only" });
       return "next";
     }
+    // The secrets the page stores as read, which a DM reads all of: a deletion the copy kept is named only for one of
+    // them, so a save's `deleted` stays within the page's 100 (client/lib/secretDeletes.ts). Each save stored moves them.
+    const stored = new Set((page.secrets ?? []).map((s) => s.id));
     if (edits.pending !== null) {
-      const sent = await this.#sendBody(guard, held, edits, edits.pending);
+      const sent = await this.#sendBody(guard, held, edits, edits.pending, stored);
       if (sent.next !== null) return sent.next;
       edits = sent.edits;
     }
@@ -244,12 +248,15 @@ export class CopySender {
         await this.#write(guard, { ...edits, stuck: "refused" });
         return "next";
       }
-      // The body goes as a save of its own, recorded as the pending save before it goes, with the secrets it deletes.
+      // The body goes as a save of its own, recorded as the pending save before it goes, with the secrets it deletes,
+      // which the pending save keeps from then on.
       const req: SaveRequest = { baseRev: edits.ackRev, saveId: this.#deps.newId(), doc: checked.doc, newLinks: edits.newLinks };
-      if (edits.deleted !== undefined && edits.deleted.length > 0) req.deleted = edits.deleted;
+      const inBody = new Set(secretIds(checked.doc));
+      const deleted = (edits.deleted ?? []).filter((id) => stored.has(id) && !inBody.has(id)).sort();
+      if (deleted.length > 0) req.deleted = deleted;
       edits = withoutDeleted({ ...edits, pending: req, body: null, newLinks: {} });
       if (!(await this.#write(guard, edits))) return "next";
-      const sent = await this.#sendBody(guard, held, edits, req);
+      const sent = await this.#sendBody(guard, held, edits, req, stored);
       if (sent.next !== null) return sent.next;
       edits = sent.edits;
     }
@@ -284,9 +291,10 @@ export class CopySender {
 
   /**
    * Sends one body save and answers the copy as it then stands, or where
-   * the run goes when it must not go on with this copy.
+   * the run goes when it must not go on with this copy. A save stored
+   * moves `stored`, the page's secrets, by the server's rule.
    */
-  async #sendBody(guard: Guard, held: () => boolean, edits: Edits, req: SaveRequest): Promise<{ next: Next; edits: Edits } | { next: null; edits: Edits }> {
+  async #sendBody(guard: Guard, held: () => boolean, edits: Edits, req: SaveRequest, stored: Set<string>): Promise<{ next: Next; edits: Edits } | { next: null; edits: Edits }> {
     const fenced = this.#fence(guard, held);
     if (fenced !== null) return { next: fenced, edits };
     let outcome;
@@ -299,6 +307,8 @@ export class CopySender {
     }
     switch (outcome.kind) {
       case "saved": {
+        for (const id of req.deleted ?? []) stored.delete(id);
+        for (const id of secretIds(req.doc)) stored.add(id);
         const next: Edits = { ...edits, pending: null, ackRev: outcome.bodyRev, stuck: null };
         return (await this.#write(guard, next)) ? { next: null, edits: next } : { next: "next", edits: next };
       }
@@ -549,15 +559,23 @@ function withoutDeleted(edits: Edits): Edits {
 }
 
 /**
+ * The deletions a copy keeps once its pending save went back to its body:
+ * those it kept beside it, which hold the save's own when the tab wrote
+ * them, and the save's, as the sender's own save took them out of the copy.
+ */
+function keptDeleted(edits: Edits, req: SaveRequest): string[] {
+  return [...new Set([...(edits.deleted ?? []), ...(req.deleted ?? [])])].slice(0, DELETED_KEPT_MAX);
+}
+
+/**
  * The copy after a save of it met a conflict or a refusal that leaves it
  * for its page (`stuck`): its edits as the body since, the refused save's
- * new links and deleted secrets staying with its body when no body since
- * replaced it, or the body since's own, which name every deletion the
- * pending save did and any made after.
+ * new links staying with its body when no body since replaced it, or the
+ * body since's own, and the deletions both kept.
  */
 function backToBody(edits: Edits, req: SaveRequest, stuck: Edits["stuck"]): Edits {
   const next: Edits = { ...withoutDeleted(edits), pending: null, body: edits.body ?? (req.doc as BodyJson), newLinks: edits.body === null ? req.newLinks : edits.newLinks, stuck };
-  const deleted = edits.body === null ? (req.deleted ?? []) : (edits.deleted ?? []);
+  const deleted = keptDeleted(edits, req);
   if (deleted.length > 0) next.deleted = deleted;
   return next;
 }
@@ -578,7 +596,7 @@ export function unlinked(edits: Edits, req: SaveRequest, handles: ReadonlySet<st
   const lines = [...edits.lines, ...words.map(unlinkedWords).filter((line) => !edits.lines.includes(line))].slice(-MAX_LINES);
   const links = Object.fromEntries(Object.entries(edits.body === null ? req.newLinks : edits.newLinks).filter(([handle]) => !handles.has(handle)));
   const next: Edits = { ...withoutDeleted(edits), pending: null, body: since.doc as BodyJson, newLinks: links, lines, stuck: null };
-  const deleted = edits.body === null ? (req.deleted ?? []) : (edits.deleted ?? []);
+  const deleted = keptDeleted(edits, req);
   if (deleted.length > 0) next.deleted = deleted;
   return next;
 }

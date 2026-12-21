@@ -38,8 +38,14 @@ export type SessionOptions = {
   copy?: PageCopy<ProseMirrorNode> | null;
   /** The targets of the links this editor made that a body holds, for a save's `newLinks` (section 5.7). */
   newLinks?: (doc: unknown) => Record<string, string>;
-  /** The secrets **Delete secret** deleted that a body no longer holds and no stored save named yet, for a save's `deleted` (docs/design/m4-audiences.md, section 5.9). */
+  /** The secrets **Delete secret** deleted that a save of a body names, for its `deleted` (docs/design/m4-audiences.md, section 5.9, client/lib/secretDeletes.ts). */
   deleted?: (doc: unknown) => string[];
+  /** Each save as it goes, a save sent again included, so the deletions know what is out. */
+  sent?: (req: SaveRequest) => void;
+  /** Each save's answer, a closing page's last saves' included, as the copy hears them, so the deletions know what is stored. */
+  answered?: (req: SaveRequest, outcome: SaveOutcome) => void;
+  /** Whether a deleted secret is still stored with no stored save that named it, which keeps the body unsaved (Autosave's `owes`). */
+  owes?: () => boolean;
   /** A save the server stored, with its answer, so the links it made are the map's from then on (M3E-ASTRA-01). */
   saved?: (req: SaveRequest, answer: unknown) => void;
   /**
@@ -88,6 +94,7 @@ export class PageSession {
       prepare: (doc) => this.prepare(doc),
       newId: () => crypto.randomUUID(),
       live: () => !this.closed && opts.signedIn(),
+      ...(opts.owes === undefined ? {} : { owes: opts.owes }),
       ...(opts.resume === undefined ? {} : { resume: opts.resume }),
     });
     this.auto.connection(navigator.onLine, this.now());
@@ -190,6 +197,7 @@ export class PageSession {
 
   private async send(req: SaveRequest, after: SaveRequest | null = null): Promise<SaveOutcome> {
     this.lastReq = req;
+    this.opts.sent?.(req);
     const abort = new AbortController();
     this.out.add(abort);
     const late = setTimeout(() => abort.abort(), ANSWER_MS);
@@ -205,7 +213,9 @@ export class PageSession {
       this.out.delete(abort);
     }
     if (outcome.kind === "saved") this.storedRev = Math.max(this.storedRev, outcome.bodyRev);
-    // The copy follows every answer, a closing page's last saves' too, until it ends.
+    // The copy follows every answer, a closing page's last saves' too, until it ends, and the deletions it keeps
+    // follow first, so the copy's next write and autosave's next step see them.
+    this.opts.answered?.(req, outcome);
     this.opts.copy?.answered(req.saveId, outcome);
     // A save answered after the session ended changes nothing else here: the page moved on.
     if (this.disposed) return outcome;
