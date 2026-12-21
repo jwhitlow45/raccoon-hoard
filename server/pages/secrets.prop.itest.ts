@@ -26,7 +26,10 @@ import { anchorIndex, BODY_FRAGMENT } from "./secrets.ts";
  * own read, and save it through `saveBody()` as the app's role, one after
  * the other or at once on two connections, so stale saves, conflicts and
  * saves that leave stored secrets out all happen, while the owner changes
- * secrets' audiences as commit 4's route will. After every step:
+ * secrets' audiences as commit 4's route will. A tab also copies a link's
+ * handle between the public body and a secret, as a client that keeps it
+ * may, and puts the page's image in public blocks, on both sides of
+ * secrets. After every step:
  *
  * - **A secret goes only through `deleted` or its page**: the stored secrets are the model's, whose only removal is a stored save that names one.
  * - **Every anchor resolves to its `at`** in the page's Yjs state, which decodes to the stored public body.
@@ -77,6 +80,7 @@ const stepShape = fc.oneof(
   fc.record({ kind: fc.constant("edit" as const), tab: fc.nat({ max: 1 }), pick: fc.nat() }),
   fc.record({ kind: fc.constant("block" as const), tab: fc.nat({ max: 1 }), at: fc.nat(), drop: fc.boolean() }),
   fc.record({ kind: fc.constant("drift" as const), tab: fc.nat({ max: 1 }), pick: fc.nat() }),
+  { arbitrary: fc.record({ kind: fc.constant("image" as const), tab: fc.nat({ max: 1 }), at: fc.nat(), again: fc.nat() }), weight: 2 },
   // Weighted, so a copy of a handle between the public body and a secret meets a save in most runs.
   { arbitrary: fc.record({ kind: fc.constant("copy" as const), tab: fc.nat({ max: 1 }), pick: fc.nat(), to: fc.nat(), into: fc.boolean() }), weight: 3 },
   fc.record({ kind: fc.constant("reload" as const), tab: fc.nat({ max: 1 }) }),
@@ -199,6 +203,9 @@ function edit(tab: Tab, s: Step, target: string, image: string): void {
     const all = secrets();
     const picked = all[s.pick % Math.max(1, all.length)];
     if (picked && tab.doc.length > 1) tab.doc.splice(picked[1], 1);
+  } else if (s.kind === "image") {
+    // The page's one image in two public blocks, which with a secret between are two runs of the public body.
+    for (const at of [s.at, s.again]) tab.doc.splice(at % (tab.doc.length + 1), 0, { type: "image", attrs: { asset: image, alt: "" } });
   } else if (s.kind === "copy") {
     // A client that copies a link keeping its handle, as an in-editor drag copy did, into a secret or a public block.
     const handles = [...new Set(tab.doc.flatMap((b) => mentionsIn(b)))];

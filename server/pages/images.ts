@@ -103,10 +103,14 @@ export function imagesRefused(ids: readonly string[]): HttpError {
  *
  * The sources are the public body and each secret the save sends, each
  * with uses of its own, so an image moved between the body and a secret is
- * no new image to the page (docs/design/m4-audiences.md, section 5.9).
+ * no new image to the page (docs/design/m4-audiences.md, section 5.9). The
+ * public body comes as several runs, one between each two secrets, so an
+ * image in two runs is one use of the public body, each use once by its
+ * source and image, as the uses' key holds it.
  */
 export async function planImages(tx: Queryable, campaignId: string, pageId: string, ownerId: string | null, sources: readonly ImageSource[], held: HeldUses = { kept: new Set(), removed: new Set() }): Promise<ImagePlan> {
-  const want = sources.flatMap((source) => bodyImages(source.doc).map((id) => ({ secret: source.secret, id })));
+  const each = new Map(sources.flatMap((source) => bodyImages(source.doc).map((id): [string, SourceUse] => [useKey({ secret: source.secret, id }), { secret: source.secret, id }])));
+  const want = [...each.values()];
   const { rows } = await tx.query<{ source_secret: string | null; asset_id: string }>(
     "select u.source_secret, u.asset_id from asset_uses u where u.campaign_id = $1 and u.page_id = $2 and u.part = 'body'",
     [campaignId, pageId],

@@ -39,6 +39,8 @@ let pool: pg.Pool;
 let owner: pg.Pool;
 let app: FastifyInstance;
 let broken: FastifyInstance;
+/** The app on a disk short of space, where a save that grows its page meets the free-disk stop. */
+let lowDisk: FastifyInstance;
 const log = new LogCapture();
 const canaries: string[] = [];
 
@@ -75,10 +77,11 @@ before(async () => {
   owner = ownerPool(db.url);
   app = await buildApp({ config: config(), pool, log, dist: null });
   broken = await buildApp({ config: config(), pool: dataErrorPool(pool), log, dist: null });
+  lowDisk = await buildApp({ config: config(), pool, log, dist: null, measureDisk: async () => ({ bavail: 1_048_576, bsize: 1_024 }) });
 });
 
 after(async () => {
-  for (const a of [app, broken]) await a?.close();
+  for (const a of [app, broken, lowDisk]) await a?.close();
   await pool?.end();
   await owner?.end();
   await db?.drop();
@@ -607,6 +610,23 @@ describe("links and images per source", () => {
     const many = await Promise.all(Array.from({ length: 51 }, () => insertImage(owner, { campaign })));
     const over = await save(dm, campaign, page, newSave(2, doc(...many.slice(0, 50).map(image), secret(s, ...many.slice(50).map(image), ...many.slice(0, 50).map(image)))));
     assert.deepEqual([over.statusCode, over.json()], [400, { error: "invalid_body", field: "doc" }]);
+  });
+
+  test("one image in the public body on both sides of a secret is one use of the public body, stored once and counted once, so a save that changes nothing meets no free-disk stop", async () => {
+    const { dm, campaign } = await table();
+    const page = await insertPage(owner, { campaign, audience: "party", body: doc(paragraph("p")) });
+    const pic = await insertImage(owner, { campaign });
+    const s = randomUUID();
+    const both = doc(image(pic), secret(s, paragraph("x")), image(pic));
+    assert.equal((await save(dm, campaign, page, newSave(0, both))).statusCode, 200);
+    const uses = async () => (await owner.query("select source_secret, asset_id from asset_uses where page_id = $1 and part = 'body'", [page])).rows;
+    assert.deepEqual(await uses(), [{ source_secret: null, asset_id: pic }]);
+    assert.equal((await owner.query<{ uses: number }>("select uses from assets where id = $1", [pic])).rows[0]?.uses, 1);
+    // The page stores that use now, and the same document again on a short disk does not grow the page.
+    const again = await save(dm, campaign, page, newSave(1, both), lowDisk);
+    assert.equal(again.statusCode, 200, again.body);
+    assert.deepEqual(await uses(), [{ source_secret: null, asset_id: pic }]);
+    await anchorsHold(page);
   });
 
   test("a hover preview takes its excerpt from the viewer's own document, the secrets they read spliced in", async () => {
