@@ -332,9 +332,9 @@ describe("an alias", () => {
     // The DM finds the real name, and a mention picked from it stores the alias.
     assert.deepEqual((await match(t.dm, t.campaign, "mira")).map((p) => [p.id, p.title, p.text]), [[t.mira.id, t.real, ALIAS]]);
     const dmDocks = await read(t.dm, t.campaign, t.docks.id);
-    assert.equal(dmDocks.links[t.a]?.title, t.real);
-    assert.deepEqual(names(dmDocks.body), [["mention", t.real]], "the DM reads the real name in each mention");
-    assert.deepEqual(names(dmDocks.secrets[0]?.body), [["mention", t.real]]);
+    assert.equal(dmDocks.links[t.a]?.title, t.real, "the DM's link map draws the real name");
+    assert.deepEqual(names(dmDocks.body), [["mention", ALIAS]], "each mention's text is its stored label, the map drawing the real name");
+    assert.deepEqual(names(dmDocks.secrets[0]?.body), [["mention", ALIAS]]);
     assert.deepEqual(ownWords(await linkedFrom(t.dm, t.campaign, t.mira.id)), [t.real, t.real]);
     assert.ok((await preview(t.dm, t.campaign, t.docks.id)).excerpt.includes(t.real));
     // One line with IDs and a count alone.
@@ -391,13 +391,17 @@ describe("an alias", () => {
     }
   });
 
-  test("each mention, entry, excerpt and sentence reads as its viewer's title, and a real name the party reads needs no rewrite when it is hidden again (D-261206-35, OPUS-31)", async () => {
+  test("each link map entry, excerpt and sentence reads as its viewer's title while each mention keeps its stored label, and a real name the party reads needs no rewrite when it is hidden again (D-261206-35, OPUS-31)", async () => {
     const t = await aliased();
     await written(t.dm, t.campaign, t.mira.id, { alias: ALIAS });
-    // Revealed to the party as commit 4's route will, which the owner seeds here, Bree reads the real name everywhere.
+    // Revealed to the party as commit 4's route will, which the owner seeds here, Bree reads the real name everywhere
+    // a name is drawn, and the stored label, the alias, as each mention's text.
     await owner.query("update page_true_values set audience = 'party' where page_id = $1", [t.mira.id]);
     assert.equal((await read(t.bree, t.campaign, t.mira.id)).title, t.real);
-    assert.deepEqual(names((await read(t.bree, t.campaign, t.docks.id)).body), [["mention", t.real]]);
+    const docks = await read(t.bree, t.campaign, t.docks.id);
+    assert.equal(docks.links[t.a]?.title, t.real);
+    assert.deepEqual(names(docks.body), [["mention", ALIAS]]);
+    assert.ok((await preview(t.bree, t.campaign, t.docks.id)).excerpt.includes(t.real));
     assert.deepEqual(ownWords(await linkedFrom(t.bree, t.campaign, t.mira.id)), [t.real]);
     assert.deepEqual((await match(t.bree, t.campaign, "mira")).map((p) => [p.id, p.title, p.text]), [[t.mira.id, t.real, ALIAS]], "a match stores the alias, which every reader reads");
     // Hidden again, nothing needs a rewrite: no stored label ever held the real name.
@@ -419,6 +423,37 @@ describe("an alias", () => {
     await saved(t.codm, t.campaign, t.docks.id, newSave(rev + 1, t.body));
     assert.deepEqual(names((await stored(t.docks.id)).body), [["mention", ALIAS]], "the dead row's label is the alias");
     assert.deepEqual(names((await storedSecrets(t.docks.id))[0]!.body), [["mention", ALIAS]]);
+  });
+
+  test("a document in an answer holds each mention's stored label, never a name rewritten for its viewer, a target in the trash included, while the map draws the live name and a writer's reads and saves carry every stored label (M4C3-OPUS-1, M4C3-OPUS-8)", async () => {
+    const t = await aliased();
+    const letter = await made(t.dm, t.campaign, "A letter", "handout");
+    await written(t.dm, t.campaign, letter.id, { fields: { from: [{ pageId: t.mira.id }] } });
+    await written(t.dm, t.campaign, t.mira.id, { alias: ALIAS });
+    const live = await read(t.dm, t.campaign, t.docks.id);
+    assert.equal(live.links[t.a]?.title, t.real, "the DM's map draws the real name");
+    assert.deepEqual(names(live.body), [["mention", ALIAS]]);
+    assert.deepEqual(names(live.secrets[0]?.body), [["mention", ALIAS]]);
+    assert.deepEqual(live.labels, Object.fromEntries([t.a, t.b].sort().map((h) => [h, ALIAS])), "a writer's read carries each row's stored label");
+    const field = await read(t.dm, t.campaign, letter.id);
+    const entry = (field.fields.from as Array<{ link: string; text: string }>)[0]!;
+    assert.equal(entry.text, ALIAS, "a pages field entry holds its stored label");
+    assert.equal(field.links[entry.link]?.title, t.real, "which the panel draws from the map");
+    for (const reader of [t.bree, t.vale]) assert.equal((await read(reader, t.campaign, t.docks.id)).labels, undefined, "only a writer's answer carries labels");
+    // The DM moves Mira Vell to the trash: the map leaves her out, so the editor draws each mention's text.
+    const trashed = await call("DELETE", `/api/campaigns/${t.campaign}/pages/${t.mira.id}`, t.dm);
+    assert.ok(trashed.statusCode < 300, trashed.body);
+    const dead = await read(t.dm, t.campaign, t.docks.id);
+    assert.equal(dead.links[t.a], undefined);
+    assert.deepEqual(names(dead.body), [["mention", ALIAS]], "the dead mention's text is the alias, never the real name");
+    assert.ok(!JSON.stringify([dead.body, dead.secrets, (await read(t.dm, t.campaign, letter.id)).fields]).includes(t.real), "no document or field the DM reads holds the real name");
+    // An excerpt and a sentence follow the map's rule, a target in the trash keeping its stored label.
+    assert.ok(!(await preview(t.dm, t.campaign, t.docks.id)).excerpt.includes(t.real));
+    assert.deepEqual(ownWords(await linkedFrom(t.dm, t.campaign, t.mira.id)), [ALIAS, ALIAS, ALIAS]);
+    // A save from an editor that still holds the real name answers with every stored label.
+    const res = await save(t.dm, t.campaign, t.docks.id, newSave((await stored(t.docks.id)).body_rev, t.body));
+    assert.equal(res.statusCode, 200, res.body);
+    assert.deepEqual(res.json<{ labels: Record<string, string> }>().labels, Object.fromEntries([t.a, t.b].sort().map((h) => [h, ALIAS])));
   });
 
   test("a save that waits on the campaign's lock behind a write hiding a name stores the new label, never the one it was sent with (D-261206-43)", async () => {
@@ -746,7 +781,8 @@ describe("Duplicate", () => {
     assert.equal(docks.statusCode, 201, docks.body);
     const copied = docks.json<{ page: Page }>().page;
     assert.deepEqual((await rows(copied.id)).map((r) => r.label), [ALIAS, ALIAS]);
-    assert.deepEqual(names(copied.body), [["mention", t.real]], "the DM reads the real name in the copy too");
+    assert.deepEqual(names(copied.body), [["mention", ALIAS]], "the copy's mentions hold their stored labels");
+    assert.equal(Object.values(copied.links)[0]?.title, t.real, "and the DM's map draws the real name");
     await bytesHold(t.campaign);
   });
 });

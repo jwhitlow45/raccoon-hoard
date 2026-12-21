@@ -185,7 +185,7 @@ describe("making a page", () => {
     assert.equal(res.headers["cache-control"], "no-store");
     const { page } = res.json<{ page: Page }>();
     // A DM reads what every reader reads beside the page's own values, none yet (docs/design/m4-audiences.md, section 5.10).
-    assert.deepEqual(Object.keys(page).sort(), ["audience", "body", "bodyRev", "canEdit", "cover", "fields", "id", "images", "links", "secrets", "title", "trash", "trashed", "type", "updatedAt", "values"]);
+    assert.deepEqual(Object.keys(page).sort(), ["audience", "body", "bodyRev", "canEdit", "cover", "fields", "id", "images", "labels", "links", "secrets", "title", "trash", "trashed", "type", "updatedAt", "values"]);
     assert.deepEqual(
       { ...page, id: "", updatedAt: "" },
       {
@@ -205,6 +205,7 @@ describe("making a page", () => {
         trash: null,
         secrets: [],
         values: { alias: null, fields: {}, parts: [] },
+        labels: {},
       },
     );
     const mine = await made(player, campaign, "character");

@@ -438,6 +438,7 @@ export type DropLinks = {
   pageOf(handle: string): string | null;
   resolve(handle: string): ShownTarget | null;
   made(handle: string, pageId: string, target: ShownTarget | null): void;
+  storedText(handle: string, text: string): string;
 };
 
 /**
@@ -455,7 +456,7 @@ export function renewDropped(slice: Slice, links: DropLinks, schema: Schema, fre
   const json = slice.toJSON() as { content: unknown[]; openStart?: number; openEnd?: number };
   const renewed = new Map<string, string>();
   // A mention the editor cannot name a target for drops as text, since its new handle would hold the save.
-  const content = deadMentionsAsText(renewLinks(json.content, renewed, fresh), renewed, (old) => links.pageOf(old) !== null);
+  const content = deadMentionsAsText(renewLinks(json.content, renewed, fresh), renewed, (old) => links.pageOf(old) !== null, (old, text) => links.storedText(old, text));
   if (renewed.size === 0) return slice;
   for (const [old, handle] of renewed) {
     const pageId = links.pageOf(old);

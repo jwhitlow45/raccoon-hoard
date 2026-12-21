@@ -17,10 +17,12 @@ export type ShownTarget = { pageId: string; title: string; type: PageType; statu
 /**
  * The page's link map and the links this editor made, for every view of a
  * link in it. The page screen sets the map whenever a read or a save
- * answers one.
+ * answers one, and the stored labels with it for a writer.
  */
 export class LinkView {
   #links: LinkMap;
+  /** Each link row's stored label, a name every reader of the page may read, by handle, as the latest read or save gave them. */
+  #labels = new Map<string, string>();
   readonly #made = new Map<string, { pageId: string; target: ShownTarget | null }>();
   readonly #listeners = new Set<() => void>();
   readonly path: (pageId: string) => string;
@@ -47,6 +49,31 @@ export class LinkView {
     if (links === this.#links) return;
     this.#links = links;
     this.#emit();
+  }
+
+  /**
+   * The page's stored labels, as a writer's read or save answered them.
+   * Each one replaces what the editor knew of its handle, and an answer
+   * with none, a reader's, changes nothing.
+   */
+  setLabels(labels: Readonly<Record<string, string>> | undefined): void {
+    if (labels === undefined) return;
+    for (const [handle, label] of Object.entries(labels)) this.#labels.set(handle, label);
+  }
+
+  /**
+   * The text a mention of `handle` stands for whenever the editor turns it
+   * into words: its row's stored label when the editor knows one, else the
+   * text it holds, never the map's title, which can be a name only this
+   * reader reads (docs/design/m4-audiences.md, section 5.11, M4C3-OPUS-1).
+   */
+  storedText(handle: string, text: string): string {
+    return this.#labels.get(handle) ?? text;
+  }
+
+  /** Every stored label the editor knows, by handle. */
+  labels(): Record<string, string> {
+    return Object.fromEntries(this.#labels);
   }
 
   /** A link this editor made: its handle and its target, shown at once when the menu named it, or only once a save's map does. */

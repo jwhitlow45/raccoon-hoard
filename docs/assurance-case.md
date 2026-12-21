@@ -1136,12 +1136,24 @@ itself, these must not leak:
   the alias wherever its reader would see the title, and the real name
   only to its readers: each title, Status mark, Other name and field value
   in an answer is the viewer's own, read under the true value's policy,
-  and each mention, entry, excerpt and sentence reads as the title its
-  viewer reads ([project.ts](../server/pages/project.ts),
+  each live mention and entry draws the title its viewer reads from the
+  link map, and each excerpt and sentence reads as that title too
+  ([project.ts](../server/pages/project.ts),
   [labels.ts](../server/pages/labels.ts),
   [tests](../server/http/trueValues.itest.ts),
   [random checks](../server/pages/project.prop.itest.ts),
-  [D-261206-35](design/m4-audiences.md#15-decisions)). A write that sets or
+  [D-261206-35](design/m4-audiences.md#15-decisions)). A document or a
+  field in an answer holds each mention's and entry's stored label for
+  every viewer, so no step of a DM's editor turns a mention into a name
+  only the DMs read: a cut and paste, a drag copy, **Undo**, the HTML and
+  plain-text copies of the editor and of the body drawn without it each
+  give the stored label, and an editor opened before a name was hidden
+  takes every label from its next read or save
+  ([pageLinks.ts](../client/editor/pageLinks.ts),
+  [bodyElements.ts](../client/components/bodyElements.ts),
+  [tests](../client/editor/storedText.test.ts),
+  [browser tests](../e2e/trueValues.e2e.ts),
+  [as built](design/m4-audiences.md#milestone-4c-commit-3s-review-fixes)). A write that sets or
   changes an alias, or hides Other names, rewrites every label that links
   to the page in every DM page's body, secrets, fields and Yjs state in
   the same transaction, holding the campaign's writes, so no stored text

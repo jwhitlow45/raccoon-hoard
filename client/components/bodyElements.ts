@@ -95,15 +95,20 @@ function markedParts(target: LinkTarget): ReactNode[] {
   return [name, createElement(Fragment, { key: "icon" }, markIconElement(mark, 14)), createElement("span", { key: "words", className: "hoard-sr" }, `, ${mark}`)];
 }
 
-/** A mention: its target's title as a link when the reader may read it, else its stored text. */
+/**
+ * A mention: its target's title as a link when the reader may read it,
+ * else its stored text. Its own span names the target, as the editor's
+ * copy does, and holds its stored text, a name every reader of the page
+ * may read, which a copy of it carries in place of the title drawn
+ * (`copyStored()`, docs/design/m4-audiences.md, section 5.11, M4C3-OPUS-8).
+ */
 function mention(node: Json, key: string): ReactNode {
   const target = targetOf(attrOf(node, "link"));
-  const text = attrOf(node, "text");
+  const raw = attrOf(node, "text");
+  const text = typeof raw === "string" ? raw : "";
   const inner =
     target === null
-      ? typeof text === "string"
-        ? text
-        : ""
+      ? text
       : createElement(
           "a",
           { className: "hoard-mention-link", href: pathOf(target.pageId), "data-hoard-page": target.pageId, "data-mark": markOf(target.type, target.status) ?? undefined, onClick: opens(pathOf(target.pageId)) },
@@ -111,7 +116,64 @@ function mention(node: Json, key: string): ReactNode {
           ...(target.cover === null ? [] : [createElement(MentionCover, { key: "cover", campaignId: drawing?.campaignId ?? "", type: target.type, cover: target.cover })]),
           ...markedParts(target),
         );
-  return createElement("span", { key, className: "hoard-mention", "data-type": "pageMention" }, inner);
+  return createElement("span", { key, className: "hoard-mention", "data-type": "pageMention", "data-hoard-page": target?.pageId, "data-text": text }, inner);
+}
+
+/** The elements a copy leaves out: words for a screen reader, as a Status mark's ", dead", and a link's Status icon. A link's mark attribute goes too. */
+const NOT_COPIED = ".hoard-sr, .hoard-link-mark";
+
+/** Elements that stand apart from the next one as blocks in a copy's plain text. */
+const BLOCKS = new Set(["P", "H1", "H2", "H3", "LI", "BLOCKQUOTE", "TR", "UL", "OL", "TABLE", "HR", "DIV"]);
+
+/**
+ * A copy from a body drawn without the editor, as its `copy` event
+ * handler (docs/design/m4-audiences.md, section 5.11, M4C3-OPUS-8): the
+ * selection's HTML and plain text, each mention as its stored text in its
+ * own span naming its target, as the editor's own copy holds it, and none
+ * of the words drawn for a screen reader. The title drawn for a live
+ * target can be a real name only this reader reads, and a Status in words
+ * a value only they read, which a paste the editor cannot name would turn
+ * into text every reader reads.
+ */
+export function copyStored(event: { currentTarget: Element; clipboardData: DataTransfer; preventDefault(): void }): void {
+  const selection = event.currentTarget.ownerDocument.getSelection();
+  if (selection === null || selection.isCollapsed) return;
+  const holder = event.currentTarget.ownerDocument.createElement("div");
+  for (let i = 0; i < selection.rangeCount; i++) {
+    const range = selection.getRangeAt(i);
+    if (range.intersectsNode(event.currentTarget)) holder.append(range.cloneContents());
+  }
+  for (const gone of Array.from(holder.querySelectorAll(NOT_COPIED))) gone.remove();
+  for (const marked of Array.from(holder.querySelectorAll("[data-mark]"))) marked.removeAttribute("data-mark");
+  for (const span of Array.from(holder.querySelectorAll('span[data-type="pageMention"]'))) span.replaceChildren(span.getAttribute("data-text") ?? "");
+  // Read out as XHTML, each element naming its namespace, which an HTML paste ignores.
+  const serializer = new XMLSerializer();
+  const html = Array.from(holder.childNodes, (node) => serializer.serializeToString(node).replaceAll(' xmlns="http://www.w3.org/1999/xhtml"', "")).join("");
+  event.clipboardData.setData("text/html", html);
+  event.clipboardData.setData("text/plain", plainText(holder));
+  event.preventDefault();
+}
+
+/** A copied fragment's words, a blank line between blocks and a line break for each hard break, as the editor's plain copy reads. */
+function plainText(root: Node): string {
+  const parts: string[] = [];
+  const walk = (node: Node): void => {
+    if (node.nodeType === 3) {
+      parts.push(node.textContent ?? "");
+      return;
+    }
+    const tag = node.nodeType === 1 ? (node as Element).tagName : "";
+    if (tag === "BR") {
+      parts.push("\n");
+      return;
+    }
+    const block = BLOCKS.has(tag);
+    if (block) parts.push("\n\n");
+    node.childNodes.forEach(walk);
+    if (block) parts.push("\n\n");
+  };
+  walk(root);
+  return parts.join("").replace(/\n{3,}/g, "\n\n").replace(/^\n+|\n+$/g, "");
 }
 /** An inline node with its marks, and whether it ends a page link's run, where the link's Status mark draws, as in the editor. */
 type Inline = { node: Json; marks: Mark[]; endsLink?: boolean };

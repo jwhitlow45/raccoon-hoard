@@ -365,7 +365,10 @@ describe("a copy", () => {
       const rows = await stored(copy.id);
       // Each fresh ID read by the order it first shows, as the twins compare them, and the time it was made by none.
       const ids: string[] = [];
-      const canon = JSON.parse(JSON.stringify({ copy, rows: rows.links, fields: rows.fields, read: (await call("GET", `/api/campaigns/${campaign}/pages/${copy.id}`, ash)).json() }), (key, value: unknown) => {
+      // The labels a writer's read carries are keyed by handle, which the reviver below cannot rename, so they compare as pairs.
+      const read = (await call("GET", `/api/campaigns/${campaign}/pages/${copy.id}`, ash)).json<{ page: Page }>();
+      const labelled = { ...read, page: { ...read.page, labels: Object.entries(read.page.labels ?? {}) } };
+      const canon = JSON.parse(JSON.stringify({ copy: { ...copy, labels: Object.entries(copy.labels ?? {}) }, rows: rows.links, fields: rows.fields, read: labelled }), (key, value: unknown) => {
         if (key === "updatedAt") return "time";
         if (typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)) {
           if (!ids.includes(value)) ids.push(value);

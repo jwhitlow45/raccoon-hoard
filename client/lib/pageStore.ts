@@ -434,7 +434,7 @@ export class PageStore {
     this.dispatch({ type: "resend" });
   }
 
-  /** The title of a page a pages field named here, so a copy holding the change can keep it as text (B5-OPUS-16). */
+  /** The page-wide name of a page a pages field named here, so a copy holding the change can keep it as text (B5-OPUS-16). */
   nameTarget(pageId: string, title: string): void {
     this.#named.set(pageId.toLowerCase(), title);
   }

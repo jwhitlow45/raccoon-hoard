@@ -228,7 +228,7 @@ describe("saving secrets", () => {
     const sent = doc(secret(s1, paragraph(canary())), paragraph(canary()), secret(s2, paragraph(canary())), secret(s3, paragraph(canary())), paragraph(canary()));
     const res = await save(dm, campaign, page.id, newSave(0, sent));
     assert.equal(res.statusCode, 200, res.body);
-    assert.deepEqual(res.json<SaveBodyAnswer>(), { bodyRev: 1, links: {}, images: [] });
+    assert.deepEqual(res.json<SaveBodyAnswer>(), { bodyRev: 1, links: {}, images: [], labels: {} });
     const stored = await storedSecrets(page.id);
     assert.deepEqual(
       stored.map((s) => [s.id, s.at, s.place, s.audience]),

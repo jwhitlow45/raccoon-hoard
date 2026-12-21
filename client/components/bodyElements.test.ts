@@ -111,12 +111,12 @@ test("a mention or page link the map names among the body's draws as a link to i
     [F]: { pageId: PAGE, title: "Saltmere", type: "place" as const, status: null, part: "location", cover: null },
   };
   const drawn = renderToStaticMarkup(createElement("div", null, bodyElements(body, { links, campaignId: "camp" })));
-  assert.match(drawn, new RegExp(`<span class="hoard-mention" data-type="pageMention"><a class="hoard-mention-link" href="/c/camp/pages/${PAGE}" data-hoard-page="${PAGE}" data-mark="dead"><span class="hoard-link-name">Mira Vell</span><svg [^>]*aria-hidden="true"[^>]*>.*?</svg><span class="hoard-sr">, dead</span></a></span>`));
+  assert.match(drawn, new RegExp(`<span class="hoard-mention" data-type="pageMention" data-hoard-page="9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d" data-text="Mira"><a class="hoard-mention-link" href="/c/camp/pages/${PAGE}" data-hoard-page="${PAGE}" data-mark="dead"><span class="hoard-link-name">Mira Vell</span><svg [^>]*aria-hidden="true"[^>]*>.*?</svg><span class="hoard-sr">, dead</span></a></span>`));
   // As ProseMirror nests marks, bold outside the page link, and its decorations inside: so the run draws as two links, as the editor's do.
   const linked = (words: string) => `<span data-type="pageLink" data-hoard-page="${PAGE}"><a class="hoard-page-link" href="/c/camp/pages/${PAGE}" data-hoard-page="${PAGE}">${words}</a></span>`;
   assert.ok(drawn.includes(`${linked("the old")}<strong>${linked(" docks")}</strong>`), "a page link keeps the words as typed");
-  assert.ok(drawn.includes('<span class="hoard-mention" data-type="pageMention">Saltmere</span>'), "a field's handle in the body is dead text");
-  assert.ok(drawn.includes('<span class="hoard-mention" data-type="pageMention">Corin</span>'), "a target the reader cannot read is its stored text");
+  assert.ok(drawn.includes('<span class="hoard-mention" data-type="pageMention" data-text="Saltmere">Saltmere</span>'), "a field's handle in the body is dead text");
+  assert.ok(drawn.includes('<span class="hoard-mention" data-type="pageMention" data-text="Corin">Corin</span>'), "a target the reader cannot read is its stored text");
   // With no map at all, every link is its text.
   const plain = html(body);
   assert.equal(plain.includes("<a"), false);

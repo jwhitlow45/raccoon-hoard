@@ -71,10 +71,13 @@ test("a pages field's list kept apart is the titles its entries showed, and anyt
 test("a pages field's titles stay within a kept value's bound, however long the titles its entries carry", () => {
   const long = "W".repeat(400);
   const handles = [A, B, "6c1f8e3d-2e4b-4d9f-8a32-8b7c6d5e4f3a"];
-  const store = { snapshot: () => ({ server: { links: Object.fromEntries(handles.map((h) => [h, { title: long }])), fields: {} } }), targetTitle: () => null } as unknown as PageStore;
+  const store = { snapshot: () => ({ server: { links: Object.fromEntries(handles.map((h) => [h, { title: "Mira Vell" }])), fields: { factions: handles.map((link) => ({ link, text: long })) } } }), targetTitle: () => null } as unknown as PageStore;
   const props: CopyProps = { fields: { factions: handles.map((link) => ({ link })) } };
   const titles = pagesTitles(store, props, null);
   assert.equal(titles?.factions?.length, KEPT_TEXT_MAX);
+  // The text kept is each entry's stored text, a name every reader may read, never the map's, which can be a real
+  // name only this reader reads (docs/design/m4-audiences.md, section 5.11).
+  assert.ok(!titles?.factions?.includes("Mira Vell"));
   assert.notEqual(parseRecord(record(props, { titles: titles ?? {} })), null, "the copy keeps them");
 });
 

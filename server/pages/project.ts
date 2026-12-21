@@ -37,7 +37,7 @@ import { PAGE_TYPE_KEYS, type PageType } from "#shared/pageTypes.ts";
 import { KNOWS_PAGE_SIZE, type KnowsEntriesAnswer, type KnowsEntry, type KnowsMember } from "#shared/whoKnows.ts";
 import type { Queryable } from "../auth/tx.ts";
 import { readableImage, type ReadableImage } from "../images/paths.ts";
-import { marksOf, relabelEntries, viewerDoc, viewerSentence, type LabelTarget } from "./labels.ts";
+import { marksOf, viewerDoc, viewerSentence, type LabelTarget } from "./labels.ts";
 
 /*
  * The projection's first part (docs/design/m3-pages.md, section 2): every
@@ -288,19 +288,20 @@ export async function projectPage(q: Queryable, campaignId: string, pageId: stri
   );
   const row = rows[0];
   if (!row) return null;
-  // Every mention's and pages field entry's text is the title the viewer reads for each target they read, and its
-  // stored label, a page-wide name, for any other (docs/design/m4-audiences.md, section 5.11, D-261206-35).
-  const titles = await linkTitles(q, campaignId, pageId);
+  // Every mention's and pages field entry's text is its stored label, a page-wide name every reader of the page may
+  // read, never a name rewritten for this viewer: a writer's editor turns a mention whose target leaves its map into
+  // that text, which every reader then reads. The live name comes from the link map, which every view draws a live
+  // target from (docs/design/m4-audiences.md, sections 5.3 and 5.11, As built of milestone 4c's commit 3's review fixes).
   const values = await projectValues(q, campaignId, pageId);
   return {
     id: row.id,
     type: row.type,
     title: row.title,
     audience: audienceOf(row),
-    fields: await projectFields(q, campaignId, pageId, titles),
-    body: viewerDoc(row.body, titles),
+    fields: await projectFields(q, campaignId, pageId),
+    body: row.body,
     // Beside the body, so the answer names the document's handles in its order before the link map names them by handle.
-    secrets: (await projectSecrets(q, campaignId, pageId)).map((secret) => ({ ...secret, body: viewerDoc(secret.body, titles) })),
+    secrets: await projectSecrets(q, campaignId, pageId),
     bodyRev: row.body_rev,
     links: await projectLinks(q, campaignId, pageId),
     updatedAt: row.updated_at.toISOString(),
@@ -310,21 +311,38 @@ export async function projectPage(q: Queryable, campaignId: string, pageId: stri
     images: await projectImages(q, campaignId, pageId),
     cover: await projectCover(q, campaignId, pageId),
     ...(values === undefined ? {} : { values }),
+    ...(row.can_edit ? { labels: await projectLabels(q, campaignId, pageId) } : {}),
   };
 }
 
 /**
+ * The stored label of each mention row of a page's document, its body's
+ * and its secrets', by handle, attached or detached, read under the
+ * policies: what a writer's editor sets each mention's text to, outside
+ * its history, so an editor opened before another DM hid a name holds no
+ * name that is hidden now (docs/design/m4-audiences.md, section 5.11,
+ * M4C3-OPUS-8). Only a writer's answers carry it, as `bodyRev` goes.
+ */
+export async function projectLabels(q: Queryable, campaignId: string, pageId: string): Promise<Record<string, string>> {
+  const { rows } = await q.query<{ handle: string; label: string }>(
+    "select l.id as handle, l.label from page_links l where l.campaign_id = $1 and l.source_page_id = $2 and l.source_part = 'body' and l.label is not null order by l.id",
+    [campaignId, pageId],
+  );
+  return Object.fromEntries(rows.map((r) => [r.handle, r.label]));
+}
+
+/**
  * The title the viewer reads for the target of each attached handle of a
- * readable page whose target they read, in the trash or not, by handle
- * (docs/design/m4-audiences.md, section 5.11, D-261206-35): what each
- * mention and pages field entry shows them. A target they cannot read, or
- * one deleted for good, has no entry, so its text stays its stored label,
- * a page-wide name.
+ * readable page, by handle, by the link map's rule: a target they read
+ * outside the trash (docs/design/m4-audiences.md, section 5.11,
+ * D-261206-35). What each mention of a preview's excerpt shows them. A
+ * target they cannot read, one in the trash and one deleted for good have
+ * no entry, so its text stays its stored label, a page-wide name.
  */
 export async function linkTitles(q: Queryable, campaignId: string, pageId: string): Promise<Map<string, string>> {
   const { rows } = await q.query<{ handle: string; title: string }>(
     `select l.id as handle, ${VIEWER_TITLE("t")} as title
-       from page_links l join pages t on t.campaign_id = l.campaign_id and t.id = l.target_page_id
+       from page_links l join pages t on t.campaign_id = l.campaign_id and t.id = l.target_page_id and t.trashed_at is null
       where l.campaign_id = $1 and l.source_page_id = $2 and l.detached_at is null`,
     [campaignId, pageId],
   );
@@ -433,7 +451,7 @@ export async function projectProperties(q: Queryable, campaignId: string, pageId
   if (!row) return null;
   const values = await projectValues(q, campaignId, pageId);
   return {
-    properties: { id: row.id, type: row.type, title: row.title, fields: await projectFields(q, campaignId, pageId, await linkTitles(q, campaignId, pageId)), updatedAt: row.updated_at.toISOString(), ...(values === undefined ? {} : { values }) },
+    properties: { id: row.id, type: row.type, title: row.title, fields: await projectFields(q, campaignId, pageId), updatedAt: row.updated_at.toISOString(), ...(values === undefined ? {} : { values }) },
     links: await projectLinks(q, campaignId, pageId),
   };
 }
@@ -444,9 +462,10 @@ export async function projectProperties(q: Queryable, campaignId: string, pageId
  * where the policies let the viewer read one, else its page-wide value,
  * and a field only some read is no field at all to anyone else. The fields
  * policy reads them only through their page's R. Each pages field entry's
- * text is the title `titles` gives its handle, else its stored label.
+ * text is its stored label, a page-wide name, and the panel draws a live
+ * target from the link map (section 5.11).
  */
-export async function projectFields(q: Queryable, campaignId: string, pageId: string, titles: ReadonlyMap<string, string> = new Map()): Promise<Record<string, FieldValue>> {
+export async function projectFields(q: Queryable, campaignId: string, pageId: string): Promise<Record<string, FieldValue>> {
   const { rows } = await q.query<{ key: string; value: FieldValue; narrow: boolean }>(
     `select f.key, f.value, false as narrow from page_fields f where f.campaign_id = $1 and f.page_id = $2
       union all
@@ -457,10 +476,7 @@ export async function projectFields(q: Queryable, campaignId: string, pageId: st
   const narrower = new Map<string, FieldValue>();
   for (const row of rows) (row.narrow ? narrower : pageWide).set(row.key, row.value);
   const fields: Record<string, FieldValue> = {};
-  for (const key of [...new Set([...pageWide.keys(), ...narrower.keys()])].sort()) {
-    const value = narrower.get(key) ?? pageWide.get(key)!;
-    fields[key] = titles.size === 0 ? value : (relabelEntries(value, titles).value as FieldValue);
-  }
+  for (const key of [...new Set([...pageWide.keys(), ...narrower.keys()])].sort()) fields[key] = narrower.get(key) ?? pageWide.get(key)!;
   return fields;
 }
 
@@ -1054,7 +1070,7 @@ function matchedName(names: unknown, key: string): string | null {
 export async function projectLinkedFrom(q: Queryable, campaignId: string, pageId: string): Promise<LinkedFromAnswer | null> {
   const { rowCount } = await q.query("select 1 from pages p where p.campaign_id = $1 and p.id = $2", [campaignId, pageId]);
   if (rowCount !== 1) return null;
-  const { rows } = await q.query<{ id: string; title: string; type: PageType; status: string | null; total: number; sentence: string; sentence_at: number; sentence_len: number; generated: boolean; marks: unknown; own: string } & CoverColumns>(
+  const { rows } = await q.query<{ id: string; title: string; type: PageType; status: string | null; total: number; sentence: string; sentence_at: number; sentence_len: number; generated: boolean; marks: unknown; own: string | null } & CoverColumns>(
     LINKED_FROM_SQL,
     [campaignId, pageId],
   );
@@ -1068,7 +1084,8 @@ export async function projectLinkedFrom(q: Queryable, campaignId: string, pageId
     links: rows.map((r) => {
       // The sentence as the viewer reads it (docs/design/m4-audiences.md, section 5.11, OPUS-28): the link's own words,
       // a generated label, the title they read for this page, and each other mention its marks place the title they
-      // read for its target, or its stored label for one they cannot read. Typed link text stays as typed.
+      // read for its target, or its stored label for one they cannot read, by the link map's rule, so a page in the
+      // trash keeps its stored label too. Typed link text stays as typed.
       const read = viewerSentence({ text: r.sentence, at: r.sentence_at, length: r.sentence_len }, r.generated ? r.own : null, marksOf(r.marks), titles.get(r.id) ?? new Map());
       return { pageId: r.id, title: r.title, type: r.type, status: r.status, sentence: read.text, at: read.at, length: read.length, cover: listCover(r) };
     }),
@@ -1079,7 +1096,8 @@ export async function projectLinkedFrom(q: Queryable, campaignId: string, pageId
 /**
  * The title the viewer reads for the target of each other mention Linked
  * from's sentences mark, by source page and handle, a target they cannot
- * read left out, so its mention keeps its stored label. One statement for
+ * read or one in the trash left out, as the link map leaves it, so its
+ * mention keeps its stored label. One statement for
  * every sentence sent, apart from Linked from's own, whose plan reads the
  * target's links once.
  */
@@ -1090,7 +1108,7 @@ async function markTitles(q: Queryable, campaignId: string, marked: ReadonlyArra
     `select m.source_page_id as source, m.id as handle, ${VIEWER_TITLE("t")} as title
        from unnest($2::uuid[], $3::uuid[]) as k (source, handle)
        join page_links m on m.campaign_id = $1 and m.source_page_id = k.source and m.id = k.handle and m.detached_at is null
-       join pages t on t.campaign_id = m.campaign_id and t.id = m.target_page_id`,
+       join pages t on t.campaign_id = m.campaign_id and t.id = m.target_page_id and t.trashed_at is null`,
     [campaignId, marked.map((m) => m.source), marked.map((m) => m.handle)],
   );
   for (const row of rows) {
@@ -1123,7 +1141,7 @@ export const LINKED_FROM_SQL = `with l as materialized (
          from src ${COVER("src")}
         where src.n <= ${LINKED_FROM_PAGES})
 select shown.id, shown.title, shown.type, shown.status, shown.total::int as total, l.sentence, l.sentence_at, l.sentence_len, l.generated,
-       l.sentence_marks as marks, (select ${VIEWER_TITLE("o")} from pages o where o.campaign_id = $1 and o.id = $2) as own,
+       l.sentence_marks as marks, (select ${VIEWER_TITLE("o")} from pages o where o.campaign_id = $1 and o.id = $2 and o.trashed_at is null) as own,
        shown.cover_id, shown.cover_width, shown.cover_height, shown.cover_x, shown.cover_y
   from shown
   join l on l.source_page_id = shown.id and l.k <= ${LINKED_FROM_SENTENCES}
@@ -1145,7 +1163,8 @@ export async function projectPreview(q: Queryable, campaignId: string, pageId: s
   const otherNames = Array.isArray(row.names) ? row.names.filter((n): n is string => typeof n === "string") : [];
   const secrets = await q.query<{ id: string; at: number; body: unknown }>("select s.id, s.at, s.body from page_secrets s where s.campaign_id = $1 and s.page_id = $2 order by s.at, s.place", [campaignId, pageId]);
   const doc = secrets.rows.length === 0 ? row.body : spliceDocument(row.body, secrets.rows);
-  // Each mention in the excerpt reads as the title the viewer reads for its target (section 5.11, D-261206-35).
+  // Each mention in the excerpt reads as the title the viewer reads for its target by the link map's rule, a target in
+  // the trash keeping its stored label (section 5.11, D-261206-35). An excerpt is words to read, never a document.
   return { title: row.title, type: row.type, status: row.status, otherNames, excerpt: excerptOf(viewerDoc(doc, await linkTitles(q, campaignId, pageId))), cover: listCover(row) };
 }
 

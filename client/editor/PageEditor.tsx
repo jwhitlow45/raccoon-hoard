@@ -47,7 +47,7 @@ import { editsNow, imageKit, leaveWords, takeWords, useImageQueue, useStopWhenNo
 import { imageExtension } from "./imageNode.tsx";
 import { MentionMenuView } from "./MentionMenuView.tsx";
 import { LinkView, type ShownTarget } from "./linkView.ts";
-import { linkExtensions, MentionMenuStore, unlinkInEditor, type LinkActions } from "./pageLinks.ts";
+import { linkExtensions, MentionMenuStore, storeLabels, unlinkInEditor, type LinkActions } from "./pageLinks.ts";
 import { locksSupported, PageLock, pageLockName } from "./pageLock.ts";
 import { HoardEditor } from "./plugins.ts";
 import { PageSession, type SessionView } from "./session.ts";
@@ -190,6 +190,13 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   // The page's link map and the links made here, which every view of a link reads (section 5.7), and its previews (section 5.8).
   const [linkView] = useState(() => new LinkView(latest.links, (pageId) => pagePath(campaignId, pageId), (imageId) => imageAddress(campaignId, imageId, "small", previewQuery(campaignId))));
   useEffect(() => linkView.setLinks(latest.links), [latest.links]);
+  // A writer's read carries the stored label of each link row, which every mention's text then holds, outside the
+  // editor's history, so no copy of it or paste names a name hidden since it opened (section 5.11, M4C3-OPUS-8).
+  useEffect(() => {
+    linkView.setLabels(latest.labels);
+    const editor = surfaceRef.current;
+    if (editor !== null) storeLabels(editor, latest.labels);
+  }, [latest.labels]);
   const [previews] = useState(
     () =>
       new LinkPreviews({
@@ -474,6 +481,10 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   const [shownSurface, setSurface] = useState<{ editor: Editor; generation: number } | null>(null);
   const surface = shownSurface?.generation === current.generation ? shownSurface.editor : null;
   surfaceRef.current = shownSurface?.editor ?? null;
+  // An editor made for text kept on this tab or device can hold labels a hide changed since: they follow the page's.
+  useEffect(() => {
+    if (shownSurface !== null) storeLabels(shownSurface.editor, linkView.labels());
+  }, [shownSurface]);
   useEffect(() => {
     if (mode !== "edit" || !surface) return;
     const since = sessionGeneration();
@@ -567,6 +578,12 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
         linkView.acknowledged(req.newLinks, typeof links === "object" && links !== null ? (links as LinkMap) : null);
         const shown = (answer as { images?: unknown } | undefined)?.images;
         if (Array.isArray(shown)) facts.set(shown);
+        // The stored labels, the server's own, set every mention's text once autosave has taken this answer.
+        const labels = (answer as { labels?: unknown } | undefined)?.labels;
+        if (typeof labels === "object" && labels !== null) {
+          linkView.setLabels(labels as Record<string, string>);
+          queueMicrotask(() => storeLabels(surface, labels as Record<string, string>));
+        }
       },
       unlink: (handles) => {
         // A refused mention is never turned into text: its label is the server's, so the save waits until the DM removes
@@ -1148,7 +1165,7 @@ function EditorSurface({
         const e = live();
         if (e === null) return;
         if (!roomForSecret(e.state.doc)) return say(SECRET_WORDS.tooMany);
-        const back = restoreSecret(e.state, secret, crypto.randomUUID(), undefined, (old) => targets.has(old));
+        const back = restoreSecret(e.state, secret, crypto.randomUUID(), undefined, (old) => targets.has(old), (old, text) => linksRef.current.view.storedText(old, text));
         if (back === null) return;
         // Each link comes back as a new link, its target sent in the next save's newLinks as a paste's is (OPUS-19). A
         // link whose target this editor could not name comes back as the dead link it was.
@@ -1190,7 +1207,12 @@ function EditorSurface({
         ...linkKit,
         imageExtension(kit.deps),
         secretView,
-        SecretRules.configure({ refused: () => setSaid(EDITOR_WORDS.secretStays), returned: (back) => secretSteps.returned(back), known: (handle, secret) => secretSteps.known(handle, secret) }),
+        SecretRules.configure({
+          refused: () => setSaid(EDITOR_WORDS.secretStays),
+          returned: (back) => secretSteps.returned(back),
+          known: (handle, secret) => secretSteps.known(handle, secret),
+          stored: (handle, text) => linksRef.current.view.storedText(handle, text),
+        }),
         ImageAdding,
         HoardEditor.configure({ onNote: (words: string | null) => setSaid(words), images: kit.editorImages, links: links.view }),
         SlashMenu.configure({

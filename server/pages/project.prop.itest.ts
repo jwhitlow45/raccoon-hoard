@@ -712,18 +712,24 @@ function namesOf(w: World, account: number, campaign: number, page: PageModel): 
 }
 
 /**
- * The title the account reads for each attached handle of a page whose target it reads, in the trash or not
- * (section 5.11, D-261206-35), which each mention, pages field entry, excerpt and sentence mark shows in place of the
- * stored label. A target it cannot read, or one deleted for good, has none, so its words stay the label.
+ * The title the account reads for each attached handle of a page whose target it reads outside the trash, by the link
+ * map's rule (section 5.11, D-261206-35), which each excerpt and sentence mark shows in place of the stored label. A
+ * target it cannot read, one in the trash or one deleted for good has none, so its words stay the label. A document and
+ * a pages field hold their stored labels whoever reads them, and the map draws a live target's name.
  */
 function titlesOf(w: World, account: number, campaign: number, source: number): Map<string, string> {
   const titles = new Map<string, string>();
   for (const l of w.links) {
     if (l.source !== source || l.detached || l.target === null || !linkReadable(w, account, campaign, l)) continue;
     const target = w.pages[l.target]!;
-    if (readable(w, account, campaign, target)) titles.set(l.handle, titleOf(w, account, campaign, target));
+    if (readable(w, account, campaign, target) && !target.trashed) titles.set(l.handle, titleOf(w, account, campaign, target));
   }
   return titles;
+}
+
+/** The stored label of each mention row of a page's document, which a writer's answer carries (section 5.11, M4C3-OPUS-8). */
+function labelsOf(w: World, account: number, campaign: number, source: number): Record<string, string> {
+  return Object.fromEntries(w.links.filter((l) => l.source === source && l.part === "body" && l.label !== null && linkReadable(w, account, campaign, l)).map((l) => [l.handle, l.label!]));
 }
 
 /**
@@ -838,15 +844,14 @@ function pageOf(w: World, account: number, campaign: number, id: string): PageAn
   const i = w.pages.findIndex((p) => p.id === id);
   const p = w.pages[i];
   if (!p || !readable(w, account, campaign, p)) return null;
-  const titles = titlesOf(w, account, campaign, i);
   const values = valuesOf(w, account, campaign, i);
   return {
     id: p.id,
     type: p.type,
     title: titleOf(w, account, campaign, p),
     audience: audienceOf(w, account, campaign, p),
-    fields: fieldsOf(w, account, campaign, i, titles),
-    body: bodyOf(w.links, i, titles),
+    fields: fieldsOf(w, account, campaign, i, STORED),
+    body: bodyOf(w.links, i, STORED),
     // Every seeded body is at its first revision, which goes only to a writer (D-261206-15).
     bodyRev: writable(w, account, campaign, p) ? 0 : null,
     links: linkMapOf(w, account, campaign, i),
@@ -863,12 +868,13 @@ function pageOf(w: World, account: number, campaign: number, id: string): PageAn
     // Its cover's image is never among its body's `images`, unless the body uses it too (docs/design/m4b-covers.md, section 5.5).
     cover: pageCoverOf(w, p),
     secrets: secretsOf(w, account, campaign, i).map((s) => {
-      const base = { id: s.id, at: s.at, body: secretBody(w, s, titles), updatedAt: new Date(s.updatedAt).toISOString() };
+      const base = { id: s.id, at: s.at, body: secretBody(w, s, STORED), updatedAt: new Date(s.updatedAt).toISOString() };
       if (roleOf(w, account, campaign) === "dm") return { ...base, audience: s.audience, readers: byName(s.readers).map((r) => ({ id: accounts[r]!, displayName: nameOf(r) })) };
       if (s.audience === "chosen" && s.readers.includes(account)) return { ...base, you: true as const };
       return base;
     }),
     ...(values === undefined ? {} : { values }),
+    ...(writable(w, account, campaign, p) ? { labels: labelsOf(w, account, campaign, i) } : {}),
   };
 }
 
@@ -1048,7 +1054,8 @@ function linkedFromOf(w: World, account: number, campaign: number, id: string): 
     const titles = titlesOf(w, account, campaign, i);
     const own = bySource.get(i)!.sort((a, b) => Number(a.part !== "body") - Number(b.part !== "body") || Number(a.secret !== undefined) - Number(b.secret !== undefined) || (a.handle < b.handle ? -1 : 1));
     return own.slice(0, LINKED_FROM_SENTENCES).map((l) => {
-      const read = sentenceOf(l, l.label === null ? l.words : title(target), (handle, stored) => (l.marked ? (titles.get(handle) ?? stored) : stored));
+      // The link's own words are the title the account reads for this page by the map's rule, its label while it is in the trash.
+      const read = sentenceOf(l, l.label === null ? l.words : target.trashed ? l.label : title(target), (handle, stored) => (l.marked ? (titles.get(handle) ?? stored) : stored));
       return { pageId: p.id, title: title(p), type: p.type, status: statusOf(w, account, campaign, p), sentence: read.sentence, at: read.at, length: read.length, cover: listCoverOf(w, p) };
     });
   });

@@ -1,6 +1,6 @@
 import type { Editor } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { Plugin, PluginKey, type EditorState } from "@tiptap/pm/state";
+import { Plugin, PluginKey, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 import type { MentionNodeAttrs } from "@tiptap/extension-mention";
 import type { SuggestionKeyDownProps, SuggestionOptions, SuggestionProps } from "@tiptap/suggestion";
@@ -402,7 +402,13 @@ function menuSuggestion(deps: MenuDeps): Omit<SuggestionOptions<MatchRow, Mentio
  * on both triggers, their views, and Hoard's own copies read from the
  * clipboard, each as a new handle whose target the next save names in
  * `newLinks`. A copy names its target's page ID only where its copier may
- * read it, so one with no readable target pastes as its text.
+ * read it, so one with no readable target pastes as its text. A mention's
+ * view draws its live target's title from the link map, while every copy
+ * of it, as HTML or as plain text, holds its stored text, a name every
+ * reader of the page may read: the map's title can be a real name only
+ * this reader reads, which a paste that cannot name the target would turn
+ * into text every reader reads (docs/design/m4-audiences.md, section 5.11,
+ * M4C3-OPUS-1, M4C3-OPUS-8).
  */
 export function linkExtensions(deps: MenuDeps & { actions: LinkActions }) {
   const { view, actions } = deps;
@@ -425,10 +431,10 @@ export function linkExtensions(deps: MenuDeps & { actions: LinkActions }) {
     renderHTML({ node }) {
       const handle = String(node.attrs.link);
       const pageId = view.pageOf(handle);
-      return ["span", { "data-type": "pageMention", ...(pageId === null ? {} : { "data-hoard-page": pageId }) }, view.resolve(handle)?.title ?? String(node.attrs.text ?? "")];
+      return ["span", { "data-type": "pageMention", ...(pageId === null ? {} : { "data-hoard-page": pageId }) }, view.storedText(handle, String(node.attrs.text ?? ""))];
     },
     renderText({ node }) {
-      return view.resolve(String(node.attrs.link))?.title ?? String(node.attrs.text ?? "");
+      return view.storedText(String(node.attrs.link), String(node.attrs.text ?? ""));
     },
     addNodeView() {
       return ({ node }) => {
@@ -479,6 +485,36 @@ export function linkExtensions(deps: MenuDeps & { actions: LinkActions }) {
   });
 
   return [mention, link];
+}
+
+/**
+ * Sets each mention's text to its row's stored label, where the page's
+ * labels name one that differs, in one step outside the editor's history
+ * (docs/design/m4-audiences.md, section 5.11, M4C3-OPUS-8): an editor
+ * opened before another DM hid a name holds that name as the text of each
+ * mention that linked the page, which a copy or a paste that cannot name
+ * the target would turn into words every reader reads. The labels come
+ * with each of a writer's reads and saves. Whether anything changed.
+ */
+export function storeLabels(editor: Editor, labels: Readonly<Record<string, string>> | undefined): boolean {
+  if (labels === undefined || editor.isDestroyed) return false;
+  const tr = labelStep(editor.state, labels);
+  if (tr === null) return false;
+  editor.view.dispatch(tr);
+  return true;
+}
+
+/** `storeLabels()`'s step on a state, outside the history, or null when every mention holds its label already. */
+export function labelStep(state: EditorState, labels: Readonly<Record<string, string>>): Transaction | null {
+  const tr = state.tr;
+  state.doc.descendants((node, pos) => {
+    if (node.type.name !== "pageMention") return true;
+    const handle = String(node.attrs.link);
+    const label = Object.hasOwn(labels, handle) ? labels[handle] : undefined;
+    if (label !== undefined && label !== node.attrs.text) tr.setNodeMarkup(pos, undefined, { ...node.attrs, text: label }, node.marks);
+    return false;
+  });
+  return tr.docChanged ? tr.setMeta("addToHistory", false) : null;
 }
 
 /**

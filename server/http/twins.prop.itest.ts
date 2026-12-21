@@ -709,9 +709,11 @@ describe("no reader reads a real name in any text after an alias, whenever they 
     await a.owner.query("update campaign_members set role = 'player' where campaign_id = $1 and account_id = $2", [t.campaign, t.who.promoted.id]);
     await storedClean(t.campaign, Object.values(w.real));
 
-    // The DMs read every real name, in each mention, the menu and Linked from (sections 5.10 and 5.11).
+    // The DMs read every real name, in each mention's link, the menu and Linked from (sections 5.10 and 5.11), while
+    // each mention's text in the document is its stored label, the alias (M4C3-OPUS-1).
     const dm = await ok<{ page: Page }>(ask("GET", `${w.base}/${w.docks.id}`, t.who.dm));
-    assert.deepEqual([...mentionTexts(dm.page.body)], [[w.h.mira, w.real.mira], [w.h.corvin, w.corvin.title], [w.h.spy, w.real.spy]], "a DM reads each real name in the body");
+    assert.deepEqual([...mentionTexts(dm.page.body)], [[w.h.mira, names.mira], [w.h.corvin, w.corvin.title], [w.h.spy, names.spy]], "a DM's document holds each stored label");
+    assert.deepEqual([dm.page.links[w.h.mira]?.title, dm.page.links[w.h.spy]?.title], [w.real.mira, w.real.spy], "a DM reads each real name in the link map");
     assert.equal((await ok<{ page: Page }>(ask("GET", `${w.base}/${w.mira.id}`, t.who.dm))).page.title, w.real.mira);
     const found = await ok<{ pages: Array<{ id: string; title: string; text: string }> }>(ask("POST", `${w.base}/match`, t.who.dm, { q: w.real.spy.split(" ")[1] }));
     assert.deepEqual(found.pages.map((p) => [p.id, p.title, p.text]), [[w.spy.id, w.real.spy, names.spy]], "a DM finds a page by its real name, and a mention picked there stores the alias");
@@ -753,8 +755,8 @@ describe("no reader reads a real name in any text after an alias, whenever they 
     const mira = await ok<{ page: Page }>(ask("GET", `${w.base}/${w.mira.id}`, t.who.bree));
     assert.equal(mira.page.title, w.real.mira, "Bree reads the real name revealed to her");
     const docks = await ok<{ page: Page }>(ask("GET", `${w.base}/${w.docks.id}`, t.who.bree));
-    assert.equal(mentionTexts(docks.page.body).get(w.h.mira), w.real.mira, "and in each mention of it");
-    assert.equal(docks.page.links[w.h.mira]?.title, w.real.mira, "and in the link map");
+    assert.equal(mentionTexts(docks.page.body).get(w.h.mira), names.mira, "each mention's text is its stored label");
+    assert.equal(docks.page.links[w.h.mira]?.title, w.real.mira, "and the link map draws the real name");
     const found = await ok<{ pages: Array<{ id: string; title: string; text: string }> }>(ask("POST", `${w.base}/match`, t.who.bree, { q: w.real.mira.split(" ")[1] }));
     assert.deepEqual(found.pages.map((p) => [p.id, p.title, p.text]), [[w.mira.id, w.real.mira, names.mira]], "and finds it by the real name, a mention picked there storing the alias");
     const linked = await ok<{ links: Array<{ sentence: string }> }>(ask("GET", `${w.base}/${w.corvin.id}/linked-from`, t.who.bree));

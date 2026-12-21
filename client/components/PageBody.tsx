@@ -1,7 +1,7 @@
 import "../body.css";
 import type { PageImage } from "#shared/images.ts";
 import type { LinkMap, PageSecret } from "#shared/pages.ts";
-import { bodyElements } from "./bodyElements.ts";
+import { bodyElements, copyStored } from "./bodyElements.ts";
 import { SecretHead } from "./SecretFrame.tsx";
 
 /**
@@ -13,7 +13,7 @@ import { SecretHead } from "./SecretFrame.tsx";
  */
 export function PageBody({ body, links, images = [], secrets = [], campaignId }: { body: unknown; links?: LinkMap; images?: readonly PageImage[]; secrets?: readonly PageSecret[]; campaignId?: string }) {
   return (
-    <div aria-label="Page text" role="region" className="hoard-body">
+    <div aria-label="Page text" role="region" className="hoard-body" onCopy={(event) => copyStored({ currentTarget: event.currentTarget, clipboardData: event.clipboardData, preventDefault: () => event.preventDefault() })}>
       {bodyElements(body, links !== undefined && campaignId !== undefined ? { links, campaignId, images, secrets, secretHead: (label) => <SecretHead label={label} /> } : null)}
     </div>
   );

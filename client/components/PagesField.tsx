@@ -89,8 +89,8 @@ export function PagesField({ field, value, links, canEdit, store, calls, canCrea
   };
   const pick = (row: MatchRow) => {
     if (busy) return;
-    // The title the field shows it by, for the text a copy holding the change keeps (B5-OPUS-16).
-    store.nameTarget(row.id, row.title);
+    // The name a mention of it stores, a page-wide one, for the text a copy holding the change keeps (B5-OPUS-16).
+    store.nameTarget(row.id, row.text);
     if (field.max === 1) return send([{ pageId: row.id }]);
     // A page the field already names stays where it is.
     if (named.some((n) => targetOf(n)?.pageId === row.id)) {

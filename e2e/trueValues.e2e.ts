@@ -277,8 +277,241 @@ describe("an alias and a value only you see", () => {
   }
 });
 
+type Dom = { DataTransfer: new () => { setData(type: string, data: string): void; getData(type: string): string }; ClipboardEvent: new (type: string, init: object) => unknown };
+type El = { dispatchEvent(e: unknown): boolean };
+
+/** A copy or a cut as the browser delivers one from the editor, with what the editor put on the clipboard. */
+async function clip(page: Page, kind: "copy" | "cut"): Promise<{ html: string; text: string }> {
+  return editorOf(page).evaluate((el, k) => {
+    const dom = globalThis as unknown as Dom;
+    const dt = new dom.DataTransfer();
+    (el as unknown as El).dispatchEvent(new dom.ClipboardEvent(k, { clipboardData: dt, bubbles: true, cancelable: true }));
+    return { html: dt.getData("text/html"), text: dt.getData("text/plain") };
+  }, kind);
+}
+
+/** A paste of the clipboard's HTML and text into the editor, as the browser delivers one. */
+async function pasteInto(page: Page, data: { html: string; text: string }): Promise<void> {
+  await editorOf(page).evaluate((el, d) => {
+    const dom = globalThis as unknown as Dom;
+    const dt = new dom.DataTransfer();
+    dt.setData("text/html", d.html);
+    dt.setData("text/plain", d.text);
+    (el as unknown as El).dispatchEvent(new dom.ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+  }, data);
+}
+
+/** Selects the whole text the editor holds, once it takes the page. */
+async function selectAll(page: Page): Promise<void> {
+  await editorReady(page);
+  await editorOf(page).focus();
+  await page.keyboard.press("ControlOrMeta+A");
+}
+
+async function savedNow(page: Page): Promise<void> {
+  await sleep(50);
+  await waitFor("Saved", async () => (await status(page)).startsWith("Saved") || null, 20_000);
+  await sleep(1_300);
+  await waitFor("Saved", async () => (await status(page)).startsWith("Saved") || null, 20_000);
+}
+
+/** Everything a page stores as the owner reads it: its body, its secrets and its fields. */
+async function storedText(pageId: string): Promise<string> {
+  const { rows } = await db.query<{ t: string }>(
+    `select coalesce(p.body::text, '') || coalesce((select string_agg(s.body::text, ' ') from page_secrets s where s.page_id = p.id), '') || coalesce((select string_agg(f.value::text, ' ') from page_fields f where f.page_id = p.id), '') as t
+       from pages p where p.id = $1`,
+    [pageId],
+  );
+  return rows[0]?.t ?? "";
+}
+
+/** Bree's read of a page through the API, whole. */
+async function breeReads(w: Awaited<ReturnType<typeof world>>, pageId: string): Promise<string> {
+  const res = await api(w.bree, "GET", `/api/campaigns/${w.id}/pages/${pageId}`);
+  assert.equal(res.status, 200);
+  return res.text();
+}
+
+/** That neither Bree's read nor what the page stores holds the real name or the Status only the DMs read. */
+async function nothingHidden(w: Awaited<ReturnType<typeof world>>, pageId: string): Promise<void> {
+  const real = w.mira.title;
+  const read = await breeReads(w, pageId);
+  assert.ok(!read.includes(real) && !/dead/i.test(read), `Bree reads ${read}`);
+  const stored = await storedText(pageId);
+  assert.ok(!stored.includes(real) && !/dead/i.test(stored), `the page stores ${stored}`);
+}
+
+/** The world with Mira Vell's alias set and her Status only the DMs read as Dead, through the routes. */
+async function hidden(w: Awaited<ReturnType<typeof world>>): Promise<void> {
+  await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/properties`, { alias: ALIAS, trueValues: { status: "dead" } }));
+}
+
+const trash = async (w: Awaited<ReturnType<typeof world>>) => ok(await api(w.dm, "DELETE", `/api/campaigns/${w.id}/pages/${w.mira.id}`));
+
+/**
+ * Names in text a DM's editor turns into words (docs/design/m4-audiences.md,
+ * section 5.11, M4C3-OPUS-1, M4C3-OPUS-8): a document in an answer holds
+ * each mention's stored text, the editor draws a live target's name from
+ * the link map, every copy holds the stored text, and the labels a save
+ * answers with set an editor opened before the alias, so no cut, paste or
+ * copy the DM makes gives a party page the real name or a Status only the
+ * DMs read.
+ */
+describe("names in text a DM's editor turns into words", () => {
+  const size = LAPTOP;
+
+  test("a cut and paste of a mention whose aliased page is in the trash stores the alias, and Bree reads no real name (M4C3-OPUS-1)", async () => {
+    const w = await world(size);
+    await hidden(w);
+    await trash(w);
+    const dm = await open(size, `/c/${w.id}/pages/${w.docks.id}`, w.dm);
+    try {
+      await selectAll(dm.page);
+      assert.ok(!((await editorOf(dm.page).textContent()) ?? "").includes(w.mira.title), "the dead mention draws its stored text");
+      const cut = await clip(dm.page, "cut");
+      assert.ok(!cut.html.includes(w.mira.title) && !cut.text.includes(w.mira.title), JSON.stringify(cut));
+      await pasteInto(dm.page, cut);
+      await savedNow(dm.page);
+      await nothingHidden(w, w.docks.id);
+      assert.ok((await storedText(w.docks.id)).includes(ALIAS));
+    } finally {
+      await done(dm.context);
+    }
+  });
+
+  test("an editor opened before the alias sets its mentions to the labels its next save answers with, so a cut and paste after the page goes to the trash stores the alias (M4C3-OPUS-8, c)", async () => {
+    const w = await world(size);
+    const dm = await open(size, `/c/${w.id}/pages/${w.docks.id}`, w.dm);
+    try {
+      await editorReady(dm.page);
+      await editorOf(dm.page).locator(".hoard-mention-link", { hasText: w.mira.title }).waitFor();
+      // Another DM's tab sets the alias and moves the page to the trash, while this editor holds the real name as its text.
+      await hidden(w);
+      await trash(w);
+      await editorOf(dm.page).getByText("at dawn.").click();
+      await dm.page.keyboard.press("End");
+      await dm.page.keyboard.type(" Bring rope.");
+      await savedNow(dm.page);
+      await waitFor("the mention reads as its stored text", async () => !((await editorOf(dm.page).textContent()) ?? "").includes(w.mira.title) || null);
+      await selectAll(dm.page);
+      const cut = await clip(dm.page, "cut");
+      assert.ok(!cut.html.includes(w.mira.title) && !cut.text.includes(w.mira.title), JSON.stringify(cut));
+      await pasteInto(dm.page, cut);
+      await savedNow(dm.page);
+      await nothingHidden(w, w.docks.id);
+      assert.ok((await storedText(w.docks.id)).includes("Bring rope."));
+    } finally {
+      await done(dm.context);
+    }
+  });
+
+  test("a copy of a live mention holds its stored text as HTML and as plain text, never the name the editor draws, and pasted after the page goes to the trash it stores the alias (M4C3-OPUS-8, a)", async () => {
+    const w = await world(size);
+    await hidden(w);
+    const dm = await open(size, `/c/${w.id}/pages/${w.docks.id}`, w.dm);
+    try {
+      await editorReady(dm.page);
+      await editorOf(dm.page).locator(".hoard-mention-link", { hasText: w.mira.title }).waitFor();
+      await selectAll(dm.page);
+      const copied = await clip(dm.page, "copy");
+      assert.ok(copied.html.includes(`data-hoard-page="${w.mira.id}"`), copied.html);
+      for (const held of [copied.html, copied.text]) {
+        assert.ok(held.includes(ALIAS) && !held.includes(w.mira.title) && !/dead/i.test(held), held);
+      }
+      await trash(w);
+      await editorOf(dm.page).getByText("at dawn.").first().click();
+      await dm.page.keyboard.press("End");
+      await dm.page.keyboard.press("Enter");
+      await pasteInto(dm.page, copied);
+      await savedNow(dm.page);
+      await selectAll(dm.page);
+      const cut = await clip(dm.page, "cut");
+      await pasteInto(dm.page, cut);
+      await savedNow(dm.page);
+      await nothingHidden(w, w.docks.id);
+    } finally {
+      await done(dm.context);
+    }
+  });
+
+  test("a copy from the body drawn without the editor holds each mention's stored text and none of its Status words, and pasted into a party page Bree reads neither (M4C3-OPUS-8, b)", async () => {
+    const w = await world(size);
+    // A typed page link to her too, whose Status mark the DM reads as Dead in words for a screen reader.
+    const [m, l] = [randomUUID(), randomUUID()];
+    const linked = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Ask " }, { type: "pageMention", attrs: { link: m, text: w.mira.title } }, { type: "text", text: " at dawn, by " }, { type: "text", text: "the harbor", marks: [{ type: "pageLink", attrs: { link: l } }] }, { type: "text", text: "." }] }] };
+    const { rows: revs } = await db.query<{ body_rev: number }>("select body_rev from pages where id = $1", [w.docks.id]);
+    await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.docks.id}/body`, { baseRev: revs[0]!.body_rev, saveId: randomUUID(), doc: linked, newLinks: { [m]: w.mira.id, [l]: w.mira.id } }));
+    await hidden(w);
+    const notes = await newPage(w.dm, w.id, "lore", "Notes");
+    await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${notes.id}/audience`, { audience: "party" }));
+    // The editor's chunk fails to load, so the page shows its body drawn without the editor.
+    const dm = await open(size, `/c/${w.id}/pages/${w.docks.id}`, w.dm);
+    let copied: { html: string; text: string };
+    try {
+      await dm.context.route("**/assets/PageEditor-*.js", (route) => route.abort());
+      await dm.page.reload();
+      const body = dm.page.locator(".hoard-body").first();
+      await body.locator(".hoard-mention-link", { hasText: w.mira.title }).waitFor();
+      assert.equal(await body.locator(".hoard-link-mark .hoard-sr").first().textContent(), ", dead", "the DM's screen reader reads the Status only the DMs see");
+      copied = await body.evaluate((el) => {
+        const dom = globalThis as unknown as Dom & { getSelection(): { selectAllChildren(n: unknown): void } };
+        dom.getSelection().selectAllChildren(el);
+        const dt = new dom.DataTransfer();
+        (el as unknown as El).dispatchEvent(new dom.ClipboardEvent("copy", { clipboardData: dt, bubbles: true, cancelable: true }));
+        return { html: dt.getData("text/html"), text: dt.getData("text/plain") };
+      });
+      assert.ok(copied.html.includes(`data-hoard-page="${w.mira.id}"`), copied.html);
+      for (const held of [copied.html, copied.text]) assert.ok(held.includes(ALIAS) && !held.includes(w.mira.title) && !/dead/i.test(held), held);
+      assert.equal(copied.text, `Ask ${ALIAS} at dawn, by the harbor.`);
+    } finally {
+      await done(dm.context);
+    }
+    const into = await open(size, `/c/${w.id}/pages/${notes.id}`, w.dm);
+    try {
+      await editorReady(into.page);
+      await editorOf(into.page).focus();
+      await pasteInto(into.page, copied);
+      await savedNow(into.page);
+      await waitFor("the paste stored", async () => (await storedText(notes.id)).includes(ALIAS) || null);
+      await nothingHidden(w, notes.id);
+    } finally {
+      await done(into.context);
+    }
+  });
+
+  test("Undo of Delete secret brings a mention whose aliased page is in the trash back as the alias (M4C3-OPUS-1)", async () => {
+    const w = await world(size);
+    const h = randomUUID();
+    const s = randomUUID();
+    const doc = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Ask at dawn." }] }, { type: "secret", attrs: { id: s }, content: [{ type: "paragraph", content: [{ type: "text", text: "Only " }, { type: "pageMention", attrs: { link: h, text: w.mira.title } }, { type: "text", text: " knows." }] }] }] };
+    const { rows } = await db.query<{ body_rev: number }>("select body_rev from pages where id = $1", [w.docks.id]);
+    await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.docks.id}/body`, { baseRev: rows[0]!.body_rev, saveId: randomUUID(), doc, newLinks: { [h]: w.mira.id } }));
+    await hidden(w);
+    await trash(w);
+    const dm = await open(size, `/c/${w.id}/pages/${w.docks.id}`, w.dm);
+    try {
+      await editorReady(dm.page);
+      const frame = dm.page.getByRole("group", { name: "Secret: Only you" }).filter({ hasText: "knows." });
+      await frame.getByRole("button", { name: "Secret's menu", exact: true }).click();
+      await frame.getByRole("button", { name: "Delete secret", exact: true }).click();
+      await frame.getByRole("group", { name: "Delete secret" }).getByRole("button", { name: "Delete secret", exact: true }).click();
+      const deleted = dm.page.getByRole("status").filter({ hasText: "Secret deleted." });
+      await savedNow(dm.page);
+      await deleted.getByRole("button", { name: "Undo", exact: true }).click();
+      await dm.page.getByRole("group", { name: "Secret: Only you" }).filter({ hasText: "knows." }).waitFor();
+      await savedNow(dm.page);
+      const stored = await storedText(w.docks.id);
+      assert.ok(stored.includes(`Only ${ALIAS} knows.`) && !stored.includes(w.mira.title), stored);
+      await nothingHidden(w, w.docks.id);
+    } finally {
+      await done(dm.context);
+    }
+  });
+});
+
 test("no page broke the Content Security Policy or logged an error", () => {
   assert.deepEqual(seenViolations, []);
-  const errors = consoles.flatMap((c) => c.errors).filter((e) => !/Failed to load resource|net::ERR_INTERNET_DISCONNECTED|503/.test(e));
+  // The body drawn without the editor shows because its test stops the editor's chunk, which the app logs.
+  const errors = consoles.flatMap((c) => c.errors).filter((e) => !/Failed to load resource|net::ERR_INTERNET_DISCONNECTED|503|Failed to fetch dynamically imported module: \S+\/assets\/PageEditor-/.test(e));
   assert.deepEqual(errors, []);
 });

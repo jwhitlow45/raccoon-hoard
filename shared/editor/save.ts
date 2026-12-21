@@ -54,9 +54,11 @@ export type SaveBodyInput = z.input<typeof SaveBodyRequest>;
  * The save route's answer: the revision the body now has, and the page's
  * link map and the facts of the images its body uses, projected when it
  * answers, so an image pasted by its ID is sized as the page's own are
- * (docs/design/m4b-images.md, section 5.3).
+ * (docs/design/m4b-images.md, section 5.3), and the stored label of each
+ * link row that has one, by handle, which the editor sets its mentions'
+ * text to (docs/design/m4-audiences.md, section 5.11).
  */
-export type SaveBodyAnswer = { bodyRev: number; links: LinkMap; images: PageImage[] };
+export type SaveBodyAnswer = { bodyRev: number; links: LinkMap; images: PageImage[]; labels: Record<string, string> };
 
 /**
  * `409 page_changed`, beside its code: the revision the page's body has
