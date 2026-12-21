@@ -1122,7 +1122,7 @@ function EditorSurface({
         secretView,
         SecretRules,
         ImageAdding,
-        HoardEditor.configure({ onNote: (words: string | null) => setSaid(words), images: kit.editorImages }),
+        HoardEditor.configure({ onNote: (words: string | null) => setSaid(words), images: kit.editorImages, links: links.view }),
         SlashMenu.configure({
           store: slash,
           image: () => {

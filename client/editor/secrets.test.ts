@@ -5,6 +5,8 @@ import { editorSchema } from "#shared/editor/schema.ts";
 import { Slice, type Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { EditorState, NodeSelection, Plugin, TextSelection } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
+import type { LinkMap } from "#shared/pages.ts";
+import { LinkView } from "./linkView.ts";
 import { pastePlugin, withinBounds } from "./plugins.ts";
 import { SecretFacts } from "./secretFacts.ts";
 import { addSecret, afterCursor, canMakeSecret, DELETES_SECRET, deleteSecret, keepsSecrets, linkHandles, makeSecret, renewLinks, restoreSecret, roomForSecret, secretsIn, touchedBlocks } from "./secrets.ts";
@@ -191,6 +193,49 @@ test("a drag that copies a secret drops nothing and says nothing, and one that m
   assert.equal(drop(withSecret, true), false, "a move is ProseMirror's");
   assert.equal(drop(node.slice(1, 2), false), false, "text alone drops as ever");
   assert.deepEqual(said, []);
+});
+
+test("a drag that copies links within the page drops them under new handles, each the next save names in newLinks with its target, a dead one staying dead, and a move keeps its own", () => {
+  const H2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const PAGE = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const mention = (link: string) => ({ type: "pageMention", attrs: { link, text: "Saltmere" } });
+  const map: LinkMap = { [H1]: { pageId: PAGE, title: "Saltmere", type: "place", status: null, part: "body", cover: null } };
+  const links = new LinkView(map, (id) => id);
+  // H1 links Saltmere, and H2 is a dead link the editor knows no target for.
+  const node = doc({ type: "paragraph", content: [{ type: "text", text: "Met at " }, mention(H1)] }, { type: "paragraph", content: [mention(H2)] }, p("end"));
+  let current = state(node);
+  const view = {
+    get state() {
+      return current;
+    },
+    dispatch: (tr: import("@tiptap/pm/state").Transaction) => (current = current.apply(tr)),
+    posAtCoords: () => ({ pos: current.doc.content.size, inside: -1 }),
+    focus: () => undefined,
+  } as unknown as EditorView;
+  const plugin = pastePlugin(() => undefined, editorSchema, null, links);
+  const drop = (slice: Slice, moved: boolean) => plugin.props.handleDrop!.call(plugin, view, { clientX: 0, clientY: 0 } as unknown as DragEvent, slice, moved);
+  const slice = node.slice(0, node.child(0).nodeSize + node.child(1).nodeSize);
+  assert.equal(drop(slice, true), false, "a move is ProseMirror's, its handles its own");
+  assert.equal(drop(slice, false), true, "the copy drops here");
+  const handles: string[] = [];
+  current.doc.descendants((n) => {
+    if (n.type.name === "pageMention") handles.push(String(n.attrs.link));
+  });
+  assert.equal(handles.length, 4);
+  assert.deepEqual(handles.slice(0, 2), [H1, H2], "the original keeps its handles");
+  const [copied, dead] = handles.slice(2) as [string, string];
+  assert.ok(![H1, H2].includes(copied) && ![H1, H2].includes(dead) && copied !== dead, "the copy holds new handles");
+  assert.deepEqual(links.newLinks(current.doc.toJSON()), { [copied]: PAGE }, "the next save names the copy's target, and none for the dead link");
+  assert.equal(links.resolve(copied)?.title, "Saltmere", "the copy shows its target at once");
+  // The same through the editor's image-aware drop, which checks the page's bounds first.
+  const images = { pasted: { source: () => null }, add: () => undefined, pending: () => 0, online: () => true, fetches: () => false } as unknown as Parameters<typeof pastePlugin>[2];
+  const withImages = pastePlugin(() => undefined, editorSchema, images, links);
+  assert.equal(withImages.props.handleDrop!.call(withImages, view, { clientX: 0, clientY: 0 } as unknown as DragEvent, slice, false), true);
+  const again: string[] = [];
+  current.doc.descendants((n) => {
+    if (n.type.name === "pageMention") again.push(String(n.attrs.link));
+  });
+  assert.equal(new Set(again).size, 6, "a second copy, under handles of its own");
 });
 
 test("a deleted secret names each link handle it held once, in order, wherever it stands, for its Undo to link again", () => {

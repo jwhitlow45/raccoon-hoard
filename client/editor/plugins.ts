@@ -14,6 +14,8 @@ import { checkImageFile, PickError } from "../lib/imageUpload.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
 import { imagesIn, placeAt, placeAtCursor, type AddingPlace } from "./imageAdding.ts";
 import { PastedImages, takeMarkers, type PastedPlace } from "./pastedImages.ts";
+import type { ShownTarget } from "./linkView.ts";
+import { renewLinks } from "./secrets.ts";
 
 /*
  * What the editor does on this side beyond the schema
@@ -417,6 +419,65 @@ function cursorAfterPasted(state: EditorState): Transaction | null {
   return tr.setSelection(TextSelection.create(tr.doc, selection.to + 1));
 }
 
+/** What a drop that copies needs of the page's links: each link's target as the editor knows it, and a way to make a new link to it. */
+export type DropLinks = {
+  pageOf(handle: string): string | null;
+  resolve(handle: string): ShownTarget | null;
+  made(handle: string, pageId: string, target: ShownTarget | null): void;
+};
+
+/**
+ * A slice a drop copies within the page, with a new handle for each link,
+ * each named with its target as the editor knows it, so the next save
+ * sends it in `newLinks` as a paste's (docs/design/m4-audiences.md, As
+ * built of milestone 4c's commit 2). A copy that kept its handles would
+ * hold one handle twice, which shares one row, so its sentence and, inside
+ * a secret, its audience would follow whichever copy the save met first. A
+ * link whose target the editor cannot name stays the dead link it was. The
+ * same slice when it holds no link.
+ */
+export function renewDropped(slice: Slice, links: DropLinks, schema: Schema, fresh: () => string = () => crypto.randomUUID()): Slice {
+  if (slice.size === 0) return slice;
+  const json = slice.toJSON() as { content: unknown[]; openStart?: number; openEnd?: number };
+  const renewed = new Map<string, string>();
+  const content = renewLinks(json.content, renewed, fresh);
+  if (renewed.size === 0) return slice;
+  for (const [old, handle] of renewed) {
+    const pageId = links.pageOf(old);
+    if (pageId !== null) links.made(handle, pageId, links.resolve(old));
+  }
+  return Slice.fromJSON(schema, { ...json, content });
+}
+
+/**
+ * Drops a slice at the point under the pointer, as ProseMirror's own drop
+ * does: at the nearest point the slice fits, with the dropped content
+ * selected, a single selectable node as a node. For a copy whose handles
+ * `renewDropped()` renewed, which ProseMirror's drop would put in unchanged.
+ */
+function dropAt(view: EditorView, event: DragEvent, slice: Slice): boolean {
+  const at = view.posAtCoords({ left: event.clientX, top: event.clientY });
+  if (at === null) return true;
+  const insert = dropPoint(view.state.doc, at.pos, slice) ?? at.pos;
+  const tr = view.state.tr;
+  const node = slice.openStart === 0 && slice.openEnd === 0 && slice.content.childCount === 1 ? slice.content.firstChild : null;
+  const before = tr.doc;
+  if (node !== null) tr.replaceRangeWith(insert, insert, node);
+  else tr.replaceRange(insert, insert, slice);
+  if (tr.doc.eq(before)) return true;
+  const $pos = tr.doc.resolve(insert);
+  if (node !== null && NodeSelection.isSelectable(node) && $pos.nodeAfter?.sameMarkup(node)) {
+    tr.setSelection(new NodeSelection($pos));
+  } else {
+    let end = tr.mapping.map(insert);
+    tr.mapping.maps[tr.mapping.maps.length - 1]?.forEach((_from, _to, _newFrom, newTo) => (end = newTo));
+    tr.setSelection(TextSelection.between($pos, tr.doc.resolve(end)));
+  }
+  view.focus();
+  view.dispatch(tr.scrollIntoView().setMeta("uiEvent", "drop"));
+  return true;
+}
+
 /**
  * Paste (section 5.4): HTML cut to what the schema reads
  * (shared/editor/pastedHtml.ts says why), then through ProseMirror's
@@ -424,9 +485,10 @@ function cursorAfterPasted(state: EditorState): Transaction | null {
  * plain paragraphs, and a paste past the page's bounds refused whole with
  * a line. Image files, and pictures in HTML, are added as images at their
  * places (docs/design/m4b-images.md, section 5.6), and a drop does the
- * same at the drop point.
+ * same at the drop point. A drop that copies within the page renews its
+ * links' handles (`renewDropped()`).
  */
-export function pastePlugin(note: (words: string | null) => void, schema: Schema, images: EditorImages | null): Plugin {
+export function pastePlugin(note: (words: string | null) => void, schema: Schema, images: EditorImages | null, links: DropLinks | null = null): Plugin {
   // Set when reading the clipboard threw: the paste then puts nothing in, with words, and the browser's own paste,
   // which would take the clipboard's HTML as it is, never runs, since ProseMirror stops it only once it has a slice.
   let failed = false;
@@ -512,21 +574,24 @@ export function pastePlugin(note: (words: string | null) => void, schema: Schema
         // A drag that copies a secret would hold its ID twice, which the editor's rule for secrets refuses
         // (client/editor/secrets.ts): the drop does nothing, rather than say the paste is too much.
         if (!moved && holdsSecret(slice)) return true;
-        if (moved || images === null) return false;
+        if (moved) return false;
+        // A copy goes in with new handles, so it drops here rather than as ProseMirror's own drop, which keeps them.
+        const copy = links === null ? slice : renewDropped(slice, links, schema);
+        if (images === null) return copy === slice ? false : dropAt(view, event, copy);
         const at = view.posAtCoords({ left: event.clientX, top: event.clientY });
         const files = imageFiles(event.dataTransfer?.files);
         if (files.length > 0) {
           if (at !== null) addFiles(view, images, files, placeAt(view.state.doc, at.pos, schema.nodes.image!), note);
           return true;
         }
-        if (at === null || slice.size === 0) return false;
+        if (at === null || copy.size === 0) return false;
         try {
-          const pos = dropPoint(view.state.doc, at.pos, slice) ?? at.pos;
-          const tr = view.state.tr.replaceRange(pos, pos, slice).scrollIntoView().setMeta("uiEvent", "drop");
+          const pos = dropPoint(view.state.doc, at.pos, copy) ?? at.pos;
+          const tr = view.state.tr.replaceRange(pos, pos, copy).scrollIntoView().setMeta("uiEvent", "drop");
           if (addPasted(view, images, tr, note)) return true;
-          // Nothing to add, as a drag copy of an image or Hoard's copies from another tab: ProseMirror drops it once the
-          // body fits, the images on their way counted (M4B3-OPUS-04).
-          if (fits(view, tr, 0, images.pending())) return false;
+          // Nothing to add, as a drag copy of an image or Hoard's copies from another tab: it drops once the body fits,
+          // the images on their way counted (M4B3-OPUS-04).
+          if (fits(view, tr, 0, images.pending())) return copy === slice ? false : dropAt(view, event, copy);
           note(EDITOR_WORDS.tooMuch);
           return true;
         } catch {
@@ -548,13 +613,13 @@ function holdsSecret(slice: Slice): boolean {
 }
 
 /** The editor's rules on this side, before every other extension's, so a paste past its bounds is refused before anything else reads it. */
-export const HoardEditor = Extension.create<{ onNote: (words: string | null) => void; images: EditorImages | null }>({
+export const HoardEditor = Extension.create<{ onNote: (words: string | null) => void; images: EditorImages | null; links: DropLinks | null }>({
   name: "hoardEditor",
   priority: 1_100,
   addOptions() {
-    return { onNote: () => undefined, images: null };
+    return { onNote: () => undefined, images: null, links: null };
   },
   addProseMirrorPlugins() {
-    return [tidyPlugin(), boundsPlugin(), pastePlugin((words) => this.options.onNote(words), this.editor.schema, this.options.images)];
+    return [tidyPlugin(), boundsPlugin(), pastePlugin((words) => this.options.onNote(words), this.editor.schema, this.options.images, this.options.links)];
   },
 });
