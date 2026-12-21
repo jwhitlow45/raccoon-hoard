@@ -366,7 +366,7 @@ export async function getPage(session: string, campaignId: string, pageId: strin
 }
 
 /** A writer's change to the title, Other names or fields, which answers the properties and the link map. */
-export function setPageProperties(session: string, campaignId: string, pageId: string, body: PropertiesInput, signal?: AbortSignal): Promise<{ properties: PageProperties; links: LinkMap }> {
+export function setPageProperties(session: string, campaignId: string, pageId: string, body: PropertiesInput, signal?: AbortSignal): Promise<{ properties: PageProperties; links: LinkMap; labels?: Record<string, string> }> {
   return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/properties`, body, bound(session), signal);
 }
 
@@ -383,7 +383,7 @@ export function setPageCover(session: string, campaignId: string, pageId: string
 }
 
 /** **Change type**, which answers the fields it dropped beside the properties. */
-export function changePageType(session: string, campaignId: string, pageId: string, type: PageType): Promise<{ properties: PageProperties; links: LinkMap; dropped: string[] }> {
+export function changePageType(session: string, campaignId: string, pageId: string, type: PageType): Promise<{ properties: PageProperties; links: LinkMap; labels?: Record<string, string>; dropped: string[] }> {
   return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/type`, { type }, bound(session));
 }
 

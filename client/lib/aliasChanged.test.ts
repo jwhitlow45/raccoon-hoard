@@ -158,3 +158,18 @@ test("a title typed back to a write still queued goes again when it says another
     [{ title: "Mira the Elder", sawAlias: true }, { title: "Mira the Elder" }],
   );
 });
+
+test("a properties answer's link map goes in only with the labels it came with, in one step (M4C3-OPUS-13)", () => {
+  const live = { ...pageAs("The Harbormaster"), links: { h: { pageId: "33333333-3333-4333-8333-333333333333", title: "Mira Vell", type: "person", status: null, part: "body", cover: null } }, labels: { h: "Mira Vell" } } as unknown as Page;
+  let state = reducePage(initialPage({ role: "dm", archived: false }), { type: "sending", id: 1 });
+  state = reducePage(state, { type: "answer", id: 1, outcome: { page: live } });
+  state = reducePage(state, { type: "type", key: TITLE, value: "Docks" });
+  state = reducePage(state, { type: "submit", key: TITLE });
+  // Another DM hid her name and moved her page to the trash: the answer's map leaves her out, with the labels set since.
+  const properties = { id: PAGE.id, type: PAGE.type, title: "Docks", fields: {}, updatedAt: "" };
+  const after = answer(state, { properties, links: {}, labels: { h: "The Harbormaster" } });
+  assert.deepEqual([after.server?.links, after.server?.labels], [{}, { h: "The Harbormaster" }]);
+  // An answer with no labels leaves the map the labels go with.
+  const without = answer(state, { properties, links: {} });
+  assert.deepEqual([without.server?.links, without.server?.labels], [live.links, { h: "Mira Vell" }]);
+});

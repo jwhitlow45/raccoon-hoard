@@ -1186,7 +1186,8 @@ async function answers(w: World, account: number, campaign: number, cursors: str
     pages: ids.map((id) => {
       const page = pageOf(w, account, campaign, id);
       const properties = page && { id: page.id, type: page.type, title: page.title, fields: page.fields, updatedAt: page.updatedAt, ...(page.values === undefined ? {} : { values: page.values }) };
-      return [page, page && { properties, links: page.links }, page && page.audience];
+      // A writer's properties answer carries the labels with its map, as a read does (M4C3-OPUS-13).
+      return [page, page && { properties, links: page.links, ...(page.labels === undefined ? {} : { labels: page.labels }) }, page && page.audience];
     }),
     counts: countsOf(w, account, campaign),
     lists: lists.map(([type, sort, after]) => listOf(w, account, campaign, type, sort, after)),

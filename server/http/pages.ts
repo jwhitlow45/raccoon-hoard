@@ -198,7 +198,7 @@ export async function registerPageRoutes(app: FastifyInstance, deps: AuthDeps, o
       }
     });
 
-    r.post("/api/campaigns/:id/pages/:pageId/properties", async (req): Promise<{ properties: PageProperties; links: LinkMap }> => {
+    r.post("/api/campaigns/:id/pages/:pageId/properties", async (req): Promise<{ properties: PageProperties; links: LinkMap; labels?: Record<string, string> }> => {
       const input = parseBody(PropertiesBody, req.body);
       const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       const actor = actorOf(session.accountId, req);
@@ -236,7 +236,7 @@ export async function registerPageRoutes(app: FastifyInstance, deps: AuthDeps, o
       });
     });
 
-    r.post("/api/campaigns/:id/pages/:pageId/type", async (req): Promise<{ properties: PageProperties; links: LinkMap; dropped: string[] }> => {
+    r.post("/api/campaigns/:id/pages/:pageId/type", async (req): Promise<{ properties: PageProperties; links: LinkMap; labels?: Record<string, string>; dropped: string[] }> => {
       const { type } = parseBody(ChangeTypeBody, req.body);
       const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       const actor = actorOf(session.accountId, req);

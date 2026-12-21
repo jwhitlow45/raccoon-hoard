@@ -448,6 +448,13 @@ describe("an alias", () => {
     assert.equal(dead.links[t.a], undefined);
     assert.deepEqual(names(dead.body), [["mention", ALIAS]], "the dead mention's text is the alias, never the real name");
     assert.ok(!JSON.stringify([dead.body, dead.secrets, (await read(t.dm, t.campaign, letter.id)).fields]).includes(t.real), "no document or field the DM reads holds the real name");
+    // A properties write answers the map with the labels that go with it, so an editor that takes the map from it,
+    // before any read or save, turns each mention that left it into the alias (M4C3-OPUS-13).
+    const wrote = await properties(t.codm, t.campaign, t.docks.id, { fields: { status: "destroyed" } });
+    assert.equal(wrote.statusCode, 200, wrote.body);
+    const answered = wrote.json<{ links: Record<string, unknown>; labels?: Record<string, string> }>();
+    assert.equal(answered.links[t.a], undefined);
+    assert.deepEqual(answered.labels, Object.fromEntries([t.a, t.b].sort().map((h) => [h, ALIAS])));
     // An excerpt and a sentence follow the map's rule, a target in the trash keeping its stored label.
     assert.ok(!(await preview(t.dm, t.campaign, t.docks.id)).excerpt.includes(t.real));
     assert.deepEqual(ownWords(await linkedFrom(t.dm, t.campaign, t.mira.id)), [ALIAS, ALIAS, ALIAS]);

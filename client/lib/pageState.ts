@@ -242,8 +242,11 @@ export type PageState = {
 /** Why the Other names wait, and the list they show meanwhile (`PageState.namesWait`). */
 export type NamesWait = { list: readonly string[]; until: "copy" } | { list: readonly string[]; until: "read"; after: number; error: string | null };
 
+/** A properties write's answer: the properties, the link map, and for a writer the labels that go with that map (M4C3-OPUS-13). */
+export type PropertiesAnswer = { properties: PageProperties; links: LinkMap; labels?: Record<string, string> };
+
 /** A body save's answer carries the body it sent, since the route answers only the revision and the links. */
-export type Outcome = { page: Page } | { properties: PageProperties; links: LinkMap } | { bodySaved: { body: unknown; bodyRev: number }; links: LinkMap } | { error: unknown };
+export type Outcome = { page: Page } | PropertiesAnswer | { bodySaved: { body: unknown; bodyRev: number }; links: LinkMap } | { error: unknown };
 
 export type PageEvent =
   | { type: "read" }
@@ -1049,7 +1052,11 @@ function answered(state: PageState, op: Op, outcome: Outcome): PageState {
   // A name being added closes once a names write that carried it is stored, though edits made since still wait.
   const draft = state.nameDraft;
   const carried = draft?.submitted === true && state.namesOut !== null && state.namesOut.includes(cleanTitle(wellFormed(draft.value)));
-  let next = withServer({ ...state, namesOut: null, namesOutBase: null, ...(carried ? { nameDraft: null } : {}) }, { ...state.server, ...outcome.properties, links: outcome.links });
+  // The link map only with the labels it came with, in one step, never alone: a map whose live target left it, as a
+  // page moved to the trash leaves, turns the editor's mention into its text, which must then be the label a hide
+  // stored since, not the name the editor opened with (docs/design/m4-audiences.md, section 5.11, M4C3-OPUS-13).
+  const mapped = outcome.labels === undefined ? {} : { links: outcome.links, labels: outcome.labels };
+  let next = withServer({ ...state, namesOut: null, namesOutBase: null, ...(carried ? { nameDraft: null } : {}) }, { ...state.server, ...outcome.properties, ...mapped });
   // The server holds the list this write sent, which the edits made since build on (M4-NAMES-BASE).
   if (state.namesOut !== null && next.server !== null) next = { ...next, namesMerged: false, ...(next.names === null ? {} : { namesBase: otherNamesOf(next.server) }) };
   if (op.kind === "set") {

@@ -345,3 +345,12 @@ test("a final body save in conflict sends no copy: the page stays open with the 
   assert.equal(s.snapshot().ended, false, "the page stays open");
   editor.end();
 });
+
+test("Change type's answer gives the page its link map with the labels it came with (M4C3-OPUS-13)", async () => {
+  const links = { h: { pageId: CAMPAIGN, title: "Mira Vell", type: "person", status: null, part: "body", cover: null } } as unknown as LinkMap;
+  const { store: made } = store({ retype: () => Promise.resolve({ properties: { id: PAGE, type: "person", title: "Saltmere", fields: {}, updatedAt: "" }, links, labels: { h: "The Harbormaster" } }) });
+  await tick();
+  await made.changeType("person");
+  await tick();
+  assert.deepEqual([made.snapshot().server?.links, made.snapshot().server?.labels], [links, { h: "The Harbormaster" }]);
+});

@@ -5,7 +5,7 @@ import { ApiError, changePageType, getPage, savePageBody, setPageProperties } fr
 import { RETRY_LATER_MS, RETRY_STEPS_MS, type SaveRequest } from "./autosave.ts";
 import { device, useWaitingNames } from "./device.ts";
 import { dmAnswer, fenceNow, forgetCopies, forgetDmCopies, stands, type Fence } from "./fence.ts";
-import { CopyEnded, heldNameOf, initialPage, movedOn, nextToSend, reducePage, requestOf, shownPage, supersededBy, TITLE, type Superseded, type Membership, type Op, type Outcome, type PageEvent, type PageState } from "./pageState.ts";
+import { CopyEnded, heldNameOf, initialPage, movedOn, nextToSend, reducePage, requestOf, shownPage, supersededBy, TITLE, type Superseded, type Membership, type Op, type Outcome, type PageEvent, type PageState, type PropertiesAnswer } from "./pageState.ts";
 import { provesNothing, saveFailure } from "./saveOutcome.ts";
 import type { StoredRead } from "./secretDeletes.ts";
 import { linkCalls, type LinkCalls } from "./linkCalls.ts";
@@ -23,8 +23,8 @@ const SETTLE_MS = 10_000;
 export type PageTransport = {
   read(): Promise<Page>;
   /** `signal` aborts a copy's properties sent again once the copy is let go, before or while the request goes. */
-  write(body: PropertiesInput, signal?: AbortSignal): Promise<{ properties: PageProperties; links: LinkMap }>;
-  retype(to: PageType): Promise<{ properties: PageProperties; links: LinkMap }>;
+  write(body: PropertiesInput, signal?: AbortSignal): Promise<PropertiesAnswer>;
+  retype(to: PageType): Promise<PropertiesAnswer>;
   /** The body route's answer, `{ bodyRev, links }`, as it came, since the editor reads it itself. `req` is as built when its turn came. */
   saveBody(req: SaveRequest, signal?: AbortSignal): Promise<unknown>;
 };
@@ -680,7 +680,7 @@ export class PageStore {
             ? this.#settled(request.ask, request.ask === undefined && request.copy !== true ? transport.write(request.body) : this.#copyWrite(request.body, request.ask !== undefined))
             : request.kind === "body"
               ? this.#sendBody(request)
-              : transport.retype(request.to).then(({ properties, links }) => ({ properties, links }));
+              : transport.retype(request.to).then(({ properties, links, labels }) => ({ properties, links, ...(labels === undefined ? {} : { labels }) }));
       sent.then(
         (outcome) => this.#answer(op, outcome),
         (error: unknown) => this.#answer(op, { error }),

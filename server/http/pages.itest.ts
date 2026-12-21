@@ -389,7 +389,8 @@ describe("properties", () => {
     const res = await properties(dm, campaign, page.id, { title, otherNames: names, otherNamesBase: [], fields: { status: "dead", class: `  ${canary("Fighter")}  `, played_by: played } });
     assert.equal(res.statusCode, 200, res.body);
     const answer = res.json<{ properties: PageProperties; links: Record<string, unknown> }>();
-    assert.deepEqual(Object.keys(answer).sort(), ["links", "properties"]);
+    // A writer's answer carries the labels its link map goes with (docs/design/m4-audiences.md, section 5.11, M4C3-OPUS-13).
+    assert.deepEqual(Object.keys(answer).sort(), ["labels", "links", "properties"]);
     assert.deepEqual(Object.keys(answer.properties).sort(), ["fields", "id", "title", "type", "updatedAt", "values"]);
     assert.deepEqual(answer.properties.values, { alias: null, fields: {}, parts: [], linkedFrom: 0 });
     assert.equal(answer.properties.title, title);
