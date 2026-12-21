@@ -1012,6 +1012,18 @@ describe("a value only the DMs see", () => {
 });
 
 describe("labels a save sets", () => {
+  test("a handle a public page link holds first and a secret's mention holds after stores a label, so its first save and the next both pass (M4C3-ASTRA-05, B3-FABLE-12)", async () => {
+    const t = await table();
+    const mira = await made(t.dm, t.campaign, "Mira Vell");
+    const page = await made(t.dm, t.campaign, "Notes", "lore");
+    const [h, s] = [randomUUID(), randomUUID()];
+    const body = doc(paragraph(text("Ask "), text("her", pageLink(h)), text(".")), secret(s, paragraph(text("Only "), mention(h, "Mira Vell"), text(" knows."))));
+    await saved(t.dm, t.campaign, page.id, newSave(0, body, { [h]: mira.id }));
+    assert.deepEqual((await rows(page.id)).map((r) => [r.id, r.label]), [[h, "Mira Vell"]], "the row is a mention's, with its label");
+    const again = await save(t.dm, t.campaign, page.id, newSave(1, body));
+    assert.equal(again.statusCode, 200, again.body);
+  });
+
   test("a forged label stores the server's, a new mention picked by a page-wide Other name stores that name, and one whose text matches none stores the title (D-261206-46, D-261206-49)", async () => {
     const t = await table();
     const mira = await made(t.dm, t.campaign, "Mira Vell");

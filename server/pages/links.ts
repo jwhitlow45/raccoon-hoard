@@ -231,13 +231,16 @@ export async function planLinks(
   const fields = rows.filter((r) => r.part !== "body");
   const links = documentSentences(sources);
   const inBody = new Set(links.map((l) => l.handle));
+  // A handle a page link and a mention both hold is a mention, which takes a label, wherever the mention stands: the
+  // sentence is its first place's, a page link's words included (M4C3-ASTRA-05, B3-FABLE-12).
+  const mentioned = new Set(sources.flatMap((s) => linkBlocks(s.doc).flatMap((b) => b.links.filter((l) => l.kind === "mention").map((l) => l.handle))));
   const live: Array<{ handle: string; words: string; full: Sentence; marks: Mark[]; secret: string | null; kind: "keep" | "reattach" | "insert"; target?: string; label: string | null }> = [];
   for (const link of links) {
     const row = byHandle.get(link.handle);
     if (row === undefined) {
       const sent = link.secret === null || !held.kept.has(link.secret);
       const target = sent && Object.hasOwn(newLinks, link.handle) ? newLinks[link.handle] : undefined;
-      const label = link.kind === "mention" ? (given?.labels.get(link.handle) ?? null) : null;
+      const label = mentioned.has(link.handle) ? (given?.labels.get(link.handle) ?? null) : null;
       if (target !== undefined) live.push({ ...link, kind: "insert", target: target.toLowerCase(), label });
       continue;
     }
