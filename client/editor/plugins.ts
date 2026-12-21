@@ -15,7 +15,7 @@ import { IMAGE_WORDS } from "../lib/imageWords.ts";
 import { imagesIn, placeAt, placeAtCursor, type AddingPlace } from "./imageAdding.ts";
 import { PastedImages, takeMarkers, type PastedPlace } from "./pastedImages.ts";
 import type { ShownTarget } from "./linkView.ts";
-import { renewLinks } from "./secrets.ts";
+import { CHECKING, renewLinks, takesSecret } from "./secrets.ts";
 
 /*
  * What the editor does on this side beyond the schema
@@ -260,8 +260,22 @@ export function pasteFits(view: ViewLike, slice: Slice, pending: number): boolea
  * (docs/design/m4b-images.md, section 5.6, M4B3-ASTRA-03).
  */
 function fits(view: ViewLike, tr: Transaction, adding: number, pending: number): boolean {
-  const { state, transactions } = view.state.applyTransaction(tr);
+  // Applied only to be checked, so the rule for secrets says nothing of a step it refuses here (B2-FABLE-11). The mark
+  // goes after, since a paste that fits dispatches this same transaction.
+  const { state, transactions } = view.state.applyTransaction(tr.setMeta(CHECKING, true));
+  tr.setMeta(CHECKING, false);
   return transactions.length > 0 && checkDocument(state.doc.toJSON()).ok && imagesIn(state.doc) + pending + adding <= BODY_MAX_IMAGES;
+}
+
+/**
+ * Why a paste that does not fit is refused, in the line the page shows: a
+ * paste over a selection that holds a secret would take it away, which
+ * the rule for secrets refuses, and says so as typing over one does
+ * (client/editor/secrets.ts), rather than calling the paste too much
+ * (B2-FABLE-11).
+ */
+function pasteRefused(tr: Transaction): string {
+  return takesSecret(tr) ? EDITOR_WORDS.secretStays : EDITOR_WORDS.tooMuch;
 }
 
 /** The image files of a paste or a drop, SVG included, which the check before sending refuses with words. */
@@ -353,7 +367,7 @@ function sendAdds(view: ViewLike, images: EditorImages, tr: Transaction, places:
     return true;
   }
   if (!fits(view, tr, adds.length, images.pending())) {
-    note(EDITOR_WORDS.tooMuch);
+    note(pasteRefused(tr));
     return true;
   }
   images.add(view, tr, adds);
@@ -561,7 +575,7 @@ export function pastePlugin(note: (words: string | null) => void, schema: Schema
         }
         failed = false;
         if (!fits) {
-          note(EDITOR_WORDS.tooMuch);
+          note(pasteRefused(view.state.tr.replaceSelection(slice)));
           return true;
         }
         // Each paste replaces the last one's line. The editor keeps this one through the paste's own update.

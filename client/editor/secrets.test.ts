@@ -399,3 +399,25 @@ test("an undo of a drag that moved a secret, after Delete secret took it, brings
   assert.deepEqual(secretsIn(plain.state().doc), [S1]);
   assert.deepEqual(plain.returned, []);
 });
+
+test("a paste over a selection that holds a secret says the secret stays, once, not that the paste is too much, and the rule says nothing while the paste is only checked (B2-FABLE-11)", () => {
+  const said: Array<string | null> = [];
+  let refused = 0;
+  let s = EditorState.create({ doc: doc(p("a"), secret(S1, p("hidden")), p("b")), plugins: [secretRulesPlugin({ refused: () => refused++ })] });
+  s = s.apply(s.tr.setSelection(TextSelection.create(s.doc, 1, s.doc.content.size - 1)));
+  const plugin = pastePlugin((words) => said.push(words), editorSchema, null);
+  const view = { state: s, dispatch: (tr: Transaction) => (s = s.apply(tr)) } as unknown as EditorView;
+  const slice = new Slice(Fragment.from(editorSchema.nodeFromJSON(p("pasted"))), 0, 0);
+  const clipboardData = { files: [], getData: (type: string) => (type === "text/plain" ? "pasted" : "") };
+  assert.equal(plugin.props.handlePaste!.call(plugin, view, { clipboardData } as unknown as ClipboardEvent, slice), true);
+  assert.deepEqual(said, [EDITOR_WORDS.secretStays]);
+  assert.equal(refused, 0, "the checks of the paste and of its text say nothing");
+  assert.deepEqual(secretsIn(s.doc), [S1]);
+  // A paste too big for the page, with no secret in its way, still says so.
+  const plain = EditorState.create({ doc: doc(p("a")), plugins: [secretRulesPlugin({ refused: () => refused++ })] });
+  const big = new Slice(Fragment.from(Array.from({ length: 30 }, () => editorSchema.nodeFromJSON(p("x".repeat(10_000))))), 0, 0);
+  said.length = 0;
+  const html = { files: [], getData: (type: string) => (type === "text/html" ? "<p>x</p>" : "") };
+  plugin.props.handlePaste!.call(plugin, { state: plain, dispatch: () => undefined } as unknown as EditorView, { clipboardData: html } as unknown as ClipboardEvent, big);
+  assert.deepEqual(said, [EDITOR_WORDS.tooMuch]);
+});

@@ -47,6 +47,14 @@ import { SECRETS_MAX } from "#shared/editor/check.ts";
 /** The meta a **Delete secret** step carries: the IDs of the secrets it deletes. */
 export const DELETES_SECRET = "hoardDeletesSecret";
 
+/**
+ * The meta a transaction applied only to see what it would leave carries,
+ * as a paste's check does (client/editor/plugins.ts, `fits()`): the rule
+ * says nothing of a step it refuses there, and the paste says why itself
+ * (B2-FABLE-11).
+ */
+export const CHECKING = "hoardChecking";
+
 /** The secrets' IDs at a document's top level, in order. */
 export function secretsIn(doc: ProseMirrorNode): string[] {
   const ids: string[] = [];
@@ -153,8 +161,8 @@ export type SecretHooks = {
   fresh?: () => string;
 };
 
-/** Whether a step the rule refused took a secret away, rather than only holding one twice. */
-function takesSecret(tr: Transaction): boolean {
+/** Whether a step takes a secret away, rather than only holding one twice: one the rule refuses unless it is **Delete secret** or an undo that puts it back. */
+export function takesSecret(tr: Transaction): boolean {
   const held = new Set(secretsIn(tr.doc));
   return secretsIn(tr.before).some((id) => !held.has(id));
 }
@@ -164,7 +172,8 @@ function takesSecret(tr: Transaction): boolean {
  * away, but **Delete secret** or an undo that puts it back, or hold one
  * twice, does not happen. One that would take one away, as typing over a
  * selection that holds a secret, calls `refused`, so the page says how a
- * secret goes, as it says why a paste went in whole or not at all. An undo
+ * secret goes, as it says why a paste went in whole or not at all, but
+ * for a step applied only to be checked (`CHECKING`). An undo
  * or a redo that brings back a secret **Delete secret** took brings it
  * back as a new one (`renewReturnedSecrets()`) and calls `returned`.
  */
@@ -174,7 +183,7 @@ export function secretRulesPlugin(hooks: SecretHooks = {}): Plugin {
     key: new PluginKey("hoardSecrets"),
     filterTransaction: (tr) => {
       if (mayStep(tr)) return true;
-      if (takesSecret(tr)) hooks.refused?.();
+      if (takesSecret(tr) && tr.getMeta(CHECKING) !== true) hooks.refused?.();
       return false;
     },
     appendTransaction: (transactions, before, after) => {
