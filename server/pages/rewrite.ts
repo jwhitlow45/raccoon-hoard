@@ -26,7 +26,8 @@ import { chargeSentences, fieldSentences, type Mark, type Sentence } from "./sen
  * the DM's transaction could not write it.
  *
  * The write holds the campaign's lock exclusively, so no save in flight
- * can write an older label back, and takes its sources 100 at a time.
+ * can write an older label back, and takes its sources 100 at a time,
+ * and no more than 16 MiB of their counted bytes at a time.
  * Each rewritten source is checked as a save is, its public body, each
  * secret and its whole document against their limits, `400 page_too_big`
  * with `part: "links"`, and its growth against the free-disk stop and the
@@ -41,8 +42,14 @@ import { chargeSentences, fieldSentences, type Mark, type Sentence } from "./sen
 
 /** Sources rewritten in one round of reads and writes (section 5.11). */
 export const REWRITE_BATCH = 100;
+/**
+ * The counted bytes of the sources one round reads at most, past its
+ * first, so a round of large documents holds a bounded part of them in
+ * memory at once, whatever their number (B3-FABLE-3).
+ */
+export const REWRITE_BATCH_BYTES = 16 * 1_048_576;
 
-type SourcePage = { id: string; type: PageType; body: BodyJson; hasYdoc: boolean; textBytes: number };
+type SourcePage = { id: string; type: PageType; body: BodyJson; hasYdoc: boolean };
 type SourceSecret = { pageId: string; id: string; at: number; place: number; body: BodyJson };
 type SourceRow = { pageId: string; id: string; part: string; label: string | null; detached: boolean; value: string | null };
 
@@ -79,15 +86,14 @@ export async function rewriteLabels(tx: Queryable, deps: PageDeps, campaignId: s
     [campaignId, pageId, title],
   );
   const labelDeltas = new Map(relabeled.map((r) => [r.id, Number(r.delta)]));
-  const { rows } = await tx.query<{ id: string }>(
-    `select distinct l.source_page_id as id from page_links l join pages p on p.campaign_id = l.campaign_id and p.id = l.source_page_id
-      where l.campaign_id = $1 and l.target_page_id = $2 and l.label is not null and p.owner_id is null
+  const { rows } = await tx.query<{ id: string; bytes: number }>(
+    `select p.id, p.text_bytes as bytes from pages p
+      where p.campaign_id = $1 and p.owner_id is null
+        and exists (select 1 from page_links l where l.campaign_id = p.campaign_id and l.source_page_id = p.id and l.target_page_id = $2 and l.label is not null)
       order by 1`,
     [campaignId, pageId],
   );
-  const sources = rows.map((r) => r.id);
-  const batches: string[][] = [];
-  for (let i = 0; i < sources.length; i += REWRITE_BATCH) batches.push(sources.slice(i, i + REWRITE_BATCH));
+  const batches = rewriteBatches(rows);
   let rewritten = 0;
   let grew = 0;
   // A batch's write is one statement, which the server runs while the next batch is rewritten here. Its reads come
@@ -117,9 +123,26 @@ export async function rewriteLabels(tx: Queryable, deps: PageDeps, campaignId: s
   return rewritten;
 }
 
+/** The sources in rounds, in order: each up to REWRITE_BATCH of them and REWRITE_BATCH_BYTES of their counted bytes, and at least one. */
+export function rewriteBatches(sources: ReadonlyArray<{ id: string; bytes: number }>): string[][] {
+  const batches: string[][] = [];
+  let bytes = 0;
+  for (const source of sources) {
+    const last = batches.at(-1);
+    if (last === undefined || last.length >= REWRITE_BATCH || bytes + source.bytes > REWRITE_BATCH_BYTES) {
+      batches.push([source.id]);
+      bytes = source.bytes;
+    } else {
+      last.push(source.id);
+      bytes += source.bytes;
+    }
+  }
+  return batches;
+}
+
 /** What a batch's sources hold: their pages, secrets, fields, values only some read that are lists, and link rows. */
-type StoredBatch = {
-  pages: Array<{ id: string; type: PageType; body: BodyJson; has_ydoc: boolean; text_bytes: number }>;
+export type StoredBatch = {
+  pages: Array<{ id: string; type: PageType; body: BodyJson; has_ydoc: boolean }>;
   secrets: Array<{ page_id: string; id: string; at: number; place: number; body: BodyJson }>;
   fields: Array<{ page_id: string; key: string; value: unknown }>;
   truths: Array<{ page_id: string; id: string; part: string; value: unknown }>;
@@ -140,7 +163,7 @@ type PlannedBatch = {
 
 /** Reads one batch of sources. */
 async function readBatch(tx: Queryable, campaignId: string, ids: readonly string[]): Promise<StoredBatch> {
-  const pages = await tx.query<StoredBatch["pages"][number]>("select p.id, p.type, p.body, p.body_ydoc is not null as has_ydoc, p.text_bytes from pages p where p.campaign_id = $1 and p.id = any($2::uuid[]) order by p.id", [campaignId, ids]);
+  const pages = await tx.query<StoredBatch["pages"][number]>("select p.id, p.type, p.body, p.body_ydoc is not null as has_ydoc from pages p where p.campaign_id = $1 and p.id = any($2::uuid[]) order by p.id", [campaignId, ids]);
   const secrets = await tx.query<StoredBatch["secrets"][number]>("select s.page_id, s.id, s.at, s.place, s.body from page_secrets s where s.campaign_id = $1 and s.page_id = any($2::uuid[]) order by s.page_id, s.at, s.place", [campaignId, ids]);
   const fields = await tx.query<StoredBatch["fields"][number]>("select f.page_id, f.key, f.value from page_fields f where f.campaign_id = $1 and f.page_id = any($2::uuid[])", [campaignId, ids]);
   // A pages field's value only some read holds entries as its page-wide value does, so it takes their labels too.
@@ -156,7 +179,7 @@ async function readBatch(tx: Queryable, campaignId: string, ids: readonly string
 }
 
 /** Rewrites one batch's documents and fields with its rows' labels, checks each against its limits, and plans their sentences and Yjs states. */
-function planBatch(stored: StoredBatch): PlannedBatch {
+export function planBatch(stored: StoredBatch): PlannedBatch {
   const secretsOf = groupBy(stored.secrets.map((r): SourceSecret => ({ pageId: r.page_id, id: r.id, at: r.at, place: r.place, body: r.body })), (s) => s.pageId);
   const fieldsOf = groupBy(stored.fields, (f) => f.page_id);
   const truthsOf = groupBy(stored.truths, (t) => t.page_id);
@@ -166,7 +189,7 @@ function planBatch(stored: StoredBatch): PlannedBatch {
   );
   const planned: PlannedBatch = { rewritten: 0, bodies: [], secrets: [], fields: [], truths: [], sentences: [] };
   for (const row of stored.pages) {
-    const page: SourcePage = { id: row.id, type: row.type, body: row.body, hasYdoc: row.has_ydoc, textBytes: row.text_bytes };
+    const page: SourcePage = { id: row.id, type: row.type, body: row.body, hasYdoc: row.has_ydoc };
     const rows = rowsOf.get(page.id) ?? [];
     const labels = new Map(rows.flatMap((r) => (r.label === null ? [] : [[r.id, r.label] as const])));
     const body = relabelDoc(page.body, labels);
@@ -181,7 +204,8 @@ function planBatch(stored: StoredBatch): PlannedBatch {
     const changed = body.changed || own.some((s) => s.next.changed) || values.some((v) => v.next.changed) || truths.some((t) => t.next.changed);
     if (changed) planned.rewritten++;
     planned.sentences.push(...sourceSentences(page, state, values.map((v) => ({ key: v.key, value: v.next.value })), truths.map((t) => ({ id: t.id, key: t.key, value: t.next.value })), rows));
-    const anchors = page.hasYdoc ? buildAnchors(state.body, state.secrets) : null;
+    // A Yjs state and its anchors follow the public body alone, so one the rewrite leaves as it was keeps both (B3-FABLE-14).
+    const anchors = page.hasYdoc && body.changed ? buildAnchors(state.body, state.secrets) : null;
     if (body.changed || anchors !== null) planned.bodies.push({ id: page.id, body: body.changed ? JSON.stringify(state.body) : null, grew: body.changed ? body.grew : 0, ydoc: anchors === null ? null : Buffer.from(anchors.state) });
     for (const s of own) {
       const anchor = anchors?.anchors.get(s.id);

@@ -505,6 +505,21 @@ describe("an alias", () => {
     await bytesHold(t.campaign);
   });
 
+  test("a source whose public text the alias leaves as it was keeps its Yjs state and anchors, and one whose text changes gets them built again (B3-FABLE-14)", async () => {
+    const t = await aliased();
+    const quiet = await made(t.dm, t.campaign, "Quiet notes", "lore");
+    const [k, s] = [randomUUID(), randomUUID()];
+    await saved(t.dm, t.campaign, quiet.id, newSave(0, doc(paragraph(text("Nothing here.")), secret(s, paragraph(text("Only "), mention(k, t.real), text(" knows.")))), { [k]: t.mira.id }));
+    const state = async (id: string) => ({ ydoc: (await stored(id)).body_ydoc?.toString("hex") ?? null, anchors: (await storedSecrets(id)).map((x) => x.anchor.toString("hex")) });
+    const [quietBefore, docksBefore] = [await state(quiet.id), await state(t.docks.id)];
+    assert.ok(quietBefore.ydoc !== null && docksBefore.ydoc !== null);
+    await written(t.dm, t.campaign, t.mira.id, { alias: ALIAS });
+    assert.deepEqual(await state(quiet.id), quietBefore, "the secret's mention changed, the public text did not");
+    assert.notEqual((await state(t.docks.id)).ydoc, docksBefore.ydoc, "the Docks' public text changed");
+    assert.deepEqual(names((await storedSecrets(quiet.id))[0]!.body), [["mention", ALIAS]]);
+    await bytesHold(t.campaign);
+  });
+
   test("a DM reads how many other DM pages link to the page, which an alias would rewrite, and no one else reads it (B3-FABLE-7)", async () => {
     const t = await aliased();
     assert.equal((await read(t.dm, t.campaign, t.mira.id)).values?.linkedFrom, 1, "the Docks, once, though it links twice");
