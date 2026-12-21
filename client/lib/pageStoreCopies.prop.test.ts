@@ -2275,3 +2275,13 @@ test("ASTRA-05: keeping a value past the bound drops the oldest with the line th
   assert.deepEqual(withKept(once.kept, once.lines, [{ key: "more", label: "M", value: "m" }]).lines, [EDITOR_WORDS.keptDropped], "said once");
   assert.deepEqual(withKept(full.slice(1), [], [{ key: "new", label: "N", value: "n" }]).lines, [], "within the bound, no line");
 });
+
+test("a copy's title draft taken up goes with what its own screen showed, never what this screen shows (M4C3-ASTRA-08)", async () => {
+  for (const saw of [true, false]) {
+    const m = await opened();
+    const copy = new FakeCopy();
+    followProps(m.store, copy.hooks(), { props: null, drafts: { fields: { title: "Birch" }, ...(saw ? { sawAlias: true } : {}) } });
+    for (let i = 0; i < 3; i++) await flush();
+    assert.deepEqual(m.writes.at(-1), { title: "Birch", ...(saw ? { sawAlias: true } : {}) });
+  }
+});

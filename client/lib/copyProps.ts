@@ -297,7 +297,8 @@ function restoreDrafts(store: PageStore, copy: PropsCopy, drafts: CopyDrafts | n
       if (value !== "") copy.keep([{ key, label: keptLabel(key), value }]);
       continue;
     }
-    store.dispatch({ type: "type", key, value });
+    // The title's draft says what its own screen showed, never this one's (M4C3-ASTRA-08).
+    store.dispatch({ type: "type", key, value, ...(key === TITLE ? { sawAlias: drafts.sawAlias === true } : {}) });
     const draft = store.snapshot().drafts[key];
     if (draft?.value === value) restored.push({ key, version: draft.version });
   }

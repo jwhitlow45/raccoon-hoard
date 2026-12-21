@@ -101,6 +101,13 @@ export type Draft = {
   state: "typing" | "submitted" | "saved" | "refused";
   /** A refusal's words, or a problem found before sending. */
   error: string | null;
+  /**
+   * The title's alone: whether the screen showed an alias when the DM began
+   * typing it, so the write says the name the DM wrote, the real one or the
+   * page's own, whatever a read shows later (B3-FABLE-17, M4C3-ASTRA-08).
+   * Recorded as true or false on each title draft. Absent reads as false.
+   */
+  sawAlias?: boolean;
 };
 
 /** A field write refused as `invalid_body`, read again to tell whether the page's type took the field away. */
@@ -113,7 +120,8 @@ export type GoneCheck = { key: string; value: FieldValue | null; type: PageType;
  */
 export type Op =
   | { id: number; epoch: number; kind: "read"; check?: GoneCheck }
-  | { id: number; epoch: number; kind: "set"; key: string; value: string | number | null; version: number; kept?: true }
+  /** `sawAlias` is the title's draft's, carried through a hold, a retry and the device's copy (M4C3-ASTRA-08). */
+  | { id: number; epoch: number; kind: "set"; key: string; value: string | number | null; version: number; kept?: true; sawAlias?: boolean }
   /** A names write's turn. It carries no names: its request is the intended list as it stands when the turn comes. */
   | { id: number; epoch: number; kind: "names"; kept?: true }
   | { id: number; epoch: number; kind: "type"; to: PageType }
@@ -239,7 +247,8 @@ export type Outcome = { page: Page } | { properties: PageProperties; links: Link
 
 export type PageEvent =
   | { type: "read" }
-  | { type: "type"; key: string; value: string }
+  /** `sawAlias`, for the title, the screen a device copy's draft was typed on showed, else this one's. */
+  | { type: "type"; key: string; value: string; sawAlias?: boolean }
   | { type: "submit"; key: string }
   | { type: "choose"; key: string; value: string }
   | { type: "openName" }
@@ -414,6 +423,21 @@ export function textOf(state: PageState, key: string): string {
   return state.server === null ? "" : serverText(state.server, key);
 }
 
+/**
+ * Whether the title being typed was begun while the screen showed an
+ * alias (M4C3-ASTRA-08): a title typed on, or typed again while its last
+ * write waits, keeps what the screen showed when its typing began, and
+ * one begun anew, with nothing typed, or after its write was stored or
+ * refused, takes what the screen shows now. So every keystroke of one
+ * edit says the same, and a write the DM made for one name is refused
+ * rather than stored as the other.
+ */
+function titleSaw(state: PageState): boolean {
+  const draft = state.drafts[TITLE];
+  if (draft !== undefined && (draft.state === "typing" || draft.state === "submitted")) return draft.sawAlias === true;
+  return state.server?.values?.alias != null;
+}
+
 /** The writes not yet answered, oldest first: those held for the connection, then those out and queued. */
 function pending(state: PageState): Op[] {
   return [...state.held, ...state.sent, ...state.queue];
@@ -456,19 +480,24 @@ function sameNames(a: readonly string[], b: readonly string[]): boolean {
 export function unsentProperties(state: PageState): CopyProps | null {
   const ops = pending(state);
   let title: string | undefined;
-  let sawAlias: boolean | undefined;
+  let sawAlias = false;
   // Typed as the route takes each value, and copied key by key rather than by Object.assign, so a value the copy's
   // shape does not take is a type error here, as a pages field's list once was (B5-OPUS-16). A pages field is one
   // key's value, its whole list, never merged as Other names are.
   const fields: NonNullable<CopyProps["fields"]> = {};
   for (const op of ops) {
     if (op.kind === "set") {
-      if (op.key === TITLE) title = asText(op.value);
-      else fields[op.key] = op.value;
+      if (op.key === TITLE) {
+        title = asText(op.value);
+        sawAlias = op.sawAlias === true;
+      } else {
+        fields[op.key] = op.value;
+      }
     } else if (op.kind === "props") {
       if (op.input.title !== undefined) {
         title = op.input.title;
-        sawAlias = op.input.sawAlias;
+        // A copy's title with no flag was typed where no alias showed, whatever this screen shows (M4C3-ASTRA-08).
+        sawAlias = op.input.sawAlias === true;
       }
       for (const [key, value] of Object.entries(op.input.fields ?? {})) fields[key] = value;
     }
@@ -478,7 +507,7 @@ export function unsentProperties(state: PageState): CopyProps | null {
     props.title = title;
     // What the screen showed when the title was typed, which the copy carries to the server, kept only when it showed
     // an alias, since the server reads none as none (B3-FABLE-17).
-    if (sawAlias ?? state.server?.values?.alias != null) props.sawAlias = true;
+    if (sawAlias) props.sawAlias = true;
   }
   // The whole list the screen intends, so the copy never keeps part of it (M3D-ASTRA-15).
   if (state.names !== null && state.server !== null) {
@@ -504,6 +533,8 @@ export function unsentDrafts(state: PageState): CopyDrafts | null {
   for (const [key, draft] of Object.entries(state.drafts)) if ((draft.state === "typing" || draft.state === "refused") && draft.value.length <= DRAFT_MAX) fields[key] = draft.value;
   const drafts: CopyDrafts = {};
   if (Object.keys(fields).length > 0) drafts.fields = fields;
+  // The title's draft keeps what its screen showed, for the page's next opening to send (M4C3-ASTRA-08).
+  if (fields[TITLE] !== undefined && state.drafts[TITLE]?.sawAlias === true) drafts.sawAlias = true;
   const name = state.nameDraft;
   if (name !== null && !name.submitted && name.value !== "" && name.value.length <= DRAFT_MAX) drafts.name = name.value;
   return Object.keys(drafts).length === 0 ? null : drafts;
@@ -657,15 +688,15 @@ export function requestOf(state: PageState, op: Op): Request | null {
   const names = namesCarried(state, op);
   // With the list it was built on, which the server compares with the stored one (M4-NAMES-BASE).
   const sent = names === null ? null : { otherNames: [...names], otherNamesBase: [...state.namesBase] };
-  // A title written while the screen shows an alias says so, and the server refuses a title whose screen saw otherwise
-  // than the page holds, rather than write the other name (B3-FABLE-17). A copy's properties carry what their screen
-  // saw when they were made, never what this one shows: a copy that says nothing saw no alias.
-  const seen = state.server.values?.alias != null ? { sawAlias: true } : {};
+  // A title written while the screen showed an alias says so, and the server refuses a title whose screen saw otherwise
+  // than the page holds, rather than write the other name (B3-FABLE-17). Each write carries what its screen showed when
+  // the DM began typing it, never what this one shows when it goes, so a read that lands meanwhile changes nothing it
+  // says (M4C3-ASTRA-08). A copy's properties carry what their screen saw: a copy that says nothing saw no alias.
   if (op.kind === "props") {
     const body: PropertiesInput = sent === null ? op.input : { ...op.input, ...sent };
     return Object.keys(body).length === 0 ? null : { kind: "write", body, ask: op.ask, ...copy };
   }
-  if (op.kind === "set") return { kind: "write", body: op.key === TITLE ? { title: asText(op.value), ...seen } : { fields: { [op.key]: op.value } }, ...copy };
+  if (op.kind === "set") return { kind: "write", body: op.key === TITLE ? { title: asText(op.value), ...(op.sawAlias === true ? { sawAlias: true } : {}) } : { fields: { [op.key]: op.value } }, ...copy };
   // The whole list, so one sent again lands as once (M3D-ASTRA-14), and none when the server holds it already.
   return sent === null ? null : { kind: "write", body: sent, ...copy };
 }
@@ -713,7 +744,9 @@ function reduceEvent(state: PageState, event: PageEvent): PageState {
     case "type": {
       if (!editable(state)) return state;
       const next = state.next + 1;
-      return { ...state, next, drafts: { ...state.drafts, [event.key]: { value: event.value, version: next, state: "typing", error: null } } };
+      const draft: Draft = { value: event.value, version: next, state: "typing", error: null };
+      if (event.key === TITLE) draft.sawAlias = event.sawAlias ?? titleSaw(state);
+      return { ...state, next, drafts: { ...state.drafts, [event.key]: draft } };
     }
     case "submit":
       return submit(state, event.key);
@@ -846,11 +879,16 @@ function setDraft(state: PageState, key: string, draft: Draft | null): PageState
   return { ...state, drafts };
 }
 
-/** The value the last write of `key` not yet answered sets, or with `queued` the last not yet sent, or null when there is none. */
-function waitingValue(state: PageState, key: string, queued = false): string | null {
+/** The last write of `key` not yet answered, or with `queued` the last not yet sent, or null when there is none. */
+function lastWrite(state: PageState, key: string, queued = false): Extract<Op, { kind: "set" }> | null {
   const writes = (queued ? [...state.queue] : pending(state)).filter((op): op is Extract<Op, { kind: "set" }> => op.kind === "set" && op.key === key);
-  const last = writes.at(-1);
-  return last === undefined ? null : asText(last.value);
+  return writes.at(-1) ?? null;
+}
+
+/** The value the last write of `key` not yet answered sets, or null when there is none. */
+function waitingValue(state: PageState, key: string): string | null {
+  const last = lastWrite(state, key);
+  return last === null ? null : asText(last.value);
 }
 
 function submit(state: PageState, key: string): PageState {
@@ -862,13 +900,15 @@ function submit(state: PageState, key: string): PageState {
   const settled = { ...draft, state: "submitted" as const, error: null };
   // A copy's value sent again is older than this one, so it must never go after it (M3D-ASTRA-10).
   state = supersede({ ...state, notice: null }, { keys: [key] });
-  // A write queued with this value sets it after anything another tab does. A value typed back to what the last
-  // answer said, or to a write already out, is still sent, since another tab may have changed it since, and the
-  // server writes nothing for a change of nothing.
-  if (asText(parsed.ok) === waitingValue(state, key, true)) return setDraft(state, key, settled);
+  // A write queued with this value, and for the title the same name, sets it after anything another tab does. A value
+  // typed back to what the last answer said, or to a write already out, is still sent, since another tab may have
+  // changed it since, and the server writes nothing for a change of nothing.
+  const saw = key === TITLE ? { sawAlias: draft.sawAlias === true } : {};
+  const queued = lastWrite(state, key, true);
+  if (queued !== null && asText(queued.value) === asText(parsed.ok) && (key !== TITLE || queued.sawAlias === saw.sawAlias)) return setDraft(state, key, settled);
   // A held write of this key is older than this one, so it must never go after it.
   state = { ...state, held: state.held.filter((op) => op.kind !== "set" || op.key !== key) };
-  return enqueue(setDraft(state, key, settled), { kind: "set", key, value: parsed.ok, version: draft.version });
+  return enqueue(setDraft(state, key, settled), { kind: "set", key, value: parsed.ok, version: draft.version, ...saw });
 }
 
 function submitName(state: PageState): PageState {

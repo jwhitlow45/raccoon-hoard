@@ -252,7 +252,12 @@ function sameName(a: string, b: string): boolean {
  * submitted, kept apart from the values submitted, since it may not parse.
  * The page's next opening checks each before it goes (M3D-ASTRA-06).
  */
-export type CopyDrafts = { fields?: Record<string, string>; name?: string };
+export type CopyDrafts = {
+  fields?: Record<string, string>;
+  name?: string;
+  /** Whether the screen showed an alias when the title's draft was typed (M4C3-ASTRA-08). A copy with none saw no alias. */
+  sawAlias?: boolean;
+};
 
 /** The longest draft a copy keeps: the most any value the properties route takes may hold. */
 export const DRAFT_MAX = 1_024;
@@ -382,6 +387,7 @@ const EditsShape = z.object({
     .object({
       fields: z.record(z.string().max(32), z.string().max(DRAFT_MAX)).optional(),
       name: z.string().max(DRAFT_MAX).optional(),
+      sawAlias: z.boolean().optional(),
     })
     .nullable()
     .optional(),
