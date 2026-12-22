@@ -562,7 +562,10 @@ describe("removing a value that was shared", () => {
       try {
         await editorReady(never.page);
         const panel = panelOf(never.page);
-        await panel.getByText("Not shared yet.", { exact: true }).waitFor();
+        // The page's history is read. Only the DMs read the page and none of its changes is kept, which never shows it was
+        // not shared before (M4C4-ASTRA-12).
+        await panel.getByText("Not shared in the history kept.", { exact: true }).waitFor();
+        await layoutOk(never.page, size, "not-shared-in-history");
         await press(size, panel.getByRole("button", { name: `${valueWords.remove} Class and level, only you`, exact: true }));
         await waitFor("Class removed", async () => !(await audiences(kestrel.id)).some(([what]) => what === "class") || null);
         assert.equal(await panel.getByText(valueWords.removeValueStep, { exact: true }).count(), 0);
