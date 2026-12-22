@@ -139,7 +139,15 @@ export type Op =
    * sender's call `ask` (section 5.6). `names` sends the intended Other
    * names with them, as the copy's list joined it.
    */
-  | { id: number; epoch: number; kind: "props"; input: PropertiesInput; ask: number; names?: true; kept?: true };
+  | { id: number; epoch: number; kind: "props"; input: PropertiesInput; ask: number; names?: true; kept?: true }
+  /**
+   * A DM's alias or a value only the DMs see (client/lib/trueValues.ts),
+   * settling its caller's `ask` with the route's answer or its error. It
+   * goes in its turn, so no read sent before it answers after it
+   * (M4C3-ASTRA-12), but it is never the copy's, never held and never sent
+   * again: its caller shows a refusal and the DM acts on it.
+   */
+  | { id: number; epoch: number; kind: "values"; body: PropertiesInput; ask: number };
 
 export type PageState = {
   /** The last ID or version given out. */
@@ -263,6 +271,7 @@ export type PageEvent =
   /** A body save handed over behind another met no answer: that one goes again first, unchanged, for its own call. */
   | { type: "sendAgain"; req: SaveRequest; ask: number }
   | { type: "sendProps"; input: PropertiesInput; ask: number; names?: boolean }
+  | { type: "sendValues"; body: PropertiesInput; ask: number }
   /**
    * A copy's Other names, taken up again, join the list this screen
    * intends, on the base the copy kept with them, if any, and with the
@@ -303,8 +312,13 @@ export type PageEvent =
   | { type: "answer"; id: number; outcome: Outcome }
   | { type: "end" };
 
-/** What a queued op sends: a read, a properties write, **Change type**, a body save, or a copy's properties, which settle `ask`. */
-export type Request = { kind: "read" } | { kind: "write"; body: PropertiesInput; ask?: number; copy?: true } | { kind: "retype"; to: PageType } | { kind: "body"; req: SaveRequest; ask: number };
+/** What a queued op sends: a read, a properties write, **Change type**, a body save, a copy's properties, which settle `ask`, or a DM's alias or value only the DMs see, which settles its own. */
+export type Request =
+  | { kind: "read" }
+  | { kind: "write"; body: PropertiesInput; ask?: number; copy?: true }
+  | { kind: "retype"; to: PageType }
+  | { kind: "body"; req: SaveRequest; ask: number }
+  | { kind: "values"; body: PropertiesInput; ask: number };
 
 /** A write of the page's copy that never went: the copy ended or another tab holds it now. Neither held nor said. */
 export class CopyEnded extends Error {
@@ -684,6 +698,7 @@ function namesCarried(state: PageState, op: Op): readonly string[] | null {
 /** What `op` sends, built from the last answer, or null when it would change nothing. */
 export function requestOf(state: PageState, op: Op): Request | null {
   if (op.kind === "read") return { kind: "read" };
+  if (op.kind === "values") return { kind: "values", body: op.body, ask: op.ask };
   if (state.server === null) return null;
   if (op.kind === "type") return { kind: "retype", to: op.to };
   if (op.kind === "body") return { kind: "body", req: op.req, ask: op.ask };
@@ -783,6 +798,9 @@ function reduceEvent(state: PageState, event: PageEvent): PageState {
     case "sendProps":
       if (!mayQueue(state)) return state;
       return enqueue(state, { kind: "props", input: event.input, ask: event.ask, ...(event.names === true ? { names: true } : {}) });
+    case "sendValues":
+      if (!mayQueue(state)) return state;
+      return enqueue(state, { kind: "values", body: event.body, ask: event.ask });
     case "adoptNames": {
       if (!mayQueue(state) || state.server === null) return state;
       // A names edit still waiting goes over the copy's list (M3D-R4-OPUS-1). One can wait only from before this
@@ -1246,8 +1264,9 @@ function refused(state: PageState, op: Op, error: unknown): PageState {
   }
   const words = pageRefusal(error, { change: true });
   let next = movedOn(error) ? reducePage(state, { type: "read" }) : state;
-  // The editor says why its own save was refused, and a copy's sender its properties'.
-  if (op.kind === "body" || op.kind === "props") return next;
+  // The editor says why its own save was refused, a copy's sender its properties', and the alias's and the values'
+  // controls their own.
+  if (op.kind === "body" || op.kind === "props" || op.kind === "values") return next;
   if (op.kind === "type") return { ...next, typeError: words };
   // A refused names write says so, and the names it carried go back to the server's.
   if (op.kind === "names") return { ...next, namesError: words };

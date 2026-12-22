@@ -1,14 +1,13 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { pageTitleProblem, type Audience, type FieldValue, type Page } from "#shared/pages.ts";
 import type { Field as TypeField } from "#shared/pageTypes.ts";
-import { setPageProperties } from "../lib/api.ts";
 import { fenceNow, stands } from "../lib/fence.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
 import { signedOut } from "../lib/session.ts";
 import { color, leading, space } from "../lib/theme.ts";
-import { FieldDraft, TITLE_PART, TrueValues, type TrueValuesState } from "../lib/trueValues.ts";
+import { FieldDraft, storeWrites, TITLE_PART, TrueValues, type TrueValuesState } from "../lib/trueValues.ts";
 import { valueWords } from "../lib/valueWords.ts";
 import { Button } from "./Button.tsx";
 import { fieldStyle } from "./Field.tsx";
@@ -31,19 +30,19 @@ import { PagesField } from "./PagesField.tsx";
  */
 export function useTrueValues({ campaignId, page, store, session, moved }: { campaignId: string; page: Page | null; store: PageStore | null; session: ScreenSession | null; moved: () => void }): { values: TrueValues | null; state: TrueValuesState | null } {
   const writes = page !== null && page.values !== undefined && page.canEdit && !page.trashed;
-  const latest = useRef({ page, store, moved });
-  latest.current = { page, store, moved };
+  const latest = useRef({ page, moved });
+  latest.current = { page, moved };
   const [values, setValues] = useState<TrueValues | null>(null);
   const pageId = page?.id ?? null;
   useEffect(() => {
-    if (!writes || session === null || pageId === null) return;
+    if (!writes || session === null || store === null || pageId === null) return;
     const fence = fenceNow();
     const made = new TrueValues({
-      write: (body) => session.run((id) => setPageProperties(id, campaignId, pageId, body)),
+      // In the page's queue, with its reads, so none sent before a write answers after it (M4C3-ASTRA-12).
+      ...storeWrites(store),
       title: () => latest.current.page?.title ?? "",
-      changed: () => latest.current.store?.dispatch({ type: "read" }),
       moved: () => {
-        latest.current.store?.dispatch({ type: "read" });
+        store.dispatch({ type: "read" });
         latest.current.moved();
       },
       stands: () => stands(fence),
@@ -54,7 +53,7 @@ export function useTrueValues({ campaignId, page, store, session, moved }: { cam
       made.end();
       setValues(null);
     };
-  }, [writes, session, campaignId, pageId]);
+  }, [writes, session, store, campaignId, pageId]);
   const state = useSyncExternalStore(values?.subscribe ?? noSubscribe, values?.snapshot ?? noState);
   return { values, state: values === null ? null : state };
 }

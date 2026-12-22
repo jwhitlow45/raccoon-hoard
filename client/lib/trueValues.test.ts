@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { PropertiesInput } from "#shared/pages.ts";
+import type { LinkMap, Page, PageProperties, PropertiesInput } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
-import { FieldDraft, TITLE_PART, TrueValues, type TrueValuesDeps } from "./trueValues.ts";
+import { PageStore } from "./pageStore.ts";
+import { FieldDraft, refusal, storeWrites, TITLE_PART, TrueValues, type TrueValuesDeps } from "./trueValues.ts";
 import { valueWords } from "./valueWords.ts";
 
 /*
@@ -233,4 +234,165 @@ test("a newer text submitted while an older write is out stays through that writ
   draft.stored("Rogue 7");
   draft.stored("Rogue 8");
   assert.equal(draft.text, "Rogue 8");
+});
+
+/** A DM's page whose Status only the DMs read, "alive" for everyone else. */
+function dmPage(): Page {
+  return {
+    id: "8f8a3c1e-2b4d-4e6f-9a0b-1c2d3e4f5a6b",
+    type: "person",
+    title: "Mira Vell",
+    audience: { kind: "dms", readers: [] },
+    fields: { status: "alive" },
+    values: { alias: null, fields: { status: "alive" }, parts: [{ part: "status", audience: "dms", readers: [] }], linkedFrom: 0 },
+    body: { type: "doc", content: [{ type: "paragraph" }] },
+    bodyRev: 1,
+    links: {},
+    labels: {},
+    updatedAt: "",
+    canEdit: true,
+    trashed: false,
+    trash: null,
+    images: [],
+    cover: null,
+    secrets: [],
+  };
+}
+
+/**
+ * A page whose Status only the DMs read the server holds, each request
+ * answered with the server as it stood when the request went, held until
+ * the test lets it answer, as a slow connection does.
+ */
+function slowServer(first: string) {
+  let status = first;
+  const out: Array<{ kind: "read" | "write"; answer: () => void }> = [];
+  const page = (): Page => ({ ...dmPage(), fields: { status } });
+  const properties = (): { properties: PageProperties; links: LinkMap; labels: Record<string, string> } => {
+    const { id, type, title, fields, updatedAt, values } = page();
+    return { properties: { id, type, title, fields, updatedAt, ...(values === undefined ? {} : { values }) }, links: {}, labels: {} };
+  };
+  const store = new PageStore(
+    { role: "dm", archived: false },
+    {
+      transport: {
+        read: () => {
+          const now = page();
+          return new Promise((resolve) => out.push({ kind: "read", answer: () => resolve(now) }));
+        },
+        write: (body) => {
+          const next = body.trueValues?.status;
+          if (typeof next === "string") status = next;
+          const now = properties();
+          return new Promise((resolve) => out.push({ kind: "write", answer: () => resolve(now) }));
+        },
+        retype: () => Promise.reject(new Error("not asked")),
+        saveBody: () => Promise.reject(new Error("not asked")),
+      },
+      generation: () => 0,
+      schedule: () => () => undefined,
+      signedOut: () => undefined,
+      retry: () => undefined,
+    },
+  );
+  return { store, out, held: () => status, shown: () => store.snapshot().server?.fields.status };
+}
+
+const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+test("a value written while the read after an older write is out goes after that read, so the read never shows the older value once the newer is stored, on the panel, the header or the field's own control (M4C3-ASTRA-12)", async () => {
+  const s = slowServer("alive");
+  s.out.shift()!.answer();
+  await settled();
+  const values = new TrueValues({ ...storeWrites(s.store), title: () => "Mira Vell", moved: () => undefined, stands: () => true, signedOut: () => undefined });
+  const draft = new FieldDraft("alive");
+  // What the page shows, each time it changes, and the field's control as OnlyYouValue's effect feeds it.
+  const shown: unknown[] = [];
+  s.store.subscribe(() => {
+    const now = s.shown();
+    if (shown.at(-1) !== now) shown.push(now);
+    draft.stored(String(now));
+  });
+  const send = (text: string) => {
+    draft.typed(text);
+    const settle = draft.sent();
+    return values.setValue("status", text).then(settle);
+  };
+  const a = send("dead");
+  await settled();
+  assert.deepEqual(s.out.map((o) => o.kind), ["write"]);
+  s.out.shift()!.answer();
+  assert.equal(await a, undefined);
+  await settled();
+  // A is stored, and the read after it went with the server as A left it, an answer that is slow to come.
+  assert.deepEqual(s.out.map((o) => o.kind), ["read"]);
+  const b = send("missing");
+  await settled();
+  assert.deepEqual(s.out.map((o) => o.kind), ["read"], "B waits for the read out, which then can never answer after it");
+  assert.equal(s.held(), "dead");
+  s.out.shift()!.answer();
+  await settled();
+  assert.equal(draft.text, "missing", "the read shows A while B waits, and the DM's text stays");
+  s.out.shift()!.answer();
+  await b;
+  await settled();
+  assert.equal(s.held(), "missing");
+  assert.equal(s.shown(), "missing", "B's own answer shows it at once");
+  s.out.shift()!.answer();
+  await settled();
+  assert.deepEqual(shown, ["alive", "dead", "missing"], "once B is stored nothing shows A again");
+  assert.equal(draft.text, "missing");
+  assert.equal(s.out.length, 0);
+  assert.deepEqual(values.snapshot(), { busy: false, error: null }, "both writes were stored");
+});
+
+test("a value's write in the page's queue settles with its own refusal, which its control acts on, and none is asked while the page cannot be written", async () => {
+  let refuse: ApiError | null = new ApiError(429, "rate_limited", 60, { limit: "page:writes", max: 60 });
+  let page = dmPage();
+  let retried = 0;
+  let writes = 0;
+  const store = new PageStore(
+    { role: "dm", archived: false },
+    {
+      transport: {
+        read: async () => page,
+        write: async () => {
+          writes++;
+          if (refuse !== null) throw refuse;
+          return { properties: { id: page.id, type: "person", title: "Mira Vell", fields: {}, updatedAt: "" }, links: {} };
+        },
+        retype: () => Promise.reject(new Error("not asked")),
+        saveBody: () => Promise.reject(new Error("not asked")),
+      },
+      generation: () => 0,
+      schedule: () => () => undefined,
+      signedOut: () => undefined,
+      retry: () => void retried++,
+    },
+  );
+  await settled();
+  let moved = 0;
+  const values = new TrueValues({ ...storeWrites(store), title: () => "Mira Vell", moved: () => void moved++, stands: () => true, signedOut: () => undefined });
+  assert.equal(await values.setValue("status", "dead"), false);
+  assert.deepEqual(values.snapshot().error, { part: "status", words: refusal(refuse, "Mira Vell") }, "the route's own refusal, in its words");
+  assert.deepEqual([moved, retried], [0, 0]);
+  // A refusal that means the page moved asks for the campaign again, once: the store leaves that to the control.
+  refuse = new ApiError(409, "page_in_trash", null);
+  assert.equal(await values.setValue("status", "dead"), false);
+  assert.deepEqual([moved, retried], [1, 0]);
+  refuse = null;
+  assert.equal(await values.setValue("status", "dead"), true, "the queue goes on after a refusal");
+  // A page in the trash, or an archived campaign's, takes no write: none is asked, and the control hears why.
+  page = { ...dmPage(), trashed: true };
+  store.dispatch({ type: "read" });
+  await settled();
+  const before = writes;
+  await assert.rejects(store.sendValues({ trueValues: { status: "missing" } }), (err: unknown) => err instanceof ApiError && err.code === "page_in_trash");
+  page = dmPage();
+  store.dispatch({ type: "read" });
+  await settled();
+  store.dispatch({ type: "membership", role: "dm", archived: true });
+  await assert.rejects(store.sendValues({ trueValues: { status: "missing" } }), (err: unknown) => err instanceof ApiError && err.code === "campaign_archived");
+  await settled();
+  assert.equal(writes, before);
 });

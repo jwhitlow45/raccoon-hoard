@@ -1,5 +1,6 @@
 import type { PagesFieldEntry, PropertiesInput } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
+import type { PageStore } from "./pageStore.ts";
 import { pageRefusal } from "./pageWords.ts";
 import { valueWords } from "./valueWords.ts";
 
@@ -9,9 +10,10 @@ import { valueWords } from "./valueWords.ts";
  * **Use an alias** and **Remove alias**, each after a step that says who
  * sees what from then on, and **Add a value only you see** on a field,
  * each through the properties route, which decides again under its lock.
- * Only a DM who writes the page uses it. The page reads itself again after
- * each change, so the title, the chip and the panel show what the server
- * stored.
+ * Only a DM who writes the page uses it. Each write goes in the page's
+ * queue, whose answer the page shows, and the page reads itself again after
+ * each change in that queue, so the title, the chip and the panel show what
+ * the server stored, never an older read's value after it.
  */
 
 /** What the screen shows of these writes. */
@@ -23,7 +25,7 @@ export type TrueValuesState = {
 };
 
 export type TrueValuesDeps = {
-  /** Sends a properties write under the page screen's session. */
+  /** Sends a properties write in the page's queue (`storeWrites()`). */
   write: (body: PropertiesInput) => Promise<unknown>;
   /** The page's title as the DM reads it, its real name while an alias stands, for the words. */
   title: () => string;
@@ -35,6 +37,18 @@ export type TrueValuesDeps = {
   stands: () => boolean;
   signedOut: () => void;
 };
+
+/**
+ * A page screen's writes through its page's store: each in the store's
+ * queue, as the title and fields go, and a read of the page after each
+ * stored, in the same queue. So no read sent before a write answers after
+ * it, and nothing that shows the page's values, the panel, the header or
+ * a field's own control, shows an older value after a newer one is
+ * stored (M4C3-ASTRA-12).
+ */
+export function storeWrites(store: Pick<PageStore, "sendValues" | "dispatch">): Pick<TrueValuesDeps, "write" | "changed"> {
+  return { write: (body) => store.sendValues(body), changed: () => store.dispatch({ type: "read" }) };
+}
 
 /** The refusals that mean the page or the campaign changed under the screen. */
 const MOVED = ["not_found", "read_only", "campaign_archived", "page_in_trash"];
