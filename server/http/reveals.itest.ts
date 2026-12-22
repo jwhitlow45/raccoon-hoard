@@ -4,7 +4,7 @@ import { after, before, describe, test } from "node:test";
 import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from "fastify";
 import pg from "pg";
 import type { SaveBodyAnswer } from "#shared/editor/save.ts";
-import { PAGE_SESSION_HEADER, type HistoryChange, type Page, type PageAudience, type PageListRow } from "#shared/pages.ts";
+import { PAGE_SESSION_HEADER, SENTENCE_MAX_BYTES, type HistoryChange, type Page, type PageAudience, type PageListRow } from "#shared/pages.ts";
 import { PREVIEW_HEADER } from "#shared/preview.ts";
 import { buildApp } from "../app.ts";
 import { SessionStore } from "../auth/sessions.ts";
@@ -549,90 +549,74 @@ describe("secrets whose audiences do not nest", () => {
   });
 });
 
-describe("a page's 128 KiB of sentences by audience", () => {
+describe("a page's link sentences, each its own source's, whoever reads them", () => {
   const long = "word ".repeat(30);
   const said = (link: string) => ({ type: "paragraph", content: [{ type: "text", text: long }, { type: "pageMention", attrs: { link, text: "the target" } }, { type: "text", text: ` ${long}` }] });
 
-  /** Every attached row's sentence by its source: `public`, a secret's ID, or a value's part, each in handle order. */
-  async function sentences(page: string): Promise<Map<string, string[]>> {
-    const { rows } = await owner.query<{ id: string; sentence: string; source_secret: string | null; source_part: string; source_value: string | null }>(
-      "select id, sentence, source_secret, source_part, source_value from page_links where source_page_id = $1 and detached_at is null order by id",
+  /** Every attached row's sentence, marks included, by its handle. */
+  async function sentences(page: string): Promise<Map<string, string>> {
+    const { rows } = await owner.query<{ id: string; sentence: string; sentence_at: number; sentence_len: number; marks: string | null }>(
+      "select id, sentence, sentence_at, sentence_len, sentence_marks::text as marks from page_links where source_page_id = $1 and detached_at is null order by id",
       [page],
     );
-    const out = new Map<string, string[]>();
-    for (const r of rows) {
-      const key = r.source_secret ?? (r.source_value !== null ? r.source_part : r.source_part === "body" ? "public" : `wide ${r.source_part}`);
-      out.set(key, [...(out.get(key) ?? []), r.sentence]);
-    }
-    return out;
+    return new Map(rows.map((r) => [r.id, JSON.stringify([r.sentence, r.sentence_at, r.sentence_len, r.marks])]));
   }
 
-  const bytes = (all: Map<string, string[]>) => [...all.values()].flat().reduce((sum, s) => sum + Buffer.byteLength(s), 0);
-  // A sentence cut for the allowance keeps only its link's own words, or nothing (`chargeSentences()`).
-  const whole = (list: readonly string[] | undefined) => (list ?? []).length > 0 && (list ?? []).every((s) => s.includes("word word"));
-
-  test("revealing or hiding again a narrow item at the bound leaves every sentence a wider reader reads as it was, each sentence is cut only for text all its readers read, and a hidden name's rewrite keeps that order", async () => {
+  test("reveals and hides change no sentence, a save after them stores every sentence as it was, past what milestone 3's 128 KiB held, and a hidden name's rewrite stores what a save then would (M4C4-ASTRA-02, M4C4-ASTRA-07)", async () => {
     const t = await table();
     const title = canary("Target");
     const target = await insertPage(owner, { campaign: t.campaign, audience: "party", title });
     const place = await insertPage(owner, { campaign: t.campaign, audience: "party", type: "place", title: "Saltmere" });
     // In document order: a secret only the DMs read, one for the party, one for Bree, another only the DMs read, each
-    // with 115 long sentences, so the four fill more than the page's 128 KiB, and a public sentence.
+    // with 115 sentences cut to 256 bytes, more than the page's old 128 KiB held whole, and a public sentence.
     const [first, forParty, forBree, last] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
     const handles = Array.from({ length: 460 }, () => randomUUID());
     const open = randomUUID();
     const secretOf = (id: string, i: number) => ({ type: "secret", attrs: { id }, content: handles.slice(i * 115, (i + 1) * 115).map(said) });
     const doc = { type: "doc", content: [paragraph("Open text."), secretOf(first, 0), secretOf(forParty, 1), secretOf(forBree, 2), secretOf(last, 3), { type: "paragraph", content: [{ type: "text", text: "The guards answer to " }, { type: "pageMention", attrs: { link: open, text: "the target" } }, { type: "text", text: "." }] }] };
-    const rev = (await owner.query<{ body_rev: number }>("select body_rev from pages where id = $1", [t.page])).rows[0]!.body_rev;
-    const saved = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/body`, t.dm, { baseRev: rev, saveId: randomUUID(), doc, newLinks: Object.fromEntries([...handles, open].map((h) => [h, target])), deleted: [] });
-    assert.equal(saved.statusCode, 200, saved.body);
-    await revealed(t.dm, t.campaign, t.page, party({ kind: "secret", id: forParty }));
-    await revealed(t.dm, t.campaign, t.page, chosen({ kind: "secret", id: forBree }, t.bree));
-    // A Location only the DMs read, charged after every secret a wider audience reads.
+    const save = async (newLinks: Record<string, string> = {}) => {
+      const rev = (await owner.query<{ body_rev: number }>("select body_rev from pages where id = $1", [t.page])).rows[0]!.body_rev;
+      const saved = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/body`, t.dm, { baseRev: rev, saveId: randomUUID(), doc, newLinks, deleted: [] });
+      assert.equal(saved.statusCode, 200, saved.body);
+    };
+    await save(Object.fromEntries([...handles, open].map((h) => [h, target])));
     const located = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { trueValues: { location: [{ pageId: place }] } });
     assert.equal(located.statusCode, 200, located.body);
     const start = await sentences(t.page);
-    assert.deepEqual(start.get("public"), [`The guards answer to ${title}.`]);
-    assert.ok(whole(start.get(forParty)) && whole(start.get(forBree)), "the party's and Bree's secrets keep their sentences whole");
-    assert.ok(!whole(start.get(last)), "the last secret only the DMs read is cut");
-    assert.notEqual(start.get("location")?.[0], "Location: Saltmere", "the value only the DMs read is cut");
-    assert.ok(bytes(start) <= 128 * 1024);
-
-    // The Location revealed to the party ranks with the party's secret, after it, and before Bree's.
+    const rows = (await owner.query<{ sentence: string; source_part: string }>("select sentence, source_part from page_links where source_page_id = $1 and detached_at is null", [t.page])).rows;
+    assert.equal(rows.length, 462);
+    for (const r of rows) {
+      assert.ok(Buffer.byteLength(r.sentence) <= SENTENCE_MAX_BYTES, `${Buffer.byteLength(r.sentence)} bytes`);
+      if (r.source_part === "body" && r.sentence !== `The guards answer to ${title}.`) assert.ok(r.sentence.includes(`word ${title} word`), "each keeps words around its own link");
+    }
+    assert.ok(rows.some((r) => r.sentence === "Location: Saltmere"), "the value only the DMs read keeps its whole sentence");
+    // Each reveal and hide, of a secret or a value, rewrites no sentence and moves no counted byte.
+    const bytesOf = async () => (await owner.query<{ text_bytes: number }>("select text_bytes from pages where id = $1", [t.page])).rows[0]!.text_bytes;
+    const counted = await bytesOf();
+    await revealed(t.dm, t.campaign, t.page, party({ kind: "secret", id: forParty }));
+    await revealed(t.dm, t.campaign, t.page, chosen({ kind: "secret", id: forBree }, t.bree));
     await revealed(t.dm, t.campaign, t.page, party({ kind: "field", key: "location" }));
-    const shown = await sentences(t.page);
-    assert.deepEqual(shown.get("location"), ["Location: Saltmere"], "the party's value is whole");
-    for (const key of ["public", forParty, forBree]) assert.deepEqual(shown.get(key), start.get(key), `${key} reads as it did`);
-    assert.ok(bytes(shown) <= 128 * 1024);
-
-    // The last secret revealed to Bree ranks with hers, after it, so the first secret only the DMs read takes the cut.
+    assert.deepEqual(await sentences(t.page), start, "the reveals rewrote nothing");
+    // A save after the reveals, which once charged the party's value after the secrets only the DMs read, stores each
+    // sentence as it was (M4C4-ASTRA-07, M4C4-OPUS-1, M4C4-FABLE-3, M4C4-SOL-04).
+    await save();
+    assert.deepEqual(await sentences(t.page), start, "a save after the reveals stores every sentence as it was");
     await revealed(t.dm, t.campaign, t.page, chosen({ kind: "secret", id: last }, t.bree));
-    const bree = await sentences(t.page);
-    assert.ok(whole(bree.get(last)), "Bree's second secret is no longer cut for text only the DMs read");
-    assert.ok(!whole(bree.get(first)), "the secret only the DMs read is cut instead");
-    for (const key of ["public", forParty, forBree, "location"]) assert.deepEqual(bree.get(key), shown.get(key), `${key} reads as it did`);
-    const linkedFrom = (await call("GET", `/api/campaigns/${t.campaign}/pages/${target}/linked-from`, t.bree)).json<{ links: Array<{ sentence: string }>; more: number }>();
-    assert.ok(linkedFrom.links.every((l) => l.sentence === `The guards answer to ${title}.` || l.sentence.includes("word word")), "Bree's Linked from shows no cut sentence");
-
-    // The party's secret hidden again stands after the first secret only the DMs read, so it is cut first now, and every
-    // sentence Bree or the party reads stays as it was.
     await revealed(t.dm, t.campaign, t.page, only({ kind: "secret", id: forParty }));
-    const hidden = await sentences(t.page);
-    for (const key of ["public", forBree, last, "location"]) assert.deepEqual(hidden.get(key), bree.get(key), `${key} reads as it did`);
-    assert.ok(!whole(hidden.get(forParty)), "the secret hidden again is cut");
-    assert.ok(whole(hidden.get(first)), "and the one before it takes its room back");
-    assert.ok(bytes(hidden) <= 128 * 1024);
-
-    // An alias on the target rewrites every sentence of the page in the same order (D-261206-43): the party's value and
-    // Bree's secrets whole, the secret hidden again cut.
+    await revealed(t.dm, t.campaign, t.page, chosen({ kind: "secret", id: first }, t.corin));
+    await save();
+    assert.deepEqual(await sentences(t.page), start, "nor after lists that do not nest, Bree's and Corin's");
+    assert.equal(await bytesOf(), counted);
+    const linkedFrom = (await call("GET", `/api/campaigns/${t.campaign}/pages/${target}/linked-from`, t.bree)).json<{ links: Array<{ sentence: string }> }>();
+    assert.ok(linkedFrom.links.every((l) => l.sentence === `The guards answer to ${title}.` || l.sentence.includes(`word ${title} word`)), "Bree's Linked from shows each sentence with its words around it");
+    // An alias on the target rewrites every sentence of the page from its own source, as a save then stores it (D-261206-43).
     const aliased = await call("POST", `/api/campaigns/${t.campaign}/pages/${target}/properties`, t.dm, { alias: canary("Harbor") });
     assert.equal(aliased.statusCode, 200, aliased.body);
     const rewritten = await sentences(t.page);
-    assert.deepEqual(rewritten.get("location"), ["Location: Saltmere"], "the party's value is whole after the rewrite");
-    assert.ok(whole(rewritten.get(forBree)) && whole(rewritten.get(last)), "Bree's secrets are whole after the rewrite");
-    assert.ok(!whole(rewritten.get(forParty)), "the secret only the DMs read is cut");
-    assert.ok(bytes(rewritten) <= 128 * 1024);
-    const counted = await owner.query<{ ok: boolean }>("select text_bytes = hoard_page_bytes(id) as ok from pages where id = $1", [t.page]);
-    assert.equal(counted.rows[0]?.ok, true, "the page counts its sentences as they are");
+    assert.notDeepEqual(rewritten, start, "the labels changed");
+    await save();
+    assert.deepEqual(await sentences(t.page), rewritten, "a save stores what the rewrite stored");
+    const same = await owner.query<{ ok: boolean }>("select text_bytes = hoard_page_bytes(id) as ok from pages where id = $1", [t.page]);
+    assert.equal(same.rows[0]?.ok, true, "the page counts its sentences as they are");
   });
 });

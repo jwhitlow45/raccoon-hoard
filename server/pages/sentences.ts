@@ -1,5 +1,5 @@
 import { linkBlocks, type LinkBlock } from "#shared/editor/handles.ts";
-import { SENTENCE_MAX } from "#shared/pages.ts";
+import { SENTENCE_MAX, SENTENCE_MAX_BYTES } from "#shared/pages.ts";
 
 /*
  * The sentence around each link, which Linked from shows
@@ -9,13 +9,14 @@ import { SENTENCE_MAX } from "#shared/pages.ts";
  * pass: segmenting again for each link took 566 ms for one body with 600
  * links, and one pass per block 1.49 ms (Appendix A). A sentence is the
  * one holding the link, joined to its neighbors while under 80 code
- * points, since the segmenter breaks after "Dr.", then cut to 300 code
- * points around the link with "…" at a cut end. Every sentence a page
- * stores is then charged against its 128 KiB of sentences, its fields'
- * first, then its body's in document order, and a link past what is left
- * keeps as much of its own words as fits, then an empty sentence. Since
- * milestone 4c each whole sentence also keeps where the other mentions it
- * holds sit (`marks`), and a sentence cut to its own words keeps none.
+ * points, since the segmenter breaks after "Dr.", then cut around the
+ * link to 300 code points and 256 bytes of UTF-8 with "…" at a cut end.
+ * Each sentence is a function of its own source's text alone: no other
+ * row's text or audience shortens it, so no reader learns from a sentence
+ * that text they cannot read stands beside it (docs/design/m4-audiences.md,
+ * As built of milestone 4c's commit 4's review fixes). Since milestone 4c
+ * each whole sentence also keeps where the other mentions it holds sit
+ * (`marks`), and a cut sentence keeps none.
  */
 
 /** A stored sentence, and where the link's own words sit in it, in UTF-16 units. */
@@ -31,8 +32,8 @@ export type Mark = [string, number, number];
 
 /**
  * A link of a body: its handle, whether a mention or a page link holds it,
- * its own words, its whole sentence before the budget is charged, and the
- * other mentions that sentence holds whole.
+ * its own words, its sentence, and the other mentions that sentence holds
+ * when it is whole.
  */
 export type BodyLink = { handle: string; kind: "mention" | "pageLink"; words: string; full: Sentence; marks: Mark[] };
 
@@ -43,6 +44,8 @@ type Window = { start: number; end: number; head: number };
 export const JOIN_UNDER = 80;
 
 const ELLIPSIS = "…";
+/** The UTF-8 bytes of "…". */
+const ELLIPSIS_BYTES = 3;
 
 /** Splits a block's text into sentences, as the start of each. The test counts the calls. */
 export type Segment = (text: string) => number[];
@@ -86,21 +89,39 @@ function codePoints(text: string, from: number, to: number, cap: number): number
   return n;
 }
 
+/** The UTF-8 bytes of the code point at `i`, as `octet_length()` counts them. A stored text is well formed, so a pair is whole. */
+function pointBytes(text: string, i: number): number {
+  const c = text.codePointAt(i) ?? 0;
+  return c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+}
+
+/** Whether `text` from `s` to `e` is a whole sentence: at most 300 code points and 256 bytes. The walk stops at the first past either. */
+function fitsWhole(text: string, s: number, e: number): boolean {
+  let points = 0;
+  let bytes = 0;
+  for (let i = s; i < e; i = after(text, i)) {
+    points++;
+    bytes += pointBytes(text, i);
+    if (points > SENTENCE_MAX || bytes > SENTENCE_MAX_BYTES) return false;
+  }
+  return true;
+}
+
 const SPACE = /\s/;
 
 /**
  * The sentence of the link at `[from, to)` in a block's text, from the
  * block's one segmentation: the sentence holding its start, widened to
  * hold its end, joined to its neighbors while under 80 code points, the
- * previous one first, then the next, by turns, trimmed, then cut to 300
- * code points around the link.
+ * previous one first, then the next, by turns, trimmed, then cut around
+ * the link to 300 code points and 256 bytes.
  */
 export function sentenceOf(text: string, starts: readonly number[], from: number, to: number): Sentence {
   return sentenceWindow(text, starts, from, to).sentence;
 }
 
-/** `sentenceOf()` with the window of the block's text it kept, from which the other mentions' marks are read. */
-function sentenceWindow(text: string, starts: readonly number[], from: number, to: number): { sentence: Sentence; window: Window } {
+/** `sentenceOf()` with the window of the block's text it kept, from which the other mentions' marks are read, and whether it was cut. */
+function sentenceWindow(text: string, starts: readonly number[], from: number, to: number): Cut {
   // The sentence holding the link's start, then each sentence up to the one holding its last unit.
   const at = (index: number) => {
     let i = 0;
@@ -133,46 +154,62 @@ function sentenceWindow(text: string, starts: readonly number[], from: number, t
   return cutWindow(text, s, e, from, to);
 }
 
+/** A sentence, the window of its block's text it kept, and whether that window is shorter than the sentence it was cut from. */
+type Cut = { sentence: Sentence; window: Window; cut: boolean };
+
 /**
- * `text` from `s` to `e`, cut to 300 code points around the link at
- * `[from, to)`, with "…" at each end it cuts. A link longer than that
- * keeps its start. The context grows by turns, before then after, one
- * code point at a time, so the walk never reads more than 300 code points
- * beyond the link however long its sentence.
+ * `text` from `s` to `e`, cut around the link at `[from, to)` to 300 code
+ * points and 256 bytes of UTF-8, "…" at each end it cuts counting one code
+ * point and 3 bytes. A link longer than that keeps its start. The context
+ * grows by turns, before then after, one code point at a time, so the walk
+ * never reads more than 300 code points beyond the link however long its
+ * sentence. The bounds are the row's own, so a page's rows, at most about
+ * 512, hold at most 128 KiB of sentences by construction
+ * (docs/design/m3-pages.md, section 5.7).
  */
 export function cutAround(text: string, s: number, e: number, from: number, to: number): Sentence {
   return cutWindow(text, s, e, from, to).sentence;
 }
 
-/** `cutAround()` with the window of `text` it kept. */
-function cutWindow(text: string, s: number, e: number, from: number, to: number): { sentence: Sentence; window: Window } {
+/** `cutAround()` with the window of `text` it kept, and whether it cut. */
+function cutWindow(text: string, s: number, e: number, from: number, to: number): Cut {
   const linkFrom = Math.max(s, Math.min(from, e));
   const linkTo = Math.max(linkFrom, Math.min(to, e));
-  if (codePoints(text, s, e, SENTENCE_MAX + 1) <= SENTENCE_MAX) return { sentence: { sentence: text.slice(s, e), at: linkFrom - s, len: linkTo - linkFrom }, window: { start: s, end: e, head: 0 } };
-  // Code points kept, and whether each end is cut, which costs one more for its "…".
-  const cost = (a: number, b: number, used: number) => used + (a > s ? 1 : 0) + (b < e ? 1 : 0);
+  if (fitsWhole(text, s, e)) return { sentence: { sentence: text.slice(s, e), at: linkFrom - s, len: linkTo - linkFrom }, window: { start: s, end: e, head: 0 }, cut: false };
+  // Whether the window from `a` to `b` fits with `points` code points and `bytes` bytes kept, each cut end costing its "…".
+  const fits = (a: number, b: number, points: number, bytes: number) => {
+    const ends = (a > s ? 1 : 0) + (b < e ? 1 : 0);
+    return points + ends <= SENTENCE_MAX && bytes + ends * ELLIPSIS_BYTES <= SENTENCE_MAX_BYTES;
+  };
   let a = linkFrom;
   let b = linkFrom;
-  let used = 0;
+  let points = 0;
+  let bytes = 0;
   // The link's own words, as many as fit.
-  while (b < linkTo && cost(a, after(text, b), used + 1) <= SENTENCE_MAX) {
+  while (b < linkTo && fits(a, after(text, b), points + 1, bytes + pointBytes(text, b))) {
+    bytes += pointBytes(text, b);
     b = after(text, b);
-    used++;
+    points++;
   }
   const wordsTo = b;
   let turn = 0;
   for (;;) {
-    const canBefore = a > s && cost(before(text, a), b, used + 1) <= SENTENCE_MAX;
-    const canAfter = b === wordsTo && wordsTo < linkTo ? false : b < e && cost(a, after(text, b), used + 1) <= SENTENCE_MAX;
+    const canBefore = a > s && fits(before(text, a), b, points + 1, bytes + pointBytes(text, before(text, a)));
+    const canAfter = b === wordsTo && wordsTo < linkTo ? false : b < e && fits(a, after(text, b), points + 1, bytes + pointBytes(text, b));
     if (!canBefore && !canAfter) break;
-    if (canBefore && (turn % 2 === 0 || !canAfter)) a = before(text, a);
-    else b = after(text, b);
-    used++;
+    if (canBefore && (turn % 2 === 0 || !canAfter)) {
+      a = before(text, a);
+      bytes += pointBytes(text, a);
+    } else {
+      bytes += pointBytes(text, b);
+      b = after(text, b);
+    }
+    points++;
     turn++;
   }
   const head = a > s ? ELLIPSIS : "";
   const tail = b < e ? ELLIPSIS : "";
-  return { sentence: { sentence: head + text.slice(a, b) + tail, at: head.length + (linkFrom - a), len: wordsTo - linkFrom }, window: { start: a, end: b, head: head.length } };
+  return { sentence: { sentence: head + text.slice(a, b) + tail, at: head.length + (linkFrom - a), len: wordsTo - linkFrom }, window: { start: a, end: b, head: head.length }, cut: true };
 }
 
 /**
@@ -213,17 +250,18 @@ function blockSentences(block: LinkBlock, segment: Segment, seen: Set<string>): 
   const starts = segment(block.text);
   if (starts.length === 0 || starts[0] !== 0) starts.unshift(0);
   return fresh.map((link) => {
-    const { sentence, window } = sentenceWindow(block.text, starts, link.from, link.to);
-    return { handle: link.handle, kind: link.kind, words: block.text.slice(link.from, link.to), full: sentence, marks: marksIn(window, link.handle, block.links) };
+    const { sentence, window, cut } = sentenceWindow(block.text, starts, link.from, link.to);
+    return { handle: link.handle, kind: link.kind, words: block.text.slice(link.from, link.to), full: sentence, marks: cut ? [] : marksIn(window, link.handle, block.links) };
   });
 }
 
 /**
  * A pages field's sentence for each of its targets, "Location: Saltmere"
  * or "Factions: The Gilded Hand, The Tide", each marking its own title and
- * cut to 300 code points around it, with a mark for each other entry it
- * holds whole when `handles` names the entries, since each entry's text is
- * a generated label too (docs/design/m4-audiences.md, section 5.11).
+ * cut around it to 300 code points and 256 bytes, with a mark for each
+ * other entry when `handles` names the entries and the sentence is whole,
+ * since each entry's text is a generated label too
+ * (docs/design/m4-audiences.md, section 5.11).
  */
 export function fieldSentences(label: string, titles: readonly string[], handles?: readonly string[]): Array<{ words: string; full: Sentence; marks: Mark[] }> {
   const head = `${label}: `;
@@ -235,8 +273,8 @@ export function fieldSentences(label: string, titles: readonly string[], handles
     at += title.length + 2;
   }
   return entries.map((entry, i) => {
-    const { sentence, window } = cutWindow(text, 0, text.length, entry.from, entry.to);
-    const marks = handles === undefined ? [] : marksIn(window, entry.handle, entries.filter((_, j) => j !== i));
+    const { sentence, window, cut } = cutWindow(text, 0, text.length, entry.from, entry.to);
+    const marks = handles === undefined || cut ? [] : marksIn(window, entry.handle, entries.filter((_, j) => j !== i));
     return { words: titles[i]!, full: sentence, marks };
   });
 }
@@ -244,42 +282,4 @@ export function fieldSentences(label: string, titles: readonly string[], handles
 /** Marks as `jsonb::text` writes them, one space after each comma, so a write counts their bytes as `hoard_page_bytes()` does. */
 export function marksText(marks: readonly Mark[]): string {
   return `[${marks.map(([handle, at, length]) => `[${JSON.stringify(handle)}, ${at}, ${length}]`).join(", ")}]`;
-}
-
-/**
- * Charges sentences against what is left of a page's 128 KiB, in order:
- * each keeps its whole sentence while it fits, then its own words, trimmed
- * and cut to 300 code points, as many as fit, then an empty sentence,
- * which Linked from shows by its page alone (M3-ASTRA-09, SEC-10). Every
- * stored sentence is charged, a fallback's included. Returns the
- * sentences and the bytes left.
- */
-export function chargeSentences(links: ReadonlyArray<{ words: string; full: Sentence }>, left: number): { sentences: Sentence[]; left: number; whole: boolean[] } {
-  const sentences: Sentence[] = [];
-  const kept: boolean[] = [];
-  let room = Math.max(0, left);
-  for (const link of links) {
-    const whole = utf8Bytes(link.full.sentence);
-    kept.push(whole <= room);
-    if (whole <= room) {
-      sentences.push(link.full);
-      room -= whole;
-      continue;
-    }
-    const words = link.words.trim();
-    let end = 0;
-    let bytes = 0;
-    let n = 0;
-    while (end < words.length && n < SENTENCE_MAX) {
-      const next = after(words, end);
-      const more = utf8Bytes(words.slice(end, next));
-      if (bytes + more > room) break;
-      bytes += more;
-      end = next;
-      n++;
-    }
-    sentences.push({ sentence: words.slice(0, end), at: 0, len: end });
-    room -= bytes;
-  }
-  return { sentences, left: room, whole: kept };
 }

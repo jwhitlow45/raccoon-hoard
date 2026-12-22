@@ -1176,20 +1176,19 @@ itself, these must not leak:
   too, so no secret takes away a link the public text shows its readers,
   one two secrets hold is the one with the wider audience's, and one a
   secret kept from another device shares with a secret the save sends is
-  renewed in the kept one, so each secret's readers read a live link. The
-  page-wide fields' and the public body's sentences are charged first,
-  then each secret's and each DM-only field value's by its audience, the
-  party's before chosen players', more readers first, before the DMs'
-  alone, in a save, a properties write, a reveal, **Hide again** and a
-  hidden name's rewrite alike, so no sentence is cut for text its reader
-  cannot read. Two lists of chosen players that do not nest, Bree's and
-  Corin's, cannot both come first, and the one with more readers does
+  renewed in the kept one, so each secret's readers read a live link
   ([links.ts](../server/pages/links.ts),
   [ranks.ts](../server/audiences/ranks.ts),
-  [secrets.ts](../server/pages/secrets.ts),
   [tests](../server/http/secrets.itest.ts),
-  [reveal tests](../server/http/reveals.itest.ts),
-  [random checks](../server/pages/secrets.prop.itest.ts)). **Linked from** reads the target's link
+  [random checks](../server/pages/secrets.prop.itest.ts)). Each row's
+  sentence is cut by its own length alone, 300 code points and 256
+  bytes, from the part its row names, so no other row's text, no
+  audience and no reveal or hide changes it, and no reader learns from a
+  sentence that text they cannot read stands beside it
+  ([sentences.ts](../server/pages/sentences.ts),
+  [rewrite.ts](../server/pages/rewrite.ts),
+  [tests](../server/http/reveals.itest.ts),
+  [random checks](../server/pages/sentences.prop.itest.ts)). **Linked from** reads the target's link
   rows, then joins their source pages under the pages policies, so a page
   and the sentence around its link reach only readers of that page, and a
   page in the trash or a detached link lists nothing
@@ -1975,7 +1974,7 @@ network that the two stacks share.
   of its link rows, the sentence kept for **Linked from** and 256 bytes for
   the row, and 128 bytes for each image its body uses
   ([schema tests](../server/pages/imageSchema.itest.ts)), and keeps at most 500 links in its body, 500 detached ones and
-  128 KiB of sentences ([links.ts](../server/pages/links.ts),
+  256 bytes of sentence for each, about 128 KiB in all ([links.ts](../server/pages/links.ts),
   [sentences.ts](../server/pages/sentences.ts),
   [tests](../server/http/pageLinks.itest.ts)). Since milestone 4c a DM
   page also counts each secret's body, each true name and DM-only field

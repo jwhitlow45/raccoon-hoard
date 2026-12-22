@@ -677,8 +677,8 @@ export const LINKED_FROM_SENTENCES = 3;
  * One link to a page, as Linked from lists it (section 5.8): the page it
  * comes from, as its reader may read it, and the sentence around it, with
  * the link's own words at `at` for `length` UTF-16 units. An empty
- * sentence is one the page's budget had no room left for, shown by its
- * page alone.
+ * sentence, one stored before milestone 4c or a link with no words of its
+ * own, is shown by its page alone.
  */
 export type LinkedFromRow = { pageId: string; title: string; type: PageType; status: string | null; sentence: string; at: number; length: number; cover: ListCover | null };
 
@@ -694,8 +694,14 @@ export type PagePreview = { title: string; type: PageType; status: string | null
 /** The longest sentence a link keeps for Linked from, in code points (section 5.7). */
 export const SENTENCE_MAX = 300;
 
-/** The UTF-8 bytes of sentences a page keeps in all, its fields' first, then its body's in document order (section 5.7). */
-export const SENTENCES_MAX_BYTES = 128 * 1024;
+/**
+ * The longest sentence a link keeps, in UTF-8 bytes, beside its 300 code
+ * points, so a page's rows, about 512 at most, hold at most 128 KiB of
+ * sentences by construction and no row is cut for another's text
+ * (section 5.7, docs/design/m4-audiences.md, As built of milestone 4c's
+ * commit 4's review fixes).
+ */
+export const SENTENCE_MAX_BYTES = 256;
 
 /** The most detached link rows a page keeps, the oldest going first, beside the 30 days each is kept (section 5.7). */
 export const DETACHED_MAX = 500;

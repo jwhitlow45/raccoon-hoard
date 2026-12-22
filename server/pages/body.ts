@@ -160,12 +160,12 @@ export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, page
   checkState(secrets);
   const renewed = await renewKept(tx, actor.campaign, pageId, secrets, rows);
   // The links follow every secret the state holds, a kept one from its stored body, so a public occurrence can take a
-  // kept secret's row, and the secrets come by their audiences, widest first, so a handle two hold is the wider's and
-  // the sentences are charged in that order (server/audiences/ranks.ts). A kept secret's uses stay as stored, so the
-  // images' sources are the public body and the secrets the document sends.
+  // kept secret's row, and the secrets come by their audiences, widest first, so a handle two hold is the wider's
+  // (server/audiences/ranks.ts). A kept secret's uses stay as stored, so the images' sources are the public body and the
+  // secrets the document sends.
   const ranks = await pageRanks(tx, actor.campaign, pageId);
   const ranked = rankedSources(documentSources(secrets.body, secrets.secrets), ranks);
-  const plan = await planLinks(tx, actor.campaign, pageId, ranked, save.newLinks, { ...held, renewed: renewed.targets }, { rows, labels: new Map([...named.labels, ...renewed.labels]), ranks });
+  const plan = await planLinks(tx, actor.campaign, pageId, ranked, save.newLinks, { ...held, renewed: renewed.targets }, { rows, labels: new Map([...named.labels, ...renewed.labels]) });
   const refused = await refusedTargets(tx, actor.campaign, plan);
   if (refused.length > 0) throw linksRefused(refused);
   const sources: LinkSource[] = documentSources(secrets.body, secrets.secrets.filter((s) => s.sent));

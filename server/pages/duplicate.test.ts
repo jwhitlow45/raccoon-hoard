@@ -114,7 +114,7 @@ test("the copy's rows: one for each handle and part, the body's apart from the f
   );
 });
 
-test("the fields' sentences are charged before the body's, as a save charges them, so a body that fills the page's 128 KiB leaves the Location's whole", () => {
+test("each copied sentence is its own source's, cut to its own 256 bytes, so a body past the old 128 KiB leaves the Location's whole and keeps every link's words", () => {
   let n = 0;
   const fresh = () => `00000000-0000-4000-8000-${String(n++).padStart(12, "0")}`;
   const long = "word ".repeat(70);
@@ -125,10 +125,11 @@ test("the fields' sentences are charged before the body's, as a save charges the
   assert.equal(copy.links[0]?.sentence.sentence, "Location: The Docks");
   const bytes = copy.links.reduce((sum, l) => sum + Buffer.byteLength(l.sentence.sentence), 0);
   assert.ok(bytes <= 128 * 1024, "within the page's sentences");
-  assert.ok(copy.links.some((l) => l.part === "body" && l.sentence.sentence === "Mira"), "the body's last links keep only their own words");
+  for (const l of copy.links) assert.ok(Buffer.byteLength(l.sentence.sentence) <= 256);
+  assert.ok(copy.links.filter((l) => l.part === "body").every((l) => l.sentence.sentence.includes("word Mira word")), "every body link keeps words around its own");
 });
 
-test("a copy's handle the public body and a secret both hold is the public body's, and the public body's sentences are charged before the secrets', so secrets that fill the page's 128 KiB leave a public sentence after them whole", () => {
+test("a copy's handle the public body and a secret both hold is the public body's, with the public body's sentence, and a secret past the old 128 KiB keeps each link's own words", () => {
   let n = 0;
   const fresh = () => `00000000-0000-4000-8000-${String(n++).padStart(12, "0")}`;
   const long = "word ".repeat(70);
@@ -143,5 +144,5 @@ test("a copy's handle the public body and a secret both hold is the public body'
   assert.equal(sharedRow?.sentence.sentence, "Met Mira at the docks.");
   const bytes = copy.links.reduce((sum, l) => sum + Buffer.byteLength(l.sentence.sentence), 0);
   assert.ok(bytes <= 128 * 1024, "within the page's sentences");
-  assert.ok(copy.links.some((l) => l.secret !== null && l.sentence.sentence === "Mira"), "the secrets' last links keep only their own words");
+  assert.ok(copy.links.filter((l) => l.secret !== null).every((l) => l.sentence.sentence.includes("word Mira word")), "every secret link keeps words around its own");
 });

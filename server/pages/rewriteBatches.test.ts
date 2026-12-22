@@ -30,8 +30,7 @@ test("a source whose public body keeps its text writes no body, so its Yjs state
     secrets: [{ page_id: "p", id: S, at: 1, place: 0, body: { type: "doc", content: [paragraph(mention)] } as never }],
     fields: [],
     truths: [],
-    links: [{ source_page_id: "p", id: H, source_part: "body", label: "The Harbormaster", detached: false, source_value: null }],
-    ranks: new Map(),
+    links: [{ source_page_id: "p", id: H, source_part: "body", label: "The Harbormaster", detached: false, source_secret: publicMention ? null : S, source_value: null }],
   });
   const quiet = planBatch(stored(false));
   assert.deepEqual(quiet.bodies, [], "the public body and its state stay");

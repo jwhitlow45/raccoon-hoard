@@ -161,7 +161,7 @@ function audienceAlone(sql: string): boolean {
   return lists.every((list) => !/\b(value|keys)\b|(?:^|[\s,])(?:[a-z_][a-z0-9_]*\.)?\*/.test(list));
 }
 
-/** The save's split, which reads the bodies of the secrets a save keeps, for the bounds on the state it leaves (section 5.9), and the secrets' link sentences the properties route charges again. */
+/** The save's split, which reads the bodies of the secrets a save keeps, for the bounds on the state it leaves (section 5.9). */
 const SPLIT = path.join(SERVER, "pages", "secrets.ts");
 
 /**
@@ -175,13 +175,6 @@ const SPLIT = path.join(SERVER, "pages", "secrets.ts");
  */
 const REWRITE = path.join(SERVER, "pages", "rewrite.ts");
 
-/**
- * The link sync, which reads the entries of a page's own pages fields'
- * values only the DMs read to charge their rows' sentences last, for a
- * body save and a properties write alike (M4C3-OPUS-11), and writes those
- * sentences, never an answer.
- */
-const LINKS = path.join(SERVER, "pages", "links.ts");
 const REWRITE_READS: ReadonlySet<string> = new Set(["names a link's target", "selects a page's title or body", "secret body", "returns a link's sentence or target"]);
 
 /** Where the image pipeline's writes read what they decide on: a budget's rows for reuse, its counted bytes and the IDs a save checks (docs/design/m4b-images.md, section 5.11). */
@@ -319,11 +312,10 @@ describe("the projection's reads", () => {
     }
   });
 
-  test("no file of the server but project.ts reads a secret's body, audience or readers, or a true value, but the save's split, which reads the bodies of the secrets a save keeps, the hide's rewrite, which reads the secrets and the pages fields' values only the DMs read that it relabels, the link sync, which reads a page's own such values to charge their sentences, and the audience's writer, which reads an item's audience and readers (docs/design/m4-audiences.md, sections 5.3 and 5.12, OPUS-14, M4C3-OPUS-9, M4C3-OPUS-11)", () => {
+  test("no file of the server but project.ts reads a secret's body, audience or readers, or a true value, but the save's split, which reads the bodies of the secrets a save keeps, the hide's rewrite, which reads the secrets and the pages fields' values only the DMs read that it relabels, and the audience's writer, which reads an item's audience and readers (docs/design/m4-audiences.md, sections 5.3 and 5.12, OPUS-14, M4C3-OPUS-9, M4C3-OPUS-11)", () => {
     let own = 0;
     let split = 0;
     let relabeled = 0;
-    let charged = 0;
     let audiences = 0;
     for (const file of sources(SERVER)) {
       if (TEST_HELPERS.some((h) => file === h || file.startsWith(`${h}${path.sep}`))) continue;
@@ -342,13 +334,9 @@ describe("the projection's reads", () => {
           relabeled++;
           continue;
         }
-        if (file === LINKS && why === "true value") {
-          charged++;
-          continue;
-        }
         // The audience's one writer reads an item's audience and readers, never its body or value, to decide and record
-        // a reveal, and a deleted secret's to stamp its readers, and ranks a page's items by them for the order their
-        // sentences are charged in (docs/design/m4-audiences.md, sections 5.3 and 5.12).
+        // a reveal, and a deleted secret's to stamp its readers, and ranks a page's secrets by them for which one owns a
+        // handle two hold (docs/design/m4-audiences.md, sections 5.3 and 5.12).
         if (file.startsWith(`${AUDIENCES}${path.sep}`) && (why === "secret audience" || (why === "true value" && audienceAlone(sql)))) {
           audiences++;
           continue;
@@ -359,7 +347,6 @@ describe("the projection's reads", () => {
     assert.ok(own >= 3, "the projection's reads of a page's secrets, their audiences and the copy's source are what the rule catches");
     assert.ok(split >= 1, "the split's read of a kept secret's body is what the rule catches");
     assert.ok(relabeled >= 1, "the rewrite's read of the values that hold a pages field's entries is what the rule catches");
-    assert.ok(charged === 1, "the link sync's one read of a page's own values only the DMs read is what the rule catches");
     assert.ok(audiences >= 3, "the audience writer's reads of a secret's and a true value's audience are what the rule catches");
     assert.equal(audienceAlone("select i.audience, i.readers from page_true_values i where i.part = $3 for no key update"), true);
     assert.equal(audienceAlone("select i.audience, i.value from page_true_values i"), false);

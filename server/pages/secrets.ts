@@ -4,11 +4,8 @@ import { BODY_MAX_BYTES, BODY_MAX_HANDLES, BODY_MAX_IMAGES, byteLength, DOCUMENT
 import { bodyHandles, mixedHandles } from "#shared/editor/handles.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
 import { spliceDocument } from "#shared/editor/secrets.ts";
-import { DMS_RANK, type ChargeRanks } from "../audiences/ranks.ts";
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
-import { bySecret, chargeItemSentences, documentSentences, rankedSources, type LinkRow, type NarrowSentences } from "./links.ts";
-import { marksText, utf8Bytes, type Mark, type Sentence } from "./sentences.ts";
 
 /*
  * A save's secrets (docs/design/m4-audiences.md, sections 1, 5.9, 6 and 7,
@@ -25,10 +22,9 @@ import { marksText, utf8Bytes, type Mark, type Sentence } from "./sentences.ts";
  * one index, so a reader's page time moves only for what they read.
  *
  * It reads a stored secret's body only for a secret the save keeps, which
- * the state's bounds count, and for the properties route and the audience
- * route, which charge the items' link sentences again (`chargeItemsAgain()`), and never
- * for an answer: the page answer reads secrets through
- * server/pages/project.ts alone (server/pages/projectSource.test.ts).
+ * the state's bounds count, and never for an answer: the page answer reads
+ * secrets through server/pages/project.ts alone
+ * (server/pages/projectSource.test.ts).
  */
 
 /** The fragment of the body's Yjs document the body lives in, which milestone 5 keeps (Appendix A). */
@@ -355,85 +351,5 @@ export async function writeOrderChanges(tx: Queryable, campaignId: string, pageI
      select $1, $2, k.f, k.s from unnest($3::uuid[], $4::uuid[]) as k (f, s)
      on conflict (page_id, first_id, second_id) do update set changed_at = excluded.changed_at`,
     [campaignId, pageId, plan.swapped.map((p) => p[0]), plan.swapped.map((p) => p[1])],
-  );
-}
-
-/** The secrets' link sentences a write cuts: each row's new sentence and marks, by handle and secret, and how many bytes the page's rows change by, sentences and marks together. */
-export type SecretSentences = { rows: Array<{ handle: string; secret: string; sentence: Sentence; marks: Mark[] }>; delta: number };
-
-/**
- * The page's items' link sentences charged again against `left`, what its
- * 128 KiB of sentences has once its page-wide fields and its public body
- * are charged (docs/design/m3-pages.md, section 7): its secrets' and its
- * pages fields' values only some read, by their audiences' ranks, widest
- * first (`chargeItemSentences()`), so the narrowest are cut first, to
- * their own words and then to nothing, and no reader learns from a cut
- * sentence that text they cannot read took the room (docs/design/m4-audiences.md,
- * As built of milestone 4c's commits 2 and 4, M4C3-OPUS-11). The
- * properties route needs it once a pages field grows, and the audience
- * route once an item's audience moves it among the others. The secrets'
- * links are in the order a save takes them, the first secret by rank
- * holding a handle owning it (`documentSentences()`), each sentence the one
- * a save would store, from its secret's stored body, and a row its
- * secret's body does not hold, which no save leaves, is emptied, as the
- * next save would detach it. Unless `always`, the secrets keep their
- * stored sentences when those and every value's whole ones fit, whatever
- * their order, so the common write reads no secret. `always` is for a
- * write that moved an item or left the items more room, so a sentence cut
- * for room takes it back (M4C3-SOL-06), and a page with no secret's row
- * still reads no secret. `written` holds the values a properties write
- * sets, by key. Answers the secrets' cut, null when they keep their stored
- * sentences, the values' sentences, the written values' by key, and what
- * is left.
- */
-export async function chargeItemsAgain(
-  tx: Queryable,
-  campaignId: string,
-  pageId: string,
-  left: number,
-  rows: readonly LinkRow[],
-  ranks: ChargeRanks,
-  opts: { always: boolean; written?: ReadonlyMap<string, ReadonlyArray<{ words: string; full: Sentence; marks: Mark[] }>> },
-): Promise<{ cut: SecretSentences | null; values: NarrowSentences; written: Map<string, { sentences: Sentence[]; whole: boolean[] }>; left: number }> {
-  const held = rows.filter((r) => r.part === "body" && r.secret !== null && r.detachedAt === null);
-  const stored = held.reduce((sum, r) => sum + r.sentenceBytes, 0);
-  if (!opts.always && stored <= left) {
-    // When nothing need be cut, whatever the order, the secrets keep what they store and only the values are charged.
-    const values = await chargeItemSentences(tx, campaignId, pageId, left - stored, [], rows, ranks, opts.written);
-    if (!values.cut) return { cut: null, values: values.stored, written: values.written, left: values.left };
-  }
-  const secrets =
-    held.length === 0 ? [] : (await tx.query<{ id: string; body: BodyJson }>("select s.id, s.body from page_secrets s where s.campaign_id = $1 and s.page_id = $2 order by s.at, s.place, s.id", [campaignId, pageId])).rows;
-  const ownerOf = new Map(held.map((r) => [r.id, r.secret]));
-  // By the secrets' ranks, as the save that stored the rows took them, so each handle's sentence is its owner's.
-  const found = documentSentences(rankedSources(secrets.map((s) => ({ secret: s.id, doc: s.body })), ranks)).filter((l) => l.secret !== null && ownerOf.get(l.handle) === l.secret);
-  const charged = await chargeItemSentences(tx, campaignId, pageId, left, bySecret(found).map(([id, links]) => ({ rank: ranks.secrets.get(id) ?? DMS_RANK, kind: 0, links })), rows, ranks, opts.written);
-  const met = new Set(found.map((l) => l.handle));
-  const orphans = held.filter((r) => !met.has(r.id)).map((r) => ({ handle: r.id, secret: r.secret!, sentence: { sentence: "", at: 0, len: 0 }, marks: [] as Mark[] }));
-  const cut = found.map((l) => {
-    const at = charged.secrets.get(l)!;
-    return { handle: l.handle, secret: l.secret!, sentence: at.sentence, marks: at.whole ? l.marks : [] };
-  });
-  const marksBefore = held.reduce((sum, r) => sum + r.marksBytes, 0);
-  return {
-    cut: {
-      rows: [...cut, ...orphans],
-      delta: cut.reduce((sum, c) => sum + utf8Bytes(c.sentence.sentence), 0) - stored + [...cut, ...orphans].reduce((sum, r) => sum + utf8Bytes(marksText(r.marks)), 0) - marksBefore,
-    },
-    values: charged.stored,
-    written: charged.written,
-    left: charged.left,
-  };
-}
-
-/** Writes the secrets' sentences `chargeItemsAgain()` gave, those that changed. The page's row lock holds every row since it read them. */
-export async function writeSecretSentences(tx: Queryable, campaignId: string, pageId: string, cut: SecretSentences): Promise<void> {
-  if (cut.rows.length === 0) return;
-  await tx.query(
-    `update page_links l set sentence = v.s, sentence_at = v.a, sentence_len = v.n, sentence_marks = v.m::jsonb
-       from unnest($3::uuid[], $4::uuid[], $5::text[], $6::int[], $7::int[], $8::text[]) as v (id, k, s, a, n, m)
-      where l.campaign_id = $1 and l.source_page_id = $2 and l.id = v.id and l.source_part = 'body' and l.source_secret = v.k and l.detached_at is null
-        and (l.sentence, l.sentence_at, l.sentence_len, l.sentence_marks) is distinct from (v.s, v.a, v.n, v.m::jsonb)`,
-    [campaignId, pageId, cut.rows.map((r) => r.handle), cut.rows.map((r) => r.secret), cut.rows.map((r) => r.sentence.sentence), cut.rows.map((r) => r.sentence.at), cut.rows.map((r) => r.sentence.len), cut.rows.map((r) => JSON.stringify(r.marks))],
   );
 }

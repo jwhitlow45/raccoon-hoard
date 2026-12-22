@@ -4,16 +4,17 @@ import { describe, test } from "node:test";
 import fc from "fast-check";
 import { runSettings } from "#core/testing/property.ts";
 import { checkBody } from "#shared/editor/check.ts";
-import { SENTENCE_MAX, SENTENCES_MAX_BYTES } from "#shared/pages.ts";
-import { bodySentences, chargeSentences, cutAround, fieldSentences, segmentSentences, utf8Bytes, type Segment } from "./sentences.ts";
+import { SENTENCE_MAX, SENTENCE_MAX_BYTES } from "#shared/pages.ts";
+import { bodySentences, cutAround, fieldSentences, segmentSentences, utf8Bytes, type Segment } from "./sentences.ts";
 
 /**
  * Each link's sentence for Linked from (docs/design/m3-pages.md, section
  * 5.7, and section 12's Sentences row): one segmentation per block, the
- * joins under 80 code points, the cut to 300 around the link, the 128 KiB
- * budget charged with every fallback and every field link, the bodies
- * astra and sol built past it, and a 256 KiB body with 500 links in one
- * paragraph inside a time bound.
+ * joins under 80 code points, the cut around the link to 300 code points
+ * and 256 bytes, a cut sentence with no marks, every sentence its own
+ * block's alone, the bodies astra and sol built past the old 128 KiB
+ * allowance kept within it by the bound on each row, and a 256 KiB body
+ * with 500 links in one paragraph inside a time bound.
  */
 
 const { seed, runs } = runSettings(process.env);
@@ -77,23 +78,50 @@ describe("sentences", () => {
     assert.equal(marked(spaced), "  Mira  ");
   });
 
-  test("a sentence past 300 code points is cut around its link with an ellipsis at each cut end, counting code points, never halving a pair", () => {
+  test("a sentence past 256 bytes is cut around its link with an ellipsis of 3 bytes at each cut end, counting bytes and code points, never halving a pair", () => {
     const astral = "\u{1D400}";
     const long = astral.repeat(400) + "LINK" + "y".repeat(400);
     const cut = cutAround(long, 0, long.length, astral.length * 400, astral.length * 400 + 4);
-    assert.equal([...cut.sentence].length, SENTENCE_MAX);
+    assert.equal(utf8Bytes(cut.sentence), SENTENCE_MAX_BYTES, "four-byte characters before, one-byte ones after, by turns, to the byte");
     assert.ok(cut.sentence.startsWith("…") && cut.sentence.endsWith("…"));
     assert.equal(marked(cut), "LINK");
     assert.ok(cut.sentence.isWellFormed());
     const atStart = cutAround(long, 0, long.length, 0, astral.length);
     assert.ok(!atStart.sentence.startsWith("…") && atStart.sentence.endsWith("…"));
-    assert.equal([...atStart.sentence].length, SENTENCE_MAX);
+    assert.ok(utf8Bytes(atStart.sentence) <= SENTENCE_MAX_BYTES && utf8Bytes(atStart.sentence) > SENTENCE_MAX_BYTES - 4);
+    assert.ok(atStart.sentence.isWellFormed());
+    // Plain text past 256 bytes but within 300 code points is cut too, the bytes deciding.
+    const plain = `${"a".repeat(140)}LINK${"b".repeat(140)}`;
+    const bytesCut = cutAround(plain, 0, plain.length, 140, 144);
+    assert.equal(utf8Bytes(bytesCut.sentence), SENTENCE_MAX_BYTES);
+    assert.equal([...bytesCut.sentence].length, SENTENCE_MAX_BYTES - 4, "each ellipsis is one code point and three bytes");
+    assert.equal(marked(bytesCut), "LINK");
+    // Text of three-byte characters keeps about 85 of them.
+    const cjk = "東".repeat(200) + "京";
+    const cjkCut = cutAround(cjk, 0, cjk.length, 200, 201);
+    assert.ok(utf8Bytes(cjkCut.sentence) <= SENTENCE_MAX_BYTES && [...cjkCut.sentence].length === 85, cjkCut.sentence);
+    assert.equal(marked(cjkCut), "京");
     // A link longer than a sentence keeps its start.
     const words = "w".repeat(500);
     const longLink = cutAround(`a ${words} b`, 0, words.length + 4, 2, 2 + words.length);
-    assert.equal([...longLink.sentence].length, SENTENCE_MAX);
+    assert.equal(utf8Bytes(longLink.sentence), SENTENCE_MAX_BYTES);
     assert.equal(longLink.at, 1);
-    assert.equal(marked(longLink), "w".repeat(SENTENCE_MAX - 2));
+    assert.equal(marked(longLink), "w".repeat(SENTENCE_MAX_BYTES - 6));
+    // A whole sentence of 256 bytes stays whole, with no ellipsis.
+    const exact = `${"a".repeat(126)}LINK${"b".repeat(126)}`;
+    assert.deepEqual(cutAround(exact, 0, exact.length, 126, 130), { sentence: exact, at: 126, len: 4 });
+  });
+
+  test("a whole sentence keeps the marks of the other mentions it holds, and a cut one keeps none", () => {
+    const [own, other] = [randomUUID(), randomUUID()];
+    const short = bodySentences(doc(paragraph(text("Mira met "), mention(own, "Corin"), text(" and "), mention(other, "Bree"), text(" at the docks."))));
+    assert.deepEqual(short[0]!.marks, [[other, 19, 4]]);
+    const long = bodySentences(doc(paragraph(text("Mira met "), mention(own, "Corin"), text(" and "), mention(other, "Bree"), text(` at the docks${", by the water".repeat(20)}.`))));
+    assert.ok(utf8Bytes(long[0]!.full.sentence) <= SENTENCE_MAX_BYTES && long[0]!.full.sentence.endsWith("…"));
+    assert.deepEqual(long[0]!.marks, [], "a cut sentence keeps none, though Bree's name stands whole in it");
+    const [whole, cutField] = [fieldSentences("Factions", ["The Gilded Hand", "The Tide"], [own, other]), fieldSentences("Factions", ["The Gilded Hand", "x".repeat(250)], [own, other])];
+    assert.deepEqual(whole[0]!.marks, [[other, 27, 8]]);
+    assert.deepEqual(cutField[0]!.marks, []);
   });
 
   test("a pages field's sentence is its label and titles, each row marking its own title", () => {
@@ -102,30 +130,12 @@ describe("sentences", () => {
     assert.equal(marked(b!.full), "The Tide");
     const many = fieldSentences("Leaders", Array.from({ length: 5 }, (_, i) => `${"x".repeat(79)}${i}`));
     for (const [i, s] of many.entries()) {
-      assert.ok([...s.full.sentence].length <= SENTENCE_MAX);
+      assert.ok([...s.full.sentence].length <= SENTENCE_MAX && utf8Bytes(s.full.sentence) <= SENTENCE_MAX_BYTES);
       assert.equal(marked(s.full), `${"x".repeat(79)}${i}`);
     }
   });
 
-  test("the budget keeps whole sentences while they fit, then a link's own words as far as they fit, then empty sentences, charging each", () => {
-    const links = [
-      { words: "Mira", full: { sentence: "Mira met Corin.", at: 0, len: 4 } },
-      { words: "Corin Vell", full: { sentence: "Then Corin Vell left the docks.", at: 5, len: 10 } },
-      { words: "  Saltmere  ", full: { sentence: "At Saltmere.", at: 3, len: 8 } },
-      { words: "Tide", full: { sentence: "The Tide.", at: 4, len: 4 } },
-    ];
-    const room = utf8Bytes("Mira met Corin.") + utf8Bytes("Corin Vell") + 5;
-    const { sentences, left } = chargeSentences(links, room);
-    assert.deepEqual(sentences, [links[0]!.full, { sentence: "Corin Vell", at: 0, len: 10 }, { sentence: "Saltm", at: 0, len: 5 }, { sentence: "", at: 0, len: 0 }]);
-    assert.equal(left, 0);
-    const bytes = sentences.reduce((n, s) => n + utf8Bytes(s.sentence), 0);
-    assert.equal(bytes, room, "every stored sentence, the fallbacks included, is charged");
-    // A four-byte character never splits.
-    assert.deepEqual(chargeSentences([{ words: "\u{1D400}\u{1D400}", full: { sentence: "x".repeat(100), at: 0, len: 1 } }], 7).sentences, [{ sentence: "\u{1D400}", at: 0, len: 2 }]);
-    assert.deepEqual(chargeSentences(links, -5).sentences.map((s) => s.sentence), ["", "", "", ""], "nothing left, nothing stored");
-  });
-
-  test("astra's 500 mentions of 80 four-byte characters and sol's 500 page links of 300 characters stay within 128 KiB", () => {
+  test("astra's 500 mentions of 80 four-byte characters and sol's 500 page links of 300 characters stay within 128 KiB, each row within its own 256 bytes", () => {
     const astra = doc(...Array.from({ length: 500 }, (_, i) => paragraph(text(`${i} `), mention(randomUUID(), "\u{1D400}".repeat(80)))));
     const sol = doc(paragraph(...Array.from({ length: 500 }, (_, i) => text(`${String(i).padStart(3, "0")}${"l".repeat(297)}`, pageLink(randomUUID())))));
     for (const [name, body] of [
@@ -135,11 +145,10 @@ describe("sentences", () => {
       assert.ok(checkBody(body).ok, `${name}'s body is one the check takes`);
       const links = bodySentences(body);
       assert.equal(links.length, 500);
-      const { sentences } = chargeSentences(links, SENTENCES_MAX_BYTES);
-      const bytes = sentences.reduce((n, s) => n + utf8Bytes(s.sentence), 0);
-      assert.ok(bytes <= SENTENCES_MAX_BYTES, `${name}: ${bytes} bytes`);
-      assert.ok(bytes > SENTENCES_MAX_BYTES - 2_000, `${name} uses the budget it has`);
-      assert.equal(sentences.at(-1)?.sentence, "", `${name}'s last links get empty sentences`);
+      for (const l of links) assert.ok(utf8Bytes(l.full.sentence) <= SENTENCE_MAX_BYTES, `${name}: ${utf8Bytes(l.full.sentence)} bytes`);
+      const bytes = links.reduce((n, l) => n + utf8Bytes(l.full.sentence), 0);
+      assert.ok(bytes <= 128 * 1024, `${name}: ${bytes} bytes`);
+      assert.ok(links.every((l) => marked(l.full).length > 0), `${name}: every link keeps its own words, the last ones too`);
     }
   });
 
@@ -151,13 +160,12 @@ describe("sentences", () => {
     assert.ok(checked.ok && checked.bytes > 250_000 && checked.bytes <= 262_144, `about 256 KiB: ${checked.ok ? checked.bytes : JSON.stringify(checked)}`);
     const started = performance.now();
     const links = bodySentences(checked.doc);
-    chargeSentences(links, SENTENCES_MAX_BYTES);
     const took = performance.now() - started;
     assert.equal(links.length, 500);
     assert.ok(took < 1_000, `took ${took.toFixed(1)} ms`);
   });
 
-  test("every sentence is well formed, at most 300 code points, and marks a link's words or their start", () => {
+  test("every sentence is well formed, at most 300 code points and 256 bytes, marks a link's words or their start, keeps marks only whole, and is its own block's alone", () => {
     const piece = fc.oneof(fc.constantFrom("Mira. ", "Dr. ", "a ", "\u{1D400}", "!", "   ", "Vel? ", "東京。"), fc.string({ maxLength: 40, unit: "grapheme" }));
     const inline = fc.array(
       fc.oneof(
@@ -168,19 +176,30 @@ describe("sentences", () => {
       { maxLength: 30 },
     );
     fc.assert(
-      fc.property(fc.array(inline, { minLength: 1, maxLength: 4 }), fc.nat({ max: 3_000 }), (blocks, room) => {
+      fc.property(fc.array(inline, { minLength: 1, maxLength: 4 }), (blocks) => {
         const body = doc(...blocks.map((b) => paragraph(...b)));
         const links = bodySentences(body);
+        const handles = links.map((l) => l.handle);
         for (const link of links) {
           const s = link.full;
           assert.ok(s.sentence.isWellFormed());
           assert.ok([...s.sentence].length <= SENTENCE_MAX);
+          assert.ok(utf8Bytes(s.sentence) <= SENTENCE_MAX_BYTES);
           assert.ok(s.at >= 0 && s.len >= 0 && s.at + s.len <= s.sentence.length);
           assert.ok(link.words.startsWith(marked(s)), "the marked words are the link's, or their start");
+          if (s.sentence.startsWith("…") || s.sentence.endsWith("…")) assert.deepEqual(link.marks, [], "a cut sentence keeps no marks");
         }
-        const charged = chargeSentences(links, room);
-        assert.ok(charged.sentences.reduce((n, s) => n + utf8Bytes(s.sentence), 0) <= room);
-        for (const s of charged.sentences) assert.ok(s.sentence.isWellFormed() && s.at + s.len <= s.sentence.length);
+        // A link's sentence and marks are its own block's alone: the same with every other block gone.
+        blocks.forEach((b, i) => {
+          for (const alone of bodySentences(doc(paragraph(...b)))) {
+            if (handles.indexOf(alone.handle) !== handles.lastIndexOf(alone.handle)) continue;
+            const inBody = links.find((l) => l.handle === alone.handle);
+            if (inBody === undefined) continue;
+            const firstBlock = blocks.findIndex((other) => bodySentences(doc(paragraph(...other))).some((l) => l.handle === alone.handle));
+            if (firstBlock !== i) continue;
+            assert.deepEqual([inBody.full, inBody.marks], [alone.full, alone.marks]);
+          }
+        });
       }),
       { seed, numRuns: runs ?? 300 },
     );

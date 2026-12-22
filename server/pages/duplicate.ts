@@ -3,7 +3,7 @@ import type { FastifyBaseLogger } from "fastify";
 import { CAMPAIGN_NAME_MAX } from "#shared/campaigns.ts";
 import type { BodyJson } from "#shared/editor/check.ts";
 import { linkBlocks } from "#shared/editor/handles.ts";
-import { nameKeys, pageTitle, SENTENCES_MAX_BYTES, type MadeAudience } from "#shared/pages.ts";
+import { nameKeys, pageTitle, type MadeAudience } from "#shared/pages.ts";
 import { fieldOf, PAGE_TYPES } from "#shared/pageTypes.ts";
 import { enforceNamed, HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
@@ -13,7 +13,7 @@ import { documentSentences, LinksMoved } from "./links.ts";
 import { checkCap, DAY, insertNewPage, lockCap, newPagesKey, storeBytes, type PageDeps } from "./pages.ts";
 import { copySource, linkKey, WRITES_BY_ROLE, type PageCopySource } from "./project.ts";
 import { buildAnchors, checkState, documentSources, insertSecrets } from "./secrets.ts";
-import { chargeSentences, fieldSentences, type Mark, type Sentence } from "./sentences.ts";
+import { fieldSentences, type Mark, type Sentence } from "./sentences.ts";
 import { lockWriter, refusedWrite, writerRole } from "./writer.ts";
 
 /*
@@ -118,14 +118,10 @@ export type PageCopy = { body: unknown; fields: Array<{ key: string; value: unkn
  * fields' apart, so a body handle that was a field's dead link in the
  * source stays a body link with a dead row of its own. A row keeps the
  * source row's target when the copier reads it, else none (`copySource()`).
- * The sentences are what a save of the copy would store: the pages
- * fields' page-wide values first, in the type's order, then the public
- * body's in document order, then the secrets', then the pages fields'
- * values only the DMs read, in the type's order, charged against the
- * page's 128 KiB (docs/design/m3-pages.md, section 5.7, M4C3-OPUS-11),
- * which is a save's order by rank, since every item of a copy is only you
- * (`chargeItemSentences()`), so the copy's first save rewrites none of
- * them. Each secret gets a new ID, and its links are rows
+ * The sentences are what a save or a field write of the copy would store,
+ * each row's from its own source alone (docs/design/m3-pages.md, section
+ * 5.7), so the copy's first save rewrites none of them. Each secret gets
+ * a new ID, and its links are rows
  * of that secret, a handle the public body also holds staying the public
  * body's, as a save keeps them (`documentSentences()`,
  * docs/design/m4-audiences.md, section 5.9).
@@ -134,29 +130,24 @@ export function buildCopy(source: Omit<PageCopySource, "title" | "images" | "cov
   const targetOf = (part: string, old: string) => source.targets.get(linkKey(part, old)) ?? null;
   const labelOf = (part: string, old: string) => source.labels?.get(linkKey(part, old)) ?? null;
   const links: CopiedLink[] = [];
-  let left = SENTENCES_MAX_BYTES;
   const order = PAGE_TYPES[source.type].fields.map((f) => f.key);
   // Each value only some read takes a new ID, which its pages field's rows carry, so they read under its audience
   // alone, as the source's do (M4C3-OPUS-9).
   const truths: CopiedTruth[] = (source.truths ?? []).map((t) => ({ id: fresh(), part: t.part, value: t.value, keys: t.keys }));
-  /** A pages field's list with a new handle for each entry, and a row for each, charged in order. `value` names the copy's value only the DMs read that holds them. */
+  /** A pages field's list with a new handle for each entry, and a row for each. `value` names the copy's value only the DMs read that holds them. */
   const renewEntries = (key: string, list: unknown, value: string | null): unknown => {
     const field = fieldOf(source.type, key);
     if (field?.kind !== "pages" || !Array.isArray(list)) return list;
     const entries = (list as unknown[]).map((entry) => (isPlain(entry) && typeof entry.link === "string" ? { old: entry.link, link: fresh(), text: typeof entry.text === "string" ? entry.text : "" } : null));
     const kept = entries.flatMap((e) => (e === null ? [] : [e]));
     const found = fieldSentences(field.label, kept.map((e) => e.text), kept.map((e) => e.link));
-    const charged = chargeSentences(found, left);
-    left = charged.left;
-    kept.forEach((e, i) =>
-      links.push({ part: key, handle: e.link, target: targetOf(key, e.old), sentence: charged.sentences[i]!, marks: charged.whole[i] ? found[i]!.marks : [], secret: null, label: labelOf(key, e.old), value }),
-    );
+    kept.forEach((e, i) => links.push({ part: key, handle: e.link, target: targetOf(key, e.old), sentence: found[i]!.full, marks: found[i]!.marks, secret: null, label: labelOf(key, e.old), value }));
     return (list as unknown[]).map((entry, i) => {
       const e = entries[i];
       return e ? { ...(entry as Record<string, unknown>), link: e.link } : entry;
     });
   };
-  // The page-wide values in the type's order, as a save charges them. The values only the DMs read come after the body.
+  // The page-wide values in the type's order. The values only the DMs read come after the body.
   const byOrder = [...source.fields].sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
   const fields: PageCopy["fields"] = byOrder.filter((f) => !order.includes(f.key));
   for (const key of order) {
@@ -190,9 +181,7 @@ export function buildCopy(source: Omit<PageCopySource, "title" | "images" | "cov
   const body = relabelDoc(renewedBody, labels).doc;
   const secrets = renewedSecrets.map((s) => ({ ...s, body: relabelDoc(s.body, labels).doc }));
   const found = documentSentences(documentSources(body as BodyJson, secrets));
-  const charged = chargeSentences(found, left);
-  left = charged.left;
-  const sentences = new Map(found.map((l, i) => [l.handle, { sentence: charged.sentences[i]!, marks: charged.whole[i] ? l.marks : [], secret: l.secret }]));
+  const sentences = new Map(found.map((l) => [l.handle, { sentence: l.full, marks: l.marks, secret: l.secret }]));
   for (const key of order) {
     const t = truths.find((x) => x.part === key);
     if (t !== undefined) t.value = renewEntries(key, t.value, t.id);

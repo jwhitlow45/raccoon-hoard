@@ -1,12 +1,11 @@
 import { bodyHandles, linkBlocks } from "#shared/editor/handles.ts";
-import { DETACHED_MAX, SENTENCES_MAX_BYTES } from "#shared/pages.ts";
-import { PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
-import { DMS_RANK, NO_RANKS, type ChargeRanks } from "../audiences/ranks.ts";
+import { DETACHED_MAX } from "#shared/pages.ts";
+import { DMS_RANK, type ChargeRanks } from "../audiences/ranks.ts";
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
 import { newLabel } from "./labels.ts";
 import { labelTargets } from "./project.ts";
-import { bodySentences, chargeSentences, fieldSentences, marksText, utf8Bytes, type BodyLink, type Mark, type Sentence } from "./sentences.ts";
+import { bodySentences, marksText, utf8Bytes, type BodyLink, type Mark, type Sentence } from "./sentences.ts";
 
 /*
  * Syncing a page's link rows with its saved body (docs/design/m3-pages.md,
@@ -123,8 +122,6 @@ export type LinkPlan = {
   bytes: number;
   /** The secrets `deleted` names, whose rows go with them once the links are applied, so the cap on detached rows leaves theirs out. */
   removed: string[];
-  /** The sentences of the rows of the pages fields' values only some read, charged among the secrets' by rank (`chargeItemSentences()`). */
-  narrow: NarrowSentences;
 };
 
 /** The page's link rows, every part's and every secret's, attached or not. */
@@ -208,9 +205,10 @@ export async function planLabels(tx: Queryable, campaignId: string, rows: readon
  * again, one whose row is a field's is a dead link in the body, and one
  * with no row is a new link when `newLinks` names its target, else a dead
  * one. A `newLinks` entry for a handle that has a row, or that the body
- * does not hold, is ignored. Each attached link's sentence is charged
- * after the page-wide fields' sentences, in document order. The rows the
- * body dropped detach, and the oldest detached past 500 go.
+ * does not hold, is ignored. Each attached link keeps its own sentence,
+ * cut to its own bounds and never for another row's text
+ * (`bodySentences()`). The rows the body dropped detach, and the oldest
+ * detached past 500 go.
  *
  * In a DM's document the sources are the public body and each secret of
  * the state the save leaves, a kept secret with its stored body. A
@@ -218,21 +216,17 @@ export async function planLabels(tx: Queryable, campaignId: string, rows: readon
  * otherwise the secret with the widest audience that does, the first in
  * the document of one rank, as a handle twice in a body takes its first
  * place (`documentSentences()`), so a handle copied into a secret never
- * hides a link a wider audience reads. The public body's sentences are
- * charged first, then each item's by its audience's rank, the secrets'
- * and the pages fields' values only some read together
- * (`chargeItemSentences()`), so no sentence is cut for text its reader
- * cannot read (M4C2-SEC-02, M4C3-OPUS-11). A kept secret's handle with no
+ * hides a link a wider audience reads. A kept secret's handle with no
  * row is dead, since the document sent does not hold it, but for one the
  * save renewed (`sharedWithKept()`), which `held.renewed` links to the
  * page its old row did. A row of a secret `deleted` names that no source
  * holds goes with that secret.
  *
- * `given` passes the rows the save already read, the labels
- * `planLabels()` gave, which each new mention's row stores, and the
- * items' ranks, which order the values only some read among the secrets
- * (`chargeItemSentences()`), and every sentence kept whole keeps the
- * marks of the other mentions it holds.
+ * `given` passes the rows the save already read and the labels
+ * `planLabels()` gave, which each new mention's row stores, and every
+ * whole sentence keeps the marks of the other mentions it holds. The rows
+ * of the pages fields' values are their writes' own, and a save leaves
+ * them as they are.
  */
 export async function planLinks(
   tx: Queryable,
@@ -241,46 +235,28 @@ export async function planLinks(
   sources: readonly LinkSource[],
   newLinks: Readonly<Record<string, string>>,
   held: HeldSecrets = NO_SECRETS,
-  given: { rows: readonly Row[]; labels: ReadonlyMap<string, string>; ranks?: ChargeRanks } | null = null,
+  given: { rows: readonly Row[]; labels: ReadonlyMap<string, string> } | null = null,
 ): Promise<LinkPlan> {
   const rows = given?.rows ?? (await linkRowsOf(tx, campaignId, pageId));
   const byHandle = new Map(rows.map((r) => [r.id, r]));
   const fields = rows.filter((r) => r.part !== "body");
   const links = documentSentences(sources);
   const inBody = new Set(links.map((l) => l.handle));
-  const live: Array<{ handle: string; words: string; full: Sentence; marks: Mark[]; secret: string | null; kind: "keep" | "reattach" | "insert"; target?: string; label: string | null }> = [];
+  const plan: LinkPlan = { keep: [], reattach: [], insert: [], detach: [], bytes: 0, removed: [...held.removed] };
   for (const link of links) {
     const row = byHandle.get(link.handle);
+    const attached = { handle: link.handle, sentence: link.full, marks: link.marks, secret: link.secret };
     if (row === undefined) {
       const sent = link.secret === null || !held.kept.has(link.secret);
       const target = held.renewed?.get(link.handle) ?? (sent && Object.hasOwn(newLinks, link.handle) ? newLinks[link.handle] : undefined);
       // A mention's new row stores its label, and a page link's none. No handle is both (`MIXED_HANDLE`, M4C3-ASTRA-11).
       const label = link.kind === "mention" ? (given?.labels.get(link.handle) ?? null) : null;
-      if (target !== undefined) live.push({ ...link, kind: "insert", target: target.toLowerCase(), label });
+      if (target !== undefined) plan.insert.push({ ...attached, target: target.toLowerCase(), label });
       continue;
     }
     if (row.part !== "body") continue;
-    live.push({ ...link, kind: row.detachedAt === null ? "keep" : "reattach", label: null });
+    plan[row.detachedAt === null ? "keep" : "reattach"].push({ ...attached, label: null });
   }
-  // The page-wide sentences first, the fields' as stored and the public body's, then each item's by its audience's
-  // rank, widest first, the secrets' and the pages fields' values only some read together, so whether a sentence a
-  // reader reads is cut never turns on text they cannot read (M4C2-SEC-02, M4C3-OPUS-11, server/audiences/ranks.ts).
-  const fieldBytes = fields.reduce((sum, r) => sum + (r.value === null ? r.sentenceBytes : 0), 0);
-  const open = live.filter((l) => l.secret === null);
-  const opened = chargeSentences(open, SENTENCES_MAX_BYTES - fieldBytes);
-  const rankOf = new Map(sources.flatMap((s) => (s.secret === null ? [] : [[s.secret, s.rank ?? DMS_RANK] as const])));
-  const items = await chargeItemSentences(tx, campaignId, pageId, opened.left, bySecret(live).map(([id, links]) => ({ rank: rankOf.get(id) ?? DMS_RANK, kind: 0, links })), rows, given?.ranks ?? NO_RANKS);
-  const plan: LinkPlan = { keep: [], reattach: [], insert: [], detach: [], bytes: 0, removed: [...held.removed], narrow: items.stored };
-  const openAt = new Map(open.map((l, i) => [l, i]));
-  live.forEach((link) => {
-    const at = openAt.get(link);
-    const charged = at === undefined ? items.secrets.get(link)! : { sentence: opened.sentences[at]!, whole: opened.whole[at]! };
-    const sentence = charged.sentence;
-    // A sentence cut to its own words holds no other mention.
-    const marks = charged.whole ? link.marks : [];
-    if (link.kind === "insert") plan.insert.push({ handle: link.handle, sentence, marks, secret: link.secret, target: link.target!, label: link.label });
-    else plan[link.kind].push({ handle: link.handle, sentence, marks, secret: link.secret, label: null });
-  });
   const goes = (r: Row) => r.secret !== null && held.removed.has(r.secret);
   plan.detach = rows.filter((r) => r.part === "body" && r.detachedAt === null && !inBody.has(r.id) && !goes(r)).map((r) => r.id);
   const reattached = new Set(plan.reattach.map((l) => l.handle));
@@ -298,126 +274,9 @@ export async function planLinks(
   const labelOf = (l: Attached) => (l.label !== null ? utf8Bytes(l.label) : (byHandle.get(l.handle)?.labelBytes ?? 0));
   plan.bytes =
     fields.reduce((sum, r) => sum + r.sentenceBytes + LINK_ROW_BYTES + r.labelBytes + r.marksBytes, 0) +
-    items.stored.delta +
     attached.reduce((sum, l) => sum + utf8Bytes(l.sentence.sentence) + LINK_ROW_BYTES + utf8Bytes(marksText(l.marks)) + labelOf(l), 0) +
     kept.reduce((sum, r) => sum + r.sentenceBytes + LINK_ROW_BYTES + r.labelBytes, 0);
   return plan;
-}
-
-/** The sentences of the rows of a page's pages fields' values only some read, by handle, and how many bytes their sentences and marks change by. */
-export type NarrowSentences = { rows: Array<{ handle: string; sentence: Sentence; marks: Mark[] }>; delta: number };
-
-/** A row of a pages field's value only some read, as `chargeItemSentences()` reads it. */
-export type NarrowRow = Pick<LinkRow, "id" | "part" | "value" | "detachedAt" | "sentenceBytes" | "marksBytes">;
-
-/** A value's link as `chargeItemSentences()` charges it: a stored row's by its handle, or an entry a write sets, which has no row yet, by its key. */
-type ValueLink = { handle: string | null; key: string; words: string; full: Sentence; marks: Mark[] };
-
-/**
- * The link sentences of a page's items, its secrets' and its pages
- * fields' values only some read (docs/design/m4-audiences.md, sections 5.9
- * and 5.10), charged after every page-wide sentence against `left`, what
- * the page's 128 KiB holds once those are charged, by their audiences'
- * ranks, widest first, a secret's before a value's of one rank
- * (`byRank()`, server/audiences/ranks.ts). So no reader's sentence is cut
- * for text they cannot read, a value only the DMs read is the first cut,
- * and each takes its room back when a wider one frees it (M4C2-SEC-02,
- * M4C3-OPUS-11, milestone 4c's commit 4). `secrets` holds each secret's
- * links as the caller found them, with its rank. The values' are read
- * here, in the type's field order, each sentence the one a write of the
- * value would store, from its stored entries, and a row its value does not
- * hold is emptied, as the next write of the value would delete it.
- * `written` holds the sentences of the values a properties write sets, by
- * key, charged in their key's place at their stored value's rank, the
- * DMs' alone for a new one, whose stored rows the write replaces. `rows`
- * are the page's link rows, of which only those of a value count here.
- * Answers each secret link's sentence by the link passed, the values'
- * rows' sentences and how many bytes they change by, the written values'
- * sentences by key, what is left, and whether any sentence was cut.
- */
-export async function chargeItemSentences<S extends { words: string; full: Sentence }>(
-  tx: Queryable,
-  campaignId: string,
-  pageId: string,
-  left: number,
-  secrets: ReadonlyArray<RankedLinks<S>>,
-  rows: readonly NarrowRow[],
-  ranks: ChargeRanks,
-  written: ReadonlyMap<string, ReadonlyArray<{ words: string; full: Sentence; marks: Mark[] }>> = new Map(),
-): Promise<{ secrets: Map<S, { sentence: Sentence; whole: boolean }>; stored: NarrowSentences; written: Map<string, { sentences: Sentence[]; whole: boolean[] }>; left: number; cut: boolean }> {
-  const narrow = rows.filter((r) => r.value !== null && r.detachedAt === null && !written.has(r.part));
-  const values: Array<RankedLinks<ValueLink>> = [];
-  if (narrow.length > 0 || written.size > 0) {
-    const ids = [...new Set(narrow.map((r) => r.value!))];
-    const { rows: stored } = await tx.query<{ type: PageType; id: string | null; part: string | null; value: unknown }>(
-      `select p.type, v.id, v.part, v.value from pages p left join page_true_values v on v.campaign_id = p.campaign_id and v.page_id = p.id and v.id = any($3::uuid[])
-        where p.campaign_id = $1 and p.id = $2`,
-      [campaignId, pageId, ids],
-    );
-    const type = stored[0]?.type;
-    const byId = new Map(narrow.map((r) => [r.id, r]));
-    for (const field of type === undefined ? [] : PAGE_TYPES[type].fields) {
-      if (field.kind !== "pages") continue;
-      const sent = written.get(field.key);
-      if (sent !== undefined) {
-        values.push({ rank: ranks.parts.get(field.key) ?? DMS_RANK, kind: 1, links: sent.map((s) => ({ handle: null, key: field.key, ...s })) });
-        continue;
-      }
-      const value = stored.find((v) => v.part === field.key && v.id !== null);
-      if (value === undefined || !Array.isArray(value.value)) continue;
-      const listed = value.value.filter((e): e is { link: string; text: string } => typeof e?.link === "string" && typeof e?.text === "string");
-      const handles = listed.map((e) => e.link);
-      const links = fieldSentences(field.label, listed.map((e) => e.text), handles).flatMap((sentence, i) => {
-        const row = byId.get(handles[i]!);
-        return row?.part === field.key && row.value === value.id ? [{ handle: row.id, key: field.key, ...sentence }] : [];
-      });
-      values.push({ rank: ranks.values.get(value.id!) ?? DMS_RANK, kind: 1, links });
-    }
-  }
-  type Charged = { secret: S } | { value: ValueLink };
-  const ordered = byRank<Charged>([
-    ...secrets.map((i) => ({ rank: i.rank, kind: i.kind, links: i.links.map((secret): Charged => ({ secret })) })),
-    ...values.map((i) => ({ rank: i.rank, kind: i.kind, links: i.links.map((value): Charged => ({ value })) })),
-  ]);
-  const charged = chargeSentences(
-    ordered.map((o) => ("secret" in o ? o.secret : o.value)),
-    left,
-  );
-  const out = { secrets: new Map<S, { sentence: Sentence; whole: boolean }>(), written: new Map<string, { sentences: Sentence[]; whole: boolean[] }>() };
-  const kept: NarrowSentences["rows"] = [];
-  ordered.forEach((o, i) => {
-    const sentence = charged.sentences[i]!;
-    const whole = charged.whole[i]!;
-    if ("secret" in o) {
-      out.secrets.set(o.secret, { sentence, whole });
-      return;
-    }
-    if (o.value.handle !== null) {
-      kept.push({ handle: o.value.handle, sentence, marks: whole ? o.value.marks : [] });
-      return;
-    }
-    const at = out.written.get(o.value.key) ?? { sentences: [], whole: [] };
-    at.sentences.push(sentence);
-    at.whole.push(whole);
-    out.written.set(o.value.key, at);
-  });
-  const met = new Set(kept.map((r) => r.handle));
-  for (const r of narrow) if (!met.has(r.id)) kept.push({ handle: r.id, sentence: { sentence: "", at: 0, len: 0 }, marks: [] });
-  const before = narrow.reduce((sum, r) => sum + r.sentenceBytes + r.marksBytes, 0);
-  const after = kept.reduce((sum, r) => sum + utf8Bytes(r.sentence.sentence) + utf8Bytes(marksText(r.marks)), 0);
-  return { secrets: out.secrets, stored: { rows: kept, delta: after - before }, written: out.written, left: charged.left, cut: charged.whole.some((w) => !w) };
-}
-
-/** Writes the sentences `chargeItemSentences()` gave the values' stored rows, those that changed. The page's row lock holds every row since they were read. */
-export async function writeNarrowSentences(tx: Queryable, campaignId: string, pageId: string, cut: NarrowSentences): Promise<void> {
-  if (cut.rows.length === 0) return;
-  await tx.query(
-    `update page_links l set sentence = v.s, sentence_at = v.a, sentence_len = v.n, sentence_marks = v.m::jsonb
-       from unnest($3::uuid[], $4::text[], $5::int[], $6::int[], $7::text[]) as v (id, s, a, n, m)
-      where l.campaign_id = $1 and l.source_page_id = $2 and l.id = v.id and l.source_value is not null and l.detached_at is null
-        and (l.sentence, l.sentence_at, l.sentence_len, l.sentence_marks) is distinct from (v.s, v.a, v.n, v.m::jsonb)`,
-    [campaignId, pageId, cut.rows.map((r) => r.handle), cut.rows.map((r) => r.sentence.sentence), cut.rows.map((r) => r.sentence.at), cut.rows.map((r) => r.sentence.len), cut.rows.map((r) => JSON.stringify(r.marks))],
-  );
 }
 
 /**
@@ -432,8 +291,7 @@ export async function writeNarrowSentences(tx: Queryable, campaignId: string, pa
  * milestone 4c's commit 2). The secrets come by their audience's rank,
  * widest first, each rank in document order (server/audiences/ranks.ts,
  * milestone 4c's commit 4), so a handle a party secret and one for Bree
- * hold is the party's, which Bree reads too. This order is also the order
- * a page's sentences are charged in, after its fields'.
+ * hold is the party's, which Bree reads too.
  */
 export function documentSentences(sources: readonly LinkSource[]): Array<BodyLink & { secret: string | null }> {
   const seen = new Set<string>();
@@ -442,33 +300,6 @@ export function documentSentences(sources: readonly LinkSource[]): Array<BodyLin
   const secrets = sources.filter((s) => s.secret !== null).sort((a, b) => (rankOf(a) < rankOf(b) ? -1 : rankOf(a) > rankOf(b) ? 1 : 0));
   const publicFirst = [...sources.filter((s) => s.secret === null), ...secrets];
   return publicFirst.flatMap((source) => bodySentences(source.doc, undefined, seen).map((link) => ({ ...link, secret: source.secret })));
-}
-
-/** Links grouped by the secret that holds them, in the order each secret's first link comes, the public body's left out. */
-export function bySecret<T extends { secret: string | null }>(links: readonly T[]): Array<[string, T[]]> {
-  const out = new Map<string, T[]>();
-  for (const l of links) {
-    if (l.secret === null) continue;
-    const list = out.get(l.secret);
-    if (list === undefined) out.set(l.secret, [l]);
-    else list.push(l);
-  }
-  return [...out];
-}
-
-/** One item's links among a page's items: its rank by audience (server/audiences/ranks.ts), and a secret's, 0, or a true value's, 1. */
-export type RankedLinks<T> = { rank: string; kind: 0 | 1; links: T[] };
-
-/**
- * The items' links in the order a page's 128 KiB charges them, after its
- * page-wide sentences: widest audience first, and of one rank a secret's
- * before a value's, each kind keeping the order it came in, the
- * document's for secrets and the type's for values, as a stable sort
- * leaves it. A value only the DMs read is cut first, as commit 3's review
- * had it (M4C3-OPUS-11).
- */
-export function byRank<T>(items: ReadonlyArray<RankedLinks<T>>): T[] {
-  return [...items].sort((a, b) => (a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : a.kind - b.kind)).flatMap((i) => i.links);
 }
 
 /** Sources with each secret's rank by its stored audience, a secret the page does not store yet being the DMs' alone. */
@@ -549,7 +380,6 @@ function isCode(err: unknown, code: string): boolean {
  * `400 link_refused` with the handles that failed.
  */
 export async function applyLinks(tx: Queryable, campaignId: string, pageId: string, plan: LinkPlan): Promise<void> {
-  await writeNarrowSentences(tx, campaignId, pageId, plan.narrow);
   if (plan.reattach.length > 0) {
     const { rowCount } = await tx.query(
       `update page_links l set detached_at = null, sentence = v.s, sentence_at = v.a, sentence_len = v.n, source_secret = v.k, sentence_marks = v.m::jsonb

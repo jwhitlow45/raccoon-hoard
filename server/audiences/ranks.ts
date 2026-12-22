@@ -1,17 +1,15 @@
 import type { Queryable } from "../auth/tx.ts";
 
 /*
- * Where each item of a page stands among its link sentences
- * (docs/design/m4-audiences.md, section 5.12, M4C2-SEC-01, M4C2-SEC-02,
- * M4C3-OPUS-11). A page's sentences share one 128 KiB, charged in order
- * and cut last first, and a handle held twice belongs to the first source
- * that holds it. Page-wide text, the fields' and the public body's, comes
- * first, then each item by its audience, widest first: the party's, then
- * chosen Players' with more readers first and one list's together, then
- * the DMs' alone. A list that holds another's stands before it, so no
- * reader's sentence is cut, and no reader's link is taken, by text they
- * cannot read. Two lists that do not nest, Bree's and Corin's, cannot both
- * stand first: the one with more readers does, else the lower list.
+ * Which secret of a page owns a handle two of them hold
+ * (docs/design/m4-audiences.md, section 5.12, M4C2-SEC-01): the first
+ * source that holds it, the public body's first, then each secret by its
+ * audience, widest first: the party's, then chosen Players' with more
+ * readers first and one list's together, then the DMs' alone, so no
+ * reader's link is taken by a secret they cannot read. Two lists that do
+ * not nest, Bree's and Corin's, cannot both stand first: the one with
+ * more readers does, else the lower list. No sentence is charged by rank:
+ * each is cut by its own length alone (server/pages/sentences.ts).
  *
  * A rank is a string that sorts as the order does, so a caller compares
  * ranks and never reads an audience: only server/audiences/ and the
@@ -21,7 +19,7 @@ import type { Queryable } from "../auth/tx.ts";
 /** The rank of an item only the DMs read, as every new secret and every copied item starts. */
 export const DMS_RANK = "3:999:";
 
-/** Each item's rank on its page: a secret's by its ID, a true value's by its ID and by its part. */
+/** Each item's rank on its page: a secret's by its ID, a true value's by its ID and by its part. Only the secrets' are read. */
 export type ChargeRanks = { secrets: ReadonlyMap<string, string>; values: ReadonlyMap<string, string>; parts: ReadonlyMap<string, string> };
 
 /** No item, for a page with an owner, which holds none. */

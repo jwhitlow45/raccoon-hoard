@@ -436,7 +436,8 @@ You can set them in `.env`, then recreate the containers with
 | `DATABASE_DISK_DIR` | a folder on the disk that holds the database. Unset, the app's own folder, which is right while both share one disk. A folder the server cannot read stops the start |
 
 A page's bytes are its text, its secrets, its fields and its links,
-counted as stored, the copy of its text the server keeps for live editing
+each link's sentence for **Linked from** at most 256 bytes, so about
+128 KiB of sentences a page at most, counted as stored, the copy of its text the server keeps for live editing
 to come on a page that holds or held a secret, close to the text's own
 size again, 64 bytes for each pair of secrets whose order changed and for
 each stamp a deleted secret leaves, one for the DMs and one for each Player

@@ -4,7 +4,7 @@ import { after, before, describe, test } from "node:test";
 import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from "fastify";
 import pg from "pg";
 import type { SaveBodyAnswer } from "#shared/editor/save.ts";
-import { PAGE_SESSION_HEADER, SENTENCES_MAX_BYTES, type LinkedFromAnswer, type MatchRow, type Page, type PagePreview, type PageProperties } from "#shared/pages.ts";
+import { PAGE_SESSION_HEADER, SENTENCE_MAX_BYTES, type LinkedFromAnswer, type MatchRow, type Page, type PagePreview, type PageProperties } from "#shared/pages.ts";
 import { buildApp } from "../app.ts";
 import { SessionStore } from "../auth/sessions.ts";
 import { withTx } from "../auth/tx.ts";
@@ -803,11 +803,11 @@ describe("pages fields", () => {
     assert.deepEqual((await properties(dm, campaign, person.id, { fields: { location: [{ pageId: place.id }] } })).json(), { error: "link_refused", field: "fields.location" });
   });
 
-  test("a field's sentences take what the page's 128 KiB leaves beside its body's, so the page never stores more", async () => {
+  test("a field's sentence is its own, whole beside body rows that hold 128 KiB, and cut only to its own 256 bytes", async () => {
     const { dm, campaign } = await table();
     const person = await made(dm, campaign, "person");
     const place = await made(dm, campaign, "place", "Saltmere Harbor");
-    // Body rows whose sentences leave 12 bytes, seeded as the owner.
+    // Body rows whose sentences hold all but 12 bytes of 128 KiB, seeded as the owner, as no save of milestone 3 could.
     await owner.query(
       `insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len)
        select $1, gen_random_uuid(), $2, 'body', $3, repeat('s', 1024), 0, 1 from generate_series(1, 127) g`,
@@ -820,9 +820,13 @@ describe("pages fields", () => {
     await owner.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [person.id]);
     assert.equal((await properties(dm, campaign, person.id, { fields: { location: [{ pageId: place.id }] } })).statusCode, 200);
     const field = (await linkRows(person.id)).find((r) => r.source_part === "location")!;
-    assert.deepEqual([field.sentence, field.sentence_at, field.sentence_len], ["Saltmere Har", 0, 12]);
-    const { rows } = await owner.query<{ total: number }>("select sum(octet_length(sentence))::int as total from page_links where source_page_id = $1", [person.id]);
-    assert.equal(rows[0]?.total, SENTENCES_MAX_BYTES);
+    assert.deepEqual([field.sentence, field.sentence_at, field.sentence_len], ["Location: Saltmere Harbor", 10, 15]);
+    // A title of 70 four-byte characters, past the row's own bytes, is cut around its start, whatever the other rows hold.
+    const far = await made(dm, campaign, "place", "\u{10400}".repeat(70));
+    assert.equal((await properties(dm, campaign, person.id, { fields: { location: [{ pageId: far.id }] } })).statusCode, 200);
+    const cut = (await linkRows(person.id)).find((r) => r.source_part === "location")!;
+    assert.ok(Buffer.byteLength(cut.sentence) <= SENTENCE_MAX_BYTES && Buffer.byteLength(cut.sentence) > SENTENCE_MAX_BYTES - 3, cut.sentence);
+    assert.ok(cut.sentence.slice(cut.sentence_at, cut.sentence_at + cut.sentence_len).startsWith("\u{10400}".repeat(60)));
     await bytesHold(campaign);
   });
 

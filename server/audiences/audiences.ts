@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { widens, type Audience, type AudienceIds, type RevealItem, type SharedAudience } from "#shared/pages.ts";
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
-import { chargeAfterReveal, storeBytes, type PageDeps } from "../pages/pages.ts";
+import { storeBytes, type PageDeps } from "../pages/pages.ts";
 import { refusedWrite, requireWriter } from "../pages/writer.ts";
 
 /*
@@ -149,8 +149,10 @@ export async function changeAudience(tx: Queryable, deps: PageDeps, actor: Actor
     throw err;
   }
   await recordChange(tx, actor, pageId, item, from, next);
+  // An item's audience is no part of any link sentence, which its own source's text alone decides, so a reveal or a
+  // hide rewrites none and moves no counted byte (docs/design/m4-audiences.md, As built of milestone 4c's commit 4's
+  // review fixes).
   if (item.kind === "page") await storeBytes(tx, deps, actor.campaign, { id: pageId, ownerId: page.owner_id, textBytes: page.text_bytes });
-  else await chargeAfterReveal(tx, deps, actor.campaign, { id: pageId, ownerId: page.owner_id, textBytes: page.text_bytes }, item, widens(from, next));
   return { item, from: from.kind, to: next.kind, readers: readers.length };
 }
 
