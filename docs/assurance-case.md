@@ -1666,18 +1666,20 @@ Lines and veils and the X-card (v1) must not reveal who said what.
 Live co-editing ships in the first release, so every rule here is a
 first-release requirement.
 
-- Each page body, secret block and note is its own Yjs document. A
-  connection opens a page, and the server subscribes it to the page's body
-  and to each secret its viewer may read, checking read permission when it
-  subscribes and write permission on every message that carries changes
-  ([design](design/m5-coediting.md)).
+- Each page body, secret block and note is its own Yjs document, with a
+  history of its own. A connection opens a page, and the server subscribes
+  it to the page's body and to each secret its viewer may read, checking
+  read permission when it subscribes and write permission on every message
+  that carries changes, in one order with every change to who reads or
+  writes the campaign's pages ([design](design/m5-coediting.md)).
 - A reader without write permission, such as a Viewer or a player on a page
   they may only read, receives updates, and any update it sends ends its
   subscription.
-- Each update is bounded in size and rate, applied to a scratch copy and
-  checked against the editor schema and the document's bounds before the
-  real document takes it, before it is stored and before it reaches anyone
-  else.
+- Each update is bounded in size and rate, applied to a scratch copy, its
+  Yjs structure walked, and checked against the editor schema and the
+  document's bounds before the real document takes it, before it is stored
+  and before it reaches anyone else. What others receive is the update the
+  server's own document emits, never the sender's bytes.
 - Audiences, roles and secret anchors live in rows the server writes, never
   inside a Yjs document, since a writer can put anything in a document.
 - Garbage collection stays on, so deleted text does not survive in a
