@@ -36,6 +36,8 @@ import { registerSsoRoutes } from "./http/sso.ts";
 import { registerStatic } from "./http/static.ts";
 import { ImageCleanup } from "./images/cleanup.ts";
 import { Images, type ImagesOptions } from "./images/upload.ts";
+import { HttpConnections } from "./live/connections.ts";
+import { registerLive, type LiveOptions } from "./live/socket.ts";
 import { loggerOptions, type LogDestination } from "./log.ts";
 import { MailQueue } from "./mail/queue.ts";
 import { createMailTransport, type MailTransport } from "./mail/transport.ts";
@@ -101,6 +103,10 @@ export type AppDeps = {
    * Tests pass a decoder they drive, shorter limits or a clock they move.
    */
   images?: Pick<ImagesOptions, "decoder" | "slots" | "fetchSlots" | "fetchTimeoutMs" | "hourly" | "body" | "now">;
+  /** The live socket's caps, budgets and timings (docs/design/m5-coediting.md, section 7). Unset, the server's own. Tests pass smaller ones. */
+  live?: LiveOptions;
+  /** The HTTP class's cap and the slow readers' answers (server/live/connections.ts). Unset, 64 connections and 8 MiB. */
+  connections?: { cap?: number; answerCap?: number };
 };
 
 /** How long /healthz waits for the database before it reports it unreachable. */
@@ -168,6 +174,8 @@ export async function buildApp({
   cleanupTimes,
   orphanTimes,
   images: imageParts,
+  live: liveOptions,
+  connections: connectionCaps,
 }: AppDeps): Promise<FastifyInstance> {
   // Row-level security binds every role but the owner, so an app handed the
   // owner's pool would read every campaign (docs/design/m2-campaigns.md,
@@ -211,6 +219,17 @@ export async function buildApp({
   // hook, so every hook and route after it runs inside.
   app.addHook("onRequest", (_req, _reply, done) => asOneRequest(done));
 
+  // Every connection not yet upgraded is in the HTTP class, at most 64, and
+  // the JSON answers they wait to write to slow readers at most 8 MiB
+  // (docs/design/m5-coediting.md, section 7, Connections). Image and
+  // static files stream, so only an answer sent whole is counted.
+  const connections = new HttpConnections({ ...connectionCaps, log: app.log });
+  connections.attach(app.server);
+  app.addHook("onSend", async (_req, reply, payload) => {
+    if (typeof payload === "string" || Buffer.isBuffer(payload)) connections.answering(reply.raw);
+    return payload;
+  });
+
   // Every failure is answered with a bare code, never the error's message,
   // which can hold a database address or anything else a library put in
   // it. A client's own mistake keeps its status, and a route's own refusal
@@ -249,6 +268,9 @@ export async function buildApp({
     return reply.code(500).send({ error: "internal" satisfies ApiErrorCode });
   });
 
+  // The live socket's plugin before every hook, so an upgrade any hook refuses still has its connection closed.
+  const liveRoute = await registerLive(app, { config, pool, sessions, connections, ...(liveOptions ? { options: liveOptions } : {}) });
+
   // An answer sent before the request's body was wholly read closes the
   // connection, whichever hook or route sent it, as the CSRF check's, the
   // limiter's and the preview hook's refusals do. Node would otherwise read
@@ -284,6 +306,8 @@ export async function buildApp({
   // section 4, OPUS-13). Before every route too, and after the limiter, so a
   // refused preview spends a request as any request does.
   registerPreview(app);
+  // The live socket's route, after the limiter and the preview's hook, so both cover it.
+  liveRoute();
 
   // Slow-limit rows older than every window, expired sessions, spent or
   // expired email links, sign-up and campaign invites that ended over a

@@ -224,6 +224,13 @@ This page lists what Raccoon Hoard does today, grouped by area. [docs/design/bui
 - Signing out stops every save at once, in every tab. Nothing waiting to save is sent afterward, not under the next account to sign in either, and text kept unsaved in the tab goes with the sign-out.
 - The editor loads with the first page you open, not with the app, so the rest of the app stays quick to start.
 
+## Live connection
+
+- An open campaign keeps one live connection to the server per tab, on the server's own address, and closes it when the tab leaves the campaign. For now it only checks that the tab is still a member with a current sign-in. Pages still save and load as above, and other members' changes still show at their next tap.
+- When the connection drops, the tab tries again after about a quarter of a second, waiting longer each time up to about 5 seconds, and at once when the connection comes back or the tab is shown again. After 3 seconds without it, a bar under the header says "Reconnecting… Your changes are kept on this device and sent when the connection is back." to someone who can change the campaign's pages, and "Reconnecting… This page may be behind until the connection is back." to a Viewer. The bar goes when the connection is back.
+- When the server stops the connection for a message it can't take, the bar says "Live editing stopped on this page. Reload to keep going." with **Reload**. When the server was updated, it says "Hoard was updated. Your changes are being saved, then this page reloads.", and the page reloads once nothing waits to be saved.
+- A tab whose sign-in ended, or whose member left the campaign, doesn't connect again. It finds out at its next tap, as before.
+
 ## Secrets
 
 - A DM writes a page's secrets in its text, each in a frame among the other blocks. A secret holds any blocks but another secret, and lives on pages a DM writes, never on a Player's own page.

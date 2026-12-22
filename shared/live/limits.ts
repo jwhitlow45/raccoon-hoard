@@ -1,0 +1,90 @@
+/**
+ * The live socket's limits (docs/design/m5-coediting.md, sections 3, 5.1
+ * and 7), constants as RaccoonVTT keeps its own, never settings. The
+ * server enforces them, and the client follows the ones it must keep to.
+ */
+
+/** The protocol's version, which `hello` carries: a tab of another version closes `4005` and reloads. */
+export const LIVE_VERSION = 1;
+
+/** The socket's path under a campaign (section 4). */
+export function livePath(campaignId: string): string {
+  return `/api/campaigns/${encodeURIComponent(campaignId)}/live`;
+}
+
+/** Sockets a session, an address (an IPv6 /64) and the server may hold, and the accounts that may hold floors (section 7). */
+export const SOCKET_CAPS = { perSession: 8, perAddress: 16, total: 400, floorAccounts: 400 } as const;
+
+/** The largest frame the server reads, ws's `maxPayload`. A larger one closes the socket `1009`. */
+export const MAX_FRAME_BYTES = 1024 * 1024;
+
+/** How long a socket has to send `hello` after the upgrade before it closes `4003`. */
+export const HELLO_MS = 10_000;
+
+/** The server's protocol ping. A socket that did not answer the last one is ended at the next. */
+export const SERVER_PING_MS = 30_000;
+
+/** The client's own `ping`, and how long it waits for the `pong` or the `welcome` before it gives up with `4000`. */
+export const CLIENT_PING_MS = 25_000;
+export const CLIENT_ANSWER_MS = 10_000;
+
+/** A rate: tokens a second and the burst, as RaccoonVTT's token buckets count them. */
+export type Rate = { readonly perSec: number; readonly burst: number };
+
+/** Every frame, counted before it is parsed. */
+export const FRAME_RATE: Rate = { perSec: 100, burst: 200 };
+
+/** `open`, `close` and `ping` together. */
+export const OTHER_RATE: Rate = { perSec: 10, burst: 30 };
+
+/** How many times a rate a socket may go on sending, and for how long, before it closes `4008`. */
+export const ABUSE_TIMES = 3;
+export const ABUSE_MS = 10_000;
+
+const MIB = 1024 * 1024;
+
+/**
+ * Queued outbound bytes (section 7, The send buffer, D-261222-43,
+ * D-261222-182): each socket's, session's and address's share, the
+ * server's cap, and each account's floor, which the cap keeps free up
+ * front for every account holding floors.
+ */
+export const SEND_BUFFER = { socket: 16 * MIB, session: 24 * MIB, address: 32 * MIB, server: 64 * MIB, floor: 128 * 1024 } as const;
+
+/** How long a closing socket may take to answer before it is cut off, so a stalled peer never holds its queued bytes. */
+export const CLOSE_GRACE_MS = 2_000;
+
+/** The close codes of Appendix B. */
+export const CLOSE = {
+  /** The tab left the campaign or closed. */
+  normal: 1000,
+  /** A frame past `MAX_FRAME_BYTES`, which ws closes itself. */
+  tooBig: 1009,
+  /** An error inside the server. */
+  internal: 1011,
+  /** The server restarts. */
+  restarting: 1012,
+  /** The send buffer past a share, or the account furthest above its floor at the server's cap. */
+  overloaded: 1013,
+  /** The client's own: no pong or no `welcome` in time. */
+  gaveUp: 4000,
+  /** The session or the membership ended, or `hello` named another session. */
+  ended: 4001,
+  /** A protocol violation. */
+  violation: 4003,
+  /** `hello`'s version is not the server's. */
+  version: 4005,
+  /** A rate passed three times for 10 seconds. */
+  abuse: 4008,
+  /** Sending went on past the account's waiting tasks for 10 seconds (commit 2's executor). */
+  waiting: 4011,
+} as const;
+
+/** The client's reconnect back-off: 250 ms doubling to 5 seconds, each wait within 30 percent either way, and a minute after `4011`. */
+export const BACKOFF = { baseMs: 250, capMs: 5_000, busyCapMs: 60_000, jitter: 0.3 } as const;
+
+/** The banner shows only after this long without a connection (section 8). */
+export const BANNER_MS = 3_000;
+
+/** The colors a member's name and cursor take, one by account ID (D-261222-12). */
+export const MEMBER_COLORS = 8;

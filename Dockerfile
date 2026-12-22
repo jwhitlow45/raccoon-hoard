@@ -132,4 +132,12 @@ LABEL org.opencontainers.image.title="raccoon-hoard" \
 
 # The server's .ts files run directly through Node's type stripping. There is
 # no server build step.
-CMD ["node", "server/main.ts"]
+#
+# The heap's limit is set here rather than left to V8's guess from the
+# container: live editing budgets its memory against 704 MiB of old space
+# and a young generation pinned at 16 MiB a semi-space, 752 MiB of heap in
+# all, which the budgets keep it under, so V8's own limit, which ends the
+# whole process, is never met (docs/design/m5-coediting.md, section 7,
+# The heap, and Appendix F). In the command, not NODE_OPTIONS, so the image
+# decoder's child and the health check keep Node's defaults.
+CMD ["node", "--max-old-space-size=704", "--max-semi-space-size=16", "server/main.ts"]

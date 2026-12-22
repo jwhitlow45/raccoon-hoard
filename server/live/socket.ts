@@ -1,0 +1,419 @@
+import { createHash, randomUUID } from "node:crypto";
+import fastifyWebsocket from "@fastify/websocket";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type pg from "pg";
+import type { RawData, WebSocket } from "ws";
+import type { ApiErrorCode } from "#shared/apiErrors.ts";
+import type { Role } from "#shared/campaigns.ts";
+import { CLOSE, CLOSE_GRACE_MS, FRAME_RATE, HELLO_MS, LIVE_VERSION, MAX_FRAME_BYTES, MEMBER_COLORS, OTHER_RATE, SERVER_PING_MS } from "#shared/live/limits.ts";
+import { ClientMessage } from "#shared/live/messages.ts";
+import { clientIp } from "../auth/clientIp.ts";
+import { ipKey } from "../auth/ipKey.ts";
+import { onSessionsEnded, type SessionStore } from "../auth/sessions.ts";
+import { onMembershipChanged } from "../campaigns/membership.ts";
+import { isUuid, withScope } from "../campaigns/scope.ts";
+import type { Config } from "../config.ts";
+import { RateGate, type Clock } from "./budgets.ts";
+import type { HttpConnections } from "./connections.ts";
+import { cut, deliver, ping, SendBuffers, shut, type Outlet, type SendLimits } from "./deliver.ts";
+import { SeatRegistry, end, type Caps, type Seat } from "./registry.ts";
+
+/**
+ * The live socket, `GET /api/campaigns/:id/live` (docs/design/m5-coediting.md,
+ * sections 4, 5.1, 7 and 9): one WebSocket a tab for the open campaign.
+ *
+ * Every check runs in the route's `preHandler`, before the upgrade, and a
+ * refusal is an HTTP answer: the exact Origin (`403 cross_origin`, a
+ * missing one and `null` included), the session (`401 no_session`), the
+ * membership read under the policies, an unknown campaign and one the
+ * account left answering alike (`404 not_found`), and the caps
+ * (`429 too_many_sockets`). The seat is taken before the last read of the
+ * session and the membership, so a sign-out or a removal in between finds
+ * it (M5D-OPUS-33). The upgrade is a GET, which the CSRF check passes, so
+ * the Origin check here is the socket's own gate, as in RaccoonVTT.
+ *
+ * After it, every frame is counted before it is parsed, then read as JSON
+ * against the closed union of shared/live/messages.ts. A binary frame, one
+ * that does not parse, a type outside the union, a message before `hello`,
+ * a second `hello` and no `hello` within 10 seconds close the socket
+ * `4003`. `hello` names the session the tab holds, and another one than
+ * the cookie's closes `4001`, and a version other than the server's
+ * `4005`. The server pings every 30 seconds and ends a socket that did not
+ * answer the last ping. A session that ends, a member who leaves or is
+ * removed, and a campaign deleted close the socket `4001`, and shutdown
+ * closes every socket `1012`.
+ *
+ * The upgrade's order of checks follows raccoon-vtt's server/rooms/ws.ts at
+ * commit 8f2aff5f790f, and the shutdown's close its `preClose`, written
+ * for Hoard (D-261222-129). Message bodies are never logged (section 9).
+ */
+
+export type LiveOptions = {
+  caps?: Partial<Caps>;
+  sendLimits?: Partial<SendLimits>;
+  helloMs?: number;
+  pingMs?: number;
+  closeGraceMs?: number;
+  /** The clock every socket's rates read. Tests move it by hand. */
+  now?: Clock;
+};
+
+export type LiveDeps = { config: Config; pool: pg.Pool; sessions: SessionStore; connections: HttpConnections; options?: LiveOptions };
+
+/** One open socket. */
+export class LiveSocket implements Outlet {
+  readonly id = randomUUID();
+  readonly ws: WebSocket;
+  readonly seat: Seat;
+  readonly frames: RateGate;
+  readonly other: RateGate;
+  role: Role;
+  readonly name: string;
+  helloed = false;
+  /** The tab `hello` named. */
+  tab: string | null = null;
+  alive = true;
+  queued = 0;
+  settled = false;
+  closing = false;
+  /** The code the server closed the socket with, if it did. */
+  closedWith: number | null = null;
+  readonly timers = new Set<NodeJS.Timeout>();
+
+  constructor(ws: WebSocket, seat: Seat, member: { role: Role; name: string }, now: number) {
+    this.ws = ws;
+    this.seat = seat;
+    this.role = member.role;
+    this.name = member.name;
+    this.frames = new RateGate(FRAME_RATE, now);
+    this.other = new RateGate(OTHER_RATE, now);
+  }
+
+  get account(): string {
+    return this.seat.account;
+  }
+
+  get session(): string {
+    return this.seat.session;
+  }
+
+  get address(): string {
+    return this.seat.address;
+  }
+
+  get campaign(): string {
+    return this.seat.campaign;
+  }
+
+  clearTimers(): void {
+    for (const timer of this.timers) clearTimeout(timer);
+    this.timers.clear();
+  }
+}
+
+/** What the app's tests read of its live sockets. */
+export type Live = {
+  readonly registry: SeatRegistry;
+  readonly buffers: SendBuffers;
+  readonly sockets: ReadonlySet<LiveSocket>;
+  readonly connections: HttpConnections;
+};
+
+const lives = new WeakMap<FastifyInstance, Live>();
+
+/** The app's live sockets, for the tests. */
+export function liveOf(app: FastifyInstance): Live {
+  const live = lives.get(app);
+  if (!live) throw new Error("no live sockets for this app");
+  return live;
+}
+
+/** One of the 8 colors by account ID, the same on every server and every load (D-261222-12). */
+export function memberColor(accountId: string): number {
+  return createHash("sha256").update(accountId).digest()[0]! % MEMBER_COLORS;
+}
+
+type Member = { role: Role; name: string };
+
+/**
+ * The account's role and display name in the campaign, read under the
+ * campaign's policies as the account, with whether the session is still
+ * live, in one transaction. Null role for a campaign the account cannot
+ * read, an unknown one and one it left alike.
+ */
+async function readActor(pool: pg.Pool, session: string, account: string, campaign: string): Promise<{ live: boolean; member: Member | null }> {
+  return withScope(pool, { account, campaign }, async (tx) => {
+    const { rows } = await tx.query<{ live: boolean; role: Role | null; name: string | null }>(
+      `select exists (select 1 from auth_sessions where id = $3 and user_id = $2 and expires_at > now()) as live,
+              m.role, u.display_name as name
+       from (select 1) one
+       left join campaign_members m on m.campaign_id = $1 and m.account_id = $2
+       left join users u on u.id = m.account_id`,
+      [campaign, account, session],
+    );
+    const row = rows[0];
+    return { live: row?.live === true, member: row?.role && row.name !== null ? { role: row.role, name: row.name } : null };
+  });
+}
+
+type Admitted = { seat: Seat; member: Member };
+
+/**
+ * Registers the WebSocket plugin, which must come before every other hook
+ * so its own marks an upgrade before any hook can refuse it, and its close
+ * of a refused upgrade's connection always runs. Answers the function that
+ * adds the socket's route, which goes after the request limiter and the
+ * preview's hook, so both cover it.
+ */
+export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promise<() => void> {
+  const { config, pool, sessions, connections } = deps;
+  const opts = deps.options ?? {};
+  const now = opts.now ?? Date.now;
+  const helloMs = opts.helloMs ?? HELLO_MS;
+  const pingMs = opts.pingMs ?? SERVER_PING_MS;
+  const graceMs = opts.closeGraceMs ?? CLOSE_GRACE_MS;
+  const trustCf = config.TRUST_CF_CONNECTING_IP === "1";
+  const registry = new SeatRegistry(opts.caps);
+  const buffers = new SendBuffers(opts.sendLimits);
+  const sockets = new Set<LiveSocket>();
+  const admitted = new WeakMap<FastifyRequest, Admitted>();
+  const live: Live = { registry, buffers, sockets, connections };
+  lives.set(app, live);
+
+  // A session's end closes its sockets right after its commit (D-261222-14),
+  // and a change of membership reads each named member's role again. The
+  // admin command runs in a process of its own, which no listener here
+  // hears: the 60-second check of the next commit closes those.
+  const stopSessions = onSessionsEnded((ids) => void registry.endSessions(ids));
+  const rechecks = new Map<string, Promise<void>>();
+  const stopMembership = onMembershipChanged((campaign, accounts) => {
+    // One campaign's rechecks run in order, each reading after the commit
+    // that called it, so the last one applied reads the latest membership.
+    const before = rechecks.get(campaign) ?? Promise.resolve();
+    const next = before.then(() => recheck(campaign, new Set(accounts))).catch((err: unknown) => app.log.error({ err, campaignId: campaign }, "membership recheck failed"));
+    rechecks.set(campaign, next);
+    void next.then(() => {
+      if (rechecks.get(campaign) === next) rechecks.delete(campaign);
+    });
+  });
+  app.addHook("onClose", async () => {
+    stopSessions();
+    stopMembership();
+  });
+
+  const recheck = async (campaign: string, accounts: ReadonlySet<string>): Promise<void> => {
+    const seats = registry.seatsOf(campaign, accounts);
+    const read = new Map<string, Member | null>();
+    for (const seat of seats) {
+      if (seat.ended) continue;
+      if (!read.has(seat.account)) read.set(seat.account, (await readActor(pool, seat.session, seat.account, campaign)).member);
+      const member = read.get(seat.account) ?? null;
+      if (member === null) end(seat);
+      else seat.onRole?.(member.role);
+    }
+  };
+
+  const refuse = (req: FastifyRequest, reply: FastifyReply, status: number, reason: ApiErrorCode, campaignId?: string) => {
+    req.log.info({ reason, ...(campaignId ? { campaignId } : {}) }, "socket refused");
+    return reply.code(status).send({ error: reason });
+  };
+
+  await app.register(fastifyWebsocket, {
+    // Compression stays off: a frame compressed with others' text beside a
+    // reader's own would let its size tell what it holds, and each socket's
+    // compressor would cost memory the budget does not hold.
+    options: { maxPayload: MAX_FRAME_BYTES, perMessageDeflate: false },
+    errorHandler(error, socket, request) {
+      request.log.warn({ err: error }, "websocket error");
+      // ws closes a socket itself for a frame it refuses, `1009` past the
+      // frame's bound, before it tells of the error: that close goes out,
+      // and a peer that never answers it is cut off after a moment.
+      if (socket.readyState === socket.CLOSING) {
+        setTimeout(() => socket.terminate(), graceMs).unref();
+        return;
+      }
+      socket.terminate();
+    },
+    // Shutdown's `1012` (section 6): every socket closes before the HTTP
+    // connections and the pool, and one slow to answer is cut off, so the
+    // stop never waits out ws's own close timeout. While the server closes,
+    // Fastify answers new requests `503`, and with every upgrade listener
+    // gone an upgrade reaches it as an ordinary request.
+    preClose(done) {
+      const started = Date.now();
+      this.server.removeAllListeners("upgrade");
+      const open = [...sockets];
+      for (const s of open) {
+        s.closedWith = CLOSE.restarting;
+        shut(s, CLOSE.restarting, "restarting", graceMs);
+      }
+      this.websocketServer.close();
+      void allClosed(open, graceMs + 1_000).then((cutOff) => {
+        this.log.info({ sockets: open.length, cutOff, tookMs: Date.now() - started }, "shutdown: sockets closed");
+        done();
+      });
+    },
+  });
+
+  const route = () => app.get(
+    "/api/campaigns/:id/live",
+    {
+      websocket: true,
+      preHandler: async (req, reply) => {
+        if (req.headers.origin !== config.publicOrigin) return refuse(req, reply, 403, "cross_origin");
+        const session = await sessions.session(req);
+        if (!session) return refuse(req, reply, 401, "no_session");
+        const { id } = req.params as { id: string };
+        if (!isUuid(id)) return refuse(req, reply, 404, "not_found");
+        const campaign = id.toLowerCase();
+        const first = await readActor(pool, session.sessionId, session.accountId, campaign);
+        if (!first.live) return refuse(req, reply, 401, "no_session", campaign);
+        if (!first.member) return refuse(req, reply, 404, "not_found", campaign);
+        const address = ipKey(clientIp(req, trustCf));
+        const seat = registry.take({ session: session.sessionId, account: session.accountId, campaign, address });
+        if (!seat) return refuse(req, reply, 429, "too_many_sockets", campaign);
+        // However the upgrade ends, its seat goes with its connection.
+        req.raw.socket.once("close", () => registry.release(seat));
+        const last = await readActor(pool, session.sessionId, session.accountId, campaign);
+        if (!last.live || seat.ended) {
+          registry.release(seat);
+          return refuse(req, reply, 401, "no_session", campaign);
+        }
+        if (!last.member) {
+          registry.release(seat);
+          return refuse(req, reply, 404, "not_found", campaign);
+        }
+        admitted.set(req, { seat, member: last.member });
+        return undefined;
+      },
+    },
+    (ws, req) => {
+      const entry = admitted.get(req);
+      connections.upgraded(req.raw.socket);
+      if (!entry) {
+        ws.terminate();
+        return;
+      }
+      open(ws, req, entry);
+    },
+  );
+
+  const open = (ws: WebSocket, req: FastifyRequest, { seat, member }: Admitted): void => {
+    const s = new LiveSocket(ws, seat, member, now());
+    sockets.add(s);
+    const log = req.log;
+    const ids = () => ({ campaignId: s.campaign, accountId: s.account, socketId: s.id });
+    log.info(ids(), "socket opened");
+
+    const close = (code: number, reason: string) => {
+      if (s.closing) return;
+      s.closedWith = code;
+      shut(s, code, reason, graceMs);
+    };
+    const violation = (reason: string) => close(CLOSE.violation, reason);
+    const abuse = (rate: "frames" | "other") => {
+      log.warn({ ...ids(), rate }, "socket abuse");
+      close(CLOSE.abuse, "rate");
+    };
+
+    seat.onEnded = () => close(CLOSE.ended, "ended");
+    seat.onRole = (role) => {
+      s.role = role;
+    };
+
+    ws.on("message", (data: RawData, isBinary: boolean) => {
+      try {
+        // Every frame is counted before it is read, those of a closing socket too.
+        const verdict = s.frames.accept(now());
+        if (verdict === "abuse") return abuse("frames");
+        if (verdict === "drop" || s.closing) return;
+        if (isBinary) return violation("binary frame");
+        let json: unknown;
+        try {
+          json = JSON.parse(textOf(data));
+        } catch {
+          return violation("not json");
+        }
+        const parsed = ClientMessage.safeParse(json);
+        if (!parsed.success) return violation("not a message");
+        const msg = parsed.data;
+        if (msg.t === "hello") {
+          if (s.helloed) return violation("second hello");
+          s.helloed = true;
+          if (msg.session !== s.session) return close(CLOSE.ended, "another session");
+          if (msg.v !== LIVE_VERSION) return close(CLOSE.version, "version");
+          s.tab = msg.tab;
+          deliver(s, { t: "welcome", v: LIVE_VERSION, member: s.account, name: s.name, color: memberColor(s.account) }, buffers, log);
+          return;
+        }
+        if (!s.helloed) return violation("before hello");
+        const other = s.other.accept(now());
+        if (other === "abuse") return abuse("other");
+        if (other === "drop") return;
+        deliver(s, { t: "pong" }, buffers, log);
+      } catch (err) {
+        log.error({ err, ...ids() }, "live message failed");
+        close(CLOSE.internal, "internal error");
+      }
+    });
+
+    ws.on("pong", () => {
+      s.alive = true;
+    });
+
+    ws.on("close", (code: number) => {
+      sockets.delete(s);
+      s.clearTimers();
+      buffers.settle(s);
+      registry.release(seat);
+      seat.onEnded = null;
+      seat.onRole = null;
+      log.info({ ...ids(), code: s.closedWith ?? code, pages: 0, edits: 0 }, "socket closed");
+    });
+
+    const later = (ms: number, fn: () => void) => {
+      const timer = setTimeout(() => {
+        s.timers.delete(timer);
+        if (!s.closing) fn();
+      }, ms);
+      s.timers.add(timer);
+    };
+    later(helloMs, () => {
+      if (!s.helloed) violation("no hello");
+    });
+    const heartbeat = () => {
+      if (!s.alive) {
+        cut(s);
+        return;
+      }
+      s.alive = false;
+      ping(s);
+      later(pingMs, heartbeat);
+    };
+    later(pingMs, heartbeat);
+
+    // A session that ended or a member who left between the last read and now.
+    if (seat.ended) close(CLOSE.ended, "ended");
+  };
+
+  return () => void route();
+}
+
+function textOf(data: RawData): string {
+  if (Array.isArray(data)) return Buffer.concat(data).toString("utf8");
+  if (data instanceof ArrayBuffer) return Buffer.from(data).toString("utf8");
+  return data.toString("utf8");
+}
+
+/** Waits until every socket has closed, at most `ms`, cutting off the rest, and answers how many it cut off. */
+async function allClosed(sockets: readonly LiveSocket[], ms: number): Promise<number> {
+  if (sockets.length === 0) return 0;
+  const closed = Promise.all(sockets.map((s) => (s.ws.readyState === s.ws.CLOSED ? Promise.resolve() : new Promise<void>((resolve) => s.ws.once("close", () => resolve())))));
+  let timer: NodeJS.Timeout | undefined;
+  const inTime = await Promise.race([closed.then(() => true), new Promise<false>((resolve) => (timer = setTimeout(() => resolve(false), ms)))]);
+  clearTimeout(timer);
+  if (inTime) return 0;
+  const late = sockets.filter((s) => s.ws.readyState !== s.ws.CLOSED);
+  for (const s of late) cut(s);
+  return late.length;
+}

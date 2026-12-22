@@ -198,6 +198,16 @@ services:
       - hoard-images:/data/images
     logging:
       driver: local
+    # The kernel's buffers for each of the container's connections stop at
+    # 64 KiB each way, so 400 WebSockets whose readers stopped reading hold
+    # at most 50 MiB here, not the default ceilings' 4 and 6 MiB each, and
+    # the server's memory budget holds (docs/design/m5-coediting.md,
+    # section 7, The send buffer, D-261222-43). Each value is the minimum,
+    # the default and the maximum. The network namespace is the
+    # container's own, so the host's settings do not change.
+    sysctls:
+      net.ipv4.tcp_wmem: "4096 16384 65536"
+      net.ipv4.tcp_rmem: "4096 65536 65536"
     # Swap counts within the same 1 GiB, so on a host with swap the
     # container never pages out near its limit, and the kernel still ends
     # the decoder there first (docs/operations.md, Images).

@@ -2,10 +2,11 @@
 # and by hand: the typecheck, the unit tests, the integration tests on
 # Postgres in two shards, the client build, the browser tests on the build
 # in two shards, those of the interface size once more in WebKit, a build
-# of the production image, and a secret scan of the whole history. The CI
-# passed job fails unless every other job passed. A ruleset on main will
-# require it once the repository is public, since GitHub refuses rulesets
-# on a private repository on the Free plan.
+# of the production image, the full-load memory run in that image, and a
+# secret scan of the whole history. The CI passed job fails unless every
+# other job passed. A ruleset on main will require it once the repository
+# is public, since GitHub refuses rulesets on a private repository on the
+# Free plan.
 #
 # Modeled on raccoon-vtt's .github/workflows/ci.yml at commit d2768be0, with
 # the same pinned actions, Node and Chrome for Testing build.
@@ -100,7 +101,7 @@ jobs:
 
   # The suite in two shards on two runners, each half of `pnpm test:int`'s
   # files by Node's own split, since one runner took past 25 minutes from
-  # milestone 4c on.
+  # milestone 4c on (docs/design/m5-coediting.md, CI-INT-SHARD).
   integration:
     name: integration (${{ matrix.shard }} of 2)
     strategy:
@@ -347,6 +348,64 @@ jobs:
       - name: The image carries the notices
         run: docker run --rm raccoon-hoard:ci node -e "for (const f of ['dist/CREDITS.md', 'dist/LICENSES.md']) if (!require('node:fs').readFileSync(f, 'utf8').includes('MIT')) process.exit(1)"
 
+  # The full-load memory run (docs/design/m5-coediting.md, section 7 and
+  # Appendix F): the production image, its heap flags and the socket buffer
+  # sysctls of docker-compose.server.yml, in a 1,024 MiB container with no
+  # swap, as a server runs. scripts/liveMemory/server.ts boots the real app
+  # there, and scripts/liveMemory/drive.ts, in a second container of the
+  # same image, opens 400 sockets, stops reading on them, holds the HTTP
+  # cap open and fills the heap's rows with the dense and the text shapes.
+  # It fails unless peak heap stays at or under 85 percent of the old
+  # space's 704 MiB and the container's memory the kernel cannot reclaim
+  # within 995.5 MiB, and the run's page shows every number. Never run it on
+  # a laptop whose Docker shares a small VM with other containers.
+  memory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: A buildx builder
+        run: docker buildx create --name hoard --driver docker-container --driver-opt "image=$BUILDKIT_IMAGE" --bootstrap --use
+      - name: Build for linux/amd64
+        run: docker buildx build --platform linux/amd64 --output type=docker,name=raccoon-hoard:memory .
+      - name: Postgres and the server
+        run: |
+          docker network create memory
+          docker run -d --name memory-db --network memory \
+            -e POSTGRES_USER=hoard -e POSTGRES_PASSWORD=hoard -e POSTGRES_DB=hoard \
+            --health-cmd "pg_isready -U hoard -d hoard" --health-interval 2s \
+            postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+          until [ "$(docker inspect -f '{{.State.Health.Status}}' memory-db)" = healthy ]; do sleep 1; done
+          docker run -d --name memory-app --network memory \
+            --memory 1024m --memory-swap 1024m \
+            --sysctl "net.ipv4.tcp_wmem=4096 16384 65536" --sysctl "net.ipv4.tcp_rmem=4096 65536 65536" \
+            -e NODE_ENV=development -e DATABASE_URL=postgres://hoard:hoard@memory-db:5432/hoard \
+            -e PUBLIC_ORIGIN=https://hoard.example.com -e TRUST_CF_CONNECTING_IP=1 \
+            -e FILE_DIR=/data/images/memory-run \
+            -v "$PWD/scripts/liveMemory:/app/scripts/liveMemory:ro" \
+            raccoon-hoard:memory \
+            node --expose-gc --max-old-space-size=704 --max-semi-space-size=16 scripts/liveMemory/server.ts
+      # The driver's own receive buffers are pinned too, as a member's
+      # browser behind the proxy holds little, so the bytes a stalled socket
+      # leaves in the kernel are the pinned buffers' and no more.
+      - name: The run
+        run: |
+          docker run --rm --name memory-driver --network memory --user "$(id -u):$(id -g)" \
+            --sysctl "net.ipv4.tcp_wmem=4096 16384 65536" --sysctl "net.ipv4.tcp_rmem=4096 65536 65536" \
+            -e APP_URL=http://memory-app:3000 -e CONTROL_URL=http://memory-app:3001 \
+            -e PUBLIC_ORIGIN=https://hoard.example.com -e REQUIRE_LINUX=1 \
+            -e GITHUB_STEP_SUMMARY=/out/memory.md \
+            -v "$PWD/scripts/liveMemory:/app/scripts/liveMemory:ro" -v "$RUNNER_TEMP:/out" \
+            raccoon-hoard:memory node scripts/liveMemory/drive.ts
+      - name: The run's page and the server's lines
+        if: ${{ always() }}
+        run: |
+          if [ -f "$RUNNER_TEMP/memory.md" ]; then cat "$RUNNER_TEMP/memory.md" >> "$GITHUB_STEP_SUMMARY"; fi
+          docker logs memory-app 2>&1 | tail -n 100 | cut -c 1-2000
+          docker inspect -f '{{.State.OOMKilled}} {{.State.ExitCode}}' memory-app
+
   # GitHub's own secret scanning is not available while the repository is
   # private, so every run scans the whole history with gitleaks. --redact
   # keeps any value it finds out of the log.
@@ -375,7 +434,7 @@ jobs:
   # unless each job passed.
   ci-passed:
     name: CI passed
-    needs: [typecheck, unit, integration, build, e2e, webkit, image, secret-scan]
+    needs: [typecheck, unit, integration, build, e2e, webkit, image, memory, secret-scan]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

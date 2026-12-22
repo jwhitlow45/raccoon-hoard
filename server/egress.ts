@@ -41,7 +41,7 @@ import type { Config } from "./config.ts";
  * `isPublicAddress()` reads the IANA lists of Appendix B, as squid does,
  * and the public way's lookup and checked tunnel are Hoard's.
  */
-export type Egress = { public: PublicWay; strict: Dispatcher; close(): Promise<void> };
+export type Egress = { public: PublicWay; strict: Dispatcher; close(): Promise<void>; counts: { strict: TunnelCount; hops: TunnelCount } };
 
 /** One hop of a fetch: a dispatcher whose connection goes to the address the way checked for the hop's name, closed after the hop. */
 export type Hop = { dispatcher: Dispatcher; close(): Promise<void> };
@@ -53,6 +53,179 @@ export type PublicWay = { hop(host: string, signal: AbortSignal): Promise<Hop> }
 const CONNECT_ANSWER_MS = 10_000;
 
 /**
+ * The strict proxy's tunnels across the server, and how many of them the
+ * image fetches' lookups may hold (docs/design/m5-coediting.md, section 7,
+ * Connections, D-261222-185, D-261222-45, M5D-OPUS-68): the sign-in checks,
+ * Turnstile's and the breached-password check's, keep 4 slots no image
+ * fetch can take.
+ */
+export const STRICT_TUNNELS = 8;
+export const LOOKUP_TUNNELS = 4;
+
+/** The public way's tunnels, one for each of the 4 fetch slots (server/images/slots.ts). */
+export const PUBLIC_HOPS = 4;
+
+/**
+ * The longest a connection through the strict port waits for a tunnel:
+ * the breached-password check's own 5 seconds, the shortest deadline of
+ * any request that goes that way, so a wait never outlives its request.
+ */
+export const STRICT_TUNNEL_WAIT_MS = 5_000;
+
+/** A wait for a tunnel that ended before one was free: its request answers as its own timeout does. */
+export class TunnelWaitEnded extends Error {
+  constructor() {
+    super("no tunnel was free before the request's deadline");
+    this.name = "TunnelWaitEnded";
+  }
+}
+
+type Waiter = { share: string | null; alive: () => boolean; grant: (release: () => void) => void; fail: (err: Error) => void };
+
+/**
+ * A server-wide count of one class of outbound sockets (D-261222-45): a
+ * slot is taken before the CONNECT and held through establishment, an
+ * active tunnel and an idle one, whatever the destination, and goes back
+ * when the socket closes, or when the CONNECT fails, aborts or times out
+ * before a socket exists. A request past the count waits in arrival
+ * order within its deadline, a share's waiter passing over none but its
+ * own share's, and a waiter whose deadline passed, or whose request left,
+ * leaves the queue and never opens a socket.
+ */
+export class TunnelCount {
+  readonly limit: number;
+  readonly shares: Readonly<Record<string, number>>;
+  #held = 0;
+  readonly #byShare = new Map<string, number>();
+  readonly #waiting: Waiter[] = [];
+
+  constructor(limit: number, shares: Record<string, number> = {}) {
+    this.limit = limit;
+    this.shares = shares;
+  }
+
+  get held(): number {
+    return this.#held;
+  }
+
+  heldBy(share: string): number {
+    return this.#byShare.get(share) ?? 0;
+  }
+
+  get waiting(): number {
+    return this.#waiting.length;
+  }
+
+  /**
+   * A slot, as the function that gives it back, safe to call twice. Ends
+   * with `TunnelWaitEnded` once `waitMs` passes or `signal` aborts first,
+   * and with it too when `alive` says no request waits any more when a slot
+   * comes free.
+   */
+  acquire(opts: { share?: string; waitMs?: number; signal?: AbortSignal; alive?: () => boolean } = {}): Promise<() => void> {
+    return new Promise((resolve, reject) => {
+      if (opts.signal?.aborted) {
+        reject(new TunnelWaitEnded());
+        return;
+      }
+      let timer: NodeJS.Timeout | undefined;
+      const settle = () => {
+        clearTimeout(timer);
+        opts.signal?.removeEventListener("abort", leave);
+      };
+      const waiter: Waiter = {
+        share: opts.share ?? null,
+        alive: () => !opts.signal?.aborted && (opts.alive?.() ?? true),
+        grant: (release) => {
+          settle();
+          resolve(release);
+        },
+        fail: (err) => {
+          settle();
+          reject(err);
+        },
+      };
+      const leave = () => {
+        const at = this.#waiting.indexOf(waiter);
+        if (at < 0) return;
+        this.#waiting.splice(at, 1);
+        waiter.fail(new TunnelWaitEnded());
+      };
+      if (opts.waitMs !== undefined) timer = setTimeout(leave, opts.waitMs);
+      opts.signal?.addEventListener("abort", leave, { once: true });
+      this.#waiting.push(waiter);
+      this.#serve();
+    });
+  }
+
+  #fits(share: string | null): boolean {
+    if (this.#held >= this.limit) return false;
+    const cap = share === null ? undefined : this.shares[share];
+    return cap === undefined || this.heldBy(share!) < cap;
+  }
+
+  /** Grants free slots in arrival order, passing over a waiter whose share is full and dropping one whose request left. */
+  #serve(): void {
+    for (let i = 0; i < this.#waiting.length && this.#held < this.limit; ) {
+      const waiter = this.#waiting[i]!;
+      if (!waiter.alive()) {
+        this.#waiting.splice(i, 1);
+        waiter.fail(new TunnelWaitEnded());
+        continue;
+      }
+      if (!this.#fits(waiter.share)) {
+        i++;
+        continue;
+      }
+      this.#waiting.splice(i, 1);
+      this.#held++;
+      if (waiter.share !== null) this.#byShare.set(waiter.share, this.heldBy(waiter.share) + 1);
+      let released = false;
+      waiter.grant(() => {
+        if (released) return;
+        released = true;
+        this.#held--;
+        if (waiter.share !== null) this.#byShare.set(waiter.share, this.heldBy(waiter.share) - 1);
+        this.#serve();
+      });
+    }
+  }
+}
+
+/** undici's connector: `(options, callback)`, the callback given the socket or the error. */
+type Connector = (options: object, callback: (err: Error | null, socket: Socket | null) => void) => unknown;
+
+/**
+ * `connect` behind a slot of `count`: the slot is taken before the
+ * CONNECT and given back when the socket it opened closes, or at once when
+ * none opened. Exported for the tests of the count alone.
+ */
+export function countedConnect(connect: Connector, count: TunnelCount, opts: { share?: string; waitMs?: number; signal?: AbortSignal; alive?: () => boolean }): Connector {
+  return (options, callback) => {
+    count.acquire(opts).then(
+      (release) => {
+        try {
+          connect(options, (err, socket) => {
+            if (err || !socket) {
+              release();
+              callback(err ?? new Error("no tunnel"), null);
+              return;
+            }
+            if (socket.destroyed) release();
+            else socket.once("close", release);
+            callback(null, socket);
+          });
+        } catch (err) {
+          release();
+          callback(err instanceof Error ? err : new Error(String(err)), null);
+        }
+      },
+      (err: Error) => callback(err, null),
+    );
+  };
+}
+
+/**
  * A ProxyAgent whose own Pool, which carries only the CONNECTs to the proxy
  * and never a tunnel's traffic, waits at most `connectAnswerMs` for the
  * proxy's answer. Squid's limits (docker/squid.conf) bound a connect it
@@ -62,8 +235,33 @@ const CONNECT_ANSWER_MS = 10_000;
  * the TLS of the requests through the tunnel, as the tests' own
  * certificate authority.
  */
-export function proxyAgent(uri: string, connectAnswerMs: number = CONNECT_ANSWER_MS, tls?: ConnectionOptions): ProxyAgent {
-  return new ProxyAgent({ uri, clientFactory: (origin, options) => new Pool(origin, { ...options, headersTimeout: connectAnswerMs }), ...(tls ? { requestTls: tls } : {}) });
+export function proxyAgent(uri: string, connectAnswerMs: number = CONNECT_ANSWER_MS, tls?: ConnectionOptions, count: TunnelCount = new TunnelCount(STRICT_TUNNELS, { lookup: LOOKUP_TUNNELS })): ProxyAgent {
+  const lookups = new URL(DNS_QUERY).origin;
+  return new ProxyAgent({
+    uri,
+    clientFactory: (origin, options) => new Pool(origin, { ...options, headersTimeout: connectAnswerMs }),
+    // Each origin's pool wraps the agent's own connect, the CONNECT and the
+    // TLS inside it, in a slot of the count (D-261222-45), since undici
+    // detaches a tunnel's socket from the client that made it. A tunnel
+    // carries one request and closes, so no idle tunnel keeps a slot.
+    factory: (origin, options) => {
+      const share = new URL(String(origin)).origin === lookups ? "lookup" : undefined;
+      return new Pool(origin, {
+        ...options,
+        pipelining: 0,
+        factory: (at, clientOptions) => {
+          const inner = (clientOptions as Client.Options).connect as Connector;
+          const client: Client = new Client(at, {
+            ...clientOptions,
+            // The wait ends when no request waits on this client any more, as one ended by its own signal.
+            connect: countedConnect(inner, count, { ...(share ? { share } : {}), waitMs: STRICT_TUNNEL_WAIT_MS, alive: () => client.stats.pending > 0 }) as Client.Options["connect"],
+          });
+          return client;
+        },
+      });
+    },
+    ...(tls ? { requestTls: tls } : {}),
+  });
 }
 
 export type EgressOptions = {
@@ -75,9 +273,11 @@ export type EgressOptions = {
 export function createEgress(config: Pick<Config, "production" | "EGRESS_STRICT_PROXY" | "EGRESS_PUBLIC_PROXY">, opts: EgressOptions = {}): Egress {
   if (config.production && (!config.EGRESS_STRICT_PROXY || !config.EGRESS_PUBLIC_PROXY)) throw new Error("Production needs EGRESS_STRICT_PROXY and EGRESS_PUBLIC_PROXY.");
   const connectAnswerMs = opts.connectAnswerMs ?? CONNECT_ANSWER_MS;
-  const strict = config.EGRESS_STRICT_PROXY ? proxyAgent(config.EGRESS_STRICT_PROXY, connectAnswerMs, opts.tls) : guardedAgent(opts.tls);
-  const pub = config.EGRESS_PUBLIC_PROXY ? checkedWay({ strict, proxy: config.EGRESS_PUBLIC_PROXY, connectAnswerMs, ...(opts.tls ? { tls: opts.tls } : {}) }) : guardedWay(opts.tls);
-  return { public: pub, strict, close: () => strict.close() };
+  // One count of each class for the server, whatever the destination.
+  const counts = { strict: new TunnelCount(STRICT_TUNNELS, { lookup: LOOKUP_TUNNELS }), hops: new TunnelCount(PUBLIC_HOPS) };
+  const strict = config.EGRESS_STRICT_PROXY ? proxyAgent(config.EGRESS_STRICT_PROXY, connectAnswerMs, opts.tls, counts.strict) : guardedAgent(opts.tls);
+  const pub = config.EGRESS_PUBLIC_PROXY ? checkedWay({ strict, proxy: config.EGRESS_PUBLIC_PROXY, connectAnswerMs, count: counts.hops, ...(opts.tls ? { tls: opts.tls } : {}) }) : guardedWay(opts.tls);
+  return { public: pub, strict, close: () => strict.close(), counts };
 }
 
 /**
@@ -294,12 +494,13 @@ export async function lookupPublic(host: string, dispatcher: Dispatcher, signal:
  * port, then a fresh tunnel through squid's public port to the first
  * address checked (`tunnelHop()`).
  */
-export function checkedWay(opts: { strict: Dispatcher; proxy: string; connectAnswerMs?: number; tls?: ConnectionOptions }): PublicWay {
+export function checkedWay(opts: { strict: Dispatcher; proxy: string; connectAnswerMs?: number; tls?: ConnectionOptions; count?: TunnelCount }): PublicWay {
+  const count = opts.count ?? new TunnelCount(PUBLIC_HOPS);
   return {
     async hop(host, signal) {
       const [address] = await lookupPublic(host, opts.strict, signal);
       if (address === undefined) throw new LookupRefused();
-      return tunnelHop({ proxy: opts.proxy, address, host, signal, connectAnswerMs: opts.connectAnswerMs ?? CONNECT_ANSWER_MS, ...(opts.tls ? { tls: opts.tls } : {}) });
+      return tunnelHop({ proxy: opts.proxy, address, host, signal, count, connectAnswerMs: opts.connectAnswerMs ?? CONNECT_ANSWER_MS, ...(opts.tls ? { tls: opts.tls } : {}) });
     },
   };
 }
@@ -313,25 +514,28 @@ export function checkedWay(opts: { strict: Dispatcher; proxy: string; connectAns
  * and the proxy's own client are new for the hop and destroyed after it,
  * so no connection ever carries a second name.
  */
-export function tunnelHop(opts: { proxy: string; address: string; host: string; signal: AbortSignal; connectAnswerMs: number; tls?: ConnectionOptions }): Hop {
+export function tunnelHop(opts: { proxy: string; address: string; host: string; signal: AbortSignal; connectAnswerMs: number; tls?: ConnectionOptions; count?: TunnelCount }): Hop {
   const proxy = new Client(new URL(opts.proxy).origin, { headersTimeout: opts.connectAnswerMs });
   const tls = buildConnector({ ...opts.tls, allowH2: false, timeout: opts.connectAnswerMs });
   const target = `${opts.address}:443`;
+  const count = opts.count ?? new TunnelCount(PUBLIC_HOPS);
+  const tunnel: Connector = (connectOpts, callback) => {
+    proxy.connect({ path: target, headers: { host: target }, signal: opts.signal }).then(
+      ({ statusCode, socket }) => {
+        if (statusCode !== 200) {
+          socket.on("error", () => undefined).destroy();
+          callback(new Error(`the proxy answered ${statusCode} to the tunnel`), null);
+          return;
+        }
+        // undici types the tunnel's socket as a Duplex, and it is the proxy connection's own Socket.
+        tls({ ...(connectOpts as buildConnector.Options), hostname: opts.host, host: opts.host, port: "443", protocol: "https:", servername: opts.host, httpSocket: socket as Socket }, callback);
+      },
+      (err: Error) => callback(err, null),
+    );
+  };
   const dispatcher = new Client(`https://${opts.host}`, {
-    connect: (connectOpts, callback) => {
-      proxy.connect({ path: target, headers: { host: target }, signal: opts.signal }).then(
-        ({ statusCode, socket }) => {
-          if (statusCode !== 200) {
-            socket.on("error", () => undefined).destroy();
-            callback(new Error(`the proxy answered ${statusCode} to the tunnel`), null);
-            return;
-          }
-          // undici types the tunnel's socket as a Duplex, and it is the proxy connection's own Socket.
-          tls({ ...connectOpts, hostname: opts.host, host: opts.host, port: "443", protocol: "https:", servername: opts.host, httpSocket: socket as Socket }, callback);
-        },
-        (err: Error) => callback(err, null),
-      );
-    },
+    // The hop's slot is held from before its CONNECT until its socket closes, and its wait ends with the fetch's own deadline.
+    connect: countedConnect(tunnel, count, { signal: opts.signal }) as Client.Options["connect"],
   });
   return {
     dispatcher,

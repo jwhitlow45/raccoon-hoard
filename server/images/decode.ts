@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import type { ImageFormat } from "./recognize.ts";
 import type { DecodeCode, DecodeReply, ProbeReply } from "./decoder.ts";
 import { ImageError } from "./errors.ts";
+import { residentGate, type DecodeGate } from "./gate.ts";
 import { tempFile } from "./paths.ts";
 import { ProcessingQueue } from "./queue.ts";
 
@@ -104,6 +105,7 @@ export class Decoder {
   readonly #start: StartChild;
   readonly #timers: Timers;
   readonly #log: DecoderLog;
+  readonly #gate: DecodeGate;
   /** How long a job may take. Tests shorten it, and lengthen it again. */
   jobMs: number;
   readonly #idleMs: number;
@@ -116,8 +118,10 @@ export class Decoder {
   #onClose: (() => void) | null = null;
   #closed = false;
 
-  constructor(opts: { start?: StartChild; timers?: Timers; log?: DecoderLog; jobMs?: number; idleMs?: number; maxJobs?: number } = {}) {
+  constructor(opts: { start?: StartChild; timers?: Timers; log?: DecoderLog; jobMs?: number; idleMs?: number; maxJobs?: number; gate?: DecodeGate } = {}) {
     this.#start = opts.start ?? (() => startDecoder());
+    // Read as each job leaves the queue, so a decode starts only while the container's memory leaves the decoder its peak (server/images/gate.ts).
+    this.#gate = opts.gate ?? residentGate();
     this.#timers = opts.timers ?? REAL_TIMERS;
     this.#log = opts.log ?? { warn: () => undefined };
     this.jobMs = opts.jobMs ?? JOB_MS;
@@ -173,6 +177,7 @@ export class Decoder {
 
   async #job(input: string, tmpDir: string, started?: () => void): Promise<Decoded> {
     if (this.#closed) throw new ImageError(503, "busy", { retryAfter: SLOW_RETRY_SECONDS });
+    await this.#gate();
     started?.();
     const id = this.#nextId++;
     const request = { id, input, copy: tempFile(tmpDir, "copy"), full: tempFile(tmpDir, "full"), phone: tempFile(tmpDir, "phone"), small: tempFile(tmpDir, "small") };

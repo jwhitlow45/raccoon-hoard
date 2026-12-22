@@ -18,8 +18,8 @@ pnpm dev                    # http://localhost:5180
 ```
 
 `pnpm dev` runs the API server with `--watch` and Vite in one terminal. Vite
-proxies `/api` and `/healthz` to the server, so the browser sees one origin,
-as it does in production. Each start runs the schema as the database's
+proxies `/api` and `/healthz` to the server, a campaign's live socket's
+upgrade included, so the browser sees one origin, as it does in production. Each start runs the schema as the database's
 owner when anything it sets up changed since its last whole run, then logs
 in as the app's own role (`DATABASE_APP_ROLE`, by default
 `<database>_app`), so there is no migration step. See
@@ -90,8 +90,11 @@ These are the typecheck (`tsc --noEmit` with TypeScript 7, for the server
 and the client), the unit tests (`*.test.ts`, property tests included), the
 client build, the integration tests against the tests' own database
 (`*.itest.ts`) and the browser tests (`e2e/*.e2e.ts`), under the same names
-RaccoonVTT gives them. CI runs all of them on every change, and builds
-the production image from the Dockerfile without pushing it. The
+RaccoonVTT gives them. CI runs all of them on every change, the
+integration tests in two shards on two runners, and builds the production
+image from the Dockerfile without pushing it. It also runs the full-load
+memory run in that image, `scripts/liveMemory/`, which a laptop must not
+run: its server takes a 1,024 MiB container. The
 integration tests of the egress proxy and of the backup and restore,
 `server/egress.itest.ts` and `server/backup.itest.ts`, run their containers
 in Docker, each with names, networks and volumes of its own that they

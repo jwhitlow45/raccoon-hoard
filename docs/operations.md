@@ -2,8 +2,9 @@
 
 Running a Raccoon Hoard server day to day: the admin command, the
 database's logins, email, the owner's first account, open sign-up,
-campaigns, pages, images, backups and restores, Turnstile, breached
-passwords, password resets and the sign-in limits. The commands here are written for a server that builds its own
+campaigns, pages, images, live connections and the front end, backups
+and restores, Turnstile, breached passwords, password resets and the
+sign-in limits. The commands here are written for a server that builds its own
 image, with `-f docker-compose.server.yml`.
 
 ## The admin command
@@ -881,6 +882,78 @@ each lookup as a tunnel to `cloudflare-dns.com:443`:
 ```bash
 docker compose -f docker-compose.server.yml logs egress
 ```
+
+## Live connections and the front end
+
+Each tab with a campaign open keeps one WebSocket to the server at
+`/api/campaigns/<id>/live`, on the same address as the app. For now it
+only checks that the tab still belongs to a member with a current
+sign-in. Live editing arrives on it in a later release. The server
+refuses an upgrade whose `Origin` is not exactly `PUBLIC_ORIGIN`, so the
+front end must send the browser's own `Origin` through unchanged.
+
+**The front end.** The reverse proxy or tunnel in front of the server
+must pass WebSocket upgrades on the same address:
+
+- cloudflared and Caddy pass them as they are.
+- nginx needs `proxy_http_version 1.1`, `proxy_set_header Upgrade
+  $http_upgrade` and `proxy_set_header Connection "upgrade"` in the
+  `location` that proxies the app.
+- Its idle timeout must be longer than 30 seconds. The server pings each
+  socket every 30 seconds and each tab pings every 25. nginx's
+  `proxy_read_timeout` defaults to 60 seconds, which is enough.
+- A cloudflared tunnel keeps idle connections open to the app, up to its
+  `keepAliveConnections`. The server takes at most 64 HTTP connections at
+  once and closes the longest idle one to admit another, so set
+  `keepAliveConnections: 48` under the tunnel's `originRequest`, which
+  leaves 16 for upgrades and bursts:
+
+  ```yaml
+  originRequest:
+    keepAliveConnections: 48
+  ```
+
+- A proxy may log each connection's address and how long it lasted. The
+  server's own lines for sockets name no address.
+
+**One server a database.** At startup the server takes a lock in the
+database and holds it while it runs. A second server started on the same
+database waits up to 35 seconds for the first to stop, then refuses to
+start with "Another Raccoon Hoard server is running on this database.", so a
+restart never leaves two servers running at once. If the server loses
+its connection to that lock, it closes every socket and exits, and
+Docker starts it again.
+
+**Restarts.** Stopping the server closes each socket with code `1012`,
+and each tab connects again on its own once the server is back. A tab
+that loses its connection for more than 3 seconds shows a bar under the
+header saying it is reconnecting.
+
+**Memory and connection limits.** The image sets the server's heap to
+704 MiB of old space and 16 MiB a semi-space (`--max-old-space-size=704`
+and `--max-semi-space-size=16` in its command), and
+docker-compose.server.yml pins the app container's socket buffers at 64
+KiB each way (`net.ipv4.tcp_wmem` and `net.ipv4.tcp_rmem` under
+`sysctls`), which together keep the server inside a 1,024 MiB container
+at every limit below. Keep both if you write your own compose file. The
+server holds at most:
+
+- 400 sockets, 8 for one session and 16 from one address. The 401st
+  answers `429 too_many_sockets`.
+- 64 HTTP connections, closing the longest idle one first and otherwise
+  refusing the new one at once.
+- 64 MiB of messages queued to sockets whose browsers stopped reading,
+  closing the socket furthest past its share with `1013`, and 8 MiB of
+  answers waiting on slow HTTP readers, closing the connection holding
+  the most.
+- 22 connections to the database, and outbound 8 to the egress proxy's
+  strict port, 4 to its public port and 2 for email.
+
+Each refusal writes a warn line, `server overload`, with `cap` naming the
+limit: `http` (at most one line in 10 seconds), `answers` or `queued`.
+Image uploads also answer `503 busy` with a retry while the container's
+memory the kernel cannot reclaim passes 574 MiB, so a decode never runs
+the container out of memory.
 
 ## Backups
 

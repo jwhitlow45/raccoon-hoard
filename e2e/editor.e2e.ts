@@ -6,6 +6,7 @@ import pg from "pg";
 import type { Browser, BrowserContext, Keyboard, Locator, Page } from "playwright-core";
 import { BODY_MAX_BYTES, checkBody } from "#shared/editor/check.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
+import { LIVE_VERSION } from "#shared/live/limits.ts";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { contentSecurityPolicy } from "../server/http/security.ts";
 import { startEgressStub, type EgressStub } from "../server/fixtures/egressStub.ts";
@@ -93,6 +94,16 @@ async function newContext(size: Size, account: TestAccount, opts: { turnstilePol
     await context.route(`${server.origin}/c/**`, async (route) => {
       const response = await route.fetch();
       await route.fulfill({ response, headers: { ...response.headers(), "content-security-policy": contentSecurityPolicy(true) } });
+    });
+    // Chrome gives a page a route fulfilled no network address, so its checks of local network access refuse the page's
+    // live socket to this server on the loopback address, and log each try. A stand-in welcomes it instead, since live
+    // editing is not what these tests check.
+    await context.routeWebSocket(/\/api\/campaigns\/[^/]+\/live$/, (ws) => {
+      ws.onMessage((message) => {
+        const t = (JSON.parse(String(message)) as { t?: string }).t;
+        if (t === "hello") ws.send(JSON.stringify({ t: "welcome", v: LIVE_VERSION, member: "00000000-0000-4000-8000-000000000000", name: account.displayName, color: 0 }));
+        if (t === "ping") ws.send(JSON.stringify({ t: "pong" }));
+      });
     });
   }
   return context;

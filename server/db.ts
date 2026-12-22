@@ -705,6 +705,72 @@ export async function checkAppRole(p: Pick<pg.Pool, "query">, role: string): Pro
   if (problems.length > 0) throw new Error(`Refusing to serve requests: the database pool ${problems.join(", ")}.`);
 }
 
+/**
+ * The key of the server's startup lock: the first 8 bytes of a SHA-256,
+ * as the campaigns' locks take theirs (`hoard_campaign_lock()`), so it
+ * meets none of theirs or the schema run's.
+ */
+const STARTUP_LOCK_KEY = "('x' || encode(substr(sha256(convert_to('raccoon-hoard server', 'UTF8')), 1, 8), 'hex'))::bit(64)::bigint";
+
+/** How long a start waits for the lock another server holds, past the 30 seconds a stopping container is given. */
+export const STARTUP_LOCK_WAIT_MS = 35_000;
+const STARTUP_LOCK_POLL_MS = 250;
+
+/** The boot's refusal when another server holds the database. */
+export const STARTUP_LOCK_HELD = "Another Raccoon Hoard server is running on this database. Only one server may serve a database at a time: stop the other one first.";
+
+export type StartupLock = { release(): Promise<void> };
+
+/**
+ * One server a database (docs/design/m5-coediting.md, section 6, rule 2,
+ * D-261222-145): a session-level advisory lock, taken at boot on a
+ * connection of its own as the app's role, with its pinned settings, so no
+ * stored timeout can end it. Rooms keep a page's live documents in one
+ * process, so a second server on the same database refuses to start. It
+ * waits a while first, for a server that is still stopping, as a restart
+ * starts the new process while the old one ends.
+ *
+ * When the connection dies the lock is gone, and `onLost` is called, once:
+ * the server then closes every socket `1012` and exits, so the next process
+ * starts with the lock. TCP keep-alive finds a connection the network lost.
+ *
+ * Only `server/main.ts`'s boot takes it, never `buildApp()`, which is the
+ * switch the test helpers pass: their apps run beside each other on one
+ * database, as the integration suites need.
+ */
+export async function holdStartupLock(settings: DatabaseSettings, opts: { onLost: (err?: Error) => void; waitMs?: number; pollMs?: number }): Promise<StartupLock> {
+  const client = new pg.Client({ ...appPoolConfig(settings), connectionTimeoutMillis: CONNECT_MS, keepAlive: true, keepAliveInitialDelayMillis: 10_000 });
+  let releasing = false;
+  let lost = false;
+  const losing = (err?: Error) => {
+    if (releasing || lost) return;
+    lost = true;
+    opts.onLost(err);
+  };
+  client.on("error", (err) => losing(err));
+  client.on("end", () => losing());
+  await client.connect();
+  const deadline = Date.now() + (opts.waitMs ?? STARTUP_LOCK_WAIT_MS);
+  try {
+    for (;;) {
+      const { rows } = await client.query<{ got: boolean }>(`select pg_try_advisory_lock(${STARTUP_LOCK_KEY}) as got`);
+      if (rows[0]?.got === true) break;
+      if (Date.now() >= deadline) throw new Error(STARTUP_LOCK_HELD);
+      await new Promise((resolve) => setTimeout(resolve, opts.pollMs ?? STARTUP_LOCK_POLL_MS));
+    }
+  } catch (err) {
+    releasing = true;
+    await client.end().catch(() => undefined);
+    throw err;
+  }
+  return {
+    async release() {
+      releasing = true;
+      await client.end();
+    },
+  };
+}
+
 export async function closePool(): Promise<void> {
   const ending = [pool, ownerPool];
   pool = undefined;

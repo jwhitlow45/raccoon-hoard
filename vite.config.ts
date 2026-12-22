@@ -58,7 +58,8 @@ export default defineConfig({
     port: 5180,
     strictPort: true,
     proxy: {
-      "/api": `http://${api}`,
+      // ws: the live socket's upgrade goes through too, under /api, so the page keeps one origin (docs/design/m5-coediting.md, section 5.1).
+      "/api": { target: `http://${api}`, ws: true },
       "/healthz": `http://${api}`,
     },
   },

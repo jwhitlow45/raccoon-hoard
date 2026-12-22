@@ -103,6 +103,8 @@ const NO_PAGE_CONTENT = new Map<string, string>([
   ["DELETE /api/campaigns/:id/invites/:inviteId", INVITES],
   ["POST /api/campaign-invites/check", INVITES],
   ["POST /api/campaign-invites/join", INVITES],
+  // The live socket (docs/design/m5-coediting.md, section 4): in milestone 5a's first commit its messages are the socket's own, `welcome` and `pong`, and the socket twins take it over with the pages it opens.
+  ...read("/api/campaigns/:id/live", "the live socket's upgrade, whose messages in this commit are welcome, with the account's own name, and pong, and which answers a refusal before any upgrade"),
 ]);
 
 type Registered = { key: string; staticFile: boolean };

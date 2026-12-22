@@ -1,7 +1,7 @@
 import { effectiveSignupMode, storedSignupMode } from "./accounts/signupMode.ts";
 import { buildApp, CLEANUP_TIMES, ORPHAN_TIMES } from "./app.ts";
 import { hasEmail, loadConfig } from "./config.ts";
-import { closePool, getPool, prepareDatabase, type BootLog } from "./db.ts";
+import { closePool, getPool, holdStartupLock, prepareDatabase, type BootLog } from "./db.ts";
 import { scrubLine, serializeError } from "./log.ts";
 import { shutDown } from "./shutdown.ts";
 import { lockedOutAccounts } from "./sso/identities.ts";
@@ -11,15 +11,20 @@ const bootLog: BootLog = {
   warn: (fields, msg) => process.stdout.write(scrubLine(JSON.stringify({ level: 40, time: Date.now(), msg, ...fields }))),
 };
 
+/** Set once the app is built: what a lost startup lock does. Before that, the boot stops. */
+let lockLost: (err?: Error) => void = (err) => bootFailed(err ?? new Error("the startup lock's connection ended"));
+
 /**
- * Boot: configuration, database, server, graceful shutdown
- * (server/shutdown.ts). A bad setting or an unreachable database stops the
- * boot here, before anything listens. The schema runs as the owner, and
- * only then does the runtime pool open, as the app's own role.
+ * Boot: configuration, database, the startup lock, server, graceful
+ * shutdown (server/shutdown.ts). A bad setting, an unreachable database or
+ * another server on the same database stops the boot here, before anything
+ * listens. The schema runs as the owner, and only then does the runtime
+ * pool open, as the app's own role.
  */
 async function boot() {
   const config = loadConfig();
   await prepareDatabase(config, bootLog);
+  const lock = await holdStartupLock(config, { onLost: (err) => lockLost(err) });
   const pool = getPool(config);
   const app = await buildApp({ config, pool, cleanupTimes: CLEANUP_TIMES, orphanTimes: ORPHAN_TIMES });
   // In every mode, since turning the provider off strands an account with no password as surely as turning passwords off
@@ -30,7 +35,7 @@ async function boot() {
   // line says both, for an owner who set open and then removed SMTP.
   const stored = await storedSignupMode(pool);
   app.log.info({ stored, effective: effectiveSignupMode(stored, hasEmail(config)) }, "sign-up mode");
-  return { config, app };
+  return { config, app, lock };
 }
 
 /**
@@ -43,17 +48,30 @@ function bootFailed(err: unknown): never {
   process.exit(1);
 }
 
-const { config, app } = await boot().catch(bootFailed);
+const { config, app, lock } = await boot().catch(bootFailed);
 
 let closing = false;
 let listening: Promise<unknown> = Promise.resolve();
+/** The pool, then the lock, so the next server starts only once this one stopped using the database. */
+const endDatabase = async (): Promise<void> => {
+  await closePool();
+  await lock.release();
+};
 function onSignal(signal: string): void {
   if (closing) return;
   closing = true;
   app.log.info({ signal }, "shutting down");
   // A stop asked for while the server is still binding waits for the bind, so the close finds it whole.
-  void listening.catch(() => undefined).then(() => shutDown(app, closePool));
+  void listening.catch(() => undefined).then(() => shutDown(app, endDatabase));
 }
+// The lock is gone, so another server may already hold the database: this
+// one fails closed, closing every socket 1012, and exits 1 (docs/design/m5-coediting.md, section 6).
+lockLost = (err) => {
+  app.log.error({ err }, "startup lock lost");
+  if (closing) return;
+  closing = true;
+  void listening.catch(() => undefined).then(() => shutDown(app, closePool, { exit: () => process.exit(1) }));
+};
 process.on("SIGTERM", () => onSignal("SIGTERM"));
 process.on("SIGINT", () => onSignal("SIGINT"));
 

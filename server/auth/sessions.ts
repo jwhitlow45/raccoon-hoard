@@ -130,8 +130,28 @@ export async function endSessions(tx: Queryable, accountId: string, target: EndT
   // A call that ended nothing, such as a sign-out that lost a race or
   // "Sign out all other devices" with no other devices, writes no line, so
   // the line always means a session ended.
-  if (ids.length > 0) afterCommit(tx, () => log.info({ accountId, count: ids.length, reason }, "sessions ended"));
+  if (ids.length > 0) {
+    afterCommit(tx, () => {
+      log.info({ accountId, count: ids.length, reason }, "sessions ended");
+      for (const listener of endedListeners) listener(ids);
+    });
+  }
   return ids;
+}
+
+type SessionsEndedListener = (sessionIds: readonly string[]) => void;
+const endedListeners = new Set<SessionsEndedListener>();
+
+/**
+ * Hears each end of sessions once it commits, with their IDs, until the
+ * function it returns is called. The live socket closes their sockets
+ * there, right after the commit, with no hold (docs/design/m5-coediting.md,
+ * section 5.9, D-261222-14). The admin command's `sign-out` runs in a
+ * process of its own, where nothing listens.
+ */
+export function onSessionsEnded(listener: SessionsEndedListener): () => void {
+  endedListeners.add(listener);
+  return () => endedListeners.delete(listener);
 }
 
 async function deleted(tx: Queryable, sql: string, values: unknown[]): Promise<string[]> {

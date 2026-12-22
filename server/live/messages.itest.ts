@@ -1,0 +1,236 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import type { AddressInfo } from "node:net";
+import { after, before, describe, test } from "node:test";
+import type { FastifyInstance } from "fastify";
+import pg from "pg";
+import WebSocket from "ws";
+import { CLOSE, HELLO_MS, livePath, MAX_FRAME_BYTES } from "#shared/live/limits.ts";
+import { buildApp } from "../app.ts";
+import { seedCampaign } from "../campaigns/fixtures.ts";
+import { liveConfig, ORIGIN, openSocket, signedIn, until, type TestSession, type TestSocket } from "../fixtures/live.ts";
+import { freshIp, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
+import { LogCapture } from "../testing.ts";
+import { liveOf } from "./socket.ts";
+
+/**
+ * The socket's messages (docs/design/m5-coediting.md, section 4, Appendix A
+ * and B, section 12's Messages row, the parts milestone 5a's first commit
+ * builds): each message at its bounds and one past them, the protocol's
+ * violations, frames past 1 MiB, the frame and ping rates with the
+ * frames counted before they are parsed, an unanswered ping, and
+ * shutdown's `1012`. The clock the socket's rates read is the test's, so
+ * a burst is judged with no refill between its frames.
+ */
+
+let db: Awaited<ReturnType<typeof scratchDatabase>>;
+let pool: pg.Pool;
+let owner: pg.Pool;
+let app: FastifyInstance;
+let port: number;
+let clock = 1_000_000;
+const log = new LogCapture();
+
+const PING_TEST_MS = 300;
+
+before(async () => {
+  db = await scratchDatabase();
+  await prepareTestDatabase(db.url);
+  pool = testPool({ connectionString: db.url });
+  owner = ownerPool(db.url);
+  app = await buildApp({ config: liveConfig(db.url), pool, log, dist: null, live: { now: () => clock, pingMs: PING_TEST_MS } });
+  await app.listen({ port: 0, host: "127.0.0.1" });
+  port = (app.server.address() as AddressInfo).port;
+});
+
+after(async () => {
+  await app?.close();
+  await pool?.end();
+  await owner?.end();
+  await db?.drop();
+});
+
+async function member(): Promise<{ campaign: string; dm: TestSession }> {
+  const dm = await signedIn(owner);
+  const campaign = await seedCampaign(owner, [[dm.account, "dm"]]);
+  return { campaign, dm };
+}
+
+async function opened(): Promise<{ s: TestSocket; dm: TestSession }> {
+  const { campaign, dm } = await member();
+  const s = await openSocket({ port, campaign, cookie: dm.cookie, headers: { "cf-connecting-ip": freshIp() } });
+  return { s, dm };
+}
+
+/** Waits a moment for anything the server would send. */
+const quiet = () => new Promise((resolve) => setTimeout(resolve, 150));
+
+describe("hello and ping at their bounds", () => {
+  test("hello's every field at its bound passes, and each one past it closes 4003", async () => {
+    const pass = await opened();
+    await pass.s.hello(pass.dm);
+    const cases: Array<[string, (session: string) => unknown]> = [
+      ["v 0", (session) => ({ t: "hello", v: 0, session, tab: randomUUID() })],
+      ["v past a million", (session) => ({ t: "hello", v: 1_000_001, session, tab: randomUUID() })],
+      ["v a fraction", (session) => ({ t: "hello", v: 1.5, session, tab: randomUUID() })],
+      ["an uppercase session", (session) => ({ t: "hello", v: 1, session: session.toUpperCase(), tab: randomUUID() })],
+      ["a tab of version 1", (session) => ({ t: "hello", v: 1, session, tab: "6b0c2a1e-1f7b-1d1a-9c3e-2b4f5a6c7d8e" })],
+      ["no tab", (session) => ({ t: "hello", v: 1, session })],
+      ["a field past the object", (session) => ({ t: "hello", v: 1, session, tab: randomUUID(), extra: true })],
+      ["a ping with a field", () => ({ t: "ping", k: 1 })],
+    ];
+    for (const [name, msg] of cases) {
+      const { s, dm } = await opened();
+      s.send(msg(dm.id));
+      assert.equal((await s.closed).code, CLOSE.violation, name);
+    }
+    pass.s.ws.close();
+  });
+
+  test("a ping is answered with a pong", async () => {
+    const { s, dm } = await opened();
+    await s.hello(dm);
+    s.send({ t: "ping" });
+    assert.deepEqual(await s.next("pong"), { t: "pong" });
+    s.ws.close();
+  });
+});
+
+describe("violations close 4003", () => {
+  const cases: Array<[string, (s: TestSocket, dm: TestSession) => Promise<void> | void]> = [
+    // A good hello, sent as a binary frame, so only its being binary refuses it.
+    ["a binary frame", (s, dm) => s.ws.send(Buffer.from(JSON.stringify({ t: "hello", v: 1, session: dm.id, tab: randomUUID() })))],
+    ["bad JSON", (s) => s.send("{not json")],
+    ["JSON that is no object", (s) => s.send("[1,2]")],
+    ["an unknown type", (s) => s.send({ t: "open", page: randomUUID() })],
+    ["a message before hello", (s) => s.send({ t: "ping" })],
+    [
+      "a second hello",
+      async (s, dm) => {
+        await s.hello(dm);
+        s.send({ t: "hello", v: 1, session: dm.id, tab: randomUUID() });
+      },
+    ],
+  ];
+  for (const [name, send] of cases) {
+    test(name, async () => {
+      const { s, dm } = await opened();
+      const started = Date.now();
+      await send(s, dm);
+      assert.equal((await s.closed).code, CLOSE.violation);
+      // At once, not at the hello deadline, and with nothing answered after the hello it may have had.
+      assert.ok(Date.now() - started < HELLO_MS, "closed at the violation");
+      assert.deepEqual(
+        s.messages.map((m) => m.t),
+        name === "a second hello" ? ["welcome"] : [],
+      );
+    });
+  }
+});
+
+describe("frames", () => {
+  test("a frame past 1 MiB closes 1009, and one of exactly 1 MiB is read", async () => {
+    const atBound = await opened();
+    await atBound.s.hello(atBound.dm);
+    // A JSON string of exactly the bound, which the union then refuses: read, so 4003, not 1009.
+    atBound.s.send(`"${"x".repeat(MAX_FRAME_BYTES - 2)}"`);
+    assert.equal((await atBound.s.closed).code, CLOSE.violation);
+    const past = await opened();
+    await past.s.hello(past.dm);
+    past.s.send(`"${"x".repeat(MAX_FRAME_BYTES - 1)}"`);
+    assert.equal((await past.s.closed).code, CLOSE.tooBig);
+  });
+
+  test("frames are counted before they are parsed: past the burst of 200 a frame is dropped unread, garbage included", async () => {
+    const { s, dm } = await opened();
+    await s.hello(dm);
+    // hello took one of the 200. The clock stands still, so nothing refills.
+    for (let i = 0; i < 199; i++) s.send({ t: "ping" });
+    s.send("{garbage past the budget, never parsed");
+    s.ws.send(Buffer.from([9]));
+    await quiet();
+    assert.equal(s.ws.readyState, WebSocket.OPEN, "the dropped frames closed nothing");
+    // A second later the bucket holds 100 frames again, and garbage is read and closes 4003.
+    clock += 1_000;
+    s.send("{garbage read");
+    assert.equal((await s.closed).code, CLOSE.violation);
+  });
+
+  test("pings past 10 a second and a burst of 30 are dropped, unanswered", async () => {
+    const { s, dm } = await opened();
+    await s.hello(dm);
+    clock += 10_000;
+    for (let i = 0; i < 40; i++) s.send({ t: "ping" });
+    await until("the pongs", () => s.messages.filter((m) => m.t === "pong").length >= 30);
+    await quiet();
+    assert.equal(s.messages.filter((m) => m.t === "pong").length, 30);
+    assert.equal(s.ws.readyState, WebSocket.OPEN);
+    s.ws.close();
+  });
+
+  // Every frame past the frame gate is parsed, and in this commit only a
+  // ping can be read without closing the socket, so pings pass the ping
+  // rate's three times first: the frame rate's own 4008 is
+  // server/live/budgets.test.ts's.
+  test("past three times the ping rate for 10 seconds closes 4008, and the abuse is logged with IDs and no body", async () => {
+    for (const [rate, perSecond, frame] of [["other", 35, { t: "ping" }]] as const) {
+      const { s, dm } = await opened();
+      await s.hello(dm);
+      clock += 60_000;
+      let closedCode: number | null = null;
+      void s.closed.then((c) => (closedCode = c.code));
+      for (let second = 0; second < 12 && closedCode === null; second++) {
+        for (let i = 0; i < perSecond; i++) {
+          clock += Math.floor(1000 / perSecond);
+          s.send(frame);
+        }
+        await quiet();
+      }
+      assert.equal((await s.closed).code, CLOSE.abuse, rate);
+      const line = log.entries().find((e) => e.msg === "socket abuse" && e.accountId === dm.account);
+      assert.ok(line, rate);
+      assert.equal(line.rate, rate);
+      assert.deepEqual(Object.keys(line).filter((k) => !["level", "time", "pid", "hostname", "reqId", "msg"].includes(k)).sort(), ["accountId", "campaignId", "rate", "socketId"]);
+    }
+  });
+});
+
+describe("the heartbeat and shutdown", () => {
+  test("a socket that does not answer the server's ping is ended at the next", async () => {
+    const { campaign, dm } = await member();
+    const ws = new WebSocket(`ws://127.0.0.1:${port}${livePath(campaign)}`, { headers: { cookie: dm.cookie, origin: ORIGIN, "cf-connecting-ip": freshIp() }, autoPong: false });
+    ws.on("error", () => undefined);
+    await new Promise((resolve) => ws.once("open", resolve));
+    ws.send(JSON.stringify({ t: "hello", v: 1, session: dm.id, tab: randomUUID() }));
+    const started = Date.now();
+    const code = await new Promise<number>((resolve) => ws.once("close", (c) => resolve(c)));
+    assert.equal(code, 1006, "cut off, with no close frame");
+    assert.ok(Date.now() - started >= PING_TEST_MS * 2 - 50);
+  });
+
+  test("a socket that answers stays open past many pings", async () => {
+    const { s, dm } = await opened();
+    await s.hello(dm);
+    await new Promise((resolve) => setTimeout(resolve, PING_TEST_MS * 4));
+    assert.equal(s.ws.readyState, WebSocket.OPEN);
+    s.ws.close();
+  });
+
+  test("shutdown closes every socket 1012 before the server stops, and logs how many", async () => {
+    const other = await buildApp({ config: liveConfig(db.url), pool, log, dist: null });
+    await other.listen({ port: 0, host: "127.0.0.1" });
+    const otherPort = (other.server.address() as AddressInfo).port;
+    const sockets: TestSocket[] = [];
+    for (let i = 0; i < 3; i++) {
+      const { campaign, dm } = await member();
+      const s = await openSocket({ port: otherPort, campaign, cookie: dm.cookie, headers: { "cf-connecting-ip": freshIp() } });
+      await s.hello(dm);
+      sockets.push(s);
+    }
+    await other.close();
+    for (const s of sockets) assert.equal((await s.closed).code, CLOSE.restarting);
+    const line = log.entries().findLast((e) => e.msg === "shutdown: sockets closed");
+    assert.equal(line?.sockets, 3);
+    assert.equal(liveOf(other).sockets.size, 0);
+  });
+});

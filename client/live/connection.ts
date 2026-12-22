@@ -1,0 +1,347 @@
+import { BACKOFF, CLIENT_ANSWER_MS, CLIENT_PING_MS, CLOSE, LIVE_VERSION } from "#shared/live/limits.ts";
+import { ServerMessageIn } from "#shared/live/messages.ts";
+import { backoffDelay, realClock, Timer, type Clock } from "./timing.ts";
+
+/**
+ * A tab's live socket for the open campaign (docs/design/m5-coediting.md,
+ * sections 5.1 and 8, Appendix B): one socket at a time, `hello` once it
+ * opens, the tab's own ping every 25 seconds, and the server's close codes
+ * deciding what comes next.
+ *
+ * - After a close or a lost connection it reconnects after 250 ms,
+ *   doubling to 5 seconds, each wait within 30 percent either way, at once
+ *   when the browser comes back online or the tab is shown again, and with
+ *   the cap raised to a minute after `4011`, a wait a wake-up never cuts
+ *   short. `1012`, a restart, reconnects at once.
+ * - It gives up on a socket with `4000` when no `welcome` or `pong` comes
+ *   within 10 seconds, and reconnects.
+ * - `4001` reads the account and the campaign again when its back-off
+ *   ends, and reconnects only if both answer. The screens are left as they
+ *   are, so what changed shows at the next tap, as it did before sockets.
+ * - While the browser is offline it opens nothing and asks nothing, and the
+ *   `online` event wakes it.
+ * - `4003` stops for good: live editing stopped, with **Reload**.
+ * - `4005` stops reconnecting, and the page reloads once nothing is unsaved.
+ *
+ * Modeled on raccoon-vtt's client/state/socket.ts at commit 8f2aff5f790f,
+ * written for Hoard (D-261222-129).
+ */
+
+/** The parts of a browser WebSocket used here, so tests supply their own. */
+export type SocketLike = {
+  readonly readyState: number;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  onopen: ((ev: unknown) => void) | null;
+  onmessage: ((ev: { data: unknown }) => void) | null;
+  onclose: ((ev: { code: number }) => void) | null;
+  onerror: ((ev: unknown) => void) | null;
+};
+
+const CONNECTING = 0;
+const OPEN = 1;
+
+/** The page events that wake a waiting connection. */
+export type ConnectionEnv = {
+  /** Calls `wake` when the browser comes back online or the tab is shown, until the function it returns is called. */
+  subscribe(wake: () => void): () => void;
+  /** Whether the browser says it is online. A socket opened offline only fails, and the browser logs each failure. */
+  online?(): boolean;
+};
+
+export function browserEnv(): ConnectionEnv {
+  return {
+    subscribe(wake) {
+      const onVisible = () => {
+        if (document.visibilityState === "visible") wake();
+      };
+      document.addEventListener("visibilitychange", onVisible);
+      window.addEventListener("online", wake);
+      window.addEventListener("pageshow", wake);
+      return () => {
+        document.removeEventListener("visibilitychange", onVisible);
+        window.removeEventListener("online", wake);
+        window.removeEventListener("pageshow", wake);
+      };
+    },
+    online: () => navigator.onLine,
+  };
+}
+
+/** The socket's address for a campaign, on the page's own origin. */
+export function liveUrl(path: string, loc: { protocol: string; host: string } = location): string {
+  return `${loc.protocol === "https:" ? "wss" : "ws"}://${loc.host}${path}`;
+}
+
+export type Welcome = { member: string; name: string; color: number };
+
+/**
+ * Where the connection stands. `down` is when it last had none, from its
+ * start or from the close, which the banner counts from.
+ */
+export type LiveState =
+  | { status: "connecting"; down: number }
+  | { status: "open"; welcome: Welcome }
+  | { status: "stopped" }
+  | { status: "updating" }
+  | { status: "ended" };
+
+export type LiveOptions = {
+  url: string;
+  /** The session ID this tab holds, which `hello` names. A refusal ends the connection. */
+  session: () => Promise<string>;
+  /** After `4001`: whether the account and the campaign both still answer. A failure to ask is no answer, and is asked again. */
+  recheck: () => Promise<boolean>;
+  onState: (state: LiveState) => void;
+  createSocket?: (url: string) => SocketLike;
+  clock?: Clock;
+  random?: () => number;
+  env?: ConnectionEnv;
+  /** The tab's ID, made once a page load. */
+  tab?: string;
+};
+
+export type LiveConnection = {
+  state(): LiveState;
+  /** The tab left the campaign: closes `1000`, and nothing more happens. */
+  dispose(): void;
+};
+
+export function connectLive(opts: LiveOptions): LiveConnection {
+  const clock = opts.clock ?? realClock;
+  const random = opts.random ?? Math.random;
+  const createSocket = opts.createSocket ?? ((u: string) => new WebSocket(u) as unknown as SocketLike);
+  const tab = opts.tab ?? crypto.randomUUID();
+  let state: LiveState = { status: "connecting", down: clock.now() };
+  let ws: SocketLike | null = null;
+  let attempt = 0;
+  let capMs: number = BACKOFF.capMs;
+  /** A wait the server asked for (`4011`), which a wake-up must not cut short. */
+  let held = false;
+  /** Set by a `4001`: the account and the campaign are read again before the next socket. */
+  let recheckDue = false;
+  /** Each socket's own number, so the answer of a session asked for an older one is dropped. */
+  let generation = 0;
+  let disposed = false;
+
+  const reconnect = new Timer(clock);
+  const answer = new Timer(clock);
+  const pinger = new Timer(clock);
+
+  const set = (next: LiveState) => {
+    state = next;
+    opts.onState(next);
+  };
+  const final = () => disposed || state.status === "stopped" || state.status === "updating" || state.status === "ended";
+  const down = () => {
+    if (state.status !== "connecting") set({ status: "connecting", down: clock.now() });
+  };
+
+  function detach(): SocketLike | null {
+    const socket = ws;
+    ws = null;
+    if (socket) {
+      socket.onopen = null;
+      socket.onmessage = null;
+      socket.onclose = null;
+      socket.onerror = null;
+    }
+    answer.clear();
+    pinger.clear();
+    return socket;
+  }
+
+  function schedule(ms: number, hold = false): void {
+    if (final()) return;
+    held = hold;
+    reconnect.set(ms, () => void connect());
+  }
+
+  function backoff(hold = false): void {
+    schedule(backoffDelay(attempt++, random, capMs), hold);
+  }
+
+  async function connect(): Promise<void> {
+    if (final() || ws !== null) return;
+    reconnect.clear();
+    held = false;
+    const mine = ++generation;
+    if (opts.env?.online?.() === false) {
+      backoff();
+      return;
+    }
+    if (recheckDue) {
+      let both: boolean;
+      try {
+        both = await opts.recheck();
+      } catch {
+        // No answer is no refusal: ask again after the next back-off.
+        if (mine === generation && !final()) backoff();
+        return;
+      }
+      if (mine !== generation || final() || ws !== null) return;
+      if (!both) {
+        set({ status: "ended" });
+        return;
+      }
+      recheckDue = false;
+    }
+    let session: string;
+    try {
+      session = await opts.session();
+    } catch {
+      if (mine !== generation || final()) return;
+      // The tab's sign-in was taken over or its session cannot be read: nothing to say hello as.
+      set({ status: "ended" });
+      return;
+    }
+    if (mine !== generation || final() || ws !== null) return;
+    let socket: SocketLike;
+    try {
+      socket = createSocket(opts.url);
+    } catch {
+      backoff();
+      return;
+    }
+    ws = socket;
+    socket.onopen = () => {
+      if (ws !== socket) return;
+      socket.send(JSON.stringify({ t: "hello", v: LIVE_VERSION, session, tab }));
+      answer.set(CLIENT_ANSWER_MS, () => giveUp("no welcome"));
+    };
+    socket.onmessage = (ev) => {
+      if (ws !== socket) return;
+      receive(ev.data);
+    };
+    socket.onclose = (ev) => {
+      if (ws !== socket) return;
+      closed(ev.code);
+    };
+    // A close event always follows an error.
+    socket.onerror = () => undefined;
+    // A socket that never opens, as behind a half-dead network, is given up on too.
+    answer.set(CLIENT_ANSWER_MS, () => giveUp("no open"));
+  }
+
+  function receive(data: unknown): void {
+    if (typeof data !== "string") return;
+    let json: unknown;
+    try {
+      json = JSON.parse(data);
+    } catch {
+      return;
+    }
+    const parsed = ServerMessageIn.safeParse(json);
+    if (!parsed.success) return;
+    const msg = parsed.data;
+    if (msg.t === "welcome") {
+      answer.clear();
+      attempt = 0;
+      capMs = BACKOFF.capMs;
+      set({ status: "open", welcome: { member: msg.member, name: msg.name, color: msg.color } });
+      pinger.set(CLIENT_PING_MS, heartbeat);
+      return;
+    }
+    // A pong: the socket is alive.
+    answer.clear();
+  }
+
+  function heartbeat(): void {
+    sendPing();
+    pinger.set(CLIENT_PING_MS, heartbeat);
+  }
+
+  function sendPing(): void {
+    if (!ws || ws.readyState !== OPEN || state.status !== "open") return;
+    try {
+      ws.send(JSON.stringify({ t: "ping" }));
+    } catch {
+      return;
+    }
+    if (!answer.pending) answer.set(CLIENT_ANSWER_MS, () => giveUp("no pong"));
+  }
+
+  /** The socket is not trusted any more. A half-open socket may never report its close, so it is detached first. */
+  function giveUp(reason: string): void {
+    const socket = detach();
+    try {
+      socket?.close(CLOSE.gaveUp, reason);
+    } catch {
+      // Already closed.
+    }
+    down();
+    backoff();
+  }
+
+  function closed(code: number): void {
+    detach();
+    if (disposed) return;
+    switch (code) {
+      case CLOSE.violation:
+        set({ status: "stopped" });
+        return;
+      case CLOSE.version:
+        set({ status: "updating" });
+        return;
+      case CLOSE.ended:
+        down();
+        recheckDue = true;
+        // With the back-off, so a tab whose hello names a session the cookie no longer holds cannot spin.
+        backoff();
+        return;
+      case CLOSE.restarting:
+        attempt = 0;
+        down();
+        schedule(0);
+        return;
+      case CLOSE.waiting:
+        capMs = BACKOFF.busyCapMs;
+        down();
+        backoff(true);
+        return;
+      default:
+        down();
+        backoff();
+    }
+  }
+
+  /** Online again or shown again: try now, and start the back-off over, unless the server asked for its wait. */
+  function wake(): void {
+    if (final()) return;
+    if (state.status === "open") {
+      // A socket may be half open after a sleep: a ping finds out within 10 seconds.
+      sendPing();
+      return;
+    }
+    if (reconnect.pending && !held) {
+      attempt = 0;
+      void connect();
+    }
+  }
+
+  const unsubscribe = opts.env?.subscribe(wake) ?? null;
+  void connect();
+
+  return {
+    state: () => state,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      reconnect.clear();
+      generation++;
+      unsubscribe?.();
+      const socket = detach();
+      if (socket?.readyState === CONNECTING) {
+        // Closed before it opens, a socket makes the browser log an error
+        // for every screen left while it connects, so it closes once open.
+        socket.onopen = () => socket.close(CLOSE.normal, "left");
+        return;
+      }
+      try {
+        socket?.close(CLOSE.normal, "left");
+      } catch {
+        // Already closed.
+      }
+    },
+  };
+}

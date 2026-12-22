@@ -4,7 +4,8 @@ import type { FastifyInstance } from "fastify";
 export const SHUTDOWN_DEADLINE_MS = 25_000;
 
 /**
- * The graceful shutdown on a signal: stop accepting and close every HTTP
+ * The graceful shutdown on a signal: stop accepting, close every live
+ * socket `1012` (server/live/socket.ts's `preClose`) and every HTTP
  * connection (Fastify's `forceCloseConnections`, server/app.ts), then end
  * the pool, then exit 0. A step that fails never stops the step after it,
  * so the pool still ends, and the exit is then 1. A stop still running at
@@ -13,8 +14,7 @@ export const SHUTDOWN_DEADLINE_MS = 25_000;
  * hangs shows the step it hangs in.
  *
  * The shape of raccoon-vtt's server/shutdown.ts at commit d2768be0, which
- * also closes sockets and saves rooms. Live co-editing brings those steps
- * back in its milestone.
+ * also saves rooms. Rooms' stores come with milestone 5a's later commits.
  */
 export async function shutDown(
   app: FastifyInstance,

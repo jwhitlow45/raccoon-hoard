@@ -9,18 +9,19 @@ import { PreviewBanner, PreviewEnded } from "./components/Preview.tsx";
 import { ConfirmBanner } from "./components/ConfirmBanner.tsx";
 import { DayOne } from "./components/DayOne.tsx";
 import { Foot } from "./components/Foot.tsx";
+import { LiveBanner } from "./components/LiveBanner.tsx";
 import { card, muted, pageHeading } from "./components/Form.tsx";
 import { PageColumn } from "./components/PageColumn.tsx";
 import { SignedOutShell } from "./components/SignedOutShell.tsx";
 import { SignOutFailed } from "./components/SignOutFailed.tsx";
 import { commonWords } from "./lib/accountWords.ts";
-import { ApiError, getCampaign } from "./lib/api.ts";
+import { ApiError, getCampaign, getSignedIn } from "./lib/api.ts";
 import { fenceNow, forgetCopies } from "./lib/fence.ts";
 import { forgetCampaign, lastCampaign } from "./lib/lastCampaign.ts";
 import { navigate, useLocation } from "./lib/navigation.ts";
 import { useLayoutFrom } from "./lib/scale.ts";
 import { layout } from "./lib/theme.ts";
-import { useSignInTakenOver } from "./lib/pageSession.ts";
+import { pageSessionNow, useSignInTakenOver } from "./lib/pageSession.ts";
 import type { PageType } from "#shared/pageTypes.ts";
 import { needsSession, parseRoute, signInPath, type PageRoute } from "./lib/router.ts";
 import { startCopySender } from "./lib/sendCopies.ts";
@@ -29,6 +30,7 @@ import { endedSeen, endPreview, usePreviewState } from "./lib/preview.ts";
 import { loadSession, onNewSignIn, sessionGeneration, signedOut, useSession } from "./lib/session.ts";
 import { useTripInvitesDropped } from "./lib/ssoTrip.ts";
 import { useCampaign } from "./lib/useCampaign.ts";
+import { useLive } from "./live/useLive.ts";
 import { Account } from "./pages/Account.tsx";
 import { CampaignSettings } from "./pages/CampaignSettings.tsx";
 import { Campaigns } from "./pages/Campaigns.tsx";
@@ -261,6 +263,30 @@ function OpenLast() {
 function CampaignPage({ account, id, section, page, pathname, banner }: { account: AccountData; id: string; section: Section; page: PageRoute | null; pathname: string; banner: (narrow: boolean) => ReactNode }) {
   const takenOver = useSignInTakenOver();
   const { view, retry, change } = useCampaign(id, pathname, takenOver);
+  // The sign-in this screen began under: a recheck after it ended asks nothing.
+  const [since] = useState(sessionGeneration);
+  // The tab's live socket for the campaign, while the campaign is on screen (docs/design/m5-coediting.md, section 5.1).
+  const live = useLive(id, {
+    account: account.id,
+    enabled: !takenOver && view.status === "ready",
+    // After a 4001: the account first, then the campaign, read again only to decide whether to reconnect. The screens
+    // learn what changed at their next tap, as before, and a cookie that now names another account or session reads
+    // no campaign (M3B-SEC-12).
+    recheck: async () => {
+      if (sessionGeneration() !== since) return false;
+      const signedIn = await getSignedIn();
+      const kept = pageSessionNow();
+      if (signedIn === null || signedIn.account.id !== account.id || (kept !== null && signedIn.sessionId !== kept)) return false;
+      try {
+        await getCampaign(id);
+        return true;
+      } catch (err) {
+        // Refused is an answer. A lost connection, a busy server or an error is none, and is asked again.
+        if (err instanceof ApiError && [401, 403, 404, 409].includes(err.status)) return false;
+        throw err;
+      }
+    },
+  });
   const [shown, setShown] = useState<{ type: PageType; title: string } | "none" | null>(null);
   // The generation is this screen's key, so the preview it shows stays the same while it is mounted.
   const { preview: tabPreview, ended } = usePreviewState();
@@ -325,6 +351,7 @@ function CampaignPage({ account, id, section, page, pathname, banner }: { accoun
     >
       {(narrow) => (
         <>
+          <LiveBanner live={live} writer={previewing === null && role !== "viewer"} narrow={narrow} />
           {banner(narrow)}
           {endedLine !== null && <PreviewEnded words={endedLine} narrow={narrow} />}
           {/* Keyed by the path, so its "Campaign reopened." stays only until the page moves. */}

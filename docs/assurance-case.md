@@ -623,8 +623,12 @@ The app follows the classic principles of Saltzer and Schroeder:
   ([emailLinks.ts](../server/http/emailLinks.ts),
   [account.ts](../server/http/account.ts),
   [tests](../server/http/emailChange.itest.ts), and the model test).
-  Suspension will, from the commit that builds it, and closing sockets
-  arrives with it in milestone 5.
+  Each session `endSessions()` ends closes its sockets right after the
+  change commits, with `4001`, and the tab reads its account and the
+  campaign again before it connects again
+  ([socket.ts](../server/live/socket.ts),
+  [tests](../server/live/sessions.itest.ts)). Suspension will, from the
+  commit that builds it.
 - A **Signed-in devices** list in account settings
   ([D-261129-17](design/m1-accounts.md#14-decisions)) shows each session's
   device label and last use, and signs any of them out. Any ID that is not
@@ -1852,16 +1856,45 @@ first-release requirement.
 
 ### WebSocket
 
-- The upgrade needs an exact `Origin` match against `PUBLIC_ORIGIN` and a
-  valid session cookie.
-- Every message is checked against a zod schema with explicit bounds and
-  authorized against the caller's current membership and the document's
-  audience.
-- The server checks every socket's membership again every 60 seconds and at
-  once on every membership, role or audience change.
+- The upgrade needs an exact `Origin` match against `PUBLIC_ORIGIN`, a
+  missing or `null` Origin refused, a live session cookie and the
+  account's membership of the campaign, each checked before the
+  connection is upgraded, and the membership read again just before it
+  is. The first message must be `hello`, naming the cookie's own session,
+  within 10 seconds ([socket.ts](../server/live/socket.ts),
+  [tests](../server/live/upgrade.itest.ts)).
+- Every message is parsed against a strict zod schema with explicit
+  bounds, and a frame that does not parse, a binary frame, an unknown
+  type or an extra field closes the socket `4003`, and a frame past
+  1 MiB `1009`, before any of it is used
+  ([messages.ts](../shared/live/messages.ts),
+  [tests](../server/live/messages.itest.ts)). Authorizing each message
+  against the document's audience must arrive with the messages that
+  open pages.
+- A removal, a leave, a campaign's deletion and an account's deletion
+  close the departed account's sockets in the campaign at once, and a
+  role change takes effect on the open socket at once
+  ([tests](../server/live/sessions.itest.ts)). The check of every
+  socket's membership every 60 seconds, and at once on an audience
+  change, must arrive with the messages that open pages.
 - At most 8 sockets per session, 16 per address and 400 on the server, as
   in RaccoonVTT, with bounds on message size, message rate and the send
-  buffer, so one stalled device cannot grow server memory.
+  buffer: each socket, session and address has a share of the 64 MiB the
+  server queues, and a socket past its share closes `1013`, so one
+  stalled device cannot grow server memory
+  ([registry.ts](../server/live/registry.ts),
+  [deliver.ts](../server/live/deliver.ts),
+  [tests](../server/live/budgets.test.ts)). Every byte a socket sends
+  goes through `deliver.ts`, which a test holds
+  ([tests](../server/live/source.test.ts)).
+- The server takes at most 64 HTTP connections, closing the longest idle
+  one first, and closes the connection holding the most answers once
+  slow readers hold 8 MiB of them
+  ([connections.ts](../server/live/connections.ts),
+  [tests](../server/live/connections.itest.ts)). One server serves a
+  database at a time, held by a lock in the database, and a server that
+  loses it closes every socket and exits
+  ([db.ts](../server/db.ts), [tests](../server/live/startupLock.itest.ts)).
 
 ### Browser protections
 
@@ -2561,6 +2594,15 @@ network that the two stacks share.
   writes the same line to its stderr ([db.ts](../server/db.ts),
   [tests](../server/appRole.itest.ts), [boot](../server/main.itest.ts),
   [admin](../server/admin.itest.ts)).
+- A live socket writes `socket opened` and `socket closed` with the
+  campaign's, the account's and the socket's IDs, the close code and
+  counts, and `socket refused` with its reason. No message's content, no
+  address and no query string reaches a line, which a test checks by
+  sending canaries through every message, a display name, a field the
+  schema refuses, a frame that does not parse, a binary frame, a frame
+  past 1 MiB and the upgrade's query string
+  ([socket.ts](../server/live/socket.ts),
+  [tests](../server/live/logs.itest.ts)).
 - No log line ever holds a password, a token, an invite, share link or API
   token value, an email address, note or page text, a search, a file name,
   the SMTP credentials, or a Postgres error's `detail`, which can quote a
