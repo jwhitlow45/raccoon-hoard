@@ -1288,6 +1288,49 @@ describe("a value only the DMs see", () => {
   });
 });
 
+describe("Other names only the DMs read, revealed and hidden", () => {
+  test("reveal to a chosen Player and hide again through the audience route, a Player's @ menu matching a true name only while it reaches them, and every label unchanged throughout", async () => {
+    const t = await table();
+    const mira = await made(t.dm, t.campaign, "Mira Vell");
+    await share(t.dm, t.campaign, mira.id);
+    await written(t.dm, t.campaign, mira.id, { otherNames: ["Harbormaster"], otherNamesBase: [] });
+    const hidden = canary("Nightjar");
+    await written(t.dm, t.campaign, mira.id, { trueValues: { other_names: ["Harbormaster", hidden] }, trueNamesBase: [] });
+    const notes = await made(t.dm, t.campaign, "Notes", "lore");
+    await share(t.dm, t.campaign, notes.id);
+    const [byName, byTitle] = [randomUUID(), randomUUID()];
+    await saved(t.dm, t.campaign, notes.id, newSave(0, doc(paragraph(mention(byName, "Harbormaster"), text(" and "), mention(byTitle, "Mira Vell"))), { [byName]: mira.id, [byTitle]: mira.id }));
+    const labels = async () => [(await rows(notes.id)).map((r) => [r.id, r.label]), names((await stored(notes.id)).body)];
+    const before = await labels();
+    const finds = async (who: Who) => (await match(who, t.campaign, hidden.toLowerCase())).map((p) => p.id);
+    assert.deepEqual([await finds(t.bree), await finds(t.corin)], [[], []], "only the DMs read the name");
+    const item = { kind: "field", key: "other_names" };
+    const reveal = async (body: unknown) => {
+      const res = await call("POST", `/api/campaigns/${t.campaign}/pages/${mira.id}/audience`, t.dm, body);
+      assert.equal(res.statusCode, 200, res.body);
+      return res.json<{ audience: { kind: string; readers?: Array<{ id: string }> } }>().audience;
+    };
+    const shown = await reveal({ audience: "chosen", readers: [t.bree.id], item });
+    assert.deepEqual([shown.kind, shown.readers?.map((r) => r.id)], ["chosen", [t.bree.id]]);
+    assert.deepEqual(await finds(t.bree), [mira.id], "Bree finds the page by the name revealed to her");
+    assert.deepEqual(await finds(t.corin), [], "Corin does not");
+    assert.deepEqual((await read(t.bree, t.campaign, mira.id)).fields.other_names, ["Harbormaster", hidden], "Bree reads the list in place of the page-wide one");
+    assert.deepEqual((await read(t.corin, t.campaign, mira.id)).fields.other_names, ["Harbormaster"]);
+    assert.deepEqual(await labels(), before, "a reveal moves no label");
+    const history = (await call("GET", `/api/campaigns/${t.campaign}/pages/${mira.id}/history`, t.dm)).json<{ changes: Array<{ item: string; key?: string }> }>().changes;
+    assert.deepEqual(history.filter((c) => c.item === "field").map((c) => c.key), ["other_names"]);
+    const back = await reveal({ audience: "dms", item });
+    assert.equal(back.kind, "dms");
+    assert.deepEqual(await finds(t.bree), [], "hidden again, the name finds nothing for her");
+    assert.equal(JSON.stringify(await read(t.bree, t.campaign, mira.id)).includes(hidden), false);
+    assert.deepEqual(await labels(), before, "a hide moves no label");
+    // Revealed to the party, every Player and the Viewer finds it.
+    await reveal({ audience: "party", item });
+    for (const who of [t.bree, t.corin, t.vale]) assert.deepEqual(await finds(who), [mira.id]);
+    assert.deepEqual(await labels(), before);
+  });
+});
+
 describe("labels a save sets", () => {
   test("a kept mention whose label outgrows the text the save sent meets the body's bound after the label is set, and one that fits to the byte is stored (B3-FABLE-4)", async () => {
     const t = await table();

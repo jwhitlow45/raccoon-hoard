@@ -269,6 +269,7 @@ const ITEM_HISTORY: ReadonlyArray<{ page: string; by: Account; item: { secret: s
   { page: "chosenB", by: "ash", item: { secret: "chosenBParty" }, from: "dms", to: "party" },
   { page: "dms1", by: "ash", item: { secret: "dms1Party" }, from: "dms", to: "party" },
   { page: "c2party", by: "kit", item: { part: "title" }, from: "dms", to: "party" },
+  { page: "chosenBC", by: "ash", item: { part: "other_names" }, from: "dms", to: "chosen", toReaders: ["bree"] },
 ];
 
 /**
@@ -371,6 +372,8 @@ const TRUTHS: ReadonlyArray<{ page: string; part: string; audience: "dms" | "par
   { page: "dms1", part: "title", audience: "dms" },
   { page: "c2party", part: "title", audience: "party" },
   { page: "c2dms", part: "other_names", audience: "dms" },
+  // True Other names revealed to Bree alone on a page Corin reads too, so the menu finds them for her and never for him.
+  { page: "chosenBC", part: "other_names", audience: "chosen", readers: ["bree"] },
 ];
 
 /**
