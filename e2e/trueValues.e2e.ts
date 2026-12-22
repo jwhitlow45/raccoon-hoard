@@ -77,6 +77,21 @@ async function open(size: Size, path: string, account: TestAccount): Promise<{ c
   return { context, page };
 }
 
+/** The line over a page's text when the editor's code could not load (client/pages/PageView.tsx). */
+const EDITOR_FAILED = "The editor couldn't load, so this page shows read only. Reload to edit it.";
+
+/**
+ * Reloads `tab` with the editor's code refused, and waits for the line
+ * that says so. The body drawn while the editor loads goes once its load
+ * fails, for the one under that line, so a copy or a drag that found a
+ * name in the first would run on an element no longer in the page.
+ */
+async function withoutEditor(tab: { context: BrowserContext; page: Page }): Promise<void> {
+  await tab.context.route("**/assets/PageEditor-*.js", (route) => route.abort());
+  await tab.page.reload();
+  await tab.page.getByText(EDITOR_FAILED).waitFor();
+}
+
 async function done(context: BrowserContext): Promise<void> {
   for (const page of context.pages()) {
     if (page.isClosed()) continue;
@@ -532,8 +547,7 @@ describe("names in text a DM's editor turns into words", () => {
     const dm = await open(size, `/c/${w.id}/pages/${w.docks.id}`, w.dm);
     let copied: { html: string; text: string };
     try {
-      await dm.context.route("**/assets/PageEditor-*.js", (route) => route.abort());
-      await dm.page.reload();
+      await withoutEditor(dm);
       const body = dm.page.locator(".hoard-body").first();
       await body.locator(".hoard-mention-link", { hasText: w.mira.title }).waitFor();
       assert.equal(await body.locator(".hoard-link-mark .hoard-sr").first().textContent(), ", dead", "the DM's screen reader reads the Status only the DMs see");
@@ -757,8 +771,7 @@ describe("a copy or a drag of a name drawn live", () => {
     await hidden(w);
     const dm = await open(size, `/c/${w.id}/pages/${w.docks.id}`, w.dm);
     try {
-      await dm.context.route("**/assets/PageEditor-*.js", (route) => route.abort());
-      await dm.page.reload();
+      await withoutEditor(dm);
       const body = dm.page.locator(".hoard-body").first();
       await body.locator(".hoard-mention-link", { hasText: real(w) }).waitFor();
       for (const how of ["copy", "drag"] as const) {
@@ -786,8 +799,7 @@ describe("a copy or a drag of a name drawn live", () => {
     await hidden(w);
     const dm = await open(size, `/c/${w.id}/pages/${w.docks.id}`, w.dm);
     try {
-      await dm.context.route("**/assets/PageEditor-*.js", (route) => route.abort());
-      await dm.page.reload();
+      await withoutEditor(dm);
       await dm.page.locator(".hoard-body .hoard-mention-link", { hasText: real(w) }).waitFor();
       await dm.page.getByRole("textbox", { name: "Title" }).waitFor();
       // A drag takes the page's selection only when it holds what is dragged, as one after Select all holds the field.
