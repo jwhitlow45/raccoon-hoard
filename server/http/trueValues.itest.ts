@@ -1281,6 +1281,71 @@ describe("a value only the DMs see", () => {
     await bytesHold(t.campaign);
   });
 
+  test("a pages value deleted, only the DMs' or page-wide, or dropped by Change type, gives the room back at once to every narrower sentence cut for it, a secret's and a value only the DMs read (M4C3-SOL-06)", async () => {
+    const t = await table();
+    const salt = await made(t.dm, t.campaign, "Saltmere", "place");
+    const docks = await made(t.dm, t.campaign, "The Docks", "place");
+    const point = await made(t.dm, t.campaign, "The Old Lighthouse at Saltmere Point", "place");
+    const tide = await made(t.dm, t.campaign, "The Tide", "faction");
+    const lamps = await made(t.dm, t.campaign, "The Brotherhood of the Long Pier Lamps", "faction");
+    /** Leaves `room` bytes of the page's 128 KiB of sentences beside its public body's rows, seeded as the owner. */
+    const room = async (page: string, bytes: number) => {
+      await owner.query(
+        `insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len)
+         select $1, gen_random_uuid(), $2, 'body', $3, repeat('s', 1024), 0, 1 from generate_series(1, 127) g`,
+        [page, t.campaign, docks.id],
+      );
+      const { rows: own } = await owner.query<{ total: number }>("select coalesce(sum(octet_length(sentence)), 0)::int as total from page_links where source_page_id = $1 and source_secret is null and source_value is null", [page]);
+      await owner.query(
+        "insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len) values ($1, $2, $3, 'body', $4, repeat('s', $5::int), 0, 1)",
+        [page, randomUUID(), t.campaign, docks.id, SENTENCES_MAX_BYTES - bytes - own[0]!.total],
+      );
+      await owner.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [page]);
+    };
+    /** The page's sentences other than its public body's, by part, the secret's under "secret" and a narrow one's with "only". */
+    const sentences = async (page: string) => {
+      const { rows: found } = await owner.query<{ part: string; sentence: string }>(
+        `select case when source_secret is not null then 'secret' when source_value is not null then source_part || ' only' else source_part end as part, sentence
+           from page_links where source_page_id = $1 and not (source_part = 'body' and source_secret is null) order by 1`,
+        [page],
+      );
+      return Object.fromEntries(found.map((r) => [r.part, r.sentence]));
+    };
+    // A Location only the DMs read takes its room before their Factions, which keep their own words alone, and deleting
+    // the Location gives the Factions their whole sentence in the same write.
+    const ash = await made(t.dm, t.campaign, "Ash");
+    await room(ash.id, 30);
+    await written(t.dm, t.campaign, ash.id, { trueValues: { location: [{ pageId: salt.id }], factions: [{ pageId: tide.id }] } });
+    assert.deepEqual(await sentences(ash.id), { "factions only": "The Tide", "location only": "Location: Saltmere" });
+    await written(t.dm, t.campaign, ash.id, { trueValues: { location: null } });
+    assert.deepEqual(await sentences(ash.id), { "factions only": "Factions: The Tide" });
+    // A page-wide Location cuts a secret's sentence to the 4 bytes left and the DMs' Factions to nothing, and deleting it
+    // gives both back whole.
+    const birch = await made(t.dm, t.campaign, "Birch");
+    const [h, s] = [randomUUID(), randomUUID()];
+    await saved(t.dm, t.campaign, birch.id, newSave(0, doc(paragraph(text("Notes.")), secret(s, paragraph(text("Ask "), mention(h, "The Docks"), text(" at dawn.")))), { [h]: docks.id }));
+    await room(birch.id, 50);
+    await written(t.dm, t.campaign, birch.id, { trueValues: { factions: [{ pageId: tide.id }] } });
+    assert.deepEqual(await sentences(birch.id), { "factions only": "Factions: The Tide", secret: "Ask The Docks at dawn." });
+    await written(t.dm, t.campaign, birch.id, { fields: { location: [{ pageId: point.id }] } });
+    assert.deepEqual(await sentences(birch.id), { "factions only": "", location: "Location: The Old Lighthouse at Saltmere Point", secret: "The " });
+    await written(t.dm, t.campaign, birch.id, { fields: { location: null } });
+    assert.deepEqual(await sentences(birch.id), { "factions only": "Factions: The Tide", secret: "Ask The Docks at dawn." });
+    // Change type to an item drops the page-wide Factions, and the secret and the DMs' Location, which the item keeps,
+    // take their room back.
+    const cole = await made(t.dm, t.campaign, "Cole");
+    const [h2, s2] = [randomUUID(), randomUUID()];
+    await saved(t.dm, t.campaign, cole.id, newSave(0, doc(paragraph(text("Notes.")), secret(s2, paragraph(text("Ask "), mention(h2, "The Docks"), text(" at dawn.")))), { [h2]: docks.id }));
+    await room(cole.id, 50);
+    await written(t.dm, t.campaign, cole.id, { trueValues: { location: [{ pageId: salt.id }] } });
+    await written(t.dm, t.campaign, cole.id, { fields: { factions: [{ pageId: lamps.id }] } });
+    assert.deepEqual(await sentences(cole.id), { factions: "Factions: The Brotherhood of the Long Pier Lamps", "location only": "", secret: "Th" });
+    const res = await call("POST", `/api/campaigns/${t.campaign}/pages/${cole.id}/type`, t.dm, { type: "item" });
+    assert.equal(res.statusCode, 200, res.body);
+    assert.deepEqual(await sentences(cole.id), { "location only": "Location: Saltmere", secret: "Ask The Docks at dawn." });
+    await bytesHold(t.campaign);
+  });
+
   test("a value the field's kind does not take and a key the type lacks are refused, and Change type drops a value with the field it belonged to", async () => {
     const t = await aliased();
     for (const trueValues of [{ status: "sleeping" }, { nope: "x" }, { location: ["Saltmere"] }, { location: [{ pageId: t.mira.id }] }]) {

@@ -355,9 +355,12 @@ function storedTexts(value: unknown): Map<string, string> {
  * secret, no sentence a wider audience reads is cut for a value only the
  * DMs read, and the page's sentences never pass 128 KiB
  * (docs/design/m4-audiences.md, As built of milestone 4c's commit 2,
- * M4C3-OPUS-11). `replaced` names the values whose rows the
- * write replaces, page-wide and narrow apart, and `stored` and
- * `storedTrue` the values as they stand.
+ * M4C3-OPUS-11). A write that leaves the secrets more room charges them
+ * whole again, and one that deletes a pages value, page-wide or only the
+ * DMs', is charged so too with no list written, so every narrower sentence
+ * cut for room takes it back in the same write (M4C3-SOL-06). `replaced`
+ * names the values whose rows the write replaces or deletes, page-wide and
+ * narrow apart, and `stored` and `storedTrue` the values as they stand.
  */
 async function pagesWrites(
   tx: Queryable,
@@ -368,7 +371,10 @@ async function pagesWrites(
   stored: ReadonlyMap<string, unknown>,
   storedTrue: ReadonlyMap<string, unknown>,
 ): Promise<{ writes: FieldWrite[]; secrets: SecretSentences | null; narrow: NarrowSentences | null }> {
-  if (requests.length === 0) return { writes: [], secrets: null, narrow: null };
+  // With no list written, a pages value deleted, page-wide or only the DMs', still frees room, which the narrower rows
+  // cut for it take back in this write, never at the next save (M4C3-SOL-06).
+  const deletes = [...replaced.wide, ...replaced.narrow].some((key) => fieldOf(page.type, key)?.kind === "pages");
+  if (requests.length === 0 && !deletes) return { writes: [], secrets: null, narrow: null };
   const scope = (r: PagesRequest) => `${r.narrow ? "true" : "page"} ${r.key}`;
   const kept = new Map<string, Map<string, string>>();
   /** Each value's rows outside the kept ones that name a page the write names, by page (`fieldRowsNaming()`). */
@@ -400,12 +406,15 @@ async function pagesWrites(
   }
   // What a wider audience reads is charged first: the page-wide fields the write keeps and the public body, then the
   // page-wide values it writes, then the secrets, and the values only the DMs read last (M4C3-OPUS-11).
-  const { rows } = await tx.query<{ bytes: number }>(
-    `select coalesce(sum(octet_length(l.sentence)), 0)::int as bytes from page_links l
-      where l.campaign_id = $1 and l.source_page_id = $2 and l.source_secret is null and l.source_value is null and not (l.source_part = any($3::text[]))`,
+  const { rows } = await tx.query<{ kept: number; replaced: number }>(
+    `select coalesce(sum(octet_length(l.sentence)) filter (where not (l.source_part = any($3::text[]))), 0)::int as kept,
+            coalesce(sum(octet_length(l.sentence)) filter (where l.source_part = any($3::text[])), 0)::int as replaced
+       from page_links l
+      where l.campaign_id = $1 and l.source_page_id = $2 and l.source_secret is null and l.source_value is null`,
     [campaignId, page.id, replaced.wide],
   );
-  let left = SENTENCES_MAX_BYTES - (rows[0]?.bytes ?? 0);
+  let left = SENTENCES_MAX_BYTES - (rows[0]?.kept ?? 0);
+  const leftBefore = left - (rows[0]?.replaced ?? 0);
   const order = PAGE_TYPES[page.type].fields.map((f) => f.key);
   const sorted = [...requests].sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
   // A row the value holds already for a page it names again keeps its label, as a kept handle does.
@@ -444,7 +453,8 @@ async function pagesWrites(
     left = charged.left;
     return [written(p, charged)];
   });
-  const secrets = await chargeSecretSentences(tx, campaignId, page.id, left);
+  // Page-wide rows that shrink or go leave the secrets more room, which a sentence of theirs cut for it takes back.
+  const secrets = await chargeSecretSentences(tx, campaignId, page.id, left, left > leftBefore);
   // The values only the DMs read the write keeps, and those it writes, in the type's order, against what the secrets
   // leave. A value it deletes takes its rows with it.
   const narrowPlanned = planned.filter((p) => p.r.narrow);
@@ -890,8 +900,12 @@ export async function touch(tx: Queryable, campaignId: string, pageId: string): 
  * whose key the new type has with the same kind and a value that fits it,
  * and the rest go with their links. The same type changes nothing. The
  * type it had and the keys it dropped, or null when nothing changed.
- * Dropping fields only shrinks the page, so neither the free-disk stop nor
- * the byte budget can refuse it.
+ * A pages value it drops, page-wide or only the DMs', frees room that the
+ * secrets' and the narrower values' sentences cut for it take back at once,
+ * in the new type's order, as a properties write's deletion does
+ * (`chargeAgain()`, M4C3-SOL-06). Only that can grow the page, by marks a
+ * whole sentence holds again, so only then do the free-disk stop and the
+ * byte budget have anything to refuse.
  */
 export async function changeType(tx: Queryable, deps: PageDeps, actor: Actor, pageId: string, type: PageType): Promise<{ from: PageType; dropped: string[] } | null> {
   await requireWriter(tx, actor);
@@ -908,6 +922,31 @@ export async function changeType(tx: Queryable, deps: PageDeps, actor: Actor, pa
   const dropped = [...pageWide, ...narrow.filter((key) => !pageWide.includes(key))];
   const moved = await tx.query("update pages set type = $3, updated_at = now() where campaign_id = $1 and id = $2", [actor.campaign, page.id, type]);
   if (moved.rowCount !== 1) throw new Error("a page held by its write was not updated");
+  if (dropped.some((key) => fieldOf(page.type, key)?.kind === "pages")) {
+    const grew = await chargeAgain(tx, actor.campaign, page.id);
+    if (grew && !(await deps.disk.free())) {
+      const { rows } = await tx.query<{ bytes: string }>("select hoard_page_bytes($1::uuid)::text as bytes", [page.id]);
+      if (Number(rows[0]?.bytes ?? 0) > page.textBytes) throw new HttpError(507, "storage_full");
+    }
+  }
   await storeBytes(tx, deps, actor.campaign, page);
   return { from: page.type, dropped };
+}
+
+/**
+ * The page's secrets' and narrower values' link sentences charged whole
+ * again against what its page-wide rows and public body leave, and stored,
+ * after a write that took a pages value's rows away (M4C3-SOL-06). Whether
+ * any of them grew.
+ */
+async function chargeAgain(tx: Queryable, campaignId: string, pageId: string): Promise<boolean> {
+  const { rows } = await tx.query<{ bytes: number }>(
+    "select coalesce(sum(octet_length(l.sentence)), 0)::int as bytes from page_links l where l.campaign_id = $1 and l.source_page_id = $2 and l.source_secret is null and l.source_value is null",
+    [campaignId, pageId],
+  );
+  const secrets = await chargeSecretSentences(tx, campaignId, pageId, SENTENCES_MAX_BYTES - (rows[0]?.bytes ?? 0), true);
+  const narrow = await chargeNarrowSentences(tx, campaignId, pageId, secrets.left, await linkRowsOf(tx, campaignId, pageId));
+  if (secrets.cut !== null) await writeSecretSentences(tx, campaignId, pageId, secrets.cut);
+  await writeNarrowSentences(tx, campaignId, pageId, narrow.stored);
+  return (secrets.cut?.delta ?? 0) > 0 || narrow.stored.delta > 0;
 }

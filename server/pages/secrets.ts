@@ -358,9 +358,11 @@ export type SecretSentences = { rows: Array<{ handle: string; secret: string; se
  * its secret's stored body. A row its secret's body does not hold, which no
  * save leaves, is emptied, as the next save would detach it. Answers what
  * the 128 KiB holds after the secrets too, which the values only the DMs
- * read are charged against (M4C3-OPUS-11).
+ * read are charged against (M4C3-OPUS-11). `again`, for a write that left
+ * them more room, charges them even when they fit, so a sentence cut for
+ * room takes it back (M4C3-SOL-06).
  */
-export async function chargeSecretSentences(tx: Queryable, campaignId: string, pageId: string, left: number): Promise<{ cut: SecretSentences | null; left: number }> {
+export async function chargeSecretSentences(tx: Queryable, campaignId: string, pageId: string, left: number, again = false): Promise<{ cut: SecretSentences | null; left: number }> {
   const { rows } = await tx.query<{ id: string; source_secret: string; bytes: number; marks_bytes: number }>(
     `select l.id, l.source_secret, octet_length(l.sentence) as bytes, coalesce(octet_length(l.sentence_marks::text), 0) as marks_bytes from page_links l
       where l.campaign_id = $1 and l.source_page_id = $2 and l.source_part = 'body' and l.source_secret is not null and l.detached_at is null
@@ -368,7 +370,7 @@ export async function chargeSecretSentences(tx: Queryable, campaignId: string, p
     [campaignId, pageId],
   );
   const stored = rows.reduce((sum, r) => sum + r.bytes, 0);
-  if (stored <= left) return { cut: null, left: left - stored };
+  if (rows.length === 0 || (stored <= left && !again)) return { cut: null, left: left - stored };
   const { rows: secrets } = await tx.query<{ id: string; body: BodyJson }>("select s.id, s.body from page_secrets s where s.campaign_id = $1 and s.page_id = $2 order by s.at, s.place, s.id", [campaignId, pageId]);
   const ownerOf = new Map(rows.map((r) => [r.id, r.source_secret]));
   const found = documentSentences(secrets.map((s) => ({ secret: s.id, doc: s.body }))).filter((l) => l.secret !== null && ownerOf.get(l.handle) === l.secret);
