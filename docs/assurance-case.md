@@ -1667,9 +1667,10 @@ Live co-editing ships in the first release, so every rule here is a
 first-release requirement.
 
 - Each page body, secret block and note is its own Yjs document. A
-  connection subscribes to one document at a time, and the server checks
-  read permission when it subscribes and write permission on every message
-  that carries changes.
+  connection opens a page, and the server subscribes it to the page's body
+  and to each secret its viewer may read, checking read permission when it
+  subscribes and write permission on every message that carries changes
+  ([design](design/m5-coediting.md)).
 - A reader without write permission, such as a Viewer or a player on a page
   they may only read, receives updates, and any update it sends ends its
   subscription.
