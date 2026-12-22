@@ -202,7 +202,8 @@ export function refusal(err: unknown, title: string): string {
  * replaces while it is typed, waits to go, is out, or was refused, so an
  * older write's read never takes back a newer one and a refused text stays
  * for the DM to fix. Once every write of it has answered and the newest
- * was stored, and they type no more, the next stored value shows again.
+ * was stored, and they type no more, the next stored value shows again,
+ * as it does once they type the stored value back and leave the field.
  */
 export class FieldDraft {
   #text: string;
@@ -252,9 +253,14 @@ export class FieldDraft {
     };
   }
 
-  /** The DM left the text as the field stores it, so no write goes and the next stored value shows. */
+  /**
+   * The DM left the text as the field stores it, so no write goes and the
+   * next stored value shows, a refused text's included: typing the stored
+   * value back gives up what was refused (M4C3-ASTRA-13, B3-FABLE-24).
+   */
   kept(): void {
     this.#typed = false;
+    this.#refused = false;
   }
 
   /** A read gave the field's stored value: it shows unless the DM's own text is typed, waiting, out or refused. */

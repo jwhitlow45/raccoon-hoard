@@ -114,6 +114,19 @@ test("a field's draft keeps the DM's typing through a read that lands meanwhile,
   assert.equal(draft.text, "Missing");
 });
 
+test("a refused text the DM types back to the stored value and leaves lets the next stored value show again, another DM's change included (M4C3-ASTRA-13, B3-FABLE-24)", () => {
+  const draft = new FieldDraft("Alive");
+  draft.typed("Dead");
+  draft.sent()(false);
+  draft.stored("Alive");
+  assert.equal(draft.text, "Dead", "a refused text stays for the DM to fix");
+  // They give it up: the stored value typed back and the field left, as OnlyYouValue's blur then sends nothing.
+  draft.typed("Alive");
+  draft.kept();
+  draft.stored("Missing");
+  assert.equal(draft.text, "Missing");
+});
+
 test("an alias too long for a page that mentions it, and no room for the links, say so, naming only the page the DM writes as it was when the write went (D-261206-47)", async () => {
   const tooLong = harness(async () => {
     throw new ApiError(400, "page_too_big", null, { part: "links" });
