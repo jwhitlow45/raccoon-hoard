@@ -136,7 +136,11 @@ sections below say how the design meets each one.
   before anything is read from it, so a live editing connection that has
   not yet asked to upgrade is refused with it, and when answers waiting
   on slow readers fill their room, the connection holding the most is
-  closed. Above its
+  closed. A request to the internet that waits out its deadline for one
+  of the server's few outbound connections answers as its timeout does:
+  an image fetched by its address fails, Cloudflare's check counts as
+  unavailable, the breached-password check is skipped and logged, or an
+  email is not sent. Above its
   floor, an owner's page can open read-only when other owners' pages
   fill the room kept for them, with words that do not name the cause.
   The delay, the answers above a floor and the named load answers are
@@ -147,7 +151,8 @@ sections below say how the design meets each one.
   [D-261222-33](design/m5-coediting.md#15-decisions),
   [D-261222-34](design/m5-coediting.md#15-decisions),
   [D-261222-40](design/m5-coediting.md#15-decisions),
-  [D-261222-44](design/m5-coediting.md#15-decisions)). Per-page queues
+  [D-261222-44](design/m5-coediting.md#15-decisions),
+  [D-261222-45](design/m5-coediting.md#15-decisions)). Per-page queues
   under a campaign gate are the fallback if measurement shows the delay
   large.
 - **Unsaved live text can show that hidden storage is full.** A reader
