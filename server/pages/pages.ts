@@ -7,7 +7,7 @@ import type { SlowLimits } from "../auth/ratelimit.ts";
 import type { Queryable } from "../auth/tx.ts";
 import type { Config } from "../config.ts";
 import type { FreeDisk } from "../disk.ts";
-import { realNameHidden, realNameRevealed, valueDeletionStamps, writeDeletionStamps, type DeletionStamps } from "../audiences/audiences.ts";
+import { realNameHidden, realNameRevealed, valueDeletionStamps, writeDeletionStamps } from "../audiences/audiences.ts";
 import { moveCover } from "./images.ts";
 import { LINK_ROW_BYTES } from "./links.ts";
 import { STAMP_BYTES } from "./secrets.ts";
@@ -206,17 +206,22 @@ async function storedFields(tx: Queryable, campaignId: string, pageId: string): 
  * back with `409 page_space`, so a write that shrinks a page always passes
  * and the refusal counts only the asker's own pages (D-261202-29), the
  * DMs' whatever their audience (docs/design/m4-audiences.md, D-261206-8).
+ * `allowance` is the bytes of the deletion stamps the write newly wrote,
+ * which the page stores and counts but the budget leaves out of both
+ * comparisons, so no deletion is refused for its own stamps (the As built
+ * of milestone 4c's commit 4's review fixes, round 2).
  */
-export async function storeBytes(tx: Queryable, deps: PageDeps, campaignId: string, page: Pick<LockedPage, "id" | "ownerId" | "textBytes">, opts: { budget: boolean } = { budget: true }): Promise<void> {
+export async function storeBytes(tx: Queryable, deps: PageDeps, campaignId: string, page: Pick<LockedPage, "id" | "ownerId" | "textBytes">, opts: { budget?: boolean; allowance?: number } = {}): Promise<void> {
   const stored = await tx.query<{ text_bytes: number }>("update pages set text_bytes = hoard_page_bytes(id) where campaign_id = $1 and id = $2 returning text_bytes", [campaignId, page.id]);
   const after = stored.rows[0]?.text_bytes;
   // The page is this transaction's own or held under its row's lock, so the update touches it.
   if (stored.rowCount !== 1 || after === undefined) throw new Error("a page held by its write was not updated");
+  const allowance = opts.allowance ?? 0;
   // Hiding a page's own name is never refused (docs/design/m4-audiences.md, section 5.10, OPUS-32).
-  if (after <= page.textBytes || !opts.budget) return;
+  if (after - allowance <= page.textBytes || opts.budget === false) return;
   const { rows } = await tx.query<{ bytes: string }>("select b.bytes from page_bytes b where b.campaign_id = $1 and b.owner_id is not distinct from $2", [campaignId, page.ownerId]);
   const cap = capOf(page.ownerId, deps.config);
-  if (Number(rows[0]?.bytes ?? 0) > cap.bytes) throw new HttpError(409, "page_space", { extra: { max: cap.bytes, cap: cap.name } });
+  if (Number(rows[0]?.bytes ?? 0) - allowance > cap.bytes) throw new HttpError(409, "page_space", { extra: { max: cap.bytes, cap: cap.name } });
 }
 
 /**
@@ -425,10 +430,11 @@ async function pagesWrites(
  * values it replaces or deletes and their link rows, plus the new values
  * as jsonb writes them and the new link rows. A value only the DMs read,
  * `truths` and each narrow pages write, counts the same way, its rows with
- * it, and 64 bytes for each stamp its deletion adds (`stamps`). The
- * free-disk stop reads it (section 7, M3-ASTRA-13).
+ * it. The stamps a deletion adds are left out, since no deletion is
+ * refused for its own stamps. The free-disk stop reads it (section 7,
+ * M3-ASTRA-13).
  */
-async function bytesAfter(tx: Queryable, campaignId: string, page: LockedPage, writes: readonly FieldWrite[], truths: readonly TrueWrite[], stamps: DeletionStamps | null): Promise<number> {
+async function bytesAfter(tx: Queryable, campaignId: string, page: LockedPage, writes: readonly FieldWrite[], truths: readonly TrueWrite[]): Promise<number> {
   const wide = writes.filter((w) => !("narrow" in w && w.narrow === true));
   const narrow = writes.filter((w) => "narrow" in w && w.narrow === true);
   const keys = wide.map((w) => w.key);
@@ -447,10 +453,8 @@ async function bytesAfter(tx: Queryable, campaignId: string, page: LockedPage, w
              + coalesce((select sum(octet_length(v::text)) from jsonb_array_elements($5::jsonb) v), 0)
              + $6::bigint
              - coalesce((select sum(octet_length(t.value::text)) from page_true_values t where t.campaign_id = $1 and t.page_id = $2 and t.part = any($7::text[])), 0)
-             + coalesce((select sum(octet_length(v::text)) from jsonb_array_elements($8::jsonb) v), 0)
-             + ${STAMP_BYTES} * (select count(*) from unnest($9::uuid[]) as r
-                                  where not exists (select 1 from secret_stamps s where s.campaign_id = $1 and s.page_id = $2 and s.reader is not distinct from r)))::text as would`,
-    [campaignId, page.id, page.textBytes, keys, JSON.stringify(values), links, trueKeys, JSON.stringify(trueValues), stamps === null ? [] : [null, ...stamps.readers]],
+             + coalesce((select sum(octet_length(v::text)) from jsonb_array_elements($8::jsonb) v), 0))::text as would`,
+    [campaignId, page.id, page.textBytes, keys, JSON.stringify(values), links, trueKeys, JSON.stringify(trueValues)],
   );
   return Number(rows[0]?.would ?? 0);
 }
@@ -655,7 +659,7 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
   const sized = [...growing, ...trueTitle, ...freed];
   // Who read the values the write deletes, read before they go, so their page time moves and no one else's does.
   const stamps = await valueDeletionStamps(tx, actor.campaign, page.id, truer.filter((t) => t.value === null).map((t) => t.key));
-  if ((changes.length > 0 || sized.length > 0 || narrowPages.length > 0 || stamps !== null) && !(await deps.disk.free()) && (await bytesAfter(tx, actor.campaign, page, [...changes, ...narrowPages], sized, stamps)) > page.textBytes) {
+  if ((changes.length > 0 || sized.length > 0 || narrowPages.length > 0) && !(await deps.disk.free()) && (await bytesAfter(tx, actor.campaign, page, [...changes, ...narrowPages], sized)) > page.textBytes) {
     throw new HttpError(507, "storage_full");
   }
   let changed = false;
@@ -745,13 +749,15 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
     else await putTruth(tx, actor.campaign, page.id, truth.key, truth.value, truth.keys, at);
     changed = true;
   }
-  if (stamps !== null) await writeDeletionStamps(tx, actor.campaign, page.id, stamps, at);
+  // A deletion is never refused for the stamps it writes (the owner's decision, B4-FABLE-15), so the budget leaves out
+  // those it newly wrote, while they still count in the page's bytes.
+  const stamped = stamps === null ? 0 : await writeDeletionStamps(tx, actor.campaign, page.id, stamps, at);
   if (changes.length > 0) changed = touched = true;
   if (!changed) return { changed: false, alias };
   if (touched) await touch(tx, actor.campaign, page.id, at);
   // The page's own bytes meet its budget unless the write only hides a name (OPUS-32). A new title is no hiding.
   const onlyHides = opts.hide && changes.length === 0 && growing.length === 0 && narrowPages.length === 0 && input.title === undefined;
-  await storeBytes(tx, deps, actor.campaign, page, { budget: !onlyHides });
+  await storeBytes(tx, deps, actor.campaign, page, { budget: !onlyHides, allowance: stamped * STAMP_BYTES });
   if (opts.hide) {
     // A write that only hides met no budget for the page's own bytes, so the rewrite spares all it grew (M4C3-SOL-01).
     const rewritten = await rewriteLabels(tx, deps, actor.campaign, page.id, (await writeTitles(tx, actor.campaign, page.id)).title, onlyHides ? page.textBytes : null);
@@ -870,10 +876,11 @@ export async function touch(tx: Queryable, campaignId: string, pageId: string, a
  * whose key the new type has with the same kind and a value that fits it,
  * and the rest go with their links. The same type changes nothing. The
  * type it had and the keys it dropped, or null when nothing changed. A
- * value only some read that it drops stamps its readers, as Remove does
- * (`valueDeletionStamps()`), and goes with its link rows and its history.
- * Only those stamps can grow the page, so only then does the free-disk
- * stop have anything to refuse.
+ * value only some read that it drops goes with its link rows and its
+ * history. It writes no deletion stamp, since raising the page's own
+ * `updated_at` already moves every reader's time, so Change type never
+ * grows a page and meets neither the free-disk stop nor the budget
+ * (B4-FABLE-15).
  */
 export async function changeType(tx: Queryable, deps: PageDeps, actor: Actor, pageId: string, type: PageType): Promise<{ from: PageType; dropped: string[] } | null> {
   await requireWriter(tx, actor);
@@ -887,18 +894,10 @@ export async function changeType(tx: Queryable, deps: PageDeps, actor: Actor, pa
   // section 5.10), so no value stays under a key or a kind the new type does not have.
   const truths = page.ownerId === null ? await storedTruths(tx, actor.campaign, page.id) : new Map<string, unknown>();
   const { dropped: narrow } = keptFields(page.type, type, Object.fromEntries(truths));
-  const stamps = await valueDeletionStamps(tx, actor.campaign, page.id, narrow);
   if (narrow.length > 0) await tx.query("delete from page_true_values where campaign_id = $1 and page_id = $2 and part = any($3::text[])", [actor.campaign, page.id, narrow]);
   const dropped = [...pageWide, ...narrow.filter((key) => !pageWide.includes(key))];
   const moved = await tx.query("update pages set type = $3, updated_at = $4::timestamptz where campaign_id = $1 and id = $2", [actor.campaign, page.id, type, at]);
   if (moved.rowCount !== 1) throw new Error("a page held by its write was not updated");
-  if (stamps !== null) {
-    await writeDeletionStamps(tx, actor.campaign, page.id, stamps, at);
-    if (!(await deps.disk.free())) {
-      const { rows } = await tx.query<{ bytes: string }>("select hoard_page_bytes($1::uuid)::text as bytes", [page.id]);
-      if (Number(rows[0]?.bytes ?? 0) > page.textBytes) throw new HttpError(507, "storage_full");
-    }
-  }
   await storeBytes(tx, deps, actor.campaign, page);
   return { from: page.type, dropped };
 }

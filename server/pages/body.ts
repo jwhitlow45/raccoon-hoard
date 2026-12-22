@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { BodyJson, CheckedSecret } from "#shared/editor/check.ts";
-import { deletionStamps, writeDeletionStamps, type DeletionStamps } from "../audiences/audiences.ts";
+import { deletionStamps, writeDeletionStamps } from "../audiences/audiences.ts";
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
 import { applyImages, IMAGE_USE_BYTES, planImages, STORED_COVER_BYTES, type ImagePlan } from "./images.ts";
@@ -173,7 +173,7 @@ export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, page
   // The body's Yjs state is built for a page that holds or held a secret (D-261206-19), from the state checked above.
   const anchors = secrets.secrets.length > 0 || secrets.removed.length > 0 || page.hasYdoc ? buildAnchors(secrets.body, secrets.secrets) : null;
   const doc = JSON.stringify(secrets.body);
-  if (!(await deps.disk.free()) && (await grows(tx, actor.campaign, pageId, doc, secrets, anchors, plan, images, stamps))) throw new HttpError(507, "storage_full");
+  if (!(await deps.disk.free()) && (await grows(tx, actor.campaign, pageId, doc, secrets, anchors, plan, images))) throw new HttpError(507, "storage_full");
   // `updated_at` moves only when the public body changed, since a reader who reads none of the secrets reads nothing
   // else of the save (section 5.9). The comparison reads the row as it was.
   const saved = await tx.query<{ body_rev: number; text_bytes: number }>(
@@ -189,9 +189,11 @@ export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, page
   if (anchors !== null) await writeSecrets(tx, actor.campaign, pageId, secrets, anchors.anchors, at);
   await applyLinks(tx, actor.campaign, pageId, plan);
   await applyImages(tx, actor.campaign, pageId, images, () => deleteSecrets(tx, actor.campaign, pageId, secrets.removed));
-  if (stamps !== null) await writeDeletionStamps(tx, actor.campaign, pageId, stamps, at);
+  // A save that deletes secrets is never refused for the stamps it writes (the owner's decision, B4-FABLE-18), so the
+  // budget leaves out those it newly wrote, while they still count in the page's bytes and any other growth meets it.
+  const stamped = stamps === null ? 0 : await writeDeletionStamps(tx, actor.campaign, pageId, stamps, at);
   if (anchors !== null) await writeOrderChanges(tx, actor.campaign, pageId, secrets, at);
-  await storeBytes(tx, deps, actor.campaign, { id: pageId, ownerId: page.ownerId, textBytes: row.text_bytes });
+  await storeBytes(tx, deps, actor.campaign, { id: pageId, ownerId: page.ownerId, textBytes: row.text_bytes }, { allowance: stamped * STAMP_BYTES });
   return row.body_rev;
 }
 
@@ -288,15 +290,16 @@ function setLabels(plan: SecretPlan, labels: ReadonlyMap<string, string>): void 
  * leaves them, 128 bytes for each use the body and the secrets hold, so a
  * save that only adds images meets the free-disk stop as added text does
  * (docs/design/m4b-images.md, section 5.7), 64 bytes for each order
- * change the save keeps or stamps, 64 for each deleted secret's stamp the
- * page keeps once its deletions are stamped (M4C2-SEC-05), and the stored
- * cover as it is, which `text_bytes`
- * holds too, so only the save's own change decides
- * (docs/design/m4b-covers.md, section 5.5). The link rows count their
+ * change the save keeps or stamps, 64 for each stamp the page holds
+ * already (M4C2-SEC-05), and the stored cover as it is, which
+ * `text_bytes` holds too, so only the save's own change decides
+ * (docs/design/m4b-covers.md, section 5.5). The stamps the save's
+ * deletions add are left out, since a save that deletes secrets is never
+ * refused for its own stamps (B4-FABLE-18). The link rows count their
  * labels and sentence marks too, a detached row's label included, as
  * `hoard_page_bytes()` does (M4D-ASTRA-17).
  */
-async function grows(tx: Queryable, campaignId: string, pageId: string, doc: string, secrets: SecretPlan, anchors: Anchors | null, plan: LinkPlan, images: ImagePlan, stamps: DeletionStamps | null): Promise<boolean> {
+async function grows(tx: Queryable, campaignId: string, pageId: string, doc: string, secrets: SecretPlan, anchors: Anchors | null, plan: LinkPlan, images: ImagePlan): Promise<boolean> {
   const sent = secrets.secrets.filter((s) => s.sent);
   const { rowCount } = await tx.query(
     `select 1 from pages p where p.campaign_id = $1 and p.id = $2
@@ -311,9 +314,7 @@ async function grows(tx: Queryable, campaignId: string, pageId: string, doc: str
                  where exists (select 1 from secret_order_changes o
                                 where o.campaign_id = $1 and o.page_id = $2 and o.first_id = k.f and o.second_id = k.s)
                 union select w.f, w.s from unnest($10::uuid[], $11::uuid[]) as w (f, s)) x)
-            + ${STAMP_BYTES} * (select count(*) from (
-                select t.reader from secret_stamps t where t.campaign_id = $1 and t.page_id = $2
-                union select r from unnest($12::uuid[]) as r) x)
+            + ${STAMP_BYTES} * (select count(*) from secret_stamps t where t.campaign_id = $1 and t.page_id = $2)
             + ${STORED_COVER_BYTES}
             + $4::bigint > p.text_bytes`,
     [
@@ -328,8 +329,6 @@ async function grows(tx: Queryable, campaignId: string, pageId: string, doc: str
       secrets.sharing.map((p) => p[1]),
       secrets.swapped.map((p) => p[0]),
       secrets.swapped.map((p) => p[1]),
-      // The DMs' stamp, null, and each Player's, which a stamp kept already counts once.
-      stamps === null ? [] : [null, ...stamps.readers],
     ],
   );
   return rowCount === 1;

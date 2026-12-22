@@ -37,6 +37,9 @@ let owner: pg.Pool;
 let app: FastifyInstance;
 /** A disk with 1 GiB free, under the 2 GiB floor. */
 let lowDisk: FastifyInstance;
+/** The DMs' budget at its least, 1 MiB, which a test fills with a page of that many counted bytes. */
+let tight: FastifyInstance;
+const TIGHT_DMS = 1_048_576;
 const log = new LogCapture();
 /** Display names, titles, real names, values and secrets' words, none of which may reach the log. */
 const canaries: string[] = [];
@@ -53,11 +56,13 @@ before(async () => {
   app = await buildApp({ config: config(), pool, log, dist: null });
   const short: DiskStats = { bavail: 1_048_576, bsize: 1_024 };
   lowDisk = await buildApp({ config: config(), pool, log, dist: null, measureDisk: async () => short });
+  tight = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE, PAGE_BYTES_DMS: String(TIGHT_DMS) }), pool, log, dist: null });
 });
 
 after(async () => {
   await app?.close();
   await lowDisk?.close();
+  await tight?.close();
   await pool?.end();
   await owner?.end();
   await db?.drop();
@@ -588,6 +593,37 @@ describe("a deleted secret's readers", () => {
     assert.deepEqual(rows[0], { n: 2, same: true });
   });
 
+  test("a save that deletes an empty secret only the DMs read, freeing 51 bytes for the page's first 64-byte stamp, saves under the free-disk floor and at a full budget, while one that also grows the body meets both (B4-FABLE-18)", async () => {
+    for (const [on, refusal] of [
+      [lowDisk, [507, { error: "storage_full" }]],
+      [tight, [409, { error: "page_space", max: TIGHT_DMS, cap: "campaign" }]],
+    ] as const) {
+      const t = await table();
+      const empty = { type: "doc", content: [{ type: "paragraph" }] };
+      await owner.query("update page_secrets set body = $2::jsonb where id = $1", [t.secret, JSON.stringify(empty)]);
+      await owner.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [t.page]);
+      // A save that keeps it builds the body's Yjs state, which a deletion then leaves as it is.
+      await save(t.dm, t.campaign, t.page, { type: "doc", content: [paragraph("Open text."), { type: "secret", attrs: { id: t.secret }, content: [{ type: "paragraph" }] }] });
+      const freed = (await owner.query<{ n: number }>("select octet_length(body::text) as n from page_secrets where id = $1", [t.secret])).rows[0]!.n;
+      assert.equal(freed, 51);
+      assert.equal((await owner.query("select 1 from secret_stamps where page_id = $1", [t.page])).rowCount, 0, "no stamp yet");
+      await insertPage(owner, { campaign: t.campaign, title: "Big", textBytes: TIGHT_DMS });
+      const send = async (text: string) => {
+        const rev = (await owner.query<{ body_rev: number }>("select body_rev from pages where id = $1", [t.page])).rows[0]!.body_rev;
+        return call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/body`, t.dm, { baseRev: rev, saveId: randomUUID(), doc: { type: "doc", content: [paragraph(text)] }, deleted: [t.secret] }, on);
+      };
+      // Text beside the deletion grows the page past what the secret frees, the stamp left out, so it is refused.
+      const before = await stored(t.page);
+      const grown = await send(`Open text. ${"More words. ".repeat(10)}`);
+      assert.deepEqual([grown.statusCode, grown.json()], refusal);
+      assert.deepEqual(await stored(t.page), before, "nothing stored");
+      const deleted = await send("Open text.");
+      assert.equal(deleted.statusCode, 200, deleted.body);
+      const after = (await owner.query<{ stamps: number; ok: boolean }>("select (select count(*)::int from secret_stamps where page_id = $1) as stamps, text_bytes = hoard_page_bytes(id) as ok from pages where id = $1", [t.page])).rows[0];
+      assert.deepEqual(after, { stamps: 1, ok: true }, "the DMs' stamp, counted in the page's bytes");
+    }
+  });
+
   test("a secret shared with Bree deleted while only Corin reads the page stamps no one but the DMs, so Bree's time stays once the page reaches her (M4C4-FABLE-5)", async () => {
     const t = await table({ audience: "chosen", readers: (w) => [w.corin.id] });
     await revealed(t.dm, t.campaign, t.page, chosen({ kind: "secret", id: t.secret }, t.bree));
@@ -632,7 +668,7 @@ describe("a deleted secret's readers", () => {
     assert.deepEqual([demoted.text_bytes, demoted.total, demoted.text_bytes], [demoted.rule, demoted.sum, left.text_bytes - 64]);
   });
 
-  test("a revealed value removed moves the page time of its readers alone, Bree's for one shared with her, the DMs' always, everyone's for the party's, and one dropped by Change type stamps them too (M4C4-OPUS-5)", async () => {
+  test("a revealed value removed moves the page time of its readers alone, Bree's for one shared with her, the DMs' always, everyone's for the party's, and one dropped by Change type moves everyone's through the page's own time, with no stamp (M4C4-OPUS-5, B4-FABLE-15)", async () => {
     const t = await table();
     const remove = async () => assert.equal((await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { trueValues: { status: null } })).statusCode, 200);
     const add = async (value: string) => assert.equal((await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { trueValues: { status: value } })).statusCode, 200);
@@ -662,37 +698,88 @@ describe("a deleted secret's readers", () => {
     await remove();
     const gone = await times();
     assert.ok(gone.corin > shown.corin && gone.viewer > shown.viewer && gone.bree > shown.bree);
-    // Change type drops a value shared with Bree and stamps her as Remove does.
+    // Change type drops a value shared with Corin. It raises the page's own time, which moves every reader's, so it
+    // writes no stamp, which would only add bytes.
     await add("dead");
     await revealed(t.dm, t.campaign, t.page, chosen({ kind: "field", key: "status" }, t.corin));
     await old();
+    const typedBefore = await times();
     const changed = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/type`, t.dm, { type: "lore" });
     assert.equal(changed.statusCode, 200, changed.body);
-    const stamps = (await owner.query<{ reader: string | null; fresh: boolean }>("select reader, stamped_at > '2025-01-01' as fresh from secret_stamps where page_id = $1 order by reader nulls first", [t.page])).rows;
-    assert.deepEqual(stamps.find((s) => s.reader === t.corin.id), { reader: t.corin.id, fresh: true }, "Corin's stamp moved");
-    assert.deepEqual(stamps.find((s) => s.reader === null), { reader: null, fresh: true }, "the DMs' stamp moved");
+    const typedAfter = await times();
+    assert.ok(typedAfter.corin > typedBefore.corin && typedAfter.bree > typedBefore.bree && typedAfter.viewer > typedBefore.viewer && typedAfter.dm > typedBefore.dm, "every reader's time moves");
+    const fresh = (await owner.query("select 1 from secret_stamps where page_id = $1 and stamped_at > '2025-01-01'", [t.page])).rowCount;
+    assert.equal(fresh, 0, "Change type writes no stamp");
     const counted = await owner.query<{ ok: boolean }>("select text_bytes = hoard_page_bytes(id) as ok from pages where id = $1", [t.page]);
     assert.equal(counted.rows[0]?.ok, true, "the page counts its stamps");
   });
 
-  test("under the free-disk floor, Remove and Change type of a revealed value whose stamps grow the page are refused, writing nothing, as a save's would be", async () => {
+  test("a deletion is never refused for the stamps it writes: under the free-disk floor and at a full budget, Remove of a small value only the DMs read, of a revealed value and of a true Other names list each save, and Change type writes none (B4-FABLE-15)", async () => {
+    for (const on of [lowDisk, tight]) {
+      const t = await table();
+      const remove = (trueValues: Record<string, unknown>, extra: Record<string, unknown> = {}) => call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { trueValues, ...extra }, on);
+      const set = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { trueValues: { other_names: ["Mira the Quiet"] }, trueNamesBase: [] });
+      assert.equal(set.statusCode, 200, set.body);
+      await revealed(t.dm, t.campaign, t.page, chosen({ kind: "field", key: "other_names" }, t.corin));
+      // The DMs' budget full, past its cap, for the tight server.
+      await insertPage(owner, { campaign: t.campaign, title: "Big", textBytes: TIGHT_DMS });
+      const stamps = async () => (await owner.query<{ n: number }>("select count(*)::int as n from secret_stamps where page_id = $1", [t.page])).rows[0]!.n;
+      const counted = async () => (await owner.query<{ ok: boolean }>("select text_bytes = hoard_page_bytes(id) as ok from pages where id = $1", [t.page])).rows[0]!.ok;
+      // "dead", 6 bytes only the DMs read, takes the page's first stamp, the DMs' 64 bytes.
+      const small = await remove({ status: null });
+      assert.equal(small.statusCode, 200, small.body);
+      assert.equal(await stamps(), 1, "the DMs' stamp");
+      // A list of one name revealed to Corin adds his stamp, 64 bytes for its 18.
+      const unnamed = await remove({ other_names: null }, { trueNamesBase: ["Mira the Quiet"] });
+      assert.equal(unnamed.statusCode, 200, unnamed.body);
+      assert.equal(await stamps(), 2, "and Corin's");
+      assert.equal(await counted(), true, "the stamps count in the page's bytes");
+      // Change type drops a Status revealed to Bree, and writes no stamp, so it never grows the page.
+      assert.equal((await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { trueValues: { status: "dead" } })).statusCode, 200);
+      await revealed(t.dm, t.campaign, t.page, chosen({ kind: "field", key: "status" }, t.bree));
+      const typed = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/type`, t.dm, { type: "lore" }, on);
+      assert.equal(typed.statusCode, 200, typed.body);
+      assert.equal(await stamps(), 2);
+      assert.equal(await counted(), true);
+    }
+  });
+
+  test("a value written beside a removal still meets the free-disk floor and the budget, only the removal's own stamps left out (B4-FABLE-15)", async () => {
+    for (const [on, refusal] of [
+      [lowDisk, { error: "storage_full" }],
+      [tight, { error: "page_space", max: TIGHT_DMS, cap: "campaign" }],
+    ] as const) {
+      for (const stamped of [false, true]) {
+        const t = await table();
+        if (stamped) {
+          // A true Other names list only the DMs read, set and removed, leaves the DMs' stamp, which the next removal only moves.
+          for (const [names, base] of [
+            [["Mira the Quiet"], []],
+            [null, ["Mira the Quiet"]],
+          ] as const) {
+            assert.equal((await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { trueValues: { other_names: names }, trueNamesBase: base })).statusCode, 200);
+          }
+        }
+        await insertPage(owner, { campaign: t.campaign, title: "Big", textBytes: TIGHT_DMS });
+        const before = await stored(t.page);
+        const stamps = (await owner.query("select 1 from secret_stamps where page_id = $1", [t.page])).rowCount;
+        // The removal frees 6 bytes and a new stamp would add 64, which are left out, while a page-wide Other name of 40
+        // bytes grows the page. A stamp the removal only moves adds nothing to leave out.
+        const both = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { trueValues: { status: null }, otherNames: ["Mira of the long harbor road, once known"], otherNamesBase: [] }, on);
+        assert.deepEqual([both.statusCode, both.json()], [on === lowDisk ? 507 : 409, refusal], stamped ? "its stamp moved" : "its stamp new");
+        assert.deepEqual(await stored(t.page), before, "nothing stored");
+        assert.equal((await owner.query("select 1 from secret_stamps where page_id = $1", [t.page])).rowCount, stamps);
+      }
+    }
+    // The DMs' total 30 bytes under the cap: a removal beside 7 bytes of growth stays under it once its own stamp is
+    // left out, though the stamp takes the stored total past it.
     const t = await table();
-    await revealed(t.dm, t.campaign, t.page, chosen({ kind: "field", key: "status" }, t.bree));
-    const before = await stored(t.page);
-    const removed = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { trueValues: { status: null } }, lowDisk);
-    assert.deepEqual([removed.statusCode, removed.json()], [507, { error: "storage_full" }], "two new stamps outweigh the value");
-    const typed = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/type`, t.dm, { type: "lore" }, lowDisk);
-    assert.deepEqual([typed.statusCode, typed.json()], [507, { error: "storage_full" }]);
-    assert.deepEqual(await stored(t.page), before);
-    assert.equal((await owner.query("select 1 from secret_stamps where page_id = $1", [t.page])).rowCount, 0);
-    // A true Other names list never counts as growing the page by its own bytes, so its stamps alone stop its removal.
-    const set = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { trueValues: { other_names: ["Mira the Quiet"] }, trueNamesBase: [] });
-    assert.equal(set.statusCode, 200, set.body);
-    await revealed(t.dm, t.campaign, t.page, chosen({ kind: "field", key: "other_names" }, t.corin));
-    const named = await stored(t.page);
-    const unnamed = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { trueValues: { other_names: null }, trueNamesBase: ["Mira the Quiet"] }, lowDisk);
-    assert.deepEqual([unnamed.statusCode, unnamed.json()], [507, { error: "storage_full" }]);
-    assert.deepEqual(await stored(t.page), named);
+    const total = async () => Number((await owner.query<{ bytes: string }>("select bytes from page_bytes where campaign_id = $1 and owner_id is null", [t.campaign])).rows[0]?.bytes ?? 0);
+    await insertPage(owner, { campaign: t.campaign, title: "Big", textBytes: TIGHT_DMS - 30 - (await total()) });
+    assert.equal(await total(), TIGHT_DMS - 30);
+    const within = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { trueValues: { status: null }, otherNames: ["Mira Vell"], otherNamesBase: [] }, tight);
+    assert.equal(within.statusCode, 200, within.body);
+    assert.equal(await total(), TIGHT_DMS - 30 + 7 + 64, "its stamp counts in the stored total");
   });
 
   test("under the free-disk floor, removing a true Other names list that frees more than its stamps add is stored, its bytes taken off the estimate, and writing one is stored as a hide (M4C4-ASTRA-11)", async () => {
@@ -1050,7 +1137,7 @@ describe("a write's content time, taken once after its page's lock (M4C4-SOL-03)
     assert.equal((await contentTimesPast(owner, t.page, renamed.held))["value title"], true, "the real name's time");
   });
 
-  test("Remove of a revealed value and Change type, each after waiting, stamp their readers and the page after the write they waited for", async () => {
+  test("Remove of a revealed value, after waiting, stamps its readers after the write it waited for, and Change type moves the page's own time past it and stamps no one (B4-FABLE-15)", async () => {
     const t = await table();
     await revealed(t.dm, t.campaign, t.page, chosen({ kind: "field", key: "status" }, t.bree));
     const removed = await behindPage(owner, t.page, () => call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { trueValues: { status: null } }));
@@ -1063,8 +1150,8 @@ describe("a write's content time, taken once after its page's lock (M4C4-SOL-03)
     const typed = await behindPage(owner, t.page, () => call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/type`, t.dm, { type: "lore" }));
     ok(typed.answer);
     const after = await contentTimesPast(owner, t.page, typed.held);
-    assert.equal(after.page, true, "the new type's time");
-    assert.equal(after["stamp dms"], true, "the DMs' stamp");
-    assert.equal(after[`stamp ${t.corin.id}`], true, "Corin's stamp");
+    assert.equal(after.page, true, "the new type's time, which every reader's takes");
+    assert.equal(after["stamp dms"], false, "the DMs' stamp stays as Remove left it");
+    assert.equal(after[`stamp ${t.corin.id}`], undefined, "Corin has no stamp");
   });
 });

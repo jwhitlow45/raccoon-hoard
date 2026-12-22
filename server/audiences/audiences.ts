@@ -274,7 +274,7 @@ export async function deletionStamps(tx: Queryable, campaignId: string, pageId: 
  * As built of milestone 4c's commit 4's review fixes, M4C4-OPUS-5): a
  * value revealed to the party touches the page, one shared by name stamps
  * its readers who read the page, and the DMs' row always moves, since
- * Remove and **Change type** delete the value its readers read. Read under
+ * Remove deletes the value its readers read. Read under
  * the page's row lock before the values go, or null when the page holds
  * none of them.
  */
@@ -303,15 +303,23 @@ async function stampsOf(tx: Queryable, campaignId: string, pageId: string, rows:
  * DMs' row and each Player's, moved to the write's content time `at`
  * (server/pages/time.ts), and the page's own time when the party read a
  * deleted item. A stamp counts 64 bytes of its page, which the write
- * counts after this (`hoard_page_bytes()`).
+ * counts after this (`hoard_page_bytes()`). Answers how many rows it
+ * added, a row it only moved not counted, so the write's budget can leave
+ * them out: no deletion is refused for its own stamps (the owner's
+ * decision, B4-FABLE-15). Every statement in the `with` reads the stamps
+ * as they were before it, so `had` holds no row it adds.
  */
-export async function writeDeletionStamps(tx: Queryable, campaignId: string, pageId: string, stamps: DeletionStamps, at: string): Promise<void> {
-  await tx.query(
-    `insert into secret_stamps (campaign_id, page_id, reader, stamped_at) select $1, $2, r, $4::timestamptz from unnest(array[null]::uuid[] || $3::uuid[]) as r
-     on conflict on constraint secret_stamps_key do update set stamped_at = excluded.stamped_at`,
+export async function writeDeletionStamps(tx: Queryable, campaignId: string, pageId: string, stamps: DeletionStamps, at: string): Promise<number> {
+  const { rows } = await tx.query<{ added: number }>(
+    `with had as (select s.reader from secret_stamps s where s.campaign_id = $1 and s.page_id = $2),
+          put as (insert into secret_stamps (campaign_id, page_id, reader, stamped_at) select $1, $2, r, $4::timestamptz from unnest(array[null]::uuid[] || $3::uuid[]) as r
+                  on conflict on constraint secret_stamps_key do update set stamped_at = excluded.stamped_at
+                  returning reader)
+     select count(*)::int as added from put where not exists (select 1 from had where had.reader is not distinct from put.reader)`,
     [campaignId, pageId, stamps.readers, at],
   );
   if (stamps.party) await tx.query("update pages set updated_at = $3::timestamptz where campaign_id = $1 and id = $2", [campaignId, pageId, at]);
+  return rows[0]?.added ?? 0;
 }
 
 /**

@@ -440,10 +440,13 @@ each link's sentence for **Linked from** at most 256 bytes, so about
 128 KiB of sentences a page at most, counted as stored, the copy of its text the server keeps for live editing
 to come on a page that holds or held a secret, close to the text's own
 size again, 64 bytes for each pair of secrets whose order changed and for
-each stamp a deleted secret leaves, one for the DMs and one for each Player
-it was shared with by name, and 128 bytes for each image it shows.
+each stamp a deleted secret or a removed value only some read leaves, one
+for the DMs and one for each Player who read it by name, and 128 bytes for
+each image it shows.
 A change that makes a page larger is refused once its writers' pages are
-past their limit, and one that makes it smaller always saves. Lowering a
+past their limit, and one that makes it smaller always saves. A deletion's
+own new stamps never count toward that, so a deletion that adds nothing
+but its stamps always saves, under the free-disk floor too. Lowering a
 limit deletes nothing. A campaign's page text is bounded by
 `PAGE_BYTES_DMS` + 2 × `MEMBERS_PER_CAMPAIGN` × `PAGE_BYTES_PER_PLAYER`,
 456 MiB at the defaults, which counts twice the members since members who
