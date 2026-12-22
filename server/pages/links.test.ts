@@ -6,8 +6,8 @@ import { documentSentences, renameHandles, sharedWithKept, type LinkRow } from "
  * Which source of a DM's document owns a handle (docs/design/m4-audiences.md,
  * section 5.9, M4C2-SEC-01, and the As built of milestone 4c's commit 4's
  * review fixes): the public body's before any secret's, else the one secret
- * that holds it, whatever its audience, and a kept secret's handle that a
- * sent secret shares renewed.
+ * that holds it, whatever its audience, and a kept secret's handle that
+ * another secret shares renewed.
  */
 
 const mention = (link: string) => ({ type: "paragraph", content: [{ type: "text", text: "See " }, { type: "pageMention", attrs: { link, text: "Saltmere" } }, { type: "text", text: "." }] });
@@ -44,21 +44,37 @@ test("a handle a secret holds is that secret's, the public body's before it wher
   );
 });
 
-test("a kept secret's handle a sent secret holds too is renewed, and one the public body holds, one with no body row, and one no sent secret holds stay", () => {
-  const row = (id: string, part = "body"): LinkRow => ({ id, part, secret: null, value: null, detachedAt: null, sentenceBytes: 0, label: "Saltmere", labelBytes: 8, marksBytes: 0 });
+test("a kept secret's handle another secret holds is renewed, one the public body holds too and a dead one included, while a sent secret and the first kept holder keep theirs (M4C4-ASTRA-10)", () => {
   const OPEN = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
-  const FIELD = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+  const DEAD = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+  const OLD = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+  const ALONE = "abababab-abab-4bab-8bab-abababababab";
+  const link = (handle: string) => ({ type: "paragraph", content: [{ type: "text", text: "here", marks: [{ type: "pageLink", attrs: { link: handle } }] }] });
   let n = 0;
   const shared = sharedWithKept(
     [
       { secret: null, doc: doc(mention(OPEN)), kept: false },
-      { secret: "sent", doc: doc(mention(H), mention(OPEN), mention(FIELD)), kept: false },
-      { secret: "kept", doc: doc(mention(H), mention(OPEN), mention(FIELD), mention(OTHER), mention(H)), kept: true },
+      { secret: "first", doc: doc(mention(OLD), mention(ALONE)), kept: true },
+      { secret: "sent", doc: doc(mention(H), mention(OPEN), link(DEAD)), kept: false },
+      { secret: "kept", doc: doc(mention(H), mention(OPEN), link(DEAD), mention(OTHER), mention(H), mention(OLD)), kept: true },
     ],
-    [row(H), row(OPEN), row(FIELD, "location"), row(OTHER)],
     () => `fresh-${++n}`,
   );
-  assert.deepEqual([...shared], [["kept", new Map([[H, "fresh-1"]])]]);
+  assert.deepEqual(
+    [...shared],
+    [
+      [
+        "kept",
+        new Map([
+          [H, "fresh-1"],
+          [OPEN, "fresh-2"],
+          [DEAD, "fresh-3"],
+          [OLD, "fresh-4"],
+        ]),
+      ],
+    ],
+    "the public body's handle, a dead page link's and a handle a kept secret before it holds, each once, and never a handle it alone holds",
+  );
   const renamed = renameHandles(doc(mention(H), mention(OTHER), mention(H)), new Map([[H, "fresh-1"]])) as { content: Array<{ content: Array<{ attrs?: { link: string } }> }> };
   assert.deepEqual(
     renamed.content.map((p) => p.content[1]!.attrs!.link),

@@ -1175,9 +1175,10 @@ itself, these must not leak:
   the public body holds stays the public body's, whatever secret holds it
   too, so no secret takes away a link the public text shows its readers,
   a document whose two secrets hold one handle is refused, so no
-  audience decides which secret owns a row, and one a secret kept from
-  another device shares with a secret the save sends is renewed in the
-  kept one, so each secret's readers read a live link
+  audience decides which secret owns a row, and a handle a secret kept
+  from another device shares with any other secret is renewed in the
+  kept one, the public body's included, so each secret's readers read a
+  live link and no stored state holds one handle in two secrets
   ([check.ts](../shared/editor/check.ts),
   [links.ts](../server/pages/links.ts),
   [tests](../server/http/reveals.itest.ts),

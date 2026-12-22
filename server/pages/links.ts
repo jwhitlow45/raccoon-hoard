@@ -95,10 +95,10 @@ export type LinkSource = { secret: string | null; doc: unknown };
 /**
  * Secrets the save does not send: those it keeps, whose stored bodies are
  * sources that make no new link but for the handles `renewed` names, each
- * with the target its old handle's row links to, and those `deleted`
- * names, whose rows go with them.
+ * with the target its old handle's row links to, null for a dead row's,
+ * and those `deleted` names, whose rows go with them.
  */
-export type HeldSecrets = { kept: ReadonlySet<string>; removed: ReadonlySet<string>; renewed?: ReadonlyMap<string, string> };
+export type HeldSecrets = { kept: ReadonlySet<string>; removed: ReadonlySet<string>; renewed?: ReadonlyMap<string, string | null> };
 
 const NO_SECRETS: HeldSecrets = { kept: new Set(), removed: new Set() };
 
@@ -108,8 +108,8 @@ export type LinkPlan = {
   keep: Attached[];
   /** Detached rows of the body that the body holds again. */
   reattach: Attached[];
-  /** New rows, each a handle of `newLinks` with no row here, and its target. */
-  insert: Array<Attached & { target: string }>;
+  /** New rows, each a handle of `newLinks` with no row here, and its target, or a kept secret's renewed handle with its old row's target, null for a dead row. */
+  insert: Array<Attached & { target: string | null }>;
   /** Attached rows of the body whose handle the body no longer holds. */
   detach: string[];
   /** The bytes every link row of the page counts once the plan is applied, by `hoard_page_bytes()`'s rule. */
@@ -209,12 +209,13 @@ export async function planLabels(tx: Queryable, campaignId: string, rows: readon
  * handle's row follows the public body when the public body holds it, and
  * otherwise the one secret that does (`documentSentences()`), since no
  * document a save takes holds one handle in two secrets
- * (`SHARED_SECRET_HANDLE`) and a kept secret's that a sent one holds is
- * renewed, so no audience decides which source owns a row. A kept secret's handle with no
- * row is dead, since the document sent does not hold it, but for one the
- * save renewed (`sharedWithKept()`), which `held.renewed` links to the
- * page its old row did. A row of a secret `deleted` names that no source
- * holds goes with that secret.
+ * (`SHARED_SECRET_HANDLE`) and a kept secret's that another secret holds
+ * is renewed, so no audience decides which source owns a row. A kept
+ * secret's handle with no row is dead, since the document sent does not
+ * hold it, but for one the save renewed (`sharedWithKept()`), which
+ * `held.renewed` links to the page its old row did, or to none for a dead
+ * row, whose label it keeps. A row of a secret `deleted` names that no
+ * source holds goes with that secret.
  *
  * `given` passes the rows the save already read and the labels
  * `planLabels()` gave, which each new mention's row stores, and every
@@ -242,10 +243,12 @@ export async function planLinks(
     const attached = { handle: link.handle, sentence: link.full, marks: link.marks, secret: link.secret };
     if (row === undefined) {
       const sent = link.secret === null || !held.kept.has(link.secret);
-      const target = held.renewed?.get(link.handle) ?? (sent && Object.hasOwn(newLinks, link.handle) ? newLinks[link.handle] : undefined);
+      // A renewed handle takes its old row's target, a dead row's null included, so its link stays as live or as dead as it was.
+      const renewed = held.renewed?.has(link.handle) === true;
+      const target = renewed ? held.renewed!.get(link.handle)! : sent && Object.hasOwn(newLinks, link.handle) ? newLinks[link.handle]!.toLowerCase() : undefined;
       // A mention's new row stores its label, and a page link's none. No handle is both (`MIXED_HANDLE`, M4C3-ASTRA-11).
       const label = link.kind === "mention" ? (given?.labels.get(link.handle) ?? null) : null;
-      if (target !== undefined) plan.insert.push({ ...attached, target: target.toLowerCase(), label });
+      if (target !== undefined) plan.insert.push({ ...attached, target, label });
       continue;
     }
     if (row.part !== "body") continue;
@@ -296,26 +299,29 @@ export function documentSentences(sources: readonly LinkSource[]): Array<BodyLin
 }
 
 /**
- * The handles each kept secret of a save holds that a secret the save
- * sends holds too (M4C2-SEC-01's follow-on, milestone 4c's commit 4), by
- * kept secret, each with a new handle. One handle in two secrets has one
- * row, which one secret owns, and when their audiences do not nest, the
- * other's readers would meet a dead mention that tells them a secret they
- * cannot read holds the link. Only a stale document makes one, since the
- * editor gives every copy its own handle (`renewDropped()`), so the kept
- * secret, which no editor holds, takes the new handle, and the next read
- * shows it (`kept` in the save's answer). A handle the public body holds
- * stays shared, since every reader of a secret reads the public body's
- * row, and a handle with no row of the body is a dead link either way.
+ * The handles each kept secret of a save holds that another secret of the
+ * state the save leaves holds too (M4C2-SEC-01's follow-on, milestone 4c's
+ * commit 4, M4C4-ASTRA-10), by kept secret, each with a new handle, so no
+ * two secrets of the state hold one (`SHARED_SECRET_HANDLE`) and the DM's
+ * next document saves. One handle in two secrets has one row, which one
+ * source owns, and when their audiences do not nest, the other's readers
+ * would meet a dead mention that tells them a secret they cannot read
+ * holds the link. The secrets the save sends keep theirs, since the DM's
+ * editor holds them, and each kept secret, which no editor holds, gives up
+ * those a sent secret or a kept one before it in the document holds. That
+ * holds when the public body holds the handle too, since the public body
+ * owns the row only while it holds it, and a later save that drops it
+ * there would leave two secrets holding it. A dead link is renewed too: it
+ * stays dead under its new handle.
  */
-export function sharedWithKept(sources: ReadonlyArray<LinkSource & { kept: boolean }>, rows: readonly Row[], fresh: () => string): Map<string, Map<string, string>> {
-  const body = new Set(rows.filter((r) => r.part === "body").map((r) => r.id));
-  const sent = new Set(sources.filter((s) => s.secret !== null && !s.kept).flatMap((s) => bodyHandles(s.doc)));
-  const open = new Set(sources.filter((s) => s.secret === null).flatMap((s) => bodyHandles(s.doc)));
+export function sharedWithKept(sources: ReadonlyArray<LinkSource & { kept: boolean }>, fresh: () => string): Map<string, Map<string, string>> {
+  const held = new Set(sources.filter((s) => s.secret !== null && !s.kept).flatMap((s) => bodyHandles(s.doc)));
   const out = new Map<string, Map<string, string>>();
   for (const source of sources) {
     if (source.secret === null || !source.kept) continue;
-    const shared = bodyHandles(source.doc).filter((h) => sent.has(h) && body.has(h) && !open.has(h));
+    const own = bodyHandles(source.doc);
+    const shared = own.filter((h) => held.has(h));
+    for (const h of own) held.add(h);
     if (shared.length > 0) out.set(source.secret, new Map(shared.map((h) => [h, fresh()])));
   }
   return out;
@@ -340,11 +346,13 @@ export function renameHandles(value: unknown, renamed: ReadonlyMap<string, strin
  * hide and another campaign's all read the same.
  */
 export async function refusedTargets(tx: Queryable, campaignId: string, plan: LinkPlan): Promise<string[]> {
-  if (plan.insert.length === 0) return [];
-  const targets = [...new Set(plan.insert.map((l) => l.target))];
+  // A renewed dead row's link has no target to read.
+  const linked = plan.insert.filter((l): l is Attached & { target: string } => l.target !== null);
+  if (linked.length === 0) return [];
+  const targets = [...new Set(linked.map((l) => l.target))];
   const { rows } = await tx.query<{ id: string }>("select p.id from pages p where p.campaign_id = $1 and p.id = any($2::uuid[])", [campaignId, targets]);
   const readable = new Set(rows.map((r) => r.id));
-  return plan.insert.filter((l) => !readable.has(l.target)).map((l) => l.handle).sort();
+  return linked.filter((l) => !readable.has(l.target)).map((l) => l.handle).sort();
 }
 
 /** The handles a refused insert names, `400 link_refused` (section 6, rule 4, OPUS-24). */
@@ -436,8 +444,8 @@ const INSERT_LINKS = `insert into page_links (source_page_id, id, campaign_id, s
  * each goes again alone under a savepoint, so the refusal names only the
  * handles that failed.
  */
-async function insertLinks(tx: Queryable, campaignId: string, pageId: string, links: ReadonlyArray<Attached & { target: string }>): Promise<void> {
-  const args = (batch: ReadonlyArray<Attached & { target: string }>) => [campaignId, pageId, batch.map((l) => l.handle), batch.map((l) => l.target), ...columns(batch).slice(1), batch.map((l) => l.label)];
+async function insertLinks(tx: Queryable, campaignId: string, pageId: string, links: ReadonlyArray<Attached & { target: string | null }>): Promise<void> {
+  const args = (batch: ReadonlyArray<Attached & { target: string | null }>) => [campaignId, pageId, batch.map((l) => l.handle), batch.map((l) => l.target), ...columns(batch).slice(1), batch.map((l) => l.label)];
   await tx.query("savepoint new_links");
   try {
     const { rowCount } = await tx.query(INSERT_LINKS, args(links));

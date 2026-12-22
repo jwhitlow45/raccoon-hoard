@@ -33,7 +33,7 @@ import { anchorIndex, BODY_FRAGMENT } from "./secrets.ts";
  *
  * - **A secret goes only through `deleted` or its page**: the stored secrets are the model's, whose only removal is a stored save that names one.
  * - **Every anchor resolves to its `at`** in the page's Yjs state, which decodes to the stored public body.
- * - **A DM's read is the stored state**: the public body with every secret spliced back by `at` and `place`, each place unique at its index.
+ * - **A DM's read is the stored state**: the public body with every secret spliced back by `at` and `place`, each place unique at its index, and a document `checkDocument()` passes, so the DM's next save is not refused for it.
  * - **Links and uses follow their source**: each attached link row's secret, and each use's, is the source that holds its handle or image in that state, a handle the public body holds being the public body's however early a secret holding it too stands, and otherwise the one secret's that holds it, since no state a save leaves holds one handle in two secrets (a document that does is refused, and a kept secret's is renewed).
  * - **Order changes only between secrets at one index**, and every counted byte as `hoard_page_bytes()` gives it.
  */
@@ -250,6 +250,10 @@ async function invariants(campaign: string, page: string, model: ReadonlySet<str
   }
   // The state as a DM reads it splits back to what is stored, every secret at its place.
   const whole = spliceDocument(p.body, secrets);
+  // That state is the DM's next document, so it must pass the route's check, which refuses a handle two secrets hold
+  // (M4C4-ASTRA-10).
+  const next = checkDocument(whole);
+  assert.ok(next.ok, `the DM's next document saves: ${JSON.stringify(next.ok ? null : next)}`);
   const split = splitDocument(whole);
   assert.deepEqual(
     split.secrets.map((s) => [s.id, s.at, s.place]),

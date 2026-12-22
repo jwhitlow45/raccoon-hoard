@@ -3,7 +3,10 @@ import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from "fastify";
 import pg from "pg";
+import { checkDocument } from "#shared/editor/check.ts";
+import { bodyHandles } from "#shared/editor/handles.ts";
 import type { SaveBodyAnswer } from "#shared/editor/save.ts";
+import { spliceDocument } from "#shared/editor/secrets.ts";
 import { PAGE_SESSION_HEADER, SENTENCE_MAX_BYTES, type HistoryChange, type Page, type PageAudience, type PageListRow } from "#shared/pages.ts";
 import { PREVIEW_HEADER } from "#shared/preview.ts";
 import { buildApp } from "../app.ts";
@@ -747,6 +750,76 @@ describe("secrets whose audiences do not nest", () => {
     assert.equal((await page(t.bree, t.campaign, t.page)).links[renewed], undefined);
     const counted = await owner.query<{ ok: boolean }>("select text_bytes = hoard_page_bytes(id) as ok from pages where id = $1", [t.page]);
     assert.equal(counted.rows[0]?.ok, true, "the page counts its new row");
+  });
+
+  /** The document a DM's editor holds once it reads the page: the public body with every secret spliced back. */
+  async function dmDocument(t: { dm: Who; campaign: string; page: string }) {
+    const read = await page(t.dm, t.campaign, t.page);
+    return spliceDocument(read.body, read.secrets);
+  }
+
+  test("a kept secret's handle the public body and a sent secret hold too is renewed in the kept one, so no two secrets hold it and the DM's next document saves, its public link dropped included (M4C4-ASTRA-10)", async () => {
+    const t = await table();
+    const target = await insertPage(owner, { campaign: t.campaign, audience: "party", title: canary("Saltmere") });
+    const h = randomUUID();
+    const [kept, sent] = [randomUUID(), randomUUID()];
+    await save(t.dm, t.campaign, t.page, { type: "doc", content: [said("Everyone knows ", h, "Saltmere"), secretOf(kept, said("Kept knows ", h, "Saltmere"))] }, { [h]: target });
+    // A valid document holding the public link and a new secret that holds it too, which leaves the stored secret out.
+    const answer = await save(t.dm, t.campaign, t.page, { type: "doc", content: [said("Everyone knows ", h, "Saltmere"), secretOf(sent, said("Sent knows ", h, "Saltmere"))] });
+    assert.ok(answer.kept.includes(kept), "the stored secret is kept");
+    const keptBody = (await owner.query<{ body: unknown }>("select body from page_secrets where id = $1", [kept])).rows[0]!.body;
+    const sentBody = (await owner.query<{ body: unknown }>("select body from page_secrets where id = $1", [sent])).rows[0]!.body;
+    const [renewed] = bodyHandles(keptBody);
+    assert.ok(renewed !== undefined && renewed !== h, "the kept secret holds a handle of its own");
+    assert.deepEqual(bodyHandles(sentBody), [h], "the sent secret keeps the handle its editor holds");
+    const label = (await rowOf(h))?.label;
+    assert.ok(label);
+    assert.deepEqual(await rowOf(h), { source_secret: null, target_page_id: target, label }, "the public body owns the old row");
+    assert.deepEqual(await rowOf(renewed), { source_secret: kept, target_page_id: target, label }, "the new row links to the same page with the same label");
+    // The next document the DM's editor sends is the state read back, so it must pass the check that refuses two secrets
+    // holding one handle, and so must the same document with the public link dropped.
+    const whole = await dmDocument(t);
+    assert.equal(checkDocument(whole).ok, true, "the DM's next document saves");
+    const dropped = { ...whole, content: (whole.content ?? []).slice(1) };
+    assert.equal(checkDocument(dropped).ok, true);
+    await save(t.dm, t.campaign, t.page, dropped);
+    assert.equal((await rowOf(h))?.source_secret, sent, "the old row goes to the one secret holding it");
+    const counted = await owner.query<{ ok: boolean }>("select text_bytes = hoard_page_bytes(id) as ok from pages where id = $1", [t.page]);
+    assert.equal(counted.rows[0]?.ok, true);
+  });
+
+  test("a kept secret's dead links another secret holds are renewed too, a dead row keeping its label with no target and a page link with no row staying rowless, and of two kept secrets holding one handle the later one's is renewed (M4C4-ASTRA-10)", async () => {
+    const t = await table();
+    const gone = await insertPage(owner, { campaign: t.campaign, audience: "party", title: canary("Sunken keep") });
+    const [dead, rowless, legacy] = [randomUUID(), randomUUID(), randomUUID()];
+    const linkTo = (handle: string) => ({ type: "paragraph", content: [{ type: "text", text: "the map", marks: [{ type: "pageLink", attrs: { link: handle } }] }] });
+    const [kept, sent] = [randomUUID(), randomUUID()];
+    await save(t.dm, t.campaign, t.page, { type: "doc", content: [paragraph("Open text."), secretOf(kept, said("Kept knows ", dead, "Sunken keep"), linkTo(rowless))] }, { [dead]: gone });
+    // Its target deleted for good, the row stays with its label and no target, a dead link.
+    await owner.query("delete from pages where id = $1", [gone]);
+    const label = (await rowOf(dead))?.label;
+    assert.ok(label);
+    assert.deepEqual(await rowOf(dead), { source_secret: kept, target_page_id: null, label });
+    // Two stored secrets holding one handle, as a save before the rule against it could leave them, both left out below.
+    const [first, second] = [
+      await insertSecret(owner, { campaign: t.campaign, page: t.page, at: 0, body: { type: "doc", content: [linkTo(legacy)] } }),
+      await insertSecret(owner, { campaign: t.campaign, page: t.page, at: 0, place: 1, body: { type: "doc", content: [linkTo(legacy)] } }),
+    ];
+    await owner.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [t.page]);
+    const answer = await save(t.dm, t.campaign, t.page, { type: "doc", content: [paragraph("Open text."), secretOf(sent, said("Sent knows ", dead, "Sunken keep"), linkTo(rowless))] });
+    assert.ok([kept, first, second].every((id) => answer.kept.includes(id)), "every stored secret left out is kept");
+    const keptBody = (await owner.query<{ body: unknown }>("select body from page_secrets where id = $1", [kept])).rows[0]!.body;
+    const [renewedDead, renewedRowless] = bodyHandles(keptBody);
+    assert.ok(renewedDead !== dead && renewedRowless !== rowless, "both of the kept secret's handles are its own");
+    assert.deepEqual(await rowOf(renewedDead!), { source_secret: kept, target_page_id: null, label }, "a dead row's renewal keeps its label and stays dead");
+    assert.equal(await rowOf(renewedRowless!), undefined, "a page link with no row stays a dead link with none");
+    assert.equal((await rowOf(dead))?.source_secret, sent);
+    const bodyOf = async (id: string) => bodyHandles((await owner.query<{ body: unknown }>("select body from page_secrets where id = $1", [id])).rows[0]!.body);
+    assert.deepEqual(await bodyOf(first), [legacy], "the first of two kept secrets keeps its handle");
+    assert.notDeepEqual(await bodyOf(second), [legacy], "and the later one takes its own");
+    assert.equal(checkDocument(await dmDocument(t)).ok, true, "the DM's next document saves");
+    const counted = await owner.query<{ ok: boolean }>("select text_bytes = hoard_page_bytes(id) as ok from pages where id = $1", [t.page]);
+    assert.equal(counted.rows[0]?.ok, true);
   });
 
   test("a document whose two secrets hold one handle is refused with 400 invalid_body and stores nothing, whatever their audiences, while the public body may share a handle with a secret (M4C4-ASTRA-01, M4C4-SOL-02, M4C4-FABLE-6)", async () => {

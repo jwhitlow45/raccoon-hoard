@@ -124,8 +124,9 @@ function applied(page: SavedPage, save: BodySave): boolean {
  * row is locked and its revision read as the save's base, so a stale save
  * answers `409 page_changed` before any refusal of the state it would
  * leave: a page with an owner holds none (`400 invalid_body`), the
- * stored secrets are read, the state the save leaves is planned and
- * checked against the page's bounds (M4D-ASTRA-05), its generated labels
+ * stored secrets are read, the state the save leaves is planned, each
+ * handle a kept secret shares with another secret renewed (M4C4-ASTRA-10),
+ * and checked against the page's bounds (M4D-ASTRA-05), its generated labels
  * are set by the server, a mention handle it cannot label answering
  * `400 link_refused`, and its bounds are checked again, the body's Yjs state
  * and every anchor are built from it, and the links and uses are planned
@@ -147,7 +148,7 @@ export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, page
   if (locked.rowCount !== 1 || locked.rows[0]?.body_rev !== save.baseRev) return whyNotSaved(tx, actor.campaign, pageId, save);
   // The save's one content time, read now that it holds the page, after any write it waited for (M4C4-SOL-03).
   const at = await contentTime(tx);
-  const secrets = await planSave(tx, actor.campaign, pageId, page, save);
+  const { plan: secrets, renamed } = await planSave(tx, actor.campaign, pageId, page, save);
   const held = { kept: new Set(secrets.kept), removed: new Set(secrets.removed) };
   // Who read the secrets the save deletes, read before they go, so their page time moves and no one else's does
   // (docs/design/m4-audiences.md, section 5.3, M4C2-SEC-05).
@@ -160,9 +161,7 @@ export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, page
   if (named.refused.length > 0) throw linksRefused(named.refused);
   setLabels(secrets, named.labels);
   checkState(secrets);
-  const renewed = await renewKept(tx, actor.campaign, pageId, secrets, rows);
-  // A renewed handle is one more in the state, so the state is checked again before anything is stored (M4C4-ASTRA-03).
-  if (renewed.targets.size > 0) checkState(secrets);
+  const renewed = await renewedLinks(tx, actor.campaign, pageId, renamed, rows);
   // The links follow every secret the state holds, a kept one from its stored body, so a public occurrence can take a
   // kept secret's row. A kept secret's uses stay as stored, so the images' sources are the public body and the secrets
   // the document sends.
@@ -205,50 +204,65 @@ export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, page
  * `deleted` the page does not store is ignored, since `planSecrets()`
  * deletes only stored rows `deleted` names: the editor names each deletion
  * the page may store, as a save whose answer it has not heard may have
- * left (client/lib/secretDeletes.ts).
+ * left (client/lib/secretDeletes.ts). A kept secret's handle another
+ * secret of the state holds is renewed before the bounds are checked
+ * (`renewShared()`), so the renewed handles count among the state's 500
+ * (M4C4-ASTRA-03) and no two secrets of the state hold one
+ * (M4C4-ASTRA-10).
  */
-async function planSave(tx: Queryable, campaignId: string, pageId: string, page: SavedPage, save: BodySave): Promise<SecretPlan> {
+async function planSave(tx: Queryable, campaignId: string, pageId: string, page: SavedPage, save: BodySave): Promise<{ plan: SecretPlan; renamed: Map<string, string> }> {
   const invalid = () => new HttpError(400, "invalid_body", { extra: { field: "doc" } });
   if (page.ownerId !== null && save.secrets.length > 0) throw invalid();
   const deleted = new Set(save.deleted);
   if (save.secrets.some((s) => deleted.has(s.id))) throw invalid();
   const stored = await storedSecrets(tx, campaignId, pageId, [...save.secrets.map((s) => s.id), ...deleted]);
   const plan = planSecrets(save.body, save.secrets, stored, deleted);
+  const renamed = renewShared(plan);
   checkState(plan);
-  return plan;
+  return { plan, renamed };
 }
 
-
 /**
- * Gives each handle a kept secret shares with a secret the save sends a
- * handle of its own in the state the save leaves (`sharedWithKept()`),
- * with the target and label of the row it shared, so the link sync makes
- * it a row of its own in the kept secret. A handle whose row's target is
- * gone stays the dead link it was. The kept secret's body is written with
- * its new handles and its time stays, since its text did not change.
+ * Gives each handle a kept secret shares with another secret of the state
+ * a handle of its own (`sharedWithKept()`), in the kept secret's body,
+ * which the save then writes with its time unchanged, since its text did
+ * not change. Answers each new handle with the old one it replaced.
  */
-async function renewKept(tx: Queryable, campaignId: string, pageId: string, plan: SecretPlan, rows: readonly LinkRow[]): Promise<{ targets: Map<string, string>; labels: Map<string, string> }> {
-  const targets = new Map<string, string>();
-  const labels = new Map<string, string>();
+function renewShared(plan: SecretPlan): Map<string, string> {
   const kept = new Set(plan.kept);
   const shared = sharedWithKept(
     documentSources(plan.body, plan.secrets).map((s) => ({ ...s, kept: s.secret !== null && kept.has(s.secret) })),
-    rows,
     randomUUID,
   );
-  if (shared.size === 0) return { targets, labels };
-  const old = await bodyRowTargets(tx, campaignId, pageId, [...new Set([...shared.values()].flatMap((m) => [...m.keys()]))]);
-  const labelOf = new Map(rows.map((r) => [r.id, r.label]));
+  const renamed = new Map<string, string>();
   for (const secret of plan.secrets) {
-    const renamed = new Map([...(shared.get(secret.id) ?? [])].filter(([handle]) => typeof old.get(handle) === "string"));
-    if (renamed.size === 0) continue;
-    secret.body = renameHandles(secret.body, renamed) as BodyJson;
+    const own = shared.get(secret.id);
+    if (own === undefined) continue;
+    secret.body = renameHandles(secret.body, own) as BodyJson;
     secret.renewed = true;
-    for (const [handle, fresh] of renamed) {
-      targets.set(fresh, old.get(handle)!);
-      const label = labelOf.get(handle);
-      if (label != null) labels.set(fresh, label);
-    }
+    for (const [old, fresh] of own) renamed.set(fresh, old);
+  }
+  return renamed;
+}
+
+/**
+ * The target and label each renewed handle's row takes: its old handle's
+ * row of the body's, so the link sync makes it a row of its own in the
+ * kept secret, live to the same page, or dead with the same label when
+ * the old row's target is gone. A handle with no row of the body stays the
+ * dead link it was, with no row.
+ */
+async function renewedLinks(tx: Queryable, campaignId: string, pageId: string, renamed: ReadonlyMap<string, string>, rows: readonly LinkRow[]): Promise<{ targets: Map<string, string | null>; labels: Map<string, string> }> {
+  const targets = new Map<string, string | null>();
+  const labels = new Map<string, string>();
+  if (renamed.size === 0) return { targets, labels };
+  const old = await bodyRowTargets(tx, campaignId, pageId, [...new Set(renamed.values())]);
+  const labelOf = new Map(rows.filter((r) => r.part === "body").map((r) => [r.id, r.label]));
+  for (const [fresh, handle] of renamed) {
+    if (!old.has(handle)) continue;
+    targets.set(fresh, old.get(handle)!);
+    const label = labelOf.get(handle);
+    if (label != null) labels.set(fresh, label);
   }
   return { targets, labels };
 }

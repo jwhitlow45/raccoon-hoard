@@ -162,8 +162,11 @@ function imageNodes(doc: unknown): number {
  * document's 512 KiB, 500 handles and 100 images across it, so saves that
  * keep leaving out the secrets they replace cannot grow past them. A size
  * answers `400 page_too_big` naming its part, and the rest
- * `400 invalid_body`, as the route answers the document sent. It runs
- * again on whatever a later step changes before the state is stored.
+ * `400 invalid_body`, as the route answers the document sent. No handle
+ * may be both a mention's and a page link's, and none two secrets', so the
+ * DM's next document, the state read back, passes `checkDocument()`
+ * (M4C4-ASTRA-10). It runs again on whatever a later step changes before
+ * the state is stored.
  */
 export function checkState(plan: Pick<SecretPlan, "body" | "secrets">): void {
   if (plan.secrets.length > SECRETS_MAX) throw new HttpError(400, "invalid_body", { extra: { field: "doc" } });
@@ -176,8 +179,20 @@ export function checkState(plan: Pick<SecretPlan, "body" | "secrets">): void {
   const doc = stateDocument(plan);
   const bytes = byteLength(JSON.stringify(doc));
   if (bytes > DOCUMENT_MAX_BYTES) throw new HttpError(400, "page_too_big", { extra: { bytes, max: DOCUMENT_MAX_BYTES, part: "document" } });
-  // A kept secret's stored mention and a page link the document sends under one handle are refused too (M4C3-ASTRA-11).
-  if (bodyHandles(doc).length > BODY_MAX_HANDLES || imageNodes(doc) > BODY_MAX_IMAGES || mixedHandles(doc)) throw new HttpError(400, "invalid_body", { extra: { field: "doc" } });
+  // A kept secret's stored mention and a page link the document sends under one handle are refused too (M4C3-ASTRA-11),
+  // and so is a handle two secrets hold, which the save renews in the kept one before this runs.
+  if (bodyHandles(doc).length > BODY_MAX_HANDLES || imageNodes(doc) > BODY_MAX_IMAGES || mixedHandles(doc) || sharedHandle(plan.secrets)) throw new HttpError(400, "invalid_body", { extra: { field: "doc" } });
+}
+
+/** Whether two secrets hold one handle (`SHARED_SECRET_HANDLE`), each secret's own handles counted once. */
+function sharedHandle(secrets: ReadonlyArray<{ body: unknown }>): boolean {
+  const held = new Set<string>();
+  for (const secret of secrets) {
+    const own = bodyHandles(secret.body);
+    if (own.some((h) => held.has(h))) return true;
+    for (const h of own) held.add(h);
+  }
+  return false;
 }
 
 /** A source of a document's links and images: the public body's blocks, null, or a secret by its ID, and its blocks. */

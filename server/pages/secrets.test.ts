@@ -84,6 +84,26 @@ test("the state's bounds: 100 secrets, each part's size and the whole document's
   assert.deepEqual(refusal(() => checkState({ body: images(50), secrets: [secret(ids(1)[0]!, images(51))] })), [400, "invalid_body", null]);
 });
 
+test("a state whose two secrets hold one handle is refused, a kept secret's as a sent one's, while the public body may share one with a secret and one secret may hold it twice (M4C4-ASTRA-10)", () => {
+  const refused = (f: () => void) => {
+    try {
+      f();
+      return null;
+    } catch (err) {
+      assert.ok(err instanceof HttpError);
+      return [err.status, err.code];
+    }
+  };
+  const [a, b] = ids(2);
+  const h = "a1111111-1111-4111-8111-111111111111";
+  const said = { type: "paragraph", content: [{ type: "text", text: "See " }, { type: "pageMention", attrs: { link: h, text: "Mira" } }] };
+  const linked = { type: "paragraph", content: [{ type: "text", text: "here", marks: [{ type: "pageLink", attrs: { link: h } }] }] };
+  const secret = (id: string, body: BodyJson, isSent: boolean) => ({ id, at: 1, place: id === a ? 0 : 1, body, bytes: 0, sent: isSent });
+  assert.deepEqual(refused(() => checkState({ body: doc(p("x")), secrets: [secret(a!, doc(said), true), secret(b!, doc(said), false)] })), [400, "invalid_body"], "a sent and a kept secret");
+  assert.deepEqual(refused(() => checkState({ body: doc(p("x")), secrets: [secret(a!, doc(p("y")), false), secret(b!, doc(linked), false), secret(ids(3)[2]!, doc(linked), false)] })), [400, "invalid_body"], "two kept secrets' page links");
+  assert.equal(refused(() => checkState({ body: doc(said), secrets: [secret(a!, doc(said, said), false)] })), null, "the public body and one secret holding it twice");
+});
+
 test("the sources walk the document in its order: the public blocks before each secret, the secret, and the rest", () => {
   const [a, b] = ids(2);
   const body = doc(p("0"), p("1"), p("2"));
