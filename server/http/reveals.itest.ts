@@ -459,6 +459,24 @@ describe("Who knows what's items, by the stretches when page and item both reach
     assert.deepEqual(await list(t.dm, t.campaign, t.bree.id), [[t.page, false]]);
   });
 
+  test("a secret's excerpt is cut by code points with an ellipsis and names each page it mentions by the DM's title (M4C4-FABLE-10)", async () => {
+    const t = await table();
+    const realName = canary("Mira Real");
+    const target = await insertPage(owner, { campaign: t.campaign, audience: "party", title: "Harbor Alias" });
+    await insertTrueValue(owner, { campaign: t.campaign, page: target, part: "title", value: realName });
+    const [h, id] = [randomUUID(), randomUUID()];
+    const keys = "\u{1F5DD}".repeat(90);
+    const doc = { type: "doc", content: [paragraph("Open text."), { type: "secret", attrs: { id }, content: [{ type: "paragraph", content: [{ type: "pageMention", attrs: { link: h, text: "Harbor Alias" } }, { type: "text", text: ` ${keys}` }] }] }] };
+    const rev = (await owner.query<{ body_rev: number }>("select body_rev from pages where id = $1", [t.page])).rows[0]!.body_rev;
+    const saved = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/body`, t.dm, { baseRev: rev, saveId: randomUUID(), doc, newLinks: { [h]: target }, deleted: [] });
+    assert.equal(saved.statusCode, 200, saved.body);
+    await revealed(t.dm, t.campaign, t.page, chosen({ kind: "secret", id }, t.bree));
+    const res = await call("GET", `/api/campaigns/${t.campaign}/who-knows-what?member=${t.bree.id}`, t.dm);
+    assert.equal(res.statusCode, 200, res.body);
+    const entry = res.json<{ entries: Array<{ secretId?: string; excerpt?: string }> }>().entries.find((e) => e.secretId === id);
+    assert.equal(entry?.excerpt, `${[...`${realName} ${keys}`].slice(0, 80).join("")}…`, "80 code points, never half a character, then the ellipsis");
+  });
+
   test("a departure, which writes no history, counts the page as theirs only until its next change, so a secret revealed to them after it is not theirs to remember (M4C4-ASTRA-06)", async () => {
     const t = await table({ audience: "dms" });
     const role = (r: string) => owner.query("update campaign_members set role = $3 where campaign_id = $1 and account_id = $2", [t.campaign, t.corin.id, r]);

@@ -33,6 +33,7 @@ import {
   type SharedAudience,
   type TrashRow,
 } from "#shared/pages.ts";
+import { bodyHandles } from "#shared/editor/handles.ts";
 import { spliceDocument } from "#shared/editor/secrets.ts";
 import type { PageImage } from "#shared/images.ts";
 import { PAGE_TYPE_KEYS, type PageType } from "#shared/pageTypes.ts";
@@ -742,10 +743,18 @@ export async function projectWhoKnows(q: Queryable, campaignId: string, member: 
     rows.shift();
   }
   const more = rows.length > KNOWS_PAGE_SIZE;
-  const entries: KnowsEntry[] = rows.slice(0, KNOWS_PAGE_SIZE).map((r) => ({
+  const sent = rows.slice(0, KNOWS_PAGE_SIZE);
+  // Each secret's mentions read as the DM reads their targets, as a preview's excerpt does, in one statement for every
+  // secret sent (M4C4-FABLE-10).
+  const titles = await markTitles(
+    q,
+    campaignId,
+    sent.flatMap((r) => (r.item === "secret" ? bodyHandles(r.secret_body).map((handle) => ({ source: r.id, handle })) : [])),
+  );
+  const entries: KnowsEntry[] = sent.map((r) => ({
     entry: r.entry,
     item: r.item,
-    ...(r.item === "secret" ? { secretId: r.ikey, excerpt: excerptOf(r.secret_body).slice(0, KNOWS_EXCERPT_MAX) } : {}),
+    ...(r.item === "secret" ? { secretId: r.ikey, excerpt: excerptOf(viewerDoc(r.secret_body, titles.get(r.id) ?? new Map()), KNOWS_EXCERPT_MAX) } : {}),
     ...(r.item === "field" ? { key: r.ikey } : {}),
     pageId: r.id,
     title: r.title,
@@ -1371,11 +1380,11 @@ export const PREVIEW_SQL = `select ${VIEWER_TITLE("p")} as title, p.type, p.body
 
 /**
  * A body's start as plain text: its blocks' text joined by spaces, each
- * mention as its stored text, each run of space as one, cut to 280 code
- * points with "…" when more follows. The walk keeps its own stack and
- * stops once it has enough, however long the body.
+ * mention as its stored text, each run of space as one, cut to `max` code
+ * points, 280 unless given, with "…" when more follows. The walk keeps its
+ * own stack and stops once it has enough, however long the body.
  */
-export function excerptOf(body: unknown): string {
+export function excerptOf(body: unknown, max: number = PREVIEW_EXCERPT_MAX): string {
   type Json = { type?: unknown; text?: unknown; attrs?: { text?: unknown } | null; content?: unknown };
   const collapse = (text: string) => text.replace(/\s+/g, " ").trimStart();
   let plain = "";
@@ -1387,9 +1396,9 @@ export function excerptOf(body: unknown): string {
     if (typeof text === "string") {
       plain += text;
       // Collapsing only shrinks the text, so once it holds more than an excerpt, the rest is never read.
-      if (plain.length > 4 * PREVIEW_EXCERPT_MAX) {
+      if (plain.length > 4 * max) {
         plain = collapse(plain);
-        if ([...plain].length > PREVIEW_EXCERPT_MAX) break;
+        if ([...plain].length > max) break;
       }
       continue;
     }
@@ -1400,5 +1409,5 @@ export function excerptOf(body: unknown): string {
   }
   plain = collapse(plain).trimEnd();
   const points = [...plain];
-  return points.length > PREVIEW_EXCERPT_MAX ? `${points.slice(0, PREVIEW_EXCERPT_MAX).join("").trimEnd()}…` : plain;
+  return points.length > max ? `${points.slice(0, max).join("").trimEnd()}…` : plain;
 }
