@@ -121,12 +121,15 @@ sections below say how the design meets each one.
 - **Live editing's timing can show that a campaign is busy.** From
   milestone 5, a campaign's live work runs one task at a time, so a
   member's open or edit can wait behind DMs' work on pages that member
-  cannot read. Its answers never show it: a socket is refused for waiting
-  work because of its own account's tasks and bytes, and closed for a
-  full campaign or server only when its account holds the most. The delay
-  is an accepted channel
-  ([D-261222-21](design/m5-coediting.md#15-decisions)). Per-page queues
-  under a campaign gate are the fallback if measurement shows it large.
+  cannot read. Every server-wide cap keeps a fixed floor for every
+  account, so a member inside its floors meets no answer that shows it,
+  and only an account above its own floor may be answered `busy` or
+  closed when a cap is full. The delay, and those answers above a floor,
+  are the accepted channels, and they show load, never content
+  ([D-261222-21](design/m5-coediting.md#15-decisions),
+  [D-261222-23](design/m5-coediting.md#15-decisions)). Per-page queues
+  under a campaign gate are the fallback if measurement shows the delay
+  large.
 - **Only the latest release is fixed.** Older releases do not receive
   security fixes.
 
@@ -1370,8 +1373,9 @@ itself, these must not leak:
   ([schema.sql](../db/schema.sql),
   [tests](../server/pages/departures.itest.ts),
   [route tests](../server/http/seats.itest.ts)). Live co-editing keeps
-  the rule for its answers, and the one channel it accepts, the delay of
-  a campaign's serial work, is listed under What you cannot expect
+  the rule for its answers, and the channels it accepts, the delay of a
+  campaign's serial work and pressure answers above an account's floor,
+  are listed under What you cannot expect
   ([design](design/m5-coediting.md#52-the-campaigns-executor)).
 - **Presence**, per document, so nobody learns that someone has open a page
   or secret they cannot read.
