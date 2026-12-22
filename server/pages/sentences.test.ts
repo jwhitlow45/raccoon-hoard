@@ -11,7 +11,8 @@ import { bodySentences, cutAround, fieldSentences, segmentSentences, utf8Bytes, 
  * Each link's sentence for Linked from (docs/design/m3-pages.md, section
  * 5.7, and section 12's Sentences row): one segmentation per block, the
  * joins under 80 code points, the cut around the link to 300 code points
- * and 256 bytes, a cut sentence with no marks, every sentence its own
+ * and 256 bytes, a cut sentence keeping the marks of the mentions it
+ * holds whole and none of one it splits (M4C4-SOL-05), every sentence its own
  * block's alone, the bodies astra and sol built past the old 128 KiB
  * allowance kept within it by the bound on each row, and a 256 KiB body
  * with 500 links in one paragraph inside a time bound.
@@ -112,16 +113,29 @@ describe("sentences", () => {
     assert.deepEqual(cutAround(exact, 0, exact.length, 126, 130), { sentence: exact, at: 126, len: 4 });
   });
 
-  test("a whole sentence keeps the marks of the other mentions it holds, and a cut one keeps none", () => {
-    const [own, other] = [randomUUID(), randomUUID()];
+  test("a sentence keeps the marks of the other mentions it holds whole, cut or not, and none of one the cut splits (M4C4-SOL-05)", () => {
+    const [own, other, split] = [randomUUID(), randomUUID(), randomUUID()];
     const short = bodySentences(doc(paragraph(text("Mira met "), mention(own, "Corin"), text(" and "), mention(other, "Bree"), text(" at the docks."))));
     assert.deepEqual(short[0]!.marks, [[other, 19, 4]]);
+    // Cut at its end only: Bree's name stands whole where it stood.
     const long = bodySentences(doc(paragraph(text("Mira met "), mention(own, "Corin"), text(" and "), mention(other, "Bree"), text(` at the docks${", by the water".repeat(20)}.`))));
     assert.ok(utf8Bytes(long[0]!.full.sentence) <= SENTENCE_MAX_BYTES && long[0]!.full.sentence.endsWith("…"));
-    assert.deepEqual(long[0]!.marks, [], "a cut sentence keeps none, though Bree's name stands whole in it");
-    const [whole, cutField] = [fieldSentences("Factions", ["The Gilded Hand", "The Tide"], [own, other]), fieldSentences("Factions", ["The Gilded Hand", "x".repeat(250)], [own, other])];
+    assert.deepEqual(long[0]!.marks, [[other, 19, 4]], "a cut sentence keeps Bree's mark, since her name stands whole in it");
+    // Cut at both ends, the head's "…" moving each mark one on, while a mention the cut splits at the tail has none.
+    const both = bodySentences(doc(paragraph(text(`${"Far away, ".repeat(20)}Mira met `), mention(own, "Corin"), text(" and "), mention(other, "Bree"), text(` ${"by the water ".repeat(7)}`), mention(split, "Saltmere of the long harbor road"), text(` and ${"on and on ".repeat(20)}.`))));
+    const cut = both[0]!.full.sentence;
+    assert.ok(cut.startsWith("…") && cut.endsWith("…") && utf8Bytes(cut) <= SENTENCE_MAX_BYTES, cut);
+    assert.ok(!cut.includes("Saltmere of the long harbor road") && cut.includes("Saltmere"), "the cut splits the third mention");
+    assert.deepEqual(both[0]!.marks, [[other, cut.indexOf("Bree"), 4]], "Bree's mark, and none for the mention the cut splits, which keeps its stored label");
+    const [whole, cutField, cutKeeps] = [
+      fieldSentences("Factions", ["The Gilded Hand", "The Tide"], [own, other]),
+      fieldSentences("Factions", ["The Gilded Hand", "x".repeat(250)], [own, other]),
+      fieldSentences("Factions", ["The Gilded Hand", "The Tide", "x".repeat(250)], [own, other, split]),
+    ];
     assert.deepEqual(whole[0]!.marks, [[other, 27, 8]]);
-    assert.deepEqual(cutField[0]!.marks, []);
+    assert.deepEqual(cutField[0]!.marks, [], "the cut splits the other entry");
+    assert.ok(cutKeeps[0]!.full.sentence.endsWith("…"));
+    assert.deepEqual(cutKeeps[0]!.marks, [[other, 27, 8]], "a cut field sentence keeps the entry it holds whole");
   });
 
   test("a pages field's sentence is its label and titles, each row marking its own title", () => {
@@ -179,6 +193,10 @@ describe("sentences", () => {
       fc.property(fc.array(inline, { minLength: 1, maxLength: 4 }), (blocks) => {
         const body = doc(...blocks.map((b) => paragraph(...b)));
         const links = bodySentences(body);
+        const texts = new Map<string, Set<string>>();
+        for (const node of blocks.flat() as Array<{ type: string; attrs?: { link: string; text: string } }>) {
+          if (node.type === "pageMention") texts.set(node.attrs!.link, (texts.get(node.attrs!.link) ?? new Set()).add(node.attrs!.text));
+        }
         const handles = links.map((l) => l.handle);
         for (const link of links) {
           const s = link.full;
@@ -187,7 +205,12 @@ describe("sentences", () => {
           assert.ok(utf8Bytes(s.sentence) <= SENTENCE_MAX_BYTES);
           assert.ok(s.at >= 0 && s.len >= 0 && s.at + s.len <= s.sentence.length);
           assert.ok(link.words.startsWith(marked(s)), "the marked words are the link's, or their start");
-          if (s.sentence.startsWith("…") || s.sentence.endsWith("…")) assert.deepEqual(link.marks, [], "a cut sentence keeps no marks");
+          // Each mark, cut sentence or not, places another mention's whole stored text, clear of the link's own words.
+          for (const [handle, at, length] of link.marks) {
+            assert.ok(handle !== link.handle && at >= 0 && at + length <= s.sentence.length, "a mark inside the sentence");
+            assert.ok(at + length <= s.at || at >= s.at + s.len, "clear of the link's words");
+            assert.ok(texts.get(handle)?.has(s.sentence.slice(at, at + length)), "a mention's whole text");
+          }
         }
         // A link's sentence and marks are its own block's alone: the same with every other block gone.
         blocks.forEach((b, i) => {

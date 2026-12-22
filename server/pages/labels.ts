@@ -125,9 +125,9 @@ export type SentenceMark = [string, number, number];
  * own words, when they are a generated label, become `own`, the title the
  * viewer reads for the page it names, and each other mention its marks
  * place, whose handle `titles` names, that title, the rest as stored. The
- * link's own place moves with the text before it. A sentence cut to its
- * own words has no marks, and one stored before milestone 4c none either,
- * so its other mentions keep their stored labels.
+ * link's own place moves with the text before it. A mention a cut sentence
+ * splits has no mark, and a sentence stored before milestone 4c has none,
+ * so those mentions keep their stored labels.
  */
 export function viewerSentence(sentence: { text: string; at: number; length: number }, own: string | null, marks: readonly SentenceMark[] | null, titles: ReadonlyMap<string, string>): { text: string; at: number; length: number } {
   type Swap = { at: number; length: number; text: string; own: boolean };

@@ -28,6 +28,7 @@ import { bodySentences, fieldSentences, marksText } from "./sentences.ts";
  * own server function as the app's role. After every step:
  *
  * - **A row's stored sentence is its own source's**: each attached row's sentence, place and marks equal what its own source's stored text alone gives, the public body, the secret its row names, or the value its row names, never another part's and never cut for another row.
+ * - **Each mark places a whole mention**: every mark of a row, its sentence cut or not, places the whole stored text of the mention it names, clear of the row's own words (M4C4-SOL-05).
  * - **Nothing else moves it**: a row whose own source's text the step left as it was keeps its sentence, whatever other rows' text or any audience did.
  * - **Each fits its own bounds**: 300 code points and 256 bytes, and the page counts its rows as `hoard_page_bytes()` does.
  */
@@ -101,17 +102,28 @@ test("every link row's sentence is its own source's alone, through saves, reveal
       }
       const page = await insertPage(owner, { campaign, audience: "party", type: "person", title: "The page", body: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Start." }] }] } });
       await owner.query("update pages set text_bytes = hoard_page_bytes(id) where campaign_id = $1", [campaign]);
-      // Each source holds four mentions, each in a paragraph of its own words, so a step can change one source's text.
+      // Each source holds four paragraphs of its own words, so a step can change one source's text, each with two mentions,
+      // so a sentence, cut or whole, holds another mention whole or split for its marks (M4C4-SOL-05).
       const secrets = [randomUUID(), randomUUID()];
       const handles = [0, 1, 2].map(() => [0, 1, 2, 3].map(() => randomUUID()));
+      const seconds = [0, 1, 2].map(() => [0, 1, 2, 3].map(() => randomUUID()));
       const words = [0, 1, 2].map(() => [0, 1, 2, 3].map((i) => [i % WORDS.length, (i + 2) % WORDS.length]));
       const paragraphs = (source: number): Node[] =>
         handles[source]!.map((h, i) => ({
           type: "paragraph",
-          content: [{ type: "text", text: `${WORDS[words[source]![i]![0]!]} ` }, { type: "pageMention", attrs: { link: h, text: targets[i % 2]!.title } }, { type: "text", text: ` ${WORDS[words[source]![i]![1]!]}` }],
+          content: [
+            { type: "text", text: `${WORDS[words[source]![i]![0]!]} ` },
+            { type: "pageMention", attrs: { link: h, text: targets[i % 2]!.title } },
+            { type: "text", text: ` ${WORDS[words[source]![i]![1]!]} ` },
+            { type: "pageMention", attrs: { link: seconds[source]![i]!, text: targets[(i + 1) % 2]!.title } },
+            { type: "text", text: ` ${WORDS[words[source]![i]![0]!]}` },
+          ],
         }));
       const doc = () => ({ type: "doc", content: [...paragraphs(0), { type: "secret", attrs: { id: secrets[0] }, content: paragraphs(1) }, { type: "secret", attrs: { id: secrets[1] }, content: paragraphs(2) }] });
-      let newLinks: Record<string, string> = Object.fromEntries(handles.flatMap((hs) => hs.map((h, i) => [h, targets[i % 2]!.id])));
+      let newLinks: Record<string, string> = Object.fromEntries([
+        ...handles.flatMap((hs) => hs.map((h, i): [string, string] => [h, targets[i % 2]!.id])),
+        ...seconds.flatMap((hs) => hs.map((h, i): [string, string] => [h, targets[(i + 1) % 2]!.id])),
+      ]);
       const save = async () => {
         const checked = checkDocument(doc());
         assert.ok(checked.ok);
@@ -191,8 +203,26 @@ async function invariants(page: string): Promise<{ rows: StoredRow[]; texts: Map
       [page],
     )
   ).rows;
+  // Each mention's stored texts, by handle, from the bodies and the pages fields' entries, which the marks must place.
+  const mentioned = new Map<string, Set<string>>();
+  const note = (handle: string, text: string) => mentioned.set(handle, (mentioned.get(handle) ?? new Set()).add(text));
+  const walk = (node: unknown): void => {
+    const n = node as Node | null;
+    if (n === null || typeof n !== "object") return;
+    if (n.type === "pageMention") note(n.attrs!.link as string, n.attrs!.text as string);
+    for (const child of n.content ?? []) walk(child);
+  };
+  walk(p.body);
+  for (const secret of secrets) walk(secret.body);
+  for (const value of [...fields.map((f) => f.value), ...truths.map((t) => t.value)]) {
+    if (Array.isArray(value)) for (const e of value as Array<{ link?: string; text?: string }>) if (typeof e.link === "string" && typeof e.text === "string") note(e.link, e.text);
+  }
   const rows: StoredRow[] = [];
   for (const r of stored) {
+    for (const [handle, at, length] of JSON.parse(r.marks ?? "[]") as Array<[string, number, number]>) {
+      assert.ok(at + length <= r.sentence_at || at >= r.sentence_at + r.sentence_len, "a mark clear of the row's own words");
+      assert.ok(mentioned.get(handle)?.has(r.sentence.slice(at, at + length)), `the mark of ${handle} places its whole stored text`);
+    }
     const source = r.source_part === "body" ? (r.source_secret === null ? "body" : `body ${r.source_secret}`) : r.source_value === null ? r.source_part : `${r.source_part} ${r.source_value}`;
     const got = JSON.stringify([r.sentence, r.sentence_at, r.sentence_len, r.marks ?? "[]"]);
     assert.equal(got, own.get(`${source} ${r.id}`), `the row of ${source} is its own source's sentence`);

@@ -15,8 +15,9 @@ import { SENTENCE_MAX, SENTENCE_MAX_BYTES } from "#shared/pages.ts";
  * row's text or audience shortens it, so no reader learns from a sentence
  * that text they cannot read stands beside it (docs/design/m4-audiences.md,
  * As built of milestone 4c's commit 4's review fixes). Since milestone 4c
- * each whole sentence also keeps where the other mentions it holds sit
- * (`marks`), and a cut sentence keeps none.
+ * each sentence also keeps where the other mentions it holds whole sit
+ * (`marks`), a cut one's included, so each viewer reads them by the
+ * title they read (M4C4-SOL-05).
  */
 
 /** A stored sentence, and where the link's own words sit in it, in UTF-16 units. */
@@ -120,7 +121,7 @@ export function sentenceOf(text: string, starts: readonly number[], from: number
   return sentenceWindow(text, starts, from, to).sentence;
 }
 
-/** `sentenceOf()` with the window of the block's text it kept, from which the other mentions' marks are read, and whether it was cut. */
+/** `sentenceOf()` with the window of the block's text it kept, from which the other mentions' marks are read. */
 function sentenceWindow(text: string, starts: readonly number[], from: number, to: number): Cut {
   // The sentence holding the link's start, then each sentence up to the one holding its last unit.
   const at = (index: number) => {
@@ -154,8 +155,8 @@ function sentenceWindow(text: string, starts: readonly number[], from: number, t
   return cutWindow(text, s, e, from, to);
 }
 
-/** A sentence, the window of its block's text it kept, and whether that window is shorter than the sentence it was cut from. */
-type Cut = { sentence: Sentence; window: Window; cut: boolean };
+/** A sentence and the window of its block's text it kept. */
+type Cut = { sentence: Sentence; window: Window };
 
 /**
  * `text` from `s` to `e`, cut around the link at `[from, to)` to 300 code
@@ -171,11 +172,11 @@ export function cutAround(text: string, s: number, e: number, from: number, to: 
   return cutWindow(text, s, e, from, to).sentence;
 }
 
-/** `cutAround()` with the window of `text` it kept, and whether it cut. */
+/** `cutAround()` with the window of `text` it kept. */
 function cutWindow(text: string, s: number, e: number, from: number, to: number): Cut {
   const linkFrom = Math.max(s, Math.min(from, e));
   const linkTo = Math.max(linkFrom, Math.min(to, e));
-  if (fitsWhole(text, s, e)) return { sentence: { sentence: text.slice(s, e), at: linkFrom - s, len: linkTo - linkFrom }, window: { start: s, end: e, head: 0 }, cut: false };
+  if (fitsWhole(text, s, e)) return { sentence: { sentence: text.slice(s, e), at: linkFrom - s, len: linkTo - linkFrom }, window: { start: s, end: e, head: 0 } };
   // Whether the window from `a` to `b` fits with `points` code points and `bytes` bytes kept, each cut end costing its "…".
   const fits = (a: number, b: number, points: number, bytes: number) => {
     const ends = (a > s ? 1 : 0) + (b < e ? 1 : 0);
@@ -209,7 +210,7 @@ function cutWindow(text: string, s: number, e: number, from: number, to: number)
   }
   const head = a > s ? ELLIPSIS : "";
   const tail = b < e ? ELLIPSIS : "";
-  return { sentence: { sentence: head + text.slice(a, b) + tail, at: head.length + (linkFrom - a), len: wordsTo - linkFrom }, window: { start: a, end: b, head: head.length }, cut: true };
+  return { sentence: { sentence: head + text.slice(a, b) + tail, at: head.length + (linkFrom - a), len: wordsTo - linkFrom }, window: { start: a, end: b, head: head.length } };
 }
 
 /**
@@ -250,8 +251,8 @@ function blockSentences(block: LinkBlock, segment: Segment, seen: Set<string>): 
   const starts = segment(block.text);
   if (starts.length === 0 || starts[0] !== 0) starts.unshift(0);
   return fresh.map((link) => {
-    const { sentence, window, cut } = sentenceWindow(block.text, starts, link.from, link.to);
-    return { handle: link.handle, kind: link.kind, words: block.text.slice(link.from, link.to), full: sentence, marks: cut ? [] : marksIn(window, link.handle, block.links) };
+    const { sentence, window } = sentenceWindow(block.text, starts, link.from, link.to);
+    return { handle: link.handle, kind: link.kind, words: block.text.slice(link.from, link.to), full: sentence, marks: marksIn(window, link.handle, block.links) };
   });
 }
 
@@ -259,7 +260,7 @@ function blockSentences(block: LinkBlock, segment: Segment, seen: Set<string>): 
  * A pages field's sentence for each of its targets, "Location: Saltmere"
  * or "Factions: The Gilded Hand, The Tide", each marking its own title and
  * cut around it to 300 code points and 256 bytes, with a mark for each
- * other entry when `handles` names the entries and the sentence is whole,
+ * other entry the sentence holds whole when `handles` names the entries,
  * since each entry's text is a generated label too
  * (docs/design/m4-audiences.md, section 5.11).
  */
@@ -273,8 +274,8 @@ export function fieldSentences(label: string, titles: readonly string[], handles
     at += title.length + 2;
   }
   return entries.map((entry, i) => {
-    const { sentence, window, cut } = cutWindow(text, 0, text.length, entry.from, entry.to);
-    const marks = handles === undefined || cut ? [] : marksIn(window, entry.handle, entries.filter((_, j) => j !== i));
+    const { sentence, window } = cutWindow(text, 0, text.length, entry.from, entry.to);
+    const marks = handles === undefined ? [] : marksIn(window, entry.handle, entries.filter((_, j) => j !== i));
     return { words: titles[i]!, full: sentence, marks };
   });
 }

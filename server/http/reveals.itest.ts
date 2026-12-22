@@ -1024,6 +1024,48 @@ describe("a page's link sentences, each its own source's, whoever reads them", (
     return new Map(rows.map((r) => [r.id, JSON.stringify([r.sentence, r.sentence_at, r.sentence_len, r.marks])]));
   }
 
+  test("a cut sentence names a second mention it holds whole by the title each viewer reads, Bree the real name revealed to her and Corin the alias, while a mention the cut splits keeps its stored label for both (M4C4-SOL-05)", async () => {
+    const t = await table();
+    await revealed(t.dm, t.campaign, t.page, chosen({ kind: "title" }, t.bree));
+    const [whole, split] = [await insertPage(owner, { campaign: t.campaign, audience: "party", title: canary("Saltmere") }), await insertPage(owner, { campaign: t.campaign, audience: "party", title: canary("Gull Rock") })];
+    const source = await insertPage(owner, { campaign: t.campaign, audience: "party", title: canary("Ledger"), body: { type: "doc", content: [paragraph("Start.")] } });
+    await owner.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [source]);
+    const h = { whole: randomUUID(), wholeAlias: randomUUID(), split: randomUUID(), splitAlias: randomUUID() };
+    const mention = (link: string, text: string) => ({ type: "pageMention", attrs: { link, text } });
+    // The first sentence runs past 256 bytes after both mentions, so it is cut at its end with the alias's mention whole in
+    // it. In the second, the alias's mention starts 248 characters on, so the cut at 253 bytes splits it.
+    const after = " and on along the harbor road".repeat(12);
+    const body = {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "Mira met " }, mention(h.whole, "Saltmere"), { type: "text", text: " with " }, mention(h.wholeAlias, t.alias), { type: "text", text: after }] },
+        { type: "paragraph", content: [{ type: "text", text: "Mira met " }, mention(h.split, "Gull Rock"), { type: "text", text: ` ${"x ".repeat(110)}` }, mention(h.splitAlias, t.alias), { type: "text", text: after }] },
+      ],
+    };
+    const saved = await call("POST", `/api/campaigns/${t.campaign}/pages/${source}/body`, t.dm, { baseRev: 0, saveId: randomUUID(), doc: body, newLinks: { [h.whole]: whole, [h.wholeAlias]: t.page, [h.split]: split, [h.splitAlias]: t.page }, deleted: [] });
+    assert.equal(saved.statusCode, 200, saved.body);
+    const stored = async (handle: string) => (await owner.query<{ sentence: string; marks: Array<[string, number, number]> | null }>("select sentence, sentence_marks as marks from page_links where id = $1", [handle])).rows[0]!;
+    const cut = await stored(h.whole);
+    assert.ok(cut.sentence.endsWith("…") && cut.sentence.includes(t.alias), cut.sentence);
+    assert.deepEqual(cut.marks, [[h.wholeAlias, cut.sentence.indexOf(t.alias), t.alias.length]], "the cut sentence keeps the whole mention's mark");
+    const splitRow = await stored(h.split);
+    assert.ok(splitRow.sentence.endsWith("…") && !splitRow.sentence.includes(t.alias) && splitRow.sentence.includes(t.alias.slice(0, 4)), splitRow.sentence);
+    assert.deepEqual(splitRow.marks, [], "no mark for a mention the cut splits");
+    const sentenceFor = async (who: Who, target: string) => {
+      const res = await call("GET", `/api/campaigns/${t.campaign}/pages/${target}/linked-from`, who);
+      assert.equal(res.statusCode, 200, res.body);
+      const links = res.json<{ links: Array<{ sentence: string }> }>().links;
+      assert.equal(links.length, 1);
+      return links[0]!.sentence;
+    };
+    const [bree, corin] = [await sentenceFor(t.bree, whole), await sentenceFor(t.corin, whole)];
+    assert.ok(bree.includes(t.realName) && !bree.includes(t.alias), `Bree reads the real name revealed to her: ${bree}`);
+    assert.ok(corin.includes(t.alias) && !corin.includes(t.realName), `Corin reads the alias: ${corin}`);
+    const [breeSplit, corinSplit] = [await sentenceFor(t.bree, split), await sentenceFor(t.corin, split)];
+    assert.equal(breeSplit, corinSplit, "the split mention reads as stored for both");
+    assert.ok(!breeSplit.includes(t.realName));
+  });
+
   test("reveals and hides change no sentence, a save after them stores every sentence as it was, past what milestone 3's 128 KiB held, and a hidden name's rewrite stores what a save then would (M4C4-ASTRA-02, M4C4-ASTRA-07)", async () => {
     const t = await table();
     const title = canary("Target");
