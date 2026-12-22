@@ -263,6 +263,8 @@ export function OnlyYouValue({ field, page, values, state }: { field: TypeField;
   useEffect(() => {
     if (held) setAdding(false);
   }, [held]);
+  // A widening waits until the field shows what is stored (B4-FABLE-2).
+  useEffect(() => values?.track(draft), [values, draft]);
   if (values === null || state === null) {
     return held && stored !== undefined ? <p style={line}>{`${part.audience === "dms" ? valueWords.onlyYou : partWords(part)}: ${shown(field, stored)}`}</p> : null;
   }

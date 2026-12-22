@@ -28,10 +28,25 @@ import { Checkbox } from "./Form.tsx";
  * null for anyone else, who reads the chip as words and no history. Only a
  * DM who writes the page gets the picker (`sharesPage`).
  */
-export function useSharing({ campaignId, page, store, session, moved }: { campaignId: string; page: Page | null; store: PageStore | null; session: ScreenSession | null; moved: () => void }): { sharing: Sharing | null; state: SharingState | null } {
+export function useSharing({
+  campaignId,
+  page,
+  store,
+  session,
+  moved,
+  settle,
+}: {
+  campaignId: string;
+  page: Page | null;
+  store: PageStore | null;
+  session: ScreenSession | null;
+  moved: () => void;
+  /** Sends the page's last writes before a widening and answers whether all are stored (`settleWrites()`). */
+  settle: () => Promise<boolean>;
+}): { sharing: Sharing | null; state: SharingState | null } {
   const reads = page !== null && readsHistory(page);
-  const latest = useRef({ page, store, moved });
-  latest.current = { page, store, moved };
+  const latest = useRef({ page, store, moved, settle });
+  latest.current = { page, store, moved, settle };
   const [sharing, setSharing] = useState<Sharing | null>(null);
   const pageId = page?.id ?? null;
 
@@ -53,6 +68,8 @@ export function useSharing({ campaignId, page, store, session, moved }: { campai
       },
       stands: () => stands(fence),
       signedOut: () => signedOut(fence.since),
+      // Sharing the page publishes what it stores, so a widening waits for its writes, as a reveal does (B4-FABLE-2).
+      settle: { stored: () => latest.current.settle(), words: AUDIENCE_WORDS.unsaved },
     });
     setSharing(made);
     void made.readHistory();

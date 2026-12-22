@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { CampaignMember } from "#shared/campaigns.ts";
-import type { AudienceInput, HistoryChange, Page, PageAudience, RevealItem, TrueValuePart } from "#shared/pages.ts";
+import type { AudienceInput, HistoryChange, Page, PageAudience, PropertiesInput, RevealItem, TrueValuePart } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
 import type { SaveRequest } from "./autosave.ts";
 import { PageStore } from "./pageStore.ts";
 import { itemAudience, itemChips } from "./revealWords.ts";
-import { ItemReveals, itemKey, storeReveals, type RevealsDeps } from "./reveals.ts";
+import { ItemReveals, itemKey, settleWrites, storeReveals, type RevealsDeps } from "./reveals.ts";
+import { TITLE } from "./pageState.ts";
+import { REVEAL_WORDS } from "./revealWords.ts";
 
 /**
  * Revealing an item and hiding it again on one page screen
@@ -19,7 +21,7 @@ import { ItemReveals, itemKey, storeReveals, type RevealsDeps } from "./reveals.
 
 const member = (accountId: string, displayName: string): CampaignMember => ({ accountId, displayName, role: "player", you: false });
 
-function harness(opts: { change?: (body: AudienceInput) => Promise<PageAudience>; history?: readonly HistoryChange[] } = {}) {
+function harness(opts: { change?: (body: AudienceInput) => Promise<PageAudience>; history?: readonly HistoryChange[]; settle?: () => Promise<boolean> } = {}) {
   const sent: AudienceInput[] = [];
   let reads = 0;
   // What the screen shows of each item: it moves only when the page's read lands, which the test does by hand.
@@ -40,6 +42,7 @@ function harness(opts: { change?: (body: AudienceInput) => Promise<PageAudience>
     stands: () => true,
     signedOut: () => undefined,
     stale: "stale",
+    ...(opts.settle === undefined ? {} : { settle: { stored: opts.settle, words: "unsaved" } }),
   };
   return { reveals: new ItemReveals(deps), sent, reads: () => reads, shown };
 }
@@ -310,4 +313,120 @@ test("a secret the DM just saved has its audience at once, only you, for Revealâ
   await save([block("Docks at dawn."), secretNode(z, "Newer.")]);
   assert.deepEqual(itemAudience(server(), { kind: "secret", id: z }), { kind: "dms", readers: [] });
   assert.equal(sent.length, 5);
+});
+
+test("a widening waits for the page's writes and is refused with words when they are not all stored, Undo of a hide among them, and a narrowing goes at once (B4-FABLE-2)", async () => {
+  let asked = 0;
+  let stored: (ok: boolean) => void = () => undefined;
+  const { reveals, sent, shown } = harness({
+    settle: () => {
+      asked += 1;
+      return new Promise((resolve) => (stored = resolve));
+    },
+  });
+  const sharing = reveals.open(secret);
+  const widening = sharing.share({ kind: "chosen", readers: ["b"] });
+  await settled();
+  assert.equal(asked, 1);
+  assert.equal(sharing.snapshot().busy, true, "the picker shows it busy while the writes go");
+  assert.equal(sent.length, 0, "nothing goes before the page's writes are stored");
+  stored(false);
+  assert.equal(await widening, false);
+  assert.deepEqual([sharing.snapshot().busy, sharing.snapshot().error], [false, "unsaved"]);
+  assert.equal(sent.length, 0);
+
+  // A narrowing publishes nothing, so it goes at once, whatever the page's writes.
+  shown.set(itemKey(secret), { kind: "party", readers: [] });
+  assert.equal(await sharing.share({ kind: "dms", readers: [] }), true);
+  assert.equal(asked, 1, "a hide waits for nothing");
+  assert.deepEqual(sent.map((b) => b.audience), ["dms"]);
+  // Undo of that hide widens again, so it waits too.
+  const undo = sharing.undo();
+  await settled();
+  assert.equal(asked, 2);
+  assert.equal(sent.length, 1);
+  stored(true);
+  assert.equal(await undo, true);
+  assert.deepEqual(sent.map((b) => b.audience), ["dms", "party"]);
+  // Bree for Corin takes the item from Corin but widens it to Bree, so it waits as well.
+  shown.set(itemKey(secret), { kind: "chosen", readers: [{ id: "c", displayName: "Corin" }] });
+  const swap = sharing.share({ kind: "chosen", readers: ["b"] });
+  await settled();
+  assert.equal(asked, 3);
+  stored(true);
+  assert.equal(await swap, true);
+});
+
+test("a reveal on a page whose editor's last save is stuck is refused and sends nothing, a hide goes, and a title typed just before goes first once the editor's text is stored (B4-FABLE-2)", async () => {
+  const s = slowPage();
+  s.out.shift()!.answer();
+  await settled();
+  const writes: PropertiesInput[] = [];
+  const order: string[] = [];
+  const store = new PageStore(
+    { role: "dm", archived: false },
+    {
+      transport: {
+        read: () => Promise.resolve(s.store.snapshot().server!),
+        write: (body) => {
+          writes.push(body);
+          order.push("write");
+          return Promise.resolve({ properties: { id: "8f8a3c1e-2b4d-4e6f-9a0b-1c2d3e4f5a6b", type: "person", title: String(body.title), fields: {}, updatedAt: "" }, links: {} });
+        },
+        retype: () => Promise.reject(new Error("not asked")),
+        saveBody: () => Promise.reject(new Error("not asked")),
+      },
+      generation: () => 0,
+      schedule: () => () => undefined,
+      signedOut: () => undefined,
+      retry: () => undefined,
+    },
+  );
+  await settled();
+  // The editor's last save waits on a conflict, so the editor says its text is not stored.
+  let editorStored = false;
+  store.beforeCopy(() => Promise.resolve(editorStored));
+  const changes: AudienceInput[] = [];
+  const queued = storeReveals(store, (body) => {
+    changes.push(body);
+    order.push("reveal");
+    return Promise.resolve({ kind: body.audience, readers: [] });
+  });
+  let audience: PageAudience = { kind: "dms", readers: [] };
+  const reveals = new ItemReveals({
+    transport: { change: queued.change, history: () => Promise.resolve([]), members: () => Promise.resolve([member("b", "Bree")]) },
+    audience: () => audience,
+    name: () => "Status",
+    read: () => undefined,
+    moved: () => undefined,
+    stands: () => true,
+    signedOut: () => undefined,
+    stale: REVEAL_WORDS.stale,
+    settle: { stored: () => settleWrites(store, null), words: REVEAL_WORDS.unsaved },
+  });
+  const sharing = reveals.open(status);
+  assert.equal(await sharing.share({ kind: "party", readers: [] }), false);
+  assert.equal(sharing.snapshot().error, REVEAL_WORDS.unsaved);
+  assert.equal(changes.length, 0, "no reveal is sent while the editor's text is not stored");
+  // A hide goes at once, the stuck save notwithstanding.
+  audience = { kind: "party", readers: [] };
+  assert.equal(await sharing.share({ kind: "dms", readers: [] }), true);
+  assert.deepEqual(changes.map((c) => c.audience), ["dms"]);
+  // Once the editor's text is stored, a title typed just before goes first, then the reveal.
+  editorStored = true;
+  audience = { kind: "dms", readers: [] };
+  store.dispatch({ type: "type", key: TITLE, value: "Mira Vell of Saltmere" });
+  assert.equal(await sharing.share({ kind: "party", readers: [] }), true);
+  assert.deepEqual(writes, [{ title: "Mira Vell of Saltmere" }]);
+  assert.deepEqual(order, ["reveal", "write", "reveal"]);
+});
+
+test("a widening's wait asks the values only the DMs see first, and the page's store only once their fields show what is stored (B4-FABLE-2)", async () => {
+  const asked: string[] = [];
+  const store = { settle: () => (asked.push("store"), Promise.resolve(true)) };
+  assert.equal(await settleWrites(store, { settle: () => (asked.push("values"), Promise.resolve(false)) }), false);
+  assert.deepEqual(asked, ["values"]);
+  assert.equal(await settleWrites(store, { settle: () => (asked.push("values"), Promise.resolve(true)) }), true);
+  assert.equal(await settleWrites({ settle: () => (asked.push("store"), Promise.resolve(false)) }, null), false);
+  assert.deepEqual(asked, ["values", "values", "store", "store"]);
 });

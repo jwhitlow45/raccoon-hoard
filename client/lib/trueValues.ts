@@ -1,6 +1,6 @@
 import type { PagesFieldEntry, PropertiesInput } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
-import type { PageStore } from "./pageStore.ts";
+import { SETTLE_MS, type PageStore } from "./pageStore.ts";
 import { pageRefusal } from "./pageWords.ts";
 import { valueWords } from "./valueWords.ts";
 
@@ -67,6 +67,10 @@ export class TrueValues {
   #ended = false;
   /** The writes asked for while one is out, by part, in the order first asked, each the newest for its part. */
   readonly #waiting = new Map<string, Waiting>();
+  /** Each value's field on screen, which `settle()` reads. */
+  readonly #drafts = new Set<FieldDraft>();
+  /** The `settle()` calls not yet answered, which the screen's close answers. */
+  readonly #settling = new Set<(stored: boolean) => void>();
 
   constructor(deps: TrueValuesDeps) {
     this.#deps = deps;
@@ -90,6 +94,43 @@ export class TrueValues {
     this.#ended = true;
     this.#listeners.clear();
     this.#dropWaiting();
+    for (const settle of [...this.#settling]) settle(false);
+  }
+
+  /** Counts a value's field in `settle()` while it shows. Answers how to stop. */
+  track(draft: FieldDraft): () => void {
+    this.#drafts.add(draft);
+    return () => {
+      this.#drafts.delete(draft);
+    };
+  }
+
+  /**
+   * Before a widening (B4-FABLE-2): waits until no write of these is queued
+   * or out, at most `ms`, then answers whether every value's field on
+   * screen shows what is stored, with none typed and not sent and none
+   * refused. False once the screen closed.
+   */
+  settle(ms = SETTLE_MS): Promise<boolean> {
+    if (this.#ended) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const finish = (stored: boolean) => {
+        if (!this.#settling.delete(finish)) return;
+        clearTimeout(bound);
+        this.#listeners.delete(check);
+        resolve(stored);
+      };
+      // A field hears its write's outcome a turn after the last write stops the store being busy, so it is read then.
+      const check = () =>
+        setTimeout(() => {
+          if (this.#ended) finish(false);
+          else if (!this.#state.busy) finish(![...this.#drafts].some((draft) => draft.unsaved()));
+        }, 0);
+      const bound = setTimeout(() => finish(false), ms);
+      this.#settling.add(finish);
+      this.#listeners.add(check);
+      check();
+    });
   }
 
   /** Clears a refusal's line, as when its form opens again. */
@@ -236,6 +277,11 @@ export class FieldDraft {
   /** Whether a write of the text has not answered yet, so the stored value may be older than it. */
   waiting(): boolean {
     return this.#out.size > 0;
+  }
+
+  /** Whether the field may show text the server does not store: typed and not sent, sent and not answered, or refused. */
+  unsaved(): boolean {
+    return this.#typed || this.#out.size > 0 || this.#refused;
   }
 
   /**

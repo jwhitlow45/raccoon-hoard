@@ -34,6 +34,7 @@ import { navigate } from "../lib/navigation.ts";
 import { accountId, sessionGeneration, signedOut } from "../lib/session.ts";
 import { editable, shownPage, textOf, TITLE, typeChanging, type PageState } from "../lib/pageState.ts";
 import { closeNow, usePageStore, type PageStore } from "../lib/pageStore.ts";
+import { settleWrites } from "../lib/reveals.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
 import { changeTypeWords, markOf, PAGE_WORDS, pageRefusal, statusWords } from "../lib/pageWords.ts";
 import { duplicate, DUPLICATING, useAdded, useCopying } from "../lib/duplicating.ts";
@@ -151,13 +152,15 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   // A page gone or that failed to load is of no section, which the shell then marks nowhere.
   const lost = state?.view === "gone" || state?.view === "failed";
   useEffect(() => shown(lost ? "none" : page ? { type: page.type, title: page.title } : null), [lost, page?.type, page?.title]);
-  // A DM reads the page's history, and one who writes it shares it from the chip (docs/design/m4-audiences.md, sections 5.2 and 5.5).
-  const { sharing, state: shared } = useSharing({ campaignId, page, store, session, moved: retry });
   // A DM who writes the page sets its alias and the values only the DMs see (docs/design/m4-audiences.md, section 5.10).
   const { values, state: valuesState } = useTrueValues({ campaignId, page, store, session, moved: retry });
+  // A widening of the page or of one of its items publishes what the page stores, so it waits for the screen's writes first (B4-FABLE-2).
+  const settle = () => (store === null ? Promise.resolve(false) : settleWrites(store, values));
+  // A DM reads the page's history, and one who writes it shares it from the chip (docs/design/m4-audiences.md, sections 5.2 and 5.5).
+  const { sharing, state: shared } = useSharing({ campaignId, page, store, session, moved: retry, settle });
   // A DM who writes the page reveals its secrets, its real name and its values and hides them again, each through the
   // page's own picker (docs/design/m4-audiences.md, section 5.12).
-  const reveals = useItemReveals({ campaignId, page, store, session, moved: retry });
+  const reveals = useItemReveals({ campaignId, page, store, session, moved: retry, settle });
   const [picking, setPicking] = useState(false);
   const revealing = reveals !== null && !archived && !preview ? reveals : null;
   const openReveal = (item: RevealItem) => {

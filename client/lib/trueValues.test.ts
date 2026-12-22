@@ -409,3 +409,57 @@ test("a value's write in the page's queue settles with its own refusal, which it
   await settled();
   assert.equal(writes, before);
 });
+
+test("before a widening, the values wait until no write of theirs is queued or out, then say whether every value's field shows what is stored (B4-FABLE-2)", async () => {
+  const answers: Array<{ resolve: () => void; reject: (err: unknown) => void }> = [];
+  const h = harness(() => new Promise<unknown>((resolve, reject) => answers.push({ resolve: () => resolve({}), reject })));
+  const status = new FieldDraft("Dead");
+  const cls = new FieldDraft("Rogue");
+  const stop = h.values.track(status);
+  h.values.track(cls);
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  assert.equal(await h.values.settle(), true, "nothing typed and nothing out");
+
+  // A write out and another waiting behind it: settle answers only once both are answered.
+  status.typed("Alive");
+  void h.values.setValue("status", "alive").then(status.sent());
+  cls.typed("Bard");
+  void h.values.setValue("class", "Bard").then(cls.sent());
+  let answer: boolean | "waiting" = "waiting";
+  void h.values.settle().then((stored) => (answer = stored));
+  answers.shift()!.resolve();
+  await tick();
+  await tick();
+  assert.equal(answer, "waiting", "the second write is out now");
+  answers.shift()!.resolve();
+  await tick();
+  await tick();
+  assert.equal(answer, true);
+
+  // Text typed and not sent, then a refused write, each leave the field showing what is not stored.
+  status.typed("Missing");
+  assert.equal(await h.values.settle(), false, "typed and not sent");
+  void h.values.setValue("status", "missing").then(status.sent());
+  const refused = h.values.settle();
+  answers.shift()!.reject(new ApiError(400, "invalid_body", null));
+  assert.equal(await refused, false, "refused, its text still on screen");
+  // The DM types the stored value back and leaves: the field shows what is stored again.
+  status.kept();
+  assert.equal(await h.values.settle(), true);
+  // A field that no longer shows counts no more.
+  cls.typed("Cleric");
+  assert.equal(await h.values.settle(), false);
+  stop();
+  status.typed("Alive");
+  assert.equal(await h.values.settle(), false, "a field still on screen counts");
+});
+
+test("a widening's wait for the values ends false after its bound, and at once when the screen closes", async () => {
+  const h = harness(() => new Promise<unknown>(() => undefined));
+  void h.values.setValue("status", "dead");
+  assert.equal(await h.values.settle(5), false, "a write still out after the bound");
+  const waiting = h.values.settle(60_000);
+  h.values.end();
+  assert.equal(await Promise.race([waiting, new Promise((r) => setTimeout(() => r("still waiting"), 200))]), false, "the close answers at once");
+  assert.equal(await h.values.settle(), false, "a closed screen widens nothing");
+});

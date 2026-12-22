@@ -20,6 +20,8 @@ export const AUDIENCE_WORDS = {
   hideAgain: "Hide again",
   readOnly: "You can read this page but not change it.",
   notShared: "Not shared yet.",
+  /** A widening of the page while its last changes are not all stored, which it waits for (B4-FABLE-2), as **Duplicate**'s line has it. */
+  unsaved: "Your last changes to this page aren't saved, so it isn't shared yet.",
   formerMember: "a former member",
   pickedGone: "A player you picked isn't a player here any more. Pick again.",
   pickedGoneSome: "Some players you picked aren't players here any more. Pick again.",

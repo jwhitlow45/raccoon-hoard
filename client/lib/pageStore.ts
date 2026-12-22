@@ -16,8 +16,8 @@ import { onNewSignIn, sessionGeneration, sessionState, signedOut, useSession } f
 /** The title saves 1 second after typing stops, as well as on Enter and on blur (docs/design/m3-pages.md, section 5.3). */
 export const TITLE_PAUSE_MS = 1_000;
 
-/** How long **Duplicate** waits for the page's last writes, the bound a closing editor waits for its last save. */
-const SETTLE_MS = 10_000;
+/** How long **Duplicate** and a widening wait for the page's last writes, the bound a closing editor waits for its last save. */
+export const SETTLE_MS = 10_000;
 
 /** The page's four routes, as the store calls them. The model test gives its own. */
 export type PageTransport = {

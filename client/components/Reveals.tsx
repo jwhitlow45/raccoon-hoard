@@ -29,10 +29,25 @@ import { AudiencePicker, SharingNotice } from "./Sharing.tsx";
  * picker is, else null. The item's audience, its name and the page's
  * reads come from the screen's newest page.
  */
-export function useItemReveals({ campaignId, page, store, session, moved }: { campaignId: string; page: Page | null; store: PageStore | null; session: ScreenSession | null; moved: () => void }): ItemReveals | null {
+export function useItemReveals({
+  campaignId,
+  page,
+  store,
+  session,
+  moved,
+  settle,
+}: {
+  campaignId: string;
+  page: Page | null;
+  store: PageStore | null;
+  session: ScreenSession | null;
+  moved: () => void;
+  /** Sends the page's last writes before a widening and answers whether all are stored (`settleWrites()`). */
+  settle: () => Promise<boolean>;
+}): ItemReveals | null {
   const writes = page !== null && sharesPage(page);
-  const latest = useRef({ page, moved });
-  latest.current = { page, moved };
+  const latest = useRef({ page, moved, settle });
+  latest.current = { page, moved, settle };
   const [reveals, setReveals] = useState<ItemReveals | null>(null);
   const pageId = page?.id ?? null;
   useEffect(() => {
@@ -56,6 +71,8 @@ export function useItemReveals({ campaignId, page, store, session, moved }: { ca
       stands: () => stands(fence),
       signedOut: () => signedOut(fence.since),
       stale: REVEAL_WORDS.stale,
+      // A reveal publishes what the page stores, so it waits for the page's writes, and a hide goes at once (B4-FABLE-2).
+      settle: { stored: () => latest.current.settle(), words: REVEAL_WORDS.unsaved },
     });
     setReveals(made);
     return () => {

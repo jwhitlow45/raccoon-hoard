@@ -1,6 +1,7 @@
 import { changeOf, type HistoryChange, type PageAudience, type RevealItem } from "#shared/pages.ts";
 import type { PageStore } from "./pageStore.ts";
-import { Sharing, type SharingTransport } from "./sharing.ts";
+import { Sharing, type SharingDeps, type SharingTransport } from "./sharing.ts";
+import type { TrueValues } from "./trueValues.ts";
 
 /*
  * Revealing a page's items and hiding them again, as one page screen does
@@ -26,6 +27,18 @@ export function storeReveals(store: Pick<PageStore, "sendReveal" | "dispatch">, 
   return { change: (body) => store.sendReveal(() => change(body)), read: () => store.dispatch({ type: "read" }) };
 }
 
+/**
+ * The page's last writes before a widening from its screen (B4-FABLE-2):
+ * its values only the DMs see first, whose fields must show what is stored,
+ * then everything the page's store sends, the editor's last edits among
+ * them, as **Duplicate** waits for them (`PageStore.settle()`). True when
+ * all are stored.
+ */
+export async function settleWrites(store: Pick<PageStore, "settle">, values: Pick<TrueValues, "settle"> | null): Promise<boolean> {
+  if (values !== null && !(await values.settle())) return false;
+  return store.settle();
+}
+
 /** What an item's controller needs of the page screen. */
 export type RevealsDeps = {
   /** The audience route under the screen's session, and the page's history and the campaign's members, as the page's own sharing reads them. */
@@ -43,6 +56,8 @@ export type RevealsDeps = {
   signedOut: () => void;
   /** Words for `409 audience_changed`. */
   stale: string;
+  /** What a widening waits for first, and its words when the page's writes are not stored (`SharingDeps.settle`). */
+  settle?: SharingDeps["settle"];
 };
 
 /** The item one controller is for, as a key: the page's items differ by kind, secret and field. */
@@ -97,6 +112,7 @@ export class ItemReveals {
       signedOut: deps.signedOut,
       item,
       stale: { words: () => deps.stale, then: deps.read },
+      ...(deps.settle === undefined ? {} : { settle: deps.settle }),
     });
     this.#current = { item, sharing };
     if (!this.#ended) for (const listener of [...this.#listeners]) listener();

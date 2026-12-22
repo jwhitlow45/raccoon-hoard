@@ -1,5 +1,5 @@
 import type { CampaignMember } from "#shared/campaigns.ts";
-import type { AudienceIds, AudienceInput, HistoryChange, Page, PageAudience, RevealItem } from "#shared/pages.ts";
+import { widens, type AudienceIds, type AudienceInput, type HistoryChange, type Page, type PageAudience, type RevealItem } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
 import { AUDIENCE_WORDS, audienceChangedWords, doneWords, pickedGoneWords, undoneWords, type Names } from "./audienceWords.ts";
 import { pageReadWords, pageRefusal } from "./pageWords.ts";
@@ -72,6 +72,15 @@ export type SharingDeps = {
   item?: RevealItem;
   /** Words for `409 audience_changed`, in place of **Who knows what**'s, with what the screen does then. */
   stale?: { words: () => string; then: () => void };
+  /**
+   * Sends the page's last writes and waits for them before a widening,
+   * answering whether all are stored, and the words for when they are not
+   * (B4-FABLE-2). A widening publishes what the page stores, so without it
+   * a reader could get text the screen no longer shows, as a line cut while
+   * a save waits on a conflict. A narrowing goes at once. Absent where no
+   * page's editor is on screen, as in **Who knows what**.
+   */
+  settle?: { stored: () => Promise<boolean>; words: string };
 };
 
 /**
@@ -215,6 +224,12 @@ export class Sharing {
     const names = this.#names(this.#deps.audience());
     this.#set({ busy: true, error: null });
     try {
+      const settle = this.#deps.settle;
+      if (settle !== undefined && shown !== null && widens(idsOf(shown), to) && !(await settle.stored().catch(() => false))) {
+        if (this.#stands()) this.#set({ busy: false, error: settle.words });
+        return false;
+      }
+      if (!this.#stands()) return false;
       const item = this.#deps.item;
       // An item's change says which audience its screen showed, so the server refuses one built on a stale screen.
       const body: AudienceInput = item === undefined || item.kind === "page" ? bodyOf(to) : { ...bodyOf(to), item, ...(shown === null ? {} : { from: { kind: shown.kind, readers: [...idsOf(shown).readers] } }) };

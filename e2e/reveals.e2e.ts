@@ -348,6 +348,97 @@ describe("a secret the DM just made", () => {
   }
 });
 
+describe("a widening while the page's last save waits on a conflict", () => {
+  for (const size of [PHONE, LAPTOP]) {
+    test(`is refused with words and changes nothing, the page's own Share too, while Hide again goes at once (B4-FABLE-2), at ${size.width} px`, async () => {
+      const w = await world(size);
+      // The page only the DMs read, and Status the party's, so there is a page to share and a value to hide.
+      await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/audience`, { audience: "dms" }));
+      await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/audience`, { audience: "party", item: { kind: "field", key: "status" } }));
+      const dm = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
+      try {
+        await editorReady(dm.page);
+        // Another save lands first, so the editor's next one meets a conflict and waits on the DM's choice.
+        const { rows } = await db.query<{ rev: number }>("select body_rev as rev from pages where id = $1", [w.mira.id]);
+        const doc = { type: "doc", content: [paragraph("She keeps the harbor's ledgers and its keys."), { type: "secret", attrs: { id: w.secret }, content: [paragraph("The ledgers are forged.")] }, paragraph("Ask her at dawn.")] };
+        await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/body`, { baseRev: rows[0]!.rev, saveId: randomUUID(), doc }));
+        await dm.page.getByRole("textbox", { name: "Page text" }).getByText("The ledgers are forged.").click();
+        await dm.page.keyboard.press("End");
+        await dm.page.keyboard.type(" Or so she says.");
+        await dm.page.getByText(/^This page changed somewhere else while you were writing\./).waitFor({ timeout: 20_000 });
+
+        // Reveal… on the secret the DM is editing: refused, so Bree never reads text the screen no longer shows.
+        const frame = dm.page.getByRole("group", { name: "Secret: Only you" });
+        await press(size, frame.getByRole("button", { name: SECRET_WORDS.menu, exact: true }));
+        await press(size, frame.getByRole("button", { name: SECRET_WORDS.reveal, exact: true }));
+        const picker = pickerOf(dm.page);
+        await pickBree(size, picker);
+        await press(size, picker.getByRole("button", { name: REVEAL_WORDS.revealNow, exact: true }));
+        await picker.getByText(REVEAL_WORDS.unsaved, { exact: true }).waitFor({ timeout: 20_000 });
+        await layoutOk(dm.page, size, "reveal-unsaved", { fullPage: false });
+        await press(size, picker.getByRole("button", { name: "Cancel", exact: true }));
+        await picker.waitFor({ state: "hidden" });
+
+        // The page's own Share is a widening too.
+        await press(size, dm.page.getByRole("button", { name: "Who sees this page: Only you", exact: true }));
+        await press(size, picker.getByText("The party", { exact: true }));
+        await press(size, picker.getByRole("button", { name: "Share", exact: true }));
+        await picker.getByText("Your last changes to this page aren't saved, so it isn't shared yet.", { exact: true }).waitFor({ timeout: 20_000 });
+        await press(size, picker.getByRole("button", { name: "Cancel", exact: true }));
+        await picker.waitFor({ state: "hidden" });
+
+        // Hide again narrows, which publishes nothing, so it goes at once.
+        const panel = panelOf(dm.page);
+        await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.hideAgain}: Status`, exact: true }));
+        const step = panel.getByRole("group", { name: `${REVEAL_WORDS.hideAgain}: Status` });
+        await press(size, step.getByRole("button", { name: REVEAL_WORDS.hideAgain, exact: true }));
+        await dm.page.getByRole("status").filter({ hasText: "Hidden from the party." }).waitFor();
+        assert.deepEqual(await audiences(w.mira.id), [["secret", "dms"], ["status", "dms"], ["title", "dms"]]);
+        const { rows: page } = await db.query<{ audience: string }>("select audience from pages where id = $1", [w.mira.id]);
+        assert.deepEqual(page, [{ audience: "dms" }], "the page is only the DMs' still");
+      } finally {
+        await done(dm.context);
+      }
+    });
+  }
+});
+
+test("a reveal waits for a value only the DM sees that was refused, until the DM types the stored one back (B4-FABLE-2)", async () => {
+  const w = await world(LAPTOP);
+  const kestrel = await newPage(w.dm, w.id, "character", "Kestrel");
+  await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${kestrel.id}/properties`, { trueValues: { class: "Rogue 3" } }));
+  await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${kestrel.id}/audience`, { audience: "party" }));
+  const dm = await open(LAPTOP, `/c/${w.id}/pages/${kestrel.id}`, w.dm);
+  try {
+    await editorReady(dm.page);
+    const panel = panelOf(dm.page);
+    const field = panel.getByLabel("Class and level, only you", { exact: true });
+    const refused = panel.getByRole("status").filter({ hasText: "Something went wrong" });
+    await field.fill("x".repeat(201));
+    // Left with the field, which sends it once, so the click on Reveal… below moves nothing under it.
+    await field.blur();
+    await refused.waitFor();
+    await panel.getByRole("button", { name: `${REVEAL_WORDS.reveal} Class and level`, exact: true }).click();
+    const picker = pickerOf(dm.page);
+    await picker.getByText("The party", { exact: true }).click();
+    await picker.getByRole("button", { name: REVEAL_WORDS.revealNow, exact: true }).click();
+    await picker.getByText(REVEAL_WORDS.unsaved, { exact: true }).waitFor({ timeout: 20_000 });
+    await picker.getByRole("button", { name: "Cancel", exact: true }).click();
+    await picker.waitFor({ state: "hidden" });
+    assert.deepEqual(await audiences(kestrel.id), [["class", "dms"]]);
+    // Typed back to the stored value, the field shows what is stored, and the reveal goes.
+    await field.fill("Rogue 3");
+    await field.blur();
+    await panel.getByRole("button", { name: `${REVEAL_WORDS.reveal} Class and level`, exact: true }).click();
+    await picker.getByText("The party", { exact: true }).click();
+    await picker.getByRole("button", { name: REVEAL_WORDS.revealNow, exact: true }).click();
+    await picker.waitFor({ state: "hidden" });
+    await waitFor("the value the party's", async () => JSON.stringify(await audiences(kestrel.id)) === JSON.stringify([["class", "party"]]) || null);
+  } finally {
+    await done(dm.context);
+  }
+});
+
 /** Each top-level block's place under the body's top, and its height, in CSS pixels. */
 /** The line over a page's text when the editor's code could not load (client/pages/PageView.tsx). */
 const EDITOR_FAILED = "The editor couldn't load, so this page shows read only. Reload to edit it.";
