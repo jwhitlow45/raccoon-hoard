@@ -168,10 +168,57 @@ export class Shots {
     let file: string;
     do file = path.join(this.dir, `${String(this.next++).padStart(3, "0")}-${name}.png`);
     while (existsSync(file));
-    await page.screenshot({ path: file, fullPage: opts.fullPage ?? true });
+    if (opts.fullPage ?? true) await wholePage(page, file);
+    else await page.screenshot({ path: file });
     this.taken.push(file);
   }
 }
+
+/**
+ * The whole page, taken as a window as tall as the page. Chrome draws a
+ * page taller than its window (Playwright's `fullPage`, which asks for
+ * `captureBeyondViewport`) by sizing the window to 1 px for a moment
+ * first. A render in that moment reads every width query as false, so the
+ * properties panel moves under the body and back, which mounts it again
+ * and closes any step open in it, and the cover's button moves with
+ * `useCoverWide()`. Only the height changes here, so no width query ever
+ * flips. The width stays the window's: the layout checks catch a page
+ * wider than it. Chrome cannot always take a window 20,000 px tall, so a
+ * page taller than `TALLEST_WINDOW`, as two of the suite's shots are, is
+ * taken with `fullPage` as before: their tests end at those shots.
+ */
+async function wholePage(page: Page, file: string): Promise<void> {
+  const size = page.viewportSize();
+  const height = () => page.evaluate(() => (globalThis as unknown as Win).document.documentElement.scrollHeight);
+  let tall = await height();
+  if (size === null || tall > TALLEST_WINDOW) {
+    await page.screenshot({ path: file, fullPage: true });
+    return;
+  }
+  if (tall <= size.height) {
+    await page.screenshot({ path: file });
+    return;
+  }
+  const at = await page.evaluate(() => [(globalThis as unknown as Win).scrollX, (globalThis as unknown as Win).scrollY] as const);
+  try {
+    // A part sized by the window's height, such as a picture at most 70vh, grows with it, so the page is measured again.
+    for (let tries = 0; tries < 3 && tall > (page.viewportSize()?.height ?? 0); tries++) {
+      await page.setViewportSize({ width: size.width, height: tall });
+      tall = await height();
+    }
+    // A phone's emulated window draws its new size a frame late, and a picture taken before shows the old window tiled.
+    await page.evaluate(() => new Promise<void>((resolve) => (globalThis as unknown as Win).requestAnimationFrame(() => (globalThis as unknown as Win).requestAnimationFrame(() => resolve()))));
+    await page.screenshot({ path: file });
+  } finally {
+    await page.setViewportSize(size);
+    await page.evaluate(([x, y]) => (globalThis as unknown as Win).scrollTo(x, y), at);
+  }
+}
+
+/** The tallest window, in CSS pixels, that `wholePage()` draws a page in. */
+const TALLEST_WINDOW = 12_288;
+
+type Win = { scrollX: number; scrollY: number; scrollTo(x: number, y: number): void; requestAnimationFrame(run: () => void): number; document: { documentElement: { scrollHeight: number } } };
 
 /**
  * Console errors, warnings and uncaught exceptions. A Content Security
