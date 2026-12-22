@@ -590,6 +590,71 @@ describe("removing a value that was shared", () => {
   }
 });
 
+test("once a picker closes, the keyboard's focus is back on what opened it, a secret's menu button for a secret, never the page's top (B4-FABLE-12)", async () => {
+  const w = await world(LAPTOP);
+  const dm = await open(LAPTOP, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
+  try {
+    await editorReady(dm.page);
+    const focused = () =>
+      dm.page.evaluate(() => {
+        type El = { tagName: string; getAttribute(name: string): string | null; closest(selector: string): unknown };
+        const el = (globalThis as unknown as { document: { activeElement: El | null } }).document.activeElement;
+        return { label: el?.getAttribute("aria-label") ?? el?.tagName ?? null, inSecret: el?.closest("[data-hoard-secret]") != null };
+      });
+    const frame = dm.page.getByRole("group", { name: "Secret: Only you" });
+    const picker = pickerOf(dm.page);
+    const openFromKeys = async () => {
+      await frame.getByRole("button", { name: SECRET_WORDS.menu, exact: true }).focus();
+      await dm.page.keyboard.press("Enter");
+      await frame.getByRole("button", { name: SECRET_WORDS.reveal, exact: true }).focus();
+      await dm.page.keyboard.press("Enter");
+      await picker.getByRole("heading", { name: "Reveal this secret" }).waitFor();
+    };
+    // Escape, with the menu that held Reveal… gone.
+    await openFromKeys();
+    await dm.page.keyboard.press("Escape");
+    await picker.waitFor({ state: "hidden" });
+    await waitFor("the secret's menu button focused", async () => JSON.stringify(await focused()) === JSON.stringify({ label: SECRET_WORDS.menu, inSecret: true }) || null);
+    // A change stored.
+    await openFromKeys();
+    await picker.getByText("The party", { exact: true }).click();
+    await picker.getByRole("button", { name: REVEAL_WORDS.revealNow, exact: true }).click();
+    await picker.waitFor({ state: "hidden" });
+    await waitFor("the secret's menu button focused again", async () => JSON.stringify(await focused()) === JSON.stringify({ label: SECRET_WORDS.menu, inSecret: true }) || null);
+    // A value's row and the page's chip, each closed with Cancel.
+    const reveal = panelOf(dm.page).getByRole("button", { name: `${REVEAL_WORDS.reveal} Status`, exact: true });
+    await reveal.focus();
+    await dm.page.keyboard.press("Enter");
+    await picker.getByRole("button", { name: "Cancel", exact: true }).click();
+    await picker.waitFor({ state: "hidden" });
+    await waitFor("Reveal… Status focused", async () => (await focused()).label === `${REVEAL_WORDS.reveal} Status` || null);
+    await dm.page.getByRole("button", { name: "Who sees this page: The party sees this page", exact: true }).click();
+    await picker.getByRole("button", { name: "Cancel", exact: true }).click();
+    await picker.waitFor({ state: "hidden" });
+    await waitFor("the page's chip focused", async () => (await focused()).label === "Who sees this page: The party sees this page" || null);
+  } finally {
+    await done(dm.context);
+  }
+});
+
+describe("a DM who cannot write the page", () => {
+  for (const size of [PHONE, LAPTOP]) {
+    test(`reads a value's line starting with a capital, whoever reads it (B4-FABLE-12), at ${size.width} px`, async () => {
+      const w = await world(size);
+      await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/audience`, { audience: "party", item: { kind: "field", key: "status" } }));
+      // Archived as the owner, as the archive route's own tests are run elsewhere.
+      await db.query("update campaigns set archived_at = now() where id = $1", [w.id]);
+      const dm = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
+      try {
+        await panelOf(dm.page).getByText("The party sees it: Dead", { exact: true }).waitFor();
+        await layoutOk(dm.page, size, "read-only-value");
+      } finally {
+        await done(dm.context);
+      }
+    });
+  }
+});
+
 /** Each top-level block's place under the body's top, and its height, in CSS pixels. */
 /** The line over a page's text when the editor's code could not load (client/pages/PageView.tsx). */
 const EDITOR_FAILED = "The editor couldn't load, so this page shows read only. Reload to edit it.";

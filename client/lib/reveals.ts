@@ -1,4 +1,4 @@
-import { changeOf, type HistoryChange, type PageAudience, type RevealItem } from "#shared/pages.ts";
+import type { PageAudience, RevealItem } from "#shared/pages.ts";
 import type { PageStore } from "./pageStore.ts";
 import { Sharing, type SharingDeps, type SharingTransport } from "./sharing.ts";
 import type { TrueValues } from "./trueValues.ts";
@@ -97,12 +97,9 @@ export class ItemReveals {
     this.#current?.sharing.end();
     const deps = this.#deps;
     const sharing = new Sharing({
-      transport: {
-        change: deps.transport.change,
-        // The page's history holds every item's changes, and an item's picker lists its own.
-        history: async () => (await deps.transport.history()).filter((c: HistoryChange) => changeOf(c, item)),
-        members: deps.transport.members,
-      },
+      // The page's whole history, every item's changes in it, which the picker's list takes the item's own from
+      // (`historyOf()`), so it knows whether the history is full.
+      transport: deps.transport,
       audience: () => deps.audience(item),
       title: () => deps.name(item),
       // The answer is the item's audience alone, so the screen reads the page again for its secrets and values.

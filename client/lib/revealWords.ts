@@ -87,6 +87,12 @@ export function partWords(part: Pick<TrueValuePart, "audience" | "readers">): st
   return `shared with ${playersWords(part.readers.map((r) => r.displayName))}`;
 }
 
+/** The same to start a line, as a DM who cannot write the page reads a value: "Only you", "Shared with Bree", "The party sees it". */
+export function partLead(part: Pick<TrueValuePart, "audience" | "readers">): string {
+  const words = partWords(part);
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
 /**
  * Whether a field's value only some read has a reveal history that goes
  * with it when it is removed, or dropped by **Change type**, so the step

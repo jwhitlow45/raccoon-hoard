@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import type { CampaignMember } from "#shared/campaigns.ts";
-import { changeOf, type AudienceIds, type HistoryChange, type Page, type PageAudience, type RevealItem } from "#shared/pages.ts";
+import type { Audience, AudienceIds, Page, PageAudience, RevealItem } from "#shared/pages.ts";
 import { changeAudience, getPageHistory, listMembers } from "../lib/api.ts";
 import { AUDIENCE_WORDS, audienceChipWords, audienceLook, changeKind, changeLine, chipButtonName, historyLine, onlyYouLine, pickerHeading } from "../lib/audienceWords.ts";
 import { fenceNow, stands } from "../lib/fence.ts";
@@ -8,7 +8,7 @@ import type { PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
 import { signedOut } from "../lib/session.ts";
 import { notYetWords } from "../lib/revealWords.ts";
-import { idsOf, namesFrom, pickerPlace, readsHistory, Sharing, sharesPage, type PickerPlace, type SharingState } from "../lib/sharing.ts";
+import { historyOf, idsOf, namesFrom, pickerPlace, readsHistory, Sharing, sharesPage, type PickerPlace, type SharingState } from "../lib/sharing.ts";
 import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { AudienceChip } from "./AudienceChip.tsx";
 import { Button } from "./Button.tsx";
@@ -104,6 +104,12 @@ function noState(): null {
 export function AudienceControl({ page, sharing, state, dmCount, wide }: { page: Page; sharing: Sharing | null; state: SharingState | null; dmCount: number; wide: boolean }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
+  // The chip takes the focus back once the picker closes, a change stored or not, as a reveal's opener does (B4-FABLE-12).
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (wasOpen.current && !open) button.current?.focus();
+    wasOpen.current = open;
+  }, [open]);
   const chip = <AudienceChip kind={audienceLook(page.audience.kind)}>{audienceChipWords(page.audience)}</AudienceChip>;
   if (sharing === null || state === null || !sharesPage(page)) return chip;
   return (
@@ -171,15 +177,17 @@ const HISTORY_SHOWN = 5;
 /**
  * A page's history, newest first, for a DM: in the panel's **Who sees
  * this** and below the picker, the page's own changes, and below an
- * item's picker that item's, which its controller reads alone.
+ * item's picker that item's (`historyOf()`), from the page's whole history
+ * its controller reads. `audience` is the page's or the item's now, for
+ * the line when none of its changes is kept.
  */
-export function HistoryList({ state, item = { kind: "page" } }: { state: SharingState; item?: RevealItem }) {
+export function HistoryList({ state, item = { kind: "page" }, audience }: { state: SharingState; item?: RevealItem; audience: Audience }) {
   const [all, setAll] = useState(false);
-  const changes: readonly HistoryChange[] = (state.history ?? []).filter((c) => changeOf(c, item));
   if (state.history === null) {
     return state.historyError === null ? null : <p style={{ ...muted, color: color.dangerText }}>{state.historyError}</p>;
   }
-  if (changes.length === 0) return <p style={muted}>{AUDIENCE_WORDS.notShared}</p>;
+  const { changes, none } = historyOf(state.history, item, audience);
+  if (none !== null) return <p style={muted}>{none}</p>;
   const shown = all ? changes : changes.slice(0, HISTORY_SHOWN);
   return (
     <>
@@ -354,7 +362,7 @@ export function AudiencePicker({
           <Button onClick={onClose}>Cancel</Button>
         </div>
         <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: space(2), borderTop: `1px solid ${color.border}`, paddingTop: space(3), minWidth: 0 }}>
-          <HistoryList state={state} item={item} />
+          <HistoryList state={state} item={item} audience={shown.kind} />
         </div>
       </div>
     </dialog>
@@ -403,7 +411,7 @@ export function WhoSeesThis({ page, words, state }: { page: Page; words: string;
     <>
       <AudienceChip kind={audienceLook(page.audience.kind)}>{audienceChipWords(page.audience)}</AudienceChip>
       <p style={{ ...muted, overflowWrap: "anywhere" }}>{words}</p>
-      {state !== null && <HistoryList state={state} />}
+      {state !== null && <HistoryList state={state} audience={page.audience.kind} />}
     </>
   );
 }

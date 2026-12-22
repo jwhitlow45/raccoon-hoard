@@ -1,5 +1,5 @@
 import type { CampaignMember } from "#shared/campaigns.ts";
-import { widens, type AudienceIds, type AudienceInput, type HistoryChange, type Page, type PageAudience, type RevealItem } from "#shared/pages.ts";
+import { changeOf, HISTORY_MAX, widens, type Audience, type AudienceIds, type AudienceInput, type HistoryChange, type Page, type PageAudience, type RevealItem } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
 import { AUDIENCE_WORDS, audienceChangedWords, doneWords, pickedGoneWords, undoneWords, type Names } from "./audienceWords.ts";
 import { pageReadWords, pageRefusal } from "./pageWords.ts";
@@ -96,6 +96,22 @@ export function readsHistory(page: Page): boolean {
 /** Whether the reader may change the page's audience: a DM who reads its history and writes it, so not in an archived campaign. */
 export function sharesPage(page: Page): boolean {
   return readsHistory(page) && page.canEdit;
+}
+
+/**
+ * A page's or an item's own changes, newest first, from the page's
+ * history, which holds the page's newest 500 changes and its items'
+ * among them, and the line its history shows when none is kept
+ * (Appendix C). One with none kept may have had its changes trimmed
+ * (B4-FABLE-12): one anyone but the DMs reads now was shared before the
+ * history kept, and one only they read is "Not shared yet." only while
+ * the history holds fewer than its 500, so none was trimmed.
+ */
+export function historyOf(history: readonly HistoryChange[], item: RevealItem, shown: Audience): { changes: HistoryChange[]; none: string | null } {
+  const changes = history.filter((change) => changeOf(change, item));
+  if (changes.length > 0) return { changes, none: null };
+  if (shown === "party" || shown === "chosen") return { changes, none: AUDIENCE_WORDS.sharedBeforeHistory };
+  return { changes, none: history.length < HISTORY_MAX ? AUDIENCE_WORDS.notShared : AUDIENCE_WORDS.notSharedInHistory };
 }
 
 /** An audience in the form a change compares and sends: its kind and its Players' IDs, sorted. */

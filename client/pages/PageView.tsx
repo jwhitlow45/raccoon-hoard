@@ -165,11 +165,23 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   const reveals = useItemReveals({ campaignId, page, store, session, moved: retry, settle, changed: () => void sharing?.readHistory() });
   const [picking, setPicking] = useState(false);
   const revealing = reveals !== null && !archived && !preview ? reveals : null;
+  // The control that opened the picker, which takes the focus back once it closes, so a keyboard's place is never lost
+  // to the page's top. A secret's **Reveal…** went with its menu as the picker opened, so the secret's menu button
+  // stands in for it (B4-FABLE-12).
+  const pickedFrom = useRef<{ item: RevealItem; from: HTMLElement | null } | null>(null);
   const openReveal = (item: RevealItem) => {
     if (revealing === null) return;
+    pickedFrom.current = { item, from: document.activeElement instanceof HTMLElement ? document.activeElement : null };
     revealing.open(item);
     setPicking(true);
   };
+  useEffect(() => {
+    const picked = pickedFrom.current;
+    if (picking || picked === null) return;
+    pickedFrom.current = null;
+    const back = picked.from?.isConnected ? picked.from : picked.item.kind === "secret" ? secretMenuButton(picked.item.id) : null;
+    back?.focus();
+  }, [picking]);
   // A writer of the page sets, moves, describes and removes its cover from its header, and a tab that previews changes
   // nothing (docs/design/m4b-covers.md, sections 5.1 and 8).
   const { covers, state: coverState } = useCovers({ campaignId, page, store, session, uploads, moved: retry, writes: state !== null && editable(state) && !preview });
@@ -501,6 +513,11 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
       {wide && <div style={{ flex: "0 0 280px", minWidth: 0 }}>{panel}</div>}
     </div>
   );
+}
+
+/** A secret's menu button in the editor, which stands in for its **Reveal…**, gone with the menu as the picker opened. */
+function secretMenuButton(id: string): HTMLElement | null {
+  return document.querySelector<HTMLElement>(`[data-hoard-secret="${CSS.escape(id)}"] button[aria-label="${SECRET_WORDS.menu}"]`);
 }
 
 /** A page's heading, whole, its lines balanced, breaking anywhere rather than running off a phone (section 8). */

@@ -8,7 +8,7 @@ import type { ScreenSession } from "../lib/pageSession.ts";
 import { signedOut } from "../lib/session.ts";
 import { color, leading, space } from "../lib/theme.ts";
 import { FieldDraft, storeWrites, TITLE_PART, TrueValues, type TrueValuesState } from "../lib/trueValues.ts";
-import { everShared, partWords } from "../lib/revealWords.ts";
+import { everShared, partLead, partWords } from "../lib/revealWords.ts";
 import { valueWords } from "../lib/valueWords.ts";
 import { Button } from "./Button.tsx";
 import { fieldStyle } from "./Field.tsx";
@@ -299,7 +299,7 @@ export function OnlyYouValue({
   // A widening waits until the field shows what is stored (B4-FABLE-2).
   useEffect(() => values?.track(draft), [values, draft]);
   if (values === null || state === null) {
-    return held && stored !== undefined ? <p style={line}>{`${part.audience === "dms" ? valueWords.onlyYou : partWords(part)}: ${shown(field, stored)}`}</p> : null;
+    return held && stored !== undefined ? <p style={line}>{`${partLead(part)}: ${shown(field, stored)}`}</p> : null;
   }
   const error = state.error?.part === field.key ? state.error.words : null;
   if (!held && !adding) {

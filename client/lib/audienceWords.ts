@@ -20,6 +20,10 @@ export const AUDIENCE_WORDS = {
   hideAgain: "Hide again",
   readOnly: "You can read this page but not change it.",
   notShared: "Not shared yet.",
+  /** A page or an item shared now with none of its changes in the history kept, as **Who knows what** says of one (B4-FABLE-12). */
+  sharedBeforeHistory: "Shared before the history kept.",
+  /** Only the DMs read it now, and the history is full, so changes of it may be older than those kept (B4-FABLE-12). */
+  notSharedInHistory: "Not shared in the history kept.",
   /** A widening of the page while its last changes are not all stored, which it waits for (B4-FABLE-2), as **Duplicate**'s line has it. */
   unsaved: "Your last changes to this page aren't saved, so it isn't shared yet.",
   formerMember: "a former member",

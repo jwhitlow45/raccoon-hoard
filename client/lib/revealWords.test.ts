@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { HistoryChange, Page, PageSecret, TrueValuePart } from "#shared/pages.ts";
-import { everShared, itemAudience, itemChips, itemName, notYetWords, partWords, revealHeading } from "./revealWords.ts";
+import { everShared, itemAudience, itemChips, itemName, notYetWords, partLead, partWords, revealHeading } from "./revealWords.ts";
 
 /**
  * The words of revealing a page's items (docs/design/m4-audiences.md,
@@ -60,6 +60,8 @@ test("a value's row names who reads it, and an item's audience comes from the DM
   assert.equal(partWords(part("status", "dms")), "only you");
   assert.equal(partWords(part("status", "chosen", [bree])), "shared with Bree");
   assert.equal(partWords(part("status", "party")), "the party sees it");
+  // A DM who cannot write the page reads the value on a line of its own, which starts with a capital (B4-FABLE-12).
+  assert.deepEqual([part("status", "dms"), part("status", "chosen", [bree]), part("status", "party")].map(partLead), ["Only you", "Shared with Bree", "The party sees it"]);
   const p = page([secret("a", "chosen", [bree])], [part("title", "party")]);
   assert.deepEqual(itemAudience(p, { kind: "secret", id: "a" }), { kind: "chosen", readers: [bree] });
   assert.deepEqual(itemAudience(p, { kind: "title" }), { kind: "party", readers: [] });

@@ -7,6 +7,8 @@ import type { SaveRequest } from "./autosave.ts";
 import { PageStore } from "./pageStore.ts";
 import { itemAudience, itemChips, revealHeading } from "./revealWords.ts";
 import { ItemReveals, itemKey, settleWrites, storeReveals, type RevealsDeps } from "./reveals.ts";
+import { historyOf } from "./sharing.ts";
+import { AUDIENCE_WORDS } from "./audienceWords.ts";
 import { TITLE } from "./pageState.ts";
 import { REVEAL_WORDS } from "./revealWords.ts";
 
@@ -71,7 +73,9 @@ test("a stale screen's refusal says so and reads the page again, and the item's 
   });
   const sharing = reveals.open(secret);
   await sharing.readHistory();
-  assert.deepEqual(sharing.snapshot().history?.map((c) => c.id), ["secrets1"]);
+  // The controller holds the page's whole history, and the picker lists the item's own from it, filtered once.
+  assert.equal(sharing.snapshot().history?.length, 5);
+  assert.deepEqual(historyOf(sharing.snapshot().history ?? [], secret, "dms").changes.map((c) => c.id), ["secrets1"]);
   assert.equal(await sharing.share({ kind: "party", readers: [] }), false);
   assert.equal(sharing.snapshot().error, "stale");
   assert.equal(reads(), 1);
@@ -449,4 +453,18 @@ test("a list of Other names only the DMs read reveals, hides again and undoes as
   assert.equal(revealHeading(names, page), "Reveal Other names");
   assert.deepEqual(itemAudience(page, names), { kind: "dms", readers: [] });
   assert.deepEqual(itemChips(page).map((c) => c.words), ["1 value only you see"]);
+});
+
+test("an item or a page with none of its changes kept says what is true: shared before the history kept while shared now, and not shared yet only while the history is whole (B4-FABLE-12)", () => {
+  const row = (id: string, item: HistoryChange["item"], extra: Partial<HistoryChange> = {}): HistoryChange => ({ id, item, at: "", by: null, from: { kind: "dms", readers: [] }, to: { kind: "party", readers: [] }, ...extra });
+  const short = [row("p1", "page"), row("s2", "secret", { secretId: "s2" })];
+  assert.deepEqual(historyOf(short, secret, "dms"), { changes: [], none: AUDIENCE_WORDS.notShared });
+  assert.deepEqual(historyOf(short, secret, "party"), { changes: [], none: "Shared before the history kept." });
+  assert.deepEqual(historyOf(short, secret, "chosen"), { changes: [], none: "Shared before the history kept." });
+  // The page's 500 changes are all its items', so the page's own were trimmed.
+  const full = Array.from({ length: 500 }, (_, i) => row(`f${i}`, "field", { key: "status" }));
+  assert.deepEqual(historyOf(full, { kind: "page" }, "dms"), { changes: [], none: "Not shared in the history kept." });
+  assert.deepEqual(historyOf(full, { kind: "page" }, "party"), { changes: [], none: "Shared before the history kept." });
+  assert.deepEqual(historyOf(full.slice(1), { kind: "page" }, "dms").none, AUDIENCE_WORDS.notShared);
+  assert.deepEqual(historyOf(short, { kind: "page" }, "party"), { changes: [short[0]], none: null });
 });
