@@ -645,7 +645,10 @@ describe("milestone 4b's database under milestone 4c's schema", () => {
         disk: new FreeDisk(undefined, async () => ({ bavail: 1n << 40n, bsize: 1n })),
       });
       const secrets = (await owner.query<{ id: string; at: number; body: BodyJson }>("select id, at, body from page_secrets where page_id = $1 order by at, place", [page])).rows;
-      const sent = checkDocument(spliceDocument(doc(paragraph(mention(a, "Mira public"), mention(z, "Zed"), mention(e, "Mira Vell"))), secrets.map((s) => ({ ...s, updatedAt: "" }))));
+      // Since commit 4's review fixes no document a save takes holds one handle in two secrets, so the DM's edit takes
+      // y out of the later secret, s1, and its row stays the first secret's.
+      const withoutY = (body: BodyJson): BodyJson => JSON.parse(JSON.stringify(body), (_, v: unknown) => (Array.isArray(v) ? v.filter((n: { attrs?: { link?: string } }) => n?.attrs?.link !== y) : v)) as BodyJson;
+      const sent = checkDocument(spliceDocument(doc(paragraph(mention(a, "Mira public"), mention(z, "Zed"), mention(e, "Mira Vell"))), secrets.map((s) => ({ ...s, body: s.id === s1 ? withoutY(s.body) : s.body, updatedAt: "" }))));
       assert.ok(sent.ok, JSON.stringify(sent));
       await withScope(app, actor, (tx) => saveBody(tx, deps(1_000_000), actor, page, { baseRev: 0, saveId: randomUUID(), body: sent.body, secrets: sent.secrets, newLinks: {}, deleted: [] }));
       const saved = (await owner.query<{ id: string; label: string | null; detached: boolean }>("select id, label, detached_at is not null as detached from page_links where source_page_id = $1", [page])).rows;

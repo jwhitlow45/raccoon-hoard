@@ -1,6 +1,5 @@
 import { bodyHandles, linkBlocks } from "#shared/editor/handles.ts";
 import { DETACHED_MAX } from "#shared/pages.ts";
-import { DMS_RANK, type ChargeRanks } from "../audiences/ranks.ts";
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
 import { newLabel } from "./labels.ts";
@@ -90,13 +89,8 @@ type Row = LinkRow;
  */
 type Attached = { handle: string; sentence: Sentence; marks: Mark[]; secret: string | null; label: string | null };
 
-/**
- * A source of a save's links, in the DM's document's order: the public
- * body's blocks, null, or a secret by its ID, and its blocks, with the
- * secret's rank by its audience (server/audiences/ranks.ts), the DMs'
- * alone when none is given.
- */
-export type LinkSource = { secret: string | null; doc: unknown; rank?: string };
+/** A source of a save's links, in the DM's document's order: the public body's blocks, null, or a secret by its ID, and its blocks. */
+export type LinkSource = { secret: string | null; doc: unknown };
 
 /**
  * Secrets the save does not send: those it keeps, whose stored bodies are
@@ -213,10 +207,10 @@ export async function planLabels(tx: Queryable, campaignId: string, rows: readon
  * In a DM's document the sources are the public body and each secret of
  * the state the save leaves, a kept secret with its stored body. A
  * handle's row follows the public body when the public body holds it, and
- * otherwise the secret with the widest audience that does, the first in
- * the document of one rank, as a handle twice in a body takes its first
- * place (`documentSentences()`), so a handle copied into a secret never
- * hides a link a wider audience reads. A kept secret's handle with no
+ * otherwise the one secret that does (`documentSentences()`), since no
+ * document a save takes holds one handle in two secrets
+ * (`SHARED_SECRET_HANDLE`) and a kept secret's that a sent one holds is
+ * renewed, so no audience decides which source owns a row. A kept secret's handle with no
  * row is dead, since the document sent does not hold it, but for one the
  * save renewed (`sharedWithKept()`), which `held.renewed` links to the
  * page its old row did. A row of a secret `deleted` names that no source
@@ -288,26 +282,17 @@ export async function planLinks(
  * the public body holds is always the public body's, however early a
  * secret holding it too stands, and its row and sentence stay what the
  * public body's readers read (docs/design/m4-audiences.md, As built of
- * milestone 4c's commit 2). The secrets come by their audience's rank,
- * widest first, each rank in document order (server/audiences/ranks.ts,
- * milestone 4c's commit 4), so a handle a party secret and one for Bree
- * hold is the party's, which Bree reads too.
+ * milestone 4c's commit 2). No two secrets of a document a save takes hold
+ * one handle (`SHARED_SECRET_HANDLE`), so of the secrets the one that
+ * holds a handle owns it, whatever its audience, and a reveal or a
+ * departure never moves a row (M4C4-ASTRA-01, M4C4-FABLE-13). Two kept
+ * secrets a save before that rule stored with one handle go to the first
+ * in the document.
  */
 export function documentSentences(sources: readonly LinkSource[]): Array<BodyLink & { secret: string | null }> {
   const seen = new Set<string>();
-  const rankOf = (s: LinkSource) => s.rank ?? DMS_RANK;
-  // A stable sort, so one rank's secrets keep their document order.
-  const secrets = sources.filter((s) => s.secret !== null).sort((a, b) => (rankOf(a) < rankOf(b) ? -1 : rankOf(a) > rankOf(b) ? 1 : 0));
-  const publicFirst = [...sources.filter((s) => s.secret === null), ...secrets];
+  const publicFirst = [...sources.filter((s) => s.secret === null), ...sources.filter((s) => s.secret !== null)];
   return publicFirst.flatMap((source) => bodySentences(source.doc, undefined, seen).map((link) => ({ ...link, secret: source.secret })));
-}
-
-/** Sources with each secret's rank by its stored audience, a secret the page does not store yet being the DMs' alone. */
-export function rankedSources(sources: readonly LinkSource[], ranks: ChargeRanks): LinkSource[] {
-  return sources.map((s) => {
-    const rank = s.secret === null ? undefined : ranks.secrets.get(s.secret);
-    return rank === undefined ? s : { ...s, rank };
-  });
 }
 
 /**

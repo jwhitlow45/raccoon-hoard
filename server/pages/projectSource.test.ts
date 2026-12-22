@@ -335,8 +335,7 @@ describe("the projection's reads", () => {
           continue;
         }
         // The audience's one writer reads an item's audience and readers, never its body or value, to decide and record
-        // a reveal, and a deleted secret's to stamp its readers, and ranks a page's secrets by them for which one owns a
-        // handle two hold (docs/design/m4-audiences.md, sections 5.3 and 5.12).
+        // a reveal, and a deleted secret's to stamp its readers (docs/design/m4-audiences.md, sections 5.3 and 5.12).
         if (file.startsWith(`${AUDIENCES}${path.sep}`) && (why === "secret audience" || (why === "true value" && audienceAlone(sql)))) {
           audiences++;
           continue;

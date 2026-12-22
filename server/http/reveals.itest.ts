@@ -532,20 +532,62 @@ describe("secrets whose audiences do not nest", () => {
     assert.equal(counted.rows[0]?.ok, true, "the page counts its new row");
   });
 
-  test("a handle two secrets of a save share is the wider's, the party's over Bree's whatever their order, so every reader of either reads it live", async () => {
+  test("a document whose two secrets hold one handle is refused with 400 invalid_body and stores nothing, whatever their audiences, while the public body may share a handle with a secret (M4C4-ASTRA-01, M4C4-SOL-02, M4C4-FABLE-6)", async () => {
     const t = await table();
     const target = await insertPage(owner, { campaign: t.campaign, audience: "party", title: canary("Saltmere") });
     const h = randomUUID();
     const [forBree, forParty] = [randomUUID(), randomUUID()];
-    const doc = { type: "doc", content: [secretOf(forBree, said("Bree knows ", h, "Saltmere")), paragraph("Open text."), secretOf(forParty, said("Everyone knows ", h, "Saltmere"))] };
-    await save(t.dm, t.campaign, t.page, doc, { [h]: target });
-    assert.equal((await rowOf(h))?.source_secret, forBree, "both only the DMs', so the first in the document owns it");
+    const before = await stored(t.page);
+    const rev = (await owner.query<{ body_rev: number }>("select body_rev from pages where id = $1", [t.page])).rows[0]!.body_rev;
+    const two = { type: "doc", content: [secretOf(forBree, said("Bree knows ", h, "Saltmere")), paragraph("Open text."), secretOf(forParty, said("Everyone knows ", h, "Saltmere"))] };
+    const refused = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/body`, t.dm, { baseRev: rev, saveId: randomUUID(), doc: two, newLinks: { [h]: target }, deleted: [] });
+    assert.deepEqual([refused.statusCode, refused.json()], [400, { error: "invalid_body", field: "doc" }]);
+    assert.deepEqual(await stored(t.page), before, "nothing stored");
+    assert.equal(await rowOf(h), undefined);
+    // A page link in one secret and a page link in another are one handle too.
+    const links = { type: "doc", content: [secretOf(forBree, { type: "paragraph", content: [{ type: "text", text: "here", marks: [{ type: "pageLink", attrs: { link: h } }] }] }), secretOf(forParty, { type: "paragraph", content: [{ type: "text", text: "there", marks: [{ type: "pageLink", attrs: { link: h } }] }] })] };
+    const again = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/body`, t.dm, { baseRev: rev, saveId: randomUUID(), doc: links, newLinks: { [h]: target }, deleted: [] });
+    assert.equal(again.statusCode, 400, again.body);
+    // The public body and a secret share one, which the public body owns, so every reader of the secret reads it live.
+    await save(t.dm, t.campaign, t.page, { type: "doc", content: [said("Everyone knows ", h, "Saltmere"), secretOf(forBree, said("Bree knows ", h, "Saltmere"))] }, { [h]: target });
+    assert.equal((await rowOf(h))?.source_secret, null);
     await revealed(t.dm, t.campaign, t.page, chosen({ kind: "secret", id: forBree }, t.bree));
-    await revealed(t.dm, t.campaign, t.page, party({ kind: "secret", id: forParty }));
-    assert.equal((await page(t.corin, t.campaign, t.page)).links[h], undefined, "before the next save, Corin's link is dead");
-    await save(t.dm, t.campaign, t.page, doc);
-    assert.equal((await rowOf(h))?.source_secret, forParty, "the party's secret owns it now");
     for (const who of [t.bree, t.corin, t.viewer]) assert.equal((await page(who, t.campaign, t.page)).links[h]?.pageId, target, `${who.name} reads it live`);
+  });
+
+  test("a hidden name's rewrite takes a secret row's sentence from the secret the row names, after a reveal and after a Player leaves, never from another secret holding its handle (M4C4-ASTRA-01, M4C4-OPUS-2, M4C4-FABLE-13)", async () => {
+    const t = await table();
+    const dana = await member("Dana");
+    await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, 'player')", [t.campaign, dana.id]);
+    const title = canary("Saltmere");
+    const target = await insertPage(owner, { campaign: t.campaign, audience: "party", title });
+    // Two secrets holding one handle, as a save before the rule against it could store them, and its row named for the
+    // second, which Bree and Dana read. The first, Corin's alone, stands before it in the document.
+    const h = randomUUID();
+    const corinOnly = canary("Only Corin knows");
+    const forCorin = await insertSecret(owner, { campaign: t.campaign, page: t.page, at: 0, audience: "chosen", readers: [t.corin.id], body: { type: "doc", content: [said(`${corinOnly} `, h, title)] } });
+    const forBree = await insertSecret(owner, { campaign: t.campaign, page: t.page, at: 1, place: 1, audience: "chosen", readers: [t.bree.id, dana.id], body: { type: "doc", content: [said("Bree knows ", h, title)] } });
+    await owner.query(
+      "insert into page_links (source_page_id, id, campaign_id, source_part, source_secret, target_page_id, sentence, sentence_at, sentence_len, sentence_marks, label) values ($1, $2, $3, 'body', $4, $5, $6, 11, $7, '[]', $8)",
+      [t.page, h, t.campaign, forBree, target, `Bree knows ${title}.`, title.length, title],
+    );
+    await owner.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [t.page]);
+    const sentence = async () => (await owner.query<{ sentence: string; source_secret: string }>("select sentence, source_secret from page_links where id = $1", [h])).rows[0]!;
+    // Corin's secret revealed to the party, wider than Bree's, then the target's name hidden.
+    await revealed(t.dm, t.campaign, t.page, party({ kind: "secret", id: forCorin }));
+    const harbor = canary("Harbor");
+    assert.equal((await call("POST", `/api/campaigns/${t.campaign}/pages/${target}/properties`, t.dm, { alias: harbor })).statusCode, 200);
+    let now = await sentence();
+    assert.deepEqual(now, { sentence: `Bree knows ${harbor}.`, source_secret: forBree }, "the row takes its own secret's words, never Corin's");
+    // Dana leaves, so Bree's list and Corin's are one reader each, and the name changes again.
+    await revealed(t.dm, t.campaign, t.page, chosen({ kind: "secret", id: forCorin }, t.corin));
+    await owner.query("delete from campaign_members where campaign_id = $1 and account_id = $2", [t.campaign, dana.id]);
+    const wharf = canary("Wharf");
+    assert.equal((await call("POST", `/api/campaigns/${t.campaign}/pages/${target}/properties`, t.dm, { alias: wharf })).statusCode, 200);
+    now = await sentence();
+    assert.deepEqual(now, { sentence: `Bree knows ${wharf}.`, source_secret: forBree });
+    const linkedFrom = (await call("GET", `/api/campaigns/${t.campaign}/pages/${target}/linked-from`, t.bree)).json<{ links: Array<{ sentence: string }> }>();
+    assert.ok(linkedFrom.links.every((l) => !l.sentence.includes(corinOnly)), "Bree's Linked from holds nothing of Corin's secret");
   });
 });
 

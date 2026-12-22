@@ -35,14 +35,26 @@ const block: fc.Arbitrary<Json> = fc.oneof(
   { weight: 1, arbitrary: fc.constant<Json>({ type: "image", attrs: { asset: "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", alt: "" } }) },
 );
 
-/** A DM's document: public blocks and secrets in any order, each secret's ID its own, at least one top-level node. */
+/**
+ * A secret's own copy of its handles, since no two secrets of a document
+ * hold one (`SHARED_SECRET_HANDLE`): the first secret keeps them, so it
+ * may share one with the public body, and each later one takes its own by
+ * the handle's last group.
+ */
+const ownHandles = (blocks: Json[], k: number): Json[] =>
+  k === 0 ? blocks : (JSON.parse(JSON.stringify(blocks).replace(/("link":"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-)[0-9a-f]{12}"/g, `$1${k.toString(16).padStart(12, "0")}"`)) as Json[]);
+
+/** A DM's document: public blocks and secrets in any order, each secret's ID and handles its own, at least one top-level node. */
 const documents = fc
   .array(fc.oneof({ weight: 3, arbitrary: block.map((b) => ({ kind: "block" as const, b })) }, { weight: 2, arbitrary: fc.array(block, { minLength: 1, maxLength: 3 }).map((bs) => ({ kind: "secret" as const, bs })) }), {
     minLength: 1,
     maxLength: 10,
   })
   .chain((parts) => fc.uniqueArray(uuid, { minLength: parts.length, maxLength: parts.length }).map((ids) => ({ parts, ids })))
-  .map(({ parts, ids }): Json => ({ type: "doc", content: parts.map((p, i) => (p.kind === "block" ? p.b : { type: "secret", attrs: { id: ids[i]! }, content: p.bs })) }));
+  .map(({ parts, ids }): Json => {
+    let k = 0;
+    return { type: "doc", content: parts.map((p, i) => (p.kind === "block" ? p.b : { type: "secret", attrs: { id: ids[i]! }, content: ownHandles(p.bs, k++) })) };
+  });
 
 /** JSON as a read gives it, attributes with a prototype, so documents compare by value alone. */
 const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;

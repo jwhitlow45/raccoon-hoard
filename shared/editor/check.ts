@@ -85,6 +85,20 @@ const TOO_MANY_SECRETS = "too many secrets";
 export const MIXED_HANDLE = "a handle names a mention and a page link";
 
 /**
+ * Why a DM's document fails whose two secrets hold one handle
+ * (docs/design/m4-audiences.md, As built of milestone 4c's commit 4's
+ * review fixes, M4C4-ASTRA-01). A handle is one row, which one source
+ * owns, so two secrets whose audiences differ cannot both read it as
+ * theirs. No editor step makes one: a paste and a drag copy give each
+ * copied link a new handle, a secret history brings back comes under new
+ * handles, a move keeps one place, and the server renews a kept secret's
+ * handle that a sent secret holds. The public body may share a handle
+ * with a secret, since the public body owns its row and every reader of a
+ * secret reads the public body.
+ */
+export const SHARED_SECRET_HANDLE = "two secrets hold one handle";
+
+/**
  * Step 1, without recursion. A node is the document or an object in a
  * node's `content`, a mark an object in a node's `marks`. Only these two
  * arrays nest nodes and marks, so an object anywhere else is checked for
@@ -104,6 +118,8 @@ function walk(doc: unknown, secrets: boolean): Walked {
   const handles = new Set<string>();
   // Each handle's kind, a mention's node or a page link's mark, since one handle is never both (M4C3-ASTRA-11).
   const kinds = new Map<string, "mention" | "pageLink">();
+  // The secret, by its number, that holds each handle a secret holds, since no two secrets hold one.
+  const holders = new Map<string, number>();
   const ids: unknown[] = [];
   const partNodes: number[] = [0];
   let images = 0;
@@ -143,6 +159,10 @@ function walk(doc: unknown, secrets: boolean): Walked {
     if ((nodeDepth >= 0 || nodeDepth === -2) && isPlain(value.attrs) && typeof value.attrs.link === "string") {
       handles.add(value.attrs.link);
       if (handles.size > BODY_MAX_HANDLES) return { ok: false, why: "too many links" };
+      if (part > 0) {
+        if ((holders.get(value.attrs.link) ?? part) !== part) return { ok: false, why: SHARED_SECRET_HANDLE };
+        holders.set(value.attrs.link, part);
+      }
       if (value.type === "pageMention" || value.type === "pageLink") {
         const kind = value.type === "pageMention" ? "mention" : "pageLink";
         if ((kinds.get(value.attrs.link) ?? kind) !== kind) return { ok: false, why: MIXED_HANDLE };

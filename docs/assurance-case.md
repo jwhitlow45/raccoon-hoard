@@ -1174,12 +1174,14 @@ itself, these must not leak:
   a handle moved into or out of a secret moves its row with it. A handle
   the public body holds stays the public body's, whatever secret holds it
   too, so no secret takes away a link the public text shows its readers,
-  one two secrets hold is the one with the wider audience's, and one a
-  secret kept from another device shares with a secret the save sends is
-  renewed in the kept one, so each secret's readers read a live link
-  ([links.ts](../server/pages/links.ts),
-  [ranks.ts](../server/audiences/ranks.ts),
-  [tests](../server/http/secrets.itest.ts),
+  a document whose two secrets hold one handle is refused, so no
+  audience decides which secret owns a row, and one a secret kept from
+  another device shares with a secret the save sends is renewed in the
+  kept one, so each secret's readers read a live link
+  ([check.ts](../shared/editor/check.ts),
+  [links.ts](../server/pages/links.ts),
+  [tests](../server/http/reveals.itest.ts),
+  [more tests](../server/http/secrets.itest.ts),
   [random checks](../server/pages/secrets.prop.itest.ts)). Each row's
   sentence is cut by its own length alone, 300 code points and 256
   bytes, from the part its row names, so no other row's text, no

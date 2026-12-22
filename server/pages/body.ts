@@ -1,12 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { BodyJson, CheckedSecret } from "#shared/editor/check.ts";
 import { deletionStamps, writeDeletionStamps, type DeletionStamps } from "../audiences/audiences.ts";
-import { pageRanks } from "../audiences/ranks.ts";
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
 import { applyImages, IMAGE_USE_BYTES, planImages, STORED_COVER_BYTES, type ImagePlan } from "./images.ts";
 import { relabelDoc } from "./labels.ts";
-import { applyLinks, linkRowsOf, linksRefused, planLabels, planLinks, rankedSources, refusedTargets, renameHandles, sharedWithKept, type LinkPlan, type LinkRow, type LinkSource } from "./links.ts";
+import { applyLinks, linkRowsOf, linksRefused, planLabels, planLinks, refusedTargets, renameHandles, sharedWithKept, type LinkPlan, type LinkRow, type LinkSource } from "./links.ts";
 import { bodyRowTargets, projectConflict, WRITES_BY_ROLE } from "./project.ts";
 import { storeBytes, type PageDeps } from "./pages.ts";
 import { buildAnchors, checkState, deleteSecrets, documentSources, ORDER_CHANGE_BYTES, planSecrets, STAMP_BYTES, storedSecrets, writeOrderChanges, writeSecrets, type Anchors, type SecretPlan } from "./secrets.ts";
@@ -160,12 +159,9 @@ export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, page
   checkState(secrets);
   const renewed = await renewKept(tx, actor.campaign, pageId, secrets, rows);
   // The links follow every secret the state holds, a kept one from its stored body, so a public occurrence can take a
-  // kept secret's row, and the secrets come by their audiences, widest first, so a handle two hold is the wider's
-  // (server/audiences/ranks.ts). A kept secret's uses stay as stored, so the images' sources are the public body and the
-  // secrets the document sends.
-  const ranks = await pageRanks(tx, actor.campaign, pageId);
-  const ranked = rankedSources(documentSources(secrets.body, secrets.secrets), ranks);
-  const plan = await planLinks(tx, actor.campaign, pageId, ranked, save.newLinks, { ...held, renewed: renewed.targets }, { rows, labels: new Map([...named.labels, ...renewed.labels]) });
+  // kept secret's row. A kept secret's uses stay as stored, so the images' sources are the public body and the secrets
+  // the document sends.
+  const plan = await planLinks(tx, actor.campaign, pageId, documentSources(secrets.body, secrets.secrets), save.newLinks, { ...held, renewed: renewed.targets }, { rows, labels: new Map([...named.labels, ...renewed.labels]) });
   const refused = await refusedTargets(tx, actor.campaign, plan);
   if (refused.length > 0) throw linksRefused(refused);
   const sources: LinkSource[] = documentSources(secrets.body, secrets.secrets.filter((s) => s.sent));

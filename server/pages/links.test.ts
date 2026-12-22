@@ -4,33 +4,37 @@ import { documentSentences, renameHandles, sharedWithKept, type LinkRow } from "
 
 /**
  * Which source of a DM's document owns a handle (docs/design/m4-audiences.md,
- * section 5.9, M4C2-SEC-01): the public body's before any secret's, of two
- * secrets the wider's, and a kept secret's handle that a sent secret shares
- * renewed.
+ * section 5.9, M4C2-SEC-01, and the As built of milestone 4c's commit 4's
+ * review fixes): the public body's before any secret's, else the one secret
+ * that holds it, whatever its audience, and a kept secret's handle that a
+ * sent secret shares renewed.
  */
-
-const PARTY = "1:999:";
-const BREE = "2:998:b";
 
 const mention = (link: string) => ({ type: "paragraph", content: [{ type: "text", text: "See " }, { type: "pageMention", attrs: { link, text: "Saltmere" } }, { type: "text", text: "." }] });
 const doc = (...content: unknown[]) => ({ type: "doc", content });
 const H = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const OTHER = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 
-test("a handle two secrets hold is the wider's, whatever their order in the document, and the public body's before either", () => {
-  const sources = [
-    { secret: "bree", doc: doc(mention(H)), rank: BREE },
-    { secret: "party", doc: doc(mention(H)), rank: PARTY },
-  ];
+test("a handle a secret holds is that secret's, the public body's before it wherever the secret stands, and of two stored secrets the first's", () => {
   assert.deepEqual(
-    documentSentences(sources).map((l) => [l.handle, l.secret]),
-    [[H, "party"]],
+    documentSentences([
+      { secret: "bree", doc: doc(mention(H)) },
+      { secret: "party", doc: doc(mention(OTHER)) },
+    ]).map((l) => [l.handle, l.secret]),
+    [
+      [H, "bree"],
+      [OTHER, "party"],
+    ],
   );
   assert.deepEqual(
-    documentSentences([...sources, { secret: null, doc: doc(mention(H)) }]).map((l) => [l.handle, l.secret]),
+    documentSentences([
+      { secret: "bree", doc: doc(mention(H)) },
+      { secret: null, doc: doc(mention(H)) },
+    ]).map((l) => [l.handle, l.secret]),
     [[H, null]],
   );
-  // With no rank given, a secret is the DMs' alone, and of one rank the first in the document owns it.
+  // Two kept secrets a save before the rule against it stored under one handle: the first in the document owns it,
+  // since no audience decides.
   assert.deepEqual(
     documentSentences([
       { secret: "first", doc: doc(mention(H)) },

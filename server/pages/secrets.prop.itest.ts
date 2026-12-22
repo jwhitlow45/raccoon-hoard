@@ -34,7 +34,7 @@ import { anchorIndex, BODY_FRAGMENT } from "./secrets.ts";
  * - **A secret goes only through `deleted` or its page**: the stored secrets are the model's, whose only removal is a stored save that names one.
  * - **Every anchor resolves to its `at`** in the page's Yjs state, which decodes to the stored public body.
  * - **A DM's read is the stored state**: the public body with every secret spliced back by `at` and `place`, each place unique at its index.
- * - **Links and uses follow their source**: each attached link row's secret, and each use's, is the source that holds its handle or image in that state, a handle the public body holds being the public body's however early a secret holding it too stands, and otherwise the first secret's that holds it.
+ * - **Links and uses follow their source**: each attached link row's secret, and each use's, is the source that holds its handle or image in that state, a handle the public body holds being the public body's however early a secret holding it too stands, and otherwise the one secret's that holds it, since no state a save leaves holds one handle in two secrets (a document that does is refused, and a kept secret's is renewed).
  * - **Order changes only between secrets at one index**, and every counted byte as `hoard_page_bytes()` gives it.
  */
 
@@ -256,18 +256,18 @@ async function invariants(campaign: string, page: string, model: ReadonlySet<str
     secrets.map((s) => [s.id, s.at, s.place]),
   );
   // Links and uses follow the source that holds them: a handle the public body holds is the public body's, and one held by
-  // secrets alone is the one with the widest audience's, the party's before a chosen Player's before only you, the
-  // first in document order of one audience (server/audiences/ranks.ts).
+  // secrets alone is the one secret's that holds it, whatever its audience, since no two secrets hold one.
   const source = new Map<string, string | null>();
   const images = new Set<string>();
   const ordered = whole.content as Node[];
-  const rankOf = (block: Node) => {
-    const s = secrets.find((x) => x.id === block.attrs!.id);
-    const kind = s?.audience === "party" ? 1 : s?.audience === "chosen" ? 2 : 3;
-    return `${kind}:${String(999 - (s?.readers.length ?? 0)).padStart(3, "0")}:${[...(s?.readers ?? [])].sort().join(",")}`;
-  };
-  const bySecretRank = ordered.filter((b) => b.type === "secret").sort((a, b) => (rankOf(a) < rankOf(b) ? -1 : rankOf(a) > rankOf(b) ? 1 : 0));
-  for (const block of [...ordered.filter((b) => b.type !== "secret"), ...bySecretRank]) {
+  const holders = new Map<string, string>();
+  for (const block of ordered.filter((b) => b.type === "secret")) {
+    for (const handle of new Set(mentionsIn(block))) {
+      assert.equal(holders.get(handle) ?? block.attrs!.id, block.attrs!.id, `handle ${handle} is one secret's alone`);
+      holders.set(handle, block.attrs!.id as string);
+    }
+  }
+  for (const block of [...ordered.filter((b) => b.type !== "secret"), ...ordered.filter((b) => b.type === "secret")]) {
     const own = block.type === "secret" ? (block.attrs!.id as string) : null;
     for (const handle of mentionsIn(block)) if (!source.has(handle)) source.set(handle, own);
     const stack: Node[] = [block];

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BODY_MAX_BYTES, BODY_MAX_DEPTH, BODY_MAX_NODES, checkBody, checkDocument, tableGridFits } from "./check.ts";
+import { BODY_MAX_BYTES, BODY_MAX_DEPTH, BODY_MAX_NODES, checkBody, checkDocument, SHARED_SECRET_HANDLE, tableGridFits } from "./check.ts";
 import { autoLinks, isStoredHref, linkProblem, outsideHref } from "./links.ts";
 import { markdownBlocks } from "./markdown.ts";
 
@@ -227,6 +227,24 @@ test("a handle a mention and a page link both name is refused, in a body and acr
   assert.ok(!checked.ok && checked.problem === "invalid" && /a handle names a mention and a page link/.test(checked.why), JSON.stringify(checked));
   // A mention inside a page link's run keeps its own handle, as the editor makes one.
   assert.ok(checkBody(doc(p(text("the ", [{ type: "pageLink", attrs: { link: h } }]), { type: "pageMention", attrs: { link: "c1d2e3f4-a5b6-4c7d-9e8f-0a1b2c3d4e5f", text: "Mira Vell" }, marks: [{ type: "pageLink", attrs: { link: h } }] }))).ok);
+});
+
+test("a handle two secrets hold is refused, as a mention or a page link, while the public body may share one with a secret and one secret may hold it twice (M4C4-ASTRA-01)", () => {
+  const h = "5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f";
+  const secret = (id: string, ...content: unknown[]) => ({ type: "secret", attrs: { id }, content });
+  const [one, two] = ["0e6f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b", "1f7a2b3c-4d5e-4f6a-9b7c-8d9e0f1a2b3c"];
+  const mention = p({ type: "pageMention", attrs: { link: h, text: "Mira Vell" } });
+  const linked = p(text("her", [{ type: "pageLink", attrs: { link: h } }]));
+  const why = (checked: ReturnType<typeof checkDocument>) => (checked.ok ? "stored" : checked.problem === "invalid" ? checked.why : checked.problem);
+  assert.equal(why(checkDocument(doc(secret(one, mention), p(text("Open.")), secret(two, mention)))), SHARED_SECRET_HANDLE, "two mentions");
+  assert.equal(why(checkDocument(doc(secret(one, linked), secret(two, linked)))), SHARED_SECRET_HANDLE, "two page links");
+  const markOnMention = p({ type: "pageMention", attrs: { link: "c1d2e3f4-a5b6-4c7d-9e8f-0a1b2c3d4e5f", text: "M" }, marks: [{ type: "pageLink", attrs: { link: h } }] });
+  assert.equal(why(checkDocument(doc(secret(one, markOnMention), secret(two, linked)))), SHARED_SECRET_HANDLE, "a page link's mark on a mention in one secret and a page link in another");
+  assert.equal(why(checkDocument(doc(mention, secret(one, mention)))), "stored", "the public body and a secret");
+  assert.equal(why(checkDocument(doc(secret(one, mention, mention)))), "stored", "one secret twice");
+  assert.equal(why(checkDocument(doc(mention, secret(one, mention), p(text("between")), mention))), "stored", "the public body on both sides of a secret");
+  // A body that is no DM's document holds no secrets, so the rule never reads one there.
+  assert.ok(checkBody(doc(mention, mention)).ok);
 });
 
 test("a tab stays in text, as do four-byte characters and right-to-left text", () => {
