@@ -133,7 +133,7 @@ function FieldRow({ field, store, state, canEdit, links }: { field: TypeField; s
       </div>
       {field.kind === "pages" ? (
         (stored !== undefined || adding) && (
-          <PagesField field={field} value={stored} links={state.server?.links ?? {}} canEdit={canEdit} store={store} calls={links.calls} canCreate={links.canCreate} audience={links.audience} id={id} adding={adding} setAdding={setAdding} />
+          <PagesField field={field} value={stored} links={state.server?.links ?? {}} labels={state.server?.labels} canEdit={canEdit} store={store} calls={links.calls} canCreate={links.canCreate} audience={links.audience} id={id} adding={adding} setAdding={setAdding} />
         )
       ) : canEdit && (!empty || adding) ? (
         <FieldControl id={id} field={field} store={store} state={state} autoFocus={adding && stored === undefined} />

@@ -217,6 +217,7 @@ export function OnlyYouPages({
         field={named}
         value={stored}
         links={page.links}
+        labels={page.labels}
         canEdit={writes}
         store={store}
         calls={links.calls}

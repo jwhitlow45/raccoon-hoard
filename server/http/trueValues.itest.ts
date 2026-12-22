@@ -9,12 +9,15 @@ import * as Y from "yjs";
 import { BODY_MAX_BYTES, byteLength, DOCUMENT_MAX_BYTES, SECRET_MAX_BYTES } from "#shared/editor/check.ts";
 import { spliceDocument } from "#shared/editor/secrets.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
+import { PREVIEW_HEADER, PREVIEW_PARTY } from "#shared/preview.ts";
 import { NAMES_HIDE_PER_HOUR, nameKeys, PAGE_SESSION_HEADER, SENTENCES_MAX_BYTES, type LinkedFromAnswer, type MatchAnswer, type Page, type PageListRow, type PagePreview, type PageProperties } from "#shared/pages.ts";
 import { buildApp } from "../app.ts";
 import { SessionStore } from "../auth/sessions.ts";
 import { withTx } from "../auth/tx.ts";
 import { loadConfig } from "../config.ts";
 import { freshIp, insertAccount, insertImage, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
+import { setPreview, withReadOnlyScope, withScope } from "../campaigns/scope.ts";
+import { projectLabels } from "../pages/project.ts";
 import { anchorIndex, BODY_FRAGMENT } from "../pages/secrets.ts";
 import { LogCapture } from "../testing.ts";
 
@@ -1121,6 +1124,55 @@ describe("a value only the DMs see", () => {
     await written(t.dm, t.campaign, t.mira.id, { trueValues: { location: null } });
     assert.equal((await owner.query("select 1 from page_links where source_page_id = $1 and source_part = 'location'", [t.mira.id])).rowCount, 0);
     await bytesHold(t.campaign);
+  });
+
+  test("a writer's labels hold each pages field entry's stored label beside each mention's, in a read and in a body save's and a properties write's answers, and the label of a Location only the DMs read reaches a DM alone, never a Player, a Viewer or a preview, whose policies leave its row out (M4C3-SOL-07)", async () => {
+    const t = await aliased();
+    const salt = await made(t.dm, t.campaign, canary("Saltmere"), "place");
+    await written(t.dm, t.campaign, t.mira.id, { fields: { location: [{ pageId: t.docks.id }] } });
+    await written(t.dm, t.campaign, t.mira.id, { trueValues: { location: [{ pageId: salt.id }] } });
+    const { rows: located } = await owner.query<{ id: string; source_value: string | null; label: string }>(
+      "select id, source_value, label from page_links where source_page_id = $1 and source_part = 'location' order by source_value nulls first",
+      [t.mira.id],
+    );
+    const [wide, narrow] = located;
+    assert.ok(wide && narrow && wide.source_value === null && narrow.source_value !== null);
+    const all = { [wide.id]: "The Docks", [narrow.id]: salt.title };
+    assert.deepEqual([wide.label, narrow.label], ["The Docks", salt.title], "each entry's row holds the text its value stores");
+    // The Docks mentions Mira in its public text and in a secret, and Mira's Location names it: one map of every row.
+    assert.deepEqual((await read(t.dm, t.campaign, t.mira.id)).labels, all);
+    assert.deepEqual((await read(t.dm, t.campaign, t.docks.id)).labels, Object.fromEntries([t.a, t.b].sort().map((h) => [h, t.real])));
+    const saved = await save(t.codm, t.campaign, t.mira.id, newSave((await stored(t.mira.id)).body_rev, doc(paragraph(text("A note.")))));
+    assert.equal(saved.statusCode, 200, saved.body);
+    assert.deepEqual(saved.json<{ labels: Record<string, string> }>().labels, all, "a body save's answer, which holds no fields");
+    const wrote = await properties(t.codm, t.campaign, t.mira.id, { fields: { status: "dead" } });
+    assert.equal(wrote.statusCode, 200, wrote.body);
+    assert.deepEqual(wrote.json<{ labels?: Record<string, string> }>().labels, all);
+    // Bree and Vale read the page, and no answer to either carries labels, nor any preview's.
+    for (const reader of [t.bree, t.vale]) assert.equal((await read(reader, t.campaign, t.mira.id)).labels, undefined);
+    for (const preview of [PREVIEW_PARTY, t.bree.id]) {
+      const headers = { "sec-fetch-site": "same-origin", cookie: `hoard=${t.dm.cookie}`, [PAGE_SESSION_HEADER]: t.dm.session, [PREVIEW_HEADER]: preview };
+      const res = await app.inject({ method: "GET", url: `/api/campaigns/${t.campaign}/pages/${t.mira.id}`, remoteAddress: freshIp(), headers });
+      assert.equal(res.statusCode, 200, res.body);
+      assert.equal(res.json<{ page: Page }>().page.labels, undefined, `a preview as ${preview}`);
+    }
+    // Under their own policies, the row of the value only the DMs read is none of theirs, should anything read it.
+    const labelsAs = (account: string, preview: string | null) =>
+      preview === null
+        ? withScope(pool, { account, campaign: t.campaign }, (tx) => projectLabels(tx, t.campaign, t.mira.id))
+        : withReadOnlyScope(pool, { account, campaign: t.campaign }, async (tx) => {
+            await setPreview(tx, preview);
+            return projectLabels(tx, t.campaign, t.mira.id);
+          });
+    assert.deepEqual(await labelsAs(t.codm.id, null), all, "a co-DM reads every row");
+    for (const [who, labels] of [
+      ["Bree", await labelsAs(t.bree.id, null)],
+      ["Vale", await labelsAs(t.vale.id, null)],
+      ["a preview as the party", await labelsAs(t.dm.id, PREVIEW_PARTY)],
+      ["a preview as Bree", await labelsAs(t.dm.id, t.bree.id)],
+    ] as const) {
+      assert.deepEqual(labels, { [wide.id]: "The Docks" }, who);
+    }
   });
 
   test("a Location only the DMs read takes the alias of the page it names, raising no time, is copied by Duplicate with new handles and rows of its own, and goes with its field on Change type (D-261206-43, M4C3-OPUS-6, M4C3-OPUS-9)", async () => {

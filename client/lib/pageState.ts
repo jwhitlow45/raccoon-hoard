@@ -1,5 +1,5 @@
 import type { Role } from "#shared/campaigns.ts";
-import { cleanTitle, fieldValue, pageTitleProblem, pageWideFields, textFieldProblem, type FieldValue, type LinkMap, type Page, type PageAudience, type PageCover, type PageProperties, type PropertiesInput } from "#shared/pages.ts";
+import { cleanTitle, fieldValue, pageTitleProblem, pageWideFields, textFieldProblem, type FieldValue, type LinkMap, type LinkTarget, type Page, type PageAudience, type PageCover, type PageProperties, type PropertiesInput } from "#shared/pages.ts";
 import { fieldOf, OTHER_NAMES, type PageType } from "#shared/pageTypes.ts";
 import { wellFormed } from "#shared/wellFormed.ts";
 import { ApiError } from "./api.ts";
@@ -1019,9 +1019,10 @@ function membershipChanged(state: PageState, role: Role, archived: boolean): Pag
  * intended Other names once the server holds them and no names write is
  * out.
  *
- * The page kept gives each mention of its body the label its labels hold
- * for it (`withLabels()`). Every answer that sets the page comes here, so
- * none can pair labels with a mention text from before them.
+ * The page kept gives each mention of its body, and each entry of its
+ * pages fields, the label its labels hold for it (`withLabels()`). Every
+ * answer that sets the page comes here, so none can pair labels with a
+ * stored text from before them.
  */
 function withServer(state: PageState, answer: Page, names = true): PageState {
   const page = withLabels(answer);
@@ -1075,7 +1076,9 @@ function answered(state: PageState, op: Op, outcome: Outcome): PageState {
     // As a properties answer's map does (M4C3-OPUS-13), a save's map comes in only with its labels, and `withServer()`
     // gives the body sent those labels as each mention's text, as the editor's own does (`labelStep()`). So the body
     // drawn without the editor, and an editor made from this state, never pair the new map with labels or texts from
-    // before a hide (M4C3-OPUS-14).
+    // before a hide (M4C3-OPUS-14). The answer holds no fields, which a hide rewrites without a revision, so
+    // `withServer()` gives the fields kept those labels too, and a pages field's entry never copies a name from before
+    // the hide beside the new map (M4C3-SOL-07).
     const { body, bodyRev } = outcome.bodySaved;
     const mapped = outcome.labels === undefined ? {} : { links: outcome.links, labels: outcome.labels };
     return withServer(next, { ...next.server, bodyRev, body, ...mapped }, false);
@@ -1109,16 +1112,79 @@ function answered(state: PageState, op: Op, outcome: Outcome): PageState {
 }
 
 /**
- * `page` with its body's mentions holding its labels (`labeled()`), the
- * same object when they hold them already, as a read's do: the server
- * writes each label into every body and secret that holds its handle.
- * Reads splice the secrets a reader reads into `body`, so theirs are
- * covered too. A page with no labels, a reader's, is left as it came.
+ * `page` with its body's mentions and its pages fields' entries holding
+ * its labels (`labeled()`, `labeledFields()`), the same object when they
+ * hold them already, as a read's do: the server writes each label into
+ * every body, secret, field and value only some read that holds its
+ * handle. Reads splice the secrets a reader reads into `body`, so theirs
+ * are covered too, and a DM's `fields` hold the values only the DMs read
+ * where one stands, beside the page-wide ones in `values.fields`. A page
+ * with no labels, a reader's, is left as it came.
  */
 function withLabels(page: Page): Page {
-  if (page.labels === undefined) return page;
-  const body = labeled(page.body, page.labels);
-  return body === page.body ? page : { ...page, body };
+  const labels = page.labels;
+  if (labels === undefined) return page;
+  const body = labeled(page.body, labels);
+  const fields = labeledFields(page.fields, labels);
+  const wide = page.values === undefined ? undefined : labeledFields(page.values.fields, labels);
+  if (body === page.body && fields === page.fields && wide === page.values?.fields) return page;
+  return { ...page, body, fields, ...(page.values === undefined || wide === undefined ? {} : { values: { ...page.values, fields: wide } }) };
+}
+
+/**
+ * `fields` with each pages field entry's text the label `labels` gives its
+ * handle, where that differs, as the server's rewrite sets them, and the
+ * same object when none does. A value that is no list of entries, Other
+ * names' among them, stays as it is.
+ */
+export function labeledFields(fields: Record<string, FieldValue>, labels: Readonly<Record<string, string>>): Record<string, FieldValue> {
+  let out: Record<string, FieldValue> | null = null;
+  for (const [key, value] of Object.entries(fields)) {
+    if (!Array.isArray(value)) continue;
+    let changed = false;
+    const entries = value.map((entry: unknown) => {
+      if (typeof entry !== "object" || entry === null) return entry;
+      const e = entry as { link?: unknown; text?: unknown };
+      const label = typeof e.link === "string" && Object.hasOwn(labels, e.link) ? labels[e.link] : undefined;
+      if (label === undefined || label === e.text) return entry;
+      changed = true;
+      return { ...e, text: label };
+    });
+    if (changed) (out ??= { ...fields })[key] = entries as FieldValue;
+  }
+  return out ?? fields;
+}
+
+/**
+ * A mention's or a pages field entry's stored text: the label the page's
+ * labels give its handle, else the text it holds, as the editor's
+ * `LinkView.storedText()` reads a mention's. So a text older than the
+ * labels still draws and copies a name every reader of the page may read
+ * (M4C3-ASTRA-14, M4C3-SOL-07).
+ */
+export function storedLabel(labels: Readonly<Record<string, string>> | undefined, handle: unknown, text: unknown): string {
+  if (labels !== undefined && typeof handle === "string" && Object.hasOwn(labels, handle)) return labels[handle]!;
+  return typeof text === "string" ? text : "";
+}
+
+/** A pages field's entry as the panel draws it: its handle, its live target or null, and its stored text. */
+export type PagesEntry = { link: string; target: LinkTarget | null; text: string };
+
+/**
+ * The entries of a pages field's value as the panel draws them
+ * (client/components/PagesField.tsx): each one's live target, the map's
+ * entry for its handle only when that entry is of field `key`, else null,
+ * and its stored text (`storedLabel()`), which a dead entry draws and a
+ * copy of a live one carries (docs/design/m4-audiences.md, section 5.11).
+ */
+export function pagesEntries(value: FieldValue | undefined, key: string, links: LinkMap, labels: Readonly<Record<string, string>> | undefined): PagesEntry[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry: unknown) => {
+    if (typeof entry !== "object" || entry === null || typeof (entry as { link?: unknown }).link !== "string") return [];
+    const { link, text } = entry as { link: string; text?: unknown };
+    const target = Object.hasOwn(links, link) ? links[link] : undefined;
+    return [{ link, target: target !== undefined && target.part === key ? target : null, text: storedLabel(labels, link, text) }];
+  });
 }
 
 /**

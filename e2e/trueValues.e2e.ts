@@ -878,6 +878,48 @@ describe("a copy or a drag of a name drawn live", () => {
       await done(dm.context);
     }
   });
+
+  test("after another DM's hide, an edit of the body that names neither page gives the panel's entries their stored text, the page-wide one's, the one only the DMs read and one whose page then went to the trash (M4C3-SOL-07)", async () => {
+    const w = await world(size);
+    const quest = await newPage(w.dm, w.id, "quest", "The Lamp");
+    const salt = await newPage(w.dm, w.id, "place", "Saltmere");
+    await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${quest.id}/properties`, { fields: { giver: [{ pageId: w.mira.id }] } }));
+    await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${quest.id}/properties`, { trueValues: { location: [{ pageId: salt.id }] } }));
+    const dm = await open(size, `/c/${w.id}/pages/${quest.id}`, w.dm);
+    try {
+      await editorReady(dm.page);
+      const panel = panelOf(dm.page);
+      const giver = panel.locator(`[data-type="pageMention"][data-hoard-page="${w.mira.id}"]`);
+      const only = panel.locator(`[data-type="pageMention"][data-hoard-page="${salt.id}"]`);
+      await giver.waitFor();
+      await only.waitFor();
+      assert.deepEqual([await giver.getAttribute("data-text"), await only.getAttribute("data-text")], [real(w), "Saltmere"]);
+      // Another DM's tab hides both names, which rewrites the quest's fields and moves no revision of its body.
+      await hidden(w);
+      await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${salt.id}/properties`, { alias: "The Salt Cellar" }));
+      // To the end of the text by keys: a click on the line could land on the mention, which is a link, as long as the title.
+      await editorOf(dm.page).focus();
+      await dm.page.keyboard.press("ControlOrMeta+End");
+      await dm.page.keyboard.type(" Bring rope.");
+      await savedNow(dm.page);
+      await waitFor("each entry holds its stored text", async () => ((await giver.getAttribute("data-text")) === ALIAS && (await only.getAttribute("data-text")) === "The Salt Cellar") || null);
+      assert.ok(((await giver.textContent()) ?? "").includes(real(w)) && (await only.textContent()) === "Saltmere", "each still draws the name its DM reads");
+      holdsAlias(w, await clipPart(panel, real(w), real(w), "copy"), "a copy of the Quest giver's whole name");
+      // Moved to the trash, her entry draws its stored text, which the next save's answer gave it. The copy left its
+      // selection in the panel, which the editor would type nothing over.
+      await trash(w);
+      await dm.page.evaluate(() => (globalThis as unknown as InWindow).getSelection().removeAllRanges());
+      await editorOf(dm.page).focus();
+      await dm.page.keyboard.press("ControlOrMeta+End");
+      await dm.page.keyboard.type(" And a lamp.");
+      await savedNow(dm.page);
+      await waitFor("the entry leaves the map", async () => (await giver.count()) === 0 || null);
+      const drawn = (await panel.textContent()) ?? "";
+      assert.ok(drawn.includes(ALIAS) && !drawn.includes(real(w)), drawn);
+    } finally {
+      await done(dm.context);
+    }
+  });
 });
 
 test("no page broke the Content Security Policy or logged an error", () => {

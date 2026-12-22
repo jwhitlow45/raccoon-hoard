@@ -757,9 +757,13 @@ function titlesOf(w: World, account: number, campaign: number, source: number): 
   return titles;
 }
 
-/** The stored label of each mention row of a page's document, which a writer's answer carries (section 5.11, M4C3-OPUS-8). */
+/**
+ * The stored label of each link row of a page that has one and the account reads, a mention's and a pages field
+ * entry's, a value's only some read among them, which a writer's answer carries (section 5.11, M4C3-OPUS-8,
+ * M4C3-SOL-07).
+ */
 function labelsOf(w: World, account: number, campaign: number, source: number): Record<string, string> {
-  return Object.fromEntries(w.links.filter((l) => l.source === source && l.part === "body" && l.label !== null && linkReadable(w, account, campaign, l)).map((l) => [l.handle, l.label!]));
+  return Object.fromEntries(w.links.filter((l) => l.source === source && l.label !== null && linkReadable(w, account, campaign, l)).map((l) => [l.handle, l.label!]));
 }
 
 /**

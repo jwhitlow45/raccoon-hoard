@@ -81,6 +81,13 @@ test("a pages field's titles stay within a kept value's bound, however long the 
   assert.notEqual(parseRecord(record(props, { titles: titles ?? {} })), null, "the copy keeps them");
 });
 
+test("a pages field's titles take each kept entry's label from the page's labels before the text stored with it, and a field whose entries the page no longer holds keeps the text recorded (M4C3-SOL-07)", () => {
+  // A page whose stored texts are older than its labels, as no answer leaves it, so this guard stands on its own.
+  const store = { snapshot: () => ({ server: { links: {}, fields: { factions: [{ link: A, text: "Mira Vell" }] }, labels: { [A]: "The Harbormaster" } } }), targetTitle: () => "Tide Wardens" } as unknown as PageStore;
+  assert.deepEqual(pagesTitles(store, { fields: { factions: [{ link: A }, { pageId: B }] } }, null), { factions: "The Harbormaster, Tide Wardens" });
+  assert.deepEqual(pagesTitles(store, { fields: { factions: [{ link: B }] } }, { factions: "Bree" }), { factions: "Bree" }, "the text recorded when the copy kept it, whose rows are gone");
+});
+
 test("the next opening's replay keeps a pages field the page's type dropped as its titles, and sends the rest (B5-OPUS-16)", async () => {
   const sent: CopyProps[] = [];
   const store = {

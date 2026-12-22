@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Page } from "#shared/pages.ts";
+import { pageWideFields, type LinkTarget, type Page } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
-import { initialPage, labeled, nextToSend, reducePage, requestOf, TITLE, unsentDrafts, unsentProperties, type PageState } from "./pageState.ts";
+import { initialPage, labeled, labeledFields, nextToSend, pagesEntries, reducePage, requestOf, storedLabel, TITLE, unsentDrafts, unsentProperties, type PageState } from "./pageState.ts";
 import { PAGE_WORDS, pageRefusal } from "./pageWords.ts";
 
 /*
@@ -219,4 +219,74 @@ test("a properties answer gives the body kept the labels it came with, an alias'
   // An answer with no labels leaves the body with the labels it holds.
   const without = answer(reducePage(opened(), { type: "sendValues", body: { alias: "The Harbormaster" }, ask: 1 }), { properties, links: {} });
   assert.deepEqual([without.server?.body, without.server?.labels], [kept, live.labels]);
+});
+
+test("a body save's answer gives the pages fields kept the labels it came with, the page-wide value's and the one only the DMs read, so each entry draws and copies the stored text, live or dead (M4C3-SOL-07)", () => {
+  const [mira, salt, docks] = ["33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444", "55555555-5555-4555-8555-555555555555"];
+  const target = (pageId: string, title: string, part: string): LinkTarget => ({ pageId, title, type: part === "giver" ? "person" : "place", status: null, part, cover: null });
+  // A quest whose page-wide Quest giver is Mira Vell and whose Location is the Docks for the party and Saltmere for
+  // the DMs. A DM's `fields` hold the value only the DMs read, and `values.fields` the page-wide one beside it.
+  const links = { w: target(mira, "Mira Vell", "giver"), n: target(salt, "Saltmere", "location"), p: target(docks, "The Docks", "location") };
+  const read = {
+    ...PAGE,
+    type: "quest",
+    fields: { giver: [{ link: "w", text: "Mira Vell" }], location: [{ link: "n", text: "Saltmere" }], other_names: ["The Lamp"] },
+    values: { alias: null, fields: { location: [{ link: "p", text: "The Docks" }] }, parts: [{ part: "location", audience: "dms", readers: [] }], linkedFrom: 0 },
+    links,
+    labels: { w: "Mira Vell", n: "Saltmere", p: "The Docks" },
+  } as unknown as Page;
+  let state = reducePage(initialPage({ role: "dm", archived: false }), { type: "sending", id: 1 });
+  state = reducePage(state, { type: "answer", id: 1, outcome: { page: read } });
+  assert.equal(state.server?.fields, read.fields, "a read's entries hold their labels already, so the fields stay as they came");
+  assert.equal(state.server?.values, read.values);
+  state = reducePage(state, { type: "saveBody", req: { baseRev: 0, saveId: "a", doc: { type: "doc", content: [] } as never, newLinks: {} }, ask: 1 });
+  // Another DM hid each page's name since this screen's read, which rewrote the fields and moved no revision.
+  const labels = { w: "The Harbormaster", n: "The Salt Cellar", p: "The Wharf" };
+  const drawn = (s: PageState) => {
+    const page = s.server!;
+    const wide = pageWideFields(page);
+    return [pagesEntries(wide.giver, "giver", page.links, page.labels), pagesEntries(wide.location, "location", page.links, page.labels), pagesEntries(page.fields.location, "location", page.links, page.labels)].map((entries) => entries.map((e) => [e.target?.pageId ?? null, e.text]));
+  };
+  const after = answer(state, { bodySaved: { body: { type: "doc", content: [] }, bodyRev: 1 }, links, labels });
+  assert.deepEqual(after.server?.fields, { giver: [{ link: "w", text: "The Harbormaster" }], location: [{ link: "n", text: "The Salt Cellar" }], other_names: ["The Lamp"] });
+  assert.deepEqual(after.server?.values?.fields, { location: [{ link: "p", text: "The Wharf" }] });
+  assert.deepEqual(after.server?.values?.parts, read.values?.parts);
+  assert.deepEqual(drawn(after), [[[mira, "The Harbormaster"]], [[docks, "The Wharf"]], [[salt, "The Salt Cellar"]]]);
+  // Moved to the trash too, so the map leaves each out and the panel draws each entry's stored text.
+  const dead = answer(state, { bodySaved: { body: { type: "doc", content: [] }, bodyRev: 1 }, links: {}, labels });
+  assert.deepEqual(drawn(dead), [[[null, "The Harbormaster"]], [[null, "The Wharf"]], [[null, "The Salt Cellar"]]]);
+  for (const s of [after, dead]) {
+    const held = JSON.stringify([s.server?.fields, s.server?.values]);
+    assert.ok(!held.includes("Mira Vell") && !held.includes("Saltmere") && !held.includes("The Docks"), held);
+  }
+  assert.ok(JSON.stringify(read.fields).includes("Mira Vell"), "the read's own fields are left as they came");
+  // An answer with no labels leaves the map, the labels and the fields as they were.
+  const without = answer(state, { bodySaved: { body: { type: "doc", content: [] }, bodyRev: 1 }, links: {} });
+  assert.deepEqual([without.server?.links, without.server?.labels, without.server?.fields, without.server?.values], [links, read.labels, read.fields, read.values]);
+});
+
+test("an entry's stored text is its handle's label before the text it holds, and its target only the map's entry of its own field", () => {
+  const links = { w: { pageId: "33333333-3333-4333-8333-333333333333", title: "Mira Vell", type: "person", status: null, part: "giver", cover: null } } as never;
+  const value = [{ link: "w", text: "Mira Vell" }, { link: "x", text: "Bree" }];
+  assert.deepEqual(
+    pagesEntries(value, "giver", links, { w: "The Harbormaster" }).map((e) => [e.link, e.target?.title ?? null, e.text]),
+    [
+      ["w", "Mira Vell", "The Harbormaster"],
+      ["x", null, "Bree"],
+    ],
+  );
+  assert.deepEqual(
+    pagesEntries(value, "location", links, undefined).map((e) => [e.target, e.text]),
+    [
+      [null, "Mira Vell"],
+      [null, "Bree"],
+    ],
+    "a map entry of another field is no target, and without labels each keeps its text",
+  );
+  assert.deepEqual(pagesEntries("Saltmere", "giver", links, undefined), []);
+  const fields = { giver: value, status: "alive", other_names: ["Ash"] };
+  assert.equal(labeledFields(fields, { w: "Mira Vell", Ash: "Bree" }), fields, "the same object when every entry holds its label");
+  assert.equal(storedLabel({ w: "The Harbormaster" }, "w", "Mira Vell"), "The Harbormaster");
+  assert.equal(storedLabel({ w: "The Harbormaster" }, "x", "Bree"), "Bree");
+  assert.equal(storedLabel(undefined, "w", undefined), "");
 });

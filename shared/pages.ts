@@ -402,10 +402,11 @@ export type Page = {
   values?: PageValues;
   /**
    * For a writer, as `bodyRev` goes: the stored label of each of the
-   * page's link rows that has one, by handle, which the editor sets each
-   * mention's text to outside its history, so text it turns a mention into
-   * is always a name every reader may read (docs/design/m4-audiences.md,
-   * section 5.11).
+   * page's link rows that has one, by handle, a mention's or a pages field
+   * entry's, which the editor sets each mention's text to outside its
+   * history, so text it turns a mention into is always a name every reader
+   * may read, and the screen each mention's and entry's stored text to
+   * (docs/design/m4-audiences.md, section 5.11).
    */
   labels?: Record<string, string>;
 };

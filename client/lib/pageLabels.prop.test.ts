@@ -10,32 +10,44 @@ import { initialPage, nextToSend, reducePage, requestOf, TITLE, type Outcome, ty
 
 /*
  * The page a screen keeps pairs its labels with its body's mention texts
- * (docs/design/m4-audiences.md, section 5.11, M4C3-OPUS-13, M4C3-OPUS-14,
- * M4C3-ASTRA-14, B3-FABLE-26). The body drawn without the editor copies
- * each mention's text, so a text from before a hide would give a hidden
- * name. The reducer is driven by random steps: the DM's title, Other
+ * and its pages fields' entry texts (docs/design/m4-audiences.md, section
+ * 5.11, M4C3-OPUS-13, M4C3-OPUS-14, M4C3-ASTRA-14, B3-FABLE-26,
+ * M4C3-SOL-07). The body drawn without the editor copies each mention's
+ * text, and the panel each entry's, so a text from before a hide would
+ * give a hidden name. The reducer is driven by random steps: the DM's title, Other
  * names, alias, a copy's properties, **Change type** and body saves, with
  * the editor's mention texts any name, reads, audience and cover changes,
  * the archive, the device's copy kept or let go, and another DM's hides
  * between any two. Each request is answered with the labels the server
  * stores then, without them, or refused in any of the ways a route
- * refuses. The fake server writes each label into the body a read
- * answers, as the real one does.
+ * refuses. The fake server writes each label into the body and the pages
+ * fields a read or a properties write answers, as the real one does: a
+ * page-wide Factions, and a Location only the DMs read beside its
+ * page-wide one, which a hide rewrites without a revision, so a body
+ * save's answer brings labels its fields do not hold.
  *
  * Named invariant, checked after every step:
- * - LABELED: every mention in the page's body, a secret's included, whose
- *   handle the page's labels name holds that label as its text.
+ * - LABELED: every mention in the page's body, a secret's included, and
+ *   every entry of its pages fields, in `fields` and in `values.fields`,
+ *   whose handle the page's labels name holds that label as its text.
  */
 
 const PAGE = "8f8a3c1e-2b4d-4e6f-9a0b-1c2d3e4f5a6b";
 const OTHER = "9a0b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d";
 const NAMES = ["Mira Vell", "The Harbormaster", "Ash", "Bree", "The Quiet One"] as const;
 const HANDLES = ["a", "b", "c"] as const;
+/** The page-wide Factions' entries' handles, one a page in the trash, then the Location's only the DMs read and its page-wide one's. */
+const ENTRIES = ["d", "e", "f", "g"] as const;
 /** The handles whose mentions name the page itself, whose labels its alias and Other names rewrite. */
 const SELF = new Set<string>(["a", "c"]);
+const FACTION = "0b1c2d3e-4f5a-4b6c-9d7e-8f9a0b1c2d3e";
+const PLACE = "1c2d3e4f-5a6b-4c7d-8e8f-9a0b1c2d3e4f";
 const LINKS: LinkMap = {
   a: { pageId: PAGE, title: "Mira Vell", type: "person", status: null, part: "body", cover: null },
   b: { pageId: OTHER, title: "Bree", type: "person", status: null, part: "body", cover: null },
+  d: { pageId: FACTION, title: "The Tide Wardens", type: "faction", status: null, part: "factions", cover: null },
+  f: { pageId: PLACE, title: "Saltmere", type: "place", status: null, part: "location", cover: null },
+  g: { pageId: PLACE, title: "Saltmere", type: "place", status: null, part: "location", cover: null },
 } as unknown as LinkMap;
 
 type Text = (handle: string, at: number) => string;
@@ -53,6 +65,11 @@ function docOf(shape: number, text: Text): BodyJson {
   return { type: "doc", content: doc } as unknown as BodyJson;
 }
 
+/** Every entry of the pages fields in `fields`, as its handle and text. */
+function entries(fields: Readonly<Record<string, unknown>> | undefined): Array<{ handle: unknown; text: unknown }> {
+  return Object.values(fields ?? {}).flatMap((value) => (Array.isArray(value) ? value.filter((e): e is { link: unknown; text: unknown } => typeof e === "object" && e !== null).map((e) => ({ handle: e.link, text: e.text })) : []));
+}
+
 /** Every mention in `doc`, as its handle and text. */
 function mentions(doc: unknown, out: Array<{ handle: unknown; text: unknown }> = []): Array<{ handle: unknown; text: unknown }> {
   if (typeof doc !== "object" || doc === null) return out;
@@ -65,12 +82,16 @@ function mentions(doc: unknown, out: Array<{ handle: unknown; text: unknown }> =
 type Server = { labels: Record<string, string>; shape: number; rev: number; title: string; names: string[]; type: PageType; archived: boolean };
 
 function pageOf(server: Server): Page {
+  // The server writes each label into every field and value only the DMs read that holds its handle too.
+  const entry = (handle: string) => ({ link: handle, text: server.labels[handle] ?? `typed ${handle}` });
   return {
     id: PAGE,
     type: server.type,
     title: server.title,
     audience: { kind: "dms", readers: [] },
-    fields: server.names.length === 0 ? {} : { [OTHER_NAMES]: [...server.names] },
+    // A DM reads the Location only the DMs read here, and the page-wide one in `values`.
+    fields: { ...(server.names.length === 0 ? {} : { [OTHER_NAMES]: [...server.names] }), factions: [entry("d"), entry("e")], location: [entry("f")] },
+    values: { alias: null, fields: { location: [entry("g")] }, parts: [{ part: "location", audience: "dms", readers: [] }], linkedFrom: 0 },
     // The server writes each label into every body and secret that holds its handle.
     body: docOf(server.shape, (handle, at) => server.labels[handle] ?? `typed ${at}`),
     bodyRev: server.rev,
@@ -88,12 +109,13 @@ function pageOf(server: Server): Page {
 }
 
 function propertiesOf(server: Server): PageProperties {
-  const { id, type, title, fields, updatedAt } = pageOf(server);
-  return { id, type, title, fields, updatedAt };
+  const { id, type, title, fields, updatedAt, values } = pageOf(server);
+  return { id, type, title, fields, updatedAt, ...(values === undefined ? {} : { values }) };
 }
 
 type Step =
   | { kind: "hide"; handle: number; name: number }
+  | { kind: "hideEntry"; handle: number; name: number }
   | { kind: "title"; name: number }
   | { kind: "addName"; name: number }
   | { kind: "removeName" }
@@ -113,6 +135,7 @@ type Step =
 const name = fc.integer({ min: 0, max: NAMES.length - 1 });
 const step: fc.Arbitrary<Step> = fc.oneof(
   { weight: 3, arbitrary: fc.record({ kind: fc.constant("hide" as const), handle: fc.integer({ min: 0, max: HANDLES.length - 1 }), name }) },
+  { weight: 2, arbitrary: fc.record({ kind: fc.constant("hideEntry" as const), handle: fc.integer({ min: 0, max: ENTRIES.length - 1 }), name }) },
   { weight: 2, arbitrary: fc.record({ kind: fc.constant("title" as const), name }) },
   { weight: 2, arbitrary: fc.record({ kind: fc.constant("addName" as const), name }) },
   { weight: 1, arbitrary: fc.constant({ kind: "removeName" as const }) },
@@ -147,6 +170,8 @@ const step: fc.Arbitrary<Step> = fc.oneof(
 
 /** The kinds of request whose answer brought labels some mention text of the page lacked, so a generator that never reaches one fails the test. */
 const reached = new Set<string>();
+/** The same for the entries of the pages fields the page keeps. */
+const reachedEntries = new Set<string>();
 
 /** The outcome the fake server answers `request` with, the server changed as the request asks. */
 function served(server: Server, request: Request, how: "labels" | "bare", shapes: ReadonlyMap<string, number>): Outcome {
@@ -192,9 +217,15 @@ function refusal(server: Server, how: Exclude<Extract<Step, { kind: "answer" }>[
 function labeledHolds(state: PageState, where: string): void {
   const page = state.server;
   if (page === null || page.labels === undefined) return;
-  for (const { handle, text } of mentions(page.body)) {
-    if (typeof handle !== "string" || !Object.hasOwn(page.labels, handle)) continue;
-    assert.equal(text, page.labels[handle], `LABELED: mention ${handle} ${where}`);
+  for (const [what, held] of [
+    ["mention", mentions(page.body)],
+    ["entry", entries(page.fields)],
+    ["page-wide entry", entries(page.values?.fields)],
+  ] as const) {
+    for (const { handle, text } of held) {
+      if (typeof handle !== "string" || !Object.hasOwn(page.labels, handle)) continue;
+      assert.equal(text, page.labels[handle], `LABELED: ${what} ${handle} ${where}`);
+    }
   }
 }
 
@@ -206,8 +237,16 @@ function differs(state: PageState, outcome: Outcome): boolean {
   return mentions(body).some(({ handle, text }) => typeof handle === "string" && Object.hasOwn(labels, handle) && labels[handle] !== text);
 }
 
+/** Whether `outcome` brings labels that some entry of the pages fields the page then keeps lacks, as a body save's does after a hide. */
+function entriesDiffer(state: PageState, outcome: Outcome): boolean {
+  if (!("labels" in outcome) || outcome.labels === undefined || state.server === null) return false;
+  const labels = outcome.labels;
+  const kept = "properties" in outcome ? outcome.properties : state.server;
+  return [...entries(kept.fields), ...entries(kept.values?.fields)].some(({ handle, text }) => typeof handle === "string" && Object.hasOwn(labels, handle) && labels[handle] !== text);
+}
+
 function run(steps: readonly Step[]): void {
-  const server: Server = { labels: { a: "Mira Vell", b: "Bree" }, shape: 0, rev: 1, title: "Mira Vell", names: [], type: "person", archived: false };
+  const server: Server = { labels: { a: "Mira Vell", b: "Bree", d: "The Tide Wardens", e: "The Quiet One", f: "Saltmere", g: "Saltmere" }, shape: 0, rev: 1, title: "Mira Vell", names: [], type: "person", archived: false };
   let state = reducePage(initialPage({ role: "dm", archived: false }), { type: "sending", id: 1 });
   state = reducePage(state, { type: "answer", id: 1, outcome: { page: pageOf(server) } });
   const requests = new Map<number, Request>();
@@ -219,6 +258,10 @@ function run(steps: readonly Step[]): void {
       case "hide":
         // Another DM's hide rewrites the label in the stored body as it goes.
         server.labels[HANDLES[s.handle]!] = NAMES[s.name]!;
+        break;
+      case "hideEntry":
+        // And in the stored fields, with no revision of the body.
+        server.labels[ENTRIES[s.handle]!] = NAMES[s.name]!;
         break;
       case "title":
         state = reducePage(reducePage(state, { type: "type", key: TITLE, value: NAMES[s.name]! }), { type: "submit", key: TITLE });
@@ -238,7 +281,8 @@ function run(steps: readonly Step[]): void {
         state = reducePage(state, { type: "sendProps", input: { title: NAMES[s.name]! }, ask: ++asks, names: s.names });
         break;
       case "retype":
-        state = reducePage(state, { type: "changeType", to: server.type === "person" ? "place" : "person" });
+        // Both types hold Location and Factions, so the fields stay.
+        state = reducePage(state, { type: "changeType", to: server.type === "person" ? "character" : "person" });
         break;
       case "save": {
         // The editor's document holds whatever texts it last had, a name from before a hide among them.
@@ -292,6 +336,7 @@ function run(steps: readonly Step[]): void {
           outcome = { error: refusal(server, s.how) };
         }
         if (differs(state, outcome)) reached.add(op.kind);
+        if (entriesDiffer(state, outcome)) reachedEntries.add(op.kind);
         state = reducePage(state, { type: "answer", id: op.id, outcome });
         break;
       }
@@ -300,11 +345,13 @@ function run(steps: readonly Step[]): void {
   }
 }
 
-test("every answer, of any kind, leaves each mention of the page's body holding the label the page's labels give it, a secret's too, so the body drawn without the editor copies no name from before a hide (M4C3-ASTRA-14, B3-FABLE-26)", () => {
+test("every answer, of any kind, leaves each mention of the page's body and each entry of its pages fields holding the label the page's labels give it, a secret's and a value's only the DMs read too, so neither the body drawn without the editor nor the panel copies a name from before a hide (M4C3-ASTRA-14, B3-FABLE-26, M4C3-SOL-07)", () => {
   holds(
     fc.property(fc.array(step, { minLength: 10, maxLength: 60, size: "max" }), (steps) => run(steps)),
     400,
   );
   // A read's body holds its labels already, so only the writes are counted.
   for (const kind of ["set", "names", "props", "values", "type", "body"]) assert.ok(reached.has(kind), `no answer to a ${kind} request brought new labels`);
+  // A properties answer brings the fields with their labels, so only a body save's leaves the entries kept behind them.
+  assert.ok(reachedEntries.has("body"), "no answer to a body save brought labels the fields kept lacked");
 });

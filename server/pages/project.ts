@@ -316,16 +316,23 @@ export async function projectPage(q: Queryable, campaignId: string, pageId: stri
 }
 
 /**
- * The stored label of each mention row of a page's document, its body's
- * and its secrets', by handle, attached or detached, read under the
- * policies: what a writer's editor sets each mention's text to, outside
- * its history, so an editor opened before another DM hid a name holds no
- * name that is hidden now (docs/design/m4-audiences.md, section 5.11,
- * M4C3-OPUS-8). Only a writer's answers carry it, as `bodyRev` goes.
+ * The stored label of each link row of a page that has one, by handle,
+ * attached or detached, read under the policies: each mention's, its
+ * body's and its secrets', and each pages field entry's, a value's only
+ * some read among them, whose row the policies read under that value's
+ * audience. A page link's row holds none. Handles are unique within a
+ * page, so one map holds them all. It is what a writer's editor sets each
+ * mention's text to, outside its history, so an editor opened before
+ * another DM hid a name holds no name that is hidden now
+ * (docs/design/m4-audiences.md, section 5.11, M4C3-OPUS-8), and what the
+ * screen sets each mention's and entry's stored text to, so an answer
+ * that brings a newer map and no fields, as a body save's does, never
+ * leaves an entry holding a name from before a hide (M4C3-SOL-07). Only a
+ * writer's answers carry it, as `bodyRev` goes.
  */
 export async function projectLabels(q: Queryable, campaignId: string, pageId: string): Promise<Record<string, string>> {
   const { rows } = await q.query<{ handle: string; label: string }>(
-    "select l.id as handle, l.label from page_links l where l.campaign_id = $1 and l.source_page_id = $2 and l.source_part = 'body' and l.label is not null order by l.id",
+    "select l.id as handle, l.label from page_links l where l.campaign_id = $1 and l.source_page_id = $2 and l.label is not null order by l.id",
     [campaignId, pageId],
   );
   return Object.fromEntries(rows.map((r) => [r.handle, r.label]));

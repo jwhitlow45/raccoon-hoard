@@ -4,7 +4,7 @@ import { PAGE_REFUSED } from "./linkWords.ts";
 import { keptLabel, keptNames } from "./pageCopy.ts";
 import { pageWideFields } from "#shared/pages.ts";
 import { OTHER_NAMES } from "#shared/pageTypes.ts";
-import { namesEdits, otherNamesOf, parseDraft, supersedeInput, TITLE, unsentDrafts, unsentProperties, withoutKeys, type PageState, type Superseded } from "./pageState.ts";
+import { namesEdits, otherNamesOf, parseDraft, storedLabel, supersedeInput, TITLE, unsentDrafts, unsentProperties, withoutKeys, type PageState, type Superseded } from "./pageState.ts";
 import type { PageStore } from "./pageStore.ts";
 import { pageRefusal } from "./pageWords.ts";
 import { saveFailure } from "./saveOutcome.ts";
@@ -108,19 +108,22 @@ export function storeProps(state: PageState): CopyProps | null {
 /**
  * The names of each pages field in `props`, by key, as the text the copy
  * keeps should the page's type drop the field (B5-OPUS-16): a kept
- * entry's text as stored with it, and a page newly named by the name the
- * menu stores for it, each a name every reader of the page may read,
- * never the link map's title, which can be a real name only this reader
- * reads (docs/design/m4-audiences.md, section 5.11). A field whose
- * entries the store no longer knows keeps the text the copy held.
+ * entry's stored text, the label the page's labels give its handle before
+ * the text stored with it (`storedLabel()`, M4C3-SOL-07), and a page newly
+ * named by the name the menu stores for it, each a name every reader of
+ * the page may read, never the link map's title, which can be a real name
+ * only this reader reads (docs/design/m4-audiences.md, section 5.11). A
+ * field whose entries the store no longer knows keeps the text the copy
+ * held, recorded when it was kept, whose rows may be gone.
  */
 export function pagesTitles(store: PageStore, props: CopyProps | null, before: Readonly<Record<string, string>> | null): Record<string, string> | null {
   const state = store.snapshot();
+  const labels = state.server?.labels;
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(props?.fields ?? {})) {
     if (!Array.isArray(value)) continue;
     const stored = state.server === null ? undefined : pageWideFields(state.server)[key];
-    const texts = new Map(Array.isArray(stored) ? stored.flatMap((e) => (typeof e === "object" && e !== null && "link" in e && "text" in e ? [[String(e.link), String(e.text)] as const] : [])) : []);
+    const texts = new Map(Array.isArray(stored) ? stored.flatMap((e) => (typeof e === "object" && e !== null && "link" in e && "text" in e ? [[String(e.link), storedLabel(labels, String(e.link), String(e.text))] as const] : [])) : []);
     const titles = value.map((entry) => ("link" in entry ? (texts.get(entry.link) ?? null) : store.targetTitle(entry.pageId)));
     const known = titles.filter((t): t is string => t !== null);
     const text = known.length === titles.length ? known.join(", ") : (before?.[key] ?? known.join(", "));

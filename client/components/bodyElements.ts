@@ -5,6 +5,7 @@ import type { LinkMap, LinkTarget, PageSecret } from "#shared/pages.ts";
 import { previewQuery } from "../lib/imageAddress.ts";
 import { navigate } from "../lib/navigation.ts";
 import { pagePath } from "../lib/router.ts";
+import { storedLabel } from "../lib/pageState.ts";
 import { markOf } from "../lib/pageWords.ts";
 import { BodyImage } from "./bodyImage.ts";
 import { MentionCover } from "./coverAvatar.ts";
@@ -126,12 +127,11 @@ function mention(node: Json, key: string): ReactNode {
  * labels name its handle, else its own text, as the editor's
  * `LinkView.storedText()` reads it. So a body whose texts are older than
  * its labels still copies a name every reader of the page may read
- * (M4C3-ASTRA-14, B3-FABLE-26).
+ * (M4C3-ASTRA-14, B3-FABLE-26). A pages field's entry in the panel takes
+ * its stored text by the same rule (`pagesEntries()`).
  */
 function storedText(handle: unknown, raw: unknown): string {
-  const labels = drawing?.labels;
-  if (labels !== undefined && typeof handle === "string" && Object.hasOwn(labels, handle)) return labels[handle]!;
-  return typeof raw === "string" ? raw : "";
+  return storedLabel(drawing?.labels, handle, raw);
 }
 
 /**

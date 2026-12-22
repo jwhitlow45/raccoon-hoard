@@ -5,6 +5,7 @@ import { ApiError } from "../lib/api.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
 import { PAGE_REFUSED } from "../lib/linkWords.ts";
 import { PageMenu, rememberType } from "../lib/pageMenu.ts";
+import { pagesEntries, type PagesEntry } from "../lib/pageState.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import { markOf, pageRefusal } from "../lib/pageWords.ts";
 import { pagePath } from "../lib/router.ts";
@@ -17,30 +18,28 @@ import { Link } from "./Link.tsx";
 import { MarkedName } from "./MarkedName.tsx";
 import { PageMenuList, useMenuCombobox } from "./PageMenuList.tsx";
 
-/** A pages field's stored value: a handle into the page's link map and the title as written, for each page it names. */
-type Named = { link: string; text: string };
-
-function namedOf(value: FieldValue | undefined): Named[] {
-  return Array.isArray(value) ? value.filter((v): v is Named => typeof v === "object" && v !== null && typeof (v as Named).link === "string") : [];
-}
-
 /**
  * A pages field in the properties panel (docs/design/m3-pages.md, sections
  * 5.3 and 5.7, Appendix B): each page it names, as a link to it with its
- * Status mark when the reader may read it, else its title as written, and
- * for a writer **Remove** beside each and a field that picks from the page
+ * Status mark when the reader may read it, else its stored text, and for
+ * a writer **Remove** beside each and a field that picks from the page
  * menu, limited to the field's types, its create row included. A change
  * sends the whole list again through the page's store: `{link}` for each
  * entry it keeps, readable or not, and `{pageId}` for a page newly named,
  * so no change drops a link its writer cannot see (D-261202-38). With
  * `write` it writes the field's value only the DMs see instead
  * (docs/design/m4-audiences.md, section 5.10, M4C3-OPUS-9), which answers
- * whether it was stored and says why not under the field itself.
+ * whether it was stored and says why not under the field itself. An
+ * entry's stored text is the label `labels`, a writer's page's, give its
+ * handle before the text the entry holds, as a mention's is in the body
+ * (`pagesEntries()`, docs/design/m4-audiences.md, section 5.11,
+ * M4C3-SOL-07).
  */
 export function PagesField({
   field,
   value,
   links,
+  labels,
   canEdit,
   store,
   calls,
@@ -54,6 +53,7 @@ export function PagesField({
   field: Extract<Field, { kind: "pages" }>;
   value: FieldValue | undefined;
   links: LinkMap;
+  labels: Readonly<Record<string, string>> | undefined;
   canEdit: boolean;
   store: PageStore;
   calls: LinkCalls;
@@ -64,7 +64,7 @@ export function PagesField({
   setAdding: (on: boolean) => void;
   write?: (value: PagesFieldEntry[] | null) => Promise<boolean>;
 }) {
-  const named = namedOf(value);
+  const named = pagesEntries(value, field.key, links, labels);
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -95,11 +95,7 @@ export function PagesField({
     if (adding) menu.ask(text);
   }, [adding, text, menu]);
 
-  const targetOf = (n: Named) => {
-    const target = Object.hasOwn(links, n.link) ? links[n.link] : undefined;
-    return target !== undefined && target.part === field.key ? target : null;
-  };
-  const kept = (n: Named): PagesFieldEntry => ({ link: n.link });
+  const kept = (n: PagesEntry): PagesFieldEntry => ({ link: n.link });
 
   const send = (entries: PagesFieldEntry[]) => {
     setBusy(true);
@@ -131,7 +127,7 @@ export function PagesField({
     store.nameTarget(row.id, row.text);
     if (field.max === 1) return send([{ pageId: row.id }]);
     // A page the field already names stays where it is.
-    if (named.some((n) => targetOf(n)?.pageId === row.id)) {
+    if (named.some((n) => n.target?.pageId === row.id)) {
       setAdding(false);
       setText("");
       return;
@@ -173,8 +169,8 @@ export function PagesField({
       {named.length > 0 && (
         <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: space(1), width: "100%" }}>
           {named.map((n) => {
-            const target = targetOf(n);
-            // An entry the reader cannot read, or whose page is gone, shows and goes by the title stored with it.
+            const target = n.target;
+            // An entry the reader cannot read, or whose page is gone, shows and goes by its stored text.
             const shown = target?.title ?? n.text;
             return (
               <li key={n.link} style={{ display: "flex", alignItems: "center", gap: space(2), minWidth: 0 }}>

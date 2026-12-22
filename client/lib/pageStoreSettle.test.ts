@@ -3,16 +3,17 @@ import { randomUUID } from "node:crypto";
 import { afterEach, test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { LinkMap, Page, PageProperties, PropertiesInput } from "#shared/pages.ts";
+import { pageWideFields, type LinkMap, type Page, type PageProperties, type PropertiesInput } from "#shared/pages.ts";
 import { OTHER_NAMES } from "#shared/pageTypes.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
 import { bodyElements } from "../components/bodyElements.ts";
 import { PageSession } from "../editor/session.ts";
 import { ApiError } from "./api.ts";
+import { pagesTitles } from "./copyProps.ts";
 import { duplicate, forgetAdded, NOT_COPIED_YET } from "./duplicating.ts";
 import type { ScreenSession } from "./pageSession.ts";
 import { PageStore, type PageTransport } from "./pageStore.ts";
-import { TITLE } from "./pageState.ts";
+import { pagesEntries, TITLE } from "./pageState.ts";
 import { storeWrites, TrueValues } from "./trueValues.ts";
 
 /**
@@ -450,4 +451,51 @@ test("Other names moved to a list only the DMs read give the body kept the label
   assert.deepEqual([reads, s.snapshot().view, s.snapshot().server?.labels], [2, "ready", { [handle]: "Mira Vell" }]);
   const drawn = drawnBody(s);
   assert.ok(drawn.includes('data-text="Mira Vell"') && !drawn.includes("Ash"), drawn);
+});
+
+test("a body save after another DM hid a name gives the pages fields the page keeps its labels, so each entry of the panel, the page-wide one's, the one only the DMs read and one whose page went to the trash, and the copy's kept text, hold the stored text (M4C3-SOL-07)", async () => {
+  const [W, N] = ["7e4f5061-8293-4dae-9fc1-3a4b5c6d7e8f", "8f506172-93a4-4ebf-8ad2-4b5c6d7e8f90"];
+  const [MIRA, SALT] = ["5c2d3e4f-6071-4b8c-9daf-1e2f3a4b5c6d", "6d3e4f50-7182-4c9d-8eb0-2f3a4b5c6d7f"];
+  const live = { [W]: { pageId: MIRA, title: "Mira Vell", type: "person", status: null, part: "giver", cover: null }, [N]: { pageId: SALT, title: "Saltmere", type: "place", status: null, part: "location", cover: null } } as unknown as LinkMap;
+  // A quest whose Quest giver is Mira Vell, and whose Location only the DMs read is Saltmere.
+  const read = {
+    ...page("The Lamp"),
+    type: "quest",
+    fields: { giver: [{ link: W, text: "Mira Vell" }], location: [{ link: N, text: "Saltmere" }] },
+    values: { alias: null, fields: {}, parts: [{ part: "location", audience: "dms", readers: [] }], linkedFrom: 0 },
+    links: live,
+    labels: { [W]: "Mira Vell", [N]: "Saltmere" },
+  } as unknown as Page;
+  // Another DM gave each an alias since this read, which rewrote the quest's fields and moved no revision, then moved
+  // them to the trash before the second save.
+  const labels = { [W]: "The Harbormaster", [N]: "The Salt Cellar" };
+  const answers = [{ bodyRev: 2, links: live, images: [], labels }, { bodyRev: 3, links: {}, images: [], labels }];
+  const { store: s } = store({ read: () => Promise.resolve(read), saveBody: () => Promise.resolve(answers.shift()) });
+  await tick();
+  const panel = () => {
+    const server = s.snapshot().server!;
+    const entries = [...pagesEntries(pageWideFields(server).giver, "giver", server.links, server.labels), ...pagesEntries(server.fields.location, "location", server.links, server.labels)];
+    return entries.map((e) => [e.target?.pageId ?? null, e.text]);
+  };
+  assert.deepEqual(panel(), [
+    [MIRA, "Mira Vell"],
+    [SALT, "Saltmere"],
+  ]);
+  // An edit of the body that names neither.
+  await s.saveBody({ baseRev: 1, saveId: randomUUID(), doc: doc("Bring rope.") as never, newLinks: {} });
+  await tick();
+  assert.deepEqual(panel(), [
+    [MIRA, "The Harbormaster"],
+    [SALT, "The Salt Cellar"],
+  ]);
+  // Should Change type drop the Quest giver, the copy keeps the stored text, never the name from before the hide.
+  assert.deepEqual(pagesTitles(s, { fields: { giver: [{ link: W }] } }, null), { giver: "The Harbormaster" });
+  await s.saveBody({ baseRev: 2, saveId: randomUUID(), doc: doc("Bring more rope.") as never, newLinks: {} });
+  await tick();
+  assert.deepEqual(panel(), [
+    [null, "The Harbormaster"],
+    [null, "The Salt Cellar"],
+  ]);
+  const held = JSON.stringify(s.snapshot().server?.fields);
+  assert.ok(!held.includes("Mira Vell") && !held.includes("Saltmere"), held);
 });
