@@ -154,6 +154,7 @@ describe("milestone 4c's tables and checks", () => {
           "page_secrets page_secrets_check CHECK ((((audience = 'chosen'::text) = (cardinality(readers) > 0)) AND (cardinality(readers) <= 500)))",
           "page_true_values page_true_values_pkey PRIMARY KEY (page_id, part)",
           "page_true_values page_true_values_page_id_id_key UNIQUE (page_id, id)",
+          "page_true_values page_true_values_part_id_key UNIQUE (page_id, part, id)",
           "page_true_values page_true_values_part_check CHECK ((part ~ '^[a-z_]{1,32}$'::text))",
           "secret_order_changes secret_order_changes_check CHECK ((second_id > first_id))",
           "secret_order_changes secret_order_changes_page_id_first_id_fkey FOREIGN KEY (page_id, first_id) REFERENCES page_secrets(page_id, id) ON DELETE CASCADE",
@@ -165,7 +166,7 @@ describe("milestone 4c's tables and checks", () => {
           "reveals reveals_key_check CHECK ((((item = 'secret'::text) = (secret_id IS NOT NULL)) AND ((item = 'field'::text) = (field_key IS NOT NULL))))",
           "reveals reveals_secret_fkey FOREIGN KEY (page_id, secret_id) REFERENCES page_secrets(page_id, id) ON DELETE CASCADE",
           "reveals reveals_value_check CHECK (((item = 'field'::text) = (value_id IS NOT NULL)))",
-          "reveals reveals_value_fkey FOREIGN KEY (page_id, value_id) REFERENCES page_true_values(page_id, id) ON DELETE CASCADE",
+          "reveals reveals_value_fkey FOREIGN KEY (page_id, field_key, value_id) REFERENCES page_true_values(page_id, part, id) ON DELETE CASCADE",
           "asset_uses asset_uses_key UNIQUE NULLS NOT DISTINCT (page_id, part, source_secret, asset_id)",
           "asset_uses asset_uses_part_check CHECK ((part = ANY (ARRAY['body'::text, 'cover'::text, 'true_cover'::text])))",
           "asset_uses asset_uses_source_check CHECK (((source_secret IS NULL) OR (part = 'body'::text)))",
@@ -176,6 +177,7 @@ describe("milestone 4c's tables and checks", () => {
           assert.ok(shape.constraints.includes(constraint), `${from}: ${constraint}`);
         }
         assert.ok(!shape.constraints.some((c) => c.startsWith("asset_uses asset_uses_pkey ")), `${from}: milestone 4b's key, which cannot hold a null, is gone`);
+        assert.equal(shape.constraints.filter((c) => c.startsWith("reveals reveals_value_fkey ")).length, 1, `${from}: one key for a change's value`);
         assert.ok(shape.indexes.includes("asset_uses CREATE UNIQUE INDEX asset_uses_true_cover ON public.asset_uses USING btree (page_id) WHERE (part = 'true_cover'::text)"), from);
         assert.ok(shape.indexes.includes("asset_uses CREATE UNIQUE INDEX asset_uses_cover ON public.asset_uses USING btree (page_id) WHERE (part = 'cover'::text)"), from);
         assert.ok(shape.indexes.includes("secret_stamps CREATE INDEX secret_stamps_readers ON public.secret_stamps USING btree (campaign_id, reader) WHERE (reader IS NOT NULL)"), `${from}: a Player's stamps, by campaign`);
@@ -340,7 +342,7 @@ describe("milestone 4c's tables and checks", () => {
       assert.equal(await links(), 2, "a true value's link row goes with it");
     }));
 
-  test("a history row's key follows its item, a secret's row refuses another page's secret, a field's row names a value of its page, and a secret's rows and a value's go with it and with its page, their bytes leaving the campaign's total", () =>
+  test("a history row's key follows its item, a secret's row refuses another page's secret, a field's row names a value of its own field on its page, and a secret's rows and a value's go with it and with its page, their bytes leaving the campaign's total", () =>
     withSecrets(async (pool, { campaign, page, a, b, theirs }) => {
       const status = await insertTrueValue(pool, { campaign, page, part: "status", value: "dead" });
       const elsewhere = await insertPage(pool, { campaign });
@@ -355,6 +357,10 @@ describe("milestone 4c's tables and checks", () => {
       assert.equal((await reveal("field", null, "status")).constraint, "reveals_value_check", "a field's change naming no value");
       assert.equal((await reveal("title", null, null, status)).constraint, "reveals_value_check", "a title's change naming a value");
       assert.equal((await reveal("field", null, "status", theirValue)).code, FOREIGN_KEY, "another page's value");
+      // A field's change names its own field's value alone, so it can never outlive it (M4C4-OPUS-8).
+      const location = await insertTrueValue(pool, { campaign, page, part: "location", value: [] });
+      const crossed = await reveal("field", null, "status", location);
+      assert.deepEqual([crossed.code, crossed.constraint], [FOREIGN_KEY, "reveals_value_fkey"], "another field's value of its page");
       for (const [seq, [item, secret, key, value]] of [
         ["secret", a, null, null],
         ["secret", a, null, null],
@@ -381,6 +387,43 @@ describe("milestone 4c's tables and checks", () => {
       assert.equal(await changes(), 0, "a page's deletion takes its history");
       assert.equal(await total(), 0);
     }));
+
+  test("a database whose change key named a value by its ID alone takes the key with the field, keeping a change of its own field's value and dropping one of another field's, and a second run changes nothing (M4C4-OPUS-8)", async () => {
+    const db = await scratchDatabase();
+    const pool = ownerPool(db.url);
+    try {
+      await runSchemaOn(pool, TEST_APP_ROLE);
+      // The key as the review's round 1 left it, which a change naming another field's value of its page passes.
+      await pool.query("alter table reveals drop constraint reveals_value_fkey");
+      await pool.query("alter table page_true_values drop constraint page_true_values_part_id_key");
+      await pool.query("alter table reveals add constraint reveals_value_fkey foreign key (page_id, value_id) references page_true_values (page_id, id) on delete cascade");
+      const w = await world(pool);
+      const page = await insertPage(pool, { campaign: w.campaign, createdBy: w.dm });
+      const status = await insertTrueValue(pool, { campaign: w.campaign, page, part: "status", value: "dead" });
+      const location = await insertTrueValue(pool, { campaign: w.campaign, page, part: "location", value: [] });
+      const [own, crossed] = [randomUUID(), randomUUID()];
+      for (const [seq, id, value] of [
+        [1, own, status],
+        [2, crossed, location],
+      ] as const) {
+        await pool.query("insert into reveals (campaign_id, page_id, id, item, from_audience, to_audience, field_key, value_id, seq) values ($1, $2, $3, 'field', 'dms', 'party', 'status', $4, $5)", [w.campaign, page, id, value, seq]);
+      }
+      await runSchemaOn(pool, TEST_APP_ROLE);
+      const kept = (await pool.query<{ id: string }>("select id from reveals where page_id = $1", [page])).rows.map((r) => r.id);
+      assert.deepEqual(kept, [own], "the change naming another field's value went");
+      const shape = await shapeOf(pool);
+      assert.ok(shape.constraints.includes("reveals reveals_value_fkey FOREIGN KEY (page_id, field_key, value_id) REFERENCES page_true_values(page_id, part, id) ON DELETE CASCADE"));
+      assert.ok(shape.constraints.includes("page_true_values page_true_values_part_id_key UNIQUE (page_id, part, id)"));
+      await runSchemaOn(pool, TEST_APP_ROLE);
+      assert.deepEqual((await shapeOf(pool)).oids, shape.oids, "the second run rebuilds no key");
+      // The key holds: the value's deletion takes its change.
+      await pool.query("delete from page_true_values where id = $1", [status]);
+      assert.equal((await pool.query("select 1 from reveals where page_id = $1", [page])).rowCount, 0);
+    } finally {
+      await pool.end();
+      await db.drop();
+    }
+  });
 
   test("an image's use takes one row for the body and one for each secret of one image, with nulls not distinct, refuses a secret on a cover and another page's secret, goes with its secret, and a page holds at most one cover and one true cover (docs/design/m4b-images.md and docs/design/m4b-covers.md, section 11)", async () => {
     const db = await scratchDatabase();

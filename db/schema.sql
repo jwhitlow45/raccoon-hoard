@@ -502,9 +502,10 @@ alter table page_links add column if not exists sentence_marks jsonb; -- [[handl
 alter table page_links add column if not exists label text check (char_length(label) between 1 and 200);
 
 -- The item a change of audience is of, past the page itself (section 5.12). A field's value is named by its ID too,
--- so its history goes with it when Remove or Change type deletes it, and a later value of the field starts with none
--- (docs/design/m4-audiences.md, As built of milestone 4c's commit 4's review fixes). The real name's is not, since
--- Use an alias and Remove alias each record their step.
+-- under a key with its field, so its history goes with it when Remove or Change type deletes it, a later value of the
+-- field starts with none, and no change can name another field's value (docs/design/m4-audiences.md, As built of
+-- milestone 4c's commit 4's review fixes and their round 2). The real name's is not, since Use an alias and Remove
+-- alias each record their step.
 alter table reveals add column if not exists secret_id uuid;
 alter table reveals add column if not exists field_key text;
 alter table reveals add column if not exists value_id uuid;
@@ -538,15 +539,27 @@ begin
     alter table reveals add constraint reveals_key_check
       check ((item = 'secret') = (secret_id is not null) and (item = 'field') = (field_key is not null));
   end if;
+  -- A field change's key names its field with its value, so it can never name another field's value, which would
+  -- outlive its own value and pass to a later one (M4C4-OPUS-8). A key needs a unique target, which the value's part
+  -- with its ID is, the part alone being one already. The key of two columns from before goes first.
+  if not exists (select 1 from pg_constraint where conrelid = 'public.page_true_values'::regclass and conname = 'page_true_values_part_id_key') then
+    alter table page_true_values add constraint page_true_values_part_id_key unique (page_id, part, id);
+  end if;
+  if exists (select 1 from pg_constraint where conrelid = 'public.reveals'::regclass and conname = 'reveals_value_fkey' and cardinality(conkey) = 2) then
+    alter table reveals drop constraint reveals_value_fkey;
+  end if;
   -- Once, before the key: each field change stored before value IDs names the value its field holds now, and a change
-  -- whose value is gone goes, as it would have with its value. No release shipped one, so this meets only a
-  -- development database, where a field emptied and filled again hands its old changes to the new value.
+  -- whose value is gone, or that names another field's value, goes, as it would have with its value. No release shipped
+  -- one, so this meets only a development database, where a field emptied and filled again hands its old changes to the
+  -- new value.
   if not exists (select 1 from pg_constraint where conrelid = 'public.reveals'::regclass and conname = 'reveals_value_fkey') then
     update reveals r set value_id = v.id from page_true_values v
      where r.item = 'field' and r.value_id is null and v.page_id = r.page_id and v.part = r.field_key;
-    delete from reveals where item = 'field' and value_id is null;
+    delete from reveals r
+     where r.item = 'field'
+       and not exists (select 1 from page_true_values v where v.page_id = r.page_id and v.part = r.field_key and v.id = r.value_id);
     alter table reveals add constraint reveals_value_fkey
-      foreign key (page_id, value_id) references page_true_values (page_id, id) on delete cascade;
+      foreign key (page_id, field_key, value_id) references page_true_values (page_id, part, id) on delete cascade;
   end if;
   if not exists (select 1 from pg_constraint where conrelid = 'public.reveals'::regclass and conname = 'reveals_value_check') then
     alter table reveals add constraint reveals_value_check check ((item = 'field') = (value_id is not null));
