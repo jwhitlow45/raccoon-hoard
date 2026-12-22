@@ -87,14 +87,18 @@ export const MIXED_HANDLE = "a handle names a mention and a page link";
 /**
  * Why a DM's document fails whose two secrets hold one handle
  * (docs/design/m4-audiences.md, As built of milestone 4c's commit 4's
- * review fixes, M4C4-ASTRA-01). A handle is one row, which one source
- * owns, so two secrets whose audiences differ cannot both read it as
- * theirs. No editor step makes one: a paste and a drag copy give each
- * copied link a new handle, a secret history brings back comes under new
- * handles, a move keeps one place, and the server renews a kept secret's
- * handle that a sent secret holds. The public body may share a handle
- * with a secret, since the public body owns its row and every reader of a
- * secret reads the public body.
+ * review fixes and their round 2, M4C4-ASTRA-01, B4-FABLE-14). A handle is
+ * one row, which one source owns, so two secrets whose audiences differ
+ * cannot both read it as theirs. Ordinary editor steps can make one: Enter
+ * inside a page link's words leaves its handle in both halves, and
+ * **Link** over a selection across blocks sets one handle in each, so
+ * **Make secret** on each block, or a drag of one into another secret,
+ * leaves two secrets holding it. The editor gives the later one a new
+ * handle before it sends the document, and this check stays as the
+ * server's guard. The server renews a kept secret's handle that another
+ * secret holds. The public body may share a handle with a secret, since
+ * the public body owns its row and every reader of a secret reads the
+ * public body.
  */
 export const SHARED_SECRET_HANDLE = "two secrets hold one handle";
 
