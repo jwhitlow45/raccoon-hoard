@@ -121,20 +121,16 @@ sections below say how the design meets each one.
 - **Live editing's timing can show that a campaign is busy.** From
   milestone 5, a campaign's live work runs one task at a time, so a
   member's open or edit can wait behind DMs' work on pages that member
-  cannot read. Every server-wide cap keeps a fixed floor for every
-  account with an open socket, so a member inside its floors meets no
-  answer that shows it, and only an account above its own floor may be
-  answered `busy` or closed when a cap is full. The delay, and those
-  answers above a floor, are the accepted channels, and they show load,
-  never content ([D-261222-21](design/m5-coediting.md#15-decisions),
-  [D-261222-23](design/m5-coediting.md#15-decisions)). Per-page queues
+  cannot read. Every server-wide cap keeps a fixed floor free for each
+  of up to 400 accounts, so a member inside its floors meets no answer
+  that shows it, and only an account above its own floor may be answered
+  `busy` or closed when a cap is full. The delay, and those answers above
+  a floor, are the accepted channels, and they show load, never content
+  ([D-261222-21](design/m5-coediting.md#15-decisions),
+  [D-261222-23](design/m5-coediting.md#15-decisions),
+  [D-261222-30](design/m5-coediting.md#15-decisions)). Per-page queues
   under a campaign gate are the fallback if measurement shows the delay
-  large. One timing residual is named too: when a DM moves part of a
-  block into a secret, readers receive the deletion tens of milliseconds
-  later than a plain deletion of the same words, the time a store takes,
-  though both reach the stored page on the same timer
-  ([D-261222-24](design/m5-coediting.md#15-decisions),
-  [D-261222-26](design/m5-coediting.md#15-decisions)).
+  large.
 - **Only the latest release is fixed.** Older releases do not receive
   security fixes.
 
