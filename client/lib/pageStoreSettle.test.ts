@@ -499,3 +499,50 @@ test("a body save after another DM hid a name gives the pages fields the page ke
   const held = JSON.stringify(s.snapshot().server?.fields);
   assert.ok(!held.includes("Mira Vell") && !held.includes("Saltmere"), held);
 });
+
+test("a body save after another DM hid a name and took its entry away drops the entry, the page-wide Quest giver's and the Location only the DMs read, so neither the panel nor the copy's kept text holds the name before the read it asks for shows the fields as stored (M4C3-ASTRA-15)", async () => {
+  const [W, N, P] = ["7e4f5061-8293-4dae-9fc1-3a4b5c6d7e8f", "8f506172-93a4-4ebf-8ad2-4b5c6d7e8f90", "90617283-a4b5-4fc0-9be3-5c6d7e8f9a01"];
+  const [MIRA, SALT, DOCKS] = ["5c2d3e4f-6071-4b8c-9daf-1e2f3a4b5c6d", "6d3e4f50-7182-4c9d-8eb0-2f3a4b5c6d7f", "7e4f5061-8293-4dae-8fc1-3a4b5c6d7e80"];
+  const target = (pageId: string, title: string, part: string) => ({ pageId, title, type: part === "giver" ? "person" : "place", status: null, part, cover: null });
+  const live = { [W]: target(MIRA, "Mira Vell", "giver"), [N]: target(SALT, "Saltmere", "location"), [P]: target(DOCKS, "The Docks", "location") } as unknown as LinkMap;
+  // A quest whose Quest giver is Mira Vell, and whose Location is Saltmere for the DMs and the Docks for the party.
+  const read = {
+    ...page("The Lamp"),
+    type: "quest",
+    fields: { giver: [{ link: W, text: "Mira Vell" }], location: [{ link: N, text: "Saltmere" }] },
+    values: { alias: null, fields: { location: [{ link: P, text: "The Docks" }] }, parts: [{ part: "location", audience: "dms", readers: [] }], linkedFrom: 0 },
+    links: live,
+    labels: { [W]: "Mira Vell", [N]: "Saltmere", [P]: "The Docks" },
+  } as unknown as Page;
+  // Another DM hid Mira and Saltmere, then took both out of the quest, which deleted their rows and moved no
+  // revision, so the Docks stand as the Location every DM reads.
+  const stored = { ...read, fields: { location: [{ link: P, text: "The Docks" }] }, values: { alias: null, fields: {}, parts: [], linkedFrom: 0 }, links: { [P]: live[P] }, labels: { [P]: "The Docks" } } as unknown as Page;
+  let reads = 0;
+  let answerRead = (_page: Page) => {};
+  const { store: s } = store({
+    read: () => (++reads === 1 ? Promise.resolve(read) : new Promise<Page>((r) => (answerRead = r))),
+    saveBody: () => Promise.resolve({ bodyRev: 2, links: { [P]: live[P] }, images: [], labels: { [P]: "The Docks" } }),
+  });
+  await tick();
+  const panel = () => {
+    const server = s.snapshot().server!;
+    const only = server.values?.parts.some((p) => p.part === "location") === true ? server.fields.location : undefined;
+    const wide = pageWideFields(server);
+    return [pagesEntries(wide.giver, "giver", server.links, server.labels), pagesEntries(wide.location, "location", server.links, server.labels), pagesEntries(only, "location", server.links, server.labels)].map((entries) => entries.map((e) => [e.target?.pageId ?? null, e.text]));
+  };
+  assert.deepEqual(panel(), [[[MIRA, "Mira Vell"]], [[DOCKS, "The Docks"]], [[SALT, "Saltmere"]]]);
+  // An edit of the body that names none of them.
+  await s.saveBody({ baseRev: 1, saveId: randomUUID(), doc: doc("Bring rope.") as never, newLinks: {} });
+  await tick();
+  assert.equal(reads, 2, "the page is read again");
+  assert.deepEqual(panel(), [[], [[DOCKS, "The Docks"]], []], "while that read is out, the panel draws neither entry");
+  assert.equal(pagesTitles(s, { fields: { giver: [{ link: W }], location: [{ link: N }] } }, null), null, "and the copy keeps neither name");
+  const held = JSON.stringify([s.snapshot().server?.fields, s.snapshot().server?.values]);
+  assert.ok(!held.includes("Mira Vell") && !held.includes("Saltmere"), held);
+  answerRead(stored);
+  await tick();
+  assert.deepEqual(panel(), [[], [[DOCKS, "The Docks"]], []]);
+  assert.deepEqual(s.snapshot().server?.fields, stored.fields);
+  await tick();
+  assert.equal(reads, 2, "and that read asks for no other");
+});

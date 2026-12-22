@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { pageWideFields, type LinkTarget, type Page } from "#shared/pages.ts";
+import { pageWideFields, type LinkMap, type LinkTarget, type Page } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
 import { initialPage, labeled, labeledFields, nextToSend, pagesEntries, reducePage, requestOf, storedLabel, TITLE, unsentDrafts, unsentProperties, type PageState } from "./pageState.ts";
 import { PAGE_WORDS, pageRefusal } from "./pageWords.ts";
@@ -263,6 +263,96 @@ test("a body save's answer gives the pages fields kept the labels it came with, 
   // An answer with no labels leaves the map, the labels and the fields as they were.
   const without = answer(state, { bodySaved: { body: { type: "doc", content: [] }, bodyRev: 1 }, links: {} });
   assert.deepEqual([without.server?.links, without.server?.labels, without.server?.fields, without.server?.values], [links, read.labels, read.fields, read.values]);
+});
+
+test("a body save's answer whose labels and map both lack a pages field entry's handle drops the entry another DM took away, page-wide or only the DMs', so the panel neither draws nor copies its name, and reads the page again (M4C3-ASTRA-15)", () => {
+  const [mira, salt, docks] = ["33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444", "55555555-5555-4555-8555-555555555555"];
+  const target = (pageId: string, title: string, part: string): LinkTarget => ({ pageId, title, type: part === "giver" ? "person" : "place", status: null, part, cover: null });
+  const links = { w: target(mira, "Mira Vell", "giver"), n: target(salt, "Saltmere", "location"), p: target(docks, "The Docks", "location") };
+  // A quest whose page-wide Quest giver is Mira Vell and whose Location is the Docks for the party and Saltmere for
+  // the DMs, as round 5's test has it.
+  const read = {
+    ...PAGE,
+    type: "quest",
+    fields: { giver: [{ link: "w", text: "Mira Vell" }], location: [{ link: "n", text: "Saltmere" }], other_names: ["The Lamp"] },
+    values: { alias: null, fields: { location: [{ link: "p", text: "The Docks" }] }, parts: [{ part: "location", audience: "dms", readers: [] }], linkedFrom: 0 },
+    links,
+    labels: { w: "Mira Vell", n: "Saltmere", p: "The Docks" },
+  } as unknown as Page;
+  let state = reducePage(initialPage({ role: "dm", archived: false }), { type: "sending", id: 1 });
+  state = reducePage(state, { type: "answer", id: 1, outcome: { page: read } });
+  state = reducePage(state, { type: "saveBody", req: { baseRev: 0, saveId: "a", doc: { type: "doc", content: [] } as never, newLinks: {} }, ask: 1 });
+  const drawn = (s: PageState) => {
+    const page = s.server!;
+    const wide = pageWideFields(page);
+    return [pagesEntries(wide.giver, "giver", page.links, page.labels), pagesEntries(wide.location, "location", page.links, page.labels), pagesEntries(page.fields.location, "location", page.links, page.labels)].map((entries) => entries.map((e) => [e.target?.pageId ?? null, e.text]));
+  };
+  const saved = { body: { type: "doc", content: [] }, bodyRev: 1 };
+  // Another DM hid each page's name, then took Mira out of the Quest giver and Saltmere out of the Location only the
+  // DMs read, which deleted their rows. Neither moved the quest's revision, so this screen's save of its body went
+  // through, and its answer names the Docks alone.
+  const after = answer(state, { bodySaved: saved, links: { p: links.p }, labels: { p: "The Wharf" } });
+  assert.deepEqual(after.server?.fields, { other_names: ["The Lamp"] }, "a field whose every entry went goes, as the server stores none");
+  assert.deepEqual(after.server?.values?.fields, { location: [{ link: "p", text: "The Wharf" }] });
+  assert.deepEqual(drawn(after), [[], [[docks, "The Wharf"]], []]);
+  const held = JSON.stringify([after.server?.fields, after.server?.values]);
+  assert.ok(!held.includes("Mira Vell") && !held.includes("Saltmere"), held);
+  assert.deepEqual(after.queue.map((o) => o.kind), ["read"], "the page is read again");
+  // That read shows the fields as stored, the Docks now the Location the DMs read too, and asks for no other.
+  const stored = { ...read, fields: { location: [{ link: "p", text: "The Wharf" }], other_names: ["The Lamp"] }, values: { alias: null, fields: {}, parts: [], linkedFrom: 0 }, links: { p: links.p }, labels: { p: "The Wharf" } } as unknown as Page;
+  const shown = answer(after, { page: stored });
+  assert.deepEqual([shown.queue, shown.server?.fields], [[], stored.fields]);
+  // The page-wide value's entry, in `values.fields`, goes the same way, while each the answer names stays, relabeled.
+  const wide = answer(state, { bodySaved: saved, links: { w: links.w, n: links.n }, labels: { w: "The Harbormaster", n: "The Salt Cellar" } });
+  assert.deepEqual(wide.server?.fields, { giver: [{ link: "w", text: "The Harbormaster" }], location: [{ link: "n", text: "The Salt Cellar" }], other_names: ["The Lamp"] });
+  assert.deepEqual(wide.server?.values?.fields, {});
+  assert.deepEqual(wide.server?.values?.parts, read.values?.parts);
+  assert.deepEqual(drawn(wide), [[[mira, "The Harbormaster"]], [], [[salt, "The Salt Cellar"]]]);
+  assert.ok(!JSON.stringify(wide.server?.values).includes("The Docks"));
+  assert.deepEqual(wide.queue.map((o) => o.kind), ["read"]);
+  // An answer that names every entry asks for nothing, and keeps the fields' objects where no label differs.
+  const all = answer(state, { bodySaved: saved, links, labels: read.labels! });
+  assert.deepEqual([all.queue, all.server?.fields, all.server?.values], [[], read.fields, read.values]);
+  // Nor does an answer with no labels, which says nothing of the rows.
+  const bare = answer(state, { bodySaved: saved, links: {} });
+  assert.deepEqual([bare.queue, bare.server?.fields, bare.server?.values], [[], read.fields, read.values]);
+});
+
+test("a read or a properties answer whose labels lack an entry's handle keeps the entry and asks for no other read, and a body save's keeps one the map names, so a row with no label never reads the page without end (M4C3-ASTRA-15)", () => {
+  const wardens = "66666666-6666-4666-8666-666666666666";
+  // A person's Factions: the Tide Wardens through a row with no label, which the schema allows, its page readable, the
+  // Gray Hand through another, its page in the trash, so the map leaves it out, and the Salt Guild through a labeled row.
+  const live = { u: { pageId: wardens, title: "The Tide Wardens", type: "faction", status: null, part: "factions", cover: null } } as LinkMap;
+  const factions = [
+    { link: "u", text: "The Tide Wardens" },
+    { link: "v", text: "The Gray Hand" },
+    { link: "s", text: "The Salt Guild" },
+  ];
+  const read = { ...PAGE, fields: { factions }, links: live, labels: { s: "The Salt Guild" } } as unknown as Page;
+  let state = reducePage(initialPage({ role: "dm", archived: false }), { type: "sending", id: 1 });
+  state = reducePage(state, { type: "answer", id: 1, outcome: { page: read } });
+  const again = answer(reducePage(state, { type: "read" }), { page: { ...read, labels: {} } });
+  assert.deepEqual([again.queue, again.server?.fields], [[], read.fields], "a read keeps every entry it brings and asks for no other");
+  const properties = { id: PAGE.id, type: PAGE.type, title: PAGE.title, fields: { factions }, updatedAt: "" };
+  const written = answer(reducePage(state, { type: "sendProps", input: { title: "Mira Vell" }, ask: 1 }), { properties, links: live, labels: {} });
+  assert.deepEqual([written.queue, written.server?.fields], [[], read.fields], "so does a properties answer");
+  // One with no labels keeps the labels the page holds, which never named the entry its write just added, and drops
+  // nothing by them.
+  const ash = { link: "x", text: "The Ash Court" };
+  const added = answer(reducePage(state, { type: "sendProps", input: { title: "Mira Vell" }, ask: 1 }), { properties: { ...properties, fields: { factions: [...factions, ash] } }, links: live });
+  assert.deepEqual([added.queue, added.server?.fields.factions], [[], [...factions, ash]]);
+  state = reducePage(state, { type: "saveBody", req: { baseRev: 0, saveId: "a", doc: { type: "doc", content: [] } as never, newLinks: {} }, ask: 1 });
+  const bare = answer(state, { bodySaved: { body: { type: "doc", content: [] }, bodyRev: 1 }, links: {} });
+  assert.deepEqual([bare.queue, bare.server?.fields], [[], read.fields], "nor does a body save's answer with none");
+  // Another DM took the Salt Guild away. A body save's answer drops it and the Gray Hand, whose row its labels and map
+  // both lack, and keeps the Tide Wardens, which the map names, so the list shrinks.
+  const saved = answer(state, { bodySaved: { body: { type: "doc", content: [] }, bodyRev: 1 }, links: live, labels: {} });
+  assert.deepEqual(saved.server?.fields, { factions: [{ link: "u", text: "The Tide Wardens" }] });
+  assert.deepEqual(saved.queue.map((o) => o.kind), ["read"]);
+  // The read brings the Gray Hand back, and asks for no other.
+  const stored = { ...read, fields: { factions: factions.slice(0, 2) }, labels: {} } as unknown as Page;
+  const shown = answer(saved, { page: stored });
+  assert.deepEqual([shown.queue, shown.server?.fields], [[], stored.fields]);
 });
 
 test("an entry's stored text is its handle's label before the text it holds, and its target only the map's entry of its own field", () => {

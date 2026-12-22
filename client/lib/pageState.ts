@@ -1080,8 +1080,15 @@ function answered(state: PageState, op: Op, outcome: Outcome): PageState {
     // `withServer()` gives the fields kept those labels too, and a pages field's entry never copies a name from before
     // the hide beside the new map (M4C3-SOL-07).
     const { body, bodyRev } = outcome.bodySaved;
-    const mapped = outcome.labels === undefined ? {} : { links: outcome.links, labels: outcome.labels };
-    return withServer(next, { ...next.server, bodyRev, body, ...mapped }, false);
+    if (outcome.labels === undefined) return withServer(next, { ...next.server, bodyRev, body }, false);
+    // Another writer may have taken a pages field's entry away since the page was read, which deleted its row and moved
+    // no revision, so no label renews its text. It goes from the fields kept, where neither the panel nor a copy finds
+    // it, until the read queued here shows the fields as stored (M4C3-ASTRA-15). Only this answer brings labels without
+    // the fields they go with: a read's and a properties answer's fields are their own, so an entry whose row holds no
+    // label never sends one read after another.
+    const kept = withoutGone(next.server, outcome.labels, outcome.links);
+    const saved = withServer(next, { ...kept, bodyRev, body, links: outcome.links, labels: outcome.labels }, false);
+    return kept === next.server ? saved : reducePage(saved, { type: "read" });
   }
   if (state.server === null) return state;
   // A name being added closes once a names write that carried it is stored, though edits made since still wait.
@@ -1129,6 +1136,43 @@ function withLabels(page: Page): Page {
   const wide = page.values === undefined ? undefined : labeledFields(page.values.fields, labels);
   if (body === page.body && fields === page.fields && wide === page.values?.fields) return page;
   return { ...page, body, fields, ...(page.values === undefined || wide === undefined ? {} : { values: { ...page.values, fields: wide } }) };
+}
+
+/**
+ * `page` without each pages field entry, in `fields` and in
+ * `values.fields`, whose handle a body save's answer names in neither its
+ * labels nor its link map, and with no field whose every entry went, as
+ * the server stores none, the same object when none went. A writer's
+ * labels hold every row of the page that has a label, and every field
+ * write and the label run give each entry's row one, so the entry's row
+ * is gone. The map is asked too because the schema does not hold a field
+ * row to a label: a row with none whose target the writer reads outside
+ * the trash still stands. One with none and a dead target goes until the
+ * read that follows brings it back.
+ */
+function withoutGone(page: Page, labels: Readonly<Record<string, string>>, links: LinkMap): Page {
+  const held = (handle: string) => Object.hasOwn(labels, handle) || Object.hasOwn(links, handle);
+  const fields = entriesHeld(page.fields, held);
+  const wide = page.values === undefined ? undefined : entriesHeld(page.values.fields, held);
+  if (fields === page.fields && wide === page.values?.fields) return page;
+  return { ...page, fields, ...(page.values === undefined || wide === undefined ? {} : { values: { ...page.values, fields: wide } }) };
+}
+
+/** `fields` with only the pages field entries whose handle `held` keeps, the same object when it keeps them all. */
+function entriesHeld(fields: Record<string, FieldValue>, held: (handle: string) => boolean): Record<string, FieldValue> {
+  let out: Record<string, FieldValue> | null = null;
+  for (const [key, value] of Object.entries(fields)) {
+    if (!Array.isArray(value)) continue;
+    const kept = value.filter((entry: unknown) => {
+      const link = typeof entry === "object" && entry !== null ? (entry as { link?: unknown }).link : undefined;
+      return typeof link !== "string" || held(link);
+    });
+    if (kept.length === value.length) continue;
+    out ??= { ...fields };
+    if (kept.length === 0) delete out[key];
+    else out[key] = kept as FieldValue;
+  }
+  return out ?? fields;
 }
 
 /**

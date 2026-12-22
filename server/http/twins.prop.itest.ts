@@ -273,6 +273,14 @@ describe("every catalog route answers alike in twins apart only in rows the view
           },
         });
         if (before !== null) assert.deepStrictEqual(await rowsOf(a, c), before, "a preview changed nothing");
+        // A writer's screen drops a pages field's entry whose handle a body save's labels and link map both lack, as one
+        // another writer took away, so every route, a field's write, an alias's rewrite, Change type and Duplicate among
+        // them, leaves each attached row of a field holding a label, and an entry whose page is in the trash stays
+        // (M4C3-ASTRA-15).
+        for (const [which, t] of [["twin A", a], ["twin B", b]] as const) {
+          const { rows } = await t.owner.query("select source_page_id, id, source_part from page_links where campaign_id = any($1) and source_part <> 'body' and detached_at is null and label is null", [[c.campaign, c.other]]);
+          assert.deepStrictEqual(rows, [], `${which}: every attached row of a pages field holds a label`);
+        }
         // With no session the run calls each route over a few pages, so fewer steps take a change between them.
         assert.ok(changes >= (name === "none" ? 4 : 30), `rows the viewer cannot read changed between steps (${changes})`);
         outcomes.set(`${name} ${run}`, r.outcomes);
