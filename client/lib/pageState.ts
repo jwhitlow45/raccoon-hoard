@@ -1,5 +1,6 @@
 import type { Role } from "#shared/campaigns.ts";
-import { cleanTitle, fieldValue, pageTitleProblem, pageWideFields, textFieldProblem, type FieldValue, type LinkMap, type LinkTarget, type Page, type PageAudience, type PageCover, type PageProperties, type PropertiesInput } from "#shared/pages.ts";
+import { splitDocument } from "#shared/editor/secrets.ts";
+import { cleanTitle, fieldValue, pageTitleProblem, pageWideFields, textFieldProblem, type FieldValue, type LinkMap, type LinkTarget, type Page, type PageAudience, type PageCover, type PageProperties, type PageSecret, type PropertiesInput } from "#shared/pages.ts";
 import { fieldOf, OTHER_NAMES, type PageType } from "#shared/pageTypes.ts";
 import { wellFormed } from "#shared/wellFormed.ts";
 import { ApiError } from "./api.ts";
@@ -1097,14 +1098,15 @@ function answered(state: PageState, op: Op, outcome: Outcome): PageState {
     // `withServer()` gives the fields kept those labels too, and a pages field's entry never copies a name from before
     // the hide beside the new map (M4C3-SOL-07).
     const { body, bodyRev } = outcome.bodySaved;
-    if (outcome.labels === undefined) return withServer(next, { ...next.server, bodyRev, body }, false);
+    const secrets = op.kind === "body" ? savedSecrets(next.server, op.req) : next.server.secrets;
+    if (outcome.labels === undefined) return withServer(next, { ...next.server, bodyRev, body, secrets }, false);
     // Another writer may have taken a pages field's entry away since the page was read, which deleted its row and moved
     // no revision, so no label renews its text. It goes from the fields kept, where neither the panel nor a copy finds
     // it, until the read queued here shows the fields as stored (M4C3-ASTRA-15). Only this answer brings labels without
     // the fields they go with: a read's and a properties answer's fields are their own, so an entry whose row holds no
     // label never sends one read after another.
     const kept = withoutGone(next.server, outcome.labels, outcome.links);
-    const saved = withServer(next, { ...kept, bodyRev, body, links: outcome.links, labels: outcome.labels }, false);
+    const saved = withServer(next, { ...kept, bodyRev, body, secrets, links: outcome.links, labels: outcome.labels }, false);
     return kept === next.server ? saved : reducePage(saved, { type: "read" });
   }
   if (state.server === null) return state;
@@ -1133,6 +1135,30 @@ function answered(state: PageState, op: Op, outcome: Outcome): PageState {
   if (op.kind === "names") next = { ...next, namesError: null };
   if (op.kind === "type") next = { ...next, typeError: null, notice: null };
   return next;
+}
+
+/**
+ * The page's secrets once a body save of `req` is stored
+ * (docs/design/m4-audiences.md, section 5.9), as the next read would give
+ * them, so **Reveal…** and the chips under the title count a secret the DM
+ * just made or deleted without waiting for a read (B4-FABLE-1). A secret
+ * the document holds that the page did not is new, which only the DMs read
+ * until it is revealed, and one the save deleted goes. Every other keeps
+ * what the last read said of it, its audience above all, and a stored
+ * secret the document left out stays, as the server keeps it. The same
+ * array when none came or went.
+ */
+export function savedSecrets(page: Pick<Page, "secrets" | "updatedAt">, req: Pick<SaveRequest, "doc" | "deleted">): PageSecret[] {
+  const stored = page.secrets ?? [];
+  const known = new Set(stored.map((s) => s.id));
+  const sent = splitDocument(req.doc).secrets;
+  const held = new Set(sent.map((s) => s.id));
+  const deleted = new Set((req.deleted ?? []).filter((id) => !held.has(id)));
+  const added = sent.filter((s) => !known.has(s.id));
+  if (added.length === 0 && !stored.some((s) => deleted.has(s.id))) return page.secrets;
+  // A new secret's time is the server's, which the save's answer does not carry. Nothing on a DM's screen reads it.
+  const made = added.map((s): PageSecret => ({ id: s.id, at: s.at, body: s.body, updatedAt: page.updatedAt, audience: "dms", readers: [] }));
+  return [...stored.filter((s) => !deleted.has(s.id)), ...made];
 }
 
 /**

@@ -3,7 +3,9 @@ import { test } from "node:test";
 import type { CampaignMember } from "#shared/campaigns.ts";
 import type { AudienceInput, HistoryChange, Page, PageAudience, RevealItem, TrueValuePart } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
+import type { SaveRequest } from "./autosave.ts";
 import { PageStore } from "./pageStore.ts";
+import { itemAudience, itemChips } from "./revealWords.ts";
 import { ItemReveals, itemKey, storeReveals, type RevealsDeps } from "./reveals.ts";
 
 /**
@@ -233,4 +235,79 @@ test("a reveal in the page's queue settles with its own refusal, the queue goes 
   await settled();
   assert.equal(trashed.changes.length, 0, "no reveal is sent for a page in the trash");
   assert.equal(trashed.out.length, 0);
+});
+
+test("a secret the DM just saved has its audience at once, only you, for Reveal… and the chips, one the save deleted goes, and one the document left out stays (B4-FABLE-1)", async () => {
+  const [x, y] = ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"];
+  const block = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
+  const secretNode = (id: string, text: string) => ({ type: "secret", attrs: { id }, content: [block(text)] });
+  const sent: SaveRequest[] = [];
+  // Whether the save's answer carries its labels, as every answer of this server's does, or none, as an older one's.
+  let labeled = true;
+  const store = new PageStore(
+    { role: "dm", archived: false },
+    {
+      transport: {
+        // A secret the party reads already, from the read the page opened with.
+        read: () =>
+          Promise.resolve({
+            id: "8f8a3c1e-2b4d-4e6f-9a0b-1c2d3e4f5a6b",
+            type: "place",
+            title: "Saltmere",
+            audience: { kind: "party", readers: [] },
+            fields: {},
+            body: { type: "doc", content: [block("Docks."), secretNode(x, "Old.")] },
+            bodyRev: 1,
+            links: {},
+            labels: {},
+            updatedAt: "",
+            canEdit: true,
+            trashed: false,
+            trash: null,
+            images: [],
+            cover: null,
+            secrets: [{ id: x, at: 1, body: { type: "doc", content: [block("Old.")] }, updatedAt: "", audience: "party", readers: [] }],
+          } satisfies Page),
+        write: () => Promise.reject(new Error("not asked")),
+        retype: () => Promise.reject(new Error("not asked")),
+        saveBody: (req) => {
+          sent.push(req);
+          return Promise.resolve({ bodyRev: req.baseRev + 1, links: {}, ...(labeled ? { labels: {} } : {}) });
+        },
+      },
+      generation: () => 0,
+      schedule: () => () => undefined,
+      signedOut: () => undefined,
+      retry: () => undefined,
+    },
+  );
+  await settled();
+  const server = () => store.snapshot().server!;
+  const save = async (content: unknown[], deleted?: string[]) => {
+    await store.saveBody({ baseRev: server().bodyRev!, saveId: `s${sent.length}`, doc: { type: "doc", content } as SaveRequest["doc"], newLinks: {}, ...(deleted === undefined ? {} : { deleted }) });
+    await settled();
+  };
+
+  // Add a secret, and the save is stored: no read went, and the new secret is the DMs' with no readers.
+  await save([block("Docks."), secretNode(x, "Old."), secretNode(y, "New.")]);
+  assert.deepEqual(itemAudience(server(), { kind: "secret", id: y }), { kind: "dms", readers: [] });
+  assert.deepEqual(itemAudience(server(), { kind: "secret", id: x }), { kind: "party", readers: [] }, "a secret the page held keeps what the last read said");
+  assert.deepEqual(itemChips(server()).map((c) => c.words), ["1 secret only you see", "1 secret the party sees"]);
+  // A save of text alone leaves the secrets as they were, the same array.
+  const before = server().secrets;
+  await save([block("Docks at dawn."), secretNode(x, "Old."), secretNode(y, "New.")]);
+  assert.equal(server().secrets, before);
+  // Delete secret: the save names it, and it goes from the chips and from Reveal….
+  await save([block("Docks at dawn."), secretNode(y, "New.")], [x]);
+  assert.equal(itemAudience(server(), { kind: "secret", id: x }), null);
+  assert.deepEqual(itemChips(server()).map((c) => c.words), ["1 secret only you see"]);
+  // A stored secret the document leaves out without deleting it stays, as the server keeps it.
+  await save([block("Docks at dawn.")]);
+  assert.deepEqual(itemAudience(server(), { kind: "secret", id: y }), { kind: "dms", readers: [] });
+  // An answer with no labels, which sets the body alone, gives a new secret its audience all the same.
+  labeled = false;
+  const z = "00000000-0000-4000-8000-000000000003";
+  await save([block("Docks at dawn."), secretNode(z, "Newer.")]);
+  assert.deepEqual(itemAudience(server(), { kind: "secret", id: z }), { kind: "dms", readers: [] });
+  assert.equal(sent.length, 5);
 });

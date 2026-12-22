@@ -309,6 +309,45 @@ describe("revealing and hiding again", () => {
   }
 });
 
+describe("a secret the DM just made", () => {
+  for (const size of [PHONE, LAPTOP]) {
+    test(`offers Reveal… once it is saved, with no read of the page between, and the chips count it (B4-FABLE-1), at ${size.width} px`, async () => {
+      const w = await world(size);
+      const dm = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
+      try {
+        await editorReady(dm.page);
+        // The save's answer alone gives the new secret its audience: no read of the page goes from here to the picker.
+        const pagePath = `/api/campaigns/${w.id}/pages/${w.mira.id}`;
+        let reads = 0;
+        dm.page.on("request", (request) => {
+          if (request.method() === "GET" && new URL(request.url()).pathname === pagePath) reads += 1;
+        });
+        await press(size, dm.page.getByRole("button", { name: SECRET_WORDS.addSecret, exact: true }));
+        await dm.page.keyboard.type("The lamps are signals.");
+        const made = dm.page.getByRole("group", { name: "Secret: Only you" }).filter({ hasText: "The lamps are signals." });
+        await made.waitFor();
+        await waitFor("Saved", async () => (await status(dm.page)).startsWith("Saved") || null, 20_000);
+        await dm.page.getByText("2 secrets only you see", { exact: true }).first().waitFor();
+        await press(size, made.getByRole("button", { name: SECRET_WORDS.menu, exact: true }));
+        await press(size, made.getByRole("button", { name: SECRET_WORDS.reveal, exact: true }));
+        const picker = pickerOf(dm.page);
+        await picker.getByRole("heading", { name: "Reveal this secret" }).waitFor();
+        assert.equal(reads, 0, "no read of the page went before Reveal… showed");
+        await pickBree(size, picker);
+        await layoutOk(dm.page, size, "new-secret-picker", { fullPage: false });
+        await press(size, picker.getByRole("button", { name: REVEAL_WORDS.revealNow, exact: true }));
+        await picker.waitFor({ state: "hidden" });
+        await dm.page.getByRole("group", { name: `Secret: Shared with ${LONG_NAME}` }).filter({ hasText: "The lamps are signals." }).waitFor();
+        const { rows } = await db.query<{ audience: string }>("select audience from page_secrets where page_id = $1 and body::text like '%The lamps are signals.%'", [w.mira.id]);
+        assert.deepEqual(rows, [{ audience: "chosen" }]);
+        await layoutOk(dm.page, size, "new-secret-revealed");
+      } finally {
+        await done(dm.context);
+      }
+    });
+  }
+});
+
 /** Each top-level block's place under the body's top, and its height, in CSS pixels. */
 /** The line over a page's text when the editor's code could not load (client/pages/PageView.tsx). */
 const EDITOR_FAILED = "The editor couldn't load, so this page shows read only. Reload to edit it.";
