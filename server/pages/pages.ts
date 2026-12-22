@@ -649,7 +649,10 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
   // A title written while an alias stands, or set with one, is the real name, a value only the DMs read that the page
   // counts, so it grows the page as a field does and is never only hiding (M4C3-SOL-02).
   const trueTitle: TrueWrite[] = input.title !== undefined && input.alias !== null && (typeof input.alias === "string" || names?.realName != null) ? [{ key: "title", value: input.title, keys: nameKeys(input.title) }] : [];
-  const sized = [...growing, ...trueTitle];
+  // A true Other names list a write deletes only frees its bytes, which the estimate takes off, as a field's deleted
+  // value's are (M4C4-ASTRA-11). Only a list written stays left out, since that write hides names.
+  const freed = truer.filter((t) => t.key === OTHER_NAMES && t.value === null);
+  const sized = [...growing, ...trueTitle, ...freed];
   // Who read the values the write deletes, read before they go, so their page time moves and no one else's does.
   const stamps = await valueDeletionStamps(tx, actor.campaign, page.id, truer.filter((t) => t.value === null).map((t) => t.key));
   if ((changes.length > 0 || sized.length > 0 || narrowPages.length > 0 || stamps !== null) && !(await deps.disk.free()) && (await bytesAfter(tx, actor.campaign, page, [...changes, ...narrowPages], sized, stamps)) > page.textBytes) {

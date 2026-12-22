@@ -695,6 +695,25 @@ describe("a deleted secret's readers", () => {
     assert.deepEqual(await stored(t.page), named);
   });
 
+  test("under the free-disk floor, removing a true Other names list that frees more than its stamps add is stored, its bytes taken off the estimate, and writing one is stored as a hide (M4C4-ASTRA-11)", async () => {
+    const t = await table();
+    const names = Array.from({ length: 10 }, (_, i) => `Old name ${i} of the harbormaster, long gone and kept for the DMs alone`);
+    const set = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { trueValues: { other_names: names }, trueNamesBase: [] });
+    assert.equal(set.statusCode, 200, set.body);
+    await revealed(t.dm, t.campaign, t.page, chosen({ kind: "field", key: "other_names" }, t.bree));
+    const bytes = async () => (await owner.query<{ text_bytes: number }>("select text_bytes from pages where id = $1", [t.page])).rows[0]!.text_bytes;
+    const list = (await owner.query<{ n: number }>("select octet_length(value::text) as n from page_true_values where page_id = $1 and part = 'other_names'", [t.page])).rows[0]!.n;
+    assert.ok(list > 2 * 64, "the list holds more than its two stamps count");
+    const before = await bytes();
+    const unnamed = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { trueValues: { other_names: null }, trueNamesBase: names }, lowDisk);
+    assert.equal(unnamed.statusCode, 200, unnamed.body);
+    assert.equal(await bytes(), before - list + 2 * 64, "the page shrinks by the list, less the DMs' and Bree's stamps");
+    assert.equal((await owner.query("select 1 from page_true_values where page_id = $1 and part = 'other_names'", [t.page])).rowCount, 0);
+    // Writing a list hides names, which is never refused for the page's own bytes (OPUS-32), the free disk included.
+    const hidden = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { trueValues: { other_names: names }, trueNamesBase: [] }, lowDisk);
+    assert.equal(hidden.statusCode, 200, hidden.body);
+  });
+
   test("a save's answer names the stored secrets its document left out, and only those", async () => {
     const t = await table();
     const other = await insertSecret(owner, { campaign: t.campaign, page: t.page, at: 0 });
