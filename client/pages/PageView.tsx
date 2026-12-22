@@ -1,7 +1,7 @@
 import { Component, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import type { Role } from "#shared/campaigns.ts";
 import type { PageImage } from "#shared/images.ts";
-import { keptFields, pageTitle, type LinkMap, type Page, type PageSecret, type RevealItem } from "#shared/pages.ts";
+import { keptFields, pageTitle, type HistoryChange, type LinkMap, type Page, type PageSecret, type RevealItem } from "#shared/pages.ts";
 import { PAGE_TYPE_KEYS, PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
 import { Button } from "../components/Button.tsx";
 import { CampaignLoadingColumn } from "../components/CampaignHome.tsx";
@@ -35,6 +35,7 @@ import { accountId, sessionGeneration, signedOut } from "../lib/session.ts";
 import { editable, shownPage, textOf, TITLE, typeChanging, type PageState } from "../lib/pageState.ts";
 import { closeNow, usePageStore, type PageStore } from "../lib/pageStore.ts";
 import { settleWrites } from "../lib/reveals.ts";
+import { everShared } from "../lib/revealWords.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
 import { changeTypeWords, markOf, PAGE_WORDS, pageRefusal, statusWords } from "../lib/pageWords.ts";
 import { duplicate, DUPLICATING, useAdded, useCopying } from "../lib/duplicating.ts";
@@ -160,7 +161,8 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   const { sharing, state: shared } = useSharing({ campaignId, page, store, session, moved: retry, settle });
   // A DM who writes the page reveals its secrets, its real name and its values and hides them again, each through the
   // page's own picker (docs/design/m4-audiences.md, section 5.12).
-  const reveals = useItemReveals({ campaignId, page, store, session, moved: retry, settle });
+  // Each item's change is a row of the page's history too, which says whether a value removed takes a reveal history with it (B4-FABLE-4).
+  const reveals = useItemReveals({ campaignId, page, store, session, moved: retry, settle, changed: () => void sharing?.readHistory() });
   const [picking, setPicking] = useState(false);
   const revealing = reveals !== null && !archived && !preview ? reveals : null;
   const openReveal = (item: RevealItem) => {
@@ -389,6 +391,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
             copy={() => void copy()}
             copying={copying}
             copyError={copyError}
+            history={shared?.history ?? null}
             addCover={
               covers !== null && page.cover === null
                 ? {
@@ -580,12 +583,43 @@ function TrashedLine({ words, restore, busy }: { words: string; restore: (() => 
  * (D-261202-33). The page's screen makes the copy (`copy`), and while it
  * does the menu's buttons do nothing.
  */
-function PageActions({ page, store, state, session, campaignId, moved, changed, previewAs, copy, copying, copyError, addCover }: { page: Page; store: PageStore; state: PageState; session: ScreenSession; campaignId: string; moved: () => void; changed: () => void; previewAs: ReactNode; copy: () => void; copying: boolean; copyError: string | null; addCover: { online: boolean; busy: boolean; open: () => void } | null }) {
+function PageActions({
+  page,
+  store,
+  state,
+  session,
+  campaignId,
+  moved,
+  changed,
+  previewAs,
+  copy,
+  copying,
+  copyError,
+  addCover,
+  history,
+}: {
+  page: Page;
+  store: PageStore;
+  state: PageState;
+  session: ScreenSession;
+  campaignId: string;
+  moved: () => void;
+  changed: () => void;
+  previewAs: ReactNode;
+  copy: () => void;
+  copying: boolean;
+  copyError: string | null;
+  addCover: { online: boolean; busy: boolean; open: () => void } | null;
+  /** The page's history as the DM last read it, which says whether a value Change type drops was ever shared. */
+  history: readonly HistoryChange[] | null;
+}) {
   const [to, setTo] = useState<PageType | null>(null);
   const [coverOffline, setCoverOffline] = useState(false);
   const busy = typeChanging(state);
   const error = state.typeError;
+  // A DM's `fields` hold each value only some read, so a dropped key drops that value, and its reveal history goes with it (B4-FABLE-4).
   const dropped = to === null ? [] : keptFields(page.type, to, page.fields).dropped;
+  const sharedDropped = (page.values?.parts ?? []).filter((p) => p.part !== "title" && dropped.includes(p.part) && everShared(p, history)).map((p) => p.part);
   const change = async (type: PageType) => {
     if (busy) return;
     if (await store.changeType(type)) {
@@ -642,7 +676,7 @@ function PageActions({ page, store, state, session, campaignId, moved, changed, 
               </option>
             ))}
           </select>
-          {to !== null && dropped.length > 0 && <p style={{ margin: 0, lineHeight: leading.body, overflowWrap: "anywhere" }}>{changeTypeWords(page.title, to, dropped, page.type)}</p>}
+          {to !== null && dropped.length > 0 && <p style={{ margin: 0, lineHeight: leading.body, overflowWrap: "anywhere" }}>{changeTypeWords(page.title, to, dropped, page.type, sharedDropped)}</p>}
           {error !== null && (
             <p role="status" style={{ margin: 0, color: color.dangerText, lineHeight: leading.body }}>
               {error}

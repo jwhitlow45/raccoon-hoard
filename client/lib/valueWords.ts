@@ -15,6 +15,8 @@ export const valueWords = {
   addValue: "Add a value only you see",
   onlyYou: "Only you",
   remove: "Remove",
+  /** The step before a value that was ever shared is removed, as a secret's deletion says it (B4-FABLE-4). */
+  removeValueStep: "Remove this value? Its reveal history goes with it.",
   aliasTooLong: "This name is too long for a page that mentions it. Try a shorter name.",
   noRoomForLinks: (title: string) => `There isn't room to change the links to ${title}. Free some space, then try again.`,
   /** A hide while another runs in the campaign, which answers at once rather than wait (M4C3-ASTRA-03). */

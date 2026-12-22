@@ -32,6 +32,12 @@ test("Change type names the fields it removes in the type's own order", () => {
   assert.equal(changeTypeWords("Saltmere", "item", ["status"], "place"), "Make Saltmere an Item? Status doesn't belong to an Item, so it's removed.");
   assert.equal(fieldGoneWords("Status", "place"), "Status isn't part of a Place any more, so your change to it wasn't saved.");
   assert.equal(changeTypeWords("Saltmere", "lore", ["status"], "place"), "Make Saltmere a Lore page? Status doesn't belong to a Lore page, so it's removed.");
+  // A value only some read that was ever shared takes its reveal history with it, as a secret's deletion says (B4-FABLE-4).
+  assert.equal(changeTypeWords("Mira", "place", ["status"], "person", ["status"]), "Make Mira a Place? Status doesn't belong to a Place, so it's removed. Its reveal history goes with it.");
+  assert.equal(changeTypeWords("Mira", "place", ["factions", "status"], "person", ["status", "factions"]), "Make Mira a Place? Status and Factions don't belong to a Place, so they're removed. Their reveal history goes with them.");
+  assert.equal(changeTypeWords("Mira", "place", ["factions", "location", "status"], "person", ["factions"]), "Make Mira a Place? Status, Location and Factions don't belong to a Place, so they're removed. The reveal history of Factions goes with it.");
+  assert.equal(changeTypeWords("Mira", "place", ["factions", "location", "status"], "person", ["location", "status"]), "Make Mira a Place? Status, Location and Factions don't belong to a Place, so they're removed. The reveal history of Status and Location goes with them.");
+  assert.equal(changeTypeWords("Mira", "place", ["status"], "person", ["location"]), "Make Mira a Place? Status doesn't belong to a Place, so it's removed.", "a value Change type keeps keeps its history");
   assert.equal(fieldGoneWords("Rarity", "lore"), "Rarity isn't part of a Lore page any more, so your change to it wasn't saved.");
 });
 

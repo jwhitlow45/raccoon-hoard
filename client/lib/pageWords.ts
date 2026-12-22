@@ -192,15 +192,32 @@ export function pageRefusal(err: unknown, opts: { change: boolean }): string {
   return commonWords(err);
 }
 
-/** "Make Saltmere a Place? Status and Factions don't belong to a Place, so they're removed." (section 5.3). */
-export function changeTypeWords(title: string, to: PageType, dropped: readonly string[], from: PageType): string {
+/**
+ * "Make Saltmere a Place? Status and Factions don't belong to a Place, so
+ * they're removed." (section 5.3). `shared` names the dropped fields whose
+ * value only some read was ever shared, whose reveal history goes with it,
+ * as a secret's deletion says (docs/design/m4-audiences.md, B4-FABLE-4):
+ * "Its reveal history goes with it." when it is every one dropped, else
+ * "The reveal history of Status goes with it."
+ */
+export function changeTypeWords(title: string, to: PageType, dropped: readonly string[], from: PageType, shared: readonly string[] = []): string {
   const noun = typeNoun(to);
   const order = PAGE_TYPES[from].fields.map((f) => f.key);
-  const names = [...dropped].sort((a, b) => order.indexOf(a) - order.indexOf(b)).map((key) => fieldOf(from, key)?.label ?? key);
-  const list = names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+  const labels = (keys: readonly string[]) => [...keys].sort((a, b) => order.indexOf(a) - order.indexOf(b)).map((key) => fieldOf(from, key)?.label ?? key);
+  const names = labels(dropped);
   const verb = names.length === 1 ? "doesn't" : "don't";
   const pronoun = names.length === 1 ? "it's" : "they're";
-  return `Make ${title} ${noun}? ${list} ${verb} belong to ${noun}, so ${pronoun} removed.`;
+  const step = `Make ${title} ${noun}? ${listWords(names)} ${verb} belong to ${noun}, so ${pronoun} removed.`;
+  const kept = labels(shared.filter((key) => dropped.includes(key)));
+  if (kept.length === 0) return step;
+  const goes = kept.length === 1 ? "goes with it." : "goes with them.";
+  if (kept.length === names.length) return `${step} ${kept.length === 1 ? "Its" : "Their"} reveal history ${goes}`;
+  return `${step} The reveal history of ${listWords(kept)} ${goes}`;
+}
+
+/** "Status", "Status and Location", "Status, Location and Factions". */
+function listWords(names: readonly string[]): string {
+  return names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 }
 
 /** "a Place", "an Item", and "a Lore page", since Lore names no one thing a page could be. */

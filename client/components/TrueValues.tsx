@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
-import { pageTitleProblem, type Audience, type FieldValue, type Page } from "#shared/pages.ts";
+import { pageTitleProblem, type Audience, type FieldValue, type HistoryChange, type Page, type PagesFieldEntry } from "#shared/pages.ts";
 import type { Field as TypeField } from "#shared/pageTypes.ts";
 import { fenceNow, stands } from "../lib/fence.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
@@ -8,7 +8,7 @@ import type { ScreenSession } from "../lib/pageSession.ts";
 import { signedOut } from "../lib/session.ts";
 import { color, leading, space } from "../lib/theme.ts";
 import { FieldDraft, storeWrites, TITLE_PART, TrueValues, type TrueValuesState } from "../lib/trueValues.ts";
-import { partWords } from "../lib/revealWords.ts";
+import { everShared, partWords } from "../lib/revealWords.ts";
 import { valueWords } from "../lib/valueWords.ts";
 import { Button } from "./Button.tsx";
 import { fieldStyle } from "./Field.tsx";
@@ -176,6 +176,7 @@ export function OnlyYouPages({
   state,
   store,
   links,
+  history = null,
 }: {
   field: Extract<TypeField, { kind: "pages" }>;
   page: Page;
@@ -183,14 +184,29 @@ export function OnlyYouPages({
   state: TrueValuesState | null;
   store: PageStore;
   links: { calls: LinkCalls; canCreate: boolean; audience: Audience };
+  /** The page's history as the DM last read it, which says whether the value was ever shared. */
+  history?: readonly HistoryChange[] | null;
 }) {
   const part = page.values?.parts.find((p) => p.part === field.key);
   const held = part !== undefined;
   const stored = held ? page.fields[field.key] : undefined;
   const [adding, setAdding] = useState(false);
+  // The last entry's removal removes the value, which asks first while it has a reveal history (B4-FABLE-4).
+  const [asking, setAsking] = useState<((go: boolean) => void) | null>(null);
   useEffect(() => {
     if (held) setAdding(false);
   }, [held]);
+  const write = (value: PagesFieldEntry[] | null): Promise<boolean> => {
+    if (values === null) return Promise.resolve(false);
+    if (value !== null || part === undefined || !everShared(part, history)) return values.setValue(field.key, value);
+    return new Promise((settle) =>
+      setAsking(() => (go: boolean) => {
+        setAsking(null);
+        if (go) void values.setValue(field.key, null).then(settle);
+        else settle(false);
+      }),
+    );
+  };
   const writes = values !== null && state !== null;
   if (!held && !(writes && adding)) {
     if (!writes) return null;
@@ -228,8 +244,9 @@ export function OnlyYouPages({
         id={id}
         adding={adding}
         setAdding={setAdding}
-        write={(value) => (values === null ? Promise.resolve(false) : values.setValue(field.key, value))}
+        write={write}
       />
+      {asking !== null && <RemoveStep name={named.label} go={asking} />}
       {error !== null && (
         <p role="status" style={{ ...line, color: color.dangerText }}>
           {error}
@@ -244,11 +261,26 @@ export function OnlyYouPages({
  * "Only you: Dead", with its control and **Remove** while they write the
  * page, or **Add a value only you see** while it has none.
  */
-export function OnlyYouValue({ field, page, values, state }: { field: TypeField; page: Page; values: TrueValues | null; state: TrueValuesState | null }) {
+export function OnlyYouValue({
+  field,
+  page,
+  values,
+  state,
+  history = null,
+}: {
+  field: TypeField;
+  page: Page;
+  values: TrueValues | null;
+  state: TrueValuesState | null;
+  /** The page's history as the DM last read it, which says whether the value was ever shared. */
+  history?: readonly HistoryChange[] | null;
+}) {
   const part = page.values?.parts.find((p) => p.part === field.key);
   const held = part !== undefined;
   const stored = held ? page.fields[field.key] : undefined;
   const [adding, setAdding] = useState(false);
+  // A value with a reveal history asks before it is removed, by **Remove** or by emptying its field (B4-FABLE-4).
+  const [removing, setRemoving] = useState(false);
   // The DM's typing stays through a read that lands meanwhile, the one after their own write included (M4C3-ASTRA-02).
   const [draft] = useState(() => new FieldDraft(asText(stored)));
   const [text, setShown] = useState(draft.text);
@@ -262,6 +294,7 @@ export function OnlyYouValue({ field, page, values, state }: { field: TypeField;
   }, [stored]);
   useEffect(() => {
     if (held) setAdding(false);
+    setRemoving(false);
   }, [held]);
   // A widening waits until the field shows what is stored (B4-FABLE-2).
   useEffect(() => values?.track(draft), [values, draft]);
@@ -289,11 +322,22 @@ export function OnlyYouValue({ field, page, values, state }: { field: TypeField;
     const settle = draft.sent();
     void values.setValue(field.key, value).then(settle);
   };
+  const remove = () => {
+    if (part !== undefined && everShared(part, history)) setRemoving(true);
+    else write(null);
+  };
+  // Cancel keeps the value, and the field shows it again, emptied as it may have been.
+  const keep = () => {
+    setRemoving(false);
+    draft.kept();
+    draft.stored(asText(stored));
+    setShown(draft.text);
+  };
   const send = (raw: string) => {
     const value = parsed(field, raw);
     if (value === undefined) return;
     if (value === null) {
-      if (held) write(null);
+      if (held) remove();
       else {
         draft.kept();
         setAdding(false);
@@ -355,16 +399,41 @@ export function OnlyYouValue({ field, page, values, state }: { field: TypeField;
           />
         )}
         {held && (
-          <Button disabled={state.busy} onClick={() => write(null)} aria-label={`${valueWords.remove} ${field.label}, ${whom}`}>
+          <Button disabled={state.busy} onClick={remove} aria-label={`${valueWords.remove} ${field.label}, ${whom}`}>
             {valueWords.remove}
           </Button>
         )}
       </div>
+      {removing && (
+        <RemoveStep
+          name={`${field.label}, ${whom}`}
+          go={(go) => {
+            if (!go) return keep();
+            setRemoving(false);
+            write(null);
+          }}
+        />
+      )}
       {error !== null && (
         <p role="status" style={{ ...line, color: color.dangerText }}>
           {error}
         </p>
       )}
+    </div>
+  );
+}
+
+/** The step before a value with a reveal history is removed: its words, **Remove** and **Cancel** (B4-FABLE-4). */
+function RemoveStep({ name, go }: { name: string; go: (go: boolean) => void }) {
+  return (
+    <div role="group" aria-label={`${valueWords.remove} ${name}`} style={column}>
+      <p style={line}>{valueWords.removeValueStep}</p>
+      <div style={row}>
+        <Button kind="danger" armed onClick={() => go(true)}>
+          {valueWords.remove}
+        </Button>
+        <Button onClick={() => go(false)}>{valueWords.cancel}</Button>
+      </div>
     </div>
   );
 }

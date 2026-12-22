@@ -499,6 +499,97 @@ describe("a list of Other names only the DM sees", () => {
   }
 });
 
+describe("removing a value that was shared", () => {
+  for (const size of [PHONE, LAPTOP]) {
+    test(`says its reveal history goes with it, in Remove's step and in Change type's, and a value never shared goes at once (B4-FABLE-4), at ${size.width} px`, async () => {
+      const w = await world(size);
+      // Status and a Location only the DMs read, each shown to the party and hidden again: only the DMs read them now, and
+      // each has a history.
+      const docks = await newPage(w.dm, w.id, "place", "Saltmere Docks");
+      await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/properties`, { trueValues: { location: [{ pageId: docks.id }] } }));
+      for (const key of ["status", "location"]) {
+        for (const audience of ["party", "dms"]) await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/audience`, { audience, item: { kind: "field", key } }));
+      }
+      const kestrel = await newPage(w.dm, w.id, "character", "Kestrel");
+      await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${kestrel.id}/properties`, { trueValues: { class: "Rogue 3", played_by: "Sam" } }));
+      const dm = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
+      try {
+        await editorReady(dm.page);
+        const panel = panelOf(dm.page);
+        // The page's history is read, which says Status was shared.
+        await panel.getByRole("list", { name: "History" }).waitFor();
+
+        await press(size, dm.page.getByRole("button", { name: "Page actions", exact: true }));
+        await dm.page.getByLabel("Change type", { exact: true }).selectOption("place");
+        await dm.page.getByText(/Status and Location don't belong to a Place, so they're removed\. Their reveal history goes with them\.$/).waitFor();
+        await layoutOk(dm.page, size, "change-type-history");
+        await dm.page.getByLabel("Change type", { exact: true }).selectOption("person");
+        await press(size, dm.page.getByRole("button", { name: "Page actions", exact: true }));
+
+        // None empties the value, which removes it, so it asks first too, and Cancel shows the value again.
+        const choice = panel.getByLabel("Status, only you", { exact: true });
+        await choice.selectOption("");
+        const step = panel.getByRole("group", { name: `${valueWords.remove} Status, only you` });
+        await step.getByText(valueWords.removeValueStep, { exact: true }).waitFor();
+        await press(size, step.getByRole("button", { name: valueWords.cancel, exact: true }));
+        await waitFor("Dead shown again", async () => (await choice.inputValue()) === "dead" || null);
+        await press(size, panel.getByRole("button", { name: `${valueWords.remove} Status, only you`, exact: true }));
+        await step.getByText(valueWords.removeValueStep, { exact: true }).waitFor();
+        await layoutOk(dm.page, size, "remove-value-step");
+        await press(size, step.getByRole("button", { name: valueWords.cancel, exact: true }));
+        await step.waitFor({ state: "hidden" });
+        assert.deepEqual((await audiences(w.mira.id)).find(([what]) => what === "status"), ["status", "dms"], "Cancel keeps it");
+        await press(size, panel.getByRole("button", { name: `${valueWords.remove} Status, only you`, exact: true }));
+        await press(size, step.getByRole("button", { name: valueWords.remove, exact: true }));
+        await waitFor("Status removed", async () => !(await audiences(w.mira.id)).some(([what]) => what === "status") || null);
+        // A pages field's last entry removed removes its value, which asks the same.
+        await press(size, panel.getByRole("button", { name: "Remove Saltmere Docks", exact: true }));
+        const pagesStep = panel.getByRole("group", { name: `${valueWords.remove} Location, only you` });
+        await pagesStep.getByText(valueWords.removeValueStep, { exact: true }).waitFor();
+        await press(size, pagesStep.getByRole("button", { name: valueWords.cancel, exact: true }));
+        await pagesStep.waitFor({ state: "hidden" });
+        assert.ok((await audiences(w.mira.id)).some(([what]) => what === "location"), "Cancel keeps it");
+        await press(size, panel.getByRole("button", { name: "Remove Saltmere Docks", exact: true }));
+        await press(size, pagesStep.getByRole("button", { name: valueWords.remove, exact: true }));
+        await waitFor("Location removed", async () => !(await audiences(w.mira.id)).some(([what]) => what === "location") || null);
+      } finally {
+        await done(dm.context);
+      }
+      // A value never shared has no history to lose, so Remove asks nothing. One shown and hidden again on this screen does.
+      const never = await open(size, `/c/${w.id}/pages/${kestrel.id}`, w.dm);
+      try {
+        await editorReady(never.page);
+        const panel = panelOf(never.page);
+        await panel.getByText("Not shared yet.", { exact: true }).waitFor();
+        await press(size, panel.getByRole("button", { name: `${valueWords.remove} Class and level, only you`, exact: true }));
+        await waitFor("Class removed", async () => !(await audiences(kestrel.id)).some(([what]) => what === "class") || null);
+        assert.equal(await panel.getByText(valueWords.removeValueStep, { exact: true }).count(), 0);
+
+        await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.reveal} Played by`, exact: true }));
+        const picker = pickerOf(never.page);
+        await press(size, picker.getByText("The party", { exact: true }));
+        await press(size, picker.getByRole("button", { name: REVEAL_WORDS.revealNow, exact: true }));
+        await picker.waitFor({ state: "hidden" });
+        // The hide's answer reads the page's history again, as the item's own picker does: two reads in all.
+        let histories = 0;
+        never.page.on("response", (response) => {
+          if (new URL(response.url()).pathname.endsWith(`/pages/${kestrel.id}/history`)) histories += 1;
+        });
+        await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.hideAgain}: Played by`, exact: true }));
+        await press(size, panel.getByRole("group", { name: `${REVEAL_WORDS.hideAgain}: Played by` }).getByRole("button", { name: REVEAL_WORDS.hideAgain, exact: true }));
+        await never.page.getByRole("status").filter({ hasText: "Hidden from the party." }).waitFor();
+        await waitFor("the page's history read again", async () => histories >= 2 || null);
+        await press(size, panel.getByRole("button", { name: `${valueWords.remove} Played by, only you`, exact: true }));
+        const step = panel.getByRole("group", { name: `${valueWords.remove} Played by, only you` });
+        await press(size, step.getByRole("button", { name: valueWords.remove, exact: true }));
+        await waitFor("Played by removed", async () => (await audiences(kestrel.id)).length === 0 || null);
+      } finally {
+        await done(never.context);
+      }
+    });
+  }
+});
+
 /** Each top-level block's place under the body's top, and its height, in CSS pixels. */
 /** The line over a page's text when the editor's code could not load (client/pages/PageView.tsx). */
 const EDITOR_FAILED = "The editor couldn't load, so this page shows read only. Reload to edit it.";

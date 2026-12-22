@@ -1,5 +1,5 @@
 import { PAGE_TYPES } from "#shared/pageTypes.ts";
-import type { AudienceIds, Page, PageAudience, RevealItem, SharedAudience, TrueValuePart } from "#shared/pages.ts";
+import { changeOf, type AudienceIds, type HistoryChange, type Page, type PageAudience, type RevealItem, type SharedAudience, type TrueValuePart } from "#shared/pages.ts";
 import { playersWords, type Names } from "./audienceWords.ts";
 import type { Audience as Look } from "./theme.ts";
 
@@ -85,6 +85,18 @@ export function partWords(part: Pick<TrueValuePart, "audience" | "readers">): st
   if (part.audience === "dms") return "only you";
   if (part.audience === "party") return "the party sees it";
   return `shared with ${playersWords(part.readers.map((r) => r.displayName))}`;
+}
+
+/**
+ * Whether a field's value only some read has a reveal history that goes
+ * with it when it is removed, or dropped by **Change type**, so the step
+ * says so (B4-FABLE-4): shared now, whatever history is kept, or with a
+ * change in the page's history the DM read. Until that history is read,
+ * its audience now alone decides.
+ */
+export function everShared(part: Pick<TrueValuePart, "part" | "audience">, history: readonly HistoryChange[] | null): boolean {
+  if (part.audience !== "dms") return true;
+  return history?.some((change) => changeOf(change, { kind: "field", key: part.part })) ?? false;
 }
 
 /** A chip under a DM's title: its look and its words. */

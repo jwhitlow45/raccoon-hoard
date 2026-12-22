@@ -36,6 +36,7 @@ export function useItemReveals({
   session,
   moved,
   settle,
+  changed,
 }: {
   campaignId: string;
   page: Page | null;
@@ -44,10 +45,12 @@ export function useItemReveals({
   moved: () => void;
   /** Sends the page's last writes before a widening and answers whether all are stored (`settleWrites()`). */
   settle: () => Promise<boolean>;
+  /** An item's change was stored, or refused as stale: the page's own history reads again, which lists it. */
+  changed: () => void;
 }): ItemReveals | null {
   const writes = page !== null && sharesPage(page);
-  const latest = useRef({ page, moved, settle });
-  latest.current = { page, moved, settle };
+  const latest = useRef({ page, moved, settle, changed });
+  latest.current = { page, moved, settle, changed };
   const [reveals, setReveals] = useState<ItemReveals | null>(null);
   const pageId = page?.id ?? null;
   useEffect(() => {
@@ -63,7 +66,10 @@ export function useItemReveals({
       },
       audience: (item) => (latest.current.page === null ? null : itemAudience(latest.current.page, item)),
       name: (item) => (latest.current.page === null ? "" : itemSubject(item, latest.current.page)),
-      read: queued.read,
+      read: () => {
+        queued.read();
+        latest.current.changed();
+      },
       moved: () => {
         queued.read();
         latest.current.moved();

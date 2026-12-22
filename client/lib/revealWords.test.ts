@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Page, PageSecret, TrueValuePart } from "#shared/pages.ts";
-import { itemAudience, itemChips, itemName, notYetWords, partWords, revealHeading } from "./revealWords.ts";
+import type { HistoryChange, Page, PageSecret, TrueValuePart } from "#shared/pages.ts";
+import { everShared, itemAudience, itemChips, itemName, notYetWords, partWords, revealHeading } from "./revealWords.ts";
 
 /**
  * The words of revealing a page's items (docs/design/m4-audiences.md,
@@ -65,4 +65,14 @@ test("a value's row names who reads it, and an item's audience comes from the DM
   assert.deepEqual(itemAudience(p, { kind: "title" }), { kind: "party", readers: [] });
   assert.equal(itemAudience(p, { kind: "field", key: "status" }), null, "a value removed since has no audience");
   assert.equal(itemAudience(p, { kind: "secret", id: "gone" }), null);
+});
+
+test("a value's reveal history goes with it when it was ever shared: shared now, or with a change in the history read, and by its audience alone until that is read (B4-FABLE-4)", () => {
+  const change = (over: Partial<HistoryChange>): HistoryChange => ({ id: "h", item: "field", key: "status", at: "", by: null, from: { kind: "dms", readers: [] }, to: { kind: "party", readers: [] }, ...over });
+  assert.equal(everShared(part("status", "party"), []), true, "shared now, its rows trimmed or not");
+  assert.equal(everShared(part("status", "chosen", [bree]), null), true);
+  assert.equal(everShared(part("status", "dms"), []), false);
+  assert.equal(everShared(part("status", "dms"), null), false, "history not read: its audience now decides");
+  assert.equal(everShared(part("status", "dms"), [change({})]), true, "shown and hidden again");
+  assert.equal(everShared(part("status", "dms"), [change({ key: "location" }), change({ item: "title", key: undefined }), change({ item: "secret", key: undefined, secretId: "status" })]), false, "another item's changes");
 });

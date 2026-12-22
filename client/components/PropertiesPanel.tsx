@@ -99,9 +99,9 @@ export function PropertiesPanel({
                 {onlyYou &&
                   takesOnlyYou(f) &&
                   (f.kind === "pages" ? (
-                    <OnlyYouPages field={f} page={page} values={canEdit ? values : null} state={canEdit ? valuesState : null} store={store} links={links} />
+                    <OnlyYouPages field={f} page={page} values={canEdit ? values : null} state={canEdit ? valuesState : null} store={store} links={links} history={sharing?.history ?? null} />
                   ) : (
-                    <OnlyYouValue field={f} page={page} values={canEdit ? values : null} state={canEdit ? valuesState : null} />
+                    <OnlyYouValue field={f} page={page} values={canEdit ? values : null} state={canEdit ? valuesState : null} history={sharing?.history ?? null} />
                   ))}
                 {onlyYou && canEdit && reveals !== null && <ValueReveal item={{ kind: "field", key: f.key }} page={page} reveals={reveals} open={openReveal} />}
               </div>
