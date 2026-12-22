@@ -155,7 +155,9 @@ export type Op =
    * route by the store's caller and settling its `ask`. It goes in its
    * turn, as a value's write does, so no read sent before it answers after
    * it and shows the item's audience as it was (M4C3-ASTRA-12), and like
-   * one it is never the copy's, never held and never sent again.
+   * one it is never the copy's, never held and never sent again. A
+   * writer's change to the cover (client/lib/covers.ts) goes as one too,
+   * through the cover route.
    */
   | { id: number; epoch: number; kind: "reveal"; ask: number };
 
@@ -1086,7 +1088,8 @@ function followUp(state: PageState, saveId: string, bodyRev: number): PageState 
 function answered(state: PageState, op: Op, outcome: Outcome): PageState {
   if ("error" in outcome) return refused(state, op, outcome.error);
   if ("page" in outcome) return readAnswered(state, op, outcome.page);
-  // A reveal's answer is the item's audience alone, so the page shows it from the read its caller queues behind it.
+  // A reveal's answer is the item's audience alone, so the page shows it from the read its caller queues behind it. A
+  // cover's caller shows its answer's cover itself, with that read.
   if ("revealed" in outcome) return state;
   if ("bodySaved" in outcome) {
     const next = op.kind === "body" ? followUp(state, op.req.saveId, outcome.bodySaved.bodyRev) : state;

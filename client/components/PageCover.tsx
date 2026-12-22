@@ -4,7 +4,7 @@ import { setPageCover } from "../lib/api.ts";
 import { retryBusy } from "../lib/busyRetry.ts";
 import { COVER_WIDE_FROM, headerCorners, headerFrame, headerImage, WHOLE_MAX_VH } from "../lib/coverView.ts";
 import { COVER_WORDS } from "../lib/coverWords.ts";
-import { Covers, type CoversState } from "../lib/covers.ts";
+import { Covers, storeCovers, type CoversState } from "../lib/covers.ts";
 import { fenceNow, stands } from "../lib/fence.ts";
 import { previewQuery } from "../lib/imageAddress.ts";
 import { sendImage, type ImageCalls } from "../lib/imageCalls.ts";
@@ -50,13 +50,13 @@ export function useCovers({ campaignId, page, store, session, uploads, moved, wr
   const pageId = page?.id ?? null;
 
   useEffect(() => {
-    if (!writes || session === null || uploads === null || pageId === null) return;
+    if (!writes || session === null || store === null || uploads === null || pageId === null) return;
     const fence = fenceNow();
     const made = new Covers({
       transport: {
         // With what the screen showed when the change began, never what it shows as it goes, so the server refuses a
-        // write meant for the other face (B3-FABLE-17, M4C3-ASTRA-09).
-        write: (cover, sawAlias) => session.run((id) => setPageCover(id, campaignId, pageId, cover, sawAlias)),
+        // write meant for the other face (B3-FABLE-17, M4C3-ASTRA-09). In the page's queue, with its reads.
+        write: storeCovers(store, (cover, sawAlias) => session.run((id) => setPageCover(id, campaignId, pageId, cover, sawAlias))),
         // A busy server is asked again as the editor's image adds ask it, so a slot an earlier upload or fetch still
         // holds for a moment refuses nothing (D-261218-13).
         upload: (source, signal) => retryBusy(() => sendImage(source, signal, uploads), signal),
@@ -77,7 +77,7 @@ export function useCovers({ campaignId, page, store, session, uploads, moved, wr
       made.end();
       setCovers(null);
     };
-  }, [writes, session, uploads, campaignId, pageId]);
+  }, [writes, session, store, uploads, campaignId, pageId]);
 
   const state = useSyncExternalStore(covers?.subscribe ?? noSubscribe, covers?.snapshot ?? noState);
   return { covers, state };

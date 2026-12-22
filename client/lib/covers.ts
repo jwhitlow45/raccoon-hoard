@@ -4,6 +4,7 @@ import { ApiError } from "./api.ts";
 import { COVER_WORDS, coverRefusalWords } from "./coverWords.ts";
 import type { ImageSource } from "./imageAdds.ts";
 import { imageRefusalWords } from "./imageWords.ts";
+import type { PageStore } from "./pageStore.ts";
 
 /*
  * A page's cover, as one page screen changes it (docs/design/m4b-covers.md,
@@ -68,6 +69,18 @@ export type CoversDeps = {
 
 /** The refusals that mean the page or the campaign changed under the screen, which then reads both again, an alias set or removed elsewhere among them. */
 const MOVED = ["not_found", "read_only", "campaign_archived", "page_in_trash", "alias_changed"];
+
+/**
+ * A page screen's cover writes through its page's store: each in the
+ * store's queue, as the alias, the values and the reveals go, and the read
+ * `changed` queues after it in the same queue. So no read sent before a
+ * write answers after it: a read still out from a removal when its
+ * **Undo** answered would take the cover away again, and the focus with
+ * its button (M4C3-ASTRA-12's rule).
+ */
+export function storeCovers(store: Pick<PageStore, "sendCover">, write: CoversTransport["write"]): CoversTransport["write"] {
+  return (cover, sawAlias) => store.sendCover(() => write(cover, sawAlias));
+}
 
 /** A stored cover as the route takes it back. */
 export function writeOf(cover: PageCover): CoverWrite {

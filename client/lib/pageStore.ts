@@ -52,9 +52,9 @@ function cannotWrite(state: PageState): ApiError {
 
 /**
  * An editor's body save, a copy's properties, a DM's alias or value only
- * the DMs see or a reveal of an item, waiting on the store: how to settle
- * it, whether it was taken out of the queue unsent, and for a reveal how
- * to send it once its turn comes.
+ * the DMs see, a reveal of an item or a change to the cover, waiting on
+ * the store: how to settle it, whether it was taken out of the queue
+ * unsent, and for a reveal or a cover how to send it once its turn comes.
  */
 type BodyAsk = { resolve: (answer: unknown) => void; reject: (error: unknown) => void; signal: AbortSignal | undefined; aborted: boolean; send?: () => Promise<unknown> };
 
@@ -502,7 +502,20 @@ export class PageStore {
     });
   }
 
-  /** A reveal's turn: its own request, whose answer settles its caller and changes nothing on the page. */
+  /**
+   * A writer's set, move, description or removal of the page's cover, or
+   * its **Undo** (client/lib/covers.ts), sent by `send` in its turn in the
+   * page's queue as a reveal goes, settling with the cover route's answer
+   * or its error. So a read sent before it never answers after it, and the
+   * header never shows the cover a change replaced once the change is
+   * stored, as a read out when **Undo** answered would. The caller shows
+   * the answer's cover and reads the page again, in the same queue.
+   */
+  sendCover<T>(send: () => Promise<T>): Promise<T> {
+    return this.sendReveal(send);
+  }
+
+  /** A reveal's or a cover's turn: its own request, whose answer settles its caller and changes nothing on the page. */
   #reveal(ask: number): Promise<Outcome> {
     const send = this.#bodyAsks.get(ask)?.send;
     if (send === undefined) return Promise.reject(noAnswer());

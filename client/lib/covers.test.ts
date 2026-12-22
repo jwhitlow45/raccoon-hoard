@@ -4,9 +4,10 @@ import type { ImageFacts } from "#shared/images.ts";
 import type { CoverAnswer, Page, PageCover } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
 import { COVER_WORDS, coverRefusalWords, markerWords } from "./coverWords.ts";
-import { Covers, writeOf, type CoverWrite, type CoversDeps } from "./covers.ts";
+import { Covers, storeCovers, writeOf, type CoverWrite, type CoversDeps } from "./covers.ts";
 import type { ImageSource } from "./imageAdds.ts";
 import { initialPage, reducePage } from "./pageState.ts";
+import { PageStore } from "./pageStore.ts";
 import { PAGE_WORDS } from "./pageWords.ts";
 
 /*
@@ -226,4 +227,114 @@ test("Undo after a removal goes for the cover removed, on the face the screen sh
     assert.equal(h.covers.snapshot().notice, null, "no Undo is offered for the other face");
     assert.equal(h.calls.moved, 1, "the screen reads the page again");
   }
+});
+
+const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/**
+ * A writer's page with a cover, on a server that stores each cover write
+ * as its request arrives and answers each request with the page as it
+ * stood when the request went, held until the test lets it answer, as a
+ * slow server does. The screen's Covers send through the page's store and
+ * show each answer through it, as `useCovers()` wires them.
+ */
+function slowCoverPage() {
+  let cover: PageCover | null = stored;
+  // Each request numbered as it goes, so a test can tell a read sent before a write from one sent after it.
+  let sent = 0;
+  const answered: number[] = [];
+  const out: Array<{ kind: "read" | "write"; n: number; answer: () => void }> = [];
+  const page = (): Page => ({ id: "p", type: "person", title: "Mira Vell", audience: { kind: "dms", readers: [] }, fields: {}, body: { type: "doc", content: [{ type: "paragraph" }] }, bodyRev: 2, links: {}, updatedAt: "2026-12-11T09:00:00.000Z", canEdit: true, trashed: false, trash: null, images: [], cover, secrets: [] });
+  const store = new PageStore(
+    { role: "dm", archived: false },
+    {
+      transport: {
+        read: () => {
+          const now = page();
+          return new Promise((resolve) => out.push({ kind: "read", n: ++sent, answer: () => resolve(now) }));
+        },
+        write: () => Promise.reject(new Error("not asked")),
+        retype: () => Promise.reject(new Error("not asked")),
+        saveBody: () => Promise.reject(new Error("not asked")),
+      },
+      generation: () => 0,
+      schedule: () => () => undefined,
+      signedOut: () => undefined,
+      retry: () => undefined,
+    },
+  );
+  const write = (asked: CoverWrite | null): Promise<CoverAnswer> => {
+    const n = ++sent;
+    return new Promise((resolve) =>
+      out.push({
+        kind: "write",
+        n,
+        answer: () => {
+          answered.push(n);
+          const answer = answerTo(asked);
+          cover = answer.cover;
+          resolve(answer);
+        },
+      }),
+    );
+  };
+  const covers = new Covers({
+    transport: { write: storeCovers(store, write), upload: () => Promise.reject(new Error("not asked")) },
+    cover: () => store.snapshot().server?.cover ?? null,
+    sawAlias: () => false,
+    changed: (answer) => store.dispatch({ type: "cover", cover: answer.cover, updatedAt: answer.updatedAt }),
+    moved: () => store.dispatch({ type: "read" }),
+    stands: () => true,
+    signedOut: () => undefined,
+    online: () => true,
+  });
+  return {
+    store,
+    covers,
+    out,
+    /** The numbers of the writes answered, in order. */
+    answered,
+    shown: () => store.snapshot().server?.cover?.id ?? null,
+  };
+}
+
+test("Undo asked while the read after the removal is out goes after that read, so once the cover is back no read is out that would take it away again (M4C3-ASTRA-12's rule)", async () => {
+  const s = slowCoverPage();
+  s.out.shift()!.answer();
+  await settled();
+  const shown: Array<string | null> = [s.shown()];
+  s.store.subscribe(() => {
+    const now = s.shown();
+    if (shown.at(-1) !== now) shown.push(now);
+  });
+  const removed = s.covers.remove();
+  await settled();
+  assert.deepEqual(s.out.map((o) => o.kind), ["write"]);
+  s.out.shift()!.answer();
+  assert.equal(await removed, true);
+  await settled();
+  // The removal is stored, and the read after it went with the page as the removal left it, an answer slow to come.
+  assert.deepEqual(s.out.map((o) => o.kind), ["read"]);
+  let readsBefore: number[] | null = null;
+  const undone = s.covers.undo().then((done) => {
+    // The reads out once the cover is back that were sent before its write: none, as only the read after it is out.
+    const write = s.answered.at(-1)!;
+    readsBefore = s.out.filter((o) => o.kind === "read" && o.n < write).map((o) => o.n);
+    return done;
+  });
+  await settled();
+  assert.deepEqual(s.out.map((o) => o.kind), ["read"], "Undo waits for the read out, which then can never answer after it");
+  assert.equal(s.covers.snapshot().busy, true, "Undo is on its way, so a second tap sends nothing");
+  s.out.shift()!.answer();
+  await settled();
+  assert.deepEqual(s.out.map((o) => o.kind), ["write"]);
+  s.out.shift()!.answer();
+  assert.equal(await undone, true);
+  assert.deepEqual(readsBefore, [], "no read sent before Undo is out once the cover is back");
+  assert.equal(s.covers.snapshot().notice?.words, COVER_WORDS.back);
+  await settled();
+  s.out.shift()!.answer();
+  await settled();
+  assert.equal(s.out.length, 0);
+  assert.deepEqual(shown, [IMAGE, null, IMAGE], "the cover shows as each change stored it, and never goes again once back");
 });

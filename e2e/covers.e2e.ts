@@ -1146,6 +1146,56 @@ describe("round 1's fixes: the sheet, the header and the preview card", () => {
     }
   });
 
+  test("Undo pressed while the read after Remove cover is out keeps the cover and the focus on it once it is back, though that read answers late with no cover (M4C3-ASTRA-12's rule)", async () => {
+    const { dm, campaignId, pageId, picture } = await pageWithPicture();
+    await setCover(dm, campaignId, pageId, { image: picture.id, x: 0.5, y: 0.5, description: "" });
+    const { context, page } = await open(LAPTOP, `/c/${campaignId}/pages/${pageId}`, dm);
+    try {
+      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      const menu = await coverMenu(page, LAPTOP);
+      await menu.getByRole("button", { name: "Remove cover" }).focus();
+      // The read the removal queues answers with the page as the server held it then, as a slow server's would: once
+      // the cover is back, or after a second while Undo waits for it.
+      const back = page.getByRole("status").filter({ hasText: "Cover is back." });
+      const isRead = (url: URL) => url.pathname.endsWith(`/pages/${pageId}`);
+      let late = false;
+      await page.route(isRead, async (route) => {
+        if (route.request().method() !== "GET" || late) return route.fallback();
+        late = true;
+        const response = await route.fetch();
+        await back.waitFor({ timeout: 1_000 }).catch(() => undefined);
+        await route.fulfill({ response }).catch(() => undefined);
+      });
+      await page.keyboard.press("Enter");
+      await focusOn(page, "BUTTON Undo");
+      // Each time the header's cover goes from here on, and the page's reads answered.
+      await page.evaluate(() => {
+        const g = globalThis as unknown as { __coverGone: number; document: { querySelector(s: string): unknown }; MutationObserver: new (f: () => void) => { observe(n: unknown, o: object): void } };
+        g.__coverGone = 0;
+        let shown = false;
+        new g.MutationObserver(() => {
+          const now = g.document.querySelector("article [data-cover-frame]") !== null;
+          if (shown && !now) g.__coverGone += 1;
+          shown = now;
+        }).observe(g.document, { childList: true, subtree: true });
+      });
+      let reads = 0;
+      page.on("response", (res) => {
+        if (res.request().method() === "GET" && isRead(new URL(res.url()))) reads += 1;
+      });
+      await page.keyboard.press("Enter");
+      await back.waitFor();
+      // The late read, then the one the Undo queued.
+      await waitFor("the reads after Undo answered", () => reads >= 2 || null);
+      await page.unrouteAll({ behavior: "wait" });
+      await headerCover(page).waitFor();
+      await focusOn(page, "BUTTON Cover");
+      assert.equal(await page.evaluate(() => (globalThis as unknown as { __coverGone: number }).__coverGone), 0, "the cover never went again once back");
+    } finally {
+      await done(context);
+    }
+  });
+
   test("Move's point follows the primary pointer alone: a right click and a second finger leave it, and a second finger lifted ends no drag (COV2-OPUS-11)", async () => {
     const { dm, campaignId, pageId } = await pageWithPicture();
     const { context, page } = await open(LAPTOP, `/c/${campaignId}/pages/${pageId}`, dm);
