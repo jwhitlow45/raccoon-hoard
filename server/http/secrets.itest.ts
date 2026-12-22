@@ -324,7 +324,7 @@ describe("saving secrets", () => {
     assert.deepEqual(links.rows.map((r) => [r.id, r.source_secret, r.detached_at]), [[handle, s1, null]], "a kept secret's link stays attached");
     assert.equal((await owner.query("select 1 from asset_uses where page_id = $1 and source_secret = $2 and asset_id = $3", [page.id, s1, pic])).rowCount, 1, "and its use stays");
     await anchorsHold(page.id);
-    // A history row of s1, as commit 4's route will write one.
+    // A history row of s1, as the audience route writes one, seeded as the owner.
     await owner.query("insert into reveals (campaign_id, page_id, id, item, secret_id, from_audience, to_audience, by_id, seq) values ($1, $2, $3, 'secret', $4, 'dms', 'party', $5, 1)", [campaign, page.id, randomUUID(), s1, dm.id]);
     // s1 and s2 share an index, so an order change of theirs is a row that goes with s1.
     const res = await save(dm, campaign, page.id, newSave(2, doc(paragraph("a"), secret(s3, paragraph("three")), secret(s2, paragraph("two"))), { deleted: [s1] }));
@@ -559,7 +559,8 @@ describe("a secret's time and its order", () => {
     const listed = async (who: Who) => (await call("GET", `/api/campaigns/${campaign}/pages?type=person&sort=changed`, who)).json<{ pages: PageListRow[] }>().pages.find((p) => p.id === page)?.updatedAt;
     assert.equal(await listed(bree), after.bree);
     assert.equal(await listed(corin), before.corin);
-    // An audience change of a secret moves no reader's time (M4-SEC-12), here as commit 4's route would make it.
+    // An audience change of a secret moves no reader's time (M4-SEC-12), here made as the owner, as the audience route
+    // makes one.
     await owner.query("update page_secrets set audience = 'party', readers = '{}' where id = $1", [y]);
     assert.equal((await read(corin, campaign, page)).updatedAt, after.bree, "Corin now reads both, and the swap's time is his");
     // Moving one to another index takes the pair's row away.

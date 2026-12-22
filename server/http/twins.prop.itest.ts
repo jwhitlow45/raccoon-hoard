@@ -768,7 +768,7 @@ describe("no reader reads a real name in any text after an alias, whenever they 
     const names = { mira: `The Harbormaster ${tag()}`, spy: `The Stranger ${tag()}` };
     await alias(t, w, w.mira, names.mira);
     await alias(t, w, w.spy, names.spy);
-    // Revealed to the party, as commit 4's route will, so Bree reads the real name wherever the page's name shows.
+    // Revealed to the party, as the audience route reveals it, so Bree reads the real name wherever the page's name shows.
     await a.owner.query("update page_true_values set audience = 'party' where page_id = $1 and part = 'title'", [w.mira.id]);
     const mira = await ok<{ page: Page }>(ask("GET", `${w.base}/${w.mira.id}`, t.who.bree));
     assert.equal(mira.page.title, w.real.mira, "Bree reads the real name revealed to her");
@@ -789,7 +789,7 @@ describe("no reader reads a real name in any text after an alias, whenever they 
     await ok(ask("POST", `${w.base}/${w.quest.id}/properties`, t.who.dm, { fields: { giver: [{ pageId: w.mira.id }] } }));
     await storedClean(t.campaign, Object.values(w.real));
 
-    // Hide again, as commit 4's route will, then the page itself from everyone but the DMs, so each reader of a source reads its stored labels.
+    // Hide again, as the audience route hides it, then the page itself from everyone but the DMs, so each reader of a source reads its stored labels.
     await a.owner.query("update page_true_values set audience = 'dms' where page_id = $1 and part = 'title'", [w.mira.id]);
     await ok(ask("POST", `${w.base}/${w.mira.id}/audience`, t.who.dm, { audience: "dms" }));
     await storedClean(t.campaign, Object.values(w.real));

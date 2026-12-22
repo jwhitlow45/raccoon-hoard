@@ -283,7 +283,7 @@ test("every scope reads and writes exactly the pages, fields and links R, O and 
           await owner.query("update pages set audience = $2, readers = $3 where id = $1", [p.id, step.audience, readers.map((r) => accounts[r]!).sort()]);
           Object.assign(p, { audience: step.audience, readers });
         } else if (step.kind === "reveal") {
-          // A secret's or a real name's audience changed as the owner, as commit 4's route will change one.
+          // A secret's or a real name's audience changed as the owner, as the audience route changes one.
           const m = models[step.campaign % models.length]!;
           const items = itemsOf(m);
           const found = items[step.item % Math.max(1, items.length)];

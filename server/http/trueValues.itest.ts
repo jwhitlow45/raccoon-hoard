@@ -398,7 +398,7 @@ describe("an alias", () => {
   test("each link map entry, excerpt and sentence reads as its viewer's title while each mention keeps its stored label, and a real name the party reads needs no rewrite when it is hidden again (D-261206-35, OPUS-31)", async () => {
     const t = await aliased();
     await written(t.dm, t.campaign, t.mira.id, { alias: ALIAS });
-    // Revealed to the party as commit 4's route will, which the owner seeds here, Bree reads the real name everywhere
+    // Revealed to the party as the audience route does, which the owner seeds here, Bree reads the real name everywhere
     // a name is drawn, and the stored label, the alias, as each mention's text.
     await owner.query("update page_true_values set audience = 'party' where page_id = $1", [t.mira.id]);
     assert.equal((await read(t.bree, t.campaign, t.mira.id)).title, t.real);

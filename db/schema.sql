@@ -2041,7 +2041,8 @@ begin
                  'update (sentence, sentence_at, sentence_len, detached_at, source_secret, source_value, sentence_marks, label) on page_links to %I', app);
   execute format('grant select on page_owner_departures, page_bytes to %I', app);
   -- A secret, a true value, an order change and a deleted secret's stamp keep their campaign, page and ID, a true
-  -- value its part and a stamp its reader, as inserted (docs/design/m4-audiences.md, Appendix B). Every other column is the DMs' to write, under the policies.
+  -- value its part and a stamp its reader, as inserted (docs/design/m4-audiences.md, Appendix B, and for the stamps
+  -- the As built of milestone 4c's commit 4). Every other column is the DMs' to write, under the policies.
   execute format('revoke all on page_secrets, page_true_values, secret_order_changes, secret_stamps from %I', app);
   execute format('grant select, delete, insert on page_secrets, page_true_values, secret_order_changes, secret_stamps to %I', app);
   execute format('grant update (audience, readers, body, anchor, at, place, updated_at) on page_secrets to %I', app);

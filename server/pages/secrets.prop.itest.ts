@@ -26,7 +26,7 @@ import { anchorIndex, BODY_FRAGMENT } from "./secrets.ts";
  * own read, and save it through `saveBody()` as the app's role, one after
  * the other or at once on two connections, so stale saves, conflicts and
  * saves that leave stored secrets out all happen, while the owner changes
- * secrets' audiences as commit 4's route will. A tab also copies a link's
+ * secrets' audiences as the audience route does. A tab also copies a link's
  * handle between the public body and a secret, as a client that keeps it
  * may, and puts the page's image in public blocks, on both sides of
  * secrets. After every step:
