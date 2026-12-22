@@ -36,7 +36,7 @@ import { projectWhoKnows } from "./project.ts";
  * - **No longer reads** is exactly the other DM pages a kept change let the member read on either side, each dated by the newest such change, hidden when that change took it away.
  * - **The party's changes count for every Player**, those who joined after them and those who left and came back included.
  * - **The order** is what they read now, then what they no longer read, each newest first, then by the entry's key, and each entry's audience is its own, the page's or the item's.
- * - **An item** is read now exactly while its page and its own audience both let the member read it, dated by its own changes, and listed as no longer read only while its page holds it and the member reads the page or a kept change of the page let them.
+ * - **An item** is read now exactly while its page and its own audience both let the member read it, dated by its own changes, and listed as no longer read only while its page holds it and, replaying the page's and the item's kept changes in `seq` order, both let the member read at one point (M4C4-ASTRA-06).
  * - **Each entry's cover** is its page's, as the DM reads it, set, moved and removed among the steps (docs/design/m4b-covers.md, section 12's Projection row).
  */
 
@@ -119,12 +119,26 @@ type Expected = {
 /** An entry's key, as `after` sends it back: the page's ID, or the page's ID with its item. */
 const entryKey = (page: string, item: ItemKind, key: string) => (item === "page" ? page : `${page}/${item}/${key}`);
 
+/**
+ * Whether a page and one of its items let the member read both at one
+ * point, replayed point by point over every kept change of either in `seq`
+ * order rather than by the statement's overlapping stretches: at the start
+ * and after each change, each reads as the change at or before that point
+ * left it, else as the first change after it found it, else as it stands
+ * now (M4C4-ASTRA-06).
+ */
+function bothReached(p: ModelPage, it: ModelItem, history: readonly ModelChange[], who: number | "party"): boolean {
+  const pageChanges = history.filter((c) => c.page === p.id && c.item === "page").sort((a, b) => a.seq - b.seq);
+  const itemChanges = history.filter((c) => c.page === p.id && c.item === it.kind && c.key === it.key).sort((a, b) => a.seq - b.seq);
+  const at = (changes: readonly ModelChange[], now: Side, s: number): Side => changes.filter((c) => c.seq <= s).at(-1)?.to ?? changes.find((c) => c.seq > s)?.from ?? now;
+  return [0, ...pageChanges.map((c) => c.seq), ...itemChanges.map((c) => c.seq)].some((s) => lets(at(pageChanges, p.audience, s), who) && lets(at(itemChanges, it.audience, s), who));
+}
+
 /** The model's list for one member: walked change by change, newest first, rather than the statement's maxima. */
 function modelList(pages: readonly ModelPage[], history: readonly ModelChange[], who: number | "party"): Expected[] {
   const out: Expected[] = [];
   for (const p of pages) {
     const pageReads = !p.trashed && lets(p.audience, who);
-    const pageKept = history.some((c) => c.page === p.id && c.item === "page" && (lets(c.from, who) || lets(c.to, who)));
     for (const it of [{ kind: "page" as const, key: "", audience: p.audience }, ...p.items]) {
       const kept = history.filter((c) => c.page === p.id && c.item === it.kind && c.key === it.key && (lets(c.from, who) || lets(c.to, who))).sort((a, b) => b.seq - a.seq);
       const reads = pageReads && lets(it.audience, who);
@@ -138,8 +152,8 @@ function modelList(pages: readonly ModelPage[], history: readonly ModelChange[],
           }
         }
       } else {
-        // An item someone was shown on a page they never read is not theirs to remember.
-        if (kept.length === 0 || (it.kind !== "page" && !pageReads && !pageKept)) continue;
+        // An item someone was shown while they could not read its page is not theirs to remember.
+        if (kept.length === 0 || (it.kind !== "page" && !bothReached(p, it, history, who))) continue;
         dating = kept[0]!;
       }
       const hidden = dating !== null && lets(dating.from, who) && !lets(dating.to, who);

@@ -423,6 +423,55 @@ describe("the alias's steps in history", () => {
   });
 });
 
+describe("Who knows what's items, by the stretches when page and item both reached a member", () => {
+  /** A member's list as each entry's key and whether they read it now. */
+  async function list(who: Who, campaign: string, member: string): Promise<Array<[string, boolean]>> {
+    const res = await call("GET", `/api/campaigns/${campaign}/who-knows-what?member=${member}`, who);
+    assert.equal(res.statusCode, 200, res.body);
+    return res.json<{ entries: Array<{ entry: string; reads: boolean }> }>().entries.map((e) => [e.entry, e.reads]);
+  }
+
+  test("a secret revealed and hidden again before its page reached a Player is not theirs to remember, while one they read with its page is (M4C4-ASTRA-06)", async () => {
+    const t = await table({ audience: "dms" });
+    const secret = `${t.page}/secret/${t.secret}`;
+    // Bree: the secret reaches her and goes again while only the DMs read the page, then the page is shared with her.
+    await revealed(t.dm, t.campaign, t.page, chosen({ kind: "secret", id: t.secret }, t.bree));
+    await revealed(t.dm, t.campaign, t.page, only({ kind: "secret", id: t.secret }));
+    await revealed(t.dm, t.campaign, t.page, chosen({ kind: "page" }, t.bree));
+    assert.deepEqual(await list(t.dm, t.campaign, t.bree.id), [[t.page, true]], "the page alone, which she reads now");
+    // Corin: the page, then the secret, then both hidden, so he read them together.
+    await revealed(t.dm, t.campaign, t.page, chosen({ kind: "page" }, t.bree, t.corin));
+    await revealed(t.dm, t.campaign, t.page, chosen({ kind: "secret", id: t.secret }, t.corin));
+    await revealed(t.dm, t.campaign, t.page, chosen({ kind: "page" }, t.bree));
+    await revealed(t.dm, t.campaign, t.page, only({ kind: "secret", id: t.secret }));
+    assert.deepEqual(
+      (await list(t.dm, t.campaign, t.corin.id)).map(([entry, reads]) => [entry, reads]).sort(),
+      [
+        [t.page, false],
+        [secret, false],
+      ].sort(),
+      "both no longer read, each with its own change",
+    );
+    // Bree still never read the secret with the page: shown to her once more only after the page was hidden from her.
+    await revealed(t.dm, t.campaign, t.page, only({ kind: "page" }));
+    await revealed(t.dm, t.campaign, t.page, chosen({ kind: "secret", id: t.secret }, t.bree));
+    await revealed(t.dm, t.campaign, t.page, only({ kind: "secret", id: t.secret }));
+    assert.deepEqual(await list(t.dm, t.campaign, t.bree.id), [[t.page, false]]);
+  });
+
+  test("a departure, which writes no history, counts the page as theirs only until its next change, so a secret revealed to them after it is not theirs to remember (M4C4-ASTRA-06)", async () => {
+    const t = await table({ audience: "dms" });
+    const role = (r: string) => owner.query("update campaign_members set role = $3 where campaign_id = $1 and account_id = $2", [t.campaign, t.corin.id, r]);
+    await revealed(t.dm, t.campaign, t.page, chosen({ kind: "page" }, t.corin));
+    // Corin stops being a Player, which takes him out of the page's list with no history, and the page then goes to Bree.
+    await role("viewer");
+    await revealed(t.dm, t.campaign, t.page, chosen({ kind: "page" }, t.bree));
+    await role("player");
+    await revealed(t.dm, t.campaign, t.page, chosen({ kind: "secret", id: t.secret }, t.corin));
+    assert.deepEqual(await list(t.dm, t.campaign, t.corin.id), [[t.page, false]], "the page he read before, and not the secret he never read with it");
+  });
+});
+
 describe("a revealed value removed", () => {
   /** A member's Who knows what, as entries of the page's items by their entry keys. */
   async function knows(who: Who, campaign: string, member: string): Promise<string[]> {

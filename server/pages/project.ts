@@ -692,9 +692,14 @@ const LETS_READ = (audience: string, readers: string) => `(${audience} = 'party'
  *   kept in history let them read, before it or after it, dated by the
  *   newest such change: a hide, or the share before they left and
  *   rejoined, or before the page went to the trash. An item is listed the
- *   same way by its own changes, while the page still holds it and only
- *   when they read its page now or a kept change of the page let them, so
- *   an item shown to someone who never read its page is not listed.
+ *   same way by its own changes, while the page still holds it, and only
+ *   when the page and the item reached them at the same time: replayed in
+ *   `seq` order, the order the changes took the page's lock, some stretch
+ *   between two changes let them read both (M4C4-ASTRA-06). So a secret
+ *   revealed to them before the page was shared with them, and hidden
+ *   again before it was, is not theirs to remember. A departure writes no
+ *   history, so a stretch after a share they left still counts as theirs,
+ *   which errs toward "may remember".
  *
  * A change to the party counts for every Player, those who joined later
  * included, since they read the page now (section 5.5). The member must be
@@ -769,10 +774,16 @@ const READERS_JSON = (i: string) => `(select coalesce(json_agg(json_build_object
  * `rel` holds each kept change, of a page or one of its items, that let
  * the member read it before it or after it, `had` and `has` saying which,
  * and each entry's dating change is then found by `seq`, the order the
- * changes took the page's lock (OPUS-30). `dm_pages` reads each DM page
- * once with whether the member reads it now or a kept change of it let
- * them, which an item no longer read needs, and `items` holds every page
- * and every item the page holds now. An entry's key is its page's ID, and
+ * changes took the page's lock (OPUS-30). `chg` holds every kept change
+ * of the campaign, and `rel` those of them. `stretch` cuts the history of
+ * each page that has an item in `rel`, and of each item, at every change:
+ * before the first, the member read it as its `had` says, and from each
+ * change to the next, as its `has` says, so a departure, which writes no
+ * history, ends a stretch only at the next change. A page with no change
+ * kept reads as it does now throughout. An item no longer read is listed
+ * only when a stretch of its page and one of its own that let them read
+ * both overlap (M4C4-ASTRA-06). `dm_pages` reads each DM page once, and
+ * `items` holds every page and every item the page holds now. An entry's key is its page's ID, and
  * for an item the page's ID with the item's, which also orders entries
  * that share a time. The cursor's place is found once, in `cur`, and
  * joined, so a later request costs what the first does: a test for it
@@ -782,13 +793,13 @@ const READERS_JSON = (i: string) => `(select coalesce(json_agg(json_build_object
  * audiences, a secret's words and covers are read only for the rows sent
  * (docs/design/m4b-covers.md, section 5.2).
  */
-export const WHO_KNOWS_SQL = `with rel as materialized (
+export const WHO_KNOWS_SQL = `with chg as materialized (
        select r.page_id, r.item, coalesce(r.secret_id::text, r.field_key, '') as ikey, r.seq, r.at, r.from_audience, r.to_audience,
               ${LETS_READ("r.from_audience", "r.from_readers")} as had,
               ${LETS_READ("r.to_audience", "r.to_readers")} as has
          from reveals r
-        where r.campaign_id = $1
-          and (${LETS_READ("r.from_audience", "r.from_readers")} or ${LETS_READ("r.to_audience", "r.to_readers")})),
+        where r.campaign_id = $1),
+     rel as materialized (select c.* from chg c where c.had or c.has),
      kept as (
        select rel.page_id, rel.item, rel.ikey,
               max(rel.seq) filter (where rel.has and not rel.had) as gave,
@@ -797,22 +808,41 @@ export const WHO_KNOWS_SQL = `with rel as materialized (
          from rel group by rel.page_id, rel.item, rel.ikey),
      dm_pages as materialized (
        select p.id, p.trashed_at is null and ${LETS_READ("p.audience", "p.readers")} as reads, p.trashed_at is not null as trashed,
-              k.page_id is not null as kept_page
-         from pages p left join kept k on k.page_id = p.id and k.item = 'page'
+              ${LETS_READ("p.audience", "p.readers")} as lets
+         from pages p
         where p.campaign_id = $1 and p.owner_id is null),
-     items as (
-       select d.id as page_id, 'page'::text as item, ''::text as ikey, d.reads, d.trashed, d.reads or d.kept_page as known from dm_pages d
+     timeline as (
+       select c.page_id, c.item, c.ikey, c.seq, c.had, c.has, row_number() over w as n, lead(c.seq) over w as next
+         from chg c
+        where c.page_id in (select k.page_id from kept k where k.item <> 'page')
+       window w as (partition by c.page_id, c.item, c.ikey order by c.seq)),
+     stretch as materialized (
+       select t.page_id, t.item, t.ikey, 0 as a, t.seq as b, t.had as lets from timeline t where t.n = 1
        union all
-       select s.page_id, 'secret', s.id::text, d.reads and ${LETS_READ("s.audience", "s.readers")}, d.trashed, d.reads or d.kept_page
+       select t.page_id, t.item, t.ikey, t.seq, t.next, t.has from timeline t
+       union all
+       select d.id, 'page', '', 0, null, d.lets from dm_pages d
+        where d.id in (select k.page_id from kept k where k.item <> 'page')
+          and not exists (select 1 from chg c where c.page_id = d.id and c.item = 'page')),
+     items as (
+       select d.id as page_id, 'page'::text as item, ''::text as ikey, d.reads, d.trashed from dm_pages d
+       union all
+       select s.page_id, 'secret', s.id::text, d.reads and ${LETS_READ("s.audience", "s.readers")}, d.trashed
          from page_secrets s join dm_pages d on d.id = s.page_id where s.campaign_id = $1
        union all
        select v.page_id, case when v.part = 'title' then 'title' else 'field' end, case when v.part = 'title' then '' else v.part end,
-              d.reads and ${LETS_READ("v.audience", "v.readers")}, d.trashed, d.reads or d.kept_page
+              d.reads and ${LETS_READ("v.audience", "v.readers")}, d.trashed
          from page_true_values v join dm_pages d on d.id = v.page_id where v.campaign_id = $1),
      listed as (
        select i.page_id, i.item, i.ikey, i.reads, i.trashed, k.gave, k.took, k.last
          from items i left join kept k on k.page_id = i.page_id and k.item = i.item and k.ikey = i.ikey
-        where i.reads or (k.page_id is not null and i.known)),
+        where i.reads
+           or (k.page_id is not null
+               and (i.item = 'page'
+                    or exists (select 1 from stretch ps join stretch its on its.page_id = ps.page_id
+                                where ps.page_id = i.page_id and ps.item = 'page' and ps.lets
+                                  and its.item = i.item and its.ikey = i.ikey and its.lets
+                                  and greatest(ps.a, its.a) < least(coalesce(ps.b, 2147483647), coalesce(its.b, 2147483647)))))),
      placed as (
        select l.page_id, l.item, l.ikey, case when l.item = 'page' then l.page_id::text else l.page_id::text || '/' || l.item || '/' || l.ikey end as entry,
               l.reads, l.trashed, case when l.reads then 0 else 1 end as part,
