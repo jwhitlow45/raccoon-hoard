@@ -40,7 +40,9 @@ import { bodySentences, fieldSentences, type Mark, type Sentence } from "./sente
  * refused for its own bytes (OPUS-32), so its growth is taken off the
  * DMs' total before the budget's check: its growth as a source of its own
  * links, and when the write only hides, all it grew in this write
- * (M4C3-SOL-01).
+ * (M4C3-SOL-01). The deletion stamps the same write added are taken off
+ * too, once, so a deletion that comes with a hidden name is never refused
+ * for its own stamps either (M4C4-ASTRA-15).
  */
 
 /** Sources rewritten in one round of reads and writes (section 5.11). */
@@ -66,14 +68,18 @@ const tooBig = () => new HttpError(400, "page_too_big", { extra: { part: "links"
  * and rewrites what each source holds of them (see above). `ownBefore` is
  * the page's counted bytes before the write, where its own budget was not
  * checked, else null, so only its growth as a source here is spared.
- * Answers how many sources' stored text changed, for the `alias set` line.
+ * `stampBytes` is the bytes of the deletion stamps the write added to the
+ * page, which `storeBytes()` left out of the budget too. Answers how many
+ * sources' stored text changed, for the `alias set` line.
  */
-export async function rewriteLabels(tx: Queryable, deps: PageDeps, campaignId: string, pageId: string, title: string, ownBefore: number | null): Promise<number> {
+export async function rewriteLabels(tx: Queryable, deps: PageDeps, campaignId: string, pageId: string, title: string, ownBefore: number | null, stampBytes = 0): Promise<number> {
   const own = async () => {
     const { rows: held } = await tx.query<{ text_bytes: string }>("select p.text_bytes from pages p where p.campaign_id = $1 and p.id = $2", [campaignId, pageId]);
     return Number(held[0]?.text_bytes ?? 0);
   };
-  const ownFrom = ownBefore ?? (await own());
+  // The page's growth is measured past its new stamps, which are spared on their own. Measured from before the write,
+  // it would spare them twice, or let the bytes a deletion frees cover them rather than count (M4C4-ASTRA-15).
+  const ownFrom = ownBefore === null ? await own() : ownBefore + stampBytes;
   // Each source's count moves by what its labels grow or shrink, which the batches add to the rest of its change.
   const { rows: relabeled } = await tx.query<{ id: string; delta: string }>(
     `select l.source_page_id as id, sum(octet_length($3::text) - octet_length(l.label))::text as delta
@@ -120,7 +126,7 @@ export async function rewriteLabels(tx: Queryable, deps: PageDeps, campaignId: s
   }
   if (grew > 0) {
     const { rows: budget } = await tx.query<{ bytes: string }>("select b.bytes from page_bytes b where b.campaign_id = $1 and b.owner_id is null", [campaignId]);
-    const spared = Math.max(0, (await own()) - ownFrom);
+    const spared = stampBytes + Math.max(0, (await own()) - ownFrom);
     if (Number(budget[0]?.bytes ?? 0) - spared > deps.config.PAGE_BYTES_DMS) throw new HttpError(409, "page_space", { extra: { max: deps.config.PAGE_BYTES_DMS, cap: "campaign", part: "links" } });
   }
   return rewritten;

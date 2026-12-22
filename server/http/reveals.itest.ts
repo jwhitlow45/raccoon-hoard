@@ -801,6 +801,80 @@ describe("a deleted secret's readers", () => {
     assert.equal(hidden.statusCode, 200, hidden.body);
   });
 
+  test("a removal sent with a changed alias is never refused for its own stamps by the rewrite's budget either, which spares them once, whether the write only hides or not, while the sources' growth still meets the budget and the free-disk floor (M4C4-ASTRA-15)", async () => {
+    /**
+     * The page under the alias A, with a one-name true Other names list beside its true Status, both only the DMs read,
+     * and a DM page that mentions it, "See A.", whose body, label and sentence an alias of BB each grows by a byte.
+     */
+    const world = async () => {
+      const t = await table();
+      const properties = (body: unknown) => call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, body);
+      assert.equal((await properties({ alias: "A" })).statusCode, 200);
+      assert.equal((await properties({ trueValues: { other_names: ["X"] }, trueNamesBase: [] })).statusCode, 200);
+      const source = await insertPage(owner, { campaign: t.campaign, createdBy: t.dm.id, title: "Source" });
+      const h = randomUUID();
+      const doc = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "See " }, { type: "pageMention", attrs: { link: h, text: "A" } }, { type: "text", text: "." }] }] };
+      const saved = await call("POST", `/api/campaigns/${t.campaign}/pages/${source}/body`, t.dm, { baseRev: 0, saveId: randomUUID(), doc, newLinks: { [h]: t.page }, deleted: [] });
+      assert.equal(saved.statusCode, 200, saved.body);
+      const filler = await insertPage(owner, { campaign: t.campaign, title: "Big", textBytes: 0 });
+      return { ...t, source, h, filler };
+    };
+    type World = Awaited<ReturnType<typeof world>>;
+    const total = async (w: World) => Number((await owner.query<{ bytes: string }>("select bytes from page_bytes where campaign_id = $1 and owner_id is null", [w.campaign])).rows[0]?.bytes ?? 0);
+    /** Sets the DMs' total to `to` through the filler's counted bytes, so the total stays its pages' sum. */
+    const fill = async (w: World, to: number) => owner.query("update pages set text_bytes = text_bytes + $2 where id = $1", [w.filler, to - (await total(w))]);
+    const stamps = async (w: World) => (await owner.query("select 1 from secret_stamps where page_id = $1", [w.page])).rowCount;
+    /** What the write changes: the page's title and true values, its stamps, and the source's label. */
+    const state = async (w: World) => ({
+      title: (await owner.query<{ title: string }>("select title from pages where id = $1", [w.page])).rows[0]!.title,
+      values: (await owner.query<{ part: string }>("select part from page_true_values where page_id = $1 order by part", [w.page])).rows.map((r) => r.part),
+      stamps: await stamps(w),
+      label: (await owner.query<{ label: string }>("select label from page_links where id = $1", [w.h])).rows[0]!.label,
+    });
+    // The Status's "dead" frees 6 bytes, and the list's ["X"] 5, which leaves the write to change the alias alone. Each
+    // writes the page's first stamp, the DMs', 64 bytes. Removing the Status meets the budget for the page's own bytes,
+    // and removing the list only hides.
+    for (const [send, freed, only] of [
+      [{ trueValues: { status: null } }, 6, ["other_names", "title"]],
+      [{ trueValues: { other_names: null }, trueNamesBase: ["X"] }, 5, ["status", "title"]],
+    ] as const) {
+      const write = (w: World, alias: string, on: FastifyInstance) => call("POST", `/api/campaigns/${w.campaign}/pages/${w.page}/properties`, w.dm, { ...send, alias }, on);
+      const initial = { title: "A", values: ["other_names", "status", "title"], stamps: 0, label: "A" };
+      const stored = { title: "BB", values: only, stamps: 1, label: "BB" };
+      // Astra's case: 20 bytes under the cap, the new stamp takes the total 41 past it, while all else shrinks it by 3.
+      const astra = await world();
+      await fill(astra, TIGHT_DMS - 20);
+      const fits = await write(astra, "BB", tight);
+      assert.equal(fits.statusCode, 200, fits.body);
+      assert.deepEqual(await state(astra), stored);
+      assert.equal(await total(astra), TIGHT_DMS - 20 - freed + 64 + 3, "the stamp counts in the stored total");
+      // To the byte: the stamp is spared once, and the bytes the removal frees count against the source's growth.
+      const edge = await world();
+      assert.deepEqual(await state(edge), initial);
+      await fill(edge, TIGHT_DMS + freed - 3 + 1);
+      const past = await write(edge, "BB", tight);
+      assert.deepEqual([past.statusCode, past.json()], [409, { error: "page_space", max: TIGHT_DMS, cap: "campaign", part: "links" }], `${freed}: one byte past`);
+      assert.deepEqual(await state(edge), initial, "nothing stored");
+      await fill(edge, TIGHT_DMS + freed - 3);
+      const exact = await write(edge, "BB", tight);
+      assert.equal(exact.statusCode, 200, exact.body);
+      assert.deepEqual(await state(edge), stored);
+      // Under the free-disk floor the rewrite meets the stop by the sources' growth alone: an alias that grows the
+      // source is refused, and one that grows nothing is stored with the removal and its stamp.
+      const low = await world();
+      const grows = await write(low, "BB", lowDisk);
+      assert.deepEqual([grows.statusCode, grows.json()], [507, { error: "storage_full" }]);
+      assert.deepEqual(await state(low), initial, "nothing stored");
+      const same = await write(low, "B", lowDisk);
+      assert.equal(same.statusCode, 200, same.body);
+      assert.deepEqual(await state(low), { ...stored, title: "B", label: "B" });
+      for (const w of [astra, edge, low]) {
+        const counted = await owner.query<{ ok: boolean }>("select bool_and(text_bytes = hoard_page_bytes(id)) as ok from pages where id = any($1::uuid[])", [[w.page, w.source]]);
+        assert.equal(counted.rows[0]?.ok, true, "each page counts what it stores");
+      }
+    }
+  });
+
   test("a save's answer names the stored secrets its document left out, and only those", async () => {
     const t = await table();
     const other = await insertSecret(owner, { campaign: t.campaign, page: t.page, at: 0 });

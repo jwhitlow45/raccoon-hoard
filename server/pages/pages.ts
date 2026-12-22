@@ -759,8 +759,9 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
   const onlyHides = opts.hide && changes.length === 0 && growing.length === 0 && narrowPages.length === 0 && input.title === undefined;
   await storeBytes(tx, deps, actor.campaign, page, { budget: !onlyHides, allowance: stamped * STAMP_BYTES });
   if (opts.hide) {
-    // A write that only hides met no budget for the page's own bytes, so the rewrite spares all it grew (M4C3-SOL-01).
-    const rewritten = await rewriteLabels(tx, deps, actor.campaign, page.id, (await writeTitles(tx, actor.campaign, page.id)).title, onlyHides ? page.textBytes : null);
+    // A write that only hides met no budget for the page's own bytes, so the rewrite spares all it grew (M4C3-SOL-01),
+    // and either way the stamps the budget left out above (M4C4-ASTRA-15).
+    const rewritten = await rewriteLabels(tx, deps, actor.campaign, page.id, (await writeTitles(tx, actor.campaign, page.id)).title, onlyHides ? page.textBytes : null, stamped * STAMP_BYTES);
     if (alias !== null && alias.set) alias = { set: true, rewritten };
   }
   // The real name's history row comes last, so the campaign's history total is the last lock the write takes, after
