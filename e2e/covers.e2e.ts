@@ -1146,31 +1146,48 @@ describe("round 1's fixes: the sheet, the header and the preview card", () => {
     }
   });
 
-  test("Undo pressed while the read after Remove cover is out keeps the cover and the focus on it once it is back, though that read answers late with no cover (M4C3-ASTRA-12's rule)", async () => {
+  test("Undo pressed while the read after Remove cover is out waits for that read, so once the cover is back no read takes it away again, nor the focus on it (M4C3-ASTRA-12's rule)", async () => {
     const { dm, campaignId, pageId, picture } = await pageWithPicture();
     await setCover(dm, campaignId, pageId, { image: picture.id, x: 0.5, y: 0.5, description: "" });
     const { context, page } = await open(LAPTOP, `/c/${campaignId}/pages/${pageId}`, dm);
+    // The read the removal queues answers with the page as the server held it then, as a slow server's would, once the
+    // test lets it go.
+    const late = held();
     try {
       await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
       const menu = await coverMenu(page, LAPTOP);
       await menu.getByRole("button", { name: "Remove cover" }).focus();
-      // The read the removal queues answers with the page as the server held it then, as a slow server's would: once
-      // the cover is back, or after a second while Undo waits for it.
-      const back = page.getByRole("status").filter({ hasText: "Cover is back." });
+      // The page's reads answered from the removal on: its own read, then the one Undo queues.
       const isRead = (url: URL) => url.pathname.endsWith(`/pages/${pageId}`);
-      let late = false;
+      let reads = 0;
+      page.on("response", (res) => {
+        if (res.request().method() === "GET" && isRead(new URL(res.url()))) reads += 1;
+      });
+      let holding = false;
       await page.route(isRead, async (route) => {
-        if (route.request().method() !== "GET" || late) return route.fallback();
-        late = true;
+        if (route.request().method() !== "GET" || holding) return route.fallback();
+        holding = true;
         const response = await route.fetch();
-        await back.waitFor({ timeout: 1_000 }).catch(() => undefined);
+        await late.wait;
         await route.fulfill({ response }).catch(() => undefined);
       });
       await page.keyboard.press("Enter");
       await focusOn(page, "BUTTON Undo");
-      // Each time the header's cover goes from here on, and the page's reads answered.
+      // The cover writes the page sends from here on, and each time the header's cover goes.
       await page.evaluate(() => {
-        const g = globalThis as unknown as { __coverGone: number; document: { querySelector(s: string): unknown }; MutationObserver: new (f: () => void) => { observe(n: unknown, o: object): void } };
+        const g = globalThis as unknown as {
+          __coverWrites: number;
+          __coverGone: number;
+          fetch: (input: unknown, init?: { method?: string }) => Promise<unknown>;
+          document: { querySelector(s: string): unknown };
+          MutationObserver: new (f: () => void) => { observe(n: unknown, o: object): void };
+        };
+        g.__coverWrites = 0;
+        const send = g.fetch.bind(globalThis);
+        g.fetch = (input, init) => {
+          if (init?.method === "POST" && String(input).endsWith("/cover")) g.__coverWrites += 1;
+          return send(input, init);
+        };
         g.__coverGone = 0;
         let shown = false;
         new g.MutationObserver(() => {
@@ -1179,19 +1196,19 @@ describe("round 1's fixes: the sheet, the header and the preview card", () => {
           shown = now;
         }).observe(g.document, { childList: true, subtree: true });
       });
-      let reads = 0;
-      page.on("response", (res) => {
-        if (res.request().method() === "GET" && isRead(new URL(res.url()))) reads += 1;
-      });
       await page.keyboard.press("Enter");
-      await back.waitFor();
-      // The late read, then the one the Undo queued.
-      await waitFor("the reads after Undo answered", () => reads >= 2 || null);
+      // Its write goes behind the read out, which can then never answer after it with no cover.
+      assert.equal(await page.evaluate(() => (globalThis as unknown as { __coverWrites: number }).__coverWrites), 0, "Undo waits for the read out");
+      late.go();
+      await page.getByRole("status").filter({ hasText: "Cover is back." }).waitFor();
+      await waitFor("the removal's read and the one Undo queued, answered", () => reads >= 2 || null);
       await page.unrouteAll({ behavior: "wait" });
       await headerCover(page).waitFor();
       await focusOn(page, "BUTTON Cover");
+      assert.equal(await page.evaluate(() => (globalThis as unknown as { __coverWrites: number }).__coverWrites), 1);
       assert.equal(await page.evaluate(() => (globalThis as unknown as { __coverGone: number }).__coverGone), 0, "the cover never went again once back");
     } finally {
+      late.go();
       await done(context);
     }
   });
