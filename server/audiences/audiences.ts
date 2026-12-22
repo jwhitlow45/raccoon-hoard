@@ -265,6 +265,31 @@ export async function deletionStamps(tx: Queryable, campaignId: string, pageId: 
     pageId,
     ids,
   ]);
+  return stampsOf(tx, campaignId, pageId, rows);
+}
+
+/**
+ * Who read the values only some read that a write deletes, by part, as
+ * `deletionStamps()` reads a deleted secret's (docs/design/m4-audiences.md,
+ * As built of milestone 4c's commit 4's review fixes, M4C4-OPUS-5): a
+ * value revealed to the party touches the page, one shared by name stamps
+ * its readers who read the page, and the DMs' row always moves, since
+ * Remove and **Change type** delete the value its readers read. Read under
+ * the page's row lock before the values go, or null when the page holds
+ * none of them.
+ */
+export async function valueDeletionStamps(tx: Queryable, campaignId: string, pageId: string, parts: readonly string[]): Promise<DeletionStamps | null> {
+  if (parts.length === 0) return null;
+  const { rows } = await tx.query<{ audience: Audience; readers: string[] }>("select v.audience, v.readers from page_true_values v where v.campaign_id = $1 and v.page_id = $2 and v.part = any($3::text[])", [
+    campaignId,
+    pageId,
+    parts,
+  ]);
+  return stampsOf(tx, campaignId, pageId, rows);
+}
+
+/** The stamps for deleted items of these audiences, as the page's audience lets their readers read them now, or null for none. */
+async function stampsOf(tx: Queryable, campaignId: string, pageId: string, rows: ReadonlyArray<{ audience: Audience; readers: string[] }>): Promise<DeletionStamps | null> {
   if (rows.length === 0) return null;
   const { rows: pages } = await tx.query<{ audience: Audience; readers: string[] }>("select p.audience, p.readers from pages p where p.campaign_id = $1 and p.id = $2", [campaignId, pageId]);
   const page = pages[0];

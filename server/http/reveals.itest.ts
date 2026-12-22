@@ -552,6 +552,69 @@ describe("a deleted secret's readers", () => {
     assert.deepEqual([demoted.text_bytes, demoted.total, demoted.text_bytes], [demoted.rule, demoted.sum, left.text_bytes - 64]);
   });
 
+  test("a revealed value removed moves the page time of its readers alone, Bree's for one shared with her, the DMs' always, everyone's for the party's, and one dropped by Change type stamps them too (M4C4-OPUS-5)", async () => {
+    const t = await table();
+    const remove = async () => assert.equal((await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { trueValues: { status: null } })).statusCode, 200);
+    const add = async (value: string) => assert.equal((await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { trueValues: { status: value } })).statusCode, 200);
+    const old = async () => {
+      await owner.query("update pages set updated_at = '2025-01-01' where id = $1", [t.page]);
+      await owner.query("update page_true_values set updated_at = '2025-01-01' where page_id = $1", [t.page]);
+      await owner.query("update page_secrets set updated_at = '2025-01-01' where page_id = $1", [t.page]);
+      await owner.query("update secret_stamps set stamped_at = '2025-01-01' where page_id = $1", [t.page]);
+    };
+    const times = async () => ({ bree: await time(t.bree, t.campaign, t.page), corin: await time(t.corin, t.campaign, t.page), viewer: await time(t.viewer, t.campaign, t.page), dm: await time(t.dm, t.campaign, t.page) });
+    await revealed(t.dm, t.campaign, t.page, chosen({ kind: "field", key: "status" }, t.bree));
+    await old();
+    const before = await times();
+    await remove();
+    const after = await times();
+    assert.ok(after.bree > before.bree, "Bree read the value, so her time moves");
+    assert.equal(after.corin, before.corin, "Corin never read it");
+    assert.equal(after.viewer, before.viewer);
+    assert.ok(after.dm > before.dm, "the DMs read every value");
+    const preview = await call("GET", `/api/campaigns/${t.campaign}/pages/${t.page}`, t.dm, undefined, app, { [PREVIEW_HEADER]: t.corin.id });
+    assert.equal(preview.json<{ page: Page }>().page.updatedAt, after.corin, "a preview as Corin reads Corin's time");
+    // The party's value was read by every reader of the page, so its removal moves the page's own time.
+    await add("missing");
+    await revealed(t.dm, t.campaign, t.page, party({ kind: "field", key: "status" }));
+    await old();
+    const shown = await times();
+    await remove();
+    const gone = await times();
+    assert.ok(gone.corin > shown.corin && gone.viewer > shown.viewer && gone.bree > shown.bree);
+    // Change type drops a value shared with Bree and stamps her as Remove does.
+    await add("dead");
+    await revealed(t.dm, t.campaign, t.page, chosen({ kind: "field", key: "status" }, t.corin));
+    await old();
+    const changed = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/type`, t.dm, { type: "lore" });
+    assert.equal(changed.statusCode, 200, changed.body);
+    const stamps = (await owner.query<{ reader: string | null; fresh: boolean }>("select reader, stamped_at > '2025-01-01' as fresh from secret_stamps where page_id = $1 order by reader nulls first", [t.page])).rows;
+    assert.deepEqual(stamps.find((s) => s.reader === t.corin.id), { reader: t.corin.id, fresh: true }, "Corin's stamp moved");
+    assert.deepEqual(stamps.find((s) => s.reader === null), { reader: null, fresh: true }, "the DMs' stamp moved");
+    const counted = await owner.query<{ ok: boolean }>("select text_bytes = hoard_page_bytes(id) as ok from pages where id = $1", [t.page]);
+    assert.equal(counted.rows[0]?.ok, true, "the page counts its stamps");
+  });
+
+  test("under the free-disk floor, Remove and Change type of a revealed value whose stamps grow the page are refused, writing nothing, as a save's would be", async () => {
+    const t = await table();
+    await revealed(t.dm, t.campaign, t.page, chosen({ kind: "field", key: "status" }, t.bree));
+    const before = await stored(t.page);
+    const removed = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { trueValues: { status: null } }, lowDisk);
+    assert.deepEqual([removed.statusCode, removed.json()], [507, { error: "storage_full" }], "two new stamps outweigh the value");
+    const typed = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/type`, t.dm, { type: "lore" }, lowDisk);
+    assert.deepEqual([typed.statusCode, typed.json()], [507, { error: "storage_full" }]);
+    assert.deepEqual(await stored(t.page), before);
+    assert.equal((await owner.query("select 1 from secret_stamps where page_id = $1", [t.page])).rowCount, 0);
+    // A true Other names list never counts as growing the page by its own bytes, so its stamps alone stop its removal.
+    const set = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { trueValues: { other_names: ["Mira the Quiet"] }, trueNamesBase: [] });
+    assert.equal(set.statusCode, 200, set.body);
+    await revealed(t.dm, t.campaign, t.page, chosen({ kind: "field", key: "other_names" }, t.corin));
+    const named = await stored(t.page);
+    const unnamed = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { trueValues: { other_names: null }, trueNamesBase: ["Mira the Quiet"] }, lowDisk);
+    assert.deepEqual([unnamed.statusCode, unnamed.json()], [507, { error: "storage_full" }]);
+    assert.deepEqual(await stored(t.page), named);
+  });
+
   test("a save's answer names the stored secrets its document left out, and only those", async () => {
     const t = await table();
     const other = await insertSecret(owner, { campaign: t.campaign, page: t.page, at: 0 });

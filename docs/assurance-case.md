@@ -1219,9 +1219,11 @@ itself, these must not leak:
 - **Timestamps.** A page's "edited" time for a viewer is the newest change
   among the parts they can read: its public body and fields, each secret
   and DM-only field value they read, each swap of two such secrets'
-  order, and the deletion of a secret they read, which leaves a stamp
-  read only by its readers, in the page, the lists and their "changed"
-  order alike. A change of its audience, or of a secret's, a true name's
+  order, and the deletion of a secret or a field value they read, which
+  leaves a stamp read only by its readers, in the page, the lists and
+  their "changed" order alike. One residual: a page-wide change of the
+  title, a field or the cover moves the time of a reader who reads a
+  revealed real name or value in its place. A change of its audience, or of a secret's, a true name's
   or a field value's, moves no time, nor does another secret coming,
   going or moving beside one they read, and a page's body revision goes
   only to those who may write it, so a reader

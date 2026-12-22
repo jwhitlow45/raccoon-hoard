@@ -475,7 +475,10 @@ create table if not exists secret_order_changes (
 -- for the DMs, `reader` null, and one for each Player a deleted secret shared with them by name was read by, each
 -- moved to their newest such deletion. A deleted secret the party read moves the page's own time instead, since every
 -- reader of the page read it. A page holds one row for its DMs and one for each Player at most, each counted 64 bytes,
--- and a Player leaves every row with their reader list (hoard_forget_reader()).
+-- and a Player leaves every row with their reader list (hoard_forget_reader()). Despite its name it keeps a deleted
+-- field value's readers the same way, a value only some read that Remove or Change type deletes (the As built of
+-- milestone 4c's commit 4's review fixes, M4C4-OPUS-5). The name stays, since a rename would move every policy, grant
+-- and check that names it for no change in what the rows mean.
 create table if not exists secret_stamps (
   campaign_id uuid not null,
   page_id uuid not null,
