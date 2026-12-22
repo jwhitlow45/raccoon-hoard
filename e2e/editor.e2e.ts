@@ -1456,42 +1456,59 @@ describe("text kept across a change of access", () => {
     }
   });
 
-  test("a Player made a Viewer while writing their own page keeps the text read only with its line, and once a Player again saves it from where it was, then reads Saved (M3C-ASTRA-01, M3C-OPUS-7)", async () => {
-    const dm = await signedUpAccount(server, { displayName: "Bree" });
-    const player = await signedUpAccount(server, { email: newAddress("player"), displayName: "Corin" });
-    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
-    await addMember(campaign.id, player.email, "player");
-    const own = await newPage(player, campaign.id, "character", "Corin's notes");
-    const setRole = (role: string) => db.query("update campaign_members set role = $3 where campaign_id = $1 and account_id = (select id from users where email = $2)", [campaign.id, player.email, role]);
-    const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${own.id}`, player);
-    try {
-      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
-      await editorOf(page).click();
-      await page.keyboard.type("Saved first.");
-      await saved(page);
-      const rev = (await stored(own.id)).rev;
-      await setRole("viewer");
-      await page.keyboard.type(" Written as a Viewer.");
-      await page.getByText("You can't edit this page any more. Your unsaved changes are kept on this device.").waitFor();
-      await editorOf(page).getByText("Saved first. Written as a Viewer.").waitFor();
-      await page.getByRole("button", { name: "Copy my text" }).waitFor();
-      assert.equal(await status(page), "Not saved");
-      assert.equal(await editorOf(page).getAttribute("contenteditable"), "false");
-      assert.equal((await stored(own.id)).rev, rev);
-      await layoutOk(page, LAPTOP, "kept-viewer");
-      // A Player again: editing comes back over the kept text, which saves from the revision it builds on.
-      await setRole("player");
-      await shownAgain(page);
-      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
-      await waitFor("the kept text, stored", async () => (await storedJson(own.id)).includes("Saved first. Written as a Viewer."), 15_000);
-      assert.equal((await stored(own.id)).rev, rev + 1);
-      await saved(page);
-      assert.equal(await page.getByText("You can't edit this page any more", { exact: false }).count(), 0);
-      await clean(page);
-    } finally {
-      await done(context);
-    }
-  });
+  // Kept text saves from the revision it builds on, which the editor reads once it holds the page, even when this device
+  // sent the text first (M3C-OPUS-7).
+  for (const late of [false, true]) {
+    test(`a Player made a Viewer while writing their own page keeps the text read only with its line, and once a Player again saves it from where it was, then reads Saved${late ? ", though the page's reads answer late, so the one the editor opens on went before this device's copy of the text was stored" : ""} (M3C-ASTRA-01, M3C-OPUS-7)`, async () => {
+      // A second run's sign-ups would take the tests after it past the 30 invites one address redeems in an hour, so each
+      // run starts clear of the limits, as the sign-out rounds below do.
+      await clearLoopbackLimits();
+      const dm = await signedUpAccount(server, { displayName: "Bree" });
+      const player = await signedUpAccount(server, { email: newAddress("player"), displayName: "Corin" });
+      const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+      await addMember(campaign.id, player.email, "player");
+      const own = await newPage(player, campaign.id, "character", "Corin's notes");
+      const setRole = (role: string) => db.query("update campaign_members set role = $3 where campaign_id = $1 and account_id = (select id from users where email = $2)", [campaign.id, player.email, role]);
+      const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${own.id}`, player);
+      try {
+        await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+        await editorOf(page).click();
+        await page.keyboard.type("Saved first.");
+        await saved(page);
+        const rev = (await stored(own.id)).rev;
+        await setRole("viewer");
+        await page.keyboard.type(" Written as a Viewer.");
+        await page.getByText("You can't edit this page any more. Your unsaved changes are kept on this device.").waitFor();
+        await editorOf(page).getByText("Saved first. Written as a Viewer.").waitFor();
+        await page.getByRole("button", { name: "Copy my text" }).waitFor();
+        assert.equal(await status(page), "Not saved");
+        assert.equal(await editorOf(page).getAttribute("contenteditable"), "false");
+        assert.equal((await stored(own.id)).rev, rev);
+        await layoutOk(page, LAPTOP, "kept-viewer");
+        // A Player again: editing comes back over the kept text, which saves from the revision it builds on.
+        if (late) {
+          // Each read answers with the page as the server held it when it went, as a slow server's do, so the page's
+          // read under the new role can answer after this device's copy sender stored the kept text.
+          await page.route((url) => /\/pages\/[0-9a-f-]{36}$/.test(url.pathname), async (route) => {
+            if (route.request().method() !== "GET") return route.fallback();
+            const response = await route.fetch();
+            await sleep(400);
+            await route.fulfill({ response }).catch(() => undefined);
+          });
+        }
+        await setRole("player");
+        await shownAgain(page);
+        await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+        await waitFor("the kept text, stored", async () => (await storedJson(own.id)).includes("Saved first. Written as a Viewer."), 15_000);
+        assert.equal((await stored(own.id)).rev, rev + 1);
+        await saved(page);
+        assert.equal(await page.getByText("You can't edit this page any more", { exact: false }).count(), 0);
+        await clean(page);
+      } finally {
+        await done(context);
+      }
+    });
+  }
 
   test("text kept as a DM made a Player loses the page goes once the page answers 404, so it never comes back when the account is a DM again (M3C-ASTRA-01, section 5.6)", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });

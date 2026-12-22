@@ -399,7 +399,10 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
         return;
       }
       // After this tab's own earlier hold, whose last save may have landed after the page was read, the page is read again.
-      await takeUpAndEdit(account, got.fence, held, got.acquisition, lock.followedHere ? false : null);
+      // So it is under text kept after a stop. This device's copy sender may have saved that text under a hold that
+      // ended before this asked, while a read the page still shows was out. The kept text saves from the revision it
+      // builds on, so it must meet the page as stored now, or it meets its own save as a conflict (M3C-OPUS-7).
+      await takeUpAndEdit(account, got.fence, held, got.acquisition, lock.followedHere || stoppedRef.current !== null ? false : null);
     });
     return () => {
       here.end();
