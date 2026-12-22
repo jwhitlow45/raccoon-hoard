@@ -161,7 +161,9 @@ jobs:
   e2e:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Milestone 4c's suite runs about 30 minutes on a runner, so 30
+    # cancelled a run that was otherwise passing.
+    timeout-minutes: 45
     services:
       # The same database as the integration job's.
       postgres:
