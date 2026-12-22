@@ -158,6 +158,8 @@ export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, page
   setLabels(secrets, named.labels);
   checkState(secrets);
   const renewed = await renewKept(tx, actor.campaign, pageId, secrets, rows);
+  // A renewed handle is one more in the state, so the state is checked again before anything is stored (M4C4-ASTRA-03).
+  if (renewed.targets.size > 0) checkState(secrets);
   // The links follow every secret the state holds, a kept one from its stored body, so a public occurrence can take a
   // kept secret's row. A kept secret's uses stay as stored, so the images' sources are the public body and the secrets
   // the document sends.

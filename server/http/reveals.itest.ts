@@ -589,6 +589,30 @@ describe("secrets whose audiences do not nest", () => {
     const linkedFrom = (await call("GET", `/api/campaigns/${t.campaign}/pages/${target}/linked-from`, t.bree)).json<{ links: Array<{ sentence: string }> }>();
     assert.ok(linkedFrom.links.every((l) => !l.sentence.includes(corinOnly)), "Bree's Linked from holds nothing of Corin's secret");
   });
+  test("a save whose kept secret's renewed handle would take the state past 500 handles is refused with 400 invalid_body and stores nothing, and one that reaches 500 is stored (M4C4-ASTRA-03, M4C4-FABLE-8)", async () => {
+    for (const dead of [498, 499]) {
+      const t = await table();
+      const target = await insertPage(owner, { campaign: t.campaign, audience: "party", title: canary("Saltmere") });
+      const h = randomUUID();
+      const kept = randomUUID();
+      await save(t.dm, t.campaign, t.page, { type: "doc", content: [paragraph("Open text."), secretOf(kept, said("Kept knows ", h, "Saltmere"))] }, { [h]: target });
+      // A stale document that leaves the kept secret out, with page links to no page, which stay dead links, and a secret
+      // holding the kept one's handle: `dead` + 1 handles sent, one more once the kept secret's is renewed.
+      const deadLinks = { type: "paragraph", content: Array.from({ length: dead }, (_, i) => ({ type: "text", text: `w${i} `, marks: [{ type: "pageLink", attrs: { link: randomUUID() } }] })) };
+      const doc = { type: "doc", content: [deadLinks, secretOf(randomUUID(), said("Sent knows ", h, "Saltmere"))] };
+      const before = await stored(t.page);
+      const rev = (await owner.query<{ body_rev: number }>("select body_rev from pages where id = $1", [t.page])).rows[0]!.body_rev;
+      const res = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/body`, t.dm, { baseRev: rev, saveId: randomUUID(), doc, newLinks: {}, deleted: [] });
+      if (dead === 499) {
+        assert.deepEqual([res.statusCode, res.json()], [400, { error: "invalid_body", field: "doc" }], "501 handles once renewed");
+        assert.deepEqual(await stored(t.page), before, "nothing stored");
+      } else {
+        assert.equal(res.statusCode, 200, res.body);
+        const handles = (await owner.query<{ n: number }>("select count(*)::int as n from page_links where source_page_id = $1 and detached_at is null", [t.page])).rows[0]!.n;
+        assert.equal(handles, 2, "the shared handle's row and the kept secret's new one, the dead links having none");
+      }
+    }
+  });
 });
 
 describe("a page's link sentences, each its own source's, whoever reads them", () => {
