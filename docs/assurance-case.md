@@ -124,13 +124,26 @@ sections below say how the design meets each one.
   cannot read. Every server-wide cap keeps a fixed floor free for each
   of up to 400 accounts, so a member inside its floors meets no answer
   that shows it, and only an account above its own floor may be answered
-  `busy` or closed when a cap is full. The delay, and those answers above
-  a floor, are the accepted channels, and they show load, never content
-  ([D-261222-21](design/m5-coediting.md#15-decisions),
+  `busy` or closed when a cap is full. Two named load answers can come
+  inside a floor too: a request that waits on the campaign's live work,
+  other than one that narrows access, answers `429 busy` if it has not
+  started within 10 seconds, and an image upload answers `503 busy` when
+  the server's memory leaves no room for its decode or the decode is
+  ended for memory. The delay, the answers above a floor and the named
+  load answers are the accepted channels, and they show load, never
+  content ([D-261222-21](design/m5-coediting.md#15-decisions),
   [D-261222-23](design/m5-coediting.md#15-decisions),
-  [D-261222-30](design/m5-coediting.md#15-decisions)). Per-page queues
+  [D-261222-30](design/m5-coediting.md#15-decisions),
+  [D-261222-33](design/m5-coediting.md#15-decisions),
+  [D-261222-34](design/m5-coediting.md#15-decisions)). Per-page queues
   under a campaign gate are the fallback if measurement shows the delay
   large.
+- **Unsaved live text can show that hidden storage is full.** A reader
+  who watched a DM type and then sees that text revert when the page's
+  live copy unloads learns that the DMs' storage budget, the page's size
+  bound or the server's disk was full. It is a coarse, named channel: it
+  shows storage use, never content
+  ([D-261222-35](design/m5-coediting.md#15-decisions)).
 - **Only the latest release is fixed.** Older releases do not receive
   security fixes.
 
