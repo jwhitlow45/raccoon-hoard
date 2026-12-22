@@ -184,7 +184,7 @@ export function OnlyYouPages({
   state: TrueValuesState | null;
   store: PageStore;
   links: { calls: LinkCalls; canCreate: boolean; audience: Audience };
-  /** The page's history as the DM last read it, which says whether the value was ever shared. */
+  /** The page's history as the DM last read it, which says whether the value was ever shared, or null while it cannot tell (`removalHistory()`). */
   history?: readonly HistoryChange[] | null;
 }) {
   const part = page.values?.parts.find((p) => p.part === field.key);
@@ -272,7 +272,7 @@ export function OnlyYouValue({
   page: Page;
   values: TrueValues | null;
   state: TrueValuesState | null;
-  /** The page's history as the DM last read it, which says whether the value was ever shared. */
+  /** The page's history as the DM last read it, which says whether the value was ever shared, or null while it cannot tell (`removalHistory()`). */
   history?: readonly HistoryChange[] | null;
 }) {
   const part = page.values?.parts.find((p) => p.part === field.key);

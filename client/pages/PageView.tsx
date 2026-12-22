@@ -36,6 +36,7 @@ import { editable, shownPage, textOf, TITLE, typeChanging, type PageState } from
 import { closeNow, usePageStore, type PageStore } from "../lib/pageStore.ts";
 import { settleWrites } from "../lib/reveals.ts";
 import { everShared } from "../lib/revealWords.ts";
+import { removalHistory } from "../lib/sharing.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
 import { changeTypeWords, markOf, PAGE_WORDS, pageRefusal, statusWords } from "../lib/pageWords.ts";
 import { duplicate, DUPLICATING, useAdded, useCopying } from "../lib/duplicating.ts";
@@ -162,7 +163,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   // A DM who writes the page reveals its secrets, its real name and its values and hides them again, each through the
   // page's own picker (docs/design/m4-audiences.md, section 5.12).
   // Each item's change is a row of the page's history too, which says whether a value removed takes a reveal history with it (B4-FABLE-4).
-  const reveals = useItemReveals({ campaignId, page, store, session, moved: retry, settle, changed: () => void sharing?.readHistory() });
+  const reveals = useItemReveals({ campaignId, page, store, session, moved: retry, settle, changed: () => void sharing?.readHistory(true) });
   const [picking, setPicking] = useState(false);
   const revealing = reveals !== null && !archived && !preview ? reveals : null;
   // The control that opened the picker, which takes the focus back once it closes, so a keyboard's place is never lost
@@ -403,7 +404,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
             copy={() => void copy()}
             copying={copying}
             copyError={copyError}
-            history={shared?.history ?? null}
+            history={removalHistory(page, shared)}
             addCover={
               covers !== null && page.cover === null
                 ? {
@@ -627,7 +628,7 @@ function PageActions({
   copying: boolean;
   copyError: string | null;
   addCover: { online: boolean; busy: boolean; open: () => void } | null;
-  /** The page's history as the DM last read it, which says whether a value Change type drops was ever shared. */
+  /** The page's history as the DM last read it, which says whether a value Change type drops was ever shared, or null while it cannot tell (`removalHistory()`). */
   history: readonly HistoryChange[] | null;
 }) {
   const [to, setTo] = useState<PageType | null>(null);

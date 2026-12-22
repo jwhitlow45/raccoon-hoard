@@ -69,12 +69,12 @@ test("a value's row names who reads it, and an item's audience comes from the DM
   assert.equal(itemAudience(p, { kind: "secret", id: "gone" }), null);
 });
 
-test("a value's reveal history goes with it when it was ever shared: shared now, or with a change in the history read, and by its audience alone until that is read (B4-FABLE-4)", () => {
+test("a value's reveal history goes with it when it was ever shared: shared now, or with a change in the history read, and while the history cannot tell, as it loads or after its read failed (B4-FABLE-4, M4C4-ASTRA-13)", () => {
   const change = (over: Partial<HistoryChange>): HistoryChange => ({ id: "h", item: "field", key: "status", at: "", by: null, from: { kind: "dms", readers: [] }, to: { kind: "party", readers: [] }, ...over });
   assert.equal(everShared(part("status", "party"), []), true, "shared now, its rows trimmed or not");
   assert.equal(everShared(part("status", "chosen", [bree]), null), true);
   assert.equal(everShared(part("status", "dms"), []), false);
-  assert.equal(everShared(part("status", "dms"), null), false, "history not read: its audience now decides");
+  assert.equal(everShared(part("status", "dms"), null), true, "a history that cannot tell counts as shared, so the step is never left out");
   assert.equal(everShared(part("status", "dms"), [change({})]), true, "shown and hidden again");
   assert.equal(everShared(part("status", "dms"), [change({ key: "location" }), change({ item: "title", key: undefined }), change({ item: "secret", key: undefined, secretId: "status" })]), false, "another item's changes");
 });

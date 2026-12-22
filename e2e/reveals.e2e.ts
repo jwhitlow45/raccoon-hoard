@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 import pg from "pg";
-import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
+import type { Browser, BrowserContext, Locator, Page, Route } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { REVEAL_WORDS } from "../client/lib/revealWords.ts";
 import { SECRET_WORDS } from "../client/lib/secretWords.ts";
@@ -63,10 +63,12 @@ const RECORD_VIOLATIONS = `
   document.addEventListener("securitypolicyviolation", (e) => window.__violations.push(e.violatedDirective + " " + e.blockedURI + " " + (e.sample || "")));
 `;
 
-async function open(size: Size, path: string, account: TestAccount): Promise<{ context: BrowserContext; page: Page }> {
+/** Opens `path` in a new context, `before` running on the context first, as a route that holds or fails a request. */
+async function open(size: Size, path: string, account: TestAccount, before?: (context: BrowserContext) => Promise<unknown>): Promise<{ context: BrowserContext; page: Page }> {
   const context = await browser.newContext({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: 2, isMobile: size.phone, hasTouch: size.phone });
   await useSession(context, server, account);
   await context.addInitScript(RECORD_VIOLATIONS);
+  await before?.(context);
   const page = await context.newPage();
   const watch = new ConsoleWatch();
   watch.attach(page);
@@ -585,6 +587,98 @@ describe("removing a value that was shared", () => {
         await waitFor("Played by removed", async () => (await audiences(kestrel.id)).length === 0 || null);
       } finally {
         await done(never.context);
+      }
+    });
+  }
+});
+
+describe("removing a value while the page's history cannot tell", () => {
+  for (const size of [PHONE, LAPTOP]) {
+    test(`asks first, in Remove's step and in Change type's, while the history's read is out and once it failed, and removes nothing meanwhile (M4C4-ASTRA-13), at ${size.width} px`, async () => {
+      const w = await world(size);
+      // Status, only the DMs', was shown to the party and hidden again: it has a history, and only the DMs read it now.
+      for (const audience of ["party", "dms"]) await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/audience`, { audience, item: { kind: "field", key: "status" } }));
+      // Every read of the page's history waits, until the test fails it.
+      const held: Route[] = [];
+      let failing = false;
+      const fail = (route: Route) => route.fulfill({ status: 503, contentType: "application/json", body: '{"error":"internal"}' });
+      const dm = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm, (context) =>
+        context.route(`**/pages/${w.mira.id}/history`, (route) => {
+          if (failing) void fail(route);
+          else held.push(route);
+        }),
+      );
+      try {
+        await editorReady(dm.page);
+        const panel = panelOf(dm.page);
+        const remove = panel.getByRole("button", { name: `${valueWords.remove} Status, only you`, exact: true });
+        const step = panel.getByRole("group", { name: `${valueWords.remove} Status, only you` });
+        await remove.waitFor();
+        await waitFor("the history's read held", () => held.length > 0 || null);
+        for (const phase of ["out", "failed"] as const) {
+          if (phase === "failed") {
+            failing = true;
+            for (const route of held.splice(0)) await fail(route);
+            await panel.getByText("Something went wrong. Try again in a moment.", { exact: true }).waitFor();
+          }
+          assert.equal(await panel.getByRole("list", { name: "History" }).count(), 0, "no history read");
+          await press(size, dm.page.getByRole("button", { name: "Page actions", exact: true }));
+          await dm.page.getByLabel("Change type", { exact: true }).selectOption("place");
+          await dm.page.getByText(/Status doesn't belong to a Place, so it's removed\. Its reveal history goes with it\.$/).waitFor();
+          await layoutOk(dm.page, size, `change-type-history-${phase}`);
+          await dm.page.getByLabel("Change type", { exact: true }).selectOption("person");
+          await press(size, dm.page.getByRole("button", { name: "Page actions", exact: true }));
+          await press(size, remove);
+          await step.getByText(valueWords.removeValueStep, { exact: true }).waitFor();
+          await layoutOk(dm.page, size, `remove-value-history-${phase}`);
+          await press(size, step.getByRole("button", { name: valueWords.cancel, exact: true }));
+          await step.waitFor({ state: "hidden" });
+          assert.deepEqual((await audiences(w.mira.id)).find(([what]) => what === "status"), ["status", "dms"], "nothing removed");
+        }
+        // Remove in the step still removes it.
+        await press(size, remove);
+        await press(size, step.getByRole("button", { name: valueWords.remove, exact: true }));
+        await waitFor("Status removed", async () => !(await audiences(w.mira.id)).some(([what]) => what === "status") || null);
+        await dm.context.unrouteAll({ behavior: "ignoreErrors" });
+      } finally {
+        await done(dm.context);
+      }
+
+      // A value never shared when the page was read, shown and hidden again on this screen while the reads after each
+      // change are out: the history on screen holds neither change, so Remove asks.
+      const kestrel = await newPage(w.dm, w.id, "character", "Kestrel");
+      await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${kestrel.id}/properties`, { trueValues: { played_by: "Sam" } }));
+      const later: Route[] = [];
+      let reads = 0;
+      const again = await open(size, `/c/${w.id}/pages/${kestrel.id}`, w.dm, (context) =>
+        context.route(`**/pages/${kestrel.id}/history`, (route) => {
+          // The page's first read answers, and every read after it waits.
+          if (++reads === 1) void route.continue();
+          else later.push(route);
+        }),
+      );
+      try {
+        await editorReady(again.page);
+        const panel = panelOf(again.page);
+        await panel.getByText(/^Not shared/).waitFor();
+        await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.reveal} Played by`, exact: true }));
+        const picker = pickerOf(again.page);
+        await press(size, picker.getByText("The party", { exact: true }));
+        await press(size, picker.getByRole("button", { name: REVEAL_WORDS.revealNow, exact: true }));
+        await picker.waitFor({ state: "hidden" });
+        await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.hideAgain}: Played by`, exact: true }));
+        await press(size, panel.getByRole("group", { name: `${REVEAL_WORDS.hideAgain}: Played by` }).getByRole("button", { name: REVEAL_WORDS.hideAgain, exact: true }));
+        await again.page.getByRole("status").filter({ hasText: "Hidden from the party." }).waitFor();
+        await waitFor("the page's history read after the hide, held", () => later.length >= 2 || null);
+        await press(size, panel.getByRole("button", { name: `${valueWords.remove} Played by, only you`, exact: true }));
+        const step = panel.getByRole("group", { name: `${valueWords.remove} Played by, only you` });
+        await step.getByText(valueWords.removeValueStep, { exact: true }).waitFor();
+        await layoutOk(again.page, size, "remove-value-history-behind");
+        await press(size, step.getByRole("button", { name: valueWords.cancel, exact: true }));
+        assert.deepEqual(await audiences(kestrel.id), [["played_by", "dms"]], "nothing removed");
+        await again.context.unrouteAll({ behavior: "ignoreErrors" });
+      } finally {
+        await done(again.context);
       }
     });
   }

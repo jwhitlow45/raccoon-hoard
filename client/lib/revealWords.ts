@@ -94,15 +94,17 @@ export function partLead(part: Pick<TrueValuePart, "audience" | "readers">): str
 }
 
 /**
- * Whether a field's value only some read has a reveal history that goes
- * with it when it is removed, or dropped by **Change type**, so the step
- * says so (B4-FABLE-4): shared now, whatever history is kept, or with a
- * change in the page's history the DM read. Until that history is read,
- * its audience now alone decides.
+ * Whether a field's value only some read may have a reveal history that
+ * goes with it when it is removed, or dropped by **Change type**, so the
+ * step says so (B4-FABLE-4): shared now, whatever history is kept, or
+ * with a change in the page's history the DM read. A history that cannot
+ * tell, null while it loads or after its read failed
+ * (`removalHistory()`), counts as shared, so the step never goes unsaid
+ * for a value that was (M4C4-ASTRA-13).
  */
 export function everShared(part: Pick<TrueValuePart, "part" | "audience">, history: readonly HistoryChange[] | null): boolean {
-  if (part.audience !== "dms") return true;
-  return history?.some((change) => changeOf(change, { kind: "field", key: part.part })) ?? false;
+  if (part.audience !== "dms" || history === null) return true;
+  return history.some((change) => changeOf(change, { kind: "field", key: part.part }));
 }
 
 /**

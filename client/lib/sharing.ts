@@ -30,6 +30,8 @@ export type SharingState = {
   history: readonly HistoryChange[] | null;
   /** Why the history's last read failed. */
   historyError: string | null;
+  /** A read asked after an item changed on this screen has not answered, so the history shown may not hold that change. */
+  historyBehind: boolean;
   /** The campaign's Players by display name, once read, for the picker's boxes. */
   players: readonly CampaignMember[] | null;
   playersError: string | null;
@@ -93,6 +95,20 @@ export function readsHistory(page: Page): boolean {
   return page.audience.readers !== undefined && page.audience.kind !== "author";
 }
 
+/**
+ * The page's history as far as it tells whether a value removed, or
+ * dropped by **Change type**, takes a reveal history with it (B4-FABLE-4,
+ * M4C4-ASTRA-13): the changes read, none on a page whose history no one
+ * reads, or null while it cannot tell, which `everShared()` counts as
+ * shared: before its first read answers, once a read failed, and while
+ * the read after an item changed on this screen is out.
+ */
+export function removalHistory(page: Page, state: SharingState | null): readonly HistoryChange[] | null {
+  if (!readsHistory(page)) return [];
+  if (state === null || state.historyError !== null || state.historyBehind) return null;
+  return state.history;
+}
+
 /** Whether the reader may change the page's audience: a DM who reads its history and writes it, so not in an archived campaign. */
 export function sharesPage(page: Page): boolean {
   return readsHistory(page) && page.canEdit;
@@ -142,7 +158,7 @@ const MOVED = ["not_found", "read_only", "campaign_archived", "page_in_trash"];
  * sign-in ended, or out of order for the history, are dropped.
  */
 export class Sharing {
-  #state: SharingState = { busy: false, notice: null, error: null, history: null, historyError: null, players: null, playersError: null };
+  #state: SharingState = { busy: false, notice: null, error: null, history: null, historyError: null, historyBehind: false, players: null, playersError: null };
   readonly #listeners = new Set<() => void>();
   readonly #deps: SharingDeps;
   /** Raised by each history read, so only the newest answer shows. */
@@ -184,12 +200,17 @@ export class Sharing {
     return !this.#ended && this.#deps.stands();
   }
 
-  /** Reads the page's history again. Only the newest read's answer shows. */
-  async readHistory(): Promise<void> {
+  /**
+   * Reads the page's history again. Only the newest read's answer shows.
+   * `changed` says an item changed on this screen since the last read, so
+   * until a read answers, the history shown is `historyBehind`.
+   */
+  async readHistory(changed = false): Promise<void> {
     const ask = ++this.#historyAsk;
+    if (changed && !this.#state.historyBehind) this.#set({ historyBehind: true });
     try {
       const history = await this.#deps.transport.history();
-      if (ask === this.#historyAsk && this.#stands()) this.#set({ history, historyError: null });
+      if (ask === this.#historyAsk && this.#stands()) this.#set({ history, historyError: null, historyBehind: false });
     } catch (err) {
       if (ask !== this.#historyAsk || !this.#stands()) return;
       this.#set({ historyError: pageReadWords(err) });

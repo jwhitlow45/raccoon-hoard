@@ -7,7 +7,7 @@ import { linkedFromHeading } from "../lib/linkWords.ts";
 import { makesPages } from "../lib/newPage.ts";
 import { editable, heldNameOf, namesLocked, namesOf, textOf, type PageState } from "../lib/pageState.ts";
 import type { PageStore } from "../lib/pageStore.ts";
-import type { SharingState } from "../lib/sharing.ts";
+import { removalHistory, type SharingState } from "../lib/sharing.ts";
 import type { TrueValues, TrueValuesState } from "../lib/trueValues.ts";
 import { whoSeesWords } from "../lib/audienceWords.ts";
 import { heldNameWords, PAGE_WORDS } from "../lib/pageWords.ts";
@@ -99,9 +99,9 @@ export function PropertiesPanel({
                 {onlyYou &&
                   takesOnlyYou(f) &&
                   (f.kind === "pages" ? (
-                    <OnlyYouPages field={f} page={page} values={canEdit ? values : null} state={canEdit ? valuesState : null} store={store} links={links} history={sharing?.history ?? null} />
+                    <OnlyYouPages field={f} page={page} values={canEdit ? values : null} state={canEdit ? valuesState : null} store={store} links={links} history={removalHistory(page, sharing)} />
                   ) : (
-                    <OnlyYouValue field={f} page={page} values={canEdit ? values : null} state={canEdit ? valuesState : null} history={sharing?.history ?? null} />
+                    <OnlyYouValue field={f} page={page} values={canEdit ? values : null} state={canEdit ? valuesState : null} history={removalHistory(page, sharing)} />
                   ))}
                 {onlyYou && canEdit && reveals !== null && <ValueReveal item={{ kind: "field", key: f.key }} page={page} reveals={reveals} open={openReveal} />}
               </div>

@@ -4,7 +4,7 @@ import type { CampaignMember } from "#shared/campaigns.ts";
 import type { AudienceInput, HistoryChange, Page, PageAudience } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
 import { initialPage, reducePage } from "./pageState.ts";
-import { bodyOf, idsOf, namesFrom, pickerPlace, readsHistory, Sharing, sharesPage, type SharingDeps } from "./sharing.ts";
+import { bodyOf, idsOf, namesFrom, pickerPlace, readsHistory, removalHistory, Sharing, sharesPage, type SharingDeps } from "./sharing.ts";
 
 /**
  * Sharing a page and hiding it again on one page screen
@@ -170,6 +170,41 @@ test("only the newest history read shows", async () => {
   answers[0]!([row("old")]);
   await first;
   assert.deepEqual(sharing.snapshot().history?.map((h) => h.id), ["new"]);
+});
+
+test("a value removed asks first while the page's history cannot tell whether it was shared: before the first read answers, once a read failed, and while the read after an item's change on this screen is out (M4C4-ASTRA-13)", async () => {
+  const row = (id: string): HistoryChange => ({ id, item: "field", key: "status", at: "2026-12-06T21:41:00.000Z", by: "Ash", from: { kind: "dms", readers: [] }, to: { kind: "party", readers: [] } });
+  const dmPage = { audience: { kind: "party", readers: [] } } as unknown as Page;
+  const answers: Array<{ resolve: (h: readonly HistoryChange[]) => void; reject: (err: unknown) => void }> = [];
+  const { sharing } = harness({ history: () => new Promise((resolve, reject) => answers.push({ resolve, reject })) });
+  assert.equal(removalHistory(dmPage, null), null, "no sharing on screen yet");
+  // A delayed first read.
+  const first = sharing.readHistory();
+  assert.equal(removalHistory(dmPage, sharing.snapshot()), null, "the first read is out");
+  answers[0]!.resolve([]);
+  await first;
+  assert.deepEqual(removalHistory(dmPage, sharing.snapshot()), [], "read: a value with no change kept was never shared");
+  // An item changed on this screen: its change is in no history read until the next read answers.
+  const changed = sharing.readHistory(true);
+  assert.equal(removalHistory(dmPage, sharing.snapshot()), null, "the read after this screen's change is out");
+  answers[1]!.resolve([row("r1")]);
+  await changed;
+  assert.deepEqual(removalHistory(dmPage, sharing.snapshot())?.map((c) => c.id), ["r1"]);
+  // A failed read: the history kept on screen may be older than the page's.
+  const failed = sharing.readHistory();
+  answers[2]!.reject(new ApiError(503, "internal", null));
+  await failed;
+  assert.equal(removalHistory(dmPage, sharing.snapshot()), null, "the last read failed");
+  const again = sharing.readHistory();
+  answers[3]!.resolve([row("r1")]);
+  await again;
+  assert.deepEqual(removalHistory(dmPage, sharing.snapshot())?.map((c) => c.id), ["r1"], "a read that answers tells again");
+  // A failed read after an item's change leaves it unknown too, and an only-me page has no history to read.
+  const behind = sharing.readHistory(true);
+  answers[4]!.reject(new ApiError(503, "internal", null));
+  await behind;
+  assert.equal(removalHistory(dmPage, sharing.snapshot()), null);
+  assert.deepEqual(removalHistory({ audience: { kind: "author" } } as unknown as Page, null), [], "no history to read, so none to lose");
 });
 
 test("an audience in the form a change sends", () => {
