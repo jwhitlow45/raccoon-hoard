@@ -118,6 +118,15 @@ sections below say how the design meets each one.
 - **Limits are not a shield against a large flood.** They bound what each
   address, session, account and campaign can spend, but a large attack
   from many addresses needs help from the front end, such as Cloudflare.
+- **Live editing's timing can show that a campaign is busy.** From
+  milestone 5, a campaign's live work runs one task at a time, so a
+  member's open or edit can wait behind DMs' work on pages that member
+  cannot read. Its answers never show it: a socket is refused for waiting
+  work because of its own account's tasks and bytes, and closed for a
+  full campaign or server only when its account holds the most. The delay
+  is an accepted channel
+  ([D-261222-21](design/m5-coediting.md#15-decisions)). Per-page queues
+  under a campaign gate are the fallback if measurement shows it large.
 - **Only the latest release is fixed.** Older releases do not receive
   security fixes.
 
@@ -1360,7 +1369,10 @@ itself, these must not leak:
   reads come from departure rows alone
   ([schema.sql](../db/schema.sql),
   [tests](../server/pages/departures.itest.ts),
-  [route tests](../server/http/seats.itest.ts)).
+  [route tests](../server/http/seats.itest.ts)). Live co-editing keeps
+  the rule for its answers, and the one channel it accepts, the delay of
+  a campaign's serial work, is listed under What you cannot expect
+  ([design](design/m5-coediting.md#52-the-campaigns-executor)).
 - **Presence**, per document, so nobody learns that someone has open a page
   or secret they cannot read.
 - **The shared document itself.** A co-edited page body is the same bytes
