@@ -435,7 +435,7 @@ test("a widening's wait asks the values only the DMs see first, and the page's s
   assert.deepEqual(asked, ["values", "values", "store", "store"]);
 });
 
-test("a list of Other names only the DMs read reveals, hides again and undoes as a value does, by its field's key, and counts as a value (ASTRA-08)", async () => {
+test("a list of Other names only the DMs read reveals, hides again and undoes as a value does, by its field's key, and counts as a value (M4C4-ASTRA-08)", async () => {
   const names: RevealItem = { kind: "field", key: "other_names" };
   const { reveals, sent, shown } = harness();
   const sharing = reveals.open(names);

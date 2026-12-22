@@ -441,7 +441,7 @@ test("a reveal waits for a value only the DM sees that was refused, until the DM
 
 describe("a list of Other names only the DM sees", () => {
   for (const size of [PHONE, LAPTOP]) {
-    test(`reveals to Bree from its row, hides again and undoes, with its history, and Bree reads it only while it is hers (ASTRA-08), at ${size.width} px`, async () => {
+    test(`reveals to Bree from its row, hides again and undoes, with its history, and Bree reads it only while it is hers (M4C4-ASTRA-08), at ${size.width} px`, async () => {
       const w = await world(size);
       await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/properties`, { trueValues: { other_names: ["Mira the Quiet"] }, trueNamesBase: [] }));
       const namesAudience = async () => (await audiences(w.mira.id)).find(([what]) => what === "other_names")?.[1];
