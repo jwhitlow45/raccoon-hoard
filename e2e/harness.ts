@@ -194,40 +194,71 @@ export class Shots {
  * and closes any step open in it, and the cover's button moves with
  * `useCoverWide()`. Only the height changes here, so no width query ever
  * flips. The width stays the window's: the layout checks catch a page
- * wider than it. Chrome cannot always take a window 20,000 px tall, so a
- * page taller than `TALLEST_WINDOW`, as two of the suite's shots are, is
- * taken with `fullPage` as before: their tests end at those shots.
+ * wider than it.
+ *
+ * A page the window cannot hold goes back to `fullPage`, with its moment
+ * at 1 px: one taller than `TALLEST_WINDOW`, since Chrome cannot always
+ * take a window 20,000 px tall, as two of the suite's shots are, and one
+ * that still grows with the window after three sizes, as a part sized by
+ * the window's height can. The harness says so on stderr, so a shot that
+ * can move the panel is never taken without a word.
  */
-async function wholePage(page: Page, file: string): Promise<void> {
+export async function wholePage(page: Page, file: string): Promise<void> {
   const size = page.viewportSize();
-  const height = () => page.evaluate(() => (globalThis as unknown as Win).document.documentElement.scrollHeight);
-  let tall = await height();
-  if (size === null || tall > TALLEST_WINDOW) {
-    await page.screenshot({ path: file, fullPage: true });
-    return;
-  }
-  if (tall <= size.height) {
+  const tall = await pageHeight(page);
+  if (size !== null && tall <= size.height) {
     await page.screenshot({ path: file });
     return;
   }
+  if (size !== null && tall <= TALLEST_WINDOW && (await inTallWindow(page, size, file))) return;
+  if (size !== null) console.error(`e2e shot ${path.basename(file)}: the page outgrows any window up to ${TALLEST_WINDOW} px, so it is taken with fullPage`);
+  await page.screenshot({ path: file, fullPage: true });
+}
+
+/**
+ * Takes the page in a window grown to its height, or answers false and
+ * takes nothing once the page outgrows `TALLEST_WINDOW` or still outgrows
+ * the window after three sizes. The window and its scroll are back as they
+ * were either way. A page that closed during the shot keeps the error
+ * that says so, rather than the one its window's restore then meets.
+ */
+async function inTallWindow(page: Page, size: { width: number; height: number }, file: string): Promise<boolean> {
   const at = await page.evaluate(() => [(globalThis as unknown as Win).scrollX, (globalThis as unknown as Win).scrollY] as const);
+  let failed = false;
   try {
+    let high = size.height;
+    let tall = await pageHeight(page);
     // A part sized by the window's height, such as a picture at most 70vh, grows with it, so the page is measured again.
-    for (let tries = 0; tries < 3 && tall > (page.viewportSize()?.height ?? 0); tries++) {
-      await page.setViewportSize({ width: size.width, height: tall });
-      tall = await height();
+    for (let tries = 0; tries < 3 && tall > high; tries++) {
+      if (tall > TALLEST_WINDOW) return false;
+      high = tall;
+      await page.setViewportSize({ width: size.width, height: high });
+      tall = await pageHeight(page);
     }
+    if (tall > high) return false;
     // A phone's emulated window draws its new size a frame late, and a picture taken before shows the old window tiled.
     await page.evaluate(() => new Promise<void>((resolve) => (globalThis as unknown as Win).requestAnimationFrame(() => (globalThis as unknown as Win).requestAnimationFrame(() => resolve()))));
     await page.screenshot({ path: file });
+    return true;
+  } catch (err) {
+    failed = true;
+    throw err;
   } finally {
-    await page.setViewportSize(size);
-    await page.evaluate(([x, y]) => (globalThis as unknown as Win).scrollTo(x, y), at);
+    const restore = async () => {
+      await page.setViewportSize(size);
+      await page.evaluate(([x, y]) => (globalThis as unknown as Win).scrollTo(x, y), at);
+    };
+    if (failed) await restore().catch(() => undefined);
+    else await restore();
   }
 }
 
+function pageHeight(page: Page): Promise<number> {
+  return page.evaluate(() => (globalThis as unknown as Win).document.documentElement.scrollHeight);
+}
+
 /** The tallest window, in CSS pixels, that `wholePage()` draws a page in. */
-const TALLEST_WINDOW = 12_288;
+export const TALLEST_WINDOW = 12_288;
 
 type Win = { scrollX: number; scrollY: number; scrollTo(x: number, y: number): void; requestAnimationFrame(run: () => void): number; document: { documentElement: { scrollHeight: number } } };
 
