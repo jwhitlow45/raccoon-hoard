@@ -73,7 +73,7 @@ async function errorOf(pool: pg.Pool, sql: string, values: unknown[]): Promise<{
 }
 
 /** The tables this milestone makes or changes, with their columns, indexes and constraints, so a second run that rebuilt one, or a missing one, shows. */
-const TABLES = ["page_secrets", "page_true_values", "secret_order_changes", "page_links", "reveals", "asset_uses", "pages"];
+const TABLES = ["page_secrets", "page_true_values", "secret_order_changes", "secret_stamps", "page_links", "reveals", "asset_uses", "pages"];
 
 async function shapeOf(pool: pg.Pool): Promise<{ columns: string[]; indexes: string[]; constraints: string[]; triggers: string[]; oids: string[] }> {
   const columns = await pool.query<{ line: string }>(
@@ -143,6 +143,8 @@ describe("milestone 4c's tables and checks", () => {
           "page_secrets anchor bytea not null",
           "page_true_values keys text[]",
           "secret_order_changes changed_at timestamp with time zone not null",
+          "secret_stamps reader uuid",
+          "secret_stamps stamped_at timestamp with time zone not null",
         ]) {
           assert.ok(shape.columns.includes(column), `${from}: ${column}`);
         }
@@ -168,12 +170,15 @@ describe("milestone 4c's tables and checks", () => {
           "asset_uses asset_uses_part_check CHECK ((part = ANY (ARRAY['body'::text, 'cover'::text, 'true_cover'::text])))",
           "asset_uses asset_uses_source_check CHECK (((source_secret IS NULL) OR (part = 'body'::text)))",
           "asset_uses asset_uses_source_secret_fkey FOREIGN KEY (page_id, source_secret) REFERENCES page_secrets(page_id, id) ON DELETE CASCADE",
+          "secret_stamps secret_stamps_key UNIQUE NULLS NOT DISTINCT (page_id, reader)",
+          "secret_stamps secret_stamps_campaign_id_page_id_fkey FOREIGN KEY (campaign_id, page_id) REFERENCES pages(campaign_id, id) ON DELETE CASCADE",
         ]) {
           assert.ok(shape.constraints.includes(constraint), `${from}: ${constraint}`);
         }
         assert.ok(!shape.constraints.some((c) => c.startsWith("asset_uses asset_uses_pkey ")), `${from}: milestone 4b's key, which cannot hold a null, is gone`);
         assert.ok(shape.indexes.includes("asset_uses CREATE UNIQUE INDEX asset_uses_true_cover ON public.asset_uses USING btree (page_id) WHERE (part = 'true_cover'::text)"), from);
         assert.ok(shape.indexes.includes("asset_uses CREATE UNIQUE INDEX asset_uses_cover ON public.asset_uses USING btree (page_id) WHERE (part = 'cover'::text)"), from);
+        assert.ok(shape.indexes.includes("secret_stamps CREATE INDEX secret_stamps_readers ON public.secret_stamps USING btree (campaign_id, reader) WHERE (reader IS NOT NULL)"), `${from}: a Player's stamps, by campaign`);
         for (const table of ["page_secrets", "page_true_values"]) {
           assert.ok(shape.indexes.includes(`${table} CREATE INDEX ${table}_readers ON public.${table} USING btree (campaign_id) WHERE (cardinality(readers) > 0)`), `${from}: ${table}'s lists with readers, by campaign`);
         }

@@ -585,6 +585,16 @@ describe("a deleted secret's readers", () => {
     assert.deepEqual(rows[0], { n: 2, same: true });
   });
 
+  test("a secret shared with Bree deleted while only Corin reads the page stamps no one but the DMs, so Bree's time stays once the page reaches her (M4C4-FABLE-5)", async () => {
+    const t = await table({ audience: "chosen", readers: (w) => [w.corin.id] });
+    await revealed(t.dm, t.campaign, t.page, chosen({ kind: "secret", id: t.secret }, t.bree));
+    await save(t.dm, t.campaign, t.page, { type: "doc", content: [paragraph("Open text.")] }, [t.secret]);
+    const stamps = (await owner.query<{ reader: string | null }>("select reader from secret_stamps where page_id = $1", [t.page])).rows;
+    assert.deepEqual(stamps, [{ reader: null }], "Bree never read the page, so she read no secret of it");
+    await revealed(t.dm, t.campaign, t.page, chosen({ kind: "page" }, t.bree, t.corin));
+    assert.equal(await time(t.bree, t.campaign, t.page), await time(t.corin, t.campaign, t.page), "Bree's time is Corin's, the page's own");
+  });
+
   test("a Player who leaves or stops being a Player takes their stamps with them, and their pages' counted bytes and the DMs' total fall with them, and a page's list by last change follows each reader's time (M4C4-ASTRA-05, M4C4-SOL-01, M4C4-OPUS-6, M4C4-FABLE-7)", async () => {
     const t = await table();
     const other = await insertSecret(owner, { campaign: t.campaign, page: t.page, at: 1, place: 1, audience: "chosen", readers: [t.corin.id], body: { type: "doc", content: [paragraph("For Corin.")] } });

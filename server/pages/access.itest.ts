@@ -746,6 +746,8 @@ describe("secrets and true values (milestone 4c)", () => {
     await pair(forP1, party);
     await pair(party, dms);
     await pair(forP2, party);
+    // Deleted secrets' stamps: the DMs' and Cael's (M4C2-SEC-05).
+    await owner.query("insert into secret_stamps (campaign_id, page_id, reader) values ($1, $2, null), ($1, $2, $3)", [one, page, w.p1]);
     h = { page, party, forP1, dms, forP2, title, status, location, links, images };
 
     const sharedPage = await insertPage(owner, { campaign: one, createdBy: w.dm2, audience: "chosen", readers: [w.p1], title: "Cael's letter", type: "handout" });
@@ -841,7 +843,7 @@ describe("secrets and true values (milestone 4c)", () => {
     }
   });
 
-  test("only a DM who writes a page writes its secrets, true values and order changes: a Player, a Viewer, another campaign's DM and an archived campaign's DM write none, and none goes on an only-me page", async () => {
+  test("only a DM who writes a page writes its secrets, true values, order changes and deletions' stamps: a Player, a Viewer, another campaign's DM and an archived campaign's DM write none, and none goes on an only-me page (M4C4-FABLE-5)", async () => {
     const writes = (scope: Scope) =>
       as(scope, async (tx) => ({
         secrets: await attempt(tx, "update page_secrets set body = body, updated_at = updated_at where page_id = $1", [h.page]),
@@ -850,9 +852,12 @@ describe("secrets and true values (milestone 4c)", () => {
         deleted: await attempt(tx, "delete from page_secrets where page_id = $1", [h.page]),
         made: await attempt(tx, "insert into page_secrets (campaign_id, page_id, id, audience, body, anchor, at, place) values ($1, $2, gen_random_uuid(), 'dms', '{}', '\\x01', 0, 0)", [w.one, h.page]),
         valued: await attempt(tx, "insert into page_true_values (campaign_id, page_id, id, part, value, audience) values ($1, $2, gen_random_uuid(), 'part_of', '[]', 'dms') on conflict do nothing", [w.one, h.page]),
+        stamps: await attempt(tx, "update secret_stamps set stamped_at = stamped_at where page_id = $1", [h.page]),
+        unstamped: await attempt(tx, "delete from secret_stamps where page_id = $1", [h.page]),
+        stamped: await attempt(tx, "insert into secret_stamps (campaign_id, page_id, reader) values ($1, $2, $3)", [w.one, h.page, w.p2]),
       }));
-    assert.deepEqual(await writes({ account: w.dm2, campaign: w.one }), { secrets: 4, values: 3, orders: 3, deleted: 4, made: 1, valued: 0 }, "a DM writes them all");
-    const nothing = { secrets: 0, values: 0, orders: 0, deleted: 0, made: "refused", valued: "refused" };
+    assert.deepEqual(await writes({ account: w.dm2, campaign: w.one }), { secrets: 4, values: 3, orders: 3, deleted: 4, made: 1, valued: 0, stamps: 2, unstamped: 2, stamped: 1 }, "a DM writes them all");
+    const nothing = { secrets: 0, values: 0, orders: 0, deleted: 0, made: "refused", valued: "refused", stamps: 0, unstamped: 0, stamped: "refused" };
     for (const account of [w.p1, w.p2, w.viewer, w.dm3]) assert.deepEqual(await writes({ account, campaign: w.one }), nothing, account);
     await owner.query("update campaigns set archived_at = now() where id = $1", [w.one]);
     try {
@@ -865,6 +870,7 @@ describe("secrets and true values (milestone 4c)", () => {
       await as({ account, campaign: w.one }, async (tx) => {
         assert.equal(await attempt(tx, "insert into page_secrets (campaign_id, page_id, id, audience, body, anchor, at, place) values ($1, $2, gen_random_uuid(), 'dms', '{}', '\\x01', 0, 0)", [w.one, w.p1Pages[0]]), "refused", account);
         assert.equal(await attempt(tx, "insert into page_true_values (campaign_id, page_id, id, part, value, audience) values ($1, $2, gen_random_uuid(), 'title', '\"x\"', 'dms')", [w.one, w.p1Pages[0]]), "refused", account);
+        assert.equal(await attempt(tx, "insert into secret_stamps (campaign_id, page_id, reader) values ($1, $2, null)", [w.one, w.p1Pages[0]]), "refused", account);
       });
     }
   });
@@ -935,13 +941,30 @@ describe("secrets and true values (milestone 4c)", () => {
     }
   });
 
-  test("their policies are written as R and W are: every write policy holds all of W on a page with no owner, no read policy calls hoard_can_write(), and the read policies of links and uses read the item's own policy", async () => {
+  test("their policies are written as R and W are: every write policy holds all of W on a page with no owner, no read policy calls hoard_can_write(), and the read policies of links and uses read the item's own policy (M4C4-FABLE-5 for the stamps)", async () => {
     const { rows } = await owner.query<{ table: string; policy: string; cmd: string; qual: string | null; check: string | null }>(
-      "select tablename as table, policyname as policy, cmd, qual, with_check as check from pg_policies where tablename in ('page_secrets', 'page_true_values', 'secret_order_changes') order by 1, 2",
+      "select tablename as table, policyname as policy, cmd, qual, with_check as check from pg_policies where tablename in ('page_secrets', 'page_true_values', 'secret_order_changes', 'secret_stamps') order by 1, 2",
     );
     assert.deepEqual(
       rows.map((r) => `${r.table} ${r.cmd}`).sort(),
-      ["page_secrets DELETE", "page_secrets INSERT", "page_secrets SELECT", "page_secrets UPDATE", "page_true_values DELETE", "page_true_values INSERT", "page_true_values SELECT", "page_true_values UPDATE", "secret_order_changes DELETE", "secret_order_changes INSERT", "secret_order_changes SELECT", "secret_order_changes UPDATE"],
+      [
+        "page_secrets DELETE",
+        "page_secrets INSERT",
+        "page_secrets SELECT",
+        "page_secrets UPDATE",
+        "page_true_values DELETE",
+        "page_true_values INSERT",
+        "page_true_values SELECT",
+        "page_true_values UPDATE",
+        "secret_order_changes DELETE",
+        "secret_order_changes INSERT",
+        "secret_order_changes SELECT",
+        "secret_order_changes UPDATE",
+        "secret_stamps DELETE",
+        "secret_stamps INSERT",
+        "secret_stamps SELECT",
+        "secret_stamps UPDATE",
+      ],
     );
     const change = (await owner.query<{ qual: string }>("select qual from pg_policies where policyname = 'pages_change'")).rows[0]!.qual;
     const onPage = change.slice(change.indexOf("(((owner_id IS NULL)"), -1).replaceAll("(owner_id", "(p.owner_id");
