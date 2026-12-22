@@ -249,7 +249,7 @@ describe("no scope reads nothing", () => {
     );
     assert.deepEqual(
       insertable.rows.map((r) => r.name),
-      ["by_id", "campaign_id", "field_key", "from_audience", "from_readers", "id", "item", "page_id", "secret_id", "seq", "to_audience", "to_readers"],
+      ["by_id", "campaign_id", "field_key", "from_audience", "from_readers", "id", "item", "page_id", "secret_id", "seq", "to_audience", "to_readers", "value_id"],
       "every column of a change but its time, which the database sets",
     );
     assert.deepEqual(await grantsOf("history_bytes"), { select: false, insert: null, update: null, delete: false });

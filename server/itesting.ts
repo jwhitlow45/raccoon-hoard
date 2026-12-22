@@ -724,8 +724,9 @@ export async function seedWorld(owner: pg.Pool, world: SeedWorld): Promise<void>
   }
   for (const r of world.reveals) {
     await owner.query(
-      `insert into reveals (campaign_id, page_id, id, item, secret_id, field_key, from_audience, from_readers, to_audience, to_readers, by_id, seq, at)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+      // A field's change names the value its field holds, as the audience route records it.
+      `insert into reveals (campaign_id, page_id, id, item, secret_id, field_key, value_id, from_audience, from_readers, to_audience, to_readers, by_id, seq, at)
+       select $1, $2, $3, $4, $5, $6, (select v.id from page_true_values v where v.page_id = $2 and v.part = $6 and $4 = 'field'), $7, $8, $9, $10, $11, $12, $13`,
       [r.campaign, r.page, r.id, r.item ?? "page", r.secret ?? null, r.key ?? null, r.from, [...r.fromReaders].sort(), r.to, [...r.toReaders].sort(), r.by, r.seq, r.at],
     );
   }

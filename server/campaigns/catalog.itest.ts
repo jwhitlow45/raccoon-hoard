@@ -58,8 +58,11 @@ const M4_TRIGGERS: ReadonlyArray<{ fn: string; table: string; on: string; each: 
  * function's refusal (docs/design/m4-audiences.md, section 12, Catalog and no scope).
  */
 const SECRET_ROW = "insert into spoof (campaign_id, page_id, id, audience, readers, body, anchor, at, place) values ($1, $2, gen_random_uuid(), 'chosen', array[$3]::uuid[], '{}', '\\x01', 0, 0)";
+const VALUE_ROW = "insert into spoof (campaign_id, page_id, id, part, value, audience, readers) values ($1, $2, gen_random_uuid(), 'title', '\"Mira\"', 'chosen', array[$3]::uuid[])";
 const M4C_TRIGGERS: ReadonlyArray<{ fn: string; table: string; on: string; fire: string; update?: string; refusal: string }> = [
-  { fn: "hoard_lock_history", table: "page_secrets", on: "before delete", fire: SECRET_ROW, refusal: "runs only as the trigger on pages and page_secrets" },
+  { fn: "hoard_lock_history", table: "page_secrets", on: "before delete", fire: SECRET_ROW, refusal: "runs only as the trigger on pages, page_secrets and page_true_values" },
+  // Since commit 4's review fixes, a value's deletion takes its history, so it locks the total first too.
+  { fn: "hoard_lock_history", table: "page_true_values", on: "before delete", fire: VALUE_ROW, refusal: "runs only as the trigger on pages, page_secrets and page_true_values" },
   {
     fn: "hoard_check_readers",
     table: "page_secrets",
@@ -72,7 +75,7 @@ const M4C_TRIGGERS: ReadonlyArray<{ fn: string; table: string; on: string; fire:
     fn: "hoard_check_readers",
     table: "page_true_values",
     on: "before insert or update of readers, campaign_id",
-    fire: "insert into spoof (campaign_id, page_id, id, part, value, audience, readers) values ($1, $2, gen_random_uuid(), 'title', '\"Mira\"', 'chosen', array[$3]::uuid[])",
+    fire: VALUE_ROW,
     update: "update spoof set readers = readers",
     refusal: "runs only as the trigger on pages, page_secrets and page_true_values",
   },
@@ -439,6 +442,7 @@ describe("milestone 4's functions (docs/design/m4-audiences.md, section 12, Cata
         { table: "page_secrets", fn: "hoard_check_readers" },
         { table: "page_secrets", fn: "hoard_lock_history" },
         { table: "page_true_values", fn: "hoard_check_readers" },
+        { table: "page_true_values", fn: "hoard_lock_history" },
       ], "the triggers on the new tables, and no others");
     } finally {
       await app.end();

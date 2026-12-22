@@ -138,6 +138,7 @@ describe("milestone 4c's tables and checks", () => {
           "page_links label text",
           "reveals secret_id uuid",
           "reveals field_key text",
+          "reveals value_id uuid",
           "asset_uses source_secret uuid",
           "page_secrets anchor bytea not null",
           "page_true_values keys text[]",
@@ -161,6 +162,8 @@ describe("milestone 4c's tables and checks", () => {
           "page_links page_links_source_value_fkey FOREIGN KEY (source_page_id, source_value) REFERENCES page_true_values(page_id, id) ON DELETE CASCADE",
           "reveals reveals_key_check CHECK ((((item = 'secret'::text) = (secret_id IS NOT NULL)) AND ((item = 'field'::text) = (field_key IS NOT NULL))))",
           "reveals reveals_secret_fkey FOREIGN KEY (page_id, secret_id) REFERENCES page_secrets(page_id, id) ON DELETE CASCADE",
+          "reveals reveals_value_check CHECK (((item = 'field'::text) = (value_id IS NOT NULL)))",
+          "reveals reveals_value_fkey FOREIGN KEY (page_id, value_id) REFERENCES page_true_values(page_id, id) ON DELETE CASCADE",
           "asset_uses asset_uses_key UNIQUE NULLS NOT DISTINCT (page_id, part, source_secret, asset_id)",
           "asset_uses asset_uses_part_check CHECK ((part = ANY (ARRAY['body'::text, 'cover'::text, 'true_cover'::text])))",
           "asset_uses asset_uses_source_check CHECK (((source_secret IS NULL) OR (part = 'body'::text)))",
@@ -179,6 +182,7 @@ describe("milestone 4c's tables and checks", () => {
         assert.equal(forget.split("and cardinality(readers) > 0 and").length - 1, 2, `${from}: hoard_forget_reader()'s two updates name the indexes' predicate`);
         for (const trigger of [
           "page_secrets CREATE TRIGGER secret_deleting BEFORE DELETE ON public.page_secrets FOR EACH ROW EXECUTE FUNCTION hoard_lock_history()",
+          "page_true_values CREATE TRIGGER value_deleting BEFORE DELETE ON public.page_true_values FOR EACH ROW EXECUTE FUNCTION hoard_lock_history()",
           "page_secrets CREATE TRIGGER page_secrets_readers_players BEFORE INSERT OR UPDATE OF readers, campaign_id ON public.page_secrets FOR EACH ROW EXECUTE FUNCTION hoard_check_readers()",
           "page_true_values CREATE TRIGGER page_true_values_readers_players BEFORE INSERT OR UPDATE OF readers, campaign_id ON public.page_true_values FOR EACH ROW EXECUTE FUNCTION hoard_check_readers()",
         ]) {
@@ -331,32 +335,43 @@ describe("milestone 4c's tables and checks", () => {
       assert.equal(await links(), 2, "a true value's link row goes with it");
     }));
 
-  test("a history row's key follows its item, a secret's row refuses another page's secret, and a secret's rows go with it and with its page, their bytes leaving the campaign's total", () =>
+  test("a history row's key follows its item, a secret's row refuses another page's secret, a field's row names a value of its page, and a secret's rows and a value's go with it and with its page, their bytes leaving the campaign's total", () =>
     withSecrets(async (pool, { campaign, page, a, b, theirs }) => {
-      const sql = "insert into reveals (campaign_id, page_id, id, item, from_audience, to_audience, secret_id, field_key, seq) values ($1, $2, $3, $4, 'dms', 'party', $5, $6, $7)";
-      const reveal = (item: string, secret: string | null, key: string | null) => errorOf(pool, sql, [campaign, page, randomUUID(), item, secret, key, 1]);
+      const status = await insertTrueValue(pool, { campaign, page, part: "status", value: "dead" });
+      const elsewhere = await insertPage(pool, { campaign });
+      const theirValue = await insertTrueValue(pool, { campaign, page: elsewhere, part: "status", value: "alive" });
+      const sql = "insert into reveals (campaign_id, page_id, id, item, from_audience, to_audience, secret_id, field_key, value_id, seq) values ($1, $2, $3, $4, 'dms', 'party', $5, $6, $7, $8)";
+      const reveal = (item: string, secret: string | null, key: string | null, value: string | null = null) => errorOf(pool, sql, [campaign, page, randomUUID(), item, secret, key, value, 1]);
       assert.equal((await reveal("secret", null, null)).constraint, "reveals_key_check", "a secret's change with no secret");
       assert.equal((await reveal("page", a, null)).constraint, "reveals_key_check", "a page's change naming a secret");
-      assert.equal((await reveal("field", null, null)).constraint, "reveals_key_check", "a field's change with no key");
+      assert.equal((await reveal("field", null, null, status)).constraint, "reveals_key_check", "a field's change with no key");
       assert.equal((await reveal("title", null, "status")).constraint, "reveals_key_check", "a title's change naming a key");
       assert.equal((await reveal("secret", theirs, null)).code, FOREIGN_KEY, "another page's secret");
-      for (const [seq, [item, secret, key]] of [
-        ["secret", a, null],
-        ["secret", a, null],
-        ["secret", b, null],
-        ["title", null, null],
-        ["field", null, "status"],
-        ["page", null, null],
+      assert.equal((await reveal("field", null, "status")).constraint, "reveals_value_check", "a field's change naming no value");
+      assert.equal((await reveal("title", null, null, status)).constraint, "reveals_value_check", "a title's change naming a value");
+      assert.equal((await reveal("field", null, "status", theirValue)).code, FOREIGN_KEY, "another page's value");
+      for (const [seq, [item, secret, key, value]] of [
+        ["secret", a, null, null],
+        ["secret", a, null, null],
+        ["secret", b, null, null],
+        ["title", null, null, null],
+        ["field", null, "status", status],
+        ["field", null, "status", status],
+        ["page", null, null, null],
       ].entries()) {
-        await pool.query(sql, [campaign, page, randomUUID(), item, secret, key, seq + 1]);
+        await pool.query(sql, [campaign, page, randomUUID(), item, secret, key, value, seq + 1]);
       }
       const total = async () => Number((await pool.query<{ bytes: string }>("select bytes from history_bytes where campaign_id = $1", [campaign])).rows[0]?.bytes);
-      assert.equal(await total(), 6 * 256);
+      assert.equal(await total(), 7 * 256);
       const changes = () => count(pool, "select count(*)::int as n from reveals where page_id = $1", page);
       // A secret's deletion takes its history, and its history's bytes off the total.
       await pool.query("delete from page_secrets where page_id = $1 and id = $2", [page, a]);
-      assert.equal(await changes(), 4, "the deleted secret's two changes went");
-      assert.equal(await total(), 4 * 256);
+      assert.equal(await changes(), 5, "the deleted secret's two changes went");
+      assert.equal(await total(), 5 * 256);
+      // So does a value's, the real name's staying (M4C4-FABLE-4).
+      await pool.query("delete from page_true_values where page_id = $1 and id = $2", [page, status]);
+      assert.equal(await changes(), 3, "the deleted value's two changes went");
+      assert.equal(await total(), 3 * 256);
       await pool.query("delete from pages where id = $1", [page]);
       assert.equal(await changes(), 0, "a page's deletion takes its history");
       assert.equal(await total(), 0);

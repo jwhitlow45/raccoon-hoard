@@ -27,8 +27,9 @@ import { projectWhoKnows } from "./project.ts";
  * under the policies, must equal the model's. Since milestone 4c each page
  * holds a secret, a real name and a Status only some read, which reveals
  * and hides through the same writer change, and a step deletes a page's
- * Status, so its entry goes while its history stays (section 5.12). Its
- * invariants:
+ * Status, so its entry goes and its history with it, and another gives the
+ * page a new Status, which starts with no history (section 5.12, and the
+ * As built of milestone 4c's commit 4's review fixes). Its invariants:
  *
  * - **Reads now** is exactly the DM pages outside the trash whose current audience is the party's, or chosen Players' naming the member, whatever history holds, so a page read now is never missing (D-261206-39).
  * - **Its date** is the newest kept change that let the member read the page when the one before did not, unless a kept change since took it away, else none, "Shared before the history kept".
@@ -84,8 +85,9 @@ const stepShape = fc.oneof(
     weight: 7,
     arbitrary: fc.record({ kind: fc.constant("share" as const), page: fc.nat({ max: PAGES - 1 }), item: fc.constantFrom(...ITEMS), to: fc.constantFrom<Side["kind"]>("dms", "party", "chosen"), mask: fc.nat({ max: (1 << ACCOUNTS) - 1 }) }),
   },
-  // A page's Status only some read deleted, its history kept, as Remove does.
+  // A page's Status only some read deleted, its history with it, as Remove does, and a new one only the DMs read added.
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("unvalue" as const), page: fc.nat({ max: PAGES - 1 }) }) },
+  { weight: 1, arbitrary: fc.record({ kind: fc.constant("revalue" as const), page: fc.nat({ max: PAGES - 1 }) }) },
   { weight: 2, arbitrary: fc.record({ kind: fc.constant("role" as const), account: fc.integer({ min: 1, max: ACCOUNTS - 1 }), role: roleShape }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("trash" as const), page: fc.nat({ max: PAGES - 1 }) }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("trim" as const), page: fc.nat({ max: PAGES - 1 }) }) },
@@ -215,6 +217,12 @@ test("every Player's list and the party's equal the model's, through shares, hid
           const page = pages[step.page]!;
           await owner.query("delete from page_true_values where page_id = $1 and part = 'status'", [page.id]);
           page.items = page.items.filter((it) => it.kind !== "field");
+          for (let i = history.length - 1; i >= 0; i--) if (history[i]!.page === page.id && history[i]!.item === "field") history.splice(i, 1);
+        } else if (step.kind === "revalue") {
+          const page = pages[step.page]!;
+          if (page.items.some((it) => it.kind === "field")) continue;
+          await insertTrueValue(owner, { campaign, page: page.id, part: "status", value: "missing" });
+          page.items.push({ kind: "field", key: "status", audience: { kind: "dms", readers: [] } });
         } else if (step.kind === "role") {
           const was = roles[step.account];
           if (step.role === null) await owner.query("delete from campaign_members where campaign_id = $1 and account_id = $2", [campaign, accounts[step.account]]);

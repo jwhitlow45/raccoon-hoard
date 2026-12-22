@@ -527,6 +527,43 @@ describe("the lock order of section 6, rule 6, on two connections", () => {
     assert.equal((await owner.query("select 1 from reveals where secret_id = $1 union all select 1 from page_secrets where id = $1", [secret])).rowCount, 0, "the secret went with its history");
   });
 
+  test("a value's deletion beside a change of audience waits on the total before its cascade takes the value's history, holding no history row (milestone 4c's commit 4's review fixes, M4C4-FABLE-4)", async () => {
+    const w = await world(3);
+    const [sharer, remover] = [{ account: w.dm, campaign: w.campaign }, { account: w.dm2, campaign: w.campaign }];
+    const value = await insertTrueValue(owner, { campaign: w.campaign, page: w.pages[0]!, part: "status", value: "dead" });
+    await owner.query(
+      `insert into reveals (campaign_id, page_id, id, item, field_key, value_id, from_audience, to_audience, seq)
+       select $1, $2, gen_random_uuid(), 'field', 'status', $3, 'dms', 'party', g from generate_series(1, 50) g`,
+      [w.campaign, w.pages[0], value],
+    );
+    // Remove as the properties route orders it: the campaign's lock in shared mode, the page's row, then the delete.
+    const removing = async (tx: pg.PoolClient) => {
+      await lockCampaignShared(tx, remover.campaign);
+      await tx.query("select 1 from pages where campaign_id = $1 and id = $2 for no key update", [remover.campaign, w.pages[0]]);
+      const { rowCount } = await tx.query("delete from page_true_values where page_id = $1 and id = $2", [w.pages[0], value]);
+      assert.equal(rowCount, 1);
+    };
+    const sharing = holdOpen(sharer, (tx) => change(tx, sharer, w.pages[1]!, "party"));
+    await sharing.pid;
+    const deleting = started(remover, removing);
+    await waiting(await deleting.pid, "transactionid");
+    // The deletion waits in its trigger with no history row: each of the value's changes can still be locked.
+    const free = await owner.connect();
+    try {
+      await free.query("begin");
+      const { rowCount } = await free.query("select 1 from reveals where value_id = $1 for update nowait", [value]);
+      assert.equal(rowCount, 50);
+    } finally {
+      await free.query("rollback");
+      free.release();
+    }
+    await sharing.finish(true);
+    await deleting.result;
+    const t = await totals(w.campaign);
+    assert.equal(t.kept, t.sum);
+    assert.equal((await owner.query("select 1 from reveals where value_id = $1 union all select 1 from page_true_values where id = $1", [value])).rowCount, 0, "the value went with its history");
+  });
+
   test("Delete account of a former DM named only in history waits for a change there under the campaign's lock, then clears its name (OPUS-34)", async () => {
     const w = await world();
     const former = await insertAccount(owner);

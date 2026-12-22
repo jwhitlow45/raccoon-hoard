@@ -1294,9 +1294,12 @@ export function hiddenTwin(c: TwinCase, rand: Rand): SeedWorld {
   // A real name with a true cover stays, as no write leaves a true cover without one.
   const faced = (tv: SeedTrueValue) => tv.part === "title" && (b.covers ?? []).some((cv) => cv.part === "true_cover" && cv.page === tv.page);
   const truthsDropped = new Set(b.trueValues.filter((tv) => truthHidden(tv) && !faced(tv) && rand() < 0.25).map((tv) => tv.id));
+  // A field value's history goes with it, as its foreign key takes it, while a real name's stays.
+  const fieldsDropped = new Set(b.trueValues.filter((tv) => truthsDropped.has(tv.id) && tv.part !== "title").map((tv) => `${tv.page} ${tv.part}`));
   b.trueValues = b.trueValues.filter((tv) => !truthsDropped.has(tv.id));
   // A value's rows go with it, as the foreign key takes them.
   b.links = b.links.filter((l) => l.value === undefined || !truthsDropped.has(l.value));
+  b.reveals = b.reveals.filter((r) => r.item !== "field" || !fieldsDropped.has(`${r.page} ${r.key}`));
   for (const [i, tv] of b.trueValues.entries()) {
     if (!truthHidden(tv)) continue;
     const page = b.pages.find((p) => p.id === tv.page)!;
@@ -1593,8 +1596,8 @@ async function hiddenReveal(c: TwinCase, b: SeedWorld, owner: pg.Pool, rand: Ran
   if (item.kind === "secret") await owner.query("update page_secrets set audience = $3, readers = $4 where page_id = $1 and id = $2", [row.page, item.row.id, to.audience, to.readers]);
   else await owner.query("update page_true_values set audience = $3, readers = $4 where page_id = $1 and part = $2", [row.page, item.row.part, to.audience, to.readers]);
   await owner.query(
-    `insert into reveals (campaign_id, page_id, id, item, secret_id, field_key, from_audience, from_readers, to_audience, to_readers, by_id, seq, at)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+    `insert into reveals (campaign_id, page_id, id, item, secret_id, field_key, value_id, from_audience, from_readers, to_audience, to_readers, by_id, seq, at)
+     select $1, $2, $3, $4, $5, $6, (select v.id from page_true_values v where v.page_id = $2 and v.part = $6 and $4 = 'field'), $7, $8, $9, $10, $11, $12, $13`,
     [entry.campaign, entry.page, entry.id, entry.item, entry.secret ?? null, entry.key ?? null, entry.from, entry.fromReaders, entry.to, entry.toReaders, entry.by, entry.seq, entry.at],
   );
   b.reveals.push(entry);

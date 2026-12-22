@@ -1504,7 +1504,8 @@ These come from leaks found in other campaign tools
   Deleting a secret is an action of its own, open only to those who may
   edit that secret: the database deletes a secret's row only for a DM who
   writes its page, and its history goes with it under the history's lock
-  order ([schema.sql](../db/schema.sql),
+  order, as a field value's does when **Remove** or **Change type**
+  deletes it, so a later value starts with none ([schema.sql](../db/schema.sql),
   [tests](../server/pages/access.itest.ts),
   [lock tests](../server/pages/history.itest.ts)). Restoring an older version of a page body must
   never delete or move a secret (LegendKeeper refuses such edits, and

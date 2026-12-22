@@ -423,6 +423,62 @@ describe("the alias's steps in history", () => {
   });
 });
 
+describe("a revealed value removed", () => {
+  /** A member's Who knows what, as entries of the page's items by their entry keys. */
+  async function knows(who: Who, campaign: string, member: string): Promise<string[]> {
+    const res = await call("GET", `/api/campaigns/${campaign}/who-knows-what?member=${member}`, who);
+    assert.equal(res.statusCode, 200, res.body);
+    return res.json<{ entries: Array<{ entry: string }> }>().entries.map((e) => e.entry);
+  }
+
+  /** The campaign's history total against its rows' counted bytes. */
+  async function historyCounts(campaign: string): Promise<{ total: number; rows: number }> {
+    const { rows } = await owner.query<{ total: string | null; rows: string | null }>(
+      `select (select bytes::text from history_bytes where campaign_id = $1) as total,
+              (select sum(256 + 16 * (cardinality(from_readers) + cardinality(to_readers)))::text from reveals where campaign_id = $1) as rows`,
+      [campaign],
+    );
+    return { total: Number(rows[0]?.total ?? 0), rows: Number(rows[0]?.rows ?? 0) };
+  }
+
+  const fieldChanges = async (t: { dm: Who; campaign: string; page: string }) => (await changes(t.dm, t.campaign, t.page)).filter((c) => c.item === "field");
+
+  test("Remove and Change type take a value's history with it, so a later value of the field starts with none and is on no one's list, while the real name's history stays (M4C4-FABLE-4)", async () => {
+    const t = await table();
+    const entry = `${t.page}/field/status`;
+    await revealed(t.dm, t.campaign, t.page, chosen({ kind: "field", key: "status" }, t.bree));
+    await revealed(t.dm, t.campaign, t.page, chosen({ kind: "title" }, t.bree));
+    assert.equal((await fieldChanges(t)).length, 1);
+    assert.ok((await knows(t.dm, t.campaign, t.bree.id)).includes(entry));
+    const removed = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { trueValues: { status: null } });
+    assert.equal(removed.statusCode, 200, removed.body);
+    assert.deepEqual(await fieldChanges(t), [], "the value's history went with it");
+    assert.equal((await owner.query("select 1 from reveals where page_id = $1 and item = 'field'", [t.page])).rowCount, 0);
+    assert.ok(!(await knows(t.dm, t.campaign, t.bree.id)).includes(entry), "Bree's list no longer names it");
+    const totals = await historyCounts(t.campaign);
+    assert.equal(totals.total, totals.rows, "the campaign's history total gave the rows' bytes back");
+    // A later value of the field starts only you, with no history, on no one's list.
+    const added = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { trueValues: { status: "missing" } });
+    assert.equal(added.statusCode, 200, added.body);
+    assert.deepEqual(await fieldChanges(t), []);
+    for (const member of [t.bree.id, t.corin.id, "party"]) assert.ok(!(await knows(t.dm, t.campaign, member)).includes(entry), `${member} has no entry for it`);
+    // Revealed to the party and dropped by Change type, it goes the same way.
+    await revealed(t.dm, t.campaign, t.page, party({ kind: "field", key: "status" }));
+    assert.equal((await fieldChanges(t)).length, 1);
+    const changed = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/type`, t.dm, { type: "lore" });
+    assert.equal(changed.statusCode, 200, changed.body);
+    assert.deepEqual(await fieldChanges(t), []);
+    assert.ok(!(await knows(t.dm, t.campaign, "party")).includes(entry));
+    const after = await historyCounts(t.campaign);
+    assert.equal(after.total, after.rows);
+    // The real name's own changes stay, and Remove alias records its reveal beside them.
+    assert.deepEqual((await changes(t.dm, t.campaign, t.page)).filter((c) => c.item === "title").map((c) => c.to.kind), ["chosen"]);
+    const unaliased = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { alias: null });
+    assert.equal(unaliased.statusCode, 200, unaliased.body);
+    assert.deepEqual((await changes(t.dm, t.campaign, t.page)).filter((c) => c.item === "title").map((c) => c.to.kind), ["party", "chosen"]);
+  });
+});
+
 describe("a deleted secret's readers", () => {
   /** Saves a DM's document through the route, from the page's revision. */
   async function save(who: Who, campaign: string, id: string, doc: unknown, deleted: string[] = []): Promise<SaveBodyAnswer> {

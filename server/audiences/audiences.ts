@@ -55,11 +55,11 @@ export function readerList(ids: readonly string[]): string[] {
  */
 const ITEM_SQL = {
   secret: {
-    lock: "select i.audience, i.readers from page_secrets i where i.campaign_id = $1 and i.page_id = $2 and i.id = $3 for no key update",
+    lock: "select i.audience, i.readers, i.id from page_secrets i where i.campaign_id = $1 and i.page_id = $2 and i.id = $3 for no key update",
     set: "update page_secrets set audience = $4, readers = $5 where campaign_id = $1 and page_id = $2 and id = $3",
   },
   value: {
-    lock: "select i.audience, i.readers from page_true_values i where i.campaign_id = $1 and i.page_id = $2 and i.part = $3 for no key update",
+    lock: "select i.audience, i.readers, i.id from page_true_values i where i.campaign_id = $1 and i.page_id = $2 and i.part = $3 for no key update",
     set: "update page_true_values set audience = $4, readers = $5 where campaign_id = $1 and page_id = $2 and part = $3",
   },
 } as const;
@@ -127,7 +127,7 @@ export async function changeAudience(tx: Queryable, deps: PageDeps, actor: Actor
   if (!page) throw await refusedWrite(tx, actor.campaign, pageId);
   if (page.audience === "author") throw new HttpError(400, "invalid_body", { extra: { field: "audience" } });
   const item: RevealItem = to.item ?? { kind: "page" };
-  const stored = item.kind === "page" ? { audience: page.audience, readers: page.readers } : await lockItem(tx, actor.campaign, pageId, item);
+  const stored = item.kind === "page" ? { audience: page.audience, readers: page.readers, id: pageId } : await lockItem(tx, actor.campaign, pageId, item);
   if (stored === null) throw to.from !== undefined ? new HttpError(409, "audience_changed") : new HttpError(404, "not_found", { extra: { field: "item" } });
   const readers = to.audience === "chosen" ? readerList(to.readers) : [];
   const from: AudienceIds = { kind: stored.audience, readers: readerList(stored.readers) };
@@ -148,7 +148,8 @@ export async function changeAudience(tx: Queryable, deps: PageDeps, actor: Actor
     if (isRefusedList(err)) throw new HttpError(409, "readers_changed", { extra: { ids: readers.filter((r) => !from.readers.includes(r)) } });
     throw err;
   }
-  await recordChange(tx, actor, pageId, item, from, next);
+  // A field's change names its value, so the value's history goes with it.
+  await recordChange(tx, actor, pageId, item, from, next, item.kind === "field" ? stored.id : null);
   // An item's audience is no part of any link sentence, which its own source's text alone decides, so a reveal or a
   // hide rewrites none and moves no counted byte (docs/design/m4-audiences.md, As built of milestone 4c's commit 4's
   // review fixes).
@@ -156,10 +157,10 @@ export async function changeAudience(tx: Queryable, deps: PageDeps, actor: Actor
   return { item, from: from.kind, to: next.kind, readers: readers.length };
 }
 
-/** An item's stored audience, its row locked after its page's, or null when the page no longer holds it. */
-async function lockItem(tx: Queryable, campaignId: string, pageId: string, item: Exclude<RevealItem, { kind: "page" }>): Promise<{ audience: Audience; readers: string[] } | null> {
+/** An item's stored audience and ID, its row locked after its page's, or null when the page no longer holds it. */
+async function lockItem(tx: Queryable, campaignId: string, pageId: string, item: Exclude<RevealItem, { kind: "page" }>): Promise<{ audience: Audience; readers: string[]; id: string } | null> {
   const row = itemRow(item);
-  const { rows } = await tx.query<{ audience: Audience; readers: string[] }>(row.sql.lock, [campaignId, pageId, row.key]);
+  const { rows } = await tx.query<{ audience: Audience; readers: string[]; id: string }>(row.sql.lock, [campaignId, pageId, row.key]);
   return rows[0] ?? null;
 }
 
@@ -173,15 +174,18 @@ async function updateItem(tx: Queryable, campaignId: string, pageId: string, ite
  * Records a change of audience in the page's history, numbered one past
  * its highest under the page's row lock, which the caller holds (section
  * 6, rule 6, OPUS-30): its item, with the secret's ID or the field's key,
- * and the audiences before and after. The history trigger then locks the
- * campaign's `history_bytes` row after the page's and trims. The alias's
- * steps record the real name's change through this too (section 5.10).
+ * and for a field the ID of its value, whose deletion takes the row with
+ * it (docs/design/m4-audiences.md, As built of milestone 4c's commit 4's
+ * review fixes), and the audiences before and after. The history trigger
+ * then locks the campaign's `history_bytes` row after the page's and
+ * trims. The alias's steps record the real name's change through this too
+ * (section 5.10).
  */
-export async function recordChange(tx: Queryable, actor: Actor, pageId: string, item: RevealItem, from: AudienceIds, to: AudienceIds): Promise<void> {
+export async function recordChange(tx: Queryable, actor: Actor, pageId: string, item: RevealItem, from: AudienceIds, to: AudienceIds, valueId: string | null = null): Promise<void> {
   const { rows: top } = await tx.query<{ seq: number }>("select coalesce(max(r.seq), 0) + 1 as seq from reveals r where r.campaign_id = $1 and r.page_id = $2", [actor.campaign, pageId]);
   await tx.query(
-    `insert into reveals (campaign_id, page_id, id, item, secret_id, field_key, from_audience, from_readers, to_audience, to_readers, by_id, seq)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+    `insert into reveals (campaign_id, page_id, id, item, secret_id, field_key, value_id, from_audience, from_readers, to_audience, to_readers, by_id, seq)
+     values ($1, $2, $3, $4, $5, $6, $13, $7, $8, $9, $10, $11, $12)`,
     [
       actor.campaign,
       pageId,
@@ -195,6 +199,7 @@ export async function recordChange(tx: Queryable, actor: Actor, pageId: string, 
       readerList(to.readers),
       actor.account,
       top[0]?.seq ?? 1,
+      valueId,
     ],
   );
 }

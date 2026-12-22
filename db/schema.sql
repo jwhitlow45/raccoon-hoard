@@ -497,9 +497,13 @@ alter table page_links add column if not exists source_value uuid;   -- set for 
 alter table page_links add column if not exists sentence_marks jsonb; -- [[handle, at, length]] of each other mention in the sentence
 alter table page_links add column if not exists label text check (char_length(label) between 1 and 200);
 
--- The item a change of audience is of, past the page itself (section 5.12).
+-- The item a change of audience is of, past the page itself (section 5.12). A field's value is named by its ID too,
+-- so its history goes with it when Remove or Change type deletes it, and a later value of the field starts with none
+-- (docs/design/m4-audiences.md, As built of milestone 4c's commit 4's review fixes). The real name's is not, since
+-- Use an alias and Remove alias each record their step.
 alter table reveals add column if not exists secret_id uuid;
 alter table reveals add column if not exists field_key text;
+alter table reveals add column if not exists value_id uuid;
 
 -- An image inside a secret is a use of the page with its secret set, so it serves to that secret's readers alone
 -- (docs/design/m4b-images.md, section 11, and docs/design/m4b-covers.md, section 11).
@@ -529,6 +533,19 @@ begin
   if not exists (select 1 from pg_constraint where conrelid = 'public.reveals'::regclass and conname = 'reveals_key_check') then
     alter table reveals add constraint reveals_key_check
       check ((item = 'secret') = (secret_id is not null) and (item = 'field') = (field_key is not null));
+  end if;
+  -- Once, before the key: each field change stored before value IDs names the value its field holds now, and a change
+  -- whose value is gone goes, as it would have with its value. No release shipped one, so this meets only a
+  -- development database, where a field emptied and filled again hands its old changes to the new value.
+  if not exists (select 1 from pg_constraint where conrelid = 'public.reveals'::regclass and conname = 'reveals_value_fkey') then
+    update reveals r set value_id = v.id from page_true_values v
+     where r.item = 'field' and r.value_id is null and v.page_id = r.page_id and v.part = r.field_key;
+    delete from reveals where item = 'field' and value_id is null;
+    alter table reveals add constraint reveals_value_fkey
+      foreign key (page_id, value_id) references page_true_values (page_id, id) on delete cascade;
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'public.reveals'::regclass and conname = 'reveals_value_check') then
+    alter table reveals add constraint reveals_value_check check ((item = 'field') = (value_id is not null));
   end if;
   if exists (select 1 from pg_constraint where conrelid = 'public.asset_uses'::regclass and conname = 'asset_uses_pkey') then
     alter table asset_uses drop constraint asset_uses_pkey;
@@ -1193,14 +1210,17 @@ create trigger reveals_gone after delete on reveals referencing old table as gon
 -- runs beside one and no path depends on this: it is kept as a guard on the order. Since milestone 4c it runs before
 -- each delete on page_secrets too, whose history rows go with it, so a save's `deleted`, which holds the campaign's
 -- lock in shared mode beside audience changes, locks the total before its cascade reaches a history row
--- (docs/design/m4-audiences.md, Appendix B). It locks that row and nothing else, reads no value out, and refuses any
--- table but pages and page_secrets. A campaign with no history has no row, and nothing to lock.
+-- (docs/design/m4-audiences.md, Appendix B). Since milestone 4c's commit 4's review fixes it runs before each delete on
+-- page_true_values too, whose field values take their history with them, so Remove and Change type keep the same
+-- order. It locks that row and nothing else, reads no value out, and refuses any table but pages, page_secrets and
+-- page_true_values. A campaign with no history has no row, and nothing to lock.
 create or replace function hoard_lock_history() returns trigger language plpgsql security definer
   set search_path = pg_catalog, public, pg_temp as $$
 begin
   if tg_relid is distinct from 'public.pages'::regclass
-     and tg_relid is distinct from 'public.page_secrets'::regclass then
-    raise exception 'hoard_lock_history() runs only as the trigger on pages and page_secrets' using errcode = 'insufficient_privilege';
+     and tg_relid is distinct from 'public.page_secrets'::regclass
+     and tg_relid is distinct from 'public.page_true_values'::regclass then
+    raise exception 'hoard_lock_history() runs only as the trigger on pages, page_secrets and page_true_values' using errcode = 'insufficient_privilege';
   end if;
   perform 1 from public.history_bytes where campaign_id = old.campaign_id for update;
   return old;
@@ -1209,6 +1229,8 @@ drop trigger if exists page_deleting on pages;
 create trigger page_deleting before delete on pages for each row execute function hoard_lock_history();
 drop trigger if exists secret_deleting on page_secrets;
 create trigger secret_deleting before delete on page_secrets for each row execute function hoard_lock_history();
+drop trigger if exists value_deleting on page_true_values;
+create trigger value_deleting before delete on page_true_values for each row execute function hoard_lock_history();
 
 -- Takes a Player who leaves, is removed or stops being a Player out of every reader list in the campaign, its
 -- pages', secrets' and true values' alike, and deletes their deleted secrets' stamps, an emptied list falling back to only you (D-261206-3, and
@@ -2027,7 +2049,7 @@ begin
   -- those triggers touch history_bytes.
   execute format('revoke all on reveals, history_bytes from %I', app);
   execute format('grant select, insert (campaign_id, page_id, id, item, from_audience, from_readers, to_audience, to_readers, by_id, seq, '
-                 'secret_id, field_key) on reveals to %I', app);
+                 'secret_id, field_key, value_id) on reveals to %I', app);
   -- An image is inserted whole and never changed or deleted by the app's role: its counts move by the use trigger
   -- and hoard_keep_image(), and only the sweep, the purge and the cascades delete one. Uses are inserted and
   -- deleted whole, so moving a cover replaces its row (docs/design/m4b-covers.md, section 2). Only the triggers
