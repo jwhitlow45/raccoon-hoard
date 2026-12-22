@@ -163,7 +163,9 @@ export function WhoKnows({ campaign, narrow, retry }: { campaign: Pick<Campaign,
     const open = whoRef.current;
     if (open === null) return;
     const to = shareAgainTo(entry, open);
-    if (to === null) return;
+    const item = itemOf(entry);
+    // An item's entry that does not say which item it is changes nothing, never the page in its place (M4C4-OPUS-7).
+    if (to === null || item === null) return;
     sharingRef.current?.end();
     setMessage(null);
     const fence = fenceNow();
@@ -175,7 +177,7 @@ export function WhoKnows({ campaign, narrow, retry }: { campaign: Pick<Campaign,
         change: async (body) => {
           try {
             // An item's entry changes the item, the page's own its page (docs/design/m4-audiences.md, section 5.12).
-            const audience = await session.run((id) => changeAudience(id, campaign.id, entry.pageId, { ...body, item: itemOf(entry), from: { kind: read.kind, readers: [...idsOf(read).readers] } }));
+            const audience = await session.run((id) => changeAudience(id, campaign.id, entry.pageId, { ...body, item, from: { kind: read.kind, readers: [...idsOf(read).readers] } }));
             read = audience;
             return audience;
           } catch (err) {

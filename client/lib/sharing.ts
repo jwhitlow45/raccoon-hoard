@@ -218,10 +218,17 @@ export class Sharing {
    */
   async share(to: AudienceIds): Promise<boolean> {
     const before = this.#deps.audience();
-    if (this.#state.busy || before === null) return false;
-    const from = idsOf(before);
+    // A page's own screen shows the page, so with none it sends nothing. An item's goes on to `#send()`, which refuses it.
+    if (this.#state.busy || (before === null && !this.#ofItem())) return false;
+    const from = before === null ? null : idsOf(before);
     const names = this.#names(before);
-    return this.#send(to, () => ({ words: doneWords(from, to, names), undo: from }), before);
+    return this.#send(to, () => ({ words: from === null ? "" : doneWords(from, to, names), undo: from }), before);
+  }
+
+  /** Whether the change is of one of the page's items, which says the audience its screen showed (`from`). */
+  #ofItem(): boolean {
+    const item = this.#deps.item;
+    return item !== undefined && item.kind !== "page";
   }
 
   /** **Undo**: sends the audience before the last change, as a change of its own, with its own history row. */
@@ -237,6 +244,13 @@ export class Sharing {
   }
 
   async #send(to: AudienceIds, notice: () => { words: string; undo: AudienceIds | null }, shown: PageAudience | null): Promise<boolean> {
+    // An item's change with no audience on screen could not say what it was built on, so it is refused, never sent
+    // without `from`, and the page reads again (M4C4-OPUS-7).
+    if (shown === null && this.#ofItem()) {
+      this.#set({ error: this.#deps.stale?.words() ?? audienceChangedWords(this.#deps.title()) });
+      this.#deps.stale?.then();
+      return false;
+    }
     const names = this.#names(this.#deps.audience());
     this.#set({ busy: true, error: null });
     try {
@@ -248,7 +262,7 @@ export class Sharing {
       if (!this.#stands()) return false;
       const item = this.#deps.item;
       // An item's change says which audience its screen showed, so the server refuses one built on a stale screen.
-      const body: AudienceInput = item === undefined || item.kind === "page" ? bodyOf(to) : { ...bodyOf(to), item, ...(shown === null ? {} : { from: { kind: shown.kind, readers: [...idsOf(shown).readers] } }) };
+      const body: AudienceInput = item === undefined || item.kind === "page" || shown === null ? bodyOf(to) : { ...bodyOf(to), item, from: { kind: shown.kind, readers: [...idsOf(shown).readers] } };
       const audience = await this.#deps.transport.change(body);
       if (!this.#stands()) return false;
       this.#answered = audience;

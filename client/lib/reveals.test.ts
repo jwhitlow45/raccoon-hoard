@@ -468,3 +468,23 @@ test("an item or a page with none of its changes kept says what is true: shared 
   assert.deepEqual(historyOf(full.slice(1), { kind: "page" }, "dms").none, AUDIENCE_WORDS.notShared);
   assert.deepEqual(historyOf(short, { kind: "page" }, "party"), { changes: [short[0]], none: null });
 });
+
+test("an item's change with no audience on screen is refused with words and the page reads again, never sent without what it was built on (M4C4-OPUS-7)", async () => {
+  const sent: AudienceInput[] = [];
+  let reads = 0;
+  const reveals = new ItemReveals({
+    transport: { change: (body) => (sent.push(body), Promise.resolve({ kind: body.audience, readers: [] })), history: () => Promise.resolve([]), members: () => Promise.resolve([]) },
+    audience: () => null,
+    name: () => "This secret",
+    read: () => void (reads += 1),
+    moved: () => undefined,
+    stands: () => true,
+    signedOut: () => undefined,
+    stale: "stale",
+  });
+  const sharing = reveals.open(secret);
+  assert.equal(await sharing.share({ kind: "party", readers: [] }), false);
+  assert.equal(sharing.snapshot().error, "stale");
+  assert.equal(sent.length, 0);
+  assert.equal(reads, 1);
+});

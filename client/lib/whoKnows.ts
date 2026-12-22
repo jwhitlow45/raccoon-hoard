@@ -30,11 +30,12 @@ export function shareAgainTo(entry: Pick<KnowsEntry, "audience">, who: KnowsWho)
 /**
  * Whether an entry offers **Share again**: a page the member no longer
  * reads, out of the trash, in an open campaign, where a change can let
- * them read it again. A page in the trash reads to no Player or Viewer
- * whatever its audience, so it waits for **Restore**.
+ * them read it again, or one of its items that says which it is. A page
+ * in the trash reads to no Player or Viewer whatever its audience, so it
+ * waits for **Restore**.
  */
-export function sharesAgain(entry: Pick<KnowsEntry, "reads" | "trashed" | "audience">, who: KnowsWho, archived: boolean): boolean {
-  return !entry.reads && !entry.trashed && !archived && shareAgainTo(entry, who) !== null;
+export function sharesAgain(entry: Pick<KnowsEntry, "reads" | "trashed" | "audience" | "item" | "secretId" | "key">, who: KnowsWho, archived: boolean): boolean {
+  return !entry.reads && !entry.trashed && !archived && itemOf(entry) !== null && shareAgainTo(entry, who) !== null;
 }
 
 /** The next 100 entries after those shown, each entry once: one whose place moved between the two reads keeps the place it was shown at. */
@@ -43,10 +44,24 @@ export function appendEntries(shown: readonly KnowsEntry[], more: readonly Knows
   return [...shown, ...more.filter((e) => !seen.has(e.entry))];
 }
 
-/** The item an entry is of, as the audience route takes it (docs/design/m4-audiences.md, section 5.12). */
-export function itemOf(entry: Pick<KnowsEntry, "item" | "secretId" | "key">): RevealItem {
-  if (entry.item === "secret" && entry.secretId !== undefined) return { kind: "secret", id: entry.secretId };
-  if (entry.item === "field" && entry.key !== undefined) return { kind: "field", key: entry.key };
-  if (entry.item === "title") return { kind: "title" };
-  return { kind: "page" };
+/**
+ * The item an entry is of, as the audience route takes it
+ * (docs/design/m4-audiences.md, section 5.12), or null for an item's entry
+ * that does not say which, a secret without its ID or a value without its
+ * key, which **Share again** then leaves alone rather than change the page
+ * (M4C4-OPUS-7).
+ */
+export function itemOf(entry: Pick<KnowsEntry, "item" | "secretId" | "key">): RevealItem | null {
+  switch (entry.item) {
+    case "page":
+      return { kind: "page" };
+    case "title":
+      return { kind: "title" };
+    case "secret":
+      return entry.secretId === undefined ? null : { kind: "secret", id: entry.secretId };
+    case "field":
+      return entry.key === undefined ? null : { kind: "field", key: entry.key };
+    default:
+      return null;
+  }
 }

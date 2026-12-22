@@ -55,6 +55,11 @@ test("an item's entry is its own: Share again sends its item, an item whose audi
   assert.deepEqual(itemOf(entry({ item: "title" })), { kind: "title" });
   assert.deepEqual(itemOf(entry({ item: "field", key: "status" })), { kind: "field", key: "status" });
   assert.deepEqual(itemOf(entry({})), { kind: "page" });
+  // An item's entry that does not say which item is none, never the page in its place, and offers no Share again (M4C4-OPUS-7).
+  assert.equal(itemOf(entry({ item: "secret" })), null);
+  assert.equal(itemOf(entry({ item: "field" })), null);
+  assert.equal(sharesAgain(entry({ item: "secret", audience: dms }), bree, false), false);
+  assert.equal(sharesAgain(entry({ item: "field", audience: dms }), party, false), false);
   // Shared with Bree already, so only sharing the page lets her read it, which its own entry offers.
   assert.equal(sharesAgain(entry({ item: "secret", secretId: "s1", audience: chosen("b") }), bree, false), false);
   assert.equal(sharesAgain(entry({ item: "secret", secretId: "s1", audience: dms }), bree, false), true);
