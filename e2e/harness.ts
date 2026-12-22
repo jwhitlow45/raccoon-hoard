@@ -141,6 +141,17 @@ const CHROME_PATH = process.env.E2E_CHROME_PATH;
 export async function launchChrome() {
   const browser = await chromium.launch(CHROME_PATH ? { executablePath: CHROME_PATH, headless: process.env.E2E_HEADED !== "1" } : { channel: "chrome", headless: process.env.E2E_HEADED !== "1" });
   console.error(`e2e browser: Chrome ${browser.version()}${CHROME_PATH ? " (E2E_CHROME_PATH)" : " (system)"}`);
+  // E2E_CPU_THROTTLE=20 runs every page's CPU 20 times slower, through its DevTools session, to look for the races a slow
+  // runner meets. Each suite makes its own contexts, so the hook goes on `newContext()` rather than in each suite's `open()`.
+  const rate = Number(process.env.E2E_CPU_THROTTLE ?? 0);
+  if (rate > 1) {
+    const newContext = browser.newContext.bind(browser);
+    browser.newContext = async (...args) => {
+      const context = await newContext(...args);
+      context.on("page", (page) => void context.newCDPSession(page).then((cdp) => cdp.send("Emulation.setCPUThrottlingRate", { rate })).catch(() => undefined));
+      return context;
+    };
+  }
   return browser;
 }
 
