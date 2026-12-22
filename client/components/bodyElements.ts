@@ -216,15 +216,27 @@ function clipped(holder: Element): Clipped {
 }
 
 /**
+ * Whether an event comes from a text field or from inside one. Its copy or
+ * drag holds the field's own selection, which the document's never shows:
+ * Firefox keeps the page's selection when a click moves the focus into a
+ * field, so the page's would stand in for what the DM selected there
+ * (B3-FABLE-23).
+ */
+function inTextField(target: EventTarget | null): boolean {
+  return target !== null && "nodeType" in target && elementOf(target as Node)?.closest("input, textarea") != null;
+}
+
+/**
  * A copy anywhere in the app, as the document's `copy` listener
  * (docs/design/m4-audiences.md, section 5.11, M4C3-OPUS-8, B3-FABLE-18):
  * a selection holding a stored-text element or any of the page's text
  * goes to the clipboard as `storedSelection()` gives it, from wherever it
  * started, a Select all included. The editor's own copy, of a selection
- * it holds, comes first and stands. One holding neither is the browser's.
+ * it holds, comes first and stands, and so does a text field's. One
+ * holding neither is the browser's.
  */
-export function copyStored(event: { clipboardData: DataTransfer | null; defaultPrevented: boolean; preventDefault(): void }, doc: Document): void {
-  if (event.defaultPrevented || event.clipboardData === null) return;
+export function copyStored(event: { target: EventTarget | null; clipboardData: DataTransfer | null; defaultPrevented: boolean; preventDefault(): void }, doc: Document): void {
+  if (event.defaultPrevented || event.clipboardData === null || inTextField(event.target)) return;
   const data = storedSelection(doc);
   if (data === null) return;
   event.clipboardData.setData("text/html", data.html);
@@ -238,11 +250,11 @@ export function copyStored(event: { clipboardData: DataTransfer | null; defaultP
  * and a stored-text element dragged alone, as a mention's link or a pages
  * field's entry, its stored text, with the link's address kept. The
  * editor's own drags carry its stored text already (ProseMirror's
- * `dragstart`).
+ * `dragstart`), and a text field's carry its own text.
  */
 export function dragStored(event: { target: EventTarget | null; dataTransfer: DataTransfer | null; defaultPrevented: boolean }, doc: Document): void {
   const transfer = event.dataTransfer;
-  if (event.defaultPrevented || transfer === null || !(event.target instanceof Node)) return;
+  if (event.defaultPrevented || transfer === null || inTextField(event.target) || !(event.target instanceof Node)) return;
   const target = event.target;
   if (elementOf(target)?.closest(".ProseMirror") != null) return;
   const selection = doc.getSelection();

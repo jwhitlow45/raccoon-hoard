@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { editorSchema } from "#shared/editor/schema.ts";
-import { bodyElements, DRAWN_NODES, MARK_ORDER } from "./bodyElements.ts";
+import { bodyElements, copyStored, dragStored, DRAWN_NODES, MARK_ORDER } from "./bodyElements.ts";
 
 /*
  * The read-only body drawn as the editor draws it (M3C-OWNER-1,
@@ -182,4 +182,41 @@ test("a secret draws in its frame with its label for a DM and a chosen reader, a
   assert.match(drawn({ audience: "party", readers: [] }), /aria-label="Secret: The party sees this"/);
   assert.match(drawn({ audience: "chosen", readers: [{ id: "b", displayName: "Bree" }] }), /aria-label="Secret: Shared with Bree"/);
   assert.match(drawn(null), /aria-label="Secret: Only you"/, "a secret the answer does not carry is one the DM just made");
+});
+
+test("a copy or a drag from a text field, or from inside one, leaves its own selection to the browser while the page holds another, as Firefox keeps the page's when a click moves the focus into the field (B3-FABLE-23)", (t) => {
+  // The page's selection, over a name drawn live: reading it at all is the leak.
+  let read = 0;
+  const doc = {
+    getSelection: () => {
+      read++;
+      return { isCollapsed: false, rangeCount: 1, getRangeAt: () => assert.fail("the page's selection was read for a text field's copy or drag") };
+    },
+  } as unknown as Document;
+  // Nodes as the drag listener tells them from other targets.
+  class FakeNode {}
+  const before = Object.getOwnPropertyDescriptor(globalThis, "Node");
+  Object.defineProperty(globalThis, "Node", { value: FakeNode, configurable: true, writable: true });
+  const node = <T extends object>(fields: T): T => Object.assign(Object.create(FakeNode.prototype) as object, fields) as T;
+  const field = (tag: "input" | "textarea") => {
+    const element: object = node({ nodeType: 1, tagName: tag.toUpperCase(), parentElement: null, closest: (selector: string) => (selector.split(",").some((s) => s.trim() === tag) ? element : null) });
+    return element;
+  };
+  // A text node in a field reaches the field as its closest element.
+  const inside = (tag: "input" | "textarea") => node({ nodeType: 3, parentElement: field(tag) });
+  t.after(() => {
+    if (before === undefined) delete (globalThis as { Node?: unknown }).Node;
+    else Object.defineProperty(globalThis, "Node", before);
+  });
+  for (const target of [field("input"), field("textarea"), inside("textarea")]) {
+    const put = new Map<string, string>();
+    const data = { getData: (type: string) => put.get(type) ?? "", setData: (type: string, value: string) => void put.set(type, value), clearData: () => put.clear() } as unknown as DataTransfer;
+    let prevented = false;
+    copyStored({ target: target as unknown as EventTarget, clipboardData: data, defaultPrevented: false, preventDefault: () => (prevented = true) }, doc);
+    assert.deepEqual([put.size, prevented], [0, false], "the clipboard and the default are the browser's");
+    put.set("text/plain", "words the DM selected in the field");
+    dragStored({ target: target as unknown as EventTarget, dataTransfer: data, defaultPrevented: false }, doc);
+    assert.deepEqual([...put], [["text/plain", "words the DM selected in the field"]], "a drag carries the field's own text");
+  }
+  assert.equal(read, 0);
 });

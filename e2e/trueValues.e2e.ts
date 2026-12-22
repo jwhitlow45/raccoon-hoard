@@ -653,6 +653,44 @@ async function dragLink(link: Locator): Promise<Clipped & { address: string }> {
   });
 }
 
+/**
+ * Selects the first text in the page's body holding `name`, or with
+ * `all` the whole page, the title field among it, then copies or drags
+ * from the page's title field, as Firefox delivers either once a click
+ * moved the focus there and kept the page's selection (B3-FABLE-23).
+ */
+async function clipFromField(page: Page, name: string, how: "copy" | "drag", all = false): Promise<Clipped> {
+  return page.evaluate(
+    (a) => {
+      const w = globalThis as unknown as InWindow & { document: { querySelector(s: string): InElement | null } };
+      const body = w.document.querySelector(".hoard-body");
+      const field = w.document.querySelector('textarea[aria-label="Title"]');
+      if (body === null || field === null) throw new Error("no body or no title field");
+      const walker = w.document.createTreeWalker(body, 4);
+      let text: InText | null = null;
+      for (let n = walker.nextNode(); n !== null; n = walker.nextNode()) {
+        if (n.data.includes(a.name)) {
+          text = n;
+          break;
+        }
+      }
+      if (text === null) throw new Error(`no text holds ${a.name}`);
+      const range = w.document.createRange();
+      range.setStart(text, text.data.indexOf(a.name));
+      range.setEnd(text, text.data.indexOf(a.name) + a.name.length);
+      const selection = w.getSelection();
+      selection.removeAllRanges();
+      if (a.all) selection.selectAllChildren(w.document.body);
+      else selection.addRange(range);
+      const dt = new w.DataTransfer();
+      const event = a.how === "copy" ? new w.ClipboardEvent("copy", { clipboardData: dt, bubbles: true, cancelable: true }) : new w.DragEvent("dragstart", { dataTransfer: dt, bubbles: true, cancelable: true });
+      const went = field.dispatchEvent(event);
+      return { html: dt.getData("text/html"), text: dt.getData("text/plain"), prevented: !went };
+    },
+    { name, how, all },
+  );
+}
+
 /** **Select all** and a copy, as the browser delivers them from the page's own element. */
 async function copyAll(page: Page): Promise<Clipped> {
   return page.evaluate(() => {
@@ -738,6 +776,26 @@ describe("a copy or a drag of a name drawn live", () => {
       assert.ok(all.text.includes(`Ask ${ALIAS} at dawn, by the harbor.`), all.text);
       // What the selection holds outside the page's text stays as drawn.
       assert.ok(all.text.includes(w.docks.title), all.text);
+    } finally {
+      await done(dm.context);
+    }
+  });
+
+  test("a copy or a drag from the title field leaves the field's own selection to the browser while the page's selection holds a drawn name, Select all's included (B3-FABLE-23)", async () => {
+    const w = await world(size);
+    await hidden(w);
+    const dm = await open(size, `/c/${w.id}/pages/${w.docks.id}`, w.dm);
+    try {
+      await dm.context.route("**/assets/PageEditor-*.js", (route) => route.abort());
+      await dm.page.reload();
+      await dm.page.locator(".hoard-body .hoard-mention-link", { hasText: real(w) }).waitFor();
+      await dm.page.getByRole("textbox", { name: "Title" }).waitFor();
+      // A drag takes the page's selection only when it holds what is dragged, as one after Select all holds the field.
+      for (const how of ["copy", "drag"] as const) {
+        for (const all of [false, true]) assert.deepEqual(await clipFromField(dm.page, real(w), how, all), { html: "", text: "", prevented: false }, `a ${how} from the title field${all ? " after Select all" : ""}`);
+      }
+      // The same selection copied from the body is the app's, so the field's copy above was left alone for being the field's.
+      holdsAlias(w, await clipPart(dm.page.locator(".hoard-body").first(), real(w), real(w), "copy"), "a copy from the body");
     } finally {
       await done(dm.context);
     }
