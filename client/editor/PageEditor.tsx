@@ -517,14 +517,19 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     const kept = stoppedRef.current !== null;
     const behind = kept || known.current > revisionOf(current.page);
     let stored = surface.state.doc;
+    // Kept text the page already stores, as once this device's copy sender saved it, has nothing left to send, so
+    // autosave goes on from the page's revision. From the base the text built on, its next edit would meet its own
+    // save as a conflict (FLK1-OPUS-1).
+    let keptStored = false;
     if (behind) {
       try {
         stored = surface.schema.nodeFromJSON(latest.body);
+        keptStored = kept && stored.eq(surface.state.doc);
       } catch {
         // The page's body passed the server's check, so this does not happen. The editor's own then stands for it.
       }
     }
-    const rev = kept && keptBase.current !== null ? keptBase.current : behind ? revisionOf(latest) : revisionOf(current.page);
+    const rev = kept && keptBase.current !== null && !keptStored ? keptBase.current : behind ? revisionOf(latest) : revisionOf(current.page);
     keptBase.current = null;
     setStopped(null);
     let made: PageSession | null = null;

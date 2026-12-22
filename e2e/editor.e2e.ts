@@ -1457,10 +1457,16 @@ describe("text kept across a change of access", () => {
   });
 
   // Kept text saves from the revision it builds on, which the editor reads once it holds the page, even when this device
-  // sent the text first (M3C-OPUS-7).
-  for (const late of [false, true]) {
-    test(`a Player made a Viewer while writing their own page keeps the text read only with its line, and once a Player again saves it from where it was, then reads Saved${late ? ", though the page's reads answer late, so the one the editor opens on went before this device's copy of the text was stored" : ""} (M3C-ASTRA-01, M3C-OPUS-7)`, async () => {
-      // A second run's sign-ups would take the tests after it past the 30 invites one address redeems in an hour, so each
+  // sent the text first (M3C-OPUS-7). Text the page already stores has nothing left to send, so the next edit saves on
+  // the stored revision, whichever read the editor opened on (FLK1-OPUS-1).
+  const sentFirst = {
+    prompt: "",
+    late: ", though the page's reads answer late, so the one the editor opens on went before this device's copy of the text was stored",
+    closed: ", though this device's copy stored the text while the page was closed, so the page's first read holds it",
+  } as const;
+  for (const how of ["prompt", "late", "closed"] as const) {
+    test(`a Player made a Viewer while writing their own page keeps the text read only with its line, and once a Player again saves it from where it was, then reads Saved${sentFirst[how]}, and the next edit saves on top (M3C-ASTRA-01, M3C-OPUS-7, FLK1-OPUS-1)`, async () => {
+      // A later run's sign-ups would take the tests after it past the 30 invites one address redeems in an hour, so each
       // run starts clear of the limits, as the sign-out rounds below do.
       await clearLoopbackLimits();
       const dm = await signedUpAccount(server, { displayName: "Bree" });
@@ -1486,7 +1492,7 @@ describe("text kept across a change of access", () => {
         assert.equal((await stored(own.id)).rev, rev);
         await layoutOk(page, LAPTOP, "kept-viewer");
         // A Player again: editing comes back over the kept text, which saves from the revision it builds on.
-        if (late) {
+        if (how === "late") {
           // Each read answers with the page as the server held it when it went, as a slow server's do, so the page's
           // read under the new role can answer after this device's copy sender stored the kept text.
           await page.route((url) => /\/pages\/[0-9a-f-]{36}$/.test(url.pathname), async (route) => {
@@ -1496,13 +1502,28 @@ describe("text kept across a change of access", () => {
             await route.fulfill({ response }).catch(() => undefined);
           });
         }
+        // The page closes over the kept text, which the tab keeps for the page's next editor, and the device's copy too.
+        if (how === "closed") await goInApp(page, `/c/${campaign.id}`);
         await setRole("player");
         await shownAgain(page);
+        if (how === "closed") {
+          // The tab shown again sends the copy while no editor holds the page, and the page opens again after.
+          await waitFor("the kept text, stored", async () => (await storedJson(own.id)).includes("Saved first. Written as a Viewer."), 15_000);
+          await goInApp(page, `/c/${campaign.id}/pages/${own.id}`);
+          await editorOf(page).getByText("Saved first. Written as a Viewer.").waitFor();
+        }
         await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
         await waitFor("the kept text, stored", async () => (await storedJson(own.id)).includes("Saved first. Written as a Viewer."), 15_000);
         assert.equal((await stored(own.id)).rev, rev + 1);
         await saved(page);
         assert.equal(await page.getByText("You can't edit this page any more", { exact: false }).count(), 0);
+        await editorOf(page).click();
+        await page.keyboard.press("ControlOrMeta+End");
+        await page.keyboard.type(" Typed after.");
+        await waitFor("the next edit, stored", async () => (await storedJson(own.id)).includes("Typed after."), 15_000);
+        await saved(page);
+        assert.equal((await stored(own.id)).rev, rev + 2, "the next edit saved on the stored revision");
+        assert.equal(await page.getByText("This page changed somewhere else while you were writing.", { exact: false }).count(), 0);
         await clean(page);
       } finally {
         await done(context);
