@@ -236,21 +236,31 @@ async function inTallWindow(page: Page, size: { width: number; height: number },
       tall = await pageHeight(page);
     }
     if (tall > high) return false;
-    // A phone's emulated window draws its new size a frame late, and a picture taken before shows the old window tiled.
-    await page.evaluate(() => new Promise<void>((resolve) => (globalThis as unknown as Win).requestAnimationFrame(() => (globalThis as unknown as Win).requestAnimationFrame(() => resolve()))));
+    await drawn(page);
     await page.screenshot({ path: file });
     return true;
   } catch (err) {
     failed = true;
     throw err;
   } finally {
+    // Drawn at its own size again before the test goes on, so a window shot right after shows no tiles of this one.
     const restore = async () => {
       await page.setViewportSize(size);
       await page.evaluate(([x, y]) => (globalThis as unknown as Win).scrollTo(x, y), at);
+      await drawn(page);
     };
     if (failed) await restore().catch(() => undefined);
     else await restore();
   }
+}
+
+/**
+ * Two frames, by which a window of a new size is drawn at it. An emulated
+ * window draws its new size a frame late, and a picture taken before shows
+ * the old window tiled.
+ */
+function drawn(page: Page): Promise<void> {
+  return page.evaluate(() => new Promise<void>((resolve) => (globalThis as unknown as Win).requestAnimationFrame(() => (globalThis as unknown as Win).requestAnimationFrame(() => resolve()))));
 }
 
 function pageHeight(page: Page): Promise<number> {
