@@ -9,6 +9,7 @@ import { applyLinks, linkRowsOf, linksRefused, planLabels, planLinks, refusedTar
 import { bodyRowTargets, projectConflict, WRITES_BY_ROLE } from "./project.ts";
 import { storeBytes, type PageDeps } from "./pages.ts";
 import { buildAnchors, checkState, deleteSecrets, documentSources, ORDER_CHANGE_BYTES, planSecrets, STAMP_BYTES, storedSecrets, writeOrderChanges, writeSecrets, type Anchors, type SecretPlan } from "./secrets.ts";
+import { contentTime } from "./time.ts";
 import { lockWriterRole, writerRole } from "./writer.ts";
 
 /*
@@ -144,6 +145,8 @@ export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, page
   // A save from an older revision answers `409 page_changed` before the state it would leave is checked, since the
   // secrets stored since can put that state past a bound no edit of this save's document fixes.
   if (locked.rowCount !== 1 || locked.rows[0]?.body_rev !== save.baseRev) return whyNotSaved(tx, actor.campaign, pageId, save);
+  // The save's one content time, read now that it holds the page, after any write it waited for (M4C4-SOL-03).
+  const at = await contentTime(tx);
   const secrets = await planSave(tx, actor.campaign, pageId, page, save);
   const held = { kept: new Set(secrets.kept), removed: new Set(secrets.removed) };
   // Who read the secrets the save deletes, read before they go, so their page time moves and no one else's does
@@ -177,18 +180,18 @@ export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, page
   const saved = await tx.query<{ body_rev: number; text_bytes: number }>(
     `update pages set body = $3::jsonb, body_rev = body_rev + 1, body_save = $4,
                       body_ydoc = case when $6::bytea is null then body_ydoc else $6::bytea end,
-                      updated_at = case when body = $3::jsonb then updated_at else now() end
+                      updated_at = case when body = $3::jsonb then updated_at else $7::timestamptz end
       where campaign_id = $1 and id = $2 and body_rev = $5 and trashed_at is null
       returning body_rev, text_bytes`,
-    [actor.campaign, pageId, doc, save.saveId, save.baseRev, anchors === null ? null : Buffer.from(anchors.state)],
+    [actor.campaign, pageId, doc, save.saveId, save.baseRev, anchors === null ? null : Buffer.from(anchors.state), at],
   );
   const row = saved.rows[0];
   if (saved.rowCount !== 1 || !row) return whyNotSaved(tx, actor.campaign, pageId, save);
-  if (anchors !== null) await writeSecrets(tx, actor.campaign, pageId, secrets, anchors.anchors);
+  if (anchors !== null) await writeSecrets(tx, actor.campaign, pageId, secrets, anchors.anchors, at);
   await applyLinks(tx, actor.campaign, pageId, plan);
   await applyImages(tx, actor.campaign, pageId, images, () => deleteSecrets(tx, actor.campaign, pageId, secrets.removed));
-  if (stamps !== null) await writeDeletionStamps(tx, actor.campaign, pageId, stamps);
-  if (anchors !== null) await writeOrderChanges(tx, actor.campaign, pageId, secrets);
+  if (stamps !== null) await writeDeletionStamps(tx, actor.campaign, pageId, stamps, at);
+  if (anchors !== null) await writeOrderChanges(tx, actor.campaign, pageId, secrets, at);
   await storeBytes(tx, deps, actor.campaign, { id: pageId, ownerId: page.ownerId, textBytes: row.text_bytes });
   return row.body_rev;
 }

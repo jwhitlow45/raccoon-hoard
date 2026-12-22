@@ -4,6 +4,7 @@ import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
 import { planCover, sameCover, storedCover, writeCover, type CoverPart, type CoverWrite } from "./images.ts";
 import { lockPage, storeBytes, touch, type PageDeps } from "./pages.ts";
+import { contentTime } from "./time.ts";
 import { requireWriter } from "./writer.ts";
 
 /*
@@ -55,14 +56,16 @@ export async function setCover(tx: Queryable, deps: PageDeps, actor: Actor, page
   if (cover === null ? old === null : await sameCover(tx, actor.campaign, page.id, cover, part)) return false;
   await writeCover(tx, actor.campaign, page.id, old, cover, part);
   if (!(await deps.disk.free()) && (await grew(tx, actor.campaign, page.id))) throw new HttpError(507, "storage_full");
-  if (part === "true_cover") await touchRealName(tx, actor.campaign, page.id);
-  else await touch(tx, actor.campaign, page.id);
+  // The write's one content time, read now that it holds the page (M4C4-SOL-03).
+  const at = await contentTime(tx);
+  if (part === "true_cover") await touchRealName(tx, actor.campaign, page.id, at);
+  else await touch(tx, actor.campaign, page.id, at);
   await storeBytes(tx, deps, actor.campaign, page);
   return true;
 }
 
-async function touchRealName(tx: Queryable, campaignId: string, pageId: string): Promise<void> {
-  const touched = await tx.query("update page_true_values set updated_at = now() where campaign_id = $1 and page_id = $2 and part = 'title'", [campaignId, pageId]);
+async function touchRealName(tx: Queryable, campaignId: string, pageId: string, at: string): Promise<void> {
+  const touched = await tx.query("update page_true_values set updated_at = $3::timestamptz where campaign_id = $1 and page_id = $2 and part = 'title'", [campaignId, pageId, at]);
   if (touched.rowCount !== 1) throw new Error("a real name held by its page's write was not updated");
 }
 

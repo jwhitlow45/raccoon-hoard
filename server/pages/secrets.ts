@@ -66,7 +66,7 @@ export type SecretPlan = {
   removed: string[];
   /** Pairs of secrets, each first by ID, that share an index after the save, whose order change rows may stay. */
   sharing: Array<[string, string]>;
-  /** Pairs that shared an index before and after the save and whose order it swapped, stamped now. */
+  /** Pairs that shared an index before and after the save and whose order it swapped, stamped with the save's content time. */
   swapped: Array<[string, string]>;
 };
 
@@ -257,10 +257,11 @@ function hex(bytes: Uint8Array): string {
  * the save sent or kept given its place and anchor, its body when sent.
  * A stored secret's time moves when its body or its index among the
  * public blocks changes, never for its order among secrets at one index or
- * its audience (M4D-ASTRA-07, M4-SEC-12). Deleting comes later, once the
- * links and images it takes are settled (`deleteSecrets()`).
+ * its audience (M4D-ASTRA-07, M4-SEC-12), to the save's content time `at`
+ * (server/pages/time.ts). Deleting comes later, once the links and images
+ * it takes are settled (`deleteSecrets()`).
  */
-export async function writeSecrets(tx: Queryable, campaignId: string, pageId: string, plan: SecretPlan, anchors: Map<string, Uint8Array>): Promise<void> {
+export async function writeSecrets(tx: Queryable, campaignId: string, pageId: string, plan: SecretPlan, anchors: Map<string, Uint8Array>, at: string): Promise<void> {
   const added = new Set(plan.added);
   await insertSecrets(
     tx,
@@ -268,6 +269,7 @@ export async function writeSecrets(tx: Queryable, campaignId: string, pageId: st
     pageId,
     plan.secrets.filter((s) => added.has(s.id)),
     anchors,
+    at,
   );
   const anchorOf = (id: string) => hex(anchorFor(anchors, id));
   const stays = plan.secrets.filter((s) => !added.has(s.id));
@@ -278,7 +280,7 @@ export async function writeSecrets(tx: Queryable, campaignId: string, pageId: st
     const { rowCount } = await tx.query(
       `update page_secrets s
           set body = coalesce(v.b::jsonb, s.body), anchor = decode(v.a, 'hex'), at = v.at, place = v.place,
-              updated_at = case when (v.sent and s.body is distinct from v.b::jsonb) or s.at <> v.at then now() else s.updated_at end
+              updated_at = case when (v.sent and s.body is distinct from v.b::jsonb) or s.at <> v.at then $9::timestamptz else s.updated_at end
          from unnest($3::uuid[], $4::text[], $5::text[], $6::int[], $7::int[], $8::boolean[]) as v (id, b, a, at, place, sent)
         where s.campaign_id = $1 and s.page_id = $2 and s.id = v.id`,
       [
@@ -290,6 +292,7 @@ export async function writeSecrets(tx: Queryable, campaignId: string, pageId: st
         stays.map((s) => s.at),
         stays.map((s) => s.place),
         stays.map((s) => s.sent),
+        at,
       ],
     );
     if (rowCount !== stays.length) throw new Error("a page's secrets changed while its save held the page");
@@ -304,15 +307,17 @@ function anchorFor(anchors: Map<string, Uint8Array>, id: string): Uint8Array {
 
 /**
  * Inserts new secrets of a page, each only you with no readers, the
- * audience every secret starts at, a copied one included (D-261206-17).
+ * audience every secret starts at, a copied one included (D-261206-17),
+ * each with the write's content time `at`, or the transaction's for a new
+ * page's copies, which no one read before.
  */
-export async function insertSecrets(tx: Queryable, campaignId: string, pageId: string, secrets: ReadonlyArray<{ id: string; at: number; place: number; body: unknown }>, anchors: Map<string, Uint8Array>): Promise<void> {
+export async function insertSecrets(tx: Queryable, campaignId: string, pageId: string, secrets: ReadonlyArray<{ id: string; at: number; place: number; body: unknown }>, anchors: Map<string, Uint8Array>, at: string | null = null): Promise<void> {
   if (secrets.length === 0) return;
   const { rowCount } = await tx.query(
-    `insert into page_secrets (campaign_id, page_id, id, audience, body, anchor, at, place)
-     select $1, $2, v.id, 'dms', v.b::jsonb, decode(v.a, 'hex'), v.at, v.place
+    `insert into page_secrets (campaign_id, page_id, id, audience, body, anchor, at, place, updated_at)
+     select $1, $2, v.id, 'dms', v.b::jsonb, decode(v.a, 'hex'), v.at, v.place, coalesce($8::timestamptz, now())
        from unnest($3::uuid[], $4::text[], $5::text[], $6::int[], $7::int[]) as v (id, b, a, at, place)`,
-    [campaignId, pageId, secrets.map((s) => s.id), secrets.map((s) => JSON.stringify(s.body)), secrets.map((s) => hex(anchorFor(anchors, s.id))), secrets.map((s) => s.at), secrets.map((s) => s.place)],
+    [campaignId, pageId, secrets.map((s) => s.id), secrets.map((s) => JSON.stringify(s.body)), secrets.map((s) => hex(anchorFor(anchors, s.id))), secrets.map((s) => s.at), secrets.map((s) => s.place), at],
   );
   if (rowCount !== secrets.length) throw new Error("a page's new secrets were not all stored");
 }
@@ -335,10 +340,11 @@ export async function deleteSecrets(tx: Queryable, campaignId: string, pageId: s
  * Keeps the page's order changes (section 5.9, M4-SEC-12): a pair no
  * longer at one index loses its row, since the secret that moved has a
  * newer time of its own, and a pair whose order the save swapped is
- * stamped now. So a swap moves a reader's page time only when the reader
- * reads both secrets, which the rows' read policy decides.
+ * stamped with the save's content time `at`. So a swap moves a reader's
+ * page time only when the reader reads both secrets, which the rows' read
+ * policy decides.
  */
-export async function writeOrderChanges(tx: Queryable, campaignId: string, pageId: string, plan: Pick<SecretPlan, "sharing" | "swapped">): Promise<void> {
+export async function writeOrderChanges(tx: Queryable, campaignId: string, pageId: string, plan: Pick<SecretPlan, "sharing" | "swapped">, at: string): Promise<void> {
   await tx.query(
     `delete from secret_order_changes o
       where o.campaign_id = $1 and o.page_id = $2
@@ -347,9 +353,9 @@ export async function writeOrderChanges(tx: Queryable, campaignId: string, pageI
   );
   if (plan.swapped.length === 0) return;
   await tx.query(
-    `insert into secret_order_changes (campaign_id, page_id, first_id, second_id)
-     select $1, $2, k.f, k.s from unnest($3::uuid[], $4::uuid[]) as k (f, s)
+    `insert into secret_order_changes (campaign_id, page_id, first_id, second_id, changed_at)
+     select $1, $2, k.f, k.s, $5::timestamptz from unnest($3::uuid[], $4::uuid[]) as k (f, s)
      on conflict (page_id, first_id, second_id) do update set changed_at = excluded.changed_at`,
-    [campaignId, pageId, plan.swapped.map((p) => p[0]), plan.swapped.map((p) => p[1])],
+    [campaignId, pageId, plan.swapped.map((p) => p[0]), plan.swapped.map((p) => p[1]), at],
   );
 }

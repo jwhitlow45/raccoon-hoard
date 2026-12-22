@@ -12,7 +12,7 @@ import { withTx } from "../auth/tx.ts";
 import { withScope } from "../campaigns/scope.ts";
 import { loadConfig } from "../config.ts";
 import type { DiskStats } from "../disk.ts";
-import { freshIp, insertAccount, insertPage, insertSecret, insertTrueValue, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
+import { behindPage, contentTimesPast, freshIp, insertAccount, insertPage, insertSecret, insertTrueValue, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
@@ -824,5 +824,78 @@ describe("a page's link sentences, each its own source's, whoever reads them", (
     assert.deepEqual(await sentences(t.page), rewritten, "a save stores what the rewrite stored");
     const same = await owner.query<{ ok: boolean }>("select text_bytes = hoard_page_bytes(id) as ok from pages where id = $1", [t.page]);
     assert.equal(same.rows[0]?.ok, true, "the page counts its sentences as they are");
+  });
+});
+
+describe("a write's content time, taken once after its page's lock (M4C4-SOL-03)", () => {
+  const secretNode = (id: string, text: string) => ({ type: "secret", attrs: { id }, content: [paragraph(text)] });
+  const doc = (open: string, ...secrets: unknown[]) => ({ type: "doc", content: [paragraph(open), ...secrets] });
+  const body = async (t: { campaign: string; page: string }, d: unknown, deleted: string[] = []) => {
+    const rev = (await owner.query<{ body_rev: number }>("select body_rev from pages where id = $1", [t.page])).rows[0]!.body_rev;
+    return { baseRev: rev, saveId: randomUUID(), doc: d, deleted };
+  };
+  const ok = (res: LightMyRequestResponse) => assert.equal(res.statusCode, 200, res.body);
+
+  test("a save that waited for another write of its page stamps its body, its secrets, a new secret and a swapped pair after that write", async () => {
+    const t = await table();
+    const second = await insertSecret(owner, { campaign: t.campaign, page: t.page, at: 1, place: 1, body: { type: "doc", content: [paragraph("Second.")] } });
+    ok(await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/body`, t.dm, await body(t, doc("Open text.", secretNode(t.secret, t.words), secretNode(second, "Second.")))));
+    const added = randomUUID();
+    const sent = await body(t, doc("Open text, changed.", secretNode(second, "Second."), secretNode(t.secret, `${t.words} Changed.`), secretNode(added, "New.")));
+    const { held, answer } = await behindPage(owner, t.page, () => call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/body`, t.dm, sent));
+    ok(answer);
+    const past = await contentTimesPast(owner, t.page, held);
+    assert.equal(past.page, true, "the body's time");
+    assert.equal(past[`secret ${t.secret}`], true, "a changed secret's time");
+    assert.equal(past[`secret ${added}`], true, "a new secret's time");
+    assert.equal(past[`secret ${second}`], false, "a secret the save left as it was keeps its time");
+    const swapped = Object.keys(past).filter((k) => k.startsWith("order "));
+    assert.equal(swapped.length, 1, "the swapped pair is stamped");
+    assert.equal(past[swapped[0]!], true, "the swapped pair's time");
+  });
+
+  test("a save that waited deletes a party secret and one Bree read, stamping her, the DMs and the party's page after that write", async () => {
+    const t = await table();
+    await revealed(t.dm, t.campaign, t.page, chosen({ kind: "secret", id: t.secret }, t.bree));
+    const all = await insertSecret(owner, { campaign: t.campaign, page: t.page, at: 1, place: 1, audience: "party", body: { type: "doc", content: [paragraph("Seen by all.")] } });
+    ok(await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/body`, t.dm, await body(t, doc("Open text.", secretNode(t.secret, t.words), secretNode(all, "Seen by all.")))));
+    const sent = await body(t, doc("Open text."), [t.secret, all]);
+    const { held, answer } = await behindPage(owner, t.page, () => call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/body`, t.dm, sent));
+    ok(answer);
+    const past = await contentTimesPast(owner, t.page, held);
+    assert.equal(past["stamp dms"], true, "the DMs' stamp");
+    assert.equal(past[`stamp ${t.bree.id}`], true, "Bree's stamp");
+    assert.equal(past.page, true, "the party read a deleted secret, so the page's own time moves, past the write it waited for");
+  });
+
+  test("a properties write that waited stamps the page, a field, a true value and the real name after that write", async () => {
+    const t = await table();
+    const fields = await behindPage(owner, t.page, () => call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { fields: { status: "missing" }, trueValues: { status: "alive" } }));
+    ok(fields.answer);
+    const past = await contentTimesPast(owner, t.page, fields.held);
+    assert.equal(past.page, true, "the page's time");
+    assert.equal(past["field status"], true, "the field's time");
+    assert.equal(past["value status"], true, "the true value's time");
+    const renamed = await behindPage(owner, t.page, () => call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { title: `${t.realName} the Second`, sawAlias: true }));
+    ok(renamed.answer);
+    assert.equal((await contentTimesPast(owner, t.page, renamed.held))["value title"], true, "the real name's time");
+  });
+
+  test("Remove of a revealed value and Change type, each after waiting, stamp their readers and the page after the write they waited for", async () => {
+    const t = await table();
+    await revealed(t.dm, t.campaign, t.page, chosen({ kind: "field", key: "status" }, t.bree));
+    const removed = await behindPage(owner, t.page, () => call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { trueValues: { status: null } }));
+    ok(removed.answer);
+    const past = await contentTimesPast(owner, t.page, removed.held);
+    assert.equal(past["stamp dms"], true, "the DMs' stamp");
+    assert.equal(past[`stamp ${t.bree.id}`], true, "Bree's stamp");
+    ok(await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { trueValues: { status: "dead" } }));
+    await revealed(t.dm, t.campaign, t.page, chosen({ kind: "field", key: "status" }, t.corin));
+    const typed = await behindPage(owner, t.page, () => call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/type`, t.dm, { type: "lore" }));
+    ok(typed.answer);
+    const after = await contentTimesPast(owner, t.page, typed.held);
+    assert.equal(after.page, true, "the new type's time");
+    assert.equal(after["stamp dms"], true, "the DMs' stamp");
+    assert.equal(after[`stamp ${t.corin.id}`], true, "Corin's stamp");
   });
 });

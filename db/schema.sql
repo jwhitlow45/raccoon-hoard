@@ -2035,7 +2035,7 @@ begin
   execute format('grant select, delete on pages, page_fields, page_links to %I', app);
   execute format('grant insert (id, campaign_id, type, title, title_keys, audience, owner_id, created_by, body, text_bytes), '
                  'update (type, title, title_keys, audience, readers, body, body_rev, body_save, body_ydoc, text_bytes, updated_at, trashed_at, trashed_by) on pages to %I', app);
-  execute format('grant insert (campaign_id, page_id, key, value, match_keys), update (value, match_keys, updated_at) on page_fields to %I', app);
+  execute format('grant insert (campaign_id, page_id, key, value, match_keys, updated_at), update (value, match_keys, updated_at) on page_fields to %I', app);
   execute format('grant insert (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, '
                  'source_secret, source_value, sentence_marks, label), '
                  'update (sentence, sentence_at, sentence_len, detached_at, source_secret, source_value, sentence_marks, label) on page_links to %I', app);

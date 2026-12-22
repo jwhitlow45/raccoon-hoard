@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { verify } from "@node-rs/argon2";
 import type { FastifyInstance } from "fastify";
 import pg from "pg";
@@ -21,6 +22,54 @@ export { TEST_APP_ROLE };
  * databases beside it for tests that need a fresh one.
  */
 export const DATABASE_URL = process.env.DATABASE_URL ?? "postgres://hoard:hoard@localhost:5436/hoard";
+
+/**
+ * Runs `write` behind another write of the page (M4C4-SOL-03): a
+ * transaction holds the page's row as a write does, `write` starts and
+ * waits for it, and only then does the other write take its content time,
+ * the page's own, and commit. Answers that time as Postgres's text, which
+ * keeps its microseconds, past which every content time `write` sets must
+ * fall, with `write`'s answer.
+ */
+export async function behindPage<T>(owner: pg.Pool, page: string, write: () => Promise<T>): Promise<{ held: string; answer: T }> {
+  const holder = await owner.connect();
+  try {
+    await holder.query("begin");
+    await holder.query("select 1 from pages where id = $1 for no key update", [page]);
+    const pending = write();
+    let waiting = false;
+    for (let i = 0; i < 500 && !waiting; i++) {
+      // A wait of this database's alone, never another test file's on the same server (M4B-FLAKE-5).
+      waiting = ((await owner.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'")).rowCount ?? 0) > 0;
+      if (!waiting) await delay(10);
+    }
+    if (!waiting) throw new Error("the write never waited for the page");
+    const { rows } = await holder.query<{ at: string }>("update pages set updated_at = clock_timestamp() where id = $1 returning updated_at::text as at", [page]);
+    await holder.query("commit");
+    return { held: rows[0]!.at, answer: await pending };
+  } finally {
+    await holder.query("rollback").catch(() => undefined);
+    holder.release();
+  }
+}
+
+/**
+ * Which of a page's content times fall past `held`, by what holds each:
+ * the page, its secrets, true values and fields, its stamps (`dms` for the
+ * DMs' row) and its order changes.
+ */
+export async function contentTimesPast(owner: pg.Pool, page: string, held: string): Promise<Record<string, boolean>> {
+  const { rows } = await owner.query<{ what: string; past: boolean }>(
+    `select 'page' as what, updated_at > $2::timestamptz as past from pages where id = $1
+     union all select 'secret ' || id, updated_at > $2::timestamptz from page_secrets where page_id = $1
+     union all select 'value ' || part, updated_at > $2::timestamptz from page_true_values where page_id = $1
+     union all select 'field ' || key, updated_at > $2::timestamptz from page_fields where page_id = $1
+     union all select 'stamp ' || coalesce(reader::text, 'dms'), stamped_at > $2::timestamptz from secret_stamps where page_id = $1
+     union all select 'order ' || first_id || ' ' || second_id, changed_at > $2::timestamptz from secret_order_changes where page_id = $1`,
+    [page, held],
+  );
+  return Object.fromEntries(rows.map((r) => [r.what, r.past]));
+}
 
 /** A new, empty database on the same server, and a function that drops it. */
 export async function scratchDatabase(): Promise<{ url: string; drop: () => Promise<void> }> {

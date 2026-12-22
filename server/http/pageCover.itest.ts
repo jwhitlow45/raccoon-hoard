@@ -14,7 +14,7 @@ import { SessionStore } from "../auth/sessions.ts";
 import { withTx } from "../auth/tx.ts";
 import { loadConfig } from "../config.ts";
 import { flat } from "../images/testing.ts";
-import { freshIp, insertAccount, insertImage, insertPage, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
+import { behindPage, contentTimesPast, freshIp, insertAccount, insertImage, insertPage, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
 import { IMAGE_USE_BYTES } from "../pages/images.ts";
 import { purgePages } from "../pages/purge.ts";
 import { PAGE_WRITES_PER_MINUTE } from "../pages/writes.ts";
@@ -281,6 +281,14 @@ describe("setting a cover", () => {
     assert.deepEqual(await stored(bare), before);
     assert.equal(coverLines(bare).length, 0);
     await countsHold(w.campaign);
+  });
+
+  test("a cover write that waited for another write of its page stamps the page after that write (M4C4-SOL-03)", async () => {
+    const w = await world();
+    const page = await made(w.dm, w.campaign);
+    const { held, answer } = await behindPage(owner, page, () => setCover(w.dm, w.campaign, page, cover(w.dms[0]!)));
+    ok(answer, "set behind another write");
+    assert.equal((await contentTimesPast(owner, page, held)).page, true);
   });
 
   test("the point is rounded to 4 places, the size and phone flag are the image's, and the page answer's cover is the route's", async () => {

@@ -299,18 +299,19 @@ async function stampsOf(tx: Queryable, campaignId: string, pageId: string, rows:
 }
 
 /**
- * Keeps the stamps of a save's deletions (M4C2-SEC-05): the DMs' row and
- * each Player's, moved to now, and the page's own time when the party read
- * a deleted secret. A stamp counts 64 bytes of its page, which the save
+ * Keeps the stamps of a write's deletions (M4C2-SEC-05, M4C4-OPUS-5): the
+ * DMs' row and each Player's, moved to the write's content time `at`
+ * (server/pages/time.ts), and the page's own time when the party read a
+ * deleted item. A stamp counts 64 bytes of its page, which the write
  * counts after this (`hoard_page_bytes()`).
  */
-export async function writeDeletionStamps(tx: Queryable, campaignId: string, pageId: string, stamps: DeletionStamps): Promise<void> {
+export async function writeDeletionStamps(tx: Queryable, campaignId: string, pageId: string, stamps: DeletionStamps, at: string): Promise<void> {
   await tx.query(
-    `insert into secret_stamps (campaign_id, page_id, reader) select $1, $2, r from unnest(array[null]::uuid[] || $3::uuid[]) as r
+    `insert into secret_stamps (campaign_id, page_id, reader, stamped_at) select $1, $2, r, $4::timestamptz from unnest(array[null]::uuid[] || $3::uuid[]) as r
      on conflict on constraint secret_stamps_key do update set stamped_at = excluded.stamped_at`,
-    [campaignId, pageId, stamps.readers],
+    [campaignId, pageId, stamps.readers, at],
   );
-  if (stamps.party) await tx.query("update pages set updated_at = now() where campaign_id = $1 and id = $2", [campaignId, pageId]);
+  if (stamps.party) await tx.query("update pages set updated_at = $3::timestamptz where campaign_id = $1 and id = $2", [campaignId, pageId, at]);
 }
 
 /**

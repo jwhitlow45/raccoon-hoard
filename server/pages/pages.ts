@@ -11,6 +11,7 @@ import { realNameHidden, realNameRevealed, valueDeletionStamps, writeDeletionSta
 import { moveCover } from "./images.ts";
 import { LINK_ROW_BYTES } from "./links.ts";
 import { STAMP_BYTES } from "./secrets.ts";
+import { contentTime } from "./time.ts";
 import { fieldRowsNaming, keptLinksName, projectNames, projectTargets, storedTruths, writeTitles } from "./project.ts";
 import { rewriteLabels } from "./rewrite.ts";
 import { fieldSentences, marksText, utf8Bytes, type Mark, type Sentence } from "./sentences.ts";
@@ -615,6 +616,8 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
     throw new RoleMoved();
   }
   const page = await lockPage(tx, actor.campaign, pageId);
+  // The write's one content time, read now that it holds the page, after any write it waited for (M4C4-SOL-03).
+  const at = await contentTime(tx);
   const narrow = input.alias !== undefined || input.trueValues !== undefined;
   // Only a DM's page holds a real name or a value only some of its readers read (section 1).
   if (narrow && page.ownerId !== null) throw new HttpError(400, "invalid_body", { extra: { field: input.alias !== undefined ? "alias" : "trueValues" } });
@@ -674,7 +677,7 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
     if (realName === null) {
       // The title as it stands becomes the real name, only the DMs reading it, and the face goes with it.
       realName = names?.title ?? "";
-      await insertTruth(tx, actor.campaign, page.id, "title", realName, nameKeys(realName));
+      await insertTruth(tx, actor.campaign, page.id, "title", realName, nameKeys(realName), at);
       await moveCover(tx, actor.campaign, page.id, "cover", "true_cover");
       hidden = true;
       changed = true;
@@ -686,8 +689,8 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
     if (realName !== null) {
       // While an alias stands, the heading the DM edits is the real name, its own time raised and never the page's.
       const renamed = await tx.query(
-        "update page_true_values set value = to_jsonb($3::text), keys = $4, updated_at = now() where campaign_id = $1 and page_id = $2 and part = 'title' and value is distinct from to_jsonb($3::text)",
-        [actor.campaign, page.id, input.title, nameKeys(input.title)],
+        "update page_true_values set value = to_jsonb($3::text), keys = $4, updated_at = $5::timestamptz where campaign_id = $1 and page_id = $2 and part = 'title' and value is distinct from to_jsonb($3::text)",
+        [actor.campaign, page.id, input.title, nameKeys(input.title), at],
       );
       if ((renamed.rowCount ?? 0) > 0) changed = true;
     } else if (await setPageTitle(tx, actor.campaign, page.id, input.title)) {
@@ -711,9 +714,9 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
   for (const write of changes) {
     if (write.value === null) continue;
     const put = await tx.query(
-      `insert into page_fields (campaign_id, page_id, key, value, match_keys) values ($1, $2, $3, $4, $5)
-       on conflict (page_id, key) do update set value = excluded.value, match_keys = excluded.match_keys, updated_at = now()`,
-      [actor.campaign, page.id, write.key, JSON.stringify(write.value), "matchKeys" in write ? write.matchKeys : null],
+      `insert into page_fields (campaign_id, page_id, key, value, match_keys, updated_at) values ($1, $2, $3, $4, $5, $6::timestamptz)
+       on conflict (page_id, key) do update set value = excluded.value, match_keys = excluded.match_keys, updated_at = excluded.updated_at`,
+      [actor.campaign, page.id, write.key, JSON.stringify(write.value), "matchKeys" in write ? write.matchKeys : null, at],
     );
     if (put.rowCount !== 1) throw new Error("a field of a page held by its write was not stored");
     if ("links" in write && write.links !== undefined) {
@@ -725,7 +728,7 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
     if (!("links" in write) || write.links === undefined) continue;
     // A Location only the DMs read (section 5.10): its true value, raising its own time and never the page's, its rows
     // carrying its ID, so they read under its audience alone, and every row it no longer names going.
-    const value = await putTruth(tx, actor.campaign, page.id, write.key, write.value, null);
+    const value = await putTruth(tx, actor.campaign, page.id, write.key, write.value, null, at);
     const keeping = write.links.filter((l) => l.kept).map((l) => l.handle);
     await tx.query("delete from page_links l where l.campaign_id = $1 and l.source_page_id = $2 and l.source_value = $3 and not (l.id = any($4::uuid[]))", [actor.campaign, page.id, value, keeping]);
     await rewriteKeptLinks(tx, actor.campaign, page.id, write.key, value, write.links.filter((l) => l.kept));
@@ -736,13 +739,13 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
     // A value only some read takes its link rows and its history with it, through their keys, and its trigger takes
     // the campaign's history total first (section 1, section 6, rule 6).
     if (truth.value === null) await tx.query("delete from page_true_values where campaign_id = $1 and page_id = $2 and part = $3", [actor.campaign, page.id, truth.key]);
-    else await putTruth(tx, actor.campaign, page.id, truth.key, truth.value, truth.keys);
+    else await putTruth(tx, actor.campaign, page.id, truth.key, truth.value, truth.keys, at);
     changed = true;
   }
-  if (stamps !== null) await writeDeletionStamps(tx, actor.campaign, page.id, stamps);
+  if (stamps !== null) await writeDeletionStamps(tx, actor.campaign, page.id, stamps, at);
   if (changes.length > 0) changed = touched = true;
   if (!changed) return { changed: false, alias };
-  if (touched) await touch(tx, actor.campaign, page.id);
+  if (touched) await touch(tx, actor.campaign, page.id, at);
   // The page's own bytes meet its budget unless the write only hides a name (OPUS-32). A new title is no hiding.
   const onlyHides = opts.hide && changes.length === 0 && growing.length === 0 && narrowPages.length === 0 && input.title === undefined;
   await storeBytes(tx, deps, actor.campaign, page, { budget: !onlyHides });
@@ -757,26 +760,27 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
   return { changed, alias };
 }
 
-/** Inserts a part's value only the DMs read, audience `dms`, with no readers, as every narrower value starts (section 5.10). */
-async function insertTruth(tx: Queryable, campaignId: string, pageId: string, part: string, value: unknown, keys: string[] | null): Promise<void> {
+/** Inserts a part's value only the DMs read, audience `dms`, with no readers, as every narrower value starts (section 5.10), at the write's content time. */
+async function insertTruth(tx: Queryable, campaignId: string, pageId: string, part: string, value: unknown, keys: string[] | null, at: string): Promise<void> {
   const { rowCount } = await tx.query(
-    "insert into page_true_values (campaign_id, page_id, id, part, value, keys, audience) values ($1, $2, $3, $4, $5::jsonb, $6, 'dms')",
-    [campaignId, pageId, randomUUID(), part, JSON.stringify(value), keys],
+    "insert into page_true_values (campaign_id, page_id, id, part, value, keys, audience, updated_at) values ($1, $2, $3, $4, $5::jsonb, $6, 'dms', $7::timestamptz)",
+    [campaignId, pageId, randomUUID(), part, JSON.stringify(value), keys, at],
   );
   if (rowCount !== 1) throw new Error("a page's value only the DMs read was not stored");
 }
 
 /**
  * Writes a part's value only some read, keeping its ID, audience and
- * readers where it stands and raising its own time, or inserts it as
- * `insertTruth()` does. Answers its ID, which its pages field's rows carry.
+ * readers where it stands and raising its own time to the write's content
+ * time, or inserts it as `insertTruth()` does. Answers its ID, which its
+ * pages field's rows carry.
  */
-async function putTruth(tx: Queryable, campaignId: string, pageId: string, part: string, value: unknown, keys: string[] | null): Promise<string> {
+async function putTruth(tx: Queryable, campaignId: string, pageId: string, part: string, value: unknown, keys: string[] | null, at: string): Promise<string> {
   const { rows } = await tx.query<{ id: string }>(
-    `insert into page_true_values (campaign_id, page_id, id, part, value, keys, audience) values ($1, $2, $3, $4, $5::jsonb, $6, 'dms')
-     on conflict (page_id, part) do update set value = excluded.value, keys = excluded.keys, updated_at = now()
+    `insert into page_true_values (campaign_id, page_id, id, part, value, keys, audience, updated_at) values ($1, $2, $3, $4, $5::jsonb, $6, 'dms', $7::timestamptz)
+     on conflict (page_id, part) do update set value = excluded.value, keys = excluded.keys, updated_at = excluded.updated_at
      returning id`,
-    [campaignId, pageId, randomUUID(), part, JSON.stringify(value), keys],
+    [campaignId, pageId, randomUUID(), part, JSON.stringify(value), keys, at],
   );
   const id = rows[0]?.id;
   if (id === undefined) throw new Error("a page's value only the DMs read was not stored");
@@ -852,9 +856,9 @@ async function deleteFields(tx: Queryable, campaignId: string, pageId: string, k
   await tx.query("delete from page_fields where campaign_id = $1 and page_id = $2 and key = any($3::text[])", [campaignId, pageId, keys]);
 }
 
-/** Raises `updated_at`, the newest change to the page's title, type, fields, body or cover (section 1). */
-export async function touch(tx: Queryable, campaignId: string, pageId: string): Promise<void> {
-  const touched = await tx.query("update pages set updated_at = now() where campaign_id = $1 and id = $2", [campaignId, pageId]);
+/** Raises `updated_at`, the newest change to the page's title, type, fields, body or cover (section 1), to the write's content time `at`. */
+export async function touch(tx: Queryable, campaignId: string, pageId: string, at: string): Promise<void> {
+  const touched = await tx.query("update pages set updated_at = $3::timestamptz where campaign_id = $1 and id = $2", [campaignId, pageId, at]);
   if (touched.rowCount !== 1) throw new Error("a page held by its write was not updated");
 }
 
@@ -872,6 +876,7 @@ export async function changeType(tx: Queryable, deps: PageDeps, actor: Actor, pa
   await requireWriter(tx, actor);
   const page = await lockPage(tx, actor.campaign, pageId);
   if (page.type === type) return null;
+  const at = await contentTime(tx);
   const stored = await storedFields(tx, actor.campaign, page.id);
   const { dropped: pageWide } = keptFields(page.type, type, Object.fromEntries(stored));
   if (pageWide.length > 0) await deleteFields(tx, actor.campaign, page.id, pageWide);
@@ -882,10 +887,10 @@ export async function changeType(tx: Queryable, deps: PageDeps, actor: Actor, pa
   const stamps = await valueDeletionStamps(tx, actor.campaign, page.id, narrow);
   if (narrow.length > 0) await tx.query("delete from page_true_values where campaign_id = $1 and page_id = $2 and part = any($3::text[])", [actor.campaign, page.id, narrow]);
   const dropped = [...pageWide, ...narrow.filter((key) => !pageWide.includes(key))];
-  const moved = await tx.query("update pages set type = $3, updated_at = now() where campaign_id = $1 and id = $2", [actor.campaign, page.id, type]);
+  const moved = await tx.query("update pages set type = $3, updated_at = $4::timestamptz where campaign_id = $1 and id = $2", [actor.campaign, page.id, type, at]);
   if (moved.rowCount !== 1) throw new Error("a page held by its write was not updated");
   if (stamps !== null) {
-    await writeDeletionStamps(tx, actor.campaign, page.id, stamps);
+    await writeDeletionStamps(tx, actor.campaign, page.id, stamps, at);
     if (!(await deps.disk.free())) {
       const { rows } = await tx.query<{ bytes: string }>("select hoard_page_bytes($1::uuid)::text as bytes", [page.id]);
       if (Number(rows[0]?.bytes ?? 0) > page.textBytes) throw new HttpError(507, "storage_full");
