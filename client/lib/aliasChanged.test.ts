@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Page } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
-import { initialPage, nextToSend, reducePage, requestOf, TITLE, unsentDrafts, unsentProperties, type PageState } from "./pageState.ts";
+import { initialPage, labeled, nextToSend, reducePage, requestOf, TITLE, unsentDrafts, unsentProperties, type PageState } from "./pageState.ts";
 import { PAGE_WORDS, pageRefusal } from "./pageWords.ts";
 
 /*
@@ -172,4 +172,25 @@ test("a properties answer's link map goes in only with the labels it came with, 
   // An answer with no labels leaves the map the labels go with.
   const without = answer(state, { properties, links: {} });
   assert.deepEqual([without.server?.links, without.server?.labels], [live.links, { h: "Mira Vell" }]);
+});
+
+test("a body save's answer puts its link map in only with its labels, and the body sent with each mention's text its label, in one step (M4C3-OPUS-14)", () => {
+  const mira = { pageId: "33333333-3333-4333-8333-333333333333", title: "Mira Vell", type: "person", status: null, part: "body", cover: null };
+  const sent = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Ask " }, { type: "pageMention", attrs: { link: "h", text: "Mira Vell" } }] }, { type: "secret", attrs: { id: "s" }, content: [{ type: "paragraph", content: [{ type: "pageMention", attrs: { link: "k", text: "Bree" } }] }] }] };
+  const live = { ...pageAs(null), links: { h: mira }, labels: { h: "Mira Vell", k: "Bree" } } as unknown as Page;
+  let state = reducePage(initialPage({ role: "dm", archived: false }), { type: "sending", id: 1 });
+  state = reducePage(state, { type: "answer", id: 1, outcome: { page: live } });
+  state = reducePage(state, { type: "saveBody", req: { baseRev: 0, saveId: "a", doc: sent as never, newLinks: {} }, ask: 1 });
+  // Another DM hid her name and moved her page to the trash since this DM's read, so the map leaves her out.
+  const labels = { h: "The Harbormaster", k: "The Quiet One" };
+  const after = answer(state, { bodySaved: { body: sent, bodyRev: 1 }, links: {}, labels });
+  assert.deepEqual([after.server?.links, after.server?.labels, after.server?.bodyRev], [{}, labels, 1]);
+  const body = JSON.stringify(after.server?.body);
+  assert.ok(body.includes('"text":"The Harbormaster"') && body.includes('"text":"The Quiet One"') && !body.includes("Mira Vell") && !body.includes("Bree"), body);
+  assert.equal(JSON.stringify(sent).includes("Mira Vell"), true, "the request's own document is left as it went");
+  // An answer with no labels leaves the map and the labels it had, with the body as sent.
+  const without = answer(state, { bodySaved: { body: sent, bodyRev: 1 }, links: {} });
+  assert.deepEqual([without.server?.links, without.server?.labels, without.server?.body], [live.links, live.labels, sent]);
+  // A body whose mentions hold their labels already is the body sent, the secret's included.
+  assert.equal(labeled(sent, { h: "Mira Vell", k: "Bree" }), sent);
 });

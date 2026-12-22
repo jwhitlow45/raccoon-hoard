@@ -254,7 +254,10 @@ export type NamesWait = { list: readonly string[]; until: "copy" } | { list: rea
 export type PropertiesAnswer = { properties: PageProperties; links: LinkMap; labels?: Record<string, string> };
 
 /** A body save's answer carries the body it sent, since the route answers only the revision and the links. */
-export type Outcome = { page: Page } | PropertiesAnswer | { bodySaved: { body: unknown; bodyRev: number }; links: LinkMap } | { error: unknown };
+/** A body save's answer: the body sent and its revision, the link map, and for a writer the labels that go with that map (M4C3-OPUS-14). */
+export type BodySaved = { bodySaved: { body: unknown; bodyRev: number }; links: LinkMap; labels?: Record<string, string> };
+
+export type Outcome = { page: Page } | PropertiesAnswer | BodySaved | { error: unknown };
 
 export type PageEvent =
   | { type: "read" }
@@ -1064,7 +1067,13 @@ function answered(state: PageState, op: Op, outcome: Outcome): PageState {
   if ("page" in outcome) return readAnswered(state, op, outcome.page);
   if ("bodySaved" in outcome) {
     const next = op.kind === "body" ? followUp(state, op.req.saveId, outcome.bodySaved.bodyRev) : state;
-    return next.server === null ? next : withServer(next, { ...next.server, ...outcome.bodySaved, links: outcome.links }, false);
+    if (next.server === null) return next;
+    // As a properties answer's map does (M4C3-OPUS-13), a save's map comes in only with its labels, and the body sent
+    // takes them as each mention's text, as the editor's own does (`labelStep()`). So the body drawn without the editor,
+    // and an editor made from this state, never pair the new map with labels or texts from before a hide (M4C3-OPUS-14).
+    const { body, bodyRev } = outcome.bodySaved;
+    const mapped = outcome.labels === undefined ? { body } : { body: labeled(body, outcome.labels), links: outcome.links, labels: outcome.labels };
+    return withServer(next, { ...next.server, bodyRev, ...mapped }, false);
   }
   if (state.server === null) return state;
   // A name being added closes once a names write that carried it is stored, though edits made since still wait.
@@ -1089,6 +1098,24 @@ function answered(state: PageState, op: Op, outcome: Outcome): PageState {
   if (op.kind === "names") next = { ...next, namesError: null };
   if (op.kind === "type") next = { ...next, typeError: null, notice: null };
   return next;
+}
+
+/**
+ * `doc` with each mention's text the label `labels` gives its handle, where
+ * that differs, as the editor's `labelStep()` sets them, and the same
+ * object when none does.
+ */
+export function labeled(doc: unknown, labels: Readonly<Record<string, string>>): unknown {
+  if (typeof doc !== "object" || doc === null || Array.isArray(doc)) return doc;
+  const node = doc as { type?: unknown; attrs?: Record<string, unknown>; content?: unknown };
+  if (node.type === "pageMention") {
+    const handle = node.attrs?.link;
+    const label = typeof handle === "string" && Object.hasOwn(labels, handle) ? labels[handle] : undefined;
+    return label === undefined || label === node.attrs?.text ? doc : { ...node, attrs: { ...node.attrs, text: label } };
+  }
+  if (!Array.isArray(node.content)) return doc;
+  const content = node.content.map((child) => labeled(child, labels));
+  return content.every((child, i) => child === (node.content as unknown[])[i]) ? doc : { ...node, content };
 }
 
 /** `op`'s field check kept for the next read that answers, when this one cannot run it. */

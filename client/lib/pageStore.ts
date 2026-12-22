@@ -620,9 +620,11 @@ export class PageStore {
       () => undefined,
     );
     return raw.then((answer): Outcome => {
-      const { bodyRev, links } = (answer ?? {}) as { bodyRev?: unknown; links?: LinkMap };
-      // An answer without a revision is no answer the page can take, as the editor counts it too.
-      return typeof bodyRev === "number" ? { bodySaved: { body: req.doc, bodyRev }, links: links ?? {} } : { error: new Error("a body save's answer without a revision") };
+      const { bodyRev, links, labels } = (answer ?? {}) as { bodyRev?: unknown; links?: LinkMap; labels?: unknown };
+      // An answer without a revision is no answer the page can take, as the editor counts it too. A writer's carries the
+      // labels that go with its map, which the page takes with it (M4C3-OPUS-14).
+      const labelled = typeof labels === "object" && labels !== null && !Array.isArray(labels) ? { labels: labels as Record<string, string> } : {};
+      return typeof bodyRev === "number" ? { bodySaved: { body: req.doc, bodyRev }, links: links ?? {}, ...labelled } : { error: new Error("a body save's answer without a revision") };
     });
   }
 

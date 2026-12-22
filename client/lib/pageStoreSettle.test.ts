@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { afterEach, test } from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import type { LinkMap, Page, PageProperties, PropertiesInput } from "#shared/pages.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
+import { bodyElements } from "../components/bodyElements.ts";
 import { PageSession } from "../editor/session.ts";
 import { ApiError } from "./api.ts";
 import { duplicate, forgetAdded, NOT_COPIED_YET } from "./duplicating.ts";
@@ -353,4 +357,26 @@ test("Change type's answer gives the page its link map with the labels it came w
   await made.changeType("person");
   await tick();
   assert.deepEqual([made.snapshot().server?.links, made.snapshot().server?.labels], [links, { h: "The Harbormaster" }]);
+});
+
+test("a body save's answer gives the page its link map with the labels it came with, and the body it sent those labels, so the body drawn without the editor copies the stored text (M4C3-OPUS-14)", async () => {
+  const H = "4b1c2d3e-5f60-4a7b-8c9d-0e1f2a3b4c5d";
+  const MIRA = "5c2d3e4f-6071-4b8c-9daf-1e2f3a4b5c6d";
+  const mentioned = (text: string) => ({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Ask " }, { type: "pageMention", attrs: { link: H, text } }, { type: "text", text: " at dawn." }] }] });
+  const links = { [H]: { pageId: MIRA, title: "Mira Vell", type: "person", status: null, part: "body", cover: null } } as unknown as LinkMap;
+  const { store: s } = store({
+    read: () => Promise.resolve({ ...page("Saltmere"), body: mentioned("Mira Vell"), links, labels: { [H]: "Mira Vell" } }),
+    // Another DM hid her name and moved her page to the trash since this read, so the map leaves her out.
+    saveBody: () => Promise.resolve({ bodyRev: 2, links: {}, images: [], labels: { [H]: "The Harbormaster" } }),
+  });
+  await tick();
+  // The DM's editor still holds the name it opened with as the mention's text, and saves it.
+  await s.saveBody({ baseRev: 1, saveId: randomUUID(), doc: mentioned("Mira Vell") as never, newLinks: {} });
+  await tick();
+  const server = s.snapshot().server!;
+  assert.deepEqual([server.links, server.labels], [{}, { [H]: "The Harbormaster" }]);
+  // The body drawn without the editor from the page as it stands, as the editor's failure line shows it: its mention,
+  // whose target left the map, holds the stored text, which a copy of it takes.
+  const drawn = renderToStaticMarkup(createElement("div", null, bodyElements(server.body, { links: server.links, campaignId: CAMPAIGN })));
+  assert.ok(drawn.includes('data-text="The Harbormaster"') && !drawn.includes("Mira Vell"), drawn);
 });
