@@ -7,6 +7,7 @@ import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
+import { renewedHandle } from "../client/editor/sharedHandles.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -533,6 +534,196 @@ describe("a former DM's copies, and a preview", () => {
       assert.ok(await copyHolds(page, "The tower's secret."), "the other DM page's copy stays too");
       assert.equal(await page.getByText(/You're not a DM here any more/).count(), 0);
       await page.unrouteAll({ behavior: "ignoreErrors" });
+    } finally {
+      await done(context);
+    }
+  });
+});
+
+/** Each link row of a page: its handle, the secret that holds it, its target, and whether it is detached. */
+async function linkRows(pageId: string): Promise<Array<{ id: string; secret: string | null; target: string | null; detached: boolean }>> {
+  const { rows } = await db.query<{ id: string; source_secret: string | null; target_page_id: string | null; detached: boolean }>(
+    "select id, source_secret, target_page_id, detached_at is not null as detached from page_links where source_page_id = $1 order by id",
+    [pageId],
+  );
+  return rows.map((r) => ({ id: r.id, secret: r.source_secret, target: r.target_page_id, detached: r.detached }));
+}
+
+type TextNode = { textContent: string | null };
+type DomRange = { setStart(node: TextNode, offset: number): void; setEnd(node: TextNode, offset: number): void };
+type Dom = { createTreeWalker(root: unknown, show: number): { nextNode(): TextNode | null }; createRange(): DomRange; getSelection(): { removeAllRanges(): void; addRange(range: DomRange): void } | null };
+
+/**
+ * Selects the text of `target` from `from` to `to` characters, or to its
+ * end, through the browser's own selection, which the editor reads as it
+ * reads a pointer's. Home and End do not move the cursor on every system
+ * the browser tests run on, so keys alone cannot say which block they
+ * selected.
+ */
+async function selectText(page: Page, target: Locator, from = 0, to: number | null = null): Promise<void> {
+  await editorOf(page).focus();
+  await target.evaluate(
+    (el, [start, end]) => {
+      const dom = (globalThis as unknown as { document: Dom }).document;
+      const walker = dom.createTreeWalker(el, 4);
+      const nodes: TextNode[] = [];
+      for (let n = walker.nextNode(); n !== null; n = walker.nextNode()) nodes.push(n);
+      const at = (offset: number): [TextNode, number] => {
+        let left = offset;
+        for (const n of nodes) {
+          const length = (n.textContent ?? "").length;
+          if (left <= length) return [n, left];
+          left -= length;
+        }
+        const last = nodes[nodes.length - 1]!;
+        return [last, (last.textContent ?? "").length];
+      };
+      const range = dom.createRange();
+      range.setStart(...at(start));
+      range.setEnd(...at(end ?? Number.MAX_SAFE_INTEGER));
+      const selection = dom.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+    },
+    [from, to] as const,
+  );
+}
+
+/** Selects a public block's text and presses **Make secret** once it shows for it. */
+async function makeSecretOf(size: Size, page: Page, text: string): Promise<void> {
+  const make = page.getByRole("button", { name: "Make secret", exact: true });
+  const block = editorOf(page).locator(":scope > p", { hasText: text });
+  // Make secret may show already for a selection an earlier step left, or the editor may put that one back as it takes
+  // the focus again, so the button goes only once the browser's selection is this block's text.
+  await selectText(page, block);
+  await waitFor(`Make secret for "${text}"`, async () => {
+    await sleep(100);
+    const selected = await page.evaluate(() => (globalThis as unknown as { getSelection(): { toString(): string } | null }).getSelection()?.toString() ?? "");
+    if (selected.trim() === text.trim() && (await make.isVisible())) return true;
+    await selectText(page, block);
+    return null;
+  });
+  const before = await page.getByRole("group", { name: /^Secret: / }).count();
+  await press(size, make);
+  await waitFor("one more secret", async () => (await page.getByRole("group", { name: /^Secret: / }).count()) === before + 1 || null);
+  await secretNamed(page, "Only you").filter({ hasText: text }).waitFor();
+}
+
+/** Enter inside the page link of the page's first line, between "Saltmere" and " Road". */
+async function splitLink(page: Page): Promise<void> {
+  const line = editorOf(page).locator(":scope > p", { hasText: "Ask at Saltmere Road" });
+  await selectText(page, line, "Ask at Saltmere".length, "Ask at Saltmere".length);
+  await sleep(100);
+  await page.keyboard.press("Enter");
+  await editorOf(page).locator(":scope > p", { hasText: "Road at dawn." }).waitFor();
+  await editorOf(page).locator(":scope > p", { hasText: /^Ask at Saltmere$/ }).waitFor();
+}
+
+describe("one page link in two secrets", () => {
+  for (const size of [PHONE, LAPTOP]) {
+    test(`Enter inside a page link, or Link over two lines, then Make secret on each part saves, the later secret's part under a handle of its own, and the next save makes no other row (M4C4-ASTRA-09, B4-FABLE-14), at ${size.width} px`, async () => {
+      const w = await world();
+      const salt = await newPage(w.dm, w.id, "place", "Saltmere");
+      const made = await newPage(w.dm, w.id, "lore", `Harbor road ${size.width}`);
+      const handle = randomUUID();
+      const linked = { type: "paragraph", content: [{ type: "text", text: "Ask at " }, { type: "text", text: "Saltmere Road", marks: [{ type: "pageLink", attrs: { link: handle } }] }, { type: "text", text: " at dawn." }] };
+      await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${made.id}/body`, { baseRev: 0, saveId: randomUUID(), doc: { type: "doc", content: [linked] }, newLinks: { [handle]: salt.id } }));
+      const { context, page } = await open(size, `/c/${w.id}/pages/${made.id}`, w.dm);
+      try {
+        await editorReady(page);
+        await editorOf(page).locator("a.hoard-page-link", { hasText: "Saltmere Road" }).waitFor();
+        // Enter between "Saltmere" and " Road": both lines keep the link's handle.
+        await splitLink(page);
+        await makeSecretOf(size, page, "Ask at Saltmere");
+        await makeSecretOf(size, page, "Road at dawn.");
+        await saved(page);
+        const [first, second] = await storedSecrets(made.id);
+        assert.ok(first !== undefined && second !== undefined && first.text.includes("Ask at") && second.text.includes(" at dawn."), "two secrets, in order");
+        const renewed = renewedHandle(handle, second.id);
+        assert.ok(first.text.includes(handle) && second.text.includes(renewed) && !second.text.includes(handle), "the second secret's part holds a handle of its own");
+        const rows = [
+          { id: handle, secret: first.id, target: salt.id, detached: false },
+          { id: renewed, secret: second.id, target: salt.id, detached: false },
+        ].sort((a, b) => a.id.localeCompare(b.id));
+        assert.deepEqual(await linkRows(made.id), rows, "the second part is a link of its own to Saltmere");
+        const later = secretNamed(page, "Only you").filter({ hasText: "Road at dawn." });
+        assert.equal(await later.locator("a.hoard-page-link", { hasText: "Road" }).count(), 1, "and it shows as a link");
+        await layoutOk(page, size, "split-link-secrets");
+        // A second save sends the same handle: no row more, none detached.
+        await selectText(page, later.locator("p", { hasText: "Road at dawn." }), " Road at dawn.".length, " Road at dawn.".length);
+        await sleep(100);
+        await page.keyboard.type(" Bring a lamp.");
+        await saved(page);
+        await waitFor("the second save", async () => (await storedSecrets(made.id)).some((s) => s.text.includes("Bring a lamp.")) || null);
+        assert.deepEqual(await linkRows(made.id), rows, "the second save made no other row");
+
+        // Link over two lines, then Make secret on each.
+        const gates = await newPage(w.dm, w.id, "lore", `Gates ${size.width}`);
+        await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${gates.id}/body`, { baseRev: 0, saveId: randomUUID(), doc: { type: "doc", content: [para("North gate"), para("South gate")] }, newLinks: {} }));
+        await page.goto(`${server.origin}/c/${w.id}/pages/${gates.id}`);
+        await editorReady(page);
+        await selectText(page, editorOf(page));
+        await sleep(100);
+        await press(size, page.getByRole("button", { name: "Link", exact: true }));
+        await page.getByRole("combobox", { name: "Address or page" }).fill("Saltmere");
+        await page.getByRole("listbox", { name: "Pages" }).getByRole("option", { name: /Saltmere/ }).waitFor();
+        await press(size, page.getByRole("button", { name: "Save link" }));
+        await waitFor("both lines linked", async () => (await editorOf(page).locator("a.hoard-page-link").count()) === 2 || null);
+        await page.getByRole("combobox", { name: "Address or page" }).waitFor({ state: "hidden" });
+        await makeSecretOf(size, page, "North gate");
+        await makeSecretOf(size, page, "South gate");
+        await saved(page);
+        const [north, south] = await storedSecrets(gates.id);
+        const gateRows = await linkRows(gates.id);
+        assert.equal(gateRows.length, 2);
+        const kept = gateRows.find((r) => r.secret === north!.id)!;
+        assert.deepEqual(
+          gateRows.find((r) => r.secret === south!.id),
+          { id: renewedHandle(kept.id, south!.id), secret: south!.id, target: salt.id, detached: false },
+          "the later secret's line is a link of its own to Saltmere",
+        );
+        assert.equal(kept.target, salt.id);
+        await layoutOk(page, size, "linked-lines-secrets");
+      } finally {
+        await done(context);
+      }
+    });
+  }
+
+  test("the device's copy of a page whose link was split into two secrets offline sends once the device is online (B4-FABLE-19)", async () => {
+    const w = await world();
+    const salt = await newPage(w.dm, w.id, "place", "Saltmere");
+    const made = await newPage(w.dm, w.id, "lore", "Harbor road offline");
+    const handle = randomUUID();
+    const linked = { type: "paragraph", content: [{ type: "text", text: "Ask at " }, { type: "text", text: "Saltmere Road", marks: [{ type: "pageLink", attrs: { link: handle } }] }, { type: "text", text: " at dawn." }] };
+    await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${made.id}/body`, { baseRev: 0, saveId: randomUUID(), doc: { type: "doc", content: [linked] }, newLinks: { [handle]: salt.id } }));
+    const context = await newContext(LAPTOP, w.dm);
+    try {
+      const page = await openPage(context, `/c/${w.id}/pages/${made.id}`);
+      await editorReady(page);
+      await editorOf(page).locator("a.hoard-page-link", { hasText: "Saltmere Road" }).waitFor();
+      await context.setOffline(true);
+      await splitLink(page);
+      await makeSecretOf(LAPTOP, page, "Ask at Saltmere");
+      await makeSecretOf(LAPTOP, page, "Road at dawn.");
+      await waitFor("the offline status", async () => (await status(page)) === "Offline, saved on this device" || null);
+      await waitFor("the copy with both secrets", async () => Object.values(await records(page)).some((r) => r.includes(" at dawn.") && (r.match(/"type":"secret"/g) ?? []).length === 2) || null);
+      await page.close();
+      assert.equal((await storedSecrets(made.id)).length, 0, "nothing was sent offline");
+      // The app starts again online, on the campaign's home, and the copy goes.
+      await context.setOffline(false);
+      const home = await openPage(context, `/c/${w.id}`);
+      await waitFor("the copy sent", async () => (await storedSecrets(made.id)).length === 2 || null, 30_000);
+      const [first, second] = await storedSecrets(made.id);
+      const renewed = renewedHandle(handle, second!.id);
+      assert.deepEqual(
+        await linkRows(made.id),
+        [
+          { id: handle, secret: first!.id, target: salt.id, detached: false },
+          { id: renewed, secret: second!.id, target: salt.id, detached: false },
+        ].sort((a, b) => a.id.localeCompare(b.id)),
+      );
+      await waitFor("the copy deleted", async () => !Object.values(await records(home)).some((r) => r.includes(" at dawn.") && !r.includes('"edits":null')) || null);
     } finally {
       await done(context);
     }

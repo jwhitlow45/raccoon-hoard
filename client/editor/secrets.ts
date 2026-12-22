@@ -4,6 +4,7 @@ import { Fragment, Slice, type Node as ProseMirrorNode, type Schema } from "@tip
 import { NodeSelection, Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { Mapping, ReplaceAroundStep } from "@tiptap/pm/transform";
 import { SECRETS_MAX } from "#shared/editor/check.ts";
+import { renewSharedHandles, type HandleTargets, type Renewed } from "./sharedHandles.ts";
 
 /*
  * Secrets in a DM's editor (docs/design/m4-audiences.md, section 5.9,
@@ -17,7 +18,9 @@ import { SECRETS_MAX } from "#shared/editor/check.ts";
  * Any other step that would remove a secret's ID from the document does not
  * happen: typing over a selection that holds one, a cut, a join. A step
  * that would hold one ID twice does not happen either, as a drag that
- * copies a secret, since the server keeps one secret for each ID.
+ * copies a secret, since the server keeps one secret for each ID. A step
+ * that leaves one link handle in two secrets goes, and the later secrets'
+ * copies take handles of their own (client/editor/sharedHandles.ts).
  *
  * None of these steps goes into the undo history. An undo of **Add a
  * secret** or **Make secret** would take a secret away, and an undo of
@@ -217,6 +220,15 @@ export type SecretHooks = {
   known?: (handle: string, secret: string) => boolean;
   /** The stored text a mention under an old handle turns into, when it comes back as text (`deadMentionsAsText()`). */
   stored?: StoredText;
+  /**
+   * The page each link names and its stored text, for a step that left
+   * one handle in two secrets (`renewSharedHandles()`): a later secret's
+   * copy takes a new handle, and one whose page the editor cannot name
+   * becomes text.
+   */
+  targets?: HandleTargets;
+  /** A step left one handle in two secrets, and the later secrets' copies took these handles, to name in the next save's `newLinks`. */
+  renewed?: (renewed: Renewed[]) => void;
 };
 
 /** Whether a step takes a secret away, rather than only holding one twice: one the rule refuses unless it is **Delete secret** or an undo that puts it back. */
@@ -233,7 +245,13 @@ export function takesSecret(tr: Transaction): boolean {
  * secret goes, as it says why a paste went in whole or not at all, but
  * for a step applied only to be checked (`CHECKING`). An undo
  * or a redo that brings back a secret **Delete secret** took brings it
- * back as a new one (`renewReturnedSecrets()`) and calls `returned`.
+ * back as a new one (`renewReturnedSecrets()`) and calls `returned`. A
+ * step that leaves one handle in two secrets, as **Make secret** on each
+ * half of a page link split by Enter, gives the later secrets' copies
+ * handles of their own (`renewSharedHandles()`) and calls `renewed`, but
+ * for a step only checked. That renewal follows its step: into the
+ * history with a step the history keeps, so an undo takes both back, and
+ * outside it with **Make secret**, which no history holds.
  */
 export function secretRulesPlugin(hooks: SecretHooks = {}): Plugin {
   const fresh = hooks.fresh ?? (() => crypto.randomUUID());
@@ -247,22 +265,34 @@ export function secretRulesPlugin(hooks: SecretHooks = {}): Plugin {
     appendTransaction: (transactions, before, after) => {
       const kept = keepUndoneSecrets(transactions, before, after);
       const tr = kept ?? after.tr;
-      const renewed = renewReturnedSecrets(transactions, before, tr, fresh, hooks.known, hooks.stored);
-      if (renewed !== null) hooks.returned?.(renewed);
-      return kept !== null || renewed !== null ? tr : null;
+      const returned = renewReturnedSecrets(transactions, before, tr, fresh, hooks.known, hooks.stored);
+      if (returned !== null) hooks.returned?.(returned);
+      if (transactions.some((t) => t.docChanged)) {
+        const renewed = renewSharedHandles(tr, hooks.targets);
+        if (renewed.length > 0 && !transactions.some((t) => t.getMeta(CHECKING) === true)) hooks.renewed?.(renewed);
+      }
+      return tr.docChanged ? tr : null;
     },
   });
 }
 
 /** The editor's rule for secrets (`secretRulesPlugin()`), with what the page says and does beside it. */
-export const SecretRules = Extension.create<{ refused: () => void; returned: (back: Returned) => void; known: (handle: string, secret: string) => boolean; stored: StoredText }>({
+export const SecretRules = Extension.create<{ refused: () => void; returned: (back: Returned) => void; known: (handle: string, secret: string) => boolean; stored: StoredText; targets: HandleTargets | undefined; renewed: (renewed: Renewed[]) => void }>({
   name: "hoardSecretRules",
   addOptions() {
-    return { refused: () => undefined, returned: () => undefined, known: () => true, stored: asHeld };
+    return { refused: () => undefined, returned: () => undefined, known: () => true, stored: asHeld, targets: undefined, renewed: () => undefined };
   },
   addProseMirrorPlugins() {
+    const targets = this.options.targets;
     return [
-      secretRulesPlugin({ refused: () => this.options.refused(), returned: (back) => this.options.returned(back), known: (handle, secret) => this.options.known(handle, secret), stored: (handle, text) => this.options.stored(handle, text) }),
+      secretRulesPlugin({
+        refused: () => this.options.refused(),
+        returned: (back) => this.options.returned(back),
+        known: (handle, secret) => this.options.known(handle, secret),
+        stored: (handle, text) => this.options.stored(handle, text),
+        ...(targets === undefined ? {} : { targets }),
+        renewed: (renewed) => this.options.renewed(renewed),
+      }),
     ];
   },
 });

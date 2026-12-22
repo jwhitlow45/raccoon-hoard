@@ -3,6 +3,7 @@ import { checkDocument } from "#shared/editor/check.ts";
 import { Autosave, type Halt, type Prepared, type SaveOutcome, type SaveRequest, type SaveStatus, type Temporary } from "../lib/autosave.ts";
 import type { CopyState, PageCopy } from "../lib/pageCopy.ts";
 import { saveFailure } from "../lib/saveOutcome.ts";
+import { renewSharedInJson, type HandleTargets } from "./sharedHandles.ts";
 
 /*
  * One editable page's autosave in a tab (docs/design/m3-pages.md, section
@@ -38,6 +39,8 @@ export type SessionOptions = {
   copy?: PageCopy<ProseMirrorNode> | null;
   /** The targets of the links this editor made that a body holds, for a save's `newLinks` (section 5.7). */
   newLinks?: (doc: unknown) => Record<string, string>;
+  /** The page each of the page's links names and its stored text, for a handle two secrets share, which a save renews (`prepareDocument()`). */
+  links?: HandleTargets;
   /** The secrets **Delete secret** deleted that a save of a body names, for its `deleted` (docs/design/m4-audiences.md, section 5.9, client/lib/secretDeletes.ts). */
   deleted?: (doc: unknown) => string[];
   /** Each save as it goes, a save sent again included, so the deletions know what is out. */
@@ -321,9 +324,9 @@ export class PageSession {
     return this.closing;
   }
 
-  /** Whether a save's body is the editor's document, both in the form the check gives them. */
+  /** Whether a save's body is the editor's document, both in the form a save sends them. */
   private carries(req: SaveRequest): boolean {
-    const checked = checkDocument(this.doc.toJSON());
+    const checked = checkDocument(renewSharedInJson(this.doc.toJSON(), this.opts.links).doc);
     return checked.ok && JSON.stringify(checked.doc) === JSON.stringify(req.doc);
   }
 
@@ -393,16 +396,20 @@ export class PageSession {
 }
 
 /**
- * A document as a save sends it, or why it cannot go: `checkDocument()`
- * on it, then its new links' targets and the secrets it deletes. `sized`
- * hears the public body's size, or the size of the part past its bound,
- * for the size note.
+ * A document as a save sends it, or why it cannot go: each handle a later
+ * secret shares with an earlier one renewed, as the editor's step renews
+ * it (`renewSharedInJson()`, M4C4-ASTRA-09), so a document that never met
+ * that step still saves, then `checkDocument()` on it, then its new
+ * links' targets, the renewed handles' among them, and the secrets it
+ * deletes. `sized` hears the public body's size, or the size of the part
+ * past its bound, for the size note.
  */
-export function prepareDocument(json: unknown, opts: { newLinks?: (doc: unknown) => Record<string, string>; deleted?: (doc: unknown) => string[] }, sized: (bytes: number) => void = () => undefined): Prepared {
-  const checked = checkDocument(json);
+export function prepareDocument(json: unknown, opts: { newLinks?: (doc: unknown) => Record<string, string>; deleted?: (doc: unknown) => string[]; links?: HandleTargets }, sized: (bytes: number) => void = () => undefined): Prepared {
+  const renewed = renewSharedInJson(json, opts.links);
+  const checked = checkDocument(renewed.doc);
   if (checked.ok) {
     sized(checked.bodyBytes);
-    return { ok: true, doc: checked.doc, newLinks: opts.newLinks?.(checked.doc) ?? {}, deleted: opts.deleted?.(checked.doc) ?? [] };
+    return { ok: true, doc: checked.doc, newLinks: { ...renewed.newLinks, ...(opts.newLinks?.(checked.doc) ?? {}) }, deleted: opts.deleted?.(checked.doc) ?? [] };
   }
   switch (checked.problem) {
     case "too_big":

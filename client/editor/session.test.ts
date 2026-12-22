@@ -8,6 +8,7 @@ import type { SaveRequest } from "../lib/autosave.ts";
 import { SecretDeletes } from "../lib/secretDeletes.ts";
 import { Server } from "../lib/secretDeletesTesting.ts";
 import { mentionsOf, refusedHandles } from "./content.ts";
+import { LinkView } from "./linkView.ts";
 import { PageSession } from "./session.ts";
 
 /*
@@ -122,6 +123,24 @@ test("a close says the editor's text was stored only when the save answered carr
 
 const secretId = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const withSecrets = (text: string, ids: readonly string[]) => editorSchema.nodeFromJSON({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }, ...ids.map((id) => ({ type: "secret", attrs: { id }, content: [{ type: "paragraph" }] }))] });
+
+test("a close says the editor's text was stored when the save that carried it renewed a handle two of its secrets held, though the editor's document still holds it twice (M4C4-ASTRA-09, B4-FABLE-19)", async () => {
+  const H = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const P = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const linked = (text: string) => ({ type: "paragraph", content: [{ type: "text", text, marks: [{ type: "pageLink", attrs: { link: H } }] }] });
+  // A document no step met, as one a save before the rule stored: two secrets hold one handle.
+  const shared = (tail: string) => editorSchema.nodeFromJSON({ type: "doc", content: [{ type: "secret", attrs: { id: secretId(1) }, content: [linked("North")] }, { type: "secret", attrs: { id: secretId(2) }, content: [linked("South"), { type: "paragraph", content: [{ type: "text", text: tail }] }] }] });
+  const view = new LinkView({ [H]: { pageId: P, title: "Saltmere", type: "place", status: null, cover: null, part: "body" } }, (id) => id);
+  const sent: Array<{ req: SaveRequest; answer: (value: unknown) => void }> = [];
+  const made = new PageSession({ rev: 1, doc: shared("a"), signedIn: () => true, signedOut: quiet, send: (req) => new Promise((answer) => sent.push({ req, answer })), newLinks: (d) => view.newLinks(d), links: view });
+  made.edited(shared("b"));
+  void made.finish();
+  assert.equal(sent.length, 1);
+  assert.deepEqual(Object.values(sent[0]!.req.newLinks), [P], "the renewed handle's target goes with it");
+  const closing = made.close();
+  sent[0]!.answer({ bodyRev: 2, links: {} });
+  assert.deepEqual(await closing, { kind: "saved", bodyRev: 2 }, "the save carried the editor's text, its handle renewed");
+});
 
 /** A session wired to the page's deletions as client/editor/PageEditor.tsx wires it (client/lib/secretDeletes.ts). */
 function withDeletes(rev: number, doc: ProseMirrorNode, deletes: SecretDeletes, owes: () => boolean = () => deletes.owes(), resume?: { pending: SaveRequest; pendingDoc: ProseMirrorNode }) {

@@ -588,6 +588,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       send: saveBody,
       copy: opened.copy,
       newLinks: (doc) => linkView.newLinks(doc),
+      links: linkView,
       deleted: (doc) => deletes.deleted(doc),
       sent: (req) => deletes.sent(req),
       answered: (req, outcome) => deletes.answered(req.saveId, outcome),
@@ -1236,6 +1237,13 @@ function EditorSurface({
           returned: (back) => secretSteps.returned(back),
           known: (handle, secret) => secretSteps.known(handle, secret),
           stored: (handle, text) => linksRef.current.view.storedText(handle, text),
+          // A step that left one handle in two secrets gave the later one's copy a handle of its own, a new link whose
+          // target the next save sends in newLinks (M4C4-ASTRA-09).
+          targets: { pageOf: (handle) => linksRef.current.view.pageOf(handle), storedText: (handle, text) => linksRef.current.view.storedText(handle, text) },
+          renewed: (renewed) => {
+            const view = linksRef.current.view;
+            for (const { old, handle, pageId } of renewed) if (pageId !== null) view.made(handle, pageId, view.resolve(old));
+          },
         }),
         ImageAdding,
         HoardEditor.configure({ onNote: (words: string | null) => setSaid(words), images: kit.editorImages, links: links.view }),
