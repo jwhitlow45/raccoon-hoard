@@ -99,8 +99,13 @@ export function everShared(part: Pick<TrueValuePart, "part" | "audience">, histo
   return history?.some((change) => changeOf(change, { kind: "field", key: part.part })) ?? false;
 }
 
-/** A chip under a DM's title: its look and its words. */
-export type ItemChip = { look: Look; words: string };
+/**
+ * A chip under a DM's title: its look, its words, and its key, by its
+ * audience, its Players' IDs and the kind it counts, since two chips can
+ * read alike, as two lists of three players or two Players of one name
+ * (B4-FABLE-9).
+ */
+export type ItemChip = { look: Look; words: string; key: string };
 
 const lookOf = (audience: SharedAudience): Look => (audience === "dms" ? "only" : audience === "party" ? "party" : "chosen");
 
@@ -114,12 +119,12 @@ const lookOf = (audience: SharedAudience): Look => (audience === "dms" ? "only" 
  * none.
  */
 export function itemChips(page: Pick<Page, "secrets" | "values">): ItemChip[] {
-  const groups = new Map<string, { audience: SharedAudience; names: string[]; secrets: number; title: boolean; values: number }>();
+  const groups = new Map<string, { key: string; audience: SharedAudience; names: string[]; secrets: number; title: boolean; values: number }>();
   const group = (audience: SharedAudience, readers: ReadonlyArray<{ id: string; displayName: string }>) => {
     const key = `${audience} ${readers.map((r) => r.id).sort().join()}`;
     let g = groups.get(key);
     if (g === undefined) {
-      g = { audience, names: readers.map((r) => r.displayName), secrets: 0, title: false, values: 0 };
+      g = { key, audience, names: readers.map((r) => r.displayName), secrets: 0, title: false, values: 0 };
       groups.set(key, g);
     }
     return g;
@@ -135,9 +140,9 @@ export function itemChips(page: Pick<Page, "secrets" | "values">): ItemChip[] {
   for (const g of [...groups.values()].sort((a, b) => order(a.audience) - order(b.audience) || a.names.join().localeCompare(b.names.join()))) {
     const look = lookOf(g.audience);
     const whom = g.audience === "dms" ? "only you see" : g.audience === "party" ? "the party sees" : `shared with ${playersWords(g.names)}`;
-    if (g.secrets > 0) chips.push({ look, words: g.audience === "chosen" ? `${count(g.secrets)} ${whom}` : `${count(g.secrets)} ${g.secrets === 1 ? "secret" : "secrets"} ${whom}` });
-    if (g.title) chips.push({ look, words: `Real name ${whom}` });
-    if (g.values > 0) chips.push({ look, words: `${count(g.values)} ${g.values === 1 ? "value" : "values"} ${whom}` });
+    if (g.secrets > 0) chips.push({ look, key: `${g.key} secrets`, words: g.audience === "chosen" ? `${count(g.secrets)} ${whom}` : `${count(g.secrets)} ${g.secrets === 1 ? "secret" : "secrets"} ${whom}` });
+    if (g.title) chips.push({ look, key: `${g.key} title`, words: `Real name ${whom}` });
+    if (g.values > 0) chips.push({ look, key: `${g.key} values`, words: `${count(g.values)} ${g.values === 1 ? "value" : "values"} ${whom}` });
   }
   return chips;
 }

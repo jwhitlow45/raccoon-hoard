@@ -76,3 +76,17 @@ test("a value's reveal history goes with it when it was ever shared: shared now,
   assert.equal(everShared(part("status", "dms"), [change({})]), true, "shown and hidden again");
   assert.equal(everShared(part("status", "dms"), [change({ key: "location" }), change({ item: "title", key: undefined }), change({ item: "secret", key: undefined, secretId: "status" })]), false, "another item's changes");
 });
+
+test("chips that read alike, two lists of three players or two Players of one name, keep keys of their own (B4-FABLE-9)", () => {
+  const other = { id: "b2", displayName: "Bree" };
+  const [dana, eve] = [{ id: "d", displayName: "Dana" }, { id: "e", displayName: "Eve" }];
+  const chips = itemChips(page([secret("a", "chosen", [bree]), secret("b", "chosen", [other]), secret("c", "chosen", [bree, corin, dana]), secret("d", "chosen", [corin, dana, eve])], [part("status", "chosen", [bree]), part("location", "chosen", [other])]));
+  assert.deepEqual(
+    chips.map((c) => c.words),
+    ["1 shared with Bree", "1 value shared with Bree", "1 shared with Bree", "1 value shared with Bree", "1 shared with 3 players", "1 shared with 3 players"],
+  );
+  assert.equal(new Set(chips.map((c) => c.key)).size, chips.length, "each chip's key is its own");
+  // A group's key is its audience and Players' IDs, whatever order the answer lists them in, so a chip keeps its key.
+  const again = itemChips(page([secret("x", "chosen", [dana, corin, bree])], null));
+  assert.equal(again[0]?.key, chips[4]?.key);
+});

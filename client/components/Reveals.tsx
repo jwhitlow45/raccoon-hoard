@@ -109,7 +109,7 @@ export function ItemChips({ page }: { page: Page }) {
   return (
     <>
       {itemChips(page).map((chip) => (
-        <AudienceChip key={chip.words} kind={chip.look}>
+        <AudienceChip key={chip.key} kind={chip.look}>
           {chip.words}
         </AudienceChip>
       ))}
