@@ -1213,7 +1213,9 @@ create trigger secret_deleting before delete on page_secrets for each row execut
 -- Takes a Player who leaves, is removed or stops being a Player out of every reader list in the campaign, its
 -- pages', secrets' and true values' alike, and deletes their deleted secrets' stamps, an emptied list falling back to only you (D-261206-3, and
 -- docs/design/m4-audiences.md, section 2, for milestone 4c). A list is never put back, so a rejoin starts in none. It
--- writes no history and no updated_at. It runs as the owner, so it refuses any table but campaign_members, and
+-- writes no history and no updated_at. Each stamp counts 64 bytes of its page (hoard_page_bytes()), so each page's
+-- count falls by its deleted stamps, and the page_bytes trigger moves its budget's total with it (M4C4-ASTRA-05).
+-- It runs as the owner, so it refuses any table but campaign_members, and
 -- the app's role may not execute it. It acts only while the campaign exists, as hoard_keep_a_dm() and
 -- hoard_record_departure() do, so a campaign's deletion never depends on the order of its cascades (OPUS-9),
 -- and takes the campaign's lock, which every membership change already holds.
@@ -1244,7 +1246,12 @@ begin
          audience = case when audience = 'chosen' and cardinality(array_remove(readers, old.account_id)) = 0
                          then 'dms' else audience end
    where campaign_id = old.campaign_id and cardinality(readers) > 0 and old.account_id = any(readers);
-  delete from public.secret_stamps where campaign_id = old.campaign_id and reader = old.account_id;
+  with gone as (
+    delete from public.secret_stamps where campaign_id = old.campaign_id and reader = old.account_id returning page_id
+  )
+  update public.pages p set text_bytes = p.text_bytes - 64 * g.n
+    from (select page_id, count(*)::int as n from gone group by page_id) g
+   where p.campaign_id = old.campaign_id and p.id = g.page_id;
   return null;
 end $$;
 drop trigger if exists campaign_member_forgotten on campaign_members;

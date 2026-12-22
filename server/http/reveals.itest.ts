@@ -462,17 +462,38 @@ describe("a deleted secret's readers", () => {
     assert.deepEqual(rows[0], { n: 2, same: true });
   });
 
-  test("a Player who leaves takes their stamps with them, and a page's list by last change follows each reader's time", async () => {
+  test("a Player who leaves or stops being a Player takes their stamps with them, and their pages' counted bytes and the DMs' total fall with them, and a page's list by last change follows each reader's time (M4C4-ASTRA-05, M4C4-SOL-01, M4C4-OPUS-6, M4C4-FABLE-7)", async () => {
     const t = await table();
+    const other = await insertSecret(owner, { campaign: t.campaign, page: t.page, at: 1, place: 1, audience: "chosen", readers: [t.corin.id], body: { type: "doc", content: [paragraph("For Corin.")] } });
     await revealed(t.dm, t.campaign, t.page, chosen({ kind: "secret", id: t.secret }, t.bree));
-    await save(t.dm, t.campaign, t.page, { type: "doc", content: [paragraph("Open text.")] }, [t.secret]);
+    await save(t.dm, t.campaign, t.page, { type: "doc", content: [paragraph("Open text.")] }, [t.secret, other]);
     assert.equal((await owner.query("select 1 from secret_stamps where reader = $1", [t.bree.id])).rowCount, 1);
+    assert.equal((await owner.query("select 1 from secret_stamps where reader = $1", [t.corin.id])).rowCount, 1);
     const list = await call("GET", `/api/campaigns/${t.campaign}/pages?type=person&sort=changed`, t.bree);
     assert.equal(list.statusCode, 200, list.body);
     const row = list.json<{ pages: PageListRow[] }>().pages.find((p) => p.id === t.page);
     assert.equal(row?.updatedAt, await time(t.bree, t.campaign, t.page));
+    /** The page's stored count against its rule, and the DMs' total against their pages' counts. */
+    const counts = async () =>
+      (
+        await owner.query<{ text_bytes: number; rule: number; total: string; sum: string }>(
+          `select p.text_bytes, hoard_page_bytes(p.id) as rule, b.bytes::text as total,
+                  (select sum(q.text_bytes) from pages q where q.campaign_id = p.campaign_id and q.owner_id is null)::text as sum
+             from pages p join page_bytes b on b.campaign_id = p.campaign_id and b.owner_id is null where p.id = $1`,
+          [t.page],
+        )
+      ).rows[0]!;
+    const before = await counts();
+    assert.deepEqual([before.text_bytes, before.total], [before.rule, before.sum]);
     await owner.query("delete from campaign_members where campaign_id = $1 and account_id = $2", [t.campaign, t.bree.id]);
     assert.equal((await owner.query("select 1 from secret_stamps where reader = $1", [t.bree.id])).rowCount, 0);
+    const left = await counts();
+    assert.deepEqual([left.text_bytes, left.total, left.text_bytes], [left.rule, left.sum, before.text_bytes - 64], "the leaver's stamp leaves the page's count and the DMs' total");
+    // A demotion takes a Player out as a departure does.
+    await owner.query("update campaign_members set role = 'viewer' where campaign_id = $1 and account_id = $2", [t.campaign, t.corin.id]);
+    assert.equal((await owner.query("select 1 from secret_stamps where reader = $1", [t.corin.id])).rowCount, 0);
+    const demoted = await counts();
+    assert.deepEqual([demoted.text_bytes, demoted.total, demoted.text_bytes], [demoted.rule, demoted.sum, left.text_bytes - 64]);
   });
 
   test("a save's answer names the stored secrets its document left out, and only those", async () => {
