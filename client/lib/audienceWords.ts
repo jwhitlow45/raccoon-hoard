@@ -19,9 +19,11 @@ export const AUDIENCE_WORDS = {
   share: "Share",
   hideAgain: "Hide again",
   readOnly: "You can read this page but not change it.",
+  /** Only the DMs read it now and none of its changes is kept, while the campaign's history never lost one to its trim (B4-FABLE-20). */
+  notShared: "Not shared yet.",
   /** A page or an item shared now with none of its changes in the history kept, as **Who knows what** says of one (B4-FABLE-12). */
   sharedBeforeHistory: "Shared before the history kept.",
-  /** Only the DMs read it now and none of its changes is kept, which never shows it was not shared before (B4-FABLE-12, M4C4-ASTRA-12). */
+  /** Only the DMs read it now and none of its changes is kept, once the campaign's history lost a change to its trim, so it may have been shared before (B4-FABLE-12, M4C4-ASTRA-12, B4-FABLE-20). */
   notSharedInHistory: "Not shared in the history kept.",
   /** A widening of the page while its last changes are not all stored, which it waits for (B4-FABLE-2), as **Duplicate**'s line has it. */
   unsaved: "Your last changes to this page aren't saved, so it isn't shared yet.",

@@ -4,7 +4,7 @@ import { after, before, describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from "fastify";
 import pg from "pg";
-import { PAGE_SESSION_HEADER, type HistoryChange, type Page, type PageAudience, type TrashRow } from "#shared/pages.ts";
+import { PAGE_SESSION_HEADER, type HistoryAnswer, type HistoryChange, type Page, type PageAudience, type TrashRow } from "#shared/pages.ts";
 import { buildApp } from "../app.ts";
 import { SessionStore } from "../auth/sessions.ts";
 import { withTx } from "../auth/tx.ts";
@@ -129,9 +129,14 @@ async function shared(who: Who, campaign: string, page: string, body: unknown, o
 }
 
 async function changes(who: Who, campaign: string, page: string): Promise<HistoryChange[]> {
+  return (await answered(who, campaign, page)).changes;
+}
+
+/** The history route's whole answer: the changes, and whether the campaign's history was ever trimmed. */
+async function answered(who: Who, campaign: string, page: string): Promise<HistoryAnswer> {
   const res = await history(who, campaign, page);
   assert.equal(res.statusCode, 200, res.body);
-  return res.json<{ changes: HistoryChange[] }>().changes;
+  return res.json<HistoryAnswer>();
 }
 
 /** Everything of a page a write could change, read as the owner past the policies: the row, its fields, its links and its history. */
@@ -364,8 +369,10 @@ describe("sharing a page", () => {
     assert.equal(res.json<{ page: Page }>().page.audience.readers?.length, 499);
   });
 
-  test("a page below 500 changes trims nothing, the 501st deletes its oldest, and the history lists the newest 500", async () => {
+  test("a page below 500 changes trims nothing, the 501st deletes its oldest, and the history lists the newest 500, the campaign's history called trimmed from then on for every page (B4-FABLE-20)", async () => {
     const { dm, campaign, page } = await table();
+    const quiet = await insertPage(owner, { campaign, createdBy: dm.id });
+    assert.deepEqual(await answered(dm, campaign, quiet), { changes: [], trimmed: false }, "no history, whole");
     await owner.query(
       `insert into reveals (campaign_id, page_id, id, from_audience, to_audience, seq, at)
        select $1, $2, gen_random_uuid(), case when g % 2 = 0 then 'party' else 'dms' end, case when g % 2 = 0 then 'dms' else 'party' end, g, now() - make_interval(secs => 1000 - g)
@@ -376,15 +383,18 @@ describe("sharing a page", () => {
     const seqs = async () => (await owner.query<{ seq: number }>("select seq from reveals where page_id = $1 order by seq", [page])).rows.map((r) => r.seq);
     assert.equal((await seqs()).length, 500);
     assert.equal((await seqs())[0], 1);
+    assert.equal((await answered(dm, campaign, page)).trimmed, false, "500 kept, none trimmed");
     await shared(dm, campaign, page, only);
     const now = await seqs();
     assert.equal(now.length, 500);
     assert.equal(now[0], 2, "the oldest went");
     assert.equal(now.at(-1), 501);
-    const list = await changes(dm, campaign, page);
+    const { changes: list, trimmed } = await answered(dm, campaign, page);
     assert.equal(list.length, 500);
     assert.deepEqual([list[0]!.from.kind, list[0]!.to.kind, list[0]!.by], ["party", "dms", "Ash"]);
     assert.equal(list.at(-1)!.by, null, "a change seeded with no DM reads as a former member's");
+    assert.equal(trimmed, true);
+    assert.deepEqual(await answered(dm, campaign, quiet), { changes: [], trimmed: true }, "the mark is the campaign's, so a page with no change kept reads it too");
   });
 
   test("narrowing at the campaign's full 32 MiB deletes its oldest changes and keeps every member's access", async () => {
@@ -408,12 +418,14 @@ describe("sharing a page", () => {
     };
     await shared(dm, campaign, page, party);
     assert.equal(await historyBytes(campaign), 2064 * 16_256 + 256, "a widening that fits deletes nothing");
+    assert.equal((await answered(dm, campaign, page)).trimmed, false);
     const before = await access();
     const oldest = (await owner.query<{ id: string }>("select id from reveals where campaign_id = $1 order by at, id limit 1", [campaign])).rows[0]!.id;
     // The party to 120 chosen Players widens for no one, and its 2,176 bytes pass the 1,792 left.
     await shared(dm, campaign, page, { audience: "chosen", readers: many }, lowDisk);
     assert.ok((await historyBytes(campaign)) <= 33_554_432);
     assert.equal((await owner.query("select 1 from reveals where id = $1", [oldest])).rowCount, 0, "the campaign's oldest change went");
+    assert.equal((await answered(dm, campaign, page)).trimmed, true, "and the history says it was trimmed (B4-FABLE-20)");
     const sum = (await owner.query<{ n: string }>("select sum(256 + 16 * (cardinality(from_readers) + cardinality(to_readers)))::text as n from reveals where campaign_id = $1", [campaign])).rows[0]!.n;
     assert.equal(await historyBytes(campaign), Number(sum), "the total is the sum of the rows kept");
     const after = await access();

@@ -186,7 +186,7 @@ export function HistoryList({ state, item = { kind: "page" }, audience }: { stat
   if (state.history === null) {
     return state.historyError === null ? null : <p style={{ ...muted, color: color.dangerText }}>{state.historyError}</p>;
   }
-  const { changes, none } = historyOf(state.history, item, audience);
+  const { changes, none } = historyOf(state.history, item, audience, state.historyTrimmed);
   if (none !== null) return <p style={muted}>{none}</p>;
   const shown = all ? changes : changes.slice(0, HISTORY_SHOWN);
   return (

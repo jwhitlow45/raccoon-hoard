@@ -98,7 +98,7 @@ export class ItemReveals {
     const deps = this.#deps;
     const sharing = new Sharing({
       // The page's whole history, every item's changes in it, which the picker's list takes the item's own from
-      // (`historyOf()`), so it knows whether the history is full.
+      // (`historyOf()`), and whether the campaign's history ever lost a change to its trim.
       transport: deps.transport,
       audience: () => deps.audience(item),
       title: () => deps.name(item),

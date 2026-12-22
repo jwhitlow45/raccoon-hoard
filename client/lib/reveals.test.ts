@@ -22,7 +22,7 @@ import { REVEAL_WORDS } from "./revealWords.ts";
 
 const member = (accountId: string, displayName: string): CampaignMember => ({ accountId, displayName, role: "player", you: false });
 
-function harness(opts: { change?: (body: AudienceInput) => Promise<PageAudience>; history?: readonly HistoryChange[]; settle?: () => Promise<boolean> } = {}) {
+function harness(opts: { change?: (body: AudienceInput) => Promise<PageAudience>; history?: readonly HistoryChange[]; trimmed?: boolean; settle?: () => Promise<boolean> } = {}) {
   const sent: AudienceInput[] = [];
   let reads = 0;
   // What the screen shows of each item: it moves only when the page's read lands, which the test does by hand.
@@ -33,7 +33,7 @@ function harness(opts: { change?: (body: AudienceInput) => Promise<PageAudience>
         sent.push(body);
         return (opts.change ?? ((b) => Promise.resolve({ kind: b.audience, readers: (b.readers ?? []).map((id) => ({ id, displayName: id.toUpperCase() })) })))(body);
       },
-      history: () => Promise.resolve(opts.history ?? []),
+      history: () => Promise.resolve({ changes: [...(opts.history ?? [])], trimmed: opts.trimmed ?? false }),
       members: () => Promise.resolve([member("b", "Bree"), member("c", "Corin")]),
     },
     audience: (item) => shown.get(itemKey(item)) ?? { kind: "dms", readers: [] },
@@ -74,7 +74,7 @@ test("a stale screen's refusal says so and reads the page again, and the item's 
   await sharing.readHistory();
   // The controller holds the page's whole history, and the picker lists the item's own from it, filtered once.
   assert.equal(sharing.snapshot().history?.length, 5);
-  assert.deepEqual(historyOf(sharing.snapshot().history ?? [], secret, "dms").changes.map((c) => c.id), ["secrets1"]);
+  assert.deepEqual(historyOf(sharing.snapshot().history ?? [], secret, "dms", sharing.snapshot().historyTrimmed).changes.map((c) => c.id), ["secrets1"]);
   assert.equal(await sharing.share({ kind: "party", readers: [] }), false);
   assert.equal(sharing.snapshot().error, "stale");
   assert.equal(reads(), 1);
@@ -397,7 +397,7 @@ test("a reveal on a page whose editor's last save is stuck is refused and sends 
   });
   let audience: PageAudience = { kind: "dms", readers: [] };
   const reveals = new ItemReveals({
-    transport: { change: queued.change, history: () => Promise.resolve([]), members: () => Promise.resolve([member("b", "Bree")]) },
+    transport: { change: queued.change, history: () => Promise.resolve({ changes: [], trimmed: false }), members: () => Promise.resolve([member("b", "Bree")]) },
     audience: () => audience,
     name: () => "Status",
     read: () => undefined,
@@ -454,31 +454,40 @@ test("a list of Other names only the DMs read reveals, hides again and undoes as
   assert.deepEqual(itemChips(page).map((c) => c.words), ["1 value only you see"]);
 });
 
-test("an item or a page with none of its changes kept says what is true: shared before the history kept while shared now, and not shared in the history kept while only the DMs read it, however few changes the history holds (B4-FABLE-12, M4C4-ASTRA-12)", () => {
+test("an item or a page with none of its changes kept says what is true: shared before the history kept while shared now, and while only the DMs read it not shared yet until the campaign's history is trimmed, and not shared in the history kept after, whatever the count kept (B4-FABLE-12, M4C4-ASTRA-12, B4-FABLE-20)", () => {
   const row = (id: string, item: HistoryChange["item"], extra: Partial<HistoryChange> = {}): HistoryChange => ({ id, item, at: "", by: null, from: { kind: "dms", readers: [] }, to: { kind: "party", readers: [] }, ...extra });
   const short = [row("p1", "page"), row("s2", "secret", { secretId: "s2" })];
-  assert.deepEqual(historyOf(short, secret, "dms"), { changes: [], none: "Not shared in the history kept." }, "a short history may have lost rows too");
-  assert.deepEqual(historyOf(short, secret, "party"), { changes: [], none: "Shared before the history kept." });
-  assert.deepEqual(historyOf(short, secret, "chosen"), { changes: [], none: "Shared before the history kept." });
-  assert.deepEqual(historyOf([], { kind: "page" }, "dms"), { changes: [], none: "Not shared in the history kept." });
-  // The page's 500 changes are all its items', so the page's own were trimmed.
+  // A campaign whose history no trim ever cut: every change of the item is kept, so none kept means none made.
+  assert.deepEqual(historyOf(short, secret, "dms", false), { changes: [], none: "Not shared yet." });
+  assert.deepEqual(historyOf([], { kind: "page" }, "dms", false), { changes: [], none: "Not shared yet." });
+  // Once a trim cut it, even a short history may have lost the item's changes.
+  assert.deepEqual(historyOf(short, secret, "dms", true), { changes: [], none: "Not shared in the history kept." });
+  assert.deepEqual(historyOf([], { kind: "page" }, "dms", true), { changes: [], none: "Not shared in the history kept." });
+  for (const trimmed of [false, true]) {
+    assert.deepEqual(historyOf(short, secret, "party", trimmed), { changes: [], none: "Shared before the history kept." });
+    assert.deepEqual(historyOf(short, secret, "chosen", trimmed), { changes: [], none: "Shared before the history kept." });
+  }
+  // A page with 500 changes kept, none its own: the count says nothing, the trim's mark does.
   const full = Array.from({ length: 500 }, (_, i) => row(`f${i}`, "field", { key: "status" }));
-  assert.deepEqual(historyOf(full, { kind: "page" }, "dms"), { changes: [], none: "Not shared in the history kept." });
-  assert.deepEqual(historyOf(full, { kind: "page" }, "party"), { changes: [], none: "Shared before the history kept." });
+  assert.deepEqual(historyOf(full, { kind: "page" }, "dms", false), { changes: [], none: "Not shared yet." });
+  assert.deepEqual(historyOf(full, { kind: "page" }, "dms", true), { changes: [], none: "Not shared in the history kept." });
+  assert.deepEqual(historyOf(full, { kind: "page" }, "party", true), { changes: [], none: "Shared before the history kept." });
   // Astra's case: the secret's own changes were trimmed past the 500, then a DM deleted another item, which took its rows
-  // with it, so the history holds fewer than 500 and none of the secret's. It may still have been shown.
+  // with it, so the history holds fewer than 500 and none of the secret's. The trim's mark stays, so it may have been shown.
   const kept = Array.from({ length: 500 }, (_, i) => (i < 20 ? row(`o${i}`, "secret", { secretId: "other" }) : row(`v${i}`, "field", { key: "status" })));
   const afterDeletion = kept.filter((c) => c.secretId !== "other");
   assert.equal(afterDeletion.length, 480);
-  assert.deepEqual(historyOf(afterDeletion, secret, "dms"), { changes: [], none: "Not shared in the history kept." });
-  assert.deepEqual(historyOf(short, { kind: "page" }, "party"), { changes: [short[0]], none: null });
+  assert.deepEqual(historyOf(afterDeletion, secret, "dms", true), { changes: [], none: "Not shared in the history kept." });
+  // The same deletion with no trim before it took only the other secret's own changes, so the history stays whole.
+  assert.deepEqual(historyOf(afterDeletion, secret, "dms", false), { changes: [], none: "Not shared yet." });
+  assert.deepEqual(historyOf(short, { kind: "page" }, "party", true), { changes: [short[0]], none: null });
 });
 
 test("an item's change with no audience on screen is refused with words and the page reads again, never sent without what it was built on (M4C4-OPUS-7)", async () => {
   const sent: AudienceInput[] = [];
   let reads = 0;
   const reveals = new ItemReveals({
-    transport: { change: (body) => (sent.push(body), Promise.resolve({ kind: body.audience, readers: [] })), history: () => Promise.resolve([]), members: () => Promise.resolve([]) },
+    transport: { change: (body) => (sent.push(body), Promise.resolve({ kind: body.audience, readers: [] })), history: () => Promise.resolve({ changes: [], trimmed: false }), members: () => Promise.resolve([]) },
     audience: () => null,
     name: () => "This secret",
     read: () => void (reads += 1),

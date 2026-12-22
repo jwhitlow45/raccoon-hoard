@@ -7,7 +7,7 @@ import { deleteAccount } from "../accounts/deleteAccount.ts";
 import { withTx } from "../auth/tx.ts";
 import { deleteCampaign } from "../campaigns/campaigns.ts";
 import { changeRole, leaveCampaign, lockForDeletion, removeMember } from "../campaigns/membership.ts";
-import { lockCampaign, lockCampaignShared, withScope, type Scope } from "../campaigns/scope.ts";
+import { lockCampaign, lockCampaignShared, setPreview, withReadOnlyScope, withScope, type Scope } from "../campaigns/scope.ts";
 import { insertAccount, insertPage, insertPlayers, insertSecret, insertTrueValue, latch, ownerPool, prepareTestDatabase, refusalOf, scratchDatabase, testPool } from "../itesting.ts";
 import { deleteForGood } from "./trash.ts";
 
@@ -16,8 +16,10 @@ import { deleteForGood } from "./trash.ts";
  * (docs/design/m4-audiences.md, sections 1, 2 and 6, Appendix B and
  * Appendix I): who records and reads a change, the trim that keeps each
  * page's newest 500 changes and each campaign's 32 MiB at every commit,
- * the lock order every path that touches history takes, raced on two
- * connections, `hoard_named_campaigns()` finding a former DM named only in
+ * the mark it leaves once it takes a change and `hoard_history_trimmed()`
+ * reading it (B4-FABLE-20), the lock order every path that touches
+ * history takes, raced on two connections, `hoard_named_campaigns()`
+ * finding a former DM named only in
  * history, and `hoard_forget_reader()` taking a departing Player out of
  * every reader list, a secret's and a real name's too since milestone 4c,
  * whose deletion of a secret keeps the same lock order. Milestone 4's audience route comes in commit 3, so a
@@ -110,6 +112,16 @@ async function totals(campaign: string): Promise<{ kept: number; sum: number; ro
   );
   const row = rows[0]!;
   return { kept: Number(row.kept ?? 0), sum: Number(row.sum), rows: row.rows };
+}
+
+/** Whether the scope's campaign's history was ever trimmed, as `hoard_history_trimmed()` answers the app's role there. */
+async function trimmedFor(scope: Scope): Promise<boolean> {
+  return withScope(app, scope, async (tx) => (await tx.query<{ t: boolean }>("select hoard_history_trimmed() as t")).rows[0]!.t);
+}
+
+/** The campaign's mark as the owner reads it, null with no row. */
+async function markOf(campaign: string): Promise<boolean | null> {
+  return (await owner.query<{ trimmed: boolean }>("select trimmed from history_bytes where campaign_id = $1", [campaign])).rows[0]?.trimmed ?? null;
 }
 
 /** `fn` in `scope`, rolled back after. */
@@ -235,9 +247,10 @@ describe("who records and reads a change (Appendix B)", () => {
 });
 
 describe("the trim (D-261206-38, D-261206-44)", () => {
-  test("a page below 500 changes keeps them all, and its 501st change deletes its oldest by seq in the change's own transaction", async () => {
+  test("a page below 500 changes keeps them all, and its 501st change deletes its oldest by seq in the change's own transaction, which marks the campaign's history trimmed (B4-FABLE-20)", async () => {
     const w = await world();
     const actor = { account: w.dm, campaign: w.campaign };
+    assert.deepEqual([await markOf(w.campaign), await trimmedFor(actor)], [null, false], "no history has no row, which reads as whole");
     await seedHistory(w, [w.pages[0]!], 498, 0);
     await seedHistory(w, [w.pages[1]!], 3, 0);
     await withScope(app, actor, (tx) => change(tx, actor, w.pages[0]!, "party"));
@@ -245,12 +258,15 @@ describe("the trim (D-261206-38, D-261206-44)", () => {
     assert.deepEqual(await seqs(w.pages[0]!), { min: 1, max: 499, n: 499 }, "nothing trimmed below 500");
     await withScope(app, actor, (tx) => change(tx, actor, w.pages[0]!, "dms"));
     assert.deepEqual(await seqs(w.pages[0]!), { min: 1, max: 500, n: 500 });
+    assert.deepEqual([await markOf(w.campaign), await trimmedFor(actor)], [false, false], "500 changes kept, none trimmed");
     const inside = await withScope(app, actor, async (tx) => {
       await change(tx, actor, w.pages[0]!, "party");
-      return (await tx.query<{ min: number; n: number }>("select min(seq), count(*)::int as n from reveals where page_id = $1", [w.pages[0]])).rows[0];
+      const kept = (await tx.query<{ min: number; n: number }>("select min(seq), count(*)::int as n from reveals where page_id = $1", [w.pages[0]])).rows[0];
+      return { ...kept, trimmed: (await tx.query<{ t: boolean }>("select hoard_history_trimmed() as t")).rows[0]!.t };
     });
-    assert.deepEqual(inside, { min: 2, n: 500 }, "the 501st deleted the oldest before its transaction ended");
+    assert.deepEqual(inside, { min: 2, n: 500, trimmed: true }, "the 501st deleted the oldest and marked the history before its transaction ended");
     assert.deepEqual(await seqs(w.pages[0]!), { min: 2, max: 501, n: 500 });
+    assert.deepEqual([await markOf(w.campaign), await trimmedFor(actor)], [true, true]);
     assert.deepEqual(await seqs(w.pages[1]!), { min: 1, max: 3, n: 3 }, "and no other page's");
     const t = await totals(w.campaign);
     assert.deepEqual(t, { kept: t.sum, sum: 503 * bytesOf(0, 0), rows: 503 });
@@ -269,7 +285,7 @@ describe("the trim (D-261206-38, D-261206-44)", () => {
     assert.deepEqual(await budgets(), before, "no page_bytes row or text_bytes moved");
   });
 
-  test("past 32 MiB a change deletes the campaign's oldest changes, across its pages, until the total fits, and every page's audience stays as it was", async () => {
+  test("past 32 MiB a change deletes the campaign's oldest changes, across its pages, until the total fits, marking its history trimmed, and every page's audience stays as it was", async () => {
     const w = await world(8);
     const actor = { account: w.dm, campaign: w.campaign };
     const audiences = async () => (await owner.query("select id, audience, readers from pages where campaign_id = $1 order by id", [w.campaign])).rows;
@@ -281,11 +297,14 @@ describe("the trim (D-261206-38, D-261206-44)", () => {
     const oldest = (await owner.query<{ id: string }>("select id from reveals where campaign_id = $1 order by at, id limit 2", [w.campaign])).rows.map((r) => r.id);
     const before = await audiences();
 
-    // A change that fits leaves every row, and one that does not deletes the oldest until the total fits.
+    // A change that fits leaves every row, and one that does not deletes the oldest until the total fits, which marks
+    // the campaign's history trimmed (B4-FABLE-20).
     await withScope(app, actor, (tx) => change(tx, actor, w.pages[1]!, "party"));
     assert.equal((await totals(w.campaign)).rows, 2_065);
+    assert.equal(await trimmedFor(actor), false, "nothing trimmed at the full allowance");
     const crowd = await insertPlayers(owner, w.campaign, 500);
     await withScope(app, actor, (tx) => change(tx, actor, w.pages[2]!, "chosen", crowd));
+    assert.equal(await trimmedFor(actor), true);
     const after = await totals(w.campaign);
     assert.equal(after.kept, after.sum);
     assert.ok(after.kept <= ALLOWANCE, `${after.kept} bytes`);
@@ -334,6 +353,55 @@ describe("the trim (D-261206-38, D-261206-44)", () => {
     const row = (await owner.query("select * from pages where id = $1", [w.pages[0]])).rows[0];
     const gone = await withScope(app, { account: w.dm, campaign: w.campaign }, async (tx) => (await tx.query("delete from pages where id = $1 returning *", [w.pages[0]])).rows);
     assert.deepEqual(gone, [row]);
+  });
+
+  test("a deletion that takes an item's or a page's own changes with it marks nothing, a secret's, a value's, Delete now's and the purge's alike, the trim's mark stays through each, and hoard_history_trimmed() answers it to the campaign's DMs alone, outside a preview (B4-FABLE-20)", async () => {
+    for (const trimmed of [false, true]) {
+      const w = await world();
+      const actor = { account: w.dm, campaign: w.campaign };
+      if (trimmed) {
+        // Another page's 501st change trims its oldest first.
+        await seedHistory(w, [w.pages[2]!], 500, 0);
+        await withScope(app, actor, (tx) => change(tx, actor, w.pages[2]!, "party"));
+      }
+      const [page, other] = [w.pages[0]!, w.pages[1]!];
+      const secret = await insertSecret(owner, { campaign: w.campaign, page });
+      const value = await insertTrueValue(owner, { campaign: w.campaign, page, part: "status", value: "dead" });
+      const reveal = "insert into reveals (campaign_id, page_id, id, item, from_audience, to_audience, secret_id, field_key, value_id, seq) values ($1, $2, gen_random_uuid(), $3, 'dms', 'party', $4, $5, $6, $7)";
+      for (const [seq, item, secretId, key, valueId] of [
+        [1, "secret", secret, null, null],
+        [2, "field", null, "status", value],
+        [3, "page", null, null, null],
+      ] as const) {
+        await owner.query(reveal, [w.campaign, page, item, secretId, key, valueId, seq]);
+      }
+      await seedHistory(w, [other], 3, 0);
+      assert.equal(await trimmedFor(actor), trimmed);
+      const kept = async () => (await totals(w.campaign)).rows;
+      const start = await kept();
+      await withScope(app, actor, (tx) => tx.query("delete from page_secrets where campaign_id = $1 and page_id = $2 and id = $3", [w.campaign, page, secret]));
+      await withScope(app, actor, (tx) => tx.query("delete from page_true_values where campaign_id = $1 and page_id = $2 and id = $3", [w.campaign, page, value]));
+      assert.equal(await kept(), start - 2, "the secret's and the value's changes went with them");
+      await owner.query("update pages set trashed_at = now() where id = $1", [page]);
+      await withScope(app, actor, (tx) => deleteForGood(tx, actor, page));
+      await owner.query("update pages set trashed_at = now() - interval '31 days' where id = $1", [other]);
+      await withTx(app, (tx) => tx.query("select * from hoard_purge_campaign($1)", [w.campaign]));
+      assert.equal(await kept(), start - 6, "and the pages' with them");
+      assert.deepEqual([await markOf(w.campaign), await trimmedFor(actor)], [trimmed, trimmed], trimmed ? "the trim's mark stays" : "no deletion marks it");
+      if (!trimmed) continue;
+      // It reads to a DM of the campaign alone, outside a preview, as the changes do.
+      for (const account of [w.p1, w.viewer]) assert.equal(await trimmedFor({ account, campaign: w.campaign }), false, "a Player or a Viewer");
+      for (const preview of [w.p1, "party"]) {
+        const previewed = await withReadOnlyScope(app, actor, async (tx) => {
+          await setPreview(tx, preview);
+          return (await tx.query<{ t: boolean }>("select hoard_history_trimmed() as t")).rows[0]!.t;
+        });
+        assert.equal(previewed, false, `a DM's preview as ${preview === "party" ? "the party" : "a Player"}`);
+      }
+      const outsider = await world();
+      assert.equal(await trimmedFor({ account: outsider.dm, campaign: w.campaign }), false, "a DM of another campaign");
+      assert.equal(await trimmedFor({ account: w.dm }), false, "a scope with no campaign");
+    }
   });
 });
 

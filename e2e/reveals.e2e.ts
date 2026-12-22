@@ -562,10 +562,10 @@ describe("removing a value that was shared", () => {
       try {
         await editorReady(never.page);
         const panel = panelOf(never.page);
-        // The page's history is read. Only the DMs read the page and none of its changes is kept, which never shows it was
-        // not shared before (M4C4-ASTRA-12).
-        await panel.getByText("Not shared in the history kept.", { exact: true }).waitFor();
-        await layoutOk(never.page, size, "not-shared-in-history");
+        // The page's history is read. Only the DMs read the page, none of its changes is kept, and the campaign's history
+        // was never trimmed, so it was never shared (B4-FABLE-20).
+        await panel.getByText("Not shared yet.", { exact: true }).waitFor();
+        await layoutOk(never.page, size, "not-shared-yet");
         await press(size, panel.getByRole("button", { name: `${valueWords.remove} Class and level, only you`, exact: true }));
         await waitFor("Class removed", async () => !(await audiences(kestrel.id)).some(([what]) => what === "class") || null);
         assert.equal(await panel.getByText(valueWords.removeValueStep, { exact: true }).count(), 0);
@@ -588,6 +588,14 @@ describe("removing a value that was shared", () => {
         const step = panel.getByRole("group", { name: `${valueWords.remove} Played by, only you` });
         await press(size, step.getByRole("button", { name: valueWords.remove, exact: true }));
         await waitFor("Played by removed", async () => (await audiences(kestrel.id)).length === 0 || null);
+        // Removing the value took its changes, which leaves the history whole. Once a trim has taken a change, marked here
+        // as the owner as the trim marks it, the same page may have been shared before the history kept.
+        await panel.getByText("Not shared yet.", { exact: true }).waitFor();
+        assert.equal((await db.query("update history_bytes set trimmed = true where campaign_id = $1", [w.id])).rowCount, 1);
+        await never.page.reload();
+        await editorReady(never.page);
+        await panelOf(never.page).getByText("Not shared in the history kept.", { exact: true }).waitFor();
+        await layoutOk(never.page, size, "not-shared-in-history");
       } finally {
         await done(never.context);
       }

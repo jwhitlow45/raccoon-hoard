@@ -199,7 +199,7 @@ export function WhoKnows({ campaign, narrow, retry }: { campaign: Pick<Campaign,
           }
         },
         // The page's own history shows on the page. Here each change reads the member's list again instead.
-        history: async () => [],
+        history: async () => ({ changes: [], trimmed: false }),
         members: () => listMembers(campaign.id),
       },
       audience: () => read,

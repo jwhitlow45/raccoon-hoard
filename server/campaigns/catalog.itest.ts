@@ -284,7 +284,7 @@ describe("the catalog", () => {
 });
 
 describe("milestone 4's functions (docs/design/m4-audiences.md, section 12, Catalog and no scope)", () => {
-  test("the viewer functions and hoard_owns_only_me() are definers the app's role executes, hoard_preview() is not, and the history and reader triggers are definers no one but the owner executes", async () => {
+  test("the viewer functions, hoard_owns_only_me() and hoard_history_trimmed() are definers the app's role executes, hoard_preview() is not, and the history and reader triggers are definers no one but the owner executes", async () => {
     const db = await scratchDatabase();
     await prepareTestDatabase(db.url);
     const owner = ownerPool(db.url);
@@ -293,13 +293,14 @@ describe("milestone 4's functions (docs/design/m4-audiences.md, section 12, Cata
         `select p.proname as name, p.prosecdef as definer, has_function_privilege($1, p.oid, 'EXECUTE') as app,
                 (p.proacl is null or exists (select 1 from aclexplode(p.proacl) a where a.grantee = 0 and a.privilege_type = 'EXECUTE')) as everyone
            from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any($2) order by 1`,
-        [TEST_APP_ROLE, ["hoard_preview", "hoard_viewer_id", "hoard_viewer_role", OWNS_ONLY_ME, ...M4_TRIGGERS.map((t) => t.fn)]],
+        [TEST_APP_ROLE, ["hoard_preview", "hoard_viewer_id", "hoard_viewer_role", OWNS_ONLY_ME, "hoard_history_trimmed", ...M4_TRIGGERS.map((t) => t.fn)]],
       );
       const row = (definer: boolean, app: boolean) => ({ definer, app, everyone: false });
       assert.deepEqual(Object.fromEntries(rows.map(({ name, ...rest }) => [name, rest])), {
         hoard_check_readers: row(true, false),
         hoard_forget_reader: row(true, false),
         hoard_history_gone: row(true, false),
+        hoard_history_trimmed: row(true, true),
         hoard_lock_history: row(true, false),
         hoard_owns_only_me: row(true, true),
         hoard_preview: row(false, true),
@@ -735,6 +736,7 @@ describe("every guard has its test (docs/design/m4b-images.md, OPUS-5)", () => {
     hoard_prune_campaign_invites: ["campaigns/rls.itest.ts"],
     hoard_can_write: ["pages/access.itest.ts"],
     hoard_owns_only_me: ["campaigns/catalog.itest.ts"],
+    hoard_history_trimmed: ["pages/history.itest.ts"],
     hoard_viewer_id: ["pages/access.itest.ts"],
     hoard_viewer_role: ["pages/access.itest.ts"],
     hoard_free_seat: ["pages/departures.itest.ts"],

@@ -60,9 +60,9 @@ export async function registerAudienceRoutes(app: FastifyInstance, deps: AuthDep
         // History is for the DMs alone, who read every row it names (section 5.5), so the refusal decides on the
         // asker's role before any page is read.
         await requireMember(tx, actor, ["dm"]);
-        const changes = await projectHistory(tx, actor.campaign, pageId);
-        if (changes === null) throw new HttpError(404, "not_found");
-        return { changes };
+        const history = await projectHistory(tx, actor.campaign, pageId);
+        if (history === null) throw new HttpError(404, "not_found");
+        return history;
       });
     });
 

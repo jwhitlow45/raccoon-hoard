@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { CampaignMember } from "#shared/campaigns.ts";
-import type { AudienceInput, HistoryChange, Page, PageAudience } from "#shared/pages.ts";
+import type { AudienceInput, HistoryAnswer, HistoryChange, Page, PageAudience } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
 import { initialPage, reducePage } from "./pageState.ts";
 import { bodyOf, idsOf, namesFrom, pickerPlace, readsHistory, removalHistory, Sharing, sharesPage, type SharingDeps } from "./sharing.ts";
@@ -20,7 +20,7 @@ const member = (accountId: string, displayName: string, role: CampaignMember["ro
 
 type Calls = { sent: AudienceInput[]; changed: PageAudience[]; moved: number; signedOut: number; histories: number; memberReads: number };
 
-function harness(opts: { audience?: PageAudience; change?: (body: AudienceInput) => Promise<PageAudience>; history?: () => Promise<readonly HistoryChange[]>; stands?: () => boolean; known?: SharingDeps["known"] } = {}) {
+function harness(opts: { audience?: PageAudience; change?: (body: AudienceInput) => Promise<PageAudience>; history?: () => Promise<readonly HistoryChange[] | HistoryAnswer>; stands?: () => boolean; known?: SharingDeps["known"] } = {}) {
   const calls: Calls = { sent: [], changed: [], moved: 0, signedOut: 0, histories: 0, memberReads: 0 };
   let audience: PageAudience = opts.audience ?? { kind: "dms", readers: [] };
   const players = [member("b", "Bree"), member("c", "Corin"), member("d", "Dana", "dm")];
@@ -32,7 +32,8 @@ function harness(opts: { audience?: PageAudience; change?: (body: AudienceInput)
       },
       history: () => {
         calls.histories += 1;
-        return opts.history ? opts.history() : Promise.resolve([]);
+        // A bare list of changes is a history the campaign's trim never cut.
+        return (opts.history ? opts.history() : Promise.resolve([])).then((answer) => ("changes" in answer ? answer : { changes: [...answer], trimmed: false }));
       },
       members: () => {
         calls.memberReads += 1;
@@ -170,6 +171,19 @@ test("only the newest history read shows", async () => {
   answers[0]!([row("old")]);
   await first;
   assert.deepEqual(sharing.snapshot().history?.map((h) => h.id), ["new"]);
+});
+
+test("the history shows whether the campaign's history was ever trimmed as its newest read answered, never an older read's (B4-FABLE-20)", async () => {
+  const answers: Array<(h: HistoryAnswer) => void> = [];
+  const { sharing } = harness({ history: () => new Promise((resolve) => answers.push(resolve)) });
+  assert.equal(sharing.snapshot().historyTrimmed, false, "nothing read yet");
+  const first = sharing.readHistory();
+  const second = sharing.readHistory();
+  answers[1]!({ changes: [], trimmed: true });
+  await second;
+  answers[0]!({ changes: [], trimmed: false });
+  await first;
+  assert.deepEqual([sharing.snapshot().history, sharing.snapshot().historyTrimmed], [[], true]);
 });
 
 test("a value removed asks first while the page's history cannot tell whether it was shared: before the first read answers, once a read failed, and while the read after an item's change on this screen is out (M4C4-ASTRA-13)", async () => {

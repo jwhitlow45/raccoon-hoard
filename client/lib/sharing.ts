@@ -1,5 +1,5 @@
 import type { CampaignMember } from "#shared/campaigns.ts";
-import { changeOf, widens, type Audience, type AudienceIds, type AudienceInput, type HistoryChange, type Page, type PageAudience, type RevealItem } from "#shared/pages.ts";
+import { changeOf, widens, type Audience, type AudienceIds, type AudienceInput, type HistoryAnswer, type HistoryChange, type Page, type PageAudience, type RevealItem } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
 import { AUDIENCE_WORDS, audienceChangedWords, doneWords, pickedGoneWords, undoneWords, type Names } from "./audienceWords.ts";
 import { pageReadWords, pageRefusal } from "./pageWords.ts";
@@ -28,6 +28,8 @@ export type SharingState = {
   error: string | null;
   /** The page's history, newest first, while it was read, else null. */
   history: readonly HistoryChange[] | null;
+  /** Whether the campaign's history had lost a change to its trim when the history was last read (B4-FABLE-20). */
+  historyTrimmed: boolean;
   /** Why the history's last read failed. */
   historyError: string | null;
   /** A read asked after an item changed on this screen has not answered, so the history shown may not hold that change. */
@@ -40,7 +42,7 @@ export type SharingState = {
 /** How sharing reaches the server, each call under the page screen's session (client/lib/api.ts). */
 export type SharingTransport = {
   change: (body: AudienceInput) => Promise<PageAudience>;
-  history: () => Promise<readonly HistoryChange[]>;
+  history: () => Promise<HistoryAnswer>;
   members: () => Promise<readonly CampaignMember[]>;
 };
 
@@ -119,16 +121,21 @@ export function sharesPage(page: Page): boolean {
  * history, which holds the page's newest 500 changes and its items'
  * among them, and the line its history shows when none is kept
  * (Appendix C). One with none kept may still have had changes
- * (B4-FABLE-12, M4C4-ASTRA-12): trimmed past the 500 or the campaign's
- * cap, after which another item's deletion can take the count below 500
- * again. Nothing in the history says it is whole, so one anyone but the
+ * (B4-FABLE-12, M4C4-ASTRA-12), trimmed past the 500 or the campaign's
+ * cap, which no count of the changes kept can tell, since another
+ * item's deletion can take it below 500 again. So one anyone but the
  * DMs reads now was shared before the history kept, and one only they
- * read is not shared in the history kept, never "not shared yet".
+ * read is "Not shared yet." while the campaign's history never lost a
+ * change to its trim (`trimmed`, B4-FABLE-20), and not shared in the
+ * history kept once it did. A deletion that takes an item's own changes
+ * with it leaves no other item's history short, so it leaves the history
+ * whole.
  */
-export function historyOf(history: readonly HistoryChange[], item: RevealItem, shown: Audience): { changes: HistoryChange[]; none: string | null } {
+export function historyOf(history: readonly HistoryChange[], item: RevealItem, shown: Audience, trimmed: boolean): { changes: HistoryChange[]; none: string | null } {
   const changes = history.filter((change) => changeOf(change, item));
   if (changes.length > 0) return { changes, none: null };
-  return { changes, none: shown === "party" || shown === "chosen" ? AUDIENCE_WORDS.sharedBeforeHistory : AUDIENCE_WORDS.notSharedInHistory };
+  if (shown === "party" || shown === "chosen") return { changes, none: AUDIENCE_WORDS.sharedBeforeHistory };
+  return { changes, none: trimmed ? AUDIENCE_WORDS.notSharedInHistory : AUDIENCE_WORDS.notShared };
 }
 
 /** An audience in the form a change compares and sends: its kind and its Players' IDs, sorted. */
@@ -159,7 +166,7 @@ const MOVED = ["not_found", "read_only", "campaign_archived", "page_in_trash"];
  * sign-in ended, or out of order for the history, are dropped.
  */
 export class Sharing {
-  #state: SharingState = { busy: false, notice: null, error: null, history: null, historyError: null, historyBehind: false, players: null, playersError: null };
+  #state: SharingState = { busy: false, notice: null, error: null, history: null, historyTrimmed: false, historyError: null, historyBehind: false, players: null, playersError: null };
   readonly #listeners = new Set<() => void>();
   readonly #deps: SharingDeps;
   /** Raised by each history read, so only the newest answer shows. */
@@ -210,8 +217,8 @@ export class Sharing {
     const ask = ++this.#historyAsk;
     if (changed && !this.#state.historyBehind) this.#set({ historyBehind: true });
     try {
-      const history = await this.#deps.transport.history();
-      if (ask === this.#historyAsk && this.#stands()) this.#set({ history, historyError: null, historyBehind: false });
+      const { changes, trimmed } = await this.#deps.transport.history();
+      if (ask === this.#historyAsk && this.#stands()) this.#set({ history: changes, historyTrimmed: trimmed, historyError: null, historyBehind: false });
     } catch (err) {
       if (ask !== this.#historyAsk || !this.#stands()) return;
       this.#set({ historyError: pageReadWords(err) });

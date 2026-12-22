@@ -73,7 +73,7 @@ async function errorOf(pool: pg.Pool, sql: string, values: unknown[]): Promise<{
 }
 
 /** The tables this milestone makes or changes, with their columns, indexes and constraints, so a second run that rebuilt one, or a missing one, shows. */
-const TABLES = ["page_secrets", "page_true_values", "secret_order_changes", "secret_stamps", "page_links", "reveals", "asset_uses", "pages"];
+const TABLES = ["page_secrets", "page_true_values", "secret_order_changes", "secret_stamps", "page_links", "reveals", "history_bytes", "asset_uses", "pages"];
 
 async function shapeOf(pool: pg.Pool): Promise<{ columns: string[]; indexes: string[]; constraints: string[]; triggers: string[]; oids: string[] }> {
   const columns = await pool.query<{ line: string }>(
@@ -145,6 +145,7 @@ describe("milestone 4c's tables and checks", () => {
           "secret_order_changes changed_at timestamp with time zone not null",
           "secret_stamps reader uuid",
           "secret_stamps stamped_at timestamp with time zone not null",
+          "history_bytes trimmed boolean not null",
         ]) {
           assert.ok(shape.columns.includes(column), `${from}: ${column}`);
         }
@@ -416,9 +417,44 @@ describe("milestone 4c's tables and checks", () => {
       assert.ok(shape.constraints.includes("page_true_values page_true_values_part_id_key UNIQUE (page_id, part, id)"));
       await runSchemaOn(pool, TEST_APP_ROLE);
       assert.deepEqual((await shapeOf(pool)).oids, shape.oids, "the second run rebuilds no key");
+      const mark = await pool.query<{ trimmed: boolean }>("select trimmed from history_bytes where campaign_id = $1", [w.campaign]);
+      assert.equal(mark.rows[0]?.trimmed, false, "the run's deletion is no trim, so the history reads as whole (B4-FABLE-20)");
       // The key holds: the value's deletion takes its change.
       await pool.query("delete from page_true_values where id = $1", [status]);
       assert.equal((await pool.query("select 1 from reveals where page_id = $1", [page])).rowCount, 0);
+    } finally {
+      await pool.end();
+      await db.drop();
+    }
+  });
+
+  test("a database from before the trim's mark is marked once, where a trim's state still shows: a page holding 500 changes, or a total within one change's 16,256 bytes of the cap, and reads as whole elsewhere, and a later run marks nothing (B4-FABLE-20)", async () => {
+    const db = await scratchDatabase();
+    const pool = ownerPool(db.url);
+    try {
+      await runFile(pool, await milestone4bSchema());
+      const [full, capped, short] = [await world(pool), await world(pool), await world(pool)];
+      const changes = (w: { campaign: string }, page: string, from: number, to: number) =>
+        pool.query("insert into reveals (campaign_id, page_id, id, from_audience, to_audience, seq) select $1, $2, gen_random_uuid(), 'party', 'dms', g from generate_series($3::int, $4::int) g", [w.campaign, page, from, to]);
+      const pageOf = (w: { campaign: string; dm: string }) => insertPage(pool, { campaign: w.campaign, createdBy: w.dm });
+      const total = (w: { campaign: string }, bytes: number) => pool.query("update history_bytes set bytes = $2 where campaign_id = $1", [w.campaign, bytes]);
+      // The 500 a page's trim keeps.
+      await changes(full, await pageOf(full), 1, 500);
+      // A total the cap's trim leaves, set as the owner: one byte inside the largest change of the cap.
+      await changes(capped, await pageOf(capped), 1, 3);
+      await total(capped, 33_554_432 - 16_256 + 1);
+      // Neither: 499 changes, and a total the largest change short of the cap, which a trim may not have reached.
+      const shortPage = await pageOf(short);
+      await changes(short, shortPage, 1, 499);
+      await total(short, 33_554_432 - 16_256);
+      await runSchemaOn(pool, TEST_APP_ROLE);
+      const marks = async () => Object.fromEntries((await pool.query<{ campaign_id: string; trimmed: boolean }>("select campaign_id, trimmed from history_bytes")).rows.map((r) => [r.campaign_id, r.trimmed]));
+      const marked = { [full.campaign]: true, [capped.campaign]: true, [short.campaign]: false };
+      assert.deepEqual(await marks(), marked);
+      // The 500th change trims nothing, and a later run marks nothing whatever a page holds: only the trim marks.
+      await changes(short, shortPage, 500, 500);
+      await runSchemaOn(pool, TEST_APP_ROLE);
+      assert.deepEqual(await marks(), marked);
     } finally {
       await pool.end();
       await db.drop();

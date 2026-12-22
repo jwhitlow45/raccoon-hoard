@@ -7,7 +7,7 @@ import { checkDocument } from "#shared/editor/check.ts";
 import { bodyHandles } from "#shared/editor/handles.ts";
 import type { SaveBodyAnswer } from "#shared/editor/save.ts";
 import { spliceDocument } from "#shared/editor/secrets.ts";
-import { PAGE_SESSION_HEADER, SENTENCE_MAX_BYTES, type HistoryChange, type Page, type PageAudience, type PageListRow } from "#shared/pages.ts";
+import { PAGE_SESSION_HEADER, SENTENCE_MAX_BYTES, type HistoryAnswer, type HistoryChange, type Page, type PageAudience, type PageListRow } from "#shared/pages.ts";
 import { PREVIEW_HEADER } from "#shared/preview.ts";
 import { buildApp } from "../app.ts";
 import { SessionStore } from "../auth/sessions.ts";
@@ -551,6 +551,40 @@ describe("a revealed value removed", () => {
     const unaliased = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { alias: null });
     assert.equal(unaliased.statusCode, 200, unaliased.body);
     assert.deepEqual((await changes(t.dm, t.campaign, t.page)).filter((c) => c.item === "title").map((c) => c.to.kind), ["party", "chosen"]);
+  });
+
+  test("the history calls the campaign's history trimmed only once a trim took a change, never for Remove or a save that deletes a secret, each taking its own changes, and for good after one, through another item's deletion too (B4-FABLE-20, M4C4-ASTRA-12)", async () => {
+    const t = await table();
+    const answer = async () => {
+      const res = await call("GET", `/api/campaigns/${t.campaign}/pages/${t.page}/history`, t.dm);
+      assert.equal(res.statusCode, 200, res.body);
+      return res.json<HistoryAnswer>();
+    };
+    const remove = async () => assert.equal((await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { trueValues: { status: null } })).statusCode, 200);
+    await revealed(t.dm, t.campaign, t.page, chosen({ kind: "field", key: "status" }, t.bree));
+    await revealed(t.dm, t.campaign, t.page, chosen({ kind: "secret", id: t.secret }, t.bree));
+    assert.deepEqual(await answer().then((a) => [a.changes.map((c) => c.item), a.trimmed]), [["secret", "field"], false]);
+    // Remove takes the value's changes with it, and a save that deletes the secret takes its own.
+    await remove();
+    const rev = (await owner.query<{ body_rev: number }>("select body_rev from pages where id = $1", [t.page])).rows[0]!.body_rev;
+    const deleted = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/body`, t.dm, { baseRev: rev, saveId: randomUUID(), doc: { type: "doc", content: [paragraph("Open text.")] }, newLinks: {}, deleted: [t.secret] });
+    assert.equal(deleted.statusCode, 200, deleted.body);
+    assert.deepEqual(await answer(), { changes: [], trimmed: false }, "a deletion alone leaves the history whole");
+    // 498 older changes of the page, then its own 499th and 500th trim nothing, and its 501st trims its oldest.
+    await owner.query(
+      "insert into reveals (campaign_id, page_id, id, from_audience, to_audience, seq) select $1, $2, gen_random_uuid(), 'party', 'party', g from generate_series(1, 498) g",
+      [t.campaign, t.page],
+    );
+    await revealed(t.dm, t.campaign, t.page, { audience: "dms" });
+    await revealed(t.dm, t.campaign, t.page, { audience: "party" });
+    assert.deepEqual(await answer().then((a) => [a.changes.length, a.trimmed]), [500, false]);
+    await revealed(t.dm, t.campaign, t.page, { audience: "dms" });
+    assert.deepEqual(await answer().then((a) => [a.changes.length, a.trimmed]), [500, true]);
+    // Astra's case: another item's deletion after the trim takes the page below 500 kept, and the history stays trimmed.
+    assert.equal((await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { trueValues: { status: "dead" } })).statusCode, 200);
+    await revealed(t.dm, t.campaign, t.page, chosen({ kind: "field", key: "status" }, t.bree));
+    await remove();
+    assert.deepEqual(await answer().then((a) => [a.changes.length, a.trimmed]), [499, true]);
   });
 });
 

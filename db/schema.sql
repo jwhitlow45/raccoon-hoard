@@ -510,6 +510,23 @@ alter table reveals add column if not exists secret_id uuid;
 alter table reveals add column if not exists field_key text;
 alter table reveals add column if not exists value_id uuid;
 
+-- Whether the campaign's history ever lost a change to a page's newest 500 or the campaign's 32 MiB, which the trim
+-- marks and nothing clears, so a page or an item only the DMs read with no change kept says "Not shared yet." only
+-- while none was lost (docs/design/m4-audiences.md, Appendix C, B4-FABLE-20). A deletion that takes an item's or a
+-- page's own changes with it marks nothing, since those were no other item's. When the column goes in, once, it marks
+-- a database trimmed before it where a trim's state still shows: a page holding 500 changes, or a total within the
+-- largest change's 16,256 bytes of the cap, where a trim for the cap stops. One that deletions took below both since
+-- reads as whole (the As built of milestone 4c's commit 4's review fixes, round 3).
+do $$
+begin
+  if not exists (select 1 from pg_attribute where attrelid = 'public.history_bytes'::regclass and attname = 'trimmed' and not attisdropped) then
+    alter table history_bytes add column trimmed boolean not null default false;
+    update history_bytes h set trimmed = true
+     where h.bytes > 33554432 - 16256
+        or exists (select 1 from reveals r where r.campaign_id = h.campaign_id group by r.page_id having count(*) >= 500);
+  end if;
+end $$;
+
 -- An image inside a secret is a use of the page with its secret set, so it serves to that secret's readers alone
 -- (docs/design/m4b-images.md, section 11, and docs/design/m4b-covers.md, section 11).
 alter table asset_uses add column if not exists source_secret uuid;
@@ -1175,11 +1192,14 @@ alter table history_bytes enable row level security;  -- no policy and no grant:
 -- NEW, and the app's role may not execute it. It locks the campaign's total before it deletes anything. Every
 -- other transaction that holds a history row of the campaign holds that total or the campaign's exclusive lock
 -- (section 6, rule 6), so the trim waits only for the total, never skips a row, and a holder that rolls back
--- leaves its rows for the loop below. Each delete's bytes come off the total through hoard_history_gone().
+-- leaves its rows for the loop below. Each delete's bytes come off the total through hoard_history_gone(). A trim
+-- that deletes a change marks the total's row `trimmed`, for good, so the history no longer reads as whole
+-- (B4-FABLE-20). It is the only writer of the mark.
 create or replace function hoard_trim_history() returns trigger language plpgsql security definer
   set search_path = pg_catalog, public, pg_temp as $$
 declare
   oldest uuid;
+  cut boolean;
 begin
   if tg_relid is distinct from 'public.reveals'::regclass then
     raise exception 'hoard_trim_history() runs only as the trigger on reveals' using errcode = 'insufficient_privilege';
@@ -1188,6 +1208,7 @@ begin
     values (new.campaign_id, 256 + 16 * (cardinality(new.from_readers) + cardinality(new.to_readers)))
     on conflict (campaign_id) do update set bytes = h.bytes + excluded.bytes;
   delete from public.reveals where page_id = new.page_id and seq <= new.seq - 500;
+  cut := found;
   loop
     -- A total that is gone, which only the campaign's deletion leaves, deletes nothing more.
     exit when coalesce((select bytes from public.history_bytes where campaign_id = new.campaign_id), 0) <= 33554432;
@@ -1195,11 +1216,25 @@ begin
      order by at, id limit 1 for update;
     exit when oldest is null;
     delete from public.reveals where id = oldest;
+    cut := true;
   end loop;
+  if cut then
+    update public.history_bytes set trimmed = true where campaign_id = new.campaign_id and not trimmed;
+  end if;
   return null;
 end $$;
 drop trigger if exists reveal_added on reveals;
 create trigger reveal_added after insert on reveals for each row execute function hoard_trim_history();
+
+-- Whether the scope's campaign's history ever lost a change to its trim (`trimmed` above), for a DM's read of a
+-- page's history, which answers it beside the changes (B4-FABLE-20). The app's role holds no privilege on
+-- history_bytes, so it asks here, and only a DM outside a preview, as reveals_read lets only them read the changes:
+-- anyone else, and a campaign with no history, which has no row, reads false, the history whole. It is stable, so it
+-- reads in the snapshot of the statement that calls it, and the read of the changes beside it sees the same trims.
+create or replace function hoard_history_trimmed() returns boolean language sql stable security definer
+  set search_path = pg_catalog, public, pg_temp
+  as $$ select (public.hoard_viewer_role() = 'dm') is true
+               and coalesce((select h.trimmed from public.history_bytes h where h.campaign_id = public.hoard_campaign_id()), false) $$;
 
 -- Takes every deleted change's bytes off its campaign's total, for the statement, from its deleted rows: the
 -- trim's own deletes, a page's deletion and a campaign's alike. A campaign already gone has no total left to
@@ -2086,7 +2121,7 @@ begin
                            'hoard_prune_campaign_invites()', 'hoard_can_write()', 'hoard_page_cap_lock(uuid, uuid)',
                            'hoard_page_bytes(uuid)', 'hoard_free_seat(uuid)', 'hoard_held_seats()', 'hoard_purge_due()',
                            'hoard_purge_campaign(uuid)', 'hoard_named_campaigns(uuid)', 'hoard_preview()', 'hoard_viewer_id()',
-                           'hoard_viewer_role()', 'hoard_owns_only_me()', 'hoard_image_in_budget(uuid, uuid)',
+                           'hoard_viewer_role()', 'hoard_owns_only_me()', 'hoard_history_trimmed()', 'hoard_image_in_budget(uuid, uuid)',
                            'hoard_lock_images(uuid[])', 'hoard_keep_image(uuid)', 'hoard_sweep_images(uuid)', 'hoard_files_gone(uuid)',
                            'hoard_files_moved(uuid, uuid[])', 'hoard_image_rows(uuid, uuid[])', 'hoard_campaign_rows(uuid[])'] loop
     execute format('revoke all on function %s from public', f);

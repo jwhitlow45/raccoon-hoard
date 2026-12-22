@@ -12,6 +12,7 @@ import {
   type Audience,
   type FieldValue,
   type HistoryAudience,
+  type HistoryAnswer,
   type HistoryChange,
   type CoverAnswer,
   type LinkedFromAnswer,
@@ -617,13 +618,19 @@ const HISTORY_READERS = (column: "from_readers" | "to_readers") =>
  * who made it and the Players on each side by name while they are still
  * members, else null for "a former member". A secret's changes go with
  * it. History reads only to a DM, as its read policy says, and the page
- * under R. Null when the scope reads no such page.
+ * under R. `trimmed` says whether the campaign's history ever lost a
+ * change to its trim (`hoard_history_trimmed()`, B4-FABLE-20), read in
+ * the same statement as the changes, so no trim can commit between the
+ * two reads and leave a history it cut answered as whole. Null when the
+ * scope reads no such page.
  */
-export async function projectHistory(q: Queryable, campaignId: string, pageId: string): Promise<HistoryChange[] | null> {
+export async function projectHistory(q: Queryable, campaignId: string, pageId: string): Promise<HistoryAnswer | null> {
   const { rowCount } = await q.query("select 1 from pages p where p.campaign_id = $1 and p.id = $2", [campaignId, pageId]);
   if (rowCount !== 1) return null;
+  // One row with no change when none is kept, so the mark always comes back.
   const { rows } = await q.query<{
-    id: string;
+    trimmed: boolean;
+    id: string | null;
     item: RevealItemKind;
     secret_id: string | null;
     field_key: string | null;
@@ -634,22 +641,32 @@ export async function projectHistory(q: Queryable, campaignId: string, pageId: s
     from_readers: HistoryAudience["readers"];
     to_readers: HistoryAudience["readers"];
   }>(
-    `select r.id, r.item, r.secret_id, r.field_key, r.at, ${MEMBER_NAME("r.by_id")} as by, r.from_audience, r.to_audience,
-            ${HISTORY_READERS("from_readers")} as from_readers, ${HISTORY_READERS("to_readers")} as to_readers
-       from reveals r where r.campaign_id = $1 and r.page_id = $2
-      order by r.seq desc limit ${HISTORY_MAX}`,
+    `select m.trimmed, c.* from (select hoard_history_trimmed() as trimmed) m
+       left join lateral (
+         select r.seq, r.id, r.item, r.secret_id, r.field_key, r.at, ${MEMBER_NAME("r.by_id")} as by, r.from_audience, r.to_audience,
+                ${HISTORY_READERS("from_readers")} as from_readers, ${HISTORY_READERS("to_readers")} as to_readers
+           from reveals r where r.campaign_id = $1 and r.page_id = $2
+          order by r.seq desc limit ${HISTORY_MAX}) c on true
+      order by c.seq desc`,
     [campaignId, pageId],
   );
-  return rows.map((r) => ({
-    id: r.id,
-    item: r.item,
-    ...(r.secret_id === null ? {} : { secretId: r.secret_id }),
-    ...(r.field_key === null ? {} : { key: r.field_key }),
-    at: r.at.toISOString(),
-    by: r.by,
-    from: { kind: r.from_audience, readers: r.from_readers },
-    to: { kind: r.to_audience, readers: r.to_readers },
-  }));
+  const changes = rows.flatMap((r): HistoryChange[] =>
+    r.id === null
+      ? []
+      : [
+          {
+            id: r.id,
+            item: r.item,
+            ...(r.secret_id === null ? {} : { secretId: r.secret_id }),
+            ...(r.field_key === null ? {} : { key: r.field_key }),
+            at: r.at.toISOString(),
+            by: r.by,
+            from: { kind: r.from_audience, readers: r.from_readers },
+            to: { kind: r.to_audience, readers: r.to_readers },
+          },
+        ],
+  );
+  return { changes, trimmed: rows[0]?.trimmed === true };
 }
 
 /**

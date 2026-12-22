@@ -483,9 +483,9 @@ export async function changeAudience(session: string, campaignId: string, pageId
   return (await request<AudienceAnswer>("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/audience`, body, bound(session))).audience;
 }
 
-/** A page's changes of audience, newest first, for its DMs (section 5.5). */
-export async function getPageHistory(session: string, campaignId: string, pageId: string): Promise<HistoryAnswer["changes"]> {
-  return (await request<HistoryAnswer>("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/history`, undefined, bound(session))).changes;
+/** A page's changes of audience, newest first, and whether the campaign's history ever lost one to its trim, for its DMs (section 5.5, B4-FABLE-20). */
+export async function getPageHistory(session: string, campaignId: string, pageId: string): Promise<HistoryAnswer> {
+  return request<HistoryAnswer>("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/history`, undefined, bound(session));
 }
 
 /** **Who knows what**'s list of members: each Player of the campaign, for its DMs (docs/design/m4-audiences.md, section 5.5). */

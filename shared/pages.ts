@@ -350,8 +350,15 @@ export function changeOf(change: Pick<HistoryChange, "item" | "secretId" | "key"
   return true;
 }
 
-/** `GET .../pages/:pageId/history`: the changes of a page's audience and of its items', newest first, at most 500 in all. */
-export type HistoryAnswer = { changes: HistoryChange[] };
+/**
+ * `GET .../pages/:pageId/history`: the changes of a page's audience and
+ * of its items', newest first, at most 500 in all, and whether the
+ * campaign's history ever lost a change to the page's 500 or the
+ * campaign's 32 MiB, read with them, so a page or an item only the DMs
+ * read with none kept can say it was never shared while none was lost
+ * (docs/design/m4-audiences.md, Appendix C, B4-FABLE-20).
+ */
+export type HistoryAnswer = { changes: HistoryChange[]; trimmed: boolean };
 
 /** The most changes a page's history keeps and lists (docs/design/m4-audiences.md, section 7). */
 export const HISTORY_MAX = 500;
