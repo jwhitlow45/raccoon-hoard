@@ -55,9 +55,11 @@ type Mark = { type: MarkName; href: string | null; handle?: string };
  * How a body's links, images and secrets draw: the targets its reader may
  * read, their pages' paths in the app, its images' facts, and each
  * secret's audience as the page's answer names it to its reader, with the
- * label's row PageBody.tsx draws for it, or its words alone.
+ * label's row PageBody.tsx draws for it, or its words alone. `labels`, a
+ * writer's page's stored labels by handle, give a mention its stored text
+ * first.
  */
-export type BodyLinks = { links: LinkMap; campaignId: string; images?: readonly PageImage[]; secrets?: readonly PageSecret[]; secretHead?: (label: SecretLabel) => ReactNode };
+export type BodyLinks = { links: LinkMap; campaignId: string; images?: readonly PageImage[]; secrets?: readonly PageSecret[]; labels?: Readonly<Record<string, string>>; secretHead?: (label: SecretLabel) => ReactNode };
 
 /**
  * The links of the body being drawn. Drawing is synchronous, so the one
@@ -103,9 +105,9 @@ function markedParts(target: LinkTarget): ReactNode[] {
  * (`copyStored()`, docs/design/m4-audiences.md, section 5.11, M4C3-OPUS-8).
  */
 function mention(node: Json, key: string): ReactNode {
-  const target = targetOf(attrOf(node, "link"));
-  const raw = attrOf(node, "text");
-  const text = typeof raw === "string" ? raw : "";
+  const handle = attrOf(node, "link");
+  const target = targetOf(handle);
+  const text = storedText(handle, attrOf(node, "text"));
   const inner =
     target === null
       ? text
@@ -117,6 +119,19 @@ function mention(node: Json, key: string): ReactNode {
           ...markedParts(target),
         );
   return createElement("span", { key, className: "hoard-mention", "data-type": "pageMention", "data-hoard-page": target?.pageId, "data-text": text }, inner);
+}
+
+/**
+ * A mention's stored text: the label its link row holds, where the page's
+ * labels name its handle, else its own text, as the editor's
+ * `LinkView.storedText()` reads it. So a body whose texts are older than
+ * its labels still copies a name every reader of the page may read
+ * (M4C3-ASTRA-14, B3-FABLE-26).
+ */
+function storedText(handle: unknown, raw: unknown): string {
+  const labels = drawing?.labels;
+  if (labels !== undefined && typeof handle === "string" && Object.hasOwn(labels, handle)) return labels[handle]!;
+  return typeof raw === "string" ? raw : "";
 }
 
 /**

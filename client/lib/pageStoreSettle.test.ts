@@ -4,6 +4,7 @@ import { afterEach, test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { LinkMap, Page, PageProperties, PropertiesInput } from "#shared/pages.ts";
+import { OTHER_NAMES } from "#shared/pageTypes.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
 import { bodyElements } from "../components/bodyElements.ts";
 import { PageSession } from "../editor/session.ts";
@@ -12,6 +13,7 @@ import { duplicate, forgetAdded, NOT_COPIED_YET } from "./duplicating.ts";
 import type { ScreenSession } from "./pageSession.ts";
 import { PageStore, type PageTransport } from "./pageStore.ts";
 import { TITLE } from "./pageState.ts";
+import { storeWrites, TrueValues } from "./trueValues.ts";
 
 /**
  * **Duplicate** sends the page's last writes first and waits for them,
@@ -379,4 +381,73 @@ test("a body save's answer gives the page its link map with the labels it came w
   // whose target left the map, holds the stored text, which a copy of it takes.
   const drawn = renderToStaticMarkup(createElement("div", null, bodyElements(server.body, { links: server.links, campaignId: CAMPAIGN })));
   assert.ok(drawn.includes('data-text="The Harbormaster"') && !drawn.includes("Mira Vell"), drawn);
+});
+
+/** A page of a person that mentions itself as `text`, whose link row's label is `label`, and the map it reads. */
+function selfMention(text: string, label: string): { page: Page; links: LinkMap; handle: string } {
+  const handle = "6d3e4f50-7182-4c9d-8eb0-2f3a4b5c6d7e";
+  const links = { [handle]: { pageId: PAGE, title: "Mira Vell", type: "person", status: null, part: "body", cover: null } } as unknown as LinkMap;
+  const body = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Ask " }, { type: "pageMention", attrs: { link: handle, text } }, { type: "text", text: " at dawn." }] }] };
+  return { page: { ...page("Mira Vell"), type: "person", body, links, labels: { [handle]: label } }, links, handle };
+}
+
+/** The body drawn without the editor from the page as the store holds it, as the editor's failure line shows it. */
+function drawnBody(s: PageStore): string {
+  const server = s.snapshot().server!;
+  return renderToStaticMarkup(createElement("div", null, bodyElements(server.body, { links: server.links, campaignId: CAMPAIGN })));
+}
+
+test("an alias's answer gives the body kept the labels it came with, so with the read after it failed, the body drawn without the editor copies the alias (M4C3-ASTRA-14)", async () => {
+  const { page: read, links, handle } = selfMention("Mira Vell", "Mira Vell");
+  let reads = 0;
+  const { store: s } = store({
+    // The read after the alias meets no answer.
+    read: () => (++reads === 1 ? Promise.resolve(read) : Promise.reject(new ApiError(0, "network", null))),
+    // An alias rewrites the label of every link to the page, its own mention's included.
+    write: (body) =>
+      Promise.resolve({
+        properties: { id: PAGE, type: "person", title: "Mira Vell", fields: {}, updatedAt: "", values: { alias: String(body.alias), fields: {}, parts: [{ part: "title", audience: "dms", readers: [] }], linkedFrom: 0 } } as unknown as PageProperties,
+        links,
+        labels: { [handle]: String(body.alias) },
+      }),
+  });
+  await tick();
+  const values = new TrueValues({ ...storeWrites(s), title: () => "Mira Vell", moved: quiet, stands: () => true, signedOut: quiet });
+  assert.equal(await values.setAlias("The Harbormaster"), true);
+  await tick();
+  assert.deepEqual([reads, s.snapshot().view, s.snapshot().server?.values?.alias, s.snapshot().server?.labels], [2, "ready", "The Harbormaster", { [handle]: "The Harbormaster" }]);
+  // The live name is the DM's to read, and a copy takes the mention's stored text, which every reader of the page may read.
+  const drawn = drawnBody(s);
+  assert.ok(drawn.includes('data-text="The Harbormaster"') && !drawn.includes('data-text="Mira Vell"'), drawn);
+  values.end();
+});
+
+test("Other names moved to a list only the DMs read give the body kept the label the write left, so with the read after it failed, the body drawn without the editor copies that label (M4C3-ASTRA-14)", async () => {
+  // The mention was picked as "Ash", a page-wide Other name, which a list only the DMs read holds as well.
+  const { page: mentioned, links, handle } = selfMention("Ash", "Ash");
+  const values = (wide: string[]) => ({ alias: null, fields: wide.length === 0 ? {} : { [OTHER_NAMES]: wide }, parts: [{ part: OTHER_NAMES, audience: "dms", readers: [] }], linkedFrom: 0 });
+  const read = { ...mentioned, fields: { [OTHER_NAMES]: ["Ash", "The Widow"] }, values: values(["Ash"]) } as unknown as Page;
+  let reads = 0;
+  const sent: PropertiesInput[] = [];
+  const { store: s } = store({
+    read: () => (++reads === 1 ? Promise.resolve(read) : Promise.reject(new ApiError(0, "network", null))),
+    // Taking "Ash" off the page-wide list hides it, so each label that held it becomes the page's page-wide title.
+    write: (body) => {
+      sent.push(body);
+      return Promise.resolve({
+        properties: { id: PAGE, type: "person", title: "Mira Vell", fields: { [OTHER_NAMES]: ["Ash", "The Widow"] }, updatedAt: "", values: values([]) } as unknown as PageProperties,
+        links,
+        labels: { [handle]: "Mira Vell" },
+      });
+    },
+  });
+  await tick();
+  s.dispatch({ type: "removeName", name: "Ash" });
+  await tick();
+  assert.deepEqual(sent, [{ otherNames: [], otherNamesBase: ["Ash"] }]);
+  s.dispatch({ type: "read" });
+  await tick();
+  assert.deepEqual([reads, s.snapshot().view, s.snapshot().server?.labels], [2, "ready", { [handle]: "Mira Vell" }]);
+  const drawn = drawnBody(s);
+  assert.ok(drawn.includes('data-text="Mira Vell"') && !drawn.includes("Ash"), drawn);
 });

@@ -253,7 +253,6 @@ export type NamesWait = { list: readonly string[]; until: "copy" } | { list: rea
 /** A properties write's answer: the properties, the link map, and for a writer the labels that go with that map (M4C3-OPUS-13). */
 export type PropertiesAnswer = { properties: PageProperties; links: LinkMap; labels?: Record<string, string> };
 
-/** A body save's answer carries the body it sent, since the route answers only the revision and the links. */
 /** A body save's answer: the body sent and its revision, the link map, and for a writer the labels that go with that map (M4C3-OPUS-14). */
 export type BodySaved = { bodySaved: { body: unknown; bodyRev: number }; links: LinkMap; labels?: Record<string, string> };
 
@@ -1019,8 +1018,13 @@ function membershipChanged(state: PageState, role: Role, archived: boolean): Pag
  * server holds of the properties (`names`), not a body save's, settles the
  * intended Other names once the server holds them and no names write is
  * out.
+ *
+ * The page kept gives each mention of its body the label its labels hold
+ * for it (`withLabels()`). Every answer that sets the page comes here, so
+ * none can pair labels with a mention text from before them.
  */
-function withServer(state: PageState, page: Page, names = true): PageState {
+function withServer(state: PageState, answer: Page, names = true): PageState {
+  const page = withLabels(answer);
   const drafts: Record<string, Draft> = {};
   for (const [key, draft] of Object.entries(state.drafts)) {
     if (key !== TITLE && !["text", "number", "date", "choice"].includes(fieldOf(page.type, key)?.kind ?? "")) continue;
@@ -1068,12 +1072,13 @@ function answered(state: PageState, op: Op, outcome: Outcome): PageState {
   if ("bodySaved" in outcome) {
     const next = op.kind === "body" ? followUp(state, op.req.saveId, outcome.bodySaved.bodyRev) : state;
     if (next.server === null) return next;
-    // As a properties answer's map does (M4C3-OPUS-13), a save's map comes in only with its labels, and the body sent
-    // takes them as each mention's text, as the editor's own does (`labelStep()`). So the body drawn without the editor,
-    // and an editor made from this state, never pair the new map with labels or texts from before a hide (M4C3-OPUS-14).
+    // As a properties answer's map does (M4C3-OPUS-13), a save's map comes in only with its labels, and `withServer()`
+    // gives the body sent those labels as each mention's text, as the editor's own does (`labelStep()`). So the body
+    // drawn without the editor, and an editor made from this state, never pair the new map with labels or texts from
+    // before a hide (M4C3-OPUS-14).
     const { body, bodyRev } = outcome.bodySaved;
-    const mapped = outcome.labels === undefined ? { body } : { body: labeled(body, outcome.labels), links: outcome.links, labels: outcome.labels };
-    return withServer(next, { ...next.server, bodyRev, ...mapped }, false);
+    const mapped = outcome.labels === undefined ? {} : { links: outcome.links, labels: outcome.labels };
+    return withServer(next, { ...next.server, bodyRev, body, ...mapped }, false);
   }
   if (state.server === null) return state;
   // A name being added closes once a names write that carried it is stored, though edits made since still wait.
@@ -1082,6 +1087,9 @@ function answered(state: PageState, op: Op, outcome: Outcome): PageState {
   // The link map only with the labels it came with, in one step, never alone: a map whose live target left it, as a
   // page moved to the trash leaves, turns the editor's mention into its text, which must then be the label a hide
   // stored since, not the name the editor opened with (docs/design/m4-audiences.md, section 5.11, M4C3-OPUS-13).
+  // The answer holds no body, so `withServer()` gives the body kept those labels too: an alias, or Other names moved
+  // to a list only the DMs read, rewrites them, and the body drawn without the editor copies a mention's text
+  // (M4C3-ASTRA-14).
   const mapped = outcome.labels === undefined ? {} : { links: outcome.links, labels: outcome.labels };
   let next = withServer({ ...state, namesOut: null, namesOutBase: null, ...(carried ? { nameDraft: null } : {}) }, { ...state.server, ...outcome.properties, ...mapped });
   // The server holds the list this write sent, which the edits made since build on (M4-NAMES-BASE).
@@ -1098,6 +1106,19 @@ function answered(state: PageState, op: Op, outcome: Outcome): PageState {
   if (op.kind === "names") next = { ...next, namesError: null };
   if (op.kind === "type") next = { ...next, typeError: null, notice: null };
   return next;
+}
+
+/**
+ * `page` with its body's mentions holding its labels (`labeled()`), the
+ * same object when they hold them already, as a read's do: the server
+ * writes each label into every body and secret that holds its handle.
+ * Reads splice the secrets a reader reads into `body`, so theirs are
+ * covered too. A page with no labels, a reader's, is left as it came.
+ */
+function withLabels(page: Page): Page {
+  if (page.labels === undefined) return page;
+  const body = labeled(page.body, page.labels);
+  return body === page.body ? page : { ...page, body };
 }
 
 /**

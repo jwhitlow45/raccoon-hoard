@@ -62,7 +62,7 @@ const EDITOR_FAILED = "The editor couldn't load, so this page shows read only. R
  * chunk failed, only a reload brings the editor back: `lazy()` keeps its
  * failed load, so another page's boundary meets the same failure.
  */
-class EditorBoundary extends Component<{ body: unknown; links: LinkMap; images: readonly PageImage[]; secrets: readonly PageSecret[]; campaignId: string; children: ReactNode }, { failed: boolean }> {
+class EditorBoundary extends Component<{ body: unknown; links: LinkMap; images: readonly PageImage[]; secrets: readonly PageSecret[]; labels: Readonly<Record<string, string>> | undefined; campaignId: string; children: ReactNode }, { failed: boolean }> {
   override state = { failed: false };
 
   static getDerivedStateFromError(): { failed: boolean } {
@@ -77,7 +77,7 @@ class EditorBoundary extends Component<{ body: unknown; links: LinkMap; images: 
           <p style={{ margin: 0, flex: "1 1 240px", lineHeight: leading.body, overflowWrap: "anywhere" }}>{EDITOR_FAILED}</p>
           <Button onClick={() => location.reload()}>Reload</Button>
         </div>
-        <PageBody body={this.props.body} links={this.props.links} images={this.props.images} secrets={this.props.secrets} campaignId={this.props.campaignId} />
+        <PageBody body={this.props.body} links={this.props.links} images={this.props.images} secrets={this.props.secrets} labels={this.props.labels} campaignId={this.props.campaignId} />
       </div>
     );
   }
@@ -440,8 +440,8 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
             {restoreError}
           </p>
         )}
-        <EditorBoundary key={page.id} body={page.body} links={page.links} images={page.images} secrets={page.secrets} campaignId={campaignId}>
-          <Suspense fallback={<PageBody body={page.body} links={page.links} images={page.images} secrets={page.secrets} campaignId={campaignId} />}>
+        <EditorBoundary key={page.id} body={page.body} links={page.links} images={page.images} secrets={page.secrets} labels={page.labels} campaignId={campaignId}>
+          <Suspense fallback={<PageBody body={page.body} links={page.links} images={page.images} secrets={page.secrets} labels={page.labels} campaignId={campaignId} />}>
             <PageEditor
               key={page.id}
               page={page}

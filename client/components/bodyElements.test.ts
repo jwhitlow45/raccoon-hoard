@@ -150,6 +150,26 @@ test("an image draws as the editor's image does for a reader: sized from its fac
   assert.equal(html(body), "<div></div>");
 });
 
+test("a mention's stored text is the label the page's labels give its handle before the text it holds, as the editor's is, for a live target and one drawn as text (M4C3-ASTRA-14, B3-FABLE-26)", () => {
+  const LIVE = "5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f";
+  const GONE = "0e6f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b";
+  const BARE = "c1d2e3f4-a5b6-4c7d-9e8f-0a1b2c3d4e5f";
+  const PAGE = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+  // Texts from before a hide, which the page's labels have moved on from.
+  const body = doc(p({ type: "pageMention", attrs: { link: LIVE, text: "Mira Vell" } }, text(" and "), { type: "pageMention", attrs: { link: GONE, text: "Ash" } }, text(" and "), { type: "pageMention", attrs: { link: BARE, text: "Corin" } }));
+  const links = { [LIVE]: { pageId: PAGE, title: "Mira Vell", type: "person" as const, status: null, part: "body", cover: null } };
+  const labels = { [LIVE]: "The Harbormaster", [GONE]: "Bree" };
+  const drawn = renderToStaticMarkup(createElement("div", null, bodyElements(body, { links, campaignId: "camp", labels })));
+  assert.ok(drawn.includes(`<span class="hoard-mention" data-type="pageMention" data-hoard-page="${PAGE}" data-text="The Harbormaster"><a class="hoard-mention-link"`), drawn);
+  assert.ok(drawn.includes('<span class="hoard-link-name">Mira Vell</span>'), "a live target draws its name as its reader reads it");
+  assert.ok(drawn.includes('<span class="hoard-mention" data-type="pageMention" data-text="Bree">Bree</span>'), "a mention drawn as text draws its label");
+  assert.ok(drawn.includes('<span class="hoard-mention" data-type="pageMention" data-text="Corin">Corin</span>'), "a handle the labels do not name keeps its text");
+  assert.ok(!drawn.includes('data-text="Mira Vell"') && !drawn.includes("Ash"), drawn);
+  // A reader's page carries no labels, so each mention holds its own text.
+  const read = renderToStaticMarkup(createElement("div", null, bodyElements(body, { links, campaignId: "camp" })));
+  assert.ok(read.includes('data-text="Mira Vell"') && read.includes('data-text="Ash">Ash</span>'), read);
+});
+
 test("a mention draws its page's cover before the name, decorative and from the small file, while a page link to the same page stays words (docs/design/m4b-covers.md, section 5.3, D-261211-111)", () => {
   const A = "5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f";
   const B = "0e6f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b";

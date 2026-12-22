@@ -194,3 +194,29 @@ test("a body save's answer puts its link map in only with its labels, and the bo
   // A body whose mentions hold their labels already is the body sent, the secret's included.
   assert.equal(labeled(sent, { h: "Mira Vell", k: "Bree" }), sent);
 });
+
+test("a properties answer gives the body kept the labels it came with, an alias's in the page's queue and Change type's, the secrets' mentions included (M4C3-ASTRA-14)", () => {
+  // The page mentions itself, in its public body and in a secret.
+  const self = { pageId: PAGE.id, title: "Mira Vell", type: "person" as const, status: null, part: "body", cover: null };
+  const mention = { type: "pageMention", attrs: { link: "h", text: "Mira Vell" } };
+  const kept = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Ask " }, mention] }, { type: "secret", attrs: { id: "s" }, content: [{ type: "paragraph", content: [mention] }] }] };
+  const live = { ...pageAs(null), body: kept, links: { h: self }, labels: { h: "Mira Vell" } } as unknown as Page;
+  const opened = () => reducePage(reducePage(initialPage({ role: "dm", archived: false }), { type: "sending", id: 1 }), { type: "answer", id: 1, outcome: { page: live } });
+  const properties = { id: PAGE.id, type: PAGE.type, title: "Mira Vell", fields: {}, updatedAt: "" };
+  const labels = { h: "The Harbormaster" };
+  // The alias rewrites the label of every link to the page, its own mention's included.
+  const values = { alias: "The Harbormaster", fields: {}, parts: [{ part: "title", audience: "dms", readers: [] }], linkedFrom: 0 };
+  const alias = answer(reducePage(opened(), { type: "sendValues", body: { alias: "The Harbormaster" }, ask: 1 }), { properties: { ...properties, values } as never, links: { h: self }, labels });
+  // Another DM's alias since this screen's read, which Change type's answer carries the labels of.
+  const retyped = answer(reducePage(opened(), { type: "changeType", to: "place" }), { properties: { ...properties, type: "place" }, links: { h: self }, labels });
+  for (const [what, state] of [["an alias", alias], ["Change type", retyped]] as const) {
+    assert.deepEqual([state.server?.links, state.server?.labels], [{ h: self }, labels], what);
+    const body = JSON.stringify(state.server?.body);
+    assert.equal(body.split('"text":"The Harbormaster"').length - 1, 2, `${what}: ${body}`);
+    assert.ok(!body.includes("Mira Vell"), `${what}: ${body}`);
+  }
+  assert.equal(JSON.stringify(kept).includes('"text":"Mira Vell"'), true, "the body read is left as it came");
+  // An answer with no labels leaves the body with the labels it holds.
+  const without = answer(reducePage(opened(), { type: "sendValues", body: { alias: "The Harbormaster" }, ask: 1 }), { properties, links: {} });
+  assert.deepEqual([without.server?.body, without.server?.labels], [kept, live.labels]);
+});
