@@ -439,6 +439,66 @@ test("a reveal waits for a value only the DM sees that was refused, until the DM
   }
 });
 
+describe("a list of Other names only the DM sees", () => {
+  for (const size of [PHONE, LAPTOP]) {
+    test(`reveals to Bree from its row, hides again and undoes, with its history, and Bree reads it only while it is hers (ASTRA-08), at ${size.width} px`, async () => {
+      const w = await world(size);
+      await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/properties`, { trueValues: { other_names: ["Mira the Quiet"] }, trueNamesBase: [] }));
+      const namesAudience = async () => (await audiences(w.mira.id)).find(([what]) => what === "other_names")?.[1];
+      const dm = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
+      try {
+        await editorReady(dm.page);
+        const panel = panelOf(dm.page);
+        await panel.getByRole("list", { name: "Other names, only you" }).getByText("Mira the Quiet", { exact: true }).waitFor();
+        await layoutOk(dm.page, size, "other-names-only");
+        await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.reveal} Other names`, exact: true }));
+        const picker = pickerOf(dm.page);
+        await picker.getByRole("heading", { name: "Reveal Other names" }).waitFor();
+        await pickBree(size, picker);
+        await press(size, picker.getByRole("button", { name: REVEAL_WORDS.revealNow, exact: true }));
+        await picker.waitFor({ state: "hidden" });
+        await panel.getByRole("list", { name: `Other names, shared with ${LONG_NAME}` }).waitFor();
+        await waitFor("the list Bree's", async () => (await namesAudience()) === "chosen" || null);
+        await layoutOk(dm.page, size, "other-names-revealed");
+
+        // Hide again asks first, then Undo brings the reveal back.
+        await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.hideAgain}: Other names`, exact: true }));
+        const step = panel.getByRole("group", { name: `${REVEAL_WORDS.hideAgain}: Other names` });
+        await step.getByText(`Hide Other names from ${LONG_NAME}? Anyone who already read it may remember it.`, { exact: true }).waitFor();
+        await press(size, step.getByRole("button", { name: REVEAL_WORDS.hideAgain, exact: true }));
+        const hidden = dm.page.getByRole("status").filter({ hasText: `Hidden from ${LONG_NAME}.` });
+        await hidden.waitFor();
+        await waitFor("the list the DMs' again", async () => (await namesAudience()) === "dms" || null);
+        await press(size, hidden.getByRole("button", { name: "Undo", exact: true }));
+        await dm.page.getByRole("status").filter({ hasText: "Other names is back as it was." }).waitFor();
+        await waitFor("the list Bree's again", async () => (await namesAudience()) === "chosen" || null);
+        // Its history, below its picker: the reveal, the hide and the Undo.
+        await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.reveal} Other names`, exact: true }));
+        await picker.getByRole("list", { name: "History" }).getByRole("listitem").nth(2).waitFor();
+        assert.equal(await picker.getByRole("list", { name: "History" }).getByRole("listitem").count(), 3);
+        await layoutOk(dm.page, size, "other-names-history", { fullPage: false });
+        await press(size, picker.getByRole("button", { name: "Cancel", exact: true }));
+      } finally {
+        await done(dm.context);
+      }
+      const bree = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.bree);
+      try {
+        await panelOf(bree.page).getByText("Mira the Quiet", { exact: true }).waitFor();
+      } finally {
+        await done(bree.context);
+      }
+      const corin = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.corin);
+      try {
+        await corin.page.getByRole("heading", { level: 1, name: ALIAS }).waitFor();
+        await sleep(300);
+        assert.ok(!((await corin.page.locator("main").first().textContent()) ?? "").includes("Mira the Quiet"), "Corin reads no Other name shown to Bree");
+      } finally {
+        await done(corin.context);
+      }
+    });
+  }
+});
+
 /** Each top-level block's place under the body's top, and its height, in CSS pixels. */
 /** The line over a page's text when the editor's code could not load (client/pages/PageView.tsx). */
 const EDITOR_FAILED = "The editor couldn't load, so this page shows read only. Reload to edit it.";

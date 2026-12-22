@@ -1,7 +1,7 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import type { Role } from "#shared/campaigns.ts";
 import { pageWideFields, type FieldValue, type RevealItem } from "#shared/pages.ts";
-import { PAGE_TYPES, type Field as TypeField } from "#shared/pageTypes.ts";
+import { OTHER_NAMES, PAGE_TYPES, type Field as TypeField } from "#shared/pageTypes.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
 import { linkedFromHeading } from "../lib/linkWords.ts";
 import { makesPages } from "../lib/newPage.ts";
@@ -11,6 +11,7 @@ import type { SharingState } from "../lib/sharing.ts";
 import type { TrueValues, TrueValuesState } from "../lib/trueValues.ts";
 import { whoSeesWords } from "../lib/audienceWords.ts";
 import { heldNameWords, PAGE_WORDS } from "../lib/pageWords.ts";
+import { itemName, partWords } from "../lib/revealWords.ts";
 import { valueWords } from "../lib/valueWords.ts";
 import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
@@ -73,6 +74,10 @@ export function PropertiesPanel({
   // A DM reads a field's value only they see beside its page-wide one (docs/design/m4-audiences.md, section 5.10).
   const onlyYou = page.values !== undefined;
   const names = namesOf(state);
+  // A list of Other names only some read, which a DM reads in `fields` beside the page-wide one (section 5.10).
+  const truePart = page.values?.parts.find((p) => p.part === OTHER_NAMES) ?? null;
+  const listed = page.fields[OTHER_NAMES];
+  const trueNames = truePart !== null && Array.isArray(listed) ? listed.filter((n): n is string => typeof n === "string") : [];
   return (
     <aside aria-label="Properties" style={{ display: "flex", flexDirection: "column", gap: space(5), minWidth: 0 }}>
       {[state.notice, state.readError].map(
@@ -104,11 +109,25 @@ export function PropertiesPanel({
           )}
         </Group>
       )}
-      {(canEdit || names.length > 0) && (
+      {(canEdit || names.length > 0 || truePart !== null) && (
         <Group title="Other names">
           {/* Read only while they wait for this device's earlier changes to them (D-261202-42). */}
           <OtherNames names={names} store={store} state={state} canEdit={canEdit && !namesLocked(state)} />
           {canEdit && namesLocked(state) && <NamesWaiting store={store} state={state} />}
+          {truePart !== null && (
+            // The list only some read, with **Reveal…**, **Hide again** and its history as any value's row (section 5.12).
+            <div style={{ display: "flex", flexDirection: "column", gap: space(1.5), width: "100%", minWidth: 0 }}>
+              <p id="other-names-only" style={{ margin: 0, fontSize: font.small, color: color.textMuted, overflowWrap: "anywhere" }}>{`${itemName({ kind: "field", key: OTHER_NAMES }, page)}, ${partWords(truePart)}`}</p>
+              <ul aria-labelledby="other-names-only" style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: space(1), width: "100%" }}>
+                {trueNames.map((name, i) => (
+                  <li key={`${i}-${name}`} style={{ minWidth: 0, overflowWrap: "anywhere", lineHeight: leading.body }}>
+                    {name}
+                  </li>
+                ))}
+              </ul>
+              {canEdit && reveals !== null && <ValueReveal item={{ kind: "field", key: OTHER_NAMES }} page={page} reveals={reveals} open={openReveal} />}
+            </div>
+          )}
         </Group>
       )}
       <Group title="Who sees this">

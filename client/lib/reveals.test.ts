@@ -5,7 +5,7 @@ import type { AudienceInput, HistoryChange, Page, PageAudience, PropertiesInput,
 import { ApiError } from "./api.ts";
 import type { SaveRequest } from "./autosave.ts";
 import { PageStore } from "./pageStore.ts";
-import { itemAudience, itemChips } from "./revealWords.ts";
+import { itemAudience, itemChips, revealHeading } from "./revealWords.ts";
 import { ItemReveals, itemKey, settleWrites, storeReveals, type RevealsDeps } from "./reveals.ts";
 import { TITLE } from "./pageState.ts";
 import { REVEAL_WORDS } from "./revealWords.ts";
@@ -429,4 +429,24 @@ test("a widening's wait asks the values only the DMs see first, and the page's s
   assert.equal(await settleWrites(store, { settle: () => (asked.push("values"), Promise.resolve(true)) }), true);
   assert.equal(await settleWrites({ settle: () => (asked.push("store"), Promise.resolve(false)) }, null), false);
   assert.deepEqual(asked, ["values", "values", "store", "store"]);
+});
+
+test("a list of Other names only the DMs read reveals, hides again and undoes as a value does, by its field's key, and counts as a value (ASTRA-08)", async () => {
+  const names: RevealItem = { kind: "field", key: "other_names" };
+  const { reveals, sent, shown } = harness();
+  const sharing = reveals.open(names);
+  await sharing.readPlayers();
+  assert.equal(await sharing.share({ kind: "chosen", readers: ["b"] }), true);
+  shown.set(itemKey(names), { kind: "chosen", readers: [{ id: "b", displayName: "Bree" }] });
+  assert.equal(await sharing.share({ kind: "dms", readers: [] }), true, "Hide again");
+  assert.equal(await sharing.undo(), true);
+  assert.deepEqual(sent, [
+    { audience: "chosen", readers: ["b"], item: names, from: { kind: "dms", readers: [] } },
+    { audience: "dms", item: names, from: { kind: "chosen", readers: ["b"] } },
+    { audience: "chosen", readers: ["b"], item: names, from: { kind: "dms", readers: [] } },
+  ]);
+  const page = { type: "person" as const, secrets: [], values: { alias: null, fields: {}, parts: [{ part: "other_names", audience: "dms" as const, readers: [] }], linkedFrom: 0 } };
+  assert.equal(revealHeading(names, page), "Reveal Other names");
+  assert.deepEqual(itemAudience(page, names), { kind: "dms", readers: [] });
+  assert.deepEqual(itemChips(page).map((c) => c.words), ["1 value only you see"]);
 });
