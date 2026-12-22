@@ -1468,7 +1468,7 @@ function refused(state: PageState, op: Op, error: unknown): PageState {
   // The editor says why its own save was refused, a copy's sender its properties', and the alias's, the values' and an
   // item's reveal controls their own.
   if (op.kind === "body" || op.kind === "props" || op.kind === "values" || op.kind === "reveal") return next;
-  if (op.kind === "type") return { ...next, typeError: words };
+  if (op.kind === "type") return { ...next, typeError: error instanceof ApiError && error.code === "storage_full" ? PAGE_WORDS.typeShortOfSpace : words };
   // A refused names write says so, and the names it carried go back to the server's.
   if (op.kind === "names") return { ...next, namesError: words };
   const draft = next.drafts[op.key];

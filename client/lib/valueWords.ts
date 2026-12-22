@@ -19,6 +19,11 @@ export const valueWords = {
   removeValueStep: "Remove this value? Its reveal history goes with it.",
   aliasTooLong: "This name is too long for a page that mentions it. Try a shorter name.",
   noRoomForLinks: (title: string) => `There isn't room to change the links to ${title}. Free some space, then try again.`,
+  /**
+   * **Remove** of a value refused for the free-disk floor, which a removal meets only when the value was revealed and
+   * its readers' deletion stamps grow the page, worded as the other changes the floor stops.
+   */
+  notRemovedShortOfSpace: "The server is short of space, so this value isn't removed. Try again later.",
   /** A hide while another runs in the campaign, which answers at once rather than wait (M4C3-ASTRA-03). */
   hideBusy: "A name in this campaign is being changed. Try again in a moment.",
   /** The step before an alias is set: who reads which name from now on, and who may remember the real one. */

@@ -34,6 +34,12 @@ export const PAGE_WORDS = {
   namesChanged: "Other names changed on another device. Check them, then add yours again.",
   /** A title or cover write made while the screen showed an alias that no longer stands, or none where one now does (B3-FABLE-17). */
   aliasChanged: "This page's alias changed on another device. Check it, then make your change again.",
+  /**
+   * **Change type** refused for the free-disk floor, which it meets only when a value it drops was revealed and its
+   * readers' deletion stamps grow the page (docs/design/m4-audiences.md, As built of milestone 4c's commit 4's review
+   * fixes), worded as the other changes the floor stops.
+   */
+  typeShortOfSpace: "The server is short of space, so the type isn't changed. Try again later.",
 } as const;
 
 /** What a name typed as the Other names locked says while they wait (D-261202-43). */

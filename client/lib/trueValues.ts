@@ -184,7 +184,7 @@ export class TrueValues {
       stored = true;
     } catch (err) {
       if (!this.#stands()) return this.#dropWaiting();
-      this.#set({ error: { part, words: refusal(err, title) } });
+      this.#set({ error: { part, words: refusal(err, title, body) } });
       if (err instanceof ApiError && err.code === "no_session") {
         this.#deps.signedOut();
         this.end();
@@ -226,11 +226,13 @@ export class TrueValues {
  * A refused write in words: an alias too long for a page that mentions
  * the page, or no room to change the links to it (D-261206-47), each
  * naming the limit and never the page that met it, another hide running
- * in the campaign, and the page's own words for the rest, milestone 3's
- * for too many in an hour among them.
+ * in the campaign, a removal the free-disk floor stopped, and the page's
+ * own words for the rest, milestone 3's for too many in an hour among
+ * them. `body` is the write refused.
  */
-export function refusal(err: unknown, title: string): string {
+export function refusal(err: unknown, title: string, body: PropertiesInput = {}): string {
   if (err instanceof ApiError && err.code === "busy") return valueWords.hideBusy;
+  if (err instanceof ApiError && err.code === "storage_full" && Object.values(body.trueValues ?? {}).includes(null)) return valueWords.notRemovedShortOfSpace;
   if (err instanceof ApiError && err.code === "page_too_big" && err.detail.part === "links") return valueWords.aliasTooLong;
   if (err instanceof ApiError && err.code === "page_space" && err.detail.part === "links") return valueWords.noRoomForLinks(title);
   return pageRefusal(err, { change: true });

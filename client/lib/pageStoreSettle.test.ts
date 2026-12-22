@@ -14,6 +14,7 @@ import { duplicate, forgetAdded, NOT_COPIED_YET } from "./duplicating.ts";
 import type { ScreenSession } from "./pageSession.ts";
 import { PageStore, type PageTransport } from "./pageStore.ts";
 import { pagesEntries, TITLE } from "./pageState.ts";
+import { PAGE_WORDS } from "./pageWords.ts";
 import { storeWrites, TrueValues } from "./trueValues.ts";
 
 /**
@@ -261,6 +262,13 @@ test("an Other name left typed in its field counts as not stored, whether its ow
   s.dispatch({ type: "typeName", value: "" });
   s.dispatch({ type: "submitName" });
   assert.equal(await s.settle(), true);
+});
+
+test("a Change type the free-disk floor stops says the type isn't changed, as the floor's other refusals word it", async () => {
+  const { store: s } = store({ retype: () => Promise.reject(new ApiError(507, "storage_full", null)) });
+  await tick();
+  assert.equal(await s.changeType("lore"), false);
+  assert.equal(s.snapshot().typeError, PAGE_WORDS.typeShortOfSpace);
 });
 
 test("a Change type refused before the copy was asked for does not refuse it, and one it waited on does", async () => {

@@ -157,6 +157,16 @@ test("an alias too long for a page that mentions it, and no room for the links, 
   assert.deepEqual(busy.values.snapshot().error, { part: TITLE_PART, words: valueWords.hideBusy });
 });
 
+test("a Remove the free-disk floor stops says the value isn't removed, as the floor's other refusals word it, and a value it stops from being written says the change isn't saved", async () => {
+  const full = harness(async () => {
+    throw new ApiError(507, "storage_full", null);
+  });
+  assert.equal(await full.values.setValue("status", null), false);
+  assert.deepEqual(full.values.snapshot().error, { part: "status", words: valueWords.notRemovedShortOfSpace });
+  assert.equal(await full.values.setValue("status", "dead"), false);
+  assert.deepEqual(full.values.snapshot().error, { part: "status", words: "The server is short of space, so this change isn't saved. Try again later." });
+});
+
 test("a refusal that means the page or the campaign changed reads both again, and a lost sign-in signs out", async () => {
   for (const code of ["not_found", "read_only", "campaign_archived", "page_in_trash"] as const) {
     const h = harness(async () => {
