@@ -968,6 +968,39 @@ describe("secrets whose audiences do not nest", () => {
     assert.equal(counted.rows[0]?.ok, true);
   });
 
+  test("a kept secret's handle renewed to a page the writer cannot read keeps its target with no read of it, so the save is not refused for a handle its document does not hold, while a new link to that page still is (B4-FABLE-21)", async () => {
+    const t = await table();
+    // An only-me page of one DM, as a Player made a DM keeps, which the other DM cannot read.
+    const mine = await insertPage(owner, { campaign: t.campaign, owner: t.dm.id, title: canary("Ash's notes") });
+    const h = randomUUID();
+    const [kept, sent] = [randomUUID(), randomUUID()];
+    await save(t.dm, t.campaign, t.page, { type: "doc", content: [said("Everyone knows ", h, "notes"), secretOf(kept, said("Kept knows ", h, "notes"))] }, { [h]: mine });
+    const label = (await rowOf(h))?.label;
+    assert.ok(label);
+    // The other DM's document holds the public link and a new secret holding it too, and leaves the stored one out.
+    const stale = (...more: unknown[]) => ({ type: "doc", content: [said("Everyone knows ", h, label), ...more, secretOf(sent, said("Sent knows ", h, label))] });
+    const before = await stored(t.page);
+    const [mention, pageLink] = [randomUUID(), randomUUID()];
+    const linkTo = (handle: string) => ({ type: "paragraph", content: [{ type: "text", text: "the notes", marks: [{ type: "pageLink", attrs: { link: handle } }] }] });
+    const rev = (await owner.query<{ body_rev: number }>("select body_rev from pages where id = $1", [t.page])).rows[0]!.body_rev;
+    const refused = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/body`, t.dm2, {
+      baseRev: rev,
+      saveId: randomUUID(),
+      doc: stale(said("Now ", mention, "notes"), linkTo(pageLink)),
+      newLinks: { [mention]: mine, [pageLink]: mine },
+      deleted: [],
+    });
+    assert.deepEqual([refused.statusCode, refused.json()], [400, { error: "link_refused", links: [mention, pageLink].sort() }], "the new links the writer made, and no renewed one");
+    assert.deepEqual(await stored(t.page), before, "nothing stored");
+    const answer = await save(t.dm2, t.campaign, t.page, stale());
+    assert.ok(answer.kept.includes(kept), "the stored secret is kept");
+    const [renewed] = bodyHandles((await owner.query<{ body: unknown }>("select body from page_secrets where id = $1", [kept])).rows[0]!.body);
+    assert.ok(renewed !== undefined && renewed !== h, "the kept secret holds a handle of its own");
+    assert.deepEqual(await rowOf(renewed), { source_secret: kept, target_page_id: mine, label }, "its row links to the same page with the same label");
+    assert.equal((await page(t.dm2, t.campaign, t.page)).links[renewed], undefined, "which the other DM still cannot read");
+    assert.equal((await page(t.dm, t.campaign, t.page)).links[renewed]?.pageId, mine, "and its owner reads live");
+  });
+
   test("a kept secret's dead links another secret holds are renewed too, a dead row keeping its label with no target and a page link with no row staying rowless, and of two kept secrets holding one handle the later one's is renewed (M4C4-ASTRA-10)", async () => {
     const t = await table();
     const gone = await insertPage(owner, { campaign: t.campaign, audience: "party", title: canary("Sunken keep") });

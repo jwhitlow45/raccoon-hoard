@@ -343,11 +343,15 @@ export function renameHandles(value: unknown, renamed: ReadonlyMap<string, strin
  * The handles of `newLinks` whose target the writer cannot read in this
  * campaign, in the trash or not, sorted, which the save answers with
  * `400 link_refused` (section 5.12): a missing page, one the policies
- * hide and another campaign's all read the same.
+ * hide and another campaign's all read the same. A kept secret's handle
+ * in `renewed` is left out: its row copies its old row's target, a link
+ * the writer did not make, as a kept field link keeps its target with no
+ * read of it, and a refusal would name a handle the writer's document
+ * does not hold, which its editor cannot remove (B4-FABLE-21).
  */
-export async function refusedTargets(tx: Queryable, campaignId: string, plan: LinkPlan): Promise<string[]> {
+export async function refusedTargets(tx: Queryable, campaignId: string, plan: LinkPlan, renewed: ReadonlyMap<string, string | null> = new Map()): Promise<string[]> {
   // A renewed dead row's link has no target to read.
-  const linked = plan.insert.filter((l): l is Attached & { target: string } => l.target !== null);
+  const linked = plan.insert.filter((l): l is Attached & { target: string } => l.target !== null && !renewed.has(l.handle));
   if (linked.length === 0) return [];
   const targets = [...new Set(linked.map((l) => l.target))];
   const { rows } = await tx.query<{ id: string }>("select p.id from pages p where p.campaign_id = $1 and p.id = any($2::uuid[])", [campaignId, targets]);

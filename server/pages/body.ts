@@ -166,7 +166,7 @@ export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, page
   // kept secret's row. A kept secret's uses stay as stored, so the images' sources are the public body and the secrets
   // the document sends.
   const plan = await planLinks(tx, actor.campaign, pageId, documentSources(secrets.body, secrets.secrets), save.newLinks, { ...held, renewed: renewed.targets }, { rows, labels: new Map([...named.labels, ...renewed.labels]) });
-  const refused = await refusedTargets(tx, actor.campaign, plan);
+  const refused = await refusedTargets(tx, actor.campaign, plan, renewed.targets);
   if (refused.length > 0) throw linksRefused(refused);
   const sources: LinkSource[] = documentSources(secrets.body, secrets.secrets.filter((s) => s.sent));
   const images = await planImages(tx, actor.campaign, pageId, page.ownerId, sources, held);
