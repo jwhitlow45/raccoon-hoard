@@ -4,6 +4,7 @@ import pg from "pg";
 import type { Browser, BrowserContext, Locator, Page, Request } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { PREVIEW_HEADER } from "#shared/preview.ts";
+import { LINK_WORDS } from "../client/lib/linkWords.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, waitFor, type Server } from "./harness.ts";
@@ -608,6 +609,9 @@ describe("a preview ends as the tab leaves its campaign or its sign-in", () => {
       await list.getByRole("button", { name: "Preview as Bree", exact: true }).click();
       const banner = page.getByRole("region", { name: "Preview" });
       await banner.waitFor();
+      // The previewed page has read all it shows, its Linked from last, so no read of the preview's is out as the session
+      // ends: one the server took after that would answer 401.
+      await page.getByRole("complementary", { name: "Properties" }).getByText(LINK_WORDS.linkedFromEmpty, { exact: false }).waitFor();
       await page.getByRole("button", { name: "Account: Rook" }).click();
       await page.getByRole("button", { name: "Sign out" }).click();
       await page.getByRole("heading", { name: "Sign in" }).waitFor();
