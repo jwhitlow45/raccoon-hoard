@@ -77,7 +77,7 @@ test("a body that passed the check passes it again with its handles renewed, at 
   assert.equal(JSON.stringify(copy).length, JSON.stringify(checked.doc).length);
 });
 
-test("the copy's rows: one for each handle and part, the body's apart from the fields', a target kept only where the source row's is readable, and the fields' sentences charged first", () => {
+test("the copy's rows: one for each handle and part, the body's apart from the fields', a target kept only where the source row's is readable, and each sentence its own source's", () => {
   let n = 0;
   const fresh = () => `00000000-0000-4000-8000-${String(n++).padStart(12, "0")}`;
   const targets = new Map<string, string | null>([

@@ -217,7 +217,7 @@ create table if not exists page_links (
   campaign_id uuid not null,
   source_part text not null check (source_part ~ '^[a-z_]{1,32}$'),  -- 'body', or the field's key
   target_page_id uuid,                    -- null once the target is deleted for good, a dead link
-  sentence text not null,                 -- the sentence around the link for Linked from, at most 300 code points
+  sentence text not null,                 -- the sentence around the link for Linked from, at most 300 code points and 256 bytes
   sentence_at int not null,               -- where the link's own words start in it, in UTF-16 units
   sentence_len int not null,
   detached_at timestamptz,                -- set when a save drops the handle, cleared when a save brings it back
@@ -1970,8 +1970,9 @@ alter table server_facts add column if not exists labels_set boolean not null de
 -- its page gets a dead row, its target null, its label the stored text and its sentence the mention's own words,
 -- trimmed as JavaScript's trim() trims and counted in UTF-16 units, so its page saves after the run (OPUS-35). A
 -- handle the public body holds is the public body's, one held by secrets alone the first of them in document order,
--- as a save decides (server/pages/links.ts). The run does not charge a dead row's sentence against its page's
--- 128 KiB, so a page at that bound sits past it until its next save. Then every page's counted bytes are set again
+-- as a save decides (server/pages/links.ts). A dead row's sentence is its mention's words, up to 200 code points,
+-- which can pass a row's 256 bytes until its page's next save, as a sentence stored before that bound can (the As
+-- built of milestone 4c's commit 4's review fixes). Then every page's counted bytes are set again
 -- by hoard_page_bytes(), which moves each page_bytes row, and a total past its budget is recorded as it is, since
 -- a budget refuses only a write that grows it, so a full budget refuses the campaign's next growing write and
 -- nothing before it (M4-SEC-16).
