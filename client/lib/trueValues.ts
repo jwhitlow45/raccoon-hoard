@@ -1,7 +1,7 @@
-import type { PagesFieldEntry, PropertiesInput } from "#shared/pages.ts";
+import { textFieldProblem, type PagesFieldEntry, type PropertiesInput } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
 import { SETTLE_MS, type PageStore } from "./pageStore.ts";
-import { pageRefusal } from "./pageWords.ts";
+import { pageRefusal, textProblemWords } from "./pageWords.ts";
 import { valueWords } from "./valueWords.ts";
 
 /*
@@ -226,13 +226,22 @@ export class TrueValues {
  * A refused write in words: an alias too long for a page that mentions
  * the page, or no room to change the links to it (D-261206-47), each
  * naming the limit and never the page that met it, another hide running
- * in the campaign, a removal the free-disk floor stopped, and the page's
- * own words for the rest, milestone 3's for too many in an hour among
- * them. `body` is the write refused.
+ * in the campaign, a removal the free-disk floor stopped, a value's text
+ * the server refused, in the words the page-wide field's own check gives
+ * it with the field's limit, and the page's own words for the rest,
+ * milestone 3's for too many in an hour among them. `body` is the write
+ * refused.
  */
 export function refusal(err: unknown, title: string, body: PropertiesInput = {}): string {
   if (err instanceof ApiError && err.code === "busy") return valueWords.hideBusy;
   if (err instanceof ApiError && err.code === "storage_full" && Object.values(body.trueValues ?? {}).includes(null)) return valueWords.notRemovedShortOfSpace;
+  const field = err instanceof ApiError && err.code === "invalid_body" && typeof err.detail.field === "string" ? err.detail.field : "";
+  // A value only the DMs see is checked by the server alone, where the page-wide field's text is checked as it is typed.
+  if (field.startsWith("trueValues.")) {
+    const text = body.trueValues?.[field.slice("trueValues.".length)];
+    const problem = typeof text === "string" ? textFieldProblem(text) : null;
+    if (problem === "long" || problem === "characters") return textProblemWords(problem);
+  }
   if (err instanceof ApiError && err.code === "page_too_big" && err.detail.part === "links") return valueWords.aliasTooLong;
   if (err instanceof ApiError && err.code === "page_space" && err.detail.part === "links") return valueWords.noRoomForLinks(title);
   return pageRefusal(err, { change: true });

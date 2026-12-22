@@ -413,7 +413,7 @@ test("a reveal waits for a value only the DM sees that was refused, until the DM
     await editorReady(dm.page);
     const panel = panelOf(dm.page);
     const field = panel.getByLabel("Class and level, only you", { exact: true });
-    const refused = panel.getByRole("status").filter({ hasText: "Something went wrong" });
+    const refused = panel.getByRole("status").filter({ hasText: "Use at most 200 characters." });
     await field.fill("x".repeat(201));
     // Left with the field, which sends it once, so the click on Reveal… below moves nothing under it.
     await field.blur();

@@ -4,6 +4,7 @@ import type { LinkMap, Page, PageProperties, PropertiesInput } from "#shared/pag
 import { ApiError } from "./api.ts";
 import { PageStore } from "./pageStore.ts";
 import { FieldDraft, refusal, storeWrites, TITLE_PART, TrueValues, type TrueValuesDeps } from "./trueValues.ts";
+import { pageRefusal } from "./pageWords.ts";
 import { valueWords } from "./valueWords.ts";
 
 /*
@@ -165,6 +166,19 @@ test("a Remove the free-disk floor stops says the value isn't removed, as the fl
   assert.deepEqual(full.values.snapshot().error, { part: "status", words: valueWords.notRemovedShortOfSpace });
   assert.equal(await full.values.setValue("status", "dead"), false);
   assert.deepEqual(full.values.snapshot().error, { part: "status", words: "The server is short of space, so this change isn't saved. Try again later." });
+});
+
+test("a value only the DMs see that the server refuses as too long says so with the field's limit, as the page-wide field's check does, and one it cannot hold says which characters to use", async () => {
+  const refused = harness(async (body) => {
+    throw new ApiError(400, "invalid_body", null, { field: `trueValues.${Object.keys(body.trueValues ?? {})[0] ?? ""}` });
+  });
+  assert.equal(await refused.values.setValue("class", "x".repeat(201)), false);
+  assert.deepEqual(refused.values.snapshot().error, { part: "class", words: "Use at most 200 characters." });
+  assert.equal(await refused.values.setValue("class", "Two\nlines"), false);
+  assert.deepEqual(refused.values.snapshot().error, { part: "class", words: "Use letters, numbers, spaces, punctuation and symbols only, on one line." });
+  // A value refused for anything its text does not explain keeps the page's own words.
+  assert.equal(await refused.values.setValue("status", "unknown"), false);
+  assert.deepEqual(refused.values.snapshot().error, { part: "status", words: pageRefusal(new ApiError(400, "invalid_body", null, { field: "trueValues.status" }), { change: true }) });
 });
 
 test("a refusal that means the page or the campaign changed reads both again, and a lost sign-in signs out", async () => {
