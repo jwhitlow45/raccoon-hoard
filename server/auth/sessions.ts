@@ -162,11 +162,18 @@ export function onSessionsEnded(listener: SessionsEndedListener): () => void {
  * opened with the old token, a stolen copy's too, then ends, and the
  * device's own tabs, closed only once the new cookie has reached them, ask
  * again with it. The session itself goes on, so no `sessions ended` line.
+ *
+ * A reply whose connection was lost while the change ran, during its hash
+ * or its breach check, closed before this is called, and its `close` never
+ * comes again, so its sockets close at once (M5A1-ASTRA-09). Called only
+ * after the commit, so a change that rolls back tells nobody.
  */
 export function afterRotation(reply: FastifyReply, sessionId: string): void {
-  reply.raw.once("close", () => {
+  const tell = () => {
     for (const listener of endedListeners) listener([sessionId]);
-  });
+  };
+  if (reply.raw.closed) tell();
+  else reply.raw.once("close", tell);
 }
 
 async function deleted(tx: Queryable, sql: string, values: unknown[]): Promise<string[]> {

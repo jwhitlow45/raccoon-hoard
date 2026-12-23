@@ -375,6 +375,50 @@ describe("a password change gives the session a new token, and the old one's soc
     await s.closed;
   });
 
+  test("a password change whose connection is lost while its check runs still closes the old token's sockets once it commits", async () => {
+    const p = await person();
+    const campaign = await seedCampaign(owner, [[p.account, "dm"]]);
+    const old = await socket(p.session, campaign);
+    let release = (): void => undefined;
+    hasher.hold = new Promise<void>((resolve) => (release = resolve));
+    const verifies = hasher.verifies;
+    const body = JSON.stringify({ password: PASSWORD, newPassword: NEW_PASSWORD });
+    const lost = http.request({ host: "127.0.0.1", port, method: "POST", path: "/api/account/password", headers: { ...SAME_ORIGIN, origin: ORIGIN, "cf-connecting-ip": freshIp(), cookie: p.session.cookie, "content-length": Buffer.byteLength(body) } });
+    lost.on("error", () => undefined);
+    lost.end(body);
+    try {
+      await until("the current password's check", () => hasher.verifies > verifies);
+      lost.destroy();
+      // The reply closes while the check still runs, so its close has come and gone before the commit.
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    } finally {
+      hasher.hold = null;
+      release();
+    }
+    await endedNow(old);
+  });
+
+  test("a password change that rolls back tells nobody, and the old token's sockets stay", async () => {
+    const p = await person();
+    const campaign = await seedCampaign(owner, [[p.account, "dm"]]);
+    const old = await socket(p.session, campaign);
+    let release = (): void => undefined;
+    hasher.hold = new Promise<void>((resolve) => (release = resolve));
+    const verifies = hasher.verifies;
+    const answer = call("POST", "/api/account/password", p.session, { password: PASSWORD, newPassword: NEW_PASSWORD });
+    try {
+      await until("the current password's check", () => hasher.verifies > verifies);
+      // Another change commits first, so this one's transaction refuses its stale check and rolls back.
+      await owner.query("update users set auth_epoch = auth_epoch + 1 where id = $1", [p.account]);
+    } finally {
+      hasher.hold = null;
+      release();
+    }
+    assert.equal(await answer, 403);
+    await stillOpen(old);
+    old.ws.close();
+  });
+
   test("the rotated session's sockets wait for the reply: nothing is heard before its response closes, and the session is named once after", () => {
     const heard: string[][] = [];
     const stop = onSessionsEnded((ids) => heard.push([...ids]));
@@ -387,6 +431,9 @@ describe("a password change gives the session a new token, and the old one's soc
       raw.emit("close");
       raw.emit("close");
       assert.deepEqual(heard, [["a-session"]]);
+      // A reply that closed before the commit is told at once.
+      afterRotation({ raw: Object.assign(new EventEmitter(), { closed: true }) } as unknown as FastifyReply, "another-session");
+      assert.deepEqual(heard, [["a-session"], ["another-session"]]);
     } finally {
       stop();
     }
