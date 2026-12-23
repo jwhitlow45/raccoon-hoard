@@ -816,6 +816,17 @@ export async function startDatabase(settings: BootSettings, log: BootLog, opts: 
   }
 }
 
+/**
+ * Takes the serving lock on `client` at once, or answers false while a
+ * server serves or starts, for finish-restore, which must change nothing
+ * under a running server and keeps any from starting while it holds it. It
+ * goes with the client's session.
+ */
+export async function tryServingLock(client: pg.ClientBase): Promise<boolean> {
+  const { rows } = await client.query<{ got: boolean }>(`select pg_try_advisory_lock(${STARTUP_LOCK_KEY}) as got`, [STARTUP_LOCKS.serving]);
+  return rows[0]?.got === true;
+}
+
 /** Polls for a session-level advisory lock until it is taken, or refuses once `deadline` has passed. */
 async function waitForLock(client: pg.ClientBase, name: string, deadline: number, pollMs: number): Promise<void> {
   for (;;) {

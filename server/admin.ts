@@ -17,7 +17,7 @@ import { HttpError } from "./auth/http.ts";
 import { withTx, type Queryable } from "./auth/tx.ts";
 import { hasEmail, loadConfig, type Config } from "./config.ts";
 import { ImageCleanup, type CleanupLog } from "./images/cleanup.ts";
-import { closePool, getOwnerPool, runSchemaOn } from "./db.ts";
+import { closePool, getOwnerPool, runSchemaOn, STARTUP_LOCK_HELD, tryServingLock } from "./db.ts";
 import { scrubLine, scrubText, serializeError } from "./log.ts";
 import { testEmail } from "./mail/texts.ts";
 import { createMailTransport, describeSendFailure, responseCodeOf } from "./mail/transport.ts";
@@ -580,12 +580,24 @@ async function askRestoreChoice(c: OrphanedCampaign): Promise<RestoreChoice> {
 /**
  * finish-restore (docs/design/m4b-images.md, Appendix J): it runs once the
  * restore service has put a backup back, while the server is stopped,
- * since the server refuses to start until it is done. It asks about each
+ * since the server refuses to start until it is done. While a server
+ * serves it refuses at once, in the words of a second start's refusal. It asks about each
  * campaign whose only DMs were deleted since the backup and which has other
  * members, at a terminal. With no terminal it prints them and changes
  * nothing, and the owner runs it again with a choice for each.
  */
-async function runFinishRestore(pool: pg.Pool, config: Config, { choices, imagesMissing }: FinishArgs): Promise<void> {
+async function runFinishRestore(pool: pg.Pool, config: Config, args: FinishArgs): Promise<void> {
+  // A server that serves holds the serving lock. Held here to the end, so none starts meanwhile, and let go with the connection's session.
+  const lock = await pool.connect();
+  try {
+    if (!(await tryServingLock(lock))) throw new CommandFailed(STARTUP_LOCK_HELD);
+    await finishRestoreHeld(pool, config, args);
+  } finally {
+    lock.release(true);
+  }
+}
+
+async function finishRestoreHeld(pool: pg.Pool, config: Config, { choices, imagesMissing }: FinishArgs): Promise<void> {
   let done;
   try {
     done = await finishRestore({

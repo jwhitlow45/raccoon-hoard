@@ -1269,6 +1269,10 @@ shows. Then, in this order:
    docker compose -f docker-compose.server.yml run --rm hoard node server/admin.ts finish-restore
    ```
 
+   While a server still runs on the database it refuses at once with "Another
+   Raccoon Hoard server is running on this database.", changing nothing:
+   stop `hoard` first. Until it is done, no server starts.
+
    It applies the whole schema, even where a start would skip it, then in
    one transaction signs out every device, deletes every unused email link,
    revokes every campaign invite and sign-up invite, and deletes again each

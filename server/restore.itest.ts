@@ -14,7 +14,7 @@ import { sha256 } from "#core/server/tokens.ts";
 import { buildApp } from "./app.ts";
 import { seedCampaign, seedInvite } from "./campaigns/fixtures.ts";
 import { loadConfig } from "./config.ts";
-import { prepareDatabase, runSchemaOn } from "./db.ts";
+import { prepareDatabase, runSchemaOn, STARTUP_LOCK_HELD, STARTUP_LOCK_WAIT_MS, tryServingLock } from "./db.ts";
 import { PIPELINE } from "./images/budget.ts";
 import { deletedAccountsFile, restorePendingFile, storedImagePaths, trashedCampaignFolder } from "./images/paths.ts";
 import { trashDay } from "./images/trash.ts";
@@ -668,6 +668,40 @@ describe("finish-restore (Appendix J)", () => {
     assert.deepEqual(done?.accounts, [who.id]);
     assert.deepEqual(await pendingNow(), { row: false, file: false });
     await assert.doesNotReject(prepareDatabase({ ...testSettings(db.url), IMAGE_DIR: dir }, { warn: () => undefined }), "the server starts again");
+  });
+
+  test("refuses at once while a server holds the serving lock, in the words of a second start's refusal, changing nothing", async () => {
+    await clearRecords();
+    const who = await signedIn();
+    const gone = await insertAccount(owner);
+    writeFileSync(deletedAccountsFile(dir), `${gone}\n`);
+    await markPending();
+    const server = new pg.Client({ connectionString: db.url });
+    await server.connect();
+    try {
+      assert.equal(await tryServingLock(server), true);
+      const started = Date.now();
+      const out = await admin(["finish-restore"]);
+      assert.equal(out.code, 1);
+      assert.equal(out.stderr, `${STARTUP_LOCK_HELD}\n`);
+      assert.ok(Date.now() - started < STARTUP_LOCK_WAIT_MS, "without waiting for the server to stop");
+      assert.equal(await exists(gone), true);
+      assert.equal(await count("select 1 from auth_sessions where user_id = $1", [who.id]), 1, "no session was deleted");
+      assert.deepEqual(await pendingNow(), { row: true, file: true });
+    } finally {
+      await server.end();
+    }
+    // With the server gone it finishes, and lets the lock go after.
+    const out = await admin(["finish-restore"]);
+    assert.equal(out.code, 0, out.stderr);
+    assert.equal(await exists(gone), false);
+    const check = new pg.Client({ connectionString: db.url });
+    await check.connect();
+    try {
+      assert.equal(await tryServingLock(check), true, "finish-restore let the serving lock go");
+    } finally {
+      await check.end();
+    }
   });
 
   test("refuses a restore that did not write its end into its file mark, the mark empty or gone, changing nothing (D-261212-12)", async () => {
