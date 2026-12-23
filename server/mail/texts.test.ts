@@ -12,11 +12,13 @@ import {
   passwordResetEmail,
   resetEmail,
   signupEmail,
+  ssoLinkedEmail,
+  ssoUnlinkedEmail,
   testEmail,
   type EmailText,
 } from "./texts.ts";
 
-/** The emails of docs/design/m1-accounts.md, Appendix B, and the campaign invite of docs/design/m2-campaigns.md, Appendix B. */
+/** The emails of docs/design/m1-accounts.md, Appendix B, the campaign invite of docs/design/m2-campaigns.md, Appendix B, and those of docs/design/sso.md, section 3.2. */
 
 const ORIGIN = "https://hoard.example.com";
 const T = "A".repeat(43);
@@ -31,6 +33,9 @@ const every = (origin: string, token: string): EmailText[] => [
   passwordChangedEmail(origin),
   passwordResetEmail(origin),
   emailChangedEmail(origin),
+  accountExistsEmail(origin, token, "Example ID"),
+  ssoLinkedEmail(origin, "Example ID"),
+  ssoUnlinkedEmail(origin, "Example ID"),
   testEmail(origin),
   campaignInviteEmail(origin, { inviter: "Bree", campaign: "Lanterns of Vel", role: "player", days: 7, token }),
 ];
@@ -74,6 +79,18 @@ describe("the email texts", () => {
       {
         subject: "Your Raccoon Hoard email was changed",
         text: `The account that used this address now uses another one, and every other device was signed out. If this wasn't you, contact the person who runs hoard.example.com.${sign}`,
+      },
+      {
+        subject: "You already have a Raccoon Hoard account",
+        text: `Someone asked to sign up at hoard.example.com with this address, which already has an account. Sign in:\n\nhttps://hoard.example.com/signin\n\nForgot your password, or never set one? This link sets one within 30 minutes, and unlinks Example ID:\n\nhttps://hoard.example.com/reset#token=${T}\n\nIf it wasn't you, ignore this email. Your account is unchanged.${sign}`,
+      },
+      {
+        subject: "Your Raccoon Hoard account has a new way to sign in",
+        text: `It was linked to Example ID, which can now open it. If this wasn't you, reset your password, which also unlinks Example ID:\n\nhttps://hoard.example.com/forgot${sign}`,
+      },
+      {
+        subject: "Your Raccoon Hoard account lost a way to sign in",
+        text: `Signing in with Example ID no longer opens it, and every other device was signed out. If this wasn't you, reset your password:\n\nhttps://hoard.example.com/forgot${sign}`,
       },
       { subject: "Test email from Raccoon Hoard", text: `The SMTP settings on hoard.example.com work.${sign}` },
       {

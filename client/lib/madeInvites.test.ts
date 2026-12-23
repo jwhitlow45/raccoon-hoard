@@ -87,7 +87,7 @@ test("an answer from before a sign-out and another sign-in changes nothing", () 
   rememberMadeInvite("s", made("1"), since);
   const asked = heldInviteIds("s");
   signedOut(since);
-  signedIn({ id: "0b5c2a91-3f6e-4d1a-8c7b-2f4e6a9d1b02", email: "corin@example.com", displayName: "Corin", emailConfirmed: null });
+  signedIn({ id: "0b5c2a91-3f6e-4d1a-8c7b-2f4e6a9d1b02", email: "corin@example.com", displayName: "Corin", emailConfirmed: null, hasPassword: true });
   const now = sessionGeneration();
   rememberMadeInvite("s", made("2"), now);
   // New code, revoke and the list, each answered late, for the account before.

@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { isToken, sha256 } from "#core/server/tokens.ts";
+import type { SessionContext } from "../auth/sessions.ts";
 import type { Queryable } from "../auth/tx.ts";
 import type { Config } from "../config.ts";
 import type { Identity } from "./identities.ts";
@@ -18,14 +19,17 @@ import type { TripSecrets } from "./oidc.ts";
 /** How long a trip lasts, by the database's clock and the cookie's own. */
 export const TRIP_SECONDS = 600;
 
+/** Who began a trip that is for an account: the session that alone may end it, and the account's auth epoch then, so a password change voids it. */
+export type Began = { session: SessionContext; epoch: number };
+
 /** What a trip is for. Only signing in needs no account to begin with. */
-export type Trip = { kind: "sign_in" | "link" | "confirm" };
+export type Trip = { kind: "sign_in" } | ({ kind: "link" } & Began);
 
 /** Whom the provider sent back, while the page asks its question. */
 export type Named = Identity & {
   /** What the provider calls them, for them to read. */
   label: string;
-  /** The address of a new account: the provider's, when it calls it verified. */
+  /** The address of a new account: the provider's, when it calls it verified. Null for a link, which needs none. */
   email: string | null;
 };
 
@@ -53,7 +57,24 @@ export function tripSecrets(token: string): TripSecrets {
 }
 
 export async function beginTrip(q: Queryable, token: string, trip: Trip): Promise<void> {
-  await q.query("insert into sso_flows (token_hash, kind) values ($1, $2)", [sha256(token), trip.kind]);
+  const began = trip.kind === "sign_in" ? null : trip;
+  await q.query("insert into sso_flows (token_hash, kind, session_id, user_id, auth_epoch) values ($1, $2, $3, $4, $5)", [
+    sha256(token),
+    trip.kind,
+    began?.session.sessionId ?? null,
+    began?.session.accountId ?? null,
+    began?.epoch ?? null,
+  ]);
+}
+
+type TripRow = { kind: Trip["kind"]; session_id: string | null; user_id: string | null; auth_epoch: number | null };
+const TRIP_COLUMNS = "kind, session_id, user_id, auth_epoch";
+
+function tripOf(row: TripRow): Trip {
+  if (row.kind === "sign_in") return { kind: "sign_in" };
+  // The table's checks hold them to it.
+  if (row.session_id === null || row.user_id === null || row.auth_epoch === null) throw new Error("a trip for an account names none");
+  return { kind: row.kind, session: { sessionId: row.session_id, accountId: row.user_id }, epoch: row.auth_epoch };
 }
 
 /** A trip its finish took, and when it began. `live` is false for one past its 10 minutes. */
@@ -65,12 +86,12 @@ export type Taken = { trip: Trip; begunAt: Date; live: boolean };
  * after, so a late finish never ends a question that waits.
  */
 export async function takeTrip(q: Queryable, token: string): Promise<Taken | null> {
-  const { rows } = await q.query<{ kind: Trip["kind"]; created_at: Date; live: boolean }>(
-    "delete from sso_flows where token_hash = $1 and subject is null returning kind, created_at, created_at > now() - make_interval(secs => $2) as live",
+  const { rows } = await q.query<TripRow & { created_at: Date; live: boolean }>(
+    `delete from sso_flows where token_hash = $1 and subject is null returning ${TRIP_COLUMNS}, created_at, created_at > now() - make_interval(secs => $2) as live`,
     [sha256(token), TRIP_SECONDS],
   );
   const row = rows[0];
-  return row ? { trip: { kind: row.kind }, begunAt: row.created_at, live: row.live } : null;
+  return row ? { trip: tripOf(row), begunAt: row.created_at, live: row.live } : null;
 }
 
 /**
@@ -80,9 +101,13 @@ export async function takeTrip(q: Queryable, token: string): Promise<Taken | nul
  * (docs/design/sso.md, D-261223-508).
  */
 export async function askAbout(q: Queryable, token: string, { trip, begunAt }: Taken, who: Named): Promise<void> {
-  await q.query("insert into sso_flows (token_hash, kind, issuer, subject, label, email, created_at) values ($1, $2, $3, $4, $5, $6, $7)", [
+  const began = trip.kind === "sign_in" ? null : trip;
+  await q.query("insert into sso_flows (token_hash, kind, session_id, user_id, auth_epoch, issuer, subject, label, email, created_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)", [
     sha256(token),
     trip.kind,
+    began?.session.sessionId ?? null,
+    began?.session.accountId ?? null,
+    began?.epoch ?? null,
     who.issuer,
     who.subject,
     who.label,
@@ -93,13 +118,13 @@ export async function askAbout(q: Queryable, token: string, { trip, begunAt }: T
 
 /** The question that waits on this browser's answer, or null. The trip's own kind, never the answer, says what may be bound. */
 export async function readQuestion(q: Queryable, token: string): Promise<{ trip: Trip; who: Named } | null> {
-  const { rows } = await q.query<{ kind: Trip["kind"]; issuer: string; subject: string; label: string; email: string | null }>(
-    `select kind, issuer, subject, label, email from sso_flows
+  const { rows } = await q.query<TripRow & { issuer: string; subject: string; label: string; email: string | null }>(
+    `select ${TRIP_COLUMNS}, issuer, subject, label, email from sso_flows
      where token_hash = $1 and subject is not null and created_at > now() - make_interval(secs => $2)`,
     [sha256(token), TRIP_SECONDS],
   );
   const row = rows[0];
-  return row ? { trip: { kind: row.kind }, who: { issuer: row.issuer, subject: row.subject, label: row.label, email: row.email } } : null;
+  return row ? { trip: tripOf(row), who: { issuer: row.issuer, subject: row.subject, label: row.label, email: row.email } } : null;
 }
 
 /** Uses a question up, in the transaction that acts on its answer. False when another answer did. */

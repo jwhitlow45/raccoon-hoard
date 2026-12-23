@@ -160,8 +160,8 @@ describe("signing up from an invite", () => {
     const from = log.lines.length;
     const res = await signUp({ invite: inv.token, email: `  ${email.toUpperCase()} `, displayName: "  Bree of the Vale " });
     assert.equal(res.statusCode, 201);
-    const { account } = res.json<{ account: { id: string; email: string; displayName: string; emailConfirmed: null } }>();
-    assert.deepEqual(account, { id: account.id, email, displayName: "Bree of the Vale", emailConfirmed: null });
+    const { account } = res.json<{ account: { id: string; email: string; displayName: string; emailConfirmed: null, hasPassword: true } }>();
+    assert.deepEqual(account, { id: account.id, email, displayName: "Bree of the Vale", emailConfirmed: null, hasPassword: true });
     const token = cookieOf(res);
     const me = await app.inject({ url: "/api/account", headers: { cookie: `hoard=${token}` } });
     assert.equal(me.json<{ account: { id: string } }>().account.id, account.id);

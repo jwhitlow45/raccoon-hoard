@@ -15,6 +15,8 @@ export type Account = {
   displayName: string;
   /** Whether the address is confirmed. Null on a server without email, which never confirms one. */
   emailConfirmed: boolean | null;
+  /** Whether it has a password. An account made with the sign-in provider has none until it sets one (docs/design/sso.md). */
+  hasPassword: boolean;
 };
 
 /** Who can make an account without a sign-up invite (section 4.2). The admin command sets it. */
@@ -267,8 +269,12 @@ export const ConfirmBody = z.object({ token: LinkToken });
 /** What the provider's return may hold, and the most of each. The callback hands these on, and the finish takes them. */
 export const SSO_RETURNED = { code: 4_096, state: 128, iss: 512, error: 128 } as const;
 
-/** `another` asks the provider to let the person choose an account there. */
-export const SsoStartBody = z.object({ kind: z.literal("sign_in"), another: z.boolean().default(false) });
+/** `another` asks the provider to let the person choose an account there. A link takes the current password before the trip. */
+export const SsoStartBody = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("sign_in"), another: z.boolean().default(false) }),
+  z.object({ kind: z.literal("link"), password: CurrentPassword }),
+]);
+export const UnlinkBody = z.object({ password: CurrentPassword });
 export const SsoFinishBody = z.object({
   state: z.string().max(SSO_RETURNED.state).default(""),
   code: z.string().max(SSO_RETURNED.code).optional(),
@@ -280,9 +286,11 @@ export const SsoFinishBody = z.object({
  * What the provider's return leads to. `ask_new` is a person nobody here is
  * linked to, whom the page asks what they want: `name` is a display name to
  * suggest, and `email` the address a new account would get, null when the
- * provider verified none, so none can be made.
+ * provider verified none, so none can be made. `ask_link` asks whether the
+ * person at the provider is the one to link, whose `email` there is only
+ * for reading.
  */
-export type SsoFinished = { kind: "sign_in"; account: Account } | { kind: "ask_new"; label: string; name: string; email: string | null };
+export type SsoFinished = { kind: "sign_in"; account: Account } | { kind: "ask_new"; label: string; name: string; email: string | null } | { kind: "ask_link"; label: string; email: string | null };
 
 /** The trip a question belongs to, by the `state` the provider's return carried, so an older tab's answer never answers a newer tab's question. */
 const answered = { state: z.string().max(SSO_RETURNED.state) };
@@ -294,6 +302,7 @@ const answered = { state: z.string().max(SSO_RETURNED.state) };
  */
 export const SsoAnswerBody = z.discriminatedUnion("answer", [
   z.object({ ...answered, answer: z.literal("cancel") }),
+  z.object({ ...answered, answer: z.literal("link") }),
   z
     .object({
       ...answered,
@@ -309,7 +318,10 @@ export const SsoAnswerBody = z.discriminatedUnion("answer", [
 ]);
 
 /** What a used answer gives. `campaignId` is the campaign a new account joined with its invite. */
-export type SsoAnswered = { kind: "sign_in"; account: Account; campaignId?: string };
+export type SsoAnswered = { kind: "sign_in"; account: Account; campaignId?: string } | { kind: "link" };
+
+/** `GET /api/account/sso`: whom the account is linked to at the provider, by the name the provider gives them. */
+export type AccountSso = { link: { label: string; linkedAt: string } | null };
 
 export type SignInInput = z.input<typeof SignInBody>;
 export type InviteSignUpInput = z.input<typeof InviteSignUpBody>;
@@ -322,6 +334,8 @@ export type LinkInfo = {
   email: string;
   /** Whether a sign-up link carries an invite, a sign-up invite or a campaign invite. Always false for the other kinds. */
   invite: boolean;
+  /** For a reset link, there and true when the account is linked to the sign-in provider, which the reset undoes. */
+  linked?: true;
   /** For a sign-up link that carries a campaign invite, the campaign the account joins, so Finish signing up can name it. */
   campaign?: { id: string; name: string };
 };

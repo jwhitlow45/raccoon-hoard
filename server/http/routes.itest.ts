@@ -48,6 +48,7 @@ const EMAIL = "an email link's own state, before any campaign is read";
 const CAMPAIGN = "a DM's change to the campaign itself, answered with the campaign's name, state and member count, or 204";
 const MEMBERS =
   "members by display name and role, and a DM's held seats, which come from departure rows alone (docs/design/m3-pages.md, section 5.11). A leave, removal or role change takes reader lists and only-me pages as Appendix I says, which the Members row checks, and answers 204, the member, or a refusal decided on membership alone";
+const SSO = "a trip to the sign-in provider, by its own cookie, and the account or the person at the provider it ends on";
 const INVITES = "a campaign's invites, read and made by its DMs, or redeemed by their holder, naming the campaign and a role";
 
 /**
@@ -73,6 +74,12 @@ const NO_PAGE_CONTENT = new Map<string, string>([
   ["POST /api/sign-up/finish", SIGN_IN],
   ["POST /api/sign-up/invite", SIGN_IN],
   ["POST /api/sign-up-invites/check", SIGN_IN],
+  ["POST /api/sso/start", SSO],
+  ...read("/api/sso/callback", `${SSO}. It reads no row and hands what the provider sent to the page`),
+  ["POST /api/sso/finish", SSO],
+  ["POST /api/sso/answer", SSO],
+  ...read("/api/account/sso", ACCOUNT),
+  ["DELETE /api/account/sso", ACCOUNT],
   ["POST /api/email-links/check", EMAIL],
   ["POST /api/password/reset", EMAIL],
   ["POST /api/password/forgot", EMAIL],
@@ -135,7 +142,14 @@ let dist: string;
 const builds = {
   plain: () => buildApp({ config: testConfig(), pool: deadPool(), dist }),
   email: () => buildApp({ config: testConfig({ DEV_MAIL_DIR: "unused-with-a-test-transport", PUBLIC_ORIGIN: "https://hoard.example.com" }), pool: deadPool(), dist, transport: new FakeTransport() }),
+  sso: () => buildApp({ config: testConfig({ OIDC_ISSUER: "https://id.example.com", OIDC_CLIENT_ID: "hoard" }), pool: deadPool(), dist }),
 };
+/** Every route of every kind of server, since some are only there with email or with a sign-in provider. One after another, since each listens for its own app. */
+async function everyRoute(): Promise<Registered[]> {
+  const found: Registered[] = [];
+  for (const build of Object.values(builds)) found.push(...(await registeredRoutes(build)));
+  return found;
+}
 
 before(() => {
   dist = mkdtempSync(path.join(tmpdir(), "hoard-routes-"));
@@ -151,8 +165,8 @@ after(() => {
 });
 
 describe("the route catalog", () => {
-  test("every route the app registers, with email and without, is in the twin catalog, carries no page content with its reason, or is a file of the build", async () => {
-    const routes = [...(await registeredRoutes(builds.plain)), ...(await registeredRoutes(builds.email))];
+  test("every route the app registers, with email or a sign-in provider and without, is in the twin catalog, carries no page content with its reason, or is a file of the build", async () => {
+    const routes = await everyRoute();
     assert.deepEqual(unplaced(routes), []);
     for (const [key, why] of NO_PAGE_CONTENT) assert.ok(why.length > 20, `${key} has its reason`);
     const files = routes.filter((r) => r.staticFile);
@@ -161,7 +175,7 @@ describe("the route catalog", () => {
   });
 
   test("every entry names a route the app registers, and none is on both lists", async () => {
-    const keys = new Set([...(await registeredRoutes(builds.plain)), ...(await registeredRoutes(builds.email))].map((r) => r.key));
+    const keys = new Set((await everyRoute()).map((r) => r.key));
     for (const key of [...TWIN_ROUTES, ...NO_PAGE_CONTENT.keys()]) assert.ok(keys.has(key), `${key} is registered`);
     for (const key of TWIN_ROUTES) assert.ok(!NO_PAGE_CONTENT.has(key), `${key} is on one list`);
   });

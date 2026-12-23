@@ -3,6 +3,8 @@ import { EMAIL_INVITE_DAYS, type Role } from "#shared/campaigns.ts";
 import { LINK_MINUTES, mintConfirmLink, mintEmailChangeLink, mintResetLink, mintSignupLink, readLink, voidEmailChangeLinks, type ChangeRequest } from "../accounts/emailLinks.ts";
 import { afterCommit, type Queryable } from "../auth/tx.ts";
 import { inviteLive, makeEmailInvite } from "../campaigns/invites.ts";
+import type { Config } from "../config.ts";
+import { linkOf } from "../sso/identities.ts";
 import type { InviteMail, NoticeKind } from "./budgets.ts";
 import type { BoundAccount, MailJob, MailQueue } from "./queue.ts";
 import {
@@ -16,6 +18,9 @@ import {
   passwordResetEmail,
   resetEmail,
   signupEmail,
+  ssoLinkedEmail,
+  ssoUnlinkedEmail,
+  type EmailText,
 } from "./texts.ts";
 
 /**
@@ -45,6 +50,9 @@ export function answerThenQueue(reply: FastifyReply, queue: MailQueue, job: Mail
   return status === 204 ? reply.code(204).send() : reply.code(status).send(body);
 }
 
+/** What an email's words and links take from the settings. */
+type MailSite = Pick<Config, "publicOrigin" | "sso">;
+
 /** The account that uses an address, read without a lock: the job's charge comes before any row lock (section 4.9, rule 5). */
 async function accountByEmail(tx: Queryable, email: string): Promise<string | null> {
   const { rows } = await tx.query<{ id: string }>("select id from users where email = $1", [email]);
@@ -61,7 +69,7 @@ async function accountByEmail(tx: Queryable, email: string): Promise<string | nu
  * the app's role reads no campaign row outside a scope
  * (docs/design/m2-campaigns.md, section 5.3).
  */
-export function signupJob(origin: string, email: string, invite: InviteMail | null): MailJob {
+export function signupJob({ publicOrigin: origin, sso }: MailSite, email: string, invite: InviteMail | null): MailJob {
   const inviteId = invite?.id ?? null;
   return {
     kind: "signup",
@@ -79,7 +87,8 @@ export function signupJob(origin: string, email: string, invite: InviteMail | nu
         const minted = await mintResetLink(tx, accountId, LINK_MINUTES.reset);
         // The account was deleted since the read, or moved to another address: nothing about it goes to this one.
         if (!minted || minted.account.email !== email) return null;
-        return { kind: "account_exists", to: email, email: accountExistsEmail(origin, minted.token), account: minted.account };
+        const linked = sso !== null && (await linkOf(tx, accountId, sso.issuer)) !== null;
+        return { kind: "account_exists", to: email, email: accountExistsEmail(origin, minted.token, linked ? sso.name : null), account: minted.account };
       }
       await charge("signup", email);
       const token = await mintSignupLink(tx, email, inviteId, invite?.campaign ? "campaign" : "signup");
@@ -147,9 +156,21 @@ export function emailChangeJob(origin: string, account: BoundAccount, change: Ch
   };
 }
 
-/** A security notice to the account's address: a password change, a completed reset, or an email change, which goes to the address the account left. */
-export function noticeJob(origin: string, kind: NoticeKind, account: BoundAccount): MailJob {
-  const email = kind === "password_changed" ? passwordChangedEmail(origin) : kind === "password_reset" ? passwordResetEmail(origin) : emailChangedEmail(origin);
+const NOTICE_TEXTS: Record<NoticeKind, (origin: string, provider: string) => EmailText> = {
+  password_changed: passwordChangedEmail,
+  password_reset: passwordResetEmail,
+  email_changed: emailChangedEmail,
+  sso_linked: ssoLinkedEmail,
+  sso_unlinked: ssoUnlinkedEmail,
+};
+
+/**
+ * A security notice to the account's address: a password change, a
+ * completed reset, a link to the sign-in provider made or ended, or an
+ * email change, which goes to the address the account left.
+ */
+export function noticeJob({ publicOrigin, sso }: MailSite, kind: NoticeKind, account: BoundAccount): MailJob {
+  const email = NOTICE_TEXTS[kind](publicOrigin, sso?.name ?? "the sign-in provider");
   return {
     kind,
     account,

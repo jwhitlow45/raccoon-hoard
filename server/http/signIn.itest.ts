@@ -110,7 +110,7 @@ describe("signing in", () => {
     const from = log.lines.length;
     const res = await signIn({ email: a.email, password: PASSWORD });
     assert.equal(res.statusCode, 200);
-    assert.deepEqual(res.json(), { account: { id: a.id, email: a.email, displayName: "Test account", emailConfirmed: null } });
+    assert.deepEqual(res.json(), { account: { id: a.id, email: a.email, displayName: "Test account", emailConfirmed: null, hasPassword: true } });
     const token = cookieOf(res);
     const session = await pool.query<{ id: string }>("select id from auth_sessions where token_hash = $1", [sha256(token)]);
     assert.equal(session.rows.length, 1);

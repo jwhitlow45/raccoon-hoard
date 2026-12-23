@@ -58,9 +58,9 @@ export async function followReturn(app: FastifyInstance, address: string): Promi
   return Object.fromEntries(new URLSearchParams(location.slice("/sso#".length))) as Returned;
 }
 
-/** A trip as far as the page at `/sso`: the browser's token, and what the page holds. */
-export async function tripTo(app: FastifyInstance, provider: OidcProvider, opts: RequestFrom & { cancel?: boolean } = {}): Promise<{ token: string; url: string; returned: Returned }> {
-  const started = await startTrip(app, opts);
+/** A trip as far as the page at `/sso`: the browser's token, and what the page holds. `start` is the start's body, a sign-in's by default. */
+export async function tripTo(app: FastifyInstance, provider: OidcProvider, opts: RequestFrom & { cancel?: boolean; start?: unknown } = {}): Promise<{ token: string; url: string; returned: Returned }> {
+  const started = await startTrip(app, opts, opts.start);
   assert.equal(started.statusCode, 200, started.body);
   const token = started.cookies.find((c) => c.name === "hoard-sso")?.value;
   assert.ok(token, "the start sets the trip's cookie");

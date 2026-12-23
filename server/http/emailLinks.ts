@@ -11,6 +11,7 @@ import { afterCommit, withTx } from "../auth/tx.ts";
 import { signupLinkInvite } from "../campaigns/invites.ts";
 import { mailAccountKey, MAIL_BUDGETS } from "../mail/budgets.ts";
 import { answerThenQueue, confirmJob, noticeJob, resetJob } from "../mail/jobs.ts";
+import { linkOf, unlink } from "../sso/identities.ts";
 import type { AuthDeps } from "./deps.ts";
 
 /**
@@ -47,7 +48,8 @@ export async function registerEmailLinkRoutes(app: FastifyInstance, deps: AuthDe
         if (!invite) throw new HttpError(410, "invite_gone", { extra: { campaign: true } });
         return { email: link.email, invite: true, campaign: invite.campaign };
       }
-      return { email: link.email, invite: link.invite !== null };
+      const linked = config.sso !== null && purpose === "reset" && link.userId !== null && (await linkOf(pool, link.userId, config.sso.issuer)) !== null;
+      return { email: link.email, invite: link.invite !== null, ...(linked ? { linked } : {}) };
     });
 
     // The new password is checked against the account's own address and
@@ -70,9 +72,11 @@ export async function registerEmailLinkRoutes(app: FastifyInstance, deps: AuthDe
         await tx.query("update users set password_hash = $2, auth_epoch = auth_epoch + 1 where id = $1", [account.id, passwordHash]);
         await tx.query("delete from email_tokens where user_id = $1 and purpose in ('reset', 'email_change') and used_at is null", [account.id]);
         await endSessions(tx, account.id, { all: true }, "reset", req.log);
+        // Whoever holds the mailbox takes the account back, from somebody who linked it too (docs/design/sso.md, D-261223-512).
+        if (await unlink(tx, account.id)) afterCommit(tx, () => req.log.info({ accountId: account.id }, "sso unlinked"));
         afterCommit(tx, () => req.log.info({ accountId: account.id }, "password reset"));
         // At the commit, not after the answer, so a client that hangs up cannot keep the notice from going (section 5).
-        if (mail) afterCommit(tx, () => mail.enqueue(noticeJob(config.publicOrigin, "password_reset", { id: account.id, email: locked.email })));
+        if (mail) afterCommit(tx, () => mail.enqueue(noticeJob(config, "password_reset", { id: account.id, email: locked.email })));
       });
       return reply.code(204).send();
     });
@@ -110,7 +114,7 @@ export async function registerEmailLinkRoutes(app: FastifyInstance, deps: AuthDe
         // The notice goes to the address the account left, which its owner
         // may still read, at the commit, so a client that hangs up cannot
         // keep it from going (section 5).
-        if (mail) afterCommit(tx, () => mail.enqueue(noticeJob(config.publicOrigin, "email_changed", { id: accountId, email: from })));
+        if (mail) afterCommit(tx, () => mail.enqueue(noticeJob(config, "email_changed", { id: accountId, email: from })));
         return spent.email;
       });
       return { email: done };

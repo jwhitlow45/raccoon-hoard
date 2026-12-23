@@ -94,7 +94,7 @@ export type SessionRequest = {
 export type SessionLog = { info(fields: Record<string, unknown>, msg: string): void };
 
 /** Why sessions ended, as the `sessions ended` line gives it (section 4.4). */
-export type EndReason = "sign_out" | "revoked" | "sign_out_others" | "password_change" | "reset" | "email_change" | "deleted" | "admin" | "replaced" | "over_cap";
+export type EndReason = "sign_out" | "revoked" | "sign_out_others" | "password_change" | "reset" | "email_change" | "deleted" | "admin" | "replaced" | "over_cap" | "unlinked";
 
 /** Which of an account's sessions end: one by ID, all of them, or all but one. */
 export type EndTarget = { one: string } | { all: true } | { allBut: string };

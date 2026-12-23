@@ -146,7 +146,7 @@ export async function registerSignUpRoutes(app: FastifyInstance, deps: AuthDeps)
           await requireSolvedCheck(config, deps.strict, body.turnstileToken, turnstileRemoteIp(req, config), req.log);
         }
         enforceNamed(await withTx(pool, (tx) => limits.reserve(tx, limitKey.mailIp(ip), MAIL_IP.seconds, MAIL_IP.limit)), "mail:ip", req.log);
-        return answerThenQueue(reply, mail, signupJob(config.publicOrigin, body.email, invite), 202);
+        return answerThenQueue(reply, mail, signupJob(config, body.email, invite), 202);
       });
 
       r.post("/api/sign-up/finish", async (req, reply): Promise<SignedUp> => {

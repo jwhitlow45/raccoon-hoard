@@ -602,7 +602,7 @@ describe("without email", () => {
     const from = log.entries().length;
     const res = await change(cookie, ` ${to.toUpperCase()}`, { on: plain(), settle: false });
     assert.equal(res.statusCode, 200, res.body);
-    assert.deepEqual(res.json(), { account: { id: m.id, email: to, displayName: res.json<{ account: { displayName: string } }>().account.displayName, emailConfirmed: null } });
+    assert.deepEqual(res.json(), { account: { id: m.id, email: to, displayName: res.json<{ account: { displayName: string } }>().account.displayName, emailConfirmed: null, hasPassword: true } });
     assert.equal(res.headers["set-cookie"], undefined, "this device keeps its token");
     assert.equal((await me(cookie, plain())).email, to);
     assert.equal((await me(elsewhere, plain())).status, 401);

@@ -26,6 +26,19 @@ export async function linkIdentity(tx: Queryable, { issuer, subject, label }: Id
   return rowCount === 1;
 }
 
+/** An account's link at the provider the settings name. One at an earlier provider counts for nothing (D-261223-507). */
+export async function linkOf(q: Queryable, accountId: string, issuer: string): Promise<{ subject: string; label: string; linkedAt: Date } | null> {
+  const { rows } = await q.query<{ subject: string; label: string; created_at: Date }>("select subject, label, created_at from sso_identities where user_id = $1 and issuer = $2", [accountId, issuer]);
+  const row = rows[0];
+  return row ? { subject: row.subject, label: row.label, linkedAt: row.created_at } : null;
+}
+
+/** Deletes an account's link, at whichever provider it is. The caller holds the account's row lock. False when it had none. */
+export async function unlink(tx: Queryable, accountId: string): Promise<boolean> {
+  const { rowCount } = await tx.query("delete from sso_identities where user_id = $1", [accountId]);
+  return rowCount === 1;
+}
+
 const LABEL_MAX = 200;
 /** Characters that draw nothing or turn the text around them, and halves of a pair, which Postgres would refuse. */
 const UNSEEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu;
@@ -41,6 +54,12 @@ export function labelOf(profile: Profile, subject: string): string {
     if (hasVisibleCharacter(label)) return label;
   }
   return "?";
+}
+
+/** The address the provider gives, verified or not, for its person alone to read beside the label before they link it. */
+export function shownAddress(profile: Profile): string | null {
+  const address = [...(profile.email ?? "").replace(UNSEEN, "").trim()].slice(0, LABEL_MAX).join("");
+  return hasVisibleCharacter(address) ? address : null;
 }
 
 /** The address a new account gets: the provider's, when it calls it verified and it is one Hoard takes. */

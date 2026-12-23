@@ -156,6 +156,38 @@ const ROUTES: Route[] = [
       return { body: { state: returned.state, answer: "cancel" }, trip: token };
     },
   },
+  {
+    method: "POST",
+    url: "/api/sso/start",
+    what: "for a link",
+    sso: true,
+    body: async () => ({ body: { kind: "link", password: PASSWORD }, cookie: (await devices()).cookie }),
+  },
+  {
+    method: "POST",
+    url: "/api/sso/answer",
+    what: "linking",
+    sso: true,
+    body: async () => {
+      const { cookie } = await devices();
+      sso.provider.person = { sub: randomUUID() };
+      const { token, returned } = await tripTo(ssoApp, sso.provider, { session: cookie, start: { kind: "link", password: PASSWORD } });
+      assert.equal((await finishTrip(ssoApp, { token, returned }, { session: cookie })).statusCode, 200);
+      return { body: { state: returned.state, answer: "link" }, cookie, trip: token };
+    },
+  },
+  {
+    method: "DELETE",
+    url: "/api/account/sso",
+    sso: true,
+    body: async () => {
+      const { cookie } = await devices();
+      sso.provider.person = { sub: randomUUID() };
+      const { rows } = await owner.query<{ user_id: string }>("select user_id from auth_sessions where token_hash = $1", [sha256(cookie)]);
+      await linkIdentity(owner, sso.provider, rows[0]!.user_id);
+      return { body: { password: PASSWORD }, cookie };
+    },
+  },
   { method: "POST", url: "/api/sign-up-invites/check", body: async () => ({ invite: (await mintInvite(pool, { uses: 1, days: 1, note: null })).token }) },
   {
     method: "POST",

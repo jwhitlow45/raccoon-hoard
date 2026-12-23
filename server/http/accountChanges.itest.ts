@@ -139,7 +139,7 @@ describe("the display name", () => {
     const from = log.lines.length;
     const res = await call("POST", "/api/account/name", here, { displayName: "  Bree of the Vale  " });
     assert.equal(res.statusCode, 200);
-    assert.deepEqual(res.json(), { account: { id: who.id, email: who.email, displayName: "Bree of the Vale", emailConfirmed: null } });
+    assert.deepEqual(res.json(), { account: { id: who.id, email: who.email, displayName: "Bree of the Vale", emailConfirmed: null, hasPassword: true } });
     assert.ok(await signedIn(other), "no session ends");
     assert.deepEqual(
       linesSince(from)
@@ -172,7 +172,7 @@ describe("the password change", () => {
 
     const res = await call("POST", "/api/account/password", here, { password: PASSWORD, newPassword: NEW_PASSWORD });
     assert.equal(res.statusCode, 200, res.body);
-    assert.deepEqual(res.json(), { account: { id: who.id, email: who.email, displayName: who.displayName, emailConfirmed: null } });
+    assert.deepEqual(res.json(), { account: { id: who.id, email: who.email, displayName: who.displayName, emailConfirmed: null, hasPassword: true } });
     const rotated = cookieOf(res);
     assert.notEqual(rotated, here);
     assert.equal(await sessionId(rotated), id, "the same session, with a new token");

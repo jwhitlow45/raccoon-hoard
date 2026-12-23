@@ -97,7 +97,7 @@ test("an answer that shows the account is no DM here any more drops the tab's de
 });
 
 test("another sign-in taking this one over clears every entry at once, from the takeover itself, with no page screen open (M3C-ASTRA-11)", async () => {
-  const bree: Account = { id: "6f1c1d8e-8a43-4a8e-9a55-0e8e8a7d6c01", email: "bree@example.com", displayName: "Bree", emailConfirmed: null };
+  const bree: Account = { id: "6f1c1d8e-8a43-4a8e-9a55-0e8e8a7d6c01", email: "bree@example.com", displayName: "Bree", emailConfirmed: null, hasPassword: true };
   const realFetch = globalThis.fetch;
   // The app loads signed out, then signs in in this tab, and the screen's first ask binds its session.
   globalThis.fetch = ((input: RequestInfo | URL) => {

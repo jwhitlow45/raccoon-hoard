@@ -11,8 +11,8 @@ import { loadedSessionId, loadSession, sessionState, signedIn, signedOut } from 
  * refused when the cookie now names an account other than the one on screen.
  */
 
-const BREE: Account = { id: "6f1c1d8e-8a43-4a8e-9a55-0e8e8a7d6c01", email: "bree@example.com", displayName: "Bree", emailConfirmed: null };
-const CORIN: Account = { id: "0b5c2a91-3f6e-4d1a-8c7b-2f4e6a9d1b02", email: "corin@example.com", displayName: "Corin", emailConfirmed: null };
+const BREE: Account = { id: "6f1c1d8e-8a43-4a8e-9a55-0e8e8a7d6c01", email: "bree@example.com", displayName: "Bree", emailConfirmed: null, hasPassword: true };
+const CORIN: Account = { id: "0b5c2a91-3f6e-4d1a-8c7b-2f4e6a9d1b02", email: "corin@example.com", displayName: "Corin", emailConfirmed: null, hasPassword: true };
 
 const CONFIG = { signup: "invite", email: false, turnstileSiteKey: null } as const;
 

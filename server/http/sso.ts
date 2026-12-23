@@ -4,11 +4,12 @@ import { SSO_RETURNED, SsoAnswerBody, SsoFinishBody, SsoStartBody, type SsoAnswe
 import { budgetSpent, limitIp, limitKey, SIGNIN_OK, SSO_FINISH, SSO_START } from "../auth/budgets.ts";
 import { enforce, HttpError, parseBody } from "../auth/http.ts";
 import { withTx } from "../auth/tx.ts";
-import { labelOf, suggestedName, verifiedAddress } from "../sso/identities.ts";
+import { labelOf, shownAddress, suggestedName, verifiedAddress } from "../sso/identities.ts";
 import { OidcRefused, sameText } from "../sso/oidc.ts";
 import { askAbout, beginTrip, readQuestion, setTripCookie, takeTrip, tripSecrets, tripToken, useQuestion } from "../sso/trips.ts";
 import type { AuthDeps } from "./deps.ts";
 import { ssoAccounts } from "./ssoAccounts.ts";
+import { expired, ssoLinks } from "./ssoLinks.ts";
 
 /**
  * Single sign-on's routes (docs/design/sso.md, sections 3 and 4). A trip
@@ -29,25 +30,25 @@ export async function registerSsoRoutes(app: FastifyInstance, deps: AuthDeps): P
   const settings = config.sso;
   if (sso === null || settings === null) return;
   const accounts = ssoAccounts(deps);
-
-  /** One code for every way a trip or its question is not this browser's to end, or not any more. */
-  const expired = () => new HttpError(400, "sso_expired");
+  const links = ssoLinks(deps, settings.issuer);
+  await links.register(app);
 
   await app.register(async (r) => {
     r.post("/api/sso/start", async (req, reply): Promise<{ url: string }> => {
-      const { another, ...trip } = parseBody(SsoStartBody, req.body);
+      const body = parseBody(SsoStartBody, req.body);
       const ip = limitIp(req, config);
       enforce(await withTx(pool, (tx) => limits.reserve(tx, limitKey.ssoStart(ip), SSO_START.seconds, SSO_START.limit)), "sso:start", req.log);
+      const trip = body.kind === "link" ? await links.authorize(req, body.password) : { kind: body.kind };
       const token = randomToken();
       let url: string;
       try {
-        url = await sso.authorizationUrl(tripSecrets(token), another ? { fresh: "asked", choose: true } : {});
+        url = await sso.authorizationUrl(tripSecrets(token), body.kind === "link" ? { fresh: "asked" } : body.another ? { fresh: "asked", choose: true } : {});
       } catch (err) {
         if (!(err instanceof OidcRefused)) throw err;
         logRefused(req.log, err);
         throw new HttpError(503, "sso_unavailable");
       }
-      await beginTrip(pool, token, trip);
+      await (trip.kind === "link" ? links.begin(token, trip) : beginTrip(pool, token, trip));
       setTripCookie(reply, config, token);
       return { url };
     });
@@ -76,7 +77,17 @@ export async function registerSsoRoutes(app: FastifyInstance, deps: AuthDeps): P
       // Before anything else of the return is read, so somebody's link to the callback ends no trip under way.
       if (!sameText(state, secrets.state)) throw expired();
       const taken = await takeTrip(pool, token);
-      if (taken === null || !taken.live || taken.trip.kind !== "sign_in") throw expired();
+      if (taken === null || !taken.live) throw expired();
+      const { trip } = taken;
+
+      if (trip.kind === "link") {
+        await links.sameSession(req, trip);
+        const person = await ended(req.log, sso.finish(answer, secrets));
+        const profile = await ended(req.log, person.profile());
+        const label = labelOf(profile, person.subject);
+        await links.ask(token, { ...taken, trip }, { issuer: person.issuer, subject: person.subject, label, email: null });
+        return { kind: "ask_link", label, email: shownAddress(profile) };
+      }
 
       // Read now, so a sign-in the budget would refuse never spends the provider's code.
       enforce(await budgetSpent(limits, limitKey.signinOk(ip), SIGNIN_OK), "signin:ok", req.log);
@@ -101,10 +112,17 @@ export async function registerSsoRoutes(app: FastifyInstance, deps: AuthDeps): P
         return reply.code(204).send();
       }
       const question = await readQuestion(pool, token);
-      // One asked before the owner changed the provider names a person of the old one. The row's own kind says what an
-      // answer may do, never the body, or a stolen session could link its thief with no password asked.
-      if (question === null || question.who.issuer !== settings.issuer || question.trip.kind !== "sign_in") throw expired();
-      return accounts.make(req, reply, token, question.who, body);
+      // One asked before the owner changed the provider names a person of the old one.
+      if (question === null || question.who.issuer !== settings.issuer) throw expired();
+      const { trip, who } = question;
+      // The row's own kind says what an answer may do, never the body, or a stolen session could link its thief with no
+      // password asked.
+      if (trip.kind === "link" && body.answer === "link") {
+        await links.link(req, token, trip, who);
+        return { kind: "link" };
+      }
+      if (trip.kind === "sign_in" && body.answer === "new") return accounts.make(req, reply, token, who, body);
+      throw expired();
     });
   });
 }

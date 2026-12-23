@@ -14,8 +14,9 @@ import { mailSafeName, type Role } from "#shared/campaigns.ts";
  * (docs/design/m2-campaigns.md, section 6): a plain-text mail client turns
  * anything shaped like a URL into a link, so a name could otherwise become
  * one. Beside those names, the only values that reach an email are the
- * origin, a token, which is checked to be one, and the campaign invite's
- * role and days, which come from the server's own lists.
+ * origin, a token, which is checked to be one, the sign-in provider's name
+ * from the settings, and the campaign invite's role and days, which come
+ * from the server's own lists.
  *
  * Each link sits on a line of its own, so a mail client that links URLs
  * never takes the punctuation after it into the link.
@@ -49,13 +50,14 @@ export function signupEmail(origin: string, token: string): EmailText {
   };
 }
 
-export function accountExistsEmail(origin: string, resetToken: string): EmailText {
+/** `unlinks` is the sign-in provider's name when the account is linked there, since the reset ends that (docs/design/sso.md, section 3.2). */
+export function accountExistsEmail(origin: string, resetToken: string, unlinks: string | null = null): EmailText {
   return {
     subject: "You already have a Raccoon Hoard account",
     text: body(origin, [
       `Someone asked to sign up at ${hostOf(origin)} with this address, which already has an account. Sign in:`,
       link(origin, "/signin"),
-      "Forgot your password? This link sets a new one within 30 minutes:",
+      unlinks === null ? "Forgot your password? This link sets a new one within 30 minutes:" : `Forgot your password, or never set one? This link sets one within 30 minutes, and unlinks ${unlinks}:`,
       link(origin, "/reset", { name: "token", token: resetToken }),
       "If it wasn't you, ignore this email. Your account is unchanged.",
     ]),
@@ -116,6 +118,21 @@ export function passwordResetEmail(origin: string): EmailText {
   return {
     subject: "Your Raccoon Hoard password was reset",
     text: body(origin, ["Every device was signed out. If this wasn't you, reset it again:", link(origin, "/forgot")]),
+  };
+}
+
+/** The account's name at the provider stays out: whoever linked it chose that text, and an email must not carry a link of theirs. */
+export function ssoLinkedEmail(origin: string, provider: string): EmailText {
+  return {
+    subject: "Your Raccoon Hoard account has a new way to sign in",
+    text: body(origin, [`It was linked to ${provider}, which can now open it. If this wasn't you, reset your password, which also unlinks ${provider}:`, link(origin, "/forgot")]),
+  };
+}
+
+export function ssoUnlinkedEmail(origin: string, provider: string): EmailText {
+  return {
+    subject: "Your Raccoon Hoard account lost a way to sign in",
+    text: body(origin, [`Signing in with ${provider} no longer opens it, and every other device was signed out. If this wasn't you, reset your password:`, link(origin, "/forgot")]),
   };
 }
 

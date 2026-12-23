@@ -8,7 +8,7 @@
  */
 
 /** The security notices, which go to an account's own address after a change it should know of. The one list of them, which every check and test reads. */
-export const NOTICE_KINDS = ["password_changed", "password_reset", "email_changed"] as const;
+export const NOTICE_KINDS = ["password_changed", "password_reset", "email_changed", "sso_linked", "sso_unlinked"] as const;
 export type NoticeKind = (typeof NOTICE_KINDS)[number];
 
 export type MailKind = "signup" | "account_exists" | "reset" | "confirm" | "email_change" | "address_taken" | "campaign_invite" | NoticeKind;
@@ -61,7 +61,7 @@ export const NOTICE_PLACES = 25;
 
 /**
  * How many security notices of one kind for one account may wait at once,
- * so 3 in all. A member can cause their own notices at will, a password
+ * so 5 in all. A member can cause their own notices at will, a password
  * change each, so without a cap one account could fill the notices'
  * places while the relay stalls. The cap is per kind (SEC-17) because
  * whoever has taken an account can change its password at will, and a cap
@@ -252,4 +252,6 @@ export const KIND_RULES: Record<MailKind, KindRule> = {
   password_changed: { lane: always("protected"), charges: notice("password_changed"), recheck: "exists" },
   password_reset: { lane: always("protected"), charges: notice("password_reset"), recheck: "exists" },
   email_changed: { lane: always("protected"), charges: notice("email_changed"), recheck: "exists" },
+  sso_linked: { lane: always("protected"), charges: notice("sso_linked"), recheck: "exists" },
+  sso_unlinked: { lane: always("protected"), charges: notice("sso_unlinked"), recheck: "exists" },
 };

@@ -133,8 +133,6 @@ export function ssoAccounts(deps: AuthDeps) {
         if (!(await useQuestion(tx, question))) throw new HttpError(400, "sso_expired");
         if (from.kind === "signup" && !(await spendInviteUse(tx, from.inviteId))) throw new HttpError(410, "invite_gone");
         const id = await createAccount(tx, { email, displayName: body.displayName, passwordHash: null, confirmed: true });
-        // Another address of the same person's, in another tab, does not wait on this one's lock, so the key decides.
-        if (!(await linkIdentity(tx, who, id))) throw new LinkChanged();
         let joined = null;
         if (from.kind === "campaign") {
           await setScope(tx, { account: id });
@@ -146,6 +144,9 @@ export function ssoAccounts(deps: AuthDeps) {
         const account = await readAccount(tx, id, deps.email);
         // Both were written in this transaction, under its own locks.
         if (!session || !account) throw new Error("a new account was not there in its own transaction");
+        // Another address of the same person's, in another tab, does not wait on this one's lock, so the key decides.
+        // It comes last, after every account's lock, as it does for a link (./ssoLinks.ts), so neither waits for the other.
+        if (!(await linkIdentity(tx, who, id))) throw new LinkChanged();
         return { session, account, joined };
       });
       sessions.setCookie(reply, made.session.token);

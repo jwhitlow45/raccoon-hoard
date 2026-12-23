@@ -5,9 +5,9 @@ import type { Queryable } from "../auth/tx.ts";
 
 /** Accounts (docs/design/m1-accounts.md, section 1). */
 
-type AccountRow = { id: string; email: string; display_name: string; email_confirmed_at: Date | null };
+type AccountRow = { id: string; email: string; display_name: string; email_confirmed_at: Date | null; has_password: boolean };
 
-const ACCOUNT_COLUMNS = "id, email, display_name, email_confirmed_at";
+const ACCOUNT_COLUMNS = "id, email, display_name, email_confirmed_at, password_hash is not null as has_password";
 
 /**
  * An account as its own sessions see it. `email` is whether the server
@@ -15,7 +15,7 @@ const ACCOUNT_COLUMNS = "id, email, display_name, email_confirmed_at";
  * nothing either way, even for an address confirmed while it had SMTP.
  */
 function accountOf(row: AccountRow, email: boolean): Account {
-  return { id: row.id, email: row.email, displayName: row.display_name, emailConfirmed: email ? row.email_confirmed_at !== null : null };
+  return { id: row.id, email: row.email, displayName: row.display_name, emailConfirmed: email ? row.email_confirmed_at !== null : null, hasPassword: row.has_password };
 }
 
 /** The account with this ID, as its own sessions see it on a server with or without email, or null when there is none. */
