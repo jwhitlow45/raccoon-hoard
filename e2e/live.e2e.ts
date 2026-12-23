@@ -495,10 +495,11 @@ describe("Reload's question and the reload itself", () => {
 
   test("an invite still on its way when Reload is pressed is waited for, and one that never answers asks", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
-    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
     const stand = standIn(() => ({ welcome: true }));
-    const invites = `${server.origin}/api/campaigns/${campaign.id}/invites`;
     for (const late of ["slow", "never"] as const) {
+      // A campaign of its own each time, so Day one still offers its first invite.
+      const campaign = await newCampaign(server, dm, `Lanterns of Vel ${late}`);
+      const invites = `${server.origin}/api/campaigns/${campaign.id}/invites`;
       const { context, page } = await open(PHONE, dm, stand.route);
       try {
         const before = stand.hellos();
