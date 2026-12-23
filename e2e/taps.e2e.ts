@@ -214,6 +214,33 @@ describe("a page", () => {
       }
     });
   }
+
+  test("a tap where Reveal… the real name stood, just after Remove alias opened its step there, shows no one the real name, on a phone", async () => {
+    const w = await table();
+    const made = await newPage(w.dm, w.id, "person", "Mira Vell");
+    await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${made.id}/properties`, { alias: "The Harbormaster" });
+    await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${made.id}/audience`, { audience: "party" });
+    const { context, page, asked } = await open(PHONE, `/c/${w.id}/pages/${made.id}`, w.dm);
+    try {
+      const remove = page.getByRole("button", { name: "Remove alias", exact: true });
+      await remove.waitFor();
+      await page.getByText(/any text to edit it/).waitFor();
+      const first = await spotOf(remove);
+      const second = await spotOf(page.getByRole("button", { name: "Reveal… the real name", exact: true }));
+      assert.deepEqual(await spotOf(remove), first, "both are in view at once");
+      await holdClock(page);
+      await pressSpot(page, PHONE, first);
+      await page.getByRole("group", { name: "Remove alias" }).waitFor();
+      await pressSpot(page, PHONE, second);
+      await sleep(300);
+      assert.deepEqual(asked, []);
+      assert.equal(await page.getByRole("dialog").count(), 0);
+      const { rows } = await db.query<{ n: number }>("select count(*)::int as n from page_true_values where page_id = $1 and part = 'title'", [made.id]);
+      assert.equal(rows[0]!.n, 1, "the alias stands");
+    } finally {
+      await context.close();
+    }
+  });
 });
 
 test("no page logged an error or a warning", () => {

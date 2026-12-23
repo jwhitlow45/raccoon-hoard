@@ -13,6 +13,7 @@ import { valueWords } from "../lib/valueWords.ts";
 import { Button } from "./Button.tsx";
 import { fieldStyle, selectStyle } from "./Field.tsx";
 import { PagesField } from "./PagesField.tsx";
+import { usePressGuard } from "./rowsInPlace.ts";
 
 /*
  * A DM's alias and values only the DMs see (docs/design/m4-audiences.md,
@@ -71,8 +72,10 @@ const noState = (): TrueValuesState | null => null;
 export function AliasControl({ page, values, state }: { page: Page; values: TrueValues; state: TrueValuesState }) {
   const alias = page.values?.alias ?? null;
   const [open, setOpen] = useState<"set" | "remove" | null>(null);
-  const [typed, setTyped] = useState("");
   const error = state.error?.part === TITLE_PART ? state.error.words : null;
+  // Remove's step puts its own **Remove alias**, which shows players the real name, where **Reveal…** stood below.
+  const guard = usePressGuard([open ?? "", error ?? ""]);
+  const [typed, setTyped] = useState("");
   const valid = pageTitleProblem(typed.trim()) === null;
   const close = () => {
     setOpen(null);
@@ -114,7 +117,7 @@ export function AliasControl({ page, values, state }: { page: Page; values: True
     );
   }
   return (
-    <div style={column}>
+    <div {...guard} style={column}>
       <p style={line}>{valueWords.playersSee(alias)}</p>
       {open === "remove" ? (
         <div role="group" aria-label={valueWords.removeAlias} style={column}>
