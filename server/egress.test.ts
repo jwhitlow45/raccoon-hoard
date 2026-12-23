@@ -10,10 +10,12 @@ import type { LookupAddress } from "node:dns";
 import fc from "fast-check";
 import { request } from "undici";
 import { runSettings } from "#core/testing/property.ts";
-import { isSmtpHost } from "./config.ts";
 import { answeredAddresses, checkedWay, createEgress, DNS_ANSWER_MAX_BYTES, guardedLookup, guardedWay, inReservedRange, isPublicAddress, lookupPublic, LookupRefused, RESERVED_IPV4, RESERVED_IPV6, tunnelHop } from "./egress.ts";
 import { MAPPED_SAMPLES, NUMERIC_SPELLINGS, PUBLIC_SAMPLES, RESERVED_SAMPLES } from "./fixtures/addresses.ts";
 import { startEgressStub, type EgressStub } from "./fixtures/egressStub.ts";
+import { BAD_ADDRESSES, BAD_HOSTS_LISTS, BAD_ISSUERS, GOOD_ADDRESSES, GOOD_HOSTS_LISTS, GOOD_ISSUERS } from "./fixtures/oidcSettings.ts";
+import { isHostName } from "./hostName.ts";
+import { OidcEnv } from "./sso/settings.ts";
 
 /**
  * The ways out: the strict dispatcher, the public way's lookup by DNS over
@@ -394,12 +396,13 @@ function squidLines(): string[] {
 }
 
 describe("squid's ports", () => {
-  test("refuse a name and a closed list on the public port before any other rule, allow SMTP_HOST on 465 and 587 only after the reserved-range denies and before the 443-only line, and the strict hosts and the public port after the plain http deny", () => {
+  test("refuse a name and a closed list on the public port before any other rule, let only the provider's one name at its one address past the reserved-range denies, allow SMTP_HOST on 465 and 587 after them and before the 443-only line, and the strict hosts and the public port after the plain http deny", () => {
     const lines = squidLines();
     const access = lines.filter((l) => l.startsWith("http_access "));
     assert.deepEqual(access, [
       "http_access deny public_port !public_literal",
       "http_access deny public_port !public_on",
+      "http_access allow strict_port CONNECT oidc_host oidc_address SSL_ports",
       "http_access deny to_private",
       "http_access deny to_private6",
       "http_access allow strict_port CONNECT smtp_host smtp_ports",
@@ -412,14 +415,17 @@ describe("squid's ports", () => {
     assert.ok(lines.includes('acl smtp_host dstdomain -n "/run/hoard-egress/smtp-host"'));
     assert.ok(lines.includes("acl smtp_ports port 465 587"));
     assert.ok(lines.includes('acl strict_hosts dstdomain -n "/run/hoard-egress/strict-hosts"'));
+    assert.ok(lines.includes('acl oidc_host dstdomain -n "/run/hoard-egress/oidc-host"'));
+    assert.ok(lines.includes('acl oidc_address dst "/run/hoard-egress/oidc-address"'));
+    assert.ok(lines.includes("hosts_file /run/hoard-egress/hosts"));
     assert.ok(lines.includes('acl public_on src "/run/hoard-egress/public-clients"'));
   });
 
   test("take every name from the entrypoint's files, matching names only, so no host is written into the config itself, and the public port's one pattern is an IPv4 literal's", () => {
     const domainAcls = squidLines().filter((l) => /^acl \S+ (dstdomain|dstdom_regex)\b/.test(l));
-    assert.equal(domainAcls.length, 3);
+    assert.equal(domainAcls.length, 4);
     const names = domainAcls.filter((l) => !l.startsWith("acl public_literal "));
-    assert.equal(names.length, 2);
+    assert.equal(names.length, 3);
     for (const acl of names) assert.match(acl, /^acl \S+ dstdomain -n "\/run\/hoard-egress\/[a-z-]+"$/, acl);
     const literal = domainAcls.find((l) => l.startsWith("acl public_literal "));
     assert.ok(literal);
@@ -443,13 +449,13 @@ describe("the egress service", () => {
     assert.ok(egress.includes("      - /run:mode=1777,size=8m\n"), "the lists' tmpfs");
   });
 
-  test("gets SMTP_HOST, TURNSTILE_SITE_KEY, PWNED_PASSWORDS and IMAGE_FETCH, the same values the app gets, and no secret", () => {
+  test("gets SMTP_HOST, TURNSTILE_SITE_KEY, PWNED_PASSWORDS, IMAGE_FETCH and the provider's three, the same values the app gets, and no secret", () => {
     const env = egress.slice(egress.indexOf("    environment:\n"), egress.indexOf("    restart:"));
     assert.deepEqual(
       env.split("\n").filter((l) => l.startsWith("      - ")),
-      ["      - SMTP_HOST=${SMTP_HOST:-}", "      - TURNSTILE_SITE_KEY=${TURNSTILE_SITE_KEY:-}", "      - PWNED_PASSWORDS=${PWNED_PASSWORDS:-}", "      - IMAGE_FETCH=${IMAGE_FETCH:-}"],
+      ["SMTP_HOST", "TURNSTILE_SITE_KEY", "PWNED_PASSWORDS", "IMAGE_FETCH", "OIDC_ISSUER", "OIDC_HOSTS", "OIDC_ADDRESS"].map((name) => `      - ${name}=\${${name}:-}`),
     );
-    for (const name of ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM", "TURNSTILE_SITE_KEY", "TURNSTILE_SECRET", "PWNED_PASSWORDS", "IMAGE_FETCH"]) assert.ok(hoard.includes(`      - ${name}=\${${name}:-}\n`), name);
+    for (const name of ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM", "TURNSTILE_SITE_KEY", "TURNSTILE_SECRET", "PWNED_PASSWORDS", "IMAGE_FETCH", ...Object.keys(OidcEnv)]) assert.ok(hoard.includes(`      - ${name}=\${${name}:-}\n`), name);
     assert.ok(hoard.includes("      - EGRESS_PUBLIC_PROXY=http://egress:3129\n"), "the app reaches the public port");
     assert.ok(!hoard.includes("DEV_MAIL_DIR"), "production refuses it");
   });
@@ -462,7 +468,7 @@ function runEntrypoint(env: Record<string, string>, args = ["-f", "/etc/squid/sq
     encoding: "utf8",
   });
   const list = (name: string) => (existsSync(path.join(work, "run", name)) ? readFileSync(path.join(work, "run", name), "utf8") : null);
-  const result = { status: run.status, stderr: run.stderr, smtpHost: list("smtp-host"), strictHosts: list("strict-hosts"), publicClients: list("public-clients"), exec: existsSync(execLog) ? readFileSync(execLog, "utf8") : null };
+  const result = { status: run.status, stderr: run.stderr, smtpHost: list("smtp-host"), strictHosts: list("strict-hosts"), publicClients: list("public-clients"), oidcHost: list("oidc-host"), oidcAddress: list("oidc-address"), hosts: list("hosts"), exec: existsSync(execLog) ? readFileSync(execLog, "utf8") : null };
   rmSync(path.join(work, "run"), { recursive: true, force: true });
   rmSync(execLog, { force: true });
   return result;
@@ -565,6 +571,51 @@ describe("docker/egress-entrypoint.sh", () => {
     }
   });
 
+  test("allows the sign-in provider's hosts on the strict port, each once, and none without OIDC_ISSUER, when the other two wait unread as in the app", () => {
+    for (const [issuer, host] of GOOD_ISSUERS) {
+      const out = runEntrypoint({ OIDC_ISSUER: issuer, IMAGE_FETCH: "0" });
+      assert.equal(out.status, 0, out.stderr);
+      assert.equal(out.strictHosts, `${host}\n`, issuer);
+      assert.deepEqual([out.oidcHost, out.oidcAddress], ["", ""], "no name passes the refusal of private addresses");
+      assert.ok(out.hosts === readFileSync("/etc/hosts", "utf8"), "the container's own hosts file");
+    }
+    for (const [text, hosts] of GOOD_HOSTS_LISTS) {
+      const out = runEntrypoint({ OIDC_ISSUER: "https://auth.example.com", OIDC_HOSTS: text, IMAGE_FETCH: "0" });
+      assert.equal(out.status, 0, out.stderr);
+      assert.equal(out.strictHosts, ["auth.example.com", ...hosts, ""].join("\n"), JSON.stringify(text));
+    }
+    const twice = runEntrypoint({ OIDC_ISSUER: "https://auth.example.com", OIDC_HOSTS: "auth.example.com,api.pwnedpasswords.com", PWNED_PASSWORDS: "1" });
+    assert.equal(twice.strictHosts, "api.pwnedpasswords.com\ncloudflare-dns.com\nauth.example.com\n");
+    const off = runEntrypoint({ OIDC_HOSTS: "*", OIDC_ADDRESS: "93.184.215.14", IMAGE_FETCH: "0" });
+    assert.equal(off.status, 0, off.stderr);
+    assert.deepEqual([off.strictHosts, off.oidcHost, off.oidcAddress], ["", "", ""]);
+  });
+
+  test("OIDC_ADDRESS lets the issuer's host alone past the refusal of private addresses, at that address, which squid reads from the hosts file", () => {
+    for (const address of GOOD_ADDRESSES) {
+      const out = runEntrypoint({ OIDC_ISSUER: "https://auth.example.com/realms/table", OIDC_HOSTS: "keys.example.com", OIDC_ADDRESS: address, IMAGE_FETCH: "0" });
+      assert.equal(out.status, 0, out.stderr);
+      assert.deepEqual([out.oidcHost, out.oidcAddress], ["auth.example.com\n", `${address}\n`]);
+      assert.equal(out.strictHosts, "auth.example.com\nkeys.example.com\n");
+      assert.ok(out.hosts === `${readFileSync("/etc/hosts", "utf8")}${address} auth.example.com\n`, "the container's own hosts file, then the provider");
+    }
+  });
+
+  test("refuses each provider setting the app refuses, before writing anything", () => {
+    const good = { OIDC_ISSUER: "https://auth.example.com" };
+    const refused: Array<[string, Record<string, string>]> = [
+      ...BAD_ISSUERS.map((OIDC_ISSUER): [string, Record<string, string>] => ["OIDC_ISSUER", { OIDC_ISSUER }]),
+      ...BAD_HOSTS_LISTS.map((OIDC_HOSTS): [string, Record<string, string>] => ["OIDC_HOSTS", { ...good, OIDC_HOSTS }]),
+      ...BAD_ADDRESSES.map((OIDC_ADDRESS): [string, Record<string, string>] => ["OIDC_ADDRESS", { ...good, OIDC_ADDRESS }]),
+    ];
+    for (const [setting, env] of refused) {
+      const out = runEntrypoint(env);
+      assert.equal(out.status, 2, JSON.stringify(env));
+      assert.match(out.stderr, new RegExp(`^egress: ${setting} must be [^\n]+\n$`), JSON.stringify(env));
+      assert.deepEqual([out.strictHosts, out.oidcHost, out.oidcAddress, out.hosts, out.exec], [null, null, null, null, null], JSON.stringify(env));
+    }
+  });
+
   test("refuses to run without squid's arguments, which compose passes as the command", () => {
     const out = runEntrypoint({ SMTP_HOST: "smtp.example.com" }, []);
     assert.equal(out.status, 2);
@@ -587,7 +638,7 @@ describe("docker/egress-entrypoint.sh", () => {
         // An environment variable cannot hold NUL, and an empty one means unset on both sides.
         fc.pre(value !== "" && !value.includes("\0"));
         const out = runEntrypoint({ SMTP_HOST: value });
-        assert.equal(out.status === 0, isSmtpHost(value), `${JSON.stringify(value)}: ${out.stderr}`);
+        assert.equal(out.status === 0, isHostName(value), `${JSON.stringify(value)}: ${out.stderr}`);
         if (out.status === 0) assert.equal(out.smtpHost, `${value}\n`);
       }),
       { seed, numRuns: runs ?? 300 },

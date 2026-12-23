@@ -10,13 +10,16 @@ import { promisify } from "node:util";
 import fc from "fast-check";
 import nodemailer from "nodemailer";
 import { request } from "undici";
-import { loadConfig, isSmtpHost } from "./config.ts";
+import { loadConfig } from "./config.ts";
 import { lookupPublic, LookupRefused, proxyAgent, tunnelHop } from "./egress.ts";
 import { NUMERIC_SPELLINGS, RESERVED_SAMPLES } from "./fixtures/addresses.ts";
 import { startEgressStub, type EgressStub } from "./fixtures/egressStub.ts";
 import { makeCertificate, startSmtpStub, type Certificate, type SmtpStub } from "./fixtures/smtpStub.ts";
+import { BAD_ADDRESSES, BAD_HOSTS_LISTS, BAD_ISSUERS, GOOD_ADDRESSES, GOOD_HOSTS_LISTS, GOOD_ISSUERS } from "./fixtures/oidcSettings.ts";
+import { isHostName } from "./hostName.ts";
 import { testEmail } from "./mail/texts.ts";
 import { messageOf, smtpOptions } from "./mail/transport.ts";
+import { providerWay } from "./sso/providerWay.ts";
 
 /**
  * docker/squid.conf and docker/egress-entrypoint.sh in the squid image that
@@ -40,6 +43,10 @@ import { messageOf, smtpOptions } from "./mail/transport.ts";
  * two private-address denies, with the app's own lookup and checked tunnel
  * against a stand-in for Cloudflare's resolver and an image host
  * (server/fixtures/egressStub.ts) behind the relay.
+ *
+ * A sign-in provider at a private address (docs/design/sso.md, section 6)
+ * runs the real file: OIDC_ADDRESS is what lets its one name through, and
+ * the relay's own address stands for it.
  *
  * Needs Docker. Containers are named HOARD_DOCKER_PREFIX (default
  * `hoard-itest`) and a random suffix, use the default bridge, and are
@@ -214,6 +221,25 @@ after(async () => {
   if (scratch) rmSync(scratch, { recursive: true, force: true });
 });
 
+/** Whether the entrypoint accepts each value of a setting, run by the image's own sh in one container. */
+async function verdictsOf(values: Array<[setting: string, value: string]>, env: Record<string, string> = {}): Promise<boolean[]> {
+  // Each line is a setting and its value in base64, and the trailing x keeps a newline at the value's end through $(...).
+  const driver = `
+    mkdir -p /tmp/fake && printf '#!/bin/sh\\nexit 0\\n' > /tmp/fake/entrypoint.sh && chmod +x /tmp/fake/entrypoint.sh
+    while IFS=' ' read -r setting line; do
+      value=$(printf '%s' "$line" | base64 -d; printf x); value=\${value%x}
+      if env "$setting=$value" HOARD_EGRESS_DIR=/tmp/lists PATH="/tmp/fake:$PATH" sh /etc/squid/egress-entrypoint.sh -NYC >/dev/null 2>&1; then echo ok; else echo no; fi
+    done`;
+  const input = values.map(([setting, value]) => `${setting} ${Buffer.from(value).toString("base64")}\n`).join("");
+  const out = await docker(
+    ["run", "--rm", "-i", "--read-only", "--tmpfs", "/tmp:mode=1777,exec", ...Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]), "-v", `${path.join(ROOT, "docker/egress-entrypoint.sh")}:/etc/squid/egress-entrypoint.sh:ro`, "--entrypoint", "/bin/sh", IMAGE, "-c", driver],
+    input,
+  );
+  const verdicts = out.trim().split("\n");
+  assert.equal(verdicts.length, values.length);
+  return verdicts.map((verdict) => verdict === "ok");
+}
+
 describe("the pinned squid image", () => {
   test("its entrypoint is the one the script runs by name, and its command is the one compose passes", async () => {
     const config = JSON.parse(await docker(["image", "inspect", IMAGE, "--format", "{{json .Config}}"])) as { Entrypoint: string[]; Cmd: string[] };
@@ -245,21 +271,21 @@ describe("the pinned squid image", () => {
       `${"a".repeat(64)}.example.com`,
       ...fc.sample(fc.stringMatching(/^[a-z0-9.\- _]{1,20}$/), { seed: 20261129, numRuns: 120 }),
     ];
-    // One container for every host. Each line is a host in base64, and the trailing x keeps a newline at its end through $(...).
-    const driver = `
-      mkdir -p /tmp/fake && printf '#!/bin/sh\\nexit 0\\n' > /tmp/fake/entrypoint.sh && chmod +x /tmp/fake/entrypoint.sh
-      while IFS= read -r line; do
-        host=$(printf '%s' "$line" | base64 -d; printf x); host=\${host%x}
-        if SMTP_HOST="$host" HOARD_EGRESS_DIR=/tmp/lists PATH="/tmp/fake:$PATH" sh /etc/squid/egress-entrypoint.sh -NYC >/dev/null 2>&1; then echo ok; else echo no; fi
-      done`;
-    const input = `${hosts.map((h) => Buffer.from(h).toString("base64")).join("\n")}\n`;
-    const out = await docker(
-      ["run", "--rm", "-i", "--read-only", "--tmpfs", "/tmp:mode=1777,exec", "-v", `${path.join(ROOT, "docker/egress-entrypoint.sh")}:/etc/squid/egress-entrypoint.sh:ro`, "--entrypoint", "/bin/sh", IMAGE, "-c", driver],
-      input,
-    );
-    const verdicts = out.trim().split("\n");
-    assert.equal(verdicts.length, hosts.length);
-    hosts.forEach((host, i) => assert.equal(verdicts[i] === "ok", host !== "" && isSmtpHost(host), JSON.stringify(host)));
+    const verdicts = await verdictsOf(hosts.map((host) => ["SMTP_HOST", host]));
+    hosts.forEach((host, i) => assert.equal(verdicts[i], host !== "" && isHostName(host), JSON.stringify(host)));
+  });
+
+  test("its dash judges the provider's settings as the app does", async () => {
+    const cases: Array<["OIDC_ISSUER" | "OIDC_HOSTS" | "OIDC_ADDRESS", string, boolean]> = [
+      ...GOOD_ISSUERS.map(([text]): ["OIDC_ISSUER", string, boolean] => ["OIDC_ISSUER", text, true]),
+      ...BAD_ISSUERS.map((text): ["OIDC_ISSUER", string, boolean] => ["OIDC_ISSUER", text, false]),
+      ...GOOD_HOSTS_LISTS.map(([text]): ["OIDC_HOSTS", string, boolean] => ["OIDC_HOSTS", text, true]),
+      ...BAD_HOSTS_LISTS.map((text): ["OIDC_HOSTS", string, boolean] => ["OIDC_HOSTS", text, false]),
+      ...GOOD_ADDRESSES.map((text): ["OIDC_ADDRESS", string, boolean] => ["OIDC_ADDRESS", text, true]),
+      ...BAD_ADDRESSES.map((text): ["OIDC_ADDRESS", string, boolean] => ["OIDC_ADDRESS", text, false]),
+    ];
+    const verdicts = await verdictsOf(cases.map(([setting, text]) => [setting, text]), { OIDC_ISSUER: "https://auth.example.com" });
+    cases.forEach(([setting, text, good], i) => assert.equal(verdicts[i], good, `${setting} ${JSON.stringify(text)}`));
   });
 });
 
@@ -428,5 +454,69 @@ describe("squid's public port", () => {
     }
     // With IMAGE_FETCH=0 the public port refuses every CONNECT, the literal it would otherwise tunnel included.
     for (const target of [`${tlsRelay}:443`, "1.1.1.1:443", "pictures.example.com:443"]) assert.match(await connect(off.public, target), /^HTTP\/1\.1 403 /, target);
+  });
+});
+
+describe("the way to a sign-in provider", () => {
+  const ISSUER = "https://auth.example.com/realms/table";
+  let egressStub: EgressStub;
+  let relay: string;
+
+  before(async () => {
+    egressStub = await startEgressStub({ host: await stubAddress() });
+    relay = await relayTo(egressStub.tlsPort);
+  });
+
+  after(async () => {
+    await egressStub?.close();
+  });
+
+  test("with the real squid.conf, OIDC_ADDRESS lets a tunnel through to the issuer's host at that private address on 443, and to nothing else there", async () => {
+    // keys.example.com is one of the provider's other hosts, at the same address, which the exception leaves out.
+    const squid = await startSquid(withLookupsLogged(), null, {
+      env: { OIDC_ISSUER: ISSUER, OIDC_HOSTS: "keys.example.com", OIDC_ADDRESS: relay, IMAGE_FETCH: "0" },
+      hosts: { "keys.example.com": relay, "elsewhere.example.com": relay },
+    });
+    const before = await lookedUp(squid);
+    const answer = Buffer.from('{"issuer":"x"}');
+    const url = egressStub.picture("auth.example.com", "/realms/table/.well-known/openid-configuration", answer, "application/json");
+    const strict = proxyAgent(`http://127.0.0.1:${squid.strict}`, 10_000, { ca: egressStub.ca });
+    try {
+      const { fetch } = providerWay({ issuer: ISSUER, hosts: ["auth.example.com", "keys.example.com"] }, strict);
+      assert.deepEqual(await fetch(url, { method: "GET", headers: {} }), { status: 200, text: answer.toString() });
+      assert.equal(egressStub.servernames.at(-1), "auth.example.com");
+      await assert.rejects(fetch("https://keys.example.com/jwks", { method: "GET", headers: {} }));
+    } finally {
+      await strict.close();
+    }
+    for (const target of ["keys.example.com:443", "elsewhere.example.com:443", `${relay}:443`, "auth.example.com:80", "auth.example.com:587", "auth.example.com:8443", "sub.auth.example.com:443"]) {
+      assert.match(await connect(squid.strict, target), /^HTTP\/1\.1 403 /, target);
+    }
+    for (const target of ["auth.example.com:443", `${relay}:443`]) assert.match(await connect(squid.public, target), /^HTTP\/1\.1 403 /, `the public port, ${target}`);
+    assert.deepEqual((await lookedUp(squid)).slice(before.length).filter((line) => line.includes("auth.example.com") && line.includes("idns")), [], "no resolver was asked for the issuer's name");
+  });
+
+  test("an issuer's name that leads to another private address than OIDC_ADDRESS gives, or to any without it, is refused", async () => {
+    const elsewhere = relay.replace(/\d+$/, (last) => String((Number(last) % 250) + 1));
+    for (const env of [{ OIDC_ADDRESS: elsewhere }, {}] as Array<Record<string, string>>) {
+      const squid = await startSquid(path.join(ROOT, "docker/squid.conf"), null, { env: { OIDC_ISSUER: ISSUER, ...env }, hosts: { "auth.example.com": relay } });
+      const status = await connect(squid.strict, "auth.example.com:443");
+      if (env.OIDC_ADDRESS === undefined) assert.match(status, /^HTTP\/1\.1 403 /);
+      else assert.doesNotMatch(status, /^HTTP\/1\.1 200 /);
+      await docker(["rm", "-f", squid.name]);
+    }
+  });
+
+  test("without OIDC_ADDRESS the provider's hosts stand beside the other strict names, on 443 alone", async () => {
+    const squid = await startSquid(withoutPrivateDenies(), null, {
+      env: { OIDC_ISSUER: ISSUER, OIDC_HOSTS: "keys.example.com", IMAGE_FETCH: "0" },
+      hosts: { "auth.example.com": relay, "keys.example.com": relay, "elsewhere.example.com": relay },
+    });
+    for (const host of ["auth.example.com", "keys.example.com"]) {
+      assert.match(await connect(squid.strict, `${host}:443`), /^HTTP\/1\.1 200 /, host);
+      for (const port of [80, 587, 8443]) assert.match(await connect(squid.strict, `${host}:${port}`), /^HTTP\/1\.1 403 /, `${host}:${port}`);
+      assert.match(await connect(squid.public, `${host}:443`), /^HTTP\/1\.1 403 /, "the public port");
+    }
+    assert.match(await connect(squid.strict, "elsewhere.example.com:443"), /^HTTP\/1\.1 403 /);
   });
 });

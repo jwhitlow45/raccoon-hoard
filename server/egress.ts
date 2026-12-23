@@ -371,7 +371,7 @@ export function untilAborted<T>(pending: Promise<T>, signal: AbortSignal, discar
 }
 
 /** Lets go of an answer whose body is not wanted, dropping the abort error a destroyed undici body emits. */
-function drop(res: Dispatcher.ResponseData): void {
+export function drop(res: Dispatcher.ResponseData): void {
   res.body.on("error", () => undefined);
   res.body.destroy();
 }

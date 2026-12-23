@@ -13,9 +13,9 @@ import path from "node:path";
  * TLS server behind them that answers both the lookups by DNS over HTTPS
  * and the pictures.
  *
- * - The strict proxy tunnels `cloudflare-dns.com:443` alone, as squid's
- *   strict port does while fetch by address is on, and answers 403 to
- *   anything else.
+ * - The strict proxy tunnels port 443 of the names in `strictHosts`, at
+ *   first `cloudflare-dns.com` alone, as squid's strict port does while
+ *   fetch by address is on, and answers 403 to anything else.
  * - The public proxy tunnels a CONNECT to an IPv4 literal on 443, as
  *   squid's public port does, to the same TLS server whatever the address,
  *   and answers 403 to a name, so a test sees which address the app
@@ -49,6 +49,8 @@ export type EgressStub = {
   dns: Map<string, DnsAnswer>;
   /** The answers to requests for pictures, by `host` and path, as `pictures.example.com/a.png`. Any other answers 404. */
   pictures: Map<string, PictureAnswer>;
+  /** The names the strict proxy tunnels to. A test adds a sign-in provider's. */
+  strictHosts: Set<string>;
   /** Addresses the public proxy refuses, as squid's reserved lists would. */
   refused: Set<string>;
   /** Each tunnel the proxies made or refused, as `strict` or `public` with the CONNECT's target and the answer's status. */
@@ -87,6 +89,7 @@ export async function startEgressStub(opts: { host?: string } = {}): Promise<Egr
   const made = certificate();
   const dns = new Map<string, DnsAnswer>();
   const pictures = new Map<string, PictureAnswer>();
+  const strictHosts = new Set(["cloudflare-dns.com"]);
   const refused = new Set<string>();
   const tunnels: EgressStub["tunnels"] = [];
   const lookups: EgressStub["lookups"] = [];
@@ -166,7 +169,7 @@ export async function startEgressStub(opts: { host?: string } = {}): Promise<Egr
     return listener;
   }
 
-  const strict = await proxy("strict", (target) => target === "cloudflare-dns.com:443");
+  const strict = await proxy("strict", (target) => target.endsWith(":443") && strictHosts.has(target.slice(0, -4)));
   const pub = await proxy("public", (target) => {
     const [address, port] = target.split(":");
     return port === "443" && address !== undefined && DOTTED.test(address) && !refused.has(address);
@@ -181,6 +184,7 @@ export async function startEgressStub(opts: { host?: string } = {}): Promise<Egr
     tlsPort,
     dns,
     pictures,
+    strictHosts,
     refused,
     tunnels,
     lookups,
