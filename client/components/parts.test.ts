@@ -278,6 +278,24 @@ describe("Button", () => {
     }
   });
 
+  test("two quick taps send one request, whoever forgets to check, and the second one doesn't send its form either", () => {
+    let [sent, stopped, busy] = [0, 0, false];
+    for (const part of [Button, ShowMore]) {
+      [sent, stopped, busy] = [0, 0, false];
+      const tap = () => {
+        const send = () => {
+          sent++;
+          busy = true;
+        };
+        const drawn = (part === Button ? Button({ "aria-busy": busy || undefined, onClick: send }) : ShowMore({ busy, onClick: send })) as { props: { onClick: (e: unknown) => void } };
+        drawn.props.onClick({ preventDefault: () => stopped++ });
+      };
+      tap();
+      tap();
+      assert.deepEqual([sent, stopped], [1, 1], part.name);
+    }
+  });
+
   test("armed has a red edge as well as red words", () => {
     assert.equal(drawnButton({ kind: "remove", armed: true }).style["border-color"], color.danger);
   });

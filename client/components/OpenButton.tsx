@@ -1,5 +1,5 @@
 import type { ButtonHTMLAttributes, CSSProperties, Ref } from "react";
-import { drawn, HANG, kinds, stateOf } from "../lib/kinds.ts";
+import { clicks, drawn, HANG, kinds, stateOf } from "../lib/kinds.ts";
 import { color } from "../lib/theme.ts";
 import { Spinner } from "./Button.tsx";
 import { Icon } from "./Icon.tsx";
@@ -59,9 +59,9 @@ export function OpenButton({
  */
 export function ShowMore({ edge = 0, busy = false, onClick, children = "Show more" }: { edge?: number; busy?: boolean; onClick: () => void; children?: string }) {
   return (
-    <button type="button" {...(edge < HANG ? { "data-hangs": "" } : {})} aria-busy={busy || undefined} onClick={onClick} {...drawn(kinds.leave, stateOf({ busy }), { alignSelf: "flex-start", marginLeft: edge - HANG })}>
+    <button type="button" {...(edge < HANG ? { "data-hangs": "" } : {})} aria-busy={busy || undefined} onClick={clicks(busy, onClick)} {...drawn(kinds.leave, stateOf({ busy }), { alignSelf: "flex-start", marginLeft: edge - HANG })}>
       {children}
-      {busy ? <Spinner size={16} /> : <OpenArrow />}
+      {busy ? <Spinner size={16} doing="Loading" /> : <OpenArrow />}
     </button>
   );
 }

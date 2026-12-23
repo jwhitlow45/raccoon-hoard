@@ -1,7 +1,8 @@
-import type { AnchorHTMLAttributes, ButtonHTMLAttributes, CSSProperties, ReactNode, Ref } from "react";
-import { drawn, kinds, stateOf } from "../lib/kinds.ts";
+import { useEffect, useRef, type AnchorHTMLAttributes, type ButtonHTMLAttributes, type CSSProperties, type ReactNode, type Ref } from "react";
+import { clicks, drawn, kinds, stateOf } from "../lib/kinds.ts";
 import { useLayoutFrom } from "../lib/scale.ts";
 import { layout, space } from "../lib/theme.ts";
+import { working, WORKING_AFTER_MS } from "../lib/working.ts";
 import { Icon, type IconName } from "./Icon.tsx";
 import { Link } from "./Link.tsx";
 
@@ -26,9 +27,11 @@ export type ButtonKind = "main" | "act" | "remove" | "leave" | "fillIn";
  *
  * `disabled` takes no tap and has no color. The keyboard still reaches it,
  * so words beside it that say what is missing can be its description. While
- * `aria-busy` a button keeps its colors, its size and its focus, and a
- * spinner stands before its words. No state changes a button's size. One
- * whose words change says the `widest` of them, whose room it then holds.
+ * `aria-busy` a button takes no second tap, keeps its colors, its size and
+ * its focus, and a spinner stands before its words. `doing` is what a
+ * screen reader hears meanwhile, as "Saving". No state changes a button's
+ * size. One whose words change says the `widest` of them, whose room it
+ * then holds.
  */
 export function Button({
   kind = "act",
@@ -37,11 +40,12 @@ export function Button({
   disabled = false,
   type = "button",
   widest,
+  doing,
   onClick,
   style,
   children,
   ...rest
-}: ButtonHTMLAttributes<HTMLButtonElement> & { kind?: ButtonKind; armed?: boolean; sign?: IconName; widest?: string; ref?: Ref<HTMLButtonElement> }) {
+}: ButtonHTMLAttributes<HTMLButtonElement> & { kind?: ButtonKind; armed?: boolean; sign?: IconName; widest?: string; doing?: string; ref?: Ref<HTMLButtonElement> }) {
   const busy = rest["aria-busy"] === true;
   const off = disabled || rest["aria-disabled"] === true;
   const roomy = useLayoutFrom(layout.smallestPhone);
@@ -50,15 +54,11 @@ export function Button({
       type={type}
       {...rest}
       aria-disabled={off || undefined}
-      onClick={(e) => {
-        // A form sends itself on its button's click, also on Enter in a field, unless the click is stopped.
-        if (disabled) e.preventDefault();
-        else onClick?.(e);
-      }}
+      onClick={clicks(disabled || busy, onClick)}
       {...drawn(kinds[kind], stateOf({ off, busy, armed }), roomy ? style : { ...TAKES_LINES, ...style })}
     >
       {widest === undefined ? (
-        <Label sign={sign} busy={busy}>
+        <Label sign={sign} busy={busy} doing={doing}>
           {children}
         </Label>
       ) : (
@@ -69,7 +69,7 @@ export function Button({
             </Label>
           </span>
           <span style={stacked}>
-            <Label sign={sign} busy={busy}>
+            <Label sign={sign} busy={busy} doing={doing}>
               {children}
             </Label>
           </span>
@@ -95,13 +95,20 @@ const SIGN = 16;
 const TURNS = 14;
 const BESIDE = 6;
 /** The spinner shows only once a tap has waited this long, so a quick answer never flashes one. globals.css moves the words at the same time. */
-const AFTER = "1ms 300ms both";
+const AFTER = `1ms ${WORKING_AFTER_MS}ms both`;
 
-/** What turns while a tap is on its way. */
-export function Spinner({ size, style }: { size: number; style?: CSSProperties }) {
+/**
+ * What turns while a tap is on its way, and what a screen reader hears of
+ * it. Whoever asked for less motion gets three dots, since the arc standing
+ * still reads as a letter C (globals.css shows one of the two).
+ */
+export function Spinner({ size, doing = "Working", style }: { size: number; doing?: string | undefined; style?: CSSProperties }) {
+  const place = useRef<HTMLSpanElement>(null);
+  useEffect(() => (place.current === null ? undefined : working(place.current, doing)), []);
   return (
-    <span data-hoard-spinner="" style={{ display: "inline-flex", animation: `hoard-appear ${AFTER}`, ...style }}>
+    <span ref={place} data-hoard-spinner="" style={{ display: "inline-flex", animation: `hoard-appear ${AFTER}`, ...style }}>
       <Icon name="loader-circle" size={size} />
+      <Icon name="ellipsis" size={size} />
     </span>
   );
 }
@@ -112,7 +119,7 @@ export function Spinner({ size, style }: { size: number; style?: CSSProperties }
  * anyway, the words moved by half of what it takes, so the button stays as
  * wide as it was and nothing beside it moves.
  */
-function Label({ sign, busy, children }: { sign?: IconName | undefined; busy: boolean; children?: ReactNode }) {
+function Label({ sign, busy, doing, children }: { sign?: IconName | undefined; busy: boolean; doing?: string | undefined; children?: ReactNode }) {
   if (sign !== undefined) {
     return (
       <>
@@ -120,7 +127,7 @@ function Label({ sign, busy, children }: { sign?: IconName | undefined; busy: bo
           <span style={{ display: "inline-flex", ...(busy ? { animation: `hoard-appear ${AFTER} reverse` } : {}) }}>
             <Icon name={sign} size={SIGN} />
           </span>
-          {busy && <Spinner size={SIGN} style={{ position: "absolute", inset: 0 }} />}
+          {busy && <Spinner size={SIGN} doing={doing} style={{ position: "absolute", inset: 0 }} />}
         </span>
         {children}
       </>
@@ -129,7 +136,7 @@ function Label({ sign, busy, children }: { sign?: IconName | undefined; busy: bo
   if (!busy) return children;
   return (
     <span style={{ display: "inline-flex", alignItems: "center", gap: BESIDE, marginInline: -(TURNS + BESIDE) / 2 }}>
-      <Spinner size={TURNS} />
+      <Spinner size={TURNS} doing={doing} />
       <span style={{ animation: `hoard-make-room ${AFTER}` }}>{children}</span>
     </span>
   );

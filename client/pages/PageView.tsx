@@ -53,6 +53,7 @@ import { SECRET_WORDS } from "../lib/secretWords.ts";
 import { sectionOfType, sectionPath } from "../lib/sections.ts";
 import { color, font, gap, layout, leading, radius, space, touch } from "../lib/theme.ts";
 import { useWide } from "../lib/useWide.ts";
+import { DOING } from "../lib/working.ts";
 
 /**
  * The editor, in a chunk of its own that loads when a page opens, so the
@@ -589,7 +590,7 @@ function TrashedLine({ words, restore, busy }: { words: string; restore: (() => 
     <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, padding: gap.between, borderRadius: radius.md, border: `1px solid ${color.controlBorder}`, background: color.surfaceRaised }}>
       <p style={{ margin: 0, flex: "1 1 240px", lineHeight: leading.body, overflowWrap: "anywhere" }}>{words}</p>
       {restore !== null && (
-        <Button kind="main" aria-busy={busy || undefined} onClick={restore}>
+        <Button kind="main" aria-busy={busy || undefined} doing={DOING.restore} onClick={restore}>
           {TRASH_WORDS.restore}
         </Button>
       )}

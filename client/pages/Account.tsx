@@ -21,6 +21,7 @@ import { PAGE_WORDS } from "../lib/pageWords.ts";
 import { accountNotice, clearAccountNotice, confirmAtProvider, linkAtProvider, type AccountNotice } from "../lib/ssoTrip.ts";
 import { canForgot, confirmWith, linkedNow, linkedTo, linkOffer, noWayWords, proofFor, SSO_WORDS, staysLinked, tripError, type Proof } from "../lib/ssoWords.ts";
 import { color, font, gap, leading, touch, weight } from "../lib/theme.ts";
+import { DOING } from "../lib/working.ts";
 
 /**
  * The Account page, `/account` (docs/design/m1-accounts.md, sections 4.4,
@@ -341,7 +342,7 @@ function EmailCard({ account, email, proving, onChanged, passwordChanges }: { ac
           <TextField id="newEmail" label="New email" autoComplete="email" {...emailInput} value={next} onChange={(e) => setNext(e.target.value)} error={error} inputRef={nextRef} />
           {proof !== "confirmed" && <TextField id="emailPassword" label="Current password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} error={error} inputRef={passwordRef} />}
           <StatusLine message={error?.text ?? done} drawn={error ? error.field === null : done !== null} tone={error ? "error" : "info"} statusRef={statusRef} />
-          <Button kind="main" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
+          <Button kind="main" type="submit" aria-busy={busy || undefined} doing={DOING.save} style={{ alignSelf: "flex-start" }}>
             Change email
           </Button>
         </form>
@@ -402,7 +403,7 @@ function NameCard({ account, session }: { account: AccountData; session: ScreenS
       <form noValidate onSubmit={submit} style={formFields}>
         <TextField id="displayName" label="Display name" autoComplete="nickname" value={name} onChange={(e) => setName(e.target.value)} error={error} inputRef={nameRef} />
         <StatusLine message={error?.text ?? (saved ? WORDS.nameSaved : null)} drawn={error ? error.field === null : saved} tone={error ? "error" : "info"} statusRef={statusRef} />
-        <Button kind="main" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
+        <Button kind="main" type="submit" aria-busy={busy || undefined} doing={DOING.save} style={{ alignSelf: "flex-start" }}>
           Save
         </Button>
       </form>
@@ -504,7 +505,7 @@ function PasswordCard({ proving, link, onChanged }: { proving: Proving; link: Ac
           <StatusLine message={error?.text ?? changed} drawn={error ? error.field === null : changed !== null} tone={error ? "error" : "info"} statusRef={statusRef} />
           {/* A thief's link outlasts the password change, so the change points at it. With passwords off only a reset removes one. */}
           {changed !== null && link !== null && config.passwordLogin && <p style={{ ...muted, ...breaksAnywhere }}>{staysLinked(link.label, config.sso?.name ?? "")}</p>}
-          <Button kind="main" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
+          <Button kind="main" type="submit" aria-busy={busy || undefined} doing={DOING.save} style={{ alignSelf: "flex-start" }}>
             {hasPassword ? "Change password" : "Set password"}
           </Button>
         </form>
@@ -837,7 +838,7 @@ function DeleteCard({ proving }: { proving: Proving }) {
               }
             >
               {formShows(proof) && (
-                <Button kind="remove" armed sign="trash-2" type="submit" aria-busy={busy || undefined}>
+                <Button kind="remove" armed sign="trash-2" type="submit" aria-busy={busy || undefined} doing={DOING.delete}>
                   Delete my account
                 </Button>
               )}

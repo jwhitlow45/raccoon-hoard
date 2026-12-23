@@ -8,6 +8,7 @@ import { ApiError, createCampaign } from "../lib/api.ts";
 import { CAMPAIGN_WORDS, campaignLimitWords, nameProblemWords, newCampaignsSpentWords } from "../lib/campaignWords.ts";
 import { navigate } from "../lib/navigation.ts";
 import { reloadAccount, sessionGeneration, signedOut } from "../lib/session.ts";
+import { DOING } from "../lib/working.ts";
 
 /**
  * **New campaign**, `/campaigns/new` (docs/design/m2-campaigns.md,
@@ -80,7 +81,7 @@ export function NewCampaign({ narrow }: { narrow: boolean }) {
           }
         />
         <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
-        <Button kind="main" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
+        <Button kind="main" type="submit" aria-busy={busy || undefined} doing={DOING.create} style={{ alignSelf: "flex-start" }}>
           Create campaign
         </Button>
       </form>

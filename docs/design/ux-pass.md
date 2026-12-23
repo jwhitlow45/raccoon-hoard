@@ -262,8 +262,13 @@ RaccoonVTT has the same file, so someone who uses both apps learns it once.
   where the parts of a frame touch.
 - **Off** has no color: no yellow, no red and dim words. The button stays in
   reach of the keyboard, and words near it say what is missing.
-- **Busy** keeps the color, the words and the width, and shows a spinner
-  before the words once the wait passes 300 ms.
+- **Busy** keeps the color, the words, the width and the focus, and takes no
+  second tap. Once the wait passes 300 ms a spinner takes the sign's place,
+  or stands before the words of a button without one, and a screen reader
+  hears once what goes on ("Saving"), since many say nothing of `aria-busy`.
+  Three dots stand still in place of the spinner for whoever asked for less
+  motion. Numbers of a wait, as an upload's, stand beside the button and
+  never in it.
 - **A Remove that asks on its own spot** says "Revoke?" for 4 seconds with a
   red edge, as wide as before. The next tap acts, though not within the first
   half second, so a double tap never answers its own question. A tap

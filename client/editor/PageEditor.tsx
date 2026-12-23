@@ -42,6 +42,7 @@ import { color, font, gap, leading, radius } from "../lib/theme.ts";
 import "../editor.css";
 import { addTextAtEnd, mentionsOf, refusedHandles, removeImages, removeMentions, startingContent } from "./content.ts";
 import { followProps, type Replay } from "../lib/copyProps.ts";
+import { DOING } from "../lib/working.ts";
 import { copyBody, discardCopy, keptBody, keptText, nodeOf, readCopy, takeUpCopy, withoutBody, type TakenCopy } from "./deviceCopy.ts";
 import { FormattingBar, type BarCover, type BarImage, type BarLinks } from "./FormattingBar.tsx";
 import { ImageAdding, imagesIn, isPlacement, placeAtCursor } from "./imageAdding.ts";
@@ -1486,7 +1487,7 @@ function EditorSurface({
   const discard: Removes | null = discardMine === null ? null : { word: EDITOR_WORDS.discardMine, question: EDITOR_WORDS.discardMineStep, act: EDITOR_WORDS.discardMine, onAct: discardMine };
   const restorePage =
     trashRestore === null ? null : (
-      <Button kind="main" aria-busy={trashRestore.busy || undefined} onClick={trashRestore.run}>
+      <Button kind="main" aria-busy={trashRestore.busy || undefined} doing={DOING.restore} onClick={trashRestore.run}>
         {TRASH_WORDS.restorePage}
       </Button>
     );

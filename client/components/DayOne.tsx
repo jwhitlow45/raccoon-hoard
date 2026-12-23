@@ -15,6 +15,7 @@ import { MEMBERS, sectionPath } from "../lib/sections.ts";
 import { useLayoutFrom } from "../lib/scale.ts";
 import { sessionGeneration } from "../lib/session.ts";
 import { color, font, gap, layout, leading, radius, space, weight } from "../lib/theme.ts";
+import { DOING } from "../lib/working.ts";
 import { ARCHIVED_ID } from "./ArchivedBanner.tsx";
 import { AudienceChip } from "./AudienceChip.tsx";
 import { Button } from "./Button.tsx";
@@ -254,7 +255,7 @@ function AddPageStep({ campaign, dmCount, retry }: { campaign: Pick<Campaign, "i
             ))}
           </select>
         </Field>
-        <Button kind="main" type="submit" disabled={archived} aria-describedby={archived ? ARCHIVED_ID : undefined} aria-busy={busy || undefined}>
+        <Button kind="main" type="submit" disabled={archived} aria-describedby={archived ? ARCHIVED_ID : undefined} aria-busy={busy || undefined} doing={DOING.create}>
           Add page
         </Button>
       </Row>

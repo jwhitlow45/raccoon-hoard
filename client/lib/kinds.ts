@@ -61,6 +61,18 @@ function pointerVars({ hover, pressed }: KindLook): Record<PointerVar, string> {
 }
 
 /**
+ * A control's click, refused while it is off or its last tap is on its way,
+ * so two quick taps send one request. The refused click is stopped, since a
+ * form sends itself on its button's click, also on Enter in a field.
+ */
+export function clicks<E extends { preventDefault(): void }>(refused: boolean, onClick: ((event: E) => void) | undefined): (event: E) => void {
+  return (event) => {
+    if (refused) event.preventDefault();
+    else onClick?.(event);
+  };
+}
+
+/**
  * What a button or a link of a kind takes to be drawn in a state, with the
  * place's own `style` over it. `data-at-rest` is what globals.css draws
  * under a pointer: only a control at rest changes there, so one that is

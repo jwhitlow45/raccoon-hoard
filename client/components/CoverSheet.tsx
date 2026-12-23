@@ -12,6 +12,7 @@ import { descriptionCount, IMAGE_WORDS } from "../lib/imageWords.ts";
 import { PressGuard } from "../lib/pressAgain.ts";
 import { safeArea, screenHeight, screenWidth, steadyHeight, useLayoutFrom } from "../lib/scale.ts";
 import { color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { DOING } from "../lib/working.ts";
 import { AddressField } from "./AddressField.tsx";
 import { Button } from "./Button.tsx";
 import { Foot } from "./Foot.tsx";
@@ -428,7 +429,7 @@ function Move({ first, campaignId, page, picked, wide, busy, error, change, save
           </Button>
         }
       >
-        <Button kind="main" type="submit" aria-busy={busy || undefined}>
+        <Button kind="main" type="submit" aria-busy={busy || undefined} doing={DOING.save}>
           {COVER_WORDS.save}
         </Button>
       </Foot>
@@ -506,7 +507,7 @@ function Describe({ first, initial, busy, error, save, cancel }: { first: (el: H
           </Button>
         }
       >
-        <Button kind="main" type="submit" aria-busy={busy || undefined}>
+        <Button kind="main" type="submit" aria-busy={busy || undefined} doing={DOING.save}>
           {COVER_WORDS.save}
         </Button>
       </Foot>

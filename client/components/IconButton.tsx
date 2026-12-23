@@ -1,6 +1,6 @@
 import type { ButtonHTMLAttributes, ReactNode, Ref } from "react";
 import { useTooltip } from "../editor/useTooltip.tsx";
-import { drawn, ICON_ALONE, kinds, stateOf } from "../lib/kinds.ts";
+import { clicks, drawn, ICON_ALONE, kinds, stateOf } from "../lib/kinds.ts";
 import { touch } from "../lib/theme.ts";
 import { Icon, type IconName } from "./Icon.tsx";
 
@@ -32,6 +32,7 @@ export function IconButton({
 }: Omit<ButtonHTMLAttributes<HTMLButtonElement>, "aria-label"> & { icon: IconName; label: string; kind?: "act" | "remove" | "leave" | "open"; hangs?: boolean; asks?: string | null; children?: ReactNode; ref?: Ref<HTMLButtonElement> }) {
   const tooltip = useTooltip(label, false);
   const look = kinds[`${kind}Icon`];
+  const busy = rest["aria-busy"] === true;
   return (
     <>
       <button
@@ -45,10 +46,8 @@ export function IconButton({
           tooltip.anchor.onBlur();
           onBlur?.(e);
         }}
-        onClick={(e) => {
-          if (!disabled) onClick?.(e);
-        }}
-        {...drawn(look, stateOf({ off: disabled, busy: rest["aria-busy"] === true, armed: asks !== null, chosen: rest["aria-expanded"] === true }), { width: touch, marginRight: hangs ? -look.hang - ((EMPTY[icon] ?? 0) / 24) * ICON_ALONE : 0, ...style })}
+        onClick={clicks(disabled || busy, onClick)}
+        {...drawn(look, stateOf({ off: disabled, busy, armed: asks !== null, chosen: rest["aria-expanded"] === true }), { width: touch, marginRight: hangs ? -look.hang - ((EMPTY[icon] ?? 0) / 24) * ICON_ALONE : 0, ...style })}
       >
         {asks ?? <Icon name={icon} size={ICON_ALONE} />}
         {children}

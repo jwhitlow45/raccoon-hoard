@@ -17,6 +17,7 @@ import { outcomeReplacesControl } from "../lib/outcomeFocus.ts";
 import { parseRoute } from "../lib/router.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
 import { color, leading } from "../lib/theme.ts";
+import { DOING } from "../lib/working.ts";
 
 type Change = (send: () => Promise<Campaign>) => Promise<Campaign>;
 
@@ -128,7 +129,7 @@ function NameCard({ campaign, change }: { campaign: Campaign; change: Change }) 
       <form noValidate onSubmit={submit} style={formFields}>
         <TextField id="campaignName" label="Name" autoComplete="off" value={name} onChange={(e) => setName(e.target.value)} error={error} inputRef={nameRef} />
         <StatusLine message={error?.text ?? (savedShows ? CAMPAIGN_WORDS.nameSaved : null)} drawn={error ? error.field === null : savedShows} tone={error ? "error" : "info"} statusRef={statusRef} />
-        <Button kind="main" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
+        <Button kind="main" type="submit" aria-busy={busy || undefined} doing={DOING.save} style={{ alignSelf: "flex-start" }}>
           Save
         </Button>
       </form>
@@ -550,7 +551,7 @@ function DeleteCard({ campaign, retry }: { campaign: Campaign; retry: () => void
               </Button>
             }
           >
-            <Button kind="remove" armed sign="trash-2" type="submit" aria-busy={busy || undefined}>
+            <Button kind="remove" armed sign="trash-2" type="submit" aria-busy={busy || undefined} doing={DOING.delete}>
               Delete for everyone
             </Button>
           </Foot>

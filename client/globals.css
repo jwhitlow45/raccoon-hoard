@@ -251,6 +251,11 @@ dialog[data-hoard-sheet="index"]::backdrop {
   animation: hoard-spin 900ms linear infinite;
 }
 
+/* Its three dots, for whoever asked for less motion. */
+[data-hoard-spinner] > svg + svg {
+  display: none;
+}
+
 /* A busy button's words, on their old place until the spinner shows: half
    of its 14 px and of the 6 px between them. */
 @keyframes hoard-make-room {
@@ -271,8 +276,12 @@ dialog[data-hoard-sheet="index"]::backdrop {
     scroll-behavior: auto !important;
   }
 
-  /* The spinner still says that something is on its way, standing still. */
-  [data-hoard-spinner] path {
-    animation: none !important;
+  /* An arc that stands still reads as a letter C before the words, so three dots say that something is on its way. */
+  [data-hoard-spinner] > svg {
+    display: none;
+  }
+
+  [data-hoard-spinner] > svg + svg {
+    display: block;
   }
 }

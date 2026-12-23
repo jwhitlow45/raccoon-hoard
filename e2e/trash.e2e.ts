@@ -324,6 +324,57 @@ describe("the trash, end to end", () => {
     }
   });
 
+  test("a tap that waits turns a sign, takes no second tap and keeps the focus, a screen reader hears it once, and then how it ended", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const salt = await newPage(dm, campaign.id, "place", "Saltmere");
+    await trash(dm, campaign.id, salt.id);
+    const { context, page } = await open(PHONE, `/c/${campaign.id}/trash`, dm);
+    try {
+      const restore = page.getByRole("button", { name: "Restore", exact: true });
+      await restore.waitFor();
+      let sent = 0;
+      let answer = (): void => undefined;
+      const asked = new Promise<void>((resolve) => (answer = resolve));
+      await context.route("**/restore", async (route) => {
+        sent++;
+        await asked;
+        await route.continue();
+      });
+      // Every word the hidden line and the page's own line are given, in order, as a screen reader would hear them.
+      await page.evaluate(() => {
+        type Node = { nodeType: number; parentElement: El | null; textContent: string | null };
+        type El = Node & { closest(s: string): El | null };
+        const w = globalThis as unknown as { __heard: string[]; document: { body: El }; MutationObserver: new (run: (all: Array<{ target: Node; addedNodes: ArrayLike<Node> }>) => void) => { observe(at: El, what: object): void } };
+        w.__heard = [];
+        new w.MutationObserver((all) => {
+          for (const change of all) {
+            const live = (change.target.nodeType === 1 ? (change.target as El) : change.target.parentElement)?.closest("[data-hoard-working], [role=status]");
+            if (live && live.textContent && w.__heard.at(-1) !== live.textContent) w.__heard.push(live.textContent);
+          }
+        }).observe(w.document.body, { subtree: true, childList: true, characterData: true });
+      });
+      const box = await restore.boundingBox();
+      assert.ok(box);
+      const wide = box.width;
+      await restore.tap();
+      await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+      await page.keyboard.press("Enter");
+      await restore.locator("[data-hoard-spinner]").waitFor();
+      await waitFor("the word said", async () => (await page.locator("[data-hoard-working]").textContent()) === "Restoring" || null);
+      assert.equal(sent, 1, "three taps, one request");
+      assert.equal(await restore.evaluate((el) => (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement === el), true, "it keeps the focus");
+      assert.equal((await restore.boundingBox())?.width, wide, "and its width");
+      await layoutOk(page, PHONE, "trash-restoring");
+      answer();
+      await page.getByText("Saltmere is back.").waitFor();
+      await waitFor("the word gone", async () => (await page.locator("[data-hoard-working]").textContent()) === "" || null);
+      assert.deepEqual(await page.evaluate(() => (globalThis as unknown as { __heard: string[] }).__heard), ["Restoring", "Saltmere is back."]);
+    } finally {
+      await done(context);
+    }
+  });
+
   test("a page another DM moves to the trash while it is written says who moved it, and Restore page brings it back and saves the text written since", async () => {
     const bree = await signedUpAccount(server, { displayName: "Bree" });
     const corin = await signedUpAccount(server, { email: newAddress("corin"), displayName: "Corin" });

@@ -15,6 +15,7 @@ import { screenSession } from "../lib/pageSession.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
 import { color, gap, leading, radius, space } from "../lib/theme.ts";
 import { deletedForGoodWords, deleteNowWords, notInTrashWords, restoredWords, TRASH_WORDS, trashRowWords } from "../lib/trashWords.ts";
+import { DOING } from "../lib/working.ts";
 
 type Listed = { status: "loading" } | { status: "failed"; error: unknown } | { status: "ready"; rows: TrashRow[] } | { status: "stopped" };
 
@@ -191,7 +192,7 @@ export function Trash({ campaign, role, narrow, retry }: { campaign: Pick<Campai
                     </Button>
                   }
                 >
-                  <Button aria-busy={busy.get(row.id) === "restore" || undefined} onClick={() => void act(row, "restore")}>
+                  <Button aria-busy={busy.get(row.id) === "restore" || undefined} doing={DOING.restore} onClick={() => void act(row, "restore")}>
                     {TRASH_WORDS.restore}
                   </Button>
                 </Foot>
@@ -208,7 +209,7 @@ export function Trash({ campaign, role, narrow, retry }: { campaign: Pick<Campai
                       </Button>
                     }
                   >
-                    <Button kind="remove" armed sign="trash-2" aria-busy={busy.get(row.id) === "delete" || undefined} onClick={() => void act(row, "delete")}>
+                    <Button kind="remove" armed sign="trash-2" aria-busy={busy.get(row.id) === "delete" || undefined} doing={DOING.delete} onClick={() => void act(row, "delete")}>
                       {TRASH_WORDS.deleteForGood}
                     </Button>
                   </Foot>

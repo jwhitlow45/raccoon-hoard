@@ -14,6 +14,7 @@ import { signInPath } from "../lib/router.ts";
 import { signedIn, signInTicket } from "../lib/session.ts";
 import { clearSignInHint, signInHint } from "../lib/signInHint.ts";
 import { color, space } from "../lib/theme.ts";
+import { DOING } from "../lib/working.ts";
 
 /**
  * Sign in (docs/design/m1-accounts.md, section 7 and Appendix F). Every
@@ -158,7 +159,7 @@ function PasswordSignIn({ next, config }: { next: string; config: ServerConfig }
         )}
         <StatusLine message={error?.text ?? hint?.notice ?? null} drawn={error ? error.field === null : hint !== null} tone={error ? "error" : "info"} statusRef={statusRef} />
         {/* Not disabled while waiting: a check that errors out must not leave the person stuck. */}
-        <Button kind="main" type="submit" aria-busy={busy || waiting || undefined} style={{ alignSelf: "flex-start" }}>
+        <Button kind="main" type="submit" aria-busy={busy || waiting || undefined} doing={DOING.signIn} style={{ alignSelf: "flex-start" }}>
           Sign in
         </Button>
       </form>
