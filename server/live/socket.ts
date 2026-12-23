@@ -6,7 +6,7 @@ import type { RawData, WebSocket } from "ws";
 import type { ApiErrorCode } from "#shared/apiErrors.ts";
 import type { Role } from "#shared/campaigns.ts";
 import { sha256 } from "#core/server/tokens.ts";
-import { CLOSE, CLOSE_GRACE_MS, FRAME_RATE, HELLO_MS, LIVE_VERSION, MAX_FRAME_BYTES, MEMBER_COLORS, OTHER_RATE, RECEIVED_BYTES, SERVER_PING_MS } from "#shared/live/limits.ts";
+import { CLOSE, CLOSE_GRACE_MS, FRAME_RATE, HELLO_MS, LIVE_VERSION, MAX_FRAME_BYTES, MEMBER_COLORS, OTHER_RATE, RECEIVED_BYTES, SERVER_PING_MS, type SocketCap } from "#shared/live/limits.ts";
 import { ClientMessage } from "#shared/live/messages.ts";
 import { clientIp } from "../auth/clientIp.ts";
 import { ipKey } from "../auth/ipKey.ts";
@@ -28,24 +28,32 @@ import { SeatRegistry, end, type Caps, type Seat } from "./registry.ts";
  * missing one and `null` included), the session (`401 no_session`), the
  * membership read under the policies, an unknown campaign and one the
  * account left answering alike (`404 not_found`), and the caps
- * (`429 too_many_sockets`). The seat is taken before the last read of the
- * session and the membership, so a sign-out or a removal in between finds
- * it (M5D-OPUS-33), and that read compares the cookie's token, read again
- * with no memo, so a password change's rotation in between refuses the old
- * cookie (D-261223-110). The upgrade is a GET, which the CSRF check passes,
- * so the Origin check here is the socket's own gate, as in RaccoonVTT.
+ * (`429 too_many_sockets`, naming whose cap). The seat is taken before the
+ * last read of the session and the membership, so a sign-out or a removal
+ * in between finds it (M5D-OPUS-33), and that read compares the cookie's
+ * token, read again with no memo, so a password change's rotation in
+ * between refuses the old cookie (D-261223-110). The upgrade is a GET,
+ * which the CSRF check passes, so the Origin check here is the socket's
+ * own gate, as in RaccoonVTT.
  *
- * After it, every frame is counted before it is parsed, then read as JSON
- * against the closed union of shared/live/messages.ts. A binary frame, one
- * that does not parse, a type outside the union, a message before `hello`,
- * a second `hello` and no `hello` within 10 seconds close the socket
- * `4003`. `hello` names the session the tab holds, and another one than
- * the cookie's closes `4001`, and a version other than the server's
- * `4005`. The server pings every 30 seconds and ends a socket that did not
- * answer the last ping. A session that ends, a member who leaves or is
- * removed, and a campaign deleted close the socket `4001`, and shutdown
- * closes every socket `1012`. An overloaded or abusive socket is ended at
- * once, logged `1013` or `4008` (D-261223-109).
+ * A browser shows a refused upgrade to the page only as `1006`, so a plain
+ * GET of the route, the tab's question after upgrades that never opened,
+ * runs the same checks but the Origin's, takes no seat and changes
+ * nothing, and answers `204` when an upgrade would pass them
+ * (D-261223-112).
+ *
+ * After the upgrade, every frame is counted before it is parsed, then read
+ * as JSON against the closed union of shared/live/messages.ts. A binary
+ * frame, one that does not parse, a type outside the union, a message
+ * before `hello` and a second `hello` close the socket `4003`, and no
+ * `hello` within 10 seconds closes it `4002`, which the client retries.
+ * `hello` names the session the tab holds, and another one than the
+ * cookie's closes `4001`, and a version other than the server's `4005`.
+ * The server pings every 30 seconds and ends a socket that did not answer
+ * the last ping. A session that ends, a member who leaves or is removed,
+ * and a campaign deleted close the socket `4001`, and shutdown closes every
+ * socket `1012`. An overloaded or abusive socket is ended at once, logged
+ * `1013` or `4008` (D-261223-109).
  *
  * The upgrade's order of checks follows raccoon-vtt's server/rooms/ws.ts at
  * commit 8f2aff5f790f, and the shutdown's close its `preClose`, written
@@ -250,9 +258,40 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
     }
   };
 
-  const refuse = (req: FastifyRequest, reply: FastifyReply, status: number, reason: ApiErrorCode, campaignId?: string) => {
-    req.log.info({ reason, ...(campaignId ? { campaignId } : {}) }, "socket refused");
-    return reply.code(status).send({ error: reason });
+  const refuse = (req: FastifyRequest, reply: FastifyReply, status: number, reason: ApiErrorCode, campaignId?: string, cap?: SocketCap) => {
+    req.log.info({ reason, ...(campaignId ? { campaignId } : {}), ...(cap ? { cap } : {}) }, "socket refused");
+    return reply.code(status).send(cap ? { error: reason, cap } : { error: reason });
+  };
+
+  // Without CF-Connecting-IP every visitor behind the proxy reaches the app
+  // from its address, so the cap by address is the whole site's. Said once,
+  // at the first refusal by it, since a refusal a minute would bury it.
+  let sharedSaid = false;
+  const refusedBy = <T extends SocketCap | null>(cap: T): T => {
+    if (cap === "address" && !trustCf && !sharedSaid) {
+      sharedSaid = true;
+      app.log.warn({ cap, setting: "TRUST_CF_CONNECTING_IP" }, "sockets refused by the cap by address, which every visitor shares while TRUST_CF_CONNECTING_IP is off");
+    }
+    return cap;
+  };
+
+  // The tab's question: an upgrade's checks but the Origin's, since a
+  // browser sends none on its own site's GET, with no seat taken and
+  // nothing changed. A preview is refused before it, as on the upgrade, by
+  // the preview's hook. Refusals are the request's own line, not
+  // `socket refused`, so a tab asking once a minute writes nothing more.
+  const question = async (req: FastifyRequest, reply: FastifyReply) => {
+    const session = await sessions.session(req);
+    if (!session) return reply.code(401).send({ error: "no_session" satisfies ApiErrorCode });
+    const { id } = req.params as { id: string };
+    if (!isUuid(id)) return reply.code(404).send({ error: "not_found" satisfies ApiErrorCode });
+    const campaign = id.toLowerCase();
+    const actor = await readActor(pool, session.sessionId, session.accountId, campaign);
+    if (!actor.live) return reply.code(401).send({ error: "no_session" satisfies ApiErrorCode });
+    if (!actor.member) return reply.code(404).send({ error: "not_found" satisfies ApiErrorCode });
+    const cap = refusedBy(registry.refuses(session.sessionId, ipKey(clientIp(req, trustCf)), session.accountId));
+    if (cap !== null) return reply.code(429).send({ error: "too_many_sockets" satisfies ApiErrorCode, cap });
+    return reply.code(204).send();
   };
 
   await app.register(fastifyWebsocket, {
@@ -308,13 +347,13 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
     return refuse(req, reply, 404, "not_found");
   });
 
-  const route = () => app.get(
-    LIVE_ROUTE,
-    {
-      websocket: true,
+  const route = () =>
+    app.route({
+      method: "GET",
+      url: LIVE_ROUTE,
       preHandler: async (req, reply) => {
-        // A request that is no upgrade becomes no socket, so it takes no seat and reads nothing.
-        if (!req.ws) return reply.code(404).send({ error: "not_found" satisfies ApiErrorCode });
+        // A request that is no upgrade is the tab's question, which the handler answers without a seat.
+        if (!req.ws) return undefined;
         if (req.headers.origin !== config.publicOrigin) return refuse(req, reply, 403, "cross_origin");
         const session = await sessions.session(req);
         if (!session) return refuse(req, reply, 401, "no_session");
@@ -326,7 +365,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
         if (!first.member) return refuse(req, reply, 404, "not_found", campaign);
         const address = ipKey(clientIp(req, trustCf));
         const seat = registry.take({ session: session.sessionId, account: session.accountId, campaign, address });
-        if (!seat) return refuse(req, reply, 429, "too_many_sockets", campaign);
+        if ("refused" in seat) return refuse(req, reply, 429, "too_many_sockets", campaign, refusedBy(seat.refused));
         // However the upgrade ends, its seat goes with its connection. One
         // reset during an earlier wait has closed already, and its close
         // will not come again (D-261223-102).
@@ -353,17 +392,17 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
         admitted.set(req, { seat, name: last.member.name });
         return undefined;
       },
-    },
-    (ws, req) => {
-      const entry = admitted.get(req);
-      connections.upgraded(req.raw.socket);
-      if (!entry) {
-        ws.terminate();
-        return;
-      }
-      open(ws, req, entry);
-    },
-  );
+      handler: question,
+      wsHandler: (ws, req) => {
+        const entry = admitted.get(req);
+        connections.upgraded(req.raw.socket);
+        if (!entry) {
+          ws.terminate();
+          return;
+        }
+        open(ws, req, entry);
+      },
+    });
 
   const open = (ws: WebSocket, req: FastifyRequest, { seat, name }: Admitted): void => {
     const s = new LiveSocket(ws, seat, name, now());
@@ -480,7 +519,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
       s.timers.add(timer);
     };
     later(helloMs, () => {
-      if (!s.helloed) violation("no hello");
+      if (!s.helloed) close(CLOSE.noHello, "no hello");
     });
     const heartbeat = () => {
       if (!s.alive) {

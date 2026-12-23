@@ -1,12 +1,12 @@
 import type { Role } from "#shared/campaigns.ts";
-import { SOCKET_CAPS } from "#shared/live/limits.ts";
+import { SOCKET_CAPS, type SocketCap } from "#shared/live/limits.ts";
 
 /**
  * Who holds a socket (docs/design/m5-coediting.md, sections 5.1 and 7): the
- * caps of 8 sockets a session, 16 an address and 400 a server, the
- * accounts holding floors, at most 400, and each socket by its session and
- * its campaign, so an ended session or a changed membership finds every
- * socket it must close.
+ * caps of 8 sockets a session, 32 an account, 16 an address and 400 a
+ * server, the accounts holding floors, at most 400, and each socket by its
+ * session and its campaign, so an ended session or a changed membership
+ * finds every socket it must close.
  *
  * An upgrade takes its seat here before its last read of the session and
  * the membership (M5D-OPUS-33), so a session that ends or a member who
@@ -18,7 +18,7 @@ import { SOCKET_CAPS } from "#shared/live/limits.ts";
  * (D-261222-38), come with milestone 5a's later commits.
  */
 
-export type Caps = { perSession: number; perAddress: number; total: number; floorAccounts: number };
+export type Caps = { perSession: number; perAccount: number; perAddress: number; total: number; floorAccounts: number };
 
 /** A socket's place, from its upgrade's last checks to its close. */
 export type Seat = {
@@ -70,15 +70,29 @@ export class SeatRegistry {
     return this.#byAddress.get(address) ?? 0;
   }
 
-  /** Whether one more socket fits every cap, an account new to the floors included. */
-  fits(session: string, address: string, account: string): boolean {
-    const c = this.caps;
-    return this.#total < c.total && this.sessionCount(session) < c.perSession && this.addressCount(address) < c.perAddress && (this.#floors.has(account) || this.#floors.size < c.floorAccounts);
+  accountCount(account: string): number {
+    return this.#floors.get(account) ?? 0;
   }
 
-  /** Takes a seat when one fits, else null. */
-  take(fields: { session: string; account: string; campaign: string; address: string }): Seat | null {
-    if (!this.fits(fields.session, fields.address, fields.account)) return null;
+  /**
+   * The cap one more socket would pass, or null when it fits every one, an
+   * account new to the floors included. The person's own caps are read
+   * first, so a tab told to close another is never told so for a cap that
+   * closing one would not free.
+   */
+  refuses(session: string, address: string, account: string): SocketCap | null {
+    const c = this.caps;
+    if (this.sessionCount(session) >= c.perSession) return "session";
+    if (this.accountCount(account) >= c.perAccount) return "account";
+    if (this.addressCount(address) >= c.perAddress) return "address";
+    if (this.#total >= c.total || (!this.#floors.has(account) && this.#floors.size >= c.floorAccounts)) return "server";
+    return null;
+  }
+
+  /** Takes a seat when one fits, else names the cap that refused it. */
+  take(fields: { session: string; account: string; campaign: string; address: string }): Seat | { refused: SocketCap } {
+    const refused = this.refuses(fields.session, fields.address, fields.account);
+    if (refused !== null) return { refused };
     const seat: Seat = { ...fields, ended: false, onEnded: null, role: null, roleRead: 0 };
     this.#total++;
     add(this.#bySession, seat.session, seat);

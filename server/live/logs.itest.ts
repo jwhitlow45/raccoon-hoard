@@ -89,7 +89,8 @@ test("no canary sent through any message reaches a line, and each line holds onl
   for (const e of entries.filter((x) => x.msg === "socket closed")) assert.deepEqual(fields(e), ["accountId", "campaignId", "closedWith", "code", "edits", "pages", "socketId"]);
   const refused = entries.filter((x) => x.msg === "socket refused");
   assert.ok(refused.length > 0);
-  for (const e of refused) assert.deepEqual(fields(e).filter((k) => k !== "campaignId"), ["reason"]);
+  // A refusal by a cap names the cap too, as upgrade.itest.ts holds.
+  for (const e of refused) assert.deepEqual(fields(e).filter((k) => k !== "campaignId" && k !== "cap"), ["reason"]);
   // The upgrade's request line names the route, never its path's values or its query.
   const requests = entries.filter((x) => x.msg === "incoming request").map((x) => (x.req as { url: string }).url);
   assert.ok(requests.includes("/api/campaigns/:id/live"));

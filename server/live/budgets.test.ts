@@ -6,7 +6,7 @@ import type { WebSocket } from "ws";
 import { CLOSE, FRAME_RATE, OTHER_RATE, SEND_BUFFER, SOCKET_CAPS } from "#shared/live/limits.ts";
 import { RateGate, TokenBucket } from "./budgets.ts";
 import { deliver, queue, SendBuffers, type Outlet } from "./deliver.ts";
-import { SeatRegistry } from "./registry.ts";
+import { SeatRegistry, type Seat } from "./registry.ts";
 
 /**
  * The socket's counters (docs/design/m5-coediting.md, section 7): the
@@ -62,39 +62,56 @@ describe("the rates", () => {
 
 describe("the seats", () => {
   const fields = (session: string, address: string, account: string, campaign = "c1") => ({ session, address, account, campaign });
+  /** The seat taken, failing the test when a cap refused it. */
+  const seat = (taken: ReturnType<SeatRegistry["take"]>): Seat => {
+    assert.ok(!("refused" in taken), `refused for the ${"refused" in taken ? taken.refused : ""} cap`);
+    return taken;
+  };
 
-  test("8 a session, 16 an address and the server's total, each refusing the next, and a release giving back the seat once", () => {
+  test("8 a session, 16 an address and the server's total, each refusing the next by name, and a release giving back the seat once", () => {
     const r = new SeatRegistry();
-    const seats = Array.from({ length: SOCKET_CAPS.perSession }, (_, i) => r.take(fields("s1", `a${i}`, "acc1"))!);
-    assert.equal(r.take(fields("s1", "a99", "acc1")), null);
+    const seats = Array.from({ length: SOCKET_CAPS.perSession }, (_, i) => seat(r.take(fields("s1", `a${i}`, "acc1"))));
+    assert.deepEqual(r.take(fields("s1", "a99", "acc1")), { refused: "session" });
     r.release(seats[0]!);
     r.release(seats[0]!);
     assert.equal(r.sessionCount("s1"), 7);
-    assert.ok(r.take(fields("s1", "a99", "acc1")));
-    const byAddress = Array.from({ length: SOCKET_CAPS.perAddress }, (_, i) => r.take(fields(`s${i + 10}`, "shared", `acc${i}`)));
-    assert.ok(byAddress.every((s) => s !== null));
-    assert.equal(r.take(fields("s99", "shared", "acc99")), null);
+    seat(r.take(fields("s1", "a99", "acc1")));
+    for (let i = 0; i < SOCKET_CAPS.perAddress; i++) seat(r.take(fields(`s${i + 10}`, "shared", `acc${i}`)));
+    assert.deepEqual(r.take(fields("s99", "shared", "acc99")), { refused: "address" });
     const small = new SeatRegistry({ total: 3 });
-    for (let i = 0; i < 3; i++) assert.ok(small.take(fields(`s${i}`, `a${i}`, `acc${i}`)));
-    assert.equal(small.take(fields("s9", "a9", "acc9")), null);
+    for (let i = 0; i < 3; i++) seat(small.take(fields(`s${i}`, `a${i}`, `acc${i}`)));
+    assert.deepEqual(small.take(fields("s9", "a9", "acc9")), { refused: "server" });
   });
 
-  test("the floors: a new account past the count is refused, and one already holding floors is not", () => {
+  test("32 an account across its sessions and addresses, then the account's cap refuses, and the person's own caps are named first", () => {
+    assert.equal(SOCKET_CAPS.perAccount, 32);
+    const r = new SeatRegistry();
+    for (let i = 0; i < SOCKET_CAPS.perAccount; i++) seat(r.take(fields(`s${Math.floor(i / 8)}`, `a${i % 3}`, "acc1")));
+    assert.equal(r.accountCount("acc1"), 32);
+    assert.deepEqual(r.take(fields("s9", "a9", "acc1")), { refused: "account" });
+    seat(r.take(fields("s9", "a9", "acc2")));
+    assert.deepEqual(r.take(fields("s0", "a9", "acc1")), { refused: "session" }, "a full session is named before the account");
+    const full = new SeatRegistry({ perAddress: 1, total: 1 });
+    seat(full.take(fields("s1", "a1", "acc1")));
+    assert.deepEqual(full.take(fields("s2", "a1", "acc2")), { refused: "address" }, "the address before the server");
+  });
+
+  test("the floors: a new account past the count is refused as the server's, and one already holding floors is not", () => {
     const r = new SeatRegistry({ floorAccounts: 2 });
-    const first = r.take(fields("s1", "a1", "acc1"))!;
-    assert.ok(r.take(fields("s2", "a2", "acc2")));
-    assert.equal(r.take(fields("s3", "a3", "acc3")), null);
-    assert.ok(r.take(fields("s1", "a1", "acc1")), "acc1 holds floors already");
+    const first = seat(r.take(fields("s1", "a1", "acc1")));
+    seat(r.take(fields("s2", "a2", "acc2")));
+    assert.deepEqual(r.take(fields("s3", "a3", "acc3")), { refused: "server" });
+    seat(r.take(fields("s1", "a1", "acc1")));
     r.release(first);
     assert.equal(r.floorAccounts, 2, "acc1 holds its floors while a seat of it stays");
-    assert.equal(r.take(fields("s3", "a3", "acc3")), null);
+    assert.deepEqual(r.take(fields("s3", "a3", "acc3")), { refused: "server" });
   });
 
   test("ending a session ends each of its seats, once, and tells a seat's socket when it has one", () => {
     const r = new SeatRegistry();
-    const a = r.take(fields("s1", "a1", "acc1"))!;
-    const b = r.take(fields("s1", "a1", "acc1", "c2"))!;
-    const other = r.take(fields("s2", "a1", "acc1"))!;
+    const a = seat(r.take(fields("s1", "a1", "acc1")));
+    const b = seat(r.take(fields("s1", "a1", "acc1", "c2")));
+    const other = seat(r.take(fields("s2", "a1", "acc1")));
     let told = 0;
     a.onEnded = () => told++;
     assert.equal(r.endSessions(["s1"]), 2);
@@ -105,32 +122,42 @@ describe("the seats", () => {
 
   test("a campaign's seats of the named accounts, and no others", () => {
     const r = new SeatRegistry();
-    const mine = r.take(fields("s1", "a1", "acc1", "c1"))!;
+    const mine = seat(r.take(fields("s1", "a1", "acc1", "c1")));
     r.take(fields("s2", "a1", "acc2", "c1"));
     r.take(fields("s3", "a1", "acc1", "c2"));
     assert.deepEqual(r.seatsOf("c1", new Set(["acc1"])), [mine]);
   });
 
-  test("taking and releasing seats at random keeps every count equal to the seats held", () => {
+  test("taking and releasing seats at random keeps every count equal to the seats held, and names a cap only when it is full", () => {
     fc.assert(
       fc.property(fc.array(fc.tuple(fc.boolean(), fc.nat(5), fc.nat(5), fc.nat(5), fc.nat(9)), { maxLength: 300 }), (steps) => {
-        const r = new SeatRegistry({ perSession: 3, perAddress: 4, total: 10, floorAccounts: 4 });
-        const held: ReturnType<SeatRegistry["take"]>[] = [];
+        const caps = { perSession: 3, perAccount: 5, perAddress: 4, total: 10, floorAccounts: 4 };
+        const r = new SeatRegistry(caps);
+        const held: Seat[] = [];
         for (const [take, s, a, acc, pick] of steps) {
           if (take) {
-            const seat = r.take(fields(`s${s}`, `a${a}`, `acc${acc}`));
-            if (seat) held.push(seat);
+            const taken = r.take(fields(`s${s}`, `a${a}`, `acc${acc}`));
+            if ("refused" in taken) {
+              const full = {
+                session: r.sessionCount(`s${s}`) >= caps.perSession,
+                account: r.accountCount(`acc${acc}`) >= caps.perAccount,
+                address: r.addressCount(`a${a}`) >= caps.perAddress,
+                server: r.total >= caps.total || (r.accountCount(`acc${acc}`) === 0 && r.floorAccounts >= caps.floorAccounts),
+              };
+              const order = ["session", "account", "address", "server"] as const;
+              assert.equal(taken.refused, order.find((cap) => full[cap]), "the first full cap, in the person's own order, is named");
+            } else held.push(taken);
           } else if (held.length > 0) {
-            const seat = held.splice(pick % held.length, 1)[0]!;
-            r.release(seat);
+            r.release(held.splice(pick % held.length, 1)[0]!);
           }
           assert.equal(r.total, held.length);
           assert.ok(r.total <= 10);
           for (let i = 0; i <= 5; i++) {
-            assert.equal(r.sessionCount(`s${i}`), held.filter((h) => h!.session === `s${i}`).length);
-            assert.ok(r.sessionCount(`s${i}`) <= 3 && r.addressCount(`a${i}`) <= 4);
+            assert.equal(r.sessionCount(`s${i}`), held.filter((h) => h.session === `s${i}`).length);
+            assert.equal(r.accountCount(`acc${i}`), held.filter((h) => h.account === `acc${i}`).length);
+            assert.ok(r.sessionCount(`s${i}`) <= 3 && r.addressCount(`a${i}`) <= 4 && r.accountCount(`acc${i}`) <= 5);
           }
-          assert.equal(r.floorAccounts, new Set(held.map((h) => h!.account)).size);
+          assert.equal(r.floorAccounts, new Set(held.map((h) => h.account)).size);
           assert.ok(r.floorAccounts <= 4);
         }
       }),

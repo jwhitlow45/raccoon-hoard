@@ -8,7 +8,7 @@ import { CLOSE, HELLO_MS, SOCKET_CAPS } from "#shared/live/limits.ts";
 import { PREVIEW_HEADER } from "#shared/preview.ts";
 import { buildApp } from "../app.ts";
 import { seedCampaign } from "../campaigns/fixtures.ts";
-import { insertSession, liveConfig, openSocket, refusedUpgrade, signedIn, until, type TestSession, type TestSocket } from "../fixtures/live.ts";
+import { insertSession, liveConfig, openSocket, question, refusedUpgrade, signedIn, until, type TestSession, type TestSocket } from "../fixtures/live.ts";
 import { freshIp, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 import { liveOf } from "./socket.ts";
@@ -142,12 +142,13 @@ describe("hello", () => {
     }
   });
 
-  test(`no hello in time closes 4003, at ${HELLO_MS / 1000} seconds on a server and the test's shorter wait here`, async () => {
+  test(`no hello in time closes 4002, a code the client retries, at ${HELLO_MS / 1000} seconds on a server and the test's shorter wait here`, async () => {
     assert.equal(HELLO_MS, 10_000);
+    assert.equal(CLOSE.noHello, 4002);
     const { campaign, dm } = await campaignWithDm();
     const s = await openSocket({ port, campaign, cookie: dm.cookie, headers: ip() });
     const started = Date.now();
-    assert.equal((await s.closed).code, CLOSE.violation);
+    assert.equal((await s.closed).code, CLOSE.noHello);
     assert.ok(Date.now() - started >= HELLO_TEST_MS - 50);
   });
 });
@@ -163,7 +164,10 @@ describe("the caps", () => {
     const { campaign, dm } = await campaignWithDm();
     const open8: TestSocket[] = [];
     for (let i = 0; i < SOCKET_CAPS.perSession; i++) open8.push(await open(dm, campaign, ip()));
-    assert.deepEqual(await refusedUpgrade({ port, campaign, cookie: dm.cookie, headers: ip() }), { status: 429, error: "too_many_sockets" });
+    assert.deepEqual(await refusedUpgrade({ port, campaign, cookie: dm.cookie, headers: ip() }), { status: 429, error: "too_many_sockets", cap: "session" });
+    assert.deepEqual(await question({ port, campaign, cookie: dm.cookie, headers: ip() }), { status: 429, body: { error: "too_many_sockets", cap: "session" } });
+    const line = log.entries().filter((e) => e.msg === "socket refused").at(-1)!;
+    assert.deepEqual([line.reason, line.cap], ["too_many_sockets", "session"], "the upgrade's refusal names the cap, and the question writes no line");
     // Another session of the same account has its own 8.
     const second = await insertSession(owner, dm.account);
     const s = await open(second, campaign, ip());
@@ -173,6 +177,28 @@ describe("the caps", () => {
     open8.push(await open(dm, campaign, ip()));
     for (const o of [...open8, s]) o.ws.close();
     await Promise.all([...open8, s].map((o) => o.closed));
+  });
+
+  test(`${SOCKET_CAPS.perAccount} sockets an account across its sessions, then 429 named for the account, before the address or the server`, async () => {
+    assert.equal(SOCKET_CAPS.perAccount, 32);
+    const { campaign, dm } = await campaignWithDm();
+    const sessions = [dm, ...(await Promise.all(Array.from({ length: 4 }, () => insertSession(owner, dm.account))))];
+    const opened: TestSocket[] = [];
+    // Four sessions of 8 each, two sockets to an address, so no other cap is near.
+    for (let i = 0; i < SOCKET_CAPS.perAccount; i++) opened.push(await open(sessions[Math.floor(i / SOCKET_CAPS.perSession)]!, campaign, { "cf-connecting-ip": `10.32.${Math.floor(i / 2)}.1` }));
+    const fifth = sessions[4]!;
+    assert.deepEqual(await refusedUpgrade({ port, campaign, cookie: fifth.cookie, headers: ip() }), { status: 429, error: "too_many_sockets", cap: "account" });
+    assert.deepEqual(await question({ port, campaign, cookie: fifth.cookie, headers: ip() }), { status: 429, body: { error: "too_many_sockets", cap: "account" } });
+    // Another account is not held by it.
+    const other = await signedIn(owner);
+    await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, 'player')", [campaign, other.account]);
+    const s = await open(other, campaign, ip());
+    opened[0]!.ws.close();
+    await opened[0]!.closed;
+    await until("the seat is free", () => liveOf(app).registry.accountCount(dm.account) === SOCKET_CAPS.perAccount - 1);
+    opened.push(await open(fifth, campaign, ip()));
+    for (const o of [...opened, s]) o.ws.close();
+    await Promise.all([...opened, s].map((o) => o.closed));
   });
 
   test("16 sockets an address, counted by its IPv6 /64, then 429", async () => {
@@ -191,7 +217,8 @@ describe("the caps", () => {
       open16.push(await open(session, campaign, { "cf-connecting-ip": `2001:db8:1:2::${(i + 1).toString(16)}` }));
     }
     const refused = await refusedUpgrade({ port, campaign, cookie: sessions[0]!.cookie, headers: { "cf-connecting-ip": "2001:db8:1:2:ffff::1" } });
-    assert.deepEqual(refused, { status: 429, error: "too_many_sockets" }, "another address in the same /64");
+    assert.deepEqual(refused, { status: 429, error: "too_many_sockets", cap: "address" }, "another address in the same /64");
+    assert.deepEqual(await question({ port, campaign, cookie: sessions[0]!.cookie, headers: { "cf-connecting-ip": "2001:db8:1:2:ffff::1" } }), { status: 429, body: { error: "too_many_sockets", cap: "address" } });
     const elsewhere = await open(sessions[0]!, campaign, { "cf-connecting-ip": "2001:db8:1:3::1" });
     for (const o of [...open16, elsewhere]) o.ws.close();
     await Promise.all([...open16, elsewhere].map((o) => o.closed));
@@ -212,11 +239,87 @@ describe("the caps", () => {
     assert.ok(liveOf(app).registry.floorAccounts > before);
     const late = await signedIn(owner);
     await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, 'player')", [campaign, late.account]);
-    assert.deepEqual(await refusedUpgrade({ port, campaign, cookie: late.cookie, headers: ip() }), { status: 429, error: "too_many_sockets" });
+    assert.deepEqual(await refusedUpgrade({ port, campaign, cookie: late.cookie, headers: ip() }), { status: 429, error: "too_many_sockets", cap: "server" });
+    assert.deepEqual(await question({ port, campaign, cookie: late.cookie, headers: ip() }), { status: 429, body: { error: "too_many_sockets", cap: "server" } });
     opened.push(await open(dm, campaign, ip()));
     for (const o of opened) o.ws.close();
     await Promise.all(opened.map((o) => o.closed));
     await until("the floors are given back", () => liveOf(app).registry.floorAccounts === before);
+  });
+});
+
+describe("the question, a plain GET of the socket's route", () => {
+  test("a member with room is answered 204 with no Origin, a foreign one too, and no seat is taken and no line written", async () => {
+    const { campaign, dm } = await campaignWithDm();
+    const lines = log.entries().length;
+    for (const origin of [undefined, "https://elsewhere.example"]) {
+      assert.deepEqual(await question({ port, campaign, cookie: dm.cookie, headers: ip(), ...(origin ? { origin } : {}) }), { status: 204, body: null });
+    }
+    assert.equal((await question({ port, campaign, cookie: dm.cookie, headers: ip(), method: "HEAD" })).status, 204);
+    assert.equal(liveOf(app).registry.sessionCount(dm.id), 0);
+    assert.equal(liveOf(app).registry.total, 0);
+    assert.ok(!log.entries().slice(lines).some((e) => e.msg === "socket refused" || e.msg === "socket opened"));
+  });
+
+  test("no cookie and an ended session answer 401 no_session, and a non-member, a made-up ID and no UUID answer 404 not_found alike", async () => {
+    const { campaign, dm } = await campaignWithDm();
+    assert.deepEqual(await question({ port, campaign, headers: ip() }), { status: 401, body: { error: "no_session" } });
+    const ended = await insertSession(owner, dm.account);
+    await owner.query("delete from auth_sessions where id = $1", [ended.id]);
+    assert.deepEqual(await question({ port, campaign, cookie: ended.cookie, headers: ip() }), { status: 401, body: { error: "no_session" } });
+    const stranger = await signedIn(owner);
+    for (const [name, c] of [["a non-member", campaign], ["a made-up ID", randomUUID()], ["no UUID", "not-a-campaign"]] as const) {
+      assert.deepEqual(await question({ port, campaign: c, cookie: stranger.cookie, headers: ip() }), { status: 404, body: { error: "not_found" } }, name);
+    }
+  });
+
+  test("the preview header answers 400 previewing, as the upgrade does", async () => {
+    const { campaign, dm } = await campaignWithDm();
+    assert.deepEqual(await question({ port, campaign, cookie: dm.cookie, headers: { ...ip(), [PREVIEW_HEADER]: "party" } }), { status: 400, body: { error: "previewing" } });
+  });
+});
+
+describe("the cap by address while TRUST_CF_CONNECTING_IP is off", () => {
+  let shared: FastifyInstance;
+  let sharedPort: number;
+  const sharedLog = new LogCapture();
+
+  before(async () => {
+    shared = await buildApp({ config: liveConfig(db.url, { TRUST_CF_CONNECTING_IP: "0" }), pool, log: sharedLog, dist: null });
+    await shared.listen({ port: 0, host: "127.0.0.1" });
+    sharedPort = (shared.server.address() as AddressInfo).port;
+  });
+
+  after(async () => {
+    await shared?.close();
+  });
+
+  test("every socket shares the proxy's address, and the first refusal by it writes one warn line naming the setting, the next none", async () => {
+    const campaign = await seedCampaign(owner, []);
+    const opened: TestSocket[] = [];
+    const members: TestSession[] = [];
+    for (let i = 0; i < 3; i++) {
+      const m = await signedIn(owner);
+      await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, 'player')", [campaign, m.account]);
+      members.push(m);
+    }
+    for (let i = 0; i < SOCKET_CAPS.perAddress; i++) {
+      const m = members[i % members.length]!;
+      const s = await openSocket({ port: sharedPort, campaign, cookie: m.cookie });
+      await s.hello(m);
+      opened.push(s);
+    }
+    const warned = () => sharedLog.entries().filter((e) => String(e.msg).includes("TRUST_CF_CONNECTING_IP"));
+    assert.equal(warned().length, 0);
+    for (let i = 0; i < 2; i++) {
+      assert.deepEqual(await refusedUpgrade({ port: sharedPort, campaign, cookie: members[2]!.cookie }), { status: 429, error: "too_many_sockets", cap: "address" });
+    }
+    assert.deepEqual(await question({ port: sharedPort, campaign, cookie: members[2]!.cookie }), { status: 429, body: { error: "too_many_sockets", cap: "address" } });
+    assert.equal(warned().length, 1);
+    assert.equal(warned()[0]!.setting, "TRUST_CF_CONNECTING_IP");
+    assert.equal(warned()[0]!.level, 40);
+    for (const s of opened) s.ws.close();
+    await Promise.all(opened.map((s) => s.closed));
   });
 });
 
@@ -249,7 +352,7 @@ describe("400 sockets a server", () => {
     assert.equal(liveOf(small).registry.total, 400);
     const last = await signedIn(owner);
     await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, 'player')", [campaign, last.account]);
-    assert.deepEqual(await refusedUpgrade({ port: smallPort, campaign, cookie: last.cookie, headers: { "cf-connecting-ip": "10.41.0.1" } }), { status: 429, error: "too_many_sockets" });
+    assert.deepEqual(await refusedUpgrade({ port: smallPort, campaign, cookie: last.cookie, headers: { "cf-connecting-ip": "10.41.0.1" } }), { status: 429, error: "too_many_sockets", cap: "server" });
     for (const s of sockets) s.ws.terminate();
     await Promise.all(sockets.map((s) => s.closed));
     await until("every seat is free", () => liveOf(small).registry.total === 0);

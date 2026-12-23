@@ -117,7 +117,7 @@ export function openSocket(opts: OpenOpts): Promise<TestSocket> {
  * `error`, once the server has closed the refused connection, which it
  * must do within a moment.
  */
-export function refusedUpgrade(opts: OpenOpts): Promise<{ status: number; error: string | null }> {
+export function refusedUpgrade(opts: OpenOpts): Promise<{ status: number; error: string | null; cap?: string }> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url(opts), { headers: headersOf(opts), perMessageDeflate: false });
     ws.on("error", () => undefined);
@@ -133,13 +133,16 @@ export function refusedUpgrade(opts: OpenOpts): Promise<{ status: number; error:
       const late = new Promise<boolean>((done) => setTimeout(() => done(false), 2_000));
       res.on("end", () => {
         let error: string | null = null;
+        let cap: string | undefined;
         try {
-          error = (JSON.parse(body) as { error?: string }).error ?? null;
+          const parsed = JSON.parse(body) as { error?: string; cap?: string };
+          error = parsed.error ?? null;
+          cap = parsed.cap;
         } catch {
           error = null;
         }
         void Promise.race([closed, late]).then((inTime) => {
-          if (inTime) resolve({ status: res.statusCode ?? 0, error });
+          if (inTime) resolve({ status: res.statusCode ?? 0, error, ...(cap === undefined ? {} : { cap }) });
           else {
             socket.destroy();
             reject(new Error(`the server left a refused upgrade's connection open (${res.statusCode} ${error})`));
@@ -210,4 +213,16 @@ export async function until(what: string, check: () => boolean | Promise<boolean
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   throw new Error(`timed out waiting for ${what}`);
+}
+
+/**
+ * The tab's question: a plain GET of the socket's route, as a browser sends
+ * it on its own site, with no Origin unless one is given, answering its
+ * status and its body's JSON, or null for none.
+ */
+export async function question(opts: OpenOpts & { method?: "GET" | "HEAD" }): Promise<{ status: number; body: Record<string, unknown> | null }> {
+  const headers = { ...(opts.cookie ? { cookie: opts.cookie } : {}), ...(opts.origin ? { origin: opts.origin } : {}), ...opts.headers };
+  const res = await fetch(`http://127.0.0.1:${opts.port}${opts.path ?? livePath(opts.campaign)}`, { method: opts.method ?? "GET", headers });
+  const text = await res.text();
+  return { status: res.status, body: text === "" ? null : (JSON.parse(text) as Record<string, unknown>) };
 }

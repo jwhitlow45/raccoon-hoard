@@ -12,8 +12,16 @@ export function livePath(campaignId: string): string {
   return `/api/campaigns/${encodeURIComponent(campaignId)}/live`;
 }
 
-/** Sockets a session, an address (an IPv6 /64) and the server may hold, and the accounts that may hold floors (section 7). */
-export const SOCKET_CAPS = { perSession: 8, perAddress: 16, total: 400, floorAccounts: 400 } as const;
+/** Sockets a session, an account, an address (an IPv6 /64) and the server may hold, and the accounts that may hold floors (section 7). */
+export const SOCKET_CAPS = { perSession: 8, perAccount: 32, perAddress: 16, total: 400, floorAccounts: 400 } as const;
+
+/**
+ * Whose cap refused a socket, which `429 too_many_sockets` names as `cap`:
+ * the session's and the account's are the person's own tabs, the
+ * address's and the server's are other people's too. The 401st account
+ * holding floors is the server's.
+ */
+export type SocketCap = "session" | "account" | "address" | "server";
 
 /**
  * The largest frame the server reads, ws's `maxPayload`. A larger one
@@ -30,7 +38,7 @@ export const MAX_FRAME_BYTES = 4 * 1024;
  */
 export const RECEIVED_BYTES = 2 * MAX_FRAME_BYTES;
 
-/** How long a socket has to send `hello` after the upgrade before it closes `4003`. */
+/** How long a socket has to send `hello` after the upgrade before it closes `4002`, which the client retries. */
 export const HELLO_MS = 10_000;
 
 /** The server's protocol ping. A socket that did not answer the last one is ended at the next. */
@@ -87,7 +95,9 @@ export const CLOSE = {
   gaveUp: 4000,
   /** The session or the membership ended, or `hello` named another session. */
   ended: 4001,
-  /** A protocol violation. */
+  /** No `hello` in the server's 10 seconds. The client retries, as it does after its own `4000`. */
+  noHello: 4002,
+  /** A protocol violation, `hello` late excepted. */
   violation: 4003,
   /** `hello`'s version is not the server's. */
   version: 4005,

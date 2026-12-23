@@ -568,18 +568,37 @@ describe("a seat goes with its connection, however the upgrade ends", () => {
     return { status, agent };
   }
 
-  test("a plain GET or HEAD of the live route answers 404 and takes no seat, its connection kept open", async () => {
+  test("a plain GET or HEAD of the live route, the tab's question, answers 204 and takes no seat, its connection kept open", async () => {
     const p = await person();
     const campaign = await seedCampaign(owner, [[p.account, "dm"]]);
     for (const method of ["GET", "HEAD"] as const) {
       const { status, agent } = await plain(method, campaign, p.session, true);
       try {
-        assert.equal(status, 404, method);
+        assert.equal(status, 204, method);
         assert.equal(liveOf(app).registry.sessionCount(p.session.id), 0, `${method} took no seat`);
       } finally {
         agent.destroy();
       }
     }
+  });
+
+  test("a sign-out committed while the question reads the session answers 401", async () => {
+    const p = await person();
+    const campaign = await seedCampaign(owner, [[p.account, "dm"]]);
+    let reached!: () => void;
+    const atRead = new Promise<void>((resolve) => (reached = resolve));
+    let resume!: () => void;
+    // The question's own read, after the cookie's lookup passed.
+    pauseRead = { session: p.session.id, at: 1, reached, resume: new Promise<void>((resolve) => (resume = resolve)) };
+    // On a connection that closes after its answer, so the next test finds the HTTP class empty.
+    const asked = plain("GET", campaign, p.session, false);
+    await atRead;
+    assert.equal(await call("DELETE", "/api/session", p.session), 204);
+    resume();
+    const { status, agent } = await asked;
+    pauseRead = null;
+    agent.destroy();
+    assert.equal(status, 401);
   });
 
   test("a connection reset during either read leaves no seat", async () => {
